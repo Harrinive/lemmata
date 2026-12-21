@@ -9,7 +9,10 @@
     "mcp": {
       "lemmata": {
         "command": "python3",
-        "args": ["${ACPIRA_PLUGIN_DIR}/run_mcp.py", "lemmata-mcp"]
+        "args": ["${ACPIRA_PLUGIN_DIR}/run_mcp.py", "lemmata-mcp"],
+        "env": {
+          "ACPIRA_PLUGIN_DATA": "${ACPIRA_PLUGIN_DATA}"
+        }
       }
     },
     "hooks": {

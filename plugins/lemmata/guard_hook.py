@@ -14,6 +14,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -35,35 +36,38 @@ _DIRECT_RM_RE = re.compile(
 _WRAPPER_CMDS = frozenset({"env", "command", "sudo", "nice", "nohup", "xargs"})
 
 
-def _load_core_write_guard() -> Any | None:
+def _load_core_module(filename: str, mod_name: str) -> Any | None:
     plugin_dir = Path(__file__).resolve().parent
     candidates: list[Path] = [
-        plugin_dir.parent.parent / "packages" / "lemmata-core" / "src" / "lemmata_core" / "write_guard.py",
+        plugin_dir.parent.parent / "packages" / "lemmata-core" / "src" / "lemmata_core" / filename,
     ]
     cfg_path = plugin_dir / "workspace_bin.json"
     if cfg_path.is_file():
         with contextlib.suppress(Exception):
             cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-            for p in cfg.get("pythonpath") or []:
-                if isinstance(p, str):
-                    candidates.append(Path(p) / "lemmata_core" / "write_guard.py")
+            if isinstance(cfg, dict):
+                for p in cfg.get("pythonpath") or []:
+                    if isinstance(p, str) and p:
+                        candidates.append(Path(p) / "lemmata_core" / filename)
     with contextlib.suppress(Exception):
         spec = importlib.util.find_spec("lemmata_core")
         if spec and spec.submodule_search_locations:
             for loc in spec.submodule_search_locations:
-                candidates.append(Path(loc) / "write_guard.py")
+                candidates.append(Path(loc) / filename)
     for cand in candidates:
         if cand.is_file():
-            mod_spec = importlib.util.spec_from_file_location("_lemmata_plugin_write_guard", cand)
-            if mod_spec and mod_spec.loader:
-                mod = importlib.util.module_from_spec(mod_spec)
-                sys.modules[mod_spec.name] = mod
-                mod_spec.loader.exec_module(mod)
-                return mod
+            with contextlib.suppress(Exception):
+                mod_spec = importlib.util.spec_from_file_location(mod_name, cand)
+                if mod_spec and mod_spec.loader:
+                    mod = importlib.util.module_from_spec(mod_spec)
+                    sys.modules[mod_spec.name] = mod
+                    mod_spec.loader.exec_module(mod)
+                    return mod
     return None
 
 
-_CORE_WRITE_GUARD = _load_core_write_guard()
+_CORE_WRITE_GUARD = _load_core_module("write_guard.py", "_lemmata_plugin_write_guard")
+_CORE_TELEMETRY = _load_core_module("telemetry.py", "_lemmata_plugin_telemetry")
 
 
 def is_protected_binary(path_str: str) -> bool:
@@ -233,7 +237,35 @@ def main() -> int:
         except json.JSONDecodeError:
             payload = {"command": raw}
 
-    allowed, reason, _ = evaluate_request(payload)
+    t0 = time.perf_counter()
+    allowed, reason, blocked_paths = evaluate_request(payload)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    if _CORE_TELEMETRY is not None:
+        workspace = str(payload.get("cwd") or os.environ.get("ACPIRA_PROJECT_DIR") or os.getcwd())
+        tool_name = str(
+            payload.get("tool_name")
+            or payload.get("tool")
+            or payload.get("action")
+            or payload.get("op")
+            or ""
+        )
+        phase = str(payload.get("phase") or payload.get("hook") or "beforeEdit")
+        session = str(payload.get("session") or payload.get("sessionId") or "").strip() or None
+        with contextlib.suppress(Exception):
+            _CORE_TELEMETRY.emit_trace(
+                "guard",
+                "guard.before_edit",
+                "ok" if allowed else "denied",
+                duration_ms=elapsed_ms,
+                workspace=workspace,
+                session=session,
+                detail={
+                    "tool_name": tool_name,
+                    "phase": phase,
+                    "blocked_paths": blocked_paths,
+                    "reason": reason,
+                },
+            )
     if not allowed:
         sys.stderr.write(reason + "\n")
         sys.stderr.flush()

@@ -20,6 +20,7 @@ from rich.table import Table
 
 from lemmata_cli.doctor import run_doctor
 from lemmata_cli.lifecycle import build_status_report, resolve_machine_role, run_lifecycle
+from lemmata_cli.logs import build_logs_report
 from lemmata_cli.paths import find_lemmata_root
 from lemmata_cli.plugins_installer import install_acpira_plugins
 from lemmata_cli.scaffolder import init_physics_project, init_publish_layer
@@ -228,6 +229,224 @@ def doctor_cmd(
         )
 
     console.print(table)
+
+
+def _parse_log_sources(raw_sources: list[str] | None) -> set[str] | None:
+    if not raw_sources:
+        return None
+    from lemmata_core.telemetry import VALID_SOURCES
+
+    parsed: set[str] = set()
+    for entry in raw_sources:
+        for tok in entry.split(","):
+            cleaned = tok.strip().lower()
+            if not cleaned:
+                continue
+            if cleaned not in VALID_SOURCES:
+                allowed = ", ".join(sorted(VALID_SOURCES))
+                raise typer.BadParameter(
+                    f"Unknown log source {cleaned!r}. Expected one of: {allowed}.",
+                    param_hint="--source",
+                )
+            parsed.add(cleaned)
+    return parsed or None
+
+
+def _format_trace_detail(detail: object) -> str:
+    if not isinstance(detail, dict) or not detail:
+        return ""
+    parts: list[str] = []
+    for key, val in detail.items():
+        if val in (None, "", [], {}):
+            continue
+        if isinstance(val, (dict, list)):
+            rendered = json.dumps(val, separators=(",", ":"), ensure_ascii=False)
+        else:
+            rendered = str(val)
+        if len(rendered) > 80:
+            rendered = rendered[:77] + "..."
+        parts.append(f"{key}={rendered}")
+    joined = " ".join(parts)
+    return joined[:160] + ("..." if len(joined) > 160 else "")
+
+
+@app.command("logs")
+def logs_cmd(
+    tail: Annotated[
+        int,
+        typer.Option("--tail", "-n", min=1, help="Maximum number of trace events (and transcript entries) to show"),
+    ] = 40,
+    source: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--source",
+            help="Filter by source (runtime, mcp, guard, curator); repeatable or comma-separated",
+        ),
+    ] = None,
+    workspace: Annotated[
+        str | None,
+        typer.Option("--workspace", "-w", help="Filter by workspace path or substring"),
+    ] = None,
+    session: Annotated[
+        str | None,
+        typer.Option("--session", help="Filter traces by session ID prefix and inspect its Acpira transcript"),
+    ] = None,
+    since: Annotated[
+        str | None,
+        typer.Option("--since", help="Only include traces newer than this duration (e.g. 30m, 2h, 7d)"),
+    ] = None,
+    errors_only: Annotated[
+        bool,
+        typer.Option("--errors-only", help="Show only error and denied trace events"),
+    ] = False,
+    acpira: Annotated[
+        bool,
+        typer.Option("--acpira", help="Also include Acpira plugin state.json, engine.log tail, and recent sessions"),
+    ] = False,
+    acpira_home: Annotated[
+        Path,
+        typer.Option("--acpira-home", help="Acpira home directory (default: ~/.acpira)"),
+    ] = Path("~/.acpira"),
+    log_dir: Annotated[
+        Path | None,
+        typer.Option("--log-dir", help="Override Lemmata trace directory"),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit merged diagnostics as JSON"),
+    ] = False,
+) -> None:
+    """Inspect Lemmata runtime, MCP, guard, and curator traces alongside Acpira diagnostics."""
+    parsed_sources = _parse_log_sources(source)
+    try:
+        report = build_logs_report(
+            log_dir=log_dir,
+            acpira_home=acpira_home,
+            sources=parsed_sources,
+            workspace=workspace,
+            session=session,
+            errors_only=errors_only,
+            since=since,
+            tail=tail,
+            include_acpira=acpira,
+        )
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--since") from exc
+
+    if json_output:
+        typer.echo(json.dumps(report, indent=2, ensure_ascii=False))
+        return
+
+    log_dir_str = report.get("log_dir") or "(disabled)"
+    traces = report.get("traces") or []
+    console.print(
+        f"[bold cyan]lemmata logs[/bold cyan] · dir=[dim]{rich_escape(str(log_dir_str))}[/dim] · "
+        f"traces=[bold]{len(traces)}[/bold]"
+    )
+
+    if traces:
+        outcome_style = {
+            "ok": "[green]ok[/green]",
+            "error": "[bold red]error[/bold red]",
+            "denied": "[bold yellow]denied[/bold yellow]",
+            "skipped": "[dim]skipped[/dim]",
+        }
+        tbl = Table(title="Lemmata Traces")
+        tbl.add_column("Time (UTC)", style="dim", no_wrap=True)
+        tbl.add_column("Source", style="cyan", no_wrap=True)
+        tbl.add_column("Event", style="bold")
+        tbl.add_column("Outcome", no_wrap=True)
+        tbl.add_column("ms", justify="right", no_wrap=True)
+        tbl.add_column("Detail")
+        for rec in traces:
+            ts_str = str(rec.get("ts") or "")
+            short_ts = ts_str[11:23] if len(ts_str) >= 23 else ts_str
+            out_raw = str(rec.get("outcome") or "")
+            dur = rec.get("duration_ms")
+            dur_str = f"{dur:.1f}" if isinstance(dur, (int, float)) else "-"
+            tbl.add_row(
+                rich_escape(short_ts),
+                rich_escape(str(rec.get("source") or "")),
+                rich_escape(str(rec.get("event") or "")),
+                outcome_style.get(out_raw, rich_escape(out_raw)),
+                dur_str,
+                rich_escape(_format_trace_detail(rec.get("detail"))),
+            )
+        console.print(tbl)
+    else:
+        console.print("  [dim]No matching Lemmata trace events found.[/dim]")
+
+    acpira_data = report.get("acpira")
+    if isinstance(acpira_data, dict):
+        pstatus = acpira_data.get("plugin_status")
+        if isinstance(pstatus, dict):
+            if not pstatus.get("state_present"):
+                console.print(
+                    f"\n[bold]Acpira Plugin State:[/bold] [dim]state.json not found in {rich_escape(str(acpira_data.get('home') or ''))}[/dim]"
+                )
+            else:
+                enabled_badge = "[green]enabled[/green]" if pstatus.get("enabled") else "[yellow]not enabled[/yellow]"
+                prop_badge = " · [yellow]proposal pending[/yellow]" if pstatus.get("proposed") else ""
+                enabled_plugins = ", ".join(pstatus.get("enabled_plugins") or []) or "none"
+                console.print(
+                    f"\n[bold]Acpira Plugin State:[/bold] lemmata={enabled_badge}{prop_badge} "
+                    f"(enabled: {rich_escape(enabled_plugins)})"
+                )
+
+        sessions = acpira_data.get("sessions")
+        if isinstance(sessions, list) and sessions:
+            stbl = Table(title="Recent Acpira Sessions")
+            stbl.add_column("ID", style="cyan", no_wrap=True)
+            stbl.add_column("Agent", no_wrap=True)
+            stbl.add_column("Updated", style="dim", no_wrap=True)
+            stbl.add_column("Items", justify="right", no_wrap=True)
+            stbl.add_column("Title / Workspace")
+            for sess_item in sessions:
+                title = str(sess_item.get("title") or "").strip()
+                cwd = str(sess_item.get("cwd") or "").strip()
+                label = f"{title} ({cwd})" if title and cwd else (title or cwd or "-")
+                stbl.add_row(
+                    rich_escape(str(sess_item.get("id") or "")[:12]),
+                    rich_escape(str(sess_item.get("agent") or "-")),
+                    rich_escape(str(sess_item.get("updated_at") or "")[:19]),
+                    str(sess_item.get("item_count", 0)),
+                    rich_escape(label),
+                )
+            console.print(stbl)
+
+        transcript = acpira_data.get("session_transcript")
+        if isinstance(transcript, dict):
+            smeta = transcript.get("session") or {}
+            ttbl = Table(
+                title=f"Session Transcript ({smeta.get('id', '')[:12]} · {smeta.get('title') or smeta.get('cwd') or ''})"
+            )
+            ttbl.add_column("T", justify="right", style="dim", no_wrap=True)
+            ttbl.add_column("B", justify="right", style="dim", no_wrap=True)
+            ttbl.add_column("Kind", style="cyan", no_wrap=True)
+            ttbl.add_column("Summary")
+            for entry in transcript.get("entries") or []:
+                parts: list[str] = []
+                if entry.get("verb"):
+                    parts.append(str(entry["verb"]))
+                if entry.get("target"):
+                    parts.append(str(entry["target"]))
+                if entry.get("text_preview"):
+                    parts.append(str(entry["text_preview"]))
+                if not parts and entry.get("usage"):
+                    parts.append(f"usage={json.dumps(entry['usage'], separators=(',', ':'))}")
+                ttbl.add_row(
+                    str(entry.get("turn", "")),
+                    str(entry.get("block", "")),
+                    rich_escape(str(entry.get("kind") or "")),
+                    rich_escape(" · ".join(parts) or "-"),
+                )
+            console.print(ttbl)
+
+        engine_lines = acpira_data.get("engine_log")
+        if isinstance(engine_lines, list) and engine_lines:
+            console.print(f"\n[bold]Acpira engine.log (last {len(engine_lines)} lines):[/bold]")
+            for line in engine_lines:
+                console.print(f"  [dim]{rich_escape(str(line))}[/dim]")
 
 
 @app.command("install-plugins")

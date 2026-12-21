@@ -17,6 +17,7 @@ from typing import Literal
 from lemmata_kg.markdown_store import MarkdownClaimStore
 from pydantic import BaseModel
 
+from lemmata_cli.logs import read_acpira_plugin_status
 from lemmata_cli.paths import find_lemmata_root, find_venv_bin
 from lemmata_cli.plugins_installer import WORKSPACE_MCP_COMMANDS, find_symlinks
 
@@ -424,14 +425,45 @@ def run_doctor(
                     )
                 )
             else:
-                checks.append(
-                    DoctorCheck(
-                        category="plugins",
-                        name=pid,
-                        status="ok",
-                        detail=f"Installed cleanly (zero symlinks) at {pdir}",
-                    )
+                state_path = resolved_acpira / "plugins" / "state.json"
+                plugin_state = (
+                    read_acpira_plugin_status(resolved_acpira, plugin_id=pid)
+                    if state_path.is_file()
+                    else None
                 )
+                if (
+                    plugin_state is not None
+                    and plugin_state["state_present"]
+                    and not plugin_state["enabled"]
+                ):
+                    enabled_list = ", ".join(plugin_state["enabled_plugins"]) or "none"
+                    if plugin_state["proposed"]:
+                        detail_msg = (
+                            f"Installed at {pdir}, but pending approval in {state_path} proposals "
+                            f"(currently enabled: {enabled_list}); approve/enable '{pid}' in Acpira"
+                        )
+                    else:
+                        detail_msg = (
+                            f"Installed at {pdir}, but not enabled in {state_path} "
+                            f"(currently enabled: {enabled_list}); enable '{pid}' in Acpira"
+                        )
+                    checks.append(
+                        DoctorCheck(
+                            category="plugins",
+                            name=pid,
+                            status="warn",
+                            detail=detail_msg,
+                        )
+                    )
+                else:
+                    checks.append(
+                        DoctorCheck(
+                            category="plugins",
+                            name=pid,
+                            status="ok",
+                            detail=f"Installed cleanly (zero symlinks) at {pdir}",
+                        )
+                    )
 
     configured_aliases: list[str] = []
     if ssh_aliases is not None:
