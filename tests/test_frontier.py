@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from lemmata_cli.main import app
@@ -29,6 +30,7 @@ from lemmata_kg import (
     compute_research_frontier,
     save_lens,
 )
+from lemmata_kg.curator import DEFAULT_STATE_REL, CuratorState, save_curator_state
 from typer.testing import CliRunner
 
 RUNNER = CliRunner()
@@ -95,7 +97,6 @@ def _seed_physics_graph(root: Path) -> KnowledgeGraphEngine:
         edges=[KnowledgeEdge(source="C-01", target="L-01", kind=EdgeKind.DEPENDS_ON)],
         auto_propagate=False,
     )
-    # Disjoint stale branch to verify stale-root priority and parallel grouping
     eng.upsert_node(
         ClaimNode(
             id="L-STALE-ROOT",
@@ -123,7 +124,6 @@ def _seed_physics_graph(root: Path) -> KnowledgeGraphEngine:
         edges=[KnowledgeEdge(source="C-STALE-CHILD", target="L-STALE-ROOT", kind=EdgeKind.DEPENDS_ON)],
         auto_propagate=False,
     )
-    # Physical obstruction + question with 2 competing proposed pictures
     eng.upsert_node(
         ClaimNode(
             id="N-01",
@@ -176,10 +176,18 @@ def _seed_physics_graph(root: Path) -> KnowledgeGraphEngine:
     return eng
 
 
+def _call_tool_json(srv: Any, name: str, args: dict[str, Any]) -> dict[str, Any]:
+    res = asyncio.run(srv.call_tool(name, args))
+    content = res.content if hasattr(res, "content") else res[0]
+    first = content[0] if isinstance(content, list) else content
+    parsed = json.loads(first.text)
+    assert isinstance(parsed, dict)
+    return parsed
+
+
 @pytest.mark.unit
 def test_frontier_orders_stale_roots_then_ready_leaves_and_caps_explore(tmp_path: Path) -> None:
     eng = _seed_physics_graph(tmp_path)
-    # Add 6 extra open questions to prove explore_queue is strictly capped at 5
     for idx in range(6):
         eng.upsert_node(
             ClaimNode(
@@ -199,17 +207,12 @@ def test_frontier_orders_stale_roots_then_ready_leaves_and_caps_explore(tmp_path
     assert front.lens_ready is False
 
     verify_ids = [item.claim_id for item in front.verify_queue]
-    # Root stale node appears before downstream stale child (which is not a root) and before ready leaf L-01
     assert verify_ids[0] == "L-STALE-ROOT"
     assert "C-STALE-CHILD" not in verify_ids
-    # L-01 is ready (prereq A-01 is verified), whereas C-01 is NOT ready yet (prereq L-01 is proposed)
     assert "L-01" in verify_ids
     assert "C-01" not in verify_ids
-
-    # Disjoint cones (L-STALE-ROOT and L-01) land in the same parallel group
     assert any({"L-STALE-ROOT", "L-01"}.issubset(set(grp)) for grp in front.parallel_groups)
 
-    # Explore queue capped at 5, prioritizing unexplained negative result then competing pictures
     assert len(front.explore_queue) == 5
     assert front.explore_queue[0].claim_id == "N-01"
     assert front.explore_queue[0].reason == "unexplained_negative_result"
@@ -229,7 +232,6 @@ def test_frontier_respects_explicit_lens_over_core_priority(tmp_path: Path) -> N
     assert front.lens_ready is True
     assert front.blocking_reasons == []
 
-    # Default lens selection prefers explicit non-auto lens when present
     front_default = compute_research_frontier(tmp_path)
     assert front_default.lens_id == "focused"
     assert front_default.lens_ready is True
@@ -247,49 +249,42 @@ def test_context_packet_preserves_provenance_compass_and_write_fence(tmp_path: P
     assert "contracts/" in pkt.write_fence.readonly_paths
     assert "A-01" in pkt.write_fence.protected_claim_ids
 
-    # Global compass prevents topological myopia
     spine_ids = [row["id"] for row in pkt.core_spine]
     assert "C-01" in spine_ids
     assert any(bt["id"] == "BT-01" for bt in pkt.matching_backtracks)
 
-    # Target cone retains full provenance (status, regime, artifacts, conventions_sha256, semantic_sha256)
     cone_by_id = {n["id"]: n for n in pkt.cone_nodes}
     assert {"C-01", "L-01", "A-01"}.issubset(cone_by_id.keys())
     assert cone_by_id["A-01"]["status"] == "verified"
     assert cone_by_id["A-01"]["regime"] == {"g_over_Delta": {"max": 0.1}}
     assert cone_by_id["A-01"]["conventions_sha256"] == "abc123"
     assert cone_by_id["A-01"]["artifacts"][0]["file"] == "solver.py"
-    assert pkt.node_hashes["C-01"] == eng.get_node("C-01").semantic_sha256()  # type: ignore[union-attr]
-
-
-def _call_tool_json(srv: object, name: str, args: dict[str, object]) -> dict[str, object]:
-    res = asyncio.run(srv.call_tool(name, args))  # type: ignore[attr-defined]
-    content = res.content if hasattr(res, "content") else res[0]
-    first = content[0] if isinstance(content, list) else content
-    return json.loads(first.text)
+    c01 = eng.get_node("C-01")
+    assert c01 is not None
+    assert pkt.node_hashes["C-01"] == c01.semantic_sha256()
 
 
 @pytest.mark.unit
 def test_mcp_and_cli_expose_frontier_context_packet_and_preflight_claims(tmp_path: Path) -> None:
     _seed_physics_graph(tmp_path)
     srv = build_workbench_mcp_server(tmp_path)
-    tools = srv._tool_manager._tools  # type: ignore[attr-defined]
+    tool_names = {t.name for t in asyncio.run(srv.list_tools())}
+    assert "query_knowledge" in tool_names
 
-    # Zero new MCP tools: query_knowledge and check_conventions_and_backtracks carry the new views
     preflight_data = _call_tool_json(
         srv,
         "check_conventions_and_backtracks",
         {"workspace": str(tmp_path), "topic": "stale root derivation"},
     )
     assert preflight_data["stale_count"] == 2
-    assert any(c["id"] == "L-STALE-ROOT" for c in preflight_data["matching_claims"])  # type: ignore[index]
+    assert any(c["id"] == "L-STALE-ROOT" for c in preflight_data["matching_claims"])
 
     front_data = _call_tool_json(
         srv,
         "query_knowledge",
         {"workspace": str(tmp_path), "include_frontier": True},
     )
-    assert front_data["verify_queue"][0]["claim_id"] == "L-STALE-ROOT"  # type: ignore[index]
+    assert front_data["verify_queue"][0]["claim_id"] == "L-STALE-ROOT"
 
     pkt_data = _call_tool_json(
         srv,
@@ -297,8 +292,7 @@ def test_mcp_and_cli_expose_frontier_context_packet_and_preflight_claims(tmp_pat
         {"workspace": str(tmp_path), "focus_claim_id": "C-01", "as_context_packet": True},
     )
     assert pkt_data["target_id"] == "C-01"
-    assert "contracts/" in pkt_data["write_fence"]["readonly_paths"]  # type: ignore[index]
-    assert "query_knowledge" in tools
+    assert "contracts/" in pkt_data["write_fence"]["readonly_paths"]
 
     cli_res = RUNNER.invoke(app, ["frontier", "--workspace", str(tmp_path), "--json"])
     assert cli_res.exit_code == 0, cli_res.output
@@ -308,10 +302,7 @@ def test_mcp_and_cli_expose_frontier_context_packet_and_preflight_claims(tmp_pat
 
 @pytest.mark.unit
 def test_optimistic_concurrency_defers_modified_claim_and_allows_disjoint_claim(tmp_path: Path) -> None:
-    from lemmata_kg.curator import DEFAULT_STATE_REL, CuratorState, save_curator_state
-
     eng = _seed_physics_graph(tmp_path)
-    # Mark L-01 and P-01 as unprotected curator-owned drafts so protection cannot mask concurrency checks
     watermarks: dict[str, str] = {}
     for cid in ("L-01", "P-01"):
         node = eng.get_node(cid)
@@ -328,12 +319,10 @@ def test_optimistic_concurrency_defers_modified_claim_and_allows_disjoint_claim(
     snap_seq = pkt.event_seq
     snap_sha = pkt.node_hashes["L-01"]
 
-    # Simulate a concurrent edit to L-01 after the worker read its context packet
     existing = eng.get_node("L-01")
     assert existing is not None
     conc = existing.model_copy(update={"statement": "Concurrent edit: includes fourth-order correction."})
     eng.upsert_node(conc, actor="concurrent_worker")
-    # Update watermark so L-01 stays unprotected and only optimistic concurrency guards it
     watermarks["L-01"] = conc.semantic_sha256()
     save_curator_state(
         CuratorState(curator_last_semantic_sha256=watermarks),
@@ -342,7 +331,6 @@ def test_optimistic_concurrency_defers_modified_claim_and_allows_disjoint_claim(
 
     srv = build_workbench_mcp_server(tmp_path)
 
-    # 1. Updating L-01 with outdated expected_event_seq routes to a Knowledge PR without clobbering
     conflict_res = _call_tool_json(
         srv,
         "record_claim",
@@ -360,13 +348,11 @@ def test_optimistic_concurrency_defers_modified_claim_and_allows_disjoint_claim(
     assert conflict_res["routed_to_proposal"] is True
     assert conflict_res["concurrency_conflict"] is True
     assert conflict_res["commit_action"] == "conflict_deferred"
-    assert conflict_res["proposal"] is not None
-    # Verify canonical claim still holds the concurrent edit verbatim
+    assert conflict_res["proposal"]["concurrency_conflict"] is True
     after_conflict = eng.get_node("L-01")
     assert after_conflict is not None
     assert "fourth-order correction" in after_conflict.statement
 
-    # 2. Updating an unprotected disjoint claim (P-01) with the SAME older snap_seq succeeds directly
     disjoint_res = _call_tool_json(
         srv,
         "record_claim",
@@ -385,7 +371,6 @@ def test_optimistic_concurrency_defers_modified_claim_and_allows_disjoint_claim(
     updated_p01 = eng.get_node("P-01")
     assert updated_p01 is not None and "Refined toy estimate" in updated_p01.statement
 
-    # 3. propose_knowledge_refactor surfaces concurrency_conflict when snapshot drifted
     pr_res = _call_tool_json(
         srv,
         "propose_knowledge_refactor",
@@ -402,3 +387,11 @@ def test_optimistic_concurrency_defers_modified_claim_and_allows_disjoint_claim(
     assert pr_res["concurrency_conflict"] is True
     assert pr_res["commit_action"] == "conflict_deferred"
     assert pr_res["proposal_id"]
+
+    seq_before_stale = eng.latest_event_seq()
+    eng.propagate_staleness("A-01", reason="Updated coupling assumption", actor="test")
+    stale_conflict, stale_reason = eng.check_claim_concurrency(
+        "C-01", expected_event_seq=seq_before_stale
+    )
+    assert stale_conflict is True
+    assert "propagate_staleness" in stale_reason

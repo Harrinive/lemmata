@@ -25,7 +25,6 @@ from lemmata_verify import (
 from pydantic import Field
 
 from lemmata_cli.mcp_compute import _is_numeric_key_str
-from lemmata_cli.mcp_knowledge import _receipt_has_real_checks
 from lemmata_cli.mcp_schemas import (
     _BOUNDARY_ERRORS,
     _EXCLUDED_CLEANUP_DIRS,
@@ -274,7 +273,7 @@ def register_verify_tools(mcp: Any, default_root: Path) -> None:
                 }
             if check_latex_dir:
                 out["latex_findings"] = latex_findings
-            if receipt.passed and not _receipt_has_real_checks(receipt):
+            if receipt.passed and not receipt.has_non_vacuous_pass():
                 out["warning"] = (
                     "No numeric metrics, convergence ladder, or convention assertions were checked; "
                     "this vacuous receipt will not satisfy verified claim gating."

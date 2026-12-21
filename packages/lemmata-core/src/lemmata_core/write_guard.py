@@ -236,13 +236,10 @@ def collect_payload_paths(payload: dict[str, Any]) -> list[str]:
     return candidate_paths
 
 
-def check_readonly_contracts(
+def _extract_payload_context(
     payload: dict[str, Any],
-    *,
-    workspace_root: Path | None = None,
-    readonly_dirs: Sequence[str] = DEFAULT_READONLY_DIRS,
-) -> WriteGuardDecision:
-    """Block direct tool writes or shell mutations targeting caller-owned `contracts/`."""
+    workspace_root: Path | None,
+) -> tuple[Path, str, str, str, str, list[str]]:
     cwd = (
         workspace_root.resolve()
         if workspace_root is not None
@@ -271,6 +268,19 @@ def check_readonly_contracts(
     tool_kind = str(payload.get("tool_kind") or "").lower()
     action_combined = f"{tool_kind} {action}".strip()
     candidate_paths = collect_payload_paths(payload)
+    return cwd, command, action, tool_kind, action_combined, candidate_paths
+
+
+def check_readonly_contracts(
+    payload: dict[str, Any],
+    *,
+    workspace_root: Path | None = None,
+    readonly_dirs: Sequence[str] = DEFAULT_READONLY_DIRS,
+) -> WriteGuardDecision:
+    """Block direct tool writes or shell mutations targeting caller-owned `contracts/`."""
+    cwd, command, _, _, action_combined, candidate_paths = _extract_payload_context(
+        payload, workspace_root
+    )
 
     is_mutating_tool = (
         not action_combined
@@ -330,34 +340,9 @@ def evaluate_write_request(
     if not contract_decision.allowed:
         return contract_decision
 
-    cwd = (
-        workspace_root.resolve()
-        if workspace_root is not None
-        else Path(str(payload.get("cwd") or os.environ.get("ACPIRA_PROJECT_DIR") or os.getcwd()))
+    cwd, command, action, tool_kind, action_combined, candidate_paths = _extract_payload_context(
+        payload, workspace_root
     )
-    raw_ti = payload.get("tool_input")
-    tool_input: dict[str, Any] = raw_ti if isinstance(raw_ti, dict) else {}
-    raw_args = payload.get("args")
-    args_dict: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
-
-    command = str(
-        payload.get("command")
-        or payload.get("cmd")
-        or tool_input.get("command")
-        or tool_input.get("cmd")
-        or args_dict.get("command")
-        or ""
-    )
-    action = str(
-        payload.get("tool_name")
-        or payload.get("action")
-        or payload.get("op")
-        or payload.get("tool")
-        or ""
-    ).lower()
-    tool_kind = str(payload.get("tool_kind") or "").lower()
-    action_combined = f"{tool_kind} {action}".strip()
-    candidate_paths = collect_payload_paths(payload)
 
     is_destructive_tool = any(tok in action_combined for tok in _DESTRUCTIVE_TOOL_TOKENS)
     if is_destructive_tool and candidate_paths:

@@ -352,11 +352,34 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    if isinstance(payload, dict) and _CORE_WRITE_GUARD is not None:
-        decision = _CORE_WRITE_GUARD.check_readonly_contracts(payload, workspace_root=cwd)
-        if not decision.allowed:
-            print(f"[lemmata-guard] {decision.reason}", file=sys.stderr)
-            return 2
+    if isinstance(payload, dict):
+        if _CORE_WRITE_GUARD is not None:
+            decision = _CORE_WRITE_GUARD.check_readonly_contracts(payload, workspace_root=cwd)
+            if not decision.allowed:
+                print(f"[lemmata-guard] {decision.reason}", file=sys.stderr)
+                return 2
+        else:
+            tool_in = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+            raw_paths = [
+                p
+                for p in (
+                    payload.get("file_path"),
+                    payload.get("path"),
+                    tool_in.get("file_path"),
+                    tool_in.get("path"),
+                )
+                if isinstance(p, str) and p.strip()
+            ]
+            contracts_root = (cwd / "contracts").resolve()
+            for raw_p in raw_paths:
+                cand = Path(raw_p).expanduser()
+                resolved = cand.resolve() if cand.is_absolute() else (cwd / cand).resolve()
+                if resolved == contracts_root or resolved.is_relative_to(contracts_root):
+                    print(
+                        f"[lemmata-guard] Blocked write to read-only verification contract ({raw_p}).",
+                        file=sys.stderr,
+                    )
+                    return 2
 
     commands_to_check: list[str] = []
     if args.command:

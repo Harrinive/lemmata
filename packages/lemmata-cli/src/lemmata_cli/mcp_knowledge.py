@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from lemmata_core import (
+    ANALYTICAL_GROUNDED_VERIFIED_KINDS,
     ArtifactRef,
     ClaimKind,
     ClaimNode,
@@ -16,7 +17,8 @@ from lemmata_core import (
     EdgeKind,
     EpistemicStatus,
     KnowledgeEdge,
-    VerificationReceipt,
+    load_workspace_receipts,
+    resolve_workspace_file,
 )
 from lemmata_kg import (
     KnowledgeGraphEngine,
@@ -29,11 +31,9 @@ from lemmata_kg import (
 )
 from lemmata_kg.curator import DEFAULT_STATE_REL, CuratorState, load_curator_state
 from lemmata_kg.organizer import check_edge_semantics, find_antiparallel_edge_pairs
-from lemmata_verify import verify_receipt_integrity
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 
 from lemmata_cli.mcp_schemas import (
-    _ANALYTICAL_GROUNDED_VERIFIED_KINDS,
     _BOUNDARY_ERRORS,
     _PROPOSE_REFACTOR_HINT,
     ArtifactInput,
@@ -46,7 +46,6 @@ from lemmata_cli.mcp_schemas import (
     RefactorOperationInput,
     _boundary_error,
     _resolve_workspace,
-    _validate_workspace_artifact_file,
 )
 from lemmata_cli.workbench_service import WorkbenchService
 
@@ -83,7 +82,7 @@ def _validate_claim_artifacts(
         new_hdf5_path = art.hdf5_path
 
         if new_file is not None:
-            checked = _validate_workspace_artifact_file(root, new_file)
+            checked = resolve_workspace_file(root, new_file)
             if checked is None:
                 stripped.append(new_file)
                 new_file = None
@@ -115,47 +114,6 @@ def _validate_claim_artifacts(
     return validated, stripped
 
 
-def _receipt_has_real_checks(receipt: VerificationReceipt) -> bool:
-    """Return True iff `receipt` passed with integrity and at least one non-vacuous invariant."""
-    if not receipt.passed or not verify_receipt_integrity(receipt) or not receipt.results:
-        return False
-    if not all(r.passed for r in receipt.results):
-        return False
-    for r in receipt.results:
-        if r.name == "contract_integrity":
-            continue
-        if r.name == "no_nan_inf" and "All 0 numeric" in r.message:
-            continue
-        if r.name == "conventions_match" and "All 0 ASSERT_CONVENTION" in r.message:
-            continue
-        return True
-    return False
-
-
-def _load_workspace_receipts(root: Path) -> list[VerificationReceipt]:
-    """Load all tamper-verified `VerificationReceipt`s from `.research/receipts/`."""
-    receipts: list[VerificationReceipt] = []
-    receipts_dir = root / ".research" / "receipts"
-    if not receipts_dir.is_dir():
-        return receipts
-    for path in sorted(receipts_dir.rglob("*.json")):
-        if not path.is_file():
-            continue
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if not isinstance(raw, dict) or "receipt_id" not in raw or "passed" not in raw:
-            continue
-        try:
-            rcpt = VerificationReceipt.model_validate(raw)
-        except ValidationError:
-            continue
-        if verify_receipt_integrity(rcpt):
-            receipts.append(rcpt)
-    return receipts
-
-
 def _check_verified_claim_gate(
     root: Path,
     *,
@@ -165,8 +123,8 @@ def _check_verified_claim_gate(
     validated_artifacts: list[dict[str, Any]],
 ) -> tuple[bool, str | None]:
     """Gate `status='verified'` on a passing receipt for claim/evidence or grounded artifacts for analytical kinds."""
-    receipts = _load_workspace_receipts(root)
-    passing = [r for r in receipts if _receipt_has_real_checks(r)]
+    receipts = load_workspace_receipts(root)
+    passing = [r for r in receipts if r.has_non_vacuous_pass()]
 
     if receipt_id:
         if any(r.receipt_id == receipt_id for r in passing):
@@ -194,12 +152,12 @@ def _check_verified_claim_gate(
                 f"Referenced run_id={art_rid!r} has a failed VerificationReceipt and no passing receipt.",
             )
 
-    if claim_kind in _ANALYTICAL_GROUNDED_VERIFIED_KINDS and len(validated_artifacts) >= 1:
+    if claim_kind in ANALYTICAL_GROUNDED_VERIFIED_KINDS and len(validated_artifacts) >= 1:
         return True, None
 
     if passing:
         return True, None
-    if claim_kind in _ANALYTICAL_GROUNDED_VERIFIED_KINDS:
+    if claim_kind in ANALYTICAL_GROUNDED_VERIFIED_KINDS:
         return (
             False,
             f"Analytical/definitional kind={claim_kind.value!r} requires at least one grounded artifact "
@@ -210,8 +168,6 @@ def _check_verified_claim_gate(
         "No valid passing VerificationReceipt with real checks found in .research/receipts/; "
         "run verify_physics with metrics, convergence_values, or source_files first.",
     )
-
-
 
 
 def _parse_claim_enums(
@@ -437,6 +393,7 @@ def _record_or_propose_claim(
                         f"({route_reason}); routed update to a reviewable Knowledge PR without overwriting."
                     ),
                     operations=ops,
+                    concurrency_conflict=has_conflict,
                 )
                 out_pr["proposal"] = proposal.model_dump(mode="json")
             else:
@@ -1225,7 +1182,10 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                     f"[Concurrency notice: {'; '.join(conflict_reasons)}] {rationale}"
                 )
             proposal = eng.propose_refactor(
-                title=title.strip(), rationale=full_rationale, operations=normalized_ops
+                title=title.strip(),
+                rationale=full_rationale,
+                operations=normalized_ops,
+                concurrency_conflict=bool(conflict_reasons),
             )
             out = dict(proposal.model_dump(mode="json"))
             if conflict_reasons:

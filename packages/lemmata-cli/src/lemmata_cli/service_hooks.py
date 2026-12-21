@@ -13,10 +13,6 @@ from lemmata_cli.service_formatting import _STOPWORDS
 
 
 class _HooksMixin(_ServiceBase):
-    # -----------------------------------------------------------------------
-    # 5. Silent Guards (Gitignored Scientific Binary Protection & Backtracks)
-    # -----------------------------------------------------------------------
-
     def check_permission_guard(
         self,
         *,

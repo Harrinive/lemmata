@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from lemmata_core.backtracks import load_backtracks
+from lemmata_core.backtracks import load_backtracks, regime_value_matches
 from lemmata_core.models import (
     ClaimKind,
     ClaimNode,
@@ -73,20 +73,14 @@ def _extract_tokens(text: str) -> set[str]:
     return {t for t in _TOKEN_RE.findall(text.lower()) if t not in _STOPWORDS}
 
 
-def _regime_value_matches(target: Any, rule: Any) -> bool:
-    if isinstance(rule, Mapping) and ("min" in rule or "max" in rule):
-        try:
-            val = float(target)
-        except (TypeError, ValueError):
-            return False
-        if "min" in rule and val < float(rule["min"]):
-            return False
-        return not ("max" in rule and val > float(rule["max"]))
-    if isinstance(rule, list):
-        return target in rule or str(target) in [str(x) for x in rule]
-    if isinstance(target, (int, float)) and isinstance(rule, (int, float)):
-        return abs(float(target) - float(rule)) <= 1e-12 * max(1.0, abs(float(rule)))
-    return str(target).lower() == str(rule).lower()
+def _sorted_core_spine_ids(nodes_by_id: dict[str, ClaimNode]) -> list[str]:
+    return sorted(
+        [cid for cid, n in nodes_by_id.items() if n.priority == ClaimPriority.CORE],
+        key=lambda c: (
+            nodes_by_id[c].spine_order if nodes_by_id[c].spine_order is not None else 10**6,
+            c,
+        ),
+    )
 
 
 def _select_active_lens(
@@ -95,14 +89,12 @@ def _select_active_lens(
     nodes_by_id: dict[str, ClaimNode],
 ) -> LensSpec:
     lenses = load_lenses(workspace_root, include_auto=False)
-    auto_spine = sorted(
-        [cid for cid, n in nodes_by_id.items() if n.priority == ClaimPriority.CORE],
-        key=lambda c: (
-            nodes_by_id[c].spine_order if nodes_by_id[c].spine_order is not None else 10**6,
-            c,
-        ),
+    auto_lens = LensSpec(
+        id="auto",
+        title="All Core Claims",
+        spine=_sorted_core_spine_ids(nodes_by_id),
+        appendix=[],
     )
-    auto_lens = LensSpec(id="auto", title="All Core Claims", spine=auto_spine, appendix=[])
     if lens_id:
         if lens_id == "auto":
             return auto_lens
@@ -111,9 +103,12 @@ def _select_active_lens(
                 return spec
         raise KeyError(f"Lens '{lens_id}' not found under knowledge/lenses/")
     explicit = [spec for spec in lenses if spec.id != "auto" and spec.spine]
-    if explicit:
-        return explicit[0]
-    return auto_lens
+    return explicit[0] if explicit else auto_lens
+
+
+def _resolve_spine_ids(lens: LensSpec, nodes_by_id: dict[str, ClaimNode]) -> list[str]:
+    spine_ids = [cid for cid in lens.spine if cid in nodes_by_id]
+    return spine_ids if spine_ids else _sorted_core_spine_ids(nodes_by_id)
 
 
 def _build_dependency_maps(
@@ -189,43 +184,13 @@ def _compute_parallel_groups(
     return groups
 
 
-def compute_research_frontier(
-    workspace_root: Path | str,
-    *,
-    lens_id: str | None = None,
-    max_explore: int = 5,
-    engine: KnowledgeGraphEngine | None = None,
-) -> ResearchFrontier:
-    """Compute a deterministic two-queue research frontier directly from canonical knowledge files."""
-    root = Path(workspace_root).expanduser().resolve()
-    eng = engine or KnowledgeGraphEngine(root)
-    nodes_by_id, _, all_edges = eng._load_graph_snapshot()
-    event_seq = eng.latest_event_seq()
-
-    lens = _select_active_lens(root, lens_id, nodes_by_id)
-    upstream_of, downstream_of = _build_dependency_maps(nodes_by_id, all_edges)
-
-    spine_ids = [cid for cid in lens.spine if cid in nodes_by_id]
-    if not spine_ids:
-        spine_ids = sorted(
-            [cid for cid, n in nodes_by_id.items() if n.priority == ClaimPriority.CORE],
-            key=lambda c: (
-                nodes_by_id[c].spine_order if nodes_by_id[c].spine_order is not None else 10**6,
-                c,
-            ),
-        )
-    spine_set = set(spine_ids)
-
-    lens_cone_ids: set[str] = set()
-    for cid in spine_ids:
-        lens_cone_ids.update(_upstream_cone_ids(cid, upstream_of))
-    for cid in lens.appendix:
-        if cid in nodes_by_id:
-            lens_cone_ids.update(_upstream_cone_ids(cid, upstream_of))
-
-    blast_by_id = {cid: _transitive_count(cid, downstream_of) for cid in nodes_by_id}
-
-    # --- 1. Verify queue (stale roots first, then ready proposed leaves in lens cone) ---
+def _build_verify_queue(
+    nodes_by_id: dict[str, ClaimNode],
+    upstream_of: dict[str, set[str]],
+    blast_by_id: dict[str, int],
+    spine_set: set[str],
+    lens_cone_ids: set[str],
+) -> list[FrontierItem]:
     verify_items: list[FrontierItem] = []
     seen_verify: set[str] = set()
 
@@ -262,7 +227,9 @@ def compute_research_frontier(
                     for p in upstream_of.get(cid, ())
                     if p in nodes_by_id and nodes_by_id[p].status not in _RETIRED_STATUSES
                 ),
-                suggested_action=f"Re-verify stale root '{cid}' after upstream drift before re-checking downstream claims.",
+                suggested_action=(
+                    f"Re-verify stale root '{cid}' after upstream drift before re-checking downstream claims."
+                ),
             )
         )
 
@@ -288,13 +255,7 @@ def compute_research_frontier(
         if all(nodes_by_id[p].status == EpistemicStatus.VERIFIED for p in active_prereqs):
             ready_leaves.append(cid)
 
-    ready_leaves.sort(
-        key=lambda c: (
-            0 if c not in spine_set else 1,
-            -blast_by_id[c],
-            c,
-        )
-    )
+    ready_leaves.sort(key=lambda c: (0 if c not in spine_set else 1, -blast_by_id[c], c))
     for cid in ready_leaves:
         node = nodes_by_id[cid]
         seen_verify.add(cid)
@@ -309,14 +270,22 @@ def compute_research_frontier(
                 reason="ready_core_leaf",
                 blast_radius=blast_by_id[cid],
                 dependencies_verified=True,
-                suggested_action=f"Verify ready prerequisite '{cid}' (all upstream dependencies are verified).",
+                suggested_action=(
+                    f"Verify ready prerequisite '{cid}' (all upstream dependencies are verified)."
+                ),
             )
         )
+    return verify_items
 
-    # --- 2. Explore queue (capped concrete signals, never an unbounded chore list) ---
+
+def _build_explore_queue(
+    nodes_by_id: dict[str, ClaimNode],
+    all_edges: list[KnowledgeEdge],
+    blast_by_id: dict[str, int],
+    max_explore: int,
+) -> list[FrontierItem]:
     explore_candidates: list[FrontierItem] = []
     seen_explore: set[str] = set()
-
     incident_edges: dict[str, list[KnowledgeEdge]] = {cid: [] for cid in nodes_by_id}
     for edge in all_edges:
         if edge.source in incident_edges:
@@ -324,7 +293,6 @@ def compute_research_frontier(
         if edge.target in incident_edges and edge.target != edge.source:
             incident_edges[edge.target].append(edge)
 
-    # 2a. Unexplained negative results (active physical obstructions lacking a follow-up question or derivation)
     for cid, node in sorted(nodes_by_id.items()):
         if node.kind != ClaimKind.NEGATIVE_RESULT:
             continue
@@ -336,14 +304,11 @@ def compute_research_frontier(
             other = nodes_by_id.get(other_id)
             if other is None:
                 continue
-            if other.kind == ClaimKind.QUESTION:
-                has_explanation_link = True
-                break
-            if edge.kind != EdgeKind.REFUTES and other.kind in {
-                ClaimKind.DERIVATION,
-                ClaimKind.CLAIM,
-                ClaimKind.LEMMA,
-            } and other.status == EpistemicStatus.VERIFIED:
+            if other.kind == ClaimKind.QUESTION or (
+                edge.kind != EdgeKind.REFUTES
+                and other.kind in {ClaimKind.DERIVATION, ClaimKind.CLAIM, ClaimKind.LEMMA}
+                and other.status == EpistemicStatus.VERIFIED
+            ):
                 has_explanation_link = True
                 break
         if not has_explanation_link:
@@ -365,7 +330,6 @@ def compute_research_frontier(
                 )
             )
 
-    # 2b & 2c. Active questions: competing proposed pictures first, then open questions
     for cid, node in sorted(nodes_by_id.items()):
         if node.kind != ClaimKind.QUESTION or cid in seen_explore:
             continue
@@ -430,7 +394,6 @@ def compute_research_frontier(
                 )
             )
 
-    # 2d. Untested high-blast-radius bottleneck assumptions
     bottleneck_candidates = sorted(
         (
             (blast_by_id[cid], cid, node)
@@ -473,9 +436,15 @@ def compute_research_frontier(
     explore_candidates.sort(
         key=lambda item: (_EXPLORE_REASON_RANK[item.reason], -item.blast_radius, item.claim_id)
     )
-    explore_items = explore_candidates[: max(0, int(max_explore))]
+    return explore_candidates[: max(0, int(max_explore))]
 
-    # --- 3. Lens readiness & blocking reasons ---
+
+def _evaluate_lens_readiness(
+    spine_ids: list[str],
+    lens_cone_ids: set[str],
+    nodes_by_id: dict[str, ClaimNode],
+    all_edges: list[KnowledgeEdge],
+) -> tuple[bool, list[str]]:
     blocking_reasons: list[str] = []
     if not spine_ids:
         blocking_reasons.append("No core spine claims defined in active lens or graph.")
@@ -513,7 +482,41 @@ def compute_research_frontier(
             f"Unverified proposed claims in lens cone ({len(proposed_in_lens)}): {', '.join(proposed_in_lens[:5])}."
         )
 
-    lens_ready = bool(spine_ids) and not blocking_reasons
+    return bool(spine_ids) and not blocking_reasons, blocking_reasons
+
+
+def compute_research_frontier(
+    workspace_root: Path | str,
+    *,
+    lens_id: str | None = None,
+    max_explore: int = 5,
+    engine: KnowledgeGraphEngine | None = None,
+) -> ResearchFrontier:
+    """Compute a deterministic two-queue research frontier directly from canonical knowledge files."""
+    root = Path(workspace_root).expanduser().resolve()
+    eng = engine or KnowledgeGraphEngine(root)
+    nodes_by_id, _, all_edges = eng._load_graph_snapshot()
+    event_seq = eng.latest_event_seq()
+
+    lens = _select_active_lens(root, lens_id, nodes_by_id)
+    upstream_of, downstream_of = _build_dependency_maps(nodes_by_id, all_edges)
+    spine_ids = _resolve_spine_ids(lens, nodes_by_id)
+
+    lens_cone_ids: set[str] = set()
+    for cid in spine_ids:
+        lens_cone_ids.update(_upstream_cone_ids(cid, upstream_of))
+    for cid in lens.appendix:
+        if cid in nodes_by_id:
+            lens_cone_ids.update(_upstream_cone_ids(cid, upstream_of))
+
+    blast_by_id = {cid: _transitive_count(cid, downstream_of) for cid in nodes_by_id}
+    verify_items = _build_verify_queue(
+        nodes_by_id, upstream_of, blast_by_id, set(spine_ids), lens_cone_ids
+    )
+    explore_items = _build_explore_queue(nodes_by_id, all_edges, blast_by_id, max_explore)
+    lens_ready, blocking_reasons = _evaluate_lens_readiness(
+        spine_ids, lens_cone_ids, nodes_by_id, all_edges
+    )
     parallel_groups = _compute_parallel_groups(
         [item.claim_id for item in verify_items],
         upstream_of,
@@ -561,25 +564,22 @@ def match_relevant_claims(
     }
 
     for node in nodes:
-        if node.id in excluded:
+        if node.id in excluded or node.status == EpistemicStatus.SUPERSEDED:
             continue
-        if node.status == EpistemicStatus.SUPERSEDED:
-            continue
-        score = 0
-        if node.id.lower() in query_lower and len(node.id) >= 3:
-            score += 5
+        score = 5 if (node.id.lower() in query_lower and len(node.id) >= 3) else 0
         hay_tokens = _extract_tokens(
             f"{node.title} {node.statement[:500]} {' '.join(node.tags)} {node.cluster or ''}"
         )
-        overlap = len(query_tokens & hay_tokens)
-        score += overlap * 2
-
+        score += len(query_tokens & hay_tokens) * 2
         if regime and node.regime:
             for k, val in regime.items():
-                if k in node.regime and _regime_value_matches(val, node.regime[k]):
+                if k in node.regime and regime_value_matches(val, node.regime[k]):
                     score += 3
-
-        if score >= 2 or (not query_tokens and not regime and node.status in {EpistemicStatus.STALE, EpistemicStatus.REFUTED}):
+        if score >= 2 or (
+            not query_tokens
+            and not regime
+            and node.status in {EpistemicStatus.STALE, EpistemicStatus.REFUTED}
+        ):
             scored.append((score, status_weight.get(node.status, 0), node.id, node))
 
     scored.sort(key=lambda t: (-t[0], -t[1], t[2]))
@@ -616,15 +616,7 @@ def build_context_packet(
     curator_state, _ = load_curator_state(root / DEFAULT_STATE_REL)
 
     lens = _select_active_lens(root, lens_id, nodes_by_id)
-    spine_ids = [cid for cid in lens.spine if cid in nodes_by_id]
-    if not spine_ids:
-        spine_ids = sorted(
-            [cid for cid, n in nodes_by_id.items() if n.priority == ClaimPriority.CORE],
-            key=lambda c: (
-                nodes_by_id[c].spine_order if nodes_by_id[c].spine_order is not None else 10**6,
-                c,
-            ),
-        )
+    spine_ids = _resolve_spine_ids(lens, nodes_by_id)
     core_spine = [
         {
             "id": nodes_by_id[cid].id,
@@ -642,11 +634,8 @@ def build_context_packet(
     cone_edges_out: list[dict[str, Any]] = []
     cone_ids: set[str] = set()
     node_hashes: dict[str, str] = {}
-    search_text_parts: list[str] = []
+    search_text_parts: list[str] = [query] if query else []
     target_regime: dict[str, Any] = {}
-
-    if query:
-        search_text_parts.append(query)
 
     if target_id:
         if target_id not in nodes_by_id:
@@ -671,7 +660,9 @@ def build_context_packet(
                     "status": node.status.value,
                     "priority": node.priority.value,
                     "regime": node.regime,
-                    "artifacts": [a.model_dump(mode="json", exclude_none=True) for a in node.artifacts],
+                    "artifacts": [
+                        a.model_dump(mode="json", exclude_none=True) for a in node.artifacts
+                    ],
                     "conventions_sha256": node.conventions_sha256,
                     "semantic_sha256": sem_sha,
                     "tags": list(node.tags),
@@ -699,7 +690,6 @@ def build_context_packet(
         if cid in nodes_by_id:
             node_hashes.setdefault(cid, nodes_by_id[cid].semantic_sha256())
 
-    # Match relevant backtracks
     matching_backtracks: list[dict[str, Any]] = []
     bt_path = root / "knowledge" / "BACKTRACKS.md"
     if bt_path.is_file():
@@ -715,7 +705,7 @@ def build_context_packet(
                     hit = True
                 elif target_regime and entry.regime:
                     for k, val in target_regime.items():
-                        if k in entry.regime and _regime_value_matches(val, entry.regime[k]):
+                        if k in entry.regime and regime_value_matches(val, entry.regime[k]):
                             hit = True
                             break
             if hit:

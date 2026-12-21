@@ -14,6 +14,7 @@ from lemmata_core.backtracks import (
     append_backtrack,
     find_matching_backtracks,
     load_backtracks,
+    regime_value_matches,
 )
 from lemmata_core.codehash import (
     CodeVersion,
@@ -43,6 +44,7 @@ from lemmata_core.conventions import (
 )
 from lemmata_core.mcp_compat import create_mcp_server
 from lemmata_core.models import (
+    ANALYTICAL_GROUNDED_VERIFIED_KINDS,
     ArtifactRef,
     CitationRecord,
     ClaimKind,
@@ -76,6 +78,7 @@ from lemmata_core.models import (
     VerificationContract,
     VerificationReceipt,
     WriteFence,
+    load_workspace_receipts,
 )
 from lemmata_core.paths import resolve_workspace_file
 from lemmata_core.protocols import (
@@ -109,6 +112,7 @@ from lemmata_core.write_guard import (
 )
 
 __all__ = [
+    "ANALYTICAL_GROUNDED_VERIFIED_KINDS",
     "AdapterSelection",
     "AgentBackend",
     "AgentInvocationResult",
@@ -192,8 +196,10 @@ __all__ = [
     "load_backtracks",
     "load_conventions",
     "load_lemmata_config",
+    "load_workspace_receipts",
     "parse_agent_stream_json",
     "parse_convention_assertions",
+    "regime_value_matches",
     "resolve_workspace_file",
     "run_agent_subprocess",
     "save_conventions",

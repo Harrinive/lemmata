@@ -1505,7 +1505,12 @@ class KnowledgeGraphEngine:
         return sim_nodes, sim_edges, touched, deleted
 
     def propose_refactor(
-        self, title: str, rationale: str, operations: list[dict[str, Any]]
+        self,
+        title: str,
+        rationale: str,
+        operations: list[dict[str, Any]],
+        *,
+        concurrency_conflict: bool = False,
     ) -> KnowledgePRProposal:
         """Preview a graph refactor as a unified diff WITHOUT mutating canonical files."""
         # Always rebuild disposable SQLite index from canonical Markdown so direct VS Code edits are visible.
@@ -1562,6 +1567,7 @@ class KnowledgeGraphEngine:
             operations=operations,
             affected_nodes=affected_nodes,
             unified_diff=unified_diff,
+            concurrency_conflict=concurrency_conflict,
         )
         # Cache proposal metadata in disposable `.research/proposals/` (never touches canonical `knowledge/`).
         self.proposals_dir.mkdir(parents=True, exist_ok=True)
@@ -1699,10 +1705,13 @@ class KnowledgeGraphEngine:
                         payload.get("node_id"),
                         payload.get("source"),
                         payload.get("target"),
+                        payload.get("trigger_id"),
                         payload.get("root_claim_id"),
                     }
                     touched_lists = (
                         payload.get("applied_nodes"),
+                        payload.get("directly_affected"),
+                        payload.get("transitively_affected"),
                         payload.get("stale_ids"),
                         payload.get("affected_ids"),
                     )

@@ -6,22 +6,14 @@ import re
 from pathlib import Path
 from typing import Any, Literal
 
-from lemmata_core import ClaimKind, resolve_workspace_file
+from lemmata_core import ANALYTICAL_GROUNDED_VERIFIED_KINDS
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 _FIGURE_SUFFIXES = frozenset({".png", ".svg", ".pdf"})
 _SAVEFIG_RE = re.compile(r"""savefig\s*\(\s*["']([^"']+\.(?:png|svg|pdf))["']""", re.IGNORECASE)
 _EXCLUDED_CLEANUP_DIRS = frozenset({".git", ".research", ".venv"})
 _BOUNDARY_ERRORS = (ValueError, KeyError, TypeError, ValidationError, FileNotFoundError)
-_ANALYTICAL_GROUNDED_VERIFIED_KINDS = frozenset(
-    {
-        ClaimKind.ASSUMPTION,
-        ClaimKind.LEMMA,
-        ClaimKind.DERIVATION,
-        ClaimKind.NEGATIVE_RESULT,
-        ClaimKind.REGIME,
-    }
-)
+_ANALYTICAL_GROUNDED_VERIFIED_KINDS = ANALYTICAL_GROUNDED_VERIFIED_KINDS
 
 ClaimKindLiteral = Literal[
     "question",
@@ -347,9 +339,5 @@ def _rel_workspace_path(path: Path, root: Path) -> str:
         return str(path.resolve().relative_to(root.resolve()))
     except ValueError:
         return str(path)
-
-
-def _validate_workspace_artifact_file(root: Path, raw_path: str) -> str | None:
-    return resolve_workspace_file(root, raw_path)
 
 

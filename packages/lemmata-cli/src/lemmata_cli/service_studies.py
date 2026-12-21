@@ -25,10 +25,6 @@ from lemmata_cli.service_formatting import (
 
 
 class _StudiesMixin(_ServiceBase):
-    # -----------------------------------------------------------------------
-    # 1. Studies & Sweep Explorer (3-zoom aggregation scaling to 200-2000 runs)
-    # -----------------------------------------------------------------------
-
     @staticmethod
     def _study_key_for_run(run: RunCard) -> tuple[str, str]:
         """Determine stable `(study_id, default_title)` grouping related sweep runs."""

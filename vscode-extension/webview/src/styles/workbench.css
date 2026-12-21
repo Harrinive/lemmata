@@ -685,11 +685,11 @@ body,
 }
 
 .wb-frontier-badge.is-ready {
-  border-color: var(--ok);
+  border-color: var(--ep-verified);
 }
 
 .wb-frontier-badge.is-open {
-  border-color: var(--warn);
+  border-color: var(--ep-stale);
 }
 
 .wb-frontier-group {

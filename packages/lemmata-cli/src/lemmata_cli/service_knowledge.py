@@ -38,10 +38,6 @@ from lemmata_cli.service_formatting import (
 
 
 class _KnowledgeMixin(_ServiceBase):
-    # -----------------------------------------------------------------------
-    # 2. Living Knowledge Graph (Real PyYAML MarkdownClaimStore + DAG Layout)
-    # -----------------------------------------------------------------------
-
     def _load_kg_nodes_and_edges(self) -> tuple[list[ClaimNode], list[KnowledgeEdge]]:
         nodes, edges, _ = self._load_kg_with_errors()
         return nodes, edges

@@ -23,8 +23,6 @@ class _ServiceBase:
     def __init__(self, workspace: Path) -> None:
         self.workspace = workspace.expanduser().resolve()
 
-    # --- Helpers ---
-
     @property
     def _study_state_path(self) -> Path:
         return self.workspace / ".research" / "study_state.json"

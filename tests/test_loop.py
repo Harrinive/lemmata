@@ -142,12 +142,10 @@ def test_supervised_checkpoint_pauses_on_core_or_locked_claims(tmp_path: Path) -
     _seed_loop_workspace(tmp_path)
     cfg = LoopConfig(mode="supervised", intent="verify_lens", target_id="C-01", max_cycles=1)
 
-    # Without approval callback, supervised mode pauses cleanly on core target
     paused = run_single_cycle(tmp_path, cfg)
     assert paused.stop_reason == "checkpoint_required"
     assert paused.commit_action == "no_op"
 
-    # Declined callback also stops cleanly without spawning a worker
     worker_calls: list[list[str]] = []
 
     def fake_worker(argv: list[str], cwd: Path, env: dict[str, str], timeout_s: int) -> AgentInvocationResult:
@@ -188,7 +186,6 @@ def test_stripped_context_verifier_blocks_unauthorized_verified_promotion(tmp_pa
     ) -> AgentInvocationResult:
         verifier_argvs.append(argv)
         joined = " ".join(argv)
-        # Stripped-context guarantee: verifier must NOT see worker conversation text and must be read-only
         assert "SECRET_WORKER_HISTORY" not in joined
         assert "--mcp-config" not in argv
         assert "Read,Glob,Grep" in joined
@@ -214,7 +211,6 @@ def test_stripped_context_verifier_blocks_unauthorized_verified_promotion(tmp_pa
     )
     assert len(verifier_argvs) == 1
     assert outcome.verifier_verdict == "needs_revision"
-    # Autonomous verified promotion MUST be reverted back to proposed
     reloaded = eng.get_node("C-01")
     assert reloaded is not None
     assert reloaded.status == EpistemicStatus.PROPOSED
@@ -251,7 +247,6 @@ def test_crash_restart_idempotency_and_hard_caps(tmp_path: Path) -> None:
             wall_seconds=0.01,
         )
 
-    # First run capped at max_cycles=1 (simulates interrupted run after cycle 1)
     run1 = run_research_loop(
         tmp_path,
         LoopConfig(mode="autonomous", intent="verify_lens", max_cycles=1),
@@ -262,7 +257,6 @@ def test_crash_restart_idempotency_and_hard_caps(tmp_path: Path) -> None:
     assert run1[0].target_id == "L-01"
     assert run1[0].verifier_verdict == "verified"
 
-    # Restarting from disk resumes cleanly on C-01 and stops once lens_ready=True
     run2 = run_research_loop(
         tmp_path,
         LoopConfig(mode="autonomous", intent="verify_lens", max_cycles=5),
@@ -273,11 +267,9 @@ def test_crash_restart_idempotency_and_hard_caps(tmp_path: Path) -> None:
     assert run2[0].verifier_verdict == "verified"
     assert run2[-1].stop_reason == "lens_ready"
 
-    # Verify hash-chained event log stayed valid across crash-restart
     chain = eng.verify_event_log()
     assert chain.valid is True
 
-    # Hard cap: max_wall_seconds stops immediately when clock advances past budget
     ticks = iter([0.0, 2000.0])
     wall_out = run_research_loop(
         tmp_path,
@@ -287,7 +279,6 @@ def test_crash_restart_idempotency_and_hard_caps(tmp_path: Path) -> None:
     )
     assert wall_out[0].stop_reason == "max_wall_seconds"
 
-    # Hard cap: max_consecutive_failures trips cleanly
     def failing_worker(
         argv: list[str], cwd: Path, env: dict[str, str], timeout_s: int
     ) -> AgentInvocationResult:
@@ -333,7 +324,7 @@ def test_explore_question_writes_physics_brief_and_respects_max_probe_steps(tmp_
         ),
         runner=probe_worker,
     )
-    assert len(outcomes) == 3  # 2 probes + stop sentinel
+    assert len(outcomes) == 3
     assert outcomes[-1].stop_reason == "max_probe_steps"
     brief_rel = outcomes[0].brief_path
     assert brief_rel is not None and brief_rel.startswith(".research/briefs/")

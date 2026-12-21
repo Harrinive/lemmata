@@ -27,10 +27,6 @@ from lemmata_cli.service_formatting import (
 
 
 class _ClusterMixin(_ServiceBase):
-    # -----------------------------------------------------------------------
-    # 3. VS Code Visual Workbench & Native File Launcher
-    # -----------------------------------------------------------------------
-
     def open_vscode(
         self,
         *,
@@ -91,10 +87,6 @@ class _ClusterMixin(_ServiceBase):
             "path": rel_path,
             "launched": launched,
         }
-
-    # -----------------------------------------------------------------------
-    # 4. Cluster / Quest Status & Native Acpira `rows/set`
-    # -----------------------------------------------------------------------
 
     def _read_tracked_cluster_jobs(self) -> list[dict[str, Any]]:
         jobs_raw = _read_json_safe(self.workspace / ".research" / "cluster_jobs.json", [])

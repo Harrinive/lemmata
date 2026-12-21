@@ -724,6 +724,34 @@ def frontier_cmd(
             console.print(f"  - {rich_escape(reason)}")
 
 
+def _parse_loop_mode(raw: str) -> Literal["step", "supervised", "autonomous"]:
+    if raw == "step":
+        return "step"
+    if raw == "supervised":
+        return "supervised"
+    if raw == "autonomous":
+        return "autonomous"
+    raise ValueError(f"Invalid mode {raw!r}; expected one of: step, supervised, autonomous")
+
+
+def _parse_loop_intent(raw: str) -> Literal["auto", "verify_lens", "explore_question"]:
+    if raw == "auto":
+        return "auto"
+    if raw == "verify_lens":
+        return "verify_lens"
+    if raw == "explore_question":
+        return "explore_question"
+    raise ValueError(f"Invalid intent {raw!r}; expected one of: auto, verify_lens, explore_question")
+
+
+def _parse_agent_backend(raw: str) -> Literal["claude", "codex"]:
+    if raw == "claude":
+        return "claude"
+    if raw == "codex":
+        return "codex"
+    raise ValueError(f"Invalid backend {raw!r}; expected one of: claude, codex")
+
+
 @app.command()
 def step(
     workspace: Annotated[
@@ -766,10 +794,10 @@ def step(
     try:
         cfg = LoopConfig(
             mode="step",
-            intent=intent,  # type: ignore[arg-type]
+            intent=_parse_loop_intent(intent),
             target_lens=lens,
             target_id=target,
-            backend=backend,  # type: ignore[arg-type]
+            backend=_parse_agent_backend(backend),
             model=model,
             max_cycles=1,
             dry_run=dry_run,
@@ -858,11 +886,11 @@ def run(
 
     try:
         cfg = LoopConfig(
-            mode=mode,  # type: ignore[arg-type]
-            intent=intent,  # type: ignore[arg-type]
+            mode=_parse_loop_mode(mode),
+            intent=_parse_loop_intent(intent),
             target_lens=lens,
             target_id=target,
-            backend=backend,  # type: ignore[arg-type]
+            backend=_parse_agent_backend(backend),
             model=model,
             max_cycles=max_cycles,
             max_probe_steps=max_probe_steps,

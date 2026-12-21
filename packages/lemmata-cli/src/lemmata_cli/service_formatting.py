@@ -1,13 +1,4 @@
-"""Unified backend service powering `lemmata` (Acpira runtime, MCP server, VS Code extension, and `lemmata view`).
-
-Consolidates:
-- Study/sweep grouping by solver `logic_hash` + 2D heatmaps, changed-only diffs, cached high-DPI thumbnails,
-  humanized physics labels, priority headline observable ranking, and per-file deduplicated H5Web links
-- Living Knowledge Graph feed + topological DAG layout via real `MarkdownClaimStore` (`PyYAML`, never hand-rolled)
-- Cluster / Quest status auto-gating + native Acpira `rows/set` sidebar groups (`Quest` + `waiting`/`working`/`error`)
-- Silent gitignored scientific binary deletion guard + `BACKTRACKS.md` prompt hook
-- 1-click VS Code Visual Workbench & file URI launcher (`open_vscode`)
-"""
+"""Physics label humanizers, cached plot thumbnails, proposal formatters, and cluster detection helpers."""
 
 from __future__ import annotations
 

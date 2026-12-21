@@ -298,10 +298,6 @@ def _aggregate_single_file_logic_hash(rel_posix: str, single_hash: str) -> str:
     return agg.hexdigest()
 
 
-def _validate_workspace_file(project_root: Path, raw_path: str) -> str | None:
-    return resolve_workspace_file(project_root, raw_path)
-
-
 def _sanitize_claim_id(raw_id: str, fallback_seed: str) -> str:
     """Ensure a proposed claim ID is filename-safe for `MarkdownClaimStore`."""
     try:
@@ -509,7 +505,7 @@ def _build_existing_claims_digest(
 ) -> list[dict[str, Any]]:
     digest: list[dict[str, Any]] = []
     for node in nodes:
-        protected, _ = _is_claim_protected(node, state)
+        protected, _ = is_claim_protected(node, state.curator_last_semantic_sha256)
         digest.append(
             {
                 "id": node.id,
@@ -626,7 +622,7 @@ def run_stage_a(
         for art in node.artifacts:
             if not art.file or not art.file.lower().endswith(".py"):
                 continue
-            valid_rel = _validate_workspace_file(root, art.file)
+            valid_rel = resolve_workspace_file(root, art.file)
             if valid_rel is None:
                 continue
             live_hash = compute_python_logic_hash(root / valid_rel)
@@ -1103,11 +1099,6 @@ def extract_curation_delta(
 # ---------------------------------------------------------------------------
 
 
-def _is_claim_protected(existing: ClaimNode, state: CuratorState) -> tuple[bool, str]:
-    """Enforce the Sacred Human-Edit & Trust Boundary before mutating an existing claim."""
-    return is_claim_protected(existing, state.curator_last_semantic_sha256)
-
-
 def _validate_artifacts_for_claim(
     project_root: Path,
     claim_id: str,
@@ -1128,7 +1119,7 @@ def _validate_artifacts_for_claim(
         new_run_id = art.run_id
 
         if new_file is not None:
-            checked_rel = _validate_workspace_file(project_root, new_file)
+            checked_rel = resolve_workspace_file(project_root, new_file)
             if checked_rel is None:
                 warnings.append(
                     f"Stripped ungrounded artifact file '{new_file}' from claim '{claim_id}'"
@@ -1360,7 +1351,7 @@ def _apply_update_to_existing(
     merged_cluster = existing.cluster if existing.cluster is not None else proposal.cluster
     merged_conv = conventions_sha256 or existing.conventions_sha256
 
-    protected, reason = _is_claim_protected(existing, state)
+    protected, reason = is_claim_protected(existing, state.curator_last_semantic_sha256)
     if protected:
         merged_statement, append_stmt = _merge_protected_statement(existing.statement, proposal)
         fields: dict[str, Any] = {}

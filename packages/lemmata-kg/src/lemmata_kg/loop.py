@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hmac
 import json
 import os
 import re
@@ -16,13 +15,13 @@ from pathlib import Path
 from typing import Literal
 
 from lemmata_core.agent_runner import (
-    AgentInvocationResult,
     AgentRunner,
     build_agent_command,
     parse_agent_stream_json,
     run_agent_subprocess,
 )
 from lemmata_core.models import (
+    ANALYTICAL_GROUNDED_VERIFIED_KINDS,
     ClaimKind,
     ClaimNode,
     ClaimPriority,
@@ -31,7 +30,7 @@ from lemmata_core.models import (
     EpistemicStatus,
     LoopConfig,
     ResearchFrontier,
-    VerificationReceipt,
+    load_workspace_receipts,
 )
 from lemmata_core.write_guard import is_scientific_binary
 from pydantic import BaseModel, Field, ValidationError
@@ -47,15 +46,6 @@ from lemmata_kg.synthesizer import (
 
 ApprovalCallback = Callable[[str, str, ContextPacket], bool]
 
-_ANALYTICAL_KINDS = frozenset(
-    {
-        ClaimKind.ASSUMPTION,
-        ClaimKind.LEMMA,
-        ClaimKind.DERIVATION,
-        ClaimKind.NEGATIVE_RESULT,
-        ClaimKind.REGIME,
-    }
-)
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 
@@ -87,50 +77,14 @@ def _count_active_cluster_jobs(root: Path) -> int:
     )
 
 
-def _receipt_is_passing_and_non_vacuous(receipt: VerificationReceipt) -> bool:
-    if not receipt.passed or not receipt.receipt_sha256 or not receipt.results:
-        return False
-    if not hmac.compare_digest(receipt.receipt_sha256, receipt.compute_digest()):
-        return False
-    if not all(r.passed for r in receipt.results):
-        return False
-    for r in receipt.results:
-        if r.name == "contract_integrity":
-            continue
-        if r.name == "no_nan_inf" and "All 0 numeric" in r.message:
-            continue
-        if r.name == "conventions_match" and "All 0 ASSERT_CONVENTION" in r.message:
-            continue
-        return True
-    return False
-
-
-def _load_valid_passing_receipts(root: Path) -> list[VerificationReceipt]:
-    receipts_dir = root / ".research" / "receipts"
-    if not receipts_dir.is_dir():
-        return []
-    passing: list[VerificationReceipt] = []
-    for path in sorted(receipts_dir.rglob("*.json")):
-        if not path.is_file():
-            continue
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            rcpt = VerificationReceipt.model_validate(raw)
-        except (OSError, json.JSONDecodeError, ValidationError):
-            continue
-        if _receipt_is_passing_and_non_vacuous(rcpt):
-            passing.append(rcpt)
-    return passing
-
-
 def _claim_passes_artifact_and_receipt_gate(root: Path, node: ClaimNode) -> tuple[bool, str]:
     existing_artifacts = [
         a
         for a in node.artifacts
         if (a.file and (root / a.file).exists()) or a.run_id or a.arxiv_id or a.zotero_key or a.sha256
     ]
-    passing_receipts = _load_valid_passing_receipts(root)
-    if node.kind in _ANALYTICAL_KINDS:
+    passing_receipts = [r for r in load_workspace_receipts(root) if r.has_non_vacuous_pass()]
+    if node.kind in ANALYTICAL_GROUNDED_VERIFIED_KINDS:
         if existing_artifacts or passing_receipts:
             return True, "Grounded analytical claim artifacts found."
         return False, f"Analytical {node.kind.value} '{node.id}' has no grounded workspace artifact."
@@ -280,7 +234,7 @@ def run_independent_verifier(
             missing_checks=[gate_reason],
         )
 
-    receipts = _load_valid_passing_receipts(root)
+    receipts = [r for r in load_workspace_receipts(root) if r.has_non_vacuous_pass()]
     receipt_summaries = [
         {
             "receipt_id": r.receipt_id,
@@ -334,7 +288,7 @@ def run_independent_verifier(
     )
     env = dict(os.environ)
     env["LEMMATA_PROJECT_ROOT"] = str(root)
-    invoke = verifier_runner or _default_runner
+    invoke = verifier_runner or run_agent_subprocess
     res = invoke(argv, root, env, min(180, config.cycle_timeout_seconds))
     if res.exit_code != 0 and not res.stdout.strip():
         return VerifierResult(
@@ -430,15 +384,6 @@ def isolated_worktree(
             wt_parent.rmdir()
 
 
-def _default_runner(
-    argv: list[str],
-    cwd: Path,
-    env: dict[str, str],
-    timeout_s: int,
-) -> AgentInvocationResult:
-    return run_agent_subprocess(argv, cwd, env, timeout_s=timeout_s)
-
-
 def run_single_cycle(
     workspace_root: Path | str,
     config: LoopConfig,
@@ -476,7 +421,8 @@ def run_single_cycle(
 
     packet = build_context_packet(root, target_id=target_id, lens_id=config.target_lens, engine=eng)
     pre_node = eng.get_node(target_id)
-    assert pre_node is not None
+    if pre_node is None:
+        raise KeyError(f"Target claim '{target_id}' disappeared before cycle execution.")
     pre_status = pre_node.status
     pre_sha = pre_node.semantic_sha256()
 
@@ -493,7 +439,6 @@ def run_single_cycle(
             wall_seconds=round(time.perf_counter() - t0, 3),
         )
 
-    # Supervised mode checkpoint before touching core, user_locked, or protected claims
     curator_state, _ = load_curator_state(root / DEFAULT_STATE_REL)
     protected, protect_reason = is_claim_protected(
         pre_node, curator_state.curator_last_semantic_sha256
@@ -544,7 +489,7 @@ def run_single_cycle(
     sys_ctx = load_workbench_system_context() if system_context is None else system_context
     env = dict(os.environ)
     env["LEMMATA_PROJECT_ROOT"] = str(root)
-    invoke_worker = runner or _default_runner
+    invoke_worker = runner or run_agent_subprocess
 
     existing_proposals_before = (
         {p.name for p in eng.proposals_dir.glob("*.json")} if eng.proposals_dir.is_dir() else set()
@@ -595,7 +540,7 @@ def run_single_cycle(
         commit_action = "knowledge_pr"
         try:
             prop_data = json.loads((eng.proposals_dir / new_proposals[-1]).read_text(encoding="utf-8"))
-            if "Concurrency notice" in str(prop_data.get("rationale", "")) or "changed since snapshot" in str(prop_data.get("rationale", "")):
+            if bool(prop_data.get("concurrency_conflict")):
                 commit_action = "conflict_deferred"
         except (OSError, json.JSONDecodeError):
             pass
@@ -605,7 +550,6 @@ def run_single_cycle(
     verdict: Literal["verified", "proposed", "refuted", "needs_revision", "brief_only"] = "brief_only"
     missing_checks: list[str] = []
 
-    # Stripped-context independent verification gate for verification cycles or verified promotion
     needs_verifier = (
         post_node is not None
         and (
@@ -623,7 +567,6 @@ def run_single_cycle(
         verdict = v_res.verdict
         missing_checks = list(v_res.missing_checks)
         if post_node.status == EpistemicStatus.VERIFIED and v_res.verdict != "verified":
-            # Block unauthorized autonomous certification: revert status back to proposed
             note = f"\n\nIndependent verification pending: {v_res.rationale}"
             downgraded = post_node.model_copy(
                 update={

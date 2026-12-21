@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 from datetime import UTC, datetime
 from enum import StrEnum
+from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from lemmata_core.runs import HealthStatus
 
@@ -63,6 +65,52 @@ class VerificationReceipt(BaseModel):
         payload = json.dumps(data, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
+    def is_integrity_valid(self) -> bool:
+        return bool(self.receipt_sha256) and hmac.compare_digest(
+            self.receipt_sha256, self.compute_digest()
+        )
+
+    def has_non_vacuous_pass(self) -> bool:
+        """Return True iff the receipt passed with valid integrity and at least one real check."""
+        if not self.passed or not self.is_integrity_valid() or not self.results:
+            return False
+        if not all(r.passed for r in self.results):
+            return False
+        for r in self.results:
+            if r.name == "contract_integrity":
+                continue
+            if r.name == "no_nan_inf" and "All 0 numeric" in r.message:
+                continue
+            if r.name == "conventions_match" and "All 0 ASSERT_CONVENTION" in r.message:
+                continue
+            return True
+        return False
+
+
+def load_workspace_receipts(workspace_root: Path | str) -> list[VerificationReceipt]:
+    """Load all tamper-verified `VerificationReceipt` files under `.research/receipts/`."""
+    root = Path(workspace_root).expanduser().resolve()
+    receipts: list[VerificationReceipt] = []
+    receipts_dir = root / ".research" / "receipts"
+    if not receipts_dir.is_dir():
+        return receipts
+    for path in sorted(receipts_dir.rglob("*.json")):
+        if not path.is_file():
+            continue
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(raw, dict) or "receipt_id" not in raw or "passed" not in raw:
+            continue
+        try:
+            rcpt = VerificationReceipt.model_validate(raw)
+        except ValidationError:
+            continue
+        if rcpt.is_integrity_valid():
+            receipts.append(rcpt)
+    return receipts
+
 
 class CitationRecord(BaseModel):
     """Grounded citation verified against local Zotero or live arXiv/CrossRef (never LLM memory)."""
@@ -93,6 +141,17 @@ class ClaimKind(StrEnum):
     NEGATIVE_RESULT = "negative_result"
     SOURCE = "source"
     FIGURE = "figure"
+
+
+ANALYTICAL_GROUNDED_VERIFIED_KINDS: frozenset[ClaimKind] = frozenset(
+    {
+        ClaimKind.ASSUMPTION,
+        ClaimKind.LEMMA,
+        ClaimKind.DERIVATION,
+        ClaimKind.NEGATIVE_RESULT,
+        ClaimKind.REGIME,
+    }
+)
 
 
 class EdgeKind(StrEnum):
@@ -227,6 +286,7 @@ class KnowledgePRProposal(BaseModel):
     operations: list[dict[str, Any]] = Field(default_factory=list)
     affected_nodes: list[str] = Field(default_factory=list)
     unified_diff: str = ""
+    concurrency_conflict: bool = False
 
 
 class FrontierItem(BaseModel):

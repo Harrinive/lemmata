@@ -177,6 +177,54 @@ function formatFrontierReason(reason: string): string {
   }
 }
 
+function FrontierQueueSection({
+  label,
+  items,
+  onSelect,
+}: {
+  label: string;
+  items: FrontierItem[];
+  onSelect: (claimId: string) => void;
+}) {
+  if (items.length === 0) return null;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+      <span style={{ ...SUBTLE_META_STYLE, fontSize: 10.5, fontWeight: 600 }}>
+        {label} ({items.length})
+      </span>
+      {items.slice(0, 4).map((item) => (
+        <button
+          key={`${label}-${item.claim_id}`}
+          type="button"
+          onClick={() => onSelect(item.claim_id)}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 6,
+            padding: '3px 6px',
+            borderRadius: 'var(--r-sm, 4px)',
+            border: '1px solid var(--line)',
+            background: 'var(--bg-2)',
+            color: 'var(--fg-1)',
+            font: 'inherit',
+            fontSize: 11,
+            textAlign: 'left',
+            cursor: 'pointer',
+          }}
+        >
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
+            <MathText text={item.title} />
+          </span>
+          <span style={{ ...SUBTLE_META_STYLE, fontSize: 10, flex: 'none' }}>
+            {formatFrontierReason(item.reason)}
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 interface ProposalChangeRow {
   op: string;
   target: string;
@@ -683,7 +731,6 @@ export default function KnowledgePanel() {
         </div>
       </header>
 
-      {/* Compact Research Frontier Strip (Verify obligations + Explore leads + Lens status) */}
       {frontier && (frontier.verify_queue.length > 0 || frontier.explore_queue.length > 0 || frontier.lens_ready) && (
         <section
           aria-label="Research Frontier"
@@ -744,86 +791,24 @@ export default function KnowledgePanel() {
             </div>
             {showFrontier && (
               <div style={{ borderTop: '1px solid var(--line)', paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                {frontier.verify_queue.length > 0 && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                    <span style={{ ...SUBTLE_META_STYLE, fontSize: 10.5, fontWeight: 600 }}>
-                      Verify ({frontier.verify_queue.length})
-                    </span>
-                    {frontier.verify_queue.slice(0, 4).map((item) => (
-                      <button
-                        key={`v-${item.claim_id}`}
-                        type="button"
-                        onClick={() => {
-                          setExpandedId(item.claim_id);
-                          setStatusFilter('all');
-                          setPriorityScope('all');
-                        }}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: 6,
-                          padding: '3px 6px',
-                          borderRadius: 'var(--r-sm, 4px)',
-                          border: '1px solid var(--line)',
-                          background: 'var(--bg-2)',
-                          color: 'var(--fg-1)',
-                          font: 'inherit',
-                          fontSize: 11,
-                          textAlign: 'left',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
-                          <MathText text={item.title} />
-                        </span>
-                        <span style={{ ...SUBTLE_META_STYLE, fontSize: 10, flex: 'none' }}>
-                          {formatFrontierReason(item.reason)}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {frontier.explore_queue.length > 0 && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                    <span style={{ ...SUBTLE_META_STYLE, fontSize: 10.5, fontWeight: 600 }}>
-                      Explore ({frontier.explore_queue.length})
-                    </span>
-                    {frontier.explore_queue.slice(0, 4).map((item) => (
-                      <button
-                        key={`e-${item.claim_id}`}
-                        type="button"
-                        onClick={() => {
-                          setExpandedId(item.claim_id);
-                          setStatusFilter('all');
-                          setPriorityScope('all');
-                        }}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: 6,
-                          padding: '3px 6px',
-                          borderRadius: 'var(--r-sm, 4px)',
-                          border: '1px solid var(--line)',
-                          background: 'var(--bg-2)',
-                          color: 'var(--fg-1)',
-                          font: 'inherit',
-                          fontSize: 11,
-                          textAlign: 'left',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
-                          <MathText text={item.title} />
-                        </span>
-                        <span style={{ ...SUBTLE_META_STYLE, fontSize: 10, flex: 'none' }}>
-                          {formatFrontierReason(item.reason)}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
+                <FrontierQueueSection
+                  label="Verify"
+                  items={frontier.verify_queue}
+                  onSelect={(cid) => {
+                    setExpandedId(cid);
+                    setStatusFilter('all');
+                    setPriorityScope('all');
+                  }}
+                />
+                <FrontierQueueSection
+                  label="Explore"
+                  items={frontier.explore_queue}
+                  onSelect={(cid) => {
+                    setExpandedId(cid);
+                    setStatusFilter('all');
+                    setPriorityScope('all');
+                  }}
+                />
               </div>
             )}
           </Card>
