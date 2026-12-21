@@ -1,0 +1,654 @@
+"""Living knowledge graph feed, DAG layout, proposals, and provenance checks."""
+
+from __future__ import annotations
+
+import re
+import uuid
+from collections import defaultdict, deque
+from pathlib import Path
+from typing import Any
+
+import yaml
+from lemmata_core import (
+    ArtifactRef,
+    ClaimKind,
+    ClaimNode,
+    ClaimPriority,
+    EdgeKind,
+    EpistemicStatus,
+    KnowledgeEdge,
+)
+from lemmata_kg import KnowledgeGraphEngine, parse_claim_markdown
+
+from lemmata_cli.service_base import _ServiceBase
+from lemmata_cli.service_formatting import (
+    _PRIORITY_SORT_ORDER,
+    _STATUS_SORT_ORDER,
+    _UUID_RE,
+    IMAGE_EXTENSIONS,
+    _clean_proposal_text,
+    _first_sentences,
+    _pluralize,
+    _read_json_safe,
+    _summarize_proposal_changes,
+    _vscode_file_uri,
+    format_physics_key,
+    format_regime_value,
+)
+
+
+class _KnowledgeMixin(_ServiceBase):
+    # -----------------------------------------------------------------------
+    # 2. Living Knowledge Graph (Real PyYAML MarkdownClaimStore + DAG Layout)
+    # -----------------------------------------------------------------------
+
+    def _load_kg_nodes_and_edges(self) -> tuple[list[ClaimNode], list[KnowledgeEdge]]:
+        nodes, edges, _ = self._load_kg_with_errors()
+        return nodes, edges
+
+    def _load_kg_with_errors(
+        self,
+    ) -> tuple[list[ClaimNode], list[KnowledgeEdge], list[dict[str, str]]]:
+        claims_dir = self.workspace / "knowledge" / "claims"
+        if not claims_dir.is_dir():
+            return [], [], []
+        nodes: list[ClaimNode] = []
+        edges: list[KnowledgeEdge] = []
+        parse_errors: list[dict[str, str]] = []
+        for md_path in sorted(claims_dir.glob("*.md")):
+            try:
+                text = md_path.read_text(encoding="utf-8")
+                node, node_edges = parse_claim_markdown(text, default_id=md_path.stem)
+                nodes.append(node)
+                edges.extend(node_edges)
+            except (ValueError, yaml.YAMLError, OSError) as exc:
+                parse_errors.append({"file": md_path.name, "error": str(exc)})
+        return nodes, edges, parse_errors
+
+    def _format_artifact_chip(self, art: ArtifactRef) -> dict[str, Any]:
+        if art.file:
+            rel_path = self._normalize_rel_path(art.file) or art.file
+            p = Path(rel_path)
+            is_img = p.suffix.lower() in IMAGE_EXTENSIONS
+            label = p.name + (f":{art.line_start}" if art.line_start else "")
+            return {
+                "kind": "plot" if is_img else "file",
+                "label": label,
+                "path": rel_path,
+                "target": rel_path,
+                "line_start": art.line_start,
+                "full_url": self._api_file_url(rel_path),
+                "vscode_uri": _vscode_file_uri(self.workspace, rel_path, art.line_start),
+                "thumbnail_data_uri": (
+                    self._cached_thumbnail_data_uri(art.file) if is_img else None
+                ),
+            }
+        if art.hdf5_path:
+            file_part, _, dset = art.hdf5_path.partition("#")
+            rel_file = self._normalize_rel_path(file_part) or file_part
+            return {
+                "kind": "hdf5",
+                "label": f"{Path(rel_file).name}#{dset}" if dset else Path(rel_file).name,
+                "path": rel_file,
+                "target": f"{rel_file}#{dset}" if dset else rel_file,
+                "full_url": self._api_file_url(rel_file),
+                "vscode_uri": _vscode_file_uri(self.workspace, rel_file),
+                "thumbnail_data_uri": None,
+            }
+        if art.arxiv_id:
+            return {
+                "kind": "paper",
+                "label": f"arXiv:{art.arxiv_id}",
+                "path": None,
+                "target": f"https://arxiv.org/abs/{art.arxiv_id}",
+                "full_url": None,
+                "vscode_uri": None,
+                "thumbnail_data_uri": None,
+            }
+        if art.zotero_key:
+            return {
+                "kind": "paper",
+                "label": f"Zotero:{art.zotero_key}",
+                "path": None,
+                "target": art.zotero_key,
+                "full_url": None,
+                "vscode_uri": None,
+                "thumbnail_data_uri": None,
+            }
+        if art.run_id:
+            run_label = "Linked run" if _UUID_RE.match(art.run_id) else art.run_id
+            return {
+                "kind": "run",
+                "label": run_label,
+                "path": None,
+                "target": art.run_id,
+                "full_url": None,
+                "vscode_uri": None,
+                "thumbnail_data_uri": None,
+            }
+        return {
+            "kind": "ref",
+            "label": "artifact",
+            "path": None,
+            "target": "",
+            "full_url": None,
+            "vscode_uri": None,
+            "thumbnail_data_uri": None,
+        }
+
+    def _build_figure_previews(self, artifacts: list[ArtifactRef]) -> list[dict[str, Any]]:
+        """Extract deduplicated plot previews (`path`, `data_uri`, `full_url`) from claim artifacts."""
+        previews: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for art in artifacts:
+            if not art.file:
+                continue
+            rel_path = self._normalize_rel_path(art.file)
+            if not rel_path or rel_path in seen:
+                continue
+            if Path(rel_path).suffix.lower() not in IMAGE_EXTENSIONS:
+                continue
+            seen.add(rel_path)
+            previews.append(
+                {
+                    "path": rel_path,
+                    "name": Path(rel_path).name,
+                    "data_uri": self._cached_thumbnail_data_uri(rel_path),
+                    "full_url": self._api_file_url(rel_path),
+                }
+            )
+        return previews
+
+    @staticmethod
+    def _format_regime_chips(
+        regime: dict[str, Any], *, convention_labels: dict[str, str] | None = None
+    ) -> list[str]:
+        chips: list[str] = []
+        for k, v in regime.items():
+            label = format_physics_key(k, convention_labels=convention_labels)
+            if isinstance(v, list) and len(v) == 2:
+                chips.append(f"{label}: {format_regime_value(v[0])}–{format_regime_value(v[1])}")
+            elif isinstance(v, dict) and set(v.keys()) <= {"min", "max"} and v:
+                if "min" in v and "max" in v:
+                    chips.append(
+                        f"{label}: {format_regime_value(v['min'])}–{format_regime_value(v['max'])}"
+                    )
+                elif "min" in v:
+                    chips.append(f"{label} ≥ {format_regime_value(v['min'])}")
+                else:
+                    chips.append(f"{label} ≤ {format_regime_value(v['max'])}")
+            else:
+                chips.append(f"{label} = {format_regime_value(v)}")
+        return chips
+
+    def _compute_dag_positions(
+        self, nodes: list[ClaimNode], edges: list[KnowledgeEdge]
+    ) -> dict[str, tuple[float, float]]:
+        """Compute clean left-to-right topological DAG coordinates preserving user-pinned positions."""
+        node_ids = [n.id for n in nodes]
+        id_set = set(node_ids)
+        indeg: dict[str, int] = {nid: 0 for nid in node_ids}
+        adj: dict[str, list[str]] = {nid: [] for nid in node_ids}
+
+        backward_dep_kinds = {
+            EdgeKind.DEPENDS_ON,
+            EdgeKind.ASSUMES,
+            EdgeKind.DERIVED_FROM,
+            EdgeKind.VALID_IN,
+            EdgeKind.CITES,
+            EdgeKind.SUPERSEDES,
+        }
+        for e in edges:
+            if e.source in id_set and e.target in id_set and e.source != e.target:
+                flow_src, flow_tgt = (e.target, e.source) if e.kind in backward_dep_kinds else (e.source, e.target)
+                adj[flow_src].append(flow_tgt)
+                indeg[flow_tgt] += 1
+
+        # Longest-path layering (cycle-safe)
+        layer: dict[str, int] = {nid: 0 for nid in node_ids}
+        q = deque(sorted(nid for nid, deg in indeg.items() if deg == 0))
+        visited: set[str] = set()
+        while q:
+            u = q.popleft()
+            visited.add(u)
+            for v in adj[u]:
+                layer[v] = max(layer[v], layer[u] + 1)
+                indeg[v] -= 1
+                if indeg[v] == 0:
+                    q.append(v)
+
+        max_layer = max(layer.values(), default=0)
+        for nid in node_ids:
+            if nid not in visited:
+                layer[nid] = max_layer + 1
+
+        columns: dict[int, list[ClaimNode]] = defaultdict(list)
+        for n in nodes:
+            columns[layer[n.id]].append(n)
+
+        positions: dict[str, tuple[float, float]] = {}
+        col_gap = 290.0
+        row_gap = 128.0
+        for col_idx in sorted(columns):
+            col_nodes = sorted(
+                columns[col_idx],
+                key=lambda n: (
+                    n.cluster or "",
+                    _PRIORITY_SORT_ORDER.get(n.priority.value, 1),
+                    n.spine_order if n.spine_order is not None else 10**9,
+                    n.kind.value,
+                    n.title.lower(),
+                ),
+            )
+            for row_idx, n in enumerate(col_nodes):
+                if n.pinned_layout and n.layout_x is not None and n.layout_y is not None:
+                    positions[n.id] = (float(n.layout_x), float(n.layout_y))
+                else:
+                    positions[n.id] = (60.0 + col_idx * col_gap, 56.0 + row_idx * row_gap)
+        return positions
+
+    @staticmethod
+    def _claim_sort_key(node: ClaimNode) -> tuple[int, int, int, str, str]:
+        return (
+            _PRIORITY_SORT_ORDER.get(node.priority.value, 1),
+            node.spine_order if node.spine_order is not None else 10**9,
+            _STATUS_SORT_ORDER.get(node.status.value, 9),
+            node.title.lower(),
+            node.id,
+        )
+
+    @staticmethod
+    def _knowledge_counts(
+        nodes: list[ClaimNode], edges: list[KnowledgeEdge], pending_proposals: int
+    ) -> dict[str, Any]:
+        return {
+            "total": len(nodes),
+            "verified": sum(1 for n in nodes if n.status == EpistemicStatus.VERIFIED),
+            "stale": sum(1 for n in nodes if n.status == EpistemicStatus.STALE),
+            "proposed": sum(1 for n in nodes if n.status == EpistemicStatus.PROPOSED),
+            "refuted": sum(1 for n in nodes if n.status == EpistemicStatus.REFUTED),
+            "superseded": sum(1 for n in nodes if n.status == EpistemicStatus.SUPERSEDED),
+            "quarantined": sum(1 for n in nodes if n.status == EpistemicStatus.QUARANTINED),
+            "priority_counts": {
+                "core": sum(1 for n in nodes if n.priority == ClaimPriority.CORE),
+                "supporting": sum(1 for n in nodes if n.priority == ClaimPriority.SUPPORTING),
+                "exploratory": sum(1 for n in nodes if n.priority == ClaimPriority.EXPLORATORY),
+                "archived": sum(1 for n in nodes if n.priority == ClaimPriority.ARCHIVED),
+            },
+            "edges": len(edges),
+            "pending_proposals": pending_proposals,
+        }
+
+    def get_knowledge_feed(
+        self,
+        *,
+        status_filter: str | None = None,
+        priority_filter: str | None = None,
+        group_by: str = "topic",
+        query: str | None = None,
+    ) -> dict[str, Any]:
+        """Return scannable physics-first Knowledge Feed for the slim 320 px Acpira Knowledge tab."""
+        nodes, edges = self._load_kg_nodes_and_edges()
+        conv_labels = self._load_convention_labels()
+        outgoing_map: dict[str, list[KnowledgeEdge]] = defaultdict(list)
+        incoming_map: dict[str, list[KnowledgeEdge]] = defaultdict(list)
+        for e in edges:
+            outgoing_map[e.source].append(e)
+            incoming_map[e.target].append(e)
+
+        q_lower = (query or "").strip().lower()
+        p_filter = (priority_filter or "").strip().lower()
+        items: list[dict[str, Any]] = []
+        for n in sorted(nodes, key=self._claim_sort_key):
+            if status_filter and status_filter != "all" and n.status.value != status_filter:
+                continue
+            if p_filter and p_filter != "all":
+                if p_filter == "main":
+                    if n.priority not in {ClaimPriority.CORE, ClaimPriority.SUPPORTING}:
+                        continue
+                elif n.priority.value != p_filter:
+                    continue
+            if q_lower:
+                hay = f"{n.title} {n.statement} {' '.join(n.tags)} {n.cluster or ''} {n.priority_rationale}".lower()
+                if q_lower not in hay:
+                    continue
+            chips = [self._format_artifact_chip(a) for a in n.artifacts]
+            figure_previews = self._build_figure_previews(n.artifacts)
+            plot_thumb = (
+                figure_previews[0]["data_uri"]
+                if figure_previews
+                else next((c["thumbnail_data_uri"] for c in chips if c.get("thumbnail_data_uri")), None)
+            )
+            items.append(
+                {
+                    "id": n.id,
+                    "title": n.title,
+                    "kind": n.kind.value,
+                    "status": n.status.value,
+                    "priority": n.priority.value,
+                    "priority_rationale": n.priority_rationale,
+                    "spine_order": n.spine_order,
+                    "is_stale": n.status == EpistemicStatus.STALE,
+                    "is_refuted": n.status == EpistemicStatus.REFUTED,
+                    "cluster": n.cluster,
+                    "topic": n.cluster or (n.tags[0] if n.tags else "General"),
+                    "curated_by": n.curated_by,
+                    "user_locked": n.user_locked,
+                    "file": f"knowledge/claims/{n.id}.md",
+                    "takeaway": _first_sentences(n.statement, max_chars=180),
+                    "statement": n.statement,
+                    "regime_chips": self._format_regime_chips(n.regime, convention_labels=conv_labels),
+                    "artifacts": chips,
+                    "figure_previews": figure_previews,
+                    "plot_thumbnail": plot_thumb,
+                    "tags": n.tags,
+                    "incoming_count": len(incoming_map[n.id]),
+                    "outgoing_count": len(outgoing_map[n.id]),
+                    "updated_at": n.updated_at,
+                }
+            )
+
+        def _item_sort_key(item: dict[str, Any]) -> tuple[int, int, int, str, str]:
+            spine = item.get("spine_order")
+            return (
+                _PRIORITY_SORT_ORDER.get(str(item.get("priority") or "supporting"), 1),
+                int(spine) if isinstance(spine, int) else 10**9,
+                _STATUS_SORT_ORDER.get(str(item.get("status") or "proposed"), 9),
+                str(item.get("title") or "").lower(),
+                str(item.get("id") or ""),
+            )
+
+        items.sort(key=_item_sort_key)
+        groups_dict: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for item in items:
+            gkey = item["status"].capitalize() if group_by == "status" else str(item["topic"])
+            groups_dict[gkey].append(item)
+
+        def _group_sort_key(kv: tuple[str, list[dict[str, Any]]]) -> tuple[int, int, int, int, str]:
+            gname, gitems = kv
+            if group_by == "status":
+                return (0, 0, 0, _STATUS_SORT_ORDER.get(gname.lower(), 10), gname.lower())
+            core_spines = [
+                int(x["spine_order"])
+                for x in gitems
+                if x.get("priority") == "core" and isinstance(x.get("spine_order"), int)
+            ]
+            has_core = any(x.get("priority") == "core" for x in gitems)
+            min_spine = min(core_spines) if core_spines else 10**9
+            spine_tier = 0 if core_spines else (1 if has_core else 2)
+            return (
+                spine_tier,
+                min_spine,
+                0 if any(x["is_stale"] for x in gitems) else 1,
+                _STATUS_SORT_ORDER.get(gname.lower(), 10),
+                gname.lower(),
+            )
+
+        groups: list[dict[str, Any]] = []
+        for gname, gitems in sorted(groups_dict.items(), key=_group_sort_key):
+            gitems.sort(key=_item_sort_key)
+            groups.append({"label": gname, "count": len(gitems), "items": gitems})
+
+        counts = self._knowledge_counts(nodes, edges, len(self.list_knowledge_proposals()))
+        return {
+            "groups": groups,
+            "items": items,
+            "counts": counts,
+            "group_by": group_by,
+        }
+
+    def get_knowledge_graph(
+        self,
+        *,
+        focus_id: str | None = None,
+        depth: int = 2,
+    ) -> dict[str, Any]:
+        """Return full interactive DAG nodes, typed edges, figure previews, curator fields, counts, and proposals."""
+        nodes, edges = self._load_kg_nodes_and_edges()
+        conv_labels = self._load_convention_labels()
+        positions = self._compute_dag_positions(nodes, edges)
+
+        visible_ids: set[str] | None = None
+        if focus_id:
+            adj_undirected: dict[str, set[str]] = defaultdict(set)
+            for e in edges:
+                adj_undirected[e.source].add(e.target)
+                adj_undirected[e.target].add(e.source)
+            visible_ids = {focus_id}
+            frontier = deque([(focus_id, 0)])
+            while frontier:
+                cur, d = frontier.popleft()
+                if d >= depth:
+                    continue
+                for nxt in adj_undirected.get(cur, ()):
+                    if nxt not in visible_ids:
+                        visible_ids.add(nxt)
+                        frontier.append((nxt, d + 1))
+
+        filtered_nodes = sorted(
+            (n for n in nodes if visible_ids is None or n.id in visible_ids),
+            key=self._claim_sort_key,
+        )
+        filtered_id_set = {n.id for n in filtered_nodes}
+        filtered_edges = [e for e in edges if e.source in filtered_id_set and e.target in filtered_id_set]
+
+        graph_nodes: list[dict[str, Any]] = []
+        for n in filtered_nodes:
+            x, y = positions.get(n.id, (60.0, 60.0))
+            chips = [self._format_artifact_chip(a) for a in n.artifacts]
+            figure_previews = self._build_figure_previews(n.artifacts)
+            plot_thumb = (
+                figure_previews[0]["data_uri"]
+                if figure_previews
+                else next((c["thumbnail_data_uri"] for c in chips if c.get("thumbnail_data_uri")), None)
+            )
+            graph_nodes.append(
+                {
+                    "id": n.id,
+                    "title": n.title,
+                    "kind": n.kind.value,
+                    "status": n.status.value,
+                    "priority": n.priority.value,
+                    "priority_rationale": n.priority_rationale,
+                    "spine_order": n.spine_order,
+                    "cluster": n.cluster,
+                    "topic": n.cluster or (n.tags[0] if n.tags else "General"),
+                    "curated_by": n.curated_by,
+                    "user_locked": n.user_locked,
+                    "pinned_layout": n.pinned_layout,
+                    "file": f"knowledge/claims/{n.id}.md",
+                    "takeaway": _first_sentences(n.statement, max_chars=180),
+                    "statement": n.statement,
+                    "regime": n.regime,
+                    "regime_labels": {
+                        k: format_physics_key(k, convention_labels=conv_labels)
+                        for k in n.regime
+                    },
+                    "regime_chips": self._format_regime_chips(n.regime, convention_labels=conv_labels),
+                    "artifacts": chips,
+                    "figure_previews": figure_previews,
+                    "plot_thumbnail": plot_thumb,
+                    "tags": n.tags,
+                    "x": round(x, 1),
+                    "y": round(y, 1),
+                    "updated_at": n.updated_at,
+                }
+            )
+
+        graph_edges = [
+            {
+                "id": f"{e.source}->{e.target}:{e.kind.value}",
+                "source": e.source,
+                "target": e.target,
+                "kind": e.kind.value,
+                "valence": e.valence,
+                "note": e.note,
+            }
+            for e in filtered_edges
+        ]
+
+        proposals = self.list_knowledge_proposals()
+        counts = self._knowledge_counts(nodes, edges, len(proposals))
+        return {
+            "nodes": graph_nodes,
+            "edges": graph_edges,
+            "total_nodes": len(nodes),
+            "total_edges": len(edges),
+            "counts": counts,
+            "focus_id": focus_id,
+            "depth": depth,
+            "proposals": proposals,
+        }
+
+    def list_knowledge_proposals(self) -> list[dict[str, Any]]:
+        prop_dir = self.workspace / ".research" / "proposals"
+        if not prop_dir.is_dir():
+            return []
+        nodes, _ = self._load_kg_nodes_and_edges()
+        title_by_id = {n.id: n.title for n in nodes}
+        conv_labels = self._load_convention_labels()
+        proposals: list[dict[str, Any]] = []
+        for p in sorted(prop_dir.glob("*.json")):
+            data = _read_json_safe(p, None)
+            if isinstance(data, dict):
+                enriched = dict(data)
+                affected_ids = [str(cid) for cid in (enriched.get("affected_nodes") or [])]
+                change_summaries = _summarize_proposal_changes(enriched, title_by_id, conv_labels)
+                affected_titles = [title_by_id.get(cid, cid.replace("_", " ")) for cid in affected_ids]
+                unique_targets = list(dict.fromkeys(c["target"] for c in change_summaries if c.get("target")))
+                enriched["affected_titles"] = affected_titles or unique_targets
+                enriched["affected_count"] = len(affected_ids) if affected_ids else len(unique_targets)
+                enriched["clean_rationale"] = _clean_proposal_text(
+                    str(enriched.get("rationale") or ""), title_by_id, conv_labels
+                )
+                enriched["change_summaries"] = change_summaries
+                proposals.append(enriched)
+        return proposals
+
+    def capture_claim(
+        self,
+        *,
+        title: str,
+        statement: str,
+        kind: str = "claim",
+        status: str = "proposed",
+        priority: str = "supporting",
+        priority_rationale: str = "",
+        spine_order: int | None = None,
+        regime: dict[str, Any] | None = None,
+        artifacts: list[dict[str, Any]] | None = None,
+        edges: list[dict[str, Any]] | None = None,
+        tags: list[str] | None = None,
+        cluster: str | None = None,
+        claim_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Create or update a grounded Markdown claim using real `KnowledgeGraphEngine`."""
+        try:
+            parsed_kind = ClaimKind(kind)
+        except ValueError as exc:
+            valid = ", ".join(k.value for k in ClaimKind)
+            raise ValueError(f"Invalid claim kind {kind!r}; expected one of: {valid}") from exc
+        try:
+            parsed_status = EpistemicStatus(status)
+        except ValueError as exc:
+            valid = ", ".join(s.value for s in EpistemicStatus)
+            raise ValueError(f"Invalid claim status {status!r}; expected one of: {valid}") from exc
+        try:
+            parsed_priority = ClaimPriority(priority)
+        except ValueError as exc:
+            valid = ", ".join(p.value for p in ClaimPriority)
+            raise ValueError(f"Invalid claim priority {priority!r}; expected one of: {valid}") from exc
+
+        parsed_edges: list[tuple[str, EdgeKind, float, str]] = []
+        for raw_edge in edges or []:
+            target = str(raw_edge.get("target") or "").strip()
+            ekind_str = str(raw_edge.get("kind") or "depends_on").strip()
+            if not target:
+                continue
+            try:
+                ekind = EdgeKind(ekind_str)
+            except ValueError as exc:
+                valid = ", ".join(e.value for e in EdgeKind)
+                raise ValueError(
+                    f"Invalid edge kind {ekind_str!r}; expected one of: {valid}"
+                ) from exc
+            parsed_edges.append(
+                (target, ekind, float(raw_edge.get("valence", 1.0)), str(raw_edge.get("note", "")))
+            )
+
+        eng = KnowledgeGraphEngine(self.workspace)
+        cid = claim_id or f"C-{uuid.uuid4().hex[:8].upper()}"
+        art_objs = [ArtifactRef.model_validate(a) for a in (artifacts or [])]
+        node = ClaimNode(
+            id=cid,
+            kind=parsed_kind,
+            title=title.strip(),
+            statement=statement.strip(),
+            status=parsed_status,
+            priority=parsed_priority,
+            priority_rationale=priority_rationale.strip(),
+            spine_order=spine_order,
+            regime=regime or {},
+            artifacts=art_objs,
+            tags=tags or [],
+            cluster=cluster,
+        )
+        eng.upsert_node(node, actor="lemmata")
+        created_edges: list[dict[str, Any]] = []
+        for target, ekind, valence, note in parsed_edges:
+            edge = KnowledgeEdge(
+                source=cid,
+                target=target,
+                kind=ekind,
+                valence=valence,
+                note=note,
+            )
+            eng.add_edge(edge, actor="lemmata")
+            created_edges.append(edge.model_dump(mode="json"))
+        return {
+            "id": cid,
+            "title": node.title,
+            "status": node.status.value,
+            "priority": node.priority.value,
+            "priority_rationale": node.priority_rationale,
+            "spine_order": node.spine_order,
+            "file": f"knowledge/claims/{cid}.md",
+            "edges": created_edges,
+        }
+
+    def check_message_provenance(self, text: str) -> dict[str, Any]:
+        """Check claims & numerical quantities mentioned in an assistant reply."""
+        nodes, _ = self._load_kg_nodes_and_edges()
+        nodes_by_id = {n.id: n for n in nodes}
+        mentioned_ids = sorted(
+            {m for m in re.findall(r"\b([A-Za-z][A-Za-z0-9_-]{1,24})\b", text) if m in nodes_by_id}
+        )
+        ungrounded_nums = re.findall(
+            r"(?<!\\ckvalue\{)\b\d+\.\d+\s*(?:THz|GHz|MHz|kHz|Hz|TeV|GeV|MeV|keV|meV|ueV|eV|fs|ps|ns|us|ms|s|mK|K|mT|T|Pa|J|W|mV|V|mA|A|dBm|dB|rad|deg)\b",
+            text,
+        )
+
+        lines: list[str] = []
+        if mentioned_ids:
+            lines.append("**Linked claims:**")
+            for cid in mentioned_ids:
+                n = nodes_by_id[cid]
+                lines.append(f"- **{n.title}** ({n.status.value})")
+        if ungrounded_nums:
+            lines.append("")
+            lines.append(
+                f"**Numeric check:** Found {_pluralize(len(ungrounded_nums), 'numerical value')} "
+                f"({', '.join(ungrounded_nums[:4])}). Verify against the latest study sweep before citing in a manuscript."
+            )
+        if not lines:
+            lines.append("No stale claims or ungrounded physics figures flagged in this reply.")
+
+        return {
+            "note": {
+                "title": "Provenance",
+                "markdown": "\n".join(lines),
+            },
+            "mentioned_claims": mentioned_ids,
+            "numeric_values": ungrounded_nums[:10],
+        }
+
