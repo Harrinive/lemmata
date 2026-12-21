@@ -84,6 +84,14 @@
         "entry": "ui/knowledge_panel.tsx"
       },
       {
+        "id": "map-launcher",
+        "slot": "statusbar",
+        "title": "Knowledge Map",
+        "entry": "ui/map_launcher.tsx",
+        "width": 64,
+        "height": 26
+      },
+      {
         "id": "check-provenance",
         "slot": "message.actions",
         "title": "Check Provenance",
