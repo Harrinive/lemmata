@@ -58,6 +58,7 @@ def test_physics_key_formatter_does_not_corrupt_general_half_or_zero_keys() -> N
 @pytest.mark.unit
 def test_clean_home_doctor_has_no_personal_ssh_warnings_or_red_zotero(tmp_path: Path) -> None:
     checks = run_doctor(
+        role="laptop",
         acpira_home=tmp_path / ".acpira",
         ssh_config_path=tmp_path / "nonexistent_ssh_config",
         zotero_db_path=tmp_path / "nonexistent_zotero.sqlite",

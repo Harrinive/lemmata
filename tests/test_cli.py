@@ -254,6 +254,7 @@ def test_lemmata_doctor_offline_checks(tmp_path: Path) -> None:
 
     checks = run_doctor(
         project_dir=project_dir,
+        role="laptop",
         acpira_home=acpira_home,
         ssh_config_path=ssh_cfg,
         zotero_db_path=zot_db,
