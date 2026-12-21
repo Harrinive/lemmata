@@ -216,6 +216,23 @@ def _downstream_targets_for_edge(
     return None
 
 
+def is_claim_protected(
+    existing: ClaimNode,
+    curator_watermarks: Mapping[str, str] | None = None,
+) -> tuple[bool, str]:
+    """Return `(protected, reason)` enforcing the verified and human-edit trust boundary."""
+    if existing.status == EpistemicStatus.VERIFIED:
+        return True, "claim is verified"
+    if existing.user_locked:
+        return True, "claim is user_locked"
+    if existing.curated_by != "curator":
+        return True, f"claim is not curator-owned (curated_by={existing.curated_by!r})"
+    recorded_sha = (curator_watermarks or {}).get(existing.id)
+    if recorded_sha is None or existing.semantic_sha256() != recorded_sha:
+        return True, "human edit detected (semantic_sha256 drifted from curator watermark)"
+    return False, ""
+
+
 class KnowledgeGraphEngine:
     """Living Logical Knowledge Graph engine implementing `KnowledgeGraphAdapter`."""
 
@@ -1603,3 +1620,15 @@ class KnowledgeGraphEngine:
     def verify_event_log(self) -> ChainVerificationResult:
         """Verify the SHA-256 hash chain of `knowledge/events.jsonl`."""
         return self.store.verify_chain()
+
+    def latest_event_seq(self) -> int:
+        """Return the latest monotonic event sequence number from `knowledge/events.jsonl`."""
+        return self.store.latest_event_seq()
+
+    @staticmethod
+    def is_claim_protected(
+        existing: ClaimNode,
+        curator_watermarks: Mapping[str, str] | None = None,
+    ) -> tuple[bool, str]:
+        """Return `(protected, reason)` for an existing claim node."""
+        return is_claim_protected(existing, curator_watermarks)

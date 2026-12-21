@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fnmatch
+import importlib.util
 import json
 import re
 import shlex
@@ -24,6 +25,35 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+
+
+def _load_core_write_guard() -> Any | None:
+    """Load pure-stdlib `lemmata_core/write_guard.py` without executing `lemmata_core/__init__.py`."""
+    candidates: list[Path] = [
+        Path(__file__).resolve().parent.parent
+        / "packages"
+        / "lemmata-core"
+        / "src"
+        / "lemmata_core"
+        / "write_guard.py",
+    ]
+    with contextlib.suppress(Exception):
+        spec = importlib.util.find_spec("lemmata_core")
+        if spec and spec.submodule_search_locations:
+            for loc in spec.submodule_search_locations:
+                candidates.append(Path(loc) / "write_guard.py")
+    for cand in candidates:
+        if cand.is_file():
+            mod_spec = importlib.util.spec_from_file_location("_lemmata_write_guard", cand)
+            if mod_spec and mod_spec.loader:
+                mod = importlib.util.module_from_spec(mod_spec)
+                sys.modules[mod_spec.name] = mod
+                mod_spec.loader.exec_module(mod)
+                return mod
+    return None
+
+
+_CORE_WRITE_GUARD = _load_core_write_guard()
 
 BINARY_GLOBS: tuple[str, ...] = (
     "*.h5",
@@ -321,6 +351,12 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+
+    if isinstance(payload, dict) and _CORE_WRITE_GUARD is not None:
+        decision = _CORE_WRITE_GUARD.check_readonly_contracts(payload, workspace_root=cwd)
+        if not decision.allowed:
+            print(f"[lemmata-guard] {decision.reason}", file=sys.stderr)
+            return 2
 
     commands_to_check: list[str] = []
     if args.command:

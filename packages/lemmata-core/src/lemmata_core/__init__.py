@@ -1,10 +1,27 @@
 """Shared schemas and swappable adapter protocols for lemmata."""
 
+from lemmata_core.agent_runner import (
+    AgentBackend,
+    AgentInvocationResult,
+    AgentRunner,
+    build_agent_command,
+    build_structured_json_command,
+    parse_agent_stream_json,
+    run_agent_subprocess,
+)
 from lemmata_core.backtracks import (
     BacktrackEntry,
     append_backtrack,
     find_matching_backtracks,
     load_backtracks,
+)
+from lemmata_core.codehash import (
+    CodeVersion,
+    classify_code_change,
+    compute_python_logic_hash,
+    hash_python_file,
+    hash_python_files,
+    hash_python_source,
 )
 from lemmata_core.config import (
     AdapterSelection,
@@ -54,6 +71,7 @@ from lemmata_core.models import (
     VerificationContract,
     VerificationReceipt,
 )
+from lemmata_core.paths import resolve_workspace_file
 from lemmata_core.protocols import (
     CleanupOracleAdapter,
     Hdf5SliceAdapter,
@@ -77,9 +95,18 @@ from lemmata_core.runs import (
     SweepAxisSummary,
     ToleranceCheck,
 )
+from lemmata_core.write_guard import (
+    WriteGuardDecision,
+    evaluate_write_request,
+    is_readonly_contract_path,
+    is_scientific_binary,
+)
 
 __all__ = [
     "AdapterSelection",
+    "AgentBackend",
+    "AgentInvocationResult",
+    "AgentRunner",
     "ArtifactManifest",
     "ArtifactRef",
     "BacktrackEntry",
@@ -92,6 +119,7 @@ __all__ = [
     "CleanupPlan",
     "ClusterJobSpec",
     "ClusterJobStatus",
+    "CodeVersion",
     "ConventionAssertion",
     "ConventionDrift",
     "ConventionLock",
@@ -134,14 +162,28 @@ __all__ = [
     "VerificationContract",
     "VerificationGateAdapter",
     "VerificationReceipt",
+    "WriteGuardDecision",
     "append_backtrack",
+    "build_agent_command",
+    "build_structured_json_command",
     "check_convention_drift",
+    "classify_code_change",
+    "compute_python_logic_hash",
     "create_mcp_server",
+    "evaluate_write_request",
     "find_matching_backtracks",
+    "hash_python_file",
+    "hash_python_files",
+    "hash_python_source",
+    "is_readonly_contract_path",
+    "is_scientific_binary",
     "load_backtracks",
     "load_conventions",
     "load_lemmata_config",
+    "parse_agent_stream_json",
     "parse_convention_assertions",
+    "resolve_workspace_file",
+    "run_agent_subprocess",
     "save_conventions",
     "save_lemmata_config",
 ]

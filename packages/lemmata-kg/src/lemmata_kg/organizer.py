@@ -36,6 +36,7 @@ from lemmata_core.models import (
     EpistemicStatus,
     KnowledgeEdge,
 )
+from lemmata_core.paths import resolve_workspace_file
 from pydantic import BaseModel, Field
 
 from lemmata_kg.engine import KnowledgeGraphEngine
@@ -1587,23 +1588,7 @@ def _check_core_spine_connectivity(
 
 
 def _resolve_existing_workspace_file(root: Path, raw_path: str) -> str | None:
-    cleaned = raw_path.strip()
-    if not cleaned:
-        return None
-    candidate = Path(cleaned)
-    if not candidate.is_absolute() and ".." in candidate.parts:
-        return None
-    try:
-        resolved = (
-            candidate.resolve()
-            if candidate.is_absolute()
-            else (root / candidate).resolve()
-        )
-    except OSError:
-        return None
-    if not resolved.is_relative_to(root) or not resolved.exists():
-        return None
-    return resolved.relative_to(root).as_posix()
+    return resolve_workspace_file(root, raw_path)
 
 
 def _is_claim_grounded(root: Path, node: ClaimNode) -> bool:

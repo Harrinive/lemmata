@@ -19,6 +19,7 @@ from lemmata_kg.engine import (
     ConeSlice,
     KnowledgeGraphEngine,
     RefutationReport,
+    is_claim_protected,
 )
 from lemmata_kg.markdown_store import (
     GENESIS_HASH,
@@ -110,6 +111,7 @@ __all__ = [
     "ensure_main_paper_lens",
     "extract_curation_delta",
     "extract_dossiers_from_text",
+    "is_claim_protected",
     "load_lenses",
     "load_workbench_system_context",
     "parse_claim_markdown",

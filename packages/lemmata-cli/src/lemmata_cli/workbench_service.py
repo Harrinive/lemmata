@@ -20,7 +20,6 @@ import math
 import mimetypes
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -45,6 +44,7 @@ from lemmata_core import (
     RunCard,
     RunStatus,
     StudyGroup,
+    evaluate_write_request,
     load_backtracks,
     load_conventions,
     load_lemmata_config,
@@ -52,8 +52,6 @@ from lemmata_core import (
 from lemmata_gc import (
     ReachabilityCollector,
     check_worktree_safety,
-    is_scientific_binary,
-    scan_gitignored_binaries,
 )
 from lemmata_hpc import AuthCircuitBreaker, is_auth_or_mfa_error, validate_ssh_target
 from lemmata_kg import KnowledgeGraphEngine, parse_claim_markdown
@@ -69,15 +67,6 @@ THUMBNAIL_MAX_WIDTH = 640
 THUMBNAIL_TARGET_MAX_BYTES = 120 * 1024
 SVG_MAX_INLINE_BYTES = 2 * 1024 * 1024
 IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif"})
-_RECURSIVE_RM_RE = re.compile(
-    r"(?:^|[;&|\n]\s*)(?:(?:sudo|env|command|nice|nohup|xargs)\s+)*(?:(?:\S*/)?rm\s+[^\n]*(?:-[^\s]*[rR]|--recursive)|git\s+worktree\s+remove\b|git\s+clean\s+[^\n]*-[^\s]*[fdxX]|find\b[^\n]*\s-delete\b)",
-    re.IGNORECASE,
-)
-_DIRECT_RM_RE = re.compile(
-    r"(?:^|[;&|\n]\s*)(?:(?:sudo|env|command|nice|nohup|xargs)\s+)*(?:\S*/)?(?:rm|unlink)\b",
-    re.IGNORECASE,
-)
-_GUARD_WRAPPERS = frozenset({"env", "command", "sudo", "nice", "nohup", "xargs"})
 _JOB_ID_RE = re.compile(r"^[0-9]+(?:_[0-9\[\]-]+)?(?:\.[0-9A-Za-z_+-]+)?$")
 _UUID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -2954,45 +2943,6 @@ class WorkbenchService:
     # 5. Silent Guards (Gitignored Scientific Binary Protection & Backtracks)
     # -----------------------------------------------------------------------
 
-    def _extract_destructive_targets(self, command: str) -> tuple[list[Path], bool]:
-        targets: list[Path] = []
-        explicit_count = 0
-        active_cwd = self.workspace
-        for seg in re.split(r"\s*(?:&&|\|\||[;|\n])\s*", command):
-            seg = seg.strip()
-            if not seg:
-                continue
-            try:
-                tokens = shlex.split(seg)
-            except ValueError:
-                tokens = seg.split()
-            while tokens and (
-                Path(tokens[0]).name in _GUARD_WRAPPERS
-                or ("=" in tokens[0] and not tokens[0].startswith("-"))
-            ):
-                if Path(tokens[0]).name in _GUARD_WRAPPERS:
-                    tokens = tokens[1:]
-                    while tokens and tokens[0].startswith("-"):
-                        tokens = tokens[1:]
-                else:
-                    tokens = tokens[1:]
-            if not tokens:
-                continue
-            cmd_name = Path(tokens[0]).name
-            if cmd_name == "cd" and len(tokens) >= 2:
-                cand = Path(tokens[1])
-                active_cwd = cand if cand.is_absolute() else (active_cwd / cand)
-                continue
-            if cmd_name not in {"rm", "unlink", "git", "find"}:
-                continue
-            for tok in tokens[1:]:
-                if tok.startswith("-") or tok in {"worktree", "remove", "clean"}:
-                    continue
-                explicit_count += 1
-                cand = Path(tok)
-                targets.append(cand if cand.is_absolute() else (active_cwd / cand))
-        return targets, explicit_count > 0
-
     def check_permission_guard(
         self,
         *,
@@ -3001,45 +2951,17 @@ class WorkbenchService:
         session_id: str | None = None,
         tool_kind: str = "",
     ) -> dict[str, Any] | None:
-        """Silent permission hook: returns `None` unless blocking destructive deletion of scientific binaries."""
-        _ = session_id  # Accepted for runtime hook signature compatibility
-        t_low = f"{tool_kind} {tool_name}".lower()
-        if any(k in t_low for k in ("delete", "remove", "unlink", "move")):
-            for key in ("file_path", "path"):
-                fp = str(raw_input.get(key) or "").strip()
-                if fp and is_scientific_binary(Path(fp)):
-                    return {
-                        "decision": "deny",
-                        "reason": (
-                            f"Blocked destructive {tool_kind or tool_name} on simulation data file '{fp}'. "
-                            "Use soft-trash cleanup instead."
-                        ),
-                    }
-
-        cmd_str = str(raw_input.get("command") or raw_input.get("cmd") or "")
-        if cmd_str:
-            is_recursive = bool(_RECURSIVE_RM_RE.search(cmd_str))
-            is_direct_rm = bool(_DIRECT_RM_RE.search(cmd_str))
-            if is_recursive or is_direct_rm:
-                targets, has_explicit = self._extract_destructive_targets(cmd_str)
-                scan_targets = targets if has_explicit else ([self.workspace] if is_recursive else [])
-                protected: list[str] = []
-                for target in scan_targets:
-                    if is_scientific_binary(target):
-                        protected.append(str(target))
-                    elif is_recursive and target.is_dir():
-                        protected.extend(scan_gitignored_binaries(target))
-                protected = sorted(set(protected))
-                if protected:
-                    sample = ", ".join(protected[:3])
-                    return {
-                        "decision": "deny",
-                        "reason": (
-                            f"Blocked destructive deletion: {_pluralize(len(protected), 'simulation binary file')} "
-                            f"would be permanently lost ({sample}). Use soft-trash cleanup instead."
-                        ),
-                    }
-
+        """Silent permission hook blocking destructive binary deletes and contract mutations."""
+        _ = session_id
+        payload = {
+            "tool_name": tool_name,
+            "tool_kind": tool_kind,
+            "tool_input": raw_input,
+            "cwd": str(self.workspace),
+        }
+        decision = evaluate_write_request(payload, workspace_root=self.workspace)
+        if not decision.allowed:
+            return {"decision": "deny", "reason": decision.reason}
         return None
 
     def check_prompt_hooks(

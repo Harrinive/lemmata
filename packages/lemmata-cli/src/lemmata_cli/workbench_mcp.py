@@ -42,6 +42,7 @@ from lemmata_core import (
     load_backtracks,
     load_conventions,
     parse_convention_assertions,
+    resolve_workspace_file,
 )
 from lemmata_gc import ReferenceAwareSweeper, is_scientific_binary
 from lemmata_hpc import (
@@ -54,13 +55,13 @@ from lemmata_hpc import (
 from lemmata_kg import (
     KnowledgeGraphEngine,
     analyze_knowledge_graph,
+    is_claim_protected,
     scan_research_corpus,
     validate_claim_id,
 )
 from lemmata_kg.curator import (
     DEFAULT_STATE_REL,
     CuratorState,
-    _is_claim_protected,
     load_curator_state,
 )
 from lemmata_kg.organizer import check_edge_semantics, find_antiparallel_edge_pairs
@@ -420,25 +421,7 @@ def _rel_workspace_path(path: Path, root: Path) -> str:
 
 
 def _validate_workspace_artifact_file(root: Path, raw_path: str) -> str | None:
-    """Return workspace-relative POSIX path iff `raw_path` exists strictly inside `root`."""
-    cleaned = raw_path.strip()
-    if not cleaned:
-        return None
-    root_resolved = root.resolve()
-    candidate = Path(cleaned)
-    if not candidate.is_absolute() and ".." in candidate.parts:
-        return None
-    try:
-        resolved = (
-            candidate.resolve()
-            if candidate.is_absolute()
-            else (root_resolved / candidate).resolve()
-        )
-    except OSError:
-        return None
-    if not resolved.is_relative_to(root_resolved) or not resolved.exists():
-        return None
-    return resolved.relative_to(root_resolved).as_posix()
+    return resolve_workspace_file(root, raw_path)
 
 
 def _validate_claim_artifacts(
@@ -888,7 +871,9 @@ def _record_or_propose_claim(
     existing_pair = eng.store.read_claim(cid)
     if existing_pair is not None:
         existing_node, existing_edges = existing_pair
-        protected, protect_reason = _is_claim_protected(existing_node, curator_state)
+        protected, protect_reason = is_claim_protected(
+            existing_node, curator_state.curator_last_semantic_sha256
+        )
 
         target_status = effective_status
         if (
@@ -1680,7 +1665,12 @@ def build_workbench_mcp_server(
                 src = str(edge_dict.get("source") or edge_dict.get("from") or "").strip()
                 if src and src in batch_claim_ids:
                     existing_src = eng.store.read_claim(src)
-                    if existing_src is not None and _is_claim_protected(existing_src[0], curator_state)[0]:
+                    if (
+                        existing_src is not None
+                        and is_claim_protected(
+                            existing_src[0], curator_state.curator_last_semantic_sha256
+                        )[0]
+                    ):
                         top_edges_by_protected_source.setdefault(src, []).append(edge_dict)
                         continue
                 remaining_top_edges.append(edge_dict)
@@ -1781,7 +1771,9 @@ def build_workbench_mcp_server(
 
                 if edge.source not in created_set and edge.source not in updated_set:
                     src_node = nodes_by_id[edge.source]
-                    is_prot, _ = _is_claim_protected(src_node, curator_state)
+                    is_prot, _ = is_claim_protected(
+                        src_node, curator_state.curator_last_semantic_sha256
+                    )
                     if is_prot:
                         protected_edge_ops.setdefault(edge.source, []).append(
                             {
