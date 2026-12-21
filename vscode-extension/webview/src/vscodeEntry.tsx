@@ -13,6 +13,8 @@ function VscodeWorkbenchRoot() {
   const hostEl = document.getElementById('root');
   const rawTab = hostEl?.getAttribute('data-initial-tab');
   const rawTheme = hostEl?.getAttribute('data-initial-theme');
+  const rawFocus = hostEl?.getAttribute('data-initial-focus')?.trim() || null;
+  const rawStudy = hostEl?.getAttribute('data-initial-study')?.trim() || null;
 
   const initialTab: WorkbenchTab = rawTab === 'compute' || rawTab === 'studies' ? 'compute' : 'knowledge';
   const initialTheme: ThemeMode = rawTheme === 'light' ? 'light' : 'dark';
@@ -23,6 +25,8 @@ function VscodeWorkbenchRoot() {
       transport={transport}
       initialTab={initialTab}
       initialTheme={initialTheme}
+      initialFocusId={rawFocus}
+      initialStudyId={rawStudy}
       standalone={false}
     />
   );

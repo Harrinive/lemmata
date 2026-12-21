@@ -263,6 +263,11 @@ export interface StudyDetail extends StudySummary {
   hdf5_files?: H5FileEntry[];
 }
 
+export interface FocusRequest {
+  readonly id: string;
+  readonly seq: number;
+}
+
 export interface HostNavigateEvent {
   view: WorkbenchTab;
   focusId?: string | null;
