@@ -32,8 +32,5 @@ Homepage = "https://github.com/Harrinive/lemmata"
 Repository = "https://github.com/Harrinive/lemmata"
 Issues = "https://github.com/Harrinive/lemmata/issues"
 
-[project.scripts]
-lemmata-kg-mcp = "lemmata_kg.mcp_server:main"
-
 [tool.hatch.build.targets.wheel]
 packages = ["src/lemmata_kg"]

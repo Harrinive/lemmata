@@ -14,7 +14,6 @@ from lemmata_runs.hdf5 import (
     parse_hdf5_selection,
     summarize_array_slice,
 )
-from lemmata_runs.mcp_server import build_mcp_server
 from lemmata_runs.sillon_guard import (
     InvalidFilterKeyError,
     ZipSlipError,
@@ -50,7 +49,6 @@ __all__ = [
     "SweepIntersectionComparison",
     "ZipSlipError",
     "__version__",
-    "build_mcp_server",
     "canonical_array_sha256",
     "canonical_value_sha256",
     "check_safe_prune_targets",

@@ -36,7 +36,6 @@ Issues = "https://github.com/Harrinive/lemmata/issues"
 
 [project.scripts]
 lemmata-gc = "lemmata_gc.cli:app"
-lemmata-gc-mcp = "lemmata_gc.mcp_server:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/lemmata_gc"]

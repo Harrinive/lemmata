@@ -29,7 +29,6 @@ from lemmata_kg.markdown_store import (
     render_claim_markdown,
     validate_claim_id,
 )
-from lemmata_kg.mcp_server import build_mcp_server
 from lemmata_kg.organizer import (
     CorpusFamily,
     CorpusFamilyCoverage,
@@ -102,7 +101,6 @@ __all__ = [
     "apply_curation_delta",
     "batch_corpus_families",
     "build_agent_command",
-    "build_mcp_server",
     "build_workbench_mcp_config",
     "check_edge_semantics",
     "compute_event_hash",

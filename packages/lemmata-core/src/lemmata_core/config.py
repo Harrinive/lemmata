@@ -48,19 +48,6 @@ class AdapterSelection(BaseModel):
     literature: str = "zotero-arxiv"
 
 
-class SideChatShimFlags(BaseModel):
-    """Feature flags for zero-fork Acpira side-chat shims tracked under hotic/acpira#19.
-
-    Toggle individual shims off as native support lands upstream in hotic/acpira.
-    """
-
-    upstream_issue: str = "hotic/acpira#19"
-    lineage_prompt_hook: bool = False
-    nested_tree_panel: bool = False
-    draft_to_parent: bool = False
-    readonly_permission_guard: bool = False
-
-
 class LayoutPaths(BaseModel):
     """Non-dogmatic project directory defaults configurable per physics repo."""
 
@@ -92,7 +79,6 @@ class LemmataConfig(BaseModel):
     project_name: str = "physics-project"
     domain: str = "general-physics"
     adapters: AdapterSelection = Field(default_factory=AdapterSelection)
-    sidechat_shims: SideChatShimFlags = Field(default_factory=SideChatShimFlags)
     curator: CuratorConfig = Field(default_factory=CuratorConfig)
     paths: LayoutPaths = Field(default_factory=LayoutPaths)
     hosts: dict[str, HostProfile] = Field(default_factory=dict)

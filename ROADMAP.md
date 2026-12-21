@@ -20,7 +20,7 @@
 | Project init and packaging (`lemmata-cli`, root `lemmata`) | Pass | Pass | Pass | Pass | Installable root wheel and subpackage wheels with bundled templates, hooks, and plugins; opt-in `lemmata publish init` |
 | Agent workflows (`AGENTS.md`, `plugins/lemmata`) | Pass | Pass | Pass | Pass | Domain-neutral physics guidance, black-box MCP organizer contract, silent binary guard |
 | Unified Acpira plugin (`plugins/lemmata` `v0.4.0`) | Pass | Pass | Pass | Pass | Two 320 px tabs (`Compute`, `Knowledge`), offline KaTeX MathML, background curator scheduler |
-| Side-chat plugin shims | Retired | Retired | Retired | Retired | Retired in `v0.3.0`; backend library remains in `packages/lemmata-sidechat` while tracking upstream `hotic/acpira#19` |
+| Side-chat plugin shims | Retired | Retired | Retired | Retired | Retired in `v0.3.0` and removed in favor of upstream `hotic/acpira#19` |
 | Knowledge Map and organizer (`lemmata-kg`, `vscode-extension`) | Pass | Pass | Pass | Pass | Macro/Meso/Micro ELK semantic zoom, focus-cone dimming, Side Inspector, corpus survey, 12 structural audits, Stage-2 Cold Referee |
 | Simulation runs and Compute Matrix (`lemmata-runs`, `workbench_service`) | Pass | Pass | Pass | Pass | Cached thumbnails, domain-safe label humanizer, WCAG AA 2D heatmaps, 1D parameter stepper, deduplicated `H5Web` links |
 | Verification, literature, and cleanup (`lemmata-verify`, `lemmata-gc`) | Pass | Pass | Pass | Pass | Convergence checks, opt-in `scqubits` checks, read-only Zotero SQLite + rate-limited arXiv/CrossRef, two-phase reversible trash |

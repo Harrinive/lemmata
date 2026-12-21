@@ -61,7 +61,6 @@ from lemmata_core.runs import (
     RunStatus,
     ToleranceCheck,
 )
-from lemmata_core.sidechat import ContextMode, SideChatTurn
 from lemmata_gc.sweeper import ReferenceAwareSweeper
 from lemmata_hpc.adapter import ClusterAuthError, CommandResult, SrunxHpcAdapter
 from lemmata_hpc.circuit_breaker import AuthCircuitBreaker, CircuitBreakerOpenError
@@ -71,7 +70,6 @@ from lemmata_kg.engine import KnowledgeGraphEngine
 from lemmata_runs.codehash import hash_python_files
 from lemmata_runs.hdf5 import H5GroveClientAdapter, LocalHdf5Adapter, parse_hdf5_selection
 from lemmata_runs.store import LemmataRunStore
-from lemmata_sidechat.tree import SideChatTreeStore, parse_artifact_anchor
 from lemmata_verify.gate import (
     PhysicsVerificationGate,
     format_backtrack_warnings,
@@ -887,67 +885,26 @@ def test_fluxonium_e2e_research_workflow(tmp_path: Path) -> None:
     assert skipped["oversized_raster.png"].startswith("exceeds_max_file_mb:")
 
 
-def test_sidechat_to_kg_and_gc_integration(tmp_path: Path) -> None:
-    """Verify cross-package integration across `lemmata-sidechat`, `lemmata-kg`, and `lemmata-gc`."""
-    repo = tmp_path / "sidechat_kg_gc"
+def test_kg_to_gc_hdf5_protection_integration(tmp_path: Path) -> None:
+    """Verify cross-package protection across `lemmata-kg` and `lemmata-gc`."""
+    repo = tmp_path / "kg_gc"
     repo.mkdir()
     h5_file = repo / "runs" / "floquet_scan.h5"
     h5_file.parent.mkdir(parents=True, exist_ok=True)
     with h5py.File(h5_file, "w") as fh:
         fh.create_dataset("quasienergies", data=np.array([0.0, 4.74335], dtype=np.float64))
 
-    sidechat = SideChatTreeStore(repo)
     kg = KnowledgeGraphEngine(repo)
-
-    system_prompt = "You are a computational physics assistant inspecting fluxonium readout."
-    root = sidechat.create_root(
-        "Floquet readout investigation",
-        initial_turns=[
-            SideChatTurn(turn_index=0, role="user", content="Check Bloch-Siegert shift at Omega=0.25*w01."),
-            SideChatTurn(turn_index=1, role="assistant", content="Comparing RWA vs Floquet quasienergies."),
-        ],
-        tree_id="flux-floquet-tree",
+    kg.upsert_node(
+        ClaimNode(
+            id="C-floquet-dispersive",
+            kind=ClaimKind.CLAIM,
+            title="Floquet quasienergies recover strong-drive dispersive shift",
+            statement="Verified against runs/floquet_scan.h5#/quasienergies.",
+            status=EpistemicStatus.VERIFIED,
+            artifacts=[ArtifactRef(file="runs/floquet_scan.h5", hdf5_path="/quasienergies")],
+        )
     )
-    root_assembled = sidechat.assemble_prompt_prefix(root.id, static_system_prompt=system_prompt)
-
-    anchor = parse_artifact_anchor(
-        "runs/floquet_scan.h5#/quasienergies",
-        excerpt="Floquet quasienergy splitting at strong drive",
-    )
-    branch = sidechat.spawn_branch(
-        root.id,
-        "Verify Floquet quasienergy dataset",
-        parent_turn_index=1,
-        anchor=anchor,
-        context_mode=ContextMode.PREFIX_FORK,
-    )
-    branch_assembled = sidechat.assemble_prompt_prefix(branch.id, static_system_prompt=system_prompt)
-    # KV-cache invariant: child prefix SHA-256 matches parent byte-identically
-    assert branch_assembled["cache_prefix_sha256"] == root_assembled["cache_prefix_sha256"]
-
-    # Host read-only guard blocks mutating tools without altering prefix
-    blocked_decision = sidechat.enforce_tool_access(branch.id, "write_file", is_mutating=True)
-    assert blocked_decision.allowed is False
-
-    # Draft-only distillation must NEVER mutate parent turns
-    draft = sidechat.distill_to_draft(
-        branch.id,
-        ["Floquet quasienergy resolves the 15 MHz Bloch-Siegert shift cleanly."],
-    )
-    assert draft.draft_only is True
-    assert "<sidechat_distill" in draft.quoted_markdown
-    root_after = sidechat.get_node(root.id)
-    assert root_after is not None and len(root_after.turns) == 2
-
-    # Promote takeaway into lemmata-kg -> lemmata-gc must now protect runs/floquet_scan.h5!
-    promoted = sidechat.promote_to_claim(
-        branch.id,
-        kg,
-        "Floquet quasienergies recover strong-drive dispersive shift",
-        ["Verified against runs/floquet_scan.h5#/quasienergies."],
-        claim_id="C-floquet-dispersive",
-    )
-    assert promoted.id == "C-floquet-dispersive"
     assert kg.get_node("C-floquet-dispersive") is not None
 
     sweeper = ReferenceAwareSweeper(repo)

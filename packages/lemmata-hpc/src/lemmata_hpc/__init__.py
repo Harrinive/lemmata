@@ -34,7 +34,6 @@ from lemmata_hpc.manifest import (
     record_pulled_checksums,
     save_artifact_manifest,
 )
-from lemmata_hpc.mcp_server import build_mcp_server
 from lemmata_hpc.safety import (
     SAFE_REMOTE_ENV_VARS,
     ContainerValidationError,
@@ -76,7 +75,6 @@ __all__ = [
     "UnsafePullTargetError",
     "__version__",
     "assert_safe_rsync_argv",
-    "build_mcp_server",
     "build_rsync_pull_command",
     "default_subprocess_runner",
     "ensure_outside_synced_mounts",

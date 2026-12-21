@@ -12,7 +12,6 @@ from lemmata_core.config import (
     HostProfile,
     LayoutPaths,
     LemmataConfig,
-    SideChatShimFlags,
     load_lemmata_config,
     save_lemmata_config,
 )
@@ -78,19 +77,9 @@ from lemmata_core.runs import (
     SweepAxisSummary,
     ToleranceCheck,
 )
-from lemmata_core.sidechat import (
-    ArtifactAnchor,
-    ContextMode,
-    DistillDraft,
-    SideChatAccessMode,
-    SideChatNode,
-    SideChatTreeAdapter,
-    SideChatTurn,
-)
 
 __all__ = [
     "AdapterSelection",
-    "ArtifactAnchor",
     "ArtifactManifest",
     "ArtifactRef",
     "BacktrackEntry",
@@ -103,12 +92,10 @@ __all__ = [
     "CleanupPlan",
     "ClusterJobSpec",
     "ClusterJobStatus",
-    "ContextMode",
     "ConventionAssertion",
     "ConventionDrift",
     "ConventionLock",
     "CuratorConfig",
-    "DistillDraft",
     "EdgeKind",
     "EpistemicStatus",
     "LemmataConfig",
@@ -135,11 +122,6 @@ __all__ = [
     "RepoRole",
     "RunCard",
     "RunStatus",
-    "SideChatAccessMode",
-    "SideChatNode",
-    "SideChatShimFlags",
-    "SideChatTreeAdapter",
-    "SideChatTurn",
     "SimulationStoreAdapter",
     "StalenessReport",
     "StudyGroup",

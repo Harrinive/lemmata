@@ -19,8 +19,7 @@ from lemmata_core.conventions import superconducting_qubit_conventions
 from lemmata_gc import ReferenceAwareSweeper
 from lemmata_hpc import CommandResult, SlurmMcpFallbackAdapter, SrunxHpcAdapter, validate_ssh_target
 from lemmata_kg.synthesizer import build_agent_command
-from lemmata_verify import ZoteroArxivAdapter
-from lemmata_verify.mcp_server import check_conventions
+from lemmata_verify import ZoteroArxivAdapter, check_conventions
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 

@@ -46,12 +46,6 @@ lemmata = "lemmata_cli.main:app"
 lemmata-mcp = "lemmata_cli.workbench_mcp:main"
 lemmata-upstream = "lemmata_upstream.cli:app"
 lemmata-gc = "lemmata_gc.cli:app"
-lemmata-runs-mcp = "lemmata_runs.mcp_server:main"
-lemmata-verify-mcp = "lemmata_verify.mcp_server:main"
-lemmata-gc-mcp = "lemmata_gc.mcp_server:main"
-lemmata-hpc-mcp = "lemmata_hpc.mcp_server:main"
-lemmata-kg-mcp = "lemmata_kg.mcp_server:main"
-lemmata-sidechat-mcp = "lemmata_sidechat.mcp_server:main"
 
 [dependency-groups]
 dev = [
@@ -91,7 +85,6 @@ packages = [
     "packages/lemmata-gc/src/lemmata_gc",
     "packages/lemmata-hpc/src/lemmata_hpc",
     "packages/lemmata-kg/src/lemmata_kg",
-    "packages/lemmata-sidechat/src/lemmata_sidechat",
     "packages/lemmata-cli/src/lemmata_cli",
 ]
 
@@ -107,7 +100,6 @@ members = [
     "packages/lemmata-gc",
     "packages/lemmata-hpc",
     "packages/lemmata-kg",
-    "packages/lemmata-sidechat",
     "packages/lemmata-cli",
 ]
 
@@ -119,7 +111,6 @@ lemmata-verify = { workspace = true }
 lemmata-gc = { workspace = true }
 lemmata-hpc = { workspace = true }
 lemmata-kg = { workspace = true }
-lemmata-sidechat = { workspace = true }
 lemmata-cli = { workspace = true }
 
 [tool.pytest.ini_options]

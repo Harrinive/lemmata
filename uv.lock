@@ -23,7 +23,6 @@ members = [
     "lemmata-hpc",
     "lemmata-kg",
     "lemmata-runs",
-    "lemmata-sidechat",
     "lemmata-upstream",
     "lemmata-verify",
 ]
@@ -770,7 +769,6 @@ dependencies = [
     { name = "lemmata-hpc" },
     { name = "lemmata-kg" },
     { name = "lemmata-runs" },
-    { name = "lemmata-sidechat" },
     { name = "lemmata-upstream" },
     { name = "lemmata-verify" },
     { name = "mcp" },
@@ -788,7 +786,6 @@ requires-dist = [
     { name = "lemmata-hpc", editable = "packages/lemmata-hpc" },
     { name = "lemmata-kg", editable = "packages/lemmata-kg" },
     { name = "lemmata-runs", editable = "packages/lemmata-runs" },
-    { name = "lemmata-sidechat", editable = "packages/lemmata-sidechat" },
     { name = "lemmata-upstream", editable = "packages/lemmata-upstream" },
     { name = "lemmata-verify", editable = "packages/lemmata-verify" },
     { name = "mcp", specifier = ">=1.2.0" },
@@ -899,27 +896,6 @@ requires-dist = [
     { name = "mcp", specifier = ">=1.2.0" },
     { name = "numpy", specifier = ">=2.0.0" },
     { name = "pydantic", specifier = ">=2.9.0" },
-]
-
-[[package]]
-name = "lemmata-sidechat"
-version = "0.4.0"
-source = { editable = "packages/lemmata-sidechat" }
-dependencies = [
-    { name = "lemmata-core" },
-    { name = "lemmata-kg" },
-    { name = "mcp" },
-    { name = "pydantic" },
-    { name = "pyyaml" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "lemmata-core", editable = "packages/lemmata-core" },
-    { name = "lemmata-kg", editable = "packages/lemmata-kg" },
-    { name = "mcp", specifier = ">=1.2.0" },
-    { name = "pydantic", specifier = ">=2.9.0" },
-    { name = "pyyaml", specifier = ">=6.0.2" },
 ]
 
 [[package]]
