@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import stat
@@ -31,7 +30,6 @@ from lemmata_hpc import (
     SrunxHpcAdapter,
     UnsafePullTargetError,
     assert_safe_rsync_argv,
-    build_mcp_server,
     build_rsync_pull_command,
     default_subprocess_runner,
     format_remote_rsync_path,
@@ -476,70 +474,6 @@ def test_slurm_mcp_fallback_adapter_control_master_and_delegation(tmp_path: Path
     assert [name for name, _ in invoked] == ["submit_job", "get_job_status", "cancel_job"]
 
 
-@pytest.mark.unit
-def test_lemmata_hpc_mcp_server_tools(tmp_path: Path) -> None:
-    def _mock_runner(argv: Sequence[str], timeout: int) -> CommandResult:
-        remote = argv[-1]
-        if "sbatch" in remote:
-            begin = remote.split("printf '", 1)[1].split("\\n'", 1)[0]
-            end = remote.split("printf '\\n", 1)[1].split(":%d", 1)[0]
-            return CommandResult(returncode=0, stdout=f"{begin}\nSubmitted batch job 77777\n{end}:0\n")
-        if "squeue" in remote:
-            return CommandResult(returncode=0, stdout="77777|mcp_job|PENDING|short|00:00:05\n")
-        if "scancel" in remote:
-            return CommandResult(returncode=0, stdout="")
-        return CommandResult(returncode=0, stdout="")
-
-    adapter = SrunxHpcAdapter(tmp_path, runner=_mock_runner)
-    server = build_mcp_server(project_root=tmp_path, adapter=adapter)
-
-    tools = asyncio.run(server.list_tools())
-    tool_names = {t.name for t in tools}
-    expected = {
-        "validate_sbatch",
-        "plan_selective_pull",
-        "check_circuit_breaker",
-        "reset_circuit_breaker",
-        "submit_job",
-        "job_status",
-        "cancel_job",
-        "list_cluster_profiles",
-    }
-    assert expected.issubset(tool_names)
-
-    async def _exercise() -> None:
-        await server.call_tool("list_cluster_profiles", {})
-        await server.call_tool(
-            "validate_sbatch",
-            {
-                "script_text": "#!/bin/bash\n#SBATCH --job-name=t\n#SBATCH --time=00:10:00\n#SBATCH --mem=1G\necho ok\n"
-            },
-        )
-        await server.call_tool(
-            "plan_selective_pull",
-            {
-                "remote_dir": "/scratch/user/job",
-                "local_target_dir": str(tmp_path / "out"),
-                "cluster": "quest",
-            },
-        )
-        await server.call_tool(
-            "submit_job",
-            {
-                "name": "mcp_job",
-                "script_path": "/scratch/user/run.sbatch",
-                "work_dir": "/scratch/user",
-                "cluster": "quest",
-            },
-        )
-        await server.call_tool("job_status", {"job_ids": ["77777"], "cluster": "quest"})
-        await server.call_tool("cancel_job", {"job_id": "77777", "cluster": "quest"})
-        await server.call_tool("check_circuit_breaker", {"cluster": "quest"})
-        await server.call_tool("reset_circuit_breaker", {"cluster": "quest"})
-
-    asyncio.run(_exercise())
-
-
 def _extract_bracket_reply(remote_cmd: str, payload: str, rc: int = 0) -> CommandResult:
     begin_marker = remote_cmd.split("printf '", 1)[1].split("\\n'", 1)[0]
     end_marker = remote_cmd.split("printf '\\n", 1)[1].split(":%d", 1)[0]
@@ -778,23 +712,6 @@ def test_submit_preserves_sbatch_directives_and_applies_explicit_overrides(tmp_p
     assert "--job-name=minimal_job" in remote_cmds[-1]
     assert "--mem=4G" in remote_cmds[-1]
     assert "--time=01:00:00" in remote_cmds[-1]
-
-    # 5. MCP `submit_job` omits resource overrides unless caller explicitly supplies them
-    server = build_mcp_server(project_root=tmp_path, adapter=adapter)
-    asyncio.run(
-        server.call_tool(
-            "submit_job",
-            {
-                "name": "lemmata-job",
-                "script_path": str(script),
-                "work_dir": "$SCRATCH/mcp",
-                "cluster": "quest",
-            },
-        )
-    )
-    assert "--mem=" not in remote_cmds[-1]
-    assert "--time=" not in remote_cmds[-1]
-    assert "--nodes=" not in remote_cmds[-1]
 
 
 @pytest.mark.unit

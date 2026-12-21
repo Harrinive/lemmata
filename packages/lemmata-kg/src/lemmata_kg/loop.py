@@ -1,0 +1,711 @@
+"""Unified idempotent research loop (`lemmata-kg`) serving step, supervised, and autonomous modes."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import tempfile
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
+
+from lemmata_core.agent_runner import (
+    AgentRunner,
+    build_agent_command,
+    parse_agent_stream_json,
+    run_agent_subprocess,
+)
+from lemmata_core.models import (
+    ANALYTICAL_GROUNDED_VERIFIED_KINDS,
+    ClaimKind,
+    ClaimNode,
+    ClaimPriority,
+    ContextPacket,
+    CycleOutcome,
+    EpistemicStatus,
+    LoopConfig,
+    ResearchFrontier,
+    load_workspace_receipts,
+)
+from lemmata_core.write_guard import is_scientific_binary
+from pydantic import BaseModel, Field, ValidationError
+
+from lemmata_kg.curator import DEFAULT_STATE_REL, load_curator_state
+from lemmata_kg.engine import KnowledgeGraphEngine, is_claim_protected
+from lemmata_kg.frontier import build_context_packet, compute_research_frontier
+from lemmata_kg.synthesizer import (
+    build_workbench_mcp_config,
+    load_workbench_system_context,
+    resolve_workbench_mcp_spec,
+)
+
+ApprovalCallback = Callable[[str, str, ContextPacket], bool]
+
+_SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
+
+
+class VerifierResult(BaseModel):
+    """Structured decision returned by the stripped-context independent verifier."""
+
+    verdict: Literal["verified", "proposed", "refuted", "needs_revision"] = "needs_revision"
+    rationale: str = ""
+    missing_checks: list[str] = Field(default_factory=list)
+
+
+def _count_active_cluster_jobs(root: Path) -> int:
+    jobs_file = root / ".research" / "cluster_jobs.json"
+    if not jobs_file.is_file():
+        return 0
+    try:
+        raw = json.loads(jobs_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return 0
+    entries = raw if isinstance(raw, list) else raw.get("jobs", [])
+    if not isinstance(entries, list):
+        return 0
+    return sum(
+        1
+        for item in entries
+        if isinstance(item, dict)
+        and str(item.get("state", "")).lower() in {"pending", "running", "configuring", "completing"}
+    )
+
+
+def _claim_passes_artifact_and_receipt_gate(root: Path, node: ClaimNode) -> tuple[bool, str]:
+    existing_artifacts = [
+        a
+        for a in node.artifacts
+        if (a.file and (root / a.file).exists()) or a.run_id or a.arxiv_id or a.zotero_key or a.sha256
+    ]
+    passing_receipts = [r for r in load_workspace_receipts(root) if r.has_non_vacuous_pass()]
+    if node.kind in ANALYTICAL_GROUNDED_VERIFIED_KINDS:
+        if existing_artifacts or passing_receipts:
+            return True, "Grounded analytical claim artifacts found."
+        return False, f"Analytical {node.kind.value} '{node.id}' has no grounded workspace artifact."
+    if passing_receipts:
+        return True, f"Found {len(passing_receipts)} passing VerificationReceipt(s)."
+    return (
+        False,
+        f"Numerical {node.kind.value} '{node.id}' lacks a passing non-vacuous VerificationReceipt.",
+    )
+
+
+def _select_target(
+    frontier: ResearchFrontier,
+    eng: KnowledgeGraphEngine,
+    config: LoopConfig,
+) -> tuple[str | None, Literal["verify", "explore"], str, str | None]:
+    """Select `(target_id, queue, suggested_action, stop_reason)` from canonical frontier state."""
+    if config.target_id:
+        node = eng.get_node(config.target_id)
+        if node is None:
+            raise KeyError(f"Target claim '{config.target_id}' does not exist.")
+        if config.intent == "explore_question" or node.kind in {
+            ClaimKind.QUESTION,
+            ClaimKind.NEGATIVE_RESULT,
+        }:
+            return (
+                node.id,
+                "explore",
+                f"Run a bounded discriminating probe or limiting-case check for '{node.id}'.",
+                None,
+            )
+        return (
+            node.id,
+            "verify",
+            f"Verify or update '{node.id}' against its upstream cone and receipts.",
+            None,
+        )
+
+    if config.intent == "verify_lens":
+        if frontier.lens_ready:
+            return None, "verify", "", "lens_ready"
+        if frontier.verify_queue:
+            top = frontier.verify_queue[0]
+            return top.claim_id, "verify", top.suggested_action, None
+        return None, "verify", "", "verify_queue_empty"
+
+    if config.intent == "explore_question":
+        if frontier.explore_queue:
+            top = frontier.explore_queue[0]
+            return top.claim_id, "explore", top.suggested_action, None
+        return None, "explore", "", "explore_queue_empty"
+
+    if frontier.verify_queue:
+        top = frontier.verify_queue[0]
+        return top.claim_id, "verify", top.suggested_action, None
+    if frontier.explore_queue:
+        top = frontier.explore_queue[0]
+        return top.claim_id, "explore", top.suggested_action, None
+    return None, "verify", "", "frontier_empty"
+
+
+def _build_worker_prompt(
+    packet: ContextPacket,
+    *,
+    queue: Literal["verify", "explore"],
+    suggested_action: str,
+    cluster_budget_exhausted: bool,
+) -> str:
+    packet_json = packet.model_dump_json(indent=2)
+    cluster_rule = (
+        "- Cluster budget reached: do NOT submit new Slurm jobs this cycle; run local checks only.\n"
+        if cluster_budget_exhausted
+        else ""
+    )
+    queue_guidance = (
+        "Focus on verification: check units/conventions, run convergence or analytical checks, "
+        "call verify_physics before any verified numerical claim, and pass "
+        f"expected_event_seq={packet.event_seq} when updating existing claims."
+        if queue == "verify"
+        else "Focus on bounded exploration: test the cheapest discriminating toy model or extreme limit "
+        "for this question or physical obstruction. Record speculative hypotheses freely as status='proposed', "
+        "log technical dead ends to knowledge/BACKTRACKS.md, and link unexpected physical obstructions as "
+        "negative_result claims."
+    )
+    return (
+        f"You are executing one scoped Lemmata research cycle targeting `{packet.target_id}` "
+        f"(queue: `{queue}`).\n"
+        f"Suggested action: {suggested_action}\n\n"
+        "Operating rules:\n"
+        f"- {queue_guidance}\n"
+        "- Soft read fence: start from the ContextPacket below and its listed artifacts. Skip speculative "
+        "repo-wide scans and archive/obsolete directories. If a needed definition or contradiction is missing, "
+        "do a targeted read of that specific file and add a dependency edge only if it is a real mathematical "
+        "or physical prerequisite.\n"
+        "- Hard write fence: never edit files under contracts/, never delete gitignored scientific binaries "
+        "(*.h5, *.hdf5, *.npz, *.zarr, *.ckpt, *.jld2), and never overwrite verified, user_locked, or "
+        "human-edited claims directly (use propose_knowledge_refactor for protected claims).\n"
+        f"{cluster_rule}\n"
+        "ContextPacket (canonical snapshot):\n"
+        f"```json\n{packet_json}\n```\n\n"
+        "Finish with a concise physics summary stating what changed, key numbers or analytical checks, "
+        "and any remaining open checks."
+    )
+
+
+def _parse_verifier_result(raw_text: str) -> VerifierResult:
+    cleaned = raw_text.strip()
+    candidates = [cleaned]
+    for m in _JSON_FENCE_RE.finditer(cleaned):
+        candidates.insert(0, m.group(1))
+    first_brace = cleaned.find("{")
+    last_brace = cleaned.rfind("}")
+    if first_brace != -1 and last_brace > first_brace:
+        candidates.append(cleaned[first_brace : last_brace + 1])
+
+    for cand in candidates:
+        try:
+            data = json.loads(cand)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(data, dict) and "verdict" in data:
+            try:
+                return VerifierResult.model_validate(data)
+            except ValidationError:
+                continue
+    return VerifierResult(
+        verdict="needs_revision",
+        rationale="Independent verifier did not return a valid structured verdict JSON.",
+        missing_checks=["Provide a valid JSON verdict with verdict, rationale, and missing_checks."],
+    )
+
+
+def run_independent_verifier(
+    workspace_root: Path,
+    target_node: ClaimNode,
+    *,
+    config: LoopConfig,
+    verifier_runner: AgentRunner | None = None,
+) -> VerifierResult:
+    """Run a stripped-context, read-only independent verifier with zero worker chat history."""
+    root = workspace_root.expanduser().resolve()
+    gate_ok, gate_reason = _claim_passes_artifact_and_receipt_gate(root, target_node)
+    if not gate_ok:
+        return VerifierResult(
+            verdict="needs_revision",
+            rationale=gate_reason,
+            missing_checks=[gate_reason],
+        )
+
+    receipts = [r for r in load_workspace_receipts(root) if r.has_non_vacuous_pass()]
+    receipt_summaries = [
+        {
+            "receipt_id": r.receipt_id,
+            "run_id": r.run_id,
+            "passed": r.passed,
+            "checks": [
+                {"name": res.name, "passed": res.passed, "message": res.message}
+                for res in r.results
+            ],
+        }
+        for r in receipts[:5]
+    ]
+    conventions_path = root / "conventions.yaml"
+    conventions_text = (
+        conventions_path.read_text(encoding="utf-8")[:1500]
+        if conventions_path.is_file()
+        else "(no conventions.yaml)"
+    )
+
+    payload = {
+        "claim_id": target_node.id,
+        "kind": target_node.kind.value,
+        "title": target_node.title,
+        "status": target_node.status.value,
+        "statement": target_node.statement,
+        "regime": target_node.regime,
+        "artifacts": [a.model_dump(mode="json", exclude_none=True) for a in target_node.artifacts],
+        "passing_receipts": receipt_summaries,
+    }
+    verifier_prompt = (
+        "You are an independent read-only physics verifier. You have NO prior conversation context.\n"
+        "Inspect ONLY the claim below, conventions.yaml, and the listed artifact files on disk.\n"
+        "Verify whether the claim is mathematically/physically supported by its artifacts and receipts.\n"
+        "Reply with ONLY a single JSON object matching:\n"
+        '{"verdict": "verified" | "proposed" | "refuted" | "needs_revision", '
+        '"rationale": "<concise physical assessment>", "missing_checks": ["..."]}\n\n'
+        f"conventions.yaml:\n{conventions_text}\n\n"
+        f"Claim under review:\n```json\n{json.dumps(payload, indent=2)}\n```"
+    )
+
+    verifier_model = config.verifier_model or config.model
+    argv = build_agent_command(
+        config.backend,
+        verifier_prompt,
+        workspace_root=root,
+        model=verifier_model,
+        with_mcp=False,
+        allowed_tools="Read,Glob,Grep",
+        sandbox="read-only",
+        max_turns=6,
+    )
+    env = dict(os.environ)
+    env["LEMMATA_PROJECT_ROOT"] = str(root)
+    invoke = verifier_runner or run_agent_subprocess
+    res = invoke(argv, root, env, min(180, config.cycle_timeout_seconds))
+    if res.exit_code != 0 and not res.stdout.strip():
+        return VerifierResult(
+            verdict="needs_revision",
+            rationale=f"Independent verifier exited with code {res.exit_code}: {res.stderr.strip()[:240]}",
+            missing_checks=["Re-run independent verification cleanly."],
+        )
+    reply, _ = parse_agent_stream_json(res.stdout)
+    text = reply if reply.strip() else res.stdout
+    return _parse_verifier_result(text)
+
+
+def write_physics_brief(
+    workspace_root: Path,
+    *,
+    target_id: str | None,
+    target_title: str,
+    queue: Literal["verify", "explore"],
+    read_event_seq: int,
+    worker_summary: str,
+    verifier_verdict: str,
+    missing_checks: list[str] | None = None,
+) -> Path:
+    """Write a concise human-readable Physics Brief under `.research/briefs/`."""
+    root = workspace_root.expanduser().resolve()
+    briefs_dir = root / ".research" / "briefs"
+    briefs_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+    safe_target = _SAFE_FILENAME_RE.sub("_", target_id or "frontier").strip("_") or "frontier"
+    brief_path = briefs_dir / f"{stamp}_{safe_target}.md"
+    if brief_path.exists():
+        brief_path = briefs_dir / f"{stamp}_{int(time.time() * 1000) % 10000}_{safe_target}.md"
+
+    checks_block = ""
+    if missing_checks:
+        checks_lines = "\n".join(f"- {item}" for item in missing_checks)
+        checks_block = f"\n## Open Checks\n\n{checks_lines}\n"
+
+    content = (
+        f"# Physics Brief: {target_title or target_id or 'Research Frontier'}\n\n"
+        f"- Target: `{target_id or 'none'}`\n"
+        f"- Queue: `{queue}`\n"
+        f"- Snapshot event sequence: `{read_event_seq}`\n"
+        f"- Verdict: `{verifier_verdict}`\n\n"
+        f"## Findings\n\n"
+        f"{worker_summary.strip() or 'No summary produced.'}\n"
+        f"{checks_block}"
+    )
+    brief_path.write_text(content, encoding="utf-8")
+    return brief_path
+
+
+@contextmanager
+def isolated_worktree(
+    workspace_root: Path,
+    *,
+    prefix: str = "lemmata-worker-",
+) -> Iterator[Path]:
+    """Create a detached Git worktree for parallel disjoint-cone work and clean it up safely."""
+    root = workspace_root.expanduser().resolve()
+    wt_parent = Path(tempfile.mkdtemp(prefix=prefix))
+    wt_dir = wt_parent / "worktree"
+    proc = subprocess.run(
+        ["git", "worktree", "add", "--detach", str(wt_dir), "HEAD"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"Failed to create isolated git worktree: {proc.stderr.strip()}")
+    try:
+        yield wt_dir
+    finally:
+        protected_bins = [
+            str(p.relative_to(wt_dir))
+            for p in wt_dir.rglob("*")
+            if p.is_file() and is_scientific_binary(p)
+        ]
+        if protected_bins:
+            raise RuntimeError(
+                f"Refusing to remove worktree {wt_dir} containing scientific binaries: "
+                f"{', '.join(protected_bins[:5])}"
+            )
+        subprocess.run(
+            ["git", "worktree", "remove", "--force", str(wt_dir)],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        with suppress(OSError):
+            wt_parent.rmdir()
+
+
+def run_single_cycle(
+    workspace_root: Path | str,
+    config: LoopConfig,
+    *,
+    cycle_index: int = 1,
+    runner: AgentRunner | None = None,
+    verifier_runner: AgentRunner | None = None,
+    approval_callback: ApprovalCallback | None = None,
+    system_context: str | None = None,
+) -> CycleOutcome:
+    """Execute one idempotent research cycle from canonical frontier state."""
+    t0 = time.perf_counter()
+    if config.mode == "autonomous" and config.intent == "auto":
+        raise ValueError(
+            "Autonomous mode requires an explicit intent ('verify_lens' or 'explore_question')."
+        )
+
+    root = Path(workspace_root).expanduser().resolve()
+    eng = KnowledgeGraphEngine(root)
+    frontier = compute_research_frontier(root, lens_id=config.target_lens, engine=eng)
+    target_id, queue, suggested_action, stop_reason = _select_target(frontier, eng, config)
+
+    if target_id is None:
+        return CycleOutcome(
+            cycle_index=cycle_index,
+            target_id=None,
+            queue=queue,
+            read_event_seq=frontier.event_seq,
+            worker_summary=f"No pending items ({stop_reason}).",
+            verifier_verdict="brief_only",
+            commit_action="no_op",
+            stop_reason=stop_reason,
+            wall_seconds=round(time.perf_counter() - t0, 3),
+        )
+
+    packet = build_context_packet(root, target_id=target_id, lens_id=config.target_lens, engine=eng)
+    pre_node = eng.get_node(target_id)
+    if pre_node is None:
+        raise KeyError(f"Target claim '{target_id}' disappeared before cycle execution.")
+    pre_status = pre_node.status
+    pre_sha = pre_node.semantic_sha256()
+
+    if config.dry_run:
+        return CycleOutcome(
+            cycle_index=cycle_index,
+            target_id=target_id,
+            queue=queue,
+            read_event_seq=packet.event_seq,
+            worker_summary=f"Dry run planned for '{target_id}' ({queue}): {suggested_action}",
+            verifier_verdict="brief_only",
+            commit_action="no_op",
+            stop_reason="dry_run",
+            wall_seconds=round(time.perf_counter() - t0, 3),
+        )
+
+    curator_state, _ = load_curator_state(root / DEFAULT_STATE_REL)
+    protected, protect_reason = is_claim_protected(
+        pre_node, curator_state.curator_last_semantic_sha256
+    )
+    needs_checkpoint = (
+        config.mode == "supervised"
+        and (pre_node.priority == ClaimPriority.CORE or pre_node.user_locked or protected)
+    )
+    if needs_checkpoint:
+        checkpoint_reason = (
+            f"Target '{target_id}' requires supervised approval "
+            f"(priority={pre_node.priority.value}, user_locked={pre_node.user_locked}, "
+            f"protected={protected}: {protect_reason or 'core claim'})."
+        )
+        if approval_callback is None:
+            return CycleOutcome(
+                cycle_index=cycle_index,
+                target_id=target_id,
+                queue=queue,
+                read_event_seq=packet.event_seq,
+                worker_summary=checkpoint_reason,
+                verifier_verdict="brief_only",
+                commit_action="no_op",
+                stop_reason="checkpoint_required",
+                wall_seconds=round(time.perf_counter() - t0, 3),
+            )
+        if not approval_callback(target_id, checkpoint_reason, packet):
+            return CycleOutcome(
+                cycle_index=cycle_index,
+                target_id=target_id,
+                queue=queue,
+                read_event_seq=packet.event_seq,
+                worker_summary=f"Operator declined checkpoint: {checkpoint_reason}",
+                verifier_verdict="brief_only",
+                commit_action="no_op",
+                stop_reason="checkpoint_declined",
+                wall_seconds=round(time.perf_counter() - t0, 3),
+            )
+
+    active_jobs = _count_active_cluster_jobs(root)
+    cluster_exhausted = active_jobs >= config.max_cluster_jobs
+    prompt = _build_worker_prompt(
+        packet,
+        queue=queue,
+        suggested_action=suggested_action,
+        cluster_budget_exhausted=cluster_exhausted,
+    )
+    sys_ctx = load_workbench_system_context() if system_context is None else system_context
+    env = dict(os.environ)
+    env["LEMMATA_PROJECT_ROOT"] = str(root)
+    invoke_worker = runner or run_agent_subprocess
+
+    existing_proposals_before = (
+        {p.name for p in eng.proposals_dir.glob("*.json")} if eng.proposals_dir.is_dir() else set()
+    )
+
+    with tempfile.TemporaryDirectory(prefix="lemmata-loop-mcp-") as tmp_mcp:
+        mcp_cfg = build_workbench_mcp_config(root, Path(tmp_mcp) / "mcp_config.json")
+        mcp_spec = resolve_workbench_mcp_spec(root) if config.backend == "codex" else None
+        argv = build_agent_command(
+            config.backend,
+            prompt,
+            workspace_root=root,
+            model=config.model,
+            system_context=sys_ctx,
+            mcp_config_path=mcp_cfg,
+            mcp_server_spec=mcp_spec,
+            with_mcp=True,
+            allowed_tools="Read,Glob,Grep,Edit,Write,Bash,mcp__lemmata__*",
+            max_turns=config.max_worker_turns,
+        )
+        worker_res = invoke_worker(argv, root, env, config.cycle_timeout_seconds)
+
+    reply_text, _ = parse_agent_stream_json(worker_res.stdout)
+    worker_summary = (reply_text or worker_res.stdout or worker_res.stderr).strip()
+    if worker_res.exit_code != 0 and not worker_summary:
+        return CycleOutcome(
+            cycle_index=cycle_index,
+            target_id=target_id,
+            queue=queue,
+            read_event_seq=packet.event_seq,
+            worker_summary=f"Worker exited with code {worker_res.exit_code}: {worker_res.stderr[:240]}",
+            verifier_verdict="needs_revision",
+            commit_action="no_op",
+            stop_reason="worker_failed",
+            wall_seconds=round(time.perf_counter() - t0, 3),
+        )
+
+    post_node = eng.get_node(target_id)
+    post_sha = post_node.semantic_sha256() if post_node is not None else pre_sha
+    existing_proposals_after = (
+        {p.name for p in eng.proposals_dir.glob("*.json")} if eng.proposals_dir.is_dir() else set()
+    )
+    new_proposals = sorted(existing_proposals_after - existing_proposals_before)
+    proposal_id = Path(new_proposals[-1]).stem if new_proposals else None
+
+    commit_action: Literal["direct", "knowledge_pr", "conflict_deferred", "no_op"] = "no_op"
+    if proposal_id:
+        commit_action = "knowledge_pr"
+        try:
+            prop_data = json.loads((eng.proposals_dir / new_proposals[-1]).read_text(encoding="utf-8"))
+            if bool(prop_data.get("concurrency_conflict")):
+                commit_action = "conflict_deferred"
+        except (OSError, json.JSONDecodeError):
+            pass
+    elif post_node is not None and (post_sha != pre_sha or post_node.status != pre_status):
+        commit_action = "direct"
+
+    verdict: Literal["verified", "proposed", "refuted", "needs_revision", "brief_only"] = "brief_only"
+    missing_checks: list[str] = []
+
+    needs_verifier = (
+        post_node is not None
+        and (
+            post_node.status == EpistemicStatus.VERIFIED
+            or (queue == "verify" and post_node.kind not in {ClaimKind.QUESTION})
+        )
+    )
+    if needs_verifier and post_node is not None:
+        v_res = run_independent_verifier(
+            root,
+            post_node,
+            config=config,
+            verifier_runner=verifier_runner,
+        )
+        verdict = v_res.verdict
+        missing_checks = list(v_res.missing_checks)
+        if post_node.status == EpistemicStatus.VERIFIED and v_res.verdict != "verified":
+            note = f"\n\nIndependent verification pending: {v_res.rationale}"
+            downgraded = post_node.model_copy(
+                update={
+                    "status": EpistemicStatus.PROPOSED,
+                    "statement": post_node.statement.rstrip() + note,
+                }
+            )
+            eng.upsert_node(downgraded, actor="lemmata-verifier", auto_propagate=False)
+            commit_action = "direct"
+    elif queue == "explore":
+        verdict = "brief_only"
+    elif post_node is not None:
+        verdict = (
+            "refuted"
+            if post_node.status == EpistemicStatus.REFUTED
+            else "proposed"
+        )
+
+    brief_path_str: str | None = None
+    if queue == "explore" or config.intent == "explore_question":
+        bp = write_physics_brief(
+            root,
+            target_id=target_id,
+            target_title=pre_node.title,
+            queue=queue,
+            read_event_seq=packet.event_seq,
+            worker_summary=worker_summary,
+            verifier_verdict=verdict,
+            missing_checks=missing_checks,
+        )
+        brief_path_str = str(bp.relative_to(root))
+
+    return CycleOutcome(
+        cycle_index=cycle_index,
+        target_id=target_id,
+        queue=queue,
+        read_event_seq=packet.event_seq,
+        worker_summary=worker_summary[:2000],
+        verifier_verdict=verdict,
+        commit_action=commit_action,
+        brief_path=brief_path_str,
+        proposal_id=proposal_id,
+        stop_reason="worker_failed" if worker_res.exit_code != 0 else None,
+        wall_seconds=round(time.perf_counter() - t0, 3),
+    )
+
+
+def run_research_loop(
+    workspace_root: Path | str,
+    config: LoopConfig,
+    *,
+    runner: AgentRunner | None = None,
+    verifier_runner: AgentRunner | None = None,
+    approval_callback: ApprovalCallback | None = None,
+    system_context: str | None = None,
+    clock: Callable[[], float] | None = None,
+) -> list[CycleOutcome]:
+    """Run bounded idempotent cycles under hard external budgets until goal or cap trips."""
+    if config.mode == "autonomous" and config.intent == "auto":
+        raise ValueError(
+            "Autonomous mode requires an explicit intent ('verify_lens' or 'explore_question')."
+        )
+
+    root = Path(workspace_root).expanduser().resolve()
+    now = clock or time.monotonic
+    start_t = now()
+    outcomes: list[CycleOutcome] = []
+    consecutive_failures = 0
+    probe_steps = 0
+    cycle_limit = 1 if config.mode == "step" else config.max_cycles
+
+    for idx in range(1, cycle_limit + 1):
+        if (now() - start_t) >= config.max_wall_seconds:
+            outcomes.append(
+                CycleOutcome(
+                    cycle_index=idx,
+                    target_id=config.target_id,
+                    queue="explore" if config.intent == "explore_question" else "verify",
+                    read_event_seq=KnowledgeGraphEngine(root).latest_event_seq(),
+                    worker_summary=f"Stopped: reached max_wall_seconds={config.max_wall_seconds}.",
+                    verifier_verdict="brief_only",
+                    commit_action="no_op",
+                    stop_reason="max_wall_seconds",
+                )
+            )
+            break
+
+        if config.intent == "explore_question" and probe_steps >= config.max_probe_steps:
+            outcomes.append(
+                CycleOutcome(
+                    cycle_index=idx,
+                    target_id=config.target_id,
+                    queue="explore",
+                    read_event_seq=KnowledgeGraphEngine(root).latest_event_seq(),
+                    worker_summary=f"Stopped: reached max_probe_steps={config.max_probe_steps}.",
+                    verifier_verdict="brief_only",
+                    commit_action="no_op",
+                    stop_reason="max_probe_steps",
+                )
+            )
+            break
+
+        outcome = run_single_cycle(
+            workspace_root,
+            config,
+            cycle_index=idx,
+            runner=runner,
+            verifier_runner=verifier_runner,
+            approval_callback=approval_callback,
+            system_context=system_context,
+        )
+        outcomes.append(outcome)
+
+        if outcome.queue == "explore" and outcome.stop_reason is None:
+            probe_steps += 1
+
+        if outcome.stop_reason in {
+            "lens_ready",
+            "verify_queue_empty",
+            "explore_queue_empty",
+            "frontier_empty",
+            "checkpoint_required",
+            "checkpoint_declined",
+            "dry_run",
+        }:
+            break
+
+        is_failure = (
+            outcome.stop_reason == "worker_failed"
+            or outcome.verifier_verdict == "needs_revision"
+        )
+        if is_failure:
+            consecutive_failures += 1
+            if consecutive_failures >= config.max_consecutive_failures:
+                outcomes[-1] = outcome.model_copy(
+                    update={"stop_reason": "max_consecutive_failures"}
+                )
+                break
+        else:
+            consecutive_failures = 0
+
+    return outcomes

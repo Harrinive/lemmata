@@ -27,8 +27,11 @@
     "Other"
   ],
   "activationEvents": [
+    "workspaceContains:knowledge",
+    "workspaceContains:knowledge/claims/*.md",
     "onCommand:lemmata.openKnowledgeMap",
     "onCommand:lemmata.openComputeMatrix",
+    "onCommand:lemmata.revealFileInKnowledgeMap",
     "onUri"
   ],
   "main": "./dist/extension.js",
@@ -36,13 +39,54 @@
     "commands": [
       {
         "command": "lemmata.openKnowledgeMap",
-        "title": "Lemmata: Open Knowledge Map"
+        "title": "Lemmata: Open Knowledge Map",
+        "icon": "$(type-hierarchy)"
       },
       {
         "command": "lemmata.openComputeMatrix",
         "title": "Lemmata: Open Compute & Sweep Matrix"
+      },
+      {
+        "command": "lemmata.revealFileInKnowledgeMap",
+        "title": "Lemmata: Reveal in Knowledge Map",
+        "icon": "$(type-hierarchy)"
       }
     ],
+    "keybindings": [
+      {
+        "command": "lemmata.openKnowledgeMap",
+        "key": "ctrl+alt+k",
+        "mac": "cmd+alt+k",
+        "when": "lemmata.hasKnowledgeGraph"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "lemmata.revealFileInKnowledgeMap",
+          "when": "resource in lemmata.mappedFileUris",
+          "group": "navigation@2"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "lemmata.revealFileInKnowledgeMap",
+          "when": "resource in lemmata.mappedFileUris",
+          "group": "navigation@2"
+        },
+        {
+          "command": "lemmata.openKnowledgeMap",
+          "when": "explorerResourceIsFolder && resource in lemmata.knowledgeDirUris",
+          "group": "navigation@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "lemmata.revealFileInKnowledgeMap",
+          "when": "lemmata.hasKnowledgeGraph"
+        }
+      ]
+    },
     "configuration": {
       "title": "Lemmata Workbench",
       "properties": {
@@ -62,6 +106,7 @@
   "dependencies": {
     "@xyflow/react": "^12.6.0",
     "elkjs": "^0.9.3",
+    "js-yaml": "^5.6.1",
     "katex": "^0.16.21",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"

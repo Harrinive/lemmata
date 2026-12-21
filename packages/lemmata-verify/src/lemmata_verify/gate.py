@@ -683,3 +683,49 @@ class PhysicsVerificationGate:
             else:
                 out.append((k, val))
         return out
+
+
+def check_conventions(
+    source_files: Sequence[str],
+    conventions_file: str = "conventions.yaml",
+    workspace_root: str | Path = ".",
+    check_scqubits_pitfalls: bool | None = None,
+) -> dict[str, Any]:
+    """Check `ASSERT_CONVENTION(...)` lines against `conventions.yaml` and optional scqubits pitfalls."""
+    root = Path(workspace_root).expanduser().resolve()
+    conv_path = Path(conventions_file)
+    if not conv_path.is_absolute():
+        conv_path = root / conv_path
+    lock = load_conventions(conv_path)
+
+    run_scqubits_check = (
+        check_scqubits_pitfalls
+        if check_scqubits_pitfalls is not None
+        else bool(lock.chi_convention and "scqubits" in lock.chi_convention.lower())
+    )
+
+    assertions: list[ConventionAssertion] = []
+    pitfalls = []
+    missing: list[str] = []
+    for raw in source_files:
+        p = Path(raw)
+        if not p.is_absolute():
+            p = root / p
+        if not p.exists():
+            missing.append(raw)
+            continue
+        text = p.read_text(encoding="utf-8")
+        assertions.extend(parse_balanced_convention_assertions(text, file=str(raw)))
+        if run_scqubits_check and p.suffix.lower() == ".py":
+            pitfalls.extend(check_scqubits_chi_pitfalls(text, file=str(raw)))
+
+    drifts = check_convention_drift(lock, assertions)
+    passed = not missing and not drifts and not any(f.severity == "error" for f in pitfalls)
+    return {
+        "passed": passed,
+        "conventions_sha256": lock.canonical_sha256(),
+        "assertions_checked": len(assertions),
+        "missing_files": missing,
+        "drifts": [d.model_dump(mode="json") for d in drifts],
+        "scqubits_pitfalls": [f.model_dump(mode="json") for f in pitfalls],
+    }

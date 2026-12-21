@@ -41,9 +41,11 @@ import {
   truncateMathAwareTitle,
 } from '../physicsFormat';
 import type {
+  FocusRequest,
   GraphData,
   GraphNode,
   PriorityScope,
+  ResearchFrontierData,
   ThemeMode,
   WorkbenchTransport,
   ZoomTier,
@@ -52,7 +54,9 @@ import { ClaimInspector } from './ClaimInspector';
 import {
   CLAIM_CARD_MICRO_WIDTH,
   CLAIM_CARD_WIDTH,
+  clusterIdForLabel,
   computeDeterministicElkLayout,
+  getNodeClusterLabel,
   orientEdgeForFlow,
   type ClusterSummary,
   type ComputedMapLayout,
@@ -63,9 +67,11 @@ import { MathText, stripLatexToAccessibleText } from './MathText';
 
 interface KnowledgeMapViewProps {
   graph: GraphData | null;
+  frontier?: ResearchFrontierData | null;
   transport: WorkbenchTransport;
   theme: ThemeMode;
-  externalFocusId?: string | null;
+  focusRequest?: FocusRequest | null;
+  onConsumeFocusRequest?: (seq: number) => void;
   onRefreshGraph: () => Promise<void>;
 }
 
@@ -656,9 +662,11 @@ const EDGE_TYPES = {
 
 function KnowledgeMapInner({
   graph,
+  frontier,
   transport,
   theme,
-  externalFocusId,
+  focusRequest,
+  onConsumeFocusRequest,
   onRefreshGraph,
 }: KnowledgeMapViewProps) {
   const { fitView, zoomTo, getZoom, setViewport } = useReactFlow();
@@ -672,6 +680,7 @@ function KnowledgeMapInner({
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [collapsedClusters, setCollapsedClusters] = useState<Set<string>>(() => new Set());
   const [showMinimap, setShowMinimap] = useState(true);
+  const [showFrontierStrip, setShowFrontierStrip] = useState(true);
   const [showPrDrawer, setShowPrDrawer] = useState(false);
   const [expandedRawDiffs, setExpandedRawDiffs] = useState<Set<string>>(() => new Set());
   const [applyingPrId, setApplyingPrId] = useState<string | null>(null);
@@ -685,8 +694,15 @@ function KnowledgeMapInner({
   const pendingMacroCenterRef = useRef(false);
   const pendingMesoCenterRef = useRef(false);
   const pendingMicroFocusRef = useRef(false);
+  const preparedFocusSeqRef = useRef(0);
 
   const zoomTier = zoomToTier(viewport.zoom);
+
+  const cancelPendingFocus = useCallback(() => {
+    if (focusRequest) {
+      onConsumeFocusRequest?.(focusRequest.seq);
+    }
+  }, [focusRequest, onConsumeFocusRequest]);
 
   const ensureNodeVisibleInFilters = useCallback(
     (nodeId: string) => {
@@ -704,11 +720,31 @@ function KnowledgeMapInner({
   );
 
   useEffect(() => {
-    if (externalFocusId && graph?.nodes.some((n) => n.id === externalFocusId)) {
-      ensureNodeVisibleInFilters(externalFocusId);
-      setSelectedNodeId(externalFocusId);
+    if (!focusRequest || !graph) return;
+    if (focusRequest.seq === preparedFocusSeqRef.current) return;
+    const target = graph.nodes.find((n) => n.id === focusRequest.id);
+    if (!target) {
+      onConsumeFocusRequest?.(focusRequest.seq);
+      return;
     }
-  }, [externalFocusId, graph, ensureNodeVisibleInFilters]);
+
+    preparedFocusSeqRef.current = focusRequest.seq;
+    ensureNodeVisibleInFilters(focusRequest.id);
+
+    const clusterId = clusterIdForLabel(getNodeClusterLabel(target));
+    setCollapsedClusters((prev) => {
+      if (!prev.has(clusterId)) return prev;
+      const next = new Set(prev);
+      next.delete(clusterId);
+      return next;
+    });
+
+    setSelectedNodeId(focusRequest.id);
+
+    if (zoomTier === 'macro') {
+      void zoomTo(0.84, { duration: 0 });
+    }
+  }, [focusRequest, graph, ensureNodeVisibleInFilters, onConsumeFocusRequest, zoomTier, zoomTo]);
 
   const priorityScopeCounts = useMemo(() => {
     const raw = graph?.nodes ?? [];
@@ -757,8 +793,11 @@ function KnowledgeMapInner({
     if (!selectedNodeId) return;
     if (!filteredNodes.some((n) => n.id === selectedNodeId)) {
       setSelectedNodeId(null);
+      if (focusRequest && preparedFocusSeqRef.current === focusRequest.seq) {
+        onConsumeFocusRequest?.(focusRequest.seq);
+      }
     }
-  }, [filteredNodes, selectedNodeId]);
+  }, [filteredNodes, selectedNodeId, focusRequest, onConsumeFocusRequest]);
 
   const filteredNodeIdSet = useMemo(
     () => new Set(filteredNodes.map((n) => n.id)),
@@ -917,6 +956,45 @@ function KnowledgeMapInner({
     [selectedNodeId, filteredNodes, setViewport],
   );
 
+  const centerOnClaimNode = useCallback(
+    (
+      targetLayout: ComputedMapLayout,
+      nodeId: string,
+      opts: { inspectorOpen: boolean; duration: number },
+    ): boolean => {
+      const canvasEl = canvasRef.current;
+      const shellEl = shellRef.current;
+      if (!canvasEl) return false;
+
+      const claim = targetLayout.claims.find((c) => c.id === nodeId);
+      if (!claim) return false;
+
+      const inspectorEl = opts.inspectorOpen
+        ? (shellEl?.querySelector<HTMLElement>('.wb-inspector') ?? null)
+        : null;
+      const inspectorW = opts.inspectorOpen ? (inspectorEl?.offsetWidth || 390) : 0;
+      const shellW = shellEl ? shellEl.clientWidth : canvasEl.clientWidth + inspectorW;
+      const availW = Math.max(320, shellW - inspectorW);
+      const availH = Math.max(260, canvasEl.clientHeight);
+
+      const parent = claim.parentId
+        ? targetLayout.containers.find((c) => c.id === claim.parentId)
+        : undefined;
+      const cx = (parent?.x ?? 0) + claim.x + claim.width / 2;
+      const cy = (parent?.y ?? 0) + claim.y + claim.height / 2;
+      const zoom =
+        targetLayout.mode === 'micro'
+          ? 1.26
+          : Math.max(0.78, Math.min(1.02, getZoom()));
+
+      const x = Math.round(availW / 2 - cx * zoom);
+      const y = Math.round(availH / 2 - cy * zoom);
+      void setViewport({ x, y, zoom }, { duration: opts.duration, interpolate: 'linear' });
+      return true;
+    },
+    [getZoom, setViewport],
+  );
+
   useEffect(() => {
     if (filteredNodes.length === 0) {
       didInitialFitRef.current = false;
@@ -931,6 +1009,36 @@ function KnowledgeMapInner({
     prevResolvedModeRef.current = layout.mode;
     const filterChanged = prevFilterKeyRef.current !== layout.filterKey;
     prevFilterKeyRef.current = layout.filterKey;
+
+    if (focusRequest) {
+      if (
+        layout.mode === 'macro' ||
+        selectedNodeId !== focusRequest.id ||
+        !layout.claims.some((c) => c.id === focusRequest.id)
+      ) {
+        return;
+      }
+      pendingMacroCenterRef.current = false;
+      pendingMesoCenterRef.current = false;
+      pendingMicroFocusRef.current = false;
+      pendingFitClusterRef.current = null;
+      let raf2 = 0;
+      const raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => {
+          const isInitial = !didInitialFitRef.current;
+          didInitialFitRef.current = true;
+          centerOnClaimNode(layout, focusRequest.id, {
+            inspectorOpen: Boolean(selectedNodeId),
+            duration: isInitial ? 0 : 220,
+          });
+          onConsumeFocusRequest?.(focusRequest.seq);
+        });
+      });
+      return () => {
+        cancelAnimationFrame(raf1);
+        cancelAnimationFrame(raf2);
+      };
+    }
 
     if (!didInitialFitRef.current) {
       didInitialFitRef.current = true;
@@ -1002,9 +1110,21 @@ function KnowledgeMapInner({
         });
       });
     }
-  }, [filteredNodes.length, layout, layoutMode, activeFilterKey, selectedNodeId, fitView, frameFullGraph, focusMicroNode]);
+  }, [
+    filteredNodes.length,
+    layout,
+    layoutMode,
+    activeFilterKey,
+    selectedNodeId,
+    focusRequest,
+    onConsumeFocusRequest,
+    fitView,
+    frameFullGraph,
+    focusMicroNode,
+    centerOnClaimNode,
+  ]);
 
-  const prevInspectorOpenRef = useRef(false);
+  const prevInspectorKeyRef = useRef<string>('closed');
   useEffect(() => {
     if (
       !layout ||
@@ -1015,9 +1135,19 @@ function KnowledgeMapInner({
       return;
     }
     const isInspectorOpen = Boolean(selectedNodeId);
-    const wasInspectorOpen = prevInspectorOpenRef.current;
-    prevInspectorOpenRef.current = isInspectorOpen;
-    if (!isInspectorOpen && !wasInspectorOpen) return;
+    const nextInspectorKey = isInspectorOpen
+      ? layout.mode === 'micro'
+        ? `micro:${selectedNodeId}`
+        : 'open'
+      : 'closed';
+    const prevInspectorKey = prevInspectorKeyRef.current;
+    prevInspectorKeyRef.current = nextInspectorKey;
+
+    if (focusRequest) {
+      return;
+    }
+
+    if (nextInspectorKey === prevInspectorKey) return;
 
     let raf2 = 0;
     const raf1 = requestAnimationFrame(() => {
@@ -1040,7 +1170,15 @@ function KnowledgeMapInner({
       cancelAnimationFrame(raf1);
       cancelAnimationFrame(raf2);
     };
-  }, [selectedNodeId, layout, layoutMode, activeFilterKey, frameFullGraph, focusMicroNode]);
+  }, [
+    selectedNodeId,
+    layout,
+    layoutMode,
+    activeFilterKey,
+    focusRequest,
+    frameFullGraph,
+    focusMicroNode,
+  ]);
 
   const activeFocusId = selectedNodeId ?? hoveredNodeId;
   const focusCone = useMemo(() => {
@@ -1057,14 +1195,18 @@ function KnowledgeMapInner({
     return { nodeIds, edgeIds };
   }, [activeFocusId, filteredEdges]);
 
-  const handleToggleCollapse = useCallback((clusterId: string) => {
-    setCollapsedClusters((prev) => {
-      const next = new Set(prev);
-      if (next.has(clusterId)) next.delete(clusterId);
-      else next.add(clusterId);
-      return next;
-    });
-  }, []);
+  const handleToggleCollapse = useCallback(
+    (clusterId: string) => {
+      cancelPendingFocus();
+      setCollapsedClusters((prev) => {
+        const next = new Set(prev);
+        if (next.has(clusterId)) next.delete(clusterId);
+        else next.add(clusterId);
+        return next;
+      });
+    },
+    [cancelPendingFocus],
+  );
 
   const handleFitContainer = useCallback(
     (clusterId: string) => {
@@ -1081,6 +1223,14 @@ function KnowledgeMapInner({
       });
     },
     [fitView, getZoom, zoomTo],
+  );
+
+  const handleClickClaimCard = useCallback(
+    (claimId: string) => {
+      cancelPendingFocus();
+      setSelectedNodeId(claimId);
+    },
+    [cancelPendingFocus],
   );
 
   const handleOpenClaimFile = useCallback(
@@ -1175,7 +1325,7 @@ function KnowledgeMapInner({
             hasHdf5,
             hasCode,
             thumbSrc,
-            onSelectClaim: setSelectedNodeId,
+            onSelectClaim: handleClickClaimCard,
             onHoverClaim: setHoveredNodeId,
             onOpenClaimFile: handleOpenClaimFile,
           } satisfies ClaimCardData,
@@ -1191,6 +1341,7 @@ function KnowledgeMapInner({
     transport,
     handleToggleCollapse,
     handleFitContainer,
+    handleClickClaimCard,
     handleOpenClaimFile,
   ]);
 
@@ -1290,6 +1441,7 @@ function KnowledgeMapInner({
 
   const handleSelectNode = useCallback(
     (nodeId: string) => {
+      cancelPendingFocus();
       ensureNodeVisibleInFilters(nodeId);
       setSelectedNodeId(nodeId);
       const cid = layout?.nodeToCluster.get(nodeId);
@@ -1311,6 +1463,7 @@ function KnowledgeMapInner({
 
   const handleSetTier = useCallback(
     (tier: ZoomTier) => {
+      cancelPendingFocus();
       if (tier === 'macro') {
         pendingMacroCenterRef.current = true;
         void zoomTo(0.45, { duration: 0 });
@@ -1352,6 +1505,7 @@ function KnowledgeMapInner({
                   className={`wb-scope-btn ${priorityScope === scopeKey ? 'is-active' : ''}`}
                   aria-pressed={priorityScope === scopeKey}
                   onClick={() => {
+                    cancelPendingFocus();
                     setPriorityScope(scopeKey);
                     if (statusFilter !== 'all') {
                       const nextScoped =
@@ -1393,7 +1547,10 @@ function KnowledgeMapInner({
                     type="button"
                     className={`wb-pill ${effectiveStatusFilter === key ? 'is-active' : ''}`}
                     aria-pressed={effectiveStatusFilter === key}
-                    onClick={() => setStatusFilter(key)}
+                    onClick={() => {
+                      cancelPendingFocus();
+                      setStatusFilter(key);
+                    }}
                   >
                     {key !== 'all' && (
                       <span className={`wb-dot wb-dot-${key}`} aria-hidden="true" />
@@ -1409,6 +1566,16 @@ function KnowledgeMapInner({
             <span className="wb-muted wb-num">
               {formatClaimCount(filteredNodes.length)} · {formatLinkCount(filteredEdges.length)}
             </span>
+            {frontier && (frontier.verify_queue.length > 0 || frontier.explore_queue.length > 0 || frontier.lens_ready) && (
+              <button
+                type="button"
+                className={`wb-btn ${showFrontierStrip ? 'wb-btn-accent' : 'wb-btn-subtle'}`}
+                aria-pressed={showFrontierStrip}
+                onClick={() => setShowFrontierStrip((v) => !v)}
+              >
+                Frontier ({frontier.verify_queue.length}/{frontier.explore_queue.length})
+              </button>
+            )}
             {proposals.length > 0 && (
               <button
                 type="button"
@@ -1420,6 +1587,68 @@ function KnowledgeMapInner({
             )}
           </div>
         </div>
+
+        {showFrontierStrip &&
+          frontier &&
+          (frontier.verify_queue.length > 0 || frontier.explore_queue.length > 0 || frontier.lens_ready) && (
+            <section
+              className="wb-frontier-strip"
+              aria-label="Research Frontier"
+              data-testid="research-frontier-strip"
+            >
+              <span
+                className={`wb-frontier-badge ${frontier.lens_ready ? 'is-ready' : 'is-open'}`}
+              >
+                <span
+                  className={`wb-dot ${frontier.lens_ready ? 'wb-dot-verified' : 'wb-dot-stale'}`}
+                  aria-hidden="true"
+                />
+                <span>
+                  {frontier.lens_id} · {frontier.lens_ready ? 'Ready' : 'Open'}
+                </span>
+              </span>
+              {frontier.verify_queue.length > 0 && (
+                <div className="wb-frontier-group" role="group" aria-label="Verify obligations">
+                  <span className="wb-frontier-label">Verify</span>
+                  {frontier.verify_queue.slice(0, 3).map((item) => (
+                    <button
+                      key={`fv-${item.claim_id}`}
+                      type="button"
+                      className={`wb-frontier-chip ${selectedNodeId === item.claim_id ? 'is-active' : ''}`}
+                      title={item.suggested_action}
+                      onClick={() => handleSelectNode(item.claim_id)}
+                    >
+                      <span
+                        className={`wb-dot wb-dot-${item.status === 'stale' ? 'stale' : 'proposed'}`}
+                        aria-hidden="true"
+                      />
+                      <span className="wb-frontier-chip-text">
+                        {truncateMathAwareTitle(sanitizeDisplayText(item.title), 36)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {frontier.explore_queue.length > 0 && (
+                <div className="wb-frontier-group" role="group" aria-label="Explore leads">
+                  <span className="wb-frontier-label">Explore</span>
+                  {frontier.explore_queue.slice(0, 3).map((item) => (
+                    <button
+                      key={`fe-${item.claim_id}`}
+                      type="button"
+                      className={`wb-frontier-chip ${selectedNodeId === item.claim_id ? 'is-active' : ''}`}
+                      title={item.suggested_action}
+                      onClick={() => handleSelectNode(item.claim_id)}
+                    >
+                      <span className="wb-frontier-chip-text">
+                        {truncateMathAwareTitle(sanitizeDisplayText(item.title), 36)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
 
         <div
           ref={canvasRef}
@@ -1444,6 +1673,7 @@ function KnowledgeMapInner({
                 type="button"
                 className="wb-btn wb-btn-subtle"
                 onClick={() => {
+                  cancelPendingFocus();
                   setPriorityScope('all');
                   setStatusFilter('all');
                 }}
@@ -1471,10 +1701,12 @@ function KnowledgeMapInner({
                 proOptions={{ hideAttribution: true }}
                 onNodeClick={(_ev, node) => {
                   if (node.type === 'claimCard') {
+                    cancelPendingFocus();
                     setSelectedNodeId(node.id);
                   }
                 }}
                 onPaneClick={() => {
+                  cancelPendingFocus();
                   setSelectedNodeId(null);
                 }}
               >
@@ -1562,6 +1794,7 @@ function KnowledgeMapInner({
               type="button"
               className="wb-dock-btn"
               onClick={() => {
+                cancelPendingFocus();
                 if (layoutMode === 'micro') {
                   pendingMesoCenterRef.current = true;
                   void zoomTo(0.80, { duration: 0 });
@@ -1720,7 +1953,10 @@ function KnowledgeMapInner({
           proposals={proposals}
           transport={transport}
           onSelectNode={handleSelectNode}
-          onClose={() => setSelectedNodeId(null)}
+          onClose={() => {
+            cancelPendingFocus();
+            setSelectedNodeId(null);
+          }}
           onOpenProposals={() => setShowPrDrawer(true)}
         />
       )}

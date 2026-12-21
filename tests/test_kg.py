@@ -17,7 +17,6 @@ from lemmata_core import (
 from lemmata_kg import (
     KnowledgeGraphEngine,
     MarkdownClaimStore,
-    build_mcp_server,
     parse_claim_markdown,
     render_claim_markdown,
 )
@@ -545,44 +544,6 @@ def test_knowledge_pr_split_and_supersede(tmp_path: Path) -> None:
     engine.apply_proposal(sup_pr)
     assert engine.get_node("C10b").status == EpistemicStatus.SUPERSEDED  # type: ignore[union-attr]
     assert engine.get_node("C10b_v2").status == EpistemicStatus.VERIFIED  # type: ignore[union-attr]
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_mcp_server_registers_and_executes_all_required_tools(tmp_path: Path) -> None:
-    server = build_mcp_server(default_project_root=tmp_path)
-    tools = server._tool_manager.list_tools()
-    tool_names = {t.name for t in tools}
-    required = {
-        "upsert_claim",
-        "add_edge",
-        "get_claim",
-        "list_claims",
-        "propagate_staleness",
-        "refute_claim",
-        "slice_cone",
-        "propose_refactor",
-        "verify_event_log",
-        "rebuild_index",
-    }
-    assert required.issubset(tool_names)
-
-    await server.call_tool(
-        "upsert_claim",
-        {"claim_id": "A1", "title": "Assumption 1", "kind": "assumption", "status": "verified"},
-    )
-    await server.call_tool(
-        "upsert_claim",
-        {"claim_id": "C1", "title": "Claim 1", "kind": "claim", "status": "verified"},
-    )
-    await server.call_tool(
-        "add_edge",
-        {"source": "C1", "target": "A1", "kind": "assumes"},
-    )
-    verify_res = await server.call_tool("verify_event_log", {})
-    assert verify_res is not None
-    rebuild_res = await server.call_tool("rebuild_index", {})
-    assert rebuild_res is not None
 
 
 @pytest.mark.unit

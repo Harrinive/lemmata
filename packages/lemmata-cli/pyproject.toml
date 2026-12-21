@@ -28,7 +28,6 @@ dependencies = [
     "lemmata-gc>=0.4.0",
     "lemmata-hpc>=0.4.0",
     "lemmata-kg>=0.4.0",
-    "lemmata-sidechat>=0.4.0",
     "pydantic>=2.9.0",
     "pyyaml>=6.0.2",
     "typer>=0.15.0",

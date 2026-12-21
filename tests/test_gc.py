@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import signal
 import sqlite3
@@ -20,7 +19,6 @@ from lemmata_gc import (
     scan_gitignored_binaries,
 )
 from lemmata_gc import cli as gc_cli
-from lemmata_gc import mcp_server as gc_mcp
 from typer.testing import CliRunner
 
 runner = CliRunner()
@@ -444,19 +442,3 @@ def test_research_gc_cli_and_mcp(tmp_git_repo: Path) -> None:
     res_wt = runner.invoke(gc_cli.app, ["check-worktree", str(tmp_git_repo), "--json"])
     assert res_wt.exit_code == 2
     assert json.loads(res_wt.stdout)["safe_to_delete"] is False
-
-    # 6. MCP tool registration & call
-    tools = asyncio.run(gc_mcp.mcp.list_tools())
-    names = {t.name for t in tools}
-    assert {
-        "plan_cleanup",
-        "execute_cleanup",
-        "restore_trash",
-        "list_trash",
-        "purge_expired_trash",
-        "check_worktree_safety",
-        "collect_protected_references",
-    }.issubset(names)
-
-    wt_mcp = gc_mcp.check_worktree_safety(str(tmp_git_repo))
-    assert wt_mcp["safe_to_delete"] is False

@@ -131,3 +131,49 @@ def test_verification_contract_tamper_hash_changes() -> None:
 def test_create_mcp_server_compat() -> None:
     server = create_mcp_server("test-server", instructions="test")
     assert server is not None
+
+
+@pytest.mark.unit
+def test_write_guard_blocks_contracts_and_scientific_binaries(tmp_path: Path) -> None:
+    from lemmata_core import (
+        compute_python_logic_hash,
+        evaluate_write_request,
+        resolve_workspace_file,
+    )
+
+    (tmp_path / "contracts").mkdir()
+    (tmp_path / "contracts" / "default.yaml").write_text("contract_id: default\n", encoding="utf-8")
+    (tmp_path / "runs").mkdir()
+    (tmp_path / "runs" / "sweep.h5").write_bytes(b"H5")
+    solver = tmp_path / "solver.py"
+    solver.write_text("def f(x):\n    return x + 1\n", encoding="utf-8")
+
+    assert resolve_workspace_file(tmp_path, "solver.py") == "solver.py"
+    assert resolve_workspace_file(tmp_path, "../outside.py") is None
+    assert resolve_workspace_file(tmp_path, "missing.py") is None
+    assert compute_python_logic_hash(solver) is not None
+
+    contract_edit = evaluate_write_request(
+        {"tool_name": "Edit", "tool_input": {"file_path": "contracts/default.yaml"}},
+        workspace_root=tmp_path,
+    )
+    assert contract_edit.allowed is False
+    assert "contracts/" in contract_edit.reason
+
+    shell_contract = evaluate_write_request(
+        {"command": "echo hacked > contracts/default.yaml"},
+        workspace_root=tmp_path,
+    )
+    assert shell_contract.allowed is False
+
+    binary_rm = evaluate_write_request(
+        {"command": "rm -rf runs"},
+        workspace_root=tmp_path,
+    )
+    assert binary_rm.allowed is False
+
+    normal_edit = evaluate_write_request(
+        {"tool_name": "Edit", "tool_input": {"file_path": "solver.py"}},
+        workspace_root=tmp_path,
+    )
+    assert normal_edit.allowed is True

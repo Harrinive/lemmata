@@ -17,7 +17,7 @@ For the historical 117-repository ecosystem study that motivated these choices, 
 
 ## 2. Layer boundaries and current implementation status
 
-Every core domain capability has an explicit Protocol interface in `packages/lemmata-core/src/lemmata_core/protocols.py` (with `SideChatTreeAdapter` in `packages/lemmata-core/src/lemmata_core/sidechat.py`). The table below separates what is wired and active today from planned swap targets documented in `upstream/swap-playbooks/`.
+Every core domain capability has an explicit Protocol interface in `packages/lemmata-core/src/lemmata_core/protocols.py`. The table below separates what is wired and active today from planned swap targets documented in `upstream/swap-playbooks/`.
 
 | Layer | Active today (`v0.4.0`) | Protocol / boundary | Planned fallback targets (playbook-only unless noted) |
 |---|---|---|---|
@@ -29,7 +29,6 @@ Every core domain capability has an explicit Protocol interface in `packages/lem
 | **Workspace cleanup** | `ReferenceAwareSweeper` in `packages/lemmata-gc` | `CleanupOracleAdapter` | `calkit` CLI + manual quarantine |
 | **Logical knowledge graph** | `KnowledgeGraphEngine`, `BackgroundKnowledgeCurator`, and `organizer.py` in `packages/lemmata-kg` | `KnowledgeGraphAdapter` | `rekursiv-ai/trackinizer`, `ModernRelay/omnigraph` |
 | **Literature grounding** | `ZoteroArxivAdapter` in `packages/lemmata-verify` (read-only Zotero SQLite + arXiv + CrossRef) | `LiteratureAdapter` | `calkit` citation audit |
-| **Side-chat library** | `packages/lemmata-sidechat` backend library and MCP server (Acpira plugin UI retired in `v0.3.0`) | `SideChatTreeAdapter` | Upstream `hotic/acpira#19` |
 
 Note on `lemmata.yaml`: `adapters` records the intended stack metadata for documentation and `lemmata upstream swap` planning; concrete runtime selection currently uses the active implementations listed above.
 
@@ -52,7 +51,7 @@ All remote connections reference aliases defined in `~/.ssh/config`. Keep privat
 
 `lemmata` ships as:
 
-1. **Unified root distribution (`lemmata`).** Built from root `pyproject.toml` via Hatchling (`hatch_build.py`), bundling all nine `lemmata_*` packages and runtime assets (`templates/`, `hooks/`, `plugins/lemmata/`, `stack.yaml`, `scripts/h5grove_server.py`, `upstream/registry.yaml`, `upstream/status.json`).
+1. **Unified root distribution (`lemmata`).** Built from root `pyproject.toml` via Hatchling (`hatch_build.py`), bundling all eight `lemmata_*` packages and runtime assets (`templates/`, `hooks/`, `plugins/lemmata/`, `stack.yaml`, `scripts/h5grove_server.py`, `upstream/registry.yaml`, `upstream/status.json`).
 2. **Modular subpackages (`packages/lemmata-*`).** Each workspace package builds cleanly as its own wheel (`uv build --all-packages`), with `lemmata-cli` and `lemmata-upstream` bundling their runtime assets via Hatchling build hooks so installed wheels work outside a git checkout.
 3. **VS Code extension (`vscode-extension/`).** Compiled via `scripts/build_canvas_bundle.mjs` (`esbuild --legal-comments=linked`) and packaged into a `.vsix` via `npm run package`.
 

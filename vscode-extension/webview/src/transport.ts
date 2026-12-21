@@ -72,6 +72,8 @@ export function createVscodeTransport(): WorkbenchTransport {
     }
   });
 
+  api.postMessage({ type: 'webview:ready' });
+
   const call = <T = unknown>(method: string, params?: Record<string, unknown>): Promise<T> => {
     const id = nextId++;
     return new Promise<T>((resolve, reject) => {

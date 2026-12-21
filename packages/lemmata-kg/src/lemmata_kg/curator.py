@@ -18,9 +18,7 @@ sacred human-edit trust boundary (HARNESS_CANON Section 2.H3):
 
 from __future__ import annotations
 
-import ast
 import contextlib
-import copy
 import hashlib
 import hmac
 import json
@@ -35,7 +33,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from lemmata_core.agent_runner import build_structured_json_command
 from lemmata_core.backtracks import load_backtracks
+from lemmata_core.codehash import compute_python_logic_hash
 from lemmata_core.config import CuratorConfig, load_lemmata_config
 from lemmata_core.conventions import load_conventions
 from lemmata_core.models import (
@@ -48,10 +48,11 @@ from lemmata_core.models import (
     KnowledgeEdge,
     VerificationReceipt,
 )
+from lemmata_core.paths import resolve_workspace_file
 from lemmata_core.runs import RunCard
 from pydantic import BaseModel, Field, ValidationError
 
-from lemmata_kg.engine import KnowledgeGraphEngine
+from lemmata_kg.engine import KnowledgeGraphEngine, is_claim_protected
 from lemmata_kg.markdown_store import _atomic_write_text, validate_claim_id
 
 AcpiraGenerateFn = Callable[[str, str, str | None], str]
@@ -81,7 +82,6 @@ _IGNORED_SCAN_DIRS = frozenset(
 )
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
-_CONST_SENTINEL = "\x00const"
 _DELTA_KEYS = frozenset(
     {"new_claims", "update_claims", "new_edges", "staleness_notes", "skip_reason"}
 )
@@ -291,76 +291,11 @@ def _extract_turn_text(turn: str | dict[str, Any]) -> str:
     ).strip()
 
 
-class _NormalizeLiterals(ast.NodeTransformer):
-    """Replace AST literal constants with a sentinel matching `lemmata_runs.codehash`."""
-
-    def visit_Constant(self, node: ast.Constant) -> ast.AST:
-        return ast.copy_location(ast.Constant(value=_CONST_SENTINEL), node)
-
-
-def _strip_docstrings(tree: ast.AST) -> ast.AST:
-    for node in ast.walk(tree):
-        if isinstance(
-            node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
-        ) and node.body:
-            first = node.body[0]
-            if (
-                isinstance(first, ast.Expr)
-                and isinstance(first.value, ast.Constant)
-                and isinstance(first.value.value, str)
-            ):
-                node.body = node.body[1:]
-    return tree
-
-
-def compute_python_logic_hash(path: Path) -> str | None:
-    """Compute literal-normalized AST `logic_hash` matching `lemmata_runs.codehash`."""
-    try:
-        source = path.read_text(encoding="utf-8")
-    except OSError:
-        return None
-    normalized = source.replace("\r\n", "\n").replace("\r", "\n")
-    try:
-        tree = ast.parse(normalized, filename=path.name)
-    except SyntaxError:
-        return None
-    logic_tree = copy.deepcopy(tree)
-    _strip_docstrings(logic_tree)
-    logic_tree = _NormalizeLiterals().visit(logic_tree)
-    ast.fix_missing_locations(logic_tree)
-    logic_dump = ast.dump(logic_tree, include_attributes=False)
-    return hashlib.sha256(logic_dump.encode("utf-8")).hexdigest()
-
-
 def _aggregate_single_file_logic_hash(rel_posix: str, single_hash: str) -> str:
     """Match `lemmata_runs.hash_python_files([file], root=project_root).logic_hash`."""
     agg = hashlib.sha256()
     agg.update(rel_posix.encode("utf-8") + b"\0" + single_hash.encode("ascii") + b"\n")
     return agg.hexdigest()
-
-
-def _validate_workspace_file(project_root: Path, raw_path: str) -> str | None:
-    """Return workspace-relative POSIX path iff `raw_path` exists strictly inside `project_root`."""
-    if not raw_path or not raw_path.strip():
-        return None
-    cleaned = raw_path.strip()
-    root_resolved = project_root.resolve()
-    candidate = Path(cleaned)
-    if not candidate.is_absolute() and ".." in candidate.parts:
-        return None
-    try:
-        resolved = (
-            candidate.resolve()
-            if candidate.is_absolute()
-            else (root_resolved / candidate).resolve()
-        )
-    except OSError:
-        return None
-    if not resolved.is_relative_to(root_resolved):
-        return None
-    if not resolved.exists():
-        return None
-    return resolved.relative_to(root_resolved).as_posix()
 
 
 def _sanitize_claim_id(raw_id: str, fallback_seed: str) -> str:
@@ -570,7 +505,7 @@ def _build_existing_claims_digest(
 ) -> list[dict[str, Any]]:
     digest: list[dict[str, Any]] = []
     for node in nodes:
-        protected, _ = _is_claim_protected(node, state)
+        protected, _ = is_claim_protected(node, state.curator_last_semantic_sha256)
         digest.append(
             {
                 "id": node.id,
@@ -687,7 +622,7 @@ def run_stage_a(
         for art in node.artifacts:
             if not art.file or not art.file.lower().endswith(".py"):
                 continue
-            valid_rel = _validate_workspace_file(root, art.file)
+            valid_rel = resolve_workspace_file(root, art.file)
             if valid_rel is None:
                 continue
             live_hash = compute_python_logic_hash(root / valid_rel)
@@ -1026,23 +961,12 @@ def _run_claude_cli_backend(
     schema_json = json.dumps(
         CurationDelta.model_json_schema(), separators=(",", ":"), ensure_ascii=False
     )
-    chosen_model = model or "haiku"
-    cmd = [
+    cmd = build_structured_json_command(
         "claude",
-        "-p",
-        "--model",
-        chosen_model,
-        "--effort",
-        "low",
-        "--tools",
-        "",
-        "--bare",
-        "--no-session-persistence",
-        "--output-format",
-        "json",
-        "--json-schema",
-        schema_json,
-    ]
+        schema_json=schema_json,
+        model=model or "haiku",
+        effort="low",
+    )
     combined = f"{system_prompt}\n\n{user_prompt}"
     proc = runner(cmd, input=combined, cwd=project_root, timeout=timeout_seconds)
     if proc.returncode != 0:
@@ -1077,19 +1001,11 @@ def _run_codex_cli_backend(
         tmp_file.write(schema_json)
         tmp_file.flush()
     try:
-        cmd = [
+        cmd = build_structured_json_command(
             "codex",
-            "exec",
-            "--ephemeral",
-            "-s",
-            "read-only",
-            "--output-schema",
-            str(schema_path),
-            "--json",
-        ]
-        if model:
-            cmd.extend(["-m", model])
-        cmd.append("-")
+            schema_path=schema_path,
+            model=model,
+        )
         combined = f"{system_prompt}\n\n{user_prompt}"
         proc = runner(cmd, input=combined, cwd=project_root, timeout=timeout_seconds)
         if proc.returncode != 0:
@@ -1183,20 +1099,6 @@ def extract_curation_delta(
 # ---------------------------------------------------------------------------
 
 
-def _is_claim_protected(existing: ClaimNode, state: CuratorState) -> tuple[bool, str]:
-    """Enforce the Sacred Human-Edit & Trust Boundary before mutating an existing claim."""
-    if existing.status == EpistemicStatus.VERIFIED:
-        return True, "claim is verified"
-    if existing.user_locked:
-        return True, "claim is user_locked"
-    if existing.curated_by != "curator":
-        return True, f"claim is not curator-owned (curated_by={existing.curated_by!r})"
-    recorded_sha = state.curator_last_semantic_sha256.get(existing.id)
-    if recorded_sha is None or existing.semantic_sha256() != recorded_sha:
-        return True, "human edit detected (semantic_sha256 drifted from curator watermark)"
-    return False, ""
-
-
 def _validate_artifacts_for_claim(
     project_root: Path,
     claim_id: str,
@@ -1217,7 +1119,7 @@ def _validate_artifacts_for_claim(
         new_run_id = art.run_id
 
         if new_file is not None:
-            checked_rel = _validate_workspace_file(project_root, new_file)
+            checked_rel = resolve_workspace_file(project_root, new_file)
             if checked_rel is None:
                 warnings.append(
                     f"Stripped ungrounded artifact file '{new_file}' from claim '{claim_id}'"
@@ -1449,7 +1351,7 @@ def _apply_update_to_existing(
     merged_cluster = existing.cluster if existing.cluster is not None else proposal.cluster
     merged_conv = conventions_sha256 or existing.conventions_sha256
 
-    protected, reason = _is_claim_protected(existing, state)
+    protected, reason = is_claim_protected(existing, state.curator_last_semantic_sha256)
     if protected:
         merged_statement, append_stmt = _merge_protected_statement(existing.statement, proposal)
         fields: dict[str, Any] = {}

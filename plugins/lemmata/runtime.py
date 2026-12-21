@@ -225,56 +225,109 @@ class CuratorScheduler:
 def _run_background_curation(workspace: Path, session_id: str | None) -> Any:
     """Execute one Stage-A/B/C curation pass off the main RPC pool."""
     from lemmata_core.config import load_lemmata_config
+    from lemmata_core.telemetry import emit_trace
     from lemmata_kg.curator import BackgroundKnowledgeCurator
 
-    if not (workspace / "lemmata.yaml").is_file() and not (workspace / "conventions.yaml").is_file():
-        return None
-
-    cfg = load_lemmata_config(workspace / "lemmata.yaml").curator
-    if cfg.backend == "off":
-        return None
-
-    session_turns: list[dict[str, Any]] = []
-    if session_id and plugin.engine_connected:
-        sess = plugin.session_get(session_id, turns=8)
-        if isinstance(sess, dict) and isinstance(sess.get("turns"), list):
-            for t in sess["turns"]:
-                if isinstance(t, dict):
-                    txt = _extract_turn_text(t)
-                    if txt:
-                        session_turns.append({"role": str(t.get("role") or "agent"), "text": txt})
-
-    acpira_gen: Callable[[str, str, str | None], str] | None = None
-    if plugin.engine_connected:
-        def _acpira_generate(system_prompt: str, user_prompt: str, model: str | None) -> str:
-            return plugin.model_generate(
-                user_prompt,
-                system=system_prompt,
-                model=model,
-                max_tokens=2048,
-                timeout=90.0,
+    t0 = time.perf_counter()
+    try:
+        if not (workspace / "lemmata.yaml").is_file() and not (workspace / "conventions.yaml").is_file():
+            emit_trace(
+                "curator",
+                "curator.pass",
+                "skipped",
+                duration_ms=(time.perf_counter() - t0) * 1000.0,
+                workspace=str(workspace),
+                session=session_id,
+                detail={"skip_reason": "no_workspace_config"},
+                data_dir=plugin.data_dir,
             )
+            return None
 
-        acpira_gen = _acpira_generate
+        cfg = load_lemmata_config(workspace / "lemmata.yaml").curator
+        if cfg.backend == "off":
+            emit_trace(
+                "curator",
+                "curator.pass",
+                "skipped",
+                duration_ms=(time.perf_counter() - t0) * 1000.0,
+                workspace=str(workspace),
+                session=session_id,
+                detail={"skip_reason": "backend_off", "backend": "off"},
+                data_dir=plugin.data_dir,
+            )
+            return None
 
-    curator = BackgroundKnowledgeCurator(
-        workspace,
-        config=cfg,
-        acpira_generate=acpira_gen,
-    )
-    report = curator.curate(session_turns=session_turns or None, session_id=session_id)
-    if not report.skipped and (
-        report.created_claims
-        or report.updated_claims
-        or report.proposals_created
-        or report.stale_flagged
-    ):
-        plugin.ui_post({"kind": "refresh", "source": "curator"})
-        if report.proposals_created:
-            n_prop = len(report.proposals_created)
-            noun = "proposal" if n_prop == 1 else "proposals"
-            plugin.ui_toast(f"Knowledge review ready ({n_prop} {noun})")
-    return report
+        session_turns: list[dict[str, Any]] = []
+        if session_id and plugin.engine_connected:
+            sess = plugin.session_get(session_id, turns=8)
+            if isinstance(sess, dict) and isinstance(sess.get("turns"), list):
+                for t in sess["turns"]:
+                    if isinstance(t, dict):
+                        txt = _extract_turn_text(t)
+                        if txt:
+                            session_turns.append({"role": str(t.get("role") or "agent"), "text": txt})
+
+        acpira_gen: Callable[[str, str, str | None], str] | None = None
+        if plugin.engine_connected:
+            def _acpira_generate(system_prompt: str, user_prompt: str, model: str | None) -> str:
+                return plugin.model_generate(
+                    user_prompt,
+                    system=system_prompt,
+                    model=model,
+                    max_tokens=2048,
+                    timeout=90.0,
+                )
+
+            acpira_gen = _acpira_generate
+
+        curator = BackgroundKnowledgeCurator(
+            workspace,
+            config=cfg,
+            acpira_generate=acpira_gen,
+        )
+        report = curator.curate(session_turns=session_turns or None, session_id=session_id)
+        if not report.skipped and (
+            report.created_claims
+            or report.updated_claims
+            or report.proposals_created
+            or report.stale_flagged
+        ):
+            plugin.ui_post({"kind": "refresh", "source": "curator"})
+            if report.proposals_created:
+                n_prop = len(report.proposals_created)
+                noun = "proposal" if n_prop == 1 else "proposals"
+                plugin.ui_toast(f"Knowledge review ready ({n_prop} {noun})")
+
+        emit_trace(
+            "curator",
+            "curator.pass",
+            "skipped" if report.skipped else "ok",
+            duration_ms=(time.perf_counter() - t0) * 1000.0,
+            workspace=str(workspace),
+            session=session_id,
+            detail={
+                "created_claims": len(report.created_claims),
+                "updated_claims": len(report.updated_claims),
+                "proposals_created": len(report.proposals_created),
+                "stale_flagged": len(report.stale_flagged),
+                "skip_reason": report.skip_reason,
+                "backend": report.backend_used or cfg.backend,
+            },
+            data_dir=plugin.data_dir,
+        )
+        return report
+    except Exception as exc:
+        emit_trace(
+            "curator",
+            "curator.pass",
+            "error",
+            duration_ms=(time.perf_counter() - t0) * 1000.0,
+            workspace=str(workspace),
+            session=session_id,
+            detail={"error_type": type(exc).__name__, "error": str(exc)},
+            data_dir=plugin.data_dir,
+        )
+        raise
 
 
 curator_scheduler = CuratorScheduler(debounce_seconds=12.0)
@@ -464,6 +517,13 @@ def rpc_kg_graph(params: dict[str, Any]) -> dict[str, Any]:
     focus = str(params.get("focus_id") or "").strip() or None
     depth = int(params.get("depth", 2) or 2)
     return _svc(params).get_knowledge_graph(focus_id=focus, depth=depth)
+
+
+@plugin.rpc("kg.frontier")
+def rpc_kg_frontier(params: dict[str, Any]) -> dict[str, Any]:
+    lens_id = str(params.get("lens_id") or "").strip() or None
+    max_explore = int(params.get("max_explore", 5) or 5)
+    return _svc(params).get_research_frontier(lens_id=lens_id, max_explore=max_explore)
 
 
 @plugin.rpc("kg.proposals")

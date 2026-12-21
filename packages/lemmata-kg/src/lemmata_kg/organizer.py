@@ -36,6 +36,7 @@ from lemmata_core.models import (
     EpistemicStatus,
     KnowledgeEdge,
 )
+from lemmata_core.paths import resolve_workspace_file
 from pydantic import BaseModel, Field
 
 from lemmata_kg.engine import KnowledgeGraphEngine
@@ -1586,33 +1587,13 @@ def _check_core_spine_connectivity(
     return False, disconnected
 
 
-def _resolve_existing_workspace_file(root: Path, raw_path: str) -> str | None:
-    cleaned = raw_path.strip()
-    if not cleaned:
-        return None
-    candidate = Path(cleaned)
-    if not candidate.is_absolute() and ".." in candidate.parts:
-        return None
-    try:
-        resolved = (
-            candidate.resolve()
-            if candidate.is_absolute()
-            else (root / candidate).resolve()
-        )
-    except OSError:
-        return None
-    if not resolved.is_relative_to(root) or not resolved.exists():
-        return None
-    return resolved.relative_to(root).as_posix()
-
-
 def _is_claim_grounded(root: Path, node: ClaimNode) -> bool:
     if not node.artifacts:
         return False
     has_any_valid_anchor = False
     for art in node.artifacts:
         if art.file is not None:
-            checked = _resolve_existing_workspace_file(root, art.file)
+            checked = resolve_workspace_file(root, art.file)
             if checked is None:
                 return False
             has_any_valid_anchor = True
@@ -1832,7 +1813,7 @@ def _is_stub_or_boilerplate_claim(root: Path, node: ClaimNode) -> bool:
     local_paths: list[Path] = []
     for art in node.artifacts:
         if art.file is not None:
-            checked = _resolve_existing_workspace_file(root, art.file)
+            checked = resolve_workspace_file(root, art.file)
             if checked is not None:
                 local_paths.append(root / checked)
         elif any(getattr(art, fld) is not None for fld in ("zotero_key", "arxiv_id")):
@@ -2057,7 +2038,7 @@ def analyze_knowledge_graph(
             for art in node.artifacts:
                 if not art.file:
                     continue
-                checked = _resolve_existing_workspace_file(root, art.file)
+                checked = resolve_workspace_file(root, art.file)
                 if checked is None:
                     continue
                 for fid in file_to_families.get(checked, ()):

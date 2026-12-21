@@ -3,8 +3,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatClaimCount, formatRunCount } from './physicsFormat';
 import type {
   ClusterStatusData,
+  FocusRequest,
   GraphData,
   OverviewData,
+  ResearchFrontierData,
   StudyDetail,
   StudySummary,
   ThemeMode,
@@ -18,6 +20,8 @@ export interface WorkbenchAppProps {
   transport: WorkbenchTransport;
   initialTab: WorkbenchTab;
   initialTheme: ThemeMode;
+  initialFocusId?: string | null;
+  initialStudyId?: string | null;
   standalone?: boolean;
   onChangeTheme?: (theme: ThemeMode) => void;
   fileNotice?: string | null;
@@ -28,6 +32,8 @@ export function WorkbenchApp({
   transport,
   initialTab,
   initialTheme,
+  initialFocusId,
+  initialStudyId,
   standalone = false,
   onChangeTheme,
   fileNotice,
@@ -37,7 +43,12 @@ export function WorkbenchApp({
   const [theme, setTheme] = useState<ThemeMode>(initialTheme);
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [graph, setGraph] = useState<GraphData | null>(null);
-  const [externalFocusId, setExternalFocusId] = useState<string | null>(null);
+  const [frontier, setFrontier] = useState<ResearchFrontierData | null>(null);
+  const focusSeqRef = useRef(initialFocusId?.trim() ? 1 : 0);
+  const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(() => {
+    const trimmed = initialFocusId?.trim();
+    return trimmed ? { id: trimmed, seq: 1 } : null;
+  });
 
   const [studyFilter, setStudyFilter] = useState<'active' | 'pinned' | 'archived'>('active');
   const [studies, setStudies] = useState<StudySummary[]>([]);
@@ -48,7 +59,9 @@ export function WorkbenchApp({
     all: 0,
     total_runs: 0,
   });
-  const [selectedStudyId, setSelectedStudyId] = useState<string | null>(null);
+  const [selectedStudyId, setSelectedStudyId] = useState<string | null>(
+    () => initialStudyId?.trim() || null,
+  );
   const [studyDetail, setStudyDetail] = useState<StudyDetail | null>(null);
   const [clusterStatus, setClusterStatus] = useState<ClusterStatusData | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -66,14 +79,16 @@ export function WorkbenchApp({
     const seq = ++graphSeq.current;
     try {
       setError(null);
-      const [ov, gr, cl] = await Promise.all([
+      const [ov, gr, fr, cl] = await Promise.all([
         transport.call<OverviewData>('workbench.overview'),
         transport.call<GraphData>('kg.graph'),
+        transport.call<ResearchFrontierData>('kg.frontier').catch(() => null),
         transport.call<ClusterStatusData>('cluster.status'),
       ]);
       if (seq !== graphSeq.current) return;
       setOverview(ov);
       setGraph(gr);
+      setFrontier(fr);
       setClusterStatus(cl);
     } catch (err) {
       if (seq !== graphSeq.current) return;
@@ -136,7 +151,6 @@ export function WorkbenchApp({
     void loadStudyDetail();
   }, [loadStudyDetail]);
 
-  // Subscribe to VS Code host events (theme sync, live file watchers, URI navigation)
   useEffect(() => {
     const unsubTheme = transport.onThemeChange?.((nextTheme) => setTheme(nextTheme));
     const unsubRefresh = transport.onRefresh?.(() => {
@@ -144,8 +158,16 @@ export function WorkbenchApp({
     });
     const unsubNav = transport.onNavigate?.((ev) => {
       setTab(ev.view);
-      if (ev.focusId) setExternalFocusId(ev.focusId);
-      if (ev.studyId) setSelectedStudyId(ev.studyId);
+      if (ev.refresh) {
+        setGraph(null);
+      }
+      const nextFocusId = ev.focusId?.trim();
+      if (nextFocusId) {
+        focusSeqRef.current += 1;
+        setFocusRequest({ id: nextFocusId, seq: focusSeqRef.current });
+      }
+      const nextStudyId = ev.studyId?.trim();
+      if (nextStudyId) setSelectedStudyId(nextStudyId);
       if (ev.refresh) void refreshAll();
     });
     return () => {
@@ -183,6 +205,10 @@ export function WorkbenchApp({
     },
     [transport, loadStudies, loadStudyDetail],
   );
+
+  const handleConsumeFocusRequest = useCallback((seq: number) => {
+    setFocusRequest((cur) => (cur && cur.seq === seq ? null : cur));
+  }, []);
 
   return (
     <div className="wb-root" data-theme={theme}>
@@ -277,9 +303,11 @@ export function WorkbenchApp({
         {tab === 'knowledge' ? (
           <KnowledgeMapView
             graph={graph}
+            frontier={frontier}
             transport={transport}
             theme={theme}
-            externalFocusId={externalFocusId}
+            focusRequest={focusRequest}
+            onConsumeFocusRequest={handleConsumeFocusRequest}
             onRefreshGraph={loadGraphAndOverview}
           />
         ) : (

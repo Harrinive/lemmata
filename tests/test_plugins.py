@@ -107,17 +107,25 @@ def test_unified_workbench_conforms_to_acpira_v222_schema_and_zero_symlinks() ->
     assert not (WORKBENCH_DIR / "skills" / "sidechat-distill").exists()
     assert len(contributes["commands"]) == 2
 
-    # UI slots: 2 slim 320 px manager panel.tab (Compute, Knowledge) + 1 message.actions
     ui_entries = contributes["ui"]
     slots = [u["slot"] for u in ui_entries]
     assert slots.count("panel.tab") == 2
+    assert slots.count("statusbar") == 1
     assert slots.count("page") == 0
     assert slots.count("selection.actions") == 0
     assert slots.count("message.actions") == 1
 
+    statusbar_entry = next(u for u in ui_entries if u["slot"] == "statusbar")
+    assert statusbar_entry["id"] == "map-launcher"
+    assert statusbar_entry["entry"] == "ui/map_launcher.tsx"
+    for dim in ("width", "height"):
+        val = statusbar_entry[dim]
+        assert isinstance(val, int) and not isinstance(val, bool)
+        assert 1 <= val <= 480
+
     for ui_entry in ui_entries:
         slot = ui_entry["slot"]
-        if slot in {"panel.tab", "page"}:
+        if slot in {"panel.tab", "page", "statusbar"}:
             tsx_path = WORKBENCH_DIR / ui_entry["entry"]
             assert tsx_path.is_file()
             tsx = tsx_path.read_text(encoding="utf-8")
@@ -223,7 +231,8 @@ def test_kg_parser_handles_column0_pyyaml_lists_and_edges(tmp_path: Path) -> Non
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}},
             {"jsonrpc": "2.0", "id": 2, "method": "rpc/kg.feed", "params": {"params": {"cwd": str(tmp_path)}, "from": "page"}},
             {"jsonrpc": "2.0", "id": 3, "method": "rpc/kg.graph", "params": {"params": {"cwd": str(tmp_path)}, "from": "page"}},
-            {"jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": {}},
+            {"jsonrpc": "2.0", "id": 4, "method": "rpc/kg.frontier", "params": {"params": {"cwd": str(tmp_path)}, "from": "page"}},
+            {"jsonrpc": "2.0", "id": 5, "method": "shutdown", "params": {}},
         ],
     )
     by_id = {r["id"]: r["result"] for r in responses}
@@ -235,6 +244,15 @@ def test_kg_parser_handles_column0_pyyaml_lists_and_edges(tmp_path: Path) -> Non
     assert len(by_id[3]["edges"]) == 1
     assert by_id[3]["edges"][0]["source"] == "C-BASE"
     assert by_id[3]["edges"][0]["target"] == "C-DERIVED"
+    assert by_id[4]["lens_id"] == "auto"
+    assert isinstance(by_id[4]["verify_queue"], list)
+    assert isinstance(by_id[4]["explore_queue"], list)
+
+    from lemmata_cli.view_server import dispatch_canvas_rpc
+
+    http_frontier = dispatch_canvas_rpc(tmp_path, "kg.frontier", {})
+    assert http_frontier["lens_id"] == "auto"
+    assert http_frontier["event_seq"] == by_id[4]["event_seq"]
 
 
 @pytest.mark.unit
@@ -1170,7 +1188,7 @@ def test_frontend_physics_format_and_mathtext_inline_code_rendering(tmp_path: Pa
     if not node_bin or not esbuild_bin.is_file():
         pytest.skip("node and vscode-extension esbuild are required for frontend TS rendering checks")
 
-    for panel_rel in ("ui/compute_panel.tsx", "ui/knowledge_panel.tsx"):
+    for panel_rel in ("ui/compute_panel.tsx", "ui/knowledge_panel.tsx", "ui/map_launcher.tsx"):
         panel_out = tmp_path / f"{Path(panel_rel).stem}.mjs"
         comp = subprocess.run(
             [
@@ -1312,3 +1330,89 @@ def test_frontend_physics_format_and_mathtext_inline_code_rendering(tmp_path: Pa
     assert "desired-connectivity.tex" in data["webviewAccessible"]
     assert "`" not in data["acpiraAccessible"]
     assert "desired-connectivity.tex" in data["acpiraAccessible"]
+
+
+@pytest.mark.unit
+def test_acpira_map_launcher_renders_and_formats_tooltips(tmp_path: Path) -> None:
+    node_bin = shutil.which("node")
+    esbuild_bin = REPO_ROOT / "vscode-extension" / "node_modules" / ".bin" / "esbuild"
+    if not node_bin or not esbuild_bin.is_file():
+        pytest.skip("node and vscode-extension esbuild are required for map_launcher behavior check")
+
+    stub_pkg = tmp_path / "node_modules" / "@acpira" / "plugin-ui"
+    stub_pkg.mkdir(parents=True)
+    (stub_pkg / "package.json").write_text(
+        json.dumps({"name": "@acpira/plugin-ui", "main": "index.js"}),
+        encoding="utf-8",
+    )
+    (stub_pkg / "index.js").write_text(
+        "exports.call = () => Promise.resolve({});\n"
+        "exports.useSession = () => ({ session: 's-1' });\n"
+        "exports.useMessage = () => null;\n",
+        encoding="utf-8",
+    )
+
+    runner_tsx = tmp_path / "verify_map_launcher.tsx"
+    runner_tsx.write_text(
+        "\n".join(
+            [
+                "import React from 'react';",
+                "import { renderToStaticMarkup } from 'react-dom/server';",
+                f"import MapLauncher, {{ parseClaimsCount, formatMapTooltip }} from {json.dumps(str(WORKBENCH_DIR / 'ui' / 'map_launcher.tsx'))};",
+                "const html = renderToStaticMarkup(React.createElement(MapLauncher));",
+                "console.log(JSON.stringify({",
+                "  counts: [parseClaimsCount(null), parseClaimsCount({ claims_count: -3 }), parseClaimsCount({ claims_count: 1 }), parseClaimsCount({ claims_count: 12.9 })],",
+                "  tooltips: [formatMapTooltip(0), formatMapTooltip(1), formatMapTooltip(51)],",
+                "  html,",
+                "}));",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    bundle_cjs = tmp_path / "verify_map_launcher.cjs"
+    node_path = os.pathsep.join(
+        [str(tmp_path / "node_modules"), str(REPO_ROOT / "vscode-extension" / "node_modules")]
+    )
+    node_env = {**os.environ, "NODE_PATH": node_path}
+    build = subprocess.run(
+        [
+            str(esbuild_bin),
+            str(runner_tsx),
+            "--bundle",
+            "--platform=node",
+            "--format=cjs",
+            "--jsx=automatic",
+            "--target=node18",
+            f"--outfile={bundle_cjs}",
+        ],
+        cwd=REPO_ROOT / "vscode-extension",
+        env=node_env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert build.returncode == 0, f"map_launcher test bundle failed:\n{build.stderr}"
+
+    run = subprocess.run(
+        [node_bin, str(bundle_cjs)],
+        env=node_env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert run.returncode == 0, f"map_launcher test run failed:\n{run.stderr}"
+    payload = json.loads(run.stdout.strip())
+
+    assert payload["counts"] == [0, 0, 1, 12]
+    assert payload["tooltips"] == [
+        "Open Knowledge Map",
+        "Open Knowledge Map (1 claim)",
+        "Open Knowledge Map (51 claims)",
+    ]
+    assert 'class="lemmata-map-launcher"' in payload["html"]
+    assert ">Map</span>" in payload["html"]
+    assert "overflow: hidden" in payload["html"]
+    assert re.search(r"#[0-9a-fA-F]{3,8}\b", payload["html"]) is None

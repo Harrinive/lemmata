@@ -30,7 +30,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import sys
 import tempfile
 import time
@@ -39,9 +38,19 @@ from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any
 
 import yaml
+from lemmata_core.agent_runner import (
+    AgentBackend,
+    AgentInvocationResult,
+    AgentRunner,
+    parse_agent_stream_json,
+    run_agent_subprocess,
+)
+from lemmata_core.agent_runner import (
+    build_agent_command as _core_build_agent_command,
+)
 from lemmata_core.models import ClaimPriority
 from pydantic import BaseModel, Field
 
@@ -87,10 +96,6 @@ _AUDIT_PATH_RE = re.compile(
 # ---------------------------------------------------------------------------
 
 
-AgentBackend = Literal["claude", "codex"]
-_DEFAULT_CODEX_MODEL = os.environ.get("LEMMATA_CODEX_MODEL", "").strip()
-
-
 class WorkstreamDossier(BaseModel):
     """Structured Stage-2 summary for one research corpus workstream family."""
 
@@ -105,24 +110,8 @@ class WorkstreamDossier(BaseModel):
     parse_error: str | None = None
 
 
-@dataclass(frozen=True)
-class ClaudeInvocationResult:
-    """Captured stdout/stderr/exit status of one headless `claude -p` call."""
-
-    exit_code: int
-    stdout: str
-    stderr: str
-    wall_seconds: float
-
-
-class ClaudeRunner(Protocol):
-    def __call__(
-        self,
-        argv: list[str],
-        cwd: Path,
-        env: dict[str, str],
-        timeout_s: int,
-    ) -> ClaudeInvocationResult: ...
+ClaudeInvocationResult = AgentInvocationResult
+ClaudeRunner = AgentRunner
 
 
 @dataclass
@@ -217,134 +206,7 @@ def count_plugin_source_dives(tool_calls: Sequence[Mapping[str, Any]]) -> int:
 
 def parse_claude_stream_json(raw_jsonl: str) -> tuple[str, list[dict[str, Any]]]:
     """Parse headless `claude -p --output-format stream-json --verbose` JSONL output."""
-    assistant_chunks: list[str] = []
-    tool_calls: list[dict[str, Any]] = []
-    tool_by_id: dict[str, dict[str, Any]] = {}
-    tool_starts: dict[str, float] = {}
-
-    for idx, line in enumerate(raw_jsonl.splitlines()):
-        stripped = line.strip()
-        if not stripped or not stripped.startswith("{"):
-            continue
-        try:
-            ev = json.loads(stripped)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(ev, dict):
-            continue
-
-        ev_type = str(ev.get("type") or "")
-        if ev_type == "assistant":
-            raw_msg = ev.get("message")
-            msg: dict[str, Any] = raw_msg if isinstance(raw_msg, dict) else {}
-            for block in msg.get("content") or []:
-                if not isinstance(block, dict):
-                    continue
-                btype = block.get("type")
-                if btype == "text" and block.get("text"):
-                    assistant_chunks.append(str(block["text"]))
-                elif btype == "tool_use":
-                    tid = str(block.get("id") or f"tc-{idx}")
-                    name = str(block.get("name") or "")
-                    tc: dict[str, Any] = {
-                        "id": tid,
-                        "name": name,
-                        "input": block.get("input"),
-                        "duration_s": None,
-                        "is_error": False,
-                    }
-                    tool_starts[tid] = float(ev.get("timestamp_ms", 0) or 0) / 1000.0
-                    tool_calls.append(tc)
-                    tool_by_id[tid] = tc
-        elif ev_type == "user":
-            raw_msg = ev.get("message")
-            msg = raw_msg if isinstance(raw_msg, dict) else {}
-            for block in msg.get("content") or []:
-                if not isinstance(block, dict) or block.get("type") != "tool_result":
-                    continue
-                tid = str(block.get("tool_use_id") or "")
-                tc_ref = tool_by_id.get(tid)
-                if tc_ref is None:
-                    continue
-                t_end = float(ev.get("timestamp_ms", 0) or 0) / 1000.0
-                t_start = tool_starts.get(tid, 0.0)
-                if t_end > t_start > 0:
-                    tc_ref["duration_s"] = round(t_end - t_start, 3)
-                is_err = bool(block.get("is_error"))
-                result_text = _extract_tool_result_text(block.get("content"))
-                if not is_err and _looks_like_mcp_error_payload(tc_ref["name"], result_text):
-                    is_err = True
-                tc_ref["is_error"] = is_err
-        elif ev_type == "result" and ev.get("result") and not assistant_chunks:
-            assistant_chunks.append(str(ev["result"]))
-        elif ev_type == "item.completed":
-            item = ev.get("item")
-            if not isinstance(item, dict):
-                continue
-            itype = str(item.get("type") or "")
-            if itype in ("agent_message", "assistant_message", "message") and item.get("text"):
-                assistant_chunks.append(str(item["text"]))
-            elif itype == "mcp_tool_call":
-                server = str(item.get("server") or "mcp")
-                tool = str(item.get("tool") or "")
-                full_name = f"mcp__{server}__{tool}" if tool else server
-                result_obj = item.get("result")
-                result_text = (
-                    _extract_tool_result_text(result_obj.get("content"))
-                    if isinstance(result_obj, dict)
-                    else _extract_tool_result_text(result_obj)
-                )
-                is_err = bool(item.get("error")) or str(item.get("status") or "") == "failed"
-                if not is_err and _looks_like_mcp_error_payload(full_name, result_text):
-                    is_err = True
-                tool_calls.append(
-                    {
-                        "id": str(item.get("id") or f"cx-mcp-{idx}"),
-                        "name": full_name,
-                        "input": item.get("arguments"),
-                        "duration_s": item.get("duration_s"),
-                        "is_error": is_err,
-                    }
-                )
-            elif itype in ("command_execution", "tool_call", "function_call"):
-                tool_calls.append(
-                    {
-                        "id": str(item.get("id") or f"cx-tc-{idx}"),
-                        "name": str(item.get("tool") or item.get("name") or itype),
-                        "input": item.get("arguments") or item.get("command") or item.get("input"),
-                        "duration_s": item.get("duration_s"),
-                        "is_error": str(item.get("status") or "") == "failed",
-                    }
-                )
-
-    return "\n\n".join(c.strip() for c in assistant_chunks if c.strip()), tool_calls
-
-
-def _extract_tool_result_text(content: Any) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts: list[str] = []
-        for item in content:
-            if isinstance(item, dict) and item.get("text"):
-                parts.append(str(item["text"]))
-            elif isinstance(item, str):
-                parts.append(item)
-        return "\n".join(parts)
-    return ""
-
-
-def _looks_like_mcp_error_payload(tool_name: str, result_text: str) -> bool:
-    if not tool_name.startswith("mcp__"):
-        return False
-    stripped = result_text.strip()
-    if not stripped.startswith("{"):
-        return False
-    try:
-        parsed = json.loads(stripped)
-    except json.JSONDecodeError:
-        return False
-    return isinstance(parsed, dict) and bool(parsed.get("error"))
+    return parse_agent_stream_json(raw_jsonl)
 
 
 def count_mcp_tool_errors(tool_calls: Sequence[Mapping[str, Any]]) -> int:
@@ -688,11 +550,6 @@ def build_workbench_mcp_config(
     return cfg_path
 
 
-def _toml_inline_table(mapping: Mapping[str, str]) -> str:
-    pairs = [f"{k}={json.dumps(v)}" for k, v in mapping.items()]
-    return "{" + ", ".join(pairs) + "}"
-
-
 def build_agent_command(
     backend: AgentBackend,
     prompt: str,
@@ -708,70 +565,20 @@ def build_agent_command(
 ) -> list[str]:
     """Build headless CLI argv for either `claude` or `codex` with identical MCP wiring."""
     root = workspace_root.expanduser().resolve()
-    if backend == "claude":
-        argv = [
-            "claude",
-            "-p",
-            prompt,
-            "--model",
-            model,
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--no-session-persistence",
-        ]
-        if allow_unsafe_bypass:
-            argv.extend(["--permission-mode", "bypassPermissions"])
-        else:
-            allowed = "Read,Glob,Grep,mcp__lemmata__*" if with_mcp else "Read,Glob,Grep"
-            argv.extend(["--allowedTools", allowed])
-        if with_mcp and mcp_config_path is not None:
-            argv.extend(["--mcp-config", str(mcp_config_path), "--strict-mcp-config"])
-        if disallowed_tools:
-            argv.extend(["--disallowedTools", ",".join(disallowed_tools)])
-        if system_context:
-            argv.extend(["--append-system-prompt", system_context])
-        return argv
-
-    if backend == "codex":
-        effective_model = _DEFAULT_CODEX_MODEL if model in ("sonnet", "haiku", "opus", "") else model
-        full_prompt = f"{system_context}\n\n---\n\n{prompt}" if system_context else prompt
-        argv = [
-            "codex",
-            "exec",
-        ]
-        if effective_model:
-            argv.extend(["-m", effective_model])
-        argv.extend(
-            [
-                "-c",
-                f"model_reasoning_effort={json.dumps(reasoning_effort)}",
-                "--skip-git-repo-check",
-                "--json",
-                "-C",
-                str(root),
-            ]
-        )
-        if allow_unsafe_bypass:
-            argv.extend(["-c", 'approval_policy="never"', "--dangerously-bypass-approvals-and-sandbox"])
-        else:
-            argv.extend(["--sandbox", "workspace-write"])
-        if with_mcp:
-            spec = resolve_workbench_mcp_spec(root)
-            argv.extend(
-                [
-                    "-c",
-                    f"mcp_servers.lemmata.command={json.dumps(spec['command'])}",
-                    "-c",
-                    f"mcp_servers.lemmata.args={json.dumps(spec['args'])}",
-                    "-c",
-                    f"mcp_servers.lemmata.env={_toml_inline_table(spec['env'])}",
-                ]
-            )
-        argv.append(full_prompt)
-        return argv
-
-    raise ValueError(f"Unsupported backend: {backend!r}")
+    mcp_spec = resolve_workbench_mcp_spec(root) if (with_mcp and backend == "codex") else None
+    return _core_build_agent_command(
+        backend,
+        prompt,
+        workspace_root=root,
+        model=model,
+        system_context=system_context,
+        mcp_config_path=mcp_config_path,
+        mcp_server_spec=mcp_spec,
+        with_mcp=with_mcp,
+        disallowed_tools=disallowed_tools,
+        reasoning_effort=reasoning_effort,
+        allow_unsafe_bypass=allow_unsafe_bypass,
+    )
 
 
 def _default_claude_runner(
@@ -780,43 +587,8 @@ def _default_claude_runner(
     env: dict[str, str],
     timeout_s: int,
 ) -> ClaudeInvocationResult:
-    """Invoke headless `claude -p` in `cwd` and capture full stdout/stderr/wall time."""
-    t0 = time.perf_counter()
-    try:
-        proc = subprocess.run(
-            argv,
-            cwd=cwd,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            check=False,
-        )
-        return ClaudeInvocationResult(
-            exit_code=proc.returncode,
-            stdout=proc.stdout,
-            stderr=proc.stderr,
-            wall_seconds=time.perf_counter() - t0,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raw_out = (
-            exc.stdout.decode("utf-8", errors="ignore")
-            if isinstance(exc.stdout, bytes)
-            else (exc.stdout or "")
-        )
-        return ClaudeInvocationResult(
-            exit_code=124,
-            stdout=raw_out,
-            stderr=f"Timeout after {timeout_s}s",
-            wall_seconds=time.perf_counter() - t0,
-        )
-    except FileNotFoundError as exc:
-        return ClaudeInvocationResult(
-            exit_code=127,
-            stdout="",
-            stderr=f"CLI binary not found: {exc}",
-            wall_seconds=time.perf_counter() - t0,
-        )
+    """Invoke headless CLI agent in `cwd` and capture full stdout/stderr/wall time."""
+    return run_agent_subprocess(argv, cwd=cwd, env=env, timeout_s=timeout_s)
 
 
 # ---------------------------------------------------------------------------

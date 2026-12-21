@@ -20,6 +20,7 @@ from rich.table import Table
 
 from lemmata_cli.doctor import run_doctor
 from lemmata_cli.lifecycle import build_status_report, resolve_machine_role, run_lifecycle
+from lemmata_cli.logs import build_logs_report
 from lemmata_cli.paths import find_lemmata_root
 from lemmata_cli.plugins_installer import install_acpira_plugins
 from lemmata_cli.scaffolder import init_physics_project, init_publish_layer
@@ -228,6 +229,224 @@ def doctor_cmd(
         )
 
     console.print(table)
+
+
+def _parse_log_sources(raw_sources: list[str] | None) -> set[str] | None:
+    if not raw_sources:
+        return None
+    from lemmata_core.telemetry import VALID_SOURCES
+
+    parsed: set[str] = set()
+    for entry in raw_sources:
+        for tok in entry.split(","):
+            cleaned = tok.strip().lower()
+            if not cleaned:
+                continue
+            if cleaned not in VALID_SOURCES:
+                allowed = ", ".join(sorted(VALID_SOURCES))
+                raise typer.BadParameter(
+                    f"Unknown log source {cleaned!r}. Expected one of: {allowed}.",
+                    param_hint="--source",
+                )
+            parsed.add(cleaned)
+    return parsed or None
+
+
+def _format_trace_detail(detail: object) -> str:
+    if not isinstance(detail, dict) or not detail:
+        return ""
+    parts: list[str] = []
+    for key, val in detail.items():
+        if val in (None, "", [], {}):
+            continue
+        if isinstance(val, (dict, list)):
+            rendered = json.dumps(val, separators=(",", ":"), ensure_ascii=False)
+        else:
+            rendered = str(val)
+        if len(rendered) > 80:
+            rendered = rendered[:77] + "..."
+        parts.append(f"{key}={rendered}")
+    joined = " ".join(parts)
+    return joined[:160] + ("..." if len(joined) > 160 else "")
+
+
+@app.command("logs")
+def logs_cmd(
+    tail: Annotated[
+        int,
+        typer.Option("--tail", "-n", min=1, help="Maximum number of trace events (and transcript entries) to show"),
+    ] = 40,
+    source: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--source",
+            help="Filter by source (runtime, mcp, guard, curator); repeatable or comma-separated",
+        ),
+    ] = None,
+    workspace: Annotated[
+        str | None,
+        typer.Option("--workspace", "-w", help="Filter by workspace path or substring"),
+    ] = None,
+    session: Annotated[
+        str | None,
+        typer.Option("--session", help="Filter traces by session ID prefix and inspect its Acpira transcript"),
+    ] = None,
+    since: Annotated[
+        str | None,
+        typer.Option("--since", help="Only include traces newer than this duration (e.g. 30m, 2h, 7d)"),
+    ] = None,
+    errors_only: Annotated[
+        bool,
+        typer.Option("--errors-only", help="Show only error and denied trace events"),
+    ] = False,
+    acpira: Annotated[
+        bool,
+        typer.Option("--acpira", help="Also include Acpira plugin state.json, engine.log tail, and recent sessions"),
+    ] = False,
+    acpira_home: Annotated[
+        Path,
+        typer.Option("--acpira-home", help="Acpira home directory (default: ~/.acpira)"),
+    ] = Path("~/.acpira"),
+    log_dir: Annotated[
+        Path | None,
+        typer.Option("--log-dir", help="Override Lemmata trace directory"),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit merged diagnostics as JSON"),
+    ] = False,
+) -> None:
+    """Inspect Lemmata runtime, MCP, guard, and curator traces alongside Acpira diagnostics."""
+    parsed_sources = _parse_log_sources(source)
+    try:
+        report = build_logs_report(
+            log_dir=log_dir,
+            acpira_home=acpira_home,
+            sources=parsed_sources,
+            workspace=workspace,
+            session=session,
+            errors_only=errors_only,
+            since=since,
+            tail=tail,
+            include_acpira=acpira,
+        )
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--since") from exc
+
+    if json_output:
+        typer.echo(json.dumps(report, indent=2, ensure_ascii=False))
+        return
+
+    log_dir_str = report.get("log_dir") or "(disabled)"
+    traces = report.get("traces") or []
+    console.print(
+        f"[bold cyan]lemmata logs[/bold cyan] · dir=[dim]{rich_escape(str(log_dir_str))}[/dim] · "
+        f"traces=[bold]{len(traces)}[/bold]"
+    )
+
+    if traces:
+        outcome_style = {
+            "ok": "[green]ok[/green]",
+            "error": "[bold red]error[/bold red]",
+            "denied": "[bold yellow]denied[/bold yellow]",
+            "skipped": "[dim]skipped[/dim]",
+        }
+        tbl = Table(title="Lemmata Traces")
+        tbl.add_column("Time (UTC)", style="dim", no_wrap=True)
+        tbl.add_column("Source", style="cyan", no_wrap=True)
+        tbl.add_column("Event", style="bold")
+        tbl.add_column("Outcome", no_wrap=True)
+        tbl.add_column("ms", justify="right", no_wrap=True)
+        tbl.add_column("Detail")
+        for rec in traces:
+            ts_str = str(rec.get("ts") or "")
+            short_ts = ts_str[11:23] if len(ts_str) >= 23 else ts_str
+            out_raw = str(rec.get("outcome") or "")
+            dur = rec.get("duration_ms")
+            dur_str = f"{dur:.1f}" if isinstance(dur, (int, float)) else "-"
+            tbl.add_row(
+                rich_escape(short_ts),
+                rich_escape(str(rec.get("source") or "")),
+                rich_escape(str(rec.get("event") or "")),
+                outcome_style.get(out_raw, rich_escape(out_raw)),
+                dur_str,
+                rich_escape(_format_trace_detail(rec.get("detail"))),
+            )
+        console.print(tbl)
+    else:
+        console.print("  [dim]No matching Lemmata trace events found.[/dim]")
+
+    acpira_data = report.get("acpira")
+    if isinstance(acpira_data, dict):
+        pstatus = acpira_data.get("plugin_status")
+        if isinstance(pstatus, dict):
+            if not pstatus.get("state_present"):
+                console.print(
+                    f"\n[bold]Acpira Plugin State:[/bold] [dim]state.json not found in {rich_escape(str(acpira_data.get('home') or ''))}[/dim]"
+                )
+            else:
+                enabled_badge = "[green]enabled[/green]" if pstatus.get("enabled") else "[yellow]not enabled[/yellow]"
+                prop_badge = " · [yellow]proposal pending[/yellow]" if pstatus.get("proposed") else ""
+                enabled_plugins = ", ".join(pstatus.get("enabled_plugins") or []) or "none"
+                console.print(
+                    f"\n[bold]Acpira Plugin State:[/bold] lemmata={enabled_badge}{prop_badge} "
+                    f"(enabled: {rich_escape(enabled_plugins)})"
+                )
+
+        sessions = acpira_data.get("sessions")
+        if isinstance(sessions, list) and sessions:
+            stbl = Table(title="Recent Acpira Sessions")
+            stbl.add_column("ID", style="cyan", no_wrap=True)
+            stbl.add_column("Agent", no_wrap=True)
+            stbl.add_column("Updated", style="dim", no_wrap=True)
+            stbl.add_column("Items", justify="right", no_wrap=True)
+            stbl.add_column("Title / Workspace")
+            for sess_item in sessions:
+                title = str(sess_item.get("title") or "").strip()
+                cwd = str(sess_item.get("cwd") or "").strip()
+                label = f"{title} ({cwd})" if title and cwd else (title or cwd or "-")
+                stbl.add_row(
+                    rich_escape(str(sess_item.get("id") or "")[:12]),
+                    rich_escape(str(sess_item.get("agent") or "-")),
+                    rich_escape(str(sess_item.get("updated_at") or "")[:19]),
+                    str(sess_item.get("item_count", 0)),
+                    rich_escape(label),
+                )
+            console.print(stbl)
+
+        transcript = acpira_data.get("session_transcript")
+        if isinstance(transcript, dict):
+            smeta = transcript.get("session") or {}
+            ttbl = Table(
+                title=f"Session Transcript ({smeta.get('id', '')[:12]} · {smeta.get('title') or smeta.get('cwd') or ''})"
+            )
+            ttbl.add_column("T", justify="right", style="dim", no_wrap=True)
+            ttbl.add_column("B", justify="right", style="dim", no_wrap=True)
+            ttbl.add_column("Kind", style="cyan", no_wrap=True)
+            ttbl.add_column("Summary")
+            for entry in transcript.get("entries") or []:
+                parts: list[str] = []
+                if entry.get("verb"):
+                    parts.append(str(entry["verb"]))
+                if entry.get("target"):
+                    parts.append(str(entry["target"]))
+                if entry.get("text_preview"):
+                    parts.append(str(entry["text_preview"]))
+                if not parts and entry.get("usage"):
+                    parts.append(f"usage={json.dumps(entry['usage'], separators=(',', ':'))}")
+                ttbl.add_row(
+                    str(entry.get("turn", "")),
+                    str(entry.get("block", "")),
+                    rich_escape(str(entry.get("kind") or "")),
+                    rich_escape(" · ".join(parts) or "-"),
+                )
+            console.print(ttbl)
+
+        engine_lines = acpira_data.get("engine_log")
+        if isinstance(engine_lines, list) and engine_lines:
+            console.print(f"\n[bold]Acpira engine.log (last {len(engine_lines)} lines):[/bold]")
+            for line in engine_lines:
+                console.print(f"  [dim]{rich_escape(str(line))}[/dim]")
 
 
 @app.command("install-plugins")
@@ -646,6 +865,285 @@ def setup_cmd(
     console.print(tbl)
     if not dry_run and any(not a.ok for a in plan.actions):
         raise typer.Exit(code=1)
+
+
+@app.command("frontier")
+def frontier_cmd(
+    workspace: Annotated[
+        Path,
+        typer.Option("--workspace", "-w", help="Physics project directory"),
+    ] = Path("."),
+    lens: Annotated[
+        str | None,
+        typer.Option("--lens", help="Optional lens ID under knowledge/lenses/"),
+    ] = None,
+    max_explore: Annotated[
+        int,
+        typer.Option("--max-explore", help="Maximum exploratory signals to show"),
+    ] = 5,
+    json_out: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON"),
+    ] = False,
+) -> None:
+    """Compute the deterministic verify and explore research frontier from canonical knowledge files."""
+    from lemmata_kg import compute_research_frontier
+
+    try:
+        front = compute_research_frontier(
+            workspace, lens_id=lens, max_explore=max_explore
+        )
+    except KeyError as exc:
+        console.print(f"[red]{rich_escape(str(exc))}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    if json_out:
+        typer.echo(front.model_dump_json(indent=2))
+        return
+
+    status_badge = "[green]READY[/green]" if front.lens_ready else "[yellow]OPEN[/yellow]"
+    console.print(
+        f"Research frontier · lens={rich_escape(front.lens_id)} · "
+        f"event_seq={front.event_seq} · status={status_badge}"
+    )
+
+    if front.verify_queue:
+        vtbl = Table(title="Verify queue")
+        vtbl.add_column("ID", style="bold")
+        vtbl.add_column("Reason")
+        vtbl.add_column("Blast", justify="right")
+        vtbl.add_column("Title")
+        for item in front.verify_queue:
+            vtbl.add_row(
+                rich_escape(item.claim_id),
+                rich_escape(item.reason),
+                str(item.blast_radius),
+                rich_escape(item.title),
+            )
+        console.print(vtbl)
+
+    if front.explore_queue:
+        etbl = Table(title="Explore queue")
+        etbl.add_column("ID", style="bold")
+        etbl.add_column("Reason")
+        etbl.add_column("Blast", justify="right")
+        etbl.add_column("Title")
+        for item in front.explore_queue:
+            etbl.add_row(
+                rich_escape(item.claim_id),
+                rich_escape(item.reason),
+                str(item.blast_radius),
+                rich_escape(item.title),
+            )
+        console.print(etbl)
+
+    if front.blocking_reasons:
+        console.print("\n[bold yellow]Lens blockers:[/bold yellow]")
+        for reason in front.blocking_reasons:
+            console.print(f"  - {rich_escape(reason)}")
+
+
+def _parse_loop_mode(raw: str) -> Literal["step", "supervised", "autonomous"]:
+    if raw == "step":
+        return "step"
+    if raw == "supervised":
+        return "supervised"
+    if raw == "autonomous":
+        return "autonomous"
+    raise ValueError(f"Invalid mode {raw!r}; expected one of: step, supervised, autonomous")
+
+
+def _parse_loop_intent(raw: str) -> Literal["auto", "verify_lens", "explore_question"]:
+    if raw == "auto":
+        return "auto"
+    if raw == "verify_lens":
+        return "verify_lens"
+    if raw == "explore_question":
+        return "explore_question"
+    raise ValueError(f"Invalid intent {raw!r}; expected one of: auto, verify_lens, explore_question")
+
+
+def _parse_agent_backend(raw: str) -> Literal["claude", "codex"]:
+    if raw == "claude":
+        return "claude"
+    if raw == "codex":
+        return "codex"
+    raise ValueError(f"Invalid backend {raw!r}; expected one of: claude, codex")
+
+
+@app.command()
+def step(
+    workspace: Annotated[
+        Path,
+        typer.Option("--workspace", "-w", help="Physics project directory"),
+    ] = Path("."),
+    intent: Annotated[
+        str,
+        typer.Option("--intent", help="Cycle intent: auto, verify_lens, or explore_question"),
+    ] = "auto",
+    lens: Annotated[
+        str | None,
+        typer.Option("--lens", help="Optional lens ID under knowledge/lenses/"),
+    ] = None,
+    target: Annotated[
+        str | None,
+        typer.Option("--target", help="Optional explicit claim or question ID"),
+    ] = None,
+    backend: Annotated[
+        str,
+        typer.Option("--backend", help="Agent CLI backend: claude or codex"),
+    ] = "claude",
+    model: Annotated[
+        str,
+        typer.Option("--model", help="Model name for the worker CLI"),
+    ] = "sonnet",
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Show the selected frontier target without spawning an agent"),
+    ] = False,
+    json_out: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON"),
+    ] = False,
+) -> None:
+    """Run one scoped research cycle from canonical frontier state."""
+    from lemmata_core import LoopConfig
+    from lemmata_kg import run_single_cycle
+
+    try:
+        cfg = LoopConfig(
+            mode="step",
+            intent=_parse_loop_intent(intent),
+            target_lens=lens,
+            target_id=target,
+            backend=_parse_agent_backend(backend),
+            model=model,
+            max_cycles=1,
+            dry_run=dry_run,
+        )
+        outcome = run_single_cycle(workspace, cfg)
+    except (KeyError, ValueError) as exc:
+        console.print(f"[red]{rich_escape(str(exc))}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    if json_out:
+        typer.echo(outcome.model_dump_json(indent=2))
+        return
+
+    console.print(
+        f"Cycle {outcome.cycle_index} · target={rich_escape(str(outcome.target_id))} · "
+        f"queue={outcome.queue} · verdict={outcome.verifier_verdict} · commit={outcome.commit_action}"
+    )
+    if outcome.brief_path:
+        console.print(f"Physics brief: {rich_escape(outcome.brief_path)}")
+    if outcome.worker_summary:
+        console.print(rich_escape(outcome.worker_summary))
+
+
+@app.command()
+def run(
+    workspace: Annotated[
+        Path,
+        typer.Option("--workspace", "-w", help="Physics project directory"),
+    ] = Path("."),
+    mode: Annotated[
+        str,
+        typer.Option("--mode", help="Execution mode: step, supervised, or autonomous"),
+    ] = "supervised",
+    intent: Annotated[
+        str,
+        typer.Option("--intent", help="Run intent: auto (step/supervised only), verify_lens, or explore_question"),
+    ] = "auto",
+    lens: Annotated[
+        str | None,
+        typer.Option("--lens", help="Optional lens ID under knowledge/lenses/"),
+    ] = None,
+    target: Annotated[
+        str | None,
+        typer.Option("--target", help="Optional explicit claim or question ID"),
+    ] = None,
+    backend: Annotated[
+        str,
+        typer.Option("--backend", help="Agent CLI backend: claude or codex"),
+    ] = "claude",
+    model: Annotated[
+        str,
+        typer.Option("--model", help="Model name for the worker CLI"),
+    ] = "sonnet",
+    max_cycles: Annotated[
+        int,
+        typer.Option("--max-cycles", help="Hard cap on cycles"),
+    ] = 5,
+    max_probe_steps: Annotated[
+        int,
+        typer.Option("--max-probe-steps", help="Hard cap on exploratory probe steps"),
+    ] = 3,
+    max_wall_seconds: Annotated[
+        int,
+        typer.Option("--max-wall-seconds", help="Hard wall-clock timeout in seconds"),
+    ] = 1800,
+    max_consecutive_failures: Annotated[
+        int,
+        typer.Option("--max-consecutive-failures", help="Hard cap on consecutive failed cycles"),
+    ] = 2,
+    max_cluster_jobs: Annotated[
+        int,
+        typer.Option("--max-cluster-jobs", help="Maximum concurrent Slurm jobs allowed"),
+    ] = 4,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Plan the first cycle without spawning an agent"),
+    ] = False,
+    json_out: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON"),
+    ] = False,
+) -> None:
+    """Run bounded idempotent research cycles in supervised or autonomous mode."""
+    from lemmata_core import LoopConfig
+    from lemmata_kg import run_research_loop
+
+    try:
+        cfg = LoopConfig(
+            mode=_parse_loop_mode(mode),
+            intent=_parse_loop_intent(intent),
+            target_lens=lens,
+            target_id=target,
+            backend=_parse_agent_backend(backend),
+            model=model,
+            max_cycles=max_cycles,
+            max_probe_steps=max_probe_steps,
+            max_wall_seconds=max_wall_seconds,
+            max_consecutive_failures=max_consecutive_failures,
+            max_cluster_jobs=max_cluster_jobs,
+            dry_run=dry_run,
+        )
+        outcomes = run_research_loop(workspace, cfg)
+    except (KeyError, ValueError) as exc:
+        console.print(f"[red]{rich_escape(str(exc))}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    if json_out:
+        typer.echo(json.dumps([o.model_dump(mode="json") for o in outcomes], indent=2))
+        return
+
+    tbl = Table(title=f"Research loop ({mode} / {intent})")
+    tbl.add_column("#", justify="right")
+    tbl.add_column("Target")
+    tbl.add_column("Queue")
+    tbl.add_column("Verdict")
+    tbl.add_column("Commit")
+    tbl.add_column("Stop")
+    for out in outcomes:
+        tbl.add_row(
+            str(out.cycle_index),
+            rich_escape(str(out.target_id or "-")),
+            out.queue,
+            out.verifier_verdict,
+            out.commit_action,
+            rich_escape(str(out.stop_reason or "")),
+        )
+    console.print(tbl)
 
 
 if __name__ == "__main__":

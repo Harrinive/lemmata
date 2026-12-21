@@ -42,121 +42,6 @@ class McpServerSpec:
 
 MCP_SERVER_SPECS: list[McpServerSpec] = [
     McpServerSpec(
-        executable="lemmata-runs-mcp",
-        expected_tools=frozenset(
-            {
-                "list_runs",
-                "get_run",
-                "log_run",
-                "diff_sweep",
-                "pin_run",
-                "register_figure",
-                "trace_figure",
-                "inspect_hdf5_datasets",
-                "read_hdf5_slice",
-                "validate_sillon_bundle",
-            }
-        ),
-        smoke_tool="list_runs",
-        smoke_args={},
-        module_probe="lemmata_runs.mcp_server",
-    ),
-    McpServerSpec(
-        executable="lemmata-verify-mcp",
-        expected_tools=frozenset(
-            {
-                "verify_contract",
-                "check_conventions",
-                "check_matrix_invariants",
-                "check_convergence",
-                "check_backtracks",
-                "lookup_arxiv",
-                "lookup_doi",
-                "search_zotero",
-                "audit_latex_provenance",
-            }
-        ),
-        smoke_tool="check_convergence",
-        smoke_args={"values_by_param": {"15": 4.21, "30": 4.20001, "50": 4.200001}, "tol": 1e-4},
-        module_probe="lemmata_verify.mcp_server",
-    ),
-    McpServerSpec(
-        executable="lemmata-gc-mcp",
-        expected_tools=frozenset(
-            {
-                "plan_cleanup",
-                "execute_cleanup",
-                "restore_trash",
-                "list_trash",
-                "purge_expired_trash",
-                "check_worktree_safety",
-                "collect_protected_references",
-            }
-        ),
-        smoke_tool="list_trash",
-        smoke_args={},
-        module_probe="lemmata_gc.mcp_server",
-    ),
-    McpServerSpec(
-        executable="lemmata-hpc-mcp",
-        expected_tools=frozenset(
-            {
-                "validate_sbatch",
-                "plan_selective_pull",
-                "check_circuit_breaker",
-                "reset_circuit_breaker",
-                "submit_job",
-                "job_status",
-                "cancel_job",
-                "list_cluster_profiles",
-            }
-        ),
-        smoke_tool="list_cluster_profiles",
-        smoke_args={},
-        module_probe="lemmata_hpc.mcp_server",
-    ),
-    McpServerSpec(
-        executable="lemmata-kg-mcp",
-        expected_tools=frozenset(
-            {
-                "upsert_claim",
-                "add_edge",
-                "get_claim",
-                "list_claims",
-                "propagate_staleness",
-                "refute_claim",
-                "slice_cone",
-                "propose_refactor",
-                "apply_proposal",
-                "verify_event_log",
-                "rebuild_index",
-            }
-        ),
-        smoke_tool="list_claims",
-        smoke_args={},
-        module_probe="lemmata_kg.mcp_server",
-    ),
-    McpServerSpec(
-        executable="lemmata-sidechat-mcp",
-        expected_tools=frozenset(
-            {
-                "create_tree",
-                "spawn_sidechat",
-                "append_turn",
-                "assemble_prompt",
-                "toggle_context_edge",
-                "set_fold_state",
-                "distill_draft",
-                "promote_to_claim",
-                "cascade_delete",
-                "get_tree",
-            }
-        ),
-        smoke_tool="get_tree",
-        smoke_args={"tree_or_branch_id": "nonexistent-tree"},
-        module_probe="lemmata_sidechat.mcp_server",
-    ),
-    McpServerSpec(
         executable="lemmata-mcp",
         expected_tools=frozenset(
             {
@@ -360,10 +245,6 @@ def test_mcp_server_stdio_handshake_tools_and_clean_eof(
 
         # 4. Live read-only tools/call over JSON-RPC wire
         args = dict(spec.smoke_args)
-        if spec.executable == "lemmata-gc-mcp":
-            args["workspace_root"] = str(tmp_path)
-        elif spec.executable in {"lemmata-kg-mcp", "lemmata-sidechat-mcp"}:
-            args["project_root"] = str(tmp_path)
 
         call_resp = client.request(
             3,

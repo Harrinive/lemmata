@@ -135,6 +135,96 @@ function sortClaimsByPriority(items: ClaimItem[]): ClaimItem[] {
   });
 }
 
+interface FrontierItem {
+  claim_id: string;
+  title: string;
+  kind: string;
+  status: string;
+  priority: ClaimPriority;
+  queue: 'verify' | 'explore';
+  reason: string;
+  blast_radius: number;
+  dependencies_verified: boolean;
+  suggested_action: string;
+}
+
+interface FrontierResponse {
+  lens_id: string;
+  event_seq: number;
+  verify_queue: FrontierItem[];
+  explore_queue: FrontierItem[];
+  parallel_groups: string[][];
+  lens_ready: boolean;
+  blocking_reasons: string[];
+}
+
+function formatFrontierReason(reason: string): string {
+  switch (reason) {
+    case 'stale_root':
+      return 'Stale root';
+    case 'ready_core_leaf':
+      return 'Ready to verify';
+    case 'unexplained_negative_result':
+      return 'Physical obstruction';
+    case 'competing_pictures':
+      return 'Competing pictures';
+    case 'open_question':
+      return 'Open question';
+    case 'untested_bottleneck':
+      return 'Bottleneck assumption';
+    default:
+      return reason.replace(/_/g, ' ');
+  }
+}
+
+function FrontierQueueSection({
+  label,
+  items,
+  onSelect,
+}: {
+  label: string;
+  items: FrontierItem[];
+  onSelect: (claimId: string) => void;
+}) {
+  if (items.length === 0) return null;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+      <span style={{ ...SUBTLE_META_STYLE, fontSize: 10.5, fontWeight: 600 }}>
+        {label} ({items.length})
+      </span>
+      {items.slice(0, 4).map((item) => (
+        <button
+          key={`${label}-${item.claim_id}`}
+          type="button"
+          onClick={() => onSelect(item.claim_id)}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 6,
+            padding: '3px 6px',
+            borderRadius: 'var(--r-sm, 4px)',
+            border: '1px solid var(--line)',
+            background: 'var(--bg-2)',
+            color: 'var(--fg-1)',
+            font: 'inherit',
+            fontSize: 11,
+            textAlign: 'left',
+            cursor: 'pointer',
+          }}
+        >
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
+            <MathText text={item.title} />
+          </span>
+          <span style={{ ...SUBTLE_META_STYLE, fontSize: 10, flex: 'none' }}>
+            {formatFrontierReason(item.reason)}
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 interface ProposalChangeRow {
   op: string;
   target: string;
@@ -182,6 +272,8 @@ export default function KnowledgePanel() {
   const sessionId = session?.session ?? undefined;
 
   const [feed, setFeed] = useState<FeedResponse | null>(null);
+  const [frontier, setFrontier] = useState<FrontierResponse | null>(null);
+  const [showFrontier, setShowFrontier] = useState(false);
   const [proposals, setProposals] = useState<ProposalItem[]>([]);
   const [staleQueue, setStaleQueue] = useState<ClaimItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -206,14 +298,21 @@ export default function KnowledgePanel() {
     const seq = ++reqSeq.current;
     try {
       setError(null);
-      const res = await call<FeedResponse>('kg.feed', {
-        session: sessionId,
-        status: statusFilter,
-        group_by: groupBy,
-        query: debouncedQuery || undefined,
-      });
+      const [res, frontRes] = await Promise.all([
+        call<FeedResponse>('kg.feed', {
+          session: sessionId,
+          status: statusFilter,
+          group_by: groupBy,
+          query: debouncedQuery || undefined,
+        }),
+        call<FrontierResponse>('kg.frontier', {
+          session: sessionId,
+          max_explore: 5,
+        }).catch(() => null),
+      ]);
       if (seq !== reqSeq.current) return;
       setFeed(res);
+      setFrontier(frontRes);
 
       if (
         (statusFilter === 'stale' && res.counts.stale === 0) ||
@@ -631,6 +730,90 @@ export default function KnowledgePanel() {
           </Button>
         </div>
       </header>
+
+      {frontier && (frontier.verify_queue.length > 0 || frontier.explore_queue.length > 0 || frontier.lens_ready) && (
+        <section
+          aria-label="Research Frontier"
+          data-research-frontier="active"
+          style={{ display: 'flex', flexDirection: 'column', gap: 5 }}
+        >
+          <Card
+            style={{
+              ...ELEVATED_CARD_STYLE,
+              padding: '5px 8px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <button
+                type="button"
+                aria-expanded={showFrontier}
+                onClick={() => setShowFrontier((v) => !v)}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  minWidth: 0,
+                  flex: 1,
+                  padding: 0,
+                  border: 0,
+                  background: 'transparent',
+                  color: 'var(--fg-1)',
+                  font: 'inherit',
+                  textAlign: 'left',
+                  cursor: 'pointer',
+                }}
+              >
+                <span aria-hidden="true" style={{ display: 'inline-flex', alignItems: 'center', flex: 'none' }}>
+                  <Dot tone={frontier.lens_ready ? 'ok' : 'warn'} size={7} />
+                </span>
+                <span
+                  style={{
+                    fontWeight: 600,
+                    fontSize: 11.5,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  Frontier · {frontier.lens_ready ? 'Lens ready' : `${frontier.verify_queue.length} verify · ${frontier.explore_queue.length} explore`}
+                </span>
+              </button>
+              <Chip
+                on={showFrontier}
+                style={filterChipStyle(showFrontier, { padding: '1px 6px', fontSize: 10.5 })}
+                onClick={() => setShowFrontier((v) => !v)}
+              >
+                {showFrontier ? 'Hide' : 'Show'}
+              </Chip>
+            </div>
+            {showFrontier && (
+              <div style={{ borderTop: '1px solid var(--line)', paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <FrontierQueueSection
+                  label="Verify"
+                  items={frontier.verify_queue}
+                  onSelect={(cid) => {
+                    setExpandedId(cid);
+                    setStatusFilter('all');
+                    setPriorityScope('all');
+                  }}
+                />
+                <FrontierQueueSection
+                  label="Explore"
+                  items={frontier.explore_queue}
+                  onSelect={(cid) => {
+                    setExpandedId(cid);
+                    setStatusFilter('all');
+                    setPriorityScope('all');
+                  }}
+                />
+              </div>
+            )}
+          </Card>
+        </section>
+      )}
 
       {/* Attention Queue (only rendered when proposals or stale claims exist) */}
       {hasAttention && (

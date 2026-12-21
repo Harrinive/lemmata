@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import contextlib
 import datetime as _dt
+import importlib
+import importlib.util
 import json
 import math
 import os
 import sys
 import threading
+import time
 import traceback
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -16,6 +19,153 @@ from pathlib import Path
 from typing import Any, TextIO
 
 Handler = Callable[[dict[str, Any]], Any]
+
+_TELEMETRY_UNSET = object()
+_TELEMETRY_MOD: Any = _TELEMETRY_UNSET
+_TELEMETRY_LOCK = threading.Lock()
+
+
+def _get_telemetry() -> Any | None:
+    global _TELEMETRY_MOD
+    existing = sys.modules.get("lemmata_core.telemetry")
+    if existing is not None:
+        return existing
+    if _TELEMETRY_MOD is not _TELEMETRY_UNSET:
+        return _TELEMETRY_MOD
+
+    with _TELEMETRY_LOCK:
+        existing = sys.modules.get("lemmata_core.telemetry")
+        if existing is not None:
+            return existing
+        if _TELEMETRY_MOD is not _TELEMETRY_UNSET:
+            return _TELEMETRY_MOD
+
+        if "lemmata_core" in sys.modules:
+            with contextlib.suppress(Exception):
+                _TELEMETRY_MOD = importlib.import_module("lemmata_core.telemetry")
+                return _TELEMETRY_MOD
+
+        plugin_dir = Path(__file__).resolve().parent
+        candidates: list[Path] = [
+            plugin_dir.parent.parent
+            / "packages"
+            / "lemmata-core"
+            / "src"
+            / "lemmata_core"
+            / "telemetry.py",
+        ]
+        cfg_path = plugin_dir / "workspace_bin.json"
+        if cfg_path.is_file():
+            with contextlib.suppress(Exception):
+                cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+                if isinstance(cfg, dict):
+                    for p in cfg.get("pythonpath") or []:
+                        if isinstance(p, str) and p:
+                            candidates.append(Path(p) / "lemmata_core" / "telemetry.py")
+        with contextlib.suppress(Exception):
+            spec = importlib.util.find_spec("lemmata_core")
+            if spec and spec.submodule_search_locations:
+                for loc in spec.submodule_search_locations:
+                    candidates.append(Path(loc) / "telemetry.py")
+
+        for cand in candidates:
+            if cand.is_file():
+                with contextlib.suppress(Exception):
+                    mod_spec = importlib.util.spec_from_file_location(
+                        "_lemmata_plugin_telemetry", cand
+                    )
+                    if mod_spec and mod_spec.loader:
+                        mod = importlib.util.module_from_spec(mod_spec)
+                        sys.modules[mod_spec.name] = mod
+                        mod_spec.loader.exec_module(mod)
+                        _TELEMETRY_MOD = mod
+                        return mod
+
+        _TELEMETRY_MOD = None
+        return None
+
+
+def _runtime_event_name(method: str, params: dict[str, Any]) -> str:
+    if method == "initialize":
+        return "lifecycle.initialize"
+    if method == "shutdown":
+        return "lifecycle.shutdown"
+    if method.startswith("rpc/"):
+        return f"rpc.{method[4:]}"
+    if method.startswith("hook/"):
+        return f"hook.{method[5:]}"
+    if method.startswith("schedule/"):
+        return f"schedule.{method[9:]}"
+    if method.startswith("tool/"):
+        return f"tool.{method[5:]}"
+    if method == "event":
+        ev_type = str(
+            params.get("type") or params.get("event") or params.get("name") or ""
+        ).strip()
+        return f"event.{ev_type}" if ev_type else "event.unknown"
+    return method.replace("/", ".")
+
+
+def _first_nonempty_str(*values: Any) -> str | None:
+    for val in values:
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return None
+
+
+def _runtime_event_detail(
+    method: str,
+    params: dict[str, Any],
+    result: Any,
+    error: Exception | None,
+    *,
+    engine_connected: bool,
+    has_data_dir: bool,
+) -> dict[str, Any]:
+    if error is not None:
+        detail: dict[str, Any] = {"error_type": type(error).__name__, "error": str(error)}
+        if method == "hook/permission":
+            tool_call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
+            tool_name = _first_nonempty_str(tool_call.get("name"), params.get("tool"))
+            if tool_name:
+                detail["tool_name"] = tool_name
+        return detail
+
+    if method == "hook/prompt":
+        return {"injected_context": bool(isinstance(result, dict) and result.get("context"))}
+
+    if method == "hook/permission":
+        tool_call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
+        tool_name = _first_nonempty_str(tool_call.get("name"), params.get("tool"))
+        detail = {}
+        if tool_name:
+            detail["tool_name"] = tool_name
+        if isinstance(result, dict) and result.get("decision") == "deny":
+            detail["decision"] = "deny"
+            if result.get("reason"):
+                detail["reason"] = result["reason"]
+        return detail
+
+    if method == "schedule/slurm-poll" and isinstance(result, dict):
+        return {
+            key: result[key]
+            for key in ("jobs", "skipped", "reason", "polled")
+            if key in result
+        }
+
+    if method.startswith("rpc/") and isinstance(result, dict):
+        detail = {"keys": sorted(str(k) for k in result)}
+        if result.get("error"):
+            detail["error"] = result["error"]
+        return detail
+
+    if method == "initialize":
+        return {"engine_connected": engine_connected, "has_data_dir": has_data_dir}
+
+    if method == "event" and isinstance(result, dict) and "handled" in result:
+        return {"handled": result["handled"]}
+
+    return {}
 
 
 class MethodNotFoundError(Exception):
@@ -57,6 +207,7 @@ class Plugin:
         self.name = name
         self.version = version
         self.info: dict[str, Any] = {}
+        self.data_dir: Path | None = None
         self.engine_connected = False
         self._closed = False
         self._hooks: dict[str, Handler] = {}
@@ -343,8 +494,12 @@ class Plugin:
     def dispatch(self, method: str, params: dict[str, Any]) -> tuple[bool, Any]:
         if method == "initialize":
             self.info = params
-            if isinstance(params.get("plugin"), dict):
+            plugin_meta = params.get("plugin")
+            if isinstance(plugin_meta, dict):
                 self.engine_connected = True
+                raw_data = plugin_meta.get("data")
+                if isinstance(raw_data, str) and raw_data.strip():
+                    self.data_dir = Path(raw_data.strip()).expanduser()
             declared = params.get("hooks") or list(self._hooks)
             return True, {
                 "protocolVersion": 1,
@@ -407,6 +562,9 @@ class Plugin:
         params = msg.get("params")
         if not isinstance(params, dict):
             params = {}
+        t0 = time.perf_counter()
+        result: Any = None
+        caught: Exception | None = None
         try:
             keep_going, result = self.dispatch(method, params)
             if has_id:
@@ -414,12 +572,63 @@ class Plugin:
             if not keep_going:
                 stop_event.set()
         except MethodNotFoundError as exc:
+            caught = exc
             if has_id:
                 self._reply_error(req_id, -32601, str(exc))
         except Exception as exc:
+            caught = exc
             self.log(traceback.format_exc(), level="error")
             if has_id:
                 self._reply_error(req_id, -32000, str(exc))
+        finally:
+            telemetry = _get_telemetry()
+            if telemetry is not None:
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                if caught is not None:
+                    outcome = "error"
+                elif (
+                    method == "hook/permission"
+                    and isinstance(result, dict)
+                    and result.get("decision") == "deny"
+                ):
+                    outcome = "denied"
+                else:
+                    outcome = "ok"
+
+                inner = self._unwrap_rpc_params(params) if method.startswith("rpc/") else {}
+                data = params.get("data") if isinstance(params.get("data"), dict) else {}
+                workspace = _first_nonempty_str(
+                    params.get("cwd"),
+                    inner.get("cwd"),
+                    data.get("cwd"),
+                    self._last_active_cwd,
+                )
+                session = _first_nonempty_str(
+                    params.get("session"),
+                    params.get("sessionId"),
+                    inner.get("session"),
+                    inner.get("sessionId"),
+                    data.get("session"),
+                    data.get("sessionId"),
+                )
+                detail = _runtime_event_detail(
+                    method,
+                    params,
+                    result,
+                    caught,
+                    engine_connected=self.engine_connected,
+                    has_data_dir=self.data_dir is not None,
+                )
+                telemetry.emit_trace(
+                    "runtime",
+                    _runtime_event_name(method, params),
+                    outcome,
+                    duration_ms=elapsed_ms,
+                    workspace=workspace,
+                    session=session,
+                    detail=detail,
+                    data_dir=self.data_dir,
+                )
 
     def run(self, stdin: TextIO | None = None, stdout: TextIO | None = None) -> None:
         in_stream = stdin or sys.stdin

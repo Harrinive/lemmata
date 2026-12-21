@@ -62,8 +62,8 @@ def append_backtrack(path: Path, entry: BacktrackEntry) -> None:
         fh.write(block)
 
 
-def _value_matches(target: Any, rule: Any) -> bool:
-    """Check whether a candidate parameter matches a scalar or `[lo, hi]` interval rule."""
+def regime_value_matches(target: Any, rule: Any) -> bool:
+    """Check whether a candidate parameter matches a scalar, list, or `[min, max]` interval rule."""
     if isinstance(rule, dict) and ("min" in rule or "max" in rule):
         try:
             val = float(target)
@@ -73,10 +73,10 @@ def _value_matches(target: Any, rule: Any) -> bool:
             return False
         return not ("max" in rule and val > float(rule["max"]))
     if isinstance(rule, list):
-        return target in rule
+        return target in rule or str(target) in [str(x) for x in rule]
     if isinstance(target, (int, float)) and isinstance(rule, (int, float)):
         return abs(float(target) - float(rule)) <= 1e-12 * max(1.0, abs(float(rule)))
-    return str(target) == str(rule)
+    return str(target).lower() == str(rule).lower()
 
 
 def find_matching_backtracks(
@@ -89,7 +89,7 @@ def find_matching_backtracks(
             continue
         matched_keys = 0
         for key, rule in entry.regime.items():
-            if key in candidate_params and _value_matches(candidate_params[key], rule):
+            if key in candidate_params and regime_value_matches(candidate_params[key], rule):
                 matched_keys += 1
         if matched_keys == len(entry.regime):
             hits.append(entry)

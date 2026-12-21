@@ -15,17 +15,7 @@ from lemmata_cli.paths import find_lemmata_root, find_venv_bin
 
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9-]+$")
 PLUGIN_METHOD_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,47}$")
-WORKSPACE_MCP_COMMANDS = frozenset(
-    {
-        "lemmata-mcp",
-        "lemmata-runs-mcp",
-        "lemmata-verify-mcp",
-        "lemmata-gc-mcp",
-        "lemmata-hpc-mcp",
-        "lemmata-kg-mcp",
-        "lemmata-sidechat-mcp",
-    }
-)
+WORKSPACE_MCP_COMMANDS = frozenset({"lemmata-mcp"})
 def _load_legacy_plugin_ids(lemmata_root: Path) -> frozenset[str]:
     stack_path = lemmata_root / "stack.yaml"
     if not stack_path.is_file():

@@ -3,6 +3,7 @@
 from lemmata_verify.gate import (
     PhysicsVerificationGate,
     check_backtracks_preflight,
+    check_conventions,
     format_backtrack_warnings,
     load_receipt,
     verify_receipt_integrity,
@@ -40,6 +41,7 @@ __all__ = [
     "audit_citations_in_text",
     "check_backtracks_preflight",
     "check_branch_overlap",
+    "check_conventions",
     "check_convergence_ladder",
     "check_density_matrix",
     "check_hermiticity",

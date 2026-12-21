@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import math
 import os
 import sqlite3
@@ -40,7 +39,6 @@ from lemmata_verify import (
     normalize_doi,
     verify_receipt_integrity,
 )
-from lemmata_verify import mcp_server as verify_mcp
 
 # --- Part 1: Computational physics invariants ---
 
@@ -548,49 +546,6 @@ def test_crossref_doi_lookup_and_citation_audit() -> None:
     assert audit.passed is False
     assert audit.ungrounded_keys == ["Phantom2029", "Hallucinated2030"]
     assert "CommentedOut2099" not in audit.cited_keys
-
-
-# --- Part 4: MCP server tool registration & calls ---
-
-
-@pytest.mark.unit
-def test_lemmata_verify_mcp_tools(tmp_path: Path) -> None:
-    tools = asyncio.run(verify_mcp.mcp.list_tools())
-    tool_names = {t.name for t in tools}
-    expected = {
-        "verify_contract",
-        "check_conventions",
-        "check_matrix_invariants",
-        "check_convergence",
-        "check_backtracks",
-        "lookup_arxiv",
-        "lookup_doi",
-        "search_zotero",
-        "audit_latex_provenance",
-    }
-    assert expected.issubset(tool_names)
-
-    # Test matrix invariants tool with complex representation
-    mat_res = verify_mcp.check_matrix_invariants(
-        matrix=[[0.0, 0.0], [0.0, 0.0]],
-        matrix_imag=[[0.0, -1.0], [1.0, 0.0]],
-        checks=["no_nan_inf", "hermiticity", "unitarity"],
-    )
-    assert mat_res["passed"] is True
-
-    # Test convergence tool
-    conv_res = verify_mcp.check_convergence(
-        values_by_param={"20": 1.01, "30": 1.0001, "40": 1.00001},
-        tol=1e-3,
-    )
-    assert conv_res["passed"] is True
-
-    # Test LaTeX provenance audit tool
-    tex_res = verify_mcp.audit_latex_provenance(
-        tex_text=r"Shift is \ckvalue{chi} MHz \cite{Koch2007}.",
-        known_citation_keys=["Koch2007"],
-    )
-    assert tex_res["passed"] is True
 
 
 @pytest.mark.unit

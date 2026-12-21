@@ -21,6 +21,7 @@ import copy
 import difflib
 import hashlib
 import json
+import os
 import sqlite3
 from collections import deque
 from collections.abc import Mapping
@@ -214,6 +215,23 @@ def _downstream_targets_for_edge(
             return (edge.source, edge.target)
         return (edge.target, edge.source)
     return None
+
+
+def is_claim_protected(
+    existing: ClaimNode,
+    curator_watermarks: Mapping[str, str] | None = None,
+) -> tuple[bool, str]:
+    """Return `(protected, reason)` enforcing the verified and human-edit trust boundary."""
+    if existing.status == EpistemicStatus.VERIFIED:
+        return True, "claim is verified"
+    if existing.user_locked:
+        return True, "claim is user_locked"
+    if existing.curated_by != "curator":
+        return True, f"claim is not curator-owned (curated_by={existing.curated_by!r})"
+    recorded_sha = (curator_watermarks or {}).get(existing.id)
+    if recorded_sha is None or existing.semantic_sha256() != recorded_sha:
+        return True, "human edit detected (semantic_sha256 drifted from curator watermark)"
+    return False, ""
 
 
 class KnowledgeGraphEngine:
@@ -423,10 +441,35 @@ class KnowledgeGraphEngine:
             updated_at=row["updated_at"],
         )
 
+    def _claims_dir_fingerprint(self) -> str:
+        """Compute a fast stat fingerprint of canonical `knowledge/claims/*.md` files."""
+        claims_dir = self.store.claims_dir
+        if not claims_dir.is_dir():
+            return "0:0:0"
+        count = 0
+        max_mtime_ns = 0
+        total_size = 0
+        name_hasher = hashlib.blake2b(digest_size=8)
+        entries: list[tuple[str, int, int]] = []
+        with os.scandir(claims_dir) as it:
+            for entry in it:
+                if entry.name.endswith(".md") and entry.is_file():
+                    st = entry.stat()
+                    entries.append((entry.name, st.st_mtime_ns, st.st_size))
+        entries.sort()
+        for name, mtime_ns, size in entries:
+            count += 1
+            if mtime_ns > max_mtime_ns:
+                max_mtime_ns = mtime_ns
+            total_size += size
+            name_hasher.update(f"{name}:{mtime_ns}:{size};".encode())
+        return f"{count}:{max_mtime_ns}:{total_size}:{name_hasher.hexdigest()}"
+
     def rebuild_index(self) -> int:
         """Rebuild the disposable `.research/kg.sqlite` cache strictly from `knowledge/claims/*.md`."""
         self._ensure_schema()
         claims = self.store.list_claims()
+        fingerprint = self._claims_dir_fingerprint()
         with self._connect() as conn:
             conn.execute("DELETE FROM edges")
             conn.execute("DELETE FROM nodes")
@@ -436,22 +479,34 @@ class KnowledgeGraphEngine:
                 "INSERT OR REPLACE INTO meta (key, value) VALUES ('rebuilt_at', ?)",
                 (datetime.now(UTC).isoformat(timespec="seconds"),),
             )
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('claims_fingerprint', ?)",
+                (fingerprint,),
+            )
         return len(claims)
 
     def _load_graph_snapshot(
         self,
     ) -> tuple[dict[str, ClaimNode], dict[str, list[KnowledgeEdge]], list[KnowledgeEdge]]:
-        """Load nodes and edges from SQLite (auto-rebuilding from Markdown if empty/missing)."""
+        """Load nodes and edges from SQLite, auto-rebuilding whenever Markdown claims changed on disk."""
         self._ensure_schema()
+        current_fp = self._claims_dir_fingerprint()
         with self._connect() as conn:
-            node_rows = conn.execute("SELECT * FROM nodes ORDER BY id").fetchall()
-            edge_rows = conn.execute(
-                "SELECT source, target, kind, valence, note FROM edges ORDER BY source, target, kind"
-            ).fetchall()
+            row_fp = conn.execute(
+                "SELECT value FROM meta WHERE key = 'claims_fingerprint'"
+            ).fetchone()
+            cached_fp = str(row_fp["value"]) if row_fp is not None else None
+            needs_rebuild = cached_fp != current_fp
+            if not needs_rebuild:
+                node_rows = conn.execute("SELECT * FROM nodes ORDER BY id").fetchall()
+                edge_rows = conn.execute(
+                    "SELECT source, target, kind, valence, note FROM edges ORDER BY source, target, kind"
+                ).fetchall()
+            else:
+                node_rows = []
+                edge_rows = []
 
-        if not node_rows and self.store.claims_dir.exists() and any(
-            self.store.claims_dir.glob("*.md")
-        ):
+        if needs_rebuild:
             self.rebuild_index()
             with self._connect() as conn:
                 node_rows = conn.execute("SELECT * FROM nodes ORDER BY id").fetchall()
@@ -970,9 +1025,14 @@ class KnowledgeGraphEngine:
         *,
         include_evidence: bool = True,
         max_depth: int | None = None,
+        include_bottlenecks: bool = True,
+        snapshot: tuple[dict[str, ClaimNode], dict[str, list[KnowledgeEdge]], list[KnowledgeEdge]]
+        | None = None,
     ) -> ConeSlice:
         """Extract the minimal focused dependency subgraph for one claim or figure (`lean-atlas`)."""
-        nodes_by_id, edges_by_source, all_edges = self._load_graph_snapshot()
+        nodes_by_id, edges_by_source, all_edges = (
+            snapshot if snapshot is not None else self._load_graph_snapshot()
+        )
         if target_claim_id not in nodes_by_id:
             raise KeyError(f"Target claim '{target_claim_id}' does not exist")
 
@@ -1029,7 +1089,9 @@ class KnowledgeGraphEngine:
         cone_edges = [
             e for e in all_edges if e.source in cone_ids and e.target in cone_ids
         ]
-        bottlenecks = self.bottleneck_assumptions(subset_ids=cone_ids)
+        bottlenecks = (
+            self.bottleneck_assumptions(subset_ids=cone_ids) if include_bottlenecks else []
+        )
         return ConeSlice(
             target_id=target_claim_id,
             include_evidence=include_evidence,
@@ -1443,7 +1505,12 @@ class KnowledgeGraphEngine:
         return sim_nodes, sim_edges, touched, deleted
 
     def propose_refactor(
-        self, title: str, rationale: str, operations: list[dict[str, Any]]
+        self,
+        title: str,
+        rationale: str,
+        operations: list[dict[str, Any]],
+        *,
+        concurrency_conflict: bool = False,
     ) -> KnowledgePRProposal:
         """Preview a graph refactor as a unified diff WITHOUT mutating canonical files."""
         # Always rebuild disposable SQLite index from canonical Markdown so direct VS Code edits are visible.
@@ -1500,6 +1567,7 @@ class KnowledgeGraphEngine:
             operations=operations,
             affected_nodes=affected_nodes,
             unified_diff=unified_diff,
+            concurrency_conflict=concurrency_conflict,
         )
         # Cache proposal metadata in disposable `.research/proposals/` (never touches canonical `knowledge/`).
         self.proposals_dir.mkdir(parents=True, exist_ok=True)
@@ -1603,3 +1671,66 @@ class KnowledgeGraphEngine:
     def verify_event_log(self) -> ChainVerificationResult:
         """Verify the SHA-256 hash chain of `knowledge/events.jsonl`."""
         return self.store.verify_chain()
+
+    def latest_event_seq(self) -> int:
+        """Return the latest monotonic event sequence number from `knowledge/events.jsonl`."""
+        return self.store.latest_event_seq()
+
+    def check_claim_concurrency(
+        self,
+        claim_id: str,
+        *,
+        expected_event_seq: int | None = None,
+        expected_semantic_sha256: str | None = None,
+    ) -> tuple[bool, str]:
+        """Return `(has_conflict, reason)` if `claim_id` changed after a caller's context snapshot."""
+        existing_pair = self.store.read_claim(claim_id)
+        if expected_semantic_sha256 and existing_pair is not None:
+            actual_sha = existing_pair[0].semantic_sha256()
+            if actual_sha != expected_semantic_sha256:
+                return (
+                    True,
+                    f"Claim '{claim_id}' semantic hash changed since snapshot "
+                    f"({expected_semantic_sha256[:12]} != {actual_sha[:12]}).",
+                )
+        if expected_event_seq is not None:
+            latest_seq = self.latest_event_seq()
+            if latest_seq > expected_event_seq:
+                for ev in self.store.read_events():
+                    if ev.seq <= expected_event_seq or ev.action == "update_visual_layout":
+                        continue
+                    payload = ev.payload or {}
+                    touched_scalars = {
+                        payload.get("claim_id"),
+                        payload.get("node_id"),
+                        payload.get("source"),
+                        payload.get("target"),
+                        payload.get("trigger_id"),
+                        payload.get("root_claim_id"),
+                    }
+                    touched_lists = (
+                        payload.get("applied_nodes"),
+                        payload.get("directly_affected"),
+                        payload.get("transitively_affected"),
+                        payload.get("stale_ids"),
+                        payload.get("affected_ids"),
+                    )
+                    in_list = any(
+                        isinstance(seq_val, list) and claim_id in seq_val
+                        for seq_val in touched_lists
+                    )
+                    if claim_id in touched_scalars or in_list:
+                        return (
+                            True,
+                            f"Claim '{claim_id}' was modified in event #{ev.seq} ({ev.action}) "
+                            f"after snapshot event_seq={expected_event_seq} (latest={latest_seq}).",
+                        )
+        return False, ""
+
+    @staticmethod
+    def is_claim_protected(
+        existing: ClaimNode,
+        curator_watermarks: Mapping[str, str] | None = None,
+    ) -> tuple[bool, str]:
+        """Return `(protected, reason)` for an existing claim node."""
+        return is_claim_protected(existing, curator_watermarks)

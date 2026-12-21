@@ -325,6 +325,23 @@ class MarkdownClaimStore:
             results.append((node, edges))
         return results
 
+    def latest_event_seq(self) -> int:
+        """Return the highest event sequence number in `knowledge/events.jsonl`, or 0 if empty."""
+        if not self.events_path.exists():
+            return 0
+        lines = [
+            ln.strip()
+            for ln in self.events_path.read_text(encoding="utf-8").splitlines()
+            if ln.strip()
+        ]
+        if not lines:
+            return 0
+        try:
+            last = json.loads(lines[-1])
+            return int(last.get("seq", 0)) if isinstance(last, dict) else 0
+        except (ValueError, TypeError):
+            return 0
+
     def read_events(self) -> list[KnowledgeEvent]:
         if not self.events_path.exists():
             return []

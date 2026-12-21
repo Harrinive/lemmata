@@ -302,7 +302,7 @@ def canonical_array_sha256(arr: Any, *, chunk_bytes: int = 4 * 1024 * 1024) -> s
         hasher.update(contiguous.tobytes())
         return hasher.hexdigest()
 
-    flat_view = memoryview(contiguous).cast("B")
+    flat_view = contiguous.data.cast("B")
     total_len = len(flat_view)
     for offset in range(0, total_len, chunk_bytes):
         hasher.update(flat_view[offset : offset + chunk_bytes])

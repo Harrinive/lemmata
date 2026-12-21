@@ -169,19 +169,106 @@ def match_backtracks_for_prompt(
     return matched
 
 
-def format_context(matches: list[dict[str, Any]]) -> str:
-    """Format matched `BACKTRACKS.md` entries as a concise preflight warning block."""
-    lines = ["Preflight warning — matching ruled-out regimes in knowledge/BACKTRACKS.md:"]
-    for entry in matches:
-        eid = entry.get("id", "BT")
-        title = entry.get("title", "Untitled")
-        reason = entry.get("reason_ruled_out", "")
-        reconsider = entry.get("reconsider_when", "")
-        line = f"- [{eid}] {title}: {reason}"
-        if reconsider:
-            line += f" (Reconsider when: {reconsider})"
-        lines.append(line)
-    return "\n".join(lines)
+def _parse_claim_frontmatter(path: Path) -> dict[str, Any] | None:
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    if not raw.startswith("---"):
+        return None
+    end = raw.find("\n---", 3)
+    if end == -1:
+        return None
+    header = raw[3:end]
+    if "status:" not in header:
+        return None
+    meta: dict[str, Any] = {}
+    for line in header.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or ":" not in s:
+            continue
+        k, v = s.split(":", 1)
+        key = k.strip()
+        if key in {"id", "title", "status", "kind", "priority"}:
+            meta[key] = v.strip().strip("'\"")
+    status = str(meta.get("status", "")).lower()
+    if status not in {"stale", "refuted"} or not meta.get("id"):
+        return None
+    body = raw[end + 4 :].strip()
+    meta["excerpt"] = body[:240].replace("\n", " ")
+    return meta
+
+
+def _scan_warn_claims(claims_dir: Path) -> list[dict[str, Any]]:
+    if not claims_dir.is_dir():
+        return []
+    claims: list[dict[str, Any]] = []
+    for path in sorted(claims_dir.glob("*.md")):
+        meta = _parse_claim_frontmatter(path)
+        if meta is not None:
+            claims.append(meta)
+    return claims
+
+
+def match_warn_claims_for_prompt(
+    claims: list[dict[str, Any]],
+    prompt: str,
+) -> list[dict[str, Any]]:
+    """Return matching stale or refuted claims relevant to `prompt`."""
+    if not claims or not prompt.strip():
+        return []
+    prompt_lower = prompt.lower()
+    stopwords = {
+        "the", "and", "for", "with", "from", "that", "this", "into", "over",
+        "when", "where", "using", "check", "run", "test", "fix", "typo",
+    }
+    prompt_tokens = {
+        tok for tok in re.findall(r"[a-z0-9_]{3,}", prompt_lower) if tok not in stopwords
+    }
+    matched: list[dict[str, Any]] = []
+    for claim in claims:
+        cid = str(claim.get("id", ""))
+        title = str(claim.get("title", ""))
+        hay = f"{title} {claim.get('excerpt', '')}".lower()
+        hay_tokens = {
+            tok for tok in re.findall(r"[a-z0-9_]{3,}", hay) if tok not in stopwords
+        }
+        id_hit = len(cid) >= 3 and cid.lower() in prompt_lower
+        overlap = len(prompt_tokens & hay_tokens)
+        if id_hit or overlap >= 2:
+            matched.append(claim)
+            if len(matched) >= 5:
+                break
+    return matched
+
+
+def format_context(
+    matches: list[dict[str, Any]],
+    claim_matches: list[dict[str, Any]] | None = None,
+) -> str:
+    """Format matched backtracks and stale/refuted claims as a concise preflight warning block."""
+    sections: list[str] = []
+    if matches:
+        lines = ["Preflight warning - matching ruled-out regimes in knowledge/BACKTRACKS.md:"]
+        for entry in matches:
+            eid = entry.get("id", "BT")
+            title = entry.get("title", "Untitled")
+            reason = entry.get("reason_ruled_out", "")
+            reconsider = entry.get("reconsider_when", "")
+            line = f"- [{eid}] {title}: {reason}"
+            if reconsider:
+                line += f" (Reconsider when: {reconsider})"
+            lines.append(line)
+        sections.append("\n".join(lines))
+    if claim_matches:
+        lines = ["Preflight warning - matching stale or refuted claims in knowledge/claims/:"]
+        for claim in claim_matches:
+            cid = claim.get("id", "CLAIM")
+            status = claim.get("status", "stale")
+            title = claim.get("title", "Untitled")
+            lines.append(f"- [{cid}] ({status}) {title}")
+        sections.append("\n".join(lines))
+    return "\n\n".join(sections)
 
 
 def _read_stdin_payload() -> dict[str, Any] | None:
@@ -233,10 +320,11 @@ def main(argv: list[str] | None = None) -> int:
 
     entries = _parse_backtrack_blocks(bt_path)
     matches = match_backtracks_for_prompt(entries, prompt)
-    if not matches:
+    claim_matches = match_warn_claims_for_prompt(_scan_warn_claims(cwd / "knowledge" / "claims"), prompt)
+    if not matches and not claim_matches:
         return 0
 
-    context = format_context(matches)
+    context = format_context(matches, claim_matches)
     if args.format == "text":
         print(context)
     else:
@@ -253,6 +341,14 @@ def main(argv: list[str] | None = None) -> int:
                     "reconsider_when": m.get("reconsider_when", ""),
                 }
                 for m in matches
+            ],
+            "matched_claims": [
+                {
+                    "id": c.get("id"),
+                    "title": c.get("title"),
+                    "status": c.get("status"),
+                }
+                for c in claim_matches
             ],
         }
         print(json.dumps(out))

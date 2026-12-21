@@ -119,6 +119,29 @@ export interface GraphData {
   counts?: GraphCounts;
 }
 
+export interface FrontierItemData {
+  claim_id: string;
+  title: string;
+  kind: string;
+  status: string;
+  priority: ClaimPriority;
+  queue: 'verify' | 'explore';
+  reason: string;
+  blast_radius: number;
+  dependencies_verified: boolean;
+  suggested_action: string;
+}
+
+export interface ResearchFrontierData {
+  lens_id: string;
+  event_seq: number;
+  verify_queue: FrontierItemData[];
+  explore_queue: FrontierItemData[];
+  parallel_groups: string[][];
+  lens_ready: boolean;
+  blocking_reasons: string[];
+}
+
 export interface ClusterCard {
   name: string;
   display_name?: string;
@@ -261,6 +284,11 @@ export interface StudyDetail extends StudySummary {
   gallery: GalleryItem[];
   h5web_targets?: H5Target[];
   hdf5_files?: H5FileEntry[];
+}
+
+export interface FocusRequest {
+  readonly id: string;
+  readonly seq: number;
 }
 
 export interface HostNavigateEvent {

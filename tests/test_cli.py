@@ -112,8 +112,6 @@ def test_lemmata_init_scaffolding_and_no_overwrite_without_force(tmp_path: Path)
     )
     assert cfg.project_name == "fluxonium-2026"
     assert cfg.domain == "fluxonium"
-    assert cfg.sidechat_shims.upstream_issue == "hotic/acpira#19"
-    assert cfg.sidechat_shims.lineage_prompt_hook is False
 
     # Opt-in `lemmata publish init` adds Calkit + LaTeX manuscript binding cleanly
     res_pub = RUNNER.invoke(app, ["publish", "init", str(target)])
@@ -144,15 +142,7 @@ def test_lemmata_install_plugins_zero_symlinks_and_resolved_mcp_paths(tmp_path: 
     acpira_home = tmp_path / ".acpira"
     fake_venv_bin = tmp_path / "venv" / "bin"
     fake_venv_bin.mkdir(parents=True)
-    for exe in (
-        "lemmata-mcp",
-        "lemmata-runs-mcp",
-        "lemmata-verify-mcp",
-        "lemmata-gc-mcp",
-        "lemmata-hpc-mcp",
-        "lemmata-kg-mcp",
-        "lemmata-sidechat-mcp",
-    ):
+    for exe in ("lemmata-mcp",):
         p = fake_venv_bin / exe
         p.write_text("#!/bin/sh\n", encoding="utf-8")
     # Symlink fake_venv_bin/python to an external base interpreter to prove
@@ -264,6 +254,7 @@ def test_lemmata_doctor_offline_checks(tmp_path: Path) -> None:
 
     checks = run_doctor(
         project_dir=project_dir,
+        role="laptop",
         acpira_home=acpira_home,
         ssh_config_path=ssh_cfg,
         zotero_db_path=zot_db,

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 from datetime import UTC, datetime
 from enum import StrEnum
+from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from lemmata_core.runs import HealthStatus
 
@@ -63,6 +65,52 @@ class VerificationReceipt(BaseModel):
         payload = json.dumps(data, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
+    def is_integrity_valid(self) -> bool:
+        return bool(self.receipt_sha256) and hmac.compare_digest(
+            self.receipt_sha256, self.compute_digest()
+        )
+
+    def has_non_vacuous_pass(self) -> bool:
+        """Return True iff the receipt passed with valid integrity and at least one real check."""
+        if not self.passed or not self.is_integrity_valid() or not self.results:
+            return False
+        if not all(r.passed for r in self.results):
+            return False
+        for r in self.results:
+            if r.name == "contract_integrity":
+                continue
+            if r.name == "no_nan_inf" and "All 0 numeric" in r.message:
+                continue
+            if r.name == "conventions_match" and "All 0 ASSERT_CONVENTION" in r.message:
+                continue
+            return True
+        return False
+
+
+def load_workspace_receipts(workspace_root: Path | str) -> list[VerificationReceipt]:
+    """Load all tamper-verified `VerificationReceipt` files under `.research/receipts/`."""
+    root = Path(workspace_root).expanduser().resolve()
+    receipts: list[VerificationReceipt] = []
+    receipts_dir = root / ".research" / "receipts"
+    if not receipts_dir.is_dir():
+        return receipts
+    for path in sorted(receipts_dir.rglob("*.json")):
+        if not path.is_file():
+            continue
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(raw, dict) or "receipt_id" not in raw or "passed" not in raw:
+            continue
+        try:
+            rcpt = VerificationReceipt.model_validate(raw)
+        except ValidationError:
+            continue
+        if rcpt.is_integrity_valid():
+            receipts.append(rcpt)
+    return receipts
+
 
 class CitationRecord(BaseModel):
     """Grounded citation verified against local Zotero or live arXiv/CrossRef (never LLM memory)."""
@@ -93,6 +141,17 @@ class ClaimKind(StrEnum):
     NEGATIVE_RESULT = "negative_result"
     SOURCE = "source"
     FIGURE = "figure"
+
+
+ANALYTICAL_GROUNDED_VERIFIED_KINDS: frozenset[ClaimKind] = frozenset(
+    {
+        ClaimKind.ASSUMPTION,
+        ClaimKind.LEMMA,
+        ClaimKind.DERIVATION,
+        ClaimKind.NEGATIVE_RESULT,
+        ClaimKind.REGIME,
+    }
+)
 
 
 class EdgeKind(StrEnum):
@@ -227,6 +286,100 @@ class KnowledgePRProposal(BaseModel):
     operations: list[dict[str, Any]] = Field(default_factory=list)
     affected_nodes: list[str] = Field(default_factory=list)
     unified_diff: str = ""
+    concurrency_conflict: bool = False
+
+
+class FrontierItem(BaseModel):
+    """One ranked verification obligation or exploratory physics signal from the knowledge graph."""
+
+    claim_id: str
+    title: str
+    kind: ClaimKind
+    status: EpistemicStatus
+    priority: ClaimPriority
+    queue: Literal["verify", "explore"]
+    reason: Literal[
+        "stale_root",
+        "ready_core_leaf",
+        "unexplained_negative_result",
+        "competing_pictures",
+        "open_question",
+        "untested_bottleneck",
+    ]
+    blast_radius: int = 0
+    dependencies_verified: bool = True
+    suggested_action: str = ""
+
+
+class ResearchFrontier(BaseModel):
+    """Deterministic two-queue research frontier derived from canonical knowledge files."""
+
+    lens_id: str
+    event_seq: int = 0
+    verify_queue: list[FrontierItem] = Field(default_factory=list)
+    explore_queue: list[FrontierItem] = Field(default_factory=list)
+    parallel_groups: list[list[str]] = Field(default_factory=list)
+    lens_ready: bool = False
+    blocking_reasons: list[str] = Field(default_factory=list)
+
+
+class WriteFence(BaseModel):
+    """Hard write boundaries enforced mechanically during scoped research cycles."""
+
+    readonly_paths: list[str] = Field(default_factory=lambda: ["contracts/"])
+    protected_claim_ids: list[str] = Field(default_factory=list)
+    require_receipt_for_verified: bool = True
+
+
+class ContextPacket(BaseModel):
+    """Bounded, provenance-preserving task context with global spine, cone, and event watermark."""
+
+    target_id: str | None = None
+    event_seq: int = 0
+    node_hashes: dict[str, str] = Field(default_factory=dict)
+    core_spine: list[dict[str, Any]] = Field(default_factory=list)
+    matching_backtracks: list[dict[str, Any]] = Field(default_factory=list)
+    matching_claims: list[dict[str, Any]] = Field(default_factory=list)
+    cone_nodes: list[dict[str, Any]] = Field(default_factory=list)
+    cone_edges: list[dict[str, Any]] = Field(default_factory=list)
+    read_policy: Literal["soft_fence"] = "soft_fence"
+    write_fence: WriteFence = Field(default_factory=WriteFence)
+
+
+class LoopConfig(BaseModel):
+    """Configuration and external termination budgets for the unified research loop."""
+
+    mode: Literal["step", "supervised", "autonomous"] = "step"
+    intent: Literal["auto", "verify_lens", "explore_question"] = "auto"
+    target_lens: str | None = None
+    target_id: str | None = None
+    backend: Literal["claude", "codex"] = "claude"
+    model: str = "sonnet"
+    verifier_model: str | None = None
+    max_cycles: int = Field(default=1, ge=1)
+    max_probe_steps: int = Field(default=3, ge=1)
+    max_wall_seconds: int = Field(default=1800, ge=1)
+    max_consecutive_failures: int = Field(default=2, ge=1)
+    max_cluster_jobs: int = Field(default=4, ge=0)
+    max_worker_turns: int = Field(default=20, ge=1)
+    cycle_timeout_seconds: int = Field(default=300, ge=10)
+    dry_run: bool = False
+
+
+class CycleOutcome(BaseModel):
+    """Structured outcome recorded after one idempotent research loop cycle."""
+
+    cycle_index: int
+    target_id: str | None = None
+    queue: Literal["verify", "explore"]
+    read_event_seq: int
+    worker_summary: str
+    verifier_verdict: Literal["verified", "proposed", "refuted", "needs_revision", "brief_only"]
+    commit_action: Literal["direct", "knowledge_pr", "conflict_deferred", "no_op"]
+    brief_path: str | None = None
+    proposal_id: str | None = None
+    stop_reason: str | None = None
+    wall_seconds: float = 0.0
 
 
 # --- Safe Cleanup (GC) contracts ---

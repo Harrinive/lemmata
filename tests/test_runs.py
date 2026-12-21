@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import asyncio
 import math
 import stat
 import sys
 import zipfile
 from pathlib import Path
-from typing import Any
 
 import h5py
 import httpx
@@ -29,7 +27,6 @@ from lemmata_runs import (
     LemmataRunStore,
     LocalHdf5Adapter,
     ZipSlipError,
-    build_mcp_server,
     canonical_array_sha256,
     canonical_value_sha256,
     check_safe_prune_targets,
@@ -669,86 +666,3 @@ def test_h5grove_client_adapter_mocked_http() -> None:
     assert bin_res.is_complex is True
     assert bin_res.dtype == "complex64"
     assert math.isclose(bin_res.max_value or 0.0, 5.0, rel_tol=1e-6)
-
-
-@pytest.mark.unit
-def test_lemmata_runs_mcp_server_tools(tmp_path: Path) -> None:
-    server = build_mcp_server(project_root=tmp_path)
-    tools = asyncio.run(server.list_tools())
-    tool_names = {t.name for t in tools}
-    expected = {
-        "list_runs",
-        "get_run",
-        "log_run",
-        "diff_sweep",
-        "pin_run",
-        "register_figure",
-        "trace_figure",
-        "inspect_hdf5_datasets",
-        "read_hdf5_slice",
-        "validate_sillon_bundle",
-    }
-    assert expected.issubset(tool_names)
-
-    # Exercise all 10 MCP tools end-to-end offline
-    solver_py = tmp_path / "solver.py"
-    solver_py.write_text("def energy(ej):\n    return -ej * 1.5\n", encoding="utf-8")
-    fig_path = tmp_path / "plot.png"
-    fig_path.write_bytes(b"\x89PNG\r\n\x1a\nTEST")
-    h5_path = tmp_path / "mcp_data.h5"
-    with h5py.File(h5_path, "w") as fh:
-        fh.create_dataset("amp", data=np.array([1.0 + 2.0j, 3.0 + 4.0j], dtype=np.complex128))
-    bundle_zip = tmp_path / "clean.sillon"
-    with zipfile.ZipFile(bundle_zip, "w") as zf:
-        zf.writestr("runs/r1/info.json", "{}")
-
-    async def _run_calls() -> dict[str, Any]:
-        await server.call_tool(
-            "log_run",
-            {
-                "run_id": "mcp-1",
-                "name": "flux-1",
-                "physical_params": {"E_J": 10.0},
-                "numerical_params": {"N_cut": 30},
-                "source_files": [str(solver_py)],
-                "tags": ["mcp"],
-            },
-        )
-        await server.call_tool(
-            "log_run",
-            {
-                "run_id": "mcp-2",
-                "name": "flux-2",
-                "physical_params": {"E_J": 12.0},
-                "numerical_params": {"N_cut": 30},
-                "source_files": [str(solver_py)],
-                "tags": ["mcp"],
-            },
-        )
-        await server.call_tool("list_runs", {"tag": "mcp"})
-        await server.call_tool("diff_sweep", {"run_ids": ["mcp-1", "mcp-2"]})
-        await server.call_tool("pin_run", {"run_id": "mcp-1", "pinned": True})
-        await server.call_tool(
-            "register_figure",
-            {"fig_path": str(fig_path), "run_ids": ["mcp-1", "mcp-2"], "caption": "Sweep"},
-        )
-        await server.call_tool("trace_figure", {"fig_path": str(fig_path)})
-        await server.call_tool("inspect_hdf5_datasets", {"file_path": str(h5_path)})
-        await server.call_tool(
-            "read_hdf5_slice",
-            {"file_path": str(h5_path), "dataset_path": "/amp", "complex_mode": "both"},
-        )
-        await server.call_tool(
-            "validate_sillon_bundle",
-            {"zip_path": str(bundle_zip), "target_root": str(tmp_path / "unzipped")},
-        )
-        return await server.call_tool("get_run", {"run_id": "mcp-1"})
-
-    result = asyncio.run(_run_calls())
-    assert result is not None
-    # Verify underlying store persisted the AST hash and pin flag
-    store = LemmataRunStore(tmp_path)
-    saved = store.get_run("mcp-1")
-    assert saved is not None
-    assert saved.pinned is True
-    assert saved.logic_hash is not None
