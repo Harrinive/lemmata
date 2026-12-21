@@ -21,6 +21,8 @@ from lemmata_core import (
 from lemmata_kg import (
     KnowledgeGraphEngine,
     analyze_knowledge_graph,
+    build_context_packet,
+    compute_research_frontier,
     is_claim_protected,
     scan_research_corpus,
     validate_claim_id,
@@ -1023,8 +1025,11 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
         depth: int = 2,
         refute_claim_id: str | None = None,
         refute_reason: str = "",
+        include_frontier: bool = False,
+        as_context_packet: bool = False,
+        lens_id: str | None = None,
     ) -> dict[str, Any]:
-        """Search knowledge claims, inspect a dependency focus-cone, or trace refutation blast radius."""
+        """Search claims, inspect a focus cone or context packet, read the research frontier, or refute a claim."""
         try:
             root = _resolve_workspace(workspace, default_root)
             if refute_claim_id:
@@ -1036,6 +1041,24 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                     actor="agent",
                 )
                 return dict(rep.model_dump(mode="json"))
+            if as_context_packet:
+                pkt = build_context_packet(
+                    root,
+                    target_id=focus_claim_id,
+                    query=query,
+                    lens_id=lens_id,
+                    max_depth=depth if focus_claim_id else None,
+                )
+                out = dict(pkt.model_dump(mode="json"))
+                if include_frontier:
+                    out["frontier"] = compute_research_frontier(root, lens_id=lens_id).model_dump(
+                        mode="json"
+                    )
+                return out
+            if include_frontier and not query and not focus_claim_id:
+                return dict(
+                    compute_research_frontier(root, lens_id=lens_id).model_dump(mode="json")
+                )
             svc = WorkbenchService(root)
             if focus_claim_id:
                 graph = svc.get_knowledge_graph(focus_id=focus_claim_id, depth=depth)
@@ -1045,6 +1068,10 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                         fp.pop("data_uri", None)
                     for a in n.get("artifacts", []):
                         a.pop("thumbnail_data_uri", None)
+                if include_frontier:
+                    graph["frontier"] = compute_research_frontier(
+                        root, lens_id=lens_id
+                    ).model_dump(mode="json")
                 return graph
             feed = svc.get_knowledge_feed(query=query)
             for item in feed["items"]:
@@ -1053,14 +1080,20 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                     fp.pop("data_uri", None)
                 for a in item.get("artifacts", []):
                     a.pop("thumbnail_data_uri", None)
-            return {"counts": feed["counts"], "items": feed["items"]}
+            resp: dict[str, Any] = {"counts": feed["counts"], "items": feed["items"]}
+            if include_frontier:
+                resp["frontier"] = compute_research_frontier(root, lens_id=lens_id).model_dump(
+                    mode="json"
+                )
+            return resp
         except _BOUNDARY_ERRORS as exc:
             return _boundary_error(
                 exc,
                 tool="query_knowledge",
                 hint=(
                     "Pass query (str) to search, focus_claim_id (str) + depth (int) for dependency "
-                    "cone, or refute_claim_id (existing claim ID) + refute_reason."
+                    "cone, include_frontier=True for verify/explore queues, as_context_packet=True "
+                    "for a bounded context packet, or refute_claim_id + refute_reason."
                 ),
             )
 

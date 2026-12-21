@@ -648,5 +648,81 @@ def setup_cmd(
         raise typer.Exit(code=1)
 
 
+@app.command("frontier")
+def frontier_cmd(
+    workspace: Annotated[
+        Path,
+        typer.Option("--workspace", "-w", help="Physics project directory"),
+    ] = Path("."),
+    lens: Annotated[
+        str | None,
+        typer.Option("--lens", help="Optional lens ID under knowledge/lenses/"),
+    ] = None,
+    max_explore: Annotated[
+        int,
+        typer.Option("--max-explore", help="Maximum exploratory signals to show"),
+    ] = 5,
+    json_out: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON"),
+    ] = False,
+) -> None:
+    """Compute the deterministic verify and explore research frontier from canonical knowledge files."""
+    from lemmata_kg import compute_research_frontier
+
+    try:
+        front = compute_research_frontier(
+            workspace, lens_id=lens, max_explore=max_explore
+        )
+    except KeyError as exc:
+        console.print(f"[red]{rich_escape(str(exc))}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    if json_out:
+        typer.echo(front.model_dump_json(indent=2))
+        return
+
+    status_badge = "[green]READY[/green]" if front.lens_ready else "[yellow]OPEN[/yellow]"
+    console.print(
+        f"Research frontier · lens={rich_escape(front.lens_id)} · "
+        f"event_seq={front.event_seq} · status={status_badge}"
+    )
+
+    if front.verify_queue:
+        vtbl = Table(title="Verify queue")
+        vtbl.add_column("ID", style="bold")
+        vtbl.add_column("Reason")
+        vtbl.add_column("Blast", justify="right")
+        vtbl.add_column("Title")
+        for item in front.verify_queue:
+            vtbl.add_row(
+                rich_escape(item.claim_id),
+                rich_escape(item.reason),
+                str(item.blast_radius),
+                rich_escape(item.title),
+            )
+        console.print(vtbl)
+
+    if front.explore_queue:
+        etbl = Table(title="Explore queue")
+        etbl.add_column("ID", style="bold")
+        etbl.add_column("Reason")
+        etbl.add_column("Blast", justify="right")
+        etbl.add_column("Title")
+        for item in front.explore_queue:
+            etbl.add_row(
+                rich_escape(item.claim_id),
+                rich_escape(item.reason),
+                str(item.blast_radius),
+                rich_escape(item.title),
+            )
+        console.print(etbl)
+
+    if front.blocking_reasons:
+        console.print("\n[bold yellow]Lens blockers:[/bold yellow]")
+        for reason in front.blocking_reasons:
+            console.print(f"  - {rich_escape(reason)}")
+
+
 if __name__ == "__main__":
     app()

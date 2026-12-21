@@ -16,6 +16,7 @@ from lemmata_core import (
     parse_convention_assertions,
 )
 from lemmata_gc import ReferenceAwareSweeper, is_scientific_binary
+from lemmata_kg import KnowledgeGraphEngine, match_relevant_claims
 from lemmata_verify import (
     PhysicsVerificationGate,
     ZoteroArxivAdapter,
@@ -121,10 +122,27 @@ def register_verify_tools(mcp: Any, default_root: Path) -> None:
                     ]
                 backtracks = [e.model_dump(mode="json") for e in entries[:10]]
 
+            matching_claims: list[dict[str, Any]] = []
+            event_seq = 0
+            stale_count = 0
+            if (root / "knowledge" / "claims").is_dir():
+                eng = KnowledgeGraphEngine(root)
+                eng.rebuild_index()
+                event_seq = eng.latest_event_seq()
+                stale_count = sum(
+                    1 for n in eng.list_nodes() if n.status.value == "stale"
+                )
+                matching_claims = match_relevant_claims(
+                    root, topic, limit=5, engine=eng
+                )
+
             return {
                 "conventions": conv.model_dump(mode="json") if conv else None,
                 "convention_drifts": drifts,
                 "backtracks": backtracks,
+                "matching_claims": matching_claims,
+                "stale_count": stale_count,
+                "event_seq": event_seq,
             }
         except _BOUNDARY_ERRORS as exc:
             return _boundary_error(

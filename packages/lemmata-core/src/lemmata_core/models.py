@@ -229,6 +229,63 @@ class KnowledgePRProposal(BaseModel):
     unified_diff: str = ""
 
 
+class FrontierItem(BaseModel):
+    """One ranked verification obligation or exploratory physics signal from the knowledge graph."""
+
+    claim_id: str
+    title: str
+    kind: ClaimKind
+    status: EpistemicStatus
+    priority: ClaimPriority
+    queue: Literal["verify", "explore"]
+    reason: Literal[
+        "stale_root",
+        "ready_core_leaf",
+        "unexplained_negative_result",
+        "competing_pictures",
+        "open_question",
+        "untested_bottleneck",
+    ]
+    blast_radius: int = 0
+    dependencies_verified: bool = True
+    suggested_action: str = ""
+
+
+class ResearchFrontier(BaseModel):
+    """Deterministic two-queue research frontier derived from canonical knowledge files."""
+
+    lens_id: str
+    event_seq: int = 0
+    verify_queue: list[FrontierItem] = Field(default_factory=list)
+    explore_queue: list[FrontierItem] = Field(default_factory=list)
+    parallel_groups: list[list[str]] = Field(default_factory=list)
+    lens_ready: bool = False
+    blocking_reasons: list[str] = Field(default_factory=list)
+
+
+class WriteFence(BaseModel):
+    """Hard write boundaries enforced mechanically during scoped research cycles."""
+
+    readonly_paths: list[str] = Field(default_factory=lambda: ["contracts/"])
+    protected_claim_ids: list[str] = Field(default_factory=list)
+    require_receipt_for_verified: bool = True
+
+
+class ContextPacket(BaseModel):
+    """Bounded, provenance-preserving task context with global spine, cone, and event watermark."""
+
+    target_id: str | None = None
+    event_seq: int = 0
+    node_hashes: dict[str, str] = Field(default_factory=dict)
+    core_spine: list[dict[str, Any]] = Field(default_factory=list)
+    matching_backtracks: list[dict[str, Any]] = Field(default_factory=list)
+    matching_claims: list[dict[str, Any]] = Field(default_factory=list)
+    cone_nodes: list[dict[str, Any]] = Field(default_factory=list)
+    cone_edges: list[dict[str, Any]] = Field(default_factory=list)
+    read_policy: Literal["soft_fence"] = "soft_fence"
+    write_fence: WriteFence = Field(default_factory=WriteFence)
+
+
 # --- Safe Cleanup (GC) contracts ---
 
 

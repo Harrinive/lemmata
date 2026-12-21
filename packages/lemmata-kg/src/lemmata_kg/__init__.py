@@ -21,6 +21,11 @@ from lemmata_kg.engine import (
     RefutationReport,
     is_claim_protected,
 )
+from lemmata_kg.frontier import (
+    build_context_packet,
+    compute_research_frontier,
+    match_relevant_claims,
+)
 from lemmata_kg.markdown_store import (
     GENESIS_HASH,
     ChainVerificationResult,
@@ -102,9 +107,11 @@ __all__ = [
     "apply_curation_delta",
     "batch_corpus_families",
     "build_agent_command",
+    "build_context_packet",
     "build_workbench_mcp_config",
     "check_edge_semantics",
     "compute_event_hash",
+    "compute_research_frontier",
     "count_invalid_claim_files",
     "count_mcp_tool_errors",
     "count_plugin_source_dives",
@@ -114,6 +121,7 @@ __all__ = [
     "is_claim_protected",
     "load_lenses",
     "load_workbench_system_context",
+    "match_relevant_claims",
     "parse_claim_markdown",
     "parse_claude_stream_json",
     "parse_curation_delta",

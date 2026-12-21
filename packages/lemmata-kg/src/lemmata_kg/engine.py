@@ -987,9 +987,14 @@ class KnowledgeGraphEngine:
         *,
         include_evidence: bool = True,
         max_depth: int | None = None,
+        include_bottlenecks: bool = True,
+        snapshot: tuple[dict[str, ClaimNode], dict[str, list[KnowledgeEdge]], list[KnowledgeEdge]]
+        | None = None,
     ) -> ConeSlice:
         """Extract the minimal focused dependency subgraph for one claim or figure (`lean-atlas`)."""
-        nodes_by_id, edges_by_source, all_edges = self._load_graph_snapshot()
+        nodes_by_id, edges_by_source, all_edges = (
+            snapshot if snapshot is not None else self._load_graph_snapshot()
+        )
         if target_claim_id not in nodes_by_id:
             raise KeyError(f"Target claim '{target_claim_id}' does not exist")
 
@@ -1046,7 +1051,9 @@ class KnowledgeGraphEngine:
         cone_edges = [
             e for e in all_edges if e.source in cone_ids and e.target in cone_ids
         ]
-        bottlenecks = self.bottleneck_assumptions(subset_ids=cone_ids)
+        bottlenecks = (
+            self.bottleneck_assumptions(subset_ids=cone_ids) if include_bottlenecks else []
+        )
         return ConeSlice(
             target_id=target_claim_id,
             include_evidence=include_evidence,

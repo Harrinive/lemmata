@@ -334,3 +334,22 @@ def test_preflight_backtracks_hook(tmp_path: Path) -> None:
     )
     assert proc_unrelated.returncode == 0
     assert proc_unrelated.stdout.strip() == ""
+
+    # 4. Matching stale or refuted claim surfaces in preflight warning
+    claims_dir = tmp_path / "knowledge" / "claims"
+    claims_dir.mkdir(parents=True, exist_ok=True)
+    (claims_dir / "C-STALE.md").write_text(
+        "---\nid: C-STALE\ntitle: Dispersive shift at half flux\nstatus: stale\nkind: claim\n---\n\nStale result after solver update.\n",
+        encoding="utf-8",
+    )
+    proc_claim = _run_hook(
+        "preflight_backtracks.py",
+        stdin_payload={
+            "cwd": str(tmp_path),
+            "prompt": "Recompute the dispersive shift at half flux.",
+        },
+    )
+    assert proc_claim.returncode == 0
+    out_claim = json.loads(proc_claim.stdout)
+    assert out_claim["matched_claims"][0]["id"] == "C-STALE"
+    assert "C-STALE" in out_claim["hookSpecificOutput"]["additionalContext"]
