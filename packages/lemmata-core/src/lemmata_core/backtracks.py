@@ -1,0 +1,96 @@
+"""Negative-result and pitfall memory (`knowledge/BACKTRACKS.md`)."""
+
+from __future__ import annotations
+
+import re
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import BaseModel, Field
+
+_ENTRY_BLOCK_RE = re.compile(r"```yaml\s+backtrack\n(.*?)```", re.DOTALL)
+
+
+class BacktrackEntry(BaseModel):
+    """Structured record of a ruled-out approach, parameter regime, or solver pitfall."""
+
+    id: str
+    title: str
+    regime: dict[str, Any] = Field(default_factory=dict)
+    hypothesis: str = ""
+    reason_ruled_out: str
+    evidence_refs: list[str] = Field(default_factory=list)
+    reconsider_when: str = ""
+    created_at: str = Field(
+        default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds")
+    )
+
+
+def load_backtracks(path: Path) -> list[BacktrackEntry]:
+    """Parse structured `yaml backtrack` blocks from `BACKTRACKS.md`."""
+    if not path.exists():
+        return []
+    text = path.read_text(encoding="utf-8")
+    entries: list[BacktrackEntry] = []
+    for match in _ENTRY_BLOCK_RE.finditer(text):
+        raw = yaml.safe_load(match.group(1))
+        if isinstance(raw, dict):
+            entries.append(BacktrackEntry.model_validate(raw))
+    return entries
+
+
+def append_backtrack(path: Path, entry: BacktrackEntry) -> None:
+    """Append a human-readable Markdown section plus structured YAML block to `BACKTRACKS.md`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        path.write_text(
+            "# Negative Results & Ruled-Out Regimes (`BACKTRACKS.md`)\n\n"
+            "Surfaced automatically before new parameter sweeps so agents do not repeat dead ends.\n\n",
+            encoding="utf-8",
+        )
+    block = (
+        f"## [{entry.id}] {entry.title}\n\n"
+        f"- **Ruled out:** {entry.reason_ruled_out}\n"
+        + (f"- **Reconsider when:** {entry.reconsider_when}\n" if entry.reconsider_when else "")
+        + "\n```yaml backtrack\n"
+        + yaml.safe_dump(entry.model_dump(mode="json"), sort_keys=False).strip()
+        + "\n```\n\n"
+    )
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(block)
+
+
+def _value_matches(target: Any, rule: Any) -> bool:
+    """Check whether a candidate parameter matches a scalar or `[lo, hi]` interval rule."""
+    if isinstance(rule, dict) and ("min" in rule or "max" in rule):
+        try:
+            val = float(target)
+        except (TypeError, ValueError):
+            return False
+        if "min" in rule and val < float(rule["min"]):
+            return False
+        return not ("max" in rule and val > float(rule["max"]))
+    if isinstance(rule, list):
+        return target in rule
+    if isinstance(target, (int, float)) and isinstance(rule, (int, float)):
+        return abs(float(target) - float(rule)) <= 1e-12 * max(1.0, abs(float(rule)))
+    return str(target) == str(rule)
+
+
+def find_matching_backtracks(
+    entries: list[BacktrackEntry], candidate_params: dict[str, Any]
+) -> list[BacktrackEntry]:
+    """Return prior negative-result entries whose regime rules match `candidate_params`."""
+    hits: list[BacktrackEntry] = []
+    for entry in entries:
+        if not entry.regime:
+            continue
+        matched_keys = 0
+        for key, rule in entry.regime.items():
+            if key in candidate_params and _value_matches(candidate_params[key], rule):
+                matched_keys += 1
+        if matched_keys == len(entry.regime):
+            hits.append(entry)
+    return hits

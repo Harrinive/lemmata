@@ -1,0 +1,427 @@
+schema_version: 1
+audit_index: docs/study/02-repo-audits/_scores_index.json
+entries:
+  # --- Multi-CLI Shell & Plugin Backbone ---
+  - repo: hotic/acpira
+    capability: shell
+    role: backbone
+    expected_license: MIT
+    audited_commit: f0ed7d8
+    pinned_version: v2.2.4
+    audit_doc: docs/study/02-repo-audits/hotic--acpira.md
+    stale_after_days: 90
+    replacement_candidates:
+      - deepseek-ai/deepseek-harness
+      - spacering-net/codeg
+      - Enderfga/claw-orchestrator
+    swap_playbook: upstream/swap-playbooks/shell-acpira-to-deepseek-harness.md
+    tracked_issues:
+      - number: 19
+        title: "feat: improve Fork / Side-Chat UX (lineage in fork header, nested sidebar tree, return-to-parent flow, KV-cache-friendly native fork)"
+        url: "https://github.com/hotic/acpira/issues/19"
+        status: open
+        shim_flags:
+          - lineage_prompt_hook
+          - nested_tree_panel
+          - draft_to_parent
+          - readonly_permission_guard
+    notes: "Primary zero-fork multi-CLI plugin backbone (Rust daemon + VS Code + Tauri + mobile iroh QUIC P2P)."
+
+  - repo: deepseek-ai/deepseek-harness
+    capability: shell
+    role: fallback
+    expected_license: MIT
+    audited_commit: 9e7a0955
+    pinned_version: v0.3.0-rc.4
+    audit_doc: docs/study/02-repo-audits/deepseek-ai--deepseek-harness.md
+    stale_after_days: 90
+    replacement_candidates:
+      - spacering-net/codeg
+      - Enderfga/claw-orchestrator
+    swap_playbook: upstream/swap-playbooks/shell-acpira-to-deepseek-harness.md
+    notes: "Top fallback plugin kernel (Cordis IoC, 160+ UI slots, SQLite Segment Tree KV-cache forks); external CLIs run as one-shot subagents."
+
+  - repo: spacering-net/codeg
+    capability: shell
+    role: fallback
+    expected_license: Apache-2.0
+    audited_commit: 454a557
+    audit_doc: docs/study/02-repo-audits/spacering-net--codeg.md
+    stale_after_days: 120
+    replacement_candidates:
+      - deepseek-ai/deepseek-harness
+      - Enderfga/claw-orchestrator
+    notes: "20+ ACP agents, mid-history prompt-cache forks, self-hosted E2E relay, swipe image diff; lacks SSH/Slurm and binary viewer plugins."
+
+  - repo: Enderfga/claw-orchestrator
+    capability: shell
+    role: fallback
+    expected_license: MIT
+    audited_commit: e9f197c
+    audit_doc: docs/study/02-repo-audits/Enderfga--claw-orchestrator.md
+    stale_after_days: 120
+    replacement_candidates:
+      - deepseek-ai/deepseek-harness
+    notes: "Headless 11-engine runner for Pure VS Code Runner-Up 1; also borrowed for tamper-proof verification gate and tree-wide spend caps."
+
+  - repo: aipoch/open-science
+    capability: shell
+    role: watchlist
+    expected_license: Apache-2.0
+    audited_commit: 9b815a6
+    audit_doc: docs/study/02-repo-audits/aipoch--open-science.md
+    stale_after_days: 120
+    replacement_candidates:
+      - deepseek-ai/deepseek-harness
+    notes: "Highest raw score (4.0/5.0) turnkey science workbench (Runner-Up 2); single Electron window, bio-skewed, high rebase burden if forked."
+
+  # --- Physics Simulation Provenance & Run Cards ---
+  - repo: balerat/sillon
+    capability: sim_store
+    role: primary
+    expected_license: Apache-2.0
+    audited_commit: 9c804b5
+    pinned_version: v2.3.1
+    audit_doc: docs/study/02-repo-audits/balerat--sillon.md
+    stale_after_days: 180
+    replacement_candidates:
+      - gradio-app/trackio
+      - glotzerlab/signac
+    swap_playbook: upstream/swap-playbooks/sim-sillon-to-trackio.md
+    notes: "Primary local physics simulation store behind lemmata-runs (SQLite WAL + zero-RAM H5Ocopy + 3-tier AST logic_hash); skip LGPLv3 [gui] extra."
+
+  - repo: gradio-app/trackio
+    capability: sim_store
+    role: fallback
+    expected_license: MIT
+    audited_commit: 9dacc19
+    pinned_version: trackio@0.47.0
+    audit_doc: docs/study/02-repo-audits/gradio-app--trackio.md
+    stale_after_days: 120
+    replacement_candidates:
+      - glotzerlab/signac
+    swap_playbook: upstream/swap-playbooks/sim-sillon-to-trackio.md
+    notes: "Top sim_store fallback (Gradio-free Starlette + SQLite->Parquet + Lustre/GPFS JSONL fragments + C-authorizer SQL + Lean 4 table export)."
+
+  - repo: glotzerlab/signac
+    capability: sim_store
+    role: fallback
+    expected_license: BSD-3-Clause
+    audited_commit: "4642203"
+    audit_doc: docs/study/02-repo-audits/glotzerlab--signac.md
+    stale_after_days: 180
+    replacement_candidates:
+      - gradio-app/trackio
+    notes: "Daemonless Lustre-safe statepoint directory store; block $where eval() in any MCP wrapper."
+
+  - repo: glotzerlab/signac-dashboard
+    capability: sim_store
+    role: borrowed
+    expected_license: BSD-3-Clause
+    audited_commit: d00dabe
+    audit_doc: docs/study/02-repo-audits/glotzerlab--signac-dashboard.md
+    stale_after_days: 365
+    replacement_candidates:
+      - gradio-app/trackio
+    notes: "Borrowed gallery-collapse and 1-parameter arrow-key stepper UX patterns for Physics Run Cards."
+
+  # --- HPC / Slurm Remote Compute ---
+  - repo: ksterx/srunx
+    capability: hpc_runner
+    role: primary
+    expected_license: Apache-2.0
+    audited_commit: "7919701"
+    audit_doc: docs/study/02-repo-audits/ksterx--srunx.md
+    stale_after_days: 120
+    replacement_candidates:
+      - Charlie-Z-work/slurm-mcp-server
+      - glotzerlab/row
+    swap_playbook: upstream/swap-playbooks/hpc-srunx-to-slurm-mcp-server.md
+    notes: "Primary Slurm/SSH backend behind lemmata-hpc for SSH-key clusters; lemmata-hpc guards auth circuit breaker, shlex container quoting, and selective pull-back."
+
+  - repo: Charlie-Z-work/slurm-mcp-server
+    capability: hpc_runner
+    role: fallback
+    expected_license: MIT
+    audited_commit: 9ee0fe3
+    pinned_version: v2.2.0
+    audit_doc: docs/study/02-repo-audits/Charlie-Z-work--slurm-mcp-server.md
+    stale_after_days: 180
+    replacement_candidates:
+      - glotzerlab/row
+    swap_playbook: upstream/swap-playbooks/hpc-srunx-to-slurm-mcp-server.md
+    notes: "Primary fallback and drop-in for Duo/TOTP chained-MFA university clusters using OpenSSH ControlMaster fail-local guards."
+
+  - repo: glotzerlab/row
+    capability: hpc_runner
+    role: fallback
+    expected_license: BSD-3-Clause
+    audited_commit: "0109dfe"
+    audit_doc: docs/study/02-repo-audits/glotzerlab--row.md
+    stale_after_days: 180
+    replacement_candidates:
+      - Charlie-Z-work/slurm-mcp-server
+    notes: "Rust + TOML Slurm sweep bundler with lock-free compute-node EXIT traps for Lustre."
+
+  - repo: iowarp/clio-kit
+    capability: hpc_runner
+    role: primary
+    expected_license: BSD-3-Clause
+    audited_commit: 968b602
+    audit_doc: docs/study/02-repo-audits/iowarp--clio-kit.md
+    stale_after_days: 180
+    replacement_candidates: []
+    notes: "Scientific MCP suite (ParaView, Spack, Lmod, Darshan, PDF); skip its hdf5 server until complex128 crash is fixed; exclude optional MPL-2.0 avogadro noVNC."
+
+  # --- HDF5 & Scientific Binary Media Viewers ---
+  - repo: silx-kit/h5web
+    capability: hdf5_viewer
+    role: primary
+    expected_license: MIT
+    audited_commit: "02496a6"
+    audit_doc: docs/study/02-repo-audits/silx-kit--h5web.md
+    stale_after_days: 180
+    replacement_candidates:
+      - etienneschalk/scientific-data-viewer
+    notes: "Primary React/WebGL HDF5/NeXus viewer paired with h5grove slice server; native complex amplitude/phase rendering."
+
+  - repo: silx-kit/vscode-h5web
+    capability: hdf5_viewer
+    role: primary
+    expected_license: MIT
+    audited_commit: "3944605"
+    audit_doc: docs/study/02-repo-audits/silx-kit--vscode-h5web.md
+    stale_after_days: 180
+    replacement_candidates:
+      - etienneschalk/scientific-data-viewer
+    notes: "VS Code HDF5 custom editor; pair with h5grove backend for multi-GB remote files."
+
+  - repo: etienneschalk/scientific-data-viewer
+    capability: hdf5_viewer
+    role: fallback
+    expected_license: MIT
+    audited_commit: "03e0bf5"
+    audit_doc: docs/study/02-repo-audits/etienneschalk--scientific-data-viewer.md
+    stale_after_days: 180
+    replacement_candidates:
+      - silx-kit/vscode-h5web
+    notes: "VS Code NetCDF/Zarr/HDF5 viewer with xarray snippet export and decoupled sdv_backend CLI."
+
+  # --- Reactive Notebooks ---
+  - repo: marimo-team/marimo
+    capability: notebooks
+    role: primary
+    expected_license: Apache-2.0
+    audited_commit: "461f02e"
+    audit_doc: docs/study/02-repo-audits/marimo-team--marimo.md
+    stale_after_days: 90
+    replacement_candidates:
+      - dmarienko/skena
+    notes: "Deterministic, Git-diffable reactive Python .py notebooks runnable directly as sbatch cluster jobs."
+
+  - repo: marimo-team/marimo-lsp
+    capability: notebooks
+    role: primary
+    expected_license: Apache-2.0
+    audited_commit: "53510ef"
+    audit_doc: docs/study/02-repo-audits/marimo-team--marimo-lsp.md
+    stale_after_days: 120
+    replacement_candidates:
+      - dmarienko/skena
+    notes: "VS Code LSP and Rust/WASM static cell-DAG analyzer for Marimo notebooks."
+
+  # --- Manuscript Binding & Publication ---
+  - repo: calkit/calkit
+    capability: manuscript
+    role: primary
+    expected_license: MIT
+    audited_commit: 9661dc0
+    audit_doc: docs/study/02-repo-audits/calkit--calkit.md
+    stale_after_days: 120
+    replacement_candidates: []
+    notes: "Primary manuscript binding (\\ckfigure/\\ckvalue, Overleaf sync) and reachability oracle for lemmata-gc; skip optional GPL busytex.wasm."
+
+  # --- Independent Physics Verification & Formal Math ---
+  - repo: psi-oss/get-physics-done
+    capability: verification
+    role: borrowed
+    expected_license: Apache-2.0
+    audited_commit: "0f41769"
+    pinned_version: v1.2.2
+    audit_doc: docs/study/02-repo-audits/psi-oss--get-physics-done.md
+    stale_after_days: 180
+    replacement_candidates:
+      - wengao65-svg/SimFlow
+    notes: "Borrowed conventions.yaml, ASSERT_CONVENTION, BACKTRACKS.md, and physics verification contract patterns; GitHub Licensee reports NOASSERTION on trimmed Apache-2.0 LICENSE."
+
+  - repo: wengao65-svg/SimFlow
+    capability: verification
+    role: borrowed
+    expected_license: MIT
+    audited_commit: c0f3575
+    audit_doc: docs/study/02-repo-audits/wengao65-svg--SimFlow.md
+    stale_after_days: 180
+    replacement_candidates:
+      - psi-oss/get-physics-done
+    notes: "Borrowed stdlib execution contracts and append-only JSONL ledger patterns; skip optional AGPL PyMuPDF extra."
+
+  - repo: Paper-Proof/paperproof
+    capability: verification
+    role: watchlist
+    expected_license: MIT
+    audited_commit: 86dd2b8
+    audit_doc: docs/study/02-repo-audits/Paper-Proof--paperproof.md
+    stale_after_days: 180
+    replacement_candidates: []
+    notes: "Stage 3 Lean 4 Gentzen proof-tree viewer; use offline KaTeX and never deploy insecure paperproof.xyz/server.js."
+
+  - repo: hanwenzhu/LeanArchitect
+    capability: verification
+    role: watchlist
+    expected_license: Apache-2.0
+    audited_commit: 213af0d
+    audit_doc: docs/study/02-repo-audits/hanwenzhu--LeanArchitect.md
+    stale_after_days: 180
+    replacement_candidates: []
+    notes: "Stage 3 Lean 4 @[blueprint] dependency DAG extractor into LaTeX; wrap Architect API instead of :blueprintJson."
+
+  # --- Living Logical Knowledge Graph ---
+  - repo: Kdevos12/seshat
+    capability: knowledge_graph
+    role: borrowed
+    expected_license: Apache-2.0
+    audited_commit: ae85e04
+    audit_doc: docs/study/02-repo-audits/Kdevos12--seshat.md
+    stale_after_days: 180
+    replacement_candidates:
+      - rekursiv-ai/trackinizer
+      - ModernRelay/omnigraph
+    swap_playbook: upstream/swap-playbooks/kg-lemmata-kg-to-trackinizer.md
+    notes: "Borrowed incremental staleness propagation, assumption-tracking, and SHA-256 hash-chained JSONL journal patterns for lemmata-kg."
+
+  - repo: hotherio/claimgraph
+    capability: knowledge_graph
+    role: borrowed
+    expected_license: MIT
+    audited_commit: f344616
+    audit_doc: docs/study/02-repo-audits/hotherio--claimgraph.md
+    stale_after_days: 180
+    replacement_candidates:
+      - rekursiv-ai/trackinizer
+    swap_playbook: upstream/swap-playbooks/kg-lemmata-kg-to-trackinizer.md
+    notes: "Borrowed transitive refutation blast-radius and LaTeX/Lean 3-way reconciliation algorithms for lemmata-kg."
+
+  - repo: mikamikasuki/forest
+    capability: knowledge_graph
+    role: borrowed
+    expected_license: Apache-2.0
+    audited_commit: e81a2da
+    audit_doc: docs/study/02-repo-audits/mikamikasuki--forest.md
+    stale_after_days: 180
+    replacement_candidates:
+      - rekursiv-ai/trackinizer
+    swap_playbook: upstream/swap-playbooks/kg-lemmata-kg-to-trackinizer.md
+    notes: "Borrowed visual-edit isolation (layout edits never trigger staleness) and producer/verifier context stripping for lemmata-kg."
+
+  - repo: NyxFoundation/lean-atlas
+    capability: knowledge_graph
+    role: borrowed
+    expected_license: MIT
+    audited_commit: 3a81e19
+    audit_doc: docs/study/02-repo-audits/NyxFoundation--lean-atlas.md
+    stale_after_days: 180
+    replacement_candidates:
+      - rekursiv-ai/trackinizer
+    swap_playbook: upstream/swap-playbooks/kg-lemmata-kg-to-trackinizer.md
+    notes: "Borrowed edge-stratified dependency clutter slicing (69-94% reduction) informing lemmata-kg slice_cone."
+
+  - repo: rekursiv-ai/trackinizer
+    capability: knowledge_graph
+    role: fallback
+    expected_license: Apache-2.0
+    audited_commit: 34e8d16
+    audit_doc: docs/study/02-repo-audits/rekursiv-ai--trackinizer.md
+    stale_after_days: 120
+    replacement_candidates:
+      - ModernRelay/omnigraph
+    swap_playbook: upstream/swap-playbooks/kg-lemmata-kg-to-trackinizer.md
+    notes: "Top fallback production epistemological graph DB (Postgres/PGlite, 5k+ node clustering, signed valence); v2 canvas/chat routes are private."
+
+  - repo: ModernRelay/omnigraph
+    capability: knowledge_graph
+    role: fallback
+    expected_license: MIT
+    audited_commit: b0f5a75
+    audit_doc: docs/study/02-repo-audits/ModernRelay--omnigraph.md
+    stale_after_days: 120
+    replacement_candidates:
+      - rekursiv-ai/trackinizer
+    notes: "Rust + Lance graph DB with Git-style branching, 3-way merge, proposal commits, and hybrid search."
+
+  # --- Recursive Artifact-Anchored Side-Chat Tree ---
+  - repo: chenxiachan/thoughtdag
+    capability: side_chat
+    role: borrowed
+    expected_license: MIT
+    audited_commit: a3e1801
+    audit_doc: docs/study/02-repo-audits/chenxiachan--thoughtdag.md
+    stale_after_days: 180
+    replacement_candidates: []
+    notes: "5/5 side-chat benchmark: editable context-graph engine, content-hashed upstream staleness, copy-tree distillation."
+
+  - repo: sluminositys/dsh-nested-followups
+    capability: side_chat
+    role: borrowed
+    expected_license: MIT
+    audited_commit: 6344efb
+    audit_doc: docs/study/02-repo-audits/sluminositys--dsh-nested-followups.md
+    stale_after_days: 180
+    replacement_candidates: []
+    notes: "Zero-framework recursive tree layout, 3-level progressive folding, and prompt-cache-safe execution-time read-only tool guard."
+
+  # --- Literature & Zotero Grounding ---
+  - repo: firekern/zusia
+    capability: literature
+    role: primary
+    expected_license: MIT
+    audited_commit: 65b42fa
+    audit_doc: docs/study/02-repo-audits/firekern--zusia.md
+    stale_after_days: 180
+    replacement_candidates:
+      - calkit/calkit
+    notes: "Zotero theorem/equation indexing, KaTeX->MathML boxes, clickable \\ref previews, and textbook reading maps."
+
+  # --- Workspace Hygiene & Safe Cleanup ---
+  - repo: nikhils4/forkspace
+    capability: cleanup
+    role: borrowed
+    expected_license: MIT
+    audited_commit: a4681a5
+    audit_doc: docs/study/02-repo-audits/nikhils4--forkspace.md
+    stale_after_days: 180
+    replacement_candidates:
+      - calkit/calkit
+    notes: "Borrowed gitignored-binary preflight guard and joint worktree snapshot patterns for lemmata-gc and hooks; skip proprietary claude-agent-sdk runtime dep."
+
+  # --- Spatial Scientific Canvases ---
+  - repo: dmarienko/skena
+    capability: canvas
+    role: watchlist
+    expected_license: MIT
+    audited_commit: 2c0e455
+    audit_doc: docs/study/02-repo-audits/dmarienko--skena.md
+    stale_after_days: 180
+    replacement_candidates:
+      - hishamk/spatialboard
+    notes: "VS Code Remote-SSH JSON Canvas with embedded Monaco, KaTeX/Typst, live Jupyter/Plotly cells, and 27-tool MCP server."
+
+  - repo: hishamk/spatialboard
+    capability: canvas
+    role: watchlist
+    expected_license: MIT
+    audited_commit: 50f098a
+    audit_doc: docs/study/02-repo-audits/hishamk--spatialboard.md
+    stale_after_days: 180
+    replacement_candidates:
+      - dmarienko/skena
+    notes: "Watermark-free MIT infinite canvas alternative to tldraw with Git-diffable Markdown boards; isolate optional MPL-2.0 blocknote subpath."

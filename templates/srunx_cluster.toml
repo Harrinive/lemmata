@@ -1,0 +1,47 @@
+# Clean `srunx` cluster configuration template for Slurm HPC clusters.
+# Uses ONLY an `~/.ssh/config` alias and environment variable placeholders.
+# Never commit usernames, private hostnames, or allocation codes to Git.
+
+[cluster]
+name = "slurm"
+ssh_alias = "my-cluster"
+scheduler = "slurm"
+account = "${SLURM_ACCOUNT}"
+partition = "normal"
+
+[paths]
+# Remote working directory for code snapshots and lightweight logs
+remote_work_dir = "${SLURM_SCRATCH}/lemmata/work"
+# Multi-GB HDF5/Zarr/checkpoint outputs stay on scratch; pull summaries via artifact_manifest.yaml
+remote_scratch_dir = "${SLURM_SCRATCH}/lemmata/outputs"
+# Dedicated local output directory OUTSIDE synced source mounts
+local_output_dir = "runs/cluster_outputs"
+
+[sync]
+# Never delete untracked local simulation binaries; cap remote deletions strictly.
+delete = false
+max_delete = 0
+exclude = [
+  ".git/",
+  ".venv/",
+  ".research/",
+  "*.h5",
+  "*.hdf5",
+  "*.npz",
+  "*.zarr",
+  "*.ckpt",
+  "*.jld2",
+]
+
+[defaults]
+nodes = 1
+ntasks = 1
+cpus_per_task = 4
+mem = "16G"
+time = "02:00:00"
+
+[safety]
+# Auth-failure circuit breaker (15-minute cooldown prevents account lockouts)
+auth_cooldown_seconds = 900
+# Selective artifact pull-back ceiling per file
+max_auto_pull_mb = 20.0

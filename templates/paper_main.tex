@@ -1,0 +1,57 @@
+% !TEX program = pdflatex
+% !TEX options = -synctex=1 -interaction=nonstopmode -file-line-error
+% ASSERT_CONVENTION(hbar == 1)
+% ASSERT_CONVENTION(fourier_sign == exp(-i*omega*t))
+
+\documentclass[aps,prb,twocolumn,superscriptaddress,floatfix]{revtex4-2}
+
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{hyperref}
+
+% Calkit provenance macros (override with `\usepackage{calkit}` when installed)
+\providecommand{\ckfigure}[2]{%
+  \includegraphics[width=\linewidth]{#1}%
+  \caption{#2}%
+}
+\providecommand{\ckvalue}[1]{\texttt{[#1]}}
+
+% Optional auto-generated numerical values from `calkit` pipeline
+\IfFileExists{values.tex}{\input{values.tex}}{}
+
+\begin{document}
+
+\title{Computational and Theoretical Physics Study}
+\author{Research Group}
+\date{\today}
+
+\begin{abstract}
+Replace this abstract with the main physical result once verified by `lemmata-verify`
+and grounded in `knowledge/claims/`.
+\end{abstract}
+
+\maketitle
+
+\section{Introduction}
+All quantities follow the units and sign conventions locked in `conventions.yaml`.
+Key measured figure of merit from the latest verified sweep: $\Delta E = \ckvalue{primary_observable}$.
+
+\section{Model and Method}
+\begin{equation}
+  H \psi_n = E_n \psi_n .
+  \label{eq:model}
+\end{equation}
+
+\begin{figure}[t]
+  \centering
+  % Replace with pipeline-generated figure tracked in `calkit.yaml`
+  \ckfigure{figs/observable.pdf}{Primary observable versus control parameter (generated from verified simulation run).}
+  \label{fig:observable}
+\end{figure}
+
+\section{Conclusions}
+Summarize verified claims and link to the archival reproducibility manifest.
+
+% \bibliography{references}
+
+\end{document}

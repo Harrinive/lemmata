@@ -1,0 +1,652 @@
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import platform
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Annotated, Literal
+
+import typer
+from lemmata_gc.cli import app as gc_app
+from lemmata_upstream.cli import app as upstream_app
+from rich.console import Console
+from rich.markup import escape as rich_escape
+from rich.table import Table
+
+from lemmata_cli.doctor import run_doctor
+from lemmata_cli.lifecycle import build_status_report, resolve_machine_role, run_lifecycle
+from lemmata_cli.paths import find_lemmata_root
+from lemmata_cli.plugins_installer import install_acpira_plugins
+from lemmata_cli.scaffolder import init_physics_project, init_publish_layer
+
+app = typer.Typer(
+    name="lemmata",
+    help="Unified CLI for initializing, checking, and managing lemmata workspaces and Acpira plugins.",
+    no_args_is_help=True,
+)
+publish_app = typer.Typer(
+    name="publish",
+    help="Opt-in publication & manuscript reproducibility layer (Calkit + LaTeX).",
+    no_args_is_help=True,
+)
+app.add_typer(publish_app, name="publish")
+app.add_typer(
+    upstream_app,
+    name="upstream",
+    help="Upstream Repo Radar: health checks, dashboard generation, and swap playbooks.",
+)
+app.add_typer(
+    gc_app,
+    name="gc",
+    help="Reference-aware reversible workspace cleanup and gitignored-binary guard.",
+)
+console = Console()
+
+
+_DOCTOR_ROLES: dict[str, Literal["auto", "laptop", "server"]] = {
+    "auto": "auto",
+    "laptop": "laptop",
+    "server": "server",
+}
+
+
+def _parse_role_option(role: str) -> Literal["laptop", "server"]:
+    try:
+        return resolve_machine_role(role)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--role") from exc
+
+
+def _parse_doctor_role_option(role: str) -> Literal["auto", "laptop", "server"]:
+    resolved = _DOCTOR_ROLES.get(role.strip().lower())
+    if resolved is not None:
+        return resolved
+    raise typer.BadParameter(
+        f"Invalid role '{role}'. Expected 'auto', 'laptop', or 'server'.",
+        param_hint="--role",
+    )
+
+
+def _is_headless_session() -> bool:
+    if os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"):
+        return True
+    return platform.system().lower() == "linux" and not (
+        os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+    )
+
+
+@app.command("init")
+def init_cmd(
+    directory: Annotated[
+        Path,
+        typer.Argument(help="Target directory to scaffold a physics research repo"),
+    ],
+    name: Annotated[
+        str | None,
+        typer.Option("--name", help="Project name written into lemmata.yaml"),
+    ] = None,
+    domain: Annotated[
+        str,
+        typer.Option(
+            "--domain",
+            help="Physics research domain profile (e.g., general-physics, superconducting-qubits)",
+        ),
+    ] = "general-physics",
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Overwrite existing scaffold files"),
+    ] = False,
+    git: Annotated[
+        bool,
+        typer.Option("--git/--no-git", help="Initialize git repository if not already tracked"),
+    ] = True,
+    sync: Annotated[
+        bool,
+        typer.Option("--sync", help="Run `uv sync` immediately to create the single project .venv"),
+    ] = False,
+    with_hpc: Annotated[
+        bool,
+        typer.Option("--with-hpc", help="Also include starter srunx.toml cluster config in the project"),
+    ] = False,
+) -> None:
+    """Scaffold a clean exploratory physics repository with one uv Python/Marimo environment."""
+    res = init_physics_project(
+        directory,
+        name=name,
+        domain=domain,
+        force=force,
+        init_git=git,
+        sync_env=sync,
+        with_hpc=with_hpc,
+    )
+    console.print(f"[bold green]Initialized physics project:[/bold green] {res.target_dir}")
+    console.print(
+        f"  Created: [cyan]{len(res.created)}[/cyan] files | "
+        f"Skipped: [yellow]{len(res.skipped)}[/yellow] files | "
+        f"Git init: [cyan]{res.git_initialized}[/cyan]"
+        + (f" | uv sync: [cyan]{res.env_synced}[/cyan]" if sync else "")
+    )
+    for rel in res.created:
+        console.print(f"    [green]+[/green] {rel}")
+    for rel in res.skipped:
+        console.print(f"    [dim]=[/dim] {rel} (kept existing)")
+    if sync and not res.env_synced:
+        console.print(
+            f"[bold red]uv sync failed:[/bold red] {rich_escape(res.sync_error or 'unknown error')}"
+        )
+        raise typer.Exit(code=1)
+    if not sync:
+        console.print("  [dim]Tip: run `uv sync` inside the project to activate the shared Python + Marimo .venv.[/dim]")
+
+
+@publish_app.command("init")
+def publish_init_cmd(
+    directory: Annotated[
+        Path,
+        typer.Argument(help="Existing physics project directory to add Calkit + LaTeX manuscript binding"),
+    ] = Path("."),
+    name: Annotated[
+        str | None,
+        typer.Option("--name", help="Override publication title / calkit project name"),
+    ] = None,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Overwrite existing calkit.yaml or paper/main.tex"),
+    ] = False,
+) -> None:
+    """Opt-in publication setup: add calkit.yaml, paper/main.tex (SyncTeX + \\ckfigure/\\ckvalue), and paper/figs/."""
+    res = init_publish_layer(directory, name=name, force=force)
+    console.print(f"[bold green]Initialized publication layer:[/bold green] {res.target_dir}")
+    for rel in res.created:
+        console.print(f"    [green]+[/green] {rel}")
+    for rel in res.skipped:
+        console.print(f"    [dim]=[/dim] {rel} (kept existing)")
+
+
+@app.command("doctor")
+def doctor_cmd(
+    project: Annotated[
+        Path | None,
+        typer.Option("--project", help="Optional physics project directory to inspect"),
+    ] = None,
+    role: Annotated[
+        str,
+        typer.Option("--role", help="Machine role: auto, laptop, or server"),
+    ] = "auto",
+    acpira_home: Annotated[
+        Path | None,
+        typer.Option("--acpira-home", help="Acpira home directory (default: ~/.acpira)"),
+    ] = None,
+    ssh_config: Annotated[
+        Path | None,
+        typer.Option("--ssh-config", help="SSH config path (default: ~/.ssh/config)"),
+    ] = None,
+    zotero_db: Annotated[
+        Path | None,
+        typer.Option("--zotero-db", help="Zotero SQLite DB path (default: ~/Zotero/zotero.sqlite)"),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit diagnostic checks as JSON"),
+    ] = False,
+) -> None:
+    """Inspect local environment, CLIs, scientific tools, Zotero DB, Acpira plugins, and SSH aliases."""
+    resolved_role = _parse_doctor_role_option(role)
+    checks = run_doctor(
+        project_dir=project,
+        role=resolved_role,
+        acpira_home=acpira_home,
+        ssh_config_path=ssh_config,
+        zotero_db_path=zotero_db,
+    )
+    if json_output:
+        typer.echo(json.dumps([c.model_dump(mode="json") for c in checks], indent=2))
+        return
+
+    table = Table(title="lemmata Doctor")
+    table.add_column("Category", style="cyan", no_wrap=True)
+    table.add_column("Check", style="bold")
+    table.add_column("Status", no_wrap=True)
+    table.add_column("Detail")
+
+    style_map = {
+        "ok": "[bold green]OK[/bold green]",
+        "warn": "[bold yellow]WARN[/bold yellow]",
+        "missing": "[bold red]MISSING[/bold red]",
+    }
+    for chk in checks:
+        table.add_row(
+            rich_escape(chk.category),
+            rich_escape(chk.name),
+            style_map[chk.status],
+            rich_escape(chk.detail),
+        )
+
+    console.print(table)
+
+
+@app.command("install-plugins")
+def install_plugins_cmd(
+    acpira_home: Annotated[
+        Path,
+        typer.Option("--acpira-home", help="Acpira home directory (default: ~/.acpira)"),
+    ] = Path("~/.acpira"),
+    plugins_dir: Annotated[
+        Path | None,
+        typer.Option("--plugins-dir", help="Override source plugins directory"),
+    ] = None,
+    venv_bin: Annotated[
+        Path | None,
+        typer.Option("--venv-bin", help="Override .venv/bin directory for resolving MCP executables"),
+    ] = None,
+    force: Annotated[
+        bool,
+        typer.Option("--force/--no-force", help="Overwrite existing installed plugin copies"),
+    ] = True,
+    prune: Annotated[
+        bool,
+        typer.Option("--prune", help="Remove obsolete legacy v1 phys-* plugin folders from ~/.acpira/plugins"),
+    ] = False,
+) -> None:
+    """Copy (never symlink) Acpira schema-1 plugins with resolved `.venv` paths."""
+    records = install_acpira_plugins(
+        acpira_home=acpira_home,
+        plugins_dir=plugins_dir,
+        venv_bin=venv_bin,
+        force=force,
+        prune=prune,
+    )
+    table = Table(title="Installed Acpira Plugins (Zero Symlinks)")
+    table.add_column("Plugin ID", style="cyan")
+    table.add_column("Version")
+    table.add_column("Files", justify="right")
+    table.add_column("Destination")
+    table.add_column("Resolved MCP Servers")
+
+    for rec in records:
+        mcps = ", ".join(rec.resolved_mcp_commands.keys()) or "-"
+        table.add_row(
+            rec.plugin_id,
+            rec.version,
+            str(rec.files_copied),
+            rec.dest_dir,
+            mcps,
+        )
+    console.print(table)
+
+
+def build_h5serve_command(
+    root_dir: Path, *, host: str = "127.0.0.1", port: int = 8888
+) -> list[str]:
+    """Build the command line for launching `h5grove` safely bound to loopback by default."""
+    script_path = find_lemmata_root() / "scripts" / "h5grove_server.py"
+    if script_path.is_file():
+        if all(
+            importlib.util.find_spec(mod) is not None
+            for mod in ("h5grove", "fastapi", "uvicorn")
+        ):
+            return [
+                sys.executable,
+                str(script_path),
+                str(root_dir),
+                "--host",
+                host,
+                "--port",
+                str(port),
+            ]
+        uv_bin = shutil.which("uv")
+        if uv_bin:
+            return [
+                uv_bin,
+                "run",
+                "--no-project",
+                "--with",
+                "h5grove[fastapi]",
+                "--with",
+                "uvicorn",
+                "python",
+                str(script_path),
+                str(root_dir),
+                "--host",
+                host,
+                "--port",
+                str(port),
+            ]
+
+    cli = shutil.which("h5grove_server")
+    if cli:
+        return [
+            cli,
+            "--base-dir",
+            str(root_dir),
+            "--host",
+            host,
+            "--port",
+            str(port),
+        ]
+    return [
+        sys.executable,
+        "-m",
+        "h5grove",
+        "--base-dir",
+        str(root_dir),
+        "--host",
+        host,
+        "--port",
+        str(port),
+    ]
+
+
+@app.command("h5serve")
+def h5serve_cmd(
+    root_dir: Annotated[
+        Path,
+        typer.Argument(help="Root directory of HDF5 files to expose via h5grove slice server"),
+    ],
+    host: Annotated[
+        str,
+        typer.Option("--host", help="Bind address (defaults safely to 127.0.0.1 loopback)"),
+    ] = "127.0.0.1",
+    port: Annotated[
+        int,
+        typer.Option("--port", min=1, max=65535, help="HTTP port for h5grove"),
+    ] = 8888,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Print the resolved h5grove command without launching"),
+    ] = False,
+) -> None:
+    """Launch `h5grove` HTTP HDF5 slice server safely bound to loopback by default."""
+    resolved_root = root_dir.expanduser().resolve()
+    if not resolved_root.is_dir():
+        console.print(f"[bold red]Root directory does not exist:[/bold red] {resolved_root}")
+        raise typer.Exit(code=2)
+
+    if host not in {"127.0.0.1", "localhost", "::1"}:
+        console.print(
+            f"[bold yellow]Warning:[/bold yellow] binding h5grove to non-loopback host '{host}'. "
+            "Prefer 127.0.0.1 with SSH port forwarding."
+        )
+
+    cmd = build_h5serve_command(resolved_root, host=host, port=port)
+    if dry_run:
+        typer.echo(shlex.join(cmd))
+        return
+
+    script_ready = (find_lemmata_root() / "scripts" / "h5grove_server.py").is_file() and (
+        bool(shutil.which("uv"))
+        or all(
+            importlib.util.find_spec(mod) is not None
+            for mod in ("h5grove", "fastapi", "uvicorn")
+        )
+    )
+    if (
+        not script_ready
+        and not shutil.which("h5grove_server")
+        and importlib.util.find_spec("h5grove") is None
+    ):
+        console.print(
+            "[bold red]h5grove is not installed.[/bold red] "
+            'Install with `uv pip install "h5grove[fastapi]" uvicorn` (or ensure `uv` is installed) and retry.'
+        )
+        raise typer.Exit(code=1)
+
+    console.print(
+        f"[bold green]Launching h5grove:[/bold green] http://{host}:{port} serving {resolved_root}"
+    )
+    proc = subprocess.run(cmd, check=False)
+    raise typer.Exit(code=proc.returncode)
+
+
+@app.command("view")
+def view_cmd(
+    workspace: Annotated[
+        Path,
+        typer.Argument(help="Physics project directory to visualize in Research Canvas"),
+    ] = Path("."),
+    host: Annotated[
+        str,
+        typer.Option("--host", help="Bind address (defaults safely to 127.0.0.1 loopback)"),
+    ] = "127.0.0.1",
+    port: Annotated[
+        int,
+        typer.Option("--port", min=1, max=65535, help="HTTP port for standalone Research Canvas"),
+    ] = 8765,
+    tab: Annotated[
+        str,
+        typer.Option("--tab", help="Initial tab: knowledge or compute"),
+    ] = "knowledge",
+    open_browser: Annotated[
+        bool,
+        typer.Option("--open/--no-open", help="Open the Research Canvas URL in your default browser"),
+    ] = True,
+    allow_remote: Annotated[
+        bool,
+        typer.Option(
+            "--allow-remote",
+            help="Explicitly allow binding to a non-loopback host (unsafe on untrusted networks)",
+        ),
+    ] = False,
+) -> None:
+    """Launch the standalone Research Canvas (Knowledge Graph DAG + Sweep Explorer) in your browser."""
+    import webbrowser
+
+    from lemmata_cli.view_server import create_view_server
+
+    resolved_ws = workspace.expanduser().resolve()
+    if not resolved_ws.is_dir():
+        console.print(f"[bold red]Workspace directory not found:[/bold red] {resolved_ws}")
+        raise typer.Exit(code=2)
+
+    try:
+        server = create_view_server(resolved_ws, host=host, port=port, allow_remote=allow_remote)
+    except ValueError as exc:
+        console.print(f"[bold red]{exc}[/bold red]")
+        raise typer.Exit(code=2) from exc
+    url = f"http://{host}:{port}/?tab={tab}"
+    console.print(f"[bold green]Physics Research Canvas running:[/bold green] {url}")
+    console.print(f"  Workspace: [cyan]{resolved_ws}[/cyan]  (Ctrl+C to stop)")
+    if open_browser:
+        if _is_headless_session():
+            console.print(
+                f"  [dim]Headless/SSH session detected; open {url} locally or forward port {port} via `ssh -N -L {port}:127.0.0.1:{port} <host>`.[/dim]"
+            )
+        else:
+            webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        console.print("\n[dim]Stopped Research Canvas server.[/dim]")
+    finally:
+        server.server_close()
+
+
+@app.command("status")
+def status_cmd(
+    project: Annotated[
+        Path | None,
+        typer.Option("--project", help="Optional physics project directory to include"),
+    ] = None,
+    role: Annotated[
+        str,
+        typer.Option("--role", help="Machine role: auto, laptop, or server"),
+    ] = "auto",
+    verbose: Annotated[
+        bool,
+        typer.Option("--verbose", "-v", help="Show every OK diagnostic check in addition to alerts"),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit unified status as JSON"),
+    ] = False,
+) -> None:
+    """Unified view combining local environment health, Upstream Repo Radar alerts, and tracked shims."""
+    resolved_role = _parse_doctor_role_option(role)
+    report = build_status_report(project_dir=project, role=resolved_role)
+    if json_output:
+        typer.echo(report.model_dump_json(indent=2))
+        return
+
+    console.print(
+        f"[bold cyan]lemmata v{rich_escape(report.lemmata_version)}[/bold cyan] ({rich_escape(report.os_name)}) — "
+        f"[green]{report.ok_count} OK[/green] · "
+        f"[yellow]{report.warn_count} warn[/yellow] · "
+        f"[red]{report.missing_count} missing[/red]"
+    )
+
+    shown_checks = report.checks if verbose else [c for c in report.checks if c.status != "ok"]
+    if shown_checks:
+        tbl = Table(title="Local Health" + (" (All Checks)" if verbose else " (Actionable Items)"))
+        tbl.add_column("Category", style="cyan", no_wrap=True)
+        tbl.add_column("Check", style="bold")
+        tbl.add_column("Status", no_wrap=True)
+        tbl.add_column("Detail")
+        style_map = {
+            "ok": "[bold green]OK[/bold green]",
+            "warn": "[bold yellow]WARN[/bold yellow]",
+            "missing": "[bold red]MISSING[/bold red]",
+        }
+        for chk in shown_checks:
+            tbl.add_row(
+                rich_escape(chk.category),
+                rich_escape(chk.name),
+                style_map[chk.status],
+                rich_escape(chk.detail),
+            )
+        console.print(tbl)
+    else:
+        console.print("  [green]All local checks are healthy.[/green] (Use `--verbose` to list all rows.)")
+
+    if report.upstream_alerts:
+        up_tbl = Table(
+            title=f"Upstream Repo Radar Alerts (scanned {report.upstream_generated_at or 'cached'})"
+        )
+        up_tbl.add_column("Repo", style="bold")
+        up_tbl.add_column("Health", no_wrap=True)
+        up_tbl.add_column("Detail")
+        up_tbl.add_column("Swap Playbook")
+        for alert in report.upstream_alerts:
+            color = "red" if alert.health in {"archived", "license_changed"} else "yellow"
+            up_tbl.add_row(
+                rich_escape(alert.repo),
+                f"[{color}]{rich_escape(alert.health)}[/{color}]",
+                rich_escape(alert.detail),
+                rich_escape(alert.swap_playbook or "-"),
+            )
+        console.print(up_tbl)
+    elif report.upstream_generated_at:
+        console.print(
+            f"  [green]Upstream Radar clean[/green] (last scan: {report.upstream_generated_at})."
+        )
+
+    if report.tracked_issues:
+        console.print("\n[bold]Tracked Upstream Issues (Retirable Shims):[/bold]")
+        for issue in report.tracked_issues:
+            flags = ", ".join(issue.shim_flags) if issue.shim_flags else "-"
+            console.print(
+                f"  • [cyan]{rich_escape(issue.repo)}#{issue.number}[/cyan] "
+                f"({rich_escape(issue.status)}) — {rich_escape(issue.title)}\n"
+                f"    Shims: [dim]{rich_escape(flags)}[/dim] · {rich_escape(issue.url)}"
+            )
+
+
+@app.command("update")
+def update_cmd(
+    apply: Annotated[
+        bool,
+        typer.Option("--apply", help="Execute the planned stack updates (default is dry-run preview)"),
+    ] = False,
+    role: Annotated[
+        str,
+        typer.Option("--role", help="Machine role: auto, laptop, or server"),
+    ] = "auto",
+    include_optional: Annotated[
+        bool,
+        typer.Option("--include-optional", help="Also install/upgrade optional tools such as calkit"),
+    ] = False,
+) -> None:
+    """Preview (default) or apply (`--apply`) unified updates across workspace, uv tools, ACP adapters, and plugins."""
+    resolved_role = _parse_role_option(role)
+    plan = run_lifecycle(
+        mode="update",
+        role=resolved_role,
+        apply=apply,
+        include_optional=include_optional,
+    )
+    title = f"lemmata update ({'APPLIED' if apply else 'DRY-RUN PREVIEW'} · role={plan.role})"
+    tbl = Table(title=title)
+    tbl.add_column("Step", style="bold")
+    tbl.add_column("Command", style="cyan")
+    tbl.add_column("Result")
+    for act in plan.actions:
+        cmd_str = shlex.join(act.command)
+        if not apply:
+            res_str = "[dim]preview[/dim]"
+        elif act.ok:
+            res_str = "[green]OK[/green]"
+        else:
+            res_str = f"[red]FAILED[/red] {rich_escape(act.output[:80])}"
+        tbl.add_row(rich_escape(act.step), rich_escape(cmd_str), res_str)
+    console.print(tbl)
+
+    if plan.upstream_alerts:
+        console.print("\n[bold yellow]Upstream Repo Alerts & Swap Playbooks:[/bold yellow]")
+        for alert in plan.upstream_alerts:
+            pb = f" → playbook: {alert.swap_playbook}" if alert.swap_playbook else ""
+            console.print(
+                f"  • {rich_escape(alert.repo)} ({rich_escape(alert.health)}): "
+                f"{rich_escape(alert.detail)}{rich_escape(pb)}"
+            )
+
+    if not apply:
+        console.print("\n[dim]Re-run with `lemmata update --apply` to execute these steps.[/dim]")
+    elif any(not a.ok for a in plan.actions):
+        raise typer.Exit(code=1)
+
+
+@app.command("setup")
+def setup_cmd(
+    role: Annotated[
+        str,
+        typer.Option("--role", help="Target machine role: auto, laptop (macOS + VS Code), or server (Ubuntu Linux headless)"),
+    ] = "auto",
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Print the setup plan without modifying the machine"),
+    ] = False,
+    include_optional: Annotated[
+        bool,
+        typer.Option("--include-optional", help="Also install optional tools such as calkit"),
+    ] = False,
+) -> None:
+    """Portable machine bootstrapper driven by `stack.yaml` for macOS laptops and Ubuntu servers."""
+    resolved_role = _parse_role_option(role)
+    plan = run_lifecycle(
+        mode="setup",
+        role=resolved_role,
+        apply=not dry_run,
+        include_optional=include_optional,
+    )
+    tbl = Table(title=f"lemmata setup ({'DRY-RUN' if dry_run else 'APPLIED'} · role={plan.role} · os={plan.os_name})")
+    tbl.add_column("Step", style="bold")
+    tbl.add_column("Command", style="cyan")
+    tbl.add_column("Status")
+    for act in plan.actions:
+        status_str = (
+            "[dim]planned[/dim]"
+            if dry_run
+            else ("[green]OK[/green]" if act.ok else f"[red]ERR[/red] {rich_escape(act.output[:80])}")
+        )
+        tbl.add_row(rich_escape(act.step), rich_escape(shlex.join(act.command)), status_str)
+    console.print(tbl)
+    if not dry_run and any(not a.ok for a in plan.actions):
+        raise typer.Exit(code=1)
+
+
+if __name__ == "__main__":
+    app()

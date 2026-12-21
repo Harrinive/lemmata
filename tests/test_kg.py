@@ -1,0 +1,899 @@
+"""Offline unit tests for Stage 2 Living Logical Knowledge Graph (`lemmata-kg`)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from lemmata_core import (
+    ArtifactRef,
+    ClaimKind,
+    ClaimNode,
+    EdgeKind,
+    EpistemicStatus,
+    KnowledgeEdge,
+    KnowledgeGraphAdapter,
+)
+from lemmata_kg import (
+    KnowledgeGraphEngine,
+    MarkdownClaimStore,
+    build_mcp_server,
+    parse_claim_markdown,
+    render_claim_markdown,
+)
+
+
+@pytest.mark.unit
+def test_markdown_round_trip_and_horizontal_rule_in_body() -> None:
+    node = ClaimNode(
+        id="C01",
+        kind=ClaimKind.CLAIM,
+        title="Fluxonium sweet-spot dephasing",
+        statement=(
+            "At half-flux $\\Phi_{\\mathrm{ext}} = 0.5\\,\\Phi_0$, first-order flux noise vanishes.\n\n"
+            "---\n\n"
+            "Second-order curvature dominates $T_\\phi$."
+        ),
+        status=EpistemicStatus.VERIFIED,
+        regime={"E_J_GHz": 4.0, "E_C_GHz": 1.0, "E_L_GHz": 0.5},
+        artifacts=[
+            ArtifactRef(
+                file="paper/main.tex",
+                line_start=42,
+                line_end=55,
+                run_id="run-001",
+                logic_hash="abc123def456",
+            )
+        ],
+        tags=["fluxonium", "coherence"],
+        conventions_sha256="conv-sha-1",
+        layout_x=125.5,
+        layout_y=-40.0,
+        cluster="coherence",
+        color="#3b82f6",
+        pinned_layout=True,
+    )
+    edges = [
+        KnowledgeEdge(
+            source="C01",
+            target="A01",
+            kind=EdgeKind.ASSUMES,
+            valence=1.0,
+            note="Assumes 1/f flux noise spectrum",
+        )
+    ]
+
+    rendered = render_claim_markdown(node, edges)
+    parsed_node, parsed_edges = parse_claim_markdown(rendered)
+
+    assert parsed_node.id == node.id
+    assert parsed_node.kind == node.kind
+    assert parsed_node.title == node.title
+    assert parsed_node.statement == node.statement
+    assert parsed_node.status == node.status
+    assert parsed_node.regime == node.regime
+    assert parsed_node.artifacts == node.artifacts
+    assert parsed_node.tags == node.tags
+    assert parsed_node.conventions_sha256 == node.conventions_sha256
+    assert parsed_node.layout_x == node.layout_x
+    assert parsed_node.layout_y == node.layout_y
+    assert parsed_node.cluster == node.cluster
+    assert parsed_node.color == node.color
+    assert parsed_node.pinned_layout is True
+    assert parsed_node.semantic_sha256() == node.semantic_sha256()
+    assert parsed_edges == edges
+
+
+@pytest.mark.unit
+def test_claim_id_rejects_path_traversal(tmp_path: Path) -> None:
+    store = MarkdownClaimStore(tmp_path)
+    with pytest.raises(ValueError):
+        store.claim_path("../escape")
+    with pytest.raises(ValueError):
+        store.claim_path("dir/nested")
+
+
+@pytest.mark.unit
+def test_event_log_hash_chain_and_tamper_detection(tmp_path: Path) -> None:
+    store = MarkdownClaimStore(tmp_path)
+    assert store.verify_chain().valid is True
+
+    store.append_event("upsert_node", "agent", {"claim_id": "A01"})
+    store.append_event("add_edge", "agent", {"source": "C01", "target": "A01"})
+    store.append_event("propagate_staleness", "agent", {"trigger_id": "A01"})
+
+    ok = store.verify_chain()
+    assert ok.valid is True
+    assert ok.event_count == 3
+    assert ok.errors == []
+
+    # Tamper with event 2 payload without updating its hash -> MUST detect tamper!
+    raw = store.events_path.read_text(encoding="utf-8")
+    tampered = raw.replace('"target":"A01"', '"target":"A99"')
+    store.events_path.write_text(tampered, encoding="utf-8")
+
+    bad = store.verify_chain()
+    assert bad.valid is False
+    assert any("tamper" in err.lower() for err in bad.errors)
+
+    # Also verify corrupted JSON detection
+    store.events_path.write_text(raw + "{not valid json\n", encoding="utf-8")
+    corrupt = store.verify_chain()
+    assert corrupt.valid is False
+    assert any("corrupted" in err.lower() for err in corrupt.errors)
+
+
+@pytest.mark.unit
+def test_sqlite_disposable_index_rebuilds_from_markdown(tmp_path: Path) -> None:
+    engine = KnowledgeGraphEngine(tmp_path)
+    assert isinstance(engine, KnowledgeGraphAdapter)
+
+    engine.upsert_node(
+        ClaimNode(id="A01", kind=ClaimKind.ASSUMPTION, title="RWA", statement="Rotating-wave approx")
+    )
+    engine.upsert_node(
+        ClaimNode(id="C01", kind=ClaimKind.CLAIM, title="Chi formula", statement="Dispersive shift")
+    )
+    engine.add_edge(KnowledgeEdge(source="C01", target="A01", kind=EdgeKind.ASSUMES))
+
+    # Wipe the disposable SQLite database completely (plus WAL sidecars)
+    for db_file in engine.db_path.parent.glob("kg.sqlite*"):
+        db_file.unlink()
+    assert not engine.db_path.exists()
+
+    rebuilt_count = engine.rebuild_index()
+    assert rebuilt_count == 2
+    claim_pair = engine.get_claim("C01")
+    assert claim_pair is not None
+    node, edges = claim_pair
+    assert node.title == "Chi formula"
+    assert len(edges) == 1
+    assert edges[0].target == "A01"
+
+
+@pytest.mark.unit
+def test_visual_edit_isolation_triggers_zero_staleness(tmp_path: Path) -> None:
+    engine = KnowledgeGraphEngine(tmp_path)
+    a1 = engine.upsert_node(
+        ClaimNode(
+            id="A01",
+            kind=ClaimKind.ASSUMPTION,
+            title="Low-flux limit",
+            statement="Valid for phi_ext near 0.",
+            status=EpistemicStatus.VERIFIED,
+            layout_x=0.0,
+            layout_y=0.0,
+            color="#64748b",
+            cluster="assumptions",
+        )
+    )
+    engine.upsert_node(
+        ClaimNode(
+            id="C01",
+            kind=ClaimKind.CLAIM,
+            title="Transition frequency",
+            statement="f_01 = 4.2 GHz.",
+            status=EpistemicStatus.VERIFIED,
+        )
+    )
+    engine.add_edge(KnowledgeEdge(source="C01", target="A01", kind=EdgeKind.ASSUMES))
+
+    hash_before = a1.semantic_sha256()
+
+    # Visual-only edit via dedicated helper
+    moved = engine.update_visual_layout(
+        "A01",
+        layout_x=420.0,
+        layout_y=310.0,
+        cluster="moved-cluster",
+        color="#ef4444",
+        pinned_layout=True,
+    )
+    assert moved.semantic_sha256() == hash_before
+    c1 = engine.get_node("C01")
+    assert c1 is not None
+    assert c1.status == EpistemicStatus.VERIFIED
+
+    # Visual-only edit via full upsert_node
+    moved_again = moved.model_copy(update={"layout_x": 999.0, "color": "#22c55e"})
+    saved_again = engine.upsert_node(moved_again)
+    assert saved_again.semantic_sha256() == hash_before
+    c1_after = engine.get_node("C01")
+    assert c1_after is not None
+    assert c1_after.status == EpistemicStatus.VERIFIED
+
+    # Semantic edit DOES change semantic_sha256 and marks downstream C01 STALE
+    semantic_edit = saved_again.model_copy(
+        update={"statement": "Updated validity: phi_ext near 0.5."}
+    )
+    saved_semantic = engine.upsert_node(semantic_edit)
+    assert saved_semantic.semantic_sha256() != hash_before
+    c1_stale = engine.get_node("C01")
+    assert c1_stale is not None
+    assert c1_stale.status == EpistemicStatus.STALE
+
+
+@pytest.mark.unit
+def test_cycle_safe_staleness_refutation_blast_radius_and_manuscript_files(
+    tmp_path: Path,
+) -> None:
+    engine = KnowledgeGraphEngine(tmp_path)
+
+    # Build a graph with all propagation edge kinds + a deliberate cycle (L1 <-> L2)
+    engine.upsert_node(
+        ClaimNode(
+            id="A01",
+            kind=ClaimKind.ASSUMPTION,
+            title="Harmonic cutoff N=40",
+            status=EpistemicStatus.VERIFIED,
+            conventions_sha256="conv-v1",
+        )
+    )
+    engine.upsert_node(
+        ClaimNode(
+            id="E01",
+            kind=ClaimKind.EVIDENCE,
+            title="Sweep run 01",
+            status=EpistemicStatus.VERIFIED,
+            artifacts=[ArtifactRef(run_id="run-1", logic_hash="logic-v1")],
+        )
+    )
+    engine.upsert_node(
+        ClaimNode(
+            id="L01",
+            kind=ClaimKind.LEMMA,
+            title="Dressed spectrum lemma",
+            status=EpistemicStatus.VERIFIED,
+        )
+    )
+    engine.upsert_node(
+        ClaimNode(
+            id="L02",
+            kind=ClaimKind.LEMMA,
+            title="Mutual consistency lemma",
+            status=EpistemicStatus.VERIFIED,
+        )
+    )
+    engine.upsert_node(
+        ClaimNode(
+            id="C01",
+            kind=ClaimKind.CLAIM,
+            title="Main chi shift claim",
+            status=EpistemicStatus.VERIFIED,
+            artifacts=[ArtifactRef(file="paper/main.tex", line_start=88)],
+        )
+    )
+    engine.upsert_node(
+        ClaimNode(
+            id="F01",
+            kind=ClaimKind.FIGURE,
+            title="Figure 1 spectrum",
+            status=EpistemicStatus.VERIFIED,
+            artifacts=[ArtifactRef(file="paper/figs/spectrum.pdf")],
+        )
+    )
+    engine.upsert_node(
+        ClaimNode(
+            id="X01",
+            kind=ClaimKind.CLAIM,
+            title="Unrelated readout claim",
+            status=EpistemicStatus.VERIFIED,
+        )
+    )
+    engine.upsert_node(
+        ClaimNode(
+            id="E_REF",
+            kind=ClaimKind.NEGATIVE_RESULT,
+            title="N=100 convergence test failed N=40",
+            status=EpistemicStatus.VERIFIED,
+        )
+    )
+
+    engine.add_edge(KnowledgeEdge(source="L01", target="A01", kind=EdgeKind.ASSUMES))
+    engine.add_edge(KnowledgeEdge(source="E01", target="L01", kind=EdgeKind.SUPPORTS))
+    # Deliberate cycle between L01 and L02
+    engine.add_edge(KnowledgeEdge(source="L02", target="L01", kind=EdgeKind.DEPENDS_ON))
+    engine.add_edge(KnowledgeEdge(source="L01", target="L02", kind=EdgeKind.DEPENDS_ON))
+    engine.add_edge(KnowledgeEdge(source="C01", target="L02", kind=EdgeKind.DERIVED_FROM))
+    engine.add_edge(KnowledgeEdge(source="F01", target="C01", kind=EdgeKind.VISUALIZES))
+
+    # Refute A01 -> cycle-safe BFS should reach L01 -> L02 -> C01 -> F01, leaving X01 verified
+    report = engine.refute_claim(
+        "A01", reason="Fails convergence at N=100", evidence_id="E_REF"
+    )
+    assert report.refuted_id == "A01"
+    assert report.directly_affected == ["L01"]
+    assert report.transitively_affected == ["C01", "F01", "L01", "L02"]
+    assert report.affected_manuscript_files == ["paper/figs/spectrum.pdf", "paper/main.tex"]
+    assert len(report.bottleneck_assumptions) >= 1
+    assert report.bottleneck_assumptions[0].claim_id == "A01"
+    assert report.bottleneck_assumptions[0].downstream_count == 4
+
+    assert engine.get_node("A01").status == EpistemicStatus.REFUTED  # type: ignore[union-attr]
+    for cid in ("L01", "L02", "C01", "F01"):
+        assert engine.get_node(cid).status == EpistemicStatus.STALE  # type: ignore[union-attr]
+    assert engine.get_node("X01").status == EpistemicStatus.VERIFIED  # type: ignore[union-attr]
+
+    # Verify logic_hash change propagation via `supports` edge (E01 -> L01 -> ...)
+    for cid in ("L01", "L02", "C01", "F01"):
+        node = engine.get_node(cid)
+        assert node is not None
+        engine.upsert_node(
+            node.model_copy(update={"status": EpistemicStatus.VERIFIED}),
+            auto_propagate=False,
+        )
+    logic_reports = engine.flag_logic_hash_change("logic-v1", "logic-v2")
+    assert len(logic_reports) == 1
+    assert logic_reports[0].trigger_id == "E01"
+    assert set(logic_reports[0].transitively_affected) == {"L01", "L02", "C01", "F01"}
+
+    # Verify conventions_sha256 drift check
+    engine.upsert_node(
+        ClaimNode(
+            id="C_CONV",
+            kind=ClaimKind.CLAIM,
+            title="Conventions-pinned claim",
+            status=EpistemicStatus.VERIFIED,
+            conventions_sha256="conv-old",
+        )
+    )
+    conv_reports = engine.flag_conventions_change("conv-new")
+    assert any(r.trigger_id == "C_CONV" for r in conv_reports)
+    assert engine.get_node("C_CONV").status == EpistemicStatus.STALE  # type: ignore[union-attr]
+
+
+@pytest.mark.unit
+def test_slice_cone_excludes_clutter_and_respects_include_evidence(tmp_path: Path) -> None:
+    engine = KnowledgeGraphEngine(tmp_path)
+    for cid, kind in (
+        ("A01", ClaimKind.ASSUMPTION),
+        ("L01", ClaimKind.LEMMA),
+        ("E01", ClaimKind.EVIDENCE),
+        ("C01", ClaimKind.CLAIM),
+        ("F01", ClaimKind.FIGURE),
+        ("CLUTTER_1", ClaimKind.CLAIM),
+        ("CLUTTER_2", ClaimKind.ASSUMPTION),
+    ):
+        engine.upsert_node(ClaimNode(id=cid, kind=kind, title=cid))
+
+    engine.add_edge(KnowledgeEdge(source="L01", target="A01", kind=EdgeKind.ASSUMES))
+    engine.add_edge(KnowledgeEdge(source="E01", target="L01", kind=EdgeKind.SUPPORTS))
+    engine.add_edge(KnowledgeEdge(source="C01", target="L01", kind=EdgeKind.DERIVED_FROM))
+    engine.add_edge(KnowledgeEdge(source="F01", target="C01", kind=EdgeKind.VISUALIZES))
+    engine.add_edge(
+        KnowledgeEdge(source="CLUTTER_1", target="CLUTTER_2", kind=EdgeKind.DEPENDS_ON)
+    )
+
+    cone_with_ev = engine.slice_cone("F01", include_evidence=True)
+    assert {n.id for n in cone_with_ev.nodes} == {"A01", "L01", "E01", "C01", "F01"}
+    assert "CLUTTER_1" not in {n.id for n in cone_with_ev.nodes}
+
+    cone_no_ev = engine.slice_cone("F01", include_evidence=False)
+    assert {n.id for n in cone_no_ev.nodes} == {"A01", "L01", "C01", "F01"}
+    assert "E01" not in {n.id for n in cone_no_ev.nodes}
+
+
+@pytest.mark.unit
+def test_knowledge_pr_propose_diff_non_mutating_then_apply(tmp_path: Path) -> None:
+    engine = KnowledgeGraphEngine(tmp_path)
+    engine.upsert_node(
+        ClaimNode(
+            id="C01",
+            kind=ClaimKind.CLAIM,
+            title="Duplicate claim A",
+            statement="Statement A.",
+            status=EpistemicStatus.VERIFIED,
+            cluster="old",
+        )
+    )
+    engine.upsert_node(
+        ClaimNode(
+            id="C02",
+            kind=ClaimKind.CLAIM,
+            title="Duplicate claim B",
+            statement="Statement B.",
+            status=EpistemicStatus.VERIFIED,
+            cluster="old",
+        )
+    )
+    engine.upsert_node(
+        ClaimNode(
+            id="C03",
+            kind=ClaimKind.CLAIM,
+            title="Downstream claim",
+            statement="Uses C01.",
+            status=EpistemicStatus.VERIFIED,
+        )
+    )
+    engine.add_edge(KnowledgeEdge(source="C03", target="C01", kind=EdgeKind.DEPENDS_ON))
+
+    c01_before = engine.store.read_raw_markdown("C01")
+    c02_before = engine.store.read_raw_markdown("C02")
+
+    proposal = engine.propose_refactor(
+        title="Merge duplicate claims C01 and C02",
+        rationale="Both measure the same fluxonium transition.",
+        operations=[
+            {
+                "op": "merge",
+                "source_ids": ["C01", "C02"],
+                "target_id": "C_MERGED",
+                "title": "Unified fluxonium transition",
+                "statement": "Combined verified measurement.",
+            },
+            {
+                "op": "recluster",
+                "node_ids": ["C_MERGED", "C03"],
+                "cluster": "spectrum",
+                "color": "#10b981",
+            },
+        ],
+    )
+
+    assert proposal.proposal_id.startswith("kpr-")
+    assert "C_MERGED" in proposal.affected_nodes
+    assert "a/knowledge/claims/C01.md" in proposal.unified_diff
+    assert "b/knowledge/claims/C_MERGED.md" in proposal.unified_diff
+    assert "+status: superseded" in proposal.unified_diff
+
+    # Canonical files MUST remain untouched before apply_proposal()!
+    assert engine.get_node("C_MERGED") is None
+    assert engine.store.read_raw_markdown("C01") == c01_before
+    assert engine.store.read_raw_markdown("C02") == c02_before
+
+    # Apply the proposal explicitly
+    applied = engine.apply_proposal(proposal.proposal_id, actor="researcher")
+    assert "C_MERGED" in applied
+    merged = engine.get_node("C_MERGED")
+    assert merged is not None
+    assert merged.cluster == "spectrum"
+    assert engine.get_node("C01").status == EpistemicStatus.SUPERSEDED  # type: ignore[union-attr]
+    assert engine.get_node("C02").status == EpistemicStatus.SUPERSEDED  # type: ignore[union-attr]
+
+    # Verify C03's edge was redirected to C_MERGED
+    c03_pair = engine.get_claim("C03")
+    assert c03_pair is not None
+    assert any(e.target == "C_MERGED" for e in c03_pair[1])
+
+    # Pure recluster PR triggers ZERO staleness on verified claims
+    engine.upsert_node(
+        merged.model_copy(update={"status": EpistemicStatus.VERIFIED}),
+        auto_propagate=False,
+    )
+    recluster_pr = engine.propose_refactor(
+        title="Recluster only",
+        rationale="Visual tidy-up",
+        operations=[{"op": "recluster", "node_ids": ["C_MERGED"], "cluster": "final"}],
+    )
+    engine.apply_proposal(recluster_pr)
+    assert engine.get_node("C_MERGED").status == EpistemicStatus.VERIFIED  # type: ignore[union-attr]
+    assert engine.verify_event_log().valid is True
+
+
+@pytest.mark.unit
+def test_knowledge_pr_split_and_supersede(tmp_path: Path) -> None:
+    engine = KnowledgeGraphEngine(tmp_path)
+    engine.upsert_node(
+        ClaimNode(
+            id="A01",
+            kind=ClaimKind.ASSUMPTION,
+            title="Base assumption",
+            statement="Valid at T < 20 mK.",
+            status=EpistemicStatus.VERIFIED,
+        )
+    )
+    engine.upsert_node(
+        ClaimNode(
+            id="C10",
+            kind=ClaimKind.CLAIM,
+            title="Broad claim covering two regimes",
+            statement="Applies to both low-flux and half-flux.",
+            status=EpistemicStatus.VERIFIED,
+        )
+    )
+    engine.add_edge(KnowledgeEdge(source="C10", target="A01", kind=EdgeKind.ASSUMES))
+
+    split_pr = engine.propose_refactor(
+        title="Split C10 into regime-specific claims",
+        rationale="Half-flux needs distinct perturbation order.",
+        operations=[
+            {
+                "op": "split",
+                "source_id": "C10",
+                "new_nodes": [
+                    {
+                        "id": "C10a",
+                        "title": "Low-flux regime",
+                        "statement": "Perturbative expansion near 0.",
+                    },
+                    {
+                        "id": "C10b",
+                        "title": "Half-flux regime",
+                        "statement": "Exact diagonalization near 0.5.",
+                    },
+                ],
+            }
+        ],
+    )
+    assert "b/knowledge/claims/C10a.md" in split_pr.unified_diff
+    assert "b/knowledge/claims/C10b.md" in split_pr.unified_diff
+    assert engine.get_node("C10a") is None
+
+    engine.apply_proposal(split_pr)
+    assert engine.get_node("C10").status == EpistemicStatus.SUPERSEDED  # type: ignore[union-attr]
+    c10a = engine.get_claim("C10a")
+    assert c10a is not None
+    assert any(e.target == "A01" and e.kind == EdgeKind.ASSUMES for e in c10a[1])
+    assert any(e.target == "C10" and e.kind == EdgeKind.SUPERSEDES for e in c10a[1])
+
+    sup_pr = engine.propose_refactor(
+        title="Supersede C10b with C10b_v2",
+        rationale="Refined cutoff N=120.",
+        operations=[
+            {
+                "op": "supersede",
+                "old_id": "C10b",
+                "new_id": "C10b_v2",
+                "new_node": {
+                    "title": "Half-flux regime (N=120)",
+                    "statement": "Converged to <0.1 MHz.",
+                    "status": "verified",
+                },
+            }
+        ],
+    )
+    engine.apply_proposal(sup_pr)
+    assert engine.get_node("C10b").status == EpistemicStatus.SUPERSEDED  # type: ignore[union-attr]
+    assert engine.get_node("C10b_v2").status == EpistemicStatus.VERIFIED  # type: ignore[union-attr]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_mcp_server_registers_and_executes_all_required_tools(tmp_path: Path) -> None:
+    server = build_mcp_server(default_project_root=tmp_path)
+    tools = server._tool_manager.list_tools()
+    tool_names = {t.name for t in tools}
+    required = {
+        "upsert_claim",
+        "add_edge",
+        "get_claim",
+        "list_claims",
+        "propagate_staleness",
+        "refute_claim",
+        "slice_cone",
+        "propose_refactor",
+        "verify_event_log",
+        "rebuild_index",
+    }
+    assert required.issubset(tool_names)
+
+    await server.call_tool(
+        "upsert_claim",
+        {"claim_id": "A1", "title": "Assumption 1", "kind": "assumption", "status": "verified"},
+    )
+    await server.call_tool(
+        "upsert_claim",
+        {"claim_id": "C1", "title": "Claim 1", "kind": "claim", "status": "verified"},
+    )
+    await server.call_tool(
+        "add_edge",
+        {"source": "C1", "target": "A1", "kind": "assumes"},
+    )
+    verify_res = await server.call_tool("verify_event_log", {})
+    assert verify_res is not None
+    rebuild_res = await server.call_tool("rebuild_index", {})
+    assert rebuild_res is not None
+
+
+@pytest.mark.unit
+def test_curated_by_and_user_locked_round_trip_and_backward_compat(tmp_path: Path) -> None:
+    # 1. Default values (curated_by=None, user_locked=False) are omitted from YAML frontmatter
+    plain = ClaimNode(
+        id="C_PLAIN",
+        title="Plain legacy claim",
+        statement="Legacy body without curator keys.",
+    )
+    rendered_plain = render_claim_markdown(plain)
+    assert "curated_by:" not in rendered_plain
+    assert "user_locked:" not in rendered_plain
+    parsed_plain, _ = parse_claim_markdown(rendered_plain)
+    assert parsed_plain.curated_by is None
+    assert parsed_plain.user_locked is False
+
+    # 2. Explicit values round-trip cleanly through Markdown AND SQLite engine
+    locked = ClaimNode(
+        id="C_CURATED",
+        title="Curator claim later locked by human",
+        statement="Fluxonium $f_{01} = 0.42$ GHz at half-flux.",
+        curated_by="curator",
+        user_locked=True,
+    )
+    rendered_locked = render_claim_markdown(locked)
+    assert "curated_by: curator" in rendered_locked
+    assert "user_locked: true" in rendered_locked
+
+    parsed_locked, _ = parse_claim_markdown(rendered_locked)
+    assert parsed_locked.curated_by == "curator"
+    assert parsed_locked.user_locked is True
+    assert parsed_locked.semantic_sha256() == locked.semantic_sha256()
+
+    engine = KnowledgeGraphEngine(tmp_path)
+    engine.upsert_node(locked)
+    fetched = engine.get_node("C_CURATED")
+    assert fetched is not None
+    assert fetched.curated_by == "curator"
+    assert fetched.user_locked is True
+
+    # Wiping SQLite and rebuilding from Markdown preserves both fields
+    for db_file in engine.db_path.parent.glob("kg.sqlite*"):
+        db_file.unlink()
+    engine.rebuild_index()
+    rebuilt = engine.get_node("C_CURATED")
+    assert rebuilt is not None
+    assert rebuilt.curated_by == "curator"
+    assert rebuilt.user_locked is True
+
+    # Changing curated_by / user_locked does NOT change semantic_sha256 or trigger staleness
+    engine.upsert_node(
+        ClaimNode(
+            id="C_DOWN",
+            title="Downstream claim",
+            status=EpistemicStatus.VERIFIED,
+        )
+    )
+    engine.add_edge(KnowledgeEdge(source="C_DOWN", target="C_CURATED", kind=EdgeKind.DEPENDS_ON))
+    toggled = rebuilt.model_copy(update={"user_locked": False, "curated_by": "human"})
+    assert toggled.semantic_sha256() == rebuilt.semantic_sha256()
+    engine.upsert_node(toggled)
+    downstream = engine.get_node("C_DOWN")
+    assert downstream is not None
+    assert downstream.status == EpistemicStatus.VERIFIED
+
+
+@pytest.mark.unit
+def test_upsert_node_preserves_visual_layout_on_default_incoming_values(tmp_path: Path) -> None:
+    engine = KnowledgeGraphEngine(tmp_path)
+    engine.upsert_node(
+        ClaimNode(
+            id="C_VIS",
+            title="Initial claim",
+            statement="Initial statement.",
+            layout_x=315.25,
+            layout_y=-142.5,
+            cluster="spectrum",
+            color="#3b82f6",
+            pinned_layout=True,
+        )
+    )
+
+    # Upserting with default/None visual fields MUST preserve existing layout
+    saved = engine.upsert_node(
+        ClaimNode(
+            id="C_VIS",
+            title="Refined claim",
+            statement="Updated statement with new sweep.",
+        )
+    )
+    assert saved.title == "Refined claim"
+    assert saved.layout_x == 315.25
+    assert saved.layout_y == -142.5
+    assert saved.cluster == "spectrum"
+    assert saved.color == "#3b82f6"
+    assert saved.pinned_layout is True
+
+    # Explicit update_visual_layout can still modify or clear layout fields
+    cleared = engine.update_visual_layout("C_VIS", cluster=None, pinned_layout=False)
+    assert cleared.cluster is None
+    assert cleared.pinned_layout is False
+    assert cleared.layout_x == 315.25
+    assert cleared.layout_y == -142.5
+
+
+@pytest.mark.unit
+def test_knowledge_pr_update_node_coerces_json_artifacts_and_status(tmp_path: Path) -> None:
+    engine = KnowledgeGraphEngine(tmp_path)
+    engine.upsert_node(
+        ClaimNode(
+            id="C_PR",
+            title="Original claim",
+            statement="Initial statement.",
+            status=EpistemicStatus.PROPOSED,
+            layout_x=100.0,
+            layout_y=200.0,
+            pinned_layout=True,
+        )
+    )
+    proposal = engine.propose_refactor(
+        title="Attach figure and update text",
+        rationale="New verified plot",
+        operations=[
+            {
+                "op": "update_node",
+                "node_id": "C_PR",
+                "fields": {
+                    "statement": "Refined statement.",
+                    "status": "verified",
+                    "artifacts": [{"file": "figs/spectrum.png", "run_id": "run-1"}],
+                },
+            }
+        ],
+    )
+    assert "figs/spectrum.png" in proposal.unified_diff
+    applied = engine.apply_proposal(proposal.proposal_id, actor="human")
+    assert applied == ["C_PR"]
+    node = engine.get_node("C_PR")
+    assert node is not None
+    assert node.status == EpistemicStatus.VERIFIED
+    assert len(node.artifacts) == 1
+    assert node.artifacts[0].file == "figs/spectrum.png"
+    assert node.layout_x == 100.0
+    assert node.layout_y == 200.0
+    assert node.pinned_layout is True
+
+
+@pytest.mark.unit
+def test_sqlite_schema_migrates_legacy_db_missing_curator_columns(tmp_path: Path) -> None:
+    import sqlite3
+
+    db_path = tmp_path / ".research" / "kg.sqlite"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE nodes (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                statement TEXT NOT NULL,
+                status TEXT NOT NULL,
+                regime_json TEXT NOT NULL,
+                artifacts_json TEXT NOT NULL,
+                tags_json TEXT NOT NULL,
+                conventions_sha256 TEXT,
+                semantic_sha256 TEXT NOT NULL,
+                layout_x REAL,
+                layout_y REAL,
+                cluster TEXT,
+                color TEXT,
+                pinned_layout INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            """
+        )
+
+    engine = KnowledgeGraphEngine(tmp_path)
+    engine.upsert_node(
+        ClaimNode(
+            id="C_MIG",
+            title="Migrated claim",
+            curated_by="curator",
+            user_locked=True,
+        )
+    )
+    loaded = engine.get_node("C_MIG")
+    assert loaded is not None
+    assert loaded.curated_by == "curator"
+    assert loaded.user_locked is True
+
+
+@pytest.mark.unit
+def test_propose_and_apply_rebuild_sqlite_index_and_support_non_destructive_aliases(
+    tmp_path: Path,
+) -> None:
+    """Regression: propose_refactor & apply_proposal rebuild index from Markdown and support safe aliases."""
+    engine = KnowledgeGraphEngine(tmp_path)
+    engine.upsert_node(
+        ClaimNode(
+            id="C_VSC",
+            title="Half-flux transition frequency",
+            statement="Initial estimate: $f_{01} = 0.487$ GHz at $N_{\\mathrm{cut}} = 60$.",
+            status=EpistemicStatus.VERIFIED,
+            artifacts=[ArtifactRef(file="runs/old.h5", run_id="run-0")],
+            tags=["fluxonium"],
+        )
+    )
+
+    # Simulate direct human edit in VS Code (without touching `.research/kg.sqlite`!)
+    md_path = engine.store.claim_path("C_VSC")
+    human_note = "\n\nHuman researcher note: matches cooldown #4 spectroscopy within 2 MHz.\n"
+    md_path.write_text(md_path.read_text(encoding="utf-8") + human_note, encoding="utf-8")
+
+    # Propose update using intuitive alias keys (`id`, `updates`, `append_statement`, `add_artifacts` with `path`)
+    proposal = engine.propose_refactor(
+        title="Append N_cut=100 convergence evidence",
+        rationale="Add higher-cutoff verification without clobbering researcher notes",
+        operations=[
+            {
+                "op": "update_node",
+                "id": "C_VSC",
+                "updates": {
+                    "append_statement": "Confirmed at $N_{\\mathrm{cut}} = 100$: $\\Delta f_{01} < 10^{-5}$ GHz.",
+                    "add_artifacts": [{"path": "runs/conv.png", "run_id": "run-1"}],
+                    "add_tags": ["convergence"],
+                },
+            }
+        ],
+    )
+
+    assert "Human researcher note: matches cooldown #4 spectroscopy" in proposal.unified_diff
+    assert "-Human researcher note" not in proposal.unified_diff
+    assert "+Confirmed at $N_{\\mathrm{cut}} = 100$" in proposal.unified_diff
+    assert "runs/conv.png" in proposal.unified_diff
+
+    # Canonical file must remain untouched until apply_proposal
+    assert "Confirmed at $N_{\\mathrm{cut}} = 100$" not in md_path.read_text(encoding="utf-8")
+
+    # Even if human appends another note before applying, apply_proposal rebuilds index and keeps it!
+    second_note = "\nFollow-up human note: keep for Fig. 1b.\n"
+    md_path.write_text(md_path.read_text(encoding="utf-8") + second_note, encoding="utf-8")
+
+    applied = engine.apply_proposal(proposal.proposal_id, actor="human")
+    assert applied == ["C_VSC"]
+    updated = engine.get_node("C_VSC")
+    assert updated is not None
+    assert "Human researcher note: matches cooldown #4 spectroscopy" in updated.statement
+    assert "Follow-up human note: keep for Fig. 1b." in updated.statement
+    assert "Confirmed at $N_{\\mathrm{cut}} = 100$" in updated.statement
+    assert {a.file for a in updated.artifacts} == {"runs/old.h5", "runs/conv.png"}
+    assert set(updated.tags) == {"fluxonium", "convergence"}
+
+
+@pytest.mark.unit
+def test_claim_priority_round_trip_sqlite_rebuild_and_pr_update(tmp_path: Path) -> None:
+    from lemmata_core import ClaimPriority
+
+    legacy_md = "---\nid: C_LEG\nkind: claim\ntitle: Legacy claim\nstatus: verified\n---\n\nBody.\n"
+    parsed_leg, _ = parse_claim_markdown(legacy_md)
+    assert parsed_leg.priority == ClaimPriority.SUPPORTING
+    assert parsed_leg.priority_rationale == ""
+    assert parsed_leg.spine_order is None
+
+    core_node = ClaimNode(
+        id="C_CORE",
+        title="Topological 2D LIL-free bottleneck no-go",
+        statement="A LIL-free 2D lattice forces a $\\sqrt{N}$ degree bottleneck.",
+        status=EpistemicStatus.VERIFIED,
+        priority=ClaimPriority.CORE,
+        priority_rationale="Main-text scaling obstruction.",
+        spine_order=3,
+    )
+    rendered = render_claim_markdown(core_node)
+    assert "priority: core" in rendered
+    assert "spine_order: 3" in rendered
+    reparsed, _ = parse_claim_markdown(rendered)
+    assert reparsed.priority == ClaimPriority.CORE
+    assert reparsed.priority_rationale == "Main-text scaling obstruction."
+    assert reparsed.spine_order == 3
+
+    engine = KnowledgeGraphEngine(tmp_path)
+    engine.upsert_node(core_node)
+    for db_file in engine.db_path.parent.glob("kg.sqlite*"):
+        db_file.unlink()
+    engine.rebuild_index()
+    loaded = engine.get_node("C_CORE")
+    assert loaded is not None
+    assert loaded.priority == ClaimPriority.CORE
+    assert loaded.spine_order == 3
+
+    pr = engine.propose_refactor(
+        title="Demote to archived",
+        rationale="Superseded by stronger bound",
+        operations=[
+            {
+                "op": "update_node",
+                "node_id": "C_CORE",
+                "fields": {
+                    "priority": "archived",
+                    "priority_rationale": "Superseded by global separator theorem.",
+                    "spine_order": None,
+                },
+            }
+        ],
+    )
+    engine.apply_proposal(pr.proposal_id, actor="human")
+    after = engine.get_node("C_CORE")
+    assert after is not None
+    assert after.priority == ClaimPriority.ARCHIVED
+    assert after.priority_rationale == "Superseded by global separator theorem."
+    assert after.spine_order is None

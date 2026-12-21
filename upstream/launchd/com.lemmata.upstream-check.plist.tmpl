@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.lemmata.upstream-check</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>__UV_BIN__</string>
+        <string>run</string>
+        <string>lemmata-upstream</string>
+        <string>check</string>
+        <string>--registry</string>
+        <string>__REPO_ROOT__/upstream/registry.yaml</string>
+        <string>--write-dashboard</string>
+        <string>--json-out</string>
+        <string>__REPO_ROOT__/upstream/status.json</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>__REPO_ROOT__</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>__ENV_PATH__</string>
+        <key>HOME</key>
+        <string>__USER_HOME__</string>
+        <key>PYTHONPATH</key>
+        <string>__REPO_ROOT__/packages/lemmata-core/src:__REPO_ROOT__/packages/lemmata-upstream/src</string>
+    </dict>
+
+    <!-- Default: run weekly on Monday at 09:00 local time.
+         Pass --daily to install-launchd.sh (or remove Weekday) for daily scans. -->
+    <key>StartCalendarInterval</key>
+    <dict>
+__SCHEDULE_BLOCK__
+    </dict>
+
+    <key>RunAtLoad</key>
+    <false/>
+
+    <key>StandardOutPath</key>
+    <string>__LOG_DIR__/upstream-check.stdout.log</string>
+
+    <key>StandardErrorPath</key>
+    <string>__LOG_DIR__/upstream-check.stderr.log</string>
+</dict>
+</plist>

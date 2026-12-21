@@ -1,0 +1,40 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "lemmata-sidechat"
+version = "0.4.0"
+description = "Artifact-anchored Side-Chat Tree engine and MCP server"
+requires-python = ">=3.11"
+license = "MIT"
+authors = [
+    { name = "Lemmata Contributors" },
+]
+keywords = ["physics", "sidechat", "mcp"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Physics",
+]
+dependencies = [
+    "lemmata-core>=0.4.0",
+    "lemmata-kg>=0.4.0",
+    "pydantic>=2.9.0",
+    "pyyaml>=6.0.2",
+    "mcp>=1.2.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/Harrinive/lemmata"
+Repository = "https://github.com/Harrinive/lemmata"
+Issues = "https://github.com/Harrinive/lemmata/issues"
+
+[project.scripts]
+lemmata-sidechat-mcp = "lemmata_sidechat.mcp_server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/lemmata_sidechat"]

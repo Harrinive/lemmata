@@ -1,0 +1,42 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "lemmata-gc"
+version = "0.4.0"
+description = "Reference-aware reversible workspace cleanup and gitignored-binary guard"
+requires-python = ">=3.11"
+license = "MIT"
+authors = [
+    { name = "Lemmata Contributors" },
+]
+keywords = ["physics", "cleanup", "hdf5", "mcp"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Physics",
+]
+dependencies = [
+    "lemmata-core>=0.4.0",
+    "pydantic>=2.9.0",
+    "pyyaml>=6.0.2",
+    "typer>=0.15.0",
+    "rich>=13.9.0",
+    "mcp>=1.2.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/Harrinive/lemmata"
+Repository = "https://github.com/Harrinive/lemmata"
+Issues = "https://github.com/Harrinive/lemmata/issues"
+
+[project.scripts]
+lemmata-gc = "lemmata_gc.cli:app"
+lemmata-gc-mcp = "lemmata_gc.mcp_server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/lemmata_gc"]

@@ -1,0 +1,397 @@
+"""Verification, knowledge graph, GC, HPC, and upstream radar contracts."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+from lemmata_core.runs import HealthStatus
+
+# --- Verification contracts ---
+
+
+class VerificationContract(BaseModel):
+    """Caller-owned read-only physics verification contract (never edited by optimizer agent)."""
+
+    contract_id: str
+    title: str
+    conventions_file: str = "conventions.yaml"
+    required_invariants: list[str] = Field(
+        default_factory=lambda: ["no_nan_inf", "conventions_match"]
+    )
+    tolerances: dict[str, float] = Field(default_factory=dict)
+    convergence_axes: list[str] = Field(default_factory=list)
+    reference_paths: list[str] = Field(default_factory=list)
+    forbidden_proxies: list[str] = Field(default_factory=list)
+
+    def contract_sha256(self) -> str:
+        payload = json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+class InvariantResult(BaseModel):
+    name: str
+    passed: bool
+    status: HealthStatus
+    measured: float | None = None
+    tolerance: float | None = None
+    message: str = ""
+
+
+class VerificationReceipt(BaseModel):
+    """Tamper-evident verification receipt binding contract hash, code hash, and outcomes."""
+
+    receipt_id: str
+    contract_id: str
+    contract_sha256: str
+    conventions_sha256: str | None = None
+    run_id: str | None = None
+    passed: bool
+    results: list[InvariantResult] = Field(default_factory=list)
+    created_at: str = Field(
+        default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds")
+    )
+    receipt_sha256: str = ""
+
+    def compute_digest(self) -> str:
+        data = self.model_dump(mode="json", exclude={"receipt_sha256"})
+        payload = json.dumps(data, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+class CitationRecord(BaseModel):
+    """Grounded citation verified against local Zotero or live arXiv/CrossRef (never LLM memory)."""
+
+    key: str
+    title: str
+    authors: list[str] = Field(default_factory=list)
+    year: int | None = None
+    doi: str | None = None
+    arxiv_id: str | None = None
+    zotero_key: str | None = None
+    source: Literal["zotero", "arxiv", "crossref", "local_bib"]
+    verified: bool = True
+    excerpt: str | None = None
+
+
+# --- Knowledge Graph contracts ---
+
+
+class ClaimKind(StrEnum):
+    QUESTION = "question"
+    CLAIM = "claim"
+    LEMMA = "lemma"
+    DERIVATION = "derivation"
+    EVIDENCE = "evidence"
+    ASSUMPTION = "assumption"
+    REGIME = "regime"
+    NEGATIVE_RESULT = "negative_result"
+    SOURCE = "source"
+    FIGURE = "figure"
+
+
+class EdgeKind(StrEnum):
+    SUPPORTS = "supports"
+    REFUTES = "refutes"
+    DEPENDS_ON = "depends_on"
+    ASSUMES = "assumes"
+    DERIVED_FROM = "derived_from"
+    SUPERSEDES = "supersedes"
+    VALID_IN = "valid_in"
+    VISUALIZES = "visualizes"
+    CITES = "cites"
+
+
+class EpistemicStatus(StrEnum):
+    PROPOSED = "proposed"
+    VERIFIED = "verified"
+    STALE = "stale"
+    REFUTED = "refuted"
+    SUPERSEDED = "superseded"
+    QUARANTINED = "quarantined"
+
+
+class ClaimPriority(StrEnum):
+    """Big-picture narrative priority orthogonal to epistemic truth status."""
+
+    CORE = "core"
+    SUPPORTING = "supporting"
+    EXPLORATORY = "exploratory"
+    ARCHIVED = "archived"
+
+
+class ArtifactRef(BaseModel):
+    """Direct grounding pointer from a logical claim to real files, runs, HDF5, or Zotero."""
+
+    file: str | None = None
+    line_start: int | None = None
+    line_end: int | None = None
+    hdf5_path: str | None = None
+    run_id: str | None = None
+    logic_hash: str | None = None
+    zotero_key: str | None = None
+    arxiv_id: str | None = None
+    sha256: str | None = None
+    role: str | None = None
+
+
+class ClaimNode(BaseModel):
+    """Plain-text Git-tracked logical research node (visual layout isolated from semantic hash)."""
+
+    id: str
+    kind: ClaimKind = ClaimKind.CLAIM
+    title: str
+    statement: str = ""
+    status: EpistemicStatus = EpistemicStatus.PROPOSED
+    priority: ClaimPriority = ClaimPriority.SUPPORTING
+    priority_rationale: str = ""
+    spine_order: int | None = None
+    regime: dict[str, Any] = Field(default_factory=dict)
+    artifacts: list[ArtifactRef] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
+    conventions_sha256: str | None = None
+    curated_by: str | None = None
+    user_locked: bool = False
+    # Visual-only fields (editing these NEVER triggers semantic staleness)
+    layout_x: float | None = None
+    layout_y: float | None = None
+    cluster: str | None = None
+    color: str | None = None
+    pinned_layout: bool = False
+    created_at: str = Field(
+        default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds")
+    )
+    updated_at: str = Field(
+        default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds")
+    )
+
+    def semantic_sha256(self) -> str:
+        """Hash ONLY scientific content (excludes layout, curation ownership, and timestamps)."""
+        semantic = self.model_dump(
+            mode="json",
+            exclude={
+                "curated_by",
+                "user_locked",
+                "layout_x",
+                "layout_y",
+                "cluster",
+                "color",
+                "pinned_layout",
+                "created_at",
+                "updated_at",
+            },
+        )
+        payload = json.dumps(semantic, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+class KnowledgeEdge(BaseModel):
+    source: str
+    target: str
+    kind: EdgeKind
+    valence: float = Field(default=1.0, ge=-1.0, le=1.0)
+    note: str = ""
+
+
+class KnowledgeEvent(BaseModel):
+    """Append-only SHA-256 hash-chained knowledge event (`knowledge/events.jsonl`)."""
+
+    seq: int
+    timestamp: str
+    action: str
+    actor: str
+    payload: dict[str, Any] = Field(default_factory=dict)
+    prev_hash: str
+    event_hash: str = ""
+
+
+class StalenessReport(BaseModel):
+    trigger_id: str
+    reason: str
+    directly_affected: list[str] = Field(default_factory=list)
+    transitively_affected: list[str] = Field(default_factory=list)
+    affected_manuscript_files: list[str] = Field(default_factory=list)
+
+
+class KnowledgePRProposal(BaseModel):
+    """Reviewable Git-diffable structural graph refactor proposal."""
+
+    proposal_id: str
+    title: str
+    rationale: str
+    operations: list[dict[str, Any]] = Field(default_factory=list)
+    affected_nodes: list[str] = Field(default_factory=list)
+    unified_diff: str = ""
+
+
+# --- Safe Cleanup (GC) contracts ---
+
+
+class ProtectedRootKind(StrEnum):
+    MANUSCRIPT = "manuscript"
+    KNOWLEDGE_GRAPH = "knowledge_graph"
+    PINNED_RUN = "pinned_run"
+    ACTIVE_CLUSTER_JOB = "active_cluster_job"
+    USER_PIN = "user_pin"
+
+
+class ProtectedReference(BaseModel):
+    path: str
+    root_kind: ProtectedRootKind
+    referrer: str
+
+
+class CleanupCandidate(BaseModel):
+    path: str
+    size_bytes: int
+    reason: str
+    is_gitignored_binary: bool = False
+    protected_by: list[ProtectedReference] = Field(default_factory=list)
+
+
+class CleanupPlan(BaseModel):
+    """Two-phase confirmed cleanup plan (must pass exact `plan_token` to execute)."""
+
+    plan_token: str
+    workspace_root: str
+    eligible: list[CleanupCandidate] = Field(default_factory=list)
+    blocked: list[CleanupCandidate] = Field(default_factory=list)
+    total_reclaim_bytes: int = 0
+    created_at: str = Field(
+        default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds")
+    )
+
+
+class TrashRecord(BaseModel):
+    trash_id: str
+    original_path: str
+    trash_path: str
+    sha256: str | None = None
+    size_bytes: int
+    deleted_at: str
+    expires_at: str
+    reason: str = ""
+
+
+# --- HPC contracts ---
+
+
+class JobState(StrEnum):
+    PENDING = "pending"
+    RUNNING = "running"
+    COMPLETING = "completing"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    TIMEOUT = "timeout"
+    OUT_OF_MEMORY = "out_of_memory"
+    UNKNOWN = "unknown"
+
+
+class ClusterJobSpec(BaseModel):
+    cluster: str = "slurm"
+    name: str
+    script_path: str
+    work_dir: str
+    account: str | None = None
+    partition: str | None = None
+    nodes: int = 1
+    ntasks: int = 1
+    cpus_per_task: int = 1
+    mem: str = "4G"
+    time_limit: str = "01:00:00"
+    gpus: str | None = None
+    container_image: str | None = None
+    container_mounts: list[str] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+    stage_files: list[str] = Field(default_factory=list)
+    remote_output_dir: str | None = None
+    artifact_manifest_path: str | None = None
+
+
+class ClusterJobStatus(BaseModel):
+    job_id: str
+    cluster: str
+    name: str = ""
+    state: JobState = JobState.UNKNOWN
+    partition: str = ""
+    elapsed: str = ""
+    max_rss_mb: float | None = None
+    exit_code: str | None = None
+    stdout_path: str | None = None
+    stderr_path: str | None = None
+
+
+# --- Upstream Repo Radar contracts ---
+
+
+class RepoRole(StrEnum):
+    BACKBONE = "backbone"
+    PRIMARY = "primary"
+    FALLBACK = "fallback"
+    BORROWED = "borrowed"
+    WATCHLIST = "watchlist"
+
+
+class HealthLevel(StrEnum):
+    HEALTHY = "healthy"
+    UPDATE_AVAILABLE = "update_available"
+    STALE = "stale"
+    ARCHIVED = "archived"
+    LICENSE_CHANGED = "license_changed"
+    UNREACHABLE = "unreachable"
+
+
+class TrackedIssue(BaseModel):
+    """Upstream issue or PR tracked so local zero-fork shims can be retired when merged."""
+
+    number: int
+    title: str
+    url: str
+    status: Literal["open", "closed", "merged"] = "open"
+    shim_flags: list[str] = Field(default_factory=list)
+
+
+class UpstreamEntry(BaseModel):
+    """Canonical tracking entry in `upstream/registry.yaml`."""
+
+    repo: str  # "owner/name"
+    capability: str
+    role: RepoRole
+    expected_license: str
+    audited_commit: str | None = None
+    pinned_version: str | None = None
+    audit_doc: str | None = None
+    stale_after_days: int = 180
+    replacement_candidates: list[str] = Field(default_factory=list)
+    swap_playbook: str | None = None
+    tracked_issues: list[TrackedIssue] = Field(default_factory=list)
+    notes: str = ""
+
+
+class UpstreamCheckResult(BaseModel):
+    repo: str
+    capability: str
+    role: RepoRole
+    health: HealthLevel
+    archived: bool = False
+    default_branch: str | None = None
+    latest_commit: str | None = None
+    latest_commit_date: str | None = None
+    days_since_commit: int | None = None
+    latest_release: str | None = None
+    latest_release_date: str | None = None
+    live_license: str | None = None
+    expected_license: str
+    stars: int | None = None
+    open_issues: int | None = None
+    alerts: list[str] = Field(default_factory=list)
+    suggested_swaps: list[str] = Field(default_factory=list)
+    checked_at: str = Field(
+        default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds")
+    )

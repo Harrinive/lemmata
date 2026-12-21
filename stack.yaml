@@ -1,0 +1,92 @@
+# Declarative stack manifest for `lemmata setup`, `lemmata status`, and `lemmata update`.
+# Single source of truth for desktop laptops and headless Linux agent servers.
+# Never commit private usernames, hostnames, allocation IDs, or credentials here.
+
+schema_version: 1
+lemmata_version: "0.4.0"
+
+shell:
+  name: acpira
+  repo: hotic/acpira
+  pinned_version: v2.2.4
+  license: MIT
+  tracked_issues:
+    - "hotic/acpira#19"
+
+vscode_extensions:
+  # Daily IDE is VS Code only
+  - id: hotic.acpira
+    purpose: "Multi-CLI Acpira panel & session bridge inside VS Code"
+  - id: h5web.vscode-h5web
+    purpose: "Native HDF5/complex128 array & heatmap viewer inside VS Code"
+  - id: marimo-team.vscode-marimo
+    purpose: "Reactive Python notebook authoring & live cell DAG"
+  - id: james-yu.latex-workshop
+    purpose: "LaTeX build + SyncTeX forward/inverse jump"
+  - id: mblode.zotero
+    purpose: "Zotero citation insertion for manuscript authoring"
+
+acp_adapters:
+  - package: "@agentclientprotocol/claude-agent-acp"
+    cli: claude
+    roles: [laptop, server]
+  - package: "@agentclientprotocol/codex-acp"
+    cli: codex
+    roles: [laptop, server]
+
+uv_tools:
+  - name: srunx
+    spec: "srunx[mcp]"
+    repo: ksterx/srunx
+    optional: false
+    roles: [laptop, server]
+    purpose: "Slurm job submission & queue inspection over normal SSH"
+  - name: sillon
+    spec: sillon
+    repo: balerat/sillon
+    optional: false
+    roles: [laptop, server]
+    purpose: "Local physics simulation store (Apache-2.0, skip LGPLv3 [gui])"
+  - name: marimo
+    spec: marimo
+    repo: marimo-team/marimo
+    optional: false
+    roles: [laptop, server]
+    purpose: "Reactive Git-diffable Python notebooks"
+  - name: calkit
+    spec: calkit-python
+    repo: calkit/calkit
+    optional: true
+    roles: [laptop, server]
+    purpose: "Opt-in manuscript reproducibility pipeline (`lemmata publish init`)"
+
+workspace_executables:
+  - lemmata
+  - lemmata-mcp
+  - lemmata-upstream
+  - lemmata-gc
+  - lemmata-runs-mcp
+  - lemmata-verify-mcp
+  - lemmata-gc-mcp
+  - lemmata-hpc-mcp
+  - lemmata-kg-mcp
+  - lemmata-sidechat-mcp
+
+acpira_plugins:
+  active:
+    - lemmata
+  prune_legacy:
+    - phys-workbench
+    - phys-guard
+    - phys-runs
+    - phys-hpc
+    - phys-kg
+    - phys-sidechat
+
+h5grove:
+  script: scripts/h5grove_server.py
+  default_host: 127.0.0.1
+  default_port: 8888
+  packages:
+    - "h5grove[fastapi]"
+    - uvicorn

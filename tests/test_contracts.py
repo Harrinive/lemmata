@@ -1,0 +1,133 @@
+"""Unit tests for lemmata_core models, conventions, backtracks, and protocols."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from lemmata_core import (
+    BacktrackEntry,
+    ClaimNode,
+    ConventionLock,
+    HostProfile,
+    LemmataConfig,
+    VerificationContract,
+    append_backtrack,
+    check_convention_drift,
+    create_mcp_server,
+    find_matching_backtracks,
+    load_backtracks,
+    load_conventions,
+    load_lemmata_config,
+    parse_convention_assertions,
+    save_conventions,
+    save_lemmata_config,
+)
+
+
+@pytest.mark.unit
+def test_harness_config_round_trip(tmp_path: Path) -> None:
+    cfg = LemmataConfig(
+        project_name="fluxonium-readout",
+        hosts={
+            "quest": HostProfile(
+                name="quest",
+                ssh_alias="quest",
+                role="compute_cluster",
+                scheduler="slurm",
+            )
+        },
+    )
+    target = tmp_path / "lemmata.yaml"
+    save_lemmata_config(cfg, target)
+    loaded = load_lemmata_config(target)
+    assert loaded.project_name == "fluxonium-readout"
+    assert loaded.adapters.shell == "acpira"
+    assert loaded.hosts["quest"].scheduler == "slurm"
+
+
+@pytest.mark.unit
+def test_conventions_parse_and_drift(tmp_path: Path) -> None:
+    lock = ConventionLock(hbar="1", frequency_unit="GHz", fourier_sign="exp(-i*omega*t)")
+    save_conventions(lock, tmp_path / "conventions.yaml")
+    reloaded = load_conventions(tmp_path / "conventions.yaml")
+    assert reloaded.canonical_sha256() == lock.canonical_sha256()
+    # Display labels are cosmetic and must not alter canonical physics hash or flat_map assertions
+    labeled = lock.model_copy(update={"labels": {"f01_GHz": "$f_{01}$ (GHz)"}})
+    assert labeled.canonical_sha256() == lock.canonical_sha256()
+    assert "labels" not in labeled.flat_map()
+
+    src = """
+    # ASSERT_CONVENTION(hbar == 1)
+    # ASSERT_CONVENTION(fourier_sign == exp(-i*omega*t))
+    # ASSERT_CONVENTION(fourier_sign == 'exp(+i*omega*t)')
+    # ASSERT_CONVENTION(unknown_key == 42)
+    """
+    assertions = parse_convention_assertions(src, file="solver.py")
+    assert len(assertions) == 4
+    assert assertions[1].key == "fourier_sign"
+    assert assertions[1].expected == "exp(-i*omega*t)"
+    drifts = check_convention_drift(reloaded, assertions)
+    assert len(drifts) == 2
+    assert {d.key for d in drifts} == {"fourier_sign", "unknown_key"}
+
+
+@pytest.mark.unit
+def test_backtracks_round_trip_and_regime_match(tmp_path: Path) -> None:
+    bt_path = tmp_path / "knowledge" / "BACKTRACKS.md"
+    entry = BacktrackEntry(
+        id="BT-001",
+        title="RWA breaks at strong drive",
+        regime={"omega_d_GHz": {"min": 0.4, "max": 2.0}, "model": "rwa"},
+        reason_ruled_out="Counter-rotating Bloch-Siegert shift exceeds 5 MHz.",
+        reconsider_when="Using full Floquet Hamiltonian without RWA.",
+    )
+    append_backtrack(bt_path, entry)
+    entries = load_backtracks(bt_path)
+    assert len(entries) == 1
+    assert entries[0].id == "BT-001"
+
+    hits = find_matching_backtracks(entries, {"omega_d_GHz": 0.8, "model": "rwa"})
+    assert [h.id for h in hits] == ["BT-001"]
+    assert find_matching_backtracks(entries, {"omega_d_GHz": 0.05, "model": "rwa"}) == []
+
+
+@pytest.mark.unit
+def test_claim_node_visual_edit_isolation() -> None:
+    c1 = ClaimNode(id="C1", title="Dispersive shift converges", statement="N_cut >= 30 suffices")
+    c2 = c1.model_copy(
+        update={
+            "layout_x": 420.0,
+            "layout_y": -110.0,
+            "color": "#ff0000",
+            "cluster": "readout",
+            "curated_by": "curator",
+            "user_locked": True,
+        }
+    )
+    assert c1.semantic_sha256() == c2.semantic_sha256()
+
+    c3 = c1.model_copy(update={"statement": "N_cut >= 50 suffices"})
+    assert c1.semantic_sha256() != c3.semantic_sha256()
+
+    from lemmata_core import ClaimPriority
+
+    c4 = c1.model_copy(update={"priority": ClaimPriority.CORE, "spine_order": 1})
+    assert c1.semantic_sha256() != c4.semantic_sha256()
+
+
+@pytest.mark.unit
+def test_verification_contract_tamper_hash_changes() -> None:
+    v1 = VerificationContract(
+        contract_id="conv-01",
+        title="Cutoff convergence",
+        tolerances={"delta_chi_MHz": 0.01},
+    )
+    v2 = v1.model_copy(update={"tolerances": {"delta_chi_MHz": 1.0}})
+    assert v1.contract_sha256() != v2.contract_sha256()
+
+
+@pytest.mark.unit
+def test_create_mcp_server_compat() -> None:
+    server = create_mcp_server("test-server", instructions="test")
+    assert server is not None

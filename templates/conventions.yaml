@@ -1,0 +1,12 @@
+# Canonical physics unit and sign convention lock (`conventions.yaml`).
+# Verified automatically by `ASSERT_CONVENTION(key == value)` hooks and `lemmata-verify`.
+# Changing any field here changes `canonical_sha256()` and flags downstream KG claims stale.
+
+schema_version: 1
+hbar: "1"
+energy_unit: eV
+time_unit: s
+fourier_sign: "exp(-i*omega*t)"
+metric_signature: null
+custom:
+  convergence_policy: "Verify numerical convergence across at least two discretization or cutoff levels."

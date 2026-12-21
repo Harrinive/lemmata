@@ -1,0 +1,2036 @@
+"""Automatic Background Knowledge Curator (`lemmata-kg`).
+
+Implements the two-stage token-disciplined curation pipeline with strict
+grounding, receipt-gated verification, visual-layout preservation, and the
+sacred human-edit trust boundary (HARNESS_CANON Section 2.H3):
+
+- **Stage A (`run_stage_a`)**: Zero-token deterministic pre-gate + `conventions.yaml`
+  and AST `logic_hash` staleness sweeps + incremental evidence collection since
+  `.research/kg_curator_state.json`.
+- **Stage B (`extract_curation_delta`)**: Multi-backend structured `CurationDelta`
+  extraction (`acpira` `model/generate` -> headless `claude -p --model haiku ...`
+  -> `codex exec --ephemeral -s read-only ...`).
+- **Stage C (`apply_curation_delta`)**: Deterministic path/run grounding validation,
+  receipt-gated `verified` enforcement, Jaccard deduplication (`>= 0.72`),
+  visual-layout preservation, and `semantic_sha256` human-edit drift protection
+  (emitting reviewable Knowledge PRs via `propose_refactor` instead of clobbering).
+"""
+
+from __future__ import annotations
+
+import ast
+import contextlib
+import copy
+import hashlib
+import hmac
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from lemmata_core.backtracks import load_backtracks
+from lemmata_core.config import CuratorConfig, load_lemmata_config
+from lemmata_core.conventions import load_conventions
+from lemmata_core.models import (
+    ArtifactRef,
+    ClaimKind,
+    ClaimNode,
+    ClaimPriority,
+    EdgeKind,
+    EpistemicStatus,
+    KnowledgeEdge,
+    VerificationReceipt,
+)
+from lemmata_core.runs import RunCard
+from pydantic import BaseModel, Field, ValidationError
+
+from lemmata_kg.engine import KnowledgeGraphEngine
+from lemmata_kg.markdown_store import _atomic_write_text, validate_claim_id
+
+AcpiraGenerateFn = Callable[[str, str, str | None], str]
+CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
+
+JACCARD_DEDUP_THRESHOLD = 0.72
+MIN_SUBSTANTIVE_TURN_CHARS = 120
+DEFAULT_STATE_REL = ".research/kg_curator_state.json"
+
+_FIGURE_SUFFIXES = frozenset({".png", ".svg", ".pdf"})
+_IGNORED_SCAN_DIRS = frozenset(
+    {
+        ".git",
+        ".venv",
+        ".research",
+        "node_modules",
+        "__pycache__",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".sillon",
+        ".tox",
+        "dist",
+        "build",
+        "out",
+    }
+)
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+_TOKEN_RE = re.compile(r"[a-z0-9]+")
+_CONST_SENTINEL = "\x00const"
+_DELTA_KEYS = frozenset(
+    {"new_claims", "update_claims", "new_edges", "staleness_notes", "skip_reason"}
+)
+
+# Substantive turn detectors for Stage-A zero-token pre-gate
+_MATH_RE = re.compile(
+    r"(?:\$[^$\n]+\$|\\\(|\\\[|\\[A-Za-z]{2,}|[≈≠≤≥±×÷∞∂∇∫∑∏√ΦφψωχħΔλμσπ])"
+)
+_EQUATION_RE = re.compile(
+    r"[A-Za-z0-9_)\]}]\s*[=≈<>≤≥]\s*[-+]?[A-Za-z0-9_(\[{.$\\]"
+)
+_NUMBER_RE = re.compile(r"\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b")
+_FILE_REF_RE = re.compile(
+    r"[\w./-]+\.(?:py|h5|hdf5|png|svg|pdf|tex|bib|yaml|yml|json|csv|npz|md|sbatch|ipynb)\b",
+    re.IGNORECASE,
+)
+_CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\n(.*?)\n\s*```\s*$", re.DOTALL)
+
+_CURATOR_SYSTEM_PROMPT = """\
+You are a rigorous computational and theoretical physics knowledge-graph curator.
+Given an incremental EvidenceBundle (recent turns, newly logged simulation RunCards,
+passing VerificationReceipts, modified figures, existing claims, and ruled-out backtracks),
+extract ONLY atomic, scientifically grounded updates as strict JSON matching the
+CurationDelta schema.
+
+Rules:
+1. Grounding: ONLY cite file paths, figure paths, run_ids, and receipt_ids that appear
+   verbatim in the EvidenceBundle. NEVER invent file paths, run_ids, or citations.
+2. Epistemic honesty: Set status="verified" ONLY when directly supported by a passing
+   VerificationReceipt in the EvidenceBundle (cite its receipt_id or run_id). Otherwise
+   use status="proposed" (or kind="negative_result" for ruled-out approaches).
+3. Non-duplication: Check existing_claims_digest before proposing new_claims. Do not
+   re-create existing claims; emit update_claims referencing the existing id or new_edges.
+   For protected claims (`protected: true`), prefer `append_statement` to add new findings
+   without dropping existing human researcher notes.
+4. Narrative priority (orthogonal to epistemic status): Assign `priority` from the big
+   picture (default `"supporting"`): use `"core"` sparingly (only 3-7 headline claims
+   answering the central question, with `spine_order`), `"supporting"` for lemmas, methods,
+   and audits backing core claims, `"exploratory"` for open extensions or tentative branches,
+   and `"archived"` for dropped, obsolete, or superseded ideas. Provide a concise
+   `priority_rationale` for `"core"` and `"archived"` claims.
+5. Physics clarity: Use clean LaTeX ($...$) for physical symbols, units, and equations.
+   Keep claim IDs short and filename-safe ([A-Za-z0-9][A-Za-z0-9._-]*).
+6. Output ONLY valid JSON conforming to the CurationDelta schema (no surrounding prose).
+"""
+
+
+# ---------------------------------------------------------------------------
+# Data Contracts
+# ---------------------------------------------------------------------------
+
+
+class CuratorState(BaseModel):
+    """Persistent curator watermarks stored at `.research/kg_curator_state.json`."""
+
+    last_session_turn_counts: dict[str, int] = Field(default_factory=dict)
+    last_run_ids: list[str] = Field(default_factory=list)
+    last_receipt_ids: list[str] = Field(default_factory=list)
+    last_conventions_sha256: str | None = None
+    last_curated_at: str | None = None
+    curator_last_semantic_sha256: dict[str, str] = Field(default_factory=dict)
+    last_figure_mtimes: dict[str, float] = Field(default_factory=dict)
+    last_logic_hashes: dict[str, str] = Field(default_factory=dict)
+
+
+class EvidenceBundle(BaseModel):
+    """Incremental physics evidence collected by Stage A for Stage-B extraction."""
+
+    turn_excerpts: list[str] = Field(default_factory=list)
+    new_runs: list[RunCard] = Field(default_factory=list)
+    new_receipts: list[VerificationReceipt] = Field(default_factory=list)
+    modified_figures: list[str] = Field(default_factory=list)
+    existing_claims_digest: list[dict[str, Any]] = Field(default_factory=list)
+    backtracks_digest: list[dict[str, Any]] = Field(default_factory=list)
+    conventions_sha256: str | None = None
+
+
+class ClaimProposalDelta(BaseModel):
+    """One proposed new claim or update to an existing claim from Stage-B extraction."""
+
+    id: str
+    kind: ClaimKind = ClaimKind.CLAIM
+    title: str = ""
+    statement: str = ""
+    append_statement: str = ""
+    status: EpistemicStatus = EpistemicStatus.PROPOSED
+    priority: ClaimPriority = ClaimPriority.SUPPORTING
+    priority_rationale: str = ""
+    spine_order: int | None = None
+    regime: dict[str, Any] = Field(default_factory=dict)
+    artifacts: list[ArtifactRef] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
+    cluster: str | None = None
+    receipt_id: str | None = None
+    rationale: str = ""
+
+
+class EdgeProposalDelta(BaseModel):
+    """One proposed directed typed edge between two claims."""
+
+    source: str
+    target: str
+    kind: EdgeKind
+    valence: float = 1.0
+    note: str = ""
+
+
+class CurationDelta(BaseModel):
+    """Strict structured LLM output schema for Stage-B knowledge curation."""
+
+    new_claims: list[ClaimProposalDelta] = Field(default_factory=list)
+    update_claims: list[ClaimProposalDelta] = Field(default_factory=list)
+    new_edges: list[EdgeProposalDelta] = Field(default_factory=list)
+    staleness_notes: list[str] = Field(default_factory=list)
+    skip_reason: str = ""
+
+
+class CurationReport(BaseModel):
+    """Structured outcome returned by `BackgroundKnowledgeCurator.curate()`."""
+
+    skipped: bool = False
+    skip_reason: str = ""
+    backend_used: str | None = None
+    stale_flagged: list[str] = Field(default_factory=list)
+    created_claims: list[str] = Field(default_factory=list)
+    updated_claims: list[str] = Field(default_factory=list)
+    created_edges: int = 0
+    proposals_created: list[str] = Field(default_factory=list)
+    stripped_artifacts: int = 0
+    warnings: list[str] = Field(default_factory=list)
+
+
+class StageAResult(BaseModel):
+    """Output of Stage-A deterministic pre-gate, staleness sweep, and evidence collection."""
+
+    should_run_stage_b: bool
+    skip_reason: str = ""
+    evidence: EvidenceBundle = Field(default_factory=EvidenceBundle)
+    stale_flagged: list[str] = Field(default_factory=list)
+    state: CuratorState = Field(default_factory=CuratorState)
+    observed_figure_mtimes: dict[str, float] = Field(default_factory=dict)
+    observed_logic_hashes: dict[str, str] = Field(default_factory=dict)
+    observed_run_ids: list[str] = Field(default_factory=list)
+    observed_receipt_ids: list[str] = Field(default_factory=list)
+    session_turn_counts: dict[str, int] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Pure Deterministic Helpers
+# ---------------------------------------------------------------------------
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _tokenize(text: str) -> set[str]:
+    return set(_TOKEN_RE.findall(text.lower()))
+
+
+def jaccard_similarity(text_a: str, text_b: str) -> float:
+    """Compute token-level Jaccard overlap between two strings."""
+    toks_a = _tokenize(text_a)
+    toks_b = _tokenize(text_b)
+    if not toks_a or not toks_b:
+        return 0.0
+    return len(toks_a & toks_b) / len(toks_a | toks_b)
+
+
+def _is_substantive_turn(text: str) -> bool:
+    """Return True if a turn carries substantive physics content rather than brief chitchat."""
+    cleaned = text.strip()
+    if not cleaned:
+        return False
+    if len(cleaned) >= MIN_SUBSTANTIVE_TURN_CHARS and bool(_TOKEN_RE.search(cleaned)):
+        return True
+    if _MATH_RE.search(cleaned):
+        return True
+    if _EQUATION_RE.search(cleaned):
+        return True
+    if _NUMBER_RE.search(cleaned):
+        return True
+    return bool(_FILE_REF_RE.search(cleaned))
+
+
+def _extract_turn_text(turn: str | dict[str, Any]) -> str:
+    """Normalize a plain string turn or Acpira `blocks[]` turn dict into text."""
+    if isinstance(turn, str):
+        return turn.strip()
+    if not isinstance(turn, dict):
+        return ""
+    blocks = turn.get("blocks")
+    if isinstance(blocks, list):
+        parts: list[str] = []
+        for blk in blocks:
+            if not isinstance(blk, dict):
+                continue
+            if blk.get("type") in {None, "text", "markdown"}:
+                txt = str(blk.get("markdown") or blk.get("text") or "").strip()
+                if txt:
+                    parts.append(txt)
+        if parts:
+            return "\n".join(parts)
+    return str(
+        turn.get("markdown") or turn.get("text") or turn.get("content") or ""
+    ).strip()
+
+
+class _NormalizeLiterals(ast.NodeTransformer):
+    """Replace AST literal constants with a sentinel matching `lemmata_runs.codehash`."""
+
+    def visit_Constant(self, node: ast.Constant) -> ast.AST:
+        return ast.copy_location(ast.Constant(value=_CONST_SENTINEL), node)
+
+
+def _strip_docstrings(tree: ast.AST) -> ast.AST:
+    for node in ast.walk(tree):
+        if isinstance(
+            node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+        ) and node.body:
+            first = node.body[0]
+            if (
+                isinstance(first, ast.Expr)
+                and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)
+            ):
+                node.body = node.body[1:]
+    return tree
+
+
+def compute_python_logic_hash(path: Path) -> str | None:
+    """Compute literal-normalized AST `logic_hash` matching `lemmata_runs.codehash`."""
+    try:
+        source = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    normalized = source.replace("\r\n", "\n").replace("\r", "\n")
+    try:
+        tree = ast.parse(normalized, filename=path.name)
+    except SyntaxError:
+        return None
+    logic_tree = copy.deepcopy(tree)
+    _strip_docstrings(logic_tree)
+    logic_tree = _NormalizeLiterals().visit(logic_tree)
+    ast.fix_missing_locations(logic_tree)
+    logic_dump = ast.dump(logic_tree, include_attributes=False)
+    return hashlib.sha256(logic_dump.encode("utf-8")).hexdigest()
+
+
+def _aggregate_single_file_logic_hash(rel_posix: str, single_hash: str) -> str:
+    """Match `lemmata_runs.hash_python_files([file], root=project_root).logic_hash`."""
+    agg = hashlib.sha256()
+    agg.update(rel_posix.encode("utf-8") + b"\0" + single_hash.encode("ascii") + b"\n")
+    return agg.hexdigest()
+
+
+def _validate_workspace_file(project_root: Path, raw_path: str) -> str | None:
+    """Return workspace-relative POSIX path iff `raw_path` exists strictly inside `project_root`."""
+    if not raw_path or not raw_path.strip():
+        return None
+    cleaned = raw_path.strip()
+    root_resolved = project_root.resolve()
+    candidate = Path(cleaned)
+    if not candidate.is_absolute() and ".." in candidate.parts:
+        return None
+    try:
+        resolved = (
+            candidate.resolve()
+            if candidate.is_absolute()
+            else (root_resolved / candidate).resolve()
+        )
+    except OSError:
+        return None
+    if not resolved.is_relative_to(root_resolved):
+        return None
+    if not resolved.exists():
+        return None
+    return resolved.relative_to(root_resolved).as_posix()
+
+
+def _sanitize_claim_id(raw_id: str, fallback_seed: str) -> str:
+    """Ensure a proposed claim ID is filename-safe for `MarkdownClaimStore`."""
+    try:
+        return validate_claim_id(raw_id)
+    except ValueError:
+        pass
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", raw_id.strip())
+    cleaned = re.sub(r"\.\.+", "_", cleaned).lstrip("._-")
+    if cleaned and len(cleaned) <= 128:
+        with contextlib.suppress(ValueError):
+            return validate_claim_id(cleaned)
+    digest = hashlib.sha256(f"{raw_id}:{fallback_seed}".encode()).hexdigest()[:10]
+    return f"C_{digest}"
+
+
+def _dedupe_ordered(items: Sequence[str]) -> list[str]:
+    return list(dict.fromkeys(items))
+
+
+def _artifact_key(art: ArtifactRef) -> str:
+    return json.dumps(
+        art.model_dump(mode="json", exclude_none=True),
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def _merge_artifacts(
+    existing: Sequence[ArtifactRef], incoming: Sequence[ArtifactRef]
+) -> list[ArtifactRef]:
+    merged: list[ArtifactRef] = []
+    seen: set[str] = set()
+    for art in (*existing, *incoming):
+        key = _artifact_key(art)
+        if key not in seen:
+            seen.add(key)
+            merged.append(art)
+    return merged
+
+
+# ---------------------------------------------------------------------------
+# Workspace Discovery Helpers (Runs, Receipts, Figures, State)
+# ---------------------------------------------------------------------------
+
+
+def load_curator_state(state_path: Path) -> tuple[CuratorState, list[str]]:
+    """Load `.research/kg_curator_state.json`, returning defaults on missing/corrupt file."""
+    if not state_path.is_file():
+        return CuratorState(), []
+    try:
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+        return CuratorState.model_validate(data), []
+    except (OSError, json.JSONDecodeError, ValidationError) as exc:
+        return CuratorState(), [f"Reset corrupted curator state ({exc})"]
+
+
+def save_curator_state(state: CuratorState, state_path: Path) -> Path:
+    """Atomically persist `CuratorState` to `.research/kg_curator_state.json`."""
+    payload = state.model_dump_json(indent=2) + "\n"
+    _atomic_write_text(state_path, payload)
+    return state_path
+
+
+def _discover_workspace_runs(project_root: Path) -> list[RunCard]:
+    """Load all `RunCard`s from `runs/runs.jsonl`, `.research/runs/`, `runs/*.json`, and SQLite."""
+    by_id: dict[str, RunCard] = {}
+
+    def _add_card(raw: Any) -> None:
+        if not isinstance(raw, dict):
+            return
+        try:
+            card = RunCard.model_validate(raw)
+        except ValidationError:
+            return
+        by_id[card.run_id] = card
+
+    # 1. Plain-text JSONL mirrors
+    for jsonl_rel in ("runs/runs.jsonl", ".research/runs/runs.jsonl"):
+        jsonl_path = project_root / jsonl_rel
+        if not jsonl_path.is_file():
+            continue
+        try:
+            for line in jsonl_path.read_text(encoding="utf-8").splitlines():
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                with contextlib.suppress(json.JSONDecodeError):
+                    _add_card(json.loads(stripped))
+        except OSError:
+            continue
+
+    # 2. Individual JSON RunCard files in `.research/runs/` or `runs/`
+    for runs_rel in (".research/runs", "runs"):
+        runs_dir = project_root / runs_rel
+        if not runs_dir.is_dir():
+            continue
+        for json_file in sorted(runs_dir.glob("*.json")):
+            try:
+                parsed = json.loads(json_file.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if isinstance(parsed, dict):
+                _add_card(parsed)
+            elif isinstance(parsed, list):
+                for item in parsed:
+                    _add_card(item)
+
+    # 3. WAL SQLite run store (`.research/runs.sqlite`)
+    sqlite_path = project_root / ".research" / "runs.sqlite"
+    if sqlite_path.is_file():
+        conn: sqlite3.Connection | None = None
+        try:
+            conn = sqlite3.connect(f"{sqlite_path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+            rows = conn.execute(
+                "SELECT card_json FROM runs ORDER BY created_at ASC, run_id ASC"
+            ).fetchall()
+            for row in rows:
+                with contextlib.suppress(json.JSONDecodeError):
+                    _add_card(json.loads(str(row[0])))
+        except sqlite3.Error:
+            pass
+        finally:
+            if conn is not None:
+                conn.close()
+
+    return list(by_id.values())
+
+
+def _is_valid_passing_receipt(
+    receipt: VerificationReceipt, warnings: list[str]
+) -> bool:
+    """Verify `receipt.passed` and check SHA-256 digest integrity when present."""
+    if not receipt.passed:
+        return False
+    if receipt.receipt_sha256:
+        expected = receipt.compute_digest()
+        if not hmac.compare_digest(receipt.receipt_sha256, expected):
+            warnings.append(
+                f"Rejected tampered VerificationReceipt '{receipt.receipt_id}' (digest mismatch)"
+            )
+            return False
+    return True
+
+
+def _discover_passing_receipts(
+    project_root: Path, warnings: list[str]
+) -> tuple[list[VerificationReceipt], set[str]]:
+    """Scan `.research/receipts/` and `contracts/` for valid passing `VerificationReceipt`s."""
+    root_resolved = project_root.resolve()
+    by_id: dict[str, VerificationReceipt] = {}
+    receipt_rel_paths: set[str] = set()
+
+    candidate_files: list[Path] = []
+    for rel_dir in (".research/receipts", "contracts"):
+        base = project_root / rel_dir
+        if base.is_dir():
+            candidate_files.extend(sorted(base.rglob("*.json")))
+
+    for path in candidate_files:
+        if not path.is_file():
+            continue
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(raw, dict) or "receipt_id" not in raw or "passed" not in raw:
+            continue
+        try:
+            receipt = VerificationReceipt.model_validate(raw)
+        except ValidationError:
+            continue
+        if _is_valid_passing_receipt(receipt, warnings):
+            by_id[receipt.receipt_id] = receipt
+            with contextlib.suppress(OSError, ValueError):
+                rel = path.resolve().relative_to(root_resolved).as_posix()
+                receipt_rel_paths.add(rel)
+
+    return list(by_id.values()), receipt_rel_paths
+
+
+def _discover_workspace_figures(project_root: Path) -> dict[str, float]:
+    """Return `{relative_posix_path: mtime}` for `.png`/`.svg`/`.pdf` figures in workspace."""
+    root_resolved = project_root.resolve()
+    found: dict[str, float] = {}
+    for dirpath, dirnames, filenames in os.walk(root_resolved):
+        dirnames[:] = sorted(
+            d for d in dirnames if d not in _IGNORED_SCAN_DIRS and not d.startswith(".")
+        )
+        for fname in sorted(filenames):
+            suffix = Path(fname).suffix.lower()
+            if suffix not in _FIGURE_SUFFIXES:
+                continue
+            full = Path(dirpath) / fname
+            try:
+                stat = full.stat()
+                rel = full.relative_to(root_resolved).as_posix()
+            except (OSError, ValueError):
+                continue
+            found[rel] = float(stat.st_mtime)
+    return found
+
+
+def _build_existing_claims_digest(
+    nodes: Sequence[ClaimNode], state: CuratorState
+) -> list[dict[str, Any]]:
+    digest: list[dict[str, Any]] = []
+    for node in nodes:
+        protected, _ = _is_claim_protected(node, state)
+        digest.append(
+            {
+                "id": node.id,
+                "kind": node.kind.value,
+                "title": node.title,
+                "status": node.status.value,
+                "priority": node.priority.value,
+                "priority_rationale": node.priority_rationale,
+                "spine_order": node.spine_order,
+                "statement_excerpt": node.statement[:1200],
+                "statement_truncated": len(node.statement) > 1200,
+                "tags": list(node.tags),
+                "cluster": node.cluster,
+                "artifacts": [
+                    a.model_dump(mode="json", exclude_none=True) for a in node.artifacts
+                ],
+                "protected": protected,
+            }
+        )
+    return digest
+
+
+# ---------------------------------------------------------------------------
+# Stage A — Zero-Token Deterministic Pre-Gate + Staleness Sweep
+# ---------------------------------------------------------------------------
+
+
+def run_stage_a(
+    project_root: Path | str,
+    *,
+    engine: KnowledgeGraphEngine | None = None,
+    state_path: Path | None = None,
+    session_turns: Sequence[str | dict[str, Any]] | None = None,
+    session_id: str | None = None,
+    conventions_rel: str | None = None,
+    backtracks_rel: str | None = None,
+) -> StageAResult:
+    """Run Stage A: sync Markdown, sweep conventions/logic staleness, and gate Stage B."""
+    root = Path(project_root)
+    kg = engine or KnowledgeGraphEngine(root)
+    resolved_state_path = state_path or (root / DEFAULT_STATE_REL)
+
+    harness_cfg = load_lemmata_config(root / "lemmata.yaml")
+    conv_file = root / (conventions_rel or harness_cfg.paths.conventions_file)
+    bt_file = root / (backtracks_rel or harness_cfg.paths.backtracks_file)
+
+    # Always refresh SQLite cache from canonical Markdown so direct VS Code edits are visible.
+    kg.rebuild_index()
+
+    state, warnings = load_curator_state(resolved_state_path)
+    stale_flagged: list[str] = []
+
+    # 1. Conventions staleness sweep
+    current_conv_sha: str | None = None
+    if conv_file.is_file():
+        try:
+            current_conv_sha = load_conventions(conv_file).canonical_sha256()
+        except Exception as exc:
+            warnings.append(f"Failed to parse conventions file {conv_file.name}: {exc}")
+
+    existing_nodes = kg.list_nodes()
+    if current_conv_sha is not None:
+        has_drifted_non_stale = any(
+            n.conventions_sha256
+            and n.conventions_sha256 != current_conv_sha
+            and n.status
+            not in {
+                EpistemicStatus.STALE,
+                EpistemicStatus.REFUTED,
+                EpistemicStatus.SUPERSEDED,
+            }
+            for n in existing_nodes
+        )
+        conv_hash_changed = (
+            state.last_conventions_sha256 is not None
+            and state.last_conventions_sha256 != current_conv_sha
+        )
+        if has_drifted_non_stale or (conv_hash_changed and existing_nodes):
+            conv_reports = kg.flag_conventions_change(current_conv_sha, actor="curator")
+            for rep in conv_reports:
+                stale_flagged.append(rep.trigger_id)
+                stale_flagged.extend(rep.transitively_affected)
+            existing_nodes = kg.list_nodes()
+
+    # 2. Discover runs, receipts, and figures
+    all_runs = _discover_workspace_runs(root)
+    seen_run_ids = set(state.last_run_ids)
+    new_runs = [r for r in all_runs if r.run_id not in seen_run_ids]
+
+    passing_receipts, _ = _discover_passing_receipts(root, warnings)
+    seen_receipt_ids = set(state.last_receipt_ids)
+    new_receipts = [r for r in passing_receipts if r.receipt_id not in seen_receipt_ids]
+
+    observed_figures = _discover_workspace_figures(root)
+    modified_figures = [
+        rel
+        for rel, mtime in observed_figures.items()
+        if rel not in state.last_figure_mtimes
+        or mtime > state.last_figure_mtimes[rel] + 1e-6
+    ]
+
+    # 3. Solver `logic_hash` staleness sweep (disk AST drift + RunCard logic_hash drift)
+    observed_logic_hashes: dict[str, str] = dict(state.last_logic_hashes)
+    flagged_logic_pairs: set[tuple[str, str]] = set()
+
+    # 3a. Compare claim-referenced `.py` artifacts against live AST logic_hash on disk
+    for node in existing_nodes:
+        if node.status in {
+            EpistemicStatus.STALE,
+            EpistemicStatus.REFUTED,
+            EpistemicStatus.SUPERSEDED,
+        }:
+            continue
+        for art in node.artifacts:
+            if not art.file or not art.file.lower().endswith(".py"):
+                continue
+            valid_rel = _validate_workspace_file(root, art.file)
+            if valid_rel is None:
+                continue
+            live_hash = compute_python_logic_hash(root / valid_rel)
+            if live_hash is None:
+                continue
+            agg_hash = _aggregate_single_file_logic_hash(valid_rel, live_hash)
+            prev_tracked = state.last_logic_hashes.get(valid_rel)
+            observed_logic_hashes[valid_rel] = live_hash
+
+            if not art.logic_hash:
+                continue
+            drifted = (
+                bool(_SHA256_HEX_RE.match(art.logic_hash))
+                and art.logic_hash not in {live_hash, agg_hash}
+            ) or (
+                prev_tracked is not None
+                and prev_tracked != live_hash
+                and art.logic_hash == prev_tracked
+            )
+
+            if drifted and (art.logic_hash, live_hash) not in flagged_logic_pairs:
+                flagged_logic_pairs.add((art.logic_hash, live_hash))
+                logic_reports = kg.flag_logic_hash_change(
+                    art.logic_hash, live_hash, actor="curator"
+                )
+                for rep in logic_reports:
+                    stale_flagged.append(rep.trigger_id)
+                    stale_flagged.extend(rep.transitively_affected)
+
+    # 3b. Compare newly logged RunCards' `(source_files, logic_hash)` against existing claims
+    run_file_to_hash: dict[str, str] = {}
+    for run in new_runs:
+        if not run.logic_hash:
+            continue
+        for src in run.source_files:
+            norm_src = src.replace("\\", "/").lstrip("./")
+            run_file_to_hash[norm_src] = run.logic_hash
+
+    if run_file_to_hash:
+        existing_nodes = kg.list_nodes()
+        for node in existing_nodes:
+            if node.status in {
+                EpistemicStatus.STALE,
+                EpistemicStatus.REFUTED,
+                EpistemicStatus.SUPERSEDED,
+            }:
+                continue
+            for art in node.artifacts:
+                if not art.file or not art.logic_hash:
+                    continue
+                norm_art = art.file.replace("\\", "/").lstrip("./")
+                new_lh = run_file_to_hash.get(norm_art)
+                if (
+                    new_lh
+                    and art.logic_hash != new_lh
+                    and (art.logic_hash, new_lh) not in flagged_logic_pairs
+                ):
+                    flagged_logic_pairs.add((art.logic_hash, new_lh))
+                    logic_reports = kg.flag_logic_hash_change(
+                        art.logic_hash, new_lh, actor="curator"
+                    )
+                    for rep in logic_reports:
+                        stale_flagged.append(rep.trigger_id)
+                        stale_flagged.extend(rep.transitively_affected)
+
+    if stale_flagged:
+        stale_flagged = _dedupe_ordered(stale_flagged)
+        existing_nodes = kg.list_nodes()
+
+    # 4. Slice incremental session turns & filter out chitchat
+    session_turn_counts = dict(state.last_session_turn_counts)
+    raw_new_turns: list[str] = []
+    if session_turns is not None:
+        normalized_turns = [_extract_turn_text(t) for t in session_turns]
+        if session_id:
+            prev_count = state.last_session_turn_counts.get(session_id, 0)
+            if len(normalized_turns) == prev_count:
+                raw_new_turns = []
+            elif len(normalized_turns) > prev_count:
+                raw_new_turns = normalized_turns[prev_count:]
+            else:
+                # Caller supplied a pre-sliced window shorter than stored watermark.
+                raw_new_turns = normalized_turns
+            session_turn_counts[session_id] = max(prev_count, len(normalized_turns))
+        else:
+            raw_new_turns = normalized_turns
+
+    substantive_turns = [t for t in raw_new_turns if _is_substantive_turn(t)]
+
+    # 5. Collect digests for Stage B
+    backtracks_digest: list[dict[str, Any]] = []
+    if bt_file.is_file():
+        try:
+            for entry in load_backtracks(bt_file):
+                backtracks_digest.append(
+                    {
+                        "id": entry.id,
+                        "title": entry.title,
+                        "regime": entry.regime,
+                        "reason_ruled_out": entry.reason_ruled_out,
+                    }
+                )
+        except Exception as exc:
+            warnings.append(f"Failed to parse backtracks file {bt_file.name}: {exc}")
+
+    evidence = EvidenceBundle(
+        turn_excerpts=substantive_turns,
+        new_runs=new_runs,
+        new_receipts=new_receipts,
+        modified_figures=modified_figures,
+        existing_claims_digest=_build_existing_claims_digest(existing_nodes, state),
+        backtracks_digest=backtracks_digest,
+        conventions_sha256=current_conv_sha,
+    )
+
+    has_substantive_evidence = bool(
+        substantive_turns or new_runs or new_receipts or modified_figures
+    )
+    skip_reason = "" if has_substantive_evidence else "no_substantive_evidence"
+
+    return StageAResult(
+        should_run_stage_b=has_substantive_evidence,
+        skip_reason=skip_reason,
+        evidence=evidence,
+        stale_flagged=stale_flagged,
+        state=state,
+        observed_figure_mtimes=observed_figures,
+        observed_logic_hashes=observed_logic_hashes,
+        observed_run_ids=[r.run_id for r in all_runs],
+        observed_receipt_ids=[r.receipt_id for r in passing_receipts],
+        session_turn_counts=session_turn_counts,
+        warnings=warnings,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Stage B — Multi-Backend Structured Extractor
+# ---------------------------------------------------------------------------
+
+
+def _extract_balanced_json_object(text: str) -> str | None:
+    """Locate the first balanced top-level `{...}` JSON object inside free text."""
+    start = text.find("{")
+    while start != -1:
+        depth = 0
+        in_str = False
+        escaped = False
+        for idx in range(start, len(text)):
+            ch = text[idx]
+            if in_str:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_str = False
+            else:
+                if ch == '"':
+                    in_str = True
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return text[start : idx + 1]
+        start = text.find("{", start + 1)
+    return None
+
+
+def _unwrap_candidate_delta(obj: Any, *, depth: int = 0) -> CurationDelta | None:
+    """Recursively unwrap direct JSON, Claude envelopes, or Codex JSONL events into `CurationDelta`."""
+    if depth > 6:
+        return None
+
+    if isinstance(obj, CurationDelta):
+        return obj
+
+    if isinstance(obj, str):
+        stripped = obj.strip()
+        if not stripped:
+            return None
+        fence = _CODE_FENCE_RE.match(stripped)
+        if fence:
+            stripped = fence.group(1).strip()
+        try:
+            parsed = json.loads(stripped)
+            res = _unwrap_candidate_delta(parsed, depth=depth + 1)
+            if res is not None:
+                return res
+        except json.JSONDecodeError:
+            pass
+        balanced = _extract_balanced_json_object(stripped)
+        if balanced and balanced != stripped:
+            with contextlib.suppress(json.JSONDecodeError):
+                res = _unwrap_candidate_delta(json.loads(balanced), depth=depth + 1)
+                if res is not None:
+                    return res
+        return None
+
+    if isinstance(obj, dict):
+        if obj.get("is_error") is True:
+            raise ValueError(
+                f"Backend returned error envelope: {obj.get('result') or obj.get('error') or obj}"
+            )
+
+        # Direct CurationDelta payload (require at least one recognized CurationDelta key)
+        if _DELTA_KEYS.intersection(obj.keys()):
+            return CurationDelta.model_validate(obj)
+
+        # Claude CLI `--output-format json --json-schema` envelopes (`structured_output` first!)
+        for key in ("structured_output", "result", "delta", "output", "output_text"):
+            if key in obj and obj[key] is not None:
+                res = _unwrap_candidate_delta(obj[key], depth=depth + 1)
+                if res is not None:
+                    return res
+
+        # Codex CLI `--json` event envelopes (`item.text`, `message.content`, `content`)
+        item = obj.get("item")
+        if isinstance(item, dict):
+            for key in ("text", "content", "output"):
+                if key in item and item[key] is not None:
+                    res = _unwrap_candidate_delta(item[key], depth=depth + 1)
+                    if res is not None:
+                        return res
+
+        message = obj.get("message")
+        if isinstance(message, dict):
+            for key in ("content", "text"):
+                if key in message and message[key] is not None:
+                    res = _unwrap_candidate_delta(message[key], depth=depth + 1)
+                    if res is not None:
+                        return res
+
+        for key in ("content", "text"):
+            if key in obj and obj[key] is not None:
+                res = _unwrap_candidate_delta(obj[key], depth=depth + 1)
+                if res is not None:
+                    return res
+
+    if isinstance(obj, list):
+        for elem in reversed(obj):
+            res = _unwrap_candidate_delta(elem, depth=depth + 1)
+            if res is not None:
+                return res
+
+    return None
+
+
+def parse_curation_delta(raw_output: str | dict[str, Any]) -> CurationDelta:
+    """Strictly parse and validate Stage-B backend output into a `CurationDelta`."""
+    if isinstance(raw_output, dict):
+        delta = _unwrap_candidate_delta(raw_output)
+        if delta is not None:
+            return delta
+        raise ValueError("JSON object did not contain a valid CurationDelta payload")
+
+    text = str(raw_output or "").strip()
+    if not text:
+        raise ValueError("Empty Stage-B output")
+
+    # 1. Try parsing whole text (direct JSON, fenced JSON, or Claude JSON envelope)
+    delta = _unwrap_candidate_delta(text)
+    if delta is not None:
+        return delta
+
+    # 2. Try newline-delimited JSONL stream (e.g., `codex exec --json`), scanning newest-first
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if len(lines) > 1:
+        for line in reversed(lines):
+            if not line.startswith("{"):
+                continue
+            try:
+                parsed_line = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            delta = _unwrap_candidate_delta(parsed_line)
+            if delta is not None:
+                return delta
+
+    raise ValueError(f"Could not parse a valid CurationDelta from backend output: {text[:200]!r}")
+
+
+def _build_user_prompt(evidence: EvidenceBundle, *, max_turn_chars: int = 10000) -> str:
+    payload = evidence.model_dump(mode="json")
+    # Cap turn excerpts so fast haiku/mini extraction stays bounded and cheap.
+    trimmed_turns: list[str] = []
+    remaining = max_turn_chars
+    for excerpt in payload.get("turn_excerpts", []):
+        if remaining <= 0:
+            break
+        text = str(excerpt)
+        if len(text) > remaining:
+            trimmed_turns.append(text[:remaining] + "…")
+            remaining = 0
+        else:
+            trimmed_turns.append(text)
+            remaining -= len(text)
+    payload["turn_excerpts"] = trimmed_turns
+    return (
+        "Extract incremental physics Knowledge Graph updates (CurationDelta JSON) "
+        "from the following EvidenceBundle:\n\n"
+        + json.dumps(payload, indent=2, ensure_ascii=False)
+    )
+
+
+def _default_command_runner(
+    cmd: Sequence[str],
+    *,
+    input: str | None = None,
+    cwd: Path | None = None,
+    timeout: float = 45.0,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        list(cmd),
+        input=input,
+        capture_output=True,
+        text=True,
+        cwd=str(cwd) if cwd is not None else None,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def _run_claude_cli_backend(
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    model: str | None,
+    project_root: Path | None,
+    command_runner: CommandRunner | None,
+    timeout_seconds: float,
+) -> CurationDelta:
+    if command_runner is None and shutil.which("claude") is None:
+        raise FileNotFoundError("claude CLI not found on PATH")
+    runner = command_runner or _default_command_runner
+    schema_json = json.dumps(
+        CurationDelta.model_json_schema(), separators=(",", ":"), ensure_ascii=False
+    )
+    chosen_model = model or "haiku"
+    cmd = [
+        "claude",
+        "-p",
+        "--model",
+        chosen_model,
+        "--effort",
+        "low",
+        "--tools",
+        "",
+        "--bare",
+        "--no-session-persistence",
+        "--output-format",
+        "json",
+        "--json-schema",
+        schema_json,
+    ]
+    combined = f"{system_prompt}\n\n{user_prompt}"
+    proc = runner(cmd, input=combined, cwd=project_root, timeout=timeout_seconds)
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip()[:300]
+        raise RuntimeError(f"claude CLI exited with code {proc.returncode}: {err}")
+    return parse_curation_delta(proc.stdout)
+
+
+def _run_codex_cli_backend(
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    model: str | None,
+    project_root: Path | None,
+    command_runner: CommandRunner | None,
+    timeout_seconds: float,
+) -> CurationDelta:
+    if command_runner is None and shutil.which("codex") is None:
+        raise FileNotFoundError("codex CLI not found on PATH")
+    runner = command_runner or _default_command_runner
+    schema_json = json.dumps(
+        CurationDelta.model_json_schema(), indent=2, ensure_ascii=False
+    )
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        suffix=".json",
+        prefix="lemmata-curator-schema-",
+        delete=False,
+        encoding="utf-8",
+    ) as tmp_file:
+        schema_path = Path(tmp_file.name)
+        tmp_file.write(schema_json)
+        tmp_file.flush()
+    try:
+        cmd = [
+            "codex",
+            "exec",
+            "--ephemeral",
+            "-s",
+            "read-only",
+            "--output-schema",
+            str(schema_path),
+            "--json",
+        ]
+        if model:
+            cmd.extend(["-m", model])
+        cmd.append("-")
+        combined = f"{system_prompt}\n\n{user_prompt}"
+        proc = runner(cmd, input=combined, cwd=project_root, timeout=timeout_seconds)
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or "").strip()[:300]
+            raise RuntimeError(f"codex CLI exited with code {proc.returncode}: {err}")
+        return parse_curation_delta(proc.stdout)
+    finally:
+        with contextlib.suppress(OSError):
+            schema_path.unlink(missing_ok=True)
+
+
+def extract_curation_delta(
+    evidence: EvidenceBundle,
+    *,
+    config: CuratorConfig | None = None,
+    project_root: Path | None = None,
+    acpira_generate: AcpiraGenerateFn | None = None,
+    command_runner: CommandRunner | None = None,
+    backend_override: str | None = None,
+    model_override: str | None = None,
+    timeout_seconds: float = 45.0,
+) -> tuple[CurationDelta, str | None, list[str]]:
+    """Run Stage B structured `CurationDelta` extraction using configured backend order."""
+    cfg = config or CuratorConfig()
+    mode = backend_override or cfg.backend
+    chosen_model = model_override if model_override is not None else cfg.model
+    warnings: list[str] = []
+
+    if mode == "off":
+        return CurationDelta(skip_reason="curator_backend_off"), None, warnings
+
+    if mode == "auto":
+        order = ["acpira", "claude_cli", "codex_cli"]
+    elif mode in {"acpira", "claude_cli", "codex_cli"}:
+        order = [mode]
+    else:
+        warnings.append(f"Unknown curator backend mode: {mode!r}")
+        return CurationDelta(skip_reason=f"unknown_backend:{mode}"), None, warnings
+
+    user_prompt = _build_user_prompt(evidence)
+
+    for backend in order:
+        if backend == "acpira":
+            if acpira_generate is None:
+                if mode == "acpira":
+                    warnings.append("acpira backend requested but no acpira_generate callback was provided")
+                continue
+            try:
+                raw = acpira_generate(_CURATOR_SYSTEM_PROMPT, user_prompt, chosen_model)
+                delta = parse_curation_delta(raw)
+                return delta, "acpira", warnings
+            except Exception as exc:
+                warnings.append(f"acpira backend failed: {exc}")
+                continue
+
+        if backend == "claude_cli":
+            try:
+                delta = _run_claude_cli_backend(
+                    _CURATOR_SYSTEM_PROMPT,
+                    user_prompt,
+                    model=chosen_model,
+                    project_root=project_root,
+                    command_runner=command_runner,
+                    timeout_seconds=timeout_seconds,
+                )
+                return delta, "claude_cli", warnings
+            except Exception as exc:
+                warnings.append(f"claude_cli backend failed: {exc}")
+                continue
+
+        if backend == "codex_cli":
+            try:
+                delta = _run_codex_cli_backend(
+                    _CURATOR_SYSTEM_PROMPT,
+                    user_prompt,
+                    model=chosen_model,
+                    project_root=project_root,
+                    command_runner=command_runner,
+                    timeout_seconds=timeout_seconds,
+                )
+                return delta, "codex_cli", warnings
+            except Exception as exc:
+                warnings.append(f"codex_cli backend failed: {exc}")
+                continue
+
+    return CurationDelta(skip_reason="no_available_backend"), None, warnings
+
+
+# ---------------------------------------------------------------------------
+# Stage C — Deterministic Validator & Safe Applier
+# ---------------------------------------------------------------------------
+
+
+def _is_claim_protected(existing: ClaimNode, state: CuratorState) -> tuple[bool, str]:
+    """Enforce the Sacred Human-Edit & Trust Boundary before mutating an existing claim."""
+    if existing.status == EpistemicStatus.VERIFIED:
+        return True, "claim is verified"
+    if existing.user_locked:
+        return True, "claim is user_locked"
+    if existing.curated_by != "curator":
+        return True, f"claim is not curator-owned (curated_by={existing.curated_by!r})"
+    recorded_sha = state.curator_last_semantic_sha256.get(existing.id)
+    if recorded_sha is None or existing.semantic_sha256() != recorded_sha:
+        return True, "human edit detected (semantic_sha256 drifted from curator watermark)"
+    return False, ""
+
+
+def _validate_artifacts_for_claim(
+    project_root: Path,
+    claim_id: str,
+    artifacts: Sequence[ArtifactRef],
+    known_run_ids: set[str],
+    warnings: list[str],
+) -> tuple[list[ArtifactRef], int]:
+    """Validate artifact files against `project_root` and `run_id`s against known runs."""
+    valid: list[ArtifactRef] = []
+    stripped_count = 0
+
+    for art in artifacts:
+        art_stripped = False
+        new_file = art.file
+        new_line_start = art.line_start
+        new_line_end = art.line_end
+        new_hdf5_path = art.hdf5_path
+        new_run_id = art.run_id
+
+        if new_file is not None:
+            checked_rel = _validate_workspace_file(project_root, new_file)
+            if checked_rel is None:
+                warnings.append(
+                    f"Stripped ungrounded artifact file '{new_file}' from claim '{claim_id}'"
+                )
+                new_file = None
+                new_line_start = None
+                new_line_end = None
+                new_hdf5_path = None
+                art_stripped = True
+            else:
+                new_file = checked_rel
+
+        if new_run_id is not None and new_run_id not in known_run_ids:
+            warnings.append(
+                f"Stripped unknown artifact run_id '{new_run_id}' from claim '{claim_id}'"
+            )
+            new_run_id = None
+            art_stripped = True
+
+        if art_stripped:
+            stripped_count += 1
+
+        cleaned = art.model_copy(
+            update={
+                "file": new_file,
+                "line_start": new_line_start,
+                "line_end": new_line_end,
+                "hdf5_path": new_hdf5_path,
+                "run_id": new_run_id,
+            }
+        )
+        # Drop completely empty ArtifactRefs after stripping hallucinated fields
+        has_grounding = any(
+            getattr(cleaned, fld) is not None
+            for fld in ("file", "run_id", "zotero_key", "arxiv_id", "sha256")
+        )
+        if has_grounding:
+            valid.append(cleaned)
+
+    return _merge_artifacts([], valid), stripped_count
+
+
+def _has_passing_receipt_grounding(
+    proposal: ClaimProposalDelta,
+    validated_artifacts: Sequence[ArtifactRef],
+    *,
+    passing_receipt_ids: set[str],
+    passing_run_ids: set[str],
+    passing_receipt_files: set[str],
+    existing_artifacts: Sequence[ArtifactRef] = (),
+) -> bool:
+    if proposal.receipt_id and proposal.receipt_id in passing_receipt_ids:
+        return True
+    for art in (*validated_artifacts, *existing_artifacts):
+        if art.run_id and art.run_id in passing_run_ids:
+            return True
+        if art.file and art.file in passing_receipt_files:
+            return True
+    return False
+
+
+def _find_jaccard_duplicate(
+    proposal: ClaimProposalDelta,
+    existing_nodes: Sequence[ClaimNode],
+    *,
+    threshold: float = JACCARD_DEDUP_THRESHOLD,
+) -> ClaimNode | None:
+    prop_title = proposal.title.strip()
+    prop_stmt = proposal.statement.strip()
+    prop_combined = f"{prop_title} {prop_stmt}".strip()
+    prop_title_tokens = _tokenize(prop_title)
+
+    for node in existing_nodes:
+        if node.status == EpistemicStatus.SUPERSEDED:
+            continue
+        node_title = node.title.strip()
+        node_stmt = node.statement.strip()
+        node_combined = f"{node_title} {node_stmt}".strip()
+
+        title_sim = jaccard_similarity(prop_title, node_title)
+        combined_sim = jaccard_similarity(prop_combined, node_combined)
+        stmt_sim = (
+            jaccard_similarity(prop_stmt, node_stmt)
+            if (prop_stmt and node_stmt)
+            else 0.0
+        )
+
+        # Guard very short titles (<3 tokens) when both statements exist and differ
+        if len(prop_title_tokens) < 3 and prop_stmt and node_stmt:
+            effective_sim = max(combined_sim, stmt_sim)
+        else:
+            effective_sim = max(title_sim, combined_sim, stmt_sim)
+
+        if effective_sim >= threshold:
+            return node
+    return None
+
+
+def _merge_protected_statement(
+    existing_stmt: str,
+    proposal: ClaimProposalDelta,
+) -> tuple[str, str | None]:
+    """Preserve trailing human notes/paragraphs when constructing protected-claim PR updates.
+
+    Returns `(merged_statement, append_statement_or_none)`. When `append_statement` is
+    non-None, the Knowledge PR emits `fields['append_statement']` directly so every line
+    of the existing claim stays verbatim.
+    """
+    explicit_append = proposal.append_statement.strip()
+    if explicit_append:
+        return existing_stmt, explicit_append
+
+    exist_clean = existing_stmt.strip()
+    prop_clean = proposal.statement.strip()
+    if not prop_clean or prop_clean == exist_clean:
+        return exist_clean, None
+    if not exist_clean:
+        return prop_clean, None
+    if exist_clean in prop_clean:
+        return prop_clean, None
+
+    # Preserve trailing paragraphs, lines, or sentences beyond char 240 that the proposal omitted.
+    preserved_blocks: list[str] = []
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", exist_clean) if p.strip()]
+    if len(paragraphs) >= 2:
+        for para in paragraphs[1:]:
+            if para not in prop_clean and jaccard_similarity(para, prop_clean) < 0.65:
+                preserved_blocks.append(para)
+    else:
+        lines = [ln.strip() for ln in exist_clean.splitlines() if ln.strip()]
+        if len(lines) >= 2:
+            for ln in lines[1:]:
+                if ln not in prop_clean and jaccard_similarity(ln, prop_clean) < 0.65:
+                    preserved_blocks.append(ln)
+        elif len(exist_clean) > 240:
+            offset = 0
+            for sent in re.split(r"(?<=[.!?])\s+", exist_clean):
+                s_clean = sent.strip()
+                if (
+                    offset >= 200
+                    and s_clean
+                    and s_clean not in prop_clean
+                    and jaccard_similarity(s_clean, prop_clean) < 0.65
+                ):
+                    preserved_blocks.append(s_clean)
+                offset += len(sent) + 1
+
+    if preserved_blocks:
+        return prop_clean + "\n\n" + "\n\n".join(preserved_blocks), None
+    return prop_clean, None
+
+
+def _proposal_has_new_evidence(
+    existing: ClaimNode,
+    proposal: ClaimProposalDelta,
+    validated_artifacts: Sequence[ArtifactRef],
+    effective_status: EpistemicStatus,
+) -> bool:
+    """Return True when a Jaccard-deduplicated proposal brings genuinely new artifacts or content."""
+    existing_art_keys = {_artifact_key(a) for a in existing.artifacts}
+    if any(_artifact_key(a) not in existing_art_keys for a in validated_artifacts):
+        return True
+    if effective_status == EpistemicStatus.VERIFIED and existing.status != EpistemicStatus.VERIFIED:
+        return True
+    if "priority" in proposal.model_fields_set and proposal.priority != existing.priority:
+        return True
+    if (
+        proposal.priority_rationale.strip()
+        and proposal.priority_rationale.strip() != existing.priority_rationale.strip()
+    ):
+        return True
+    if "spine_order" in proposal.model_fields_set and proposal.spine_order != existing.spine_order:
+        return True
+    if any(k not in existing.regime or existing.regime[k] != v for k, v in proposal.regime.items()):
+        return True
+    if any(t not in existing.tags for t in proposal.tags):
+        return True
+    if proposal.append_statement.strip() and proposal.append_statement.strip() not in existing.statement:
+        return True
+    prop_stmt = proposal.statement.strip()
+    if prop_stmt:
+        if not existing.statement.strip():
+            return True
+        existing_nums = set(_NUMBER_RE.findall(existing.statement))
+        prop_nums = set(_NUMBER_RE.findall(prop_stmt))
+        if prop_nums - existing_nums:
+            return True
+        if len(_tokenize(prop_stmt) - _tokenize(existing.statement)) >= 3:
+            return True
+    return False
+
+
+def _apply_update_to_existing(
+    kg: KnowledgeGraphEngine,
+    existing: ClaimNode,
+    proposal: ClaimProposalDelta,
+    validated_artifacts: list[ArtifactRef],
+    *,
+    effective_status: EpistemicStatus,
+    state: CuratorState,
+    conventions_sha256: str | None,
+    report: CurationReport,
+) -> None:
+    """Safely update an existing claim in-place OR emit a Knowledge PR if protected."""
+    # Never accidentally downgrade an already VERIFIED claim back to PROPOSED
+    if (
+        existing.status == EpistemicStatus.VERIFIED
+        and effective_status == EpistemicStatus.PROPOSED
+    ):
+        effective_status = EpistemicStatus.VERIFIED
+
+    merged_title = proposal.title.strip() or existing.title
+    merged_priority = (
+        proposal.priority if "priority" in proposal.model_fields_set else existing.priority
+    )
+    merged_priority_rationale = (
+        proposal.priority_rationale.strip()
+        if proposal.priority_rationale.strip()
+        else existing.priority_rationale
+    )
+    merged_spine_order = (
+        proposal.spine_order
+        if "spine_order" in proposal.model_fields_set
+        else existing.spine_order
+    )
+    merged_regime = {**existing.regime, **proposal.regime}
+    merged_tags = _dedupe_ordered([*existing.tags, *proposal.tags])
+    merged_artifacts = _merge_artifacts(existing.artifacts, validated_artifacts)
+    merged_cluster = existing.cluster if existing.cluster is not None else proposal.cluster
+    merged_conv = conventions_sha256 or existing.conventions_sha256
+
+    protected, reason = _is_claim_protected(existing, state)
+    if protected:
+        merged_statement, append_stmt = _merge_protected_statement(existing.statement, proposal)
+        fields: dict[str, Any] = {}
+        if merged_title != existing.title:
+            fields["title"] = merged_title
+        if append_stmt is not None:
+            if append_stmt not in existing.statement:
+                fields["append_statement"] = append_stmt
+        elif merged_statement != existing.statement:
+            fields["statement"] = merged_statement
+        if proposal.kind != existing.kind:
+            fields["kind"] = proposal.kind.value
+        if effective_status != existing.status:
+            fields["status"] = effective_status.value
+        if merged_priority != existing.priority:
+            fields["priority"] = merged_priority.value
+        if merged_priority_rationale != existing.priority_rationale:
+            fields["priority_rationale"] = merged_priority_rationale
+        if merged_spine_order != existing.spine_order:
+            fields["spine_order"] = merged_spine_order
+        if merged_regime != existing.regime:
+            fields["regime"] = merged_regime
+        if merged_tags != existing.tags:
+            fields["tags"] = merged_tags
+        if [_artifact_key(a) for a in merged_artifacts] != [
+            _artifact_key(a) for a in existing.artifacts
+        ]:
+            fields["artifacts"] = [
+                a.model_dump(mode="json", exclude_none=True) for a in merged_artifacts
+            ]
+        if merged_cluster != existing.cluster:
+            fields["cluster"] = merged_cluster
+        if merged_conv != existing.conventions_sha256:
+            fields["conventions_sha256"] = merged_conv
+
+        if not fields:
+            return
+
+        pr_rationale = (
+            proposal.rationale.strip()
+            or f"Background curator proposed update to protected claim '{existing.id}' ({reason})."
+        )
+        pr = kg.propose_refactor(
+            title=f"Curator update for {existing.id}: {merged_title[:64]}",
+            rationale=pr_rationale,
+            operations=[
+                {
+                    "op": "update_node",
+                    "node_id": existing.id,
+                    "fields": fields,
+                }
+            ],
+        )
+        report.proposals_created.append(pr.proposal_id)
+        return
+
+    # Curator-owned, unmodified PROPOSED claim: safe in-place update preserving visual layout.
+    if proposal.append_statement.strip():
+        addition = proposal.append_statement.strip()
+        base_stmt = existing.statement.rstrip()
+        if addition not in base_stmt:
+            merged_statement = f"{base_stmt}\n\n{addition}" if base_stmt else addition
+        else:
+            merged_statement = base_stmt
+    else:
+        merged_statement = proposal.statement.strip() or existing.statement
+
+    updated_node = existing.model_copy(
+        update={
+            "kind": proposal.kind,
+            "title": merged_title,
+            "statement": merged_statement,
+            "status": effective_status,
+            "priority": merged_priority,
+            "priority_rationale": merged_priority_rationale,
+            "spine_order": merged_spine_order,
+            "regime": merged_regime,
+            "artifacts": merged_artifacts,
+            "tags": merged_tags,
+            "conventions_sha256": merged_conv,
+            "curated_by": "curator",
+            "user_locked": False,
+            # Explicitly preserve all visual layout fields
+            "layout_x": existing.layout_x,
+            "layout_y": existing.layout_y,
+            "cluster": merged_cluster,
+            "color": existing.color,
+            "pinned_layout": existing.pinned_layout,
+        }
+    )
+    if updated_node.semantic_sha256() == existing.semantic_sha256() and (
+        updated_node.cluster == existing.cluster
+    ):
+        return
+
+    saved = kg.upsert_node(updated_node, actor="curator")
+    state.curator_last_semantic_sha256[saved.id] = saved.semantic_sha256()
+    report.updated_claims.append(saved.id)
+
+
+def apply_curation_delta(
+    project_root: Path | str,
+    delta: CurationDelta,
+    *,
+    engine: KnowledgeGraphEngine | None = None,
+    evidence: EvidenceBundle | None = None,
+    state: CuratorState | None = None,
+    state_path: Path | None = None,
+    backend_used: str | None = None,
+    stale_flagged: list[str] | None = None,
+    warnings: list[str] | None = None,
+    stage_a: StageAResult | None = None,
+) -> CurationReport:
+    """Validate and safely apply a `CurationDelta` while enforcing all trust boundaries."""
+    root = Path(project_root)
+    kg = engine or KnowledgeGraphEngine(root)
+    resolved_state_path = state_path or (root / DEFAULT_STATE_REL)
+
+    # Refresh SQLite from canonical Markdown so human edits in VS Code are always detected.
+    kg.rebuild_index()
+
+    all_warnings: list[str] = list(warnings or [])
+    if state is not None:
+        cur_state = state.model_copy(deep=True)
+    elif stage_a is not None:
+        cur_state = stage_a.state.model_copy(deep=True)
+    else:
+        cur_state, load_warns = load_curator_state(resolved_state_path)
+        all_warnings.extend(load_warns)
+
+    eff_evidence = evidence or (stage_a.evidence if stage_a is not None else None)
+    eff_stale = list(
+        stale_flagged
+        if stale_flagged is not None
+        else (stage_a.stale_flagged if stage_a is not None else [])
+    )
+
+    for note in delta.staleness_notes:
+        if note.strip():
+            all_warnings.append(f"staleness_note: {note.strip()}")
+
+    # Gather known runs and valid passing receipts from disk + evidence bundle
+    workspace_runs = _discover_workspace_runs(root)
+    known_run_ids: set[str] = {r.run_id for r in workspace_runs}
+    if eff_evidence is not None:
+        known_run_ids.update(r.run_id for r in eff_evidence.new_runs)
+
+    passing_receipts, passing_receipt_files = _discover_passing_receipts(root, all_warnings)
+    if eff_evidence is not None:
+        for rcpt in eff_evidence.new_receipts:
+            if _is_valid_passing_receipt(rcpt, all_warnings):
+                passing_receipts.append(rcpt)
+
+    passing_receipt_ids = {r.receipt_id for r in passing_receipts}
+    passing_run_ids = {r.run_id for r in passing_receipts if r.run_id}
+    known_run_ids.update(passing_run_ids)
+
+    report = CurationReport(
+        skipped=False,
+        skip_reason="",
+        backend_used=backend_used,
+        stale_flagged=eff_stale,
+        warnings=all_warnings,
+    )
+
+    if (
+        delta.skip_reason
+        and not delta.new_claims
+        and not delta.update_claims
+        and not delta.new_edges
+    ):
+        report.skipped = True
+        report.skip_reason = delta.skip_reason
+        _update_and_save_state(
+            cur_state,
+            resolved_state_path,
+            root=root,
+            evidence=eff_evidence,
+            stage_a=stage_a,
+            workspace_runs=workspace_runs,
+            passing_receipts=passing_receipts,
+        )
+        return report
+
+    nodes_by_id: dict[str, ClaimNode] = {n.id: n for n in kg.list_nodes()}
+    remapped_ids: dict[str, str] = {}
+    conv_sha = eff_evidence.conventions_sha256 if eff_evidence is not None else None
+
+    # 1. Process new_claims
+    for proposal in delta.new_claims:
+        safe_id = _sanitize_claim_id(proposal.id, proposal.title or proposal.statement)
+        remapped_ids[proposal.id] = safe_id
+
+        validated_arts, stripped = _validate_artifacts_for_claim(
+            root, safe_id, proposal.artifacts, known_run_ids, report.warnings
+        )
+        report.stripped_artifacts += stripped
+
+        effective_status = proposal.status
+        if effective_status == EpistemicStatus.VERIFIED and not _has_passing_receipt_grounding(
+            proposal,
+            validated_arts,
+            passing_receipt_ids=passing_receipt_ids,
+            passing_run_ids=passing_run_ids,
+            passing_receipt_files=passing_receipt_files,
+        ):
+            effective_status = EpistemicStatus.PROPOSED
+            report.warnings.append(
+                f"Downgraded claim '{safe_id}' from verified to proposed: no passing VerificationReceipt"
+            )
+
+        # If ID already exists in graph, route strictly through the protected-update path!
+        if safe_id in nodes_by_id:
+            _apply_update_to_existing(
+                kg,
+                nodes_by_id[safe_id],
+                proposal,
+                validated_arts,
+                effective_status=effective_status,
+                state=cur_state,
+                conventions_sha256=conv_sha,
+                report=report,
+            )
+            refreshed = kg.get_node(safe_id)
+            if refreshed is not None:
+                nodes_by_id[safe_id] = refreshed
+            continue
+
+        # Jaccard deduplication against existing + newly created claims
+        dup = _find_jaccard_duplicate(proposal, list(nodes_by_id.values()))
+        if dup is not None:
+            remapped_ids[proposal.id] = dup.id
+            remapped_ids[safe_id] = dup.id
+            # Re-check receipt grounding against `dup`'s existing artifacts if proposal requested verified
+            dup_effective_status = effective_status
+            if (
+                proposal.status == EpistemicStatus.VERIFIED
+                and dup_effective_status != EpistemicStatus.VERIFIED
+                and _has_passing_receipt_grounding(
+                    proposal,
+                    validated_arts,
+                    passing_receipt_ids=passing_receipt_ids,
+                    passing_run_ids=passing_run_ids,
+                    passing_receipt_files=passing_receipt_files,
+                    existing_artifacts=dup.artifacts,
+                )
+            ):
+                dup_effective_status = EpistemicStatus.VERIFIED
+
+            if _proposal_has_new_evidence(dup, proposal, validated_arts, dup_effective_status):
+                _apply_update_to_existing(
+                    kg,
+                    dup,
+                    proposal,
+                    validated_arts,
+                    effective_status=dup_effective_status,
+                    state=cur_state,
+                    conventions_sha256=conv_sha,
+                    report=report,
+                )
+                refreshed = kg.get_node(dup.id)
+                if refreshed is not None:
+                    nodes_by_id[dup.id] = refreshed
+                report.warnings.append(
+                    f"Deduplicated new claim '{safe_id}' into '{dup.id}' "
+                    f"(Jaccard >= {JACCARD_DEDUP_THRESHOLD:.2f}) and routed new evidence through update path"
+                )
+            else:
+                report.warnings.append(
+                    f"Deduplicated new claim '{safe_id}' (Jaccard >= {JACCARD_DEDUP_THRESHOLD:.2f} with '{dup.id}')"
+                )
+            continue
+
+        title = proposal.title.strip() or (
+            proposal.statement.strip().splitlines()[0][:80]
+            if proposal.statement.strip()
+            else safe_id
+        )
+        new_node = ClaimNode(
+            id=safe_id,
+            kind=proposal.kind,
+            title=title,
+            statement=proposal.statement.strip(),
+            status=effective_status,
+            priority=proposal.priority,
+            priority_rationale=proposal.priority_rationale.strip(),
+            spine_order=proposal.spine_order,
+            regime=dict(proposal.regime),
+            artifacts=validated_arts,
+            tags=_dedupe_ordered(proposal.tags),
+            conventions_sha256=conv_sha,
+            curated_by="curator",
+            user_locked=False,
+            cluster=proposal.cluster,
+        )
+        saved = kg.upsert_node(new_node, actor="curator")
+        cur_state.curator_last_semantic_sha256[saved.id] = saved.semantic_sha256()
+        nodes_by_id[saved.id] = saved
+        report.created_claims.append(saved.id)
+
+    # 2. Process update_claims (enforcing Sacred Human-Edit & Trust Boundary!)
+    for proposal in delta.update_claims:
+        target_id = remapped_ids.get(proposal.id, proposal.id)
+        existing = nodes_by_id.get(target_id)
+        if existing is None:
+            report.warnings.append(
+                f"Skipped update_claims entry for unknown claim '{proposal.id}'"
+            )
+            continue
+
+        validated_arts, stripped = _validate_artifacts_for_claim(
+            root, existing.id, proposal.artifacts, known_run_ids, report.warnings
+        )
+        report.stripped_artifacts += stripped
+
+        effective_status = proposal.status
+        if effective_status == EpistemicStatus.VERIFIED and not _has_passing_receipt_grounding(
+            proposal,
+            validated_arts,
+            passing_receipt_ids=passing_receipt_ids,
+            passing_run_ids=passing_run_ids,
+            passing_receipt_files=passing_receipt_files,
+            existing_artifacts=existing.artifacts,
+        ):
+            effective_status = EpistemicStatus.PROPOSED
+            report.warnings.append(
+                f"Downgraded update to claim '{existing.id}' from verified to proposed: no passing VerificationReceipt"
+            )
+
+        _apply_update_to_existing(
+            kg,
+            existing,
+            proposal,
+            validated_arts,
+            effective_status=effective_status,
+            state=cur_state,
+            conventions_sha256=conv_sha,
+            report=report,
+        )
+        refreshed = kg.get_node(existing.id)
+        if refreshed is not None:
+            nodes_by_id[existing.id] = refreshed
+
+    # 3. Process validated edges (only between existing/newly created IDs, never duplicate)
+    existing_edge_keys: set[tuple[str, str, EdgeKind]] = {
+        (e.source, e.target, e.kind) for e in kg.list_edges()
+    }
+    for edge_prop in delta.new_edges:
+        src = remapped_ids.get(edge_prop.source, edge_prop.source)
+        tgt = remapped_ids.get(edge_prop.target, edge_prop.target)
+        if src == tgt:
+            report.warnings.append(f"Skipped self-loop edge on claim '{src}'")
+            continue
+        if src not in nodes_by_id or tgt not in nodes_by_id:
+            report.warnings.append(
+                f"Skipped edge {src} -[{edge_prop.kind.value}]-> {tgt}: missing endpoint"
+            )
+            continue
+        edge_key = (src, tgt, edge_prop.kind)
+        if edge_key in existing_edge_keys:
+            continue
+        kg.add_edge(
+            KnowledgeEdge(
+                source=src,
+                target=tgt,
+                kind=edge_prop.kind,
+                valence=float(edge_prop.valence),
+                note=edge_prop.note,
+            ),
+            actor="curator",
+        )
+        existing_edge_keys.add(edge_key)
+        report.created_edges += 1
+
+    # 4. Persist updated CuratorState atomically
+    _update_and_save_state(
+        cur_state,
+        resolved_state_path,
+        root=root,
+        evidence=eff_evidence,
+        stage_a=stage_a,
+        workspace_runs=workspace_runs,
+        passing_receipts=passing_receipts,
+    )
+    return report
+
+
+def _update_and_save_state(
+    state: CuratorState,
+    state_path: Path,
+    *,
+    root: Path,
+    evidence: EvidenceBundle | None,
+    stage_a: StageAResult | None,
+    workspace_runs: Sequence[RunCard],
+    passing_receipts: Sequence[VerificationReceipt],
+) -> None:
+    if stage_a is not None:
+        state.last_session_turn_counts.update(stage_a.session_turn_counts)
+        state.last_figure_mtimes.update(stage_a.observed_figure_mtimes)
+        state.last_logic_hashes.update(stage_a.observed_logic_hashes)
+        state.last_run_ids = _dedupe_ordered([*state.last_run_ids, *stage_a.observed_run_ids])
+        state.last_receipt_ids = _dedupe_ordered(
+            [*state.last_receipt_ids, *stage_a.observed_receipt_ids]
+        )
+    else:
+        state.last_run_ids = _dedupe_ordered(
+            [*state.last_run_ids, *(r.run_id for r in workspace_runs)]
+        )
+        state.last_receipt_ids = _dedupe_ordered(
+            [*state.last_receipt_ids, *(r.receipt_id for r in passing_receipts)]
+        )
+        state.last_figure_mtimes.update(_discover_workspace_figures(root))
+
+    if evidence is not None and evidence.conventions_sha256 is not None:
+        state.last_conventions_sha256 = evidence.conventions_sha256
+    state.last_curated_at = _utc_now_iso()
+    save_curator_state(state, state_path)
+
+
+# ---------------------------------------------------------------------------
+# High-Level Orchestrator Class
+# ---------------------------------------------------------------------------
+
+
+class BackgroundKnowledgeCurator:
+    """Automatic Background Knowledge Curator combining Stage A, Stage B, and Stage C."""
+
+    def __init__(
+        self,
+        project_root: Path | str,
+        *,
+        config: CuratorConfig | None = None,
+        engine: KnowledgeGraphEngine | None = None,
+        acpira_generate: AcpiraGenerateFn | None = None,
+        command_runner: CommandRunner | None = None,
+        state_rel: str = DEFAULT_STATE_REL,
+        timeout_seconds: float = 45.0,
+    ) -> None:
+        self.project_root = Path(project_root)
+        self.config = (
+            config
+            if config is not None
+            else load_lemmata_config(self.project_root / "lemmata.yaml").curator
+        )
+        self.engine = engine or KnowledgeGraphEngine(self.project_root)
+        self.acpira_generate = acpira_generate
+        self.command_runner = command_runner
+        self.state_path = self.project_root / state_rel
+        self.timeout_seconds = timeout_seconds
+
+    def load_state(self) -> CuratorState:
+        state, _ = load_curator_state(self.state_path)
+        return state
+
+    def save_state(self, state: CuratorState) -> Path:
+        return save_curator_state(state, self.state_path)
+
+    def run_stage_a(
+        self,
+        *,
+        session_turns: Sequence[str | dict[str, Any]] | None = None,
+        session_id: str | None = None,
+    ) -> StageAResult:
+        return run_stage_a(
+            self.project_root,
+            engine=self.engine,
+            state_path=self.state_path,
+            session_turns=session_turns,
+            session_id=session_id,
+        )
+
+    def extract_curation_delta(
+        self,
+        evidence: EvidenceBundle,
+        *,
+        backend: str | None = None,
+        model: str | None = None,
+    ) -> tuple[CurationDelta, str | None, list[str]]:
+        return extract_curation_delta(
+            evidence,
+            config=self.config,
+            project_root=self.project_root,
+            acpira_generate=self.acpira_generate,
+            command_runner=self.command_runner,
+            backend_override=backend,
+            model_override=model,
+            timeout_seconds=self.timeout_seconds,
+        )
+
+    def apply_curation_delta(
+        self,
+        delta: CurationDelta,
+        *,
+        evidence: EvidenceBundle | None = None,
+        state: CuratorState | None = None,
+        backend_used: str | None = None,
+        stale_flagged: list[str] | None = None,
+        warnings: list[str] | None = None,
+        stage_a: StageAResult | None = None,
+    ) -> CurationReport:
+        return apply_curation_delta(
+            self.project_root,
+            delta,
+            engine=self.engine,
+            evidence=evidence,
+            state=state,
+            state_path=self.state_path,
+            backend_used=backend_used,
+            stale_flagged=stale_flagged,
+            warnings=warnings,
+            stage_a=stage_a,
+        )
+
+    def curate(
+        self,
+        *,
+        session_turns: Sequence[str | dict[str, Any]] | None = None,
+        session_id: str | None = None,
+        force: bool = False,
+    ) -> CurationReport:
+        """Execute full two-stage curation: zero-token Stage A -> Stage B -> safe Stage C."""
+        stage_a = self.run_stage_a(session_turns=session_turns, session_id=session_id)
+
+        if not stage_a.should_run_stage_b and not force:
+            # Persist updated watermarks (e.g. conventions hash & session turn count) with 0 LLM calls.
+            next_state = stage_a.state.model_copy(deep=True)
+            next_state.last_session_turn_counts.update(stage_a.session_turn_counts)
+            next_state.last_figure_mtimes.update(stage_a.observed_figure_mtimes)
+            next_state.last_logic_hashes.update(stage_a.observed_logic_hashes)
+            if stage_a.evidence.conventions_sha256 is not None:
+                next_state.last_conventions_sha256 = stage_a.evidence.conventions_sha256
+            save_curator_state(next_state, self.state_path)
+            return CurationReport(
+                skipped=True,
+                skip_reason=stage_a.skip_reason or "no_substantive_evidence",
+                backend_used=None,
+                stale_flagged=stage_a.stale_flagged,
+                warnings=stage_a.warnings,
+            )
+
+        if self.config.backend == "off":
+            next_state = stage_a.state.model_copy(deep=True)
+            next_state.last_session_turn_counts.update(stage_a.session_turn_counts)
+            if stage_a.evidence.conventions_sha256 is not None:
+                next_state.last_conventions_sha256 = stage_a.evidence.conventions_sha256
+            save_curator_state(next_state, self.state_path)
+            return CurationReport(
+                skipped=True,
+                skip_reason="curator_backend_off",
+                backend_used=None,
+                stale_flagged=stage_a.stale_flagged,
+                warnings=stage_a.warnings,
+            )
+
+        delta, backend_used, stage_b_warnings = self.extract_curation_delta(
+            stage_a.evidence
+        )
+        combined_warnings = [*stage_a.warnings, *stage_b_warnings]
+
+        if backend_used is None:
+            # Do NOT advance run/receipt/figure watermarks when Stage B failed to reach a backend,
+            # so a subsequent retry can still curate the pending evidence!
+            next_state = stage_a.state.model_copy(deep=True)
+            if stage_a.evidence.conventions_sha256 is not None:
+                next_state.last_conventions_sha256 = stage_a.evidence.conventions_sha256
+            save_curator_state(next_state, self.state_path)
+            return CurationReport(
+                skipped=True,
+                skip_reason=delta.skip_reason or "no_available_backend",
+                backend_used=None,
+                stale_flagged=stage_a.stale_flagged,
+                warnings=combined_warnings,
+            )
+
+        return self.apply_curation_delta(
+            delta,
+            evidence=stage_a.evidence,
+            state=stage_a.state,
+            backend_used=backend_used,
+            stale_flagged=stage_a.stale_flagged,
+            warnings=combined_warnings,
+            stage_a=stage_a,
+        )

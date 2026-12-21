@@ -1,0 +1,83 @@
+"""Upstream Repo Radar: health, release, staleness, license drift, and swap planning."""
+
+from lemmata_upstream.checker import (
+    GhCliFetcher,
+    GitHubFetcher,
+    OfflineFetcher,
+    RepoSnapshot,
+    UpstreamStatusReport,
+    build_status_report,
+    check_all,
+    check_entry,
+    commits_match,
+    evaluate_entry,
+    infer_spdx_from_license_text,
+    licenses_match,
+    load_status_report,
+    save_status_report,
+    summarize_results,
+)
+from lemmata_upstream.cli import app
+from lemmata_upstream.dashboard import render_dashboard, write_dashboard
+from lemmata_upstream.registry import (
+    DEFAULT_AUDIT_INDEX_PATH,
+    DEFAULT_DASHBOARD_PATH,
+    DEFAULT_REGISTRY_PATH,
+    DEFAULT_STATUS_PATH,
+    KNOWN_CAPABILITIES,
+    UpstreamRegistry,
+    filter_entries,
+    find_repo_root,
+    load_audit_index,
+    load_registry,
+    normalize_spdx_license,
+    save_registry,
+    sync_from_audit_index,
+)
+from lemmata_upstream.swap import (
+    CAPABILITY_BOUNDARIES,
+    CapabilityBoundary,
+    SwapPlan,
+    build_swap_plan,
+)
+
+__version__ = "0.4.0"
+
+__all__ = [
+    "CAPABILITY_BOUNDARIES",
+    "DEFAULT_AUDIT_INDEX_PATH",
+    "DEFAULT_DASHBOARD_PATH",
+    "DEFAULT_REGISTRY_PATH",
+    "DEFAULT_STATUS_PATH",
+    "KNOWN_CAPABILITIES",
+    "CapabilityBoundary",
+    "GhCliFetcher",
+    "GitHubFetcher",
+    "OfflineFetcher",
+    "RepoSnapshot",
+    "SwapPlan",
+    "UpstreamRegistry",
+    "UpstreamStatusReport",
+    "__version__",
+    "app",
+    "build_status_report",
+    "build_swap_plan",
+    "check_all",
+    "check_entry",
+    "commits_match",
+    "evaluate_entry",
+    "filter_entries",
+    "find_repo_root",
+    "infer_spdx_from_license_text",
+    "licenses_match",
+    "load_audit_index",
+    "load_registry",
+    "load_status_report",
+    "normalize_spdx_license",
+    "render_dashboard",
+    "save_registry",
+    "save_status_report",
+    "summarize_results",
+    "sync_from_audit_index",
+    "write_dashboard",
+]

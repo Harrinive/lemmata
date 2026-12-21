@@ -1,0 +1,2439 @@
+"""Deterministic Knowledge Graph organization tools (`lemmata-kg`).
+
+Pure-Python, zero-LLM-call utilities (< 1 s on 500+ file workspaces) for:
+1. **Token-Equalized Corpus Cartography (`scan_research_corpus`)**: collapses draft version
+   series (`v1..v5`, skeletons, supplementary folders) into workstream families with equalized
+   excerpt budgets and size-normalized structural centrality so lean foundational theorems beat
+   bloated self-contained leaf folders.
+2. **Big-Picture Structural & Epistemic Audit (`analyze_knowledge_graph`)**: checks priority
+   inflation, core spine ordering & connectivity, dependency cycles, epistemic tension inside
+   core cones, artifact grounding, and corpus workstream coverage.
+3. **Lightweight Narrative Lenses (`LensSpec`, `load_lenses`, `save_lens`, `project_lens`)**:
+   plain-text YAML views under `knowledge/lenses/<id>.yaml` plus an automatic zero-config
+   `"auto"` lens that project the graph without mutating `knowledge/claims/*.md`.
+"""
+
+from __future__ import annotations
+
+import ast
+import contextlib
+import json
+import math
+import os
+import re
+from collections import defaultdict, deque
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from lemmata_core.models import (
+    ClaimKind,
+    ClaimNode,
+    ClaimPriority,
+    EdgeKind,
+    EpistemicStatus,
+    KnowledgeEdge,
+)
+from pydantic import BaseModel, Field
+
+from lemmata_kg.engine import KnowledgeGraphEngine
+from lemmata_kg.markdown_store import _atomic_write_text, validate_claim_id
+
+LineageHint = Literal[
+    "active_note",
+    "archive_source",
+    "superseded_draft",
+    "exploration_study",
+    "obsolete_draft",
+    "verification_script",
+    "figure_bundle",
+]
+
+_LINEAGE_TIER: dict[LineageHint, int] = {
+    "active_note": 0,
+    "verification_script": 1,
+    "archive_source": 2,
+    "exploration_study": 3,
+    "superseded_draft": 4,
+    "obsolete_draft": 5,
+    "figure_bundle": 6,
+}
+
+_SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".venv",
+        ".latex-out",
+        ".research",
+        ".sillon",
+        "node_modules",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        "dist",
+        "build",
+        ".physics-edit",
+        ".vscode",
+        ".claude",
+        ".ipynb_checkpoints",
+        ".tox",
+    }
+)
+
+_PROSE_SUFFIXES = frozenset({".tex", ".md", ".txt"})
+_SCRIPT_SUFFIXES = frozenset({".py", ".ipynb"})
+_FIGURE_SUFFIXES = frozenset({".png", ".pdf", ".svg"})
+_SCANNED_SUFFIXES = _PROSE_SUFFIXES | _SCRIPT_SUFFIXES | _FIGURE_SUFFIXES
+
+_EXPLORATION_DIRS = frozenset(
+    {"exploration", "explorations", "experiments", "studies", "side_projects", "side-projects"}
+)
+_OBSOLETE_DIRS = frozenset(
+    {"obsolete", "deprecated", "dropped", "abandoned", "old", "retired", "dead_ends", "dead-ends"}
+)
+_ARCHIVE_DIRS = frozenset(
+    {"archive", "archives", "archived", "history", "previous", "prior", "old_drafts", "old-drafts"}
+)
+_NOTEBOOK_DIRS = frozenset({"jupyter notebooks", "notebooks", "jupyter_notebooks", "jupyter-notebooks"})
+_SCRIPT_DIRS = frozenset({"scripts", "code", "tools"})
+_LINEAGE_DIR_RULES: tuple[tuple[frozenset[str], str, str, LineageHint], ...] = (
+    (_EXPLORATION_DIRS, "exploration", "Exploration", "exploration_study"),
+    (_OBSOLETE_DIRS, "obsolete", "Obsolete", "obsolete_draft"),
+    (_ARCHIVE_DIRS, "archive", "Archive", "archive_source"),
+)
+_SCRIPT_DIR_RULES: tuple[tuple[frozenset[str], str, str], ...] = (
+    (_NOTEBOOK_DIRS, "notebooks", "Notebooks"),
+    (_SCRIPT_DIRS, "scripts", "Scripts"),
+)
+_FIGURE_DIRS = frozenset({"figs", "figures", "plots", "images", "img", "diagrams", "graphics"})
+_NOTE_CONTAINER_DIRS = frozenset({"notes", "docs", "documents", "drafts"})
+
+_SUPP_PREFIX_RE = re.compile(
+    r"^(?:supplementary(?:\s+materials?)?|supplement|supp|si|appendix)[\s:_\-]+(.+)$",
+    re.IGNORECASE,
+)
+_SUPP_SUFFIX_RE = re.compile(
+    r"^(.+?)[\s:_\-]+(?:supplementary(?:\s+materials?)?|supplement|supp|si)$",
+    re.IGNORECASE,
+)
+_VERSION_TOKEN_RE = re.compile(
+    r"(?:^|[\s_\-.(])(?:v(?:er(?:sion)?)?|draft|rev(?:ision)?|iter(?:ation)?|round)[\s._-]*(\d+(?:\.\d+)*)(?=$|[\s_\-.)])",
+    re.IGNORECASE,
+)
+_ISO_DATE_RE = re.compile(r"(?:^|[\s_\-.(])(20\d{2}[-_.]\d{2}[-_.]\d{2})(?=$|[\s_\-.)])")
+_PAREN_TAG_RE = re.compile(
+    r"\s*\((?:old|copy|final|draft|backup|bak|wip|rev\s*\d*|v\d+(?:\.\d+)*)\)\s*",
+    re.IGNORECASE,
+)
+_AUDIT_TOKEN_RE = re.compile(
+    r"(?:^|[\s_\-/\.])(audit|audits|validation|validate|verify|verification|test|tests|check|checks|benchmark)(?:$|[\s_\-/\.])",
+    re.IGNORECASE,
+)
+_OBSOLETE_TOKEN_RE = re.compile(
+    r"(?:^|[\s_\-/\.])(obsolete|deprecated|dropped|abandoned|retired)(?:$|[\s_\-/\.])",
+    re.IGNORECASE,
+)
+_SUPERSEDED_TOKEN_RE = re.compile(
+    r"(?:^|[\s_\-/\.])(superseded|old|backup|bak)(?:$|[\s_\-/\.])",
+    re.IGNORECASE,
+)
+_PLAN_TOKEN_RE = re.compile(
+    r"(?:^|[\s_\-/\.])(skeleton|plan|outline|todo|roadmap|notes)(?:$|[\s_\-/\.])",
+    re.IGNORECASE,
+)
+
+_TRAILING_QUALIFIERS = frozenset(
+    {
+        "skeleton",
+        "plan",
+        "outline",
+        "draft",
+        "final",
+        "clean",
+        "revised",
+        "updated",
+        "copy",
+        "backup",
+        "bak",
+        "wip",
+        "working",
+        "audit",
+        "audits",
+        "validation",
+        "validate",
+        "verify",
+        "verification",
+        "summary",
+        "review",
+        "notes",
+        "note",
+        "todo",
+        "roadmap",
+        "old",
+    }
+)
+
+_SCRIPT_VERIFY_TOKENS = frozenset(
+    {"verify", "verification", "validate", "validation", "audit", "test", "tests", "check", "benchmark", "certify"}
+)
+_SCRIPT_PLOT_TOKENS = frozenset(
+    {"plot", "plots", "fig", "figs", "figure", "figures", "draw", "render", "viz", "chart", "diagram", "graph"}
+)
+_SCRIPT_SIM_TOKENS = frozenset(
+    {"sim", "simulate", "simulation", "solve", "solver", "sweep", "scan", "run", "compute", "calc", "numerics", "numeric", "opt", "optimize", "fit", "analyze", "analysis", "eval", "experiment"}
+)
+
+_GENERIC_STEMS = frozenset(
+    {
+        "main",
+        "note",
+        "notes",
+        "draft",
+        "plan",
+        "audit",
+        "readme",
+        "index",
+        "summary",
+        "paper",
+        "intro",
+        "introduction",
+        "appendix",
+        "supp",
+        "supplement",
+        "test",
+        "tests",
+        "verify",
+        "verification",
+        "validation",
+        "check",
+        "plot",
+        "plots",
+        "fig",
+        "figs",
+        "figure",
+        "figures",
+        "script",
+        "scripts",
+        "model",
+        "solver",
+        "analysis",
+        "results",
+        "result",
+        "output",
+        "outputs",
+        "report",
+        "table",
+        "theory",
+        "method",
+        "methods",
+        "utils",
+        "util",
+        "helper",
+        "helpers",
+        "common",
+        "config",
+        "setup",
+        "data",
+        "code",
+        "study",
+        "review",
+        "obsolete",
+        "archive",
+        "exploration",
+        "general",
+        "bundle",
+        "root",
+        "simulation",
+        "plotting",
+        "notebooks",
+        "skeleton",
+        "outline",
+    }
+)
+
+# LaTeX / Markdown structural extraction patterns
+_TEX_TITLE_RE = re.compile(r"\\title(?:\[[^\]]*\])?\{([^{}]{1,200})\}")
+_TEX_SECTION_RE = re.compile(
+    r"\\(?:sub)?section\*?(?:\[[^\]]*\])?\{([^{}]{1,160})\}"
+)
+_TEX_ENV_RE = re.compile(
+    r"\\begin\{(theorem|lemma|proposition|corollary|conjecture|claim|abstract)\}(?:\[([^\]]{1,80})\])?(.*?)\\end\{\1\}",
+    re.DOTALL | re.IGNORECASE,
+)
+_TEX_LABEL_RE = re.compile(r"\\label\{([^{}\s]{2,120})\}")
+_TEX_REF_RE = re.compile(r"\\(?:eq|c|C|auto|page)?ref\{([^{}\s]{2,120})\}")
+_TEX_INPUT_RE = re.compile(r"\\(?:input|include|includegraphics(?:\[[^\]]*\])?)\{([^{}\n]{1,200})\}")
+_MD_HEADING_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*$", re.MULTILINE)
+_MD_LINK_RE = re.compile(r"\]\(([^)\s#]{2,200})(?:#[^)]*)?\)")
+_FILE_MENTION_RE = re.compile(
+    r"([\w./-]+\.(?:tex|md|txt|py|ipynb|pdf|png|svg))\b",
+    re.IGNORECASE,
+)
+_PY_IMPORT_RE = re.compile(r"^\s*(?:from|import)\s+([A-Za-z_][A-Za-z0-9_.]*)", re.MULTILINE)
+_VERDICT_LINE_RE = re.compile(
+    r"\b(?:verdict|status|result|conclusion|takeaway|pass(?:ed)?|fail(?:ed)?|confirmed|refuted|obstruction|no-go|theorem|main claim)\b",
+    re.IGNORECASE,
+)
+
+_MAX_EXCERPT_READ_BYTES = 65536
+_MAX_SCAN_BYTES = 131072
+_MAX_IPYNB_BYTES = 524288
+
+_DEPENDENCY_CYCLE_EDGE_KINDS = frozenset(
+    {EdgeKind.DEPENDS_ON, EdgeKind.DERIVED_FROM, EdgeKind.ASSUMES}
+)
+_SEVERE_TENSION_STATUSES = frozenset(
+    {
+        EpistemicStatus.STALE,
+        EpistemicStatus.REFUTED,
+        EpistemicStatus.QUARANTINED,
+    }
+)
+_PROPOSED_TENSION_KINDS = frozenset(
+    {
+        ClaimKind.CLAIM,
+        ClaimKind.EVIDENCE,
+        ClaimKind.DERIVATION,
+        ClaimKind.LEMMA,
+        ClaimKind.QUESTION,
+        ClaimKind.NEGATIVE_RESULT,
+    }
+)
+_BLOCKING_LENS_STATUSES = frozenset(
+    {
+        EpistemicStatus.STALE,
+        EpistemicStatus.REFUTED,
+        EpistemicStatus.QUARANTINED,
+    }
+)
+_MISPRIORITIZED_CORE_STATUSES = frozenset(
+    {
+        EpistemicStatus.SUPERSEDED,
+        EpistemicStatus.REFUTED,
+        EpistemicStatus.QUARANTINED,
+    }
+)
+_RETIRED_EPISTEMIC_STATUSES = frozenset(
+    {
+        EpistemicStatus.SUPERSEDED,
+        EpistemicStatus.REFUTED,
+    }
+)
+_CAVEAT_KINDS = frozenset({ClaimKind.NEGATIVE_RESULT, ClaimKind.QUESTION})
+_PRIORITY_INVERSION_OUT_KINDS = frozenset(
+    {EdgeKind.SUPPORTS, EdgeKind.DEPENDS_ON, EdgeKind.VISUALIZES, EdgeKind.CITES}
+)
+_RAW_KEBAB_CLUSTER_RE = re.compile(r"[a-z0-9]+-[a-z0-9-]+")
+_STYLE_FILE_SUFFIXES = frozenset({".mplstyle", ".sty", ".cls"})
+_MIN_NON_STUB_BYTES = 180
+_MAX_CORE_TITLE_CHARS = 74
+_TEX_WRAPPER_CMD_RE = re.compile(
+    r"\\(?:mathrm|text|textrm|textbf|textit|mathcal|mathbf|mathit|mathsf|mathtt|"
+    r"operatorname|tilde|widetilde|hat|widehat|bar|overline|underline|vec|bm|boldsymbol)\b"
+)
+_TEX_SYMBOL_CMD_RE = re.compile(r"\\[A-Za-z]+")
+
+
+def _canonical_file_cap(lineage_hint: LineageHint) -> int:
+    """Return canonical file listing cap: 10 for active/archive note families, 5 otherwise."""
+    return 10 if lineage_hint in {"active_note", "archive_source"} else 5
+
+
+# ---------------------------------------------------------------------------
+# Public Pydantic Contracts
+# ---------------------------------------------------------------------------
+
+
+class CorpusFamily(BaseModel):
+    """A version-collapsed research workstream family with token-equalized excerpt and centrality."""
+
+    family_id: str
+    label: str
+    lineage_hint: LineageHint
+    directory: str = ""
+    canonical_files: list[str] = Field(default_factory=list)
+    supporting_files: list[str] = Field(default_factory=list)
+    superseded_files: list[str] = Field(default_factory=list)
+    superseded_version_count: int = 0
+    total_files: int = 0
+    total_kb: float = 0.0
+    figure_count: int = 0
+    script_count: int = 0
+    has_audit_or_validation: bool = False
+    cross_family_in_degree: int = 0
+    referenced_by_families: list[str] = Field(default_factory=list)
+    size_normalized_centrality: float = 0.0
+    excerpt: str = ""
+
+
+class CorpusInventory(BaseModel):
+    """Deterministic, token-equalized cartographic inventory of a physics research workspace."""
+
+    workspace_root: str
+    total_scanned_files: int = 0
+    total_families: int = 0
+    truncated_families: int = 0
+    skipped_dirs: list[str] = Field(default_factory=list)
+    lineage_counts: dict[str, int] = Field(default_factory=dict)
+    families: list[CorpusFamily] = Field(default_factory=list)
+
+
+class CorpusFamilyCoverage(BaseModel):
+    """Mapping of one discovered corpus workstream family to Knowledge Graph claims referencing it."""
+
+    family_id: str
+    label: str
+    lineage_hint: LineageHint
+    claim_ids: list[str] = Field(default_factory=list)
+    covered: bool = False
+
+
+class GraphStructureAudit(BaseModel):
+    """Big-picture priority balance, epistemic tension, connectivity, grounding, and coverage audit."""
+
+    workspace_root: str
+    total_claims: int = 0
+    total_edges: int = 0
+    priority_counts: dict[str, int] = Field(default_factory=dict)
+    status_counts: dict[str, int] = Field(default_factory=dict)
+    cluster_counts: dict[str, int] = Field(default_factory=dict)
+    core_share: float = 0.0
+    priority_inflation: bool = False
+    missing_core_spine: bool = True
+    core_spine_ids: list[str] = Field(default_factory=list)
+    core_spine_connected: bool = False
+    disconnected_core_ids: list[str] = Field(default_factory=list)
+    core_subgraph_connected: bool = False
+    core_subgraph_disconnected_ids: list[str] = Field(default_factory=list)
+    has_dependency_cycle: bool = False
+    cycle_nodes: list[str] = Field(default_factory=list)
+    reversed_supersedes_edges: list[str] = Field(default_factory=list)
+    unmarked_refuted_ids: list[str] = Field(default_factory=list)
+    question_as_prerequisite_edges: list[str] = Field(default_factory=list)
+    caveat_as_supports_edges: list[str] = Field(default_factory=list)
+    priority_inversion_edges: list[str] = Field(default_factory=list)
+    antiparallel_edge_pairs: list[str] = Field(default_factory=list)
+    cluster_hygiene_issues: list[str] = Field(default_factory=list)
+    stub_or_boilerplate_ids: list[str] = Field(default_factory=list)
+    long_core_title_ids: list[str] = Field(default_factory=list)
+    epistemic_tension_ids: list[str] = Field(default_factory=list)
+    misprioritized_archived_ids: list[str] = Field(default_factory=list)
+    archived_stale_ids: list[str] = Field(default_factory=list)
+    archived_without_lineage_ids: list[str] = Field(default_factory=list)
+    missing_rationale_ids: list[str] = Field(default_factory=list)
+    ungrounded_claim_ids: list[str] = Field(default_factory=list)
+    orphan_claim_ids: list[str] = Field(default_factory=list)
+    grounding_rate: float = 0.0
+    family_coverage_rate: float | None = None
+    covered_families: list[str] = Field(default_factory=list)
+    uncovered_families: list[str] = Field(default_factory=list)
+    corpus_family_coverage: list[CorpusFamilyCoverage] = Field(default_factory=list)
+    issues: list[str] = Field(default_factory=list)
+
+
+class LensSpec(BaseModel):
+    """Plain-text YAML narrative lens stored at `knowledge/lenses/<id>.yaml`."""
+
+    id: str
+    title: str
+    spine: list[str] = Field(default_factory=list)
+    appendix: list[str] = Field(default_factory=list)
+    deferred_clusters: list[dict[str, str]] = Field(default_factory=list)
+
+
+class LensProjection(BaseModel):
+    """Non-mutating classification of every claim in the graph under a chosen narrative lens."""
+
+    lens_id: str
+    title: str
+    core: list[str] = Field(default_factory=list)
+    supporting: list[str] = Field(default_factory=list)
+    audit_blocked: list[str] = Field(default_factory=list)
+    exploratory: list[str] = Field(default_factory=list)
+    archived: list[str] = Field(default_factory=list)
+    out_of_lens: list[str] = Field(default_factory=list)
+    missing_ids: list[str] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Internal Structures for Corpus Scanning
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _SeriesMeta:
+    base_slug: str
+    display_label: str
+    version: tuple[int, ...] | None
+    is_supplementary: bool
+    is_audit: bool
+    is_obsolete_name: bool
+    is_superseded_name: bool
+    is_plan_or_skeleton: bool
+
+
+@dataclass
+class _ScannedFile:
+    rel_posix: str
+    abs_path: Path
+    parts: tuple[str, ...]
+    ext: str
+    size_bytes: int
+    series: _SeriesMeta
+    is_compiled_pdf: bool
+    is_figure: bool
+    is_script: bool
+    is_prose: bool
+
+
+@dataclass
+class _FamilyBucket:
+    family_id: str
+    label: str
+    lineage_hint: LineageHint
+    directory: str
+    files: list[_ScannedFile] = field(default_factory=list)
+    force_supplementary_only: bool = False
+
+
+def _mark_supplementary(sf: _ScannedFile, *, extra_audit: bool = False) -> _ScannedFile:
+    return replace(
+        sf,
+        series=replace(
+            sf.series,
+            is_supplementary=True,
+            is_audit=sf.series.is_audit or extra_audit,
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Pure Normalization & Excerpt Helpers
+# ---------------------------------------------------------------------------
+
+
+def _slugify(text: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    return slug or "untitled"
+
+
+def _human_label(text: str) -> str:
+    cleaned = re.sub(r"[_-]+", " ", text)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" :-")
+    return cleaned or "Untitled"
+
+
+def _parse_version_tuple(raw: str) -> tuple[int, ...] | None:
+    best: tuple[int, ...] | None = None
+    for match in _VERSION_TOKEN_RE.finditer(raw):
+        nums = tuple(int(p) for p in match.group(1).split("."))
+        if best is None or nums > best:
+            best = nums
+    return best
+
+
+def _normalize_series_name(raw: str) -> _SeriesMeta:
+    """Strip supplementary prefixes, version suffixes, and draft qualifiers into a canonical series key."""
+    original = raw.strip()
+    work = original
+    is_supp = False
+
+    m_pre = _SUPP_PREFIX_RE.match(work)
+    if m_pre:
+        is_supp = True
+        work = m_pre.group(1).strip()
+
+    m_suf = _SUPP_SUFFIX_RE.match(work)
+    if m_suf:
+        is_supp = True
+        work = m_suf.group(1).strip()
+
+    is_audit = bool(_AUDIT_TOKEN_RE.search(original))
+    is_obsolete = bool(_OBSOLETE_TOKEN_RE.search(original))
+    is_superseded = bool(_SUPERSEDED_TOKEN_RE.search(original))
+    is_plan = bool(_PLAN_TOKEN_RE.search(original))
+    version = _parse_version_tuple(original)
+
+    # Strip parenthetical tags, ISO dates, and explicit version markers
+    stripped = _PAREN_TAG_RE.sub(" ", work)
+    stripped = _ISO_DATE_RE.sub(" ", stripped)
+    stripped = _VERSION_TOKEN_RE.sub(" ", stripped)
+
+    raw_tokens = [t for t in re.split(r"[\s_:()\[\]\-]+", stripped) if t]
+    # Peel trailing draft/plan/audit qualifiers ONLY while leaving at least one base token
+    peeled = list(raw_tokens)
+    while len(peeled) > 1 and peeled[-1].lower() in _TRAILING_QUALIFIERS:
+        peeled.pop()
+
+    # Also remove embedded standalone draft-plan words right before a stripped version (e.g. `foo skeleton v5 plan`)
+    if len(peeled) > 1:
+        non_qual = [t for t in peeled if t.lower() not in {"skeleton", "draft", "plan", "outline"}]
+        if non_qual:
+            peeled = non_qual
+
+    base_text = " ".join(peeled).strip() if peeled else original
+    return _SeriesMeta(
+        base_slug=_slugify(base_text),
+        display_label=_human_label(base_text),
+        version=version,
+        is_supplementary=is_supp,
+        is_audit=is_audit,
+        is_obsolete_name=is_obsolete,
+        is_superseded_name=is_superseded,
+        is_plan_or_skeleton=is_plan,
+    )
+
+
+def _classify_script_role(stem: str) -> str:
+    tokens = {t.lower() for t in re.split(r"[^A-Za-z0-9]+", stem) if t}
+    if tokens & _SCRIPT_VERIFY_TOKENS:
+        return "verification"
+    if tokens & _SCRIPT_PLOT_TOKENS:
+        return "plotting"
+    if tokens & _SCRIPT_SIM_TOKENS:
+        return "simulation"
+    return "general"
+
+
+def _truncate_clean(text: str, max_chars: int) -> str:
+    cleaned = re.sub(r"\s+", " ", text).strip()
+    if len(cleaned) <= max_chars:
+        return cleaned
+    if max_chars <= 1:
+        return cleaned[:max_chars]
+    cut = max_chars - 1
+    candidate = cleaned[:cut]
+    if cut < len(cleaned) and not cleaned[cut].isspace() and " " in candidate:
+        head, _ = candidate.rsplit(" ", 1)
+        if head.strip():
+            candidate = head
+    return candidate.rstrip(" ,;:-") + "…"
+
+
+def _clean_latex_snippet(raw: str) -> str:
+    text = re.sub(r"(?<!\\)%[^\n]*", " ", raw)
+    text = re.sub(r"\\label\{[^{}]*\}", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+def _read_bounded_text(path: Path, max_bytes: int) -> str:
+    try:
+        with path.open("rb") as fh:
+            raw = fh.read(max_bytes)
+        return raw.decode("utf-8", errors="ignore")
+    except OSError:
+        return ""
+
+
+def _extract_file_signals(path: Path, ext: str) -> list[str]:
+    """Extract high-signal headings, theorem/lemma statements, docstrings, and audit verdicts."""
+    snippets: list[str] = []
+
+    if ext == ".tex":
+        text = _read_bounded_text(path, _MAX_EXCERPT_READ_BYTES)
+        if not text:
+            return []
+        m_title = _TEX_TITLE_RE.search(text)
+        if m_title:
+            snippets.append(f"Title: {_clean_latex_snippet(m_title.group(1))}")
+        sections = [_clean_latex_snippet(m.group(1)) for m in _TEX_SECTION_RE.finditer(text)]
+        if sections:
+            snippets.append("Sections: " + "; ".join(sections[:5]))
+        for m_env in _TEX_ENV_RE.finditer(text):
+            env_name = m_env.group(1).capitalize()
+            opt_title = f" ({_clean_latex_snippet(m_env.group(2))})" if m_env.group(2) else ""
+            body = _clean_latex_snippet(m_env.group(3))
+            if body:
+                snippets.append(f"{env_name}{opt_title}: {_truncate_clean(body, 180)}")
+            if len(snippets) >= 6:
+                break
+        for line in text.splitlines():
+            clean_ln = _clean_latex_snippet(line)
+            if len(clean_ln) >= 20 and _VERDICT_LINE_RE.search(clean_ln):
+                snippets.append(_truncate_clean(clean_ln, 160))
+                if len(snippets) >= 8:
+                    break
+        return snippets
+
+    if ext in {".md", ".txt"}:
+        text = _read_bounded_text(path, _MAX_EXCERPT_READ_BYTES)
+        if not text:
+            return []
+        headings = [m.group(2).strip() for m in _MD_HEADING_RE.finditer(text)]
+        if headings:
+            snippets.append("Headings: " + "; ".join(headings[:6]))
+        for line in text.splitlines():
+            stripped = re.sub(r"^[#>*\-\s]+", "", line).strip()
+            if len(stripped) >= 16 and _VERDICT_LINE_RE.search(stripped):
+                snippets.append(_truncate_clean(stripped, 170))
+                if len(snippets) >= 6:
+                    break
+        if len(snippets) < 2:
+            for line in text.splitlines():
+                stripped = re.sub(r"^[#>*\-\s]+", "", line).strip()
+                if len(stripped) >= 25 and not stripped.startswith("---"):
+                    snippets.append(_truncate_clean(stripped, 180))
+                    if len(snippets) >= 3:
+                        break
+        return snippets
+
+    if ext == ".py":
+        text = _read_bounded_text(path, _MAX_EXCERPT_READ_BYTES)
+        if not text:
+            return []
+        try:
+            tree = ast.parse(text)
+            mod_doc = ast.get_docstring(tree)
+            if mod_doc:
+                snippets.append(_truncate_clean(mod_doc.splitlines()[0], 180))
+            defs: list[str] = []
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    if node.name.startswith("_"):
+                        continue
+                    doc = ast.get_docstring(node)
+                    if doc:
+                        defs.append(f"{node.name}: {_truncate_clean(doc.splitlines()[0], 80)}")
+                    else:
+                        defs.append(node.name)
+                    if len(defs) >= 5:
+                        break
+            if defs:
+                snippets.append("Defs: " + "; ".join(defs))
+        except SyntaxError:
+            for line in text.splitlines()[:10]:
+                stripped = line.lstrip("# ").strip()
+                if len(stripped) >= 15:
+                    snippets.append(_truncate_clean(stripped, 160))
+                    break
+        return snippets
+
+    if ext == ".ipynb":
+        text = _read_bounded_text(path, _MAX_IPYNB_BYTES)
+        if not text:
+            return []
+        try:
+            nb = json.loads(text)
+        except json.JSONDecodeError:
+            return []
+        cells = nb.get("cells") if isinstance(nb, dict) else None
+        if not isinstance(cells, list):
+            return []
+        for cell in cells:
+            if not isinstance(cell, dict):
+                continue
+            ctype = cell.get("cell_type")
+            src = cell.get("source")
+            joined = "".join(src) if isinstance(src, list) else (str(src) if src else "")
+            if ctype == "markdown" and joined.strip():
+                for line in joined.splitlines():
+                    stripped = re.sub(r"^[#>*\-\s]+", "", line).strip()
+                    if len(stripped) >= 10:
+                        snippets.append(_truncate_clean(stripped, 150))
+                        break
+            if len(snippets) >= 5:
+                break
+        return snippets
+
+    return snippets
+
+
+def _build_equalized_excerpt(
+    canonical_files: list[_ScannedFile],
+    supporting_files: list[_ScannedFile],
+    *,
+    max_chars: int,
+    lineage_hint: LineageHint = "active_note",
+) -> str:
+    """Build a strictly bounded (`<= max_chars`) high-signal excerpt for one corpus family."""
+    ordered_targets: list[_ScannedFile] = []
+    seen_paths: set[str] = set()
+    canon_cap = _canonical_file_cap(lineage_hint)
+
+    for sf in canonical_files[:canon_cap]:
+        if sf.rel_posix not in seen_paths and (sf.is_prose or sf.is_script):
+            seen_paths.add(sf.rel_posix)
+            ordered_targets.append(sf)
+
+    # Always pull up to 3 audit/validation supporting files so verdicts surface clearly
+    audit_added = 0
+    for sf in supporting_files:
+        if sf.series.is_audit and sf.rel_posix not in seen_paths and (sf.is_prose or sf.is_script):
+            seen_paths.add(sf.rel_posix)
+            ordered_targets.append(sf)
+            audit_added += 1
+            if audit_added >= 3:
+                break
+
+    if not ordered_targets:
+        for sf in supporting_files[:2]:
+            if sf.rel_posix not in seen_paths and (sf.is_prose or sf.is_script):
+                seen_paths.add(sf.rel_posix)
+                ordered_targets.append(sf)
+
+    per_file_snippets: list[list[str]] = [
+        _extract_file_signals(sf.abs_path, sf.ext) for sf in ordered_targets
+    ]
+    snippets: list[str] = []
+    seen_norm: set[str] = set()
+    max_depth = max((len(s) for s in per_file_snippets), default=0)
+    for depth in range(max_depth):
+        for file_snips in per_file_snippets:
+            if depth >= len(file_snips):
+                continue
+            snip = file_snips[depth]
+            norm = snip.lower()
+            if norm not in seen_norm:
+                seen_norm.add(norm)
+                snippets.append(snip)
+
+    if not snippets:
+        names = [Path(sf.rel_posix).name for sf in (*canonical_files, *supporting_files)[:6]]
+        return _truncate_clean("Files: " + ", ".join(names), max_chars) if names else ""
+
+    joined = " | ".join(snippets)
+    return _truncate_clean(joined, max_chars)
+
+
+def _select_canonical_and_superseded(
+    files: list[_ScannedFile],
+    lineage_hint: LineageHint,
+) -> tuple[list[_ScannedFile], list[_ScannedFile], list[_ScannedFile]]:
+    """Partition a family's files into `(canonical, supporting, superseded)`."""
+    cap = _canonical_file_cap(lineage_hint)
+
+    if lineage_hint == "figure_bundle":
+        ordered = sorted(files, key=lambda f: f.rel_posix)
+        return ordered[:cap], ordered[cap:], []
+
+    if lineage_hint == "verification_script":
+        scripts = sorted((f for f in files if f.is_script), key=lambda f: f.rel_posix)
+        others = sorted((f for f in files if not f.is_script), key=lambda f: f.rel_posix)
+        # Collapse versioned scripts by series slug
+        by_series: dict[str, list[_ScannedFile]] = defaultdict(list)
+        for sf in scripts:
+            by_series[sf.series.base_slug].append(sf)
+        canon: list[_ScannedFile] = []
+        script_superseded: list[_ScannedFile] = []
+        for group in by_series.values():
+            has_version = any(f.series.version is not None for f in group)
+            if len(group) > 1 and has_version:
+                ranked = sorted(
+                    group,
+                    key=lambda f: (f.series.version or (0,), f.rel_posix),
+                    reverse=True,
+                )
+                canon.append(ranked[0])
+                script_superseded.extend(ranked[1:])
+            else:
+                canon.extend(group)
+        sorted_canon = sorted(canon, key=lambda f: f.rel_posix)
+        return (
+            sorted_canon[:cap],
+            sorted([*others, *sorted_canon[cap:]], key=lambda f: f.rel_posix),
+            sorted(script_superseded, key=lambda f: f.rel_posix),
+        )
+
+    prose_main: list[_ScannedFile] = []
+    prose_audit: list[_ScannedFile] = []
+    supporting: list[_ScannedFile] = []
+
+    for sf in files:
+        if sf.is_figure or sf.is_compiled_pdf or sf.is_script or sf.series.is_supplementary:
+            supporting.append(sf)
+        elif sf.is_prose:
+            if sf.series.is_audit:
+                prose_audit.append(sf)
+            else:
+                prose_main.append(sf)
+        else:
+            supporting.append(sf)
+
+    # If a family only has audit prose notes (no non-audit prose), promote audit notes to primary
+    if not prose_main and prose_audit:
+        prose_main = prose_audit
+        prose_audit = []
+
+    canonical: list[_ScannedFile] = []
+    superseded: list[_ScannedFile] = []
+
+    # Group primary prose notes by normalized base_slug so distinct notes in one folder coexist
+    # while versioned drafts of the same series collapse cleanly.
+    by_slug: dict[str, list[_ScannedFile]] = defaultdict(list)
+    for sf in prose_main:
+        by_slug[sf.series.base_slug].append(sf)
+
+    for group in by_slug.values():
+        has_version = any(f.series.version is not None for f in group)
+        if len(group) == 1 or not has_version:
+            canonical.extend(group)
+            continue
+
+        # Rank newest version first; tie-break `.tex` ahead of `.md`/`.txt`, then path.
+        def _rank_key(sf: _ScannedFile) -> tuple[tuple[int, ...], int, int, str]:
+            ver = sf.series.version or (0,)
+            ext_rank = 2 if sf.ext == ".tex" else (1 if sf.ext == ".md" else 0)
+            non_plan_rank = 0 if sf.series.is_plan_or_skeleton else 1
+            return (ver, ext_rank, non_plan_rank, sf.rel_posix)
+
+        ranked = sorted(group, key=_rank_key, reverse=True)
+        top = ranked[0]
+        kept: list[_ScannedFile] = [top]
+
+        # If highest-versioned file is a `.md` plan/skeleton while an earlier `.tex` note exists,
+        # keep the highest-versioned `.tex` alongside the plan so the main LaTeX draft stays visible.
+        if top.ext != ".tex":
+            tex_candidates = [f for f in ranked[1:] if f.ext == ".tex"]
+            if tex_candidates:
+                kept.append(tex_candidates[0])
+
+        kept_paths = {f.rel_posix for f in kept}
+        canonical.extend(kept)
+        superseded.extend(f for f in ranked if f.rel_posix not in kept_paths)
+
+    # Collapse versioned audit notes in `prose_audit` so latest goes to supporting, older to superseded
+    if prose_audit:
+        audit_by_slug: dict[str, list[_ScannedFile]] = defaultdict(list)
+        for sf in prose_audit:
+            audit_by_slug[sf.series.base_slug].append(sf)
+        for group in audit_by_slug.values():
+            if len(group) > 1 and any(f.series.version is not None for f in group):
+                ranked = sorted(
+                    group,
+                    key=lambda f: (f.series.version or (0,), f.rel_posix),
+                    reverse=True,
+                )
+                supporting.append(ranked[0])
+                superseded.extend(ranked[1:])
+            else:
+                supporting.extend(group)
+
+    # If there were no prose notes at all (e.g., folder with only scripts/supp), promote top supporting
+    if not canonical and supporting:
+        supporting.sort(key=lambda f: f.rel_posix)
+        canonical = supporting[:2]
+        supporting = supporting[2:]
+
+    sorted_canonical = sorted(
+        canonical,
+        key=lambda f: (
+            f.rel_posix.count("/"),
+            1 if f.series.is_plan_or_skeleton else 0,
+            1 if f.series.version is not None else 0,
+            f.rel_posix,
+        ),
+    )
+    if len(sorted_canonical) > cap:
+        supporting.extend(sorted_canonical[cap:])
+        sorted_canonical = sorted_canonical[:cap]
+
+    return (
+        sorted_canonical,
+        sorted(supporting, key=lambda f: f.rel_posix),
+        sorted(superseded, key=lambda f: f.rel_posix),
+    )
+
+
+# ---------------------------------------------------------------------------
+# 1. Token-Equalized Corpus Cartographer
+# ---------------------------------------------------------------------------
+
+
+def scan_research_corpus(
+    workspace_root: Path | str,
+    *,
+    max_families: int = 40,
+    excerpt_chars_per_family: int = 600,
+) -> CorpusInventory:
+    """Scan a research workspace into version-collapsed, token-equalized workstream families."""
+    if max_families < 1:
+        raise ValueError(f"max_families must be >= 1, got {max_families}")
+    if excerpt_chars_per_family < 40:
+        raise ValueError(
+            f"excerpt_chars_per_family must be >= 40, got {excerpt_chars_per_family}"
+        )
+
+    root = Path(workspace_root).expanduser().resolve()
+    if not root.exists():
+        raise FileNotFoundError(f"Workspace directory does not exist: {root}")
+
+    skipped_dirs_seen: set[str] = set()
+    raw_paths: list[tuple[Path, str, int]] = []
+    tex_stems_by_dir: dict[str, set[str]] = defaultdict(set)
+
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        curr_dir = Path(dirpath)
+        rel_dir = curr_dir.relative_to(root)
+        rel_dir_parts = rel_dir.parts
+
+        kept_dirs: list[str] = []
+        for d in sorted(dirnames):
+            # Skip hidden/build/harness-state directories and `knowledge/claims`, `knowledge/lenses`
+            if d in _SKIP_DIRS or d.startswith("."):
+                skipped_dirs_seen.add(d)
+                continue
+            if rel_dir_parts == ("knowledge",) and d in {"claims", "lenses"}:
+                skipped_dirs_seen.add(f"knowledge/{d}")
+                continue
+            kept_dirs.append(d)
+        dirnames[:] = kept_dirs
+
+        for fname in sorted(filenames):
+            if fname.startswith("."):
+                continue
+            if rel_dir_parts == ("knowledge",) and fname in {"BACKTRACKS.md", "events.jsonl"}:
+                continue
+            ext = Path(fname).suffix.lower()
+            if ext not in _SCANNED_SUFFIXES:
+                continue
+            full_path = curr_dir / fname
+            if full_path.is_symlink():
+                continue
+            try:
+                size_bytes = full_path.stat().st_size
+            except OSError:
+                continue
+            rel_posix = full_path.relative_to(root).as_posix()
+            raw_paths.append((full_path, rel_posix, size_bytes))
+            if ext == ".tex":
+                dir_key = rel_dir.as_posix() if rel_dir_parts else ""
+                tex_stems_by_dir[dir_key].add(Path(fname).stem.lower())
+
+    # Build `_ScannedFile` records
+    scanned_files: list[_ScannedFile] = []
+    for full_path, rel_posix, size_bytes in raw_paths:
+        rel_obj = Path(rel_posix)
+        parts = rel_obj.parts
+        ext = rel_obj.suffix.lower()
+        dir_key = rel_obj.parent.as_posix() if len(parts) > 1 else ""
+        is_compiled_pdf = (
+            ext == ".pdf" and rel_obj.stem.lower() in tex_stems_by_dir.get(dir_key, set())
+        )
+        is_figure = ext in _FIGURE_SUFFIXES and not is_compiled_pdf
+        is_script = ext in _SCRIPT_SUFFIXES
+        is_prose = ext in _PROSE_SUFFIXES
+        series = _normalize_series_name(rel_obj.stem)
+        scanned_files.append(
+            _ScannedFile(
+                rel_posix=rel_posix,
+                abs_path=full_path,
+                parts=parts,
+                ext=ext,
+                size_bytes=size_bytes,
+                series=series,
+                is_compiled_pdf=is_compiled_pdf,
+                is_figure=is_figure,
+                is_script=is_script,
+                is_prose=is_prose,
+            )
+        )
+
+    # Group files into workstream family buckets
+    buckets: dict[str, _FamilyBucket] = {}
+
+    def _add_to_bucket(
+        fid: str,
+        *,
+        label: str,
+        lineage: LineageHint,
+        directory: str,
+        sf: _ScannedFile,
+    ) -> None:
+        bucket = buckets.get(fid)
+        if bucket is None:
+            bucket = _FamilyBucket(
+                family_id=fid,
+                label=label,
+                lineage_hint=lineage,
+                directory=directory,
+            )
+            buckets[fid] = bucket
+        bucket.files.append(sf)
+
+    loose_root_figures: list[_ScannedFile] = []
+
+    for sf in scanned_files:
+        parts = sf.parts
+        if len(parts) == 1:
+            if sf.is_script:
+                role = _classify_script_role(Path(sf.rel_posix).stem)
+                _add_to_bucket(
+                    f"scripts/{role}",
+                    label=f"Scripts ({role})",
+                    lineage="verification_script",
+                    directory="",
+                    sf=sf,
+                )
+            elif sf.is_figure:
+                loose_root_figures.append(sf)
+            else:
+                fid = sf.series.base_slug
+                lineage: LineageHint = "active_note"
+                if sf.series.is_obsolete_name:
+                    lineage = "obsolete_draft"
+                elif sf.series.is_superseded_name:
+                    lineage = "superseded_draft"
+                _add_to_bucket(
+                    fid,
+                    label=sf.series.display_label,
+                    lineage=lineage,
+                    directory="",
+                    sf=sf,
+                )
+            continue
+
+        top_raw = parts[0]
+        top_low = top_raw.lower()
+
+        routed = False
+        for dir_set, prefix, title_prefix, dir_lineage in _LINEAGE_DIR_RULES:
+            if top_low not in dir_set:
+                continue
+            if len(parts) >= 3:
+                sub_meta = _normalize_series_name(parts[1])
+                _add_to_bucket(
+                    f"{prefix}/{sub_meta.base_slug}",
+                    label=f"{title_prefix}: {sub_meta.display_label}",
+                    lineage=dir_lineage,
+                    directory=f"{top_raw}/{parts[1]}",
+                    sf=sf,
+                )
+            else:
+                _add_to_bucket(
+                    f"{prefix}/{sf.series.base_slug}",
+                    label=f"{title_prefix}: {sf.series.display_label}",
+                    lineage=dir_lineage,
+                    directory=top_raw,
+                    sf=sf,
+                )
+            routed = True
+            break
+        if routed:
+            continue
+
+        for dir_set, prefix, title_prefix in _SCRIPT_DIR_RULES:
+            if top_low not in dir_set:
+                continue
+            if len(parts) >= 3:
+                sub_meta = _normalize_series_name(parts[1])
+                fid = f"{prefix}/{sub_meta.base_slug}"
+                label = f"{title_prefix}: {sub_meta.display_label}"
+                directory = f"{top_raw}/{parts[1]}"
+            else:
+                role = _classify_script_role(Path(sf.rel_posix).stem)
+                fid = f"{prefix}/{role}"
+                label = f"{title_prefix} ({role})"
+                directory = top_raw
+            _add_to_bucket(
+                fid,
+                label=label,
+                lineage="verification_script",
+                directory=directory,
+                sf=sf,
+            )
+            routed = True
+            break
+        if routed:
+            continue
+
+        if top_low in _FIGURE_DIRS:
+            if len(parts) >= 3:
+                sub_meta = _normalize_series_name(parts[1])
+                fid = f"figures/{sub_meta.base_slug}"
+                label = f"Figures: {sub_meta.display_label}"
+                directory = f"{top_raw}/{parts[1]}"
+            else:
+                fid = f"figures/{_slugify(top_raw)}"
+                label = f"Figures: {_human_label(top_raw)}"
+                directory = top_raw
+            _add_to_bucket(
+                fid,
+                label=label,
+                lineage="figure_bundle",
+                directory=directory,
+                sf=sf,
+            )
+            continue
+
+        if top_low in _NOTE_CONTAINER_DIRS:
+            if len(parts) >= 3:
+                sub_meta = _normalize_series_name(parts[1])
+                fid = f"{_slugify(top_raw)}/{sub_meta.base_slug}"
+                dir_str = f"{top_raw}/{parts[1]}"
+                label = sub_meta.display_label
+                is_container_supp = sub_meta.is_supplementary
+            else:
+                fid = f"{_slugify(top_raw)}/{sf.series.base_slug}"
+                dir_str = top_raw
+                label = sf.series.display_label
+                is_container_supp = sf.series.is_supplementary
+            if is_container_supp:
+                sf = _mark_supplementary(sf)
+            _add_to_bucket(
+                fid,
+                label=label,
+                lineage="active_note",
+                directory=dir_str,
+                sf=sf,
+            )
+            continue
+
+        # General top-level directory (including `Supplementary materials: foo v3/`!)
+        dir_meta = _normalize_series_name(top_raw)
+        fid = dir_meta.base_slug
+        lineage = "active_note"
+        if dir_meta.is_obsolete_name:
+            lineage = "obsolete_draft"
+        elif dir_meta.is_superseded_name:
+            lineage = "superseded_draft"
+
+        if dir_meta.is_supplementary:
+            sf = _mark_supplementary(sf, extra_audit=dir_meta.is_audit)
+
+        _add_to_bucket(
+            fid,
+            label=dir_meta.display_label,
+            lineage=lineage,
+            directory="" if dir_meta.is_supplementary and fid in buckets else top_raw,
+            sf=sf,
+        )
+
+    # Attach loose root figures to matching note family if stem shares prefix, else `figures/root`
+    for fig in loose_root_figures:
+        matched_fid: str | None = None
+        if fig.series.base_slug in buckets:
+            matched_fid = fig.series.base_slug
+        else:
+            for fid in sorted(buckets.keys()):
+                if "/" not in fid and (
+                    fig.series.base_slug.startswith(fid + "-")
+                    or fig.series.base_slug == fid
+                ):
+                    matched_fid = fid
+                    break
+        if matched_fid is not None:
+            buckets[matched_fid].files.append(fig)
+        else:
+            _add_to_bucket(
+                "figures/root",
+                label="Root Figures",
+                lineage="figure_bundle",
+                directory="",
+                sf=fig,
+            )
+
+    # Refine lineage_hint for buckets containing exclusively scripts or exclusively figures
+    for bucket in buckets.values():
+        has_prose = any(f.is_prose for f in bucket.files)
+        has_script = any(f.is_script for f in bucket.files)
+        has_fig = any(f.is_figure for f in bucket.files)
+        if not has_prose and not has_script and has_fig:
+            bucket.lineage_hint = "figure_bundle"
+        elif not has_prose and has_script and bucket.lineage_hint == "active_note":
+            bucket.lineage_hint = "verification_script"
+
+    # Merge standalone `supp-*` buckets into the unique parent family that `\input`s or links them
+    supp_only_fids = [
+        fid
+        for fid, b in buckets.items()
+        if b.files and all(f.series.is_supplementary for f in b.files)
+    ]
+    if supp_only_fids:
+        supp_file_to_fid: dict[str, str] = {}
+        for sfid in supp_only_fids:
+            for sf in buckets[sfid].files:
+                supp_file_to_fid[sf.rel_posix.lower()] = sfid
+                supp_file_to_fid[Path(sf.rel_posix).name.lower()] = sfid
+                supp_file_to_fid[Path(sf.rel_posix).stem.lower()] = sfid
+
+        supp_referrers: dict[str, set[str]] = defaultdict(set)
+        for fid, bucket in buckets.items():
+            if fid in supp_only_fids:
+                continue
+            for sf in bucket.files:
+                if not sf.is_prose:
+                    continue
+                txt = _read_bounded_text(sf.abs_path, _MAX_SCAN_BYTES)
+                if not txt:
+                    continue
+                for inc in (*_TEX_INPUT_RE.findall(txt), *_MD_LINK_RE.findall(txt)):
+                    inc_norm = inc.strip().replace("\\", "/").lstrip("./").lower()
+                    for cand in (inc_norm, Path(inc_norm).name, Path(inc_norm).stem):
+                        owner_sfid = supp_file_to_fid.get(cand)
+                        if owner_sfid is not None:
+                            supp_referrers[owner_sfid].add(fid)
+
+        for sfid in supp_only_fids:
+            refs = supp_referrers.get(sfid, set())
+            if len(refs) == 1:
+                parent_fid = next(iter(refs))
+                buckets[parent_fid].files.extend(buckets[sfid].files)
+                del buckets[sfid]
+
+    # Cross-family reference graph (labels, filenames, \input, markdown links, distinctive stems)
+    label_owners: dict[str, set[str]] = defaultdict(set)
+    file_owners: dict[str, set[str]] = defaultdict(set)
+    stem_owners: dict[str, set[str]] = defaultdict(set)
+    family_texts: dict[str, str] = {}
+
+    for fid, bucket in buckets.items():
+        canon_tmp, supp_tmp, _ = _select_canonical_and_superseded(bucket.files, bucket.lineage_hint)
+        text_chunks: list[str] = []
+
+        # Register filenames and candidate distinctive stems owned by this family
+        for sf in bucket.files:
+            rel_low = sf.rel_posix.lower()
+            name_low = Path(sf.rel_posix).name.lower()
+            file_owners[rel_low].add(fid)
+            file_owners[name_low].add(fid)
+            raw_stem = Path(sf.rel_posix).stem.lower()
+            for cand_stem in (raw_stem, sf.series.base_slug):
+                if (
+                    cand_stem
+                    and cand_stem not in _GENERIC_STEMS
+                    and (len(cand_stem) >= 5 or (len(cand_stem) >= 4 and ("_" in cand_stem or "-" in cand_stem)))
+                ):
+                    stem_owners[cand_stem].add(fid)
+
+        fid_tail = fid.split("/")[-1]
+        if fid_tail and fid_tail not in _GENERIC_STEMS and len(fid_tail) >= 5:
+            stem_owners[fid_tail].add(fid)
+
+        # Scan canonical + supporting text/script files (cap per family so 500+ files stay < 1 s)
+        scan_files = [f for f in (*canon_tmp, *supp_tmp) if f.is_prose or f.is_script][:16]
+        for sf in scan_files:
+            txt = _read_bounded_text(sf.abs_path, _MAX_SCAN_BYTES)
+            if not txt:
+                continue
+            text_chunks.append(txt)
+            if sf.ext == ".tex":
+                for lbl in _TEX_LABEL_RE.findall(txt):
+                    label_owners[lbl].add(fid)
+
+        family_texts[fid] = "\n".join(text_chunks)
+
+    # Keep only unique distinctive stems to avoid ambiguous false positives
+    unique_stems: dict[str, str] = {
+        stem: next(iter(owners))
+        for stem, owners in stem_owners.items()
+        if len(owners) == 1
+    }
+    stem_pattern: re.Pattern[str] | None = None
+    if unique_stems:
+        # Match hyphen/underscore interchangeable stems cleanly
+        sorted_stems = sorted(unique_stems.keys(), key=len, reverse=True)
+        escaped = [re.escape(s).replace(r"\-", r"[-_\s]").replace(r"\_", r"[-_\s]") for s in sorted_stems]
+        # Map normalized lookup key -> owner
+        norm_stem_to_owner = {re.sub(r"[-_\s]+", "-", s): owner for s, owner in unique_stems.items()}
+        stem_pattern = re.compile(
+            r"(?<![A-Za-z0-9])(?:" + "|".join(escaped) + r")(?![A-Za-z0-9])",
+            re.IGNORECASE,
+        )
+    else:
+        norm_stem_to_owner = {}
+
+    referenced_by: dict[str, set[str]] = defaultdict(set)
+    for src_fid, text in family_texts.items():
+        if not text:
+            continue
+        targets: set[str] = set()
+
+        for ref_key in _TEX_REF_RE.findall(text):
+            targets.update(label_owners.get(ref_key, ()))
+
+        for inc in _TEX_INPUT_RE.findall(text):
+            inc_norm = inc.strip().replace("\\", "/").lstrip("./").lower()
+            inc_name = Path(inc_norm).name
+            targets.update(file_owners.get(inc_norm, ()))
+            targets.update(file_owners.get(inc_name, ()))
+            if "." not in inc_name:
+                targets.update(file_owners.get(f"{inc_norm}.tex", ()))
+                targets.update(file_owners.get(f"{inc_name}.tex", ()))
+
+        for link in _MD_LINK_RE.findall(text):
+            lk_norm = link.strip().replace("\\", "/").lstrip("./").lower()
+            targets.update(file_owners.get(lk_norm, ()))
+            targets.update(file_owners.get(Path(lk_norm).name, ()))
+
+        for fmention in _FILE_MENTION_RE.findall(text):
+            fm_norm = fmention.strip().replace("\\", "/").lstrip("./").lower()
+            targets.update(file_owners.get(fm_norm, ()))
+            targets.update(file_owners.get(Path(fm_norm).name, ()))
+
+        for imp in _PY_IMPORT_RE.findall(text):
+            mod_leaf = imp.split(".")[-1].lower()
+            targets.update(file_owners.get(f"{mod_leaf}.py", ()))
+
+        if stem_pattern is not None:
+            for match in stem_pattern.findall(text):
+                norm_m = re.sub(r"[-_\s]+", "-", match.lower())
+                owner = norm_stem_to_owner.get(norm_m)
+                if owner is not None:
+                    targets.add(owner)
+
+        targets.discard(src_fid)
+        for tgt_fid in targets:
+            referenced_by[tgt_fid].add(src_fid)
+
+    # Assemble final `CorpusFamily` entries
+    all_families: list[CorpusFamily] = []
+    for fid, bucket in buckets.items():
+        canon_files, supp_files, sup_files = _select_canonical_and_superseded(
+            bucket.files, bucket.lineage_hint
+        )
+        total_bytes = sum(f.size_bytes for f in bucket.files)
+        total_kb = round(total_bytes / 1024.0, 2)
+        figure_count = sum(1 for f in bucket.files if f.is_figure)
+        script_count = sum(1 for f in bucket.files if f.is_script)
+        has_audit = any(
+            f.series.is_audit or bool(_AUDIT_TOKEN_RE.search(f.rel_posix))
+            for f in bucket.files
+        )
+        ref_by = sorted(referenced_by.get(fid, ()))
+        in_degree = len(ref_by)
+        centrality = round(
+            (
+                1.0
+                + in_degree
+                + (1.5 if has_audit else 0.0)
+                + min(2.0, 0.5 * script_count)
+            )
+            / max(1.0, math.log2(max(2.0, total_kb))),
+            3,
+        )
+        excerpt = _build_equalized_excerpt(
+            canon_files,
+            supp_files,
+            max_chars=excerpt_chars_per_family,
+            lineage_hint=bucket.lineage_hint,
+        )
+        all_families.append(
+            CorpusFamily(
+                family_id=fid,
+                label=bucket.label,
+                lineage_hint=bucket.lineage_hint,
+                directory=bucket.directory,
+                canonical_files=[f.rel_posix for f in canon_files],
+                supporting_files=[f.rel_posix for f in supp_files],
+                superseded_files=[f.rel_posix for f in sup_files],
+                superseded_version_count=len(sup_files),
+                total_files=len(bucket.files),
+                total_kb=total_kb,
+                figure_count=figure_count,
+                script_count=script_count,
+                has_audit_or_validation=has_audit,
+                cross_family_in_degree=in_degree,
+                referenced_by_families=ref_by,
+                size_normalized_centrality=centrality,
+                excerpt=excerpt,
+            )
+        )
+
+    all_families.sort(
+        key=lambda f: (
+            _LINEAGE_TIER.get(f.lineage_hint, 99),
+            -f.size_normalized_centrality,
+            f.family_id,
+        )
+    )
+
+    lineage_counts: dict[str, int] = {}
+    for fam in all_families:
+        lineage_counts[fam.lineage_hint] = lineage_counts.get(fam.lineage_hint, 0) + 1
+
+    shown = all_families[:max_families]
+    truncated = max(0, len(all_families) - len(shown))
+
+    return CorpusInventory(
+        workspace_root=str(root),
+        total_scanned_files=len(scanned_files),
+        total_families=len(all_families),
+        truncated_families=truncated,
+        skipped_dirs=sorted(skipped_dirs_seen),
+        lineage_counts=lineage_counts,
+        families=shown,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 2. Big-Picture Priority, Epistemic Tension & Structural Audit
+# ---------------------------------------------------------------------------
+
+
+def _find_cycle_nodes(
+    node_ids: set[str],
+    edges: list[KnowledgeEdge],
+) -> list[str]:
+    """Return sorted IDs participating in any directed dependency cycle (Tarjan SCC)."""
+    adj: dict[str, list[str]] = {nid: [] for nid in node_ids}
+    self_loops: set[str] = set()
+    for edge in edges:
+        if edge.kind not in _DEPENDENCY_CYCLE_EDGE_KINDS:
+            continue
+        if edge.source in node_ids and edge.target in node_ids:
+            if edge.source == edge.target:
+                self_loops.add(edge.source)
+            else:
+                adj[edge.source].append(edge.target)
+
+    index = 0
+    indices: dict[str, int] = {}
+    lowlink: dict[str, int] = {}
+    stack: list[str] = []
+    on_stack: set[str] = set()
+    cycle_members: set[str] = set(self_loops)
+
+    def _strongconnect(v: str) -> None:
+        nonlocal index
+        indices[v] = index
+        lowlink[v] = index
+        index += 1
+        stack.append(v)
+        on_stack.add(v)
+
+        for w in adj.get(v, ()):
+            if w not in indices:
+                _strongconnect(w)
+                lowlink[v] = min(lowlink[v], lowlink[w])
+            elif w in on_stack:
+                lowlink[v] = min(lowlink[v], indices[w])
+
+        if lowlink[v] == indices[v]:
+            scc: list[str] = []
+            while True:
+                w = stack.pop()
+                on_stack.remove(w)
+                scc.append(w)
+                if w == v:
+                    break
+            if len(scc) >= 2:
+                cycle_members.update(scc)
+
+    for nid in sorted(node_ids):
+        if nid not in indices:
+            _strongconnect(nid)
+
+    return sorted(cycle_members)
+
+
+def _check_core_spine_connectivity(
+    core_spine_ids: list[str],
+    nodes_by_id: dict[str, ClaimNode],
+    edges: list[KnowledgeEdge],
+) -> tuple[bool, list[str]]:
+    """Check undirected connectivity among `core` claims within <= 2 hops via core/supporting nodes."""
+    if not core_spine_ids:
+        return False, []
+    if len(core_spine_ids) == 1:
+        return True, []
+
+    core_set = set(core_spine_ids)
+    bridge_allowed = {
+        cid
+        for cid, node in nodes_by_id.items()
+        if node.priority in {ClaimPriority.CORE, ClaimPriority.SUPPORTING}
+    }
+
+    undirected: dict[str, set[str]] = defaultdict(set)
+    for edge in edges:
+        if edge.source in nodes_by_id and edge.target in nodes_by_id:
+            undirected[edge.source].add(edge.target)
+            undirected[edge.target].add(edge.source)
+
+    # Build proximity graph between core nodes: edge (u, v) iff dist <= 2 through core/supporting
+    core_adj: dict[str, set[str]] = {cid: set() for cid in core_spine_ids}
+    for u in core_spine_ids:
+        for nbr1 in undirected.get(u, ()):
+            if nbr1 in core_set and nbr1 != u:
+                core_adj[u].add(nbr1)
+                core_adj[nbr1].add(u)
+            if nbr1 in bridge_allowed:
+                for nbr2 in undirected.get(nbr1, ()):
+                    if nbr2 in core_set and nbr2 != u:
+                        core_adj[u].add(nbr2)
+                        core_adj[nbr2].add(u)
+
+    spine_rank = {cid: idx for idx, cid in enumerate(core_spine_ids)}
+    visited: set[str] = set()
+    components: list[list[str]] = []
+    for cid in core_spine_ids:
+        if cid in visited:
+            continue
+        comp: list[str] = []
+        q: deque[str] = deque([cid])
+        visited.add(cid)
+        while q:
+            curr = q.popleft()
+            comp.append(curr)
+            for nxt in sorted(core_adj.get(curr, ())):
+                if nxt not in visited:
+                    visited.add(nxt)
+                    q.append(nxt)
+        comp.sort(key=lambda c: spine_rank[c])
+        components.append(comp)
+
+    if len(components) == 1:
+        return True, []
+
+    # Largest component (tie-break by earliest spine rank) forms the main spine
+    components.sort(key=lambda comp: (-len(comp), spine_rank[comp[0]]))
+    main_comp = set(components[0])
+    disconnected = [cid for cid in core_spine_ids if cid not in main_comp]
+    return False, disconnected
+
+
+def _resolve_existing_workspace_file(root: Path, raw_path: str) -> str | None:
+    cleaned = raw_path.strip()
+    if not cleaned:
+        return None
+    candidate = Path(cleaned)
+    if not candidate.is_absolute() and ".." in candidate.parts:
+        return None
+    try:
+        resolved = (
+            candidate.resolve()
+            if candidate.is_absolute()
+            else (root / candidate).resolve()
+        )
+    except OSError:
+        return None
+    if not resolved.is_relative_to(root) or not resolved.exists():
+        return None
+    return resolved.relative_to(root).as_posix()
+
+
+def _is_claim_grounded(root: Path, node: ClaimNode) -> bool:
+    if not node.artifacts:
+        return False
+    has_any_valid_anchor = False
+    for art in node.artifacts:
+        if art.file is not None:
+            checked = _resolve_existing_workspace_file(root, art.file)
+            if checked is None:
+                return False
+            has_any_valid_anchor = True
+        elif any(
+            getattr(art, fld) is not None
+            for fld in ("run_id", "zotero_key", "arxiv_id", "sha256")
+        ):
+            has_any_valid_anchor = True
+    return has_any_valid_anchor
+
+
+def _check_core_subgraph_connectivity(
+    core_spine_ids: list[str],
+    edges: list[KnowledgeEdge],
+) -> tuple[bool, list[str]]:
+    """Check undirected connectivity of the `core`-only subgraph using direct core-to-core edges."""
+    if not core_spine_ids:
+        return False, []
+    if len(core_spine_ids) == 1:
+        return True, []
+
+    core_set = set(core_spine_ids)
+    core_adj: dict[str, set[str]] = {cid: set() for cid in core_spine_ids}
+    for edge in edges:
+        if (
+            edge.source in core_set
+            and edge.target in core_set
+            and edge.source != edge.target
+        ):
+            core_adj[edge.source].add(edge.target)
+            core_adj[edge.target].add(edge.source)
+
+    spine_rank = {cid: idx for idx, cid in enumerate(core_spine_ids)}
+    visited: set[str] = set()
+    components: list[list[str]] = []
+    for cid in core_spine_ids:
+        if cid in visited:
+            continue
+        comp: list[str] = []
+        q: deque[str] = deque([cid])
+        visited.add(cid)
+        while q:
+            curr = q.popleft()
+            comp.append(curr)
+            for nxt in sorted(core_adj.get(curr, ())):
+                if nxt not in visited:
+                    visited.add(nxt)
+                    q.append(nxt)
+        comp.sort(key=lambda c: spine_rank[c])
+        components.append(comp)
+
+    if len(components) == 1:
+        return True, []
+
+    components.sort(key=lambda comp: (-len(comp), spine_rank[comp[0]]))
+    main_comp = set(components[0])
+    disconnected = [cid for cid in core_spine_ids if cid not in main_comp]
+    return False, disconnected
+
+
+def _is_retired_node(node: ClaimNode) -> bool:
+    return (
+        node.priority == ClaimPriority.ARCHIVED
+        or node.status in _RETIRED_EPISTEMIC_STATUSES
+    )
+
+
+def check_edge_semantics(
+    edges_to_check: Sequence[KnowledgeEdge],
+    nodes_by_id: Mapping[str, ClaimNode],
+    all_edges: Sequence[KnowledgeEdge] | None = None,
+) -> tuple[list[str], list[str], list[str]]:
+    """Inspect edges for reversed/cyclic supersedes, question prerequisites, and caveat supports."""
+    reference_edges = list(edges_to_check) if all_edges is None else list(all_edges)
+
+    reverse_links: dict[tuple[str, str], set[EdgeKind]] = defaultdict(set)
+    supersedes_pairs: set[tuple[str, str]] = set()
+    for edge in reference_edges:
+        if edge.source not in nodes_by_id or edge.target not in nodes_by_id:
+            continue
+        if edge.kind in {EdgeKind.CITES, EdgeKind.DEPENDS_ON}:
+            reverse_links[(edge.source, edge.target)].add(edge.kind)
+        elif edge.kind == EdgeKind.SUPERSEDES:
+            supersedes_pairs.add((edge.source, edge.target))
+
+    reversed_supersedes: set[str] = set()
+    question_prereqs: set[str] = set()
+    caveat_supports: set[str] = set()
+
+    for edge in edges_to_check:
+        if edge.source not in nodes_by_id or edge.target not in nodes_by_id:
+            continue
+        src = nodes_by_id[edge.source]
+        dst = nodes_by_id[edge.target]
+
+        if edge.kind == EdgeKind.SUPERSEDES:
+            if _is_retired_node(src) and not _is_retired_node(dst):
+                reversed_supersedes.add(f"{edge.source} --supersedes--> {edge.target}")
+            for rk in sorted(
+                reverse_links.get((edge.target, edge.source), ()),
+                key=lambda k: k.value,
+            ):
+                reversed_supersedes.add(
+                    f"{edge.source} --supersedes--> {edge.target} <-> "
+                    f"{edge.target} --{rk.value}--> {edge.source}"
+                )
+        elif (
+            edge.kind in {EdgeKind.CITES, EdgeKind.DEPENDS_ON}
+            and (edge.target, edge.source) in supersedes_pairs
+        ):
+            reversed_supersedes.add(
+                f"{edge.target} --supersedes--> {edge.source} <-> "
+                f"{edge.source} --{edge.kind.value}--> {edge.target}"
+            )
+
+        if (
+            edge.kind in _DEPENDENCY_CYCLE_EDGE_KINDS
+            and dst.kind == ClaimKind.QUESTION
+        ):
+            question_prereqs.add(
+                f"{edge.source} --{edge.kind.value}--> {edge.target}"
+            )
+
+        if edge.kind == EdgeKind.SUPPORTS and src.kind in _CAVEAT_KINDS:
+            caveat_supports.add(f"{edge.source} --supports--> {edge.target}")
+
+    return (
+        sorted(reversed_supersedes),
+        sorted(question_prereqs),
+        sorted(caveat_supports),
+    )
+
+
+def find_antiparallel_edge_pairs(
+    edges_to_check: Sequence[KnowledgeEdge],
+    nodes_by_id: Mapping[str, ClaimNode],
+    all_edges: Sequence[KnowledgeEdge] | None = None,
+) -> list[str]:
+    """Detect redundant bidirectional `(A --dep--> B, B --supports--> A)` edge pairs."""
+    reference_edges = list(edges_to_check) if all_edges is None else list(all_edges)
+
+    dep_kinds_by_pair: dict[tuple[str, str], set[EdgeKind]] = defaultdict(set)
+    supports_pairs: set[tuple[str, str]] = set()
+    for edge in reference_edges:
+        if (
+            edge.source not in nodes_by_id
+            or edge.target not in nodes_by_id
+            or edge.source == edge.target
+        ):
+            continue
+        if edge.kind in _DEPENDENCY_CYCLE_EDGE_KINDS:
+            dep_kinds_by_pair[(edge.source, edge.target)].add(edge.kind)
+        elif edge.kind == EdgeKind.SUPPORTS:
+            supports_pairs.add((edge.source, edge.target))
+
+    antiparallel: set[str] = set()
+    for edge in edges_to_check:
+        if (
+            edge.source not in nodes_by_id
+            or edge.target not in nodes_by_id
+            or edge.source == edge.target
+        ):
+            continue
+        if (
+            edge.kind in _DEPENDENCY_CYCLE_EDGE_KINDS
+            and (edge.target, edge.source) in supports_pairs
+        ):
+            antiparallel.add(
+                f"{edge.source} --{edge.kind.value}--> {edge.target} <-> "
+                f"{edge.target} --supports--> {edge.source}"
+            )
+        elif edge.kind == EdgeKind.SUPPORTS:
+            for dk in sorted(
+                dep_kinds_by_pair.get((edge.target, edge.source), ()),
+                key=lambda k: k.value,
+            ):
+                antiparallel.add(
+                    f"{edge.target} --{dk.value}--> {edge.source} <-> "
+                    f"{edge.source} --supports--> {edge.target}"
+                )
+
+    return sorted(antiparallel)
+
+
+def _plain_title_text(title: str) -> str:
+    """Return plain-text title with inline LaTeX markup reduced to approximate visible width."""
+
+    def _strip_math(match: re.Match[str]) -> str:
+        inner = _TEX_WRAPPER_CMD_RE.sub("", match.group(1))
+        inner = _TEX_SYMBOL_CMD_RE.sub("x", inner)
+        return inner.replace("{", "").replace("}", "")
+
+    text = re.sub(r"\$\$(.+?)\$\$", _strip_math, title)
+    text = re.sub(r"\$(.+?)\$", _strip_math, text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _is_stub_or_style_file(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    suffix = path.suffix.lower()
+    stem = path.stem.lower()
+    if suffix in _STYLE_FILE_SUFFIXES or "style" in stem:
+        return True
+    try:
+        return path.stat().st_size < _MIN_NON_STUB_BYTES
+    except OSError:
+        return False
+
+
+def _is_stub_or_boilerplate_claim(root: Path, node: ClaimNode) -> bool:
+    """Return True iff the claim's only grounding is local tiny stub or style/formatting files."""
+    if not node.artifacts:
+        return False
+    if any(art.hdf5_path or art.run_id for art in node.artifacts):
+        return False
+    local_paths: list[Path] = []
+    for art in node.artifacts:
+        if art.file is not None:
+            checked = _resolve_existing_workspace_file(root, art.file)
+            if checked is not None:
+                local_paths.append(root / checked)
+        elif any(getattr(art, fld) is not None for fld in ("zotero_key", "arxiv_id")):
+            return False
+    if not local_paths:
+        return False
+    return all(_is_stub_or_style_file(p) for p in local_paths)
+
+
+def _has_epistemic_tension(node: ClaimNode) -> bool:
+    if node.status in _SEVERE_TENSION_STATUSES:
+        return True
+    return (
+        node.status == EpistemicStatus.PROPOSED
+        and node.kind in _PROPOSED_TENSION_KINDS
+    )
+
+
+def analyze_knowledge_graph(
+    workspace_root: Path | str,
+    *,
+    include_corpus_coverage: bool = True,
+    corpus: CorpusInventory | None = None,
+) -> GraphStructureAudit:
+    """Audit Knowledge Graph priority balance, spine connectivity, epistemic tension, grounding, and coverage."""
+    root = Path(workspace_root).expanduser().resolve()
+    engine = KnowledgeGraphEngine(root)
+    engine.rebuild_index()
+
+    nodes = engine.list_nodes()
+    edges = engine.list_edges()
+    nodes_by_id = {n.id: n for n in nodes}
+    total_claims = len(nodes)
+    total_edges = len(edges)
+
+    priority_counts: dict[str, int] = {p.value: 0 for p in ClaimPriority}
+    status_counts: dict[str, int] = {s.value: 0 for s in EpistemicStatus}
+    cluster_counts_raw: dict[str, int] = defaultdict(int)
+
+    for node in nodes:
+        priority_counts[node.priority.value] = priority_counts.get(node.priority.value, 0) + 1
+        status_counts[node.status.value] = status_counts.get(node.status.value, 0) + 1
+        cluster_counts_raw[node.cluster or "unclustered"] += 1
+
+    cluster_counts = dict(sorted(cluster_counts_raw.items()))
+
+    core_nodes = [n for n in nodes if n.priority == ClaimPriority.CORE]
+    core_nodes.sort(key=lambda n: (n.spine_order if n.spine_order is not None else 9999, n.id))
+    core_spine_ids = [n.id for n in core_nodes]
+    core_count = len(core_spine_ids)
+    core_share = round(core_count / total_claims, 4) if total_claims > 0 else 0.0
+    priority_inflation = total_claims >= 6 and (core_count > 8 or core_share > 0.35)
+    missing_core_spine = core_count == 0
+
+    core_spine_connected, disconnected_core_ids = _check_core_spine_connectivity(
+        core_spine_ids, nodes_by_id, edges
+    )
+    core_subgraph_connected, core_subgraph_disconnected_ids = (
+        _check_core_subgraph_connectivity(core_spine_ids, edges)
+    )
+
+    cycle_nodes = _find_cycle_nodes(set(nodes_by_id.keys()), edges)
+    has_dependency_cycle = bool(cycle_nodes)
+
+    (
+        reversed_supersedes_edges,
+        question_as_prerequisite_edges,
+        caveat_as_supports_edges,
+    ) = check_edge_semantics(edges, nodes_by_id, edges)
+    antiparallel_edge_pairs = find_antiparallel_edge_pairs(edges, nodes_by_id, edges)
+
+    unmarked_refuted_ids = sorted(
+        {
+            edge.target
+            for edge in edges
+            if edge.kind == EdgeKind.REFUTES
+            and edge.source in nodes_by_id
+            and edge.target in nodes_by_id
+            and nodes_by_id[edge.target].status != EpistemicStatus.REFUTED
+        }
+    )
+
+    outgoing_by_src: dict[str, list[KnowledgeEdge]] = defaultdict(list)
+    for edge in edges:
+        if edge.source in nodes_by_id and edge.target in nodes_by_id:
+            outgoing_by_src[edge.source].append(edge)
+
+    priority_inversions: set[str] = set()
+    for node in nodes:
+        if node.priority == ClaimPriority.SUPPORTING:
+            rel_edges = [
+                e
+                for e in outgoing_by_src.get(node.id, ())
+                if e.kind in _PRIORITY_INVERSION_OUT_KINDS
+            ]
+            if rel_edges and all(
+                nodes_by_id[e.target].priority
+                in {ClaimPriority.EXPLORATORY, ClaimPriority.ARCHIVED}
+                for e in rel_edges
+            ):
+                targets_desc = ", ".join(
+                    f"{e.kind.value}:{e.target}({nodes_by_id[e.target].priority.value})"
+                    for e in sorted(rel_edges, key=lambda x: (x.target, x.kind.value))
+                )
+                priority_inversions.add(f"{node.id} (supporting) -> [{targets_desc}]")
+    for edge in edges:
+        if (
+            edge.kind == EdgeKind.SUPPORTS
+            and edge.source in nodes_by_id
+            and edge.target in nodes_by_id
+            and nodes_by_id[edge.source].priority == ClaimPriority.EXPLORATORY
+            and nodes_by_id[edge.target].priority == ClaimPriority.CORE
+        ):
+            priority_inversions.add(
+                f"{edge.source} (exploratory) --supports--> {edge.target} (core)"
+            )
+    priority_inversion_edges = sorted(priority_inversions)
+
+    cluster_hygiene_issues: list[str] = []
+    if total_claims >= 10:
+        if len(cluster_counts) > 8:
+            cluster_hygiene_issues.append(
+                f"Too many clusters ({len(cluster_counts)} > 8); consolidate into 3-7 conceptual themes."
+            )
+        for cname, count in sorted(cluster_counts.items()):
+            if count == 1:
+                cluster_hygiene_issues.append(
+                    f"Singleton cluster '{cname}' (1 claim); merge into a broader theme."
+                )
+            if _RAW_KEBAB_CLUSTER_RE.fullmatch(cname):
+                cluster_hygiene_issues.append(
+                    f"Raw kebab-case cluster slug '{cname}'; rename to concise Title Case."
+                )
+
+    stub_or_boilerplate_ids = sorted(
+        n.id for n in nodes if _is_stub_or_boilerplate_claim(root, n)
+    )
+    long_core_title_ids = sorted(
+        n.id
+        for n in core_nodes
+        if len(_plain_title_text(n.title)) > _MAX_CORE_TITLE_CHARS
+    )
+
+    # Epistemic tension: stale/refuted/quarantined nodes or proposed claim-like nodes inside core cones
+    core_cone_ids: set[str] = set()
+    for cid in core_spine_ids:
+        cone = engine.slice_cone(cid, include_evidence=True)
+        for cn in cone.nodes:
+            core_cone_ids.add(cn.id)
+    epistemic_tension_ids = sorted(
+        cid for cid in core_cone_ids if _has_epistemic_tension(nodes_by_id[cid])
+    )
+
+    misprioritized_archived_ids = sorted(
+        n.id
+        for n in nodes
+        if n.priority == ClaimPriority.CORE and n.status in _MISPRIORITIZED_CORE_STATUSES
+    )
+    archived_stale_ids = sorted(
+        n.id
+        for n in nodes
+        if n.priority == ClaimPriority.ARCHIVED
+        and n.status == EpistemicStatus.STALE
+    )
+    archived_with_lineage = {
+        edge.target
+        for edge in edges
+        if edge.kind in {EdgeKind.SUPERSEDES, EdgeKind.REFUTES}
+        and edge.source in nodes_by_id
+        and edge.target in nodes_by_id
+        and edge.source != edge.target
+    }
+    archived_without_lineage_ids = sorted(
+        n.id
+        for n in nodes
+        if n.priority == ClaimPriority.ARCHIVED
+        and n.id not in archived_with_lineage
+    )
+    missing_rationale_ids = sorted(
+        n.id
+        for n in nodes
+        if n.priority in {ClaimPriority.CORE, ClaimPriority.ARCHIVED}
+        and not n.priority_rationale.strip()
+    )
+    ungrounded_claim_ids = sorted(n.id for n in nodes if not _is_claim_grounded(root, n))
+    grounded_claims = total_claims - len(ungrounded_claim_ids)
+    grounding_rate = round(grounded_claims / max(1, total_claims), 4)
+
+    orphan_claim_ids: list[str] = []
+    if total_claims >= 3:
+        degree: dict[str, int] = {cid: 0 for cid in nodes_by_id}
+        for edge in edges:
+            if edge.source in degree and edge.target in degree:
+                degree[edge.source] += 1
+                degree[edge.target] += 1
+        orphan_claim_ids = sorted(cid for cid, deg in degree.items() if deg == 0)
+
+    # Corpus family coverage
+    family_coverage_rate: float | None = None
+    covered_families: list[str] = []
+    uncovered_families: list[str] = []
+    coverage_rows: list[CorpusFamilyCoverage] = []
+
+    if include_corpus_coverage:
+        inventory = corpus if corpus is not None else scan_research_corpus(root, max_families=500)
+        eligible = [
+            fam
+            for fam in inventory.families
+            if not (fam.lineage_hint == "figure_bundle" and fam.total_files <= 3)
+        ]
+
+        file_to_families: dict[str, set[str]] = defaultdict(set)
+        dir_to_families: dict[str, set[str]] = defaultdict(set)
+        for fam in eligible:
+            for fpath in (*fam.canonical_files, *fam.supporting_files, *fam.superseded_files):
+                file_to_families[fpath].add(fam.family_id)
+            if fam.directory:
+                dir_to_families[fam.directory.rstrip("/")].add(fam.family_id)
+
+        fam_claims: dict[str, set[str]] = {fam.family_id: set() for fam in eligible}
+        for node in nodes:
+            for art in node.artifacts:
+                if not art.file:
+                    continue
+                checked = _resolve_existing_workspace_file(root, art.file)
+                if checked is None:
+                    continue
+                for fid in file_to_families.get(checked, ()):
+                    fam_claims[fid].add(node.id)
+                for dprefix, fids in dir_to_families.items():
+                    if checked == dprefix or checked.startswith(dprefix + "/"):
+                        for fid in fids:
+                            fam_claims[fid].add(node.id)
+
+        for fam in eligible:
+            cids = sorted(fam_claims.get(fam.family_id, ()))
+            is_cov = bool(cids)
+            coverage_rows.append(
+                CorpusFamilyCoverage(
+                    family_id=fam.family_id,
+                    label=fam.label,
+                    lineage_hint=fam.lineage_hint,
+                    claim_ids=cids,
+                    covered=is_cov,
+                )
+            )
+            if is_cov:
+                covered_families.append(fam.family_id)
+            else:
+                uncovered_families.append(fam.family_id)
+
+        family_coverage_rate = (
+            round(len(covered_families) / len(eligible), 4) if eligible else 1.0
+        )
+
+    issues: list[str] = []
+    if missing_core_spine:
+        issues.append(
+            "No core spine claims designated (priority='core'). Select 3-7 foundational claims answering the central question."
+        )
+    if priority_inflation:
+        issues.append(
+            f"Priority inflation: {core_count}/{total_claims} claims ({core_share:.0%}) are marked 'core' "
+            "(target <= 8 and <= 35%). Demote supporting lemmas to 'supporting' and side branches to 'exploratory'."
+        )
+    if core_count >= 2 and not core_spine_connected:
+        issues.append(
+            f"Disconnected core spine: {', '.join(disconnected_core_ids)} not connected to the main core component within 2 hops."
+        )
+    if core_count >= 2 and not core_subgraph_connected:
+        issues.append(
+            f"Disconnected core-only subgraph: {', '.join(core_subgraph_disconnected_ids)} lack direct core-to-core edges to the main core component."
+        )
+    if has_dependency_cycle:
+        issues.append(f"Dependency cycle detected among: {', '.join(cycle_nodes)}.")
+    if reversed_supersedes_edges:
+        issues.append(
+            f"Reversed or cyclic supersedes edges ({len(reversed_supersedes_edges)}): "
+            f"{'; '.join(reversed_supersedes_edges)}. Point supersedes from newer active claim to older retired claim."
+        )
+    if unmarked_refuted_ids:
+        issues.append(
+            f"Nodes targeted by refutes without status='refuted': {', '.join(unmarked_refuted_ids)}."
+        )
+    if question_as_prerequisite_edges:
+        issues.append(
+            f"Question nodes used as logical prerequisites ({len(question_as_prerequisite_edges)}): "
+            f"{'; '.join(question_as_prerequisite_edges)}. Replace with cites or invert to question -> claim."
+        )
+    if caveat_as_supports_edges:
+        issues.append(
+            f"Negative results or questions emitting supports edges ({len(caveat_as_supports_edges)}): "
+            f"{'; '.join(caveat_as_supports_edges)}. Use refutes, assumes, or cites instead."
+        )
+    if priority_inversion_edges:
+        issues.append(
+            f"Priority inversion edges ({len(priority_inversion_edges)}): "
+            f"{'; '.join(priority_inversion_edges)}. Align claim priority with the tier it backs."
+        )
+    if antiparallel_edge_pairs:
+        issues.append(
+            f"Antiparallel dependency/support edge pairs ({len(antiparallel_edge_pairs)}): "
+            f"{'; '.join(antiparallel_edge_pairs)}. Keep one direction (depends_on/derived_from/assumes "
+            "or supports) instead of a redundant bidirectional loop."
+        )
+    if cluster_hygiene_issues:
+        issues.append(
+            f"Cluster hygiene issues ({len(cluster_hygiene_issues)}): {'; '.join(cluster_hygiene_issues)}"
+        )
+    if stub_or_boilerplate_ids:
+        issues.append(
+            f"Stub or style-only claims ({len(stub_or_boilerplate_ids)}): "
+            f"{', '.join(stub_or_boilerplate_ids)}. Fold into a parent claim or attach substantive artifacts."
+        )
+    if long_core_title_ids:
+        issues.append(
+            f"Core claim titles exceeding {_MAX_CORE_TITLE_CHARS} plain-text chars ({len(long_core_title_ids)}): "
+            f"{', '.join(long_core_title_ids)}. Tighten core titles to <= 68 chars (~6-10 words) so cards never truncate."
+        )
+    if epistemic_tension_ids:
+        issues.append(
+            f"Epistemic tension in core support cone ({len(epistemic_tension_ids)} unresolved/flagged claims): "
+            f"{', '.join(epistemic_tension_ids)}."
+        )
+    if misprioritized_archived_ids:
+        issues.append(
+            f"Superseded/refuted/quarantined claims left at 'core' priority: {', '.join(misprioritized_archived_ids)}."
+        )
+    if archived_stale_ids:
+        issues.append(
+            f"Archived claims marked status='stale' ({len(archived_stale_ids)}): "
+            f"{', '.join(archived_stale_ids)}. Set remediated archived claims to status='superseded' or 'refuted' "
+            "(reserve 'stale' for active claims needing re-verification)."
+        )
+    if archived_without_lineage_ids:
+        issues.append(
+            f"Archived claims lacking incoming supersedes/refutes lineage ({len(archived_without_lineage_ids)}): "
+            f"{', '.join(archived_without_lineage_ids)}. Link each archived node via newer --supersedes--> archived "
+            "or falsifying evidence --refutes--> archived."
+        )
+    if missing_rationale_ids:
+        issues.append(
+            f"Core or archived claims missing priority_rationale: {', '.join(missing_rationale_ids)}."
+        )
+    if ungrounded_claim_ids:
+        issues.append(
+            f"Ungrounded claims (no valid ArtifactRef or broken file paths): {', '.join(ungrounded_claim_ids)}."
+        )
+    if orphan_claim_ids:
+        issues.append(f"Orphan claims with zero edges: {', '.join(orphan_claim_ids)}.")
+    if uncovered_families:
+        preview = ", ".join(uncovered_families[:10])
+        suffix = f" (+{len(uncovered_families) - 10} more)" if len(uncovered_families) > 10 else ""
+        issues.append(f"Uncovered corpus families ({len(uncovered_families)}): {preview}{suffix}.")
+
+    return GraphStructureAudit(
+        workspace_root=str(root),
+        total_claims=total_claims,
+        total_edges=total_edges,
+        priority_counts=priority_counts,
+        status_counts=status_counts,
+        cluster_counts=cluster_counts,
+        core_share=core_share,
+        priority_inflation=priority_inflation,
+        missing_core_spine=missing_core_spine,
+        core_spine_ids=core_spine_ids,
+        core_spine_connected=core_spine_connected,
+        disconnected_core_ids=disconnected_core_ids,
+        core_subgraph_connected=core_subgraph_connected,
+        core_subgraph_disconnected_ids=core_subgraph_disconnected_ids,
+        has_dependency_cycle=has_dependency_cycle,
+        cycle_nodes=cycle_nodes,
+        reversed_supersedes_edges=reversed_supersedes_edges,
+        unmarked_refuted_ids=unmarked_refuted_ids,
+        question_as_prerequisite_edges=question_as_prerequisite_edges,
+        caveat_as_supports_edges=caveat_as_supports_edges,
+        priority_inversion_edges=priority_inversion_edges,
+        antiparallel_edge_pairs=antiparallel_edge_pairs,
+        cluster_hygiene_issues=cluster_hygiene_issues,
+        stub_or_boilerplate_ids=stub_or_boilerplate_ids,
+        long_core_title_ids=long_core_title_ids,
+        epistemic_tension_ids=epistemic_tension_ids,
+        misprioritized_archived_ids=misprioritized_archived_ids,
+        archived_stale_ids=archived_stale_ids,
+        archived_without_lineage_ids=archived_without_lineage_ids,
+        missing_rationale_ids=missing_rationale_ids,
+        ungrounded_claim_ids=ungrounded_claim_ids,
+        orphan_claim_ids=orphan_claim_ids,
+        grounding_rate=grounding_rate,
+        family_coverage_rate=family_coverage_rate,
+        covered_families=covered_families,
+        uncovered_families=uncovered_families,
+        corpus_family_coverage=coverage_rows,
+        issues=issues,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 3. Lightweight Narrative Lenses
+# ---------------------------------------------------------------------------
+
+
+def _build_auto_lens(engine: KnowledgeGraphEngine) -> LensSpec:
+    """Derive a zero-config `'auto'` lens from `priority == core` claims + `slice_cone()`."""
+    nodes = engine.list_nodes()
+    core_nodes = [n for n in nodes if n.priority == ClaimPriority.CORE]
+    core_nodes.sort(key=lambda n: (n.spine_order if n.spine_order is not None else 9999, n.id))
+    spine_ids = [n.id for n in core_nodes]
+    spine_set = set(spine_ids)
+
+    cone_ids: set[str] = set()
+    for cid in spine_ids:
+        cone = engine.slice_cone(cid, include_evidence=True)
+        for cn in cone.nodes:
+            cone_ids.add(cn.id)
+
+    nodes_by_id = {n.id: n for n in nodes}
+    appendix_ids = sorted(
+        cid
+        for cid in cone_ids
+        if cid not in spine_set
+        and nodes_by_id[cid].priority == ClaimPriority.SUPPORTING
+    )
+    in_auto = spine_set | set(appendix_ids)
+
+    deferred_map: dict[str, str] = {}
+    for node in nodes:
+        if node.id in in_auto or not node.cluster:
+            continue
+        if node.priority in {ClaimPriority.EXPLORATORY, ClaimPriority.ARCHIVED}:
+            deferred_map.setdefault(
+                node.cluster,
+                f"Contains {node.priority.value} work outside auto core spine",
+            )
+
+    return LensSpec(
+        id="auto",
+        title="Auto Core Spine",
+        spine=spine_ids,
+        appendix=appendix_ids,
+        deferred_clusters=[
+            {"cluster": cluster, "reason": reason}
+            for cluster, reason in sorted(deferred_map.items())
+        ],
+    )
+
+
+def save_lens(workspace_root: Path | str, lens: LensSpec) -> Path:
+    """Persist a `LensSpec` atomically as plain-text YAML at `knowledge/lenses/<id>.yaml`."""
+    safe_id = validate_claim_id(lens.id)
+    root = Path(workspace_root).expanduser().resolve()
+    target = root / "knowledge" / "lenses" / f"{safe_id}.yaml"
+    payload = lens.model_copy(update={"id": safe_id}).model_dump(mode="json")
+    rendered = yaml.safe_dump(
+        payload,
+        sort_keys=False,
+        allow_unicode=True,
+        default_flow_style=False,
+    )
+    _atomic_write_text(target, rendered)
+    return target
+
+
+def load_lenses(
+    workspace_root: Path | str,
+    *,
+    include_auto: bool = True,
+) -> list[LensSpec]:
+    """Load YAML lenses from `knowledge/lenses/*.yaml` plus an automatic zero-config `'auto'` lens."""
+    root = Path(workspace_root).expanduser().resolve()
+    lenses_dir = root / "knowledge" / "lenses"
+    loaded: list[LensSpec] = []
+    seen_ids: set[str] = set()
+
+    if lenses_dir.is_dir():
+        yaml_files = sorted(
+            [*lenses_dir.glob("*.yaml"), *lenses_dir.glob("*.yml")],
+            key=lambda p: p.name,
+        )
+        for path in yaml_files:
+            try:
+                raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+            except (OSError, yaml.YAMLError):
+                continue
+            if not isinstance(raw, Mapping):
+                continue
+            data = dict(raw)
+            data.setdefault("id", path.stem)
+            data.setdefault("title", _human_label(str(data["id"])))
+            with contextlib.suppress(ValueError):
+                validate_claim_id(str(data["id"]))
+                spec = LensSpec.model_validate(data)
+                if spec.id not in seen_ids:
+                    seen_ids.add(spec.id)
+                    loaded.append(spec)
+
+    if include_auto and "auto" not in seen_ids:
+        engine = KnowledgeGraphEngine(root)
+        engine.rebuild_index()
+        loaded.insert(0, _build_auto_lens(engine))
+
+    return loaded
+
+
+def project_lens(engine: KnowledgeGraphEngine, lens: LensSpec) -> LensProjection:
+    """Project all claims into `{core, supporting, audit_blocked, exploratory, archived, out_of_lens}` without mutating disk."""
+    nodes = engine.list_nodes()
+    edges = engine.list_edges()
+    nodes_by_id = {n.id: n for n in nodes}
+
+    spine_ordered: list[str] = []
+    missing_ids: list[str] = []
+    for cid in lens.spine:
+        if cid in nodes_by_id:
+            if cid not in spine_ordered:
+                spine_ordered.append(cid)
+        elif cid not in missing_ids:
+            missing_ids.append(cid)
+
+    appendix_set: set[str] = set()
+    for cid in lens.appendix:
+        if cid in nodes_by_id:
+            appendix_set.add(cid)
+        elif cid not in missing_ids:
+            missing_ids.append(cid)
+
+    spine_set = set(spine_ordered)
+    cone_ids: set[str] = set()
+    for cid in spine_ordered:
+        cone = engine.slice_cone(cid, include_evidence=True)
+        for cn in cone.nodes:
+            cone_ids.add(cn.id)
+
+    # Identify claims targeted by an active `refutes` edge
+    actively_refuted: set[str] = set()
+    for edge in edges:
+        if edge.kind == EdgeKind.REFUTES and edge.target in nodes_by_id:
+            src_node = nodes_by_id.get(edge.source)
+            if src_node is None or src_node.status not in {
+                EpistemicStatus.REFUTED,
+                EpistemicStatus.SUPERSEDED,
+            }:
+                actively_refuted.add(edge.target)
+
+    deferred_clusters = {
+        str(entry.get("cluster", "")).strip()
+        for entry in lens.deferred_clusters
+        if isinstance(entry, Mapping) and str(entry.get("cluster", "")).strip()
+    }
+
+    in_lens_support = cone_ids | appendix_set
+
+    core_out: list[str] = []
+    supporting_out: list[str] = []
+    audit_blocked_out: list[str] = []
+    exploratory_out: list[str] = []
+    archived_out: list[str] = []
+    out_of_lens_out: list[str] = []
+
+    spine_rank = {cid: idx for idx, cid in enumerate(spine_ordered)}
+
+    for cid, node in sorted(nodes_by_id.items()):
+        is_archived = (
+            node.priority == ClaimPriority.ARCHIVED
+            or node.status == EpistemicStatus.SUPERSEDED
+        )
+        is_blocked = (
+            node.status in _BLOCKING_LENS_STATUSES or cid in actively_refuted
+        )
+
+        if cid in spine_set:
+            if is_blocked or is_archived:
+                audit_blocked_out.append(cid)
+            else:
+                core_out.append(cid)
+        elif cid in in_lens_support:
+            if is_blocked:
+                audit_blocked_out.append(cid)
+            elif is_archived:
+                archived_out.append(cid)
+            else:
+                supporting_out.append(cid)
+        elif is_archived:
+            archived_out.append(cid)
+        elif node.priority == ClaimPriority.EXPLORATORY:
+            exploratory_out.append(cid)
+        elif node.cluster and node.cluster in deferred_clusters:
+            out_of_lens_out.append(cid)
+        else:
+            out_of_lens_out.append(cid)
+
+    core_out.sort(key=lambda c: spine_rank[c])
+
+    return LensProjection(
+        lens_id=lens.id,
+        title=lens.title,
+        core=core_out,
+        supporting=sorted(supporting_out),
+        audit_blocked=sorted(audit_blocked_out),
+        exploratory=sorted(exploratory_out),
+        archived=sorted(archived_out),
+        out_of_lens=sorted(out_of_lens_out),
+        missing_ids=sorted(missing_ids),
+    )

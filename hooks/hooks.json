@@ -1,0 +1,15 @@
+{
+  "beforePrompt": {
+    "run": "python3 hooks/preflight_backtracks.py",
+    "timeout": 10
+  },
+  "beforeEdit": {
+    "run": "python3 hooks/run_before_edit.py",
+    "timeout": 15
+  },
+  "afterTurn": {
+    "run": "python3 hooks/check_nan_and_conventions.py",
+    "timeout": 20,
+    "rounds": 2
+  }
+}

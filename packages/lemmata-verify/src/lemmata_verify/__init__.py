@@ -1,0 +1,56 @@
+"""Independent computational physics verification gate, invariants, and literature grounding."""
+
+from lemmata_verify.gate import (
+    PhysicsVerificationGate,
+    check_backtracks_preflight,
+    format_backtrack_warnings,
+    load_receipt,
+    verify_receipt_integrity,
+)
+from lemmata_verify.invariants import (
+    LatexNumberFinding,
+    PitfallFinding,
+    check_branch_overlap,
+    check_convergence_ladder,
+    check_density_matrix,
+    check_hermiticity,
+    check_latex_hardcoded_numbers,
+    check_no_nan_inf,
+    check_scqubits_chi_pitfalls,
+    check_unitarity,
+    match_branches,
+)
+from lemmata_verify.literature import (
+    CitationAuditReport,
+    ZoteroArxivAdapter,
+    audit_citations_in_text,
+    normalize_arxiv_id,
+    normalize_doi,
+)
+
+__version__ = "0.4.0"
+
+__all__ = [
+    "CitationAuditReport",
+    "LatexNumberFinding",
+    "PhysicsVerificationGate",
+    "PitfallFinding",
+    "ZoteroArxivAdapter",
+    "__version__",
+    "audit_citations_in_text",
+    "check_backtracks_preflight",
+    "check_branch_overlap",
+    "check_convergence_ladder",
+    "check_density_matrix",
+    "check_hermiticity",
+    "check_latex_hardcoded_numbers",
+    "check_no_nan_inf",
+    "check_scqubits_chi_pitfalls",
+    "check_unitarity",
+    "format_backtrack_warnings",
+    "load_receipt",
+    "match_branches",
+    "normalize_arxiv_id",
+    "normalize_doi",
+    "verify_receipt_integrity",
+]

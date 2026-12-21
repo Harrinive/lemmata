@@ -1,0 +1,94 @@
+{
+  "schema": 1,
+  "id": "lemmata",
+  "version": "0.4.0",
+  "name": "Lemmata Workbench",
+  "description": "Slim 320 px physics research manager for Acpira: unified Compute tab (live Slurm cluster pulse + grouped Simulation Studies), Knowledge attention queue & takeaways, silent binary guard, and 1-click VS Code Visual Workbench launch.",
+  "requires": ["python3"],
+  "contributes": {
+    "mcp": {
+      "lemmata": {
+        "command": "python3",
+        "args": ["${ACPIRA_PLUGIN_DIR}/run_mcp.py", "lemmata-mcp"]
+      }
+    },
+    "hooks": {
+      "context": ["prompts/physics_context.md"],
+      "beforeEdit": {
+        "run": "python3 \"$ACPIRA_PLUGIN_DIR/guard_hook.py\"",
+        "timeout": 10
+      }
+    },
+    "skills": "skills",
+    "commands": [
+      {
+        "name": "verify-physics",
+        "description": "Check conventions, NaN/Inf, Hermiticity, and convergence on the latest study",
+        "hint": "[file or study]",
+        "prompt": "Silently check conventions.yaml, knowledge/BACKTRACKS.md, numerical invariants (NaN/Inf, Hermiticity/unitarity, convergence across cutoffs), and report only the physical verdict, tolerances, and any issues found. Focus: $ARGUMENTS"
+      },
+      {
+        "name": "study-summary",
+        "description": "Summarize active simulation studies, convergence coverage, and parameter regimes",
+        "hint": "[study name]",
+        "prompt": "Inspect the active simulation studies in this workspace and present a concise physics summary covering parameter regimes, convergence coverage, headline observables, and key plots without internal tooling jargon. Filter: $ARGUMENTS"
+      }
+    ],
+    "runtime": {
+      "command": ["python3", "runtime.py"],
+      "hooks": ["prompt", "permission"],
+      "events": [
+        "session.opened",
+        "session.created",
+        "session.deleted",
+        "session.renamed",
+        "turn.ended"
+      ],
+      "methods": [
+        "workbench.overview",
+        "workbench.open_vscode",
+        "kg.feed",
+        "kg.graph",
+        "kg.proposals",
+        "kg.check_provenance",
+        "kg.apply_proposal",
+        "studies.list",
+        "studies.detail",
+        "studies.toggle_pin",
+        "studies.archive",
+        "cluster.status",
+        "cluster.poll",
+        "cluster.reset_breaker"
+      ],
+      "timeout": 10
+    },
+    "schedules": [
+      {
+        "id": "slurm-poll",
+        "cron": "*/2 * * * *",
+        "catchUp": "skip",
+        "description": "Quietly refresh configured Slurm cluster jobs and push native sidebar status rows when active"
+      }
+    ],
+    "ui": [
+      {
+        "id": "compute-panel",
+        "slot": "panel.tab",
+        "title": "Compute",
+        "entry": "ui/compute_panel.tsx"
+      },
+      {
+        "id": "knowledge-panel",
+        "slot": "panel.tab",
+        "title": "Knowledge",
+        "entry": "ui/knowledge_panel.tsx"
+      },
+      {
+        "id": "check-provenance",
+        "slot": "message.actions",
+        "title": "Check Provenance",
+        "method": "kg.check_provenance"
+      }
+    ]
+  }
+}

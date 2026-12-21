@@ -1,0 +1,47 @@
+# OS & editors
+.DS_Store
+*.swp
+*.swo
+.vscode/.ropeproject
+
+# Python & uv
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+.coverage
+htmlcov/
+
+# Node / TypeScript
+node_modules/
+.pnpm-store/
+
+# Harness local state, caches & soft trash (rebuildable or machine-local)
+.research/
+.sillon/
+.local/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db-wal
+*.db-shm
+
+# Large scientific binaries (protected from silent deletion by hooks/lemmata-gc)
+*.h5
+*.hdf5
+*.npz
+*.zarr/
+*.ckpt
+*.jld2
+
+# Temp & downloads
+.tmp/
+*.dmg
+*.vsix
+evals/runs/

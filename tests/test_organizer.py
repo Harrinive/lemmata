@@ -1,0 +1,1680 @@
+"""Behavior tests for prioritized Knowledge Graph organization (`lemmata_kg.organizer` & MCP tools)."""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+import pytest
+from lemmata_core import (
+    ArtifactRef,
+    ClaimKind,
+    ClaimNode,
+    ClaimPriority,
+    ConventionLock,
+    EdgeKind,
+    EpistemicStatus,
+    KnowledgeEdge,
+    save_conventions,
+)
+from lemmata_kg import (
+    ClaimProposalDelta,
+    CurationDelta,
+    CuratorState,
+    KnowledgeGraphEngine,
+    LensSpec,
+    analyze_knowledge_graph,
+    apply_curation_delta,
+    load_lenses,
+    parse_claim_markdown,
+    project_lens,
+    render_claim_markdown,
+    save_lens,
+    scan_research_corpus,
+)
+from lemmata_kg.curator import DEFAULT_STATE_REL, save_curator_state
+
+
+@pytest.mark.unit
+def test_artifact_role_round_trip_and_priority_staleness_isolation(tmp_path: Path) -> None:
+    """ArtifactRef.role round-trips; priority changes never trigger false staleness yet protect human edits."""
+    node_up = ClaimNode(
+        id="C_UP",
+        title="Foundational bound",
+        statement="Exact algebraic bound on coupling degree.",
+        status=EpistemicStatus.VERIFIED,
+        priority=ClaimPriority.SUPPORTING,
+        artifacts=[ArtifactRef(file="notes/bound.tex", role="canonical")],
+    )
+    rendered = render_claim_markdown(node_up)
+    assert "role: canonical" in rendered
+    parsed, _ = parse_claim_markdown(rendered)
+    assert parsed.artifacts[0].role == "canonical"
+
+    engine = KnowledgeGraphEngine(tmp_path)
+    saved_up = engine.upsert_node(node_up)
+    engine.upsert_node(
+        ClaimNode(
+            id="C_DOWN",
+            title="Downstream consequence",
+            statement="Follows from foundational bound.",
+            status=EpistemicStatus.VERIFIED,
+        )
+    )
+    engine.add_edge(KnowledgeEdge(source="C_DOWN", target="C_UP", kind=EdgeKind.DEPENDS_ON))
+
+    sem_before = saved_up.semantic_sha256()
+
+    # Promote narrative priority via upsert_node -> semantic_sha256 changes, downstream stays VERIFIED!
+    promoted = engine.upsert_node(
+        saved_up.model_copy(
+            update={
+                "priority": ClaimPriority.CORE,
+                "priority_rationale": "Central theorem of the workspace.",
+                "spine_order": 1,
+            }
+        )
+    )
+    assert promoted.semantic_sha256() != sem_before
+    down = engine.get_node("C_DOWN")
+    assert down is not None
+    assert down.status == EpistemicStatus.VERIFIED
+
+    # Priority-only Knowledge PR also triggers zero false staleness on downstream claims
+    pr = engine.propose_refactor(
+        title="Adjust spine order",
+        rationale="Reorder narrative spine",
+        operations=[
+            {
+                "op": "update_node",
+                "node_id": "C_UP",
+                "fields": {"spine_order": 2, "priority_rationale": "Second step in spine."},
+            }
+        ],
+    )
+    engine.apply_proposal(pr.proposal_id, actor="human")
+    down_after_pr = engine.get_node("C_DOWN")
+    assert down_after_pr is not None
+    assert down_after_pr.status == EpistemicStatus.VERIFIED
+
+
+@pytest.mark.unit
+def test_version_series_collapsing_and_directory_grouping(tmp_path: Path) -> None:
+    """Iterative drafts v1..v5 + supplementary folders collapse into one family; ignored dirs skipped."""
+    # Version series for `foo`
+    for name, body in (
+        ("foo.tex", "\\title{Foo Draft 1}\n\\section{Intro}\nInitial sketch."),
+        ("foo v2.tex", "\\title{Foo Draft 2}\n\\section{Main}\nRefined sketch."),
+        ("foo v2.1.tex", "\\title{Foo Draft 2.1}\n\\section{Main}\nMinor fix."),
+        ("foo v3 Skeleton.tex", "\\title{Foo Skeleton 3}\n\\section{Theorem}\nOld skeleton."),
+        (
+            "foo v4 Skeleton.tex",
+            "\\title{Foo Main Theorem v4}\n\\begin{theorem}Strict scaling bound holds.\\end{theorem}",
+        ),
+        (
+            "foo skeleton v5 plan.md",
+            "# Foo v5 Revision Plan\n**Verdict:** Main theorem ready for integration.",
+        ),
+    ):
+        (tmp_path / name).write_text(body, encoding="utf-8")
+
+    # Compiled sibling PDF should stay supporting and NOT count as a figure
+    (tmp_path / "foo v4 Skeleton.pdf").write_bytes(b"%PDF-1.4")
+
+    # Supplementary directory for `foo`
+    supp_dir = tmp_path / "Supplementary materials: foo v3"
+    supp_dir.mkdir()
+    (supp_dir / "supp-derivations.tex").write_text(
+        "\\section{Auxiliary Lemma}\nSupporting algebra.", encoding="utf-8"
+    )
+    (supp_dir / "fig_bound.png").write_bytes(b"PNG")
+
+    # Exploration subproject
+    exp_dir = tmp_path / "Exploration" / "CircuitLattice"
+    exp_dir.mkdir(parents=True)
+    (exp_dir / "study_v1.tex").write_text("\\section{Old Study}", encoding="utf-8")
+    (exp_dir / "study_v2.tex").write_text("\\section{Current Study}", encoding="utf-8")
+
+    # Obsolete draft series
+    obs_dir = tmp_path / "Obsolete"
+    obs_dir.mkdir()
+    (obs_dir / "legacy_metric_v1.tex").write_text("Old metric v1", encoding="utf-8")
+    (obs_dir / "legacy_metric_v2.tex").write_text("Old metric v2", encoding="utf-8")
+
+    # Jupyter notebook + top-level scripts grouped by script role
+    nb_dir = tmp_path / "Jupyter Notebooks"
+    nb_dir.mkdir()
+    (nb_dir / "verify_scaling.ipynb").write_text(
+        json.dumps({"cells": [{"cell_type": "markdown", "source": ["# Scaling Verification"]}]}),
+        encoding="utf-8",
+    )
+    (tmp_path / "verify_theorem.py").write_text(
+        '"""Verify bound numerically."""\ndef check_bound():\n    return True\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "plot_summary.py").write_text(
+        '"""Plot summary figures."""\ndef make_plot():\n    pass\n',
+        encoding="utf-8",
+    )
+
+    # Ignored directories and harness state must NOT appear as corpus families
+    for ignored in (".git", ".venv", ".latex-out", ".research", ".claude", "node_modules"):
+        d = tmp_path / ignored
+        d.mkdir(parents=True)
+        (d / "noise.tex").write_text("Should never be scanned", encoding="utf-8")
+    (tmp_path / "knowledge" / "claims").mkdir(parents=True)
+    (tmp_path / "knowledge" / "claims" / "C1.md").write_text(
+        "---\nid: C1\ntitle: Existing claim\n---\nBody\n", encoding="utf-8"
+    )
+
+    inv = scan_research_corpus(tmp_path)
+    by_id = {f.family_id: f for f in inv.families}
+
+    assert "foo" in by_id
+    foo_fam = by_id["foo"]
+    assert foo_fam.lineage_hint == "active_note"
+    assert foo_fam.superseded_version_count == 4
+    assert set(foo_fam.canonical_files) == {"foo v4 Skeleton.tex", "foo skeleton v5 plan.md"}
+    assert "Supplementary materials: foo v3/supp-derivations.tex" in foo_fam.supporting_files
+    assert "foo v4 Skeleton.pdf" in foo_fam.supporting_files
+    # Only the actual PNG counts as figure (compiled sibling PDF excluded)
+    assert foo_fam.figure_count == 1
+    assert "Strict scaling bound holds." in foo_fam.excerpt
+
+    assert "exploration/circuitlattice" in by_id
+    assert by_id["exploration/circuitlattice"].lineage_hint == "exploration_study"
+    assert by_id["exploration/circuitlattice"].superseded_version_count == 1
+
+    assert "obsolete/legacy-metric" in by_id
+    assert by_id["obsolete/legacy-metric"].lineage_hint == "obsolete_draft"
+    assert by_id["obsolete/legacy-metric"].superseded_version_count == 1
+
+    assert "notebooks/verification" in by_id
+    assert by_id["notebooks/verification"].lineage_hint == "verification_script"
+    assert "scripts/verification" in by_id
+    assert "scripts/plotting" in by_id
+
+    all_paths = [
+        p
+        for fam in inv.families
+        for p in (*fam.canonical_files, *fam.supporting_files, *fam.superseded_files)
+    ]
+    assert not any("noise.tex" in p for p in all_paths)
+    assert not any("knowledge/claims" in p for p in all_paths)
+
+
+@pytest.mark.unit
+def test_token_equalization_and_centrality_beat_volume_bias(tmp_path: Path) -> None:
+    """A 40 KB cross-referenced theorem beats a 500 KB self-contained leaf application."""
+    # Lean 40 KB foundational theorem + audit + verification script
+    thm_dir = tmp_path / "SpectralTheorem"
+    thm_dir.mkdir()
+    thm_body = (
+        "\\title{Spectral Bottleneck Theorem}\n"
+        "\\begin{theorem}\\label{thm:bottleneck}Every bounded-degree embedding satisfies $d \\ge \\sqrt{N}$.\\end{theorem}\n"
+        + ("Proof step details. " * 1800)
+    )
+    (thm_dir / "spectral_theorem.tex").write_text(thm_body, encoding="utf-8")
+    (thm_dir / "spectral_theorem_audit.md").write_text(
+        "# Audit\n**Verdict:** PASS — verified across $N \\le 200$.\n",
+        encoding="utf-8",
+    )
+    (thm_dir / "verify_spectral.py").write_text(
+        '"""Verify spectral bottleneck theorem."""\ndef run():\n    return True\n',
+        encoding="utf-8",
+    )
+
+    # 3 other families referencing SpectralTheorem via \ref, markdown link, and filename
+    (tmp_path / "extension_a.tex").write_text(
+        "\\section{Extension A}\nBy Theorem~\\ref{thm:bottleneck}, the coupling bound follows.\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "extension_b.md").write_text(
+        "# Extension B\nBuilds on [theorem](SpectralTheorem/spectral_theorem.tex).\n",
+        encoding="utf-8",
+    )
+    exp_c = tmp_path / "Exploration" / "ExtensionC"
+    exp_c.mkdir(parents=True)
+    (exp_c / "notes.md").write_text(
+        "# Extension C\nUses spectral_theorem results for numerical sweeps.\n",
+        encoding="utf-8",
+    )
+
+    # Bloated 500 KB self-contained leaf application with zero incoming references
+    leaf_dir = tmp_path / "BloatedLeafApp"
+    leaf_dir.mkdir()
+    leaf_body = (
+        "\\title{Standalone Parameter Catalog}\n"
+        "\\section{Exhaustive Tables}\n"
+        + ("Catalog row entry with boilerplate numbers 1.2345 6.7890. " * 8800)
+    )
+    (leaf_dir / "leaf_catalog.tex").write_text(leaf_body, encoding="utf-8")
+
+    excerpt_cap = 320
+    inv = scan_research_corpus(tmp_path, excerpt_chars_per_family=excerpt_cap)
+    by_id = {f.family_id: f for f in inv.families}
+
+    thm_fam = by_id["spectraltheorem"]
+    leaf_fam = by_id["bloatedleafapp"]
+
+    # Token equalization holds strictly regardless of 40 KB vs 500 KB size disparity
+    assert 30.0 <= thm_fam.total_kb <= 60.0
+    assert leaf_fam.total_kb >= 450.0
+    assert len(thm_fam.excerpt) <= excerpt_cap
+    assert len(leaf_fam.excerpt) <= excerpt_cap
+
+    # Structural signals & ranking defeat volume bias
+    assert thm_fam.cross_family_in_degree == 3
+    assert thm_fam.has_audit_or_validation is True
+    assert leaf_fam.cross_family_in_degree == 0
+    assert leaf_fam.has_audit_or_validation is False
+    assert thm_fam.size_normalized_centrality > leaf_fam.size_normalized_centrality * 3.0
+
+    fam_order = [f.family_id for f in inv.families]
+    assert fam_order.index("spectraltheorem") < fam_order.index("bloatedleafapp")
+
+
+@pytest.mark.unit
+def test_corpus_scanner_scales_under_one_second_on_500_files(tmp_path: Path) -> None:
+    """Scanning 520 files across workstreams finishes well under 1 second."""
+    for fam_idx in range(26):
+        d = tmp_path / "Exploration" / f"Study_{fam_idx:02d}"
+        d.mkdir(parents=True)
+        for v in range(1, 6):
+            (d / f"draft_v{v}.tex").write_text(
+                f"\\section{{Study {fam_idx} v{v}}}\nShort physics derivation.\n",
+                encoding="utf-8",
+            )
+        for k in range(15):
+            (d / f"plot_{k:02d}.png").write_bytes(b"PNG")
+
+    t0 = time.monotonic()
+    inv = scan_research_corpus(tmp_path, max_families=40)
+    elapsed = time.monotonic() - t0
+
+    assert inv.total_scanned_files == 520
+    assert inv.total_families == 26
+    assert elapsed < 1.0, f"Corpus scan took {elapsed:.3f}s (expected < 1.0s)"
+
+
+@pytest.mark.unit
+def test_audit_detects_priority_inflation_disconnected_core_cycles_and_grounding(
+    tmp_path: Path,
+) -> None:
+    """Structural audit flags inflation, disconnected cores, dependency cycles, missing rationales, and broken paths."""
+    (tmp_path / "real_note.tex").write_text("\\section{Real Note}", encoding="utf-8")
+    eng = KnowledgeGraphEngine(tmp_path)
+
+    # 6 claims, 4 at CORE -> core_share = 0.6667 > 0.35 (priority inflation!)
+    eng.upsert_node(
+        ClaimNode(
+            id="C1",
+            title="Core 1",
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.CORE,
+            priority_rationale="Pillar 1",
+            spine_order=1,
+            artifacts=[ArtifactRef(file="real_note.tex")],
+        )
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="C2",
+            title="Core 2",
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.CORE,
+            priority_rationale="",  # missing rationale!
+            spine_order=2,
+            artifacts=[ArtifactRef(file="real_note.tex")],
+        )
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="C3_DISC",
+            title="Disconnected Core 3",
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.CORE,
+            priority_rationale="Isolated pillar",
+            spine_order=3,
+            artifacts=[ArtifactRef(file="does_not_exist.tex")],  # broken path!
+        )
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="C4_SUP",
+            title="Superseded Core 4",
+            status=EpistemicStatus.SUPERSEDED,
+            priority=ClaimPriority.CORE,  # misprioritized!
+            priority_rationale="Forgot to archive",
+            spine_order=4,
+            artifacts=[ArtifactRef(file="real_note.tex")],
+        )
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="S1",
+            title="Supporting Cycle Node",
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.SUPPORTING,
+            artifacts=[ArtifactRef(file="real_note.tex")],
+        )
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="A1",
+            title="Archived No Rationale",
+            status=EpistemicStatus.SUPERSEDED,
+            priority=ClaimPriority.ARCHIVED,
+            priority_rationale="",  # missing rationale!
+            artifacts=[],  # ungrounded!
+        )
+    )
+
+    # Connect C1 <-> C2 via S1 (2 hops), plus cycle C2 -> S1 -> C2, leave C3_DISC and A1 disconnected
+    eng.add_edge(KnowledgeEdge(source="C1", target="S1", kind=EdgeKind.DEPENDS_ON))
+    eng.add_edge(KnowledgeEdge(source="C2", target="S1", kind=EdgeKind.DEPENDS_ON))
+    eng.add_edge(KnowledgeEdge(source="S1", target="C2", kind=EdgeKind.DERIVED_FROM))
+    eng.add_edge(KnowledgeEdge(source="C4_SUP", target="C1", kind=EdgeKind.DEPENDS_ON))
+
+    audit = analyze_knowledge_graph(tmp_path, include_corpus_coverage=False)
+
+    assert audit.total_claims == 6
+    assert audit.priority_inflation is True
+    assert audit.missing_core_spine is False
+    assert audit.core_spine_ids == ["C1", "C2", "C3_DISC", "C4_SUP"]
+    assert audit.core_spine_connected is False
+    assert audit.disconnected_core_ids == ["C3_DISC"]
+    assert audit.has_dependency_cycle is True
+    assert audit.cycle_nodes == ["C2", "S1"]
+    assert audit.misprioritized_archived_ids == ["C4_SUP"]
+    assert audit.missing_rationale_ids == ["A1", "C2"]
+    assert audit.ungrounded_claim_ids == ["A1", "C3_DISC"]
+    assert audit.orphan_claim_ids == ["A1", "C3_DISC"]
+    assert audit.grounding_rate == pytest.approx(4 / 6, abs=1e-3)
+    assert audit.family_coverage_rate is None
+    assert len(audit.issues) >= 6
+
+
+@pytest.mark.unit
+def test_audit_epistemic_tension_and_corpus_family_coverage(tmp_path: Path) -> None:
+    """Epistemic tension flags unverified nodes in core cones; coverage tracks research families."""
+    (tmp_path / "alpha.tex").write_text("\\section{Alpha Theorem}", encoding="utf-8")
+    exp_beta = tmp_path / "Exploration" / "Beta"
+    exp_beta.mkdir(parents=True)
+    (exp_beta / "beta.md").write_text("# Beta Exploration", encoding="utf-8")
+    obs_gamma = tmp_path / "Obsolete"
+    obs_gamma.mkdir()
+    (obs_gamma / "gamma.tex").write_text("\\section{Dropped Gamma}", encoding="utf-8")
+    figs_dir = tmp_path / "figs"
+    figs_dir.mkdir()
+    (figs_dir / "tiny_fig.png").write_bytes(b"PNG")  # tiny pure-figure bundle excluded from coverage
+
+    eng = KnowledgeGraphEngine(tmp_path)
+    eng.upsert_node(
+        ClaimNode(
+            id="C_CORE",
+            title="Core theorem",
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.CORE,
+            priority_rationale="Main theorem",
+            spine_order=1,
+            artifacts=[ArtifactRef(file="alpha.tex")],
+        )
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="L_VER",
+            title="Verified lemma",
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.SUPPORTING,
+            artifacts=[ArtifactRef(file="alpha.tex")],
+        )
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="L_STALE",
+            title="Stale numerical audit",
+            status=EpistemicStatus.STALE,
+            priority=ClaimPriority.SUPPORTING,
+            artifacts=[ArtifactRef(file="alpha.tex")],
+        )
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="E_PROP",
+            title="Pending finite-size check",
+            status=EpistemicStatus.PROPOSED,
+            priority=ClaimPriority.SUPPORTING,
+            artifacts=[ArtifactRef(file="alpha.tex")],
+        )
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="X_PROP",
+            title="Exploratory beta extension",
+            status=EpistemicStatus.PROPOSED,
+            priority=ClaimPriority.EXPLORATORY,
+            artifacts=[ArtifactRef(file="Exploration/Beta/beta.md")],
+        )
+    )
+
+    eng.add_edge(KnowledgeEdge(source="C_CORE", target="L_VER", kind=EdgeKind.DEPENDS_ON))
+    eng.add_edge(KnowledgeEdge(source="L_VER", target="L_STALE", kind=EdgeKind.DEPENDS_ON))
+    eng.add_edge(KnowledgeEdge(source="E_PROP", target="C_CORE", kind=EdgeKind.SUPPORTS))
+    eng.add_edge(KnowledgeEdge(source="X_PROP", target="C_CORE", kind=EdgeKind.DEPENDS_ON))
+
+    audit = analyze_knowledge_graph(tmp_path, include_corpus_coverage=True)
+
+    # Transitive core cone includes L_STALE and E_PROP (tension), NOT X_PROP (downstream exploratory)
+    assert audit.epistemic_tension_ids == ["E_PROP", "L_STALE"]
+    assert audit.core_spine_connected is True
+    assert audit.grounding_rate == 1.0
+    assert set(audit.covered_families) == {"alpha", "exploration/beta"}
+    assert audit.uncovered_families == ["obsolete/gamma"]
+    assert audit.family_coverage_rate == pytest.approx(2 / 3, abs=1e-3)
+
+    # Cover the obsolete family with an archived claim -> coverage reaches 1.0
+    eng.upsert_node(
+        ClaimNode(
+            id="OLD_G",
+            title="Dropped gamma framing",
+            status=EpistemicStatus.SUPERSEDED,
+            priority=ClaimPriority.ARCHIVED,
+            priority_rationale="Superseded by alpha theorem.",
+            artifacts=[ArtifactRef(file="Obsolete/gamma.tex", role="dropped_note")],
+        )
+    )
+    eng.add_edge(KnowledgeEdge(source="C_CORE", target="OLD_G", kind=EdgeKind.SUPERSEDES))
+
+    audit2 = analyze_knowledge_graph(tmp_path, include_corpus_coverage=True)
+    assert audit2.uncovered_families == []
+    assert audit2.family_coverage_rate == 1.0
+
+
+@pytest.mark.unit
+def test_narrative_lenses_load_save_and_non_mutating_projection(tmp_path: Path) -> None:
+    """Lenses project multi-angle views without mutating canonical Markdown claim files."""
+    eng = KnowledgeGraphEngine(tmp_path)
+    nodes = [
+        ClaimNode(
+            id="C1",
+            title="Main pillar 1",
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.CORE,
+            priority_rationale="Spine 1",
+            spine_order=1,
+            cluster="theory",
+        ),
+        ClaimNode(
+            id="C2",
+            title="Main pillar 2",
+            status=EpistemicStatus.PROPOSED,
+            priority=ClaimPriority.CORE,
+            priority_rationale="Spine 2",
+            spine_order=2,
+            cluster="theory",
+        ),
+        ClaimNode(
+            id="L1",
+            title="Verified proof lemma",
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.SUPPORTING,
+            cluster="theory",
+        ),
+        ClaimNode(
+            id="A_STALE",
+            title="Stale assumption",
+            status=EpistemicStatus.STALE,
+            priority=ClaimPriority.SUPPORTING,
+            cluster="numerics",
+        ),
+        ClaimNode(
+            id="E1",
+            title="Open application",
+            status=EpistemicStatus.PROPOSED,
+            priority=ClaimPriority.EXPLORATORY,
+            cluster="applications",
+        ),
+        ClaimNode(
+            id="OLD1",
+            title="Dropped ansatz",
+            status=EpistemicStatus.SUPERSEDED,
+            priority=ClaimPriority.ARCHIVED,
+            priority_rationale="Replaced by C1",
+            cluster="legacy",
+        ),
+        ClaimNode(
+            id="OTHER1",
+            title="Second-paper theorem",
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.SUPPORTING,
+            cluster="companion",
+        ),
+    ]
+    for n in nodes:
+        eng.upsert_node(n)
+
+    eng.add_edge(KnowledgeEdge(source="C1", target="L1", kind=EdgeKind.DEPENDS_ON))
+    eng.add_edge(KnowledgeEdge(source="C2", target="A_STALE", kind=EdgeKind.ASSUMES))
+    eng.add_edge(KnowledgeEdge(source="C1", target="OLD1", kind=EdgeKind.SUPERSEDES))
+
+    # Snapshot canonical claim Markdown bytes before lens operations
+    before_files = {
+        p.name: p.read_text(encoding="utf-8")
+        for p in sorted((tmp_path / "knowledge" / "claims").glob("*.md"))
+    }
+
+    # Zero-config auto lens works with no YAML files on disk
+    lenses_initial = load_lenses(tmp_path)
+    assert [ln.id for ln in lenses_initial] == ["auto"]
+    auto_lens = lenses_initial[0]
+    assert auto_lens.spine == ["C1", "C2"]
+    assert set(auto_lens.appendix) == {"A_STALE", "L1"}
+
+    proj_auto = project_lens(eng, auto_lens)
+    assert proj_auto.core == ["C1", "C2"]
+    assert proj_auto.supporting == ["L1"]
+    assert proj_auto.audit_blocked == ["A_STALE"]
+    assert proj_auto.exploratory == ["E1"]
+    assert proj_auto.archived == ["OLD1"]
+    assert proj_auto.out_of_lens == ["OTHER1"]
+
+    # Save a custom companion-paper lens and verify reload + distinct projection
+    custom_lens = LensSpec(
+        id="companion-paper",
+        title="Companion Paper Spine",
+        spine=["OTHER1"],
+        appendix=["L1"],
+        deferred_clusters=[{"cluster": "theory", "reason": "Covered in primary paper"}],
+    )
+    saved_path = save_lens(tmp_path, custom_lens)
+    assert saved_path == (tmp_path / "knowledge" / "lenses" / "companion-paper.yaml").resolve()
+
+    all_lenses = load_lenses(tmp_path)
+    assert {ln.id for ln in all_lenses} == {"auto", "companion-paper"}
+
+    proj_custom = project_lens(eng, custom_lens)
+    assert proj_custom.core == ["OTHER1"]
+    assert proj_custom.supporting == ["L1"]
+    assert proj_custom.audit_blocked == []
+    assert "C1" in proj_custom.out_of_lens
+    assert "C2" in proj_custom.out_of_lens
+
+    # Canonical Markdown files MUST be byte-for-byte untouched!
+    after_files = {
+        p.name: p.read_text(encoding="utf-8")
+        for p in sorted((tmp_path / "knowledge" / "claims").glob("*.md"))
+    }
+    assert after_files == before_files
+
+
+@pytest.mark.unit
+def test_mcp_record_claims_batch_grounding_protection_and_organizer_tools(tmp_path: Path) -> None:
+    """MCP organizer tools survey corpus, batch-record with grounding/PR protection, and audit structure."""
+    from lemmata_cli.workbench_mcp import build_workbench_mcp_server
+
+    save_conventions(ConventionLock(), tmp_path / "conventions.yaml")
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "main_v2.tex").write_text(
+        "\\title{Main Result}\n\\begin{theorem}Key invariant holds.\\end{theorem}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "notes" / "main_v1.tex").write_text("\\section{Old Draft}", encoding="utf-8")
+    (tmp_path / "notes" / "verify_main.py").write_text(
+        '"""Check invariant."""\ndef test_ok():\n    assert True\n',
+        encoding="utf-8",
+    )
+
+    mcp_srv = build_workbench_mcp_server(tmp_path)
+    tools = mcp_srv._tool_manager._tools  # type: ignore[attr-defined]
+
+    # 1. survey_research_corpus
+    survey = tools["survey_research_corpus"].fn(workspace=str(tmp_path))
+    assert "error" not in survey
+    assert survey["total_families"] >= 1
+    assert any(f["superseded_version_count"] == 1 for f in survey["families"])
+
+    # 2. Seed one unprotected curator-owned claim and one human-edited protected claim
+    eng = KnowledgeGraphEngine(tmp_path)
+    curator_claim = eng.upsert_node(
+        ClaimNode(
+            id="C_CUR",
+            title="Curator draft",
+            statement="Initial curator summary.",
+            status=EpistemicStatus.PROPOSED,
+            priority=ClaimPriority.SUPPORTING,
+            curated_by="curator",
+            user_locked=False,
+            artifacts=[ArtifactRef(file="notes/main_v2.tex")],
+        ),
+        actor="curator",
+    )
+    save_curator_state(
+        CuratorState(curator_last_semantic_sha256={"C_CUR": curator_claim.semantic_sha256()}),
+        tmp_path / DEFAULT_STATE_REL,
+    )
+
+    eng.upsert_node(
+        ClaimNode(
+            id="C_HUMAN",
+            title="Human annotated theorem",
+            statement="Original human statement.\n\nKeep my derivation caveat verbatim.",
+            status=EpistemicStatus.PROPOSED,
+            priority=ClaimPriority.CORE,
+            priority_rationale="Human-selected core pillar",
+            spine_order=1,
+            artifacts=[ArtifactRef(file="notes/main_v2.tex")],
+        ),
+        actor="human",
+    )
+    human_md = tmp_path / "knowledge" / "claims" / "C_HUMAN.md"
+    human_before = human_md.read_text(encoding="utf-8")
+
+    # 3. record_claims_batch: creates new claims (with forward-referenced edges), updates unprotected,
+    #    routes protected human claim to PR, strips bogus paths, downgrades unverified `verified`.
+    batch_res = tools["record_claims_batch"].fn(
+        claims=[
+            {
+                "id": "C_NEW_CORE",
+                "title": "Main invariant theorem",
+                "statement": "Key invariant holds across all parameters.",
+                "status": "verified",  # no passing receipt -> downgraded to proposed
+                "priority": "core",
+                "priority_rationale": "Central result of main note.",
+                "spine_order": 2,
+                "artifacts": [
+                    {"file": "notes/main_v2.tex", "role": "canonical"},
+                    {"file": "notes/hallucinated.tex"},
+                    {"file": "../../etc/passwd"},
+                ],
+                "edges": [{"target": "L_NEW_SUPP", "kind": "depends_on"}],
+            },
+            {
+                "id": "L_NEW_SUPP",
+                "title": "Verification script check",
+                "kind": "evidence",
+                "statement": "Numerical check in verify_main.py.",
+                "priority": "supporting",
+                "artifacts": [{"file": "notes/verify_main.py", "role": "script"}],
+            },
+            {
+                "id": "C_CUR",
+                "title": "Refined curator draft",
+                "statement": "Updated summary with script link.",
+                "priority": "supporting",
+                "artifacts": [{"file": "notes/verify_main.py"}],
+            },
+            {
+                "id": "C_HUMAN",
+                "title": "Human annotated theorem",
+                "statement": "Batch wants to add new confirmation.",
+                "artifacts": [{"file": "notes/verify_main.py"}],
+            },
+        ],
+        edges=[
+            {"source": "C_NEW_CORE", "target": "C_HUMAN", "kind": "depends_on"},
+            {"source": "C_NEW_CORE", "target": "MISSING_NODE", "kind": "supports"},
+        ],
+        workspace=str(tmp_path),
+    )
+
+    assert set(batch_res["created"]) == {"C_NEW_CORE", "L_NEW_SUPP"}
+    assert batch_res["updated"] == ["C_CUR"]
+    assert len(batch_res["routed_to_proposals"]) == 1
+    assert batch_res["routed_to_proposals"][0]["claim_id"] == "C_HUMAN"
+    assert batch_res["routed_to_proposals"][0]["proposal_id"].startswith("kpr-")
+    assert batch_res["edges_added"] == 2
+    assert set(batch_res["stripped_artifacts"]) == {"notes/hallucinated.tex", "../../etc/passwd"}
+    assert any("downgraded" in w.lower() for w in batch_res["warnings"])
+    assert any("MISSING_NODE" in w for w in batch_res["warnings"])
+
+    # Protected human claim file was NEVER clobbered
+    assert human_md.read_text(encoding="utf-8") == human_before
+
+    # Created core claim has exact priority metadata and downgraded status
+    eng.rebuild_index()
+    c_new = eng.get_node("C_NEW_CORE")
+    assert c_new is not None
+    assert c_new.status == EpistemicStatus.PROPOSED
+    assert c_new.priority == ClaimPriority.CORE
+    assert c_new.priority_rationale == "Central result of main note."
+    assert c_new.spine_order == 2
+    assert [a.file for a in c_new.artifacts] == ["notes/main_v2.tex"]
+    assert c_new.artifacts[0].role == "canonical"
+
+    # 4. audit_knowledge_structure reflects the recorded graph cleanly
+    audit_res = tools["audit_knowledge_structure"].fn(workspace=str(tmp_path))
+    assert "error" not in audit_res
+    assert audit_res["total_claims"] == 4
+    assert audit_res["core_spine_ids"] == ["C_HUMAN", "C_NEW_CORE"]
+    assert audit_res["core_spine_connected"] is True
+    assert audit_res["grounding_rate"] == 1.0
+    assert audit_res["family_coverage_rate"] == 1.0
+
+
+@pytest.mark.unit
+def test_curator_priority_support_and_human_priority_edit_protection(tmp_path: Path) -> None:
+    """Curator writes priority on new claims, preserves it on partial updates, and protects human priority edits."""
+    (tmp_path / "note.tex").write_text("\\section{Core}", encoding="utf-8")
+    delta_create = CurationDelta(
+        new_claims=[
+            ClaimProposalDelta(
+                id="C_PRI",
+                title="Curated core claim",
+                statement="Key scaling theorem.",
+                priority=ClaimPriority.CORE,
+                priority_rationale="Central workspace theorem.",
+                spine_order=1,
+                artifacts=[ArtifactRef(file="note.tex")],
+            )
+        ]
+    )
+    rep1 = apply_curation_delta(tmp_path, delta_create)
+    assert rep1.created_claims == ["C_PRI"]
+
+    eng = KnowledgeGraphEngine(tmp_path)
+    node = eng.get_node("C_PRI")
+    assert node is not None
+    assert node.priority == ClaimPriority.CORE
+    assert node.spine_order == 1
+
+    # Partial update omitting priority MUST preserve existing CORE priority
+    delta_partial = CurationDelta(
+        update_claims=[
+            ClaimProposalDelta(
+                id="C_PRI",
+                append_statement="Additional check passed.",
+            )
+        ]
+    )
+    rep2 = apply_curation_delta(tmp_path, delta_partial)
+    assert rep2.updated_claims == ["C_PRI"]
+    node2 = eng.get_node("C_PRI")
+    assert node2 is not None
+    assert node2.priority == ClaimPriority.CORE
+    assert node2.spine_order == 1
+
+    # Human edits priority directly in Markdown -> semantic_sha256 drifts -> curator routes to PR!
+    md_path = tmp_path / "knowledge" / "claims" / "C_PRI.md"
+    raw = md_path.read_text(encoding="utf-8")
+    md_path.write_text(raw.replace("priority: core", "priority: exploratory"), encoding="utf-8")
+    edited_before = md_path.read_text(encoding="utf-8")
+
+    delta_after_human = CurationDelta(
+        update_claims=[
+            ClaimProposalDelta(
+                id="C_PRI",
+                priority=ClaimPriority.CORE,
+                append_statement="Curator tries to promote back.",
+            )
+        ]
+    )
+    rep3 = apply_curation_delta(tmp_path, delta_after_human)
+    assert rep3.updated_claims == []
+    assert len(rep3.proposals_created) == 1
+    assert md_path.read_text(encoding="utf-8") == edited_before
+
+
+@pytest.mark.unit
+def test_workbench_mcp_advertises_self_contained_typed_schemas(tmp_path: Path) -> None:
+    """MCP schemas for record_claim, record_claims_batch, and propose_knowledge_refactor expose all enums and fields."""
+    from lemmata_cli.workbench_mcp import (
+        RefactorOperationInput,
+        UpdateNodeFieldsInput,
+        build_workbench_mcp_server,
+    )
+    from lemmata_kg.engine import _UPDATE_NODE_FIELD_KEYS
+
+    mcp_srv = build_workbench_mcp_server(tmp_path)
+    assert "supersedes" in (mcp_srv.instructions or "")
+    assert "quarantined" in (mcp_srv.instructions or "")
+
+    tools = mcp_srv._tool_manager._tools  # type: ignore[attr-defined]
+    rec_schema = json.dumps(tools["record_claim"].parameters)
+    batch_schema = json.dumps(tools["record_claims_batch"].parameters)
+    pr_schema = json.dumps(tools["propose_knowledge_refactor"].parameters)
+
+    # All ClaimKind, EpistemicStatus, ClaimPriority, EdgeKind enums and ArtifactRef keys appear in schemas
+    for kind in ClaimKind:
+        assert kind.value in rec_schema
+        assert kind.value in batch_schema
+        assert kind.value in pr_schema
+    for status in EpistemicStatus:
+        assert status.value in rec_schema
+        assert status.value in batch_schema
+        assert status.value in pr_schema
+    for priority in ClaimPriority:
+        assert priority.value in rec_schema
+        assert priority.value in batch_schema
+        assert priority.value in pr_schema
+    for ekind in EdgeKind:
+        assert ekind.value in rec_schema
+        assert ekind.value in batch_schema
+        assert ekind.value in pr_schema
+    for art_key in (
+        "file",
+        "line_start",
+        "line_end",
+        "hdf5_path",
+        "run_id",
+        "logic_hash",
+        "zotero_key",
+        "arxiv_id",
+        "sha256",
+        "role",
+    ):
+        assert art_key in rec_schema
+        assert art_key in batch_schema
+
+    # Complete `_UPDATE_NODE_FIELD_KEYS` coverage in `propose_knowledge_refactor`
+    for fkey in _UPDATE_NODE_FIELD_KEYS:
+        assert fkey in pr_schema, f"Missing update_node field {fkey!r} in propose_knowledge_refactor schema"
+
+    # Typed RefactorOperationInput preserves explicit `spine_order=None` clearing without dropping it
+    eng = KnowledgeGraphEngine(tmp_path)
+    eng.upsert_node(
+        ClaimNode(
+            id="C_CLR",
+            title="Ordered core claim",
+            status=EpistemicStatus.PROPOSED,
+            priority=ClaimPriority.CORE,
+            priority_rationale="Core spine 1",
+            spine_order=1,
+        )
+    )
+    pr = tools["propose_knowledge_refactor"].fn(
+        title="Archive C_CLR and clear spine_order",
+        rationale="Demoted to archived",
+        operations=[
+            RefactorOperationInput(
+                op="update_node",
+                node_id="C_CLR",
+                fields=UpdateNodeFieldsInput(
+                    priority="archived",
+                    priority_rationale="Superseded.",
+                    spine_order=None,
+                ),
+            )
+        ],
+        workspace=str(tmp_path),
+    )
+    assert "error" not in pr
+    assert "-spine_order: 1" in pr["unified_diff"]
+    assert "+priority: archived" in pr["unified_diff"]
+
+
+@pytest.mark.unit
+def test_canonical_files_cap_10_for_active_and_archive_vs_5_for_other_lineages(
+    tmp_path: Path,
+) -> None:
+    """Active and archive note families list up to 10 canonical files; other lineages cap at 5."""
+    # Active note directory with 8 distinct unversioned canonical notes
+    active_dir = tmp_path / "Theory"
+    active_dir.mkdir()
+    for i in range(1, 9):
+        (active_dir / f"topic_{i:02d}.tex").write_text(
+            f"\\title{{Topic {i:02d} Result}}\n\\section{{Analysis {i:02d}}}\n"
+            + ("Detailed derivation text for section body. " * 10),
+            encoding="utf-8",
+        )
+
+    # Archive note directory with 7 distinct unversioned notes
+    archive_dir = tmp_path / "Archive" / "Historical"
+    archive_dir.mkdir(parents=True)
+    for i in range(1, 8):
+        (archive_dir / f"old_note_{i:02d}.md").write_text(
+            f"# Archived Note {i:02d}\n" + ("Historical discussion text. " * 10),
+            encoding="utf-8",
+        )
+
+    # Exploration directory with 7 distinct unversioned notes -> capped at 5 canonical, 2 supporting
+    exp_dir = tmp_path / "Exploration" / "SideBranch"
+    exp_dir.mkdir(parents=True)
+    for i in range(1, 8):
+        (exp_dir / f"study_{i:02d}.md").write_text(
+            f"# Exploration Study {i:02d}\n" + ("Exploratory sweep notes. " * 10),
+            encoding="utf-8",
+        )
+
+    # Scripts directory with 7 verification scripts -> capped at 5 canonical, 2 supporting
+    scripts_dir = tmp_path / "scripts"
+    scripts_dir.mkdir()
+    for i in range(1, 8):
+        (scripts_dir / f"verify_case_{i:02d}.py").write_text(
+            f'"""Verify case {i:02d}."""\ndef check_{i:02d}():\n    return True\n',
+            encoding="utf-8",
+        )
+
+    inv = scan_research_corpus(tmp_path, excerpt_chars_per_family=600)
+    by_id = {f.family_id: f for f in inv.families}
+
+    assert len(by_id["theory"].canonical_files) == 8
+    assert "Theory/topic_08.tex" in by_id["theory"].canonical_files
+    assert "Topic 08 Result" in by_id["theory"].excerpt
+
+    assert len(by_id["archive/historical"].canonical_files) == 7
+    assert "Archive/Historical/old_note_07.md" in by_id["archive/historical"].canonical_files
+
+    assert len(by_id["exploration/sidebranch"].canonical_files) == 5
+    assert len(by_id["exploration/sidebranch"].supporting_files) == 2
+    assert by_id["exploration/sidebranch"].total_files == 7
+
+    assert len(by_id["scripts/verification"].canonical_files) == 5
+    assert len(by_id["scripts/verification"].supporting_files) == 2
+    assert by_id["scripts/verification"].total_files == 7
+
+
+@pytest.mark.unit
+def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
+    tmp_path: Path,
+) -> None:
+    """Audit detects all 8 structural/semantic defects and exempts contextual proposed nodes from tension."""
+    substantive = "Detailed physics derivation and boundary conditions. " * 10
+    (tmp_path / "main_theory.tex").write_text(substantive, encoding="utf-8")
+    (tmp_path / "tiny_stub.tex").write_text("% empty stub\n", encoding="utf-8")
+    (tmp_path / "paper_style.mplstyle").write_text("axes.linewidth: 1.0\n" * 20, encoding="utf-8")
+    (tmp_path / "plot_style_helper.py").write_text("STYLE = {'dpi': 150}\n" * 20, encoding="utf-8")
+
+    eng = KnowledgeGraphEngine(tmp_path)
+    nodes = [
+        # Core spine: C1 and C2 connected ONLY via supporting bridge S_BRIDGE (2-hop, not direct core-core!)
+        ClaimNode(
+            id="C1",
+            kind=ClaimKind.CLAIM,
+            title="Core theorem 1",
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.CORE,
+            priority_rationale="First spine pillar.",
+            spine_order=1,
+            cluster="Foundations",
+            artifacts=[ArtifactRef(file="main_theory.tex")],
+        ),
+        ClaimNode(
+            id="C2",
+            kind=ClaimKind.CLAIM,
+            title="Core theorem 2",
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.CORE,
+            priority_rationale="Second spine pillar.",
+            spine_order=2,
+            cluster="Foundations",
+            artifacts=[ArtifactRef(file="main_theory.tex")],
+        ),
+        ClaimNode(
+            id="S_BRIDGE",
+            kind=ClaimKind.DERIVATION,
+            title="Supporting bridge derivation",
+            status=EpistemicStatus.PROPOSED,  # PROPOSED derivation -> SHOULD trigger epistemic tension
+            priority=ClaimPriority.SUPPORTING,
+            cluster="Foundations",
+            artifacts=[ArtifactRef(file="main_theory.tex")],
+        ),
+        # Contextual PROPOSED kinds inside core cone -> must NOT trigger epistemic tension
+        ClaimNode(
+            id="A_PROP",
+            kind=ClaimKind.ASSUMPTION,
+            title="Proposed physical assumption",
+            status=EpistemicStatus.PROPOSED,
+            priority=ClaimPriority.SUPPORTING,
+            cluster="Foundations",
+            artifacts=[ArtifactRef(file="main_theory.tex")],
+        ),
+        ClaimNode(
+            id="R_PROP",
+            kind=ClaimKind.REGIME,
+            title="Proposed validity regime",
+            status=EpistemicStatus.PROPOSED,
+            priority=ClaimPriority.SUPPORTING,
+            cluster="Foundations",
+            artifacts=[ArtifactRef(file="main_theory.tex")],
+        ),
+        ClaimNode(
+            id="SRC_PROP",
+            kind=ClaimKind.SOURCE,
+            title="Proposed literature source",
+            status=EpistemicStatus.PROPOSED,
+            priority=ClaimPriority.SUPPORTING,
+            cluster="Foundations",
+            artifacts=[ArtifactRef(file="main_theory.tex")],
+        ),
+        ClaimNode(
+            id="FIG_PROP",
+            kind=ClaimKind.FIGURE,
+            title="Proposed schematic figure",
+            status=EpistemicStatus.PROPOSED,
+            priority=ClaimPriority.SUPPORTING,
+            cluster="Foundations",
+            artifacts=[ArtifactRef(file="main_theory.tex")],
+        ),
+        # Stale assumption inside core cone -> MUST still trigger epistemic tension
+        ClaimNode(
+            id="A_STALE",
+            kind=ClaimKind.ASSUMPTION,
+            title="Stale assumption",
+            status=EpistemicStatus.STALE,
+            priority=ClaimPriority.SUPPORTING,
+            cluster="Foundations",
+            artifacts=[ArtifactRef(file="main_theory.tex")],
+        ),
+        # Open question and negative result for edge-semantics tests
+        ClaimNode(
+            id="Q_OPEN",
+            kind=ClaimKind.QUESTION,
+            title="Open scaling question",
+            status=EpistemicStatus.PROPOSED,
+            priority=ClaimPriority.EXPLORATORY,
+            cluster="raw-folder-slug",  # raw kebab-case + singleton!
+            artifacts=[ArtifactRef(file="main_theory.tex")],
+        ),
+        ClaimNode(
+            id="NEG_CAVEAT",
+            kind=ClaimKind.NEGATIVE_RESULT,
+            title="Counterexample to naive ansatz",
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.SUPPORTING,
+            cluster="Counterexamples",
+            artifacts=[ArtifactRef(file="main_theory.tex")],
+        ),
+        # Falsified target left unmarked (status=PROPOSED instead of REFUTED)
+        ClaimNode(
+            id="OLD_UNMARKED_REF",
+            kind=ClaimKind.CLAIM,
+            title="Falsified naive ansatz",
+            status=EpistemicStatus.PROPOSED,
+            priority=ClaimPriority.ARCHIVED,
+            priority_rationale="Refuted by counterexample.",
+            cluster="Counterexamples",
+            artifacts=[ArtifactRef(file="main_theory.tex")],
+        ),
+        # Archived draft emitting reversed supersedes -> active C1
+        ClaimNode(
+            id="OLD_REV_SUP",
+            kind=ClaimKind.CLAIM,
+            title="Retired v1 draft",
+            status=EpistemicStatus.SUPERSEDED,
+            priority=ClaimPriority.ARCHIVED,
+            priority_rationale="Replaced by C1.",
+            cluster="Retired",
+            artifacts=[ArtifactRef(file="main_theory.tex")],
+        ),
+        # Cross-kind 2-node cycle: C2 --supersedes--> OLD_CYC and OLD_CYC --cites--> C2
+        ClaimNode(
+            id="OLD_CYC",
+            kind=ClaimKind.CLAIM,
+            title="Old cyclic draft",
+            status=EpistemicStatus.SUPERSEDED,
+            priority=ClaimPriority.ARCHIVED,
+            priority_rationale="Replaced by C2.",
+            cluster="Retired",
+            artifacts=[ArtifactRef(file="main_theory.tex")],
+        ),
+        # Priority inversion (a): supporting node whose outgoing edges only point to exploratory
+        ClaimNode(
+            id="S_INV",
+            kind=ClaimKind.LEMMA,
+            title="Helper lemma only for exploratory",
+            status=EpistemicStatus.PROPOSED,
+            priority=ClaimPriority.SUPPORTING,
+            cluster="Extensions",
+            artifacts=[ArtifactRef(file="main_theory.tex")],
+        ),
+        # Priority inversion (b): exploratory node emitting supports directly into core C1
+        ClaimNode(
+            id="E_INV",
+            kind=ClaimKind.CLAIM,
+            title="Exploratory claim supporting core",
+            status=EpistemicStatus.PROPOSED,
+            priority=ClaimPriority.EXPLORATORY,
+            cluster="Extensions",
+            artifacts=[ArtifactRef(file="main_theory.tex")],
+        ),
+        # Stub and style-only claims
+        ClaimNode(
+            id="STUB_EMPTY",
+            kind=ClaimKind.CLAIM,
+            title="Tiny empty stub note",
+            status=EpistemicStatus.SUPERSEDED,
+            priority=ClaimPriority.ARCHIVED,
+            priority_rationale="Empty outline stub.",
+            cluster="Retired",
+            artifacts=[ArtifactRef(file="tiny_stub.tex")],
+        ),
+        ClaimNode(
+            id="STUB_STYLE",
+            kind=ClaimKind.SOURCE,
+            title="Matplotlib style config",
+            status=EpistemicStatus.PROPOSED,
+            priority=ClaimPriority.EXPLORATORY,
+            cluster="Extensions",
+            artifacts=[
+                ArtifactRef(file="paper_style.mplstyle"),
+                ArtifactRef(file="plot_style_helper.py"),
+            ],
+        ),
+        # Claim with tiny stub PLUS substantive note -> NOT a stub claim
+        ClaimNode(
+            id="MIXED_OK",
+            kind=ClaimKind.CLAIM,
+            title="Substantive note plus stub",
+            status=EpistemicStatus.PROPOSED,
+            priority=ClaimPriority.EXPLORATORY,
+            cluster="Extensions",
+            artifacts=[
+                ArtifactRef(file="tiny_stub.tex"),
+                ArtifactRef(file="main_theory.tex"),
+            ],
+        ),
+    ]
+    for n in nodes:
+        eng.upsert_node(n)
+
+    for edge in (
+        # Core-to-core ONLY via supporting bridge S_BRIDGE
+        KnowledgeEdge(source="C1", target="S_BRIDGE", kind=EdgeKind.DEPENDS_ON),
+        KnowledgeEdge(source="C2", target="S_BRIDGE", kind=EdgeKind.DEPENDS_ON),
+        # Core dependencies on contextual proposed kinds + stale assumption
+        KnowledgeEdge(source="C1", target="A_PROP", kind=EdgeKind.ASSUMES),
+        KnowledgeEdge(source="C1", target="R_PROP", kind=EdgeKind.VALID_IN),
+        KnowledgeEdge(source="C1", target="SRC_PROP", kind=EdgeKind.CITES),
+        KnowledgeEdge(source="FIG_PROP", target="C1", kind=EdgeKind.VISUALIZES),
+        KnowledgeEdge(source="C1", target="A_STALE", kind=EdgeKind.ASSUMES),
+        # 1. Reversed supersedes + 2-node cross-kind cycle
+        KnowledgeEdge(source="OLD_REV_SUP", target="C1", kind=EdgeKind.SUPERSEDES),
+        KnowledgeEdge(source="C2", target="OLD_CYC", kind=EdgeKind.SUPERSEDES),
+        KnowledgeEdge(source="OLD_CYC", target="C2", kind=EdgeKind.CITES),
+        # 2. Unmarked refuted target
+        KnowledgeEdge(source="NEG_CAVEAT", target="OLD_UNMARKED_REF", kind=EdgeKind.REFUTES),
+        # 3. Question used as prerequisite
+        KnowledgeEdge(source="E_INV", target="Q_OPEN", kind=EdgeKind.DEPENDS_ON),
+        # 4. Caveat/question emitting supports
+        KnowledgeEdge(source="NEG_CAVEAT", target="C1", kind=EdgeKind.SUPPORTS),
+        KnowledgeEdge(source="Q_OPEN", target="C2", kind=EdgeKind.SUPPORTS),
+        # 5. Priority inversions (a) and (b)
+        KnowledgeEdge(source="S_INV", target="E_INV", kind=EdgeKind.SUPPORTS),
+        KnowledgeEdge(source="E_INV", target="C1", kind=EdgeKind.SUPPORTS),
+        # Keep remaining nodes non-orphan
+        KnowledgeEdge(source="C1", target="STUB_EMPTY", kind=EdgeKind.SUPERSEDES),
+        KnowledgeEdge(source="STUB_STYLE", target="E_INV", kind=EdgeKind.CITES),
+        KnowledgeEdge(source="MIXED_OK", target="E_INV", kind=EdgeKind.DEPENDS_ON),
+    ):
+        eng.add_edge(edge)
+
+    inv = scan_research_corpus(tmp_path)
+    audit = analyze_knowledge_graph(tmp_path, include_corpus_coverage=True, corpus=inv)
+
+    # Check 1: reversed supersedes + 2-node cross-kind cycle
+    assert any("OLD_REV_SUP --supersedes--> C1" in e for e in audit.reversed_supersedes_edges)
+    assert any("C2 --supersedes--> OLD_CYC" in e and "OLD_CYC --cites--> C2" in e for e in audit.reversed_supersedes_edges)
+    assert not any("C1 --supersedes--> STUB_EMPTY" in e for e in audit.reversed_supersedes_edges)
+
+    # Check 2: unmarked refuted target
+    assert audit.unmarked_refuted_ids == ["OLD_UNMARKED_REF"]
+
+    # Check 3: question as prerequisite
+    assert audit.question_as_prerequisite_edges == ["E_INV --depends_on--> Q_OPEN"]
+
+    # Check 4: caveat/question emitting supports
+    assert audit.caveat_as_supports_edges == [
+        "NEG_CAVEAT --supports--> C1",
+        "Q_OPEN --supports--> C2",
+    ]
+
+    # Check 5: priority inversions (a) and (b)
+    assert any("S_INV (supporting)" in e for e in audit.priority_inversion_edges)
+    assert "E_INV (exploratory) --supports--> C1 (core)" in audit.priority_inversion_edges
+
+    # Check 6: cluster hygiene (singleton + raw kebab-case slug)
+    assert any("raw-folder-slug" in msg and "Singleton" in msg for msg in audit.cluster_hygiene_issues)
+    assert any("raw-folder-slug" in msg and "kebab-case" in msg for msg in audit.cluster_hygiene_issues)
+
+    # Check 7: stub / style-only claims (excludes MIXED_OK)
+    assert audit.stub_or_boilerplate_ids == ["STUB_EMPTY", "STUB_STYLE"]
+
+    # Check 8: core-only subgraph connectivity vs 2-hop core spine connectivity
+    assert audit.core_spine_connected is True
+    assert audit.disconnected_core_ids == []
+    assert audit.core_subgraph_connected is False
+    assert audit.core_subgraph_disconnected_ids == ["C2"]
+
+    # Sharper epistemic tension: exempts PROPOSED ASSUMPTION/REGIME/SOURCE/FIGURE, flags STALE + PROPOSED DERIVATION/CLAIM/QUESTION
+    assert "A_STALE" in audit.epistemic_tension_ids
+    assert "S_BRIDGE" in audit.epistemic_tension_ids
+    for exempt_id in ("A_PROP", "R_PROP", "SRC_PROP", "FIG_PROP"):
+        assert exempt_id not in audit.epistemic_tension_ids
+
+    # All non-empty new checks emit actionable messages in audit.issues
+    joined_issues = "\n".join(audit.issues)
+    for expected_phrase in (
+        "Disconnected core-only subgraph",
+        "Reversed or cyclic supersedes",
+        "without status='refuted'",
+        "Question nodes used as logical prerequisites",
+        "Negative results or questions emitting supports",
+        "Priority inversion",
+        "Cluster hygiene",
+        "Stub or style-only",
+    ):
+        assert expected_phrase in joined_issues
+
+    # Adding a direct core-to-core edge resolves core_subgraph_connected
+    eng.add_edge(KnowledgeEdge(source="C2", target="C1", kind=EdgeKind.DEPENDS_ON))
+    audit_fixed = analyze_knowledge_graph(tmp_path, include_corpus_coverage=False)
+    assert audit_fixed.core_subgraph_connected is True
+    assert audit_fixed.core_subgraph_disconnected_ids == []
+
+
+@pytest.mark.unit
+def test_mcp_calibrated_verified_gate_and_batch_edge_warnings(tmp_path: Path) -> None:
+    """Analytical/definitional kinds unlock verified via grounded files while claim/evidence stay receipt-gated."""
+    from lemmata_cli.workbench_mcp import build_workbench_mcp_server
+
+    save_conventions(ConventionLock(), tmp_path / "conventions.yaml")
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "proofs.tex").write_text(
+        "\\section{Identities}\nClosed-form algebraic identity and counterexample.\n" * 6,
+        encoding="utf-8",
+    )
+
+    mcp_srv = build_workbench_mcp_server(tmp_path)
+    tools = mcp_srv._tool_manager._tools  # type: ignore[attr-defined]
+
+    # 1. Numerical claim & evidence stay STRICTLY receipt-gated (downgraded without receipt)
+    for strict_kind in ("claim", "evidence"):
+        res = tools["record_claim"].fn(
+            claim_id=f"STRICT-{strict_kind.upper()}",
+            title=f"Strict {strict_kind}",
+            statement="Numerical quantity requiring verification receipt.",
+            kind=strict_kind,
+            status="verified",
+            artifacts=[{"file": "notes/proofs.tex"}],
+            workspace=str(tmp_path),
+        )
+        assert res["status"] == "proposed"
+        assert res["status_downgraded"] is True
+
+    # 2. Grounded analytical/definitional kinds unlock status="verified" with >= 1 valid artifact
+    for analytical_kind in ("assumption", "lemma", "derivation", "negative_result", "regime"):
+        res = tools["record_claim"].fn(
+            claim_id=f"ANA-{analytical_kind.upper()}",
+            title=f"Grounded {analytical_kind}",
+            statement="Exact definition, identity, or counterexample from source notes.",
+            kind=analytical_kind,
+            status="verified",
+            artifacts=[{"file": "notes/proofs.tex"}],
+            workspace=str(tmp_path),
+        )
+        assert res["status"] == "verified"
+        assert "status_downgraded" not in res
+
+    # 3. Ungrounded analytical kind (hallucinated file stripped -> 0 artifacts) is still downgraded
+    ungrounded_ana = tools["record_claim"].fn(
+        claim_id="ANA-UNGROUNDED",
+        title="Ungrounded derivation",
+        statement="No valid backing file.",
+        kind="derivation",
+        status="verified",
+        artifacts=[{"file": "notes/nonexistent.tex"}],
+        workspace=str(tmp_path),
+    )
+    assert ungrounded_ana["status"] == "proposed"
+    assert ungrounded_ana["status_downgraded"] is True
+
+    # 4. record_claims_batch returns immediate warnings for reversed_supersedes, question_as_prerequisite, caveat_as_supports
+    batch_res = tools["record_claims_batch"].fn(
+        claims=[
+            {
+                "id": "B-CORE",
+                "title": "Active core claim",
+                "statement": "Main theorem.",
+                "kind": "claim",
+                "priority": "core",
+                "priority_rationale": "Central theorem.",
+                "spine_order": 1,
+                "artifacts": [{"file": "notes/proofs.tex"}],
+            },
+            {
+                "id": "B-OLD",
+                "title": "Archived draft",
+                "statement": "Superseded draft.",
+                "kind": "claim",
+                "status": "superseded",
+                "priority": "archived",
+                "priority_rationale": "Superseded by B-CORE.",
+                "artifacts": [{"file": "notes/proofs.tex"}],
+            },
+            {
+                "id": "B-Q",
+                "title": "Open research question",
+                "statement": "Does scaling persist for arbitrary degree?",
+                "kind": "question",
+                "priority": "exploratory",
+                "artifacts": [{"file": "notes/proofs.tex"}],
+            },
+            {
+                "id": "B-NEG",
+                "title": "Explicit counterexample",
+                "statement": "Counterexample ruling out naive bound.",
+                "kind": "negative_result",
+                "status": "verified",
+                "priority": "supporting",
+                "artifacts": [{"file": "notes/proofs.tex"}],
+            },
+        ],
+        edges=[
+            {"source": "B-OLD", "target": "B-CORE", "kind": "supersedes"},
+            {"source": "B-CORE", "target": "B-Q", "kind": "depends_on"},
+            {"source": "B-NEG", "target": "B-CORE", "kind": "supports"},
+        ],
+        workspace=str(tmp_path),
+    )
+    assert batch_res["edges_added"] == 3
+    joined_warnings = "\n".join(batch_res["warnings"])
+    assert "reversed_supersedes" in joined_warnings
+    assert "question_as_prerequisite" in joined_warnings
+    assert "caveat_as_supports" in joined_warnings
+
+
+@pytest.mark.unit
+def test_mcp_rejects_empty_titles_and_warns_on_antiparallel_edges(tmp_path: Path) -> None:
+    """Empty/whitespace titles are rejected at the MCP boundary with zero stub claims written."""
+    from lemmata_cli.workbench_mcp import (
+        BatchClaimInput,
+        UpdateNodeFieldsInput,
+        build_workbench_mcp_server,
+    )
+    from pydantic import ValidationError
+
+    save_conventions(ConventionLock(), tmp_path / "conventions.yaml")
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "model.tex").write_text(
+        "\\section{Dispersion}\nMode frequency scales as $\\omega \\sim \\sqrt{K/M}$.\n" * 6,
+        encoding="utf-8",
+    )
+
+    # Pydantic input models reject empty/whitespace titles directly
+    for bad_title in ("", "   ", "\n\t "):
+        with pytest.raises(ValidationError):
+            BatchClaimInput(title=bad_title, statement="Valid statement.")
+        with pytest.raises(ValidationError):
+            UpdateNodeFieldsInput(title=bad_title)
+
+    mcp_srv = build_workbench_mcp_server(tmp_path)
+    tools = mcp_srv._tool_manager._tools  # type: ignore[attr-defined]
+    claims_dir = tmp_path / "knowledge" / "claims"
+
+    # record_claim rejects empty and whitespace-only titles without minting any file
+    for bad_title in ("", "   "):
+        err_res = tools["record_claim"].fn(
+            title=bad_title,
+            statement="Should never be written.",
+            workspace=str(tmp_path),
+        )
+        assert "error" in err_res
+        assert err_res["error_type"] == "ValueError"
+        assert "hint" in err_res
+    assert not claims_dir.exists() or list(claims_dir.glob("*.md")) == []
+
+    # record_claims_batch rejects accidental `{}` probe and mixed batch atomically (zero files written)
+    empty_probe = tools["record_claims_batch"].fn(claims=[{}], workspace=str(tmp_path))
+    assert "error" in empty_probe
+    assert empty_probe["error_type"] == "ValueError"
+    assert "hint" in empty_probe
+
+    mixed_bad = tools["record_claims_batch"].fn(
+        claims=[
+            {
+                "id": "SHOULD_NOT_EXIST",
+                "title": "Valid first entry",
+                "statement": "Valid body.",
+                "artifacts": [{"file": "notes/model.tex"}],
+            },
+            {"title": "   ", "statement": "Blank second entry."},
+        ],
+        workspace=str(tmp_path),
+    )
+    assert "error" in mixed_bad
+    assert mixed_bad["error_type"] == "ValueError"
+    assert not claims_dir.exists() or list(claims_dir.glob("*.md")) == []
+
+    # propose_knowledge_refactor rejects blank PR title and blank update_node replacement title cleanly
+    bad_pr_title = tools["propose_knowledge_refactor"].fn(
+        title="   ",
+        rationale="Blank PR title test.",
+        operations=[{"op": "update_node", "node_id": "N1", "fields": {"priority": "supporting"}}],
+        workspace=str(tmp_path),
+    )
+    assert "error" in bad_pr_title
+    assert bad_pr_title["error_type"] == "ValueError"
+    assert "hint" in bad_pr_title
+
+    # Valid batch with an antiparallel (depends_on + reverse supports) pair warns immediately
+    batch_ok = tools["record_claims_batch"].fn(
+        claims=[
+            {
+                "id": "M-THM",
+                "title": "Mode frequency scaling",
+                "statement": "Normal-mode frequency satisfies $\\omega = \\sqrt{K/M}$.",
+                "kind": "derivation",
+                "status": "verified",
+                "priority": "core",
+                "priority_rationale": "Central analytical relation.",
+                "spine_order": 1,
+                "artifacts": [{"file": "notes/model.tex"}],
+            },
+            {
+                "id": "M-LEM",
+                "title": "Harmonic stiffness bound",
+                "statement": "Restoring stiffness $K$ is bounded below by the local curvature.",
+                "kind": "lemma",
+                "status": "verified",
+                "priority": "supporting",
+                "artifacts": [{"file": "notes/model.tex"}],
+            },
+        ],
+        edges=[
+            {"source": "M-THM", "target": "M-LEM", "kind": "depends_on"},
+            {"source": "M-LEM", "target": "M-THM", "kind": "supports"},
+        ],
+        workspace=str(tmp_path),
+    )
+    assert "error" not in batch_ok
+    assert batch_ok["edges_added"] == 2
+    assert any("antiparallel_edge_pair" in w for w in batch_ok["warnings"])
+
+    bad_upd_title = tools["propose_knowledge_refactor"].fn(
+        title="Blank replacement title",
+        rationale="Test blank title rejection in update_node.",
+        operations=[{"op": "update_node", "node_id": "M-THM", "fields": {"title": "  "}}],
+        workspace=str(tmp_path),
+    )
+    assert "error" in bad_upd_title
+    assert bad_upd_title["error_type"] == "ValueError"
+    assert "hint" in bad_upd_title
+
+
+@pytest.mark.unit
+def test_audit_r2_checks_archived_stale_lineage_antiparallel_and_core_title_length(
+    tmp_path: Path,
+) -> None:
+    """Audit detects archived-stale, archived-without-lineage, antiparallel pairs, and >74-char core titles."""
+    substantive = "Self-contained derivation of dispersion scaling and boundary criteria.\n" * 6
+    (tmp_path / "notes.tex").write_text(substantive, encoding="utf-8")
+
+    eng = KnowledgeGraphEngine(tmp_path)
+    nodes = [
+        # Core 1: exactly 74 plain-text chars -> MUST pass
+        ClaimNode(
+            id="C_EXACT_74",
+            kind=ClaimKind.DERIVATION,
+            title="A" * 74,
+            statement="Dispersion relation holds in the continuum limit.",
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.CORE,
+            priority_rationale="First core pillar.",
+            spine_order=1,
+            cluster="Foundations",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+        # Core 2: raw string > 74 chars due to LaTeX commands, but plain-text width <= 74 -> MUST pass
+        ClaimNode(
+            id="C_MATH_COMPACT",
+            kind=ClaimKind.DERIVATION,
+            title=(
+                "Frequency scaling $\\omega_{\\mathrm{eff}} \\sim \\sqrt{K_{\\mathrm{eff}} / "
+                "M_{\\mathrm{eff}}}$ holds"
+            ),
+            statement="Effective mode frequency scales as the square root of stiffness over inertia.",
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.CORE,
+            priority_rationale="Second core pillar.",
+            spine_order=2,
+            cluster="Foundations",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+        # Core 3: 75 plain-text chars -> MUST be flagged in long_core_title_ids
+        ClaimNode(
+            id="C_TOO_LONG",
+            kind=ClaimKind.CLAIM,
+            title="B" * 75,
+            statement="Asymptotic gap converges across boundary conditions.",
+            status=EpistemicStatus.PROPOSED,
+            priority=ClaimPriority.CORE,
+            priority_rationale="Third core pillar.",
+            spine_order=3,
+            cluster="Foundations",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+        # Supporting node with > 74 chars and STALE -> NOT flagged by long_core_title_ids or archived_stale_ids
+        ClaimNode(
+            id="S_LONG_STALE",
+            kind=ClaimKind.LEMMA,
+            title="S" * 95,
+            statement="Active supporting check awaiting re-verification.",
+            status=EpistemicStatus.STALE,
+            priority=ClaimPriority.SUPPORTING,
+            cluster="Methods",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+        ClaimNode(
+            id="S_ASSUMPTION",
+            kind=ClaimKind.ASSUMPTION,
+            title="Continuum boundary assumption",
+            statement="Local coupling remains short-range.",
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.SUPPORTING,
+            cluster="Methods",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+        ClaimNode(
+            id="S_DERIV",
+            kind=ClaimKind.DERIVATION,
+            title="Bulk curvature identity",
+            statement="Bulk curvature equals summed local stiffness.",
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.SUPPORTING,
+            cluster="Methods",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+        ClaimNode(
+            id="NEG_AUDIT",
+            kind=ClaimKind.NEGATIVE_RESULT,
+            title="Counterexample to naive scaling",
+            statement="Boundary mode breaks the naive power law.",
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.SUPPORTING,
+            cluster="Audits",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+        # Archived + STALE + only incoming cites -> flagged by BOTH archived_stale_ids and archived_without_lineage_ids
+        ClaimNode(
+            id="A_STALE_NO_LINEAGE",
+            kind=ClaimKind.CLAIM,
+            title="Old remediated diagnostic",
+            statement="Superseded by updated analysis.",
+            status=EpistemicStatus.STALE,
+            priority=ClaimPriority.ARCHIVED,
+            priority_rationale="Retired after remediation.",
+            cluster="Retired",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+        # Archived + SUPERSEDED + incoming cites only -> flagged ONLY by archived_without_lineage_ids
+        ClaimNode(
+            id="A_CITES_ONLY",
+            kind=ClaimKind.CLAIM,
+            title="Unlinked retired ansatz",
+            statement="Replaced ansatz lacking supersedes edge.",
+            status=EpistemicStatus.SUPERSEDED,
+            priority=ClaimPriority.ARCHIVED,
+            priority_rationale="Replaced by newer formulation.",
+            cluster="Retired",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+        # Archived + SUPERSEDED + incoming supersedes -> clean!
+        ClaimNode(
+            id="A_SUP_OK",
+            kind=ClaimKind.CLAIM,
+            title="Properly superseded draft",
+            statement="Earlier draft version.",
+            status=EpistemicStatus.SUPERSEDED,
+            priority=ClaimPriority.ARCHIVED,
+            priority_rationale="Superseded by C_EXACT_74.",
+            cluster="Retired",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+        # Archived + REFUTED + incoming refutes -> clean!
+        ClaimNode(
+            id="A_REF_OK",
+            kind=ClaimKind.CLAIM,
+            title="Properly refuted ansatz",
+            statement="Naive power law.",
+            status=EpistemicStatus.REFUTED,
+            priority=ClaimPriority.ARCHIVED,
+            priority_rationale="Refuted by NEG_AUDIT.",
+            cluster="Retired",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+    ]
+    for n in nodes:
+        eng.upsert_node(n)
+
+    for edge in (
+        KnowledgeEdge(source="C_MATH_COMPACT", target="C_EXACT_74", kind=EdgeKind.DEPENDS_ON),
+        KnowledgeEdge(source="C_TOO_LONG", target="C_MATH_COMPACT", kind=EdgeKind.DEPENDS_ON),
+        # Antiparallel pairs across depends_on, derived_from, and assumes
+        KnowledgeEdge(source="C_EXACT_74", target="S_LONG_STALE", kind=EdgeKind.DEPENDS_ON),
+        KnowledgeEdge(source="S_LONG_STALE", target="C_EXACT_74", kind=EdgeKind.SUPPORTS),
+        KnowledgeEdge(source="C_MATH_COMPACT", target="S_DERIV", kind=EdgeKind.DERIVED_FROM),
+        KnowledgeEdge(source="S_DERIV", target="C_MATH_COMPACT", kind=EdgeKind.SUPPORTS),
+        KnowledgeEdge(source="C_TOO_LONG", target="S_ASSUMPTION", kind=EdgeKind.ASSUMES),
+        KnowledgeEdge(source="S_ASSUMPTION", target="C_TOO_LONG", kind=EdgeKind.SUPPORTS),
+        # Archived links: cites is NOT lineage; supersedes & refutes ARE lineage
+        KnowledgeEdge(source="C_EXACT_74", target="A_STALE_NO_LINEAGE", kind=EdgeKind.CITES),
+        KnowledgeEdge(source="C_EXACT_74", target="A_CITES_ONLY", kind=EdgeKind.CITES),
+        KnowledgeEdge(source="C_EXACT_74", target="A_SUP_OK", kind=EdgeKind.SUPERSEDES),
+        KnowledgeEdge(source="NEG_AUDIT", target="A_REF_OK", kind=EdgeKind.REFUTES),
+    ):
+        eng.add_edge(edge)
+
+    audit = analyze_knowledge_graph(tmp_path, include_corpus_coverage=False)
+
+    assert audit.archived_stale_ids == ["A_STALE_NO_LINEAGE"]
+    assert audit.archived_without_lineage_ids == ["A_CITES_ONLY", "A_STALE_NO_LINEAGE"]
+    assert audit.antiparallel_edge_pairs == [
+        "C_EXACT_74 --depends_on--> S_LONG_STALE <-> S_LONG_STALE --supports--> C_EXACT_74",
+        "C_MATH_COMPACT --derived_from--> S_DERIV <-> S_DERIV --supports--> C_MATH_COMPACT",
+        "C_TOO_LONG --assumes--> S_ASSUMPTION <-> S_ASSUMPTION --supports--> C_TOO_LONG",
+    ]
+    assert audit.long_core_title_ids == ["C_TOO_LONG"]
+
+    joined_issues = "\n".join(audit.issues)
+    for phrase in (
+        "Archived claims marked status='stale'",
+        "Archived claims lacking incoming supersedes/refutes lineage",
+        "Antiparallel dependency/support edge pairs",
+        "Core claim titles exceeding 74 plain-text chars",
+    ):
+        assert phrase in joined_issues
+
+
+

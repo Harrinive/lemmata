@@ -1,0 +1,64 @@
+# Lemmata configuration (`lemmata.yaml`).
+# All remote connections reference aliases defined in `~/.ssh/config` only.
+# Never commit usernames, private hostnames, allocation secrets, or API keys here;
+# keep machine-specific overrides in `~/.config/lemmata/`.
+
+schema_version: 1
+project_name: physics-project
+domain: general-physics
+
+adapters:
+  shell: acpira
+  sim_store: sillon
+  hpc_runner: srunx
+  hdf5_viewer: h5grove
+  knowledge_graph: lemmata-kg
+  cleanup_oracle: lemmata-gc
+  literature: zotero-arxiv
+
+paths:
+  conventions_file: conventions.yaml
+  knowledge_dir: knowledge
+  claims_dir: knowledge/claims
+  events_log: knowledge/events.jsonl
+  backtracks_file: knowledge/BACKTRACKS.md
+  runs_dir: runs
+  research_state_dir: .research
+  trash_dir: .research/trash
+  paper_dir: paper
+  notebooks_dir: notebooks
+  contracts_dir: contracts
+
+hosts:
+  local:
+    name: local
+    ssh_alias: null
+    role: laptop
+    scheduler: none
+    work_root: "."
+    scratch_root: null
+    default_account: null
+    default_partition: null
+    notes: "Local workstation or laptop authoring environment."
+  # Optional remote hosts (uncomment and match aliases in ~/.ssh/config):
+  # slurm_cluster:
+  #   name: slurm_cluster
+  #   ssh_alias: my-cluster
+  #   role: compute_cluster
+  #   scheduler: slurm
+  #   work_root: "${SLURM_WORK_ROOT}"
+  #   scratch_root: "${SLURM_SCRATCH}"
+  #   default_account: "${SLURM_ACCOUNT}"
+  #   default_partition: normal
+  #   notes: "Remote Slurm cluster via ~/.ssh/config alias; heavy HDF5 stays on scratch."
+
+protected_binary_globs:
+  - "*.h5"
+  - "*.hdf5"
+  - "*.npz"
+  - "*.zarr"
+  - "*.ckpt"
+  - "*.jld2"
+
+trash_retention_days: 14
+max_auto_pull_mb: 20.0

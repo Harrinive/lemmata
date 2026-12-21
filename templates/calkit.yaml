@@ -1,0 +1,53 @@
+# Calkit reproducibility pipeline binding `paper/main.tex` to simulation outputs.
+# Every figure and numerical value cited in the manuscript should originate here.
+
+name: physics-project
+title: Lemmata Physics Project
+description: Reproducible simulation, figure, and LaTeX manuscript pipeline.
+
+environments:
+  main:
+    kind: uv
+    path: pyproject.toml
+
+pipeline:
+  stages:
+    simulate-sweep:
+      kind: python-script
+      environment: main
+      script_path: src/run_sweep.py
+      inputs:
+        - conventions.yaml
+      outputs:
+        - path: runs/summary.json
+          storage: git
+
+    make-figures:
+      kind: python-script
+      environment: main
+      script_path: src/plot_figures.py
+      inputs:
+        - runs/summary.json
+        - conventions.yaml
+      outputs:
+        - path: paper/figs/spectrum.pdf
+          storage: git
+        - path: paper/values.tex
+          storage: git
+
+    build-paper:
+      kind: latex
+      environment: _system
+      target_path: paper/main.tex
+      inputs:
+        - paper/figs/spectrum.pdf
+        - paper/values.tex
+      outputs:
+        - path: paper/main.pdf
+          storage: git
+
+publications:
+  - path: paper/main.pdf
+    title: Main Manuscript
+    kind: journal-article
+    stage: build-paper

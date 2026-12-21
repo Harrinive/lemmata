@@ -1,0 +1,78 @@
+{
+  "name": "lemmata",
+  "displayName": "Lemmata Workbench",
+  "description": "Full-width Knowledge Map and Compute/Sweep Matrix visual workbench for physics research workspaces.",
+  "version": "0.4.0",
+  "publisher": "lemmata",
+  "license": "MIT",
+  "homepage": "https://github.com/Harrinive/lemmata",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Harrinive/lemmata.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Harrinive/lemmata/issues"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Requires a trusted workspace to run the local Python workbench backend."
+    }
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "activationEvents": [
+    "onCommand:lemmata.openKnowledgeMap",
+    "onCommand:lemmata.openComputeMatrix",
+    "onUri"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "lemmata.openKnowledgeMap",
+        "title": "Lemmata: Open Knowledge Map"
+      },
+      {
+        "command": "lemmata.openComputeMatrix",
+        "title": "Lemmata: Open Compute & Sweep Matrix"
+      }
+    ],
+    "configuration": {
+      "title": "Lemmata Workbench",
+      "properties": {
+        "lemmata.pythonPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional explicit Python executable path with lemmata-cli installed."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node ../scripts/build_canvas_bundle.mjs",
+    "package": "npx --yes @vscode/vsce package --no-dependencies",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.webview.json --noEmit"
+  },
+  "dependencies": {
+    "@xyflow/react": "^12.6.0",
+    "elkjs": "^0.9.3",
+    "katex": "^0.16.21",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/katex": "^0.16.7",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@types/vscode": "^1.85.0",
+    "esbuild": "^0.25.2",
+    "typescript": "^5.8.2"
+  }
+}
