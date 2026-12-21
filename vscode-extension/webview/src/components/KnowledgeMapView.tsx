@@ -45,6 +45,7 @@ import type {
   GraphData,
   GraphNode,
   PriorityScope,
+  ResearchFrontierData,
   ThemeMode,
   WorkbenchTransport,
   ZoomTier,
@@ -66,6 +67,7 @@ import { MathText, stripLatexToAccessibleText } from './MathText';
 
 interface KnowledgeMapViewProps {
   graph: GraphData | null;
+  frontier?: ResearchFrontierData | null;
   transport: WorkbenchTransport;
   theme: ThemeMode;
   focusRequest?: FocusRequest | null;
@@ -660,6 +662,7 @@ const EDGE_TYPES = {
 
 function KnowledgeMapInner({
   graph,
+  frontier,
   transport,
   theme,
   focusRequest,
@@ -677,6 +680,7 @@ function KnowledgeMapInner({
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [collapsedClusters, setCollapsedClusters] = useState<Set<string>>(() => new Set());
   const [showMinimap, setShowMinimap] = useState(true);
+  const [showFrontierStrip, setShowFrontierStrip] = useState(true);
   const [showPrDrawer, setShowPrDrawer] = useState(false);
   const [expandedRawDiffs, setExpandedRawDiffs] = useState<Set<string>>(() => new Set());
   const [applyingPrId, setApplyingPrId] = useState<string | null>(null);
@@ -1562,6 +1566,16 @@ function KnowledgeMapInner({
             <span className="wb-muted wb-num">
               {formatClaimCount(filteredNodes.length)} · {formatLinkCount(filteredEdges.length)}
             </span>
+            {frontier && (frontier.verify_queue.length > 0 || frontier.explore_queue.length > 0 || frontier.lens_ready) && (
+              <button
+                type="button"
+                className={`wb-btn ${showFrontierStrip ? 'wb-btn-accent' : 'wb-btn-subtle'}`}
+                aria-pressed={showFrontierStrip}
+                onClick={() => setShowFrontierStrip((v) => !v)}
+              >
+                Frontier ({frontier.verify_queue.length}/{frontier.explore_queue.length})
+              </button>
+            )}
             {proposals.length > 0 && (
               <button
                 type="button"
@@ -1573,6 +1587,68 @@ function KnowledgeMapInner({
             )}
           </div>
         </div>
+
+        {showFrontierStrip &&
+          frontier &&
+          (frontier.verify_queue.length > 0 || frontier.explore_queue.length > 0 || frontier.lens_ready) && (
+            <section
+              className="wb-frontier-strip"
+              aria-label="Research Frontier"
+              data-testid="research-frontier-strip"
+            >
+              <span
+                className={`wb-frontier-badge ${frontier.lens_ready ? 'is-ready' : 'is-open'}`}
+              >
+                <span
+                  className={`wb-dot ${frontier.lens_ready ? 'wb-dot-verified' : 'wb-dot-stale'}`}
+                  aria-hidden="true"
+                />
+                <span>
+                  {frontier.lens_id} · {frontier.lens_ready ? 'Ready' : 'Open'}
+                </span>
+              </span>
+              {frontier.verify_queue.length > 0 && (
+                <div className="wb-frontier-group" role="group" aria-label="Verify obligations">
+                  <span className="wb-frontier-label">Verify</span>
+                  {frontier.verify_queue.slice(0, 3).map((item) => (
+                    <button
+                      key={`fv-${item.claim_id}`}
+                      type="button"
+                      className={`wb-frontier-chip ${selectedNodeId === item.claim_id ? 'is-active' : ''}`}
+                      title={item.suggested_action}
+                      onClick={() => handleSelectNode(item.claim_id)}
+                    >
+                      <span
+                        className={`wb-dot wb-dot-${item.status === 'stale' ? 'stale' : 'proposed'}`}
+                        aria-hidden="true"
+                      />
+                      <span className="wb-frontier-chip-text">
+                        {truncateMathAwareTitle(sanitizeDisplayText(item.title), 36)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {frontier.explore_queue.length > 0 && (
+                <div className="wb-frontier-group" role="group" aria-label="Explore leads">
+                  <span className="wb-frontier-label">Explore</span>
+                  {frontier.explore_queue.slice(0, 3).map((item) => (
+                    <button
+                      key={`fe-${item.claim_id}`}
+                      type="button"
+                      className={`wb-frontier-chip ${selectedNodeId === item.claim_id ? 'is-active' : ''}`}
+                      title={item.suggested_action}
+                      onClick={() => handleSelectNode(item.claim_id)}
+                    >
+                      <span className="wb-frontier-chip-text">
+                        {truncateMathAwareTitle(sanitizeDisplayText(item.title), 36)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
 
         <div
           ref={canvasRef}

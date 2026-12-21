@@ -21,6 +21,7 @@ import copy
 import difflib
 import hashlib
 import json
+import os
 import sqlite3
 from collections import deque
 from collections.abc import Mapping
@@ -440,10 +441,35 @@ class KnowledgeGraphEngine:
             updated_at=row["updated_at"],
         )
 
+    def _claims_dir_fingerprint(self) -> str:
+        """Compute a fast stat fingerprint of canonical `knowledge/claims/*.md` files."""
+        claims_dir = self.store.claims_dir
+        if not claims_dir.is_dir():
+            return "0:0:0"
+        count = 0
+        max_mtime_ns = 0
+        total_size = 0
+        name_hasher = hashlib.blake2b(digest_size=8)
+        entries: list[tuple[str, int, int]] = []
+        with os.scandir(claims_dir) as it:
+            for entry in it:
+                if entry.name.endswith(".md") and entry.is_file():
+                    st = entry.stat()
+                    entries.append((entry.name, st.st_mtime_ns, st.st_size))
+        entries.sort()
+        for name, mtime_ns, size in entries:
+            count += 1
+            if mtime_ns > max_mtime_ns:
+                max_mtime_ns = mtime_ns
+            total_size += size
+            name_hasher.update(f"{name}:{mtime_ns}:{size};".encode())
+        return f"{count}:{max_mtime_ns}:{total_size}:{name_hasher.hexdigest()}"
+
     def rebuild_index(self) -> int:
         """Rebuild the disposable `.research/kg.sqlite` cache strictly from `knowledge/claims/*.md`."""
         self._ensure_schema()
         claims = self.store.list_claims()
+        fingerprint = self._claims_dir_fingerprint()
         with self._connect() as conn:
             conn.execute("DELETE FROM edges")
             conn.execute("DELETE FROM nodes")
@@ -453,22 +479,34 @@ class KnowledgeGraphEngine:
                 "INSERT OR REPLACE INTO meta (key, value) VALUES ('rebuilt_at', ?)",
                 (datetime.now(UTC).isoformat(timespec="seconds"),),
             )
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('claims_fingerprint', ?)",
+                (fingerprint,),
+            )
         return len(claims)
 
     def _load_graph_snapshot(
         self,
     ) -> tuple[dict[str, ClaimNode], dict[str, list[KnowledgeEdge]], list[KnowledgeEdge]]:
-        """Load nodes and edges from SQLite (auto-rebuilding from Markdown if empty/missing)."""
+        """Load nodes and edges from SQLite, auto-rebuilding whenever Markdown claims changed on disk."""
         self._ensure_schema()
+        current_fp = self._claims_dir_fingerprint()
         with self._connect() as conn:
-            node_rows = conn.execute("SELECT * FROM nodes ORDER BY id").fetchall()
-            edge_rows = conn.execute(
-                "SELECT source, target, kind, valence, note FROM edges ORDER BY source, target, kind"
-            ).fetchall()
+            row_fp = conn.execute(
+                "SELECT value FROM meta WHERE key = 'claims_fingerprint'"
+            ).fetchone()
+            cached_fp = str(row_fp["value"]) if row_fp is not None else None
+            needs_rebuild = cached_fp != current_fp
+            if not needs_rebuild:
+                node_rows = conn.execute("SELECT * FROM nodes ORDER BY id").fetchall()
+                edge_rows = conn.execute(
+                    "SELECT source, target, kind, valence, note FROM edges ORDER BY source, target, kind"
+                ).fetchall()
+            else:
+                node_rows = []
+                edge_rows = []
 
-        if not node_rows and self.store.claims_dir.exists() and any(
-            self.store.claims_dir.glob("*.md")
-        ):
+        if needs_rebuild:
             self.rebuild_index()
             with self._connect() as conn:
                 node_rows = conn.execute("SELECT * FROM nodes ORDER BY id").fetchall()

@@ -255,6 +255,10 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
         focus = str(params.get("focus_id") or "").strip() or None
         depth = int(params.get("depth", 2) or 2)
         return svc.get_knowledge_graph(focus_id=focus, depth=depth)
+    if method == "kg.frontier":
+        lens_id = str(params.get("lens_id") or "").strip() or None
+        max_explore = int(params.get("max_explore", 5) or 5)
+        return svc.get_research_frontier(lens_id=lens_id, max_explore=max_explore)
     if method == "kg.proposals":
         return {"proposals": svc.list_knowledge_proposals()}
     if method == "kg.apply_proposal":

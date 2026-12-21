@@ -6,6 +6,7 @@ import type {
   FocusRequest,
   GraphData,
   OverviewData,
+  ResearchFrontierData,
   StudyDetail,
   StudySummary,
   ThemeMode,
@@ -42,6 +43,7 @@ export function WorkbenchApp({
   const [theme, setTheme] = useState<ThemeMode>(initialTheme);
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [graph, setGraph] = useState<GraphData | null>(null);
+  const [frontier, setFrontier] = useState<ResearchFrontierData | null>(null);
   const focusSeqRef = useRef(initialFocusId?.trim() ? 1 : 0);
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(() => {
     const trimmed = initialFocusId?.trim();
@@ -77,14 +79,16 @@ export function WorkbenchApp({
     const seq = ++graphSeq.current;
     try {
       setError(null);
-      const [ov, gr, cl] = await Promise.all([
+      const [ov, gr, fr, cl] = await Promise.all([
         transport.call<OverviewData>('workbench.overview'),
         transport.call<GraphData>('kg.graph'),
+        transport.call<ResearchFrontierData>('kg.frontier').catch(() => null),
         transport.call<ClusterStatusData>('cluster.status'),
       ]);
       if (seq !== graphSeq.current) return;
       setOverview(ov);
       setGraph(gr);
+      setFrontier(fr);
       setClusterStatus(cl);
     } catch (err) {
       if (seq !== graphSeq.current) return;
@@ -299,6 +303,7 @@ export function WorkbenchApp({
         {tab === 'knowledge' ? (
           <KnowledgeMapView
             graph={graph}
+            frontier={frontier}
             transport={transport}
             theme={theme}
             focusRequest={focusRequest}

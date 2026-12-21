@@ -466,6 +466,13 @@ def rpc_kg_graph(params: dict[str, Any]) -> dict[str, Any]:
     return _svc(params).get_knowledge_graph(focus_id=focus, depth=depth)
 
 
+@plugin.rpc("kg.frontier")
+def rpc_kg_frontier(params: dict[str, Any]) -> dict[str, Any]:
+    lens_id = str(params.get("lens_id") or "").strip() or None
+    max_explore = int(params.get("max_explore", 5) or 5)
+    return _svc(params).get_research_frontier(lens_id=lens_id, max_explore=max_explore)
+
+
 @plugin.rpc("kg.proposals")
 def rpc_kg_proposals(params: dict[str, Any]) -> dict[str, Any]:
     return {"proposals": _svc(params).list_knowledge_proposals()}

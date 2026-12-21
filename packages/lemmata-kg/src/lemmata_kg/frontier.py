@@ -89,9 +89,23 @@ def _regime_value_matches(target: Any, rule: Any) -> bool:
     return str(target).lower() == str(rule).lower()
 
 
-def _select_active_lens(workspace_root: Path, lens_id: str | None) -> LensSpec:
-    lenses = load_lenses(workspace_root, include_auto=True)
+def _select_active_lens(
+    workspace_root: Path,
+    lens_id: str | None,
+    nodes_by_id: dict[str, ClaimNode],
+) -> LensSpec:
+    lenses = load_lenses(workspace_root, include_auto=False)
+    auto_spine = sorted(
+        [cid for cid, n in nodes_by_id.items() if n.priority == ClaimPriority.CORE],
+        key=lambda c: (
+            nodes_by_id[c].spine_order if nodes_by_id[c].spine_order is not None else 10**6,
+            c,
+        ),
+    )
+    auto_lens = LensSpec(id="auto", title="All Core Claims", spine=auto_spine, appendix=[])
     if lens_id:
+        if lens_id == "auto":
+            return auto_lens
         for spec in lenses:
             if spec.id == lens_id:
                 return spec
@@ -99,7 +113,7 @@ def _select_active_lens(workspace_root: Path, lens_id: str | None) -> LensSpec:
     explicit = [spec for spec in lenses if spec.id != "auto" and spec.spine]
     if explicit:
         return explicit[0]
-    return lenses[0]
+    return auto_lens
 
 
 def _build_dependency_maps(
@@ -188,7 +202,7 @@ def compute_research_frontier(
     nodes_by_id, _, all_edges = eng._load_graph_snapshot()
     event_seq = eng.latest_event_seq()
 
-    lens = _select_active_lens(root, lens_id)
+    lens = _select_active_lens(root, lens_id, nodes_by_id)
     upstream_of, downstream_of = _build_dependency_maps(nodes_by_id, all_edges)
 
     spine_ids = [cid for cid in lens.spine if cid in nodes_by_id]
@@ -601,7 +615,7 @@ def build_context_packet(
     event_seq = eng.latest_event_seq()
     curator_state, _ = load_curator_state(root / DEFAULT_STATE_REL)
 
-    lens = _select_active_lens(root, lens_id)
+    lens = _select_active_lens(root, lens_id, nodes_by_id)
     spine_ids = [cid for cid in lens.spine if cid in nodes_by_id]
     if not spine_ids:
         spine_ids = sorted(

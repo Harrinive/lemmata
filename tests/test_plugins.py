@@ -231,7 +231,8 @@ def test_kg_parser_handles_column0_pyyaml_lists_and_edges(tmp_path: Path) -> Non
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}},
             {"jsonrpc": "2.0", "id": 2, "method": "rpc/kg.feed", "params": {"params": {"cwd": str(tmp_path)}, "from": "page"}},
             {"jsonrpc": "2.0", "id": 3, "method": "rpc/kg.graph", "params": {"params": {"cwd": str(tmp_path)}, "from": "page"}},
-            {"jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": {}},
+            {"jsonrpc": "2.0", "id": 4, "method": "rpc/kg.frontier", "params": {"params": {"cwd": str(tmp_path)}, "from": "page"}},
+            {"jsonrpc": "2.0", "id": 5, "method": "shutdown", "params": {}},
         ],
     )
     by_id = {r["id"]: r["result"] for r in responses}
@@ -243,6 +244,15 @@ def test_kg_parser_handles_column0_pyyaml_lists_and_edges(tmp_path: Path) -> Non
     assert len(by_id[3]["edges"]) == 1
     assert by_id[3]["edges"][0]["source"] == "C-BASE"
     assert by_id[3]["edges"][0]["target"] == "C-DERIVED"
+    assert by_id[4]["lens_id"] == "auto"
+    assert isinstance(by_id[4]["verify_queue"], list)
+    assert isinstance(by_id[4]["explore_queue"], list)
+
+    from lemmata_cli.view_server import dispatch_canvas_rpc
+
+    http_frontier = dispatch_canvas_rpc(tmp_path, "kg.frontier", {})
+    assert http_frontier["lens_id"] == "auto"
+    assert http_frontier["event_seq"] == by_id[4]["event_seq"]
 
 
 @pytest.mark.unit

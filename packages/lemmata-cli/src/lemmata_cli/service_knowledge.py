@@ -18,7 +18,7 @@ from lemmata_core import (
     EpistemicStatus,
     KnowledgeEdge,
 )
-from lemmata_kg import KnowledgeGraphEngine, parse_claim_markdown
+from lemmata_kg import KnowledgeGraphEngine, compute_research_frontier, parse_claim_markdown
 
 from lemmata_cli.service_base import _ServiceBase
 from lemmata_cli.service_formatting import (
@@ -615,6 +615,20 @@ class _KnowledgeMixin(_ServiceBase):
             "file": f"knowledge/claims/{cid}.md",
             "edges": created_edges,
         }
+
+    def get_research_frontier(
+        self,
+        *,
+        lens_id: str | None = None,
+        max_explore: int = 5,
+    ) -> dict[str, Any]:
+        """Compute deterministic verify/explore research frontier for workbench panels."""
+        frontier = compute_research_frontier(
+            self.workspace,
+            lens_id=lens_id,
+            max_explore=max_explore,
+        )
+        return dict(frontier.model_dump(mode="json"))
 
     def check_message_provenance(self, text: str) -> dict[str, Any]:
         """Check claims & numerical quantities mentioned in an assistant reply."""

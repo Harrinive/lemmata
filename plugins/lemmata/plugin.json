@@ -49,6 +49,7 @@
         "workbench.open_vscode",
         "kg.feed",
         "kg.graph",
+        "kg.frontier",
         "kg.proposals",
         "kg.check_provenance",
         "kg.apply_proposal",
