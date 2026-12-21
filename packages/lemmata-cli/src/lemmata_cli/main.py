@@ -724,5 +724,180 @@ def frontier_cmd(
             console.print(f"  - {rich_escape(reason)}")
 
 
+@app.command()
+def step(
+    workspace: Annotated[
+        Path,
+        typer.Option("--workspace", "-w", help="Physics project directory"),
+    ] = Path("."),
+    intent: Annotated[
+        str,
+        typer.Option("--intent", help="Cycle intent: auto, verify_lens, or explore_question"),
+    ] = "auto",
+    lens: Annotated[
+        str | None,
+        typer.Option("--lens", help="Optional lens ID under knowledge/lenses/"),
+    ] = None,
+    target: Annotated[
+        str | None,
+        typer.Option("--target", help="Optional explicit claim or question ID"),
+    ] = None,
+    backend: Annotated[
+        str,
+        typer.Option("--backend", help="Agent CLI backend: claude or codex"),
+    ] = "claude",
+    model: Annotated[
+        str,
+        typer.Option("--model", help="Model name for the worker CLI"),
+    ] = "sonnet",
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Show the selected frontier target without spawning an agent"),
+    ] = False,
+    json_out: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON"),
+    ] = False,
+) -> None:
+    """Run one scoped research cycle from canonical frontier state."""
+    from lemmata_core import LoopConfig
+    from lemmata_kg import run_single_cycle
+
+    try:
+        cfg = LoopConfig(
+            mode="step",
+            intent=intent,  # type: ignore[arg-type]
+            target_lens=lens,
+            target_id=target,
+            backend=backend,  # type: ignore[arg-type]
+            model=model,
+            max_cycles=1,
+            dry_run=dry_run,
+        )
+        outcome = run_single_cycle(workspace, cfg)
+    except (KeyError, ValueError) as exc:
+        console.print(f"[red]{rich_escape(str(exc))}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    if json_out:
+        typer.echo(outcome.model_dump_json(indent=2))
+        return
+
+    console.print(
+        f"Cycle {outcome.cycle_index} · target={rich_escape(str(outcome.target_id))} · "
+        f"queue={outcome.queue} · verdict={outcome.verifier_verdict} · commit={outcome.commit_action}"
+    )
+    if outcome.brief_path:
+        console.print(f"Physics brief: {rich_escape(outcome.brief_path)}")
+    if outcome.worker_summary:
+        console.print(rich_escape(outcome.worker_summary))
+
+
+@app.command()
+def run(
+    workspace: Annotated[
+        Path,
+        typer.Option("--workspace", "-w", help="Physics project directory"),
+    ] = Path("."),
+    mode: Annotated[
+        str,
+        typer.Option("--mode", help="Execution mode: step, supervised, or autonomous"),
+    ] = "supervised",
+    intent: Annotated[
+        str,
+        typer.Option("--intent", help="Run intent: auto (step/supervised only), verify_lens, or explore_question"),
+    ] = "auto",
+    lens: Annotated[
+        str | None,
+        typer.Option("--lens", help="Optional lens ID under knowledge/lenses/"),
+    ] = None,
+    target: Annotated[
+        str | None,
+        typer.Option("--target", help="Optional explicit claim or question ID"),
+    ] = None,
+    backend: Annotated[
+        str,
+        typer.Option("--backend", help="Agent CLI backend: claude or codex"),
+    ] = "claude",
+    model: Annotated[
+        str,
+        typer.Option("--model", help="Model name for the worker CLI"),
+    ] = "sonnet",
+    max_cycles: Annotated[
+        int,
+        typer.Option("--max-cycles", help="Hard cap on cycles"),
+    ] = 5,
+    max_probe_steps: Annotated[
+        int,
+        typer.Option("--max-probe-steps", help="Hard cap on exploratory probe steps"),
+    ] = 3,
+    max_wall_seconds: Annotated[
+        int,
+        typer.Option("--max-wall-seconds", help="Hard wall-clock timeout in seconds"),
+    ] = 1800,
+    max_consecutive_failures: Annotated[
+        int,
+        typer.Option("--max-consecutive-failures", help="Hard cap on consecutive failed cycles"),
+    ] = 2,
+    max_cluster_jobs: Annotated[
+        int,
+        typer.Option("--max-cluster-jobs", help="Maximum concurrent Slurm jobs allowed"),
+    ] = 4,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Plan the first cycle without spawning an agent"),
+    ] = False,
+    json_out: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON"),
+    ] = False,
+) -> None:
+    """Run bounded idempotent research cycles in supervised or autonomous mode."""
+    from lemmata_core import LoopConfig
+    from lemmata_kg import run_research_loop
+
+    try:
+        cfg = LoopConfig(
+            mode=mode,  # type: ignore[arg-type]
+            intent=intent,  # type: ignore[arg-type]
+            target_lens=lens,
+            target_id=target,
+            backend=backend,  # type: ignore[arg-type]
+            model=model,
+            max_cycles=max_cycles,
+            max_probe_steps=max_probe_steps,
+            max_wall_seconds=max_wall_seconds,
+            max_consecutive_failures=max_consecutive_failures,
+            max_cluster_jobs=max_cluster_jobs,
+            dry_run=dry_run,
+        )
+        outcomes = run_research_loop(workspace, cfg)
+    except (KeyError, ValueError) as exc:
+        console.print(f"[red]{rich_escape(str(exc))}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    if json_out:
+        typer.echo(json.dumps([o.model_dump(mode="json") for o in outcomes], indent=2))
+        return
+
+    tbl = Table(title=f"Research loop ({mode} / {intent})")
+    tbl.add_column("#", justify="right")
+    tbl.add_column("Target")
+    tbl.add_column("Queue")
+    tbl.add_column("Verdict")
+    tbl.add_column("Commit")
+    tbl.add_column("Stop")
+    for out in outcomes:
+        tbl.add_row(
+            str(out.cycle_index),
+            rich_escape(str(out.target_id or "-")),
+            out.queue,
+            out.verifier_verdict,
+            out.commit_action,
+            rich_escape(str(out.stop_reason or "")),
+        )
+    console.print(tbl)
+
+
 if __name__ == "__main__":
     app()

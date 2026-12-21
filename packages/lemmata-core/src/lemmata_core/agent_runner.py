@@ -54,6 +54,7 @@ def build_agent_command(
     disallowed_tools: Sequence[str] = (),
     reasoning_effort: str = "high",
     max_turns: int | None = None,
+    sandbox: Literal["read-only", "workspace-write"] = "workspace-write",
     allow_unsafe_bypass: bool = False,
 ) -> list[str]:
     """Build headless CLI argv for `claude` or `codex` with uniform MCP and tool wiring."""
@@ -106,7 +107,7 @@ def build_agent_command(
                 ["-c", 'approval_policy="never"', "--dangerously-bypass-approvals-and-sandbox"]
             )
         else:
-            argv.extend(["--sandbox", "workspace-write"])
+            argv.extend(["--sandbox", sandbox])
         if with_mcp and mcp_server_spec is not None:
             argv.extend(
                 [

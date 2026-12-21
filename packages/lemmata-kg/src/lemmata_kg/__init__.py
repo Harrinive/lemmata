@@ -26,6 +26,15 @@ from lemmata_kg.frontier import (
     compute_research_frontier,
     match_relevant_claims,
 )
+from lemmata_kg.loop import (
+    ApprovalCallback,
+    VerifierResult,
+    isolated_worktree,
+    run_independent_verifier,
+    run_research_loop,
+    run_single_cycle,
+    write_physics_brief,
+)
 from lemmata_kg.markdown_store import (
     GENESIS_HASH,
     ChainVerificationResult,
@@ -76,6 +85,7 @@ from lemmata_kg.synthesizer import (
 __all__ = [
     "GENESIS_HASH",
     "AgentBackend",
+    "ApprovalCallback",
     "BackgroundKnowledgeCurator",
     "BottleneckAssumption",
     "ChainVerificationResult",
@@ -102,6 +112,7 @@ __all__ = [
     "StageAResult",
     "StageSummary",
     "SynthesisResult",
+    "VerifierResult",
     "WorkstreamDossier",
     "analyze_knowledge_graph",
     "apply_curation_delta",
@@ -119,6 +130,7 @@ __all__ = [
     "extract_curation_delta",
     "extract_dossiers_from_text",
     "is_claim_protected",
+    "isolated_worktree",
     "load_lenses",
     "load_workbench_system_context",
     "match_relevant_claims",
@@ -130,8 +142,12 @@ __all__ = [
     "resolve_workbench_mcp_spec",
     "run_cold_referee_polish",
     "run_editorial_board_synthesis",
+    "run_independent_verifier",
+    "run_research_loop",
+    "run_single_cycle",
     "run_stage_a",
     "save_lens",
     "scan_research_corpus",
     "validate_claim_id",
+    "write_physics_brief",
 ]

@@ -286,6 +286,42 @@ class ContextPacket(BaseModel):
     write_fence: WriteFence = Field(default_factory=WriteFence)
 
 
+class LoopConfig(BaseModel):
+    """Configuration and external termination budgets for the unified research loop."""
+
+    mode: Literal["step", "supervised", "autonomous"] = "step"
+    intent: Literal["auto", "verify_lens", "explore_question"] = "auto"
+    target_lens: str | None = None
+    target_id: str | None = None
+    backend: Literal["claude", "codex"] = "claude"
+    model: str = "sonnet"
+    verifier_model: str | None = None
+    max_cycles: int = Field(default=1, ge=1)
+    max_probe_steps: int = Field(default=3, ge=1)
+    max_wall_seconds: int = Field(default=1800, ge=1)
+    max_consecutive_failures: int = Field(default=2, ge=1)
+    max_cluster_jobs: int = Field(default=4, ge=0)
+    max_worker_turns: int = Field(default=20, ge=1)
+    cycle_timeout_seconds: int = Field(default=300, ge=10)
+    dry_run: bool = False
+
+
+class CycleOutcome(BaseModel):
+    """Structured outcome recorded after one idempotent research loop cycle."""
+
+    cycle_index: int
+    target_id: str | None = None
+    queue: Literal["verify", "explore"]
+    read_event_seq: int
+    worker_summary: str
+    verifier_verdict: Literal["verified", "proposed", "refuted", "needs_revision", "brief_only"]
+    commit_action: Literal["direct", "knowledge_pr", "conflict_deferred", "no_op"]
+    brief_path: str | None = None
+    proposal_id: str | None = None
+    stop_reason: str | None = None
+    wall_seconds: float = 0.0
+
+
 # --- Safe Cleanup (GC) contracts ---
 
 
