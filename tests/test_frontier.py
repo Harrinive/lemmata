@@ -304,3 +304,101 @@ def test_mcp_and_cli_expose_frontier_context_packet_and_preflight_claims(tmp_pat
     assert cli_res.exit_code == 0, cli_res.output
     cli_data = json.loads(cli_res.stdout)
     assert cli_data["verify_queue"][0]["claim_id"] == "L-STALE-ROOT"
+
+
+@pytest.mark.unit
+def test_optimistic_concurrency_defers_modified_claim_and_allows_disjoint_claim(tmp_path: Path) -> None:
+    from lemmata_kg.curator import DEFAULT_STATE_REL, CuratorState, save_curator_state
+
+    eng = _seed_physics_graph(tmp_path)
+    # Mark L-01 and P-01 as unprotected curator-owned drafts so protection cannot mask concurrency checks
+    watermarks: dict[str, str] = {}
+    for cid in ("L-01", "P-01"):
+        node = eng.get_node(cid)
+        assert node is not None
+        updated = node.model_copy(update={"curated_by": "curator"})
+        eng.upsert_node(updated, actor="curator")
+        watermarks[cid] = updated.semantic_sha256()
+    save_curator_state(
+        CuratorState(curator_last_semantic_sha256=watermarks),
+        tmp_path / DEFAULT_STATE_REL,
+    )
+
+    pkt = build_context_packet(tmp_path, target_id="L-01")
+    snap_seq = pkt.event_seq
+    snap_sha = pkt.node_hashes["L-01"]
+
+    # Simulate a concurrent edit to L-01 after the worker read its context packet
+    existing = eng.get_node("L-01")
+    assert existing is not None
+    conc = existing.model_copy(update={"statement": "Concurrent edit: includes fourth-order correction."})
+    eng.upsert_node(conc, actor="concurrent_worker")
+    # Update watermark so L-01 stays unprotected and only optimistic concurrency guards it
+    watermarks["L-01"] = conc.semantic_sha256()
+    save_curator_state(
+        CuratorState(curator_last_semantic_sha256=watermarks),
+        tmp_path / DEFAULT_STATE_REL,
+    )
+
+    srv = build_workbench_mcp_server(tmp_path)
+
+    # 1. Updating L-01 with outdated expected_event_seq routes to a Knowledge PR without clobbering
+    conflict_res = _call_tool_json(
+        srv,
+        "record_claim",
+        {
+            "workspace": str(tmp_path),
+            "claim_id": "L-01",
+            "title": "Perturbative shift formula",
+            "statement": "Worker update based on old snapshot.",
+            "kind": "lemma",
+            "status": "proposed",
+            "expected_event_seq": snap_seq,
+            "expected_semantic_sha256": snap_sha,
+        },
+    )
+    assert conflict_res["routed_to_proposal"] is True
+    assert conflict_res["concurrency_conflict"] is True
+    assert conflict_res["commit_action"] == "conflict_deferred"
+    assert conflict_res["proposal"] is not None
+    # Verify canonical claim still holds the concurrent edit verbatim
+    after_conflict = eng.get_node("L-01")
+    assert after_conflict is not None
+    assert "fourth-order correction" in after_conflict.statement
+
+    # 2. Updating an unprotected disjoint claim (P-01) with the SAME older snap_seq succeeds directly
+    disjoint_res = _call_tool_json(
+        srv,
+        "record_claim",
+        {
+            "workspace": str(tmp_path),
+            "claim_id": "P-01",
+            "title": "Picture A: Bloch-Siegert counter-rotating shift",
+            "statement": "Refined toy estimate confirms $\\delta\\omega \\propto \\Omega_d^2 / (4\\omega_{01})$.",
+            "kind": "claim",
+            "status": "proposed",
+            "expected_event_seq": snap_seq,
+        },
+    )
+    assert disjoint_res.get("routed_to_proposal") is not True
+    assert disjoint_res["id"] == "P-01"
+    updated_p01 = eng.get_node("P-01")
+    assert updated_p01 is not None and "Refined toy estimate" in updated_p01.statement
+
+    # 3. propose_knowledge_refactor surfaces concurrency_conflict when snapshot drifted
+    pr_res = _call_tool_json(
+        srv,
+        "propose_knowledge_refactor",
+        {
+            "workspace": str(tmp_path),
+            "title": "Refine L-01 derivation",
+            "rationale": "Add limiting-case check.",
+            "operations": [
+                {"op": "update_node", "node_id": "L-01", "fields": {"append_statement": "Checked $g \\to 0$."}}
+            ],
+            "expected_event_seq": snap_seq,
+        },
+    )
+    assert pr_res["concurrency_conflict"] is True
+    assert pr_res["commit_action"] == "conflict_deferred"
+    assert pr_res["proposal_id"]

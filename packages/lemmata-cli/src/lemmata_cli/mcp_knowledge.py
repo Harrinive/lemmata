@@ -299,6 +299,8 @@ def _record_or_propose_claim(
     claim_id: str | None = None,
     receipt_id: str | None = None,
     run_id: str | None = None,
+    expected_event_seq: int | None = None,
+    expected_semantic_sha256: str | None = None,
     write_inline_edges: bool = True,
 ) -> dict[str, Any]:
     """Single validated write path shared by `record_claim` and `record_claims_batch`."""
@@ -336,6 +338,11 @@ def _record_or_propose_claim(
         protected, protect_reason = is_claim_protected(
             existing_node, curator_state.curator_last_semantic_sha256
         )
+        has_conflict, conflict_reason = eng.check_claim_concurrency(
+            cid,
+            expected_event_seq=expected_event_seq,
+            expected_semantic_sha256=expected_semantic_sha256,
+        )
 
         target_status = effective_status
         if (
@@ -348,7 +355,8 @@ def _record_or_propose_claim(
         target_rationale = clean_rationale if clean_rationale else existing_node.priority_rationale
         target_spine = spine_order if explicit_spine_order else existing_node.spine_order
 
-        if protected:
+        if protected or has_conflict:
+            route_reason = conflict_reason if has_conflict else protect_reason
             fields: dict[str, Any] = {}
             if clean_title and clean_title != existing_node.title:
                 fields["title"] = clean_title
@@ -413,18 +421,20 @@ def _record_or_propose_claim(
                     )
 
             out_pr: dict[str, Any] = {
-                "action": "routed_to_proposal",
+                "action": "conflict_deferred" if has_conflict else "routed_to_proposal",
+                "commit_action": "conflict_deferred" if has_conflict else "knowledge_pr",
                 "routed_to_proposal": True,
+                "concurrency_conflict": has_conflict,
                 "claim_id": cid,
-                "reason": protect_reason,
+                "reason": route_reason,
                 "stripped_artifacts": stripped_artifacts,
             }
             if ops:
                 proposal = eng.propose_refactor(
                     title=f"Proposed update to {cid}: {(clean_title or existing_node.title)[:64]}",
                     rationale=(
-                        f"Existing claim '{cid}' is protected ({protect_reason}); "
-                        "routed update to a reviewable Knowledge PR without overwriting."
+                        f"Existing claim '{cid}' {'changed since snapshot' if has_conflict else 'is protected'} "
+                        f"({route_reason}); routed update to a reviewable Knowledge PR without overwriting."
                     ),
                     operations=ops,
                 )
@@ -604,6 +614,14 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
             str | None,
             Field(description="Associated RunCard ID (linked as artifact and checked for receipt)."),
         ] = None,
+        expected_event_seq: Annotated[
+            int | None,
+            Field(description="Optional context-packet event_seq for optimistic concurrency checks."),
+        ] = None,
+        expected_semantic_sha256: Annotated[
+            str | None,
+            Field(description="Optional context-packet semantic_sha256 for optimistic concurrency checks."),
+        ] = None,
         workspace: Annotated[str | None, Field(description="Optional workspace root path.")] = None,
     ) -> dict[str, Any]:
         """Create a grounded claim under `knowledge/claims/` (default `proposed`, `supporting`).
@@ -651,6 +669,8 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                 claim_id=claim_id,
                 receipt_id=receipt_id,
                 run_id=run_id,
+                expected_event_seq=expected_event_seq,
+                expected_semantic_sha256=expected_semantic_sha256,
                 write_inline_edges=True,
             )
             result.pop("action", None)
@@ -1123,6 +1143,14 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                 )
             ),
         ],
+        expected_event_seq: Annotated[
+            int | None,
+            Field(description="Optional context-packet event_seq to detect concurrent claim edits."),
+        ] = None,
+        expected_semantic_sha256: Annotated[
+            dict[str, str] | None,
+            Field(description="Optional map of claim_id -> expected semantic_sha256 from context packet."),
+        ] = None,
         workspace: Annotated[str | None, Field(description="Optional workspace root path.")] = None,
     ) -> dict[str, Any]:
         """Generate a reviewable Knowledge PR unified diff without mutating canonical claim files.
@@ -1166,10 +1194,46 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                         )
                 normalized_ops.append(op_dict)
             eng = KnowledgeGraphEngine(root)
+            touched_ids: list[str] = []
+            for op in normalized_ops:
+                for key in ("node_id", "source", "target", "source_id", "target_id", "old_id"):
+                    val = op.get(key)
+                    if isinstance(val, str) and val and val not in touched_ids:
+                        touched_ids.append(val)
+                for key in ("source_ids", "node_ids"):
+                    vals = op.get(key)
+                    if isinstance(vals, list):
+                        for v in vals:
+                            if isinstance(v, str) and v and v not in touched_ids:
+                                touched_ids.append(v)
+
+            conflict_reasons: list[str] = []
+            if expected_event_seq is not None or expected_semantic_sha256:
+                for cid in touched_ids:
+                    exp_sha = (expected_semantic_sha256 or {}).get(cid)
+                    has_conflict, reason = eng.check_claim_concurrency(
+                        cid,
+                        expected_event_seq=expected_event_seq,
+                        expected_semantic_sha256=exp_sha,
+                    )
+                    if has_conflict:
+                        conflict_reasons.append(reason)
+
+            full_rationale = rationale
+            if conflict_reasons:
+                full_rationale = (
+                    f"[Concurrency notice: {'; '.join(conflict_reasons)}] {rationale}"
+                )
             proposal = eng.propose_refactor(
-                title=title.strip(), rationale=rationale, operations=normalized_ops
+                title=title.strip(), rationale=full_rationale, operations=normalized_ops
             )
-            return dict(proposal.model_dump(mode="json"))
+            out = dict(proposal.model_dump(mode="json"))
+            if conflict_reasons:
+                out["concurrency_conflict"] = True
+                out["conflict_reasons"] = conflict_reasons
+                out["commit_action"] = "conflict_deferred"
+                out["current_event_seq"] = eng.latest_event_seq()
+            return out
         except _BOUNDARY_ERRORS as exc:
             return _boundary_error(
                 exc,

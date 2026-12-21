@@ -1632,6 +1632,54 @@ class KnowledgeGraphEngine:
         """Return the latest monotonic event sequence number from `knowledge/events.jsonl`."""
         return self.store.latest_event_seq()
 
+    def check_claim_concurrency(
+        self,
+        claim_id: str,
+        *,
+        expected_event_seq: int | None = None,
+        expected_semantic_sha256: str | None = None,
+    ) -> tuple[bool, str]:
+        """Return `(has_conflict, reason)` if `claim_id` changed after a caller's context snapshot."""
+        existing_pair = self.store.read_claim(claim_id)
+        if expected_semantic_sha256 and existing_pair is not None:
+            actual_sha = existing_pair[0].semantic_sha256()
+            if actual_sha != expected_semantic_sha256:
+                return (
+                    True,
+                    f"Claim '{claim_id}' semantic hash changed since snapshot "
+                    f"({expected_semantic_sha256[:12]} != {actual_sha[:12]}).",
+                )
+        if expected_event_seq is not None:
+            latest_seq = self.latest_event_seq()
+            if latest_seq > expected_event_seq:
+                for ev in self.store.read_events():
+                    if ev.seq <= expected_event_seq or ev.action == "update_visual_layout":
+                        continue
+                    payload = ev.payload or {}
+                    touched_scalars = {
+                        payload.get("claim_id"),
+                        payload.get("node_id"),
+                        payload.get("source"),
+                        payload.get("target"),
+                        payload.get("root_claim_id"),
+                    }
+                    touched_lists = (
+                        payload.get("applied_nodes"),
+                        payload.get("stale_ids"),
+                        payload.get("affected_ids"),
+                    )
+                    in_list = any(
+                        isinstance(seq_val, list) and claim_id in seq_val
+                        for seq_val in touched_lists
+                    )
+                    if claim_id in touched_scalars or in_list:
+                        return (
+                            True,
+                            f"Claim '{claim_id}' was modified in event #{ev.seq} ({ev.action}) "
+                            f"after snapshot event_seq={expected_event_seq} (latest={latest_seq}).",
+                        )
+        return False, ""
+
     @staticmethod
     def is_claim_protected(
         existing: ClaimNode,

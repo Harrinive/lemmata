@@ -713,3 +713,26 @@ def test_h3_curator_scheduler_non_blocking_under_50ms_and_debounced(tmp_path: Pa
         stop_fn = getattr(scheduler, "stop", None) or getattr(scheduler, "shutdown", None) or getattr(scheduler, "close", None)
         if callable(stop_fn):
             stop_fn()
+
+
+def test_h5_closed_loop_prompts_stay_within_budget_and_preserve_zero_plumbing() -> None:
+    """Verify closed-loop prompt guidance covers read-before-work, soft fence, and stays compact."""
+    skill_text = (REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    ctx_text = (REPO_ROOT / "plugins" / "lemmata" / "prompts" / "physics_context.md").read_text(
+        encoding="utf-8"
+    )
+    combined = skill_text + ctx_text
+    # Budget: <= 10% above 22,841-char trunk baseline (<= 25,125 chars)
+    assert len(combined) <= 25_125, f"Combined prompt size grew too large: {len(combined)} chars"
+    for required_phrase in (
+        "as_context_packet=True",
+        "include_frontier=True",
+        "Soft read fence",
+        "expected_event_seq",
+        "BACKTRACKS.md",
+        "negative_result",
+        "Zero-Plumbing",
+    ):
+        assert required_phrase in combined, f"Missing required prompt guidance: {required_phrase!r}"
