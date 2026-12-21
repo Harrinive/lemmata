@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from collections.abc import Sequence
 from pathlib import Path
 
 import yaml
@@ -20,6 +21,38 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("hardcoded_user_home_path", re.compile(r"(?<![A-Za-z0-9._-])/(?:Users|home)/[A-Za-z0-9._-]+/")),
     ("legacy_pkg_name", re.compile(r"\b(?:phys-harness|phys_contracts|phys-contracts|phys_cli|phys-cli)\b")),
+)
+
+USER_FACING_JARGON_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("ai_jargon_shorthand", re.compile(r"\bKG\b")),
+)
+
+USER_FACING_JARGON_EXACT: frozenset[str] = frozenset(
+    {
+        "README.md",
+        "ARCHITECTURE.md",
+        "ROADMAP.md",
+        "CHANGELOG.md",
+        "CONTRIBUTING.md",
+        "SECURITY.md",
+        "vscode-extension/README.md",
+        "vscode-extension/package.json",
+        "evals/README.md",
+    }
+)
+
+USER_FACING_JARGON_PREFIXES: tuple[str, ...] = (
+    "templates/",
+    "vscode-extension/src/",
+    "vscode-extension/webview/src/",
+    "plugins/lemmata/ui/",
+)
+
+USER_FACING_JARGON_EXCLUDE: frozenset[str] = frozenset(
+    {
+        "plugins/lemmata/ui/shared/katex_mathml.js",
+        "plugins/lemmata/ui/shared/katex_mathml.d.ts",
+    }
 )
 
 SCAN_EXCLUDE_PREFIXES = (
@@ -156,6 +189,40 @@ def check_personal_leaks() -> list[str]:
             for label, pat in patterns:
                 if pat.search(line):
                     errors.append(f"Leak [{label}] at {rel}:{lineno}: {line.strip()[:100]}")
+    return errors
+
+
+def _is_user_facing_jargon_target(rel: str) -> bool:
+    if rel in USER_FACING_JARGON_EXCLUDE:
+        return False
+    if rel in USER_FACING_JARGON_EXACT:
+        return True
+    return any(rel.startswith(prefix) for prefix in USER_FACING_JARGON_PREFIXES)
+
+
+def check_user_facing_jargon(
+    repo_root: Path = REPO_ROOT,
+    files: Sequence[Path] | None = None,
+) -> list[str]:
+    errors: list[str] = []
+    candidates = list(files) if files is not None else _tracked_files()
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            rel = path.relative_to(repo_root).as_posix()
+        except ValueError:
+            continue
+        if not _is_user_facing_jargon_target(rel):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            for label, pat in USER_FACING_JARGON_PATTERNS:
+                if pat.search(line):
+                    errors.append(f"Jargon [{label}] at {rel}:{lineno}: {line.strip()[:100]}")
     return errors
 
 
@@ -322,6 +389,7 @@ def main() -> int:
     failures.extend(check_licensing())
     failures.extend(check_versions_and_pyproject())
     failures.extend(check_personal_leaks())
+    failures.extend(check_user_facing_jargon())
     if args.verify_wheels:
         failures.extend(check_wheel_installs())
 

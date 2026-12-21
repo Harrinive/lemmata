@@ -66,6 +66,7 @@ JARGON_FORBIDDEN_RE = re.compile(
     r"BackgroundKnowledgeCurator|CuratorScheduler|MCP\s+tool|MCP\s+server)\b|\.research/",
     re.IGNORECASE,
 )
+JARGON_CASE_SENSITIVE_RE = re.compile(r"\bKG\b")
 
 # Anonymization regexes for Blind Grader artifact export
 _ABS_HOME_RE = re.compile(r"/(?:Users|home|private/var/folders|tmp)/[^\s\"'`)>]+")
@@ -91,7 +92,10 @@ def _utc_now() -> str:
 
 def _check_zero_jargon(reply_text: str) -> tuple[bool, list[str]]:
     """Return `(passed, matches)` for the H1 zero-plumbing-jargon regex."""
-    hits = sorted({m.group(0) for m in JARGON_FORBIDDEN_RE.finditer(reply_text)})
+    hits = sorted(
+        {m.group(0) for m in JARGON_FORBIDDEN_RE.finditer(reply_text)}
+        | {m.group(0) for m in JARGON_CASE_SENSITIVE_RE.finditer(reply_text)}
+    )
     return len(hits) == 0, hits
 
 

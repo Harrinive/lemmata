@@ -267,3 +267,94 @@ def test_arxiv_rate_limit_persists_across_adapter_instances(monkeypatch: pytest.
 def test_cluster_job_spec_defaults_to_generic_slurm() -> None:
     spec = ClusterJobSpec(name="sweep", script_path="run.sbatch", work_dir="$SCRATCH/work")
     assert spec.cluster == "slurm"
+
+
+@pytest.mark.unit
+def test_user_facing_jargon_gates_block_uppercase_kg_and_allow_si_units(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = importlib.util.spec_from_file_location(
+        "check_release_readiness_mod", REPO_ROOT / "scripts" / "check_release_readiness.py"
+    )
+    assert spec and spec.loader
+    release_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(release_mod)
+
+    readme = tmp_path / "README.md"
+    readme.write_text("Living KG synthesis for 2.5 kg samples using lemmata-kg.\n", encoding="utf-8")
+    panel = tmp_path / "vscode-extension" / "webview" / "src" / "Panel.tsx"
+    panel.parent.mkdir(parents=True)
+    panel.write_text(
+        "const label = 'Open KG';\nvoid transport.call('kg.graph');\n",
+        encoding="utf-8",
+    )
+    template = tmp_path / "templates" / "conventions.yaml"
+    template.parent.mkdir(parents=True)
+    template.write_text("# Flags downstream KG claims stale.\n", encoding="utf-8")
+    canon = tmp_path / "docs" / "canons" / "KG_ORG_CANON.md"
+    canon.parent.mkdir(parents=True)
+    canon.write_text("Internal KG evaluation canon.\n", encoding="utf-8")
+
+    errors = release_mod.check_user_facing_jargon(
+        repo_root=tmp_path,
+        files=[readme, panel, template, canon],
+    )
+    assert len(errors) == 3
+    assert any("README.md:1" in err for err in errors)
+    assert any("Panel.tsx:1" in err for err in errors)
+    assert any("conventions.yaml:1" in err for err in errors)
+
+    readme.write_text("Living knowledge graph synthesis for 2.5 kg samples using lemmata-kg.\n", encoding="utf-8")
+    panel.write_text("const label = 'Open Knowledge Map';\nvoid transport.call('kg.graph');\n", encoding="utf-8")
+    template.write_text("# Flags downstream knowledge graph claims stale.\n", encoding="utf-8")
+    assert release_mod.check_user_facing_jargon(
+        repo_root=tmp_path,
+        files=[readme, panel, template, canon],
+    ) == []
+    assert release_mod.check_user_facing_jargon() == []
+
+    monkeypatch.syspath_prepend(str(REPO_ROOT))
+    from evals.run_live_evals import _check_zero_jargon
+    from evals.ui_hillclimb import InvariantBucket, _evaluate_dom_invariants
+
+    ok_kg, hits_kg = _check_zero_jargon("Recorded the result in the KG.")
+    assert ok_kg is False
+    assert "KG" in hits_kg
+
+    ok_mass, hits_mass = _check_zero_jargon("The sample mass is 2.5 kg at 4 K.")
+    assert ok_mass is True
+    assert hits_mass == []
+
+    bad_buckets = {f"I{i}": InvariantBucket(f"I{i}", f"I{i}") for i in range(1, 7)}
+    bad_summary = _evaluate_dom_invariants(
+        surface="knowledge_map",
+        theme="dark",
+        fixture_name="fluxonium",
+        audit={"visibleTexts": ["Open KG Map"], "fullVisibleText": "Open KG Map"},
+        axe_violations=[],
+        console_errors=[],
+        page_errors=[],
+        failed_requests=[],
+        invariants=bad_buckets,
+        expect_math=False,
+        expect_images=False,
+    )
+    assert bad_summary["jargon_hits"] == 1
+    assert len(bad_buckets["I3"].violations) == 1
+
+    ok_buckets = {f"I{i}": InvariantBucket(f"I{i}", f"I{i}") for i in range(1, 7)}
+    ok_summary = _evaluate_dom_invariants(
+        surface="knowledge_map",
+        theme="dark",
+        fixture_name="fluxonium",
+        audit={"visibleTexts": ["Sample mass: 2.5 kg"], "fullVisibleText": "Sample mass: 2.5 kg"},
+        axe_violations=[],
+        console_errors=[],
+        page_errors=[],
+        failed_requests=[],
+        invariants=ok_buckets,
+        expect_math=False,
+        expect_images=False,
+    )
+    assert ok_summary["jargon_hits"] == 0
+    assert ok_buckets["I3"].violations == []

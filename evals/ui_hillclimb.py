@@ -107,6 +107,7 @@ FORBIDDEN_RAW_KEY_PATTERNS: list[tuple[str, str]] = [
     ("retired_ui_chrome", r"\bPlan Selective Pull\b"),
     ("retired_ui_chrome", r"\bSide-Chat\b"),
     ("retired_ui_chrome", r"Quest\s*\(quest\)"),
+    ("ai_jargon_shorthand", r"\bKG\b"),
 ]
 
 # Full unwrapped adversarial study intents (used to detect mid-word truncation without ellipsis)
