@@ -24,7 +24,7 @@
 | Node.js 18+ and `npm` | Optional | Building/packaging `vscode-extension/` and ACP adapters |
 | VS Code 1.85+ | Optional | Running the Visual Workbench extension inside VS Code |
 | `hotic/acpira` (`v2.2.4`) | Optional | Multi-CLI agent desktop app and `lemmata` plugin host |
-| `claude`, `codex`, or `opencode` CLI | Optional | Interactive coding agents and automated KG synthesis |
+| `claude`, `codex`, or `opencode` CLI | Optional | Interactive coding agents and automated knowledge graph synthesis |
 | Zotero desktop (`~/Zotero/zotero.sqlite`) | Optional | Local read-only bibliography lookup (override via `LEMMATA_ZOTERO_DB`) |
 | OpenSSH + Slurm cluster alias | Optional | Remote Slurm submission and selective pull-back |
 
@@ -159,7 +159,7 @@ lemmata publish init .
 ├── templates/               # Project starter templates (`lemmata.yaml`, `conventions.yaml`, `srunx_cluster.toml`, LaTeX, Marimo)
 ├── scripts/                 # macOS installer, Linux server helper, bundle builder, `h5grove`, release readiness check
 ├── upstream/                # Upstream Repo Radar registry, health dashboard, and swap playbooks
-├── docs/canons/             # Immutable UI/UX, harness, and KG organization evaluation canons
+├── docs/canons/             # Immutable UI/UX, backend workflow, and knowledge graph evaluation canons
 ├── docs/study/              # Historical 117-repository architecture study archive
 ├── evals/                   # Offline and live UI/agent evaluation suite
 └── tests/                   # Offline pytest unit and integration suite

@@ -1,6 +1,6 @@
 # Canonical physics unit and sign convention lock (`conventions.yaml`).
 # Verified automatically by `ASSERT_CONVENTION(key == value)` hooks and `lemmata-verify`.
-# Changing any field here changes `canonical_sha256()` and flags downstream KG claims stale.
+# Changing any field here changes `canonical_sha256()` and flags downstream knowledge graph claims stale.
 
 schema_version: 1
 hbar: "1"

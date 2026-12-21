@@ -3,7 +3,7 @@
 All notable changes to `lemmata` are documented here.
 See [ROADMAP.md](ROADMAP.md) for the four-gate maturity matrix (`Unit`, `Live`, `UX`, `Dogfood`) and active milestones.
 
-## [0.4.0] - 2026-12-20 (External Release Packaging, Generalization, Micro-View Zoom & KG Organization)
+## [0.4.0] - 2026-12-20 (External Release Packaging, Generalization, Micro-View Zoom & Knowledge Graph Organization)
 
 ### External Release Readiness, Generalization & Security Hardening
 - **Unified Packaging & Bundled Wheel Assets (`pyproject.toml`, `hatch_build.py`, `lemmata-cli`, `lemmata-upstream`):**
@@ -20,7 +20,7 @@ See [ROADMAP.md](ROADMAP.md) for the four-gate maturity matrix (`Unit`, `Live`, 
   - Hardened `lemmata view` with CSP sandboxing on workspace `.html`/`.xml`/`.svg` files, `.env`/`.git`/key blocking on `/api/file`, loopback `Host` header DNS-rebinding protection, and explicit `--allow-remote` gating for non-loopback binds.
   - Confined `lemmata-gc` `restore_trash` paths inside the workspace root, hardened shell binary guards against newline/pipe/wrapper/`find -delete` bypasses, removed unsafe default permission/sandbox bypass flags in `lemmata-kg/synthesizer.py`, and shared arXiv rate-limiting across `ZoteroArxivAdapter` instances.
 
-### Micro-View 3-Tier Zoom, Claim Priority & Living KG Organizer
+### Micro-View 3-Tier Zoom, Claim Priority & Living Knowledge Graph Organizer
 - **Claim Priority & Lens Contracts (`lemmata-core`, `lemmata-kg`):**
   - Added `ClaimPriority` (`core`, `supporting`, `exploratory`, `archived`), `priority_rationale`, and `spine_order` on `ClaimNode` across Markdown frontmatter, SQLite index, and background curator, separating narrative importance from epistemic truth status.
   - Added `KnowledgeEdge.valence` bounds (`[-1.0, 1.0]`) and `propagate_staleness: bool = True` on `KnowledgeGraphEngine.apply_proposal`.

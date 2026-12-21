@@ -10,7 +10,7 @@ Automated offline and live evaluation suite governed by three canons:
 
 - **Tier-1 offline suite (`evals/test_offline_harness.py`):** Only `uv sync --group dev` (no network, no browser, no LLM keys).
 - **Frontend UI checks (`evals/ui_hillclimb.py`):** Playwright (`playwright install chromium` or local Chrome/Chromium; override path with `LEMMATA_CHROME_BIN`) and built bundles (`cd vscode-extension && npm run build`).
-- **Live agent trajectory and KG organization benchmarks (`evals/run_live_evals.py`, `evals/kg_org_benchmark.py`):** `claude` or `codex` CLI on `PATH`, plus optional local benchmark corpora configured via `LEMMATA_BENCH_FLUXONIUM_DIR` and `LEMMATA_BENCH_ANCILLA_DIR`.
+- **Live agent trajectory and knowledge graph organization benchmarks (`evals/run_live_evals.py`, `evals/kg_org_benchmark.py`):** `claude` or `codex` CLI on `PATH`, plus optional local benchmark corpora configured via `LEMMATA_BENCH_FLUXONIUM_DIR` and `LEMMATA_BENCH_ANCILLA_DIR`.
 
 ## Components
 

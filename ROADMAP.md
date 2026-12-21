@@ -33,7 +33,7 @@
 - **v0.1.0.** Archived the 117-repository ecosystem study (`docs/study/`), built the nine workspace packages and MCP servers, and added Upstream Repo Radar.
 - **v0.2.0.** Standardized on VS Code, refactored `lemmata init` around one `uv` environment with opt-in `lemmata publish init`, consolidated five plugins into `plugins/lemmata/`, and added `stack.yaml` lifecycle commands (`lemmata setup`, `lemmata status`, `lemmata update`).
 - **v0.3.0.** Shipped the two-window split (320 px Acpira manager + wide VS Code Visual Workbench and `lemmata view` fallback), background Knowledge Curator, 1-RTT SSH stdin Slurm submission, selective pull-back, and Playwright + offline evaluation suites.
-- **v0.4.0.** Added Macro/Meso/Micro semantic zoom, `ClaimPriority` narrative tiers, Living KG Organizer tools (`scan_research_corpus`, 12 deterministic audits, Cold Referee), unified installable wheel packaging with bundled assets, domain-neutral `general-physics` defaults, full security boundary hardening, MIT/third-party licensing, and GitHub Actions CI.
+- **v0.4.0.** Added Macro/Meso/Micro semantic zoom, `ClaimPriority` narrative tiers, Living Knowledge Graph Organizer tools (`scan_research_corpus`, 12 deterministic audits, Cold Referee), unified installable wheel packaging with bundled assets, domain-neutral `general-physics` defaults, full security boundary hardening, MIT/third-party licensing, and GitHub Actions CI.
 
 ## Planned next milestones
 
