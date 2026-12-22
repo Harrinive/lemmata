@@ -10,24 +10,41 @@ and URL-controlled `?tab=knowledge|compute` & `?theme=dark|light` support.
 from __future__ import annotations
 
 import datetime as _dt
+import io
 import json
 import math
 import mimetypes
+import threading
 import urllib.parse
+from collections import OrderedDict
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from lemmata_core import ClaimPriority, EdgeKind
 from lemmata_hpc import AuthCircuitBreaker
-from lemmata_kg import KnowledgeGraphEngine
+from lemmata_kg import KnowledgeGraphEngine, list_active_work, unlink_activity_claim
 
+from lemmata_cli.acpira_bridge import (
+    LOOPBACK_HOSTS,
+    ReusableThreadingHTTPServer,
+    focus_session_in_acpira,
+    is_loopback_host_header,
+    send_quote_to_acpira,
+    start_verify_in_acpira,
+)
+from lemmata_cli.service_formatting import RASTER_PREVIEW_EXTENSIONS
 from lemmata_cli.workbench_service import WorkbenchService
 
 ASSET_DIR = Path(__file__).resolve().parent / "assets"
 BUNDLE_PATH = ASSET_DIR / "research_canvas.js"
-MAX_RPC_BODY_BYTES = 1024 * 1024  # 1 MiB cap for local RPC JSON payloads
-LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+MAX_RPC_BODY_BYTES = 1024 * 1024
+PREVIEW_MIN_WIDTH = 128
+PREVIEW_MAX_WIDTH = 1600
+PREVIEW_CACHE_MAX_ENTRIES = 64
+PREVIEW_LOSSY_QUALITY = 88
+PREVIEW_CACHE_CONTROL = "private, max-age=60"
 
 ASSET_MIME_TYPES: dict[str, str] = {
     ".js": "application/javascript; charset=utf-8",
@@ -68,19 +85,6 @@ SENSITIVE_FILENAMES = frozenset({".env", ".npmrc", ".netrc", ".pypirc", "id_rsa"
 SENSITIVE_SUFFIXES = frozenset({".pem", ".key", ".p12", ".pfx"})
 
 
-def is_loopback_host_header(host_header: str | None) -> bool:
-    """Return True if an HTTP `Host` header resolves to a loopback host (blocks DNS rebinding)."""
-    if not host_header:
-        return True
-    raw = host_header.strip().lower()
-    if raw.startswith("["):
-        end = raw.find("]")
-        hostname = raw[1:end] if end != -1 else raw
-    else:
-        hostname = raw.split(":", 1)[0]
-    return hostname in LOOPBACK_HOSTS
-
-
 class RpcMethodNotFoundError(Exception):
     """Raised when an HTTP `/api/rpc/<method>` route does not exist."""
 
@@ -114,7 +118,6 @@ def resolve_asset_path(asset_root: Path, subpath: str) -> Path | None:
     parts = [p for p in decoded.replace("\\", "/").split("/") if p]
     if not parts or any(p in {".", ".."} for p in parts):
         return None
-    # Alias `/assets/katex/fonts/<name>` cleanly to `/assets/fonts/<name>`
     if len(parts) >= 3 and parts[0] == "katex" and parts[1] == "fonts":
         parts = ["fonts", *parts[2:]]
     root_resolved = asset_root.resolve()
@@ -132,6 +135,57 @@ def resolve_asset_path(asset_root: Path, subpath: str) -> Path | None:
     ):
         return None
     return candidate
+
+
+def _parse_preview_width(raw_w: str | None) -> int | None:
+    if raw_w is None:
+        return None
+    stripped = raw_w.strip()
+    if not stripped:
+        return None
+    try:
+        width = int(stripped)
+    except ValueError:
+        return None
+    return max(PREVIEW_MIN_WIDTH, min(PREVIEW_MAX_WIDTH, width))
+
+
+def _downscale_raster_preview(target: Path, max_width: int) -> tuple[bytes, str] | None:
+    suffix = target.suffix.lower()
+    if suffix not in RASTER_PREVIEW_EXTENSIONS:
+        return None
+    try:
+        from PIL import Image
+
+        with Image.open(target) as opened:
+            if opened.width <= max_width:
+                return None
+            new_height = max(1, round(opened.height * (max_width / opened.width)))
+            has_alpha = "A" in opened.getbands() or "transparency" in opened.info
+            is_palette = opened.mode == "P"
+            if opened.mode not in {"RGB", "RGBA", "L", "LA"}:
+                work = opened.convert("RGBA" if has_alpha else "RGB")
+            else:
+                work = opened
+            resized = work.resize((max_width, new_height), Image.Resampling.LANCZOS)
+
+            buf = io.BytesIO()
+            if suffix == ".png" or has_alpha or is_palette:
+                resized.save(buf, format="PNG", optimize=True)
+                return buf.getvalue(), "image/png"
+            if suffix == ".webp":
+                try:
+                    resized.save(buf, format="WEBP", quality=PREVIEW_LOSSY_QUALITY)
+                    return buf.getvalue(), "image/webp"
+                except Exception:
+                    buf = io.BytesIO()
+                    resized.save(buf, format="PNG", optimize=True)
+                    return buf.getvalue(), "image/png"
+            rgb = resized if resized.mode == "RGB" else resized.convert("RGB")
+            rgb.save(buf, format="JPEG", quality=PREVIEW_LOSSY_QUALITY, optimize=True)
+            return buf.getvalue(), "image/jpeg"
+    except Exception:
+        return None
 
 
 def resolve_workspace_file(workspace_root: Path, raw_path: str) -> Path | None:
@@ -159,7 +213,6 @@ def resolve_workspace_file(workspace_root: Path, raw_path: str) -> Path | None:
     return candidate
 
 
-# Authentic dark + light CSS token palettes aligned with Acpira & VS Code
 ACPIRA_THEME_CSS = """
 :root, :root[data-theme="dark"] {
   color-scheme: dark;
@@ -242,11 +295,18 @@ INDEX_HTML = render_index_html(theme="dark")
 
 def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) -> Any:
     """Dispatch `/api/rpc/<method>` calls to `WorkbenchService`."""
-    svc = WorkbenchService(workspace)
+    svc_cache: WorkbenchService | None = None
+
+    def _svc() -> WorkbenchService:
+        nonlocal svc_cache
+        if svc_cache is None:
+            svc_cache = WorkbenchService(workspace)
+        return svc_cache
+
     if method == "workbench.overview":
-        return svc.get_overview()
+        return _svc().get_overview()
     if method == "kg.feed":
-        return svc.get_knowledge_feed(
+        return _svc().get_knowledge_feed(
             status_filter=str(params.get("status") or "") or None,
             group_by=str(params.get("group_by") or "topic"),
             query=str(params.get("query") or "") or None,
@@ -254,26 +314,155 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
     if method == "kg.graph":
         focus = str(params.get("focus_id") or "").strip() or None
         depth = int(params.get("depth", 2) or 2)
-        return svc.get_knowledge_graph(focus_id=focus, depth=depth)
+        return _svc().get_knowledge_graph(focus_id=focus, depth=depth)
     if method == "kg.frontier":
         lens_id = str(params.get("lens_id") or "").strip() or None
         max_explore = int(params.get("max_explore", 5) or 5)
-        return svc.get_research_frontier(lens_id=lens_id, max_explore=max_explore)
+        return _svc().get_research_frontier(lens_id=lens_id, max_explore=max_explore)
     if method == "kg.proposals":
-        return {"proposals": svc.list_knowledge_proposals()}
+        return {"proposals": _svc().list_knowledge_proposals()}
     if method == "kg.apply_proposal":
         pid = str(params.get("proposal_id") or "").strip()
         if not pid:
             raise ValueError("Missing proposal_id")
         applied = KnowledgeGraphEngine(workspace).apply_proposal(pid, actor="researcher")
         return {"applied_ids": applied, "proposal_id": pid}
+    if method == "kg.dismiss_proposal":
+        pid = str(params.get("proposal_id") or "").strip()
+        if not pid:
+            raise ValueError("Missing proposal_id")
+        KnowledgeGraphEngine(workspace).dismiss_proposal(pid, actor="researcher")
+        return {"dismissed": True, "proposal_id": pid}
+    if method == "kg.move_claim_section":
+        cid = str(params.get("claim_id") or "").strip()
+        if not cid:
+            raise ValueError("Missing claim_id")
+        raw_cluster = params.get("cluster")
+        if raw_cluster is not None and not isinstance(raw_cluster, str):
+            raise ValueError("cluster must be a string or null")
+        cluster_val = raw_cluster.strip() if isinstance(raw_cluster, str) and raw_cluster.strip() else None
+        updated = KnowledgeGraphEngine(workspace).update_visual_layout(
+            cid, cluster=cluster_val, actor="researcher"
+        )
+        return {
+            "claim_id": updated.id,
+            "cluster": updated.cluster,
+            "semantic_sha256": updated.semantic_sha256(),
+        }
+    if method == "kg.set_claim_role":
+        cid = str(params.get("claim_id") or "").strip()
+        if not cid:
+            raise ValueError("Missing claim_id")
+        raw_prio = str(params.get("priority") or "").strip().lower()
+        try:
+            prio = ClaimPriority(raw_prio)
+        except ValueError as exc:
+            valid = ", ".join(p.value for p in ClaimPriority)
+            raise ValueError(f"Invalid priority {raw_prio!r}; expected one of: {valid}") from exc
+        updated = KnowledgeGraphEngine(workspace).set_claim_priority(cid, prio, actor="researcher")
+        return {
+            "claim_id": updated.id,
+            "priority": updated.priority.value,
+            "spine_order": updated.spine_order,
+        }
+    if method == "kg.mark_claim_stale":
+        cid = str(params.get("claim_id") or "").strip()
+        if not cid:
+            raise ValueError("Missing claim_id")
+        reason = str(params.get("reason") or "").strip() or "Marked stale by researcher"
+        report = KnowledgeGraphEngine(workspace).mark_claim_stale(
+            cid, reason=reason, actor="researcher"
+        )
+        return dict(report.model_dump(mode="json"))
+    if method == "kg.delete_claim":
+        cid = str(params.get("claim_id") or "").strip()
+        if not cid:
+            raise ValueError("Missing claim_id")
+        return KnowledgeGraphEngine(workspace).delete_claim(cid, actor="researcher")
+    if method == "kg.remove_edge":
+        src = str(params.get("source") or "").strip()
+        tgt = str(params.get("target") or "").strip()
+        raw_kind = str(params.get("kind") or "").strip()
+        if not src or not tgt or not raw_kind:
+            raise ValueError("Missing source, target, or kind")
+        try:
+            ekind = EdgeKind(raw_kind)
+        except ValueError as exc:
+            valid = ", ".join(k.value for k in EdgeKind)
+            raise ValueError(f"Invalid edge kind {raw_kind!r}; expected one of: {valid}") from exc
+        return KnowledgeGraphEngine(workspace).remove_edge(
+            src, tgt, ekind, actor="researcher"
+        )
+    if method == "kg.changes":
+        raw_limit = params.get("limit", 40)
+        limit = max(1, min(100, int(raw_limit if raw_limit is not None else 40)))
+        return KnowledgeGraphEngine(workspace).list_change_history(limit=limit)
+    if method == "kg.mark_changes_seen":
+        raw_seq = params.get("up_to_seq")
+        up_to_seq = int(raw_seq) if raw_seq is not None else None
+        return KnowledgeGraphEngine(workspace).mark_changes_seen(up_to_seq=up_to_seq)
+    if method == "kg.revert_change":
+        change_id = str(params.get("change_id") or "").strip()
+        if not change_id:
+            raise ValueError("Missing change_id")
+        return KnowledgeGraphEngine(workspace).revert_change(change_id, actor="researcher")
+    if method == "activity.list":
+        include_inactive = bool(params.get("include_inactive", False))
+        items = list_active_work(workspace, include_inactive=include_inactive)
+        return {"activities": [item.model_dump(mode="json") for item in items]}
+    if method == "activity.unlink":
+        activity_id = str(params.get("activity_id") or "").strip()
+        claim_id = str(params.get("claim_id") or "").strip()
+        if not activity_id or not claim_id:
+            raise ValueError("Missing activity_id or claim_id")
+        unlinked = unlink_activity_claim(workspace, activity_id, claim_id)
+        return {"unlinked": unlinked, "activity_id": activity_id, "claim_id": claim_id}
+    if method == "kg.rename_section":
+        old_cluster = str(params.get("old_cluster") or "").strip()
+        new_cluster = str(params.get("new_cluster") or "").strip()
+        if not old_cluster or not new_cluster:
+            raise ValueError("Missing old_cluster or new_cluster")
+        updated_ids = KnowledgeGraphEngine(workspace).rename_cluster(
+            old_cluster, new_cluster, actor="researcher"
+        )
+        return {
+            "old_cluster": old_cluster,
+            "new_cluster": new_cluster,
+            "updated_ids": updated_ids,
+            "updated_count": len(updated_ids),
+        }
+    if method == "acpira.quote":
+        text = str(params.get("text") or "")
+        if not text.strip():
+            raise ValueError("Missing text")
+        raw_cids = params.get("claim_ids")
+        claim_ids = (
+            [str(c).strip() for c in raw_cids if isinstance(c, str) and c.strip()]
+            if isinstance(raw_cids, list)
+            else None
+        )
+        return send_quote_to_acpira(text, cwd=workspace, claim_ids=claim_ids)
+    if method == "acpira.verify":
+        prompt = str(params.get("prompt") or "")
+        if not prompt.strip():
+            raise ValueError("Missing prompt")
+        raw_cid = params.get("claim_id")
+        verify_claim_id: str | None = (
+            str(raw_cid).strip() if isinstance(raw_cid, str) and raw_cid.strip() else None
+        )
+        return start_verify_in_acpira(prompt, cwd=workspace, claim_id=verify_claim_id)
+    if method == "acpira.focus":
+        sid = str(params.get("session_id") or "").strip()
+        if not sid:
+            raise ValueError("Missing session_id")
+        return focus_session_in_acpira(sid)
     if method == "studies.list":
-        return svc.list_studies(filter_mode=str(params.get("filter") or "active"))
+        return _svc().list_studies(filter_mode=str(params.get("filter") or "active"))
     if method == "studies.detail":
         sid = str(params.get("study_id") or "").strip()
         if not sid:
             raise ValueError("Missing study_id")
-        det = svc.get_study_detail(sid)
+        det = _svc().get_study_detail(sid)
         if det is None:
             raise RpcMethodNotFoundError(f"Study not found: {sid}")
         return det
@@ -281,30 +470,25 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
         sid = str(params.get("study_id") or "").strip()
         if not sid:
             raise ValueError("Missing study_id")
-        return svc.toggle_study_pin(sid)
+        return _svc().toggle_study_pin(sid)
     if method == "studies.archive":
         sid = str(params.get("study_id") or "").strip()
         if not sid:
             raise ValueError("Missing study_id")
-        return svc.toggle_study_archive(sid)
+        return _svc().toggle_study_archive(sid)
     if method == "cluster.status":
-        return svc.get_cluster_status()
+        return _svc().get_cluster_status()
     if method == "cluster.poll":
         cluster_name = str(params.get("cluster") or "").strip() or None
-        return svc.poll_cluster_live(cluster=cluster_name)
+        return _svc().poll_cluster_live(cluster=cluster_name)
     if method == "cluster.reset_breaker":
         raw_cluster = str(params.get("cluster") or "").strip()
         if not raw_cluster:
-            configured = svc.get_cluster_status().get("clusters") or []
+            configured = _svc().get_cluster_status().get("clusters") or []
             raw_cluster = str(configured[0]["name"]) if configured else "slurm"
         AuthCircuitBreaker(workspace).reset(raw_cluster)
-        return svc.get_cluster_status()
+        return _svc().get_cluster_status()
     raise RpcMethodNotFoundError(f"Unknown RPC method: {method}")
-
-
-class _ReusableThreadingHTTPServer(ThreadingHTTPServer):
-    daemon_threads = True
-    allow_reuse_address = True
 
 
 def create_view_server(
@@ -318,6 +502,9 @@ def create_view_server(
             f"Refusing to bind unauthenticated Research Canvas server to non-loopback host {host!r}. "
             "Use SSH port forwarding against 127.0.0.1 or pass --allow-remote explicitly."
         )
+
+    preview_cache: OrderedDict[tuple[str, int, int, int], tuple[bytes, str]] = OrderedDict()
+    preview_cache_lock = threading.Lock()
 
     class _Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -428,6 +615,36 @@ def create_view_server(
                     or "application/octet-stream"
                 )
                 extra = {"Content-Security-Policy": SVG_SANDBOX_CSP} if suffix in SANDBOX_CSP_EXTS else None
+                w_values = query.get("w")
+                req_width = _parse_preview_width(w_values[0] if w_values else None)
+                if req_width is not None and suffix in RASTER_PREVIEW_EXTENSIONS:
+                    try:
+                        st = target.stat()
+                    except OSError:
+                        self._send_json({"error": "Unable to read file"}, status=HTTPStatus.NOT_FOUND)
+                        return
+                    cache_key = (str(target), st.st_mtime_ns, st.st_size, req_width)
+                    with preview_cache_lock:
+                        cached = preview_cache.get(cache_key)
+                        if cached is not None:
+                            preview_cache.move_to_end(cache_key)
+                    preview_payload = cached
+                    if preview_payload is None:
+                        preview_payload = _downscale_raster_preview(target, req_width)
+                        if preview_payload is not None:
+                            with preview_cache_lock:
+                                preview_cache[cache_key] = preview_payload
+                                preview_cache.move_to_end(cache_key)
+                                while len(preview_cache) > PREVIEW_CACHE_MAX_ENTRIES:
+                                    preview_cache.popitem(last=False)
+                    if preview_payload is not None:
+                        self._send_bytes(
+                            preview_payload[0],
+                            preview_payload[1],
+                            extra_headers=extra,
+                            cache_control=PREVIEW_CACHE_CONTROL,
+                        )
+                        return
                 try:
                     data = target.read_bytes()
                 except OSError:
@@ -458,7 +675,6 @@ def create_view_server(
                 self._send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)
                 return
 
-            # CSRF boundary guard: block cross-origin browser POSTs and non-JSON content types
             origin = self.headers.get("Origin")
             if origin is not None and not is_loopback_origin(origin):
                 self._send_json(
@@ -495,9 +711,12 @@ def create_view_server(
                 self._send_json({"result": result})
             except RpcMethodNotFoundError as exc:
                 self._send_json({"error": str(exc)}, status=HTTPStatus.NOT_FOUND)
+            except KeyError as exc:
+                msg = str(exc.args[0]) if exc.args else str(exc)
+                self._send_json({"error": msg}, status=HTTPStatus.NOT_FOUND)
             except (ValueError, json.JSONDecodeError) as exc:
                 self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
             except Exception as exc:
                 self._send_json({"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
 
-    return _ReusableThreadingHTTPServer((host, port), _Handler)
+    return ReusableThreadingHTTPServer((host, port), _Handler)

@@ -94,6 +94,7 @@ class LemmataConfig(BaseModel):
     )
     trash_retention_days: int = 14
     max_auto_pull_mb: float = 20.0
+    vscode_workspace: str | None = None
 
 
 def load_lemmata_config(path: Path) -> LemmataConfig:

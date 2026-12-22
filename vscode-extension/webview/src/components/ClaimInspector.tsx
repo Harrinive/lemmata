@@ -2,27 +2,50 @@ import { useMemo } from 'react';
 
 import {
   basenameOf,
+  formatClaimKindLabel,
+  formatClaimPriorityLabel,
   formatEdgeKind,
-  formatInspectorPriorityLabel,
+  formatFlowEdgeKind,
   formatNumber,
-  humanizeClaimKind,
+  formatSourcePathLine,
+  formatSourceRoleLabel,
+  formatSourceTooltip,
+  formatStatusLabel,
   humanizePhysicsKey,
+  normalizeClaimKind,
   normalizeClaimPriority,
+  openSourceArtifact,
   sanitizeDisplayText,
+  selectPrimarySourceArtifact,
+  selectSourceArtifacts,
 } from '../physicsFormat';
-import type { GraphEdge, GraphNode, ProposalItem, WorkbenchTransport } from '../types';
+import type {
+  ArtifactChip,
+  GraphEdge,
+  GraphNode,
+  ProposalItem,
+  WorkActivityItem,
+  WorkbenchTransport,
+} from '../types';
 import { orientEdgeForFlow } from './elkLayout';
 import { MathText, stripLatexToAccessibleText } from './MathText';
 
 interface ClaimInspectorProps {
   node: GraphNode;
+  state?: 'entering' | 'open' | 'closing';
   allNodes: GraphNode[];
   edges: GraphEdge[];
   proposals: ProposalItem[];
+  activeWork?: WorkActivityItem[];
   transport: WorkbenchTransport;
   onSelectNode: (nodeId: string) => void;
   onClose: () => void;
-  onOpenProposals: () => void;
+  onOpenProposals: (proposalId?: string) => void;
+  onQuoteClaim: (node: GraphNode) => void;
+  onVerifyClaim: (node: GraphNode) => void;
+  onFocusAcpiraSession?: (sessionId: string) => void;
+  onOpenComputeView?: (studyId?: string | null) => void;
+  onUnlinkActivity?: (activityId: string, claimId: string) => void;
 }
 
 interface RegimeEntry {
@@ -34,7 +57,7 @@ function buildRegimeEntries(node: GraphNode): RegimeEntry[] {
   const entries: RegimeEntry[] = [];
   if (node.regime && Object.keys(node.regime).length > 0) {
     for (const [k, v] of Object.entries(node.regime)) {
-      const label = humanizePhysicsKey(k);
+      const label = node.regime_labels?.[k] ?? humanizePhysicsKey(k);
       const value =
         Array.isArray(v) && v.length === 2
           ? `${formatNumber(v[0])} – ${formatNumber(v[1])}`
@@ -58,26 +81,15 @@ function buildRegimeEntries(node: GraphNode): RegimeEntry[] {
   return entries;
 }
 
-function statusLabel(status: string): string {
-  const clean = (status || 'proposed').toLowerCase();
-  return clean.charAt(0).toUpperCase() + clean.slice(1);
-}
-
-function downstreamRoleLabel(kind: string, isBackwardDep: boolean): string {
-  if (!isBackwardDep) return formatEdgeKind(kind);
+function upstreamRoleLabel(kind: string, isBackwardDep: boolean): string {
+  if (isBackwardDep) return formatEdgeKind(kind);
   switch (kind) {
-    case 'depends_on':
-      return 'depends on this';
-    case 'assumes':
-      return 'assumes this';
-    case 'derived_from':
-      return 'derived from this';
-    case 'supersedes':
-      return 'supersedes this';
-    case 'valid_in':
-      return 'valid in this';
-    case 'cites':
-      return 'cites this';
+    case 'supports':
+      return 'supported by';
+    case 'refutes':
+      return 'refuted by';
+    case 'visualizes':
+      return 'visualized by';
     default:
       return formatEdgeKind(kind);
   }
@@ -85,13 +97,20 @@ function downstreamRoleLabel(kind: string, isBackwardDep: boolean): string {
 
 export function ClaimInspector({
   node,
+  state = 'open',
   allNodes,
   edges,
   proposals,
+  activeWork = [],
   transport,
   onSelectNode,
   onClose,
   onOpenProposals,
+  onQuoteClaim,
+  onVerifyClaim,
+  onFocusAcpiraSession,
+  onOpenComputeView,
+  onUnlinkActivity,
 }: ClaimInspectorProps) {
   const nodeById = useMemo(() => new Map(allNodes.map((n) => [n.id, n])), [allNodes]);
 
@@ -103,12 +122,12 @@ export function ClaimInspector({
       if (flowTarget === node.id) {
         const src = nodeById.get(flowSource);
         if (src) {
-          up.push({ edge: e, neighbor: src, roleLabel: formatEdgeKind(e.kind) });
+          up.push({ edge: e, neighbor: src, roleLabel: upstreamRoleLabel(e.kind, reversed) });
         }
       } else if (flowSource === node.id) {
         const dst = nodeById.get(flowTarget);
         if (dst) {
-          down.push({ edge: e, neighbor: dst, roleLabel: downstreamRoleLabel(e.kind, reversed) });
+          down.push({ edge: e, neighbor: dst, roleLabel: formatFlowEdgeKind(e.kind, reversed) });
         }
       }
     }
@@ -141,16 +160,15 @@ export function ClaimInspector({
     return items;
   }, [node, transport]);
 
-  const nonPlotArtifacts = useMemo(() => {
-    const seen = new Set<string>();
-    return (node.artifacts ?? []).filter((art) => {
-      if (art.kind === 'plot') return false;
-      const key = `${art.kind}:${art.target}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-  }, [node.artifacts]);
+  const primarySource = useMemo(
+    () => selectPrimarySourceArtifact(node.artifacts ?? []),
+    [node.artifacts],
+  );
+
+  const sources = useMemo(
+    () => selectSourceArtifacts(node.artifacts ?? []),
+    [node.artifacts],
+  );
 
   const regimeEntries = useMemo(() => buildRegimeEntries(node), [node]);
 
@@ -164,25 +182,50 @@ export function ClaimInspector({
     [proposals, node.id],
   );
 
-  const claimSourcePath = `knowledge/claims/${node.id}.md`;
   const priority = normalizeClaimPriority(node.priority);
-  const priorityLabel = formatInspectorPriorityLabel(priority, node.spine_order);
+  const priorityLabel = formatClaimPriorityLabel(priority, node.spine_order);
   const priorityRationale = (node.priority_rationale ?? '').trim();
+  const claimKind = normalizeClaimKind(node.kind);
+  const kindLabel = formatClaimKindLabel(claimKind);
+  const canVerify = node.status === 'proposed' || node.status === 'stale';
+  const activeVerifySession = useMemo(
+    () =>
+      activeWork.find(
+        (w) => w.kind === 'agent' && w.role === 'verify' && Boolean(w.session_id),
+      ) ?? null,
+    [activeWork],
+  );
+
+  const openSource = (art: ArtifactChip) => {
+    void openSourceArtifact(transport, art).catch(() => undefined);
+  };
+
+  const primaryRoleLabel = primarySource
+    ? formatSourceRoleLabel(primarySource.role, primarySource.path ?? primarySource.target, primarySource.kind)
+    : '';
+  const primaryActionLabel = primaryRoleLabel
+    ? `Open ${primaryRoleLabel === 'HDF5' ? 'HDF5' : primaryRoleLabel.toLowerCase()}`
+    : '';
 
   return (
     <aside
       className="wb-inspector"
       aria-label="Claim Inspector"
       data-testid="claim-inspector"
+      data-state={state}
+      aria-hidden={state === 'closing' ? true : undefined}
     >
       <div className="wb-inspector-head">
         <div className="wb-inspector-badges">
           <span className={`wb-status-pill wb-status-${node.status}`}>
             <span className={`wb-dot wb-dot-${node.status}`} aria-hidden="true" />
-            {statusLabel(node.status)}
+            {formatStatusLabel(node.status)}
           </span>
           <span className={`wb-prio-pill wb-prio-${priority} wb-num`}>
             {priorityLabel}
+          </span>
+          <span className={`wb-kind-pill wb-kind-${claimKind}`}>
+            {kindLabel}
           </span>
         </div>
         <button
@@ -200,12 +243,89 @@ export function ClaimInspector({
           <div className="wb-inspector-eyebrow">
             <span>{node.cluster || node.topic || 'General'}</span>
             <span aria-hidden="true">·</span>
-            <span>{humanizeClaimKind(node.kind)}</span>
+            <span className="wb-inspector-id wb-num">{node.id}</span>
           </div>
           <h2 className="wb-inspector-title">
             <MathText text={node.title} />
           </h2>
         </div>
+
+        {activeWork.length > 0 && (
+          <div className="wb-live-work-strip" role="region" aria-label="Active work on this claim">
+            {activeWork.map((item) => {
+              const isWaiting = item.state === 'waiting_input';
+              const stateLabel = isWaiting
+                ? 'Waiting on you'
+                : item.state === 'queued'
+                  ? 'Queued'
+                  : 'Running';
+              const roleLabel = item.role
+                ? item.role.charAt(0).toUpperCase() + item.role.slice(1)
+                : item.kind === 'compute'
+                  ? 'Compute'
+                  : 'Agent';
+              return (
+                <div
+                  key={item.id}
+                  className={`wb-live-work-row ${isWaiting ? 'is-waiting' : 'is-running'}`}
+                >
+                  <span
+                    className={`wb-live-ring ${
+                      isWaiting ? 'wb-live-ring-waiting' : 'wb-live-ring-running'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <div className="wb-live-work-info">
+                    <div className="wb-live-work-title">
+                      <span className="wb-live-work-role">{roleLabel}</span>
+                      <span className="wb-truncate">{item.title}</span>
+                    </div>
+                    <div className="wb-live-work-meta">
+                      <span
+                        className={`wb-live-work-state ${isWaiting ? 'is-waiting' : 'is-running'}`}
+                      >
+                        {stateLabel}
+                      </span>
+                      {item.cluster && <span className="wb-num">· {item.cluster}</span>}
+                      {item.job_id && <span className="wb-num">· #{item.job_id}</span>}
+                    </div>
+                  </div>
+                  <div className="wb-live-work-actions">
+                    {item.kind === 'agent' && item.session_id && onFocusAcpiraSession && (
+                      <button
+                        type="button"
+                        className="wb-link-btn wb-live-work-cta"
+                        onClick={() => onFocusAcpiraSession(item.session_id!)}
+                      >
+                        Open in Acpira
+                      </button>
+                    )}
+                    {item.kind === 'compute' && onOpenComputeView && (
+                      <button
+                        type="button"
+                        className="wb-link-btn wb-live-work-cta"
+                        onClick={() => onOpenComputeView(item.study_id)}
+                      >
+                        View in Compute Matrix
+                      </button>
+                    )}
+                    {(item.kind === 'agent' || item.source === 'slurm') && onUnlinkActivity && (
+                      <button
+                        type="button"
+                        className="wb-icon-btn wb-live-work-unlink"
+                        aria-label="Unlink from claim"
+                        title="Unlink from claim"
+                        onClick={() => onUnlinkActivity(item.id, node.id)}
+                      >
+                        ×
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         {priorityRationale && (
           <div className={`wb-priority-rationale wb-prio-rationale-${priority}`}>
@@ -217,25 +337,53 @@ export function ClaimInspector({
         )}
 
         <div className="wb-inspector-actions">
+          {primarySource && (
+            <button
+              type="button"
+              className="wb-btn wb-btn-subtle"
+              title={formatSourceTooltip(primarySource)}
+              onClick={() => openSource(primarySource)}
+            >
+              {primaryActionLabel}
+            </button>
+          )}
           <button
             type="button"
             className="wb-btn wb-btn-subtle"
-            onClick={() => void transport.openFile(claimSourcePath)}
+            onClick={() => onQuoteClaim(node)}
           >
-            Open file
+            Quote in Acpira
           </button>
+          {activeVerifySession?.session_id && onFocusAcpiraSession ? (
+            <button
+              type="button"
+              className="wb-btn wb-btn-accent"
+              onClick={() => onFocusAcpiraSession(activeVerifySession.session_id!)}
+            >
+              Open active verification
+            </button>
+          ) : (
+            canVerify && (
+              <button
+                type="button"
+                className="wb-btn wb-btn-subtle"
+                onClick={() => onVerifyClaim(node)}
+              >
+                Verify in Acpira
+              </button>
+            )
+          )}
           {matchingProposals.length > 0 && (
             <button
               type="button"
               className="wb-btn wb-btn-accent"
-              onClick={onOpenProposals}
+              onClick={() => onOpenProposals(matchingProposals[0]?.proposal_id)}
             >
-              Review PR ({matchingProposals.length})
+              Review changes ({matchingProposals.length})
             </button>
           )}
         </div>
 
-        {/* Full Scientific Statement */}
         {node.statement && (
           <section className="wb-section" aria-label="Scientific statement">
             <h3 className="wb-section-title">Statement</h3>
@@ -253,7 +401,6 @@ export function ClaimInspector({
           </section>
         )}
 
-        {/* Full-DPI Figures */}
         {figures.length > 0 && (
           <section className="wb-section" aria-label="Attached figures">
             <h3 className="wb-section-title">Figures</h3>
@@ -288,7 +435,82 @@ export function ClaimInspector({
           </section>
         )}
 
-        {/* Parameter Regime Table */}
+        {sources.length > 0 && (
+          <section className="wb-section" aria-label="Sources">
+            <h3 className="wb-section-title">Sources</h3>
+            <div className="wb-source-list">
+              {sources.map((art, idx) => {
+                const isHdf5 = art.kind === 'hdf5';
+                const isFile = art.kind === 'file';
+                const isPaper = art.kind === 'paper';
+                const roleLabel = formatSourceRoleLabel(
+                  art.role,
+                  art.path ?? art.target,
+                  art.kind,
+                );
+                const humanLabel = (art.human_label ?? '').trim()
+                  ? sanitizeDisplayText(art.human_label ?? '')
+                  : '';
+                const pathLine = formatSourcePathLine(art);
+                const tooltip = formatSourceTooltip(art);
+
+                const bodyEl = (
+                  <span className="wb-source-body">
+                    {humanLabel ? (
+                      <>
+                        <span className="wb-source-label">{humanLabel}</span>
+                        <span className="wb-source-loc wb-num">{pathLine}</span>
+                      </>
+                    ) : (
+                      <span className="wb-source-loc wb-source-loc-primary wb-num">
+                        {pathLine}
+                      </span>
+                    )}
+                  </span>
+                );
+
+                if (isPaper && art.target.startsWith('http')) {
+                  return (
+                    <a
+                      key={idx}
+                      href={art.target}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="wb-source-row"
+                      title={tooltip}
+                    >
+                      <span className="wb-source-role">{roleLabel}</span>
+                      {bodyEl}
+                    </a>
+                  );
+                }
+
+                if (isFile || isHdf5) {
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      className="wb-source-row"
+                      title={tooltip}
+                      onClick={() => openSource(art)}
+                    >
+                      <span className="wb-source-role">{roleLabel}</span>
+                      {bodyEl}
+                    </button>
+                  );
+                }
+
+                return (
+                  <div key={idx} className="wb-source-row" title={tooltip}>
+                    <span className="wb-source-role">{roleLabel}</span>
+                    {bodyEl}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
         {regimeEntries.length > 0 && (
           <section className="wb-section" aria-label="Parameter regime">
             <h3 className="wb-section-title">Parameter Regime</h3>
@@ -307,7 +529,6 @@ export function ClaimInspector({
           </section>
         )}
 
-        {/* Causal Neighbors */}
         {(upstream.length > 0 || downstream.length > 0) && (
           <section className="wb-section" aria-label="Causal links">
             <h3 className="wb-section-title">Causal Neighborhood</h3>
@@ -366,68 +587,6 @@ export function ClaimInspector({
                 </div>
               </div>
             )}
-          </section>
-        )}
-
-        {/* Attached Code / HDF5 / Papers */}
-        {nonPlotArtifacts.length > 0 && (
-          <section className="wb-section" aria-label="Artifacts">
-            <h3 className="wb-section-title">Artifacts</h3>
-            <div className="wb-artifact-list">
-              {nonPlotArtifacts.map((art, idx) => {
-                const isHdf5 = art.kind === 'hdf5';
-                const isFile = art.kind === 'file';
-                const isPaper = art.kind === 'paper';
-                const isRun = art.kind === 'run';
-                const displayLabel = isRun
-                  ? 'Linked simulation run'
-                  : isHdf5
-                    ? `H5Web · ${basenameOf(art.target)}`
-                    : isFile
-                      ? basenameOf(art.target) + (art.line_start ? `:${art.line_start}` : '')
-                      : sanitizeDisplayText(art.label);
-
-                if (isPaper && art.target.startsWith('http')) {
-                  return (
-                    <a
-                      key={idx}
-                      href={art.target}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="wb-artifact-chip"
-                    >
-                      <span className="wb-artifact-kind">Paper</span>
-                      <span className="wb-truncate">{displayLabel}</span>
-                    </a>
-                  );
-                }
-
-                if (isFile || isHdf5) {
-                  return (
-                    <button
-                      key={idx}
-                      type="button"
-                      className="wb-artifact-chip"
-                      onClick={() =>
-                        void transport.openFile(art.target, art.line_start ?? undefined)
-                      }
-                    >
-                      <span className="wb-artifact-kind">
-                        {isHdf5 ? 'HDF5' : 'Source'}
-                      </span>
-                      <span className="wb-truncate">{displayLabel}</span>
-                    </button>
-                  );
-                }
-
-                return (
-                  <span key={idx} className="wb-artifact-chip wb-artifact-static">
-                    <span className="wb-artifact-kind">{art.kind}</span>
-                    <span className="wb-truncate">{displayLabel}</span>
-                  </span>
-                );
-              })}
-            </div>
           </section>
         )}
       </div>

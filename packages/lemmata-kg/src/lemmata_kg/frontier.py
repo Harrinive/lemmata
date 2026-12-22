@@ -61,11 +61,13 @@ _STOPWORDS = frozenset(
     }
 )
 _RETIRED_STATUSES = frozenset({EpistemicStatus.SUPERSEDED, EpistemicStatus.REFUTED})
+_QUESTION_RESOLVING_EDGE_KINDS = frozenset(
+    {EdgeKind.SUPPORTS, EdgeKind.REFUTES, EdgeKind.SUPERSEDES}
+)
 _EXPLORE_REASON_RANK = {
-    "unexplained_negative_result": 0,
-    "competing_pictures": 1,
-    "open_question": 2,
-    "untested_bottleneck": 3,
+    "competing_pictures": 0,
+    "open_question": 1,
+    "untested_bottleneck": 2,
 }
 
 
@@ -245,7 +247,7 @@ def _build_verify_queue(
         node = nodes_by_id[cid]
         if node.status != EpistemicStatus.PROPOSED:
             continue
-        if node.kind in {ClaimKind.QUESTION, ClaimKind.NEGATIVE_RESULT}:
+        if node.kind == ClaimKind.QUESTION:
             continue
         active_prereqs = [
             p
@@ -294,43 +296,6 @@ def _build_explore_queue(
             incident_edges[edge.target].append(edge)
 
     for cid, node in sorted(nodes_by_id.items()):
-        if node.kind != ClaimKind.NEGATIVE_RESULT:
-            continue
-        if node.priority == ClaimPriority.ARCHIVED or node.status in _RETIRED_STATUSES:
-            continue
-        has_explanation_link = False
-        for edge in incident_edges.get(cid, ()):
-            other_id = edge.target if edge.source == cid else edge.source
-            other = nodes_by_id.get(other_id)
-            if other is None:
-                continue
-            if other.kind == ClaimKind.QUESTION or (
-                edge.kind != EdgeKind.REFUTES
-                and other.kind in {ClaimKind.DERIVATION, ClaimKind.CLAIM, ClaimKind.LEMMA}
-                and other.status == EpistemicStatus.VERIFIED
-            ):
-                has_explanation_link = True
-                break
-        if not has_explanation_link:
-            seen_explore.add(cid)
-            explore_candidates.append(
-                FrontierItem(
-                    claim_id=cid,
-                    title=node.title,
-                    kind=node.kind,
-                    status=node.status,
-                    priority=node.priority,
-                    queue="explore",
-                    reason="unexplained_negative_result",
-                    blast_radius=blast_by_id[cid],
-                    dependencies_verified=True,
-                    suggested_action=(
-                        f"Formulate a sharp question or minimal toy model explaining the physical obstruction in '{cid}'."
-                    ),
-                )
-            )
-
-    for cid, node in sorted(nodes_by_id.items()):
         if node.kind != ClaimKind.QUESTION or cid in seen_explore:
             continue
         if node.priority == ClaimPriority.ARCHIVED or node.status in {
@@ -340,21 +305,25 @@ def _build_explore_queue(
         }:
             continue
         linked_proposed: set[str] = set()
-        linked_verified: set[str] = set()
+        resolved_by_verified = False
         for edge in incident_edges.get(cid, ()):
             other_id = edge.target if edge.source == cid else edge.source
             other = nodes_by_id.get(other_id)
             if other is None or other.kind == ClaimKind.QUESTION:
                 continue
             if other.status == EpistemicStatus.PROPOSED and other.kind in {
-                ClaimKind.CLAIM,
-                ClaimKind.DERIVATION,
                 ClaimKind.ASSUMPTION,
-                ClaimKind.LEMMA,
+                ClaimKind.ANALYTIC,
+                ClaimKind.NUMERIC,
             }:
                 linked_proposed.add(other_id)
-            elif other.status == EpistemicStatus.VERIFIED:
-                linked_verified.add(other_id)
+            elif (
+                other.status == EpistemicStatus.VERIFIED
+                and edge.source == other_id
+                and edge.target == cid
+                and edge.kind in _QUESTION_RESOLVING_EDGE_KINDS
+            ):
+                resolved_by_verified = True
 
         if len(linked_proposed) >= 2:
             seen_explore.add(cid)
@@ -375,7 +344,7 @@ def _build_explore_queue(
                     ),
                 )
             )
-        elif not linked_verified:
+        elif not resolved_by_verified:
             seen_explore.add(cid)
             explore_candidates.append(
                 FrontierItem(
@@ -400,7 +369,7 @@ def _build_explore_queue(
             for cid, node in nodes_by_id.items()
             if node.kind == ClaimKind.ASSUMPTION
             and node.priority != ClaimPriority.ARCHIVED
-            and node.status not in _RETIRED_STATUSES
+            and node.status == EpistemicStatus.PROPOSED
             and blast_by_id[cid] > 0
         ),
         key=lambda t: (-t[0], t[1]),
@@ -408,30 +377,23 @@ def _build_explore_queue(
     for downstream_count, cid, node in bottleneck_candidates:
         if cid in seen_explore:
             continue
-        has_boundary_probe = any(
-            nodes_by_id.get(e.source if e.target == cid else e.target) is not None
-            and nodes_by_id[e.source if e.target == cid else e.target].kind
-            in {ClaimKind.EVIDENCE, ClaimKind.NEGATIVE_RESULT}
-            for e in incident_edges.get(cid, ())
-        )
-        if node.status == EpistemicStatus.PROPOSED or not has_boundary_probe:
-            seen_explore.add(cid)
-            explore_candidates.append(
-                FrontierItem(
-                    claim_id=cid,
-                    title=node.title,
-                    kind=node.kind,
-                    status=node.status,
-                    priority=node.priority,
-                    queue="explore",
-                    reason="untested_bottleneck",
-                    blast_radius=downstream_count,
-                    dependencies_verified=True,
-                    suggested_action=(
-                        f"Stress-test bottleneck assumption '{cid}' (supports {downstream_count} downstream claims) at its regime boundary."
-                    ),
-                )
+        seen_explore.add(cid)
+        explore_candidates.append(
+            FrontierItem(
+                claim_id=cid,
+                title=node.title,
+                kind=node.kind,
+                status=node.status,
+                priority=node.priority,
+                queue="explore",
+                reason="untested_bottleneck",
+                blast_radius=downstream_count,
+                dependencies_verified=True,
+                suggested_action=(
+                    f"Stress-test bottleneck assumption '{cid}' (supports {downstream_count} downstream claims) at its regime boundary."
+                ),
             )
+        )
 
     explore_candidates.sort(
         key=lambda item: (_EXPLORE_REASON_RANK[item.reason], -item.blast_radius, item.claim_id)
@@ -475,7 +437,7 @@ def _evaluate_lens_readiness(
         cid
         for cid in lens_cone_ids
         if nodes_by_id[cid].status == EpistemicStatus.PROPOSED
-        and nodes_by_id[cid].kind not in {ClaimKind.QUESTION, ClaimKind.NEGATIVE_RESULT}
+        and nodes_by_id[cid].kind != ClaimKind.QUESTION
     )
     if proposed_in_lens:
         blocking_reasons.append(
@@ -568,7 +530,7 @@ def match_relevant_claims(
             continue
         score = 5 if (node.id.lower() in query_lower and len(node.id) >= 3) else 0
         hay_tokens = _extract_tokens(
-            f"{node.title} {node.statement[:500]} {' '.join(node.tags)} {node.cluster or ''}"
+            f"{node.title} {node.summary} {node.statement[:500]} {' '.join(node.tags)} {node.cluster or ''}"
         )
         score += len(query_tokens & hay_tokens) * 2
         if regime and node.regime:
@@ -588,6 +550,7 @@ def match_relevant_claims(
             "id": node.id,
             "kind": node.kind.value,
             "title": node.title,
+            "summary": node.summary,
             "status": node.status.value,
             "priority": node.priority.value,
             "regime": node.regime,
@@ -656,6 +619,7 @@ def build_context_packet(
                     "id": node.id,
                     "kind": node.kind.value,
                     "title": node.title,
+                    "summary": node.summary,
                     "statement": node.statement,
                     "status": node.status.value,
                     "priority": node.priority.value,

@@ -20,9 +20,11 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import sys
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -97,9 +99,518 @@ def _bootstrap_workspace_python() -> None:
 _bootstrap_workspace_python()
 
 from acpira_plugin import Plugin  # noqa: E402
+from lemmata_cli.acpira_bridge import AcpiraLocalBridge, bridge_state_path  # noqa: E402
+from lemmata_cli.view_server import dispatch_canvas_rpc  # noqa: E402
 from lemmata_cli.workbench_service import WorkbenchService  # noqa: E402
+from lemmata_core import WorkActivity  # noqa: E402
+from lemmata_kg import (  # noqa: E402
+    ACTIVE_STATES,
+    AcpiraSessionStatus,
+    lookup_acpira_session_statuses,
+    parse_claim_markdown,
+    reconcile_archived_acpira_activities,
+    record_activity,
+    remove_activity,
+    update_activity_state,
+)
+from lemmata_kg.activity import default_acpira_sessions_db_path  # noqa: E402
 
 plugin = Plugin("lemmata", version="0.4.0")
+_bridge_lock = threading.Lock()
+_acpira_bridge: AcpiraLocalBridge | None = None
+_tracked_workspaces_lock = threading.Lock()
+_TRACKED_WORKSPACES_MAX = 64
+_tracked_activity_workspaces: set[Path] = set()
+_archive_watcher_lock = threading.Lock()
+_archive_watcher: _SessionsDbArchiveWatcher | None = None
+_pending_quotes_lock = threading.Lock()
+_PENDING_QUOTES_MAX_ENTRIES = 64
+_PENDING_QUOTES_TTL_SECONDS = 30 * 60.0
+_pending_quoted_claims: OrderedDict[str, tuple[float, list[str]]] = OrderedDict()
+_CLAIM_MENTION_RE = re.compile(
+    r"\[(?P<bracketed>[A-Za-z0-9][A-Za-z0-9._-]{0,127})\]"
+    r"|(?<![A-Za-z0-9._-])(?P<bare>[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9_-])?)(?![A-Za-z0-9_-])"
+)
+
+
+def _prune_pending_quotes_locked(now: float) -> None:
+    expired = [
+        sid
+        for sid, (ts, _) in _pending_quoted_claims.items()
+        if (now - ts) > _PENDING_QUOTES_TTL_SECONDS
+    ]
+    for sid in expired:
+        _pending_quoted_claims.pop(sid, None)
+    while len(_pending_quoted_claims) > _PENDING_QUOTES_MAX_ENTRIES:
+        _pending_quoted_claims.popitem(last=False)
+
+
+def _is_strict_bare_claim_id(token: str) -> bool:
+    if any(ch in "-_." or ch.isdigit() for ch in token):
+        return True
+    return len(token) >= 4 and any(ch.isupper() for ch in token)
+
+
+def _session_id(sess: dict[str, Any]) -> str | None:
+    sid = sess.get("id") or sess.get("session") or sess.get("sessionId")
+    return sid.strip() if isinstance(sid, str) and sid.strip() else None
+
+
+def _remember_activity_workspace(workspace: Path | str) -> Path | None:
+    try:
+        resolved = Path(workspace).expanduser().resolve()
+    except OSError:
+        return None
+    if not resolved.is_dir():
+        return None
+    with _tracked_workspaces_lock:
+        if resolved not in _tracked_activity_workspaces:
+            if len(_tracked_activity_workspaces) >= _TRACKED_WORKSPACES_MAX:
+                _tracked_activity_workspaces.pop()
+            _tracked_activity_workspaces.add(resolved)
+    return resolved
+
+
+def _snapshot_tracked_workspaces() -> list[Path]:
+    with _tracked_workspaces_lock:
+        return list(_tracked_activity_workspaces)
+
+
+def _status_from_session_obj(sess: dict[str, Any]) -> AcpiraSessionStatus:
+    if sess.get("trashedAt") is not None or sess.get("trashed_at") is not None:
+        return "trashed"
+    if sess.get("archived") is True:
+        return "archived"
+    return "active"
+
+
+def _can_query_engine_session_get() -> bool:
+    if not plugin.engine_connected:
+        return False
+    if plugin.info:
+        return True
+    return "session_get" in plugin.__dict__ or "request" in plugin.__dict__
+
+
+def _lookup_acpira_session_statuses_with_engine(
+    session_ids: set[str],
+) -> dict[str, AcpiraSessionStatus]:
+    clean_ids = {sid.strip() for sid in session_ids if isinstance(sid, str) and sid.strip()}
+    if not clean_ids:
+        return {}
+    statuses = lookup_acpira_session_statuses(clean_ids)
+    if _can_query_engine_session_get():
+        for sid in sorted(clean_ids):
+            if statuses.get(sid, "unknown") != "unknown":
+                continue
+            sess = plugin.session_get(sid, turns=0)
+            if isinstance(sess, dict):
+                statuses[sid] = _status_from_session_obj(sess)
+    return statuses
+
+
+def _session_status(
+    session_id: str,
+    sess_obj: dict[str, Any] | None = None,
+    *,
+    allow_engine_lookup: bool = True,
+) -> AcpiraSessionStatus:
+    if isinstance(sess_obj, dict):
+        obj_status = _status_from_session_obj(sess_obj)
+        if obj_status in {"archived", "trashed"}:
+            return obj_status
+    sid = session_id.strip()
+    if not sid:
+        return "unknown"
+    statuses = (
+        _lookup_acpira_session_statuses_with_engine({sid})
+        if allow_engine_lookup
+        else lookup_acpira_session_statuses({sid})
+    )
+    return statuses.get(sid, "unknown")
+
+
+def _is_session_archived_or_trashed(
+    session_id: str,
+    sess_obj: dict[str, Any] | None = None,
+) -> bool:
+    return _session_status(
+        session_id,
+        sess_obj,
+        allow_engine_lookup=sess_obj is None,
+    ) in {"archived", "trashed"}
+
+
+def _reconcile_workspace_activities(workspace: Path) -> list[str]:
+    resolved = _remember_activity_workspace(workspace)
+    if resolved is None:
+        return []
+    changed_sids = reconcile_archived_acpira_activities(
+        resolved,
+        session_lookup=_lookup_acpira_session_statuses_with_engine,
+    )
+    if changed_sids:
+        with _pending_quotes_lock:
+            for sid in changed_sids:
+                _pending_quoted_claims.pop(sid, None)
+        plugin.ui_post({"kind": "refresh", "source": "session.archived"})
+    return changed_sids
+
+
+def _reconcile_tracked_workspaces(primary: Path | None = None) -> list[str]:
+    targets: list[Path] = []
+    seen: set[Path] = set()
+    if primary is not None:
+        resolved = _remember_activity_workspace(primary)
+        if resolved is not None:
+            targets.append(resolved)
+            seen.add(resolved)
+    for ws in _snapshot_tracked_workspaces():
+        if ws not in seen:
+            targets.append(ws)
+            seen.add(ws)
+    changed: list[str] = []
+    for ws in targets:
+        with contextlib.suppress(Exception):
+            changed.extend(_reconcile_workspace_activities(ws))
+    return changed
+
+
+class _SessionsDbArchiveWatcher:
+    """Lightweight daemon watcher polling `sessions.db` and `-wal` stat changes."""
+
+    def __init__(
+        self,
+        *,
+        poll_interval: float = 1.5,
+        db_path_fn: Callable[[], Path | None] = default_acpira_sessions_db_path,
+        reconcile_fn: Callable[[Path], list[str]] | None = None,
+    ) -> None:
+        self._poll_interval = max(0.02, float(poll_interval))
+        self._db_path_fn = db_path_fn
+        self._reconcile_fn = reconcile_fn
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._last_sig: tuple[tuple[int, int] | None, tuple[int, int] | None] | None = None
+        self._seen_workspaces: set[Path] = set()
+
+    @staticmethod
+    def _stat_pair(path: Path) -> tuple[int, int] | None:
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size)
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop_event.clear()
+        self._thread = threading.Thread(
+            target=self._run_loop,
+            name="lemmata-sessions-archive-watcher",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def stop(self, timeout: float = 2.0) -> None:
+        self._stop_event.set()
+        thread = self._thread
+        self._thread = None
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=timeout)
+
+    def _poll_once(self) -> None:
+        workspaces = _snapshot_tracked_workspaces()
+        if not workspaces:
+            return
+        db_path = self._db_path_fn()
+        if db_path is None:
+            return
+        sig = (self._stat_pair(db_path), self._stat_pair(Path(f"{db_path}-wal")))
+        if sig == (None, None):
+            return
+        ws_set = set(workspaces)
+        self._seen_workspaces.intersection_update(ws_set)
+        new_workspaces = [ws for ws in workspaces if ws not in self._seen_workspaces]
+        if sig == self._last_sig and not new_workspaces:
+            return
+        targets = workspaces if sig != self._last_sig else new_workspaces
+        self._last_sig = sig
+        self._seen_workspaces.update(targets)
+        reconcile = self._reconcile_fn or _reconcile_workspace_activities
+        for ws in targets:
+            try:
+                reconcile(ws)
+            except Exception as exc:
+                plugin.log(f"archive reconciliation failed for {ws}: {exc}", level="warn")
+
+    def _run_loop(self) -> None:
+        while not self._stop_event.is_set():
+            self._poll_once()
+            self._stop_event.wait(timeout=self._poll_interval)
+
+
+def _find_matching_session_id(cwd: str | None) -> str | None:
+    if not plugin.engine_connected:
+        return None
+    target_cwd: str | None = None
+    if cwd and cwd.strip():
+        try:
+            target_cwd = str(Path(cwd.strip()).expanduser().resolve())
+        except OSError:
+            target_cwd = cwd.strip()
+    sessions = plugin.session_list(cwd=target_cwd) if target_cwd else plugin.session_list()
+    if not sessions and target_cwd:
+        sessions = plugin.session_list()
+    if not sessions:
+        return None
+    if target_cwd:
+        for sess in sessions:
+            scwd = sess.get("cwd")
+            if isinstance(scwd, str) and scwd.strip():
+                with contextlib.suppress(OSError):
+                    if str(Path(scwd.strip()).expanduser().resolve()) == target_cwd:
+                        sid = _session_id(sess)
+                        if sid and not _is_session_archived_or_trashed(sid, sess):
+                            return sid
+        return None
+    for sess in sessions:
+        sid = _session_id(sess)
+        if sid and not _is_session_archived_or_trashed(sid, sess):
+            return sid
+    return None
+
+
+def _read_tracked_activity(workspace: Path, activity_id: str) -> dict[str, Any] | None:
+    act_path = workspace / ".research" / "activity.json"
+    if not act_path.is_file():
+        return None
+    try:
+        raw = json.loads(act_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    entries = (
+        raw
+        if isinstance(raw, list)
+        else (raw.get("activities", []) if isinstance(raw, dict) else [])
+    )
+    if not isinstance(entries, list):
+        return None
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get("id") == activity_id:
+            return entry
+    return None
+
+
+def _extract_existing_claim_ids(workspace: Path, prompt_text: str) -> list[str]:
+    claims_dir = workspace / "knowledge" / "claims"
+    if not claims_dir.is_dir():
+        return []
+    existing = {p.stem for p in claims_dir.glob("*.md")}
+    if not existing:
+        return []
+    found: list[str] = []
+    seen: set[str] = set()
+    for match in _CLAIM_MENTION_RE.finditer(prompt_text):
+        bracketed = match.group("bracketed")
+        if bracketed is not None:
+            tok = bracketed
+            if tok in existing and tok not in seen:
+                seen.add(tok)
+                found.append(tok)
+            continue
+        bare = match.group("bare")
+        if bare is not None and bare in existing and bare not in seen and _is_strict_bare_claim_id(bare):
+            seen.add(bare)
+            found.append(bare)
+    return found
+
+
+def _claim_title_or_default(workspace: Path, claim_id: str | None, fallback: str) -> str:
+    if not claim_id:
+        return fallback
+    claim_md = workspace / "knowledge" / "claims" / f"{claim_id}.md"
+    if claim_md.is_file():
+        with contextlib.suppress(Exception):
+            node, _ = parse_claim_markdown(
+                claim_md.read_text(encoding="utf-8"), default_id=claim_id
+            )
+            if node.title.strip():
+                return node.title.strip()
+    return fallback
+
+
+def _handle_bridge_quote(
+    text: str,
+    cwd: str | None,
+    claim_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    if cwd and cwd.strip():
+        _remember_activity_workspace(Path(cwd.strip()))
+    sid = _find_matching_session_id(cwd)
+    if not plugin.ui_composer(text, session=sid, replace=False):
+        raise RuntimeError("Acpira engine is not connected")
+    if sid and claim_ids:
+        cleaned = [str(c).strip() for c in claim_ids if isinstance(c, str) and c.strip()]
+        if cleaned:
+            now = time.monotonic()
+            with _pending_quotes_lock:
+                _prune_pending_quotes_locked(now)
+                prev_entry = _pending_quoted_claims.get(sid)
+                prev = prev_entry[1] if prev_entry is not None else []
+                _pending_quoted_claims[sid] = (now, list(dict.fromkeys([*prev, *cleaned])))
+                _pending_quoted_claims.move_to_end(sid)
+                _prune_pending_quotes_locked(now)
+    plugin.ui_toast("Quoted in composer")
+    return {"session": sid}
+
+
+def _handle_bridge_verify(prompt: str, cwd: str, claim_id: str | None) -> dict[str, Any]:
+    if not plugin.engine_connected:
+        raise RuntimeError("Acpira engine is not connected")
+    sid = plugin.session_start(cwd=str(cwd), prompt=prompt, category="verify")
+    if not sid:
+        raise RuntimeError("Acpira did not return a session id for verification chat")
+    ws_path = Path(cwd)
+    plugin.set_cached_session_cwd(sid, str(ws_path))
+    plugin.set_last_active_cwd(str(ws_path))
+    with contextlib.suppress(Exception):
+        if ws_path.is_dir():
+            _remember_activity_workspace(ws_path)
+            if claim_id:
+                claim_title = _claim_title_or_default(ws_path, claim_id, claim_id)
+                title = f"Verify: {claim_title}"
+            else:
+                title = "Verification chat"
+            record_activity(
+                ws_path,
+                WorkActivity(
+                    id=sid,
+                    kind="agent",
+                    role="verify",
+                    state="running",
+                    claim_ids=[claim_id] if claim_id else [],
+                    title=title,
+                    summary="Verification chat started",
+                    source="acpira",
+                    session_id=sid,
+                ),
+            )
+    opened = False
+    try:
+        opened = bool(plugin.ui_open(sid))
+    except Exception as exc:
+        plugin.log(f"ui/open failed for verification session {sid}: {exc}", level="warn")
+    if not opened:
+        plugin.log(
+            f"Verification session {sid} started but could not be focused in UI",
+            level="warn",
+        )
+    plugin.ui_post({"kind": "refresh", "source": "acpira.verify"})
+    plugin.ui_toast(
+        f"Opened verification chat for {claim_id}" if claim_id else "Opened verification chat"
+    )
+    return {"session": sid, "claim_id": claim_id, "opened": opened}
+
+
+def _handle_bridge_focus(session_id: str) -> dict[str, Any]:
+    sid = session_id.strip()
+    if not sid:
+        raise ValueError("Missing session_id")
+    cwd = plugin.get_cached_session_cwd(sid) or plugin.get_last_active_cwd()
+    if cwd:
+        with contextlib.suppress(Exception):
+            _reconcile_workspace_activities(Path(cwd))
+    if not plugin.ui_open(sid):
+        raise RuntimeError("Acpira engine is not connected")
+    return {"session_id": sid}
+
+
+@plugin.on_initialize
+def _start_acpira_bridge() -> None:
+    global _acpira_bridge
+    if not plugin.engine_connected:
+        return
+    with _bridge_lock:
+        if _acpira_bridge is not None:
+            return
+        canonical = bridge_state_path()
+        state_path = canonical
+        if plugin.data_dir is not None:
+            try:
+                if (
+                    plugin.data_dir.expanduser().resolve()
+                    != canonical.parent.expanduser().resolve()
+                ):
+                    state_path = plugin.data_dir.expanduser() / "bridge.json"
+            except OSError:
+                state_path = plugin.data_dir.expanduser() / "bridge.json"
+        bridge = AcpiraLocalBridge(
+            on_quote=_handle_bridge_quote,
+            on_verify=_handle_bridge_verify,
+            on_focus=_handle_bridge_focus,
+            state_path=state_path,
+        )
+        bridge.start()
+        _acpira_bridge = bridge
+
+
+@plugin.on_shutdown
+def _stop_acpira_bridge() -> None:
+    global _acpira_bridge
+    with _bridge_lock:
+        bridge = _acpira_bridge
+        _acpira_bridge = None
+    if bridge is not None:
+        bridge.stop()
+
+
+def _seed_tracked_workspaces_from_acpira_projects() -> None:
+    db_path = default_acpira_sessions_db_path()
+    if db_path is None:
+        return
+    categories_path = db_path.parent / "categories.json"
+    if not categories_path.is_file():
+        return
+    try:
+        raw = json.loads(categories_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    projects = raw.get("projects") if isinstance(raw, dict) else None
+    if not isinstance(projects, list):
+        return
+    for entry in projects:
+        if not isinstance(entry, str) or not entry.strip():
+            continue
+        ws = Path(entry.strip()).expanduser()
+        if (ws / ".research" / "activity.json").is_file():
+            _remember_activity_workspace(ws)
+
+
+@plugin.on_initialize
+def _start_archive_watcher() -> None:
+    global _archive_watcher
+    if os.environ.get("LEMMATA_DISABLE_ARCHIVE_WATCHER") == "1":
+        return
+    with contextlib.suppress(Exception):
+        _seed_tracked_workspaces_from_acpira_projects()
+    with _archive_watcher_lock:
+        if _archive_watcher is not None:
+            return
+        watcher = _SessionsDbArchiveWatcher(poll_interval=1.5)
+        watcher.start()
+        _archive_watcher = watcher
+
+
+@plugin.on_shutdown
+def _stop_archive_watcher() -> None:
+    global _archive_watcher
+    with _archive_watcher_lock:
+        watcher = _archive_watcher
+        _archive_watcher = None
+    if watcher is not None:
+        watcher.stop()
 
 
 def _svc(params: dict[str, Any]) -> WorkbenchService:
@@ -123,13 +634,8 @@ def _extract_turn_text(turn: dict[str, Any]) -> str:
     return str(turn.get("markdown") or turn.get("text") or turn.get("content") or "").strip()
 
 
-# ---------------------------------------------------------------------------
-# Dedicated Single-Worker Debounced Background Knowledge Curator Scheduler
-# ---------------------------------------------------------------------------
-
-
 class CuratorScheduler:
-    """Non-blocking debounced single-worker scheduler for background KG curation.
+    """Non-blocking debounced single-worker scheduler for background knowledge graph curation.
 
     Runs on its own daemon thread so `turn.ended` returns in `< 5 ms` and Acpira's
     6-worker RPC/hook pool is never starved by background LLM calls.
@@ -333,17 +839,73 @@ def _run_background_curation(workspace: Path, session_id: str | None) -> Any:
 curator_scheduler = CuratorScheduler(debounce_seconds=12.0)
 
 
-# ---------------------------------------------------------------------------
-# Hooks (Silent by default; intervene only when physics safety or backtracks need it)
-# ---------------------------------------------------------------------------
-
-
 @plugin.hook("prompt")
 def on_prompt(params: dict[str, Any]) -> dict[str, Any] | None:
     svc = _svc(params)
     prompt_text = str(params.get("text") or params.get("prompt") or "")
-    session_id = str(params.get("session") or "") or None
+    session_id = str(params.get("session") or "").strip() or None
     is_first = bool(params.get("first", False))
+
+    if session_id and svc.workspace.is_dir():
+        _remember_activity_workspace(svc.workspace)
+        plugin.set_cached_session_cwd(session_id, str(svc.workspace))
+        with _pending_quotes_lock:
+            _prune_pending_quotes_locked(time.monotonic())
+            popped = _pending_quoted_claims.pop(session_id, None)
+            quoted_ids = popped[1] if popped is not None else []
+        with contextlib.suppress(Exception):
+            mentioned_ids = _extract_existing_claim_ids(svc.workspace, prompt_text)
+            if quoted_ids:
+                claims_dir = svc.workspace / "knowledge" / "claims"
+                valid_existing = (
+                    {p.stem for p in claims_dir.glob("*.md")} if claims_dir.is_dir() else set()
+                )
+                valid_quoted = [cid for cid in quoted_ids if cid in valid_existing]
+                matched_ids = list(dict.fromkeys([*valid_quoted, *mentioned_ids]))
+            else:
+                matched_ids = mentioned_ids
+
+            existing = _read_tracked_activity(svc.workspace, session_id)
+            existing_claims = (
+                [
+                    str(c).strip()
+                    for c in existing.get("claim_ids", [])
+                    if isinstance(c, str) and c.strip()
+                ]
+                if isinstance(existing, dict) and isinstance(existing.get("claim_ids"), list)
+                else []
+            )
+            if matched_ids:
+                existing_role = str(existing.get("role") or "discuss") if existing else "discuss"
+                role = (
+                    existing_role
+                    if existing_role in {"verify", "explore", "discuss", "curate", "sweep"}
+                    else "discuss"
+                )
+                first_title = _claim_title_or_default(svc.workspace, matched_ids[0], matched_ids[0])
+                default_title = (
+                    str(existing.get("title") or "").strip()
+                    if existing and str(existing.get("title") or "").strip()
+                    else f"Discuss: {first_title}"
+                )
+                record_activity(
+                    svc.workspace,
+                    WorkActivity(
+                        id=session_id,
+                        kind="agent",
+                        role=role,  # type: ignore[arg-type]
+                        state="running",
+                        claim_ids=matched_ids,
+                        title=default_title,
+                        source="acpira",
+                        session_id=session_id,
+                    ),
+                )
+                plugin.ui_post({"kind": "refresh", "source": "prompt"})
+            elif existing is not None and existing_claims:
+                update_activity_state(svc.workspace, session_id, "running")
+                plugin.ui_post({"kind": "refresh", "source": "prompt"})
+
     return svc.check_prompt_hooks(
         prompt_text=prompt_text,
         session_id=session_id,
@@ -354,12 +916,16 @@ def on_prompt(params: dict[str, Any]) -> dict[str, Any] | None:
 @plugin.hook("permission")
 def on_permission(params: dict[str, Any]) -> dict[str, Any] | None:
     svc = _svc(params)
-    tool_call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
+    raw_tc = params.get("toolCall")
+    tool_call: dict[str, Any] = raw_tc if isinstance(raw_tc, dict) else {}
     tool_kind = str(tool_call.get("kind") or "")
     tool_name = str(tool_call.get("name") or params.get("tool") or "")
-    raw_input = tool_call.get("rawInput") if isinstance(tool_call.get("rawInput"), dict) else {}
-    if not raw_input and isinstance(params.get("input"), dict):
-        raw_input = params["input"]
+    raw_in = tool_call.get("rawInput")
+    raw_input: dict[str, Any] = raw_in if isinstance(raw_in, dict) else {}
+    if not raw_input:
+        alt_in = params.get("input")
+        if isinstance(alt_in, dict):
+            raw_input = alt_in
     session_id = str(params.get("session") or "") or None
     return svc.check_permission_guard(
         tool_name=tool_name,
@@ -369,36 +935,68 @@ def on_permission(params: dict[str, Any]) -> dict[str, Any] | None:
     )
 
 
-# ---------------------------------------------------------------------------
-# Events & Schedules
-# ---------------------------------------------------------------------------
-
-
 @plugin.on("session.*")
 def on_session_event(event: dict[str, Any]) -> None:
-    data = event.get("data") if isinstance(event.get("data"), dict) else {}
-    cwd = data.get("cwd")
-    sid = data.get("session") or data.get("sessionId") or data.get("id")
-    if (not isinstance(cwd, str) or not cwd.strip()) and isinstance(sid, str) and sid.strip():
-        sess_obj = plugin.session_get(sid.strip(), turns=0)
+    ev_type = str(event.get("type") or event.get("event") or event.get("name") or "").strip()
+    raw_data = event.get("data")
+    data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else {}
+    cwd = data.get("cwd") or event.get("cwd")
+    sid_raw = data.get("session") or data.get("sessionId") or data.get("id") or event.get("session")
+    sid = sid_raw.strip() if isinstance(sid_raw, str) and sid_raw.strip() else None
+
+    if (not isinstance(cwd, str) or not cwd.strip()) and sid:
+        cwd = plugin.get_cached_session_cwd(sid)
+    if (not isinstance(cwd, str) or not cwd.strip()) and sid and ev_type != "session.deleted":
+        sess_obj = plugin.session_get(sid, turns=0)
         if isinstance(sess_obj, dict):
             cwd = sess_obj.get("cwd")
-    if isinstance(cwd, str) and cwd.strip():
-        plugin._last_active_cwd = cwd.strip()
-        groups = WorkbenchService(Path(cwd.strip())).build_native_sidebar_groups()
+    if not isinstance(cwd, str) or not cwd.strip():
+        cwd = (
+            plugin.get_last_active_cwd()
+            or os.environ.get("LEMMATA_PROJECT_ROOT")
+            or os.environ.get("ACPIRA_WORKSPACE")
+            or ""
+        )
+
+    if ev_type == "session.deleted" and sid:
+        with _pending_quotes_lock:
+            _pending_quoted_claims.pop(sid, None)
+        plugin.pop_cached_session_cwd(sid)
+        if isinstance(cwd, str) and cwd.strip() and Path(cwd.strip()).is_dir():
+            ws = Path(cwd.strip())
+            _remember_activity_workspace(ws)
+            with contextlib.suppress(Exception):
+                remove_activity(ws, sid)
+    elif isinstance(cwd, str) and cwd.strip():
+        if sid:
+            plugin.set_cached_session_cwd(sid, cwd.strip())
+        plugin.set_last_active_cwd(cwd.strip())
+        ws = Path(cwd.strip())
+        if ws.is_dir():
+            _remember_activity_workspace(ws)
+            if ev_type in {"session.opened", "session.created", "session.renamed"}:
+                _reconcile_tracked_workspaces(primary=ws)
+        groups = WorkbenchService(ws).build_native_sidebar_groups()
         if groups:
             plugin.rows.set(groups)
-    plugin.ui_post({"kind": "refresh", "source": str(event.get("type") or "session")})
+    elif ev_type in {"session.opened", "session.created", "session.renamed"}:
+        _reconcile_tracked_workspaces()
+    plugin.ui_post({"kind": "refresh", "source": ev_type or "session"})
 
 
 @plugin.on("turn.ended")
 def on_turn_ended(event: dict[str, Any]) -> None:
-    """Fast `< 5 ms` turn-end handler: refresh panels and debounce background KG curation."""
-    plugin.ui_post({"kind": "refresh", "source": "turn.ended"})
-    data = event.get("data") if isinstance(event.get("data"), dict) else {}
+    """Fast `< 5 ms` turn-end handler: transition live activity, refresh panels, and debounce curation."""
+    raw_data = event.get("data")
+    data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else {}
     sid_raw = data.get("session") or data.get("sessionId") or event.get("session")
     sid = str(sid_raw).strip() if isinstance(sid_raw, str) and sid_raw.strip() else None
-    cwd_raw = data.get("cwd") or event.get("cwd") or plugin._last_active_cwd
+    cwd_raw = (
+        data.get("cwd")
+        or event.get("cwd")
+        or (plugin.get_cached_session_cwd(sid) if sid else None)
+        or plugin.get_last_active_cwd()
+    )
     if not isinstance(cwd_raw, str) or not cwd_raw.strip():
         cwd_raw = (
             os.environ.get("LEMMATA_PROJECT_ROOT")
@@ -409,12 +1007,31 @@ def on_turn_ended(event: dict[str, Any]) -> None:
         from lemmata_core.config import load_lemmata_config
 
         ws = Path(cwd_raw)
+        _remember_activity_workspace(ws)
+        if sid:
+            with contextlib.suppress(Exception):
+                tracked = _read_tracked_activity(ws, sid)
+                if tracked is not None:
+                    state = tracked.get("state")
+                    if state in ACTIVE_STATES:
+                        status = _session_status(sid)
+                        if status == "archived":
+                            update_activity_state(ws, sid, "done")
+                            with _pending_quotes_lock:
+                                _pending_quoted_claims.pop(sid, None)
+                        elif status == "trashed":
+                            remove_activity(ws, sid)
+                            with _pending_quotes_lock:
+                                _pending_quoted_claims.pop(sid, None)
+                        elif state in {"running", "queued"}:
+                            update_activity_state(ws, sid, "waiting_input")
         debounce = 12.0
         with contextlib.suppress(Exception):
             hpath = ws / "lemmata.yaml"
             if hpath.is_file():
                 debounce = load_lemmata_config(hpath).curator.debounce_seconds
         curator_scheduler.schedule(ws, session_id=sid, debounce_seconds=debounce)
+    plugin.ui_post({"kind": "refresh", "source": "turn.ended"})
 
 
 def _silent_post_completion_pull(
@@ -477,14 +1094,12 @@ def on_slurm_poll(params: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-# ---------------------------------------------------------------------------
-# Overview & VS Code Workbench Jump RPCs
-# ---------------------------------------------------------------------------
-
-
 @plugin.rpc("workbench.overview")
 def rpc_overview(params: dict[str, Any]) -> dict[str, Any]:
-    return _svc(params).get_overview()
+    svc = _svc(params)
+    with contextlib.suppress(Exception):
+        _reconcile_workspace_activities(svc.workspace)
+    return svc.get_overview()
 
 
 @plugin.rpc("workbench.open_vscode")
@@ -492,15 +1107,17 @@ def rpc_open_vscode(params: dict[str, Any]) -> dict[str, Any]:
     svc = _svc(params)
     path_arg = str(params.get("path") or "").strip() or None
     view_arg = str(params.get("view") or "knowledge").strip() or "knowledge"
+    window_arg = str(params.get("window") or "").strip() or None
     line_raw = params.get("line")
     line_arg = int(line_raw) if isinstance(line_raw, (int, float)) and not isinstance(line_raw, bool) else None
     launch = bool(params.get("launch", True))
-    return svc.open_vscode(path=path_arg, view=view_arg, line=line_arg, launch=launch)
-
-
-# ---------------------------------------------------------------------------
-# Living Knowledge Graph RPCs
-# ---------------------------------------------------------------------------
+    return svc.open_vscode(
+        path=path_arg,
+        view=view_arg,
+        line=line_arg,
+        launch=launch,
+        window=window_arg,
+    )
 
 
 @plugin.rpc("kg.feed")
@@ -553,9 +1170,136 @@ def rpc_kg_apply_proposal(params: dict[str, Any]) -> dict[str, Any]:
     return {"applied_ids": applied, "proposal_id": pid}
 
 
-# ---------------------------------------------------------------------------
-# Studies & Compute RPCs
-# ---------------------------------------------------------------------------
+@plugin.rpc("kg.dismiss_proposal")
+def rpc_kg_dismiss_proposal(params: dict[str, Any]) -> dict[str, Any]:
+    from lemmata_kg import KnowledgeGraphEngine
+
+    svc = _svc(params)
+    pid = str(params.get("proposal_id") or "").strip()
+    if not pid:
+        raise ValueError("Missing proposal_id")
+    eng = KnowledgeGraphEngine(svc.workspace)
+    eng.dismiss_proposal(pid, actor="researcher")
+    plugin.ui_toast("Dismissed knowledge proposal")
+    plugin.ui_post({"kind": "refresh", "source": "kg.dismiss_proposal"})
+    return {"dismissed": True, "proposal_id": pid}
+
+
+def _dispatch_and_refresh(
+    method: str, params: dict[str, Any], *, toast: str | None = None
+) -> dict[str, Any]:
+    res: dict[str, Any] = dispatch_canvas_rpc(plugin.resolve_cwd(params), method, params)
+    if toast:
+        plugin.ui_toast(toast)
+    plugin.ui_post({"kind": "refresh", "source": method})
+    return res
+
+
+@plugin.rpc("kg.move_claim_section")
+def rpc_kg_move_claim_section(params: dict[str, Any]) -> dict[str, Any]:
+    return _dispatch_and_refresh("kg.move_claim_section", params)
+
+
+@plugin.rpc("kg.set_claim_role")
+def rpc_kg_set_claim_role(params: dict[str, Any]) -> dict[str, Any]:
+    return _dispatch_and_refresh("kg.set_claim_role", params)
+
+
+@plugin.rpc("kg.mark_claim_stale")
+def rpc_kg_mark_claim_stale(params: dict[str, Any]) -> dict[str, Any]:
+    return _dispatch_and_refresh("kg.mark_claim_stale", params, toast="Marked claim stale")
+
+
+@plugin.rpc("kg.delete_claim")
+def rpc_kg_delete_claim(params: dict[str, Any]) -> dict[str, Any]:
+    return _dispatch_and_refresh("kg.delete_claim", params, toast="Deleted claim")
+
+
+@plugin.rpc("kg.remove_edge")
+def rpc_kg_remove_edge(params: dict[str, Any]) -> dict[str, Any]:
+    return _dispatch_and_refresh("kg.remove_edge", params, toast="Removed link")
+
+
+@plugin.rpc("kg.changes")
+def rpc_kg_changes(params: dict[str, Any]) -> dict[str, Any]:
+    res: dict[str, Any] = dispatch_canvas_rpc(plugin.resolve_cwd(params), "kg.changes", params)
+    return res
+
+
+@plugin.rpc("kg.mark_changes_seen")
+def rpc_kg_mark_changes_seen(params: dict[str, Any]) -> dict[str, Any]:
+    return _dispatch_and_refresh("kg.mark_changes_seen", params)
+
+
+@plugin.rpc("kg.revert_change")
+def rpc_kg_revert_change(params: dict[str, Any]) -> dict[str, Any]:
+    return _dispatch_and_refresh("kg.revert_change", params, toast="Reverted change")
+
+
+@plugin.rpc("activity.list")
+def rpc_activity_list(params: dict[str, Any]) -> dict[str, Any]:
+    ws = plugin.resolve_cwd(params)
+    with contextlib.suppress(Exception):
+        _reconcile_workspace_activities(ws)
+    res: dict[str, Any] = dispatch_canvas_rpc(ws, "activity.list", params)
+    return res
+
+
+@plugin.rpc("activity.unlink")
+def rpc_activity_unlink(params: dict[str, Any]) -> dict[str, Any]:
+    return _dispatch_and_refresh("activity.unlink", params)
+
+
+@plugin.rpc("kg.rename_section")
+def rpc_kg_rename_section(params: dict[str, Any]) -> dict[str, Any]:
+    return _dispatch_and_refresh("kg.rename_section", params)
+
+
+@plugin.rpc("acpira.quote")
+def rpc_acpira_quote(params: dict[str, Any]) -> dict[str, Any]:
+    svc = _svc(params)
+    if not plugin.engine_connected:
+        res: dict[str, Any] = dispatch_canvas_rpc(svc.workspace, "acpira.quote", params)
+        return res
+    text = str(params.get("text") or "")
+    if not text.strip():
+        raise ValueError("Missing text")
+    raw_cids = params.get("claim_ids")
+    claim_ids = (
+        [str(c).strip() for c in raw_cids if isinstance(c, str) and c.strip()]
+        if isinstance(raw_cids, list)
+        else None
+    )
+    extra = _handle_bridge_quote(text, str(svc.workspace), claim_ids=claim_ids)
+    return {"delivered": True, "via": "acpira", **extra}
+
+
+@plugin.rpc("acpira.verify")
+def rpc_acpira_verify(params: dict[str, Any]) -> dict[str, Any]:
+    svc = _svc(params)
+    if not plugin.engine_connected:
+        res: dict[str, Any] = dispatch_canvas_rpc(svc.workspace, "acpira.verify", params)
+        return res
+    prompt = str(params.get("prompt") or "")
+    if not prompt.strip():
+        raise ValueError("Missing prompt")
+    raw_cid = params.get("claim_id")
+    claim_id = str(raw_cid).strip() if isinstance(raw_cid, str) and raw_cid.strip() else None
+    extra = _handle_bridge_verify(prompt, str(svc.workspace), claim_id)
+    return {"delivered": True, "via": "acpira", **extra}
+
+
+@plugin.rpc("acpira.focus")
+def rpc_acpira_focus(params: dict[str, Any]) -> dict[str, Any]:
+    svc = _svc(params)
+    if not plugin.engine_connected:
+        res: dict[str, Any] = dispatch_canvas_rpc(svc.workspace, "acpira.focus", params)
+        return res
+    sid = str(params.get("session_id") or "").strip()
+    if not sid:
+        raise ValueError("Missing session_id")
+    extra = _handle_bridge_focus(sid)
+    return {"delivered": True, "via": "acpira", **extra}
 
 
 @plugin.rpc("studies.list")
@@ -589,11 +1333,6 @@ def rpc_studies_archive(params: dict[str, Any]) -> dict[str, Any]:
     if not study_id:
         raise ValueError("Missing study_id")
     return _svc(params).toggle_study_archive(study_id)
-
-
-# ---------------------------------------------------------------------------
-# Cluster / Quest Monitor RPCs (Auto-Gated; Selective Pull Runs Silently)
-# ---------------------------------------------------------------------------
 
 
 @plugin.rpc("cluster.status")
@@ -636,4 +1375,6 @@ if __name__ == "__main__":
     try:
         plugin.run()
     finally:
+        _stop_archive_watcher()
+        _stop_acpira_bridge()
         curator_scheduler.stop()

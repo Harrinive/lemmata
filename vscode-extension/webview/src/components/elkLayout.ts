@@ -1,23 +1,31 @@
 import ELK, { type ElkEdgeSection, type ElkExtendedEdge, type ElkNode } from 'elkjs/lib/elk.bundled.js';
 
 import { normalizeClaimPriority } from '../physicsFormat';
-import type { ClaimPriority, GraphEdge, GraphNode, ZoomTier } from '../types';
+import type { CardTemplate, ClaimPriority, GraphEdge, GraphNode, ZoomTier } from '../types';
+import {
+  CARD_SLOT_BUFFER_PX,
+  MAP_CLAIM_WIDTH,
+  MAP_SLOT_BUFFER_PX,
+  estimateCardLayoutSize,
+  estimateMapCardSize,
+  type CardLayoutSize,
+} from './cardTemplates';
 import { stripLatexToAccessibleText } from './MathText';
+import type { LayoutBounds } from './zoomModel';
 
-export const CLAIM_CARD_WIDTH = 248;
-export const CLAIM_CARD_MESO_HEIGHT = 86;
-export const CLAIM_CARD_SLOT_HEIGHT = 98;
-export const CLAIM_CARD_MICRO_WIDTH = 396;
-export const CLAIM_CARD_MICRO_HEIGHT = 152;
-export const CLAIM_CARD_MICRO_SLOT_HEIGHT = 174;
-export const TOPIC_MACRO_WIDTH = 620;
-export const TOPIC_MACRO_HEIGHT = 136;
-export const TOPIC_MACRO_TALL_HEIGHT = 184;
-export const TOPIC_MACRO_EXTRA_TALL_HEIGHT = 230;
-export const TOPIC_COLLAPSED_WIDTH = 340;
-export const TOPIC_COLLAPSED_HEIGHT = 112;
-export const CONTAINER_HEADER_CLEARANCE = 50;
-export const CONTAINER_HEADER_CLEARANCE_MICRO = 58;
+export const OVERVIEW_CARD_WIDTH = 320;
+export const CLAIM_CARD_DEFAULT_WIDTH = 348;
+export const CLAIM_CARD_DEFAULT_HEIGHT = 136;
+export const SLOT_BUFFER_PX = CARD_SLOT_BUFFER_PX;
+export const CLAIM_CARD_DEFAULT_SLOT_HEIGHT = CLAIM_CARD_DEFAULT_HEIGHT + SLOT_BUFFER_PX;
+export const TOPIC_COLLAPSED_WIDTH = 300;
+export const TOPIC_COLLAPSED_HEIGHT = 104;
+export const MAP_HEADER_CLEARANCE = 44;
+export const DETAIL_HEADER_CLEARANCE = 52;
+export const MIN_MAP_CLUSTER_WIDTH = 300;
+export const MIN_MAP_CLUSTER_HEIGHT = 132;
+export const MIN_DETAIL_CLUSTER_WIDTH = 440;
+export const MIN_DETAIL_CLUSTER_HEIGHT = 220;
 
 /**
  * Dependency edge kinds where `source --kind--> target` means `target` is the upstream
@@ -51,11 +59,21 @@ export interface RoutedEdgePath {
   points: RoutePoint[];
   labelX: number;
   labelY: number;
+  fixedEndpoints?: boolean;
+}
+
+export interface ClusterHighlight {
+  id: string;
+  title: string;
+  priority: ClaimPriority;
+  status: string;
+  spineOrder: number | null;
 }
 
 export interface ClusterSummary {
   id: string;
   label: string;
+  sectionIndex: number;
   nodeIds: string[];
   total: number;
   counts: {
@@ -73,6 +91,9 @@ export interface ClusterSummary {
     archived: number;
   };
   minCoreSpineOrder: number | null;
+  highlights: ClusterHighlight[];
+  inLinks: number;
+  outLinks: number;
 }
 
 export interface LayoutContainerRect {
@@ -82,6 +103,8 @@ export interface LayoutContainerRect {
   y: number;
   width: number;
   height: number;
+  gridRow: number;
+  gridCol: number;
   summary: ClusterSummary;
   collapsed: boolean;
 }
@@ -93,6 +116,15 @@ export interface LayoutClaimPos {
   y: number;
   width: number;
   height: number;
+  template: CardTemplate;
+}
+
+export interface ClusterEdgePair {
+  sourceId: string;
+  sourceTitle: string;
+  targetId: string;
+  targetTitle: string;
+  kind: string;
 }
 
 export interface AggregatedClusterEdge {
@@ -101,16 +133,19 @@ export interface AggregatedClusterEdge {
   targetClusterId: string;
   count: number;
   kinds: string[];
+  kindCounts: Record<string, number>;
+  pairs: ClusterEdgePair[];
 }
 
 export interface ComputedMapLayout {
-  mode: ZoomTier;
+  tier: ZoomTier;
   filterKey: string;
   containers: LayoutContainerRect[];
   claims: LayoutClaimPos[];
   clusterEdges: AggregatedClusterEdge[];
   nodeToCluster: Map<string, string>;
   edgeRoutes: Map<string, RoutedEdgePath>;
+  bounds: LayoutBounds | null;
 }
 
 interface BoxRect {
@@ -119,6 +154,11 @@ interface BoxRect {
   y: number;
   width: number;
   height: number;
+}
+
+interface LabelSize {
+  halfW: number;
+  halfH: number;
 }
 
 const PRIORITY_SORT_ORDER: Record<ClaimPriority, number> = {
@@ -137,6 +177,8 @@ const STATUS_SORT_ORDER: Record<string, number> = {
   quarantined: 5,
 };
 
+const MATH_PRESENT_RE = /\$|\\/;
+
 function spineRankOf(n: GraphNode): number {
   return typeof n.spine_order === 'number' && Number.isFinite(n.spine_order)
     ? n.spine_order
@@ -147,10 +189,36 @@ function compareSummarySpineOrder(a: ClusterSummary, b: ClusterSummary): number 
   const aTier = a.minCoreSpineOrder !== null ? 0 : a.priorityCounts.core > 0 ? 1 : 2;
   const bTier = b.minCoreSpineOrder !== null ? 0 : b.priorityCounts.core > 0 ? 1 : 2;
   if (aTier !== bTier) return aTier - bTier;
-  if (a.minCoreSpineOrder !== null && b.minCoreSpineOrder !== null && a.minCoreSpineOrder !== b.minCoreSpineOrder) {
+  if (
+    a.minCoreSpineOrder !== null &&
+    b.minCoreSpineOrder !== null &&
+    a.minCoreSpineOrder !== b.minCoreSpineOrder
+  ) {
     return a.minCoreSpineOrder - b.minCoreSpineOrder;
   }
   return a.label.toLowerCase().localeCompare(b.label.toLowerCase());
+}
+
+/**
+ * Deterministic multi-row spine partition shared identically by Overview, Map, and Detail
+ * so every section stays in the exact same (row, col) grid slot across view transitions.
+ */
+export function partitionSpineRows<T>(items: readonly T[]): T[][] {
+  const n = items.length;
+  if (n === 0) return [];
+  if (n <= 3) return [[...items]];
+  const rowCount =
+    n <= 6 ? 2 : n <= 9 ? 3 : Math.ceil(n / Math.ceil(Math.sqrt(n * 1.5)));
+  const rows: T[][] = [];
+  let idx = 0;
+  for (let r = 0; r < rowCount; r++) {
+    const remainingItems = n - idx;
+    const remainingRows = rowCount - r;
+    const take = Math.ceil(remainingItems / remainingRows);
+    rows.push(items.slice(idx, idx + take));
+    idx += take;
+  }
+  return rows;
 }
 
 const elk = new ELK();
@@ -228,17 +296,37 @@ export function buildClusterSummaries(nodes: GraphNode[]): {
           }
         }
       }
+
+      const highlights: ClusterHighlight[] = bucket.nodes.slice(0, 2).map((n) => ({
+        id: n.id,
+        title: n.title,
+        priority: normalizeClaimPriority(n.priority),
+        status: n.status,
+        spineOrder:
+          typeof n.spine_order === 'number' && Number.isFinite(n.spine_order)
+            ? n.spine_order
+            : null,
+      }));
+
       return {
         id,
         label: bucket.label,
+        sectionIndex: 0,
         nodeIds: bucket.nodes.map((n) => n.id),
         total: bucket.nodes.length,
         counts,
         priorityCounts,
         minCoreSpineOrder,
+        highlights,
+        inLinks: 0,
+        outLinks: 0,
       };
     })
-    .sort(compareSummarySpineOrder);
+    .sort(compareSummarySpineOrder)
+    .map((summary, idx) => ({
+      ...summary,
+      sectionIndex: idx + 1,
+    }));
 
   return { summaries, nodeToCluster };
 }
@@ -246,8 +334,19 @@ export function buildClusterSummaries(nodes: GraphNode[]): {
 export function buildAggregatedClusterEdges(
   edges: GraphEdge[],
   nodeToCluster: Map<string, string>,
+  nodeById?: ReadonlyMap<string, GraphNode>,
 ): AggregatedClusterEdge[] {
-  const agg = new Map<string, { source: string; target: string; count: number; kinds: Set<string> }>();
+  const agg = new Map<
+    string,
+    {
+      source: string;
+      target: string;
+      count: number;
+      kindCounts: Record<string, number>;
+      pairs: ClusterEdgePair[];
+    }
+  >();
+
   for (const e of edges) {
     const { flowSource, flowTarget } = orientEdgeForFlow(e);
     const sc = nodeToCluster.get(flowSource);
@@ -256,11 +355,20 @@ export function buildAggregatedClusterEdges(
     const key = `${sc}->${tc}`;
     let entry = agg.get(key);
     if (!entry) {
-      entry = { source: sc, target: tc, count: 0, kinds: new Set() };
+      entry = { source: sc, target: tc, count: 0, kindCounts: {}, pairs: [] };
       agg.set(key, entry);
     }
     entry.count += 1;
-    entry.kinds.add(e.kind);
+    entry.kindCounts[e.kind] = (entry.kindCounts[e.kind] ?? 0) + 1;
+    if (entry.pairs.length < 6) {
+      entry.pairs.push({
+        sourceId: flowSource,
+        sourceTitle: nodeById?.get(flowSource)?.title ?? flowSource,
+        targetId: flowTarget,
+        targetTitle: nodeById?.get(flowTarget)?.title ?? flowTarget,
+        kind: e.kind,
+      });
+    }
   }
 
   return Array.from(agg.entries())
@@ -270,8 +378,27 @@ export function buildAggregatedClusterEdges(
       sourceClusterId: v.source,
       targetClusterId: v.target,
       count: v.count,
-      kinds: Array.from(v.kinds).sort(),
+      kinds: Object.keys(v.kindCounts).sort(),
+      kindCounts: v.kindCounts,
+      pairs: v.pairs,
     }));
+}
+
+function attachLinkCounts(
+  summaries: ClusterSummary[],
+  clusterEdges: AggregatedClusterEdge[],
+): ClusterSummary[] {
+  const inMap = new Map<string, number>();
+  const outMap = new Map<string, number>();
+  for (const ce of clusterEdges) {
+    outMap.set(ce.sourceClusterId, (outMap.get(ce.sourceClusterId) ?? 0) + ce.count);
+    inMap.set(ce.targetClusterId, (inMap.get(ce.targetClusterId) ?? 0) + ce.count);
+  }
+  return summaries.map((s) => ({
+    ...s,
+    inLinks: inMap.get(s.id) ?? 0,
+    outLinks: outMap.get(s.id) ?? 0,
+  }));
 }
 
 function simplifyPolyline(raw: RoutePoint[]): RoutePoint[] {
@@ -297,16 +424,26 @@ function simplifyPolyline(raw: RoutePoint[]): RoutePoint[] {
   return cleaned;
 }
 
-function pointInsideBox(x: number, y: number, box: BoxRect, margin = 10): boolean {
+function labelBoxOverlapsRect(
+  cx: number,
+  cy: number,
+  size: LabelSize,
+  box: BoxRect,
+  pad = 4,
+): boolean {
   return (
-    x >= box.x - margin &&
-    x <= box.x + box.width + margin &&
-    y >= box.y - margin &&
-    y <= box.y + box.height + margin
+    cx + size.halfW > box.x - pad &&
+    cx - size.halfW < box.x + box.width + pad &&
+    cy + size.halfH > box.y - pad &&
+    cy - size.halfH < box.y + box.height + pad
   );
 }
 
-function pickClearLabelPosition(points: RoutePoint[], obstacles: BoxRect[]): { labelX: number; labelY: number } {
+function pickClearLabelPosition(
+  points: RoutePoint[],
+  obstacles: BoxRect[],
+  labelSize: LabelSize,
+): { labelX: number; labelY: number } {
   if (points.length < 2) {
     const p = points[0] ?? { x: 0, y: 0 };
     return { labelX: p.x, labelY: p.y };
@@ -322,14 +459,14 @@ function pickClearLabelPosition(points: RoutePoint[], obstacles: BoxRect[]): { l
     const len = Math.hypot(b.x - a.x, b.y - a.y);
     if (len < 12) continue;
 
-    const fractions = len >= 140 ? [0.5, 0.35, 0.65] : [0.5];
+    const fractions = len >= 140 ? [0.5, 0.35, 0.65, 0.25, 0.75] : [0.5, 0.38, 0.62];
     const isHorizontal = Math.abs(a.y - b.y) < 1;
     for (const frac of fractions) {
       const mx = a.x + (b.x - a.x) * frac;
       const my = a.y + (b.y - a.y) * frac;
-      const blocked = obstacles.some((box) => pointInsideBox(mx, my, box, 16));
-      const centerBonus = frac === 0.5 ? 12 : 0;
-      const score = len + (isHorizontal ? 45 : 0) + centerBonus - (blocked ? 10000 : 0);
+      const blocked = obstacles.some((box) => labelBoxOverlapsRect(mx, my, labelSize, box, 4));
+      const centerBonus = frac === 0.5 ? 14 : 0;
+      const score = len + (isHorizontal ? 48 : 0) + centerBonus - (blocked ? 10000 : 0);
       if (score > bestScore) {
         bestScore = score;
         bestX = mx;
@@ -341,48 +478,38 @@ function pickClearLabelPosition(points: RoutePoint[], obstacles: BoxRect[]): { l
   return { labelX: Math.round(bestX), labelY: Math.round(bestY) };
 }
 
-/**
- * Pick an intra-cluster label position anchored directly ON the edge's own orthogonal
- * stroke inside the inter-layer column gap (strictly clear of adjacent card borders)
- * and biased toward the source card's vertical lane when edges converge onto one target.
- */
 function pickIntraClusterLabelPosition(
   points: RoutePoint[],
   obstacles: BoxRect[],
+  labelSize: LabelSize,
 ): { labelX: number; labelY: number } {
   if (points.length >= 4) {
-    // Orthogonal Z-bend (`p0 -> p1 -> p2 -> p3`): `p0->p1` exits source horizontally,
-    // `p1->p2` transitions vertically at x = p1.x, `p2->p3` enters target horizontally.
     const p0 = points[0];
     const p1 = points[1];
     const p2 = points[2];
     const p3 = points[points.length - 1];
-    const isZ = Math.abs(p0.y - p1.y) < 2 && Math.abs(p1.x - p2.x) < 2 && Math.abs(p2.y - p3.y) < 2;
-    if (isZ && Math.abs(p3.x - p0.x) >= 72) {
+    const isZ =
+      Math.abs(p0.y - p1.y) < 2 && Math.abs(p1.x - p2.x) < 2 && Math.abs(p2.y - p3.y) < 2;
+    if (isZ && Math.abs(p3.x - p0.x) >= 48) {
       const dy = p2.y - p1.y;
       if (Math.abs(dy) >= 24) {
-        // Anchor directly ON the vertical transition stroke `x = p1.x` toward the source side!
         const candidateX = Math.round(p1.x);
         const candidateY = Math.round(p1.y + dy * 0.34);
-        if (!obstacles.some((box) => pointInsideBox(candidateX, candidateY, box, 14))) {
+        if (!obstacles.some((box) => labelBoxOverlapsRect(candidateX, candidateY, labelSize, box, 3))) {
           return { labelX: candidateX, labelY: candidateY };
         }
       } else {
-        // Nearly straight horizontal segment -> anchor directly ON `y = p0.y` at gap midpoint
         const candidateX = Math.round((p0.x + p3.x) / 2);
         const candidateY = Math.round(p0.y);
-        if (!obstacles.some((box) => pointInsideBox(candidateX, candidateY, box, 14))) {
+        if (!obstacles.some((box) => labelBoxOverlapsRect(candidateX, candidateY, labelSize, box, 3))) {
           return { labelX: candidateX, labelY: candidateY };
         }
       }
     }
   }
-  return pickClearLabelPosition(points, obstacles);
+  return pickClearLabelPosition(points, obstacles, labelSize);
 }
 
-/**
- * Find the orthogonal segment in `points` that `(lx, ly)` lies on (if any).
- */
 function findHostSegment(
   points: RoutePoint[],
   lx: number,
@@ -410,14 +537,10 @@ function findHostSegment(
   return null;
 }
 
-/**
- * Segment-anchored de-overlap pass: spreads colliding focus-cone pills cleanly along
- * their own orthogonal strokes (and across candidate segments or gentle perpendicular
- * offsets when parallel edges share a tight corridor) so labels never touch.
- */
 function deoverlapEdgeLabels(
   edgeRoutes: Map<string, RoutedEdgePath>,
   obstacles: BoxRect[],
+  labelSize: LabelSize,
 ): void {
   const placed: Array<{ x: number; y: number }> = [];
   const entries = Array.from(edgeRoutes.entries()).sort((a, b) => {
@@ -425,32 +548,28 @@ function deoverlapEdgeLabels(
     return a[1].labelY - b[1].labelY;
   });
 
-  const minDx = 96;
-  const minDy = 36;
-  const minDist = 48;
+  const minDx = labelSize.halfW * 2 + 8;
+  const minDy = labelSize.halfH * 2 + 6;
 
-  const collides = (x: number, y: number) =>
-    placed.some(
-      (p) =>
-        (Math.abs(p.x - x) < minDx && Math.abs(p.y - y) < minDy) ||
-        Math.hypot(p.x - x, p.y - y) < minDist,
-    );
+  const collidesPlaced = (x: number, y: number) =>
+    placed.some((p) => Math.abs(p.x - x) < minDx && Math.abs(p.y - y) < minDy);
 
-  const isFree = (x: number, y: number) =>
-    !collides(x, y) && !obstacles.some((box) => pointInsideBox(x, y, box, 12));
+  const hitsObstacle = (x: number, y: number) =>
+    obstacles.some((box) => labelBoxOverlapsRect(x, y, labelSize, box, 4));
+
+  const isFree = (x: number, y: number) => !collidesPlaced(x, y) && !hitsObstacle(x, y);
 
   for (const [, route] of entries) {
     let lx = route.labelX;
     let ly = route.labelY;
 
-    if (collides(lx, ly)) {
+    if (!isFree(lx, ly)) {
       let resolved = false;
 
-      // 1. Try sliding along the current host segment first
       const host = findHostSegment(route.points, lx, ly);
       if (host?.isHoriz) {
-        const lo = Math.min(host.a.x, host.b.x) + 36;
-        const hi = Math.max(host.a.x, host.b.x) - 36;
+        const lo = Math.min(host.a.x, host.b.x) + labelSize.halfW;
+        const hi = Math.max(host.a.x, host.b.x) - labelSize.halfW;
         for (const dx of [-88, 88, -142, 142, -196, 196]) {
           const candX = lx + dx;
           if (candX >= lo && candX <= hi && isFree(candX, host.a.y)) {
@@ -461,9 +580,9 @@ function deoverlapEdgeLabels(
           }
         }
       } else if (host?.isVert) {
-        const lo = Math.min(host.a.y, host.b.y) + 16;
-        const hi = Math.max(host.a.y, host.b.y) - 16;
-        for (const dy of [-38, 38, -74, 74, -110, 110]) {
+        const lo = Math.min(host.a.y, host.b.y) + labelSize.halfH;
+        const hi = Math.max(host.a.y, host.b.y) - labelSize.halfH;
+        for (const dy of [-34, 34, -68, 68, -102, 102]) {
           const candY = ly + dy;
           if (candY >= lo && candY <= hi && isFree(host.a.x, candY)) {
             lx = host.a.x;
@@ -474,18 +593,21 @@ function deoverlapEdgeLabels(
         }
       }
 
-      // 2. Search alternative segments of this polyline (e.g. horizontal corridor vs vertical drop)
       if (!resolved && route.points.length >= 2) {
         const segs: Array<{ a: RoutePoint; b: RoutePoint; len: number }> = [];
         for (let i = 0; i < route.points.length - 1; i++) {
           const a = route.points[i];
           const b = route.points[i + 1];
           const len = Math.hypot(b.x - a.x, b.y - a.y);
-          if (len >= 44) segs.push({ a, b, len });
+          if (len >= 24) segs.push({ a, b, len });
         }
         segs.sort((u, v) => v.len - u.len);
+        const fracs = [0.5, 0.36, 0.64, 0.25, 0.75, 0.16, 0.84];
+        let bestX = lx;
+        let bestY = ly;
+        let bestScore = -Infinity;
         for (const seg of segs) {
-          for (const frac of [0.5, 0.34, 0.66, 0.24, 0.76]) {
+          for (const frac of fracs) {
             const cx = seg.a.x + (seg.b.x - seg.a.x) * frac;
             const cy = seg.a.y + (seg.b.y - seg.a.y) * frac;
             if (isFree(cx, cy)) {
@@ -494,33 +616,23 @@ function deoverlapEdgeLabels(
               resolved = true;
               break;
             }
+            const clearObs = !hitsObstacle(cx, cy);
+            const minPlacedDist = placed.reduce(
+              (acc, p) => Math.min(acc, Math.hypot(p.x - cx, p.y - cy)),
+              999,
+            );
+            const score = (clearObs ? 1000 : 0) + minPlacedDist + Math.min(seg.len, 220) * 0.1;
+            if (score > bestScore) {
+              bestScore = score;
+              bestX = cx;
+              bestY = cy;
+            }
           }
           if (resolved) break;
         }
-      }
-
-      // 3. Clean vertical stagger fallback when parallel corridors overlap closely
-      if (!resolved) {
-        for (const dy of [-36, 36, -68, 68, -100, 100]) {
-          if (isFree(lx, ly + dy)) {
-            ly += dy;
-            resolved = true;
-            break;
-          }
-        }
-      }
-      if (!resolved) {
-        for (const [dx, dy] of [
-          [0, -36],
-          [0, 36],
-          [64, -22],
-          [-64, 22],
-        ] as const) {
-          if (!collides(lx + dx, ly + dy)) {
-            lx += dx;
-            ly += dy;
-            break;
-          }
+        if (!resolved && bestScore > -Infinity) {
+          lx = bestX;
+          ly = bestY;
         }
       }
     }
@@ -536,6 +648,7 @@ function sectionToRoute(
   offsetX: number,
   offsetY: number,
   obstacles: BoxRect[],
+  labelSize: LabelSize,
   intraCluster = false,
 ): RoutedEdgePath | null {
   if (!section?.startPoint || !section?.endPoint) return null;
@@ -546,28 +659,33 @@ function sectionToRoute(
   ];
   const points = simplifyPolyline(raw);
   const { labelX, labelY } = intraCluster
-    ? pickIntraClusterLabelPosition(points, obstacles)
-    : pickClearLabelPosition(points, obstacles);
+    ? pickIntraClusterLabelPosition(points, obstacles, labelSize)
+    : pickClearLabelPosition(points, obstacles, labelSize);
   return { points, labelX, labelY };
 }
 
 function horizSegmentHitsBox(x1: number, x2: number, y: number, box: BoxRect, pad = 10): boolean {
   const lo = Math.min(x1, x2);
   const hi = Math.max(x1, x2);
-  return hi > box.x - pad && lo < box.x + box.width + pad && y >= box.y - pad && y <= box.y + box.height + pad;
+  return (
+    hi > box.x - pad &&
+    lo < box.x + box.width + pad &&
+    y >= box.y - pad &&
+    y <= box.y + box.height + pad
+  );
 }
 
 function vertSegmentHitsBox(x: number, y1: number, y2: number, box: BoxRect, pad = 10): boolean {
   const lo = Math.min(y1, y2);
   const hi = Math.max(y1, y2);
-  return x >= box.x - pad && x <= box.x + box.width + pad && hi > box.y - pad && lo < box.y + box.height + pad;
+  return (
+    x >= box.x - pad &&
+    x <= box.x + box.width + pad &&
+    hi > box.y - pad &&
+    lo < box.y + box.height + pad
+  );
 }
 
-/**
- * Route a cross-cluster Meso edge strictly through open inter-container gutters
- * (between rows or between columns) and around sibling cards via container bottom
- * gutters — NEVER crossing or grazing container top header bars (`y .. y + HEADER_CLEARANCE`).
- */
 function routeCrossClusterEdge(params: {
   sx: number;
   sy: number;
@@ -581,6 +699,7 @@ function routeCrossClusterEdge(params: {
   srcNodeId: string;
   tgtNodeId: string;
   laneIndex: number;
+  labelSize: LabelSize;
 }): RoutedEdgePath {
   const {
     sx,
@@ -595,6 +714,7 @@ function routeCrossClusterEdge(params: {
     srcNodeId,
     tgtNodeId,
     laneIndex,
+    labelSize,
   } = params;
 
   const laneShift = ((laneIndex % 5) - 2) * 8;
@@ -609,7 +729,6 @@ function routeCrossClusterEdge(params: {
   const tgtLeft = tgtContainer.x;
   const tgtBottom = tgtContainer.y + tgtContainer.height;
 
-  // Check if any sibling card sits to the right of `src` inside `srcContainer`
   const cardsRightOfSrc = otherCards.filter(
     (b) =>
       b.x >= sx - 4 &&
@@ -619,7 +738,6 @@ function routeCrossClusterEdge(params: {
       horizSegmentHitsBox(sx, srcRight + 14, sy, b, 6),
   );
 
-  // Check if any sibling card sits to the left of `tgt` inside `tgtContainer`
   const cardsLeftOfTgt = otherCards.filter(
     (b) =>
       b.x + b.width <= tx + 4 &&
@@ -629,43 +747,41 @@ function routeCrossClusterEdge(params: {
       horizSegmentHitsBox(tgtLeft - 14, tx, ty, b, 6),
   );
 
-  const exitX = Math.max(sx + 20, srcRight + 22 + laneShift * 0.5);
-  const entryX = Math.min(tx - 20, tgtLeft - 22 + laneShift * 0.5);
-
+  const exitX = Math.max(sx + 18, srcRight + 18 + laneShift * 0.5);
+  const entryX = Math.min(tx - 18, tgtLeft - 18 + laneShift * 0.5);
   const rawPoints: RoutePoint[] = [{ x: sx, y: sy }];
 
   const gapBetween = tgtLeft - srcRight;
-  const sameRowForward = gapBetween >= 28 && Math.abs(srcContainer.y - tgtContainer.y) < Math.min(srcContainer.height, tgtContainer.height);
+  const sameRowForward =
+    gapBetween >= 24 &&
+    Math.abs(srcContainer.y - tgtContainer.y) < Math.min(srcContainer.height, tgtContainer.height);
 
-  const srcBottomGutter = srcBottom + 24 + laneShift * 0.5;
-  const tgtBottomGutter = tgtBottom + 24 + laneShift * 0.5;
+  const srcBottomGutter = srcBottom + 20 + laneShift * 0.5;
+  const tgtBottomGutter = tgtBottom + 20 + laneShift * 0.5;
 
   if (sameRowForward) {
     const blocking = otherContainers.filter(
       (c) =>
         c.x + c.width > srcRight &&
         c.x < tgtLeft &&
-        (horizSegmentHitsBox(exitX, entryX, sy, c, 12) ||
-          horizSegmentHitsBox(exitX, entryX, ty, c, 12) ||
-          vertSegmentHitsBox((exitX + entryX) / 2, sy, ty, c, 12)),
+        (horizSegmentHitsBox(exitX, entryX, sy, c, 10) ||
+          horizSegmentHitsBox(exitX, entryX, ty, c, 10) ||
+          vertSegmentHitsBox((exitX + entryX) / 2, sy, ty, c, 10)),
     );
 
     if (blocking.length === 0 && cardsRightOfSrc.length === 0 && cardsLeftOfTgt.length === 0) {
-      // Pure unobstructed inter-column vertical gutter!
       const midX = srcRight + gapBetween / 2 + laneShift;
       rawPoints.push({ x: midX, y: sy });
       rawPoints.push({ x: midX, y: ty });
       rawPoints.push({ x: tx, y: ty });
     } else {
-      // Route cleanly BELOW container(s) so horizontal trunks never cross or graze top headers!
       const maxBot = Math.max(
         srcBottom,
         tgtBottom,
         ...blocking.map((b) => b.y + b.height),
       );
-      const corrY = maxBot + 26 + laneShift * 0.5;
+      const corrY = maxBot + 22 + laneShift * 0.5;
 
-      // Exit source cleanly downward (never upward into top header; hug source exit channel away from pill center)
       if (cardsRightOfSrc.length === 0) {
         rawPoints.push({ x: exitX, y: sy });
         rawPoints.push({ x: exitX, y: corrY });
@@ -675,7 +791,6 @@ function routeCrossClusterEdge(params: {
         rawPoints.push({ x: localOutX, y: corrY });
       }
 
-      // Enter target cleanly upward from below (hug target entry channel away from intra-cluster pill band)
       if (cardsLeftOfTgt.length === 0) {
         rawPoints.push({ x: entryX, y: corrY });
         rawPoints.push({ x: entryX, y: ty });
@@ -688,31 +803,26 @@ function routeCrossClusterEdge(params: {
       }
     }
   } else {
-    // Multi-row wrapped layout (or reverse horizontal direction)
-    const targetIsBelow = tgtContainer.y >= srcBottom + 16;
-    const targetIsAbove = srcContainer.y >= tgtBottom + 16;
+    const targetIsBelow = tgtContainer.y >= srcBottom + 14;
+    const targetIsAbove = srcContainer.y >= tgtBottom + 14;
 
-    // 1. Choose clean inter-row horizontal corridor strictly BETWEEN container rows
     let corridorY: number;
     if (targetIsBelow) {
-      corridorY = (srcBottom + tgtContainer.y) / 2 + laneShift * 0.55;
+      corridorY = (srcBottom + tgtContainer.y) / 2 + laneShift * 0.5;
     } else if (targetIsAbove) {
-      corridorY = (tgtBottom + srcContainer.y) / 2 + laneShift * 0.55;
+      corridorY = (tgtBottom + srcContainer.y) / 2 + laneShift * 0.5;
     } else {
-      corridorY = Math.max(srcBottom, tgtBottom) + 26 + laneShift * 0.55;
+      corridorY = Math.max(srcBottom, tgtBottom) + 22 + laneShift * 0.5;
     }
 
-    // 2. Exit source without ever grazing `srcContainer` top header or passing behind intra-cluster pills
     if (cardsRightOfSrc.length === 0) {
       rawPoints.push({ x: exitX, y: sy });
       rawPoints.push({ x: exitX, y: corridorY });
     } else if (targetIsBelow || !targetIsAbove) {
-      // Drop straight through narrow exit channel (`sx + 14`) below `srcContainer` into `corridorY`
       const localOutX = sx + 14;
       rawPoints.push({ x: localOutX, y: sy });
       rawPoints.push({ x: localOutX, y: corridorY });
     } else {
-      // Target is above, but sibling cards sit right of source: exit cleanly via bottom gutter then around right
       const localOutX = sx + 14;
       rawPoints.push({ x: localOutX, y: sy });
       rawPoints.push({ x: localOutX, y: srcBottomGutter });
@@ -720,30 +830,23 @@ function routeCrossClusterEdge(params: {
       rawPoints.push({ x: exitX, y: corridorY });
     }
 
-    // 3. Enter target without ever crossing or grazing `tgtContainer` top header (`▾` chevron / title)
     if (cardsLeftOfTgt.length === 0) {
-      // Target is in leftmost column: run along `corridorY` to outside-left `entryX` (strictly left of container!),
-      // then vertically down/up outside the container to `ty` (well below header!), then right into target!
       rawPoints.push({ x: entryX, y: corridorY });
       rawPoints.push({ x: entryX, y: ty });
       rawPoints.push({ x: tx, y: ty });
     } else if (targetIsAbove) {
-      // Corridor is already strictly BELOW `tgtContainer`: rise cleanly in narrow entry channel (`tx - 14`)
       const localInX = tx - 14;
       rawPoints.push({ x: localInX, y: corridorY });
       rawPoints.push({ x: localInX, y: ty });
       rawPoints.push({ x: tx, y: ty });
     } else {
-      // Target is on a lower row AND has sibling cards to its left:
-      // Route along `corridorY` around the container's outer edge down into `tgtBottomGutter`,
-      // then rise cleanly in narrow target entry channel (`tx - 14`), strictly clear of the intra-cluster pill band!
       const localInX = tx - 14;
-      const distLeft = Math.abs(localInX - (tgtLeft - 22));
-      const distRight = Math.abs(localInX - (tgtContainer.x + tgtContainer.width + 22));
+      const distLeft = Math.abs(localInX - (tgtLeft - 20));
+      const distRight = Math.abs(localInX - (tgtContainer.x + tgtContainer.width + 20));
       const wrapSideX =
         distLeft <= distRight
-          ? tgtLeft - 22 + laneShift * 0.4
-          : tgtContainer.x + tgtContainer.width + 22 + laneShift * 0.4;
+          ? tgtLeft - 20 + laneShift * 0.4
+          : tgtContainer.x + tgtContainer.width + 20 + laneShift * 0.4;
 
       rawPoints.push({ x: wrapSideX, y: corridorY });
       rawPoints.push({ x: wrapSideX, y: tgtBottomGutter });
@@ -754,747 +857,542 @@ function routeCrossClusterEdge(params: {
   }
 
   const points = simplifyPolyline(rawPoints);
-  const { labelX, labelY } = pickClearLabelPosition(points, labelObstacles);
+  const { labelX, labelY } = pickClearLabelPosition(points, labelObstacles, labelSize);
   return { points, labelX, labelY };
 }
 
-/**
- * Aspect-ratio-aware topic container row packing for ANY number of containers (`>= 2`).
- * Evaluates 1-row, 2-row, and (when >= 4) 3-row topological partitions and selects the
- * layout maximizing comfortable fitZoom for a 16:9 viewport (~1400×760), so even 2 wide
- * multi-layer containers stack cleanly into 2 balanced rows instead of overflowing horizontally.
- */
-function packContainersForViewport(
-  containers: LayoutContainerRect[],
-  isMicro = false,
-): LayoutContainerRect[] {
-  if (containers.length < 2) return containers;
+type ContainerFace = 'top' | 'right' | 'bottom' | 'left';
 
-  const minX = Math.min(...containers.map((c) => c.x));
-  const maxX = Math.max(...containers.map((c) => c.x + c.width));
-  const minY = Math.min(...containers.map((c) => c.y));
-  const maxY = Math.max(...containers.map((c) => c.y + c.height));
-  const totalW = maxX - minX;
-  const totalH = Math.max(1, maxY - minY);
-
-  const widthCap = isMicro ? 2200 : 1340;
-  if (totalW <= widthCap && totalH <= (isMicro ? 1200 : 720)) {
-    return containers;
-  }
-  if (totalW <= widthCap && totalW / totalH <= 2.1) {
-    return containers;
-  }
-
-  // Preserve logical paper spine order when distinct spine orders exist, falling back to ELK topological order
-  const hasSpineOrdering =
-    containers.filter((c) => c.summary.minCoreSpineOrder !== null).length >= 2;
-  const ordered = [...containers].sort((a, b) => {
-    if (hasSpineOrdering) {
-      const cmp = compareSummarySpineOrder(a.summary, b.summary);
-      if (cmp !== 0) return cmp;
-    }
-    if (Math.abs(a.x - b.x) > 40) return a.x - b.x;
-    return a.y - b.y;
-  });
-
-  const colGap = isMicro ? 72 : 52;
-  const rowGap = isMicro ? 72 : 54;
-  const targetViewportW = isMicro ? 2200 : 1380;
-  const targetViewportH = isMicro ? 1200 : 720;
-
-  const maxTierZoom = isMicro ? 1.26 : 0.88;
-
-  const evaluatePartition = (
-    rows: LayoutContainerRect[][],
-  ): { zoom: number; maxRowW: number; widthSpread: number; rowCount: number } => {
-    const widths: number[] = [];
-    let maxRowW = 0;
-    let sumH = 0;
-    for (let r = 0; r < rows.length; r++) {
-      const row = rows[r];
-      const rw = row.reduce((acc, c) => acc + c.width, 0) + colGap * Math.max(0, row.length - 1);
-      const rh = Math.max(...row.map((c) => c.height));
-      widths.push(rw);
-      if (rw > maxRowW) maxRowW = rw;
-      sumH += rh + (r > 0 ? rowGap : 0);
-    }
-    const minRowW = Math.min(...widths);
-    const rawZoom = Math.min(targetViewportW / (maxRowW * 1.06), targetViewportH / (sumH * 1.06));
-    const zoom = Math.min(maxTierZoom, rawZoom);
-    return { zoom, maxRowW, widthSpread: maxRowW - minRowW, rowCount: rows.length };
-  };
-
-  const isBetterPartition = (
-    cand: { zoom: number; maxRowW: number; widthSpread: number; rowCount: number },
-    best: { zoom: number; maxRowW: number; widthSpread: number; rowCount: number },
-  ): boolean => {
-    if (cand.zoom > best.zoom + 0.015) return true;
-    if (best.zoom > cand.zoom + 0.015) return false;
-    // When both partitions achieve the same capped zoom, prefer fewer rows (keeping a horizontal spine intact)
-    if (cand.rowCount !== best.rowCount) return cand.rowCount < best.rowCount;
-    if (Math.abs(cand.maxRowW - best.maxRowW) > 40) return cand.maxRowW < best.maxRowW;
-    return cand.widthSpread < best.widthSpread;
-  };
-
-  let bestRows: LayoutContainerRect[][] = [ordered];
-  let bestEval = evaluatePartition(bestRows);
-
-  // Exact search over 2-row topological splits (works for 2, 3, 4, ... containers!)
-  for (let i = 1; i < ordered.length; i++) {
-    const candidate = [ordered.slice(0, i), ordered.slice(i)];
-    const ev = evaluatePartition(candidate);
-    if (isBetterPartition(ev, bestEval)) {
-      bestEval = ev;
-      bestRows = candidate;
-    }
-  }
-
-  // Exact search over 3-row topological splits when there are >= 4 containers
-  if (ordered.length >= 4) {
-    for (let i = 1; i < ordered.length - 1; i++) {
-      for (let j = i + 1; j < ordered.length; j++) {
-        const candidate = [ordered.slice(0, i), ordered.slice(i, j), ordered.slice(j)];
-        const ev = evaluatePartition(candidate);
-        if (isBetterPartition(ev, bestEval)) {
-          bestEval = ev;
-          bestRows = candidate;
-        }
-      }
-    }
-  }
-
-  const rowWidths = bestRows.map(
-    (r) => r.reduce((acc, c) => acc + c.width, 0) + colGap * Math.max(0, r.length - 1),
-  );
-  const maxRowW = Math.max(...rowWidths);
-
-  const packed: LayoutContainerRect[] = [];
-  let cursorY = 16;
-  bestRows.forEach((row, rIdx) => {
-    const rHeight = Math.max(...row.map((c) => c.height));
-    let cursorX = 16 + Math.round((maxRowW - rowWidths[rIdx]) / 2);
-    for (const c of row) {
-      packed.push({
-        ...c,
-        x: cursorX,
-        y: cursorY,
-      });
-      cursorX += c.width + colGap;
-    }
-    cursorY += rHeight + rowGap;
-  });
-
-  return packed;
-}
-
-function estimateMacroHeight(s: ClusterSummary): number {
-  const innerWidth = TOPIC_MACRO_WIDTH - 52; // 24px horizontal padding + 2px border each side
-  const countText = `${s.total} ${s.total === 1 ? 'claim' : 'claims'}`;
-  const countWidth = countText.length * 11.2 + 12;
-  const availTitleW = Math.max(240, innerWidth - countWidth - 14);
-  const plainLabel = stripLatexToAccessibleText(s.label).trim();
-  const words = plainLabel ? plainLabel.split(/\s+/) : [];
-  let titleLines = 1;
-  let lineW = 0;
-  for (const word of words) {
-    const wordW = word.length * 18.2;
-    if (lineW > 0 && lineW + 10 + wordW > availTitleW) {
-      titleLines += 1;
-      lineW = wordW;
-    } else {
-      lineW += (lineW > 0 ? 10 : 0) + wordW;
-    }
-    while (lineW > availTitleW && availTitleW > 0) {
-      titleLines += 1;
-      lineW -= availTitleW;
-    }
-  }
-
-  const pillLabels: string[] = [];
-  if (s.priorityCounts.core > 0) pillLabels.push(`${s.priorityCounts.core} core`);
-  if (s.counts.verified > 0) pillLabels.push(`${s.counts.verified} verified`);
-  if (s.counts.stale > 0) pillLabels.push(`${s.counts.stale} stale`);
-  if (s.counts.proposed > 0) pillLabels.push(`${s.counts.proposed} proposed`);
-  if (s.counts.refuted > 0) pillLabels.push(`${s.counts.refuted} refuted`);
-  if (s.counts.superseded > 0) pillLabels.push(`${s.counts.superseded} superseded`);
-
-  let pillRows = pillLabels.length > 0 ? 1 : 0;
-  let rowW = 0;
-  for (const lbl of pillLabels) {
-    // 21px pill font + dot + horizontal padding (26px) + dot/gap (16px)
-    const pillW = Math.ceil(lbl.length * 10.2 + 42);
-    if (rowW > 0 && rowW + 10 + pillW > innerWidth) {
-      pillRows += 1;
-      rowW = pillW;
-    } else {
-      rowW += (rowW > 0 ? 10 : 0) + pillW;
-    }
-  }
-
-  const titleH = titleLines * 44 + (titleLines > 1 ? 26 : 0);
-  const pillsH = pillRows > 0 ? 14 + pillRows * 40 + (pillRows - 1) * 10 : 0;
-  return Math.max(TOPIC_MACRO_HEIGHT, Math.round(48 + titleH + pillsH));
-}
-
-function routeMacroEdge(params: {
+interface BundlePortAssignment {
+  edgeId: string;
   src: LayoutContainerRect;
   tgt: LayoutContainerRect;
-  allContainers: LayoutContainerRect[];
-  skipLane: number;
-  backLane: number;
-}): RoutedEdgePath {
-  const { src, tgt, allContainers, skipLane, backLane } = params;
-  const sx = src.x + src.width;
-  const sy = Math.round(src.y + src.height / 2);
-  const tx = tgt.x;
-  const ty = Math.round(tgt.y + tgt.height / 2);
-  const otherBoxes: BoxRect[] = allContainers
-    .filter((c) => c.id !== src.id && c.id !== tgt.id)
-    .map((c) => ({ id: c.id, x: c.x, y: c.y, width: c.width, height: c.height }));
+  exitFace: ContainerFace;
+  entryFace: ContainerFace;
+}
 
-  const stub = 42;
-  const isForward = sx <= tx + 4;
+function chooseBundleFaces(
+  src: LayoutContainerRect,
+  tgt: LayoutContainerRect,
+  maxRow: number,
+): { exitFace: ContainerFace; entryFace: ContainerFace } {
+  if (src.gridRow === tgt.gridRow) {
+    const colDiff = tgt.gridCol - src.gridCol;
+    if (colDiff === 1) return { exitFace: 'right', entryFace: 'left' };
+    if (colDiff === -1) return { exitFace: 'left', entryFace: 'right' };
+    const archFace: ContainerFace = src.gridRow === 0 || src.gridRow < maxRow ? 'top' : 'bottom';
+    return { exitFace: archFace, entryFace: archFace };
+  }
+  if (tgt.gridRow > src.gridRow) {
+    return { exitFace: 'bottom', entryFace: 'top' };
+  }
+  return { exitFace: 'top', entryFace: 'bottom' };
+}
 
-  if (isForward) {
-    const blocking = otherBoxes.filter(
-      (b) =>
-        b.x + b.width > sx - 12 &&
-        b.x < tx + 12 &&
-        (horizSegmentHitsBox(sx, tx, sy, b, 20) ||
-          horizSegmentHitsBox(sx, tx, ty, b, 20) ||
-          vertSegmentHitsBox((sx + tx) / 2, sy, ty, b, 20)),
-    );
-
-    if (blocking.length === 0) {
-      const midX = Math.round((sx + tx) / 2);
-      const pts =
-        Math.abs(sy - ty) < 2
-          ? [
-              { x: sx, y: sy },
-              { x: tx, y: ty },
-            ]
-          : simplifyPolyline([
-              { x: sx, y: sy },
-              { x: midX, y: sy },
-              { x: midX, y: ty },
-              { x: tx, y: ty },
-            ]);
-      return {
-        points: pts,
-        labelX: midX,
-        labelY: Math.round((sy + ty) / 2),
-      };
-    }
-
-    // Span cleanly ABOVE all intermediate cards with generous vertical clearance
-    const minTop = Math.min(src.y, tgt.y, ...blocking.map((b) => b.y));
-    const clearY = Math.round(minTop - 58 - skipLane * 44);
-    const pts = simplifyPolyline([
-      { x: sx, y: sy },
-      { x: sx + stub, y: sy },
-      { x: sx + stub, y: clearY },
-      { x: tx - stub, y: clearY },
-      { x: tx - stub, y: ty },
-      { x: tx, y: ty },
-    ]);
+function distributeFacePortCoords(
+  container: LayoutContainerRect,
+  face: ContainerFace,
+  count: number,
+  index: number,
+): RoutePoint {
+  const isHorizFace = face === 'top' || face === 'bottom';
+  const span = isHorizFace ? container.width : container.height;
+  const usable = Math.min(span * 0.66, Math.max(0, (count - 1) * 42));
+  const t = count <= 1 ? 0 : (index / (count - 1) - 0.5) * usable;
+  if (face === 'top') {
+    return { x: Math.round(container.x + container.width / 2 + t), y: container.y };
+  }
+  if (face === 'bottom') {
     return {
-      points: pts,
-      labelX: Math.round((sx + tx) / 2),
-      labelY: clearY,
+      x: Math.round(container.x + container.width / 2 + t),
+      y: container.y + container.height,
     };
   }
-
-  // Backward / same-column macro link: route cleanly BELOW all cards
-  const maxBot = Math.max(
-    src.y + src.height,
-    tgt.y + tgt.height,
-    ...allContainers.map((c) => c.y + c.height),
-  );
-  const clearY = Math.round(maxBot + 58 + backLane * 44);
-  const pts = simplifyPolyline([
-    { x: sx, y: sy },
-    { x: sx + stub, y: sy },
-    { x: sx + stub, y: clearY },
-    { x: tx - stub, y: clearY },
-    { x: tx - stub, y: ty },
-    { x: tx, y: ty },
-  ]);
+  if (face === 'left') {
+    return { x: container.x, y: Math.round(container.y + container.height / 2 + t) };
+  }
   return {
-    points: pts,
-    labelX: Math.round((sx + tx) / 2),
-    labelY: clearY,
+    x: container.x + container.width,
+    y: Math.round(container.y + container.height / 2 + t),
   };
 }
 
-function routeContainerBundleEdge(params: {
-  src: LayoutContainerRect;
-  tgt: LayoutContainerRect;
-  allContainers: LayoutContainerRect[];
-  laneIndex: number;
-  topLane: number;
-  botLane: number;
-}): { route: RoutedEdgePath; usedTop: boolean; usedBot: boolean } {
-  const { src, tgt, allContainers, laneIndex, topLane, botLane } = params;
-  const sx = src.x + src.width;
-  const sy = Math.round(src.y + src.height / 2);
-  const tx = tgt.x;
-  const ty = Math.round(tgt.y + tgt.height / 2);
-  const laneShift = ((laneIndex % 5) - 2) * 8;
+function routeAllContainerBundles(
+  containers: LayoutContainerRect[],
+  clusterEdges: AggregatedClusterEdge[],
+  labelSize: LabelSize,
+): Map<string, RoutedEdgePath> {
+  const routes = new Map<string, RoutedEdgePath>();
+  if (containers.length === 0 || clusterEdges.length === 0) return routes;
 
-  const allContainerBoxes: BoxRect[] = allContainers.map((c) => ({
+  const containerById = new Map(containers.map((c) => [c.id, c]));
+  const maxRow = Math.max(0, ...containers.map((c) => c.gridRow));
+  const allContainerBoxes: BoxRect[] = containers.map((c) => ({
     id: c.id,
     x: c.x,
     y: c.y,
     width: c.width,
     height: c.height,
   }));
-  const otherBoxes = allContainerBoxes.filter((b) => b.id !== src.id && b.id !== tgt.id);
 
-  const pathClearOfOthers = (pts: RoutePoint[], margin = 10): boolean => {
-    for (let i = 0; i < pts.length - 1; i++) {
-      const a = pts[i];
-      const b = pts[i + 1];
-      if (Math.abs(a.y - b.y) < 1) {
-        if (otherBoxes.some((box) => horizSegmentHitsBox(a.x, b.x, a.y, box, margin))) {
-          return false;
-        }
-      } else if (Math.abs(a.x - b.x) < 1) {
-        if (otherBoxes.some((box) => vertSegmentHitsBox(a.x, a.y, b.y, box, margin))) {
-          return false;
+  const assignments: BundlePortAssignment[] = [];
+  for (const ce of clusterEdges) {
+    const src = containerById.get(ce.sourceClusterId);
+    const tgt = containerById.get(ce.targetClusterId);
+    if (!src || !tgt) continue;
+    const { exitFace, entryFace } = chooseBundleFaces(src, tgt, maxRow);
+    assignments.push({ edgeId: ce.id, src, tgt, exitFace, entryFace });
+  }
+
+  interface PortBucketItem {
+    edgeId: string;
+    isExit: boolean;
+    otherCoord: number;
+  }
+  interface PortBucket {
+    containerId: string;
+    face: ContainerFace;
+    items: PortBucketItem[];
+  }
+  const portBuckets = new Map<string, PortBucket>();
+  const addBucket = (containerId: string, face: ContainerFace, item: PortBucketItem) => {
+    const key = `${containerId}\0${face}`;
+    let bucket = portBuckets.get(key);
+    if (!bucket) {
+      bucket = { containerId, face, items: [] };
+      portBuckets.set(key, bucket);
+    }
+    bucket.items.push(item);
+  };
+
+  for (const a of assignments) {
+    const srcCx = a.src.x + a.src.width / 2;
+    const srcCy = a.src.y + a.src.height / 2;
+    const tgtCx = a.tgt.x + a.tgt.width / 2;
+    const tgtCy = a.tgt.y + a.tgt.height / 2;
+    const exitHoriz = a.exitFace === 'top' || a.exitFace === 'bottom';
+    const entryHoriz = a.entryFace === 'top' || a.entryFace === 'bottom';
+    addBucket(a.src.id, a.exitFace, {
+      edgeId: a.edgeId,
+      isExit: true,
+      otherCoord: exitHoriz ? tgtCx : tgtCy,
+    });
+    addBucket(a.tgt.id, a.entryFace, {
+      edgeId: a.edgeId,
+      isExit: false,
+      otherCoord: entryHoriz ? srcCx : srcCy,
+    });
+  }
+
+  const startPorts = new Map<string, RoutePoint>();
+  const endPorts = new Map<string, RoutePoint>();
+  for (const { containerId, face, items } of portBuckets.values()) {
+    const container = containerById.get(containerId);
+    if (!container) continue;
+    items.sort((u, v) => u.otherCoord - v.otherCoord || u.edgeId.localeCompare(v.edgeId));
+    items.forEach((item, idx) => {
+      const pt = distributeFacePortCoords(container, face, items.length, idx);
+      if (item.isExit) startPorts.set(item.edgeId, pt);
+      else endPorts.set(item.edgeId, pt);
+    });
+  }
+
+  const rowBounds = new Map<number, { top: number; bottom: number }>();
+  for (const c of containers) {
+    const cur = rowBounds.get(c.gridRow);
+    const bot = c.y + c.height;
+    if (!cur) rowBounds.set(c.gridRow, { top: c.y, bottom: bot });
+    else {
+      cur.top = Math.min(cur.top, c.y);
+      cur.bottom = Math.max(cur.bottom, bot);
+    }
+  }
+
+  const alleyEdges = new Map<string, BundlePortAssignment[]>();
+  const topArchEdges: BundlePortAssignment[] = [];
+  const botArchEdges: BundlePortAssignment[] = [];
+
+  for (const a of assignments) {
+    if (a.exitFace === 'top' && a.entryFace === 'top') {
+      topArchEdges.push(a);
+    } else if (a.exitFace === 'bottom' && a.entryFace === 'bottom') {
+      botArchEdges.push(a);
+    } else if (
+      (a.exitFace === 'bottom' && a.entryFace === 'top') ||
+      (a.exitFace === 'top' && a.entryFace === 'bottom')
+    ) {
+      const upperRow = Math.min(a.src.gridRow, a.tgt.gridRow);
+      const lowerRow = Math.max(a.src.gridRow, a.tgt.gridRow);
+      if (lowerRow - upperRow === 1) {
+        const pStart = startPorts.get(a.edgeId)!;
+        const pEnd = endPorts.get(a.edgeId)!;
+        if (Math.abs(pStart.x - pEnd.x) > 4) {
+          const alleyKey = `${upperRow}-${lowerRow}`;
+          const list = alleyEdges.get(alleyKey) ?? [];
+          list.push(a);
+          alleyEdges.set(alleyKey, list);
         }
       }
     }
-    return true;
-  };
+  }
 
-  const finish = (
-    rawPts: RoutePoint[],
-    usedTop = false,
-    usedBot = false,
-  ): { route: RoutedEdgePath; usedTop: boolean; usedBot: boolean } => {
-    const points = simplifyPolyline(rawPts);
-    const { labelX, labelY } = pickClearLabelPosition(points, allContainerBoxes);
-    return { route: { points, labelX, labelY }, usedTop, usedBot };
-  };
+  const alleyLaneY = new Map<string, number>();
+  for (const [alleyKey, list] of alleyEdges.entries()) {
+    const [upperRow, lowerRow] = alleyKey.split('-').map(Number);
+    const upperBot = rowBounds.get(upperRow)?.bottom ?? 0;
+    const lowerTop = rowBounds.get(lowerRow)?.top ?? upperBot + 80;
+    const margin = Math.min(24, Math.max(14, (lowerTop - upperBot) * 0.22));
+    const usableH = Math.max(12, lowerTop - upperBot - margin * 2);
+    list.sort((u, v) => {
+      const ux = (startPorts.get(u.edgeId)!.x + endPorts.get(u.edgeId)!.x) / 2;
+      const vx = (startPorts.get(v.edgeId)!.x + endPorts.get(v.edgeId)!.x) / 2;
+      return ux - vx || u.edgeId.localeCompare(v.edgeId);
+    });
+    list.forEach((a, idx) => {
+      const frac = list.length === 1 ? 0.5 : idx / (list.length - 1);
+      alleyLaneY.set(a.edgeId, Math.round(upperBot + margin + frac * usableH));
+    });
+  }
 
-  const gapBetween = tx - sx;
-  const sameRowForward =
-    gapBetween >= 24 &&
-    Math.abs(src.y - tgt.y) < Math.min(src.height, tgt.height);
+  const minTop = Math.min(...containers.map((c) => c.y));
+  const maxBot = Math.max(...containers.map((c) => c.y + c.height));
+  const minLeft = Math.min(...containers.map((c) => c.x));
+  const maxRight = Math.max(...containers.map((c) => c.x + c.width));
 
-  if (sameRowForward) {
-    const midX = Math.round(sx + gapBetween / 2 + Math.max(-10, Math.min(10, laneShift)));
-    const directPts: RoutePoint[] =
-      Math.abs(sy - ty) < 2
-        ? [
-            { x: sx, y: sy },
-            { x: tx, y: ty },
-          ]
-        : [
-            { x: sx, y: sy },
-            { x: midX, y: sy },
-            { x: midX, y: ty },
-            { x: tx, y: ty },
+  topArchEdges.sort((u, v) => {
+    const spanU = Math.abs(u.tgt.gridCol - u.src.gridCol);
+    const spanV = Math.abs(v.tgt.gridCol - v.src.gridCol);
+    return spanU - spanV || u.edgeId.localeCompare(v.edgeId);
+  });
+  botArchEdges.sort((u, v) => {
+    const spanU = Math.abs(u.tgt.gridCol - u.src.gridCol);
+    const spanV = Math.abs(v.tgt.gridCol - v.src.gridCol);
+    return spanU - spanV || u.edgeId.localeCompare(v.edgeId);
+  });
+
+  let outerSideLane = 0;
+
+  for (const a of assignments) {
+    const pStart = startPorts.get(a.edgeId)!;
+    const pEnd = endPorts.get(a.edgeId)!;
+    let rawPts: RoutePoint[];
+
+    if (
+      (a.exitFace === 'right' && a.entryFace === 'left') ||
+      (a.exitFace === 'left' && a.entryFace === 'right')
+    ) {
+      if (Math.abs(pStart.y - pEnd.y) <= 2) {
+        rawPts = [pStart, pEnd];
+      } else {
+        const midX = Math.round((pStart.x + pEnd.x) / 2);
+        rawPts = [pStart, { x: midX, y: pStart.y }, { x: midX, y: pEnd.y }, pEnd];
+      }
+    } else if (a.exitFace === 'top' && a.entryFace === 'top') {
+      const idx = Math.max(0, topArchEdges.indexOf(a));
+      const archY = Math.round(minTop - 34 - idx * 24);
+      rawPts = [pStart, { x: pStart.x, y: archY }, { x: pEnd.x, y: archY }, pEnd];
+    } else if (a.exitFace === 'bottom' && a.entryFace === 'bottom') {
+      const idx = Math.max(0, botArchEdges.indexOf(a));
+      const archY = Math.round(maxBot + 34 + idx * 24);
+      rawPts = [pStart, { x: pStart.x, y: archY }, { x: pEnd.x, y: archY }, pEnd];
+    } else {
+      const rowDiff = Math.abs(a.tgt.gridRow - a.src.gridRow);
+      if (rowDiff === 1) {
+        if (Math.abs(pStart.x - pEnd.x) <= 4) {
+          const midX = Math.round((pStart.x + pEnd.x) / 2);
+          rawPts = [
+            { x: midX, y: pStart.y },
+            { x: midX, y: pEnd.y },
           ];
-    if (pathClearOfOthers(directPts, 10)) {
-      return finish(directPts);
-    }
-  }
-
-  const exitX = Math.round(sx + 22 + laneShift * 0.4);
-  const entryX = Math.round(tx - 22 + laneShift * 0.4);
-  const targetIsBelow = tgt.y >= src.y + src.height + 16;
-  const targetIsAbove = src.y >= tgt.y + tgt.height + 16;
-
-  if (targetIsBelow || targetIsAbove) {
-    const lowerTop = targetIsBelow ? tgt.y : src.y;
-    const upperBottoms = allContainers
-      .filter((c) => c.y + c.height <= lowerTop + 4)
-      .map((c) => c.y + c.height);
-    if (upperBottoms.length > 0) {
-      const gapTop = Math.max(...upperBottoms);
-      if (lowerTop - gapTop >= 28) {
-        const corridorY = Math.round((gapTop + lowerTop) / 2 + laneShift * 0.35);
-        const gutterPts: RoutePoint[] = [
-          { x: sx, y: sy },
-          { x: exitX, y: sy },
-          { x: exitX, y: corridorY },
-          { x: entryX, y: corridorY },
-          { x: entryX, y: ty },
-          { x: tx, y: ty },
-        ];
-        if (pathClearOfOthers(gutterPts, 8)) {
-          return finish(gutterPts);
+        } else {
+          const corrY = alleyLaneY.get(a.edgeId) ?? Math.round((pStart.y + pEnd.y) / 2);
+          rawPts = [pStart, { x: pStart.x, y: corrY }, { x: pEnd.x, y: corrY }, pEnd];
         }
+      } else {
+        const goRight = a.src.x + a.src.width / 2 >= (minLeft + maxRight) / 2;
+        const sideX = goRight
+          ? Math.round(maxRight + 32 + outerSideLane * 18)
+          : Math.round(minLeft - 32 - outerSideLane * 18);
+        outerSideLane += 1;
+        const exitStepY = a.exitFace === 'bottom' ? pStart.y + 20 : pStart.y - 20;
+        const entryStepY = a.entryFace === 'top' ? pEnd.y - 20 : pEnd.y + 20;
+        rawPts = [
+          pStart,
+          { x: pStart.x, y: exitStepY },
+          { x: sideX, y: exitStepY },
+          { x: sideX, y: entryStepY },
+          { x: pEnd.x, y: entryStepY },
+          pEnd,
+        ];
       }
     }
+
+    const points = simplifyPolyline(rawPts);
+    const { labelX, labelY } = pickClearLabelPosition(points, allContainerBoxes, labelSize);
+    routes.set(a.edgeId, { points, labelX, labelY, fixedEndpoints: true });
   }
 
-  const minTop = Math.min(...allContainers.map((c) => c.y));
-  const topY = Math.round(minTop - 36 - topLane * 28);
-  const topPts: RoutePoint[] = [
-    { x: sx, y: sy },
-    { x: exitX, y: sy },
-    { x: exitX, y: topY },
-    { x: entryX, y: topY },
-    { x: entryX, y: ty },
-    { x: tx, y: ty },
-  ];
-  if (sameRowForward && pathClearOfOthers(topPts, 8)) {
-    return finish(topPts, true, false);
-  }
-
-  const maxBot = Math.max(...allContainers.map((c) => c.y + c.height));
-  const botY = Math.round(maxBot + 36 + botLane * 28);
-  const botPts: RoutePoint[] = [
-    { x: sx, y: sy },
-    { x: exitX, y: sy },
-    { x: exitX, y: botY },
-    { x: entryX, y: botY },
-    { x: entryX, y: ty },
-    { x: tx, y: ty },
-  ];
-  if (pathClearOfOthers(botPts, 8)) {
-    return finish(botPts, false, true);
-  }
-
-  if (pathClearOfOthers(topPts, 8)) {
-    return finish(topPts, true, false);
-  }
-
-  const minLeft = Math.min(...allContainers.map((c) => c.x));
-  const maxRight = Math.max(...allContainers.map((c) => c.x + c.width));
-  const safeExitX = otherBoxes.some((b) => vertSegmentHitsBox(exitX, sy, botY, b, 8))
-    ? Math.round(maxRight + 28 + botLane * 14)
-    : exitX;
-  const safeEntryX = otherBoxes.some((b) => vertSegmentHitsBox(entryX, botY, ty, b, 8))
-    ? Math.round(minLeft - 28 - botLane * 14)
-    : entryX;
-  return finish(
-    [
-      { x: sx, y: sy },
-      { x: safeExitX, y: sy },
-      { x: safeExitX, y: botY },
-      { x: safeEntryX, y: botY },
-      { x: safeEntryX, y: ty },
-      { x: tx, y: ty },
-    ],
-    false,
-    true,
-  );
+  deoverlapEdgeLabels(routes, allContainerBoxes, labelSize);
+  return routes;
 }
 
-function minContainerWidthForHeader(summary: ClusterSummary, isMicro: boolean): number {
-  const baseMin = (isMicro ? CLAIM_CARD_MICRO_WIDTH : CLAIM_CARD_WIDTH) + 36;
+function packRowsOnSpineGrid(
+  items: LayoutContainerRect[],
+  colGap: number,
+  rowGap: number,
+  unifyRowHeight = false,
+): LayoutContainerRect[] {
+  const rows = partitionSpineRows(items);
+  const rowWidths = rows.map(
+    (r) => r.reduce((acc, c) => acc + c.width, 0) + colGap * Math.max(0, r.length - 1),
+  );
+  const maxRowW = Math.max(0, ...rowWidths);
+
+  const packed: LayoutContainerRect[] = [];
+  let cursorY = 16;
+  rows.forEach((row, rIdx) => {
+    const rHeight = Math.max(...row.map((c) => c.height));
+    let cursorX = 16 + Math.round((maxRowW - rowWidths[rIdx]) / 2);
+    row.forEach((c, cIdx) => {
+      packed.push({
+        ...c,
+        x: cursorX,
+        y: cursorY,
+        height: unifyRowHeight ? rHeight : c.height,
+        gridRow: rIdx,
+        gridCol: cIdx,
+      });
+      cursorX += c.width + colGap;
+    });
+    cursorY += rHeight + rowGap;
+  });
+
+  return packed;
+}
+
+function estimateOverviewCardHeight(
+  summary: ClusterSummary,
+  activeClaimIds?: ReadonlySet<string>,
+): number {
+  const innerW = OVERVIEW_CARD_WIDTH - 32;
+  const titleVisualLen = stripLatexToAccessibleText(summary.label).length;
+  const titleLines = Math.max(1, Math.ceil(titleVisualLen / Math.max(16, Math.floor(innerW / 10.6))));
+  const titleH = titleLines * 22.5 + (MATH_PRESENT_RE.test(summary.label) ? 4 : 0);
+
+  let highlightsH = 0;
+  if (summary.highlights.length > 0) {
+    highlightsH = 10;
+    for (const h of summary.highlights) {
+      const vLen = stripLatexToAccessibleText(h.title).length;
+      const hLines = Math.min(2, Math.max(1, Math.ceil(vLen / 40)));
+      highlightsH += hLines * 18 + (MATH_PRESENT_RE.test(h.title) ? 4 : 0) + 6;
+    }
+    if (summary.total > summary.highlights.length) {
+      highlightsH += 18;
+    }
+  }
+
+  let activePills = 0;
+  if (activeClaimIds && summary.nodeIds.some((nid) => activeClaimIds.has(nid))) activePills++;
+  if (summary.priorityCounts.core > 0) activePills++;
+  if (summary.counts.verified > 0) activePills++;
+  if (summary.counts.stale > 0) activePills++;
+  if (summary.counts.proposed > 0) activePills++;
+  if (summary.counts.refuted > 0) activePills++;
+  if (summary.counts.superseded > 0) activePills++;
+  const pillRows = activePills >= 3 ? 2 : 1;
+  const bottomH = pillRows * 24 + (summary.inLinks + summary.outLinks > 0 ? 18 : 0);
+
+  return Math.min(292, Math.max(168, Math.ceil(28 + 20 + 8 + titleH + highlightsH + 10 + bottomH)));
+}
+
+function minContainerWidthForHeader(
+  summary: ClusterSummary,
+  maxClaimWidth: number,
+  tier: ZoomTier,
+): number {
+  const baseMin = maxClaimWidth + (tier === 'meso' ? 28 : 32);
   const labelVisualLen = stripLatexToAccessibleText(summary.label).length;
-  const charPx = isMicro ? 10.0 : 9.4;
+  const charPx = tier === 'meso' ? 8.6 : 9.4;
   const countText =
     summary.priorityCounts.core > 0
       ? `${summary.total} ${summary.total === 1 ? 'claim' : 'claims'} · ${summary.priorityCounts.core} core`
       : `${summary.total} ${summary.total === 1 ? 'claim' : 'claims'}`;
-  const countPx = countText.length * (isMicro ? 7.2 : 6.6) + 18;
-  const headerChromePx = 80;
+  const countPx = countText.length * 6.5 + 16;
+  const headerChromePx = 98;
   const needed = Math.ceil(headerChromePx + labelVisualLen * charPx + countPx);
-  return Math.min(isMicro ? 560 : 440, Math.max(baseMin, needed));
+  const cap = tier === 'meso' ? 460 : 560;
+  return Math.max(baseMin, Math.min(cap, needed));
 }
 
-const MICRO_LEFT_BASE_PX = 22 + 16 + 5;
-const MICRO_TITLE_LINE_PX = 19;
-const MICRO_BODY_LINE_PX = 15.4;
-const MICRO_TALL_MATH_HEADROOM_PX = 16;
-const MICRO_THUMB_HEIGHT_PX = 96;
-const MICRO_SLOT_BUFFER_PX = 24;
-
-function estimateMicroCardSize(node: GraphNode): { cardHeight: number; slotHeight: number } {
-  const hasThumb = Boolean(
-    node.plot_thumbnail ||
-      (node.figure_previews?.length ?? 0) > 0 ||
-      (node.artifacts ?? []).some((a) => a.kind === 'plot'),
-  );
-  const regimeChips = (node.regime_chips ?? []).slice(0, hasThumb ? 2 : 3);
-  const nonPlotArtCount = hasThumb
-    ? 0
-    : (node.artifacts ?? []).filter((a) => a.kind !== 'plot').slice(0, 2).length;
-  const hasRight = hasThumb || regimeChips.length > 0 || nonPlotArtCount > 0;
-
-  const titleVisualLen = Math.min(
-    hasRight ? 78 : 114,
-    stripLatexToAccessibleText(node.title).length,
-  );
-  const titleLines = Math.max(1, Math.ceil(titleVisualLen / (hasRight ? 24 : 44)));
-
-  const rawBody = (node.statement || node.takeaway || '').trim();
-  const bodyVisualLen = Math.min(
-    hasRight ? 168 : 220,
-    stripLatexToAccessibleText(rawBody).length,
-  );
-  const hasTallMath = /\\frac|\\sum|\\int|\\left|\\begin/.test(rawBody);
-  const bodyLines = bodyVisualLen > 0 ? Math.max(1, Math.ceil(bodyVisualLen / (hasRight ? 31 : 58))) : 0;
-
-  const leftH =
-    MICRO_LEFT_BASE_PX +
-    titleLines * MICRO_TITLE_LINE_PX +
-    (bodyLines > 0 ? 5 + bodyLines * MICRO_BODY_LINE_PX + (hasTallMath ? MICRO_TALL_MATH_HEADROOM_PX : 0) : 0);
-
-  let rightH = 0;
-  if (hasRight) {
-    let chipsH = 0;
-    let hasChips = false;
-    if (regimeChips.length > 0) {
-      hasChips = true;
-      let lineW = 0;
-      let curRowH = 0;
-      for (const ch of regimeChips) {
-        const visualLen = stripLatexToAccessibleText(ch).length;
-        const rawW = visualLen * 6.0 + 16;
-        const w = Math.min(144, rawW);
-        const chipLines = Math.max(1, Math.ceil(rawW / 134));
-        const chipH = chipLines * 14 + 9;
-        if (lineW > 0 && lineW + 4 + w > 144) {
-          chipsH += curRowH + 4;
-          lineW = w;
-          curRowH = chipH;
-        } else {
-          lineW += (lineW > 0 ? 4 : 0) + w;
-          curRowH = Math.max(curRowH, chipH);
+function countConnectedComponents(
+  nodeIds: readonly string[],
+  edges: readonly GraphEdge[],
+): number {
+  if (nodeIds.length <= 1) return nodeIds.length;
+  const adj = new Map<string, string[]>();
+  for (const id of nodeIds) adj.set(id, []);
+  for (const e of edges) {
+    adj.get(e.source)?.push(e.target);
+    adj.get(e.target)?.push(e.source);
+  }
+  const seen = new Set<string>();
+  let count = 0;
+  for (const id of nodeIds) {
+    if (seen.has(id)) continue;
+    count += 1;
+    const stack = [id];
+    seen.add(id);
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      for (const nxt of adj.get(cur) ?? []) {
+        if (!seen.has(nxt)) {
+          seen.add(nxt);
+          stack.push(nxt);
         }
       }
-      chipsH += curRowH;
     }
-    const thumbH = hasThumb ? MICRO_THUMB_HEIGHT_PX + (hasChips ? 6 : 0) : 0;
-    const artH = nonPlotArtCount > 0 ? (hasChips ? 10 : 0) + nonPlotArtCount * 16 + 8 : 0;
-    rightH = 26 + thumbH + chipsH + artH;
   }
-
-  const minH = hasThumb ? 156 : 118;
-  const cardHeight = Math.min(310, Math.max(minH, Math.ceil(Math.max(leftH, rightH))));
-  return { cardHeight, slotHeight: cardHeight + MICRO_SLOT_BUFFER_PX };
+  return count;
 }
 
-export async function computeDeterministicElkLayout(
-  nodes: GraphNode[],
-  edges: GraphEdge[],
-  options: {
-    zoomTier: ZoomTier;
-    collapsedClusters: ReadonlySet<string>;
-    filterKey?: string;
-  },
-): Promise<ComputedMapLayout> {
-  const filterKey = options.filterKey ?? 'all|all';
-  const { summaries, nodeToCluster } = buildClusterSummaries(nodes);
-  const clusterEdges = buildAggregatedClusterEdges(edges, nodeToCluster);
-  const edgeRoutes = new Map<string, RoutedEdgePath>();
+function computeLayoutBounds(
+  containers: LayoutContainerRect[],
+  edgeRoutes: Map<string, RoutedEdgePath>,
+): LayoutBounds | null {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
 
-  if (nodes.length === 0) {
+  for (const c of containers) {
+    if (c.x < minX) minX = c.x;
+    if (c.y < minY) minY = c.y;
+    if (c.x + c.width > maxX) maxX = c.x + c.width;
+    if (c.y + c.height > maxY) maxY = c.y + c.height;
+  }
+
+  for (const route of edgeRoutes.values()) {
+    for (const pt of route.points) {
+      if (pt.x - 10 < minX) minX = pt.x - 10;
+      if (pt.y - 10 < minY) minY = pt.y - 10;
+      if (pt.x + 10 > maxX) maxX = pt.x + 10;
+      if (pt.y + 10 > maxY) maxY = pt.y + 10;
+    }
+  }
+
+  if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
+  return { minX, minY, maxX, maxY };
+}
+
+function buildMacroOverviewLayout(
+  summaries: ClusterSummary[],
+  clusterEdges: AggregatedClusterEdge[],
+  nodeToCluster: Map<string, string>,
+  filterKey: string,
+  activeClaimIds?: ReadonlySet<string>,
+): ComputedMapLayout {
+  const edgeRoutes = new Map<string, RoutedEdgePath>();
+  if (summaries.length === 0) {
     return {
-      mode: options.zoomTier,
+      tier: 'macro',
       filterKey,
       containers: [],
       claims: [],
       clusterEdges: [],
       nodeToCluster,
       edgeRoutes,
+      bounds: null,
     };
   }
 
-  const nodeById = new Map(nodes.map((n) => [n.id, n]));
-  const isMacro = options.zoomTier === 'macro';
+  const rawContainers: LayoutContainerRect[] = summaries.map((summary) => ({
+    id: summary.id,
+    label: summary.label,
+    x: 0,
+    y: 0,
+    width: OVERVIEW_CARD_WIDTH,
+    height: estimateOverviewCardHeight(summary, activeClaimIds),
+    gridRow: 0,
+    gridCol: 0,
+    summary,
+    collapsed: true,
+  }));
 
-  // --- MACRO MODE: bold snug topic containers ordered by Core spine_order + box-clear orthogonal edges ---
-  if (isMacro) {
-    const distinctSpines = Array.from(
-      new Set(
-        summaries
-          .map((s) => s.minCoreSpineOrder)
-          .filter((v): v is number => v !== null),
-      ),
-    ).sort((a, b) => a - b);
-    const spineRankMap = new Map<number, number>(distinctSpines.map((val, idx) => [val, idx]));
-    const hasUnnumberedCore = summaries.some(
-      (s) => s.minCoreSpineOrder === null && s.priorityCounts.core > 0,
-    );
-    const unnumberedCoreRank = distinctSpines.length;
-    const nonCoreRank = distinctSpines.length + (hasUnnumberedCore ? 1 : 0);
+  const containers = packRowsOnSpineGrid(rawContainers, 138, 116, true);
+  const bundleLabelSize: LabelSize = { halfW: 62, halfH: 14 };
+  const bundleRoutes = routeAllContainerBundles(containers, clusterEdges, bundleLabelSize);
 
-    const partitionForSummary = (s: ClusterSummary, idx: number): number | null => {
-      if (distinctSpines.length >= 2) {
-        if (s.minCoreSpineOrder !== null) return spineRankMap.get(s.minCoreSpineOrder) ?? 0;
-        if (s.priorityCounts.core > 0) return unnumberedCoreRank;
-        return nonCoreRank;
-      }
-      if (distinctSpines.length === 1 && summaries.length >= 2) {
-        if (s.minCoreSpineOrder !== null) return 0;
-        if (s.priorityCounts.core > 0) return 1;
-        return hasUnnumberedCore ? 2 : 1;
-      }
-      if (clusterEdges.length === 0 && summaries.length >= 2) {
-        return idx % Math.min(3, summaries.length);
-      }
-      return null;
-    };
+  for (const [id, route] of bundleRoutes.entries()) {
+    edgeRoutes.set(id, route);
+  }
 
-    const partById = new Map<string, number>();
-    let usePartitioning = false;
-    summaries.forEach((s, idx) => {
-      const part = partitionForSummary(s, idx);
-      if (part !== null) {
-        partById.set(s.id, part);
-        usePartitioning = true;
-      }
-    });
+  return {
+    tier: 'macro',
+    filterKey,
+    containers,
+    claims: [],
+    clusterEdges,
+    nodeToCluster,
+    edgeRoutes,
+    bounds: computeLayoutBounds(containers, edgeRoutes),
+  };
+}
 
-    const macroLayoutOptions: Record<string, string> = {
-      'elk.algorithm': 'layered',
-      'elk.direction': 'RIGHT',
-      'elk.edgeRouting': 'ORTHOGONAL',
-      'elk.layered.spacing.nodeNodeBetweenLayers': '164',
-      'elk.spacing.nodeNode': '78',
-      'elk.spacing.edgeNode': '54',
-      'elk.layered.spacing.edgeNodeBetweenLayers': '54',
-      'elk.spacing.edgeEdge': '30',
-      'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
-      'elk.layered.crossingMinimization.strategy': 'LAYER_SWEEP',
-      'elk.layered.nodePlacement.strategy': 'BRANDES_KOEPF',
-    };
-    if (usePartitioning) {
-      macroLayoutOptions['elk.separateConnectedComponents'] = 'false';
-      macroLayoutOptions['elk.partitioning.activate'] = 'true';
-    }
-
-    const elkGraph: ElkNode = {
-      id: 'root',
-      layoutOptions: macroLayoutOptions,
-      children: summaries.map((s) => {
-        const part = partById.get(s.id);
-        return {
-          id: s.id,
-          width: TOPIC_MACRO_WIDTH,
-          height: estimateMacroHeight(s),
-          ...(usePartitioning && part !== undefined
-            ? { layoutOptions: { 'elk.partitioning.partition': String(part) } }
-            : {}),
-        };
-      }),
-      edges: clusterEdges.map((ce) => ({
-        id: ce.id,
-        sources: [ce.sourceClusterId],
-        targets: [ce.targetClusterId],
-      })),
-    };
-
-    const laid = await elk.layout(elkGraph);
-    const posMap = new Map<string, { x: number; y: number; width: number; height: number }>();
-    for (const child of laid.children ?? []) {
-      posMap.set(child.id, {
-        x: Math.round(child.x ?? 0),
-        y: Math.round(child.y ?? 0),
-        width: Math.round(child.width ?? TOPIC_MACRO_WIDTH),
-        height: Math.round(child.height ?? TOPIC_MACRO_HEIGHT),
-      });
-    }
-
-    const containers: LayoutContainerRect[] = summaries.map((s, idx) => {
-      const defaultH = estimateMacroHeight(s);
-      const box = posMap.get(s.id) ?? {
-        x: idx * (TOPIC_MACRO_WIDTH + 164),
-        y: 0,
-        width: TOPIC_MACRO_WIDTH,
-        height: defaultH,
-      };
-      return {
-        id: s.id,
-        label: s.label,
-        x: box.x,
-        y: box.y,
-        width: box.width,
-        height: box.height,
-        summary: s,
-        collapsed: true,
-      };
-    });
-
-    // If all Macro containers occupy distinct horizontal columns (1 per column), align their vertical
-    // centers on a calm horizontal baseline so skip-edges arch cleanly overhead without staggering cards.
-    const distinctColumns = new Set(containers.map((c) => Math.round(c.x / 60)));
-    if (containers.length >= 2 && distinctColumns.size === containers.length) {
-      const maxH = Math.max(...containers.map((c) => c.height));
-      for (const c of containers) {
-        c.y = Math.round((maxH - c.height) / 2);
-      }
-    }
-
-    const containerById = new Map(containers.map((c) => [c.id, c]));
-    let skipLane = 0;
-    let backLane = 0;
-    for (const ce of clusterEdges) {
-      const src = containerById.get(ce.sourceClusterId);
-      const tgt = containerById.get(ce.targetClusterId);
-      if (!src || !tgt) continue;
-      const isForward = src.x + src.width <= tgt.x + 4;
-      const route = routeMacroEdge({
-        src,
-        tgt,
-        allContainers: containers,
-        skipLane,
-        backLane,
-      });
-      if (isForward && route.points.length > 4) skipLane += 1;
-      if (!isForward) backLane += 1;
-      edgeRoutes.set(ce.id, route);
-    }
-
-    const containerBoxes: BoxRect[] = containers.map((c) => ({
-      id: c.id,
-      x: c.x,
-      y: c.y,
-      width: c.width,
-      height: c.height,
-    }));
-    deoverlapEdgeLabels(edgeRoutes, containerBoxes);
-
+async function buildClaimTierLayout(
+  tier: 'meso' | 'micro',
+  nodes: GraphNode[],
+  edges: GraphEdge[],
+  summaries: ClusterSummary[],
+  clusterEdges: AggregatedClusterEdge[],
+  nodeToCluster: Map<string, string>,
+  collapsedClusters: ReadonlySet<string>,
+  filterKey: string,
+): Promise<ComputedMapLayout> {
+  const edgeRoutes = new Map<string, RoutedEdgePath>();
+  if (nodes.length === 0) {
     return {
-      mode: 'macro',
+      tier,
       filterKey,
-      containers,
+      containers: [],
       claims: [],
-      clusterEdges,
+      clusterEdges: [],
       nodeToCluster,
       edgeRoutes,
+      bounds: null,
     };
   }
 
-  // --- MESO / MICRO MODE: 2-pass deterministic ELK layout with causal left-to-right flow ---
-  const isMicro = options.zoomTier === 'micro';
-  const cardWidth = isMicro ? CLAIM_CARD_MICRO_WIDTH : CLAIM_CARD_WIDTH;
-  const headerClearance = isMicro ? CONTAINER_HEADER_CLEARANCE_MICRO : CONTAINER_HEADER_CLEARANCE;
+  const isMap = tier === 'meso';
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const headerClearance = isMap ? MAP_HEADER_CLEARANCE : DETAIL_HEADER_CLEARANCE;
+  const padSide = isMap ? 14 : 16;
+  const padBot = isMap ? 14 : 18;
+  const minClusterW = isMap ? MIN_MAP_CLUSTER_WIDTH : MIN_DETAIL_CLUSTER_WIDTH;
+  const minClusterH = isMap ? MIN_MAP_CLUSTER_HEIGHT : MIN_DETAIL_CLUSTER_HEIGHT;
+  const defaultCardW = isMap ? MAP_CLAIM_WIDTH : CLAIM_CARD_DEFAULT_WIDTH;
+  const defaultSlotH = isMap ? 84 + MAP_SLOT_BUFFER_PX : CLAIM_CARD_DEFAULT_SLOT_HEIGHT;
   const sortedEdges = [...edges].sort((a, b) => a.id.localeCompare(b.id));
 
-  const nodeSizeById = new Map<string, { cardHeight: number; slotHeight: number }>();
+  const nodeSizeById = new Map<string, CardLayoutSize>();
   for (const n of nodes) {
-    if (isMicro) {
-      nodeSizeById.set(n.id, estimateMicroCardSize(n));
-    } else {
-      nodeSizeById.set(n.id, {
-        cardHeight: CLAIM_CARD_MESO_HEIGHT,
-        slotHeight: CLAIM_CARD_SLOT_HEIGHT,
-      });
-    }
+    nodeSizeById.set(n.id, isMap ? estimateMapCardSize(n) : estimateCardLayoutSize(n));
   }
 
-  // Pass 1: Lay out each expanded cluster internally with upstream -> downstream flow
   const intraLayouts = new Map<
     string,
     {
       width: number;
       height: number;
       centerDx: number;
+      centerDy: number;
       claims: Array<{ id: string; x: number; y: number }>;
       intraEdgeSections: Map<string, ElkEdgeSection>;
     }
   >();
 
   for (const summary of summaries) {
-    if (options.collapsedClusters.has(summary.id)) continue;
+    if (collapsedClusters.has(summary.id)) continue;
     const memberSet = new Set(summary.nodeIds);
     const intraEdges = sortedEdges.filter(
       (e) =>
@@ -1502,28 +1400,122 @@ export async function computeDeterministicElkLayout(
         memberSet.has(e.source) &&
         memberSet.has(e.target),
     );
+    const maxClaimWidth = Math.max(
+      defaultCardW,
+      ...summary.nodeIds.map((nid) => nodeSizeById.get(nid)?.width ?? defaultCardW),
+    );
+    const maxClaimSlotH = Math.max(
+      defaultSlotH,
+      ...summary.nodeIds.map((nid) => nodeSizeById.get(nid)?.slotHeight ?? defaultSlotH),
+    );
+    const minHeaderW = minContainerWidthForHeader(summary, maxClaimWidth, tier);
+
+    if (intraEdges.length === 0 && summary.nodeIds.length >= 3) {
+      const cols = summary.nodeIds.length >= 7 ? 3 : 2;
+      const gapX = isMap ? 18 : 24;
+      const gapY = isMap ? 6 : 10;
+      const rows: string[][] = [];
+      for (let i = 0; i < summary.nodeIds.length; i += cols) {
+        rows.push(summary.nodeIds.slice(i, i + cols));
+      }
+
+      const colWidths: number[] = Array.from({ length: cols }, (_, cIdx) =>
+        Math.max(
+          defaultCardW,
+          ...rows.map((row) =>
+            row[cIdx] ? (nodeSizeById.get(row[cIdx])?.width ?? defaultCardW) : 0,
+          ),
+        ),
+      );
+      const rowSlotHeights = rows.map((row) =>
+        Math.max(...row.map((nid) => nodeSizeById.get(nid)?.slotHeight ?? defaultSlotH)),
+      );
+      const contentW =
+        colWidths.reduce((acc, w) => acc + w, 0) + gapX * Math.max(0, cols - 1);
+      const gridH =
+        rowSlotHeights.reduce((acc, h) => acc + h, 0) + gapY * Math.max(0, rows.length - 1);
+      const naturalW = padSide + contentW + padSide;
+      const naturalH = headerClearance + gridH + padBot;
+      const finalW = Math.max(naturalW, minHeaderW, minClusterW);
+      const finalH = Math.max(naturalH, minClusterH);
+      const centerDx = Math.round((finalW - naturalW) / 2);
+      const centerDy = Math.round((finalH - naturalH) / 2);
+
+      const childPositions: Array<{ id: string; x: number; y: number }> = [];
+      let cursorY = headerClearance + centerDy;
+      rows.forEach((row, rIdx) => {
+        if (row.length === cols) {
+          let colX = padSide + centerDx;
+          row.forEach((nid, cIdx) => {
+            const w = nodeSizeById.get(nid)?.width ?? defaultCardW;
+            const colW = colWidths[cIdx];
+            childPositions.push({
+              id: nid,
+              x: colX + Math.round((colW - w) / 2),
+              y: cursorY,
+            });
+            colX += colW + gapX;
+          });
+        } else {
+          const rowW =
+            row.reduce((acc, nid) => acc + (nodeSizeById.get(nid)?.width ?? defaultCardW), 0) +
+            gapX * Math.max(0, row.length - 1);
+          let cursorX = padSide + centerDx + Math.round((contentW - rowW) / 2);
+          for (const nid of row) {
+            const w = nodeSizeById.get(nid)?.width ?? defaultCardW;
+            childPositions.push({
+              id: nid,
+              x: cursorX,
+              y: cursorY,
+            });
+            cursorX += w + gapX;
+          }
+        }
+        cursorY += rowSlotHeights[rIdx] + gapY;
+      });
+
+      intraLayouts.set(summary.id, {
+        width: finalW,
+        height: finalH,
+        centerDx,
+        centerDy,
+        claims: childPositions,
+        intraEdgeSections: new Map(),
+      });
+      continue;
+    }
+
+    const componentCount = countConnectedComponents(summary.nodeIds, intraEdges);
+    const layoutOptions: Record<string, string> = {
+      'elk.algorithm': 'layered',
+      'elk.direction': 'RIGHT',
+      'elk.edgeRouting': 'ORTHOGONAL',
+      'elk.separateConnectedComponents': componentCount > 1 ? 'true' : 'false',
+      'elk.padding': `[top=${headerClearance},left=${padSide},bottom=${padBot},right=${padSide}]`,
+      'elk.spacing.nodeNode': isMap ? '14' : '20',
+      'elk.layered.spacing.nodeNodeBetweenLayers': isMap ? '38' : '56',
+      'elk.spacing.edgeNode': isMap ? '14' : '16',
+      'elk.layered.spacing.edgeNodeBetweenLayers': isMap ? '16' : '22',
+      'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
+      'elk.layered.crossingMinimization.strategy': 'LAYER_SWEEP',
+      'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX',
+    };
+    if (componentCount > 1) {
+      layoutOptions['elk.aspectRatio'] = isMap ? '1.35' : '1.65';
+      layoutOptions['elk.spacing.componentComponent'] = isMap ? '18' : '26';
+    }
 
     const clusterElk: ElkNode = {
       id: summary.id,
-      layoutOptions: {
-        'elk.algorithm': 'layered',
-        'elk.direction': 'RIGHT',
-        'elk.edgeRouting': 'ORTHOGONAL',
-        'elk.separateConnectedComponents': 'false',
-        'elk.padding': `[top=${headerClearance},left=16,bottom=18,right=16]`,
-        'elk.spacing.nodeNode': isMicro ? '22' : '16',
-        'elk.layered.spacing.nodeNodeBetweenLayers': isMicro ? '88' : '78',
-        'elk.spacing.edgeNode': '18',
-        'elk.layered.spacing.edgeNodeBetweenLayers': '24',
-        'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
-        'elk.layered.crossingMinimization.strategy': 'LAYER_SWEEP',
-        'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX',
-      },
-      children: summary.nodeIds.map((nid) => ({
-        id: nid,
-        width: cardWidth,
-        height: nodeSizeById.get(nid)?.slotHeight ?? (isMicro ? CLAIM_CARD_MICRO_SLOT_HEIGHT : CLAIM_CARD_SLOT_HEIGHT),
-      })),
+      layoutOptions,
+      children: summary.nodeIds.map((nid) => {
+        const sz = nodeSizeById.get(nid);
+        return {
+          id: nid,
+          width: sz?.width ?? defaultCardW,
+          height: sz?.slotHeight ?? defaultSlotH,
+        };
+      }),
       edges: intraEdges.map((e) => {
         const { flowSource, flowTarget } = orientEdgeForFlow(e);
         return {
@@ -1535,17 +1527,25 @@ export async function computeDeterministicElkLayout(
     };
 
     const laidCluster = await elk.layout(clusterElk);
-    const naturalW = Math.max(cardWidth + 32, Math.round(laidCluster.width ?? cardWidth + 32));
-    const minHeaderW = minContainerWidthForHeader(summary, isMicro);
-    const finalW = Math.max(naturalW, minHeaderW);
+    const naturalW = Math.max(
+      maxClaimWidth + padSide * 2,
+      Math.round(laidCluster.width ?? maxClaimWidth + padSide * 2),
+    );
+    const naturalH = Math.max(
+      maxClaimSlotH + headerClearance + padBot,
+      Math.round(laidCluster.height ?? maxClaimSlotH + headerClearance + padBot),
+    );
+    const finalW = Math.max(naturalW, minHeaderW, minClusterW);
+    const finalH = Math.max(naturalH, minClusterH);
     const centerDx = Math.round((finalW - naturalW) / 2);
+    const centerDy = Math.round((finalH - naturalH) / 2);
 
     const childPositions: Array<{ id: string; x: number; y: number }> = [];
     for (const ch of laidCluster.children ?? []) {
       childPositions.push({
         id: ch.id,
-        x: Math.round(ch.x ?? 16) + centerDx,
-        y: Math.round(ch.y ?? headerClearance),
+        x: Math.round(ch.x ?? padSide) + centerDx,
+        y: Math.round(ch.y ?? headerClearance) + centerDy,
       });
     }
 
@@ -1557,83 +1557,39 @@ export async function computeDeterministicElkLayout(
       }
     }
 
-    const fallbackSlotH = isMicro ? CLAIM_CARD_MICRO_SLOT_HEIGHT : CLAIM_CARD_SLOT_HEIGHT;
     intraLayouts.set(summary.id, {
       width: finalW,
-      height: Math.max(
-        fallbackSlotH + headerClearance + 18,
-        Math.round(laidCluster.height ?? fallbackSlotH + headerClearance + 18),
-      ),
+      height: finalH,
       centerDx,
+      centerDy,
       claims: childPositions,
       intraEdgeSections: sectionMap,
     });
   }
 
-  // Pass 2: Lay out topic containers topologically with ELK layered (left-to-right causal flow)
-  const rootElk: ElkNode = {
-    id: 'root',
-    layoutOptions: {
-      'elk.algorithm': 'layered',
-      'elk.direction': 'RIGHT',
-      'elk.edgeRouting': 'ORTHOGONAL',
-      'elk.spacing.nodeNode': isMicro ? '72' : '54',
-      'elk.layered.spacing.nodeNodeBetweenLayers': isMicro ? '84' : '64',
-      'elk.spacing.edgeNode': '28',
-      'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
-      'elk.layered.crossingMinimization.strategy': 'LAYER_SWEEP',
-      'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX',
-    },
-    children: summaries.map((summary) => {
-      const isCollapsed = options.collapsedClusters.has(summary.id);
-      const intra = intraLayouts.get(summary.id);
-      const fallbackSlotH = isMicro ? CLAIM_CARD_MICRO_SLOT_HEIGHT : CLAIM_CARD_SLOT_HEIGHT;
-      return {
-        id: summary.id,
-        width: isCollapsed ? TOPIC_COLLAPSED_WIDTH : (intra?.width ?? cardWidth + 32),
-        height: isCollapsed
-          ? TOPIC_COLLAPSED_HEIGHT
-          : (intra?.height ?? fallbackSlotH + headerClearance + 18),
-      };
-    }),
-    edges: clusterEdges.map((ce) => ({
-      id: ce.id,
-      sources: [ce.sourceClusterId],
-      targets: [ce.targetClusterId],
-    })),
-  };
-
-  const laidRoot = await elk.layout(rootElk);
-  const summaryById = new Map(summaries.map((s) => [s.id, s]));
-
-  const rawContainers: LayoutContainerRect[] = [];
-  for (const cNode of laidRoot.children ?? []) {
-    const summary = summaryById.get(cNode.id);
-    if (!summary) continue;
-    const collapsed = options.collapsedClusters.has(summary.id);
+  const rawContainers: LayoutContainerRect[] = summaries.map((summary) => {
+    const collapsed = collapsedClusters.has(summary.id);
     const intra = intraLayouts.get(summary.id);
-    const fallbackSlotH = isMicro ? CLAIM_CARD_MICRO_SLOT_HEIGHT : CLAIM_CARD_SLOT_HEIGHT;
-    rawContainers.push({
+    return {
       id: summary.id,
       label: summary.label,
-      x: Math.round(cNode.x ?? 0),
-      y: Math.round(cNode.y ?? 0),
-      width: Math.round(
-        cNode.width ?? (collapsed ? TOPIC_COLLAPSED_WIDTH : (intra?.width ?? cardWidth + 32)),
-      ),
-      height: Math.round(
-        cNode.height ??
-          (collapsed
-            ? TOPIC_COLLAPSED_HEIGHT
-            : (intra?.height ?? fallbackSlotH + headerClearance + 18)),
-      ),
+      x: 0,
+      y: 0,
+      width: collapsed ? TOPIC_COLLAPSED_WIDTH : (intra?.width ?? minClusterW),
+      height: collapsed ? TOPIC_COLLAPSED_HEIGHT : (intra?.height ?? minClusterH),
+      gridRow: 0,
+      gridCol: 0,
       summary,
       collapsed,
-    });
-  }
+    };
+  });
 
-  // Pack wide container rows cleanly for ANY cluster count (`>= 2`) targeting 16:9 viewport
-  const containers = packContainersForViewport(rawContainers, isMicro);
+  const containers = packRowsOnSpineGrid(
+    rawContainers,
+    isMap ? 68 : 76,
+    isMap ? 78 : 72,
+    false,
+  );
   const containerById = new Map(containers.map((c) => [c.id, c]));
 
   const claims: LayoutClaimPos[] = [];
@@ -1646,23 +1602,26 @@ export async function computeDeterministicElkLayout(
 
     for (const pos of intra.claims) {
       const rawNode = nodeById.get(pos.id);
-      const sz = nodeSizeById.get(pos.id) ?? {
-        cardHeight: isMicro ? CLAIM_CARD_MICRO_HEIGHT : CLAIM_CARD_MESO_HEIGHT,
-        slotHeight: isMicro ? CLAIM_CARD_MICRO_SLOT_HEIGHT : CLAIM_CARD_SLOT_HEIGHT,
+      const sz: CardLayoutSize = nodeSizeById.get(pos.id) ?? {
+        template: 'statement_only',
+        width: defaultCardW,
+        cardHeight: isMap ? 84 : CLAIM_CARD_DEFAULT_HEIGHT,
+        slotHeight: defaultSlotH,
       };
       let rx = pos.x;
       let ry = pos.y;
       if (
+        !isMap &&
         rawNode?.pinned_layout &&
         typeof rawNode.layout_x === 'number' &&
         typeof rawNode.layout_y === 'number' &&
         Number.isFinite(rawNode.layout_x) &&
         Number.isFinite(rawNode.layout_y)
       ) {
-        rx = Math.max(16, Math.round(rawNode.layout_x - c.x));
+        rx = Math.max(padSide, Math.round(rawNode.layout_x - c.x));
         ry = Math.max(headerClearance, Math.round(rawNode.layout_y - c.y));
-        c.width = Math.max(c.width, rx + cardWidth + 16);
-        c.height = Math.max(c.height, ry + sz.slotHeight + 18);
+        c.width = Math.max(c.width, rx + sz.width + padSide);
+        c.height = Math.max(c.height, ry + sz.slotHeight + padBot);
       }
 
       claims.push({
@@ -1670,15 +1629,16 @@ export async function computeDeterministicElkLayout(
         parentId: c.id,
         x: rx,
         y: ry,
-        width: cardWidth,
+        width: sz.width,
         height: sz.cardHeight,
+        template: sz.template,
       });
 
       absClaimBoxById.set(pos.id, {
         id: pos.id,
         x: c.x + rx,
         y: c.y + ry,
-        width: cardWidth,
+        width: sz.width,
         height: sz.cardHeight,
       });
     }
@@ -1693,6 +1653,8 @@ export async function computeDeterministicElkLayout(
     height: headerClearance,
   }));
 
+  const claimLabelSize: LabelSize = { halfW: 42, halfH: 13 };
+  const bundleLabelSize: LabelSize = { halfW: 44, halfH: 13 };
   const claimEdgeRoutes = new Map<string, RoutedEdgePath>();
 
   for (const c of containers) {
@@ -1702,7 +1664,14 @@ export async function computeDeterministicElkLayout(
     const clusterCards = allCardBoxes.filter((b) => nodeToCluster.get(b.id) === c.id);
     const clusterObstacles = [...clusterCards, ...headerObstacles];
     for (const [edgeId, sec] of intra.intraEdgeSections.entries()) {
-      const route = sectionToRoute(sec, c.x + intra.centerDx, c.y, clusterObstacles, true);
+      const route = sectionToRoute(
+        sec,
+        c.x + intra.centerDx,
+        c.y + intra.centerDy,
+        clusterObstacles,
+        claimLabelSize,
+        true,
+      );
       if (route) {
         claimEdgeRoutes.set(edgeId, route);
       }
@@ -1722,10 +1691,22 @@ export async function computeDeterministicElkLayout(
     if (!srcContainer || !tgtContainer) continue;
 
     const srcBox = srcContainer.collapsed
-      ? { id: srcContainer.id, x: srcContainer.x, y: srcContainer.y, width: srcContainer.width, height: srcContainer.height }
+      ? {
+          id: srcContainer.id,
+          x: srcContainer.x,
+          y: srcContainer.y,
+          width: srcContainer.width,
+          height: srcContainer.height,
+        }
       : absClaimBoxById.get(flowSource);
     const tgtBox = tgtContainer.collapsed
-      ? { id: tgtContainer.id, x: tgtContainer.x, y: tgtContainer.y, width: tgtContainer.width, height: tgtContainer.height }
+      ? {
+          id: tgtContainer.id,
+          x: tgtContainer.x,
+          y: tgtContainer.y,
+          width: tgtContainer.width,
+          height: tgtContainer.height,
+        }
       : absClaimBoxById.get(flowTarget);
     if (!srcBox || !tgtBox) continue;
 
@@ -1742,40 +1723,13 @@ export async function computeDeterministicElkLayout(
       srcNodeId: srcBox.id,
       tgtNodeId: tgtBox.id,
       laneIndex: crossLaneIdx++,
+      labelSize: claimLabelSize,
     });
     claimEdgeRoutes.set(e.id, route);
   }
 
-  const bundleRoutes = new Map<string, RoutedEdgePath>();
-  let bundleLane = 0;
-  let bundleTopLane = 0;
-  let bundleBotLane = 0;
-  for (const ce of clusterEdges) {
-    const src = containerById.get(ce.sourceClusterId);
-    const tgt = containerById.get(ce.targetClusterId);
-    if (!src || !tgt) continue;
-    const res = routeContainerBundleEdge({
-      src,
-      tgt,
-      allContainers: containers,
-      laneIndex: bundleLane++,
-      topLane: bundleTopLane,
-      botLane: bundleBotLane,
-    });
-    if (res.usedTop) bundleTopLane += 1;
-    if (res.usedBot) bundleBotLane += 1;
-    bundleRoutes.set(ce.id, res.route);
-  }
-
-  const allContainerBoxes: BoxRect[] = containers.map((c) => ({
-    id: c.id,
-    x: c.x,
-    y: c.y,
-    width: c.width,
-    height: c.height,
-  }));
-  deoverlapEdgeLabels(bundleRoutes, allContainerBoxes);
-  deoverlapEdgeLabels(claimEdgeRoutes, [...allCardBoxes, ...headerObstacles]);
+  const bundleRoutes = routeAllContainerBundles(containers, clusterEdges, bundleLabelSize);
+  deoverlapEdgeLabels(claimEdgeRoutes, [...allCardBoxes, ...headerObstacles], claimLabelSize);
 
   for (const [id, route] of bundleRoutes.entries()) {
     edgeRoutes.set(id, route);
@@ -1785,12 +1739,101 @@ export async function computeDeterministicElkLayout(
   }
 
   return {
-    mode: options.zoomTier,
+    tier,
     filterKey,
     containers,
     claims,
     clusterEdges,
     nodeToCluster,
     edgeRoutes,
+    bounds: computeLayoutBounds(containers, edgeRoutes),
   };
+}
+
+export async function computeDeterministicElkLayout(
+  nodes: GraphNode[],
+  edges: GraphEdge[],
+  options: {
+    tier?: ZoomTier;
+    collapsedClusters: ReadonlySet<string>;
+    filterKey?: string;
+    activeClaimIds?: ReadonlySet<string>;
+  },
+): Promise<ComputedMapLayout> {
+  const tier: ZoomTier = options.tier ?? 'meso';
+  const filterKey = options.filterKey ?? 'all|all';
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const { summaries: rawSummaries, nodeToCluster } = buildClusterSummaries(nodes);
+  const clusterEdges = buildAggregatedClusterEdges(edges, nodeToCluster, nodeById);
+  const summaries = attachLinkCounts(rawSummaries, clusterEdges);
+
+  if (tier === 'macro') {
+    return buildMacroOverviewLayout(
+      summaries,
+      clusterEdges,
+      nodeToCluster,
+      filterKey,
+      options.activeClaimIds,
+    );
+  }
+  return buildClaimTierLayout(
+    tier,
+    nodes,
+    edges,
+    summaries,
+    clusterEdges,
+    nodeToCluster,
+    options.collapsedClusters,
+    filterKey,
+  );
+}
+
+/**
+ * Compute all three purpose-built layouts (Overview, Map, Detail) sharing one deterministic
+ * spine-ordered section grid so discrete view snaps and Auto zoom transitions execute in 0 ms.
+ */
+export async function computeAllTierLayouts(
+  nodes: GraphNode[],
+  edges: GraphEdge[],
+  options: {
+    collapsedClusters: ReadonlySet<string>;
+    filterKey?: string;
+    activeClaimIds?: ReadonlySet<string>;
+  },
+): Promise<Record<ZoomTier, ComputedMapLayout>> {
+  const filterKey = options.filterKey ?? 'all|all';
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const { summaries: rawSummaries, nodeToCluster } = buildClusterSummaries(nodes);
+  const clusterEdges = buildAggregatedClusterEdges(edges, nodeToCluster, nodeById);
+  const summaries = attachLinkCounts(rawSummaries, clusterEdges);
+
+  const macro = buildMacroOverviewLayout(
+    summaries,
+    clusterEdges,
+    nodeToCluster,
+    filterKey,
+    options.activeClaimIds,
+  );
+  const meso = await buildClaimTierLayout(
+    'meso',
+    nodes,
+    edges,
+    summaries,
+    clusterEdges,
+    nodeToCluster,
+    options.collapsedClusters,
+    filterKey,
+  );
+  const micro = await buildClaimTierLayout(
+    'micro',
+    nodes,
+    edges,
+    summaries,
+    clusterEdges,
+    nodeToCluster,
+    options.collapsedClusters,
+    filterKey,
+  );
+
+  return { macro, meso, micro };
 }

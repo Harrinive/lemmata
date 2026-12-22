@@ -8,9 +8,10 @@ import subprocess
 import sys
 import urllib.parse
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
+from lemmata_core import file_lock
 from lemmata_hpc import AuthCircuitBreaker, is_auth_or_mfa_error, validate_ssh_target
 
 from lemmata_cli.service_base import _ServiceBase
@@ -24,6 +25,14 @@ from lemmata_cli.service_formatting import (
     _write_json_safe,
     detect_configured_clusters,
 )
+from lemmata_cli.vscode_workspace import (
+    find_vscode_cli,
+    launch_vscode_target,
+    normalize_window_placement,
+    pending_vscode_view_path,
+    resolve_vscode_workspace_target,
+    write_pending_vscode_view,
+)
 
 
 class _ClusterMixin(_ServiceBase):
@@ -34,10 +43,19 @@ class _ClusterMixin(_ServiceBase):
         view: str = "knowledge",
         line: int | None = None,
         launch: bool = True,
+        window: str | None = None,
     ) -> dict[str, Any]:
-        """Build a `vscode://lemmata.lemmata/open?...` (or file) URI and launch VS Code cleanly."""
-        view_norm = "compute" if str(view).strip().lower() in {"compute", "studies", "matrix"} else "knowledge"
-        rel_path: str | None = None
+        """Launch VS Code on the matching multi-folder workspace (or confined file) cleanly."""
+        raw_view = str(view).strip().lower()
+        view_norm: Literal["workspace", "compute", "knowledge"]
+        if raw_view in {"workspace", "vscode", "code", "folder"}:
+            view_norm = "workspace"
+        elif raw_view in {"compute", "studies", "matrix", "sweep"}:
+            view_norm = "compute"
+        else:
+            view_norm = "knowledge"
+        window_norm = normalize_window_placement(window)
+
         if path and str(path).strip():
             raw_path = str(path).strip()
             p = Path(raw_path)
@@ -46,47 +64,81 @@ class _ClusterMixin(_ServiceBase):
                 raise ValueError(f"Refusing to open path outside workspace: {raw_path}")
             rel_path = resolved.relative_to(self.workspace).as_posix()
             uri = _vscode_file_uri(self.workspace, str(resolved), line=line)
+
+            launched = False
+            if launch and os.environ.get("LEMMATA_NO_LAUNCH_VSCODE") != "1":
+                try:
+                    code_cli = find_vscode_cli()
+                    if sys.platform == "darwin" and shutil.which("open"):
+                        subprocess.Popen(
+                            ["open", uri],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                        launched = True
+                    elif code_cli:
+                        subprocess.Popen(
+                            [code_cli, "--open-url", uri],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                        launched = True
+                    elif sys.platform == "win32":
+                        os.startfile(uri)
+                        launched = True
+                    elif shutil.which("xdg-open"):
+                        subprocess.Popen(
+                            ["xdg-open", uri],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                        launched = True
+                except OSError:
+                    launched = False
+
+            return {
+                "ok": True,
+                "uri": uri,
+                "view": view_norm,
+                "path": rel_path,
+                "launched": launched,
+            }
+
+        target = resolve_vscode_workspace_target(self.workspace)
+        if view_norm == "workspace":
+            uri = target.path.as_uri()
         else:
-            qs = urllib.parse.urlencode({"workspace": str(self.workspace), "view": view_norm})
+            qs = urllib.parse.urlencode(
+                {"workspace": str(self.workspace), "view": view_norm, "window": window_norm}
+            )
             uri = f"vscode://lemmata.lemmata/open?{qs}"
 
+        pending_path: Path | None = None
         launched = False
-        if launch and os.environ.get("LEMMATA_NO_LAUNCH_VSCODE") != "1":
-            try:
-                if sys.platform == "darwin" and shutil.which("open"):
-                    subprocess.Popen(
-                        ["open", uri],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
-                    launched = True
-                elif shutil.which("code"):
-                    subprocess.Popen(
-                        ["code", "--open-url", uri],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
-                    launched = True
-                elif sys.platform == "win32":
-                    os.startfile(uri)
-                    launched = True
-                elif shutil.which("xdg-open"):
-                    subprocess.Popen(
-                        ["xdg-open", uri],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
-                    launched = True
-            except OSError:
-                launched = False
+        if launch:
+            if view_norm == "knowledge":
+                write_pending_vscode_view(self.workspace, "knowledge", window=window_norm)
+                pending_path = pending_vscode_view_path(self.workspace)
+            elif view_norm == "compute":
+                write_pending_vscode_view(self.workspace, "compute", window=window_norm)
+                pending_path = pending_vscode_view_path(self.workspace)
+            if os.environ.get("LEMMATA_NO_LAUNCH_VSCODE") != "1":
+                launched = launch_vscode_target(target)
 
-        return {
+        result: dict[str, Any] = {
             "ok": True,
             "uri": uri,
             "view": view_norm,
-            "path": rel_path,
+            "window": "main" if view_norm == "workspace" else window_norm,
+            "path": None,
             "launched": launched,
+            "target": str(target.path),
+            "target_kind": target.kind,
+            "target_source": target.source,
         }
+        if pending_path is not None:
+            result["pending_view_path"] = str(pending_path)
+        return result
 
     def _read_tracked_cluster_jobs(self) -> list[dict[str, Any]]:
         jobs_raw = _read_json_safe(self.workspace / ".research" / "cluster_jobs.json", [])
@@ -111,7 +163,6 @@ class _ClusterMixin(_ServiceBase):
         configured = detect_configured_clusters(self.workspace)
         jobs = self._read_tracked_cluster_jobs()
 
-        # If tracked jobs exist in `.research/cluster_jobs.json`, surface their clusters cleanly
         known_names = {str(c["name"]).lower() for c in configured}
         for j in jobs:
             jcluster = str(j.get("cluster") or "slurm").strip() or "slurm"
@@ -198,13 +249,16 @@ class _ClusterMixin(_ServiceBase):
 
         breaker = AuthCircuitBreaker(self.workspace)
         targets = [c for c in status["clusters"] if not cluster or c["name"] == cluster]
-        target_names = {c["name"].lower() for c in targets}
+        jobs_path = self.workspace / ".research" / "cluster_jobs.json"
 
-        existing_jobs = self._read_tracked_cluster_jobs()
-        merged_jobs: list[dict[str, Any]] = [
-            j for j in existing_jobs if str(j.get("cluster", "")).lower() not in target_names
-        ]
+        pre_jobs = self._read_tracked_cluster_jobs()
+        pre_poll_keys: set[tuple[str, str]] = {
+            (str(j.get("cluster", "")).strip().lower(), str(j.get("job_id", "")).strip())
+            for j in pre_jobs
+            if j.get("job_id")
+        }
 
+        polled_by_cluster: dict[str, list[dict[str, Any]]] = {}
         for c in targets:
             cname = str(c["name"])
             raw_target = str(c.get("hostname") or cname)
@@ -214,9 +268,6 @@ class _ClusterMixin(_ServiceBase):
                 continue
             chk = breaker.check(cname)
             if not chk.allowed:
-                merged_jobs.extend(
-                    j for j in existing_jobs if str(j.get("cluster", "")).lower() == cname.lower()
-                )
                 continue
             try:
                 proc = subprocess.run(
@@ -239,11 +290,9 @@ class _ClusterMixin(_ServiceBase):
                 if proc.returncode != 0:
                     if is_auth_or_mfa_error(combined):
                         breaker.record_auth_failure(cname, combined.strip()[:200])
-                    merged_jobs.extend(
-                        j for j in existing_jobs if str(j.get("cluster", "")).lower() == cname.lower()
-                    )
                     continue
                 breaker.record_success(cname)
+                cluster_rows: list[dict[str, Any]] = []
                 for line in proc.stdout.splitlines():
                     line = line.strip()
                     if not line:
@@ -251,7 +300,7 @@ class _ClusterMixin(_ServiceBase):
                     parts = [p.strip() for p in line.split("|")]
                     if len(parts) >= 5 and _JOB_ID_RE.match(parts[0]):
                         norm_state = _normalize_slurm_state(parts[2])
-                        merged_jobs.append(
+                        cluster_rows.append(
                             {
                                 "job_id": parts[0],
                                 "cluster": cname,
@@ -262,18 +311,57 @@ class _ClusterMixin(_ServiceBase):
                                 "elapsed": parts[4],
                             }
                         )
+                polled_by_cluster[cname.lower()] = cluster_rows
             except (OSError, subprocess.SubprocessError) as exc:
                 err_txt = str(exc)
                 if is_auth_or_mfa_error(err_txt):
                     breaker.record_auth_failure(cname, err_txt[:200])
-                merged_jobs.extend(
-                    j for j in existing_jobs if str(j.get("cluster", "")).lower() == cname.lower()
-                )
 
-        _write_json_safe(
-            self.workspace / ".research" / "cluster_jobs.json",
-            {"updated_at": _utc_now(), "jobs": merged_jobs},
-        )
+        with file_lock(jobs_path):
+            fresh_jobs = self._read_tracked_cluster_jobs()
+            fresh_by_key: dict[tuple[str, str], dict[str, Any]] = {
+                (str(j.get("cluster", "")).strip().lower(), str(j.get("job_id", "")).strip()): j
+                for j in fresh_jobs
+                if j.get("job_id")
+            }
+            succeeded_clusters = set(polled_by_cluster)
+            merged_jobs: list[dict[str, Any]] = [
+                j
+                for j in fresh_jobs
+                if str(j.get("cluster", "")).strip().lower() not in succeeded_clusters
+            ]
+            polled_keys: set[tuple[str, str]] = set()
+            for cname_key, rows in polled_by_cluster.items():
+                for row in rows:
+                    job_key = (cname_key, str(row["job_id"]).strip())
+                    polled_keys.add(job_key)
+                    prev = fresh_by_key.get(job_key)
+                    if prev is not None:
+                        for keep_key in (
+                            "claim_ids",
+                            "work_dir",
+                            "script_path",
+                            "remote_output_dir",
+                            "submitted_at",
+                        ):
+                            val = prev.get(keep_key)
+                            if val:
+                                row[keep_key] = val
+                    merged_jobs.append(row)
+            for j in fresh_jobs:
+                job_id = str(j.get("job_id", "")).strip()
+                cname_key = str(j.get("cluster", "")).strip().lower()
+                if (
+                    cname_key in succeeded_clusters
+                    and job_id
+                    and (cname_key, job_id) not in pre_poll_keys
+                    and (cname_key, job_id) not in polled_keys
+                ):
+                    merged_jobs.append(j)
+            _write_json_safe(
+                jobs_path,
+                {"updated_at": _utc_now(), "jobs": merged_jobs},
+            )
         return self.get_cluster_status()
 
     def build_native_sidebar_groups(self) -> list[dict[str, Any]]:

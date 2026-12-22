@@ -26,7 +26,7 @@ from lemmata_kg import (
 def test_markdown_round_trip_and_horizontal_rule_in_body() -> None:
     node = ClaimNode(
         id="C01",
-        kind=ClaimKind.CLAIM,
+        kind=ClaimKind.NUMERIC,
         title="Fluxonium sweet-spot dephasing",
         statement=(
             "At half-flux $\\Phi_{\\mathrm{ext}} = 0.5\\,\\Phi_0$, first-order flux noise vanishes.\n\n"
@@ -131,7 +131,7 @@ def test_sqlite_disposable_index_rebuilds_from_markdown(tmp_path: Path) -> None:
         ClaimNode(id="A01", kind=ClaimKind.ASSUMPTION, title="RWA", statement="Rotating-wave approx")
     )
     engine.upsert_node(
-        ClaimNode(id="C01", kind=ClaimKind.CLAIM, title="Chi formula", statement="Dispersive shift")
+        ClaimNode(id="C01", kind=ClaimKind.NUMERIC, title="Chi formula", statement="Dispersive shift")
     )
     engine.add_edge(KnowledgeEdge(source="C01", target="A01", kind=EdgeKind.ASSUMES))
 
@@ -169,7 +169,7 @@ def test_visual_edit_isolation_triggers_zero_staleness(tmp_path: Path) -> None:
     engine.upsert_node(
         ClaimNode(
             id="C01",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Transition frequency",
             statement="f_01 = 4.2 GHz.",
             status=EpistemicStatus.VERIFIED,
@@ -231,7 +231,7 @@ def test_cycle_safe_staleness_refutation_blast_radius_and_manuscript_files(
     engine.upsert_node(
         ClaimNode(
             id="E01",
-            kind=ClaimKind.EVIDENCE,
+            kind=ClaimKind.NUMERIC,
             title="Sweep run 01",
             status=EpistemicStatus.VERIFIED,
             artifacts=[ArtifactRef(run_id="run-1", logic_hash="logic-v1")],
@@ -240,7 +240,7 @@ def test_cycle_safe_staleness_refutation_blast_radius_and_manuscript_files(
     engine.upsert_node(
         ClaimNode(
             id="L01",
-            kind=ClaimKind.LEMMA,
+            kind=ClaimKind.ANALYTIC,
             title="Dressed spectrum lemma",
             status=EpistemicStatus.VERIFIED,
         )
@@ -248,7 +248,7 @@ def test_cycle_safe_staleness_refutation_blast_radius_and_manuscript_files(
     engine.upsert_node(
         ClaimNode(
             id="L02",
-            kind=ClaimKind.LEMMA,
+            kind=ClaimKind.ANALYTIC,
             title="Mutual consistency lemma",
             status=EpistemicStatus.VERIFIED,
         )
@@ -256,7 +256,7 @@ def test_cycle_safe_staleness_refutation_blast_radius_and_manuscript_files(
     engine.upsert_node(
         ClaimNode(
             id="C01",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Main chi shift claim",
             status=EpistemicStatus.VERIFIED,
             artifacts=[ArtifactRef(file="paper/main.tex", line_start=88)],
@@ -265,7 +265,7 @@ def test_cycle_safe_staleness_refutation_blast_radius_and_manuscript_files(
     engine.upsert_node(
         ClaimNode(
             id="F01",
-            kind=ClaimKind.FIGURE,
+            kind=ClaimKind.NUMERIC,
             title="Figure 1 spectrum",
             status=EpistemicStatus.VERIFIED,
             artifacts=[ArtifactRef(file="paper/figs/spectrum.pdf")],
@@ -274,7 +274,7 @@ def test_cycle_safe_staleness_refutation_blast_radius_and_manuscript_files(
     engine.upsert_node(
         ClaimNode(
             id="X01",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Unrelated readout claim",
             status=EpistemicStatus.VERIFIED,
         )
@@ -282,7 +282,7 @@ def test_cycle_safe_staleness_refutation_blast_radius_and_manuscript_files(
     engine.upsert_node(
         ClaimNode(
             id="E_REF",
-            kind=ClaimKind.NEGATIVE_RESULT,
+            kind=ClaimKind.NUMERIC,
             title="N=100 convergence test failed N=40",
             status=EpistemicStatus.VERIFIED,
         )
@@ -330,7 +330,7 @@ def test_cycle_safe_staleness_refutation_blast_radius_and_manuscript_files(
     engine.upsert_node(
         ClaimNode(
             id="C_CONV",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Conventions-pinned claim",
             status=EpistemicStatus.VERIFIED,
             conventions_sha256="conv-old",
@@ -346,11 +346,11 @@ def test_slice_cone_excludes_clutter_and_respects_include_evidence(tmp_path: Pat
     engine = KnowledgeGraphEngine(tmp_path)
     for cid, kind in (
         ("A01", ClaimKind.ASSUMPTION),
-        ("L01", ClaimKind.LEMMA),
-        ("E01", ClaimKind.EVIDENCE),
-        ("C01", ClaimKind.CLAIM),
-        ("F01", ClaimKind.FIGURE),
-        ("CLUTTER_1", ClaimKind.CLAIM),
+        ("L01", ClaimKind.ANALYTIC),
+        ("E01", ClaimKind.NUMERIC),
+        ("C01", ClaimKind.NUMERIC),
+        ("F01", ClaimKind.NUMERIC),
+        ("CLUTTER_1", ClaimKind.NUMERIC),
         ("CLUTTER_2", ClaimKind.ASSUMPTION),
     ):
         engine.upsert_node(ClaimNode(id=cid, kind=kind, title=cid))
@@ -378,7 +378,7 @@ def test_knowledge_pr_propose_diff_non_mutating_then_apply(tmp_path: Path) -> No
     engine.upsert_node(
         ClaimNode(
             id="C01",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Duplicate claim A",
             statement="Statement A.",
             status=EpistemicStatus.VERIFIED,
@@ -388,7 +388,7 @@ def test_knowledge_pr_propose_diff_non_mutating_then_apply(tmp_path: Path) -> No
     engine.upsert_node(
         ClaimNode(
             id="C02",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Duplicate claim B",
             statement="Statement B.",
             status=EpistemicStatus.VERIFIED,
@@ -398,7 +398,7 @@ def test_knowledge_pr_propose_diff_non_mutating_then_apply(tmp_path: Path) -> No
     engine.upsert_node(
         ClaimNode(
             id="C03",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Downstream claim",
             statement="Uses C01.",
             status=EpistemicStatus.VERIFIED,
@@ -484,7 +484,7 @@ def test_knowledge_pr_split_and_supersede(tmp_path: Path) -> None:
     engine.upsert_node(
         ClaimNode(
             id="C10",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Broad claim covering two regimes",
             statement="Applies to both low-flux and half-flux.",
             status=EpistemicStatus.VERIFIED,
@@ -804,7 +804,7 @@ def test_propose_and_apply_rebuild_sqlite_index_and_support_non_destructive_alia
 def test_claim_priority_round_trip_sqlite_rebuild_and_pr_update(tmp_path: Path) -> None:
     from lemmata_core import ClaimPriority
 
-    legacy_md = "---\nid: C_LEG\nkind: claim\ntitle: Legacy claim\nstatus: verified\n---\n\nBody.\n"
+    legacy_md = "---\nid: C_LEG\nkind: numeric\ntitle: Legacy claim\nstatus: verified\n---\n\nBody.\n"
     parsed_leg, _ = parse_claim_markdown(legacy_md)
     assert parsed_leg.priority == ClaimPriority.SUPPORTING
     assert parsed_leg.priority_rationale == ""
@@ -858,3 +858,86 @@ def test_claim_priority_round_trip_sqlite_rebuild_and_pr_update(tmp_path: Path) 
     assert after.priority == ClaimPriority.ARCHIVED
     assert after.priority_rationale == "Superseded by global separator theorem."
     assert after.spine_order is None
+
+
+@pytest.mark.unit
+def test_dismiss_proposal_and_canvas_rpc_leave_claims_untouched(tmp_path: Path) -> None:
+    from lemmata_cli.view_server import dispatch_canvas_rpc
+
+    engine = KnowledgeGraphEngine(tmp_path)
+    engine.upsert_node(
+        ClaimNode(
+            id="C-DISMISS",
+            kind=ClaimKind.NUMERIC,
+            title="Original verified claim",
+            statement="Canonical claim text stays untouched on proposal dismissal.",
+            status=EpistemicStatus.VERIFIED,
+        )
+    )
+    before_md = engine.store.read_raw_markdown("C-DISMISS")
+
+    prop_direct = engine.propose_refactor(
+        title="Direct dismissal proposal",
+        rationale="Should be discarded without modifying canonical markdown",
+        operations=[
+            {
+                "op": "update_node",
+                "node_id": "C-DISMISS",
+                "fields": {"statement": "Unwanted proposed edit."},
+            }
+        ],
+    )
+    prop_direct_file = engine.proposals_dir / f"{prop_direct.proposal_id}.json"
+    assert prop_direct_file.is_file()
+
+    assert engine.dismiss_proposal(prop_direct.proposal_id, actor="human") is True
+    assert not prop_direct_file.exists()
+    assert engine.load_proposal(prop_direct.proposal_id) is None
+    assert engine.store.read_raw_markdown("C-DISMISS") == before_md
+
+    with pytest.raises(KeyError):
+        engine.dismiss_proposal(prop_direct.proposal_id, actor="human")
+    with pytest.raises(ValueError):
+        engine.dismiss_proposal("../escape", actor="human")
+
+    prop_rpc = engine.propose_refactor(
+        title="Canvas dismissal proposal",
+        rationale="Dismissed through view server RPC",
+        operations=[
+            {
+                "op": "update_node",
+                "node_id": "C-DISMISS",
+                "fields": {"title": "Unwanted renamed title"},
+            }
+        ],
+    )
+    prop_rpc_file = engine.proposals_dir / f"{prop_rpc.proposal_id}.json"
+    assert prop_rpc_file.is_file()
+
+    rpc_res = dispatch_canvas_rpc(
+        tmp_path, "kg.dismiss_proposal", {"proposal_id": prop_rpc.proposal_id}
+    )
+    assert rpc_res == {"dismissed": True, "proposal_id": prop_rpc.proposal_id}
+    assert not prop_rpc_file.exists()
+    assert engine.store.read_raw_markdown("C-DISMISS") == before_md
+
+    with pytest.raises(KeyError):
+        dispatch_canvas_rpc(tmp_path, "kg.dismiss_proposal", {"proposal_id": prop_rpc.proposal_id})
+    with pytest.raises(ValueError):
+        dispatch_canvas_rpc(tmp_path, "kg.dismiss_proposal", {})
+
+    dismiss_events = [
+        ev for ev in engine.store.read_events() if ev.action == "dismiss_knowledge_pr"
+    ]
+    assert len(dismiss_events) == 2
+    assert dismiss_events[0].actor == "human"
+    assert dismiss_events[0].payload == {
+        "proposal_id": prop_direct.proposal_id,
+        "title": "Direct dismissal proposal",
+    }
+    assert dismiss_events[1].actor == "researcher"
+    assert dismiss_events[1].payload == {
+        "proposal_id": prop_rpc.proposal_id,
+        "title": "Canvas dismissal proposal",
+    }
+    assert engine.verify_event_log().valid is True

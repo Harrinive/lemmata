@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Any, Literal
 
-from lemmata_core import ANALYTICAL_GROUNDED_VERIFIED_KINDS
+from lemmata_core import ANALYTICAL_GROUNDED_VERIFIED_KINDS, format_card_template_guidance
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 _FIGURE_SUFFIXES = frozenset({".png", ".svg", ".pdf"})
@@ -16,16 +16,10 @@ _BOUNDARY_ERRORS = (ValueError, KeyError, TypeError, ValidationError, FileNotFou
 _ANALYTICAL_GROUNDED_VERIFIED_KINDS = ANALYTICAL_GROUNDED_VERIFIED_KINDS
 
 ClaimKindLiteral = Literal[
-    "question",
-    "claim",
-    "lemma",
-    "derivation",
-    "evidence",
     "assumption",
-    "regime",
-    "negative_result",
-    "source",
-    "figure",
+    "analytic",
+    "numeric",
+    "question",
 ]
 EpistemicStatusLiteral = Literal[
     "proposed",
@@ -36,6 +30,14 @@ EpistemicStatusLiteral = Literal[
     "quarantined",
 ]
 ClaimPriorityLiteral = Literal["core", "supporting", "exploratory", "archived"]
+CardTemplateLiteral = Literal[
+    "statement_only",
+    "regime_summary",
+    "figure_split",
+    "figure_wide",
+    "figure_focus",
+]
+_CARD_TEMPLATE_DESCRIPTION = format_card_template_guidance()
 EdgeKindLiteral = Literal[
     "supports",
     "refutes",
@@ -80,6 +82,14 @@ class ArtifactInput(BaseModel):
     role: ArtifactRoleLiteral | str | None = Field(
         default=None,
         description="Artifact role: canonical, draft_history, audit_log, dropped_note, figure, script, or data.",
+    )
+    label: str | None = Field(
+        default=None,
+        description="Concise human description of this pointer (e.g. 'Proof of Proposition 2', 'Soft-mode curvature script').",
+    )
+    anchor: str | None = Field(
+        default=None,
+        description="Optional drift-resistant anchor in the file (e.g. '\\\\label{prop:gap}', section heading, or 'def compute_gap').",
     )
 
 
@@ -132,6 +142,10 @@ class BatchClaimInput(BaseModel):
         description="Optional filename-safe claim ID ([A-Za-z0-9][A-Za-z0-9._-]*). Auto-generated if omitted.",
     )
     title: str = Field(min_length=1, description="Concise non-empty physics title.")
+    summary: str = Field(
+        default="",
+        description="1-2 short complete sentences stating the actual claim/result (target <= 180 chars), rendered verbatim in Micro view.",
+    )
     statement: str = Field(description="Atomic physical statement with clean LaTeX ($...$).")
 
     @field_validator("title")
@@ -142,15 +156,15 @@ class BatchClaimInput(BaseModel):
             raise ValueError("Claim title must be a non-empty string.")
         return cleaned
     kind: ClaimKindLiteral = Field(
-        default="claim",
-        description="Node kind: question|claim|lemma|derivation|evidence|assumption|regime|negative_result|source|figure.",
+        default="numeric",
+        description="Node kind: assumption|analytic|numeric|question.",
     )
     status: EpistemicStatusLiteral = Field(
         default="proposed",
         description=(
             "Epistemic status: proposed|verified|stale|refuted|superseded|quarantined "
-            "('verified' requires a passing VerificationReceipt for claim/evidence, or at least one "
-            "grounded workspace artifact for assumption/lemma/derivation/negative_result/regime)."
+            "('verified' requires a passing non-vacuous VerificationReceipt for numeric, "
+            "or at least one grounded workspace artifact for assumption/analytic; question can never be verified)."
         ),
     )
     priority: ClaimPriorityLiteral = Field(
@@ -179,6 +193,10 @@ class BatchClaimInput(BaseModel):
     )
     tags: list[str] = Field(default_factory=list, description="Topic/method tags.")
     cluster: str | None = Field(default=None, description="Semantic topic cluster label.")
+    card_template: CardTemplateLiteral | None = Field(
+        default=None,
+        description=_CARD_TEMPLATE_DESCRIPTION,
+    )
     receipt_id: str | None = Field(
         default=None, description="Passing VerificationReceipt ID unlocking status='verified'."
     )
@@ -191,6 +209,10 @@ class UpdateNodeFieldsInput(BaseModel):
     """Complete set of allowed `fields` for `propose_knowledge_refactor` `update_node` operations."""
 
     title: str | None = Field(default=None, description="Replacement claim title.")
+    summary: str | None = Field(
+        default=None,
+        description="Replacement 1-2 sentence summary (target <= 180 chars) rendered verbatim in Micro view.",
+    )
     statement: str | None = Field(default=None, description="Replacement full statement text.")
 
     @field_validator("title")
@@ -222,7 +244,7 @@ class UpdateNodeFieldsInput(BaseModel):
     )
     kind: ClaimKindLiteral | None = Field(
         default=None,
-        description="Node kind: question|claim|lemma|derivation|evidence|assumption|regime|negative_result|source|figure.",
+        description="Node kind: assumption|analytic|numeric|question.",
     )
     regime: dict[str, Any] | None = Field(default=None, description="Replacement regime dict.")
     add_regime: dict[str, Any] | None = Field(
@@ -244,6 +266,10 @@ class UpdateNodeFieldsInput(BaseModel):
     )
     cluster: str | None = Field(default=None, description="Semantic topic cluster label.")
     color: str | None = Field(default=None, description="Visual accent hex color.")
+    card_template: CardTemplateLiteral | None = Field(
+        default=None,
+        description=f"{_CARD_TEMPLATE_DESCRIPTION} Pass null to clear.",
+    )
     user_locked: bool | None = Field(default=None, description="Explicit human-lock flag.")
     conventions_sha256: str | None = Field(
         default=None, description="Pinned conventions.yaml SHA-256 hash."
@@ -257,6 +283,7 @@ class RefactorOperationInput(BaseModel):
 
     op: Literal[
         "update_node",
+        "delete_node",
         "add_edge",
         "remove_edge",
         "merge",
@@ -264,7 +291,9 @@ class RefactorOperationInput(BaseModel):
         "supersede",
         "recluster",
     ] = Field(description="Operation type.")
-    node_id: str | None = Field(default=None, description="Target claim ID for update_node.")
+    node_id: str | None = Field(
+        default=None, description="Target claim ID for update_node or delete_node."
+    )
     fields: UpdateNodeFieldsInput | None = Field(
         default=None,
         description="Field updates for update_node (prefer append_statement/add_artifacts/add_tags/add_regime).",
@@ -304,9 +333,10 @@ class RefactorOperationInput(BaseModel):
 
 _PROPOSE_REFACTOR_HINT = (
     "Pass title (str), rationale (str), and operations (list of dicts). Supported ops: "
-    "{'op': 'update_node', 'node_id': 'C-01', 'fields': {'title'|'statement'|'append_statement'|"
+    "{'op': 'update_node', 'node_id': 'C-01', 'fields': {'title'|'summary'|'statement'|'append_statement'|"
     "'status'|'priority'|'priority_rationale'|'spine_order'|'kind'|'regime'|'add_regime'|'merge_regime'|"
-    "'artifacts'|'add_artifacts'|'tags'|'add_tags'|'cluster'|'color'|'user_locked'|'conventions_sha256'}}, "
+    "'artifacts'|'add_artifacts'|'tags'|'add_tags'|'cluster'|'color'|'card_template'|'user_locked'|'conventions_sha256'}}, "
+    "{'op': 'delete_node', 'node_id': 'C-01'}, "
     "{'op': 'add_edge', 'source': 'C-01', 'target': 'A-01', 'kind': 'depends_on'|'assumes'|'derived_from'|"
     "'valid_in'|'supports'|'refutes'|'supersedes'|'visualizes'|'cites'}, "
     "{'op': 'remove_edge', 'source': '...', 'target': '...', 'kind': '...'}, "

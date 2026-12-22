@@ -1,5 +1,16 @@
 """Living Logical Knowledge Graph (`lemmata-kg`)."""
 
+from lemmata_kg.activity import (
+    ACTIVE_STATES,
+    AcpiraSessionStatus,
+    list_active_work,
+    lookup_acpira_session_statuses,
+    reconcile_archived_acpira_activities,
+    record_activity,
+    remove_activity,
+    unlink_activity_claim,
+    update_activity_state,
+)
 from lemmata_kg.curator import (
     BackgroundKnowledgeCurator,
     ClaimProposalDelta,
@@ -83,7 +94,9 @@ from lemmata_kg.synthesizer import (
 )
 
 __all__ = [
+    "ACTIVE_STATES",
     "GENESIS_HASH",
+    "AcpiraSessionStatus",
     "AgentBackend",
     "ApprovalCallback",
     "BackgroundKnowledgeCurator",
@@ -131,13 +144,18 @@ __all__ = [
     "extract_dossiers_from_text",
     "is_claim_protected",
     "isolated_worktree",
+    "list_active_work",
     "load_lenses",
     "load_workbench_system_context",
+    "lookup_acpira_session_statuses",
     "match_relevant_claims",
     "parse_claim_markdown",
     "parse_claude_stream_json",
     "parse_curation_delta",
     "project_lens",
+    "reconcile_archived_acpira_activities",
+    "record_activity",
+    "remove_activity",
     "render_claim_markdown",
     "resolve_workbench_mcp_spec",
     "run_cold_referee_polish",
@@ -148,6 +166,8 @@ __all__ = [
     "run_stage_a",
     "save_lens",
     "scan_research_corpus",
+    "unlink_activity_claim",
+    "update_activity_state",
     "validate_claim_id",
     "write_physics_brief",
 ]

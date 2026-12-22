@@ -319,6 +319,7 @@ export interface MathTextProps {
   text: string;
   className?: string;
   inlineOnly?: boolean;
+  htmlOnly?: boolean;
 }
 
 const TRAILING_PUNCT_RE = /^([),.;:!?\]}\u201d\u2019]+)/;
@@ -334,9 +335,10 @@ export const MathText = memo(function MathText({
   text,
   className,
   inlineOnly = false,
+  htmlOnly = false,
 }: MathTextProps) {
   const rendered = useMemo<BoundMathItem[]>(() => {
-    const rawSegs = parseMathSegments(text ?? '').map((s) => ({ ...s }));
+    const rawSegs = parseMathSegments(text ?? '');
     const items: BoundMathItem[] = [];
 
     // Bind immediate leading openers `(` / `[` and trailing punctuation `)`, `,`, `.`, `;`, `:`
@@ -385,7 +387,7 @@ export const MathText = memo(function MathText({
         throwOnError: false,
         strict: 'ignore',
         trust: false,
-        output: 'htmlAndMathml',
+        output: htmlOnly ? 'html' : 'htmlAndMathml',
       });
       if (displayMode) {
         items.push({ key: idx, kind: 'display', html });
@@ -394,13 +396,18 @@ export const MathText = memo(function MathText({
       }
     }
     return items;
-  }, [text, inlineOnly]);
+  }, [text, inlineOnly, htmlOnly]);
 
   const hasMath = rendered.some((r) => r.kind === 'inline' || r.kind === 'display');
+  const accessibleLabel = useMemo(
+    () => (htmlOnly && hasMath ? stripLatexToAccessibleText(text) : undefined),
+    [htmlOnly, hasMath, text],
+  );
 
   return (
     <span
       className={className}
+      aria-label={accessibleLabel}
       data-math-rendered={hasMath ? 'true' : undefined}
     >
       {rendered.map((item) => {
@@ -424,18 +431,15 @@ export const MathText = memo(function MathText({
             />
           );
         }
-        const mathSpan = (
-          <span
-            className="phys-math-inline"
-            data-math-rendered="true"
-            dangerouslySetInnerHTML={{ __html: item.html }}
-          />
-        );
         if (item.lead || item.trail) {
           return (
             <span key={item.key} className="phys-math-nowrap">
               {item.lead}
-              {mathSpan}
+              <span
+                className="phys-math-inline"
+                data-math-rendered="true"
+                dangerouslySetInnerHTML={{ __html: item.html }}
+              />
               {item.trail}
             </span>
           );

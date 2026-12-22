@@ -110,18 +110,21 @@ def test_unified_workbench_conforms_to_acpira_v222_schema_and_zero_symlinks() ->
     ui_entries = contributes["ui"]
     slots = [u["slot"] for u in ui_entries]
     assert slots.count("panel.tab") == 2
-    assert slots.count("statusbar") == 1
+    assert slots.count("statusbar") == 3
     assert slots.count("page") == 0
     assert slots.count("selection.actions") == 0
     assert slots.count("message.actions") == 1
 
-    statusbar_entry = next(u for u in ui_entries if u["slot"] == "statusbar")
-    assert statusbar_entry["id"] == "map-launcher"
-    assert statusbar_entry["entry"] == "ui/map_launcher.tsx"
-    for dim in ("width", "height"):
-        val = statusbar_entry[dim]
-        assert isinstance(val, int) and not isinstance(val, bool)
-        assert 1 <= val <= 480
+    statusbar_entries = {u["id"]: u for u in ui_entries if u["slot"] == "statusbar"}
+    assert set(statusbar_entries) == {"vscode-launcher", "map-launcher", "compute-launcher"}
+    assert statusbar_entries["vscode-launcher"]["entry"] == "ui/vscode_launcher.tsx"
+    assert statusbar_entries["map-launcher"]["entry"] == "ui/map_launcher.tsx"
+    assert statusbar_entries["compute-launcher"]["entry"] == "ui/compute_launcher.tsx"
+    for statusbar_entry in statusbar_entries.values():
+        for dim in ("width", "height"):
+            val = statusbar_entry[dim]
+            assert isinstance(val, int) and not isinstance(val, bool)
+            assert 1 <= val <= 480
 
     for ui_entry in ui_entries:
         slot = ui_entry["slot"]
@@ -357,6 +360,7 @@ def test_bidirectional_session_get_and_install_prune(tmp_path: Path) -> None:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        env={**os.environ, "ACPIRA_HOME": str(tmp_path / "acpira-home-bidir")},
     )
     assert proc.stdin and proc.stdout
     replies: list[dict[str, Any]] = []
@@ -466,6 +470,7 @@ def test_installed_plugin_boots_under_system_python_and_sanitizes_nan(tmp_path: 
         for k, v in os.environ.items()
         if k not in {"VIRTUAL_ENV", "PYTHONPATH", "PYTHONHOME", "LEMMATA_WORKBENCH_REEXEC"}
     }
+    clean_env["ACPIRA_HOME"] = str(acpira_home)
     payload = "\n".join(
         json.dumps(r)
         for r in (
@@ -599,6 +604,7 @@ def test_audit_regressions_guard_proposals_breaker_distill_and_cleanup(tmp_path:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        env={**os.environ, "ACPIRA_HOME": str(tmp_path / "acpira-home-audit")},
     )
     assert proc.stdin and proc.stdout
     replies: list[dict[str, Any]] = []
@@ -652,7 +658,7 @@ def test_audit_regressions_guard_proposals_breaker_distill_and_cleanup(tmp_path:
                                         "new_claims": [
                                             {
                                                 "id": "C-WIRE-01",
-                                                "kind": "claim",
+                                                "kind": "numeric",
                                                 "title": "Fluxonium sweet spot $f_{01} = 0.487$ GHz",
                                                 "statement": "Verified numerically at $N_{\\text{cut}} = 80$.",
                                                 "status": "proposed",
@@ -1011,9 +1017,15 @@ def test_claim_priority_capture_feed_and_graph_ordering(tmp_path: Path) -> None:
         "to grow linearly across the detuning window with residual error below $10^{-5}$ GHz."
     )
 
+    short_summary = (
+        "Away from $\\Phi_{\\mathrm{ext}} = 0.5\\Phi_0$, parity lifts and "
+        "$\\langle 0|\\hat{n}|1\\rangle$ grows linearly with error $< 10^{-5}$ GHz."
+    )
+
     svc.capture_claim(
         claim_id="C-ARCH",
         title="Archived initial ansatz",
+        summary="Superseded by exact diagonalization.",
         statement="Superseded by exact diagonalization.",
         status="superseded",
         priority="archived",
@@ -1023,6 +1035,7 @@ def test_claim_priority_capture_feed_and_graph_ordering(tmp_path: Path) -> None:
     svc.capture_claim(
         claim_id="C-EXPL",
         title="Exploratory multi-mode coupling",
+        summary="Preliminary check of spurious array modes.",
         statement="Preliminary check of spurious array modes.",
         status="proposed",
         priority="exploratory",
@@ -1032,6 +1045,7 @@ def test_claim_priority_capture_feed_and_graph_ordering(tmp_path: Path) -> None:
     svc.capture_claim(
         claim_id="C-SUPP",
         title="Supporting cutoff convergence check",
+        summary=short_summary,
         statement=long_stmt,
         status="verified",
         priority="supporting",
@@ -1041,6 +1055,7 @@ def test_claim_priority_capture_feed_and_graph_ordering(tmp_path: Path) -> None:
     svc.capture_claim(
         claim_id="C-CORE-2",
         title="Core sweet-spot parity protection",
+        summary=short_summary,
         statement=long_stmt,
         status="verified",
         priority="core",
@@ -1051,6 +1066,7 @@ def test_claim_priority_capture_feed_and_graph_ordering(tmp_path: Path) -> None:
     svc.capture_claim(
         claim_id="C-CORE-1",
         title="Core fluxonium Hamiltonian model",
+        summary="Exact circuit quantization at $\\Phi_{\\mathrm{ext}} = 0.5\\Phi_0$.",
         statement="Exact circuit quantization at $\\Phi_{\\mathrm{ext}} = 0.5\\Phi_0$.",
         status="verified",
         priority="core",
@@ -1154,6 +1170,10 @@ def test_physics_key_greek_acronym_guard_regime_values_and_backticks(tmp_path: P
     svc.capture_claim(
         claim_id="C-PSI-01",
         title="PSI coupling stays perturbative in `desired-connectivity.tex`",
+        summary=(
+            "Measured in `desired-connectivity.tex` at $\\Phi_{\\mathrm{ext}} = 0.5\\Phi_0$ "
+            "with $\\chi_{01}/2\\pi = -2.4$ MHz."
+        ),
         statement=(
             "Measured in `desired-connectivity.tex` at $\\Phi_{\\mathrm{ext}} = 0.5\\Phi_0$ "
             "with $\\chi_{01}/2\\pi = -2.4$ MHz."
@@ -1188,7 +1208,13 @@ def test_frontend_physics_format_and_mathtext_inline_code_rendering(tmp_path: Pa
     if not node_bin or not esbuild_bin.is_file():
         pytest.skip("node and vscode-extension esbuild are required for frontend TS rendering checks")
 
-    for panel_rel in ("ui/compute_panel.tsx", "ui/knowledge_panel.tsx", "ui/map_launcher.tsx"):
+    for panel_rel in (
+        "ui/compute_panel.tsx",
+        "ui/knowledge_panel.tsx",
+        "ui/vscode_launcher.tsx",
+        "ui/map_launcher.tsx",
+        "ui/compute_launcher.tsx",
+    ):
         panel_out = tmp_path / f"{Path(panel_rel).stem}.mjs"
         comp = subprocess.run(
             [
@@ -1346,7 +1372,9 @@ def test_acpira_map_launcher_renders_and_formats_tooltips(tmp_path: Path) -> Non
         encoding="utf-8",
     )
     (stub_pkg / "index.js").write_text(
-        "exports.call = () => Promise.resolve({});\n"
+        "const calls = [];\n"
+        "exports.__calls = calls;\n"
+        "exports.call = (method, params) => { calls.push({ method, params }); return Promise.resolve({}); };\n"
         "exports.useSession = () => ({ session: 's-1' });\n"
         "exports.useMessage = () => null;\n",
         encoding="utf-8",
@@ -1358,11 +1386,12 @@ def test_acpira_map_launcher_renders_and_formats_tooltips(tmp_path: Path) -> Non
             [
                 "import React from 'react';",
                 "import { renderToStaticMarkup } from 'react-dom/server';",
-                f"import MapLauncher, {{ parseClaimsCount, formatMapTooltip }} from {json.dumps(str(WORKBENCH_DIR / 'ui' / 'map_launcher.tsx'))};",
+                f"import MapLauncher, {{ parseClaimsCount, formatMapTooltip, formatMapNewWindowTooltip }} from {json.dumps(str(WORKBENCH_DIR / 'ui' / 'map_launcher.tsx'))};",
                 "const html = renderToStaticMarkup(React.createElement(MapLauncher));",
                 "console.log(JSON.stringify({",
                 "  counts: [parseClaimsCount(null), parseClaimsCount({ claims_count: -3 }), parseClaimsCount({ claims_count: 1 }), parseClaimsCount({ claims_count: 12.9 })],",
                 "  tooltips: [formatMapTooltip(0), formatMapTooltip(1), formatMapTooltip(51)],",
+                "  newWindowTooltips: [formatMapNewWindowTooltip(0), formatMapNewWindowTooltip(1), formatMapNewWindowTooltip(51)],",
                 "  html,",
                 "}));",
             ]
@@ -1412,7 +1441,467 @@ def test_acpira_map_launcher_renders_and_formats_tooltips(tmp_path: Path) -> Non
         "Open Knowledge Map (1 claim)",
         "Open Knowledge Map (51 claims)",
     ]
+    assert payload["newWindowTooltips"] == [
+        "Open Knowledge Map in new window",
+        "Open Knowledge Map in new window (1 claim)",
+        "Open Knowledge Map in new window (51 claims)",
+    ]
     assert 'class="lemmata-map-launcher"' in payload["html"]
+    assert payload["html"].count("<button") == 2
+    assert 'data-placement="new_window"' in payload["html"]
+    assert 'title="Open Knowledge Map in new window"' in payload["html"]
     assert ">Map</span>" in payload["html"]
+    assert "overflow: hidden" in payload["html"]
+    assert re.search(r"#[0-9a-fA-F]{3,8}\b", payload["html"]) is None
+
+    # Exercise both split-button click handlers against stubbed @acpira/plugin-ui call()
+    click_dir = tmp_path / "click_map"
+    react_stub = click_dir / "node_modules" / "react"
+    react_stub.mkdir(parents=True)
+    (react_stub / "package.json").write_text(
+        json.dumps({"name": "react", "main": "index.js"}),
+        encoding="utf-8",
+    )
+    (react_stub / "index.js").write_text(
+        "exports.Fragment = Symbol.for('react.fragment');\n"
+        "exports.useState = (init) => [typeof init === 'function' ? init() : init, () => {}];\n"
+        "exports.useRef = (init) => ({ current: init });\n"
+        "exports.useEffect = () => {};\n"
+        "exports.useCallback = (fn) => fn;\n",
+        encoding="utf-8",
+    )
+    (react_stub / "jsx-runtime.js").write_text(
+        "exports.Fragment = Symbol.for('react.fragment');\n"
+        "exports.jsx = (type, props) => ({ type, props: props || {} });\n"
+        "exports.jsxs = (type, props) => ({ type, props: props || {} });\n",
+        encoding="utf-8",
+    )
+    click_runner = click_dir / "click_map.tsx"
+    click_runner.write_text(
+        "\n".join(
+            [
+                "import * as pluginUi from '@acpira/plugin-ui';",
+                f"import MapLauncher from {json.dumps(str(WORKBENCH_DIR / 'ui' / 'map_launcher.tsx'))};",
+                "function collectButtons(node: any, out: any[] = []): any[] {",
+                "  if (!node || typeof node !== 'object') return out;",
+                "  if (Array.isArray(node)) { for (const n of node) collectButtons(n, out); return out; }",
+                "  if (node.type === 'button') out.push(node);",
+                "  if (node.props && node.props.children) collectButtons(node.props.children, out);",
+                "  return out;",
+                "}",
+                "(async () => {",
+                "  const tree = MapLauncher();",
+                "  const buttons = collectButtons(tree);",
+                "  buttons[0].props.onClick();",
+                "  await Promise.resolve();",
+                "  await Promise.resolve();",
+                "  buttons[1].props.onClick();",
+                "  await Promise.resolve();",
+                "  await Promise.resolve();",
+                "  console.log(JSON.stringify({ buttonCount: buttons.length, calls: (pluginUi as any).__calls }));",
+                "})();",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    click_bundle = click_dir / "click_map.cjs"
+    click_node_path = os.pathsep.join(
+        [str(click_dir / "node_modules"), str(tmp_path / "node_modules")]
+    )
+    click_env = {**os.environ, "NODE_PATH": click_node_path}
+    click_build = subprocess.run(
+        [
+            str(esbuild_bin),
+            str(click_runner),
+            "--bundle",
+            "--platform=node",
+            "--format=cjs",
+            "--jsx=automatic",
+            "--target=node18",
+            f"--outfile={click_bundle}",
+        ],
+        cwd=click_dir,
+        env=click_env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert click_build.returncode == 0, f"map_launcher click bundle failed:\n{click_build.stderr}"
+    click_run = subprocess.run(
+        [node_bin, str(click_bundle)],
+        env=click_env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert click_run.returncode == 0, f"map_launcher click run failed:\n{click_run.stderr}"
+    click_payload = json.loads(click_run.stdout.strip())
+    assert click_payload["buttonCount"] == 2
+    assert click_payload["calls"] == [
+        {
+            "method": "workbench.open_vscode",
+            "params": {"session": "s-1", "view": "knowledge", "window": "main"},
+        },
+        {
+            "method": "workbench.open_vscode",
+            "params": {"session": "s-1", "view": "knowledge", "window": "new_window"},
+        },
+    ]
+
+
+@pytest.mark.unit
+def test_acpira_compute_launcher_renders_and_formats_tooltips(tmp_path: Path) -> None:
+    node_bin = shutil.which("node")
+    esbuild_bin = REPO_ROOT / "vscode-extension" / "node_modules" / ".bin" / "esbuild"
+    if not node_bin or not esbuild_bin.is_file():
+        pytest.skip("node and vscode-extension esbuild are required for compute_launcher behavior check")
+
+    stub_pkg = tmp_path / "node_modules" / "@acpira" / "plugin-ui"
+    stub_pkg.mkdir(parents=True)
+    (stub_pkg / "package.json").write_text(
+        json.dumps({"name": "@acpira/plugin-ui", "main": "index.js"}),
+        encoding="utf-8",
+    )
+    (stub_pkg / "index.js").write_text(
+        "const calls = [];\n"
+        "exports.__calls = calls;\n"
+        "exports.call = (method, params) => { calls.push({ method, params }); return Promise.resolve({}); };\n"
+        "exports.useSession = () => ({ session: 's-1' });\n"
+        "exports.useMessage = () => null;\n",
+        encoding="utf-8",
+    )
+
+    runner_tsx = tmp_path / "verify_compute_launcher.tsx"
+    runner_tsx.write_text(
+        "\n".join(
+            [
+                "import React from 'react';",
+                "import { renderToStaticMarkup } from 'react-dom/server';",
+                f"import ComputeLauncher, {{ parseComputeOverview, formatComputeTooltip, formatComputeNewWindowTooltip }} from {json.dumps(str(WORKBENCH_DIR / 'ui' / 'compute_launcher.tsx'))};",
+                "const html = renderToStaticMarkup(React.createElement(ComputeLauncher));",
+                "console.log(JSON.stringify({",
+                "  parsed: [",
+                "    parseComputeOverview(null),",
+                "    parseComputeOverview({ studies_count: 2, runs_count: 14, active_jobs_count: 1 }),",
+                "  ],",
+                "  tooltips: [",
+                "    formatComputeTooltip({ studiesCount: 0, runsCount: 0, activeJobsCount: 0 }),",
+                "    formatComputeTooltip({ studiesCount: 1, runsCount: 3, activeJobsCount: 0 }),",
+                "    formatComputeTooltip({ studiesCount: 2, runsCount: 14, activeJobsCount: 2 }),",
+                "    formatComputeTooltip({ studiesCount: 0, runsCount: 0, activeJobsCount: 1 }),",
+                "  ],",
+                "  newWindowTooltips: [",
+                "    formatComputeNewWindowTooltip({ studiesCount: 0, runsCount: 0, activeJobsCount: 0 }),",
+                "    formatComputeNewWindowTooltip({ studiesCount: 1, runsCount: 3, activeJobsCount: 0 }),",
+                "  ],",
+                "  html,",
+                "}));",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    bundle_cjs = tmp_path / "verify_compute_launcher.cjs"
+    node_path = os.pathsep.join(
+        [str(tmp_path / "node_modules"), str(REPO_ROOT / "vscode-extension" / "node_modules")]
+    )
+    node_env = {**os.environ, "NODE_PATH": node_path}
+    build = subprocess.run(
+        [
+            str(esbuild_bin),
+            str(runner_tsx),
+            "--bundle",
+            "--platform=node",
+            "--format=cjs",
+            "--jsx=automatic",
+            "--target=node18",
+            f"--outfile={bundle_cjs}",
+        ],
+        cwd=REPO_ROOT / "vscode-extension",
+        env=node_env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert build.returncode == 0, f"compute_launcher test bundle failed:\n{build.stderr}"
+
+    run = subprocess.run(
+        [node_bin, str(bundle_cjs)],
+        env=node_env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert run.returncode == 0, f"compute_launcher test run failed:\n{run.stderr}"
+    payload = json.loads(run.stdout.strip())
+
+    assert payload["parsed"] == [
+        {"studiesCount": 0, "runsCount": 0, "activeJobsCount": 0},
+        {"studiesCount": 2, "runsCount": 14, "activeJobsCount": 1},
+    ]
+    assert payload["tooltips"] == [
+        "Open Compute Matrix",
+        "Open Compute Matrix (1 study, 3 runs)",
+        "Open Compute Matrix (2 studies, 14 runs, 2 active jobs)",
+        "Open Compute Matrix (1 active job)",
+    ]
+    assert payload["newWindowTooltips"] == [
+        "Open Compute Matrix in new window",
+        "Open Compute Matrix in new window (1 study, 3 runs)",
+    ]
+    assert 'class="lemmata-compute-launcher"' in payload["html"]
+    assert 'data-has-compute="false"' in payload["html"]
+    assert payload["html"].count("<button") == 2
+    assert 'data-placement="new_window"' in payload["html"]
+    assert 'title="Open Compute Matrix in new window"' in payload["html"]
+    assert ">Compute</span>" in payload["html"]
+    assert "overflow: hidden" in payload["html"]
+    assert re.search(r"#[0-9a-fA-F]{3,8}\b", payload["html"]) is None
+
+    # Exercise both split-button click handlers against stubbed @acpira/plugin-ui call()
+    click_dir = tmp_path / "click_compute"
+    react_stub = click_dir / "node_modules" / "react"
+    react_stub.mkdir(parents=True)
+    (react_stub / "package.json").write_text(
+        json.dumps({"name": "react", "main": "index.js"}),
+        encoding="utf-8",
+    )
+    (react_stub / "index.js").write_text(
+        "exports.Fragment = Symbol.for('react.fragment');\n"
+        "exports.useState = (init) => [typeof init === 'function' ? init() : init, () => {}];\n"
+        "exports.useRef = (init) => ({ current: init });\n"
+        "exports.useEffect = () => {};\n"
+        "exports.useCallback = (fn) => fn;\n",
+        encoding="utf-8",
+    )
+    (react_stub / "jsx-runtime.js").write_text(
+        "exports.Fragment = Symbol.for('react.fragment');\n"
+        "exports.jsx = (type, props) => ({ type, props: props || {} });\n"
+        "exports.jsxs = (type, props) => ({ type, props: props || {} });\n",
+        encoding="utf-8",
+    )
+    click_runner = click_dir / "click_compute.tsx"
+    click_runner.write_text(
+        "\n".join(
+            [
+                "import * as pluginUi from '@acpira/plugin-ui';",
+                f"import ComputeLauncher from {json.dumps(str(WORKBENCH_DIR / 'ui' / 'compute_launcher.tsx'))};",
+                "function collectButtons(node: any, out: any[] = []): any[] {",
+                "  if (!node || typeof node !== 'object') return out;",
+                "  if (Array.isArray(node)) { for (const n of node) collectButtons(n, out); return out; }",
+                "  if (node.type === 'button') out.push(node);",
+                "  if (node.props && node.props.children) collectButtons(node.props.children, out);",
+                "  return out;",
+                "}",
+                "(async () => {",
+                "  const tree = ComputeLauncher();",
+                "  const buttons = collectButtons(tree);",
+                "  buttons[0].props.onClick();",
+                "  await Promise.resolve();",
+                "  await Promise.resolve();",
+                "  buttons[1].props.onClick();",
+                "  await Promise.resolve();",
+                "  await Promise.resolve();",
+                "  console.log(JSON.stringify({ buttonCount: buttons.length, calls: (pluginUi as any).__calls }));",
+                "})();",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    click_bundle = click_dir / "click_compute.cjs"
+    click_node_path = os.pathsep.join(
+        [str(click_dir / "node_modules"), str(tmp_path / "node_modules")]
+    )
+    click_env = {**os.environ, "NODE_PATH": click_node_path}
+    click_build = subprocess.run(
+        [
+            str(esbuild_bin),
+            str(click_runner),
+            "--bundle",
+            "--platform=node",
+            "--format=cjs",
+            "--jsx=automatic",
+            "--target=node18",
+            f"--outfile={click_bundle}",
+        ],
+        cwd=click_dir,
+        env=click_env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert click_build.returncode == 0, f"compute_launcher click bundle failed:\n{click_build.stderr}"
+    click_run = subprocess.run(
+        [node_bin, str(click_bundle)],
+        env=click_env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert click_run.returncode == 0, f"compute_launcher click run failed:\n{click_run.stderr}"
+    click_payload = json.loads(click_run.stdout.strip())
+    assert click_payload["buttonCount"] == 2
+    assert click_payload["calls"] == [
+        {
+            "method": "workbench.open_vscode",
+            "params": {"session": "s-1", "view": "compute", "window": "main"},
+        },
+        {
+            "method": "workbench.open_vscode",
+            "params": {"session": "s-1", "view": "compute", "window": "new_window"},
+        },
+    ]
+
+
+@pytest.mark.unit
+def test_rpc_open_vscode_forwards_window_placement(tmp_path: Path) -> None:
+    responses = _run_rpc_session(
+        WORKBENCH_DIR,
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}},
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "rpc/workbench.open_vscode",
+                "params": {"params": {"cwd": str(tmp_path), "view": "knowledge", "launch": False}, "from": "statusbar"},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "rpc/workbench.open_vscode",
+                "params": {
+                    "params": {
+                        "cwd": str(tmp_path),
+                        "view": "knowledge",
+                        "window": "new_window",
+                        "launch": False,
+                    },
+                    "from": "statusbar",
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "rpc/workbench.open_vscode",
+                "params": {
+                    "params": {
+                        "cwd": str(tmp_path),
+                        "view": "compute",
+                        "window": "standalone",
+                        "launch": False,
+                    },
+                    "from": "statusbar",
+                },
+            },
+            {"jsonrpc": "2.0", "id": 5, "method": "shutdown", "params": {}},
+        ],
+    )
+    by_id = {r["id"]: r["result"] for r in responses}
+    assert by_id[2]["window"] == "main"
+    assert "window=main" in by_id[2]["uri"]
+    assert by_id[3]["window"] == "new_window"
+    assert "window=new_window" in by_id[3]["uri"]
+    assert by_id[4]["view"] == "compute"
+    assert by_id[4]["window"] == "new_window"
+    assert "window=new_window" in by_id[4]["uri"]
+
+
+@pytest.mark.unit
+def test_acpira_vscode_launcher_renders_and_formats_tooltips(tmp_path: Path) -> None:
+    node_bin = shutil.which("node")
+    esbuild_bin = REPO_ROOT / "vscode-extension" / "node_modules" / ".bin" / "esbuild"
+    if not node_bin or not esbuild_bin.is_file():
+        pytest.skip("node and vscode-extension esbuild are required for vscode_launcher behavior check")
+
+    stub_pkg = tmp_path / "node_modules" / "@acpira" / "plugin-ui"
+    stub_pkg.mkdir(parents=True)
+    (stub_pkg / "package.json").write_text(
+        json.dumps({"name": "@acpira/plugin-ui", "main": "index.js"}),
+        encoding="utf-8",
+    )
+    (stub_pkg / "index.js").write_text(
+        "exports.call = () => Promise.resolve({});\n"
+        "exports.useSession = () => ({ session: 's-1' });\n"
+        "exports.useMessage = () => null;\n",
+        encoding="utf-8",
+    )
+
+    runner_tsx = tmp_path / "verify_vscode_launcher.tsx"
+    runner_tsx.write_text(
+        "\n".join(
+            [
+                "import React from 'react';",
+                "import { renderToStaticMarkup } from 'react-dom/server';",
+                f"import VSCodeLauncher, {{ parseProjectName, formatVSCodeTooltip }} from {json.dumps(str(WORKBENCH_DIR / 'ui' / 'vscode_launcher.tsx'))};",
+                "const html = renderToStaticMarkup(React.createElement(VSCodeLauncher));",
+                "console.log(JSON.stringify({",
+                "  parsed: [",
+                "    parseProjectName(null),",
+                "    parseProjectName({ project_name: '   ' }),",
+                "    parseProjectName({ project_name: 42 }),",
+                "    parseProjectName({ project_name: '  fluxonium-2026  ' }),",
+                "  ],",
+                "  tooltips: [",
+                "    formatVSCodeTooltip(null),",
+                "    formatVSCodeTooltip('   '),",
+                "    formatVSCodeTooltip('fluxonium-2026'),",
+                "  ],",
+                "  html,",
+                "}));",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    bundle_cjs = tmp_path / "verify_vscode_launcher.cjs"
+    node_path = os.pathsep.join(
+        [str(tmp_path / "node_modules"), str(REPO_ROOT / "vscode-extension" / "node_modules")]
+    )
+    node_env = {**os.environ, "NODE_PATH": node_path}
+    build = subprocess.run(
+        [
+            str(esbuild_bin),
+            str(runner_tsx),
+            "--bundle",
+            "--platform=node",
+            "--format=cjs",
+            "--jsx=automatic",
+            "--target=node18",
+            f"--outfile={bundle_cjs}",
+        ],
+        cwd=REPO_ROOT / "vscode-extension",
+        env=node_env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert build.returncode == 0, f"vscode_launcher test bundle failed:\n{build.stderr}"
+
+    run = subprocess.run(
+        [node_bin, str(bundle_cjs)],
+        env=node_env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert run.returncode == 0, f"vscode_launcher test run failed:\n{run.stderr}"
+    payload = json.loads(run.stdout.strip())
+
+    assert payload["parsed"] == [None, None, None, "fluxonium-2026"]
+    assert payload["tooltips"] == [
+        "Open workspace in VS Code",
+        "Open workspace in VS Code",
+        "Open fluxonium-2026 in VS Code",
+    ]
+    assert 'class="lemmata-vscode-launcher"' in payload["html"]
+    assert ">VS Code</span>" in payload["html"]
     assert "overflow: hidden" in payload["html"]
     assert re.search(r"#[0-9a-fA-F]{3,8}\b", payload["html"]) is None

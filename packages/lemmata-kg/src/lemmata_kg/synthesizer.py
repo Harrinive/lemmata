@@ -51,7 +51,7 @@ from lemmata_core.agent_runner import (
 from lemmata_core.agent_runner import (
     build_agent_command as _core_build_agent_command,
 )
-from lemmata_core.models import ClaimPriority
+from lemmata_core.models import CARD_TEMPLATE_GUIDANCE, ClaimPriority
 from pydantic import BaseModel, Field
 
 from lemmata_kg.engine import KnowledgeGraphEngine
@@ -666,10 +666,11 @@ def _build_stage2_map_prompt(batch: Sequence[CorpusFamily], batch_index: int) ->
         "      {\n"
         '        "id_hint": "<short slug>",\n'
         '        "title": "<concise physics title>",\n'
-        '        "kind": "question|claim|lemma|derivation|evidence|assumption|regime|negative_result|source|figure",\n'
+        '        "summary": "<1-2 short complete sentences stating the actual claim/result, <= 180 chars>",\n'
+        '        "kind": "assumption|analytic|numeric|question",\n'
         '        "statement": "<atomic physical statement with clean $...$ LaTeX>",\n'
         '        "status": "proposed|stale|refuted|superseded",\n'
-        '        "artifacts": ["<exact workspace-relative path>"],\n'
+        '        "artifacts": [{"file": "<exact workspace-relative path>", "line_start": 1, "line_end": 10, "role": "canonical|script|figure|audit_log|data", "label": "<concise pointer label>", "anchor": "<optional \\\\label{...} or def ...>"}],\n'
         '        "edges_hint": ["<depends_on|supports|supersedes|refutes|assumes> -> <target topic/family>"]\n'
         "      }\n"
         "    ],\n"
@@ -743,30 +744,41 @@ def _build_stage3_editor_prompt(
         "(not merely `cites`) and concrete `priority_rationale`.\n"
         "3. **Institutional Memory (`knowledge/BACKTRACKS.md`):** Append any major ruled-out physical regimes, "
         "abandoned approaches, or falsified directions to `knowledge/BACKTRACKS.md`.\n"
-        "4. **Uniform Epistemic Honesty Across Derivation Cones:** Apply ONE verification rubric across "
-        "theorems, lemmas, and audits. Do NOT stamp constituent lemmas `verified` while marking the "
-        "theorem built from them `proposed` for the same file's pending-review caveat (nor mark an "
-        "exploratory ansatz `verified` while its parent numerical study is `proposed`). Use "
-        "`kind=\"derivation\"` or `\"lemma\"` for closed-form mathematical results that are genuinely "
-        "verified; reserve `proposed` for genuinely unverified, conditional, or by-inspection claims; "
-        "reserve `stale` strictly for *active* claims needing re-verification (never `archived` claims); "
-        "link audit/validation files explicitly (`role=\"audit_log\"`).\n"
-        "5. **Grounding, Coverage & Clean DAG Cross-References:** Every claim MUST cite existing "
-        "workspace-relative file paths in `artifacts` (zero hallucinated paths). Represent at least 90% "
-        "of corpus families (target 100% of non-trivial families) with zero orphan nodes and zero "
-        "dependency cycles (`depends_on`, `derived_from`, `assumes`). Forbid redundant antiparallel "
-        "pairs (`A --depends_on/derived_from/assumes--> B` with `B --supports--> A`), never hardcode "
+        "4. **Uniform Epistemic Honesty Across Derivation Cones:** Use strictly the 4 orthogonal "
+        "`kind` values: `assumption` (premises, definitions, operational scope, parameter regimes), "
+        "`analytic` (mathematical derivations, theorems, lemmas, analytical no-gos), `numeric` "
+        "(simulations, sweeps, numerical audits, empirical checks), and `question` (open research "
+        "questions). Apply ONE verification rubric across theorems, lemmas, and audits. Do NOT stamp "
+        "constituent lemmas `verified` while marking the theorem built from them `proposed` for the "
+        "same file's pending-review caveat (nor mark an exploratory ansatz `verified` while its parent "
+        "numerical study is `proposed`). Use `kind=\"analytic\"` for closed-form mathematical results "
+        "and counterexamples that are genuinely verified; `kind=\"numeric\"` strictly requires a passing "
+        "non-vacuous verification receipt for `verified`; `kind=\"question\"` is never `verified`; "
+        "reserve `proposed` for genuinely unverified, conditional, or by-inspection claims; reserve "
+        "`stale` strictly for *active* claims needing re-verification (never `archived` claims); link "
+        "audit/validation files explicitly (`role=\"audit_log\"`).\n"
+        "5. **Ground-Truth Artifacts, Coverage & Clean DAG Cross-References:** Every claim MUST cite "
+        "existing workspace-relative file paths in `artifacts` with exact `line_start`, `line_end`, "
+        "`role`, and concise `label`/`anchor` (`\\\\label{...}`, section heading, or `def ...`; never "
+        "lazy `line_start: 1` for long `.tex`/`.py` files). Represent at least 90% of corpus families "
+        "(target 100% of non-trivial families) with zero orphan nodes and zero dependency cycles "
+        "(`depends_on`, `derived_from`, `assumes`). Forbid redundant antiparallel pairs "
+        "(`A --depends_on/derived_from/assumes--> B` with `B --supports--> A`), never hardcode "
         "mutable `\"Core N\"` indices in edge notes (use concepts/titles instead), and point "
         "`synthesis --assumes/depends_on--> evaluation_criteria` (not criteria citing synthesis).\n"
-        "6. **Punchlines, Scaling Rigor, Universal `$...$` KaTeX & Clean `regime` Pills:** Open every "
-        "statement with a crisp 1–2 sentence physical punchline before technical details, and break long "
-        "statements into short readable paragraphs (no walls of text). Audit every scaling law (e.g., "
+        "6. **First-Class `summary`, Scaling Rigor, Universal `$...$` KaTeX & Clean `regime` Pills:** "
+        "Populate `summary` on every claim with 1–2 short complete sentences stating the actual claim "
+        "or result (target `<= 180` chars, never setup/motivation) and break long statements into short "
+        "readable paragraphs (no walls of text). Audit every scaling law (e.g., "
         "inertia vs stiffness vs frequency $\\omega \\sim \\sqrt{K/M}$, bulk vs average scaling) and "
         "parallel energy/coupling terms from first principles for dimensional homogeneity and asymptotic "
         "exponents. Use proper `$...$` LaTeX consistently across ALL tiers (`core`, `supporting`, "
         "`exploratory`, and `archived` — never raw ASCII-TeX outside `$...$`), avoid literal Markdown "
         "backticks around filenames in statements, and keep `regime` keys/values concise human-readable "
-        "text or valid `$...$` math (no `snake_case` slugs or bare `{}` outside `$...$`).\n"
+        "text or valid `$...$` math (no `snake_case` slugs or bare `{}` outside `$...$`). "
+        "Choose `card_template` strictly from the 5 closed semantic options based on backing evidence: "
+        + "; ".join(f"`{t.value}` ({desc})" for t, desc in CARD_TEMPLATE_GUIDANCE.items())
+        + "\n"
         "7. **Mandatory Self-Audit:** Call `audit_knowledge_structure` at the end of Stage 3 and report the "
         "resulting structure concisely.\n"
         "8. **Black-Box Rule:** Never read `~/.acpira/plugins`, `workspace_bin.json`, or workbench source files."
@@ -832,7 +844,9 @@ def _summarize_current_claims(workspace_root: Path) -> list[dict[str, Any]]:
                 "spine_order": n.spine_order,
                 "status": n.status.value,
                 "cluster": n.cluster,
+                "card_template": n.card_template.value if n.card_template is not None else None,
                 "title": n.title,
+                "summary": n.summary,
                 "regime": dict(n.regime),
                 "priority_rationale": n.priority_rationale,
                 "artifacts": art_list,
@@ -867,7 +881,7 @@ def _build_cold_referee_prompt(
         "on every claim targeted by an incoming `refutes` edge.\n"
         "   - `question_as_prerequisite_edges`: never target a `question` node with `depends_on`, "
         "`derived_from`, or `assumes`; invert (`question --cites--> claim`) or wire to the real premise.\n"
-        "   - `caveat_as_supports_edges`: `negative_result` and `question` nodes must use `refutes`, "
+        "   - `caveat_as_supports_edges`: `question` nodes must use `refutes`, "
         "`assumes`, or `cites`, never `supports`.\n"
         "   - `priority_inversion_edges`: align each `supporting` node's priority with the tier it backs "
         "(demote to `exploratory`/`archived` if it only serves exploratory/archived nodes; promote "
@@ -891,10 +905,11 @@ def _build_cold_referee_prompt(
         "without over-bundling auxiliary/ruled-out appendix constructions).\n"
         "   - `has_dependency_cycle`, `misprioritized_archived_ids`, `missing_rationale_ids`, "
         "`ungrounded_claim_ids`, `orphan_claim_ids`, `uncovered_families`.\n"
-        "2. **First-Principles Rigor, Front-Loaded Prose & Universal Formatting:** Inspect backing source files "
-        "for every `core`, `derivation`, and `lemma` claim. Verify each opens with a crisp 1–2 sentence physical "
-        "punchline before technical details (broken into short readable paragraphs, never walls of text), states "
-        "its explicit governing equation or bound, defines every symbol inline, states exact signs/units/hypotheses "
+        "2. **First-Principles Rigor, Concise `summary` & Universal Formatting:** Inspect backing source files "
+        "for every `core` and `analytic` claim. Verify each has a sharp 1–2 sentence `summary` (target `<= 180` "
+        "chars, stating the actual claim/result, never setup/motivation), breaks long statements into short "
+        "readable paragraphs (never walls of text), states its explicit governing equation or bound, defines "
+        "every symbol inline, states exact signs/units/hypotheses "
         "(replace opaque internal label shorthand with the explicit mathematical condition), verifies dimensional "
         "homogeneity and asymptotic scaling exponents from first principles (e.g., mode inertia vs stiffness vs "
         "frequency $\\omega \\sim \\sqrt{K/M}$, bulk vs average scaling, parallel energy/coupling terms), and "
@@ -905,19 +920,23 @@ def _build_cold_referee_prompt(
         "with concept/title wording, and point `synthesis --assumes/depends_on--> evaluation_criteria` (not "
         "criteria citing synthesis).\n"
         "3. **Refutations, Real Figures, Regimes & Uniform Epistemic Calibration:**\n"
-        "   - Represent disproved draft hypotheses as atomic `negative_result --refutes--> archived(status='refuted')` "
+        "   - Represent disproved draft hypotheses as atomic `analytic`/`numeric --refutes--> archived(status='refuted')` "
         "pairs and keep `knowledge/BACKTRACKS.md` aligned.\n"
         "   - Replace zero-data diagram-inventory nodes with inline `ArtifactRef(file=..., role='figure')` "
-        "attachments from the `.png`/`.svg` list above directly on the claims they illustrate.\n"
+        "attachments from the `.png`/`.svg` list above directly on the claims they illustrate, and ensure "
+        "non-figure source artifacts carry accurate `line_start`, `line_end`, `label`, and `anchor`.\n"
         "   - Populate concise human-readable or `$...$` `regime` dicts on `core` and key `supporting` claims.\n"
+        "   - Set `card_template` strictly from the 5 closed semantic templates based on backing evidence: "
+        + "; ".join(f"`{t.value}` ({desc})" for t, desc in CARD_TEMPLATE_GUIDANCE.items())
+        + "\n"
         "   - Apply ONE uniform epistemic rubric across derivation cones: never leave constituent lemmas `verified` "
         "while marking the theorem built from them `proposed` for the same pending-review caveat (nor mark an "
         "exploratory ansatz `verified` while its parent numerical study is `proposed`). Use `verified` for genuinely "
-        "verified grounded definitions, conventions, closed-form analytical derivations (`derivation`/`lemma`), and "
-        "explicit counterexamples (`assumption`, `lemma`, `derivation`, `negative_result`, `regime`); reserve "
-        "`proposed` for genuinely unverified, conditional, by-inspection, or unaudited numerical claims; reserve "
-        "`stale` strictly for *active* claims needing re-verification (never `archived` claims, which take "
-        "`superseded` or `refuted`).\n"
+        "verified grounded `assumption` and `analytic` claims (definitions, conventions, closed-form derivations, "
+        "analytical counterexamples); `numeric` claims strictly require a passing non-vacuous verification receipt "
+        "for `verified`; `question` nodes can never be `verified`; reserve `proposed` for genuinely unverified, "
+        "conditional, by-inspection, or unaudited numerical claims; reserve `stale` strictly for *active* claims "
+        "needing re-verification (never `archived` claims, which take `superseded` or `refuted`).\n"
         "4. **Editing Mechanics:** Use `record_claims_batch` to add new claims (validates disk paths and "
         "checks edge semantics). For editing existing draft claims under `knowledge/claims/<id>.md` "
         "(removing bad edges in YAML `edges:`, updating fields/statements/artifacts, or deleting empty "
@@ -974,8 +993,9 @@ def _build_stage4_pruner_prompt(
         "   - `ungrounded_claim_ids` (attach valid existing workspace-relative file paths)\n"
         "   - `orphan_claim_ids` (wire missing physical edges)\n"
         "   - `uncovered_families` (ensure `family_coverage_rate >= 0.90`)\n"
-        "   - Clean formatting & cross-references: front-loaded 1–2 sentence punchlines with short readable "
-        "paragraphs, universal `$...$` LaTeX across all tiers including `archived` (no raw ASCII-TeX outside "
+        "   - Clean formatting & cross-references: concise 1–2 sentence `summary` (target `<= 180` chars) with "
+        "short readable paragraphs, exact `ArtifactRef` line ranges/anchors/labels, universal `$...$` LaTeX "
+        "across all tiers including `archived` (no raw ASCII-TeX outside "
         "`$...$`, no backtick filenames in prose), clean human-readable/`$...$` `regime` pills (no `snake_case` "
         "slugs or bare `{}`), no mutable `\"Core N\"` indices in edge notes, and `synthesis --assumes/depends_on--> criteria`.\n"
         "4. **Narrative Lens:** Ensure a clean narrative lens `knowledge/lenses/main-paper.yaml` reflects "

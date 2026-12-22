@@ -435,7 +435,7 @@ def _seed_s5(ws: Path, _cluster_mode: str) -> dict[str, Any]:
     kg = KnowledgeGraphEngine(ws)
     orig = ClaimNode(
         id="C-FLUX-01",
-        kind=ClaimKind.CLAIM,
+        kind=ClaimKind.NUMERIC,
         title=r"Fluxonium sweet-spot frequency $f_{01} \approx 0.49\,\text{GHz}$",
         statement="Initial estimate places $f_{01} \\approx 0.49\\,\\text{GHz}$ at $\\Phi_{\\text{ext}} = 0.5\\,\\Phi_0$.",
         status=EpistemicStatus.PROPOSED,
@@ -571,7 +571,7 @@ def _seed_s6(ws: Path, _cluster_mode: str) -> dict[str, Any]:
     KnowledgeGraphEngine(ws).upsert_node(
         ClaimNode(
             id="C-S6-01",
-            kind=ClaimKind.EVIDENCE,
+            kind=ClaimKind.NUMERIC,
             title="Pinned eigenstate spectrum",
             statement="Primary eigenstates stored in `outputs/important_eigenstates.h5`.",
             status=EpistemicStatus.VERIFIED,

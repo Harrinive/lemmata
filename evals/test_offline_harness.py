@@ -531,7 +531,7 @@ def test_h3_curator_stage_a_skip_grounding_receipt_gate_layout_and_human_edit_pr
         "new_claims": [
             {
                 "id": "C-CUR-01",
-                "kind": "claim",
+                "kind": "numeric",
                 "title": "Sweet-spot transition $f_{01} = 0.487\\,\\text{GHz}$",
                 "statement": "Harmonic basis sweep at $N_{\\text{cut}} = 80$ yields $f_{01} = 0.487\\,\\text{GHz}$.",
                 "status": "verified",
@@ -732,7 +732,10 @@ def test_h5_closed_loop_prompts_stay_within_budget_and_preserve_zero_plumbing() 
         "Soft read fence",
         "expected_event_seq",
         "BACKTRACKS.md",
-        "negative_result",
+        "assumption",
+        "analytic",
+        "numeric",
+        "summary",
         "Zero-Plumbing",
     ):
         assert required_phrase in combined, f"Missing required prompt guidance: {required_phrase!r}"

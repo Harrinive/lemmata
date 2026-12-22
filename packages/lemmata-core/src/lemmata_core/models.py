@@ -131,25 +131,16 @@ class CitationRecord(BaseModel):
 
 
 class ClaimKind(StrEnum):
-    QUESTION = "question"
-    CLAIM = "claim"
-    LEMMA = "lemma"
-    DERIVATION = "derivation"
-    EVIDENCE = "evidence"
     ASSUMPTION = "assumption"
-    REGIME = "regime"
-    NEGATIVE_RESULT = "negative_result"
-    SOURCE = "source"
-    FIGURE = "figure"
+    ANALYTIC = "analytic"
+    NUMERIC = "numeric"
+    QUESTION = "question"
 
 
 ANALYTICAL_GROUNDED_VERIFIED_KINDS: frozenset[ClaimKind] = frozenset(
     {
         ClaimKind.ASSUMPTION,
-        ClaimKind.LEMMA,
-        ClaimKind.DERIVATION,
-        ClaimKind.NEGATIVE_RESULT,
-        ClaimKind.REGIME,
+        ClaimKind.ANALYTIC,
     }
 )
 
@@ -184,6 +175,75 @@ class ClaimPriority(StrEnum):
     ARCHIVED = "archived"
 
 
+class CardTemplate(StrEnum):
+    """Closed set of semantic claim card templates selected by evidence shape."""
+
+    STATEMENT_ONLY = "statement_only"
+    REGIME_SUMMARY = "regime_summary"
+    FIGURE_SPLIT = "figure_split"
+    FIGURE_WIDE = "figure_wide"
+    FIGURE_FOCUS = "figure_focus"
+
+
+CARD_TEMPLATE_GUIDANCE: dict[CardTemplate, str] = {
+    CardTemplate.STATEMENT_ONLY: (
+        "Text-led claim backed by prose, equations, proofs, definitions, assumptions, "
+        "or qualitative obstructions with no central figure or parameter table."
+    ),
+    CardTemplate.REGIME_SUMMARY: (
+        "Claim anchored by quantitative regime conditions, parameter bounds, "
+        "convergence tolerances, or benchmark numbers alongside text, with no central figure."
+    ),
+    CardTemplate.FIGURE_SPLIT: (
+        "Balanced claim supported equally by text and a compact, square, or vertical figure "
+        "that should be read alongside the statement."
+    ),
+    CardTemplate.FIGURE_WIDE: (
+        "Claim backed by a wide, panoramic, or multi-panel horizontal figure "
+        "(such as side-by-side subplots or sweep comparisons) paired with a concise takeaway."
+    ),
+    CardTemplate.FIGURE_FOCUS: (
+        "Figure-driven claim where a dense plot, phase diagram, or schematic carries the "
+        "main evidence and needs primary focus with only a short headline."
+    ),
+}
+
+
+def format_card_template_guidance() -> str:
+    """Return the canonical semantic usage description for every closed `CardTemplate` value."""
+    entries = " ".join(
+        f"{tmpl.value}: {desc}" for tmpl, desc in CARD_TEMPLATE_GUIDANCE.items()
+    )
+    return (
+        "Optional semantic card template chosen from the closed set based on evidence shape. "
+        f"{entries}"
+    )
+
+
+VISUAL_LAYOUT_FIELDS: frozenset[str] = frozenset(
+    {"layout_x", "layout_y", "cluster", "color", "pinned_layout", "card_template"}
+)
+
+
+def parse_card_template(value: Any, *, field_name: str = "card_template") -> CardTemplate | None:
+    """Parse and strictly validate an optional `CardTemplate` value at a system boundary."""
+    if value is None:
+        return None
+    if isinstance(value, CardTemplate):
+        return value
+    if not isinstance(value, str):
+        valid = ", ".join(t.value for t in CardTemplate)
+        raise ValueError(f"Invalid {field_name}={value!r}. Valid options: {valid}")
+    cleaned = value.strip().lower()
+    if not cleaned:
+        return None
+    try:
+        return CardTemplate(cleaned)
+    except ValueError as exc:
+        valid = ", ".join(t.value for t in CardTemplate)
+        raise ValueError(f"Invalid {field_name}={value!r}. Valid options: {valid}") from exc
+
+
 class ArtifactRef(BaseModel):
     """Direct grounding pointer from a logical claim to real files, runs, HDF5, or Zotero."""
 
@@ -197,14 +257,17 @@ class ArtifactRef(BaseModel):
     arxiv_id: str | None = None
     sha256: str | None = None
     role: str | None = None
+    label: str | None = None
+    anchor: str | None = None
 
 
 class ClaimNode(BaseModel):
     """Plain-text Git-tracked logical research node (visual layout isolated from semantic hash)."""
 
     id: str
-    kind: ClaimKind = ClaimKind.CLAIM
+    kind: ClaimKind = ClaimKind.NUMERIC
     title: str
+    summary: str = ""
     statement: str = ""
     status: EpistemicStatus = EpistemicStatus.PROPOSED
     priority: ClaimPriority = ClaimPriority.SUPPORTING
@@ -222,6 +285,7 @@ class ClaimNode(BaseModel):
     cluster: str | None = None
     color: str | None = None
     pinned_layout: bool = False
+    card_template: CardTemplate | None = None
     created_at: str = Field(
         default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds")
     )
@@ -234,13 +298,9 @@ class ClaimNode(BaseModel):
         semantic = self.model_dump(
             mode="json",
             exclude={
+                *VISUAL_LAYOUT_FIELDS,
                 "curated_by",
                 "user_locked",
-                "layout_x",
-                "layout_y",
-                "cluster",
-                "color",
-                "pinned_layout",
                 "created_at",
                 "updated_at",
             },
@@ -289,6 +349,52 @@ class KnowledgePRProposal(BaseModel):
     concurrency_conflict: bool = False
 
 
+class WorkActivity(BaseModel):
+    """Live or recently completed agent or compute activity linked to claims."""
+
+    id: str
+    kind: Literal["agent", "compute"]
+    role: Literal["verify", "explore", "discuss", "curate", "sweep"] = "discuss"
+    state: Literal["queued", "running", "waiting_input", "done", "failed"] = "running"
+    claim_ids: list[str] = Field(default_factory=list)
+    title: str = ""
+    summary: str = ""
+    source: Literal["acpira", "loop", "slurm", "local_run"] = "acpira"
+    session_id: str | None = None
+    study_id: str | None = None
+    job_id: str | None = None
+    cluster: str | None = None
+    pid: int | None = None
+    started_at: str = Field(
+        default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds")
+    )
+    updated_at: str = Field(
+        default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds")
+    )
+
+
+class GraphChangeEntry(BaseModel):
+    """Reversible change-history entry recorded for knowledge map mutations."""
+
+    change_id: str
+    seq: int
+    timestamp: str = Field(
+        default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds")
+    )
+    actor: str
+    actor_kind: Literal["agent", "researcher"]
+    action: str
+    summary: str
+    affected_nodes: list[str] = Field(default_factory=list)
+    affected_titles: list[str] = Field(default_factory=list)
+    node_actions: dict[str, Literal["added", "updated", "removed", "linked"]] = Field(
+        default_factory=dict
+    )
+    reversible: bool = True
+    reverted: bool = False
+    seen: bool = False
+
+
 class FrontierItem(BaseModel):
     """One ranked verification obligation or exploratory physics signal from the knowledge graph."""
 
@@ -301,7 +407,6 @@ class FrontierItem(BaseModel):
     reason: Literal[
         "stale_root",
         "ready_core_leaf",
-        "unexplained_negative_result",
         "competing_pictures",
         "open_question",
         "untested_bottleneck",
@@ -465,6 +570,7 @@ class ClusterJobSpec(BaseModel):
     stage_files: list[str] = Field(default_factory=list)
     remote_output_dir: str | None = None
     artifact_manifest_path: str | None = None
+    claim_ids: list[str] = Field(default_factory=list)
 
 
 class ClusterJobStatus(BaseModel):
@@ -478,6 +584,7 @@ class ClusterJobStatus(BaseModel):
     exit_code: str | None = None
     stdout_path: str | None = None
     stderr_path: str | None = None
+    claim_ids: list[str] = Field(default_factory=list)
 
 
 # --- Upstream Repo Radar contracts ---

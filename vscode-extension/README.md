@@ -38,6 +38,7 @@ Open the Command Palette (`Ctrl+Shift+P` / `Cmd+Shift+P`) inside a trusted physi
 | Setting | Default | Description |
 |---|---|---|
 | `lemmata.pythonPath` | `""` | Optional explicit path to a Python executable that has `lemmata_cli` installed. When empty, the extension checks `${workspaceRoot}/.venv`, Acpira's `workspace_bin.json`, `lemmata` on `PATH`, and system Python. |
+| `lemmata.openInNewWindow` | `true` | Open Knowledge Map and Compute Matrix together in a shared standalone VS Code window by default. Set to `false` to keep both views docked in the main window. |
 
 ## Security notes
 

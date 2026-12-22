@@ -14,20 +14,20 @@ import {
 import { PythonWorkbenchBridge } from './pythonBridge';
 
 type WorkbenchView = 'knowledge' | 'compute';
+type WindowPlacement = 'main' | 'new_window';
 
 interface WebviewIncomingMessage {
   type: string;
   id?: number;
   method?: string;
   params?: Record<string, unknown>;
-  path?: string;
-  line?: number;
 }
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.svg', '.gif']);
 const TEXT_LINE_EXTS = new Set([
   '.md',
   '.tex',
+  '.bib',
   '.py',
   '.yaml',
   '.yml',
@@ -50,6 +50,23 @@ function normalizeView(raw?: string | null): WorkbenchView {
   return 'knowledge';
 }
 
+function parseWindowPlacement(raw: unknown): WindowPlacement | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (
+    normalized === 'new_window' ||
+    normalized === 'new' ||
+    normalized === 'detach' ||
+    normalized === 'standalone'
+  ) {
+    return 'new_window';
+  }
+  if (normalized === 'main' || normalized === 'dock' || normalized === 'inline') {
+    return 'main';
+  }
+  return undefined;
+}
+
 function getThemeKind(): 'dark' | 'light' {
   const kind = vscode.window.activeColorTheme.kind;
   return kind === vscode.ColorThemeKind.Light || kind === vscode.ColorThemeKind.HighContrastLight
@@ -63,6 +80,40 @@ function isExistingDirectory(targetPath: string): boolean {
   } catch {
     return false;
   }
+}
+
+function isExistingFile(targetPath: string): boolean {
+  try {
+    return fs.statSync(targetPath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function hasLemmataProject(workspaceRoot: string): boolean {
+  return (
+    isExistingDirectory(path.join(workspaceRoot, 'knowledge')) ||
+    isExistingFile(path.join(workspaceRoot, 'lemmata.yaml')) ||
+    isExistingFile(path.join(workspaceRoot, 'conventions.yaml')) ||
+    isExistingDirectory(path.join(workspaceRoot, '.research')) ||
+    isExistingFile(path.join(workspaceRoot, 'runs', 'runs.jsonl'))
+  );
+}
+
+function hasComputeRunsOrCluster(workspaceRoot: string): boolean {
+  return (
+    isExistingDirectory(path.join(workspaceRoot, '.research', 'runs')) ||
+    isExistingFile(path.join(workspaceRoot, '.research', 'runs.sqlite')) ||
+    isExistingFile(path.join(workspaceRoot, '.research', 'cluster_jobs.json')) ||
+    isExistingFile(path.join(workspaceRoot, 'runs', 'runs.jsonl'))
+  );
+}
+
+function hasComputeWorkspace(workspaceRoot: string): boolean {
+  return (
+    hasComputeRunsOrCluster(workspaceRoot) ||
+    isExistingFile(path.join(workspaceRoot, 'lemmata.yaml'))
+  );
 }
 
 function isWithinOpenWorkspaceFolders(targetDir: string): boolean {
@@ -91,7 +142,7 @@ function formatPriorityBadge(claim: ClaimRef): string {
   if (claim.priority === 'core') {
     return claim.spineOrder !== null ? `#${claim.spineOrder} Core` : 'Core';
   }
-  if (claim.priority === 'exploratory') return 'Exploratory';
+  if (claim.priority === 'exploratory') return 'Side Branch';
   if (claim.priority === 'archived') return 'Archived';
   return 'Supporting';
 }
@@ -132,19 +183,49 @@ interface ClaimQuickPickItem extends vscode.QuickPickItem {
 }
 
 class ClaimIndexController implements vscode.Disposable {
-  private readonly statusBarItem: vscode.StatusBarItem;
+  private readonly knowledgeStatusBarItem: vscode.StatusBarItem;
+  private readonly knowledgeNewWindowStatusBarItem: vscode.StatusBarItem;
+  private readonly computeStatusBarItem: vscode.StatusBarItem;
+  private readonly computeNewWindowStatusBarItem: vscode.StatusBarItem;
   private indices: ClaimFileIndex[] = [];
+  private projectFolderRoots: string[] = [];
   private folderWatchers: vscode.FileSystemWatcher[] = [];
   private readonly disposables: vscode.Disposable[] = [];
   private rebuildTimer: NodeJS.Timeout | null = null;
 
   constructor() {
-    this.statusBarItem = vscode.window.createStatusBarItem(
+    this.knowledgeStatusBarItem = vscode.window.createStatusBarItem(
       vscode.StatusBarAlignment.Right,
-      100,
+      101.2,
     );
-    this.statusBarItem.text = '$(type-hierarchy) Knowledge Map';
-    this.statusBarItem.command = 'lemmata.openKnowledgeMap';
+    this.knowledgeStatusBarItem.text = '$(type-hierarchy) Knowledge Map';
+    this.knowledgeStatusBarItem.command = 'lemmata.openKnowledgeMap';
+
+    this.knowledgeNewWindowStatusBarItem = vscode.window.createStatusBarItem(
+      vscode.StatusBarAlignment.Right,
+      101.1,
+    );
+    this.knowledgeNewWindowStatusBarItem.text = '$(link-external)';
+    this.knowledgeNewWindowStatusBarItem.command = 'lemmata.openKnowledgeMapNewWindow';
+    this.knowledgeNewWindowStatusBarItem.tooltip =
+      'Open Lemmata Knowledge Map in new window';
+
+    this.computeStatusBarItem = vscode.window.createStatusBarItem(
+      vscode.StatusBarAlignment.Right,
+      100.2,
+    );
+    this.computeStatusBarItem.text = '$(graph) Compute Matrix';
+    this.computeStatusBarItem.command = 'lemmata.openComputeMatrix';
+    this.computeStatusBarItem.tooltip = 'Open Lemmata Compute Matrix in main window';
+
+    this.computeNewWindowStatusBarItem = vscode.window.createStatusBarItem(
+      vscode.StatusBarAlignment.Right,
+      100.1,
+    );
+    this.computeNewWindowStatusBarItem.text = '$(link-external)';
+    this.computeNewWindowStatusBarItem.command = 'lemmata.openComputeMatrixNewWindow';
+    this.computeNewWindowStatusBarItem.tooltip =
+      'Open Lemmata Compute Matrix in new window';
 
     this.disposables.push(
       vscode.workspace.onDidChangeWorkspaceFolders(() => {
@@ -168,7 +249,15 @@ class ClaimIndexController implements vscode.Disposable {
     this.clearWatchers();
     const folders = vscode.workspace.workspaceFolders ?? [];
     for (const folder of folders) {
-      for (const glob of ['knowledge/claims/*.md', 'knowledge/claims', 'knowledge']) {
+      for (const glob of [
+        'knowledge/claims/*.md',
+        'knowledge/claims',
+        'knowledge',
+        'lemmata.yaml',
+        'conventions.yaml',
+        '.research',
+        'runs/runs.jsonl',
+      ]) {
         const watcher = vscode.workspace.createFileSystemWatcher(
           new vscode.RelativePattern(folder, glob),
         );
@@ -198,8 +287,12 @@ class ClaimIndexController implements vscode.Disposable {
 
     const folders = vscode.workspace.workspaceFolders ?? [];
     this.indices = folders.map((folder) => buildClaimFileIndex(folder.uri.fsPath));
+    this.projectFolderRoots = folders
+      .map((folder) => folder.uri.fsPath)
+      .filter((fsPath) => hasLemmataProject(fsPath));
 
     const hasAnyKnowledgeDir = this.indices.some((idx) => idx.hasKnowledgeDir);
+    const hasAnyLemmataProject = hasAnyKnowledgeDir || this.projectFolderRoots.length > 0;
     const totalClaims = this.indices.reduce((sum, idx) => sum + idx.claimCount, 0);
     const uriRecord: Record<string, true> = {};
     const knowledgeDirRecord: Record<string, true> = {};
@@ -236,12 +329,18 @@ class ClaimIndexController implements vscode.Disposable {
         : totalClaims === 1
           ? ' (1 claim)'
           : ` (${totalClaims} claims)`;
-    this.statusBarItem.tooltip = `Open Lemmata Knowledge Map${claimSuffix} · ${shortcut}`;
+    this.knowledgeStatusBarItem.tooltip = `Open Lemmata Knowledge Map in main window${claimSuffix} · ${shortcut}`;
 
-    if (hasAnyKnowledgeDir) {
-      this.statusBarItem.show();
+    if (hasAnyLemmataProject) {
+      this.knowledgeStatusBarItem.show();
+      this.knowledgeNewWindowStatusBarItem.show();
+      this.computeStatusBarItem.show();
+      this.computeNewWindowStatusBarItem.show();
     } else {
-      this.statusBarItem.hide();
+      this.knowledgeStatusBarItem.hide();
+      this.knowledgeNewWindowStatusBarItem.hide();
+      this.computeStatusBarItem.hide();
+      this.computeNewWindowStatusBarItem.hide();
     }
   }
 
@@ -302,10 +401,31 @@ class ClaimIndexController implements vscode.Disposable {
               resolveCanonicalPath(idx.workspaceRoot) === folderCanonical),
         );
         if (match) return match.workspaceRoot;
+        if (hasLemmataProject(folder.uri.fsPath)) return folder.uri.fsPath;
       }
     }
-    const firstKg = this.indices.find((idx) => idx.hasKnowledgeDir);
-    return firstKg ? firstKg.workspaceRoot : null;
+    const firstKnowledge = this.indices.find((idx) => idx.hasKnowledgeDir);
+    if (firstKnowledge) return firstKnowledge.workspaceRoot;
+    return this.projectFolderRoots[0] ?? null;
+  }
+
+  public resolvePreferredComputeWorkspace(preferredUri?: vscode.Uri | null): string | null {
+    if (this.rebuildTimer) {
+      this.rebuildNow();
+    }
+    const uri = preferredUri ?? resolveTargetUri();
+    if (uri && uri.scheme === 'file') {
+      const folder = vscode.workspace.getWorkspaceFolder(uri);
+      if (folder && hasComputeWorkspace(folder.uri.fsPath)) {
+        return folder.uri.fsPath;
+      }
+    }
+    const folders = vscode.workspace.workspaceFolders ?? [];
+    const runFolder = folders.find((f) => hasComputeRunsOrCluster(f.uri.fsPath));
+    if (runFolder) return runFolder.uri.fsPath;
+    const yamlFolder = folders.find((f) => isExistingFile(path.join(f.uri.fsPath, 'lemmata.yaml')));
+    if (yamlFolder) return yamlFolder.uri.fsPath;
+    return this.resolvePreferredWorkspace(preferredUri);
   }
 
   public dispose(): void {
@@ -314,7 +434,10 @@ class ClaimIndexController implements vscode.Disposable {
       this.rebuildTimer = null;
     }
     this.clearWatchers();
-    this.statusBarItem.dispose();
+    this.knowledgeStatusBarItem.dispose();
+    this.knowledgeNewWindowStatusBarItem.dispose();
+    this.computeStatusBarItem.dispose();
+    this.computeNewWindowStatusBarItem.dispose();
     for (const d of this.disposables) {
       d.dispose();
     }
@@ -420,6 +543,15 @@ function hydrateRpcPayloadUris(
   return payload;
 }
 
+interface OpenPanelOptions {
+  view: WorkbenchView;
+  workspace?: string;
+  focusId?: string;
+  studyId?: string;
+  fromUri?: boolean;
+  window?: WindowPlacement;
+}
+
 interface PendingNavigatePayload {
   view: WorkbenchView;
   focusId: string | null;
@@ -427,27 +559,91 @@ interface PendingNavigatePayload {
   refresh: boolean;
 }
 
+interface ManagedPanel {
+  readonly view: WorkbenchView;
+  readonly panel: vscode.WebviewPanel;
+  detached: boolean;
+  suppressCleanupOnDispose: boolean;
+  webviewReady: boolean;
+  pendingNavigate: PendingNavigatePayload | null;
+}
+
+const PANEL_META: Record<WorkbenchView, { viewType: string; title: string }> = {
+  knowledge: { viewType: 'lemmata.knowledgeMap', title: 'Knowledge Map' },
+  compute: { viewType: 'lemmata.computeMatrix', title: 'Compute Matrix' },
+};
+
+function siblingViewOf(view: WorkbenchView): WorkbenchView {
+  return view === 'knowledge' ? 'compute' : 'knowledge';
+}
+
 class WorkbenchPanelManager implements vscode.Disposable {
-  private panel: vscode.WebviewPanel | null = null;
+  private readonly panels: Record<WorkbenchView, ManagedPanel | null> = {
+    knowledge: null,
+    compute: null,
+  };
   private bridge: PythonWorkbenchBridge | null = null;
   private watchers: vscode.FileSystemWatcher[] = [];
   private refreshTimer: NodeJS.Timeout | null = null;
   private currentWorkspaceRoot: string | null = null;
-  private webviewReady = false;
-  private pendingNavigate: PendingNavigatePayload | null = null;
+  private openQueue: Promise<void> = Promise.resolve();
   private disposables: vscode.Disposable[] = [];
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.disposables.push(
       vscode.window.onDidChangeActiveColorTheme(() => {
-        if (this.panel) {
-          void this.panel.webview.postMessage({
+        const theme = getThemeKind();
+        for (const managed of this.getOpenPanels()) {
+          void managed.panel.webview.postMessage({
             type: 'host:theme',
-            theme: getThemeKind(),
+            theme,
           });
         }
       }),
     );
+  }
+
+  private getOpenPanels(): ManagedPanel[] {
+    const out: ManagedPanel[] = [];
+    if (this.panels.knowledge) out.push(this.panels.knowledge);
+    if (this.panels.compute) out.push(this.panels.compute);
+    return out;
+  }
+
+  private findTabGroupForPanel(managed: ManagedPanel): vscode.TabGroup | null {
+    try {
+      const viewType = PANEL_META[managed.view].viewType;
+      for (const group of vscode.window.tabGroups.all) {
+        for (const tab of group.tabs) {
+          if (
+            tab.input instanceof vscode.TabInputWebview &&
+            (tab.input.viewType === viewType || tab.input.viewType.endsWith(`-${viewType}`))
+          ) {
+            return group;
+          }
+        }
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  private syncDetachedState(managed: ManagedPanel): void {
+    if (!managed.detached) return;
+    try {
+      const groups = vscode.window.tabGroups.all;
+      if (groups.length <= 1) {
+        managed.detached = false;
+        return;
+      }
+      const panelGroup = this.findTabGroupForPanel(managed);
+      if (panelGroup && panelGroup === groups[0]) {
+        managed.detached = false;
+      }
+    } catch {
+      // Hosts without tabGroups support keep tracked detached state.
+    }
   }
 
   private resolveDefaultWorkspace(): string | null {
@@ -462,13 +658,50 @@ class WorkbenchPanelManager implements vscode.Disposable {
     return null;
   }
 
-  public async open(options: {
-    view: WorkbenchView;
-    workspace?: string;
-    focusId?: string;
-    studyId?: string;
-    fromUri?: boolean;
-  }): Promise<void> {
+  private deliverNavigation(
+    managed: ManagedPanel,
+    options: OpenPanelOptions,
+    workspaceChanged: boolean,
+  ): void {
+    const shouldNavigate =
+      workspaceChanged ||
+      Boolean(options.focusId?.trim()) ||
+      Boolean(options.studyId?.trim()) ||
+      Boolean(managed.pendingNavigate);
+    if (!shouldNavigate) return;
+    const preservePending = !workspaceChanged;
+    const navPayload: PendingNavigatePayload = {
+      view: options.view,
+      focusId:
+        options.focusId?.trim() ||
+        (preservePending ? managed.pendingNavigate?.focusId : null) ||
+        null,
+      studyId:
+        options.studyId?.trim() ||
+        (preservePending ? managed.pendingNavigate?.studyId : null) ||
+        null,
+      refresh: workspaceChanged || Boolean(managed.pendingNavigate?.refresh),
+    };
+    if (managed.webviewReady) {
+      void managed.panel.webview.postMessage({
+        type: 'host:navigate',
+        ...navPayload,
+      });
+    } else {
+      managed.pendingNavigate = navPayload;
+    }
+  }
+
+  public open(options: OpenPanelOptions): Promise<void> {
+    const task = this.openQueue.then(
+      () => this.openInternal(options),
+      () => this.openInternal(options),
+    );
+    this.openQueue = task.catch(() => undefined);
+    return task;
+  }
+
+  private async openInternal(options: OpenPanelOptions): Promise<void> {
     if (!vscode.workspace.isTrusted) {
       void vscode.window.showWarningMessage(
         'Lemmata Workbench requires a trusted VS Code workspace before starting its Python backend.',
@@ -494,9 +727,11 @@ class WorkbenchPanelManager implements vscode.Disposable {
       return;
     }
 
-    const pythonPath = vscode.workspace
-      .getConfiguration('lemmata')
-      .get<string>('pythonPath', '');
+    const cfg = vscode.workspace.getConfiguration('lemmata');
+    const pythonPath = cfg.get<string>('pythonPath', '');
+    const openInNewWindow = cfg.get<boolean>('openInNewWindow', true);
+    const wantNewWindow =
+      options.window !== undefined ? options.window === 'new_window' : openInNewWindow;
 
     const workspaceChanged = this.currentWorkspaceRoot !== requestedWs;
     this.currentWorkspaceRoot = requestedWs;
@@ -514,36 +749,128 @@ class WorkbenchPanelManager implements vscode.Disposable {
     const mediaUri = vscode.Uri.joinPath(this.context.extensionUri, 'media');
     const wsUri = vscode.Uri.file(requestedWs);
 
-    if (this.panel) {
-      if (workspaceChanged) {
-        this.panel.webview.options = {
+    if (workspaceChanged) {
+      for (const openPanel of this.getOpenPanels()) {
+        openPanel.panel.webview.options = {
           enableScripts: true,
           localResourceRoots: [mediaUri, wsUri],
         };
-        this.setupWatchers(requestedWs);
       }
-      this.panel.reveal(vscode.ViewColumn.One, false);
-      const navPayload: PendingNavigatePayload = {
-        view: options.view,
-        focusId: options.focusId ?? null,
-        studyId: options.studyId ?? null,
-        refresh: workspaceChanged || Boolean(this.pendingNavigate?.refresh),
-      };
-      if (this.webviewReady) {
-        void this.panel.webview.postMessage({
-          type: 'host:navigate',
-          ...navPayload,
-        });
-      } else {
-        this.pendingNavigate = navPayload;
-      }
-      return;
+      this.setupWatchers(requestedWs);
     }
 
+    const existing = this.panels[options.view];
+    const sibling = this.panels[siblingViewOf(options.view)];
+
+    if (workspaceChanged && sibling) {
+      const siblingNav: PendingNavigatePayload = {
+        view: sibling.view,
+        focusId: null,
+        studyId: null,
+        refresh: true,
+      };
+      if (sibling.webviewReady) {
+        void sibling.panel.webview.postMessage({
+          type: 'host:navigate',
+          ...siblingNav,
+        });
+      } else {
+        sibling.pendingNavigate = siblingNav;
+      }
+    }
+
+    let recreatedFocusId: string | undefined;
+    let recreatedStudyId: string | undefined;
+
+    if (existing) {
+      this.syncDetachedState(existing);
+
+      if (options.window === 'new_window' && !existing.detached) {
+        existing.panel.reveal(undefined, false);
+        await new Promise<void>((resolve) => setTimeout(resolve, 40));
+        if (this.panels[options.view] === existing) {
+          try {
+            await vscode.commands.executeCommand('workbench.action.moveEditorToNewWindow');
+            if (this.panels[options.view] === existing) {
+              existing.detached = true;
+            }
+          } catch {
+            // Hosts without auxiliary window support keep the panel docked.
+          }
+          if (this.panels[options.view] === existing) {
+            this.deliverNavigation(existing, options, workspaceChanged);
+            return;
+          }
+        }
+      } else if (options.window === 'main' && existing.detached) {
+        existing.panel.reveal(undefined, false);
+        await new Promise<void>((resolve) => setTimeout(resolve, 40));
+        if (this.panels[options.view] === existing) {
+          try {
+            await vscode.commands.executeCommand('workbench.action.moveEditorToFirstGroup');
+            await new Promise<void>((resolve) => setTimeout(resolve, 60));
+            if (this.panels[options.view] === existing) {
+              this.syncDetachedState(existing);
+            }
+          } catch {
+            // Fall back to recreating the panel docked in the main window below.
+          }
+          if (this.panels[options.view] === existing && !existing.detached) {
+            this.deliverNavigation(existing, options, workspaceChanged);
+            return;
+          }
+          if (this.panels[options.view] === existing) {
+            recreatedFocusId = existing.pendingNavigate?.focusId ?? undefined;
+            recreatedStudyId = existing.pendingNavigate?.studyId ?? undefined;
+            existing.suppressCleanupOnDispose = true;
+            this.panels[options.view] = null;
+            existing.panel.dispose();
+          }
+        }
+      } else {
+        existing.panel.reveal(undefined, false);
+        this.deliverNavigation(existing, options, workspaceChanged);
+        return;
+      }
+    }
+
+    let targetColumn: vscode.ViewColumn = vscode.ViewColumn.One;
+    let shouldDetachToNewWindow = false;
+    let inheritedDetached = false;
+
+    const currentSibling = this.panels[siblingViewOf(options.view)];
+    if (currentSibling) {
+      this.syncDetachedState(currentSibling);
+    }
+
+    if (wantNewWindow) {
+      if (currentSibling && currentSibling.detached) {
+        currentSibling.panel.reveal(undefined, false);
+        await new Promise<void>((resolve) => setTimeout(resolve, 60));
+        if (this.panels[currentSibling.view] === currentSibling) {
+          targetColumn = vscode.ViewColumn.Active;
+          inheritedDetached = true;
+        } else {
+          shouldDetachToNewWindow = true;
+        }
+      } else {
+        targetColumn = vscode.ViewColumn.One;
+        shouldDetachToNewWindow = true;
+      }
+    } else {
+      targetColumn =
+        currentSibling && !currentSibling.detached
+          ? (currentSibling.panel.viewColumn ?? vscode.ViewColumn.One)
+          : vscode.ViewColumn.One;
+      shouldDetachToNewWindow = false;
+      inheritedDetached = false;
+    }
+
+    const meta = PANEL_META[options.view];
     const panel = vscode.window.createWebviewPanel(
-      'lemmata.visualWorkbench',
-      'Lemmata Workbench',
-      vscode.ViewColumn.One,
+      meta.viewType,
+      meta.title,
+      targetColumn,
       {
         enableScripts: true,
         retainContextWhenHidden: true,
@@ -551,34 +878,60 @@ class WorkbenchPanelManager implements vscode.Disposable {
       },
     );
 
-    this.panel = panel;
-    this.webviewReady = false;
-    this.pendingNavigate = null;
+    const managed: ManagedPanel = {
+      view: options.view,
+      panel,
+      detached: inheritedDetached,
+      suppressCleanupOnDispose: false,
+      webviewReady: false,
+      pendingNavigate: null,
+    };
+    this.panels[options.view] = managed;
+
     panel.webview.html = this.renderHtml(
       panel.webview,
       options.view,
       getThemeKind(),
-      options.focusId,
-      options.studyId,
+      options.focusId ?? recreatedFocusId,
+      options.studyId ?? recreatedStudyId,
     );
 
     panel.onDidDispose(() => {
-      this.panel = null;
-      this.currentWorkspaceRoot = null;
-      this.webviewReady = false;
-      this.pendingNavigate = null;
-      this.clearWatchers();
-      if (this.bridge) {
-        this.bridge.dispose();
-        this.bridge = null;
+      if (this.panels[managed.view] === managed) {
+        this.panels[managed.view] = null;
+      }
+      if (!managed.suppressCleanupOnDispose && this.getOpenPanels().length === 0) {
+        this.currentWorkspaceRoot = null;
+        this.clearWatchers();
+        if (this.bridge) {
+          this.bridge.dispose();
+          this.bridge = null;
+        }
       }
     });
 
-    panel.webview.onDidReceiveMessage((msg: WebviewIncomingMessage) => {
-      void this.handleMessage(panel.webview, msg);
+    panel.onDidChangeViewState(() => {
+      this.syncDetachedState(managed);
     });
 
-    this.setupWatchers(requestedWs);
+    panel.webview.onDidReceiveMessage((msg: WebviewIncomingMessage) => {
+      void this.handleMessage(managed, msg);
+    });
+
+    if (this.watchers.length === 0) {
+      this.setupWatchers(requestedWs);
+    }
+
+    if (shouldDetachToNewWindow) {
+      try {
+        await vscode.commands.executeCommand('workbench.action.moveEditorToNewWindow');
+        if (this.panels[options.view] === managed) {
+          managed.detached = true;
+        }
+      } catch {
+        // Hosts without auxiliary window support keep the panel docked.
+      }
+    }
   }
 
   private renderHtml(
@@ -606,6 +959,7 @@ class WorkbenchPanelManager implements vscode.Disposable {
     const studyAttr = initialStudyId?.trim()
       ? ` data-initial-study="${escapeHtmlAttr(initialStudyId.trim())}"`
       : '';
+    const pageTitle = PANEL_META[initialView].title;
 
     return `<!doctype html>
 <html lang="en" data-theme="${initialTheme}">
@@ -613,7 +967,7 @@ class WorkbenchPanelManager implements vscode.Disposable {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta http-equiv="Content-Security-Policy" content="${csp}" />
-  <title>Lemmata Workbench</title>
+  <title>${escapeHtmlAttr(pageTitle)}</title>
   <link rel="stylesheet" href="${styleUri.toString()}" />
 </head>
 <body>
@@ -624,16 +978,17 @@ class WorkbenchPanelManager implements vscode.Disposable {
   }
 
   private async handleMessage(
-    webview: vscode.Webview,
+    managed: ManagedPanel,
     msg: WebviewIncomingMessage,
   ): Promise<void> {
     if (!msg || typeof msg.type !== 'string') return;
+    const webview = managed.panel.webview;
 
-    if (!this.webviewReady) {
-      this.webviewReady = true;
-      if (this.pendingNavigate) {
-        const nav = this.pendingNavigate;
-        this.pendingNavigate = null;
+    if (!managed.webviewReady) {
+      managed.webviewReady = true;
+      if (managed.pendingNavigate) {
+        const nav = managed.pendingNavigate;
+        managed.pendingNavigate = null;
         void webview.postMessage({
           type: 'host:navigate',
           ...nav,
@@ -646,40 +1001,66 @@ class WorkbenchPanelManager implements vscode.Disposable {
     }
 
     if (msg.type === 'rpc' && typeof msg.id === 'number' && typeof msg.method === 'string') {
-      const ws = this.currentWorkspaceRoot;
-      if (!ws || !this.bridge) {
-        void webview.postMessage({
-          type: 'rpc:error',
-          id: msg.id,
-          error: 'No active workspace',
-        });
-        return;
-      }
-
-      if (msg.method === 'host.resolveAssetUri') {
-        const rel = typeof msg.params?.path === 'string' ? msg.params.path : '';
-        const uri = toWebviewAssetUri(webview, ws, rel);
-        void webview.postMessage({
-          type: 'rpc:result',
-          id: msg.id,
-          result: { uri },
-        });
-        return;
-      }
-
-      if (msg.method === 'host.openFile') {
-        const rel = typeof msg.params?.path === 'string' ? msg.params.path : '';
-        const line = typeof msg.params?.line === 'number' ? msg.params.line : undefined;
-        await this.openWorkspaceFile(rel, line);
-        void webview.postMessage({
-          type: 'rpc:result',
-          id: msg.id,
-          result: { ok: true },
-        });
-        return;
-      }
-
       try {
+        if (msg.method === 'host.copyText') {
+          const text = typeof msg.params?.text === 'string' ? msg.params.text : '';
+          await vscode.env.clipboard.writeText(text);
+          void webview.postMessage({
+            type: 'rpc:result',
+            id: msg.id,
+            result: { ok: true },
+          });
+          return;
+        }
+
+        const ws = this.currentWorkspaceRoot;
+        if (!ws || !this.bridge) {
+          throw new Error('No active workspace');
+        }
+
+        if (msg.method === 'host.openView') {
+          const view = normalizeView(
+            typeof msg.params?.view === 'string' ? msg.params.view : undefined,
+          );
+          const focusId =
+            typeof msg.params?.focusId === 'string' ? msg.params.focusId : undefined;
+          const studyId =
+            typeof msg.params?.studyId === 'string' ? msg.params.studyId : undefined;
+          const windowPlacement = parseWindowPlacement(msg.params?.window);
+          await this.open({ view, workspace: ws, focusId, studyId, window: windowPlacement });
+          void webview.postMessage({
+            type: 'rpc:result',
+            id: msg.id,
+            result: { ok: true },
+          });
+          return;
+        }
+
+        if (msg.method === 'host.resolveAssetUri') {
+          const rel = typeof msg.params?.path === 'string' ? msg.params.path : '';
+          const uri = toWebviewAssetUri(webview, ws, rel);
+          void webview.postMessage({
+            type: 'rpc:result',
+            id: msg.id,
+            result: { uri },
+          });
+          return;
+        }
+
+        if (msg.method === 'host.openFile') {
+          const rel = typeof msg.params?.path === 'string' ? msg.params.path : '';
+          const line = typeof msg.params?.line === 'number' ? msg.params.line : undefined;
+          const lineEnd = typeof msg.params?.lineEnd === 'number' ? msg.params.lineEnd : undefined;
+          const anchor = typeof msg.params?.anchor === 'string' ? msg.params.anchor : undefined;
+          await this.openWorkspaceFile(managed, rel, line, lineEnd, anchor);
+          void webview.postMessage({
+            type: 'rpc:result',
+            id: msg.id,
+            result: { ok: true },
+          });
+          return;
+        }
+
         const rawResult = await this.bridge.call(msg.method, msg.params ?? {});
         const hydrated = hydrateRpcPayloadUris(msg.method, rawResult, webview, ws);
         void webview.postMessage({
@@ -696,24 +1077,15 @@ class WorkbenchPanelManager implements vscode.Disposable {
       }
       return;
     }
-
-    if (msg.type === 'openFile' && typeof msg.path === 'string') {
-      await this.openWorkspaceFile(msg.path, msg.line);
-      return;
-    }
-
-    if (msg.type === 'resolveAssetUri' && typeof msg.id === 'number' && typeof msg.path === 'string') {
-      const ws = this.currentWorkspaceRoot;
-      const uri = ws ? toWebviewAssetUri(webview, ws, msg.path) : null;
-      void webview.postMessage({
-        type: 'rpc:result',
-        id: msg.id,
-        result: { uri },
-      });
-    }
   }
 
-  private async openWorkspaceFile(rawPath: string, line?: number): Promise<void> {
+  private async openWorkspaceFile(
+    sourceManaged: ManagedPanel,
+    rawPath: string,
+    line?: number,
+    lineEnd?: number,
+    anchor?: string,
+  ): Promise<void> {
     const ws = this.currentWorkspaceRoot;
     if (!ws) return;
     const resolved = resolveWorkspaceConfinedFile(ws, rawPath);
@@ -731,20 +1103,78 @@ class WorkbenchPanelManager implements vscode.Disposable {
     }
     const uri = vscode.Uri.file(resolved);
     const ext = path.extname(resolved).toLowerCase();
+    this.syncDetachedState(sourceManaged);
+    const isDetached = Boolean(sourceManaged?.detached);
+    const targetColumn = isDetached ? vscode.ViewColumn.One : vscode.ViewColumn.Beside;
 
-    if (line && line > 0 && TEXT_LINE_EXTS.has(ext)) {
-      const zeroLine = Math.max(0, Math.floor(line) - 1);
-      const pos = new vscode.Position(zeroLine, 0);
-      await vscode.window.showTextDocument(uri, {
-        viewColumn: vscode.ViewColumn.Beside,
-        selection: new vscode.Range(pos, pos),
+    if (TEXT_LINE_EXTS.has(ext)) {
+      const doc = await vscode.workspace.openTextDocument(uri);
+      let targetZeroLine: number | null = null;
+      let matchedByAnchor = false;
+      const trimmedAnchor = (anchor ?? '').trim();
+
+      if (trimmedAnchor) {
+        const findLineContaining = (needle: string): number => {
+          for (let i = 0; i < doc.lineCount; i++) {
+            if (doc.lineAt(i).text.includes(needle)) return i;
+          }
+          return -1;
+        };
+        const hasLabelWrapper = trimmedAnchor.includes('\\label{');
+        let foundIdx = findLineContaining(
+          hasLabelWrapper ? trimmedAnchor : `\\label{${trimmedAnchor}}`,
+        );
+        if (foundIdx < 0 && !hasLabelWrapper) {
+          foundIdx = findLineContaining(trimmedAnchor);
+        }
+        if (foundIdx >= 0) {
+          targetZeroLine = foundIdx;
+          matchedByAnchor = true;
+        }
+      }
+
+      if (targetZeroLine === null && typeof line === 'number' && Number.isFinite(line) && line > 0) {
+        targetZeroLine = Math.max(0, Math.floor(line) - 1);
+      }
+
+      if (targetZeroLine !== null) {
+        const maxLine = Math.max(0, doc.lineCount - 1);
+        const startLine = Math.min(targetZeroLine, maxLine);
+        const targetOneBased = targetZeroLine + 1;
+        const rangeMatchesAnchor =
+          !matchedByAnchor ||
+          (typeof line === 'number' && Number.isFinite(line) && Math.floor(line) === targetOneBased);
+        const validLineEnd =
+          rangeMatchesAnchor &&
+          typeof lineEnd === 'number' &&
+          Number.isFinite(lineEnd) &&
+          Math.floor(lineEnd) >= targetOneBased
+            ? Math.min(Math.floor(lineEnd) - 1, maxLine)
+            : null;
+        const startPos = new vscode.Position(startLine, 0);
+        const endPos =
+          validLineEnd !== null
+            ? new vscode.Position(validLineEnd, doc.lineAt(validLineEnd).text.length)
+            : startPos;
+        const range = new vscode.Range(startPos, endPos);
+        const editor = await vscode.window.showTextDocument(doc, {
+          viewColumn: targetColumn,
+          selection: range,
+          preserveFocus: false,
+        });
+        editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+        return;
+      }
+
+      await vscode.window.showTextDocument(doc, {
+        viewColumn: targetColumn,
         preserveFocus: false,
       });
       return;
     }
 
     await vscode.commands.executeCommand('vscode.open', uri, {
-      viewColumn: vscode.ViewColumn.Beside,
+      viewColumn: targetColumn,
     });
   }
 
@@ -753,17 +1183,20 @@ class WorkbenchPanelManager implements vscode.Disposable {
     const patterns = [
       'knowledge/claims/*.md',
       '.research/runs/**',
+      '.research/runs.sqlite*',
       'runs/runs.jsonl',
       '.research/cluster_jobs.json',
       '.research/proposals/*.json',
+      '.research/activity.json',
+      '.research/change_history.json',
       'conventions.yaml',
     ];
 
     const triggerRefresh = () => {
       if (this.refreshTimer) clearTimeout(this.refreshTimer);
       this.refreshTimer = setTimeout(() => {
-        if (this.panel) {
-          void this.panel.webview.postMessage({ type: 'host:refresh' });
+        for (const managed of this.getOpenPanels()) {
+          void managed.panel.webview.postMessage({ type: 'host:refresh' });
         }
       }, 250);
     };
@@ -796,10 +1229,11 @@ class WorkbenchPanelManager implements vscode.Disposable {
       this.bridge.dispose();
       this.bridge = null;
     }
-    if (this.panel) {
-      this.panel.dispose();
-      this.panel = null;
+    for (const managed of this.getOpenPanels()) {
+      managed.panel.dispose();
     }
+    this.panels.knowledge = null;
+    this.panels.compute = null;
     for (const d of this.disposables) {
       d.dispose();
     }
@@ -807,10 +1241,200 @@ class WorkbenchPanelManager implements vscode.Disposable {
   }
 }
 
+const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin';
+const PENDING_VIEW_REL_PATH = path.join('.research', '.pending_vscode_view.json');
+const PENDING_VIEW_GLOB = '.research/.pending_vscode_view.json';
+const MAX_CONSUMED_PENDING_TOKENS = 256;
+
+interface PendingVSCodeViewRequest {
+  readonly view: WorkbenchView;
+  readonly workspace: string;
+  readonly createdAt: number;
+  readonly expiresAt: number;
+  readonly token: string;
+  readonly window: WindowPlacement;
+}
+
+function canonicalPathKey(targetPath: string): string {
+  const canonical = resolveCanonicalPath(targetPath);
+  return CASE_INSENSITIVE_FS ? canonical.toLowerCase() : canonical;
+}
+
+function parsePendingVSCodeView(raw: string): PendingVSCodeViewRequest | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return null;
+  }
+  const obj = parsed as Record<string, unknown>;
+  const view = obj.view;
+  if (view !== 'knowledge' && view !== 'compute') {
+    return null;
+  }
+  const workspace = obj.workspace;
+  if (typeof workspace !== 'string' || !workspace.trim()) {
+    return null;
+  }
+  const token = obj.token;
+  if (typeof token !== 'string' || !token.trim()) {
+    return null;
+  }
+  const expiresAt = obj.expires_at;
+  if (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt)) {
+    return null;
+  }
+  const createdAt =
+    typeof obj.created_at === 'number' && Number.isFinite(obj.created_at) ? obj.created_at : 0;
+  let windowPlacement: WindowPlacement = 'main';
+  if (obj.window !== undefined && obj.window !== null) {
+    const parsedWindow = parseWindowPlacement(obj.window);
+    if (!parsedWindow) {
+      return null;
+    }
+    windowPlacement = parsedWindow;
+  }
+
+  return {
+    view,
+    workspace: workspace.trim(),
+    createdAt,
+    expiresAt,
+    token: token.trim(),
+    window: windowPlacement,
+  };
+}
+
+class PendingViewConsumer implements vscode.Disposable {
+  private readonly consumedTokens = new Set<string>();
+  private folderWatchers: vscode.FileSystemWatcher[] = [];
+  private readonly disposables: vscode.Disposable[] = [];
+
+  constructor(private readonly manager: WorkbenchPanelManager) {
+    this.disposables.push(
+      vscode.workspace.onDidChangeWorkspaceFolders(() => {
+        this.setupWatchers();
+        this.scanAllFolders();
+      }),
+      vscode.workspace.onDidGrantWorkspaceTrust(() => {
+        this.scanAllFolders();
+      }),
+      vscode.window.onDidChangeWindowState((state) => {
+        if (state.focused) {
+          this.scanAllFolders();
+        }
+      }),
+    );
+
+    this.setupWatchers();
+    this.scanAllFolders();
+  }
+
+  private clearWatchers(): void {
+    for (const watcher of this.folderWatchers) {
+      watcher.dispose();
+    }
+    this.folderWatchers = [];
+  }
+
+  private setupWatchers(): void {
+    this.clearWatchers();
+    const folders = vscode.workspace.workspaceFolders ?? [];
+    for (const folder of folders) {
+      const folderRoot = folder.uri.fsPath;
+      const watcher = vscode.workspace.createFileSystemWatcher(
+        new vscode.RelativePattern(folder, PENDING_VIEW_GLOB),
+      );
+      watcher.onDidCreate(() => this.consumeForFolder(folderRoot));
+      watcher.onDidChange(() => this.consumeForFolder(folderRoot));
+      this.folderWatchers.push(watcher);
+    }
+  }
+
+  public scanAllFolders(): void {
+    const folders = vscode.workspace.workspaceFolders ?? [];
+    for (const folder of folders) {
+      this.consumeForFolder(folder.uri.fsPath);
+    }
+  }
+
+  private unlinkQuietly(filePath: string): void {
+    try {
+      fs.unlinkSync(filePath);
+    } catch {
+      // Ignore ENOENT or concurrent unlink.
+    }
+  }
+
+  private recordConsumedToken(token: string): void {
+    if (this.consumedTokens.size >= MAX_CONSUMED_PENDING_TOKENS) {
+      const oldest = this.consumedTokens.values().next().value;
+      if (oldest !== undefined) {
+        this.consumedTokens.delete(oldest);
+      }
+    }
+    this.consumedTokens.add(token);
+  }
+
+  private consumeForFolder(folderRoot: string): void {
+    const pendingPath = path.join(folderRoot, PENDING_VIEW_REL_PATH);
+    let raw: string;
+    try {
+      raw = fs.readFileSync(pendingPath, 'utf-8');
+    } catch {
+      return;
+    }
+
+    const request = parsePendingVSCodeView(raw);
+    if (!request) {
+      this.unlinkQuietly(pendingPath);
+      return;
+    }
+
+    if (request.expiresAt < Date.now() / 1000) {
+      this.unlinkQuietly(pendingPath);
+      return;
+    }
+
+    if (canonicalPathKey(request.workspace) !== canonicalPathKey(folderRoot)) {
+      return;
+    }
+
+    if (this.consumedTokens.has(request.token)) {
+      this.unlinkQuietly(pendingPath);
+      return;
+    }
+
+    if (!vscode.workspace.isTrusted) {
+      return;
+    }
+
+    this.recordConsumedToken(request.token);
+    this.unlinkQuietly(pendingPath);
+    void this.manager.open({
+      view: request.view,
+      workspace: folderRoot,
+      window: request.window,
+    });
+  }
+
+  public dispose(): void {
+    this.clearWatchers();
+    for (const d of this.disposables) {
+      d.dispose();
+    }
+    this.disposables.length = 0;
+  }
+}
+
 export function activate(context: vscode.ExtensionContext): void {
   const manager = new WorkbenchPanelManager(context);
   const claimIndex = new ClaimIndexController();
-  context.subscriptions.push(manager, claimIndex);
+  const pendingViewConsumer = new PendingViewConsumer(manager);
+  context.subscriptions.push(manager, claimIndex, pendingViewConsumer);
 
   context.subscriptions.push(
     vscode.commands.registerCommand('lemmata.openKnowledgeMap', (uri?: unknown) => {
@@ -818,13 +1442,37 @@ export function activate(context: vscode.ExtensionContext): void {
       const workspace = explicitUri
         ? vscode.workspace.getWorkspaceFolder(explicitUri)?.uri.fsPath
         : claimIndex.resolvePreferredWorkspace() ?? undefined;
-      void manager.open({ view: 'knowledge', workspace });
+      void manager.open({ view: 'knowledge', workspace, window: 'main' });
     }),
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand('lemmata.openComputeMatrix', () => {
-      void manager.open({ view: 'compute' });
+    vscode.commands.registerCommand('lemmata.openKnowledgeMapNewWindow', (uri?: unknown) => {
+      const explicitUri = uri instanceof vscode.Uri ? uri : undefined;
+      const workspace = explicitUri
+        ? vscode.workspace.getWorkspaceFolder(explicitUri)?.uri.fsPath
+        : claimIndex.resolvePreferredWorkspace() ?? undefined;
+      void manager.open({ view: 'knowledge', workspace, window: 'new_window' });
+    }),
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('lemmata.openComputeMatrix', (uri?: unknown) => {
+      const explicitUri = uri instanceof vscode.Uri ? uri : undefined;
+      const workspace = explicitUri
+        ? vscode.workspace.getWorkspaceFolder(explicitUri)?.uri.fsPath
+        : claimIndex.resolvePreferredComputeWorkspace() ?? undefined;
+      void manager.open({ view: 'compute', workspace, window: 'main' });
+    }),
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('lemmata.openComputeMatrixNewWindow', (uri?: unknown) => {
+      const explicitUri = uri instanceof vscode.Uri ? uri : undefined;
+      const workspace = explicitUri
+        ? vscode.workspace.getWorkspaceFolder(explicitUri)?.uri.fsPath
+        : claimIndex.resolvePreferredComputeWorkspace() ?? undefined;
+      void manager.open({ view: 'compute', workspace, window: 'new_window' });
     }),
   );
 
@@ -896,7 +1544,15 @@ export function activate(context: vscode.ExtensionContext): void {
         const workspace = params.get('workspace') ?? undefined;
         const focusId = params.get('focus') ?? undefined;
         const studyId = params.get('study') ?? undefined;
-        void manager.open({ view, workspace, focusId, studyId, fromUri: true });
+        const windowPlacement = parseWindowPlacement(params.get('window'));
+        void manager.open({
+          view,
+          workspace,
+          focusId,
+          studyId,
+          fromUri: true,
+          window: windowPlacement,
+        });
       },
     }),
   );

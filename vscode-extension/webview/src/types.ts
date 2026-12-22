@@ -1,8 +1,16 @@
 export type WorkbenchTab = 'knowledge' | 'compute';
 export type ThemeMode = 'dark' | 'light';
 export type ZoomTier = 'macro' | 'meso' | 'micro';
+export type DetailMode = 'auto' | ZoomTier;
+export type ClaimKind = 'assumption' | 'analytic' | 'numeric' | 'question';
 export type ClaimPriority = 'core' | 'supporting' | 'exploratory' | 'archived';
 export type PriorityScope = 'all' | 'main';
+export type CardTemplate =
+  | 'statement_only'
+  | 'regime_summary'
+  | 'figure_split'
+  | 'figure_wide'
+  | 'figure_focus';
 
 export interface PriorityCounts {
   core: number;
@@ -38,8 +46,13 @@ export interface OverviewData {
 export interface ArtifactChip {
   kind: string;
   label: string;
+  path?: string | null;
   target: string;
   line_start?: number | null;
+  line_end?: number | null;
+  role?: string | null;
+  human_label?: string | null;
+  anchor?: string | null;
   vscode_uri?: string | null;
   thumbnail_data_uri?: string | null;
   full_url?: string | null;
@@ -49,26 +62,32 @@ export interface FigurePreviewItem {
   path: string;
   name?: string;
   data_uri?: string | null;
+  preview_url?: string | null;
   full_url?: string | null;
+  width?: number | null;
+  height?: number | null;
 }
 
 export interface GraphNode {
   id: string;
   title: string;
-  kind: string;
+  kind: ClaimKind | string;
   status: string;
   priority?: ClaimPriority;
   priority_rationale?: string;
   spine_order?: number | null;
   topic: string;
   cluster?: string | null;
+  summary?: string;
   takeaway: string;
   statement: string;
   regime?: Record<string, unknown>;
+  regime_labels?: Record<string, string>;
   regime_chips: string[];
   artifacts: ArtifactChip[];
   figure_previews?: FigurePreviewItem[];
   plot_thumbnail?: string | null;
+  card_template?: CardTemplate | null;
   tags: string[];
   x: number;
   y: number;
@@ -96,6 +115,30 @@ export interface ProposalChangeRow {
   summary: string;
 }
 
+export interface ProposalOperation {
+  op: string;
+  source?: string;
+  from?: string;
+  target?: string;
+  to?: string;
+  kind?: string;
+  edge_kind?: string;
+  valence?: number;
+  note?: string;
+  node_id?: string;
+  id?: string;
+  claim_id?: string;
+  node_ids?: string[];
+  claim_ids?: string[];
+  ids?: string[];
+  title?: string;
+  fields?: Record<string, unknown>;
+  updates?: Record<string, unknown>;
+  changes?: Record<string, unknown>;
+  patch?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
 export interface ProposalItem {
   proposal_id: string;
   title: string;
@@ -105,7 +148,42 @@ export interface ProposalItem {
   affected_titles?: string[];
   affected_count?: number;
   change_summaries?: ProposalChangeRow[];
+  operations?: ProposalOperation[];
+  concurrency_conflict?: boolean;
   unified_diff: string;
+}
+
+export interface WorkActivityItem {
+  id: string;
+  kind: 'agent' | 'compute';
+  role: 'verify' | 'explore' | 'discuss' | 'curate' | 'sweep' | string;
+  state: 'queued' | 'running' | 'waiting_input' | 'done' | 'failed';
+  claim_ids: string[];
+  title: string;
+  summary?: string;
+  source: 'acpira' | 'loop' | 'slurm' | 'local_run' | string;
+  session_id?: string | null;
+  study_id?: string | null;
+  job_id?: string | null;
+  cluster?: string | null;
+  started_at?: string;
+  updated_at?: string;
+}
+
+export interface ChangeHistoryEntry {
+  change_id: string;
+  seq: number;
+  timestamp: string;
+  actor: string;
+  actor_kind: 'agent' | 'researcher';
+  action: string;
+  summary: string;
+  affected_nodes: string[];
+  affected_titles: string[];
+  node_actions: Record<string, 'added' | 'updated' | 'removed' | 'linked'>;
+  reversible: boolean;
+  reverted: boolean;
+  seen: boolean;
 }
 
 export interface GraphData {
@@ -117,29 +195,10 @@ export interface GraphData {
   depth: number;
   proposals: ProposalItem[];
   counts?: GraphCounts;
-}
-
-export interface FrontierItemData {
-  claim_id: string;
-  title: string;
-  kind: string;
-  status: string;
-  priority: ClaimPriority;
-  queue: 'verify' | 'explore';
-  reason: string;
-  blast_radius: number;
-  dependencies_verified: boolean;
-  suggested_action: string;
-}
-
-export interface ResearchFrontierData {
-  lens_id: string;
-  event_seq: number;
-  verify_queue: FrontierItemData[];
-  explore_queue: FrontierItemData[];
-  parallel_groups: string[][];
-  lens_ready: boolean;
-  blocking_reasons: string[];
+  active_work?: WorkActivityItem[];
+  change_history?: ChangeHistoryEntry[];
+  seen_change_seq?: number;
+  unseen_agent_changes?: number;
 }
 
 export interface ClusterCard {
@@ -298,11 +357,25 @@ export interface HostNavigateEvent {
   refresh?: boolean;
 }
 
+export interface OpenFileOptions {
+  lineEnd?: number | null;
+  anchor?: string | null;
+}
+
 export interface WorkbenchTransport {
   readonly kind: 'vscode' | 'http';
   call<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
-  openFile(relPath: string, line?: number): Promise<void>;
+  openFile(relPath: string, line?: number, opts?: OpenFileOptions): Promise<void>;
+  openView?(view: WorkbenchTab, opts?: { focusId?: string; studyId?: string }): Promise<void>;
+  copyText(text: string): Promise<boolean>;
   resolveImageUrl(relPath?: string | null, preferredUrl?: string | null, dataUri?: string | null): string | null;
+  resolveCardPreviewUrl(
+    relPath?: string | null,
+    previewUrl?: string | null,
+    preferredUrl?: string | null,
+    dataUri?: string | null,
+    naturalWidth?: number | null,
+  ): string | null;
   onThemeChange?(cb: (theme: ThemeMode) => void): () => void;
   onRefresh?(cb: () => void): () => void;
   onNavigate?(cb: (ev: HostNavigateEvent) => void): () => void;

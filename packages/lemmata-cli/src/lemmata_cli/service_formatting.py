@@ -26,7 +26,9 @@ from lemmata_core import (
 THUMBNAIL_MAX_WIDTH = 640
 THUMBNAIL_TARGET_MAX_BYTES = 120 * 1024
 SVG_MAX_INLINE_BYTES = 2 * 1024 * 1024
+CARD_PREVIEW_WIDTH = 920
 IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif"})
+RASTER_PREVIEW_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
 _JOB_ID_RE = re.compile(r"^[0-9]+(?:_[0-9\[\]-]+)?(?:\.[0-9A-Za-z_+-]+)?$")
 _UUID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -532,6 +534,90 @@ def _format_greek_subscript(head: str, sub: str) -> str | None:
     return f"${macro}_{sub_tex}$"
 
 
+_PROSE_KEY_HINT_RE = re.compile(r"[\s(),/]")
+_PROSE_SUBSCRIPT_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_\\$`])([A-Za-z]+(?:_[A-Za-z0-9]+)+)(?![A-Za-z0-9_]|\.[A-Za-z])"
+)
+
+
+def _strip_matched_outer_quotes(text: str) -> str:
+    """Unwrap redundant matched outer single/double quotes without splitting multi-quoted text."""
+    cleaned = text.strip()
+    while len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in {'"', "'"}:
+        q = cleaned[0]
+        inner = cleaned[1:-1]
+        if q in inner:
+            break
+        cleaned = inner.strip()
+    return cleaned
+
+
+def _format_latin_subscript(head: str, sub: str) -> str | None:
+    if len(head) != 1 or not head.isalpha():
+        return None
+    low_sub = sub.lower()
+    if not low_sub or low_sub in _PROSE_NOUN_SUFFIXES or low_sub in _SUBSCRIPT_ENGLISH_STOPWORDS:
+        return None
+    is_digits = sub.isdigit()
+    is_short_index = bool(re.fullmatch(r"[A-Za-z]{1,2}\d*", sub))
+    is_abbrev = low_sub in _PHYSICS_SUBSCRIPT_ABBREVS
+    if not (is_digits or is_short_index or is_abbrev):
+        return None
+    if is_digits:
+        sub_tex = sub if len(sub) == 1 else f"{{{sub}}}"
+    elif len(sub) == 1:
+        sub_tex = sub
+    elif low_sub in {"phi", "varphi"}:
+        sub_tex = f"{{\\{low_sub}}}"
+    elif is_abbrev:
+        sub_tex = f"{{\\text{{{sub}}}}}"
+    else:
+        sub_tex = f"{{{sub}}}"
+    return f"${head}_{sub_tex}$"
+
+
+def _format_inline_physics_token(token: str) -> str | None:
+    parts = token.split("_")
+    if _is_all_caps_greek(parts[0]):
+        return None
+    exact = _EXACT_PHYSICS_SYMBOLS.get(token.lower())
+    if exact is not None:
+        return exact
+    if len(parts) == 2:
+        greek = _format_greek_subscript(parts[0], parts[1])
+        if greek is not None:
+            return greek
+        return _format_latin_subscript(parts[0], parts[1])
+    return None
+
+
+def _format_prose_physics_key(text: str) -> str:
+    """Preserve human prose capitalization and existing math while formatting bare physics subscripts."""
+    math_spans, _ = _scan_math_spans(text)
+    code_spans = _scan_inline_code_spans(text, math_spans)
+    protected = sorted([(s, e) for s, e, _ in math_spans] + code_spans)
+
+    def _replace_token(match: re.Match[str]) -> str:
+        tok = match.group(1)
+        formatted = _format_inline_physics_token(tok)
+        return formatted if formatted is not None else tok
+
+    if not protected:
+        return _PROSE_SUBSCRIPT_TOKEN_RE.sub(_replace_token, text)
+
+    out: list[str] = []
+    cursor = 0
+    for s_start, s_end in protected:
+        if s_start > cursor:
+            out.append(_PROSE_SUBSCRIPT_TOKEN_RE.sub(_replace_token, text[cursor:s_start]))
+        if s_end > cursor:
+            out.append(text[max(cursor, s_start) : s_end])
+            cursor = s_end
+    if cursor < len(text):
+        out.append(_PROSE_SUBSCRIPT_TOKEN_RE.sub(_replace_token, text[cursor:]))
+    return "".join(out)
+
+
 def format_physics_key(
     key: str,
     explicit_labels: dict[str, str] | None = None,
@@ -541,18 +627,20 @@ def format_physics_key(
     raw = key.strip()
     if not raw:
         return ""
-    stripped = raw[4:] if raw.startswith("num.") else raw
+    unquoted = _strip_matched_outer_quotes(raw)
+    if not unquoted:
+        return ""
+    stripped = unquoted[4:] if unquoted.startswith("num.") else unquoted
 
-    if explicit_labels:
-        if raw in explicit_labels and explicit_labels[raw].strip():
-            return explicit_labels[raw].strip()
-        if stripped in explicit_labels and explicit_labels[stripped].strip():
-            return explicit_labels[stripped].strip()
-    if convention_labels:
-        if raw in convention_labels and convention_labels[raw].strip():
-            return convention_labels[raw].strip()
-        if stripped in convention_labels and convention_labels[stripped].strip():
-            return convention_labels[stripped].strip()
+    for label_map in (explicit_labels, convention_labels):
+        if not label_map:
+            continue
+        for candidate in (raw, unquoted, stripped):
+            if candidate in label_map and label_map[candidate].strip():
+                return label_map[candidate].strip()
+
+    if _PROSE_KEY_HINT_RE.search(stripped):
+        return _format_prose_physics_key(stripped)
 
     if "$" in stripped:
         return stripped
@@ -638,7 +726,9 @@ def format_physics_key(
     if base_label is None and "_" in work:
         parts = work.split("_")
         if len(parts) == 2:
-            base_label = _format_greek_subscript(parts[0], parts[1])
+            base_label = _format_greek_subscript(parts[0], parts[1]) or _format_latin_subscript(
+                parts[0], parts[1]
+            )
 
     if base_label is None:
         tokens = [t for t in re.split(r"[_.]+", work) if t]
@@ -792,12 +882,8 @@ def _downscale_image_bytes(
     max_width: int = THUMBNAIL_MAX_WIDTH,
     target_max_bytes: int = THUMBNAIL_TARGET_MAX_BYTES,
 ) -> tuple[bytes, str] | None:
-    """Downscale a raster image to a crisp thumbnail (`< target_max_bytes`) via Pillow or macOS `sips`."""
     try:
         from PIL import Image
-
-        resampling = getattr(Image, "Resampling", Image)
-        lanczos = getattr(resampling, "LANCZOS", 1)
 
         with Image.open(src) as opened:
             img = opened.copy()
@@ -808,9 +894,10 @@ def _downscale_image_bytes(
             if quantize_colors is not None:
                 if work_img.mode not in {"RGB", "RGBA"}:
                     work_img = work_img.convert("RGBA")
-                quant_method = getattr(getattr(Image, "Quantize", None), "FASTOCTREE", None)
-                if work_img.mode == "RGBA" and quant_method is not None:
-                    work_img = work_img.quantize(colors=quantize_colors, method=quant_method)
+                if work_img.mode == "RGBA":
+                    work_img = work_img.quantize(
+                        colors=quantize_colors, method=Image.Quantize.FASTOCTREE
+                    )
                 else:
                     work_img = work_img.convert("RGB").quantize(colors=quantize_colors)
             work_img.save(buf, format="PNG", optimize=True)
@@ -818,7 +905,7 @@ def _downscale_image_bytes(
 
         if img.width > max_width:
             new_h = max(1, round(img.height * (max_width / img.width)))
-            img = img.resize((max_width, new_h), lanczos)
+            img = img.resize((max_width, new_h), Image.Resampling.LANCZOS)
 
         png_bytes = _encode_png(img)
         if len(png_bytes) <= target_max_bytes:
@@ -828,16 +915,14 @@ def _downscale_image_bytes(
         if len(png_quant) <= target_max_bytes:
             return png_quant, "image/png"
 
-        # Slightly narrower crisp quantized PNG before falling back to JPEG
         if img.width > 480:
             small_h = max(1, round(img.height * (480 / img.width)))
-            small_img = img.resize((480, small_h), lanczos)
+            small_img = img.resize((480, small_h), Image.Resampling.LANCZOS)
             png_small = _encode_png(small_img, quantize_colors=128)
             if len(png_small) <= target_max_bytes:
                 return png_small, "image/png"
             img = small_img
 
-        # Final high-contrast white-backed JPEG fallback so thumbnails are never dropped
         rgb = Image.new("RGB", img.size, (255, 255, 255))
         if img.mode in {"RGBA", "LA"}:
             rgb.paste(img, mask=img.split()[-1])
@@ -846,12 +931,9 @@ def _downscale_image_bytes(
         buf = io.BytesIO()
         rgb.save(buf, format="JPEG", quality=82, optimize=True)
         return buf.getvalue(), "image/jpeg"
-    except ImportError:
-        pass
     except Exception:
         pass
 
-    # macOS `sips` fallback when Pillow is not available
     if shutil.which("sips"):
         fd, tmp_out = tempfile.mkstemp(prefix="phys-thumb-", suffix=".png")
         os.close(fd)
@@ -871,8 +953,9 @@ def _downscale_image_bytes(
             with contextlib.suppress(OSError):
                 os.unlink(tmp_out)
 
-    # Last-resort raw read if image is modest rather than silently dropping it
     try:
+        if src.stat().st_size > target_max_bytes:
+            return None
         raw = src.read_bytes()
         mime, _ = mimetypes.guess_type(str(src))
         return raw, mime or "image/png"
@@ -1008,25 +1091,14 @@ def _is_numeric(val: Any) -> bool:
     return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
 
 
-def _first_sentences(text: str, *, max_chars: int = 180) -> str:
-    """Extract a clean 1–2 sentence physics takeaway without splitting LaTeX `$...$`/`$$...$$`."""
-    cleaned = re.sub(r"```.*?```", " ", text, flags=re.DOTALL)
-    cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
-    cleaned = re.sub(r"^[#>*\-\s]+", "", cleaned, flags=re.MULTILINE)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    if not cleaned:
-        return ""
-    if len(cleaned) <= max_chars:
-        return cleaned
-    return truncate_word_boundary(cleaned, max_chars=max_chars)
-
-
 _PROPOSAL_FIELD_LABELS: dict[str, str] = {
     "status": "Status",
     "priority": "Priority",
     "priority_rationale": "Priority rationale",
     "spine_order": "Spine order",
+    "card_template": "Card template",
     "title": "Title",
+    "summary": "Summary",
     "statement": "Statement",
     "kind": "Kind",
     "cluster": "Topic",
@@ -1051,13 +1123,13 @@ _YAML_KV_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.\-]*)\s*:\s*(.*)$")
 
 
 def _humanize_proposal_field(raw_field: str, conv_labels: dict[str, str] | None = None) -> str:
-    cleaned = raw_field.strip()
+    cleaned = _strip_matched_outer_quotes(raw_field)
     if not cleaned:
         return "Detail"
     low = cleaned.lower()
     if low in _PROPOSAL_FIELD_LABELS:
         return _PROPOSAL_FIELD_LABELS[low]
-    if "_" in cleaned:
+    if "_" in cleaned or _PROSE_KEY_HINT_RE.search(cleaned):
         return format_physics_key(cleaned, convention_labels=conv_labels)
     return cleaned.capitalize()
 
@@ -1157,6 +1229,17 @@ def _summarize_proposal_changes(
                         )
                 else:
                     summaries.append({"op": "Update", "target": target, "field": "Claim", "summary": "Refresh claim"})
+            elif op == "delete_node":
+                nid = str(op_spec.get("node_id") or op_spec.get("claim_id") or op_spec.get("id") or "")
+                target = _target_label(nid)
+                summaries.append(
+                    {
+                        "op": "Delete",
+                        "target": target,
+                        "field": "Claim",
+                        "summary": "Remove claim and incident links",
+                    }
+                )
             elif op == "add_edge":
                 src = _target_label(str(op_spec.get("source") or ""))
                 tgt = _target_label(str(op_spec.get("target") or ""))

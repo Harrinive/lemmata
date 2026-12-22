@@ -11,13 +11,16 @@ from typing import Annotated, Any
 from lemmata_core import (
     ANALYTICAL_GROUNDED_VERIFIED_KINDS,
     ArtifactRef,
+    CardTemplate,
     ClaimKind,
     ClaimNode,
     ClaimPriority,
     EdgeKind,
     EpistemicStatus,
     KnowledgeEdge,
+    format_card_template_guidance,
     load_workspace_receipts,
+    parse_card_template,
     resolve_workspace_file,
 )
 from lemmata_kg import (
@@ -39,6 +42,7 @@ from lemmata_cli.mcp_schemas import (
     ArtifactInput,
     BatchClaimInput,
     BatchEdgeInput,
+    CardTemplateLiteral,
     ClaimKindLiteral,
     ClaimPriorityLiteral,
     EpistemicStatusLiteral,
@@ -80,6 +84,7 @@ def _validate_claim_artifacts(
         new_line_start = art.line_start
         new_line_end = art.line_end
         new_hdf5_path = art.hdf5_path
+        new_anchor = art.anchor
 
         if new_file is not None:
             checked = resolve_workspace_file(root, new_file)
@@ -89,6 +94,7 @@ def _validate_claim_artifacts(
                 new_line_start = None
                 new_line_end = None
                 new_hdf5_path = None
+                new_anchor = None
             else:
                 new_file = checked
 
@@ -98,6 +104,7 @@ def _validate_claim_artifacts(
                 "line_start": new_line_start,
                 "line_end": new_line_end,
                 "hdf5_path": new_hdf5_path,
+                "anchor": new_anchor,
             }
         )
         has_grounding = any(
@@ -117,12 +124,18 @@ def _validate_claim_artifacts(
 def _check_verified_claim_gate(
     root: Path,
     *,
-    claim_kind: ClaimKind = ClaimKind.CLAIM,
+    claim_kind: ClaimKind = ClaimKind.NUMERIC,
     receipt_id: str | None,
     run_id: str | None,
     validated_artifacts: list[dict[str, Any]],
 ) -> tuple[bool, str | None]:
-    """Gate `status='verified'` on a passing receipt for claim/evidence or grounded artifacts for analytical kinds."""
+    """Gate `status='verified'` strictly by kind: never for `question`, grounded artifact for `assumption`/`analytic`, passing receipt for `numeric`."""
+    if claim_kind == ClaimKind.QUESTION:
+        return (
+            False,
+            "Open questions (kind='question') cannot be marked verified; record the answer as a linked analytic or numeric claim.",
+        )
+
     receipts = load_workspace_receipts(root)
     passing = [r for r in receipts if r.has_non_vacuous_pass()]
 
@@ -152,21 +165,21 @@ def _check_verified_claim_gate(
                 f"Referenced run_id={art_rid!r} has a failed VerificationReceipt and no passing receipt.",
             )
 
-    if claim_kind in ANALYTICAL_GROUNDED_VERIFIED_KINDS and len(validated_artifacts) >= 1:
-        return True, None
+    if claim_kind in ANALYTICAL_GROUNDED_VERIFIED_KINDS:
+        if len(validated_artifacts) >= 1:
+            return True, None
+        return (
+            False,
+            f"Kind={claim_kind.value!r} requires at least one grounded artifact "
+            "(existing workspace file, citation, or passing VerificationReceipt) for status='verified'.",
+        )
 
     if passing:
         return True, None
-    if claim_kind in ANALYTICAL_GROUNDED_VERIFIED_KINDS:
-        return (
-            False,
-            f"Analytical/definitional kind={claim_kind.value!r} requires at least one grounded artifact "
-            "(existing workspace file, citation, or passing VerificationReceipt) for status='verified'.",
-        )
     return (
         False,
-        "No valid passing VerificationReceipt with real checks found in .research/receipts/; "
-        "run verify_physics with metrics, convergence_values, or source_files first.",
+        "Numerical claims (kind='numeric') require a passing non-vacuous VerificationReceipt "
+        "in .research/receipts/; run verify_physics with metrics, convergence_values, or source_files first.",
     )
 
 
@@ -240,7 +253,8 @@ def _record_or_propose_claim(
     curator_state: CuratorState,
     title: str,
     statement: str,
-    kind: str = "claim",
+    summary: str = "",
+    kind: str = "numeric",
     status: str = "proposed",
     priority: str = "supporting",
     priority_rationale: str = "",
@@ -252,6 +266,8 @@ def _record_or_propose_claim(
     edges: list[InlineEdgeInput | BatchEdgeInput | dict[str, Any]] | None = None,
     tags: list[str] | None = None,
     cluster: str | None = None,
+    card_template: str | CardTemplate | None = None,
+    explicit_card_template: bool = False,
     claim_id: str | None = None,
     receipt_id: str | None = None,
     run_id: str | None = None,
@@ -264,6 +280,7 @@ def _record_or_propose_claim(
         raise ValueError("Claim title must be a non-empty string.")
     clean_title = title.strip()
     parsed_kind, parsed_status, parsed_priority = _parse_claim_enums(kind, status, priority)
+    parsed_card_template = parse_card_template(card_template)
     cid = validate_claim_id(claim_id.strip()) if claim_id and claim_id.strip() else f"C-{uuid.uuid4().hex[:8].upper()}"
     parsed_edges = _parse_edge_specs(cid, edges)
 
@@ -285,6 +302,7 @@ def _record_or_propose_claim(
             effective_status = EpistemicStatus.PROPOSED
             downgrade_reason = reason
 
+    clean_summary = summary.strip()
     clean_stmt = statement.strip()
     clean_rationale = priority_rationale.strip()
 
@@ -310,12 +328,17 @@ def _record_or_propose_claim(
         target_priority = parsed_priority if explicit_priority else existing_node.priority
         target_rationale = clean_rationale if clean_rationale else existing_node.priority_rationale
         target_spine = spine_order if explicit_spine_order else existing_node.spine_order
+        target_card_template = (
+            parsed_card_template if explicit_card_template else existing_node.card_template
+        )
 
         if protected or has_conflict:
             route_reason = conflict_reason if has_conflict else protect_reason
             fields: dict[str, Any] = {}
             if clean_title and clean_title != existing_node.title:
                 fields["title"] = clean_title
+            if clean_summary and clean_summary != existing_node.summary.strip():
+                fields["summary"] = clean_summary
             if clean_stmt and clean_stmt != existing_node.statement.strip():
                 if existing_node.statement.strip() and existing_node.statement.strip() in clean_stmt:
                     fields["statement"] = clean_stmt
@@ -358,6 +381,10 @@ def _record_or_propose_claim(
                     fields["add_tags"] = new_tags
             if cluster is not None and existing_node.cluster is None:
                 fields["cluster"] = cluster
+            if explicit_card_template and target_card_template != existing_node.card_template:
+                fields["card_template"] = (
+                    target_card_template.value if target_card_template is not None else None
+                )
 
             ops: list[dict[str, Any]] = []
             if fields:
@@ -425,6 +452,7 @@ def _record_or_propose_claim(
             update={
                 "kind": parsed_kind,
                 "title": clean_title or existing_node.title,
+                "summary": clean_summary or existing_node.summary,
                 "statement": clean_stmt or existing_node.statement,
                 "status": target_status,
                 "priority": target_priority,
@@ -434,9 +462,15 @@ def _record_or_propose_claim(
                 "artifacts": merged_arts,
                 "tags": merged_tags,
                 "cluster": cluster if cluster is not None else existing_node.cluster,
+                "card_template": target_card_template,
             }
         )
-        eng.upsert_node(updated_node, actor="lemmata")
+        eng.upsert_node(
+            updated_node,
+            actor="lemmata",
+            preserve_visual_layout=True,
+            clear_card_template=explicit_card_template and target_card_template is None,
+        )
         created_edges_out: list[dict[str, Any]] = []
         if write_inline_edges:
             for edge in parsed_edges:
@@ -445,10 +479,17 @@ def _record_or_propose_claim(
         res_upd: dict[str, Any] = {
             "action": "updated",
             "id": cid,
+            "kind": updated_node.kind.value,
             "title": updated_node.title,
+            "summary": updated_node.summary,
             "status": updated_node.status.value,
             "priority": updated_node.priority.value,
             "spine_order": updated_node.spine_order,
+            "card_template": (
+                updated_node.card_template.value
+                if updated_node.card_template is not None
+                else None
+            ),
             "file": f"knowledge/claims/{cid}.md",
             "edges": created_edges_out,
             "stripped_artifacts": stripped_artifacts,
@@ -464,6 +505,7 @@ def _record_or_propose_claim(
         id=cid,
         kind=parsed_kind,
         title=clean_title,
+        summary=clean_summary,
         statement=clean_stmt,
         status=effective_status,
         priority=parsed_priority,
@@ -473,6 +515,7 @@ def _record_or_propose_claim(
         artifacts=art_objs,
         tags=list(tags or []),
         cluster=cluster,
+        card_template=parsed_card_template,
     )
     eng.upsert_node(node, actor="lemmata")
     created_edges_new: list[dict[str, Any]] = []
@@ -484,10 +527,13 @@ def _record_or_propose_claim(
     res_new: dict[str, Any] = {
         "action": "created",
         "id": cid,
+        "kind": node.kind.value,
         "title": node.title,
+        "summary": node.summary,
         "status": node.status.value,
         "priority": node.priority.value,
         "spine_order": node.spine_order,
+        "card_template": node.card_template.value if node.card_template is not None else None,
         "file": f"knowledge/claims/{cid}.md",
         "edges": created_edges_new,
         "stripped_artifacts": stripped_artifacts,
@@ -506,20 +552,25 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
     def record_claim(
         title: Annotated[str, Field(min_length=1, description="Concise non-empty physics title for the claim.")],
         statement: Annotated[str, Field(description="Atomic physical statement using clean LaTeX ($...$).")],
+        summary: Annotated[
+            str,
+            Field(
+                description="1-2 short complete sentences stating the actual claim/result (target <= 180 chars), rendered verbatim in Micro view."
+            ),
+        ] = "",
         kind: Annotated[
             ClaimKindLiteral,
             Field(
-                description="Node kind: question|claim|lemma|derivation|evidence|assumption|regime|negative_result|source|figure."
+                description="Node kind: assumption|analytic|numeric|question (default 'numeric')."
             ),
-        ] = "claim",
+        ] = "numeric",
         status: Annotated[
             EpistemicStatusLiteral,
             Field(
                 description=(
                     "Epistemic status: proposed|verified|stale|refuted|superseded|quarantined "
                     "(default 'proposed'; 'verified' requires a passing non-vacuous VerificationReceipt "
-                    "for claim/evidence, or at least one grounded artifact for "
-                    "assumption/lemma/derivation/negative_result/regime)."
+                    "for numeric, or at least one grounded artifact for assumption/analytic; question can never be verified)."
                 )
             ),
         ] = "proposed",
@@ -544,7 +595,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
         artifacts: Annotated[
             list[ArtifactInput] | None,
             Field(
-                description="Grounding pointers (file, line_start, line_end, hdf5_path, run_id, logic_hash, zotero_key, arxiv_id, sha256, role)."
+                description="Grounding pointers (file, line_start, line_end, hdf5_path, run_id, logic_hash, zotero_key, arxiv_id, sha256, role, label, anchor)."
             ),
         ] = None,
         edges: Annotated[
@@ -559,6 +610,10 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
         ] = None,
         tags: Annotated[list[str] | None, Field(description="Topic/method tags.")] = None,
         cluster: Annotated[str | None, Field(description="Semantic topic cluster label.")] = None,
+        card_template: Annotated[
+            CardTemplateLiteral | None,
+            Field(description=format_card_template_guidance()),
+        ] = None,
         claim_id: Annotated[
             str | None,
             Field(description="Optional stable filename-safe claim ID ([A-Za-z0-9][A-Za-z0-9._-]*)."),
@@ -581,18 +636,17 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
         ] = None,
         workspace: Annotated[str | None, Field(description="Optional workspace root path.")] = None,
     ) -> dict[str, Any]:
-        """Create a grounded claim under `knowledge/claims/` (default `proposed`, `supporting`).
+        """Create a grounded claim under `knowledge/claims/` (default `numeric`, `proposed`, `supporting`).
 
-        Epistemic `verified` contract: `claim` and `evidence` strictly require a passing non-vacuous
-        `VerificationReceipt` in `.research/receipts/`; analytical/definitional kinds
-        (`assumption`, `lemma`, `derivation`, `negative_result`, `regime`) may be recorded as
-        `verified` when grounded in at least one valid workspace artifact (still keep `proposed`
-        when a proof has open caveats or awaits human review).
+        Epistemic `verified` contract: `numeric` strictly requires a passing non-vacuous
+        `VerificationReceipt` in `.research/receipts/`; `assumption` and `analytic` may be recorded
+        as `verified` when grounded in at least one valid workspace artifact (keep `proposed` when
+        a proof has open caveats or awaits human review); `question` can never be `verified`.
 
         Validates every artifact file against disk, downgrades unauthorized `status="verified"` to
-        `status="proposed"`, records big-picture `priority`/`priority_rationale`/`spine_order`,
-        and automatically routes updates to existing protected/human-edited claims through a
-        reviewable Knowledge PR instead of overwriting.
+        `status="proposed"`, records `summary`, `priority`/`priority_rationale`/`spine_order`, and
+        optional closed-set `card_template`, and automatically routes updates to existing
+        protected/human-edited claims through a reviewable Knowledge PR instead of overwriting.
         """
         try:
             root = _resolve_workspace(workspace, default_root)
@@ -610,6 +664,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                 eng=eng,
                 curator_state=curator_state,
                 title=title,
+                summary=summary,
                 statement=statement,
                 kind=kind,
                 status=status,
@@ -623,6 +678,8 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                 edges=list(edges) if edges is not None else None,
                 tags=tags,
                 cluster=cluster,
+                card_template=card_template,
+                explicit_card_template=card_template is not None,
                 claim_id=claim_id,
                 receipt_id=receipt_id,
                 run_id=run_id,
@@ -637,13 +694,15 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                 exc,
                 tool="record_claim",
                 hint=(
-                    "Pass title, statement, optional kind (question|claim|lemma|derivation|evidence|"
-                    "assumption|regime|negative_result|source|figure), status (proposed|verified|"
-                    "stale|refuted|superseded|quarantined; 'verified' requires a passing receipt), "
+                    "Pass title, statement, optional summary (1-2 short complete sentences), "
+                    "kind (assumption|analytic|numeric|question), status (proposed|verified|"
+                    "stale|refuted|superseded|quarantined; 'verified' requires a passing receipt for numeric "
+                    "or grounded artifact for assumption/analytic, never for question), "
                     "priority (core|supporting|exploratory|archived), priority_rationale, spine_order, "
+                    "card_template (statement_only|regime_summary|figure_split|figure_wide|figure_focus), "
                     "artifacts ([{'file', 'line_start', 'line_end', 'hdf5_path', 'run_id', 'logic_hash', "
-                    "'zotero_key', 'arxiv_id', 'sha256', 'role'}]), edges ([{'target', 'kind', 'valence', "
-                    "'note'}]), and optional claim_id/receipt_id/run_id."
+                    "'zotero_key', 'arxiv_id', 'sha256', 'role', 'label', 'anchor'}]), "
+                    "edges ([{'target', 'kind', 'valence', 'note'}]), and optional claim_id/receipt_id/run_id."
                 ),
             )
 
@@ -653,8 +712,9 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
             list[BatchClaimInput],
             Field(
                 description=(
-                    "List of prioritized claim entries (id, title, statement, kind, status, priority, "
-                    "priority_rationale, spine_order, regime, artifacts, edges, tags, cluster, receipt_id, run_id)."
+                    "List of prioritized claim entries (id, title, summary, statement, kind, status, priority, "
+                    "priority_rationale, spine_order, regime, artifacts, edges, tags, cluster, "
+                    "card_template, receipt_id, run_id)."
                 )
             ),
         ],
@@ -674,13 +734,13 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
         """Batch-record prioritized grounded claims and typed edges while protecting existing/human-edited claims.
 
         Validates every artifact file against disk, enforces calibrated `verified` gating (strict
-        passing `VerificationReceipt` for `claim`/`evidence`; grounded workspace artifacts for
-        `assumption`/`lemma`/`derivation`/`negative_result`/`regime`), routes updates to protected
+        passing `VerificationReceipt` for `numeric`; grounded workspace artifacts for
+        `assumption`/`analytic`; never for `question`), routes updates to protected
         claims (`verified`, `user_locked`, or human-edited) through reviewable Knowledge PRs
-        instead of overwriting, upserts new/unprotected claims with `priority`/`priority_rationale`/
-        `spine_order`, wires validated edges across the batch, and reports immediate edge-semantics
-        warnings (`reversed_supersedes`, `question_as_prerequisite`, `caveat_as_supports`,
-        `antiparallel_edge_pair`).
+        instead of overwriting, upserts new/unprotected claims with `summary`/`priority`/
+        `priority_rationale`/`spine_order`, wires validated edges across the batch, and reports
+        immediate edge-semantics warnings (`reversed_supersedes`, `question_as_prerequisite`,
+        `caveat_as_supports`, `antiparallel_edge_pair`).
         """
         try:
             if not isinstance(claims, list):
@@ -757,8 +817,9 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                     eng=eng,
                     curator_state=curator_state,
                     title=str(raw_claim.get("title") or ""),
+                    summary=str(raw_claim.get("summary") or ""),
                     statement=str(raw_claim.get("statement") or ""),
-                    kind=str(raw_claim.get("kind") or "claim"),
+                    kind=str(raw_claim.get("kind") or "numeric"),
                     status=str(raw_claim.get("status") or "proposed"),
                     priority=str(raw_claim.get("priority") or "supporting"),
                     priority_rationale=str(raw_claim.get("priority_rationale") or ""),
@@ -774,6 +835,8 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                     edges=inline_raw_edges,
                     tags=raw_claim.get("tags"),
                     cluster=raw_claim.get("cluster"),
+                    card_template=raw_claim.get("card_template"),
+                    explicit_card_template="card_template" in raw_claim,
                     claim_id=cid_str,
                     receipt_id=raw_claim.get("receipt_id"),
                     run_id=raw_claim.get("run_id"),
@@ -887,7 +950,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                     )
                 for diag in cav_supp:
                     warnings.append(
-                        f"caveat_as_supports ({diag}): negative_result and question nodes should use "
+                        f"caveat_as_supports ({diag}): question nodes should use "
                         "refutes, assumes, or cites instead of supports."
                     )
                 for diag in antiparallel_pairs:
@@ -925,9 +988,10 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                 exc,
                 tool="record_claims_batch",
                 hint=(
-                    "Pass claims (list of dicts with title, statement, optional id/claim_id, kind, "
-                    "status, priority, priority_rationale, spine_order, artifacts, tags, cluster, edges) "
-                    "and optional top-level edges ([{'source': 'C1', 'target': 'C2', 'kind': 'depends_on'}])."
+                    "Pass claims (list of dicts with title, statement, optional summary, id/claim_id, kind, "
+                    "status, priority, priority_rationale, spine_order, card_template, artifacts, "
+                    "tags, cluster, edges) and optional top-level edges "
+                    "([{'source': 'C1', 'target': 'C2', 'kind': 'depends_on'}])."
                 ),
             )
 
@@ -1084,11 +1148,13 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                 description=(
                     "List of graph refactor operations (each requires `op`). "
                     "`update_node`: {'op': 'update_node', 'node_id': 'C-01', 'fields': {...}} with allowed fields "
-                    "[title, statement, append_statement, status (proposed|verified|stale|refuted|superseded|quarantined), "
+                    "[title, summary, statement, append_statement, status (proposed|verified|stale|refuted|superseded|quarantined), "
                     "priority (core|supporting|exploratory|archived), priority_rationale, spine_order, "
-                    "kind (question|claim|lemma|derivation|evidence|assumption|regime|negative_result|source|figure), "
+                    "kind (assumption|analytic|numeric|question), "
                     "regime, add_regime, merge_regime, artifacts, add_artifacts, tags, add_tags, cluster, color, "
+                    "card_template (statement_only|regime_summary|figure_split|figure_wide|figure_focus), "
                     "user_locked, conventions_sha256]; "
+                    "`delete_node`: {'op': 'delete_node', 'node_id': 'C-01'}; "
                     "`add_edge`/`remove_edge`: {'op': 'add_edge', 'source': 'C-01', 'target': 'A-01', 'kind': "
                     "supports|refutes|depends_on|assumes|derived_from|supersedes|valid_in|visualizes|cites, "
                     "'valence': 1.0, 'note': '...'} (staleness flows target->source for depends_on/assumes/"
@@ -1113,13 +1179,15 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
         """Generate a reviewable Knowledge PR unified diff without mutating canonical claim files.
 
         Supported `operations` entries (each requires `"op"`):
-        - `update_node`: `node_id` + `fields` from `{title, statement, append_statement, status, priority, priority_rationale, spine_order, kind, regime, add_regime, merge_regime, artifacts, add_artifacts, tags, add_tags, cluster, color, user_locked, conventions_sha256}`. Prefer `append_statement`, `add_artifacts`, `add_tags`, and `add_regime` to preserve existing human notes.
+        - `update_node`: `node_id` + `fields` from `{title, summary, statement, append_statement, status, priority, priority_rationale, spine_order, kind, regime, add_regime, merge_regime, artifacts, add_artifacts, tags, add_tags, cluster, color, card_template, user_locked, conventions_sha256}`. Prefer `append_statement`, `add_artifacts`, `add_tags`, and `add_regime` to preserve existing human notes.
+          Valid kinds: `assumption`, `analytic`, `numeric`, `question`.
           Valid statuses: `proposed`, `verified`, `stale`, `refuted`, `superseded`, `quarantined`.
           Valid priorities: `core`, `supporting`, `exploratory`, `archived`.
+        - `delete_node`: `node_id` (removes claim file and cleans up all incident edges).
         - `add_edge` / `remove_edge`: `source`, `target`, `kind` (`supports|refutes|depends_on|assumes|derived_from|supersedes|valid_in|visualizes|cites`), optional `valence`, `note`.
           Edge staleness directionality: `source --depends_on/assumes/derived_from/valid_in--> target` propagates staleness `target -> source`; `source --supports--> target` propagates `source -> target`; `figure --visualizes--> claim` propagates `claim -> figure`; `new_claim --supersedes--> old_claim`.
-        - `merge`: `source_ids`, `target_id`, optional `title`, `statement`, `kind`, `priority`, `cluster`.
-        - `split`: `source_id`, `new_nodes` (`[{"id": "...", "title": "...", "statement": "..."}]`).
+        - `merge`: `source_ids`, `target_id`, optional `title`, `summary`, `statement`, `kind`, `priority`, `cluster`.
+        - `split`: `source_id`, `new_nodes` (`[{"id": "...", "title": "...", "summary": "...", "statement": "..."}]`).
         - `supersede`: `old_id`, `new_id`, optional `new_node`, `note`.
         - `recluster`: `node_ids`, `cluster`, optional `color`.
         """

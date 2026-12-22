@@ -23,6 +23,7 @@ from lemmata_cli.mcp_schemas import (
     ArtifactRoleLiteral,
     BatchClaimInput,
     BatchEdgeInput,
+    CardTemplateLiteral,
     ClaimKindLiteral,
     ClaimPriorityLiteral,
     EdgeKindLiteral,
@@ -234,10 +235,14 @@ def build_workbench_mcp_server(
         instructions=(
             "High-level computational and theoretical physics workbench. "
             "Use these tools silently under the hood and present pure physics prose, equations, and figures to the researcher. "
-            "Knowledge Graph contract: node kinds are question|claim|lemma|derivation|evidence|assumption|regime|negative_result|source|figure; "
-            "statuses are proposed|verified|stale|refuted|superseded|quarantined (verified requires a passing VerificationReceipt for claim/evidence, "
-            "or at least one grounded workspace artifact for assumption/lemma/derivation/negative_result/regime); "
+            "Knowledge Graph contract: node kinds are assumption|analytic|numeric|question (default numeric); "
+            "each claim carries a 1-2 sentence summary rendered verbatim in Micro view and grounded ArtifactRef pointers "
+            "(file, line_start, line_end, role, label, anchor); "
+            "statuses are proposed|verified|stale|refuted|superseded|quarantined (verified strictly requires a passing "
+            "non-vacuous VerificationReceipt for numeric, or at least one grounded workspace artifact for assumption/analytic; "
+            "question can never be verified); "
             "priorities are core|supporting|exploratory|archived (orthogonal to status); "
+            "card templates (optional) are statement_only|regime_summary|figure_split|figure_wide|figure_focus; "
             "edge kinds are supports|refutes|depends_on|assumes|derived_from|supersedes|valid_in|visualizes|cites; "
             "staleness flows target->source for depends_on/assumes/derived_from/valid_in, source->target for supports, "
             "figure --visualizes--> claim (staleness claim->figure); new_claim --supersedes--> old_claim."
@@ -262,6 +267,7 @@ __all__ = [
     "ArtifactRoleLiteral",
     "BatchClaimInput",
     "BatchEdgeInput",
+    "CardTemplateLiteral",
     "ClaimKindLiteral",
     "ClaimPriorityLiteral",
     "EdgeKindLiteral",

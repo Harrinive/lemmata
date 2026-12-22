@@ -1,4 +1,13 @@
-import type { ClaimPriority, H5FileEntry, ProposalChangeRow, StudyDetail, StudySummary } from './types';
+import type {
+  ArtifactChip,
+  ClaimKind,
+  ClaimPriority,
+  H5FileEntry,
+  ProposalChangeRow,
+  StudyDetail,
+  StudySummary,
+  WorkbenchTransport,
+} from './types';
 import { stripLatexToAccessibleText } from './components/MathText';
 
 const UNIT_SUFFIXES: ReadonlyArray<readonly [string, string]> = [
@@ -240,14 +249,12 @@ export function humanizePhysicsKey(
   const key = (rawKey ?? '').trim();
   if (!key) return '';
 
-  // 1. Explicit label override (supports both raw `num.N_cut` and stripped `N_cut`)
   if (explicitLabels) {
     if (explicitLabels[key]) return explicitLabels[key];
     const withoutNum = key.startsWith('num.') ? key.slice(4) : key;
     if (explicitLabels[withoutNum]) return explicitLabels[withoutNum];
   }
 
-  // If already rendered math or cleanly spaced human label without underscores, preserve
   if (key.includes('$') && !key.startsWith('num.')) {
     return key;
   }
@@ -537,7 +544,6 @@ export function formatFixedNumber(val: unknown, decimals: number): string {
   if (decimals < 0) {
     return val === 0 ? '0.00e+0' : withUnicodeMinus(val.toExponential(2));
   }
-  // Avoid `-0.00` and format negative values with real typographic Unicode minus `−`
   const fixed = val.toFixed(decimals);
   if (/^-(?:0\.0+|0)$/.test(fixed)) return fixed.slice(1);
   return withUnicodeMinus(fixed);
@@ -549,13 +555,23 @@ export function isZeroElapsed(elapsed?: string | null): boolean {
   return /^0+(?:[-:]0+)*$/.test(clean);
 }
 
-export function humanizeClaimKind(kind: string): string {
-  const clean = (kind ?? '').replace(/_/g, ' ').trim();
-  if (!clean) return 'Claim';
-  return clean
-    .split(/\s+/)
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
-    .join(' ');
+const CLAIM_KIND_LABELS: Record<ClaimKind, string> = {
+  assumption: 'Assumption',
+  analytic: 'Analytic',
+  numeric: 'Numeric',
+  question: 'Question',
+};
+
+export function normalizeClaimKind(raw?: string | null): ClaimKind {
+  const clean = (raw ?? '').trim().toLowerCase();
+  if (clean === 'assumption' || clean === 'analytic' || clean === 'numeric' || clean === 'question') {
+    return clean;
+  }
+  return 'numeric';
+}
+
+export function formatClaimKindLabel(kind?: string | null): string {
+  return CLAIM_KIND_LABELS[normalizeClaimKind(kind)];
 }
 
 export function normalizeClaimPriority(raw?: string | null): ClaimPriority {
@@ -576,16 +592,194 @@ export function formatClaimPriorityLabel(
       ? `#${spineOrder} Core`
       : 'Core';
   }
-  if (norm === 'exploratory') return 'Exploratory';
+  if (norm === 'exploratory') return 'Side Branch';
   if (norm === 'archived') return 'Archived';
   return 'Supporting';
 }
 
-export function formatInspectorPriorityLabel(
-  priority?: string | null,
-  spineOrder?: number | null,
+const CLAIM_STORAGE_PATH_RE = /^knowledge\/claims\/[^/]+\.md$/i;
+const CODE_ARTIFACT_EXTS = new Set([
+  '.py',
+  '.ipynb',
+  '.jl',
+  '.ts',
+  '.tsx',
+  '.js',
+  '.c',
+  '.cpp',
+  '.rs',
+  '.sh',
+  '.m',
+  '.f90',
+  '.sbatch',
+]);
+
+export function isClaimStorageArtifact(art: ArtifactChip): boolean {
+  const raw = (art.path || art.target || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+  return CLAIM_STORAGE_PATH_RE.test(raw);
+}
+
+export function resolveArtifactOpenTarget(art: ArtifactChip): string {
+  const raw = art.kind === 'hdf5' ? (art.target || art.path) : (art.path || art.target);
+  return (raw || '').trim();
+}
+
+export function isCodeArtifact(art: ArtifactChip): boolean {
+  if (isClaimStorageArtifact(art)) return false;
+  if (art.kind !== 'file') return false;
+  const roleLow = (art.role ?? '').trim().toLowerCase();
+  if (roleLow === 'script') return true;
+  const raw = (art.path || art.target || '').trim();
+  const base = basenameOf(raw).toLowerCase();
+  const dotIdx = base.lastIndexOf('.');
+  if (dotIdx <= 0) return false;
+  return CODE_ARTIFACT_EXTS.has(base.slice(dotIdx));
+}
+
+export function formatSourceRoleLabel(
+  role?: string | null,
+  filePath?: string | null,
+  artifactKind?: string | null,
 ): string {
-  return formatClaimPriorityLabel(priority, spineOrder);
+  const kindLow = (artifactKind ?? '').trim().toLowerCase();
+  if (kindLow === 'hdf5') return 'HDF5';
+  if (kindLow === 'paper') return 'Paper';
+  if (kindLow === 'run') return 'Run';
+
+  const roleLow = (role ?? '').trim().toLowerCase();
+  const cleanPath = (filePath ?? '').split('#', 1)[0]?.trim().toLowerCase() ?? '';
+  if (roleLow === 'derivation') return 'Derivation';
+  if (roleLow === 'canonical') {
+    if (cleanPath.endsWith('.tex')) return 'Manuscript';
+    if (cleanPath.endsWith('.md')) return 'Note';
+    return 'Source';
+  }
+  if (roleLow === 'script') return 'Code';
+  if (roleLow === 'data') return 'Data';
+  if (roleLow === 'audit_log') return 'Audit';
+  if (roleLow === 'draft_history') return 'History';
+  if (roleLow === 'dropped_note') return 'Archive';
+  if (roleLow === 'figure' || kindLow === 'plot') return 'Figure';
+  if (roleLow === 'note') return 'Note';
+  return 'Source';
+}
+
+export function formatSourcePathLine(art: ArtifactChip): string {
+  const rawTarget = resolveArtifactOpenTarget(art);
+  if (art.kind === 'hdf5') {
+    const hashIdx = rawTarget.indexOf('#');
+    const filePart = hashIdx >= 0 ? rawTarget.slice(0, hashIdx) : rawTarget;
+    const dset = hashIdx >= 0 ? rawTarget.slice(hashIdx + 1) : '';
+    const base = basenameOf(filePart);
+    return dset ? `${base}#${dset}` : base;
+  }
+  if (art.kind === 'paper') {
+    return sanitizeDisplayText(art.label || art.target);
+  }
+  if (art.kind === 'run') {
+    return 'Linked simulation run';
+  }
+  const base = basenameOf(rawTarget) || sanitizeDisplayText(art.label);
+  const start = typeof art.line_start === 'number' && art.line_start > 0 ? Math.floor(art.line_start) : null;
+  const end = typeof art.line_end === 'number' && art.line_end > 0 ? Math.floor(art.line_end) : null;
+  if (start !== null) {
+    return end !== null && end > start ? `${base}:${start}–${end}` : `${base}:${start}`;
+  }
+  return base;
+}
+
+export function formatSourceLocation(art: ArtifactChip): string {
+  const human = (art.human_label ?? '').trim();
+  if (human) return sanitizeDisplayText(human);
+  return formatSourcePathLine(art);
+}
+
+export function formatSourceTooltip(art: ArtifactChip): string {
+  const rawPath = resolveArtifactOpenTarget(art) || sanitizeDisplayText(art.label || '');
+  const start = typeof art.line_start === 'number' && art.line_start > 0 ? Math.floor(art.line_start) : null;
+  const end = typeof art.line_end === 'number' && art.line_end > 0 ? Math.floor(art.line_end) : null;
+  let loc = rawPath;
+  if (start !== null) {
+    loc += end !== null && end > start ? `:${start}–${end}` : `:${start}`;
+  }
+  const anchor = (art.anchor ?? '').trim();
+  return anchor ? `${loc} (${anchor})` : loc;
+}
+
+export function sourceArtifactPriorityRank(art: ArtifactChip): number {
+  if (isClaimStorageArtifact(art)) return 999;
+  const kindLow = (art.kind ?? '').trim().toLowerCase();
+  const roleLow = (art.role ?? '').trim().toLowerCase();
+  if (kindLow === 'file') {
+    if (roleLow === 'derivation') return 0;
+    if (roleLow === 'canonical') return 1;
+    if (roleLow === 'script') return 2;
+    if (roleLow === 'audit_log') return 4;
+    if (roleLow === 'draft_history' || roleLow === 'dropped_note') return 5;
+    return 3;
+  }
+  if (kindLow === 'hdf5') return 6;
+  if (kindLow === 'plot') return 7;
+  if (kindLow === 'paper') return 8;
+  return 9;
+}
+
+export function selectSourceArtifacts(
+  artifacts: readonly ArtifactChip[],
+  maxCount?: number,
+): ArtifactChip[] {
+  if (typeof maxCount === 'number' && maxCount <= 0) return [];
+  const ranked = artifacts
+    .map((art, index) => ({ art, index, rank: sourceArtifactPriorityRank(art) }))
+    .filter(({ art }) => {
+      if (art.kind === 'plot') return false;
+      if (isClaimStorageArtifact(art)) return false;
+      return Boolean(resolveArtifactOpenTarget(art) || (art.label ?? '').trim());
+    })
+    .sort((a, b) => a.rank - b.rank || a.index - b.index);
+
+  const seen = new Set<string>();
+  const out: ArtifactChip[] = [];
+  for (const { art } of ranked) {
+    const target = resolveArtifactOpenTarget(art);
+    const key = `${art.kind}:${target}:${art.line_start ?? ''}:${art.line_end ?? ''}:${art.anchor ?? ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(art);
+    if (typeof maxCount === 'number' && out.length >= maxCount) break;
+  }
+  return out;
+}
+
+export function selectPrimarySourceArtifact(
+  artifacts: readonly ArtifactChip[],
+): ArtifactChip | null {
+  let best: ArtifactChip | null = null;
+  let bestRank = Infinity;
+  for (const art of artifacts) {
+    if (isClaimStorageArtifact(art)) continue;
+    const kindLow = (art.kind ?? '').trim().toLowerCase();
+    if (kindLow !== 'file' && kindLow !== 'hdf5' && kindLow !== 'plot') continue;
+    if (!resolveArtifactOpenTarget(art)) continue;
+    const rank = sourceArtifactPriorityRank(art);
+    if (rank < bestRank) {
+      best = art;
+      bestRank = rank;
+    }
+  }
+  return best;
+}
+
+export async function openSourceArtifact(
+  transport: WorkbenchTransport,
+  art: ArtifactChip,
+): Promise<void> {
+  const target = resolveArtifactOpenTarget(art);
+  if (!target) return;
+  await transport.openFile(target, art.line_start ?? undefined, {
+    lineEnd: art.line_end,
+    anchor: art.anchor,
+  });
 }
 
 export function formatStatusLabel(status?: string | null): string {
@@ -856,7 +1050,6 @@ export function truncateMathAwareTitle(text: string, maxVisualChars = 84): strin
     visualUsed = nextUsed;
   }
 
-  // Drop dangling trailing openers, operators, or connector words so text never breaks after `=` or `(`
   const DANGLING_RE = /^(?:[=(\[{\-–—/:;,+×∈≤≥<>]|at|in|on|of|for|to|by|via|with|near|from|and|or|the|a|an|where|which|that|when|while|whose)$/i;
   while (kept.length > 1) {
     const last = kept[kept.length - 1].text;
@@ -1040,7 +1233,6 @@ export function truncateWordBoundary(text: string, maxChars: number): string {
 export function cleanStudyTitle(study: Pick<StudySummary, 'title' | 'scientific_intent'>): string {
   const rawTitle = (study.title ?? '').trim().replace(/\.{3}$/, '\u2026');
   const intent = (study.scientific_intent ?? '').trim();
-  // Detect pre-merge raw 72-char mid-word slice of scientific_intent without ellipsis
   if (
     intent &&
     rawTitle.length >= 68 &&
@@ -1053,7 +1245,6 @@ export function cleanStudyTitle(study: Pick<StudySummary, 'title' | 'scientific_
   if (!rawTitle && intent) {
     return truncateWordBoundary(intent, 76);
   }
-  // Never expose raw snake_case titles when a single identifier is used
   if (/^[a-z0-9]+(?:_[a-z0-9]+)+$/i.test(rawTitle) && !rawTitle.includes('$')) {
     return rawTitle
       .split('_')
@@ -1087,14 +1278,12 @@ export function formatStudyHeadline(study: StudySummary): { label: string; value
     return { label, valueText: '' };
   }
 
-  // Strip raw leading `obs_key = ` or `obs_key: ` if backend returned unhumanized headline_range
   let valueText = range;
   if (rawKey && valueText.startsWith(rawKey)) {
     valueText = valueText.slice(rawKey.length).replace(/^\s*[:=]\s*/, '').trim();
   } else if (explicit && valueText.startsWith(explicit)) {
     valueText = valueText.slice(explicit.length).replace(/^\s*[:=]\s*/, '').trim();
   } else if (!label) {
-    // Parse `raw_key: value` or `raw_key = value`
     const match = /^([A-Za-z0-9_.]+)\s*[:=]\s*(.+)$/.exec(valueText);
     if (match) {
       return {
@@ -1200,25 +1389,44 @@ export function formatEdgeKind(kind: string): string {
   return (kind ?? '').replace(/_/g, ' ').trim() || 'relates to';
 }
 
+/**
+ * Format an edge label aligned with its visual arrow direction (`flowSource -> flowTarget`),
+ * so reading `A --[label]--> B` left to right is always grammatically true.
+ */
+export function formatFlowEdgeKind(kind: string, reversed: boolean): string {
+  if (!reversed) return formatEdgeKind(kind);
+  switch (kind) {
+    case 'depends_on':
+      return 'required by';
+    case 'assumes':
+      return 'assumed by';
+    case 'derived_from':
+      return 'yields';
+    case 'valid_in':
+      return 'regime for';
+    case 'cites':
+      return 'cited by';
+    case 'supersedes':
+      return 'superseded by';
+    default:
+      return formatEdgeKind(kind);
+  }
+}
+
 export function basenameOf(filePath: string): string {
   const clean = (filePath ?? '').split('#', 1)[0] ?? '';
   return clean.split(/[\\/]/).pop() ?? clean;
 }
 
-// --- WCAG 2.1 Heatmap Color Ramp & Guaranteed >= 5.5:1 Contrast Ink ---
-
 type Rgb = [number, number, number];
 
-// Scientific deep-navy -> slate-teal -> soft-sage -> warm-amber ramp
-// Carefully tuned so EVERY point t in [0, 1] achieves >= 5.5:1 WCAG contrast
-// against either #ffffff or #06090f.
 const RAMP_STOPS: ReadonlyArray<readonly [number, Rgb]> = [
-  [0.0, [22, 46, 86]],    // L ≈ 0.027 -> #ffffff contrast ≈ 13.6:1
-  [0.25, [28, 86, 118]],  // L ≈ 0.082 -> #ffffff contrast ≈ 7.9:1
-  [0.45, [32, 112, 112]], // L ≈ 0.132 -> #ffffff contrast ≈ 5.8:1
-  [0.55, [152, 206, 174]], // L ≈ 0.545 -> #06090f contrast ≈ 11.5:1
-  [0.78, [226, 210, 128]], // L ≈ 0.654 -> #06090f contrast ≈ 13.6:1
-  [1.0, [242, 182, 92]],   // L ≈ 0.530 -> #06090f contrast ≈ 11.2:1
+  [0.0, [22, 46, 86]],
+  [0.25, [28, 86, 118]],
+  [0.45, [32, 112, 112]],
+  [0.55, [152, 206, 174]],
+  [0.78, [226, 210, 128]],
+  [1.0, [242, 182, 92]],
 ];
 
 function srgbToLinear(channel: number): number {
@@ -1242,8 +1450,8 @@ export function wcagContrastRatio(rgbA: Rgb, rgbB: Rgb): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-const DARK_INK_RGB: Rgb = [6, 9, 15];     // #06090f
-const LIGHT_INK_RGB: Rgb = [255, 255, 255]; // #ffffff
+const DARK_INK_RGB: Rgb = [6, 9, 15];
+const LIGHT_INK_RGB: Rgb = [255, 255, 255];
 
 export function heatmapCellStyle(t: number): { background: string; color: string; rgb: Rgb } {
   const clamped = Math.max(0, Math.min(1, Number.isFinite(t) ? t : 0.5));
@@ -1263,8 +1471,6 @@ export function heatmapCellStyle(t: number): { background: string; color: string
     }
   }
 
-  // Verify contrast; if an interpolated transition falls near the luminance crossover,
-  // nudge RGB slightly along its high-contrast side so EVERY cell is strictly >= 5.0:1.
   let crDark = wcagContrastRatio(rgb, DARK_INK_RGB);
   let crLight = wcagContrastRatio(rgb, LIGHT_INK_RGB);
   if (Math.max(crDark, crLight) < 5.0) {

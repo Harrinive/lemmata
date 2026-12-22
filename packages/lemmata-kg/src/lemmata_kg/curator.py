@@ -39,6 +39,7 @@ from lemmata_core.codehash import compute_python_logic_hash
 from lemmata_core.config import CuratorConfig, load_lemmata_config
 from lemmata_core.conventions import load_conventions
 from lemmata_core.models import (
+    ANALYTICAL_GROUNDED_VERIFIED_KINDS,
     ArtifactRef,
     ClaimKind,
     ClaimNode,
@@ -110,17 +111,25 @@ CurationDelta schema.
 Rules:
 1. Grounding: ONLY cite file paths, figure paths, run_ids, and receipt_ids that appear
    verbatim in the EvidenceBundle. NEVER invent file paths, run_ids, or citations.
-2. Epistemic honesty: Set status="verified" ONLY when directly supported by a passing
-   VerificationReceipt in the EvidenceBundle (cite its receipt_id or run_id). Otherwise
-   use status="proposed" (or kind="negative_result" for ruled-out approaches).
-3. Non-duplication: Check existing_claims_digest before proposing new_claims. Do not
-   re-create existing claims; emit update_claims referencing the existing id or new_edges.
-   For protected claims (`protected: true`), prefer `append_statement` to add new findings
-   without dropping existing human researcher notes.
+   Populate ArtifactRef with exact file, line_start, line_end, role, and optional label/anchor.
+2. Node kinds & epistemic honesty: Choose `kind` strictly from the 4 orthogonal values:
+   `assumption` (premises, definitions, operational scope, parameter regimes), `analytic`
+   (mathematical derivations, theorems, lemmas, analytical no-gos), `numeric` (simulations,
+   sweeps, numerical audits, empirical checks), or `question` (open research questions).
+   Set `status="verified"` for `numeric` ONLY when backed by a passing VerificationReceipt
+   in the EvidenceBundle; `assumption` and `analytic` may use `verified` when grounded in
+   existing workspace files; `question` can never be `verified`. Record falsified claims with
+   `status="refuted"`.
+3. Summary & non-duplication: Write a concise `summary` (1-2 short complete sentences stating
+   the actual claim or result, target <= 180 chars, never setup/motivation). Check
+   existing_claims_digest before proposing new_claims. Do not re-create existing claims; emit
+   update_claims referencing the existing id or new_edges. For protected claims
+   (`protected: true`), prefer `append_statement` to add new findings without dropping
+   existing human researcher notes.
 4. Narrative priority (orthogonal to epistemic status): Assign `priority` from the big
    picture (default `"supporting"`): use `"core"` sparingly (only 3-7 headline claims
    answering the central question, with `spine_order`), `"supporting"` for lemmas, methods,
-   and audits backing core claims, `"exploratory"` for open extensions or tentative branches,
+   and audits backing core claims, `"exploratory"` for side branches or open extensions,
    and `"archived"` for dropped, obsolete, or superseded ideas. Provide a concise
    `priority_rationale` for `"core"` and `"archived"` claims.
 5. Physics clarity: Use clean LaTeX ($...$) for physical symbols, units, and equations.
@@ -163,8 +172,9 @@ class ClaimProposalDelta(BaseModel):
     """One proposed new claim or update to an existing claim from Stage-B extraction."""
 
     id: str
-    kind: ClaimKind = ClaimKind.CLAIM
+    kind: ClaimKind = ClaimKind.NUMERIC
     title: str = ""
+    summary: str = ""
     statement: str = ""
     append_statement: str = ""
     status: EpistemicStatus = EpistemicStatus.PROPOSED
@@ -511,6 +521,7 @@ def _build_existing_claims_digest(
                 "id": node.id,
                 "kind": node.kind.value,
                 "title": node.title,
+                "summary": node.summary,
                 "status": node.status.value,
                 "priority": node.priority.value,
                 "priority_rationale": node.priority_rationale,
@@ -1117,6 +1128,7 @@ def _validate_artifacts_for_claim(
         new_line_end = art.line_end
         new_hdf5_path = art.hdf5_path
         new_run_id = art.run_id
+        new_anchor = art.anchor
 
         if new_file is not None:
             checked_rel = resolve_workspace_file(project_root, new_file)
@@ -1128,6 +1140,7 @@ def _validate_artifacts_for_claim(
                 new_line_start = None
                 new_line_end = None
                 new_hdf5_path = None
+                new_anchor = None
                 art_stripped = True
             else:
                 new_file = checked_rel
@@ -1149,6 +1162,7 @@ def _validate_artifacts_for_claim(
                 "line_end": new_line_end,
                 "hdf5_path": new_hdf5_path,
                 "run_id": new_run_id,
+                "anchor": new_anchor,
             }
         )
         # Drop completely empty ArtifactRefs after stripping hallucinated fields
@@ -1297,6 +1311,8 @@ def _proposal_has_new_evidence(
         return True
     if any(t not in existing.tags for t in proposal.tags):
         return True
+    if proposal.summary.strip() and proposal.summary.strip() != existing.summary.strip():
+        return True
     if proposal.append_statement.strip() and proposal.append_statement.strip() not in existing.statement:
         return True
     prop_stmt = proposal.statement.strip()
@@ -1332,6 +1348,7 @@ def _apply_update_to_existing(
         effective_status = EpistemicStatus.VERIFIED
 
     merged_title = proposal.title.strip() or existing.title
+    merged_summary = proposal.summary.strip() or existing.summary
     merged_priority = (
         proposal.priority if "priority" in proposal.model_fields_set else existing.priority
     )
@@ -1357,6 +1374,8 @@ def _apply_update_to_existing(
         fields: dict[str, Any] = {}
         if merged_title != existing.title:
             fields["title"] = merged_title
+        if merged_summary != existing.summary:
+            fields["summary"] = merged_summary
         if append_stmt is not None:
             if append_stmt not in existing.statement:
                 fields["append_statement"] = append_stmt
@@ -1423,6 +1442,7 @@ def _apply_update_to_existing(
         update={
             "kind": proposal.kind,
             "title": merged_title,
+            "summary": merged_summary,
             "statement": merged_statement,
             "status": effective_status,
             "priority": merged_priority,
@@ -1551,17 +1571,35 @@ def apply_curation_delta(
         report.stripped_artifacts += stripped
 
         effective_status = proposal.status
-        if effective_status == EpistemicStatus.VERIFIED and not _has_passing_receipt_grounding(
-            proposal,
-            validated_arts,
-            passing_receipt_ids=passing_receipt_ids,
-            passing_run_ids=passing_run_ids,
-            passing_receipt_files=passing_receipt_files,
-        ):
-            effective_status = EpistemicStatus.PROPOSED
-            report.warnings.append(
-                f"Downgraded claim '{safe_id}' from verified to proposed: no passing VerificationReceipt"
-            )
+        if effective_status == EpistemicStatus.VERIFIED:
+            if proposal.kind == ClaimKind.QUESTION:
+                effective_status = EpistemicStatus.PROPOSED
+                report.warnings.append(
+                    f"Downgraded question '{safe_id}' from verified to proposed: questions cannot be verified"
+                )
+            elif proposal.kind in ANALYTICAL_GROUNDED_VERIFIED_KINDS:
+                if not validated_arts and not _has_passing_receipt_grounding(
+                    proposal,
+                    validated_arts,
+                    passing_receipt_ids=passing_receipt_ids,
+                    passing_run_ids=passing_run_ids,
+                    passing_receipt_files=passing_receipt_files,
+                ):
+                    effective_status = EpistemicStatus.PROPOSED
+                    report.warnings.append(
+                        f"Downgraded claim '{safe_id}' from verified to proposed: no grounded artifact"
+                    )
+            elif not _has_passing_receipt_grounding(
+                proposal,
+                validated_arts,
+                passing_receipt_ids=passing_receipt_ids,
+                passing_run_ids=passing_run_ids,
+                passing_receipt_files=passing_receipt_files,
+            ):
+                effective_status = EpistemicStatus.PROPOSED
+                report.warnings.append(
+                    f"Downgraded claim '{safe_id}' from verified to proposed: no passing VerificationReceipt"
+                )
 
         # If ID already exists in graph, route strictly through the protected-update path!
         if safe_id in nodes_by_id:
@@ -1634,6 +1672,7 @@ def apply_curation_delta(
             id=safe_id,
             kind=proposal.kind,
             title=title,
+            summary=proposal.summary.strip(),
             statement=proposal.statement.strip(),
             status=effective_status,
             priority=proposal.priority,
@@ -1668,18 +1707,41 @@ def apply_curation_delta(
         report.stripped_artifacts += stripped
 
         effective_status = proposal.status
-        if effective_status == EpistemicStatus.VERIFIED and not _has_passing_receipt_grounding(
-            proposal,
-            validated_arts,
-            passing_receipt_ids=passing_receipt_ids,
-            passing_run_ids=passing_run_ids,
-            passing_receipt_files=passing_receipt_files,
-            existing_artifacts=existing.artifacts,
-        ):
-            effective_status = EpistemicStatus.PROPOSED
-            report.warnings.append(
-                f"Downgraded update to claim '{existing.id}' from verified to proposed: no passing VerificationReceipt"
-            )
+        if effective_status == EpistemicStatus.VERIFIED:
+            if proposal.kind == ClaimKind.QUESTION:
+                effective_status = EpistemicStatus.PROPOSED
+                report.warnings.append(
+                    f"Downgraded update to question '{existing.id}' from verified to proposed: questions cannot be verified"
+                )
+            elif proposal.kind in ANALYTICAL_GROUNDED_VERIFIED_KINDS:
+                if (
+                    not validated_arts
+                    and not existing.artifacts
+                    and not _has_passing_receipt_grounding(
+                        proposal,
+                        validated_arts,
+                        passing_receipt_ids=passing_receipt_ids,
+                        passing_run_ids=passing_run_ids,
+                        passing_receipt_files=passing_receipt_files,
+                        existing_artifacts=existing.artifacts,
+                    )
+                ):
+                    effective_status = EpistemicStatus.PROPOSED
+                    report.warnings.append(
+                        f"Downgraded update to claim '{existing.id}' from verified to proposed: no grounded artifact"
+                    )
+            elif not _has_passing_receipt_grounding(
+                proposal,
+                validated_arts,
+                passing_receipt_ids=passing_receipt_ids,
+                passing_run_ids=passing_run_ids,
+                passing_receipt_files=passing_receipt_files,
+                existing_artifacts=existing.artifacts,
+            ):
+                effective_status = EpistemicStatus.PROPOSED
+                report.warnings.append(
+                    f"Downgraded update to claim '{existing.id}' from verified to proposed: no passing VerificationReceipt"
+                )
 
         _apply_update_to_existing(
             kg,

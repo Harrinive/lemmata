@@ -56,6 +56,21 @@
         "kg.proposals",
         "kg.check_provenance",
         "kg.apply_proposal",
+        "kg.dismiss_proposal",
+        "kg.move_claim_section",
+        "kg.set_claim_role",
+        "kg.mark_claim_stale",
+        "kg.delete_claim",
+        "kg.remove_edge",
+        "kg.changes",
+        "kg.mark_changes_seen",
+        "kg.revert_change",
+        "kg.rename_section",
+        "activity.list",
+        "activity.unlink",
+        "acpira.quote",
+        "acpira.verify",
+        "acpira.focus",
         "studies.list",
         "studies.detail",
         "studies.toggle_pin",
@@ -88,11 +103,27 @@
         "entry": "ui/knowledge_panel.tsx"
       },
       {
+        "id": "vscode-launcher",
+        "slot": "statusbar",
+        "title": "VS Code",
+        "entry": "ui/vscode_launcher.tsx",
+        "width": 78,
+        "height": 26
+      },
+      {
         "id": "map-launcher",
         "slot": "statusbar",
         "title": "Knowledge Map",
         "entry": "ui/map_launcher.tsx",
-        "width": 64,
+        "width": 74,
+        "height": 26
+      },
+      {
+        "id": "compute-launcher",
+        "slot": "statusbar",
+        "title": "Compute Matrix",
+        "entry": "ui/compute_launcher.tsx",
+        "width": 96,
         "height": 26
       },
       {

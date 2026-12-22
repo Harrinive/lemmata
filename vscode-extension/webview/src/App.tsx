@@ -6,7 +6,6 @@ import type {
   FocusRequest,
   GraphData,
   OverviewData,
-  ResearchFrontierData,
   StudyDetail,
   StudySummary,
   ThemeMode,
@@ -43,7 +42,6 @@ export function WorkbenchApp({
   const [theme, setTheme] = useState<ThemeMode>(initialTheme);
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [graph, setGraph] = useState<GraphData | null>(null);
-  const [frontier, setFrontier] = useState<ResearchFrontierData | null>(null);
   const focusSeqRef = useRef(initialFocusId?.trim() ? 1 : 0);
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(() => {
     const trimmed = initialFocusId?.trim();
@@ -62,13 +60,21 @@ export function WorkbenchApp({
   const [selectedStudyId, setSelectedStudyId] = useState<string | null>(
     () => initialStudyId?.trim() || null,
   );
+  const pinnedStudyIdRef = useRef<string | null>(initialStudyId?.trim() || null);
+  const studyFilterRef = useRef<'active' | 'pinned' | 'archived'>(studyFilter);
+  studyFilterRef.current = studyFilter;
   const [studyDetail, setStudyDetail] = useState<StudyDetail | null>(null);
   const [clusterStatus, setClusterStatus] = useState<ClusterStatusData | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [refreshFeedback, setRefreshFeedback] = useState(false);
+  const [headerActionSlot, setHeaderActionSlot] = useState<HTMLDivElement | null>(null);
 
   const graphSeq = useRef(0);
   const studiesSeq = useRef(0);
   const detailSeq = useRef(0);
+  const refreshFeedbackTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -79,20 +85,22 @@ export function WorkbenchApp({
     const seq = ++graphSeq.current;
     try {
       setError(null);
-      const [ov, gr, fr, cl] = await Promise.all([
+      const [ov, gr, cl] = await Promise.all([
         transport.call<OverviewData>('workbench.overview'),
         transport.call<GraphData>('kg.graph'),
-        transport.call<ResearchFrontierData>('kg.frontier').catch(() => null),
         transport.call<ClusterStatusData>('cluster.status'),
       ]);
       if (seq !== graphSeq.current) return;
       setOverview(ov);
       setGraph(gr);
-      setFrontier(fr);
       setClusterStatus(cl);
     } catch (err) {
       if (seq !== graphSeq.current) return;
       setError(err instanceof Error ? err.message : 'Unable to load workspace data');
+    } finally {
+      if (seq === graphSeq.current) {
+        setInitialLoading(false);
+      }
     }
   }, [transport]);
 
@@ -107,9 +115,17 @@ export function WorkbenchApp({
       const list = res.studies ?? [];
       setStudies(list);
       if (res.counts) setStudyCounts(res.counts);
-      setSelectedStudyId((cur) =>
-        cur && list.some((s) => s.study_id === cur) ? cur : (list[0]?.study_id ?? null),
-      );
+      const pinnedId = pinnedStudyIdRef.current;
+      if (pinnedId) {
+        if (list.some((s) => s.study_id === pinnedId)) {
+          pinnedStudyIdRef.current = null;
+        }
+        setSelectedStudyId(pinnedId);
+      } else {
+        setSelectedStudyId((cur) =>
+          cur && list.some((s) => s.study_id === cur) ? cur : (list[0]?.study_id ?? null),
+        );
+      }
     } catch (err) {
       if (seq !== studiesSeq.current) return;
       setError(err instanceof Error ? err.message : 'Unable to load studies');
@@ -128,8 +144,21 @@ export function WorkbenchApp({
       });
       if (seq !== detailSeq.current) return;
       setStudyDetail(det);
+      if (pinnedStudyIdRef.current === selectedStudyId) {
+        const curFilter = studyFilterRef.current;
+        if (det.archived && curFilter !== 'archived') {
+          setStudyFilter('archived');
+        } else if (!det.archived && curFilter === 'archived') {
+          setStudyFilter('active');
+        } else if (!det.pinned && curFilter === 'pinned') {
+          setStudyFilter('active');
+        }
+      }
     } catch (err) {
       if (seq !== detailSeq.current) return;
+      if (pinnedStudyIdRef.current === selectedStudyId) {
+        pinnedStudyIdRef.current = null;
+      }
       setError(err instanceof Error ? err.message : 'Unable to load study detail');
     }
   }, [transport, selectedStudyId]);
@@ -138,6 +167,40 @@ export function WorkbenchApp({
     await Promise.all([loadGraphAndOverview(), loadStudies()]);
     await loadStudyDetail();
   }, [loadGraphAndOverview, loadStudies, loadStudyDetail]);
+
+  const handleRetryLoad = useCallback(async () => {
+    if (graph === null) {
+      setInitialLoading(true);
+    }
+    await refreshAll();
+  }, [graph, refreshAll]);
+
+  const handleManualRefresh = useCallback(async () => {
+    if (isRefreshing) return;
+    setIsRefreshing(true);
+    setRefreshFeedback(false);
+    try {
+      await refreshAll();
+      setRefreshFeedback(true);
+      if (refreshFeedbackTimerRef.current !== null) {
+        window.clearTimeout(refreshFeedbackTimerRef.current);
+      }
+      refreshFeedbackTimerRef.current = window.setTimeout(() => {
+        setRefreshFeedback(false);
+        refreshFeedbackTimerRef.current = null;
+      }, 1800);
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [isRefreshing, refreshAll]);
+
+  useEffect(() => {
+    return () => {
+      if (refreshFeedbackTimerRef.current !== null) {
+        window.clearTimeout(refreshFeedbackTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     void loadGraphAndOverview();
@@ -158,16 +221,26 @@ export function WorkbenchApp({
     });
     const unsubNav = transport.onNavigate?.((ev) => {
       setTab(ev.view);
-      if (ev.refresh) {
-        setGraph(null);
-      }
       const nextFocusId = ev.focusId?.trim();
+      const nextStudyId = ev.studyId?.trim();
+      if (ev.refresh) {
+        setError(null);
+        setInitialLoading(true);
+        setGraph(null);
+        setOverview(null);
+        setClusterStatus(null);
+        setStudies([]);
+        setStudyDetail(null);
+        pinnedStudyIdRef.current = nextStudyId || null;
+        setSelectedStudyId(nextStudyId || null);
+      } else if (nextStudyId) {
+        pinnedStudyIdRef.current = nextStudyId;
+        setSelectedStudyId(nextStudyId);
+      }
       if (nextFocusId) {
         focusSeqRef.current += 1;
         setFocusRequest({ id: nextFocusId, seq: focusSeqRef.current });
       }
-      const nextStudyId = ev.studyId?.trim();
-      if (nextStudyId) setSelectedStudyId(nextStudyId);
       if (ev.refresh) void refreshAll();
     });
     return () => {
@@ -210,6 +283,47 @@ export function WorkbenchApp({
     setFocusRequest((cur) => (cur && cur.seq === seq ? null : cur));
   }, []);
 
+  const handleSelectStudy = useCallback((studyId: string) => {
+    pinnedStudyIdRef.current = null;
+    setSelectedStudyId(studyId);
+  }, []);
+
+  const handleChangeStudyFilter = useCallback((nextFilter: 'active' | 'pinned' | 'archived') => {
+    pinnedStudyIdRef.current = null;
+    setStudyFilter(nextFilter);
+  }, []);
+
+  const handleOpenComputeView = useCallback(
+    (studyId?: string | null) => {
+      if (transport.openView) {
+        void transport.openView('compute', { studyId: studyId ?? undefined });
+        return;
+      }
+      if (studyId) {
+        pinnedStudyIdRef.current = studyId;
+        setSelectedStudyId(studyId);
+      }
+      setTab('compute');
+    },
+    [transport],
+  );
+
+  const viewSubtitle = standalone
+    ? overview
+      ? `${formatClaimCount(overview.claims_count)} · ${formatRunCount(overview.runs_count)}`
+      : 'Knowledge Map & Sweep Matrix'
+    : tab === 'knowledge'
+      ? overview
+        ? `Knowledge Map · ${formatClaimCount(overview.claims_count)}${
+            overview.stale_claims > 0 ? ` · ${overview.stale_claims} stale` : ''
+          }`
+        : 'Knowledge Map'
+      : overview
+        ? `Compute Matrix · ${overview.studies_count} ${
+            overview.studies_count === 1 ? 'study' : 'studies'
+          } · ${formatRunCount(overview.runs_count)}`
+        : 'Compute Matrix';
+
   return (
     <div className="wb-root" data-theme={theme}>
       <header className="wb-topbar">
@@ -218,39 +332,37 @@ export function WorkbenchApp({
             <h1 className="wb-project-name">
               {overview?.project_name || 'Lemmata Workbench'}
             </h1>
-            <span className="wb-project-sub wb-num">
-              {overview
-                ? `${formatClaimCount(overview.claims_count)} · ${formatRunCount(overview.runs_count)}`
-                : 'Knowledge Map & Sweep Matrix'}
-            </span>
+            <span className="wb-project-sub wb-num">{viewSubtitle}</span>
           </div>
 
-          <nav className="wb-nav-tabs" role="tablist" aria-label="Workbench views">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'knowledge'}
-              className={`wb-nav-tab ${tab === 'knowledge' ? 'is-active' : ''}`}
-              onClick={() => setTab('knowledge')}
-            >
-              <span>Knowledge Map</span>
-              {overview && overview.stale_claims > 0 && (
-                <span className="wb-badge-warn wb-num">{overview.stale_claims} stale</span>
-              )}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'compute'}
-              className={`wb-nav-tab ${tab === 'compute' ? 'is-active' : ''}`}
-              onClick={() => setTab('compute')}
-            >
-              <span>Compute Matrix</span>
-              {overview && overview.studies_count > 0 && (
-                <span className="wb-nav-count wb-num">{overview.studies_count}</span>
-              )}
-            </button>
-          </nav>
+          {standalone && (
+            <nav className="wb-nav-tabs" role="tablist" aria-label="Workbench views">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'knowledge'}
+                className={`wb-nav-tab ${tab === 'knowledge' ? 'is-active' : ''}`}
+                onClick={() => setTab('knowledge')}
+              >
+                <span>Knowledge Map</span>
+                {overview && overview.stale_claims > 0 && (
+                  <span className="wb-badge-warn wb-num">{overview.stale_claims} stale</span>
+                )}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'compute'}
+                className={`wb-nav-tab ${tab === 'compute' ? 'is-active' : ''}`}
+                onClick={() => setTab('compute')}
+              >
+                <span>Compute Matrix</span>
+                {overview && overview.studies_count > 0 && (
+                  <span className="wb-nav-count wb-num">{overview.studies_count}</span>
+                )}
+              </button>
+            </nav>
+          )}
         </div>
 
         <div className="wb-topbar-right">
@@ -263,12 +375,36 @@ export function WorkbenchApp({
               {theme === 'dark' ? 'Light theme' : 'Dark theme'}
             </button>
           )}
+          <div ref={setHeaderActionSlot} className="wb-topbar-slot" />
+          {refreshFeedback && !isRefreshing && (
+            <span className="wb-refresh-done wb-num" role="status" aria-live="polite">
+              Refreshed
+            </span>
+          )}
           <button
             type="button"
-            className="wb-btn wb-btn-subtle"
-            onClick={() => void refreshAll()}
+            className={`wb-btn wb-btn-subtle wb-refresh-btn ${isRefreshing ? 'is-refreshing' : ''}`}
+            disabled={isRefreshing}
+            aria-busy={isRefreshing}
+            onClick={() => void handleManualRefresh()}
           >
-            Refresh
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 16 16"
+              fill="none"
+              className={`wb-refresh-icon ${isRefreshing ? 'is-spinning' : ''}`}
+              aria-hidden="true"
+            >
+              <path
+                d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.4h-2.4"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span>{isRefreshing ? 'Refreshing…' : 'Refresh'}</span>
           </button>
         </div>
       </header>
@@ -300,24 +436,30 @@ export function WorkbenchApp({
       )}
 
       <main className="wb-main">
+        {isRefreshing && <div className="wb-refresh-bar" aria-hidden="true" />}
         {tab === 'knowledge' ? (
           <KnowledgeMapView
             graph={graph}
-            frontier={frontier}
+            loading={initialLoading}
+            loadError={error}
+            onRetry={handleRetryLoad}
+            refreshing={isRefreshing}
+            headerActionSlot={headerActionSlot}
             transport={transport}
             theme={theme}
             focusRequest={focusRequest}
             onConsumeFocusRequest={handleConsumeFocusRequest}
             onRefreshGraph={loadGraphAndOverview}
+            onOpenComputeView={handleOpenComputeView}
           />
         ) : (
           <ComputeMatrixView
             studies={studies}
             studyCounts={studyCounts}
             studyFilter={studyFilter}
-            onChangeFilter={setStudyFilter}
+            onChangeFilter={handleChangeStudyFilter}
             selectedStudyId={selectedStudyId}
-            onSelectStudy={setSelectedStudyId}
+            onSelectStudy={handleSelectStudy}
             studyDetail={studyDetail}
             clusterStatus={clusterStatus}
             transport={transport}

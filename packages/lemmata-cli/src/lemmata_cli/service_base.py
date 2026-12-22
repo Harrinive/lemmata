@@ -49,7 +49,6 @@ class _ServiceBase:
             return {}
 
     def _normalize_rel_path(self, rel_or_abs: str | Path) -> str | None:
-        """Return a clean POSIX workspace-relative path (never leaking host `/Users/...` prefixes)."""
         try:
             p = Path(rel_or_abs)
             full = p.expanduser().resolve() if p.is_absolute() else (self.workspace / p).resolve()
@@ -60,13 +59,15 @@ class _ServiceBase:
             return None
 
     @staticmethod
-    def _api_file_url(rel_path: str) -> str:
-        return f"/api/file?path={urllib.parse.quote(rel_path, safe='/')}"
+    def _api_file_url(rel_path: str, *, width: int | None = None) -> str:
+        base = f"/api/file?path={urllib.parse.quote(rel_path, safe='/')}"
+        if width is not None and width > 0:
+            return f"{base}&w={width}"
+        return base
 
     def _cached_thumbnail_data_uri(
         self, rel_or_abs: str | Path, *, max_width: int = THUMBNAIL_MAX_WIDTH
     ) -> str | None:
-        """Return a cached downscaled thumbnail data URI (never silently dropping >180 KiB PNGs)."""
         p = Path(rel_or_abs)
         abs_p = p if p.is_absolute() else (self.workspace / p)
         return encode_image_data_uri(
@@ -77,7 +78,6 @@ class _ServiceBase:
         )
 
     def _load_run_cards(self) -> list[RunCard]:
-        """Read RunCards safely without failing on read-only or uninitialized workspaces."""
         sqlite_path = self.workspace / ".research" / "runs.sqlite"
         jsonl_path = self.workspace / "runs" / "runs.jsonl"
         if sqlite_path.is_file():

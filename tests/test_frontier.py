@@ -72,7 +72,7 @@ def _seed_physics_graph(root: Path) -> KnowledgeGraphEngine:
     eng.upsert_node(
         ClaimNode(
             id="L-01",
-            kind=ClaimKind.LEMMA,
+            kind=ClaimKind.ANALYTIC,
             title="Perturbative shift formula",
             statement="Second-order shift scales as $g^2 / \\Delta$.",
             status=EpistemicStatus.PROPOSED,
@@ -85,7 +85,7 @@ def _seed_physics_graph(root: Path) -> KnowledgeGraphEngine:
     eng.upsert_node(
         ClaimNode(
             id="C-01",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Core spectrum scaling",
             statement="Transition frequency follows $\\omega_{01} \\approx 0.42$ GHz.",
             status=EpistemicStatus.PROPOSED,
@@ -100,7 +100,7 @@ def _seed_physics_graph(root: Path) -> KnowledgeGraphEngine:
     eng.upsert_node(
         ClaimNode(
             id="L-STALE-ROOT",
-            kind=ClaimKind.LEMMA,
+            kind=ClaimKind.ANALYTIC,
             title="Stale root derivation",
             statement="Depends on updated solver convention.",
             status=EpistemicStatus.STALE,
@@ -112,7 +112,7 @@ def _seed_physics_graph(root: Path) -> KnowledgeGraphEngine:
     eng.upsert_node(
         ClaimNode(
             id="C-STALE-CHILD",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Downstream stale claim",
             statement="Built on stale root.",
             status=EpistemicStatus.STALE,
@@ -122,18 +122,6 @@ def _seed_physics_graph(root: Path) -> KnowledgeGraphEngine:
             artifacts=[ArtifactRef(file="solver.py")],
         ),
         edges=[KnowledgeEdge(source="C-STALE-CHILD", target="L-STALE-ROOT", kind=EdgeKind.DEPENDS_ON)],
-        auto_propagate=False,
-    )
-    eng.upsert_node(
-        ClaimNode(
-            id="N-01",
-            kind=ClaimKind.NEGATIVE_RESULT,
-            title="Unexpected avoided crossing at low drive",
-            statement="Even at $\\Omega_d = 0.05$, a parasitic resonance splits the line.",
-            status=EpistemicStatus.VERIFIED,
-            priority=ClaimPriority.EXPLORATORY,
-            artifacts=[ArtifactRef(file="toy.py")],
-        ),
         auto_propagate=False,
     )
     eng.upsert_node(
@@ -150,7 +138,7 @@ def _seed_physics_graph(root: Path) -> KnowledgeGraphEngine:
     eng.upsert_node(
         ClaimNode(
             id="P-01",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Picture A: Bloch-Siegert counter-rotating shift",
             statement="Strong drive shifts $\\omega_{01}$ via counter-rotating terms.",
             status=EpistemicStatus.PROPOSED,
@@ -163,7 +151,7 @@ def _seed_physics_graph(root: Path) -> KnowledgeGraphEngine:
     eng.upsert_node(
         ClaimNode(
             id="P-02",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Picture B: Parasitic array mode hybridization",
             statement="Array mode hybridizes with qubit transition.",
             status=EpistemicStatus.PROPOSED,
@@ -214,10 +202,8 @@ def test_frontier_orders_stale_roots_then_ready_leaves_and_caps_explore(tmp_path
     assert any({"L-STALE-ROOT", "L-01"}.issubset(set(grp)) for grp in front.parallel_groups)
 
     assert len(front.explore_queue) == 5
-    assert front.explore_queue[0].claim_id == "N-01"
-    assert front.explore_queue[0].reason == "unexplained_negative_result"
-    assert front.explore_queue[1].claim_id == "Q-01"
-    assert front.explore_queue[1].reason == "competing_pictures"
+    assert front.explore_queue[0].claim_id == "Q-01"
+    assert front.explore_queue[0].reason == "competing_pictures"
 
 
 @pytest.mark.unit
@@ -339,7 +325,7 @@ def test_optimistic_concurrency_defers_modified_claim_and_allows_disjoint_claim(
             "claim_id": "L-01",
             "title": "Perturbative shift formula",
             "statement": "Worker update based on old snapshot.",
-            "kind": "lemma",
+            "kind": "analytic",
             "status": "proposed",
             "expected_event_seq": snap_seq,
             "expected_semantic_sha256": snap_sha,
@@ -361,7 +347,7 @@ def test_optimistic_concurrency_defers_modified_claim_and_allows_disjoint_claim(
             "claim_id": "P-01",
             "title": "Picture A: Bloch-Siegert counter-rotating shift",
             "statement": "Refined toy estimate confirms $\\delta\\omega \\propto \\Omega_d^2 / (4\\omega_{01})$.",
-            "kind": "claim",
+            "kind": "numeric",
             "status": "proposed",
             "expected_event_seq": snap_seq,
         },
@@ -395,3 +381,166 @@ def test_optimistic_concurrency_defers_modified_claim_and_allows_disjoint_claim(
     )
     assert stale_conflict is True
     assert "propagate_staleness" in stale_reason
+
+
+@pytest.mark.unit
+def test_frontier_explore_flags_only_proposed_bottleneck_assumptions(tmp_path: Path) -> None:
+    eng = KnowledgeGraphEngine(tmp_path)
+    eng.upsert_node(
+        ClaimNode(
+            id="A-VER",
+            kind=ClaimKind.ASSUMPTION,
+            title="Verified opening definition",
+            statement="Two-mode dispersive circuit Hamiltonian.",
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.CORE,
+        ),
+        auto_propagate=False,
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="C-V1",
+            kind=ClaimKind.NUMERIC,
+            title="Downstream claim 1",
+            statement="Built on A-VER.",
+            status=EpistemicStatus.VERIFIED,
+        ),
+        edges=[KnowledgeEdge(source="C-V1", target="A-VER", kind=EdgeKind.ASSUMES)],
+        auto_propagate=False,
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="C-V2",
+            kind=ClaimKind.NUMERIC,
+            title="Downstream claim 2",
+            statement="Also built on A-VER.",
+            status=EpistemicStatus.VERIFIED,
+        ),
+        edges=[KnowledgeEdge(source="C-V2", target="C-V1", kind=EdgeKind.DEPENDS_ON)],
+        auto_propagate=False,
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="A-PROP",
+            kind=ClaimKind.ASSUMPTION,
+            title="Unverified perturbative approximation",
+            statement="Neglects higher harmonic modes.",
+            status=EpistemicStatus.PROPOSED,
+        ),
+        auto_propagate=False,
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="C-P1",
+            kind=ClaimKind.NUMERIC,
+            title="Dependent estimate",
+            statement="Relies on A-PROP.",
+            status=EpistemicStatus.PROPOSED,
+        ),
+        edges=[KnowledgeEdge(source="C-P1", target="A-PROP", kind=EdgeKind.ASSUMES)],
+        auto_propagate=False,
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="A-STALE",
+            kind=ClaimKind.ASSUMPTION,
+            title="Stale boundary assumption",
+            statement="Needs re-verification in verify queue.",
+            status=EpistemicStatus.STALE,
+        ),
+        auto_propagate=False,
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="C-S1",
+            kind=ClaimKind.NUMERIC,
+            title="Claim on stale assumption",
+            statement="Relies on A-STALE.",
+            status=EpistemicStatus.STALE,
+        ),
+        edges=[KnowledgeEdge(source="C-S1", target="A-STALE", kind=EdgeKind.ASSUMES)],
+        auto_propagate=False,
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="A-ISOLATED",
+            kind=ClaimKind.ASSUMPTION,
+            title="Unused proposed assumption",
+            statement="No downstream claims yet.",
+            status=EpistemicStatus.PROPOSED,
+        ),
+        auto_propagate=False,
+    )
+
+    front = compute_research_frontier(tmp_path, max_explore=10)
+    bottlenecks = [item for item in front.explore_queue if item.reason == "untested_bottleneck"]
+    assert [item.claim_id for item in bottlenecks] == ["A-PROP"]
+    assert bottlenecks[0].blast_radius == 1
+
+
+@pytest.mark.unit
+def test_frontier_open_question_requires_directed_resolving_edge(tmp_path: Path) -> None:
+    eng = KnowledgeGraphEngine(tmp_path)
+    eng.upsert_node(
+        ClaimNode(
+            id="C-VER",
+            kind=ClaimKind.NUMERIC,
+            title="Verified scaling theorem",
+            statement="Established scaling law.",
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.CORE,
+        ),
+        auto_propagate=False,
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="Q-OPEN",
+            kind=ClaimKind.QUESTION,
+            title="Does the bound tighten on planar trees?",
+            statement="Builds on C-VER without a verified answer yet.",
+            status=EpistemicStatus.PROPOSED,
+            priority=ClaimPriority.EXPLORATORY,
+        ),
+        edges=[KnowledgeEdge(source="Q-OPEN", target="C-VER", kind=EdgeKind.DEPENDS_ON)],
+        auto_propagate=False,
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="Q-WRONG-DIR",
+            kind=ClaimKind.QUESTION,
+            title="Question citing verified node in reverse direction",
+            statement="Outgoing supports edge does not answer the question.",
+            status=EpistemicStatus.PROPOSED,
+            priority=ClaimPriority.EXPLORATORY,
+        ),
+        edges=[KnowledgeEdge(source="Q-WRONG-DIR", target="C-VER", kind=EdgeKind.SUPPORTS)],
+        auto_propagate=False,
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="Q-ANSWERED",
+            kind=ClaimKind.QUESTION,
+            title="Question directly answered by verified theorem",
+            statement="Resolved by incoming supports edge from C-VER.",
+            status=EpistemicStatus.PROPOSED,
+            priority=ClaimPriority.EXPLORATORY,
+        ),
+        auto_propagate=False,
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="Q-REFUTED-BY-VER",
+            kind=ClaimKind.QUESTION,
+            title="Question resolved by verified refutation",
+            statement="Resolved by incoming refutes edge from C-VER.",
+            status=EpistemicStatus.PROPOSED,
+            priority=ClaimPriority.EXPLORATORY,
+        ),
+        auto_propagate=False,
+    )
+    eng.add_edge(KnowledgeEdge(source="C-VER", target="Q-ANSWERED", kind=EdgeKind.SUPPORTS))
+    eng.add_edge(KnowledgeEdge(source="C-VER", target="Q-REFUTED-BY-VER", kind=EdgeKind.REFUTES))
+
+    front = compute_research_frontier(tmp_path, max_explore=10)
+    open_q_ids = {item.claim_id for item in front.explore_queue if item.reason == "open_question"}
+    assert open_q_ids == {"Q-OPEN", "Q-WRONG-DIR"}

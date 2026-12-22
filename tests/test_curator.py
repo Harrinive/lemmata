@@ -239,7 +239,7 @@ def test_stage_b_acpira_claude_codex_and_auto_fallback(tmp_path: Path) -> None:
         "new_claims": [
             {
                 "id": "C_CONVERGENCE",
-                "kind": "claim",
+                "kind": "numeric",
                 "title": "Harmonic cutoff converges at N_cut = 100",
                 "statement": "Eigenvalues converge below 0.1 MHz for $N_{\\mathrm{cut}} \\ge 100$.",
                 "status": "proposed",

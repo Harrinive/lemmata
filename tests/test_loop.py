@@ -58,7 +58,7 @@ def _seed_loop_workspace(root: Path) -> KnowledgeGraphEngine:
     eng.upsert_node(
         ClaimNode(
             id="L-01",
-            kind=ClaimKind.LEMMA,
+            kind=ClaimKind.ANALYTIC,
             title="Stale perturbative shift",
             statement="Shift scales as $g^2 / \\Delta$.",
             status=EpistemicStatus.STALE,
@@ -71,7 +71,7 @@ def _seed_loop_workspace(root: Path) -> KnowledgeGraphEngine:
     eng.upsert_node(
         ClaimNode(
             id="C-01",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Core sweet-spot frequency",
             statement="Numerical gap $f_{01} = 0.487$ GHz.",
             status=EpistemicStatus.PROPOSED,

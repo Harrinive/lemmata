@@ -658,7 +658,7 @@ def test_fluxonium_e2e_research_workflow(tmp_path: Path) -> None:
     kg.upsert_node(
         ClaimNode(
             id="L-dispersive-chi",
-            kind=ClaimKind.LEMMA,
+            kind=ClaimKind.ANALYTIC,
             title="Second-order dispersive shift formula",
             statement="chi_01 = -3.204 MHz relative to |0> with Lamb shift booked separately.",
             status=EpistemicStatus.VERIFIED,
@@ -676,7 +676,7 @@ def test_fluxonium_e2e_research_workflow(tmp_path: Path) -> None:
     kg.upsert_node(
         ClaimNode(
             id="C-sweet-spot-readout",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="High-contrast dispersive readout at phi_ext=0.25",
             statement="Readout contrast exceeds threshold under converged N_cut=50 fluxonium spectrum.",
             status=EpistemicStatus.VERIFIED,
@@ -687,7 +687,7 @@ def test_fluxonium_e2e_research_workflow(tmp_path: Path) -> None:
     kg.upsert_node(
         ClaimNode(
             id="F-convergence-fig",
-            kind=ClaimKind.FIGURE,
+            kind=ClaimKind.NUMERIC,
             title="Fluxonium cutoff convergence figure",
             statement="Shows f01 and chi01 convergence across N_cut = 15, 30, 50.",
             status=EpistemicStatus.VERIFIED,
@@ -898,7 +898,7 @@ def test_kg_to_gc_hdf5_protection_integration(tmp_path: Path) -> None:
     kg.upsert_node(
         ClaimNode(
             id="C-floquet-dispersive",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Floquet quasienergies recover strong-drive dispersive shift",
             statement="Verified against runs/floquet_scan.h5#/quasienergies.",
             status=EpistemicStatus.VERIFIED,

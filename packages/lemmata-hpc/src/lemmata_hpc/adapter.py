@@ -30,6 +30,7 @@ from typing import Any, Literal, Protocol, cast
 
 from lemmata_core.config import HostProfile, load_lemmata_config
 from lemmata_core.models import ClusterJobSpec, ClusterJobStatus, JobState
+from lemmata_core.paths import file_lock
 from lemmata_core.runs import ArtifactManifest
 from pydantic import BaseModel
 
@@ -424,48 +425,57 @@ class _ClusterJobsStore:
         work_dir: str | None = None,
         script_path: str | None = None,
         remote_output_dir: str | None = None,
+        claim_ids: list[str] | None = None,
     ) -> None:
         cluster_key = status.cluster.strip().lower()
-        jobs = [
-            entry
-            for entry in self._load()
-            if not (
-                str(entry.get("job_id", "")) == status.job_id
-                and str(entry.get("cluster", "")).strip().lower() == cluster_key
+        with file_lock(self.path):
+            jobs = [
+                entry
+                for entry in self._load()
+                if not (
+                    str(entry.get("job_id", "")) == status.job_id
+                    and str(entry.get("cluster", "")).strip().lower() == cluster_key
+                )
+            ]
+            record: dict[str, Any] = {
+                "job_id": status.job_id,
+                "cluster": status.cluster,
+                "name": status.name,
+                "state": status.state.value,
+                "partition": status.partition,
+                "elapsed": status.elapsed or "0:00",
+                "submitted_at": _utc_now_iso(),
+            }
+            if work_dir:
+                record["work_dir"] = work_dir
+            if script_path:
+                record["script_path"] = script_path
+            if remote_output_dir:
+                record["remote_output_dir"] = remote_output_dir
+            raw_claims = claim_ids if claim_ids is not None else status.claim_ids
+            cleaned_claims = list(
+                dict.fromkeys(str(c).strip() for c in (raw_claims or []) if str(c).strip())
             )
-        ]
-        record: dict[str, Any] = {
-            "job_id": status.job_id,
-            "cluster": status.cluster,
-            "name": status.name,
-            "state": status.state.value,
-            "partition": status.partition,
-            "elapsed": status.elapsed or "0:00",
-            "submitted_at": _utc_now_iso(),
-        }
-        if work_dir:
-            record["work_dir"] = work_dir
-        if script_path:
-            record["script_path"] = script_path
-        if remote_output_dir:
-            record["remote_output_dir"] = remote_output_dir
-        jobs.append(record)
-        self._save(jobs)
+            if cleaned_claims:
+                record["claim_ids"] = cleaned_claims
+            jobs.append(record)
+            self._save(jobs)
 
     def update_state(self, job_id: str, cluster: str, state: JobState) -> None:
         cluster_key = cluster.strip().lower()
-        jobs = self._load()
-        changed = False
-        for entry in jobs:
-            if (
-                str(entry.get("job_id", "")) == job_id
-                and str(entry.get("cluster", "")).strip().lower() == cluster_key
-            ):
-                entry["state"] = state.value
-                entry["updated_at"] = _utc_now_iso()
-                changed = True
-        if changed:
-            self._save(jobs)
+        with file_lock(self.path):
+            jobs = self._load()
+            changed = False
+            for entry in jobs:
+                if (
+                    str(entry.get("job_id", "")) == job_id
+                    and str(entry.get("cluster", "")).strip().lower() == cluster_key
+                ):
+                    entry["state"] = state.value
+                    entry["updated_at"] = _utc_now_iso()
+                    changed = True
+            if changed:
+                self._save(jobs)
 
 
 def _reject_ctrl_chars(value: str, field_name: str) -> str:
@@ -850,12 +860,16 @@ class SrunxHpcAdapter:
                 )
             job_id = parsed_id
 
+        cleaned_claims = list(
+            dict.fromkeys(str(c).strip() for c in spec.claim_ids if str(c).strip())
+        )
         status = ClusterJobStatus(
             job_id=job_id,
             cluster=spec.cluster,
             name=effective_name,
             state=JobState.PENDING,
             partition=effective_partition,
+            claim_ids=cleaned_claims,
         )
 
         self._leases.record_lease(
@@ -869,6 +883,7 @@ class SrunxHpcAdapter:
             work_dir=spec.work_dir,
             script_path=spec.script_path,
             remote_output_dir=spec.remote_output_dir,
+            claim_ids=cleaned_claims,
         )
 
         return status
@@ -1166,6 +1181,7 @@ class SlurmMcpFallbackAdapter:
             name=spec.name,
             state=JobState.PENDING,
             partition=spec.partition or "",
+            claim_ids=list(dict.fromkeys(str(c).strip() for c in spec.claim_ids if str(c).strip())),
         )
 
     def status(self, job_ids: list[str], cluster: str) -> list[ClusterJobStatus]:

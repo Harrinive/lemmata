@@ -2,7 +2,34 @@
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
+
+fcntl: Any
+try:
+    import fcntl as _fcntl
+
+    fcntl = _fcntl
+except ImportError:
+    fcntl = None
+
+
+@contextlib.contextmanager
+def file_lock(target_path: Path) -> Iterator[None]:
+    """Acquire an exclusive advisory lock on a sibling `.lock` file across processes and threads."""
+    resolved = Path(target_path).expanduser().resolve()
+    lock_path = resolved.parent / f".{resolved.name}.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+", encoding="utf-8") as fh:
+        if fcntl is not None:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if fcntl is not None:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 def resolve_workspace_file(workspace_root: Path, raw_path: str) -> str | None:

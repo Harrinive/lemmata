@@ -29,8 +29,15 @@
   "activationEvents": [
     "workspaceContains:knowledge",
     "workspaceContains:knowledge/claims/*.md",
+    "workspaceContains:lemmata.yaml",
+    "workspaceContains:conventions.yaml",
+    "workspaceContains:.research/runs",
+    "workspaceContains:.research/.pending_vscode_view.json",
+    "workspaceContains:runs/runs.jsonl",
     "onCommand:lemmata.openKnowledgeMap",
+    "onCommand:lemmata.openKnowledgeMapNewWindow",
     "onCommand:lemmata.openComputeMatrix",
+    "onCommand:lemmata.openComputeMatrixNewWindow",
     "onCommand:lemmata.revealFileInKnowledgeMap",
     "onUri"
   ],
@@ -43,8 +50,19 @@
         "icon": "$(type-hierarchy)"
       },
       {
+        "command": "lemmata.openKnowledgeMapNewWindow",
+        "title": "Lemmata: Open Knowledge Map in New Window",
+        "icon": "$(link-external)"
+      },
+      {
         "command": "lemmata.openComputeMatrix",
-        "title": "Lemmata: Open Compute & Sweep Matrix"
+        "title": "Lemmata: Open Compute & Sweep Matrix",
+        "icon": "$(graph)"
+      },
+      {
+        "command": "lemmata.openComputeMatrixNewWindow",
+        "title": "Lemmata: Open Compute & Sweep Matrix in New Window",
+        "icon": "$(link-external)"
       },
       {
         "command": "lemmata.revealFileInKnowledgeMap",
@@ -94,6 +112,11 @@
           "type": "string",
           "default": "",
           "description": "Optional explicit Python executable path with lemmata-cli installed."
+        },
+        "lemmata.openInNewWindow": {
+          "type": "boolean",
+          "default": true,
+          "description": "Open Knowledge Map and Compute Matrix in a shared standalone VS Code window by default."
         }
       }
     }

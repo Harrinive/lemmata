@@ -763,6 +763,7 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
             id="C-HAM-01",
             kind=ClaimKind.ASSUMPTION,
             title=r"Heavy Fluxonium Hamiltonian in Charge–Phase Basis ($\Phi_{\text{ext}} / \Phi_0$)",
+            summary=r"Heavy fluxonium uses $H = 4 E_C \hat{n}^2 + \frac{1}{2} E_L \hat{\varphi}^2 - E_J \cos(\hat{\varphi} - \varphi_{\text{ext}})$ at $(E_C, E_J, E_L) = (1.0, 4.0, 0.5)\,\text{GHz}$.",
             statement=(
                 "We model the heavy fluxonium circuit with capacitive, inductive, and Josephson terms:\n\n"
                 "$$H = 4 E_C \\hat{n}^2 + \\frac{1}{2} E_L \\hat{\\varphi}^2 - E_J \\cos(\\hat{\\varphi} - \\varphi_{\\text{ext}})$$\n\n"
@@ -783,6 +784,7 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
             id="C-HAM-02",
             kind=ClaimKind.ASSUMPTION,
             title=r"Harmonic Oscillator Basis Parameterization ($\ell_{\text{osc}} = (8 E_C / E_L)^{1/4}$)",
+            summary=r"Quadratic diagonalization sets $\ell_{\text{osc}} = (8 E_C / E_L)^{1/4} \approx 2.00$ and bare spacing $\omega_{\text{osc}} = 2.00\,\text{GHz}$.",
             statement=(
                 "Diagonalizing the quadratic part $4 E_C \\hat{n}^2 + \\frac{1}{2} E_L \\hat{\\varphi}^2$ defines "
                 "oscillator length $\\ell_{\\text{osc}} = (8 E_C / E_L)^{1/4} \\approx 2.00$ and bare spacing $\\omega_{\\text{osc}} = \\sqrt{8 E_C E_L} = 2.00\\,\\text{GHz}$."
@@ -799,8 +801,9 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
         ),
         ClaimNode(
             id="C-HAM-03",
-            kind=ClaimKind.LEMMA,
+            kind=ClaimKind.ANALYTIC,
             title=r"Parity Selection Rule at Half-Flux Sweet Spot ($\Phi_{\text{ext}} = 0.5\,\Phi_0$)",
+            summary=r"Phase parity $\hat{\Pi}$ commutes with $H$ at half flux, forcing $|\langle 0|\hat{n}|2\rangle| = 0$ between same-parity states.",
             statement=(
                 "At $\\Phi_{\\text{ext}} = 0.5\\,\\Phi_0$, the Hamiltonian commutes with phase parity $\\hat{\\Pi}: \\hat{\\varphi} \\mapsto -\\hat{\\varphi}$, "
                 "forcing odd-parity operators $\\hat{n}$ and $\\hat{\\varphi}$ to vanish between same-parity eigenstates ($|\\langle 0|\\hat{n}|2\\rangle| = 0$)."
@@ -819,6 +822,7 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
             id="C-HAM-04",
             kind=ClaimKind.ASSUMPTION,
             title=r"Dispersive Shift Convention Relative to Ground State ($\chi_0 \equiv 0$)",
+            summary=r"Resonator shifts are booked relative to the ground state as $\chi_{01}/2\pi = (\omega_{r,1} - \omega_{r,0})/2\pi$, matching `scqubits`.",
             statement=(
                 "We book bare Lamb shifts separately and report state-dependent resonator shifts relative to the ground state, "
                 "$\\chi_{01}/2\\pi = (\\omega_{r,1} - \\omega_{r,0})/2\\pi$, matching the `scqubits` convention."
@@ -835,8 +839,9 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
         ),
         ClaimNode(
             id="C-HAM-05",
-            kind=ClaimKind.NEGATIVE_RESULT,
+            kind=ClaimKind.NUMERIC,
             title=r"Strong-Drive RWA Fails Near $\Phi_{\text{ext}} = 0.5\,\Phi_0$",
+            summary=r"Single-tone RWA fails for $\Omega_d / f_{01} > 0.25$ at half flux, causing $>18\%$ Bloch-Siegert error and $|1\rangle \to |2\rangle$ leakage.",
             statement=(
                 "The single-tone rotating-wave approximation breaks down once $\\Omega_d / f_{01} > 0.25$ at the half-flux sweet spot, "
                 "introducing $>18\\%$ Bloch-Siegert frequency error and $|1\\rangle \\to |2\\rangle$ leakage."
@@ -854,8 +859,9 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
         # Cluster 2: Spectrum & Convergence (5 claims)
         ClaimNode(
             id="C-SPEC-01",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title=r"Sweet-Spot Qubit Frequency $f_{01} = 0.4873\,\text{GHz}$ at $\Phi_{\text{ext}} = 0.5\,\Phi_0$",
+            summary=r"Half-flux transition reaches $f_{01} = 0.4873\,\text{GHz}$ with anharmonicity $f_{12} - f_{01} = 2.84\,\text{GHz}$.",
             statement=(
                 "At the half-flux sweet spot $\\Phi_{\\text{ext}} = 0.5\\,\\Phi_0$, the lowest transition frequency reaches its minimum "
                 "$f_{01} = 0.4873\\,\\text{GHz}$ with anharmonicity $f_{12} - f_{01} = 2.84\\,\\text{GHz}$, ensuring large separation from plasmon modes."
@@ -877,8 +883,9 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
         ),
         ClaimNode(
             id="C-SPEC-02",
-            kind=ClaimKind.EVIDENCE,
+            kind=ClaimKind.NUMERIC,
             title=r"Harmonic Cutoff $N_{\text{cut}} \ge 50$ Converges $f_{01}$ Within $10^{-4}\,\text{GHz}$",
+            summary=r"Harmonic cutoff $N_{\text{cut}} \ge 50$ converges $f_{01}$ below $10^{-4}\,\text{GHz}$, reaching $12.4\,\text{Hz}$ residual at $N_{\text{cut}} = 80$.",
             statement=(
                 "Sweeping the harmonic-basis dimension across $N_{\\text{cut}} \\in \\{20, 35, 50, 70, 90\\}$ shows exponential convergence "
                 "$|\\Delta f_{01}| < 10^{-4}\\,\\text{GHz}$ for $N_{\\text{cut}} \\ge 50$ and $12.4\\,\\text{Hz}$ residual error at $N_{\\text{cut}} = 80$."
@@ -898,8 +905,9 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
         ),
         ClaimNode(
             id="C-SPEC-03",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title=r"Suppressed Charge Matrix Element $|\langle 0|\hat{n}|1\rangle| = 0.0412$ Extends $T_1$",
+            summary=r"Barrier tunneling reduces $|\langle 0|\hat{n}|1\rangle| = 0.0412$ at half flux, suppressing dielectric loss while keeping plasmon coupling strong.",
             statement=(
                 "Tunneling suppression across the Josephson barrier reduces $|\\langle 0|\\hat{n}|1\\rangle| = 0.0412$ at $\\Phi_{\\text{ext}} = 0.5\\,\\Phi_0$, "
                 "protecting the computational subspace from dielectric loss while keeping plasmon transitions strongly coupled."
@@ -917,8 +925,9 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
         ),
         ClaimNode(
             id="C-SPEC-04",
-            kind=ClaimKind.FIGURE,
+            kind=ClaimKind.NUMERIC,
             title=r"Two-Tone Spectroscopy Map Across $\Phi_{\text{ext}} \in [0, 0.5]\,\Phi_0$",
+            summary=r"50-point sweep maps the $f_{01}$, $f_{02}$, and $f_{12}$ transition branches across $\Phi_{\text{ext}} \in [0, 0.5]\,\Phi_0$.",
             statement=(
                 "Full 50-point fluxonium transition map displaying $f_{01}$, $f_{02}$, and $f_{12}$ branches over the full half-flux period."
             ),
@@ -934,8 +943,9 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
         ),
         ClaimNode(
             id="C-SPEC-05",
-            kind=ClaimKind.NEGATIVE_RESULT,
+            kind=ClaimKind.NUMERIC,
             title=r"Truncation at $N_{\text{cut}} = 20$ Underestimates Sweet-Spot Tunneling",
+            summary=r"Truncating at $N_{\text{cut}} = 20$ introduces a $+20.5\,\text{MHz}$ systematic error in $f_{01}$ at half flux.",
             statement=(
                 "Using only $N_{\\text{cut}} = 20$ harmonic states introduces a $+20.5\\,\\text{MHz}$ systematic error in $f_{01}$ "
                 "and must not be used for quantitative dispersive-shift predictions."
@@ -953,8 +963,9 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
         # Cluster 3: Dispersive Readout (5 claims)
         ClaimNode(
             id="C-DISP-01",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title=r"Peak Dispersive Shift $\chi_{01}/2\pi = -2.20\,\text{MHz}$ Near $\Phi_{\text{ext}} = 0.5\,\Phi_0$",
+            summary=r"Virtual plasmon hybridization with a $7.1\,\text{GHz}$ resonator yields $\chi_{01}/2\pi = -2.20\,\text{MHz}$ even though $f_{01} \ll f_r$.",
             statement=(
                 "Virtual hybridization of $|1\\rangle \\leftrightarrow |2\\rangle$ and $|0\\rangle \\leftrightarrow |3\\rangle$ with a $7.1\\,\\text{GHz}$ "
                 "readout resonator yields $\\chi_{01}/2\\pi = -2.20\\,\\text{MHz}$ even though $f_{01} \\ll f_r$."
@@ -972,8 +983,9 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
         ),
         ClaimNode(
             id="C-DISP-02",
-            kind=ClaimKind.DERIVATION,
+            kind=ClaimKind.ANALYTIC,
             title=r"Second-Order Perturbative Formula for $\chi_{01}/2\pi$",
+            summary=r"Second-order charge perturbation agrees with exact joint diagonalization within $4\%$ for $g/2\pi \le 80\,\text{MHz}$.",
             statement=(
                 "Summing virtual charge-coupled transitions gives:\n\n"
                 "$$\\chi_{01} = g^2 \\sum_{k \\neq 1} |n_{1k}|^2 \\frac{2\\omega_{1k}}{\\omega_{1k}^2 - \\omega_r^2} - g^2 \\sum_{k \\neq 0} |n_{0k}|^2 \\frac{2\\omega_{0k}}{\\omega_{0k}^2 - \\omega_r^2}$$\n\n"
@@ -991,8 +1003,9 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
         ),
         ClaimNode(
             id="C-DISP-03",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title=r"Critical Photon Number $n_{\text{crit}} > 40$ Suppresses Measurement-Induced State Transitions",
+            summary=r"Large qubit-resonator detuning sustains $n_{\text{crit}} > 40$ without triggering early $|1\rangle \to |4\rangle$ resonances.",
             statement=(
                 "Large detuning between the computational qubit transition $f_{01}$ and readout resonator $f_r = 7.1\\,\\text{GHz}$ "
                 "supports high-power dispersive readout without inducing early $|1\\rangle \\to |4\\rangle$ resonances."
@@ -1009,8 +1022,9 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
         ),
         ClaimNode(
             id="C-DISP-04",
-            kind=ClaimKind.REGIME,
+            kind=ClaimKind.ASSUMPTION,
             title=r"Optimal Readout Operating Window ($\Phi_{\text{ext}} \in [0.46, 0.50]\,\Phi_0$)",
+            summary=r"Biasing within $\pm 0.04\,\Phi_0$ of half flux keeps $|\chi_{01}/2\pi| > 1.8\,\text{MHz}$ while suppressing first-order flux noise.",
             statement=(
                 "Operating within $\\pm 0.04\\,\\Phi_0$ of the sweet spot maintains $|\\chi_{01}/2\\pi| > 1.8\\,\\text{MHz}$ "
                 "while suppressing first-order flux noise dephasing."
@@ -1029,6 +1043,7 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
             id="C-DISP-05",
             kind=ClaimKind.QUESTION,
             title=r"Does Purcell Loss Through $f_r = 7.1\,\text{GHz}$ Limit $T_1$ Above $1\,\text{ms}$?",
+            summary=r"Does $g/2\pi = 80\,\text{MHz}$ require a bandpass Purcell filter to sustain $T_1 > 1\,\text{ms}$ at half flux?",
             statement=(
                 "Quantify whether capacitive coupling $g/2\\pi = 80\\,\\text{MHz}$ requires a dedicated bandpass Purcell filter "
                 "to sustain $T_1 > 1\\,\\text{ms}$ at $\\Phi_{\\text{ext}} = 0.5\\,\\Phi_0$."
@@ -1402,6 +1417,7 @@ def purcell_t1_us(delta_ghz: float, g_mhz: float, kappa_r_mhz: float = 12.0, kap
             id="T-DISP-01",
             kind=ClaimKind.ASSUMPTION,
             title=r"Jaynes–Cummings Transmon–Resonator Coupling ($g_{\text{qr}}$)",
+            summary=r"Coupled transmon-resonator model uses $H_{\text{JC}}$ with $\alpha/2\pi = -240\,\text{MHz}$ and $f_{01} = 5.14\,\text{GHz}$.",
             statement=(
                 "The coupled transmon–resonator system in the straddling-free dispersive regime follows:\n\n"
                 "$$H_{\\text{JC}} = \\omega_r a^\\dagger a + \\sum_j E_j |j\\rangle\\langle j| + g_{\\text{qr}}(a^\\dagger + a)\\hat{n}$$\n\n"
@@ -1420,8 +1436,9 @@ def purcell_t1_us(delta_ghz: float, g_mhz: float, kappa_r_mhz: float = 12.0, kap
         ),
         ClaimNode(
             id="T-DISP-02",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title=r"Dispersive Shift $\chi_{01}/2\pi = -0.92\,\text{MHz}$ at $\Delta_{qr} = 1.5\,\text{GHz}$",
+            summary=r"At $g_{\text{qr}}/2\pi = 85\,\text{MHz}$ and $\Delta_{qr} = 1.5\,\text{GHz}$, dispersive shift reaches $\chi_{01}/2\pi = -0.92\,\text{MHz}$.",
             statement=(
                 "At nominal coupling $g_{\\text{qr}}/2\\pi = 85\\,\\text{MHz}$ and detuning $\\Delta_{qr} = 1.5\\,\\text{GHz}$, "
                 "the dispersive shift reaches $\\chi_{01}/2\\pi = -0.92\\,\\text{MHz}$, matching $|2\\chi_{01}| \\approx \\kappa_r / 6$."
@@ -1442,8 +1459,9 @@ def purcell_t1_us(delta_ghz: float, g_mhz: float, kappa_r_mhz: float = 12.0, kap
         ),
         ClaimNode(
             id="T-DISP-03",
-            kind=ClaimKind.EVIDENCE,
+            kind=ClaimKind.NUMERIC,
             title=r"24-Point $\Delta_{qr} \times g_{\text{qr}}$ Sweep Maps Optimal Readout SNR",
+            summary=r"24-run sweep maps $|\chi_{01}/2\pi|$ from $0.16$ to $7.36\,\text{MHz}$ across $\Delta_{qr} \in [0.9, 2.4]\,\text{GHz}$.",
             statement=(
                 "Full 24-run sweep maps $|\\chi_{01}/2\\pi|$ from $0.16\\,\\text{MHz}$ up to $7.36\\,\\text{MHz}$ across "
                 "$\\Delta_{qr} \\in [0.9, 2.4]\\,\\text{GHz}$ and $g_{\\text{qr}}/2\\pi \\in [60, 135]\\,\\text{MHz}$."
@@ -1460,8 +1478,9 @@ def purcell_t1_us(delta_ghz: float, g_mhz: float, kappa_r_mhz: float = 12.0, kap
         ),
         ClaimNode(
             id="T-DISP-04",
-            kind=ClaimKind.NEGATIVE_RESULT,
+            kind=ClaimKind.ANALYTIC,
             title=r"Two-Level Approximation Overestimates $\chi_{01}/2\pi$ by $6\times$",
+            summary=r"Dropping $|2\rangle$ omits the destructive interference factor $\alpha / (\Delta_{qr} + \alpha)$ and overestimates $\chi_{01}$ by $6\times$.",
             statement=(
                 "Ignoring the $|2\\rangle$ transmon level yields $\\chi_{\\text{TLS}} = g_{\\text{qr}}^2 / \\Delta_{qr}$, "
                 "which misses the destructive interference factor $\\alpha / (\\Delta_{qr} + \\alpha)$."
@@ -1478,8 +1497,9 @@ def purcell_t1_us(delta_ghz: float, g_mhz: float, kappa_r_mhz: float = 12.0, kap
         ),
         ClaimNode(
             id="T-DISP-05",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title=r"High-Power Readout Avoids Straddling Regime Above $\Delta_{qr} = 1.2\,\text{GHz}$",
+            summary=r"Detuning $\Delta_{qr} \ge 1.2\,\text{GHz}$ keeps $n_{\text{crit}} > 45$ for $g_{\text{qr}}/2\pi \le 90\,\text{MHz}$.",
             statement=(
                 "Keeping $\\Delta_{qr} \\ge 1.2\\,\\text{GHz}$ maintains $n_{\\text{crit}} = \\Delta_{qr}^2 / (4 g_{\\text{qr}}^2) > 45$ "
                 "for $g_{\\text{qr}}/2\\pi \\le 90\\,\\text{MHz}$."
@@ -1497,8 +1517,9 @@ def purcell_t1_us(delta_ghz: float, g_mhz: float, kappa_r_mhz: float = 12.0, kap
         # Cluster 2: Purcell Filter & T1 Decay (5 claims)
         ClaimNode(
             id="T-PURC-01",
-            kind=ClaimKind.DERIVATION,
+            kind=ClaimKind.ANALYTIC,
             title=r"Bandpass Purcell Filter Extends $T_1^{\text{Purcell}}$ Quadratically in $\Delta_{qr}/\kappa_f$",
+            summary=r"Matched bandpass Purcell filter ($\kappa_f/2\pi = 180\,\text{MHz}$) lifts $T_1^{\text{Purcell}}$ above $1\,\text{ms}$ at $\kappa_r/2\pi = 12\,\text{MHz}$.",
             statement=(
                 "Adding a matched bandpass Purcell filter of linewidth $\\kappa_f/2\\pi = 180\\,\\text{MHz}$ suppresses spontaneous emission:\n\n"
                 "$$T_1^{\\text{Purcell}} = \\frac{\\Delta_{qr}^2}{g_{\\text{qr}}^2 \\kappa_r} \\left(1 + \\frac{4\\Delta_{qr}^2}{\\kappa_f^2}\\right)$$\n\n"
@@ -1517,8 +1538,9 @@ def purcell_t1_us(delta_ghz: float, g_mhz: float, kappa_r_mhz: float = 12.0, kap
         ),
         ClaimNode(
             id="T-PURC-02",
-            kind=ClaimKind.EVIDENCE,
+            kind=ClaimKind.NUMERIC,
             title=r"Filtered $T_1^{\text{Purcell}} > 400\,\mu\text{s}$ Achieved Across Nominal Window",
+            summary=r"24-point grid confirms $T_1^{\text{Purcell}} > 400\,\mu\text{s}$ throughout $\Delta_{qr} \ge 1.2\,\text{GHz}$ and $g_{\text{qr}}/2\pi \le 110\,\text{MHz}$.",
             statement=(
                 "Numerical evaluation over the 24-point grid confirms $T_1^{\\text{Purcell}} > 400\\,\\mu\\text{s}$ "
                 "throughout $\\Delta_{qr} \\ge 1.2\\,\\text{GHz}$ at $g_{\\text{qr}}/2\\pi \\le 110\\,\\text{MHz}$."
@@ -1538,8 +1560,9 @@ def purcell_t1_us(delta_ghz: float, g_mhz: float, kappa_r_mhz: float = 12.0, kap
         ),
         ClaimNode(
             id="T-PURC-03",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title=r"Unfiltered $\kappa_r/2\pi = 12\,\text{MHz}$ Resonator Caps $T_1$ Below $5\,\mu\text{s}$",
+            summary=r"Without a Purcell filter, bare single-mode decay limits $T_1$ to $4.1\,\mu\text{s}$ at the nominal readout point.",
             statement=(
                 "Without the bandpass filter factor, bare single-mode Purcell decay at $\\Delta_{qr} = 1.5\\,\\text{GHz}$, "
                 "$g_{\\text{qr}}/2\\pi = 85\\,\\text{MHz}$ limits $T_1$ to $4.1\\,\\mu\\text{s}$."
@@ -1556,8 +1579,9 @@ def purcell_t1_us(delta_ghz: float, g_mhz: float, kappa_r_mhz: float = 12.0, kap
         ),
         ClaimNode(
             id="T-PURC-04",
-            kind=ClaimKind.REGIME,
+            kind=ClaimKind.ASSUMPTION,
             title=r"Fast Multiplexed Readout Operating Point ($g_{\text{qr}}/2\pi = 85\,\text{MHz}$, $\Delta_{qr} = 1.5\,\text{GHz}$)",
+            summary=r"Nominal operating point targets $99.5\%$ single-shot readout fidelity in $220\,\text{ns}$ alongside $T_1^{\text{Purcell}} > 1\,\text{ms}$.",
             statement=(
                 "Balances $99.5\\%$ single-shot readout assignment fidelity in $220\\,\\text{ns}$ against $T_1^{\\text{Purcell}} > 1\\,\\text{ms}$."
             ),
@@ -1575,6 +1599,7 @@ def purcell_t1_us(delta_ghz: float, g_mhz: float, kappa_r_mhz: float = 12.0, kap
             id="T-PURC-05",
             kind=ClaimKind.QUESTION,
             title=r"Impact of Filter Detuning Drift ($\pm 30\,\text{MHz}$) on $T_1^{\text{Purcell}}$",
+            summary=r"How sensitive are $T_1^{\text{Purcell}}$ and $\kappa_r$ to $\pm 30\,\text{MHz}$ fabrication scatter in the filter pole?",
             statement=(
                 "Check sensitivity of $T_1^{\\text{Purcell}}$ and resonator linewidth $\\kappa_r$ to $\\pm 30\\,\\text{MHz}$ "
                 "fabrication scatter in the bandpass Purcell filter pole."

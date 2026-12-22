@@ -861,9 +861,10 @@ DOM_AUDIT_JS = r"""
     const txt = (el.textContent || '').trim();
     const h5Attr = el.getAttribute('data-h5-file') || el.getAttribute('data-h5web-file') || '';
     if (!/h5web|\.h5\b/i.test(txt) && !h5Attr) continue;
-    const studyAncestor = el.closest('[data-study-id], .a-card, section, article') || document.body;
+    const studyAncestor = el.closest('[data-study-id], [data-claim-id], .a-card, section, article') || document.body;
     const containerKey =
       studyAncestor.getAttribute('data-study-id') ||
+      studyAncestor.getAttribute('data-claim-id') ||
       studyAncestor.getAttribute('data-testid') ||
       (studyAncestor === document.body ? 'page' : 'card-' + Array.from(document.querySelectorAll('.a-card')).indexOf(studyAncestor));
     const fileMatch = (h5Attr || txt).match(/([A-Za-z0-9_./-]+\.h5)/i);

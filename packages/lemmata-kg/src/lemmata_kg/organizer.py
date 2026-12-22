@@ -295,12 +295,9 @@ _SEVERE_TENSION_STATUSES = frozenset(
 )
 _PROPOSED_TENSION_KINDS = frozenset(
     {
-        ClaimKind.CLAIM,
-        ClaimKind.EVIDENCE,
-        ClaimKind.DERIVATION,
-        ClaimKind.LEMMA,
+        ClaimKind.ANALYTIC,
+        ClaimKind.NUMERIC,
         ClaimKind.QUESTION,
-        ClaimKind.NEGATIVE_RESULT,
     }
 )
 _BLOCKING_LENS_STATUSES = frozenset(
@@ -323,7 +320,7 @@ _RETIRED_EPISTEMIC_STATUSES = frozenset(
         EpistemicStatus.REFUTED,
     }
 )
-_CAVEAT_KINDS = frozenset({ClaimKind.NEGATIVE_RESULT, ClaimKind.QUESTION})
+_CAVEAT_KINDS = frozenset({ClaimKind.QUESTION})
 _PRIORITY_INVERSION_OUT_KINDS = frozenset(
     {EdgeKind.SUPPORTS, EdgeKind.DEPENDS_ON, EdgeKind.VISUALIZES, EdgeKind.CITES}
 )
@@ -2105,7 +2102,7 @@ def analyze_knowledge_graph(
         )
     if caveat_as_supports_edges:
         issues.append(
-            f"Negative results or questions emitting supports edges ({len(caveat_as_supports_edges)}): "
+            f"Question nodes emitting supports edges ({len(caveat_as_supports_edges)}): "
             f"{'; '.join(caveat_as_supports_edges)}. Use refutes, assumes, or cites instead."
         )
     if priority_inversion_edges:

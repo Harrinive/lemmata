@@ -430,7 +430,7 @@ def test_extract_dossiers_fenced_raw_and_malformed_fallback() -> None:
                         {
                             "id_hint": "C-FLUX-JUMP",
                             "title": "LIL condition for flux jumps",
-                            "kind": "claim",
+                            "kind": "analytic",
                             "statement": "Flux jumps require a linear inductive loop.",
                             "status": "proposed",
                             "artifacts": ["Notes/flux-jump.tex"],
@@ -565,7 +565,7 @@ def test_editorial_board_synthesis_pipeline_mocked_runner_and_bundle_export(tmp_
             claims = [
                 ClaimNode(
                     id="C-CORE-01",
-                    kind=ClaimKind.CLAIM,
+                    kind=ClaimKind.NUMERIC,
                     title="Tree LIN eliminates LIL flux jumps",
                     statement="A tree-structured linear inductive network prevents fluxoid jumps.",
                     status=EpistemicStatus.PROPOSED,
@@ -577,7 +577,7 @@ def test_editorial_board_synthesis_pipeline_mocked_runner_and_bundle_export(tmp_
                 ),
                 ClaimNode(
                     id="C-CORE-02",
-                    kind=ClaimKind.CLAIM,
+                    kind=ClaimKind.NUMERIC,
                     title="Parasitic capacitance softens floating chain gap",
                     statement="Parasitic capacitance yields collective softening of the chain gap.",
                     status=EpistemicStatus.PROPOSED,
@@ -589,7 +589,7 @@ def test_editorial_board_synthesis_pipeline_mocked_runner_and_bundle_export(tmp_
                 ),
                 ClaimNode(
                     id="C-CORE-03",
-                    kind=ClaimKind.CLAIM,
+                    kind=ClaimKind.NUMERIC,
                     title="Grounded boundary restores spectral gap",
                     statement="Grounding rails restores a uniform spectral gap across chain length.",
                     status=EpistemicStatus.PROPOSED,
@@ -601,7 +601,7 @@ def test_editorial_board_synthesis_pipeline_mocked_runner_and_bundle_export(tmp_
                 ),
                 ClaimNode(
                     id="C-SUPP-01",
-                    kind=ClaimKind.EVIDENCE,
+                    kind=ClaimKind.NUMERIC,
                     title="Impedance audit benchmark",
                     statement="Audit checks confirm softening scaling.",
                     status=EpistemicStatus.PROPOSED,
@@ -611,7 +611,7 @@ def test_editorial_board_synthesis_pipeline_mocked_runner_and_bundle_export(tmp_
                 ),
                 ClaimNode(
                     id="C-SUPP-02",
-                    kind=ClaimKind.LEMMA,
+                    kind=ClaimKind.ANALYTIC,
                     title="Inductive Hamiltonian reduction",
                     statement="Canonical transformation isolates qubit modes.",
                     status=EpistemicStatus.PROPOSED,
@@ -621,7 +621,7 @@ def test_editorial_board_synthesis_pipeline_mocked_runner_and_bundle_export(tmp_
                 ),
                 ClaimNode(
                     id="C-SUPP-03",
-                    kind=ClaimKind.DERIVATION,
+                    kind=ClaimKind.ANALYTIC,
                     title="Mode normalization lemma",
                     statement="Normalized rail coordinates yield curvature ceiling.",
                     status=EpistemicStatus.PROPOSED,
@@ -631,7 +631,7 @@ def test_editorial_board_synthesis_pipeline_mocked_runner_and_bundle_export(tmp_
                 ),
                 ClaimNode(
                     id="C-EXP-01",
-                    kind=ClaimKind.CLAIM,
+                    kind=ClaimKind.NUMERIC,
                     title="Exploratory tree fan-out protocol",
                     statement="Tentative fan-out application on tree connectivity.",
                     status=EpistemicStatus.PROPOSED,
@@ -641,7 +641,7 @@ def test_editorial_board_synthesis_pipeline_mocked_runner_and_bundle_export(tmp_
                 ),
                 ClaimNode(
                     id="C-EXP-02",
-                    kind=ClaimKind.CLAIM,
+                    kind=ClaimKind.NUMERIC,
                     title="Candidate GHZ routing extension",
                     statement="Open application extension under evaluation.",
                     status=EpistemicStatus.PROPOSED,
@@ -651,7 +651,7 @@ def test_editorial_board_synthesis_pipeline_mocked_runner_and_bundle_export(tmp_
                 ),
                 ClaimNode(
                     id="C-ARCH-01",
-                    kind=ClaimKind.NEGATIVE_RESULT,
+                    kind=ClaimKind.ANALYTIC,
                     title="Superseded planar loop coupling",
                     statement="Earlier planar loop architecture introduced unwanted LIL flux jumps.",
                     status=EpistemicStatus.SUPERSEDED,
@@ -781,7 +781,7 @@ def test_run_cold_referee_polish_fixes_audit_issues_and_refreshes_lens(tmp_path:
     seed_nodes = [
         ClaimNode(
             id="C1",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Core theorem 1",
             statement="Main scaling law.",
             status=EpistemicStatus.PROPOSED,
@@ -794,7 +794,7 @@ def test_run_cold_referee_polish_fixes_audit_issues_and_refreshes_lens(tmp_path:
         ),
         ClaimNode(
             id="C2",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Core theorem 2",
             statement="Second scaling law.",
             status=EpistemicStatus.PROPOSED,
@@ -806,7 +806,7 @@ def test_run_cold_referee_polish_fixes_audit_issues_and_refreshes_lens(tmp_path:
         ),
         ClaimNode(
             id="C3",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Core theorem 3",
             statement="Third scaling law.",
             status=EpistemicStatus.PROPOSED,
@@ -818,7 +818,7 @@ def test_run_cold_referee_polish_fixes_audit_issues_and_refreshes_lens(tmp_path:
         ),
         ClaimNode(
             id="S1",
-            kind=ClaimKind.DERIVATION,
+            kind=ClaimKind.ANALYTIC,
             title="Bridge derivation",
             statement="Connects C1 and C2.",
             status=EpistemicStatus.PROPOSED,
@@ -828,7 +828,7 @@ def test_run_cold_referee_polish_fixes_audit_issues_and_refreshes_lens(tmp_path:
         ),
         ClaimNode(
             id="NEG1",
-            kind=ClaimKind.NEGATIVE_RESULT,
+            kind=ClaimKind.ANALYTIC,
             title="Counterexample to naive ansatz",
             statement="Rules out naive ansatz.",
             status=EpistemicStatus.PROPOSED,
@@ -838,7 +838,7 @@ def test_run_cold_referee_polish_fixes_audit_issues_and_refreshes_lens(tmp_path:
         ),
         ClaimNode(
             id="OLD_REF",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Naive ansatz",
             statement="Supposed bound.",
             status=EpistemicStatus.PROPOSED,  # unmarked refuted!
@@ -849,7 +849,7 @@ def test_run_cold_referee_polish_fixes_audit_issues_and_refreshes_lens(tmp_path:
         ),
         ClaimNode(
             id="OLD_REV",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Retired draft",
             statement="Old framing.",
             status=EpistemicStatus.SUPERSEDED,
@@ -860,7 +860,7 @@ def test_run_cold_referee_polish_fixes_audit_issues_and_refreshes_lens(tmp_path:
         ),
         ClaimNode(
             id="STUB1",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Empty stub",
             statement="Placeholder outline.",
             status=EpistemicStatus.SUPERSEDED,
@@ -1012,7 +1012,7 @@ def test_collect_metrics_and_review_bundle_surface_r2_audit_checks(tmp_path: Pat
     nodes = [
         ClaimNode(
             id="C1",
-            kind=ClaimKind.DERIVATION,
+            kind=ClaimKind.ANALYTIC,
             title="A" * 78,  # exceeds 74 plain-text chars -> long_core_title_ids
             statement="Primary scaling law with $\\omega \\sim \\sqrt{K/M}$.",
             status=EpistemicStatus.VERIFIED,
@@ -1024,7 +1024,7 @@ def test_collect_metrics_and_review_bundle_surface_r2_audit_checks(tmp_path: Pat
         ),
         ClaimNode(
             id="C2",
-            kind=ClaimKind.DERIVATION,
+            kind=ClaimKind.ANALYTIC,
             title="Continuum stiffness bound",
             statement="Stiffness scales monotonically with coupling density.",
             status=EpistemicStatus.VERIFIED,
@@ -1036,7 +1036,7 @@ def test_collect_metrics_and_review_bundle_surface_r2_audit_checks(tmp_path: Pat
         ),
         ClaimNode(
             id="C3",
-            kind=ClaimKind.DERIVATION,
+            kind=ClaimKind.ANALYTIC,
             title="Boundary mode stability",
             statement="Clamped edges stabilize the lowest band.",
             status=EpistemicStatus.VERIFIED,
@@ -1049,7 +1049,7 @@ def test_collect_metrics_and_review_bundle_surface_r2_audit_checks(tmp_path: Pat
         *[
             ClaimNode(
                 id=f"S{i}",
-                kind=ClaimKind.LEMMA,
+                kind=ClaimKind.ANALYTIC,
                 title=f"Supporting identity {i}",
                 statement=f"Lemma {i} statement.",
                 status=EpistemicStatus.VERIFIED,
@@ -1061,7 +1061,7 @@ def test_collect_metrics_and_review_bundle_surface_r2_audit_checks(tmp_path: Pat
         ],
         ClaimNode(
             id="A_BAD",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Remediated archived check",
             statement="Earlier diagnostic superseded after fix.",
             status=EpistemicStatus.STALE,  # archived + stale -> hard gate fail
@@ -1160,7 +1160,7 @@ def test_contender_x_two_stage_aggregation_and_no_referee_ablation(tmp_path: Pat
         claims = [
             ClaimNode(
                 id="C1",
-                kind=ClaimKind.CLAIM,
+                kind=ClaimKind.NUMERIC,
                 title="Core pillar 1",
                 statement="Bound 1.",
                 priority=ClaimPriority.CORE,
@@ -1171,7 +1171,7 @@ def test_contender_x_two_stage_aggregation_and_no_referee_ablation(tmp_path: Pat
             ),
             ClaimNode(
                 id="C2",
-                kind=ClaimKind.CLAIM,
+                kind=ClaimKind.NUMERIC,
                 title="Core pillar 2",
                 statement="Bound 2.",
                 priority=ClaimPriority.CORE,
@@ -1182,7 +1182,7 @@ def test_contender_x_two_stage_aggregation_and_no_referee_ablation(tmp_path: Pat
             ),
             ClaimNode(
                 id="C3",
-                kind=ClaimKind.CLAIM,
+                kind=ClaimKind.NUMERIC,
                 title="Core pillar 3",
                 statement="Bound 3.",
                 priority=ClaimPriority.CORE,
@@ -1194,7 +1194,7 @@ def test_contender_x_two_stage_aggregation_and_no_referee_ablation(tmp_path: Pat
             *[
                 ClaimNode(
                     id=f"S{i}",
-                    kind=ClaimKind.LEMMA,
+                    kind=ClaimKind.ANALYTIC,
                     title=f"Supporting lemma {i}",
                     statement=f"Lemma {i} body.",
                     priority=ClaimPriority.SUPPORTING,
@@ -1205,7 +1205,7 @@ def test_contender_x_two_stage_aggregation_and_no_referee_ablation(tmp_path: Pat
             ],
             ClaimNode(
                 id="E1",
-                kind=ClaimKind.CLAIM,
+                kind=ClaimKind.NUMERIC,
                 title="Exploratory extension",
                 statement="Extension.",
                 priority=ClaimPriority.EXPLORATORY,
@@ -1214,7 +1214,7 @@ def test_contender_x_two_stage_aggregation_and_no_referee_ablation(tmp_path: Pat
             ),
             ClaimNode(
                 id="A1",
-                kind=ClaimKind.CLAIM,
+                kind=ClaimKind.NUMERIC,
                 title="Retired old scheme",
                 statement="Superseded.",
                 status=EpistemicStatus.SUPERSEDED,
@@ -1301,7 +1301,7 @@ def test_render_generated_kg_screenshots_opens_side_inspector_on_large_graph(
         eng.upsert_node(
             ClaimNode(
                 id=f"C-CORE-{i:02d}",
-                kind=ClaimKind.CLAIM,
+                kind=ClaimKind.NUMERIC,
                 title=f"Core scaling theorem {i}",
                 statement=f"Core statement {i} with $\\Delta_{i} \\sim 1/N$.",
                 status=EpistemicStatus.PROPOSED,
@@ -1331,7 +1331,7 @@ def test_render_generated_kg_screenshots_opens_side_inspector_on_large_graph(
         eng.upsert_node(
             ClaimNode(
                 id=cid,
-                kind=ClaimKind.LEMMA if pri == ClaimPriority.SUPPORTING else ClaimKind.CLAIM,
+                kind=ClaimKind.ANALYTIC if pri == ClaimPriority.SUPPORTING else ClaimKind.NUMERIC,
                 title=f"Workstream claim {idx}",
                 statement=f"Claim body {idx} with parameter $\\alpha = {idx}$.",
                 status=(
@@ -1374,7 +1374,7 @@ def test_render_generated_kg_screenshots_handles_zero_main_claims(tmp_path: Path
         eng.upsert_node(
             ClaimNode(
                 id=f"C-EXPL-{i:02d}",
-                kind=ClaimKind.CLAIM,
+                kind=ClaimKind.NUMERIC,
                 title=f"Exploratory branch {i}",
                 statement=f"Exploratory check {i} at $\\phi = {i}$.",
                 status=EpistemicStatus.PROPOSED,

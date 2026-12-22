@@ -693,7 +693,7 @@ def test_mcp_record_claims_batch_grounding_protection_and_organizer_tools(tmp_pa
             {
                 "id": "L_NEW_SUPP",
                 "title": "Verification script check",
-                "kind": "evidence",
+                "kind": "numeric",
                 "statement": "Numerical check in verify_main.py.",
                 "priority": "supporting",
                 "artifacts": [{"file": "notes/verify_main.py", "role": "script"}],
@@ -856,6 +856,8 @@ def test_workbench_mcp_advertises_self_contained_typed_schemas(tmp_path: Path) -
         "file",
         "line_start",
         "line_end",
+        "label",
+        "anchor",
         "hdf5_path",
         "run_id",
         "logic_hash",
@@ -981,7 +983,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
         # Core spine: C1 and C2 connected ONLY via supporting bridge S_BRIDGE (2-hop, not direct core-core!)
         ClaimNode(
             id="C1",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Core theorem 1",
             status=EpistemicStatus.VERIFIED,
             priority=ClaimPriority.CORE,
@@ -992,7 +994,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
         ),
         ClaimNode(
             id="C2",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Core theorem 2",
             status=EpistemicStatus.VERIFIED,
             priority=ClaimPriority.CORE,
@@ -1003,7 +1005,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
         ),
         ClaimNode(
             id="S_BRIDGE",
-            kind=ClaimKind.DERIVATION,
+            kind=ClaimKind.ANALYTIC,
             title="Supporting bridge derivation",
             status=EpistemicStatus.PROPOSED,  # PROPOSED derivation -> SHOULD trigger epistemic tension
             priority=ClaimPriority.SUPPORTING,
@@ -1015,33 +1017,6 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
             id="A_PROP",
             kind=ClaimKind.ASSUMPTION,
             title="Proposed physical assumption",
-            status=EpistemicStatus.PROPOSED,
-            priority=ClaimPriority.SUPPORTING,
-            cluster="Foundations",
-            artifacts=[ArtifactRef(file="main_theory.tex")],
-        ),
-        ClaimNode(
-            id="R_PROP",
-            kind=ClaimKind.REGIME,
-            title="Proposed validity regime",
-            status=EpistemicStatus.PROPOSED,
-            priority=ClaimPriority.SUPPORTING,
-            cluster="Foundations",
-            artifacts=[ArtifactRef(file="main_theory.tex")],
-        ),
-        ClaimNode(
-            id="SRC_PROP",
-            kind=ClaimKind.SOURCE,
-            title="Proposed literature source",
-            status=EpistemicStatus.PROPOSED,
-            priority=ClaimPriority.SUPPORTING,
-            cluster="Foundations",
-            artifacts=[ArtifactRef(file="main_theory.tex")],
-        ),
-        ClaimNode(
-            id="FIG_PROP",
-            kind=ClaimKind.FIGURE,
-            title="Proposed schematic figure",
             status=EpistemicStatus.PROPOSED,
             priority=ClaimPriority.SUPPORTING,
             cluster="Foundations",
@@ -1069,7 +1044,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
         ),
         ClaimNode(
             id="NEG_CAVEAT",
-            kind=ClaimKind.NEGATIVE_RESULT,
+            kind=ClaimKind.ANALYTIC,
             title="Counterexample to naive ansatz",
             status=EpistemicStatus.VERIFIED,
             priority=ClaimPriority.SUPPORTING,
@@ -1079,7 +1054,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
         # Falsified target left unmarked (status=PROPOSED instead of REFUTED)
         ClaimNode(
             id="OLD_UNMARKED_REF",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Falsified naive ansatz",
             status=EpistemicStatus.PROPOSED,
             priority=ClaimPriority.ARCHIVED,
@@ -1090,7 +1065,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
         # Archived draft emitting reversed supersedes -> active C1
         ClaimNode(
             id="OLD_REV_SUP",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Retired v1 draft",
             status=EpistemicStatus.SUPERSEDED,
             priority=ClaimPriority.ARCHIVED,
@@ -1101,7 +1076,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
         # Cross-kind 2-node cycle: C2 --supersedes--> OLD_CYC and OLD_CYC --cites--> C2
         ClaimNode(
             id="OLD_CYC",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Old cyclic draft",
             status=EpistemicStatus.SUPERSEDED,
             priority=ClaimPriority.ARCHIVED,
@@ -1112,7 +1087,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
         # Priority inversion (a): supporting node whose outgoing edges only point to exploratory
         ClaimNode(
             id="S_INV",
-            kind=ClaimKind.LEMMA,
+            kind=ClaimKind.ANALYTIC,
             title="Helper lemma only for exploratory",
             status=EpistemicStatus.PROPOSED,
             priority=ClaimPriority.SUPPORTING,
@@ -1122,7 +1097,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
         # Priority inversion (b): exploratory node emitting supports directly into core C1
         ClaimNode(
             id="E_INV",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Exploratory claim supporting core",
             status=EpistemicStatus.PROPOSED,
             priority=ClaimPriority.EXPLORATORY,
@@ -1132,7 +1107,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
         # Stub and style-only claims
         ClaimNode(
             id="STUB_EMPTY",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Tiny empty stub note",
             status=EpistemicStatus.SUPERSEDED,
             priority=ClaimPriority.ARCHIVED,
@@ -1142,7 +1117,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
         ),
         ClaimNode(
             id="STUB_STYLE",
-            kind=ClaimKind.SOURCE,
+            kind=ClaimKind.ASSUMPTION,
             title="Matplotlib style config",
             status=EpistemicStatus.PROPOSED,
             priority=ClaimPriority.EXPLORATORY,
@@ -1155,7 +1130,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
         # Claim with tiny stub PLUS substantive note -> NOT a stub claim
         ClaimNode(
             id="MIXED_OK",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Substantive note plus stub",
             status=EpistemicStatus.PROPOSED,
             priority=ClaimPriority.EXPLORATORY,
@@ -1173,11 +1148,8 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
         # Core-to-core ONLY via supporting bridge S_BRIDGE
         KnowledgeEdge(source="C1", target="S_BRIDGE", kind=EdgeKind.DEPENDS_ON),
         KnowledgeEdge(source="C2", target="S_BRIDGE", kind=EdgeKind.DEPENDS_ON),
-        # Core dependencies on contextual proposed kinds + stale assumption
+        # Core dependencies on contextual proposed assumption + stale assumption
         KnowledgeEdge(source="C1", target="A_PROP", kind=EdgeKind.ASSUMES),
-        KnowledgeEdge(source="C1", target="R_PROP", kind=EdgeKind.VALID_IN),
-        KnowledgeEdge(source="C1", target="SRC_PROP", kind=EdgeKind.CITES),
-        KnowledgeEdge(source="FIG_PROP", target="C1", kind=EdgeKind.VISUALIZES),
         KnowledgeEdge(source="C1", target="A_STALE", kind=EdgeKind.ASSUMES),
         # 1. Reversed supersedes + 2-node cross-kind cycle
         KnowledgeEdge(source="OLD_REV_SUP", target="C1", kind=EdgeKind.SUPERSEDES),
@@ -1187,8 +1159,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
         KnowledgeEdge(source="NEG_CAVEAT", target="OLD_UNMARKED_REF", kind=EdgeKind.REFUTES),
         # 3. Question used as prerequisite
         KnowledgeEdge(source="E_INV", target="Q_OPEN", kind=EdgeKind.DEPENDS_ON),
-        # 4. Caveat/question emitting supports
-        KnowledgeEdge(source="NEG_CAVEAT", target="C1", kind=EdgeKind.SUPPORTS),
+        # 4. Question emitting supports
         KnowledgeEdge(source="Q_OPEN", target="C2", kind=EdgeKind.SUPPORTS),
         # 5. Priority inversions (a) and (b)
         KnowledgeEdge(source="S_INV", target="E_INV", kind=EdgeKind.SUPPORTS),
@@ -1214,9 +1185,8 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
     # Check 3: question as prerequisite
     assert audit.question_as_prerequisite_edges == ["E_INV --depends_on--> Q_OPEN"]
 
-    # Check 4: caveat/question emitting supports
+    # Check 4: question emitting supports
     assert audit.caveat_as_supports_edges == [
-        "NEG_CAVEAT --supports--> C1",
         "Q_OPEN --supports--> C2",
     ]
 
@@ -1237,11 +1207,10 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
     assert audit.core_subgraph_connected is False
     assert audit.core_subgraph_disconnected_ids == ["C2"]
 
-    # Sharper epistemic tension: exempts PROPOSED ASSUMPTION/REGIME/SOURCE/FIGURE, flags STALE + PROPOSED DERIVATION/CLAIM/QUESTION
+    # Sharper epistemic tension: exempts PROPOSED ASSUMPTION, flags STALE + PROPOSED ANALYTIC/NUMERIC/QUESTION
     assert "A_STALE" in audit.epistemic_tension_ids
     assert "S_BRIDGE" in audit.epistemic_tension_ids
-    for exempt_id in ("A_PROP", "R_PROP", "SRC_PROP", "FIG_PROP"):
-        assert exempt_id not in audit.epistemic_tension_ids
+    assert "A_PROP" not in audit.epistemic_tension_ids
 
     # All non-empty new checks emit actionable messages in audit.issues
     joined_issues = "\n".join(audit.issues)
@@ -1250,7 +1219,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
         "Reversed or cyclic supersedes",
         "without status='refuted'",
         "Question nodes used as logical prerequisites",
-        "Negative results or questions emitting supports",
+        "Question nodes emitting supports",
         "Priority inversion",
         "Cluster hygiene",
         "Stub or style-only",
@@ -1279,12 +1248,12 @@ def test_mcp_calibrated_verified_gate_and_batch_edge_warnings(tmp_path: Path) ->
     mcp_srv = build_workbench_mcp_server(tmp_path)
     tools = mcp_srv._tool_manager._tools  # type: ignore[attr-defined]
 
-    # 1. Numerical claim & evidence stay STRICTLY receipt-gated (downgraded without receipt)
-    for strict_kind in ("claim", "evidence"):
+    # 1. Numerical claims stay strictly receipt-gated and questions can never be verified
+    for strict_kind in ("numeric", "question"):
         res = tools["record_claim"].fn(
             claim_id=f"STRICT-{strict_kind.upper()}",
             title=f"Strict {strict_kind}",
-            statement="Numerical quantity requiring verification receipt.",
+            statement="Claim that cannot self-verify without a receipt or resolution.",
             kind=strict_kind,
             status="verified",
             artifacts=[{"file": "notes/proofs.tex"}],
@@ -1294,7 +1263,7 @@ def test_mcp_calibrated_verified_gate_and_batch_edge_warnings(tmp_path: Path) ->
         assert res["status_downgraded"] is True
 
     # 2. Grounded analytical/definitional kinds unlock status="verified" with >= 1 valid artifact
-    for analytical_kind in ("assumption", "lemma", "derivation", "negative_result", "regime"):
+    for analytical_kind in ("assumption", "analytic"):
         res = tools["record_claim"].fn(
             claim_id=f"ANA-{analytical_kind.upper()}",
             title=f"Grounded {analytical_kind}",
@@ -1310,9 +1279,9 @@ def test_mcp_calibrated_verified_gate_and_batch_edge_warnings(tmp_path: Path) ->
     # 3. Ungrounded analytical kind (hallucinated file stripped -> 0 artifacts) is still downgraded
     ungrounded_ana = tools["record_claim"].fn(
         claim_id="ANA-UNGROUNDED",
-        title="Ungrounded derivation",
+        title="Ungrounded analytic proof",
         statement="No valid backing file.",
-        kind="derivation",
+        kind="analytic",
         status="verified",
         artifacts=[{"file": "notes/nonexistent.tex"}],
         workspace=str(tmp_path),
@@ -1327,7 +1296,7 @@ def test_mcp_calibrated_verified_gate_and_batch_edge_warnings(tmp_path: Path) ->
                 "id": "B-CORE",
                 "title": "Active core claim",
                 "statement": "Main theorem.",
-                "kind": "claim",
+                "kind": "numeric",
                 "priority": "core",
                 "priority_rationale": "Central theorem.",
                 "spine_order": 1,
@@ -1337,7 +1306,7 @@ def test_mcp_calibrated_verified_gate_and_batch_edge_warnings(tmp_path: Path) ->
                 "id": "B-OLD",
                 "title": "Archived draft",
                 "statement": "Superseded draft.",
-                "kind": "claim",
+                "kind": "numeric",
                 "status": "superseded",
                 "priority": "archived",
                 "priority_rationale": "Superseded by B-CORE.",
@@ -1355,7 +1324,7 @@ def test_mcp_calibrated_verified_gate_and_batch_edge_warnings(tmp_path: Path) ->
                 "id": "B-NEG",
                 "title": "Explicit counterexample",
                 "statement": "Counterexample ruling out naive bound.",
-                "kind": "negative_result",
+                "kind": "analytic",
                 "status": "verified",
                 "priority": "supporting",
                 "artifacts": [{"file": "notes/proofs.tex"}],
@@ -1364,7 +1333,7 @@ def test_mcp_calibrated_verified_gate_and_batch_edge_warnings(tmp_path: Path) ->
         edges=[
             {"source": "B-OLD", "target": "B-CORE", "kind": "supersedes"},
             {"source": "B-CORE", "target": "B-Q", "kind": "depends_on"},
-            {"source": "B-NEG", "target": "B-CORE", "kind": "supports"},
+            {"source": "B-Q", "target": "B-CORE", "kind": "supports"},
         ],
         workspace=str(tmp_path),
     )
@@ -1455,7 +1424,7 @@ def test_mcp_rejects_empty_titles_and_warns_on_antiparallel_edges(tmp_path: Path
                 "id": "M-THM",
                 "title": "Mode frequency scaling",
                 "statement": "Normal-mode frequency satisfies $\\omega = \\sqrt{K/M}$.",
-                "kind": "derivation",
+                "kind": "analytic",
                 "status": "verified",
                 "priority": "core",
                 "priority_rationale": "Central analytical relation.",
@@ -1466,7 +1435,7 @@ def test_mcp_rejects_empty_titles_and_warns_on_antiparallel_edges(tmp_path: Path
                 "id": "M-LEM",
                 "title": "Harmonic stiffness bound",
                 "statement": "Restoring stiffness $K$ is bounded below by the local curvature.",
-                "kind": "lemma",
+                "kind": "analytic",
                 "status": "verified",
                 "priority": "supporting",
                 "artifacts": [{"file": "notes/model.tex"}],
@@ -1506,7 +1475,7 @@ def test_audit_r2_checks_archived_stale_lineage_antiparallel_and_core_title_leng
         # Core 1: exactly 74 plain-text chars -> MUST pass
         ClaimNode(
             id="C_EXACT_74",
-            kind=ClaimKind.DERIVATION,
+            kind=ClaimKind.ANALYTIC,
             title="A" * 74,
             statement="Dispersion relation holds in the continuum limit.",
             status=EpistemicStatus.VERIFIED,
@@ -1519,7 +1488,7 @@ def test_audit_r2_checks_archived_stale_lineage_antiparallel_and_core_title_leng
         # Core 2: raw string > 74 chars due to LaTeX commands, but plain-text width <= 74 -> MUST pass
         ClaimNode(
             id="C_MATH_COMPACT",
-            kind=ClaimKind.DERIVATION,
+            kind=ClaimKind.ANALYTIC,
             title=(
                 "Frequency scaling $\\omega_{\\mathrm{eff}} \\sim \\sqrt{K_{\\mathrm{eff}} / "
                 "M_{\\mathrm{eff}}}$ holds"
@@ -1535,7 +1504,7 @@ def test_audit_r2_checks_archived_stale_lineage_antiparallel_and_core_title_leng
         # Core 3: 75 plain-text chars -> MUST be flagged in long_core_title_ids
         ClaimNode(
             id="C_TOO_LONG",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="B" * 75,
             statement="Asymptotic gap converges across boundary conditions.",
             status=EpistemicStatus.PROPOSED,
@@ -1548,7 +1517,7 @@ def test_audit_r2_checks_archived_stale_lineage_antiparallel_and_core_title_leng
         # Supporting node with > 74 chars and STALE -> NOT flagged by long_core_title_ids or archived_stale_ids
         ClaimNode(
             id="S_LONG_STALE",
-            kind=ClaimKind.LEMMA,
+            kind=ClaimKind.ANALYTIC,
             title="S" * 95,
             statement="Active supporting check awaiting re-verification.",
             status=EpistemicStatus.STALE,
@@ -1568,7 +1537,7 @@ def test_audit_r2_checks_archived_stale_lineage_antiparallel_and_core_title_leng
         ),
         ClaimNode(
             id="S_DERIV",
-            kind=ClaimKind.DERIVATION,
+            kind=ClaimKind.ANALYTIC,
             title="Bulk curvature identity",
             statement="Bulk curvature equals summed local stiffness.",
             status=EpistemicStatus.VERIFIED,
@@ -1578,7 +1547,7 @@ def test_audit_r2_checks_archived_stale_lineage_antiparallel_and_core_title_leng
         ),
         ClaimNode(
             id="NEG_AUDIT",
-            kind=ClaimKind.NEGATIVE_RESULT,
+            kind=ClaimKind.ANALYTIC,
             title="Counterexample to naive scaling",
             statement="Boundary mode breaks the naive power law.",
             status=EpistemicStatus.VERIFIED,
@@ -1589,7 +1558,7 @@ def test_audit_r2_checks_archived_stale_lineage_antiparallel_and_core_title_leng
         # Archived + STALE + only incoming cites -> flagged by BOTH archived_stale_ids and archived_without_lineage_ids
         ClaimNode(
             id="A_STALE_NO_LINEAGE",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Old remediated diagnostic",
             statement="Superseded by updated analysis.",
             status=EpistemicStatus.STALE,
@@ -1601,7 +1570,7 @@ def test_audit_r2_checks_archived_stale_lineage_antiparallel_and_core_title_leng
         # Archived + SUPERSEDED + incoming cites only -> flagged ONLY by archived_without_lineage_ids
         ClaimNode(
             id="A_CITES_ONLY",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Unlinked retired ansatz",
             statement="Replaced ansatz lacking supersedes edge.",
             status=EpistemicStatus.SUPERSEDED,
@@ -1613,7 +1582,7 @@ def test_audit_r2_checks_archived_stale_lineage_antiparallel_and_core_title_leng
         # Archived + SUPERSEDED + incoming supersedes -> clean!
         ClaimNode(
             id="A_SUP_OK",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Properly superseded draft",
             statement="Earlier draft version.",
             status=EpistemicStatus.SUPERSEDED,
@@ -1625,7 +1594,7 @@ def test_audit_r2_checks_archived_stale_lineage_antiparallel_and_core_title_leng
         # Archived + REFUTED + incoming refutes -> clean!
         ClaimNode(
             id="A_REF_OK",
-            kind=ClaimKind.CLAIM,
+            kind=ClaimKind.NUMERIC,
             title="Properly refuted ansatz",
             statement="Naive power law.",
             status=EpistemicStatus.REFUTED,

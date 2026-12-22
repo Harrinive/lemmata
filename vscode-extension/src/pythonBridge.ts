@@ -300,7 +300,9 @@ export class PythonWorkbenchBridge {
   private explicitPythonPath?: string;
 
   private proc: ChildProcessWithoutNullStreams | null = null;
+  private activeSpawningChild: ChildProcessWithoutNullStreams | null = null;
   private startPromise: Promise<void> | null = null;
+  private generation = 0;
   private nextId = 1;
   private pending = new Map<number, PendingRequest>();
 
@@ -325,7 +327,11 @@ export class PythonWorkbenchBridge {
   }
 
   public async call<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+    const gen = this.generation;
     await this.ensureStarted();
+    if (gen !== this.generation) {
+      throw new Error('Workbench bridge workspace changed');
+    }
     const proc = this.proc;
     if (!proc || proc.killed || !proc.stdin.writable) {
       throw new Error('Workbench Python bridge is not running');
@@ -362,26 +368,46 @@ export class PythonWorkbenchBridge {
     if (this.startPromise) {
       return this.startPromise;
     }
-    this.startPromise = this.spawnBestCandidate().finally(() => {
-      this.startPromise = null;
+    const gen = this.generation;
+    const promise = this.spawnBestCandidate(gen).finally(() => {
+      if (this.startPromise === promise) {
+        this.startPromise = null;
+      }
     });
-    return this.startPromise;
+    this.startPromise = promise;
+    return promise;
   }
 
-  private async spawnBestCandidate(): Promise<void> {
+  private async spawnBestCandidate(gen: number): Promise<void> {
+    const targetWorkspace = this.workspaceRoot;
+    const targetPythonPath = this.explicitPythonPath;
     const candidates = buildCandidates(
-      this.workspaceRoot,
+      targetWorkspace,
       this.extensionPath,
-      this.explicitPythonPath,
+      targetPythonPath,
     );
     const errors: string[] = [];
 
     for (const candidate of candidates) {
+      if (gen !== this.generation) {
+        throw new Error('Workbench bridge workspace changed during startup');
+      }
       try {
-        const proc = await this.trySpawnCandidate(candidate);
-        this.attachProcess(proc);
+        const proc = await this.trySpawnCandidate(candidate, targetWorkspace, gen);
+        if (gen !== this.generation) {
+          try {
+            proc.stdin.end();
+            proc.kill();
+          } catch {
+          }
+          throw new Error('Workbench bridge workspace changed during startup');
+        }
+        this.attachProcess(proc, gen);
         return;
       } catch (err) {
+        if (gen !== this.generation) {
+          throw err instanceof Error ? err : new Error(String(err));
+        }
         const msg = err instanceof Error ? err.message : String(err);
         errors.push(`${candidate.label}: ${msg}`);
       }
@@ -392,9 +418,17 @@ export class PythonWorkbenchBridge {
     );
   }
 
-  private trySpawnCandidate(candidate: PythonCandidate): Promise<ChildProcessWithoutNullStreams> {
+  private trySpawnCandidate(
+    candidate: PythonCandidate,
+    workspaceRoot: string,
+    gen: number,
+  ): Promise<ChildProcessWithoutNullStreams> {
     return new Promise((resolve, reject) => {
-      const args = [...candidate.argsPrefix, '-u', '-c', BRIDGE_SCRIPT, this.workspaceRoot];
+      if (gen !== this.generation) {
+        reject(new Error('Workbench bridge workspace changed during startup'));
+        return;
+      }
+      const args = [...candidate.argsPrefix, '-u', '-c', BRIDGE_SCRIPT, workspaceRoot];
       const env: NodeJS.ProcessEnv = { ...process.env, PYTHONUNBUFFERED: '1' };
       if (candidate.extraPythonPath?.length) {
         const existing = env.PYTHONPATH;
@@ -403,10 +437,11 @@ export class PythonWorkbenchBridge {
           : candidate.extraPythonPath.join(path.delimiter);
       }
       const child = spawn(candidate.command, args, {
-        cwd: this.workspaceRoot,
+        cwd: workspaceRoot,
         env,
         stdio: ['pipe', 'pipe', 'pipe'],
       });
+      this.activeSpawningChild = child;
 
       let stderrBuf = '';
       let settled = false;
@@ -415,6 +450,9 @@ export class PythonWorkbenchBridge {
         clearTimeout(startupTimer);
         child.removeListener('error', onError);
         child.removeListener('exit', onExit);
+        if (this.activeSpawningChild === child) {
+          this.activeSpawningChild = null;
+        }
       };
 
       const fail = (err: Error) => {
@@ -448,6 +486,11 @@ export class PythonWorkbenchBridge {
       const rl = readline.createInterface({ input: child.stdout });
       rl.once('line', (line: string) => {
         rl.close();
+        if (settled) return;
+        if (gen !== this.generation) {
+          fail(new Error('Workbench bridge workspace changed during startup'));
+          return;
+        }
         try {
           const parsed = JSON.parse(line) as { ready?: boolean };
           if (parsed.ready) {
@@ -463,7 +506,7 @@ export class PythonWorkbenchBridge {
     });
   }
 
-  private attachProcess(proc: ChildProcessWithoutNullStreams): void {
+  private attachProcess(proc: ChildProcessWithoutNullStreams, gen: number): void {
     this.proc = proc;
     const rl = readline.createInterface({ input: proc.stdout });
 
@@ -495,6 +538,9 @@ export class PythonWorkbenchBridge {
       if (this.proc === proc) {
         this.proc = null;
       }
+      if (this.generation !== gen) {
+        return;
+      }
       for (const [id, entry] of this.pending.entries()) {
         clearTimeout(entry.timer);
         entry.reject(new Error(reason));
@@ -511,6 +557,17 @@ export class PythonWorkbenchBridge {
   }
 
   public dispose(): void {
+    this.generation += 1;
+    this.startPromise = null;
+    const spawning = this.activeSpawningChild;
+    this.activeSpawningChild = null;
+    if (spawning && !spawning.killed) {
+      try {
+        spawning.stdin.end();
+        spawning.kill();
+      } catch {
+      }
+    }
     const proc = this.proc;
     this.proc = null;
     if (proc && !proc.killed) {

@@ -17,39 +17,94 @@ Architecture:
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import difflib
 import hashlib
 import json
 import os
+import re
 import sqlite3
+import uuid
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
+import yaml
 from lemmata_core.models import (
+    VISUAL_LAYOUT_FIELDS,
     ArtifactRef,
+    CardTemplate,
     ClaimKind,
     ClaimNode,
     ClaimPriority,
     EdgeKind,
     EpistemicStatus,
+    GraphChangeEntry,
     KnowledgeEdge,
     KnowledgePRProposal,
     StalenessReport,
+    parse_card_template,
 )
-from pydantic import BaseModel, Field
+from lemmata_core.paths import file_lock
+from pydantic import BaseModel, Field, ValidationError
 
 from lemmata_kg.markdown_store import (
     ChainVerificationResult,
     MarkdownClaimStore,
+    _atomic_write_text,
+    parse_claim_markdown,
     render_claim_markdown,
     validate_claim_id,
 )
 
 _UNSET: Any = object()
+
+_MAX_CHANGE_HISTORY_ENTRIES = 100
+_RESEARCHER_ACTORS: frozenset[str] = frozenset({"researcher", "human", "user"})
+_RESEARCHER_DELTA_ACTIONS: frozenset[str] = frozenset(
+    {
+        "delete_claim",
+        "remove_edge",
+        "mark_stale",
+        "set_role",
+        "move_section",
+        "rename_section",
+        "apply_proposal",
+        "revert_change",
+        "create_claim",
+        "update_claim",
+        "add_edge",
+    }
+)
+
+
+def _classify_actor_kind(actor: str) -> Literal["agent", "researcher"]:
+    return "researcher" if actor.strip().lower() in _RESEARCHER_ACTORS else "agent"
+
+
+def _safe_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_iso_utc(raw: str | None) -> datetime | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 _MANUSCRIPT_SUFFIXES = frozenset({".tex", ".ltx", ".bib", ".sty", ".cls"})
 _MANUSCRIPT_DIRS = ("paper/", "manuscript/", "manuscripts/", "figs/", "figures/")
@@ -128,6 +183,7 @@ def _merge_artifact_refs(
 
 _SUPPORTED_PR_OPS = (
     "update_node",
+    "delete_node",
     "add_edge",
     "remove_edge",
     "merge",
@@ -138,6 +194,7 @@ _SUPPORTED_PR_OPS = (
 
 _UPDATE_NODE_FIELD_KEYS = (
     "title",
+    "summary",
     "statement",
     "append_statement",
     "status",
@@ -154,6 +211,7 @@ _UPDATE_NODE_FIELD_KEYS = (
     "add_tags",
     "cluster",
     "color",
+    "card_template",
     "user_locked",
     "conventions_sha256",
 )
@@ -164,23 +222,72 @@ def _content_sha256(node: ClaimNode) -> str:
     data = node.model_dump(
         mode="json",
         exclude={
+            *VISUAL_LAYOUT_FIELDS,
             "status",
             "priority",
             "priority_rationale",
             "spine_order",
             "curated_by",
             "user_locked",
-            "layout_x",
-            "layout_y",
-            "cluster",
-            "color",
-            "pinned_layout",
             "created_at",
             "updated_at",
         },
     )
     encoded = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+_EXPECTED_NODE_COLS = frozenset(
+    {
+        "id",
+        "kind",
+        "title",
+        "summary",
+        "statement",
+        "status",
+        "priority",
+        "priority_rationale",
+        "spine_order",
+        "regime_json",
+        "artifacts_json",
+        "tags_json",
+        "conventions_sha256",
+        "curated_by",
+        "user_locked",
+        "semantic_sha256",
+        "layout_x",
+        "layout_y",
+        "cluster",
+        "color",
+        "pinned_layout",
+        "card_template",
+        "created_at",
+        "updated_at",
+    }
+)
+_EXPECTED_EDGE_COLS = frozenset({"source", "target", "kind", "valence", "note"})
+
+
+def _effective_section_label(node: ClaimNode) -> str:
+    cluster = str(node.cluster).strip() if node.cluster else ""
+    if cluster:
+        return cluster
+    if node.tags:
+        first_tag = str(node.tags[0]).strip()
+        if first_tag:
+            return first_tag
+    return "General"
+
+
+def _normalize_section_key(label: str) -> str:
+    return " ".join(label.strip().split()).lower()
+
+
+def _section_slug(label: str) -> str:
+    raw = label.strip().lower()
+    if raw.startswith("cluster:"):
+        raw = raw[len("cluster:") :]
+    return re.sub(r"[^a-z0-9]+", "-", raw).strip("-")
 
 
 def _is_manuscript_path(path_str: str) -> bool:
@@ -197,22 +304,10 @@ def _downstream_targets_for_edge(
 ) -> tuple[str, str] | None:
     """Return `(upstream, downstream)` propagation pair for an edge, or None if non-propagating."""
     if edge.kind in _REVERSE_PROPAGATION_EDGES:
-        # `source` depends_on/assumes/derived_from/valid_in `target` -> staleness flows target -> source
         return (edge.target, edge.source)
     if edge.kind == EdgeKind.SUPPORTS:
-        # `source` (evidence/lemma) supports `target` (claim) -> staleness flows source -> target
         return (edge.source, edge.target)
     if edge.kind == EdgeKind.VISUALIZES:
-        # Standard English: Figure `source` visualizes Claim `target` -> staleness flows target -> source.
-        # If caller drew Claim -> Figure (target is FIGURE and source is not), handle gracefully too.
-        src_node = nodes_by_id.get(edge.source)
-        tgt_node = nodes_by_id.get(edge.target)
-        if (
-            tgt_node is not None
-            and tgt_node.kind == ClaimKind.FIGURE
-            and (src_node is None or src_node.kind != ClaimKind.FIGURE)
-        ):
-            return (edge.source, edge.target)
         return (edge.target, edge.source)
     return None
 
@@ -254,7 +349,116 @@ class KnowledgeGraphEngine:
         )
         self.db_path = self.project_root / db_rel
         self.proposals_dir = self.project_root / proposals_rel
+        self.history_path = self.project_root / ".research" / "change_history.json"
+        self._active_before_files: dict[str, str | None] | None = None
         self._ensure_schema()
+
+    @contextlib.contextmanager
+    def _change_scope(self) -> Iterator[tuple[dict[str, str | None], bool]]:
+        """Capture pre-mutation markdown files once across nested mutations for clean undo."""
+        if self._active_before_files is not None:
+            yield self._active_before_files, False
+            return
+        captured: dict[str, str | None] = {}
+        self._active_before_files = captured
+        try:
+            yield captured, True
+        finally:
+            self._active_before_files = None
+
+    def _snapshot_claim_before_write(self, claim_id: str) -> None:
+        if self._active_before_files is None or claim_id in self._active_before_files:
+            return
+        path = self.store.claim_path(claim_id)
+        self._active_before_files[claim_id] = (
+            path.read_text(encoding="utf-8") if path.is_file() else None
+        )
+
+    def _load_history_state(self) -> dict[str, Any]:
+        default_state: dict[str, Any] = {
+            "schema_version": 1,
+            "seen_change_seq": 0,
+            "next_seq": 1,
+            "entries": [],
+        }
+        if not self.history_path.is_file():
+            return default_state
+        try:
+            raw = json.loads(self.history_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return default_state
+        if not isinstance(raw, dict):
+            return default_state
+        entries = raw.get("entries")
+        if not isinstance(entries, list):
+            entries = []
+        clean_entries = [dict(e) for e in entries if isinstance(e, dict)]
+        max_seq = max((_safe_int(e.get("seq"), 0) for e in clean_entries), default=0)
+        next_seq = max(_safe_int(raw.get("next_seq"), 1), max_seq + 1)
+        seen_seq = max(0, _safe_int(raw.get("seen_change_seq"), 0))
+        return {
+            "schema_version": 1,
+            "seen_change_seq": seen_seq,
+            "next_seq": next_seq,
+            "entries": clean_entries,
+        }
+
+    def _save_history_state(self, state: dict[str, Any]) -> None:
+        entries = list(state.get("entries") or [])[-_MAX_CHANGE_HISTORY_ENTRIES:]
+        payload = {
+            "schema_version": 1,
+            "seen_change_seq": _safe_int(state.get("seen_change_seq"), 0),
+            "next_seq": _safe_int(state.get("next_seq"), 1),
+            "entries": entries,
+        }
+        _atomic_write_text(
+            self.history_path,
+            json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+        )
+
+    def _record_change(
+        self,
+        *,
+        actor: str,
+        action: str,
+        summary: str,
+        affected_nodes: list[str],
+        affected_titles: list[str],
+        node_actions: dict[str, Literal["added", "updated", "removed", "linked"]],
+        before_files: Mapping[str, str | None],
+        reversible: bool = True,
+    ) -> GraphChangeEntry:
+        with file_lock(self.history_path):
+            state = self._load_history_state()
+            seq = _safe_int(state.get("next_seq"), 1)
+            state["next_seq"] = seq + 1
+            actor_kind = _classify_actor_kind(actor)
+            entry = GraphChangeEntry(
+                change_id=f"chg-{seq:04d}-{uuid.uuid4().hex[:6]}",
+                seq=seq,
+                timestamp=datetime.now(UTC).isoformat(timespec="seconds"),
+                actor=actor,
+                actor_kind=actor_kind,
+                action=action,
+                summary=summary,
+                affected_nodes=list(dict.fromkeys(affected_nodes)),
+                affected_titles=list(affected_titles),
+                node_actions=dict(node_actions),
+                reversible=reversible and bool(before_files),
+                reverted=False,
+                seen=(actor_kind == "researcher"),
+            )
+            stored = entry.model_dump(mode="json")
+            stored["before_files"] = dict(before_files)
+            state["entries"].append(stored)
+            self._save_history_state(state)
+            return entry
+
+    def _title_for_claim(self, claim_id: str) -> str:
+        pair = self.store.read_claim(claim_id)
+        if pair is not None:
+            return pair[0].title
+        return claim_id
 
     def _connect(self) -> sqlite3.Connection:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -267,12 +471,36 @@ class KnowledgeGraphEngine:
 
     def _ensure_schema(self) -> None:
         with self._connect() as conn:
-            conn.executescript(
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+                """
+            )
+            existing_node_cols = {
+                str(row["name"])
+                for row in conn.execute("PRAGMA table_info(nodes)").fetchall()
+            }
+            existing_edge_cols = {
+                str(row["name"])
+                for row in conn.execute("PRAGMA table_info(edges)").fetchall()
+            }
+            if (
+                existing_node_cols != _EXPECTED_NODE_COLS
+                or existing_edge_cols != _EXPECTED_EDGE_COLS
+            ):
+                conn.execute("DROP TABLE IF EXISTS edges")
+                conn.execute("DROP TABLE IF EXISTS nodes")
+                conn.execute("DELETE FROM meta WHERE key = 'claims_fingerprint'")
+            conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS nodes (
                     id TEXT PRIMARY KEY,
                     kind TEXT NOT NULL,
                     title TEXT NOT NULL,
+                    summary TEXT NOT NULL DEFAULT '',
                     statement TEXT NOT NULL,
                     status TEXT NOT NULL,
                     priority TEXT NOT NULL DEFAULT 'supporting',
@@ -290,9 +518,14 @@ class KnowledgeGraphEngine:
                     cluster TEXT,
                     color TEXT,
                     pinned_layout INTEGER NOT NULL DEFAULT 0,
+                    card_template TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
-                );
+                )
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS edges (
                     source TEXT NOT NULL,
                     target TEXT NOT NULL,
@@ -300,36 +533,12 @@ class KnowledgeGraphEngine:
                     valence REAL NOT NULL DEFAULT 1.0,
                     note TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY (source, target, kind)
-                );
-                CREATE INDEX IF NOT EXISTS idx_edges_target ON edges(target);
-                CREATE INDEX IF NOT EXISTS idx_nodes_status ON nodes(status);
-                CREATE INDEX IF NOT EXISTS idx_nodes_cluster ON nodes(cluster);
-                CREATE TABLE IF NOT EXISTS meta (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL
-                );
+                )
                 """
             )
-            existing_cols = {
-                str(row["name"])
-                for row in conn.execute("PRAGMA table_info(nodes)").fetchall()
-            }
-            if "curated_by" not in existing_cols:
-                conn.execute("ALTER TABLE nodes ADD COLUMN curated_by TEXT")
-            if "user_locked" not in existing_cols:
-                conn.execute(
-                    "ALTER TABLE nodes ADD COLUMN user_locked INTEGER NOT NULL DEFAULT 0"
-                )
-            if "priority" not in existing_cols:
-                conn.execute(
-                    "ALTER TABLE nodes ADD COLUMN priority TEXT NOT NULL DEFAULT 'supporting'"
-                )
-            if "priority_rationale" not in existing_cols:
-                conn.execute(
-                    "ALTER TABLE nodes ADD COLUMN priority_rationale TEXT NOT NULL DEFAULT ''"
-                )
-            if "spine_order" not in existing_cols:
-                conn.execute("ALTER TABLE nodes ADD COLUMN spine_order INTEGER")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_edges_target ON edges(target)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_nodes_status ON nodes(status)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_nodes_cluster ON nodes(cluster)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_nodes_priority ON nodes(priority)")
 
     def _index_claim(
@@ -341,15 +550,16 @@ class KnowledgeGraphEngine:
         conn.execute(
             """
             INSERT INTO nodes (
-                id, kind, title, statement, status, priority, priority_rationale, spine_order,
+                id, kind, title, summary, statement, status, priority, priority_rationale, spine_order,
                 regime_json, artifacts_json,
                 tags_json, conventions_sha256, curated_by, user_locked,
                 semantic_sha256, layout_x, layout_y,
-                cluster, color, pinned_layout, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                cluster, color, pinned_layout, card_template, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 kind=excluded.kind,
                 title=excluded.title,
+                summary=excluded.summary,
                 statement=excluded.statement,
                 status=excluded.status,
                 priority=excluded.priority,
@@ -367,6 +577,7 @@ class KnowledgeGraphEngine:
                 cluster=excluded.cluster,
                 color=excluded.color,
                 pinned_layout=excluded.pinned_layout,
+                card_template=excluded.card_template,
                 created_at=excluded.created_at,
                 updated_at=excluded.updated_at
             """,
@@ -374,6 +585,7 @@ class KnowledgeGraphEngine:
                 node.id,
                 node.kind.value,
                 node.title,
+                node.summary,
                 node.statement,
                 node.status.value,
                 node.priority.value,
@@ -391,6 +603,7 @@ class KnowledgeGraphEngine:
                 node.cluster,
                 node.color,
                 int(node.pinned_layout),
+                node.card_template.value if node.card_template is not None else None,
                 node.created_at,
                 node.updated_at,
             ),
@@ -421,6 +634,7 @@ class KnowledgeGraphEngine:
             id=row["id"],
             kind=ClaimKind(row["kind"]),
             title=row["title"],
+            summary=str(row["summary"] or ""),
             statement=row["statement"],
             status=EpistemicStatus(row["status"]),
             priority=ClaimPriority(str(row["priority"] or ClaimPriority.SUPPORTING.value)),
@@ -437,6 +651,7 @@ class KnowledgeGraphEngine:
             cluster=row["cluster"],
             color=row["color"],
             pinned_layout=bool(row["pinned_layout"]),
+            card_template=parse_card_template(row["card_template"]),
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )
@@ -608,99 +823,164 @@ class KnowledgeGraphEngine:
         edges: list[KnowledgeEdge] | None = None,
         auto_propagate: bool = True,
         preserve_visual_layout: bool = True,
+        clear_card_template: bool = False,
     ) -> ClaimNode:
         """Create or update a claim in Markdown + SQLite with visual-edit staleness isolation."""
         validate_claim_id(node.id)
         existing = self.store.read_claim(node.id)
         now = datetime.now(UTC).isoformat(timespec="seconds")
 
-        if existing is not None:
-            old_node, old_edges = existing
-            final_edges = old_edges if edges is None else list(edges)
-            updates: dict[str, Any] = {
-                "created_at": old_node.created_at,
-                "updated_at": now,
-            }
-            if preserve_visual_layout:
-                if node.layout_x is None and old_node.layout_x is not None:
-                    updates["layout_x"] = old_node.layout_x
-                if node.layout_y is None and old_node.layout_y is not None:
-                    updates["layout_y"] = old_node.layout_y
-                if node.cluster is None and old_node.cluster is not None:
-                    updates["cluster"] = old_node.cluster
-                if node.color is None and old_node.color is not None:
-                    updates["color"] = old_node.color
-                if not node.pinned_layout and old_node.pinned_layout:
-                    updates["pinned_layout"] = True
-            saved_node = node.model_copy(update=updates)
-            old_sem = old_node.semantic_sha256()
-            new_sem = saved_node.semantic_sha256()
-            visual_only = old_sem == new_sem
+        with self._change_scope() as (before_files, is_outer):
+            if existing is not None:
+                old_node, old_edges = existing
+                final_edges = old_edges if edges is None else list(edges)
+                updates: dict[str, Any] = {
+                    "created_at": old_node.created_at,
+                    "updated_at": now,
+                }
+                if preserve_visual_layout:
+                    if node.layout_x is None and old_node.layout_x is not None:
+                        updates["layout_x"] = old_node.layout_x
+                    if node.layout_y is None and old_node.layout_y is not None:
+                        updates["layout_y"] = old_node.layout_y
+                    if node.cluster is None and old_node.cluster is not None:
+                        updates["cluster"] = old_node.cluster
+                    if node.color is None and old_node.color is not None:
+                        updates["color"] = old_node.color
+                    if not node.pinned_layout and old_node.pinned_layout:
+                        updates["pinned_layout"] = True
+                    if (
+                        not clear_card_template
+                        and node.card_template is None
+                        and old_node.card_template is not None
+                    ):
+                        updates["card_template"] = old_node.card_template
+                saved_node = node.model_copy(update=updates)
+                old_sem = old_node.semantic_sha256()
+                new_sem = saved_node.semantic_sha256()
+                visual_only = old_sem == new_sem
 
-            self.store.write_claim(saved_node, final_edges)
-            with self._connect() as conn:
-                self._index_claim(conn, saved_node, final_edges)
+                before_md = render_claim_markdown(old_node, old_edges)
+                comparable_after_md = render_claim_markdown(
+                    saved_node.model_copy(update={"updated_at": old_node.updated_at}),
+                    final_edges,
+                )
+                if before_md == comparable_after_md:
+                    return old_node
 
-            if visual_only:
+                self._snapshot_claim_before_write(saved_node.id)
+
+                self.store.write_claim(saved_node, final_edges)
+                with self._connect() as conn:
+                    self._index_claim(conn, saved_node, final_edges)
+
+                if visual_only:
+                    self.store.append_event(
+                        action="update_visual_layout",
+                        actor=actor,
+                        payload={
+                            "claim_id": saved_node.id,
+                            "semantic_sha256": new_sem,
+                            "layout_x": saved_node.layout_x,
+                            "layout_y": saved_node.layout_y,
+                            "cluster": saved_node.cluster,
+                            "color": saved_node.color,
+                            "pinned_layout": saved_node.pinned_layout,
+                            "card_template": (
+                                saved_node.card_template.value
+                                if saved_node.card_template is not None
+                                else None
+                            ),
+                        },
+                    )
+                    if is_outer and before_files:
+                        self._record_change(
+                            actor=actor,
+                            action="update_claim",
+                            summary=f"Updated '{saved_node.title}'",
+                            affected_nodes=[saved_node.id],
+                            affected_titles=[saved_node.title],
+                            node_actions={saved_node.id: "updated"},
+                            before_files=before_files,
+                        )
+                    return saved_node
+
                 self.store.append_event(
-                    action="update_visual_layout",
+                    action="upsert_node",
                     actor=actor,
                     payload={
                         "claim_id": saved_node.id,
+                        "created": False,
+                        "prev_semantic_sha256": old_sem,
                         "semantic_sha256": new_sem,
-                        "layout_x": saved_node.layout_x,
-                        "layout_y": saved_node.layout_y,
-                        "cluster": saved_node.cluster,
-                        "color": saved_node.color,
-                        "pinned_layout": saved_node.pinned_layout,
+                        "status": saved_node.status.value,
                     },
                 )
+
+                content_changed = _content_sha256(old_node) != _content_sha256(saved_node)
+                invalidating_status = saved_node.status in {
+                    EpistemicStatus.REFUTED,
+                    EpistemicStatus.STALE,
+                    EpistemicStatus.SUPERSEDED,
+                    EpistemicStatus.QUARANTINED,
+                }
+                if auto_propagate and (content_changed or invalidating_status):
+                    reason = (
+                        f"semantic_change:{saved_node.id}"
+                        if content_changed
+                        else f"status_changed:{saved_node.status.value}"
+                    )
+                    self.propagate_staleness(saved_node.id, reason=reason, actor=actor)
+
+                if is_outer and before_files:
+                    affected = [saved_node.id] + [
+                        cid for cid in before_files if cid != saved_node.id
+                    ]
+                    titles = [
+                        saved_node.title if cid == saved_node.id else self._title_for_claim(cid)
+                        for cid in affected
+                    ]
+                    node_actions: dict[str, Literal["added", "updated", "removed", "linked"]] = {
+                        cid: "updated" for cid in affected
+                    }
+                    self._record_change(
+                        actor=actor,
+                        action="update_claim",
+                        summary=f"Updated '{saved_node.title}'",
+                        affected_nodes=affected,
+                        affected_titles=titles,
+                        node_actions=node_actions,
+                        before_files=before_files,
+                    )
                 return saved_node
 
+            final_edges = list(edges) if edges is not None else []
+            saved_node = node.model_copy(update={"updated_at": now})
+            self._snapshot_claim_before_write(saved_node.id)
+            self.store.write_claim(saved_node, final_edges)
+            with self._connect() as conn:
+                self._index_claim(conn, saved_node, final_edges)
             self.store.append_event(
                 action="upsert_node",
                 actor=actor,
                 payload={
                     "claim_id": saved_node.id,
-                    "created": False,
-                    "prev_semantic_sha256": old_sem,
-                    "semantic_sha256": new_sem,
+                    "created": True,
+                    "semantic_sha256": saved_node.semantic_sha256(),
                     "status": saved_node.status.value,
                 },
             )
-
-            content_changed = _content_sha256(old_node) != _content_sha256(saved_node)
-            invalidating_status = saved_node.status in {
-                EpistemicStatus.REFUTED,
-                EpistemicStatus.STALE,
-                EpistemicStatus.SUPERSEDED,
-                EpistemicStatus.QUARANTINED,
-            }
-            if auto_propagate and (content_changed or invalidating_status):
-                reason = (
-                    f"semantic_change:{saved_node.id}"
-                    if content_changed
-                    else f"status_changed:{saved_node.status.value}"
+            if is_outer and before_files:
+                self._record_change(
+                    actor=actor,
+                    action="create_claim",
+                    summary=f"Created '{saved_node.title}'",
+                    affected_nodes=[saved_node.id],
+                    affected_titles=[saved_node.title],
+                    node_actions={saved_node.id: "added"},
+                    before_files=before_files,
                 )
-                self.propagate_staleness(saved_node.id, reason=reason, actor=actor)
             return saved_node
-
-        final_edges = list(edges) if edges is not None else []
-        saved_node = node.model_copy(update={"updated_at": now})
-        self.store.write_claim(saved_node, final_edges)
-        with self._connect() as conn:
-            self._index_claim(conn, saved_node, final_edges)
-        self.store.append_event(
-            action="upsert_node",
-            actor=actor,
-            payload={
-                "claim_id": saved_node.id,
-                "created": True,
-                "semantic_sha256": saved_node.semantic_sha256(),
-                "status": saved_node.status.value,
-            },
-        )
-        return saved_node
 
     def update_visual_layout(
         self,
@@ -711,6 +991,7 @@ class KnowledgeGraphEngine:
         cluster: str | None = _UNSET,
         color: str | None = _UNSET,
         pinned_layout: bool | None = _UNSET,
+        card_template: CardTemplate | str | None = _UNSET,
         actor: str = "ui",
     ) -> ClaimNode:
         """Modify ONLY visual fields (`forest` isolation): guarantees unchanged semantic hash & zero staleness."""
@@ -718,6 +999,7 @@ class KnowledgeGraphEngine:
         if existing is None:
             raise KeyError(f"Claim '{claim_id}' does not exist")
         node, _ = existing
+        old_cluster = node.cluster
         updates: dict[str, Any] = {}
         if layout_x is not _UNSET:
             updates["layout_x"] = layout_x
@@ -729,13 +1011,228 @@ class KnowledgeGraphEngine:
             updates["color"] = color
         if pinned_layout is not _UNSET:
             updates["pinned_layout"] = bool(pinned_layout)
+        if card_template is not _UNSET:
+            updates["card_template"] = parse_card_template(card_template)
         updated = node.model_copy(update=updates)
-        return self.upsert_node(
-            updated,
-            actor=actor,
-            auto_propagate=True,
-            preserve_visual_layout=False,
+        with self._change_scope() as (before_files, is_outer):
+            saved = self.upsert_node(
+                updated,
+                actor=actor,
+                auto_propagate=True,
+                preserve_visual_layout=False,
+            )
+            if is_outer and before_files:
+                if cluster is not _UNSET and saved.cluster != old_cluster:
+                    target_section = saved.cluster or "General"
+                    action = "move_section"
+                    summary = f"Moved '{saved.title}' to section '{target_section}'"
+                else:
+                    action = "update_claim"
+                    summary = f"Updated layout for '{saved.title}'"
+                self._record_change(
+                    actor=actor,
+                    action=action,
+                    summary=summary,
+                    affected_nodes=[saved.id],
+                    affected_titles=[saved.title],
+                    node_actions={saved.id: "updated"},
+                    before_files=before_files,
+                )
+            return saved
+
+    def mark_claim_stale(
+        self,
+        claim_id: str,
+        *,
+        reason: str = "Marked stale by researcher",
+        actor: str = "human",
+    ) -> StalenessReport:
+        """Mark an active claim `STALE` and propagate staleness to all downstream dependents."""
+        validate_claim_id(claim_id)
+        existing = self.store.read_claim(claim_id)
+        if existing is None:
+            raise KeyError(f"Claim '{claim_id}' does not exist")
+        node, edges = existing
+        if node.priority == ClaimPriority.ARCHIVED:
+            raise ValueError(f"Cannot mark archived claim '{claim_id}' stale")
+        if node.status in {
+            EpistemicStatus.REFUTED,
+            EpistemicStatus.SUPERSEDED,
+            EpistemicStatus.QUARANTINED,
+        }:
+            raise ValueError(f"Cannot mark {node.status.value} claim '{claim_id}' stale")
+
+        previous_status = node.status
+        with self._change_scope() as (before_files, is_outer):
+            if node.status != EpistemicStatus.STALE:
+                self._snapshot_claim_before_write(claim_id)
+                now = datetime.now(UTC).isoformat(timespec="seconds")
+                stale_node = node.model_copy(
+                    update={"status": EpistemicStatus.STALE, "updated_at": now}
+                )
+                self.store.write_claim(stale_node, edges)
+                with self._connect() as conn:
+                    self._index_claim(conn, stale_node, edges)
+
+            self.store.append_event(
+                action="mark_claim_stale",
+                actor=actor,
+                payload={
+                    "claim_id": claim_id,
+                    "previous_status": previous_status.value,
+                    "reason": reason,
+                },
+            )
+            report = self.propagate_staleness(claim_id, reason=reason, actor=actor)
+            if is_outer and before_files:
+                affected = (
+                    [claim_id] if claim_id in before_files else []
+                ) + sorted(cid for cid in before_files if cid != claim_id)
+                titles = [
+                    node.title if cid == claim_id else self._title_for_claim(cid)
+                    for cid in affected
+                ]
+                downstream_n = sum(1 for cid in affected if cid != claim_id)
+                if claim_id in before_files:
+                    suffix = f" ({downstream_n} downstream flagged)" if downstream_n > 0 else ""
+                    summary = f"Marked '{node.title}' stale{suffix}"
+                else:
+                    noun = "claim" if downstream_n == 1 else "claims"
+                    summary = (
+                        f"Propagated staleness from '{node.title}' ({downstream_n} downstream {noun})"
+                    )
+                self._record_change(
+                    actor=actor,
+                    action="mark_stale",
+                    summary=summary,
+                    affected_nodes=affected,
+                    affected_titles=titles,
+                    node_actions={cid: "updated" for cid in affected},
+                    before_files=before_files,
+                )
+            return report
+
+    def set_claim_priority(
+        self,
+        claim_id: str,
+        priority: ClaimPriority | str,
+        *,
+        actor: str = "human",
+    ) -> ClaimNode:
+        """Update a claim's narrative priority and spine_order without triggering staleness."""
+        validate_claim_id(claim_id)
+        parsed_priority = ClaimPriority(priority.strip().lower())
+        existing = self.store.read_claim(claim_id)
+        if existing is None:
+            raise KeyError(f"Claim '{claim_id}' does not exist")
+        node, edges = existing
+
+        if parsed_priority != ClaimPriority.CORE:
+            new_spine_order: int | None = None
+        elif node.spine_order is not None:
+            new_spine_order = node.spine_order
+        else:
+            existing_orders = [
+                n.spine_order
+                for n in self.list_nodes()
+                if n.id != claim_id
+                and n.priority == ClaimPriority.CORE
+                and n.spine_order is not None
+            ]
+            new_spine_order = max(existing_orders, default=0) + 1
+
+        changed = node.priority != parsed_priority or node.spine_order != new_spine_order
+        if not changed:
+            return node
+        with self._change_scope() as (before_files, is_outer):
+            self._snapshot_claim_before_write(claim_id)
+            now = datetime.now(UTC).isoformat(timespec="seconds")
+            updated = node.model_copy(
+                update={
+                    "priority": parsed_priority,
+                    "spine_order": new_spine_order,
+                    "curated_by": actor,
+                    "updated_at": now,
+                }
+            )
+            self.store.write_claim(updated, edges)
+            with self._connect() as conn:
+                self._index_claim(conn, updated, edges)
+            self.store.append_event(
+                action="set_claim_priority",
+                actor=actor,
+                payload={
+                    "claim_id": claim_id,
+                    "previous_priority": node.priority.value,
+                    "priority": parsed_priority.value,
+                    "spine_order": new_spine_order,
+                },
+            )
+            if is_outer and before_files:
+                self._record_change(
+                    actor=actor,
+                    action="set_role",
+                    summary=f"Set '{updated.title}' role to {parsed_priority.value}",
+                    affected_nodes=[claim_id],
+                    affected_titles=[updated.title],
+                    node_actions={claim_id: "updated"},
+                    before_files=before_files,
+                )
+            return updated
+
+    def rename_cluster(
+        self,
+        old_cluster: str,
+        new_cluster: str,
+        *,
+        actor: str = "human",
+    ) -> list[str]:
+        """Rename a visual cluster label across all matching claims with zero semantic staleness."""
+        old_name = old_cluster.strip()
+        new_name = new_cluster.strip()
+        if not old_name or not new_name:
+            raise ValueError("Both old_cluster and new_cluster must be non-empty strings")
+        if old_name == new_name:
+            return []
+
+        old_key = _normalize_section_key(old_name)
+        old_slug = _section_slug(old_name)
+        all_nodes = self.list_nodes()
+        title_by_id = {n.id: n.title for n in all_nodes}
+        matching = sorted(
+            n.id
+            for n in all_nodes
+            if (
+                _normalize_section_key(_effective_section_label(n)) == old_key
+                or (bool(old_slug) and _section_slug(_effective_section_label(n)) == old_slug)
+            )
         )
+        with self._change_scope() as (before_files, is_outer):
+            for cid in matching:
+                self.update_visual_layout(cid, cluster=new_name, actor=actor)
+            if matching:
+                self.store.append_event(
+                    action="rename_cluster",
+                    actor=actor,
+                    payload={
+                        "old_cluster": old_name,
+                        "new_cluster": new_name,
+                        "claim_ids": matching,
+                    },
+                )
+            if is_outer and before_files:
+                affected = [cid for cid in matching if cid in before_files]
+                noun = "claim" if len(affected) == 1 else "claims"
+                self._record_change(
+                    actor=actor,
+                    action="rename_section",
+                    summary=f"Renamed section '{old_name}' to '{new_name}' ({len(affected)} {noun})",
+                    affected_nodes=affected,
+                    affected_titles=[title_by_id.get(cid, cid) for cid in affected],
+                    node_actions={cid: "updated" for cid in affected},
+                    before_files=before_files,
+                )
+        return matching
 
     def add_edge(self, edge: KnowledgeEdge, *, actor: str = "agent") -> KnowledgeEdge:
         """Add or update a directed typed edge on `edge.source`'s canonical Markdown file."""
@@ -745,6 +1242,17 @@ class KnowledgeGraphEngine:
         if existing is None:
             raise KeyError(f"Source claim '{edge.source}' does not exist")
         node, edges = existing
+        already_identical = any(
+            e.source == edge.source
+            and e.target == edge.target
+            and e.kind == edge.kind
+            and float(e.valence) == float(edge.valence)
+            and e.note == edge.note
+            for e in edges
+        )
+        if already_identical:
+            return edge
+
         filtered = [
             e
             for e in edges
@@ -755,15 +1263,446 @@ class KnowledgeGraphEngine:
             )
         ]
         filtered.append(edge)
-        self.store.write_claim(node, filtered)
-        with self._connect() as conn:
-            self._index_claim(conn, node, filtered)
-        self.store.append_event(
-            action="add_edge",
-            actor=actor,
-            payload=edge.model_dump(mode="json"),
-        )
+        with self._change_scope() as (before_files, is_outer):
+            self._snapshot_claim_before_write(edge.source)
+            self.store.write_claim(node, filtered)
+            with self._connect() as conn:
+                self._index_claim(conn, node, filtered)
+            self.store.append_event(
+                action="add_edge",
+                actor=actor,
+                payload=edge.model_dump(mode="json"),
+            )
+            if is_outer and before_files:
+                tgt_title = self._title_for_claim(edge.target)
+                self._record_change(
+                    actor=actor,
+                    action="add_edge",
+                    summary=f"Linked '{node.title}' ({edge.kind.value.replace('_', ' ')}) '{tgt_title}'",
+                    affected_nodes=[edge.source, edge.target],
+                    affected_titles=[node.title, tgt_title],
+                    node_actions={edge.source: "linked", edge.target: "linked"},
+                    before_files=before_files,
+                )
         return edge
+
+    def remove_edge(
+        self,
+        source: str,
+        target: str,
+        kind: EdgeKind | str,
+        *,
+        actor: str = "researcher",
+    ) -> dict[str, Any]:
+        """Directly remove a directed edge from `source`'s Markdown file and record undo history."""
+        validate_claim_id(source)
+        validate_claim_id(target)
+        ekind = kind if isinstance(kind, EdgeKind) else EdgeKind(str(kind).strip())
+        existing = self.store.read_claim(source)
+        if existing is None:
+            raise KeyError(f"Source claim '{source}' does not exist")
+        node, edges = existing
+        remaining = [
+            e
+            for e in edges
+            if not (e.source == source and e.target == target and e.kind == ekind)
+        ]
+        if len(remaining) == len(edges):
+            raise KeyError(f"Edge {source} -[{ekind.value}]-> {target} does not exist")
+
+        change_id = ""
+        with self._change_scope() as (before_files, is_outer):
+            self._snapshot_claim_before_write(source)
+            self.store.write_claim(node, remaining)
+            self.store.append_event(
+                action="remove_edge",
+                actor=actor,
+                payload={"source": source, "target": target, "kind": ekind.value},
+            )
+            self.rebuild_index()
+            if is_outer and before_files:
+                tgt_title = self._title_for_claim(target)
+                entry = self._record_change(
+                    actor=actor,
+                    action="remove_edge",
+                    summary=(
+                        f"Removed {ekind.value.replace('_', ' ')} link from "
+                        f"'{node.title}' to '{tgt_title}'"
+                    ),
+                    affected_nodes=[source, target],
+                    affected_titles=[node.title, tgt_title],
+                    node_actions={source: "updated", target: "linked"},
+                    before_files=before_files,
+                )
+                change_id = entry.change_id
+        return {
+            "removed": True,
+            "source": source,
+            "target": target,
+            "kind": ekind.value,
+            "change_id": change_id,
+        }
+
+    def delete_claim(
+        self,
+        claim_id: str,
+        *,
+        actor: str = "researcher",
+    ) -> dict[str, Any]:
+        """Directly delete a claim and strip all incoming edges pointing to it with full undo snapshot."""
+        validate_claim_id(claim_id)
+        nodes_by_id, edges_by_source, _ = self._load_graph_snapshot()
+        if claim_id not in nodes_by_id:
+            raise KeyError(f"Claim '{claim_id}' does not exist")
+
+        target_node = nodes_by_id[claim_id]
+        removed_incoming = 0
+        modified_neighbors: list[str] = []
+
+        with self._change_scope() as (before_files, is_outer):
+            self._snapshot_claim_before_write(claim_id)
+            for other_id, other_edges in sorted(edges_by_source.items()):
+                if other_id == claim_id:
+                    continue
+                remaining = [e for e in other_edges if e.target != claim_id]
+                if len(remaining) != len(other_edges):
+                    removed_incoming += len(other_edges) - len(remaining)
+                    self._snapshot_claim_before_write(other_id)
+                    self.store.write_claim(nodes_by_id[other_id], remaining)
+                    modified_neighbors.append(other_id)
+
+            removed_outgoing = len(edges_by_source.get(claim_id, []))
+            removed_edges = removed_incoming + removed_outgoing
+            self.store.delete_claim(claim_id)
+            self.store.append_event(
+                action="delete_claim",
+                actor=actor,
+                payload={
+                    "claim_id": claim_id,
+                    "title": target_node.title,
+                    "removed_edges": removed_edges,
+                    "removed_incoming_edges": removed_incoming,
+                    "modified_neighbors": modified_neighbors,
+                },
+            )
+            self.rebuild_index()
+
+            change_id = ""
+            if is_outer and before_files:
+                link_suffix = (
+                    f" and {removed_edges} link{'s' if removed_edges != 1 else ''}"
+                    if removed_edges > 0
+                    else ""
+                )
+                entry = self._record_change(
+                    actor=actor,
+                    action="delete_claim",
+                    summary=f"Deleted '{target_node.title}'{link_suffix}",
+                    affected_nodes=[claim_id],
+                    affected_titles=[target_node.title],
+                    node_actions={claim_id: "removed"},
+                    before_files=before_files,
+                )
+                change_id = entry.change_id
+
+        return {
+            "deleted_id": claim_id,
+            "removed_edges": removed_edges,
+            "change_id": change_id,
+        }
+
+    def list_change_history(self, *, limit: int = 40) -> dict[str, Any]:
+        """Return recent reversible graph changes (newest first) and unseen agent count."""
+        state = self._load_history_state()
+        seen_seq = _safe_int(state.get("seen_change_seq"), 0)
+        entries = list(state["entries"])
+        capped = max(1, int(limit))
+        unseen_agent = 0
+        public_changes: list[dict[str, Any]] = []
+        for raw in reversed(entries):
+            clean = {k: v for k, v in raw.items() if k != "before_files"}
+            try:
+                seq = int(clean.get("seq", 0))
+                clean["seen"] = (seq <= seen_seq) or (clean.get("actor_kind") == "researcher")
+                entry = GraphChangeEntry.model_validate(clean)
+            except (ValidationError, ValueError, TypeError):
+                continue
+            if entry.actor_kind == "agent" and entry.seq > seen_seq:
+                unseen_agent += 1
+            if len(public_changes) < capped:
+                public_changes.append(entry.model_dump(mode="json"))
+        return {
+            "changes": public_changes,
+            "seen_change_seq": seen_seq,
+            "unseen_agent_changes": unseen_agent,
+        }
+
+    def mark_changes_seen(self, up_to_seq: int | None = None) -> dict[str, Any]:
+        """Advance the seen-change watermark monotonically without ever decreasing it."""
+        with file_lock(self.history_path):
+            state = self._load_history_state()
+            entries = list(state["entries"])
+            max_seq = max((_safe_int(e.get("seq"), 0) for e in entries), default=0)
+            target_seq = max_seq if up_to_seq is None else int(up_to_seq)
+            prev_seen = _safe_int(state.get("seen_change_seq"), 0)
+            new_seen = max(prev_seen, target_seq)
+            if new_seen != prev_seen or self.history_path.is_file():
+                state["seen_change_seq"] = new_seen
+                self._save_history_state(state)
+            unseen_agent = sum(
+                1
+                for raw in entries
+                if raw.get("actor_kind") == "agent" and _safe_int(raw.get("seq"), 0) > new_seen
+            )
+            return {
+                "seen_change_seq": new_seen,
+                "unseen_agent_changes": unseen_agent,
+            }
+
+    def revert_change(
+        self,
+        change_id: str,
+        *,
+        actor: str = "researcher",
+    ) -> dict[str, Any]:
+        """Restore pre-mutation claim Markdown snapshots for `change_id` atomically and rebuild SQLite."""
+        cid_clean = change_id.strip()
+        if not cid_clean:
+            raise ValueError("Missing change_id")
+
+        with file_lock(self.history_path):
+            state = self._load_history_state()
+            entries = list(state["entries"])
+            target_idx: int | None = None
+            for idx, raw in enumerate(entries):
+                if raw.get("change_id") == cid_clean:
+                    target_idx = idx
+                    break
+            if target_idx is None:
+                raise KeyError(f"Change '{cid_clean}' not found")
+
+            target = entries[target_idx]
+            if not target.get("reversible", True):
+                raise ValueError(f"Change '{cid_clean}' is not reversible")
+            if target.get("reverted", False):
+                raise ValueError(f"Change '{cid_clean}' has already been reverted")
+
+            before_files = target.get("before_files")
+            if not isinstance(before_files, dict) or not before_files:
+                raise ValueError(f"Change '{cid_clean}' has no restorable snapshot")
+
+            parsed_before: dict[str, tuple[ClaimNode, list[KnowledgeEdge]] | None] = {}
+            for raw_cid, prev_md in before_files.items():
+                if not isinstance(raw_cid, str):
+                    raise ValueError(f"Invalid claim id in snapshot: {raw_cid!r}")
+                claim_id = validate_claim_id(raw_cid)
+                if prev_md is None:
+                    parsed_before[claim_id] = None
+                    continue
+                if not isinstance(prev_md, str):
+                    raise ValueError(
+                        f"Corrupted snapshot for '{claim_id}': expected markdown string"
+                    )
+                try:
+                    restored_node, restored_edges = parse_claim_markdown(
+                        prev_md, default_id=claim_id
+                    )
+                except (ValueError, ValidationError, TypeError, yaml.YAMLError) as exc:
+                    raise ValueError(f"Corrupted snapshot for '{claim_id}': {exc}") from exc
+                if restored_node.id != claim_id:
+                    raise ValueError(
+                        f"Snapshot claim id mismatch for '{claim_id}': got '{restored_node.id}'"
+                    )
+                parsed_before[claim_id] = (restored_node, restored_edges)
+
+            current_raw_by_id: dict[str, str | None] = {}
+            pre_titles: dict[str, str] = {}
+            for claim_id in parsed_before:
+                path = self.store.claim_path(claim_id)
+                if path.is_file():
+                    raw_text = path.read_text(encoding="utf-8")
+                    current_raw_by_id[claim_id] = raw_text
+                    try:
+                        cur_node, _ = parse_claim_markdown(raw_text, default_id=claim_id)
+                        pre_titles[claim_id] = cur_node.title
+                    except Exception:
+                        pre_titles[claim_id] = claim_id
+                else:
+                    current_raw_by_id[claim_id] = None
+                    pre_titles[claim_id] = claim_id
+
+            is_delete_revert = target.get("action") == "delete_claim"
+            deleted_by_target: set[str] = set()
+            if is_delete_revert:
+                raw_actions = target.get("node_actions")
+                if isinstance(raw_actions, dict):
+                    deleted_by_target = {
+                        str(k) for k, v in raw_actions.items() if v == "removed"
+                    }
+                if not deleted_by_target:
+                    raw_affected = target.get("affected_nodes")
+                    if isinstance(raw_affected, list):
+                        deleted_by_target = {str(k) for k in raw_affected}
+
+            to_delete: set[str] = {
+                cid for cid, parsed in parsed_before.items() if parsed is None
+            }
+
+            planned_writes: dict[str, tuple[ClaimNode, list[KnowledgeEdge]]] = {}
+            planned_deletes: list[str] = []
+
+            for claim_id, parsed in parsed_before.items():
+                if parsed is None:
+                    if current_raw_by_id[claim_id] is not None:
+                        planned_deletes.append(claim_id)
+                    continue
+
+                snap_node, snap_edges = parsed
+                if is_delete_revert and claim_id not in deleted_by_target:
+                    cur_raw = current_raw_by_id[claim_id]
+                    if cur_raw is None:
+                        continue
+                    try:
+                        cur_node, cur_edges = parse_claim_markdown(cur_raw, default_id=claim_id)
+                    except (ValueError, ValidationError, TypeError, yaml.YAMLError) as exc:
+                        raise ValueError(
+                            f"Cannot restore edges onto corrupted claim '{claim_id}': {exc}"
+                        ) from exc
+                    existing_keys = {(e.source, e.target, e.kind) for e in cur_edges}
+                    restored_incoming = [
+                        e
+                        for e in snap_edges
+                        if e.target in deleted_by_target
+                        and (e.source, e.target, e.kind) not in existing_keys
+                    ]
+                    if restored_incoming:
+                        planned_writes[claim_id] = (cur_node, [*cur_edges, *restored_incoming])
+                    continue
+
+                filtered_edges = [e for e in snap_edges if e.target not in to_delete]
+                target_md = render_claim_markdown(snap_node, filtered_edges)
+                if current_raw_by_id[claim_id] != target_md:
+                    planned_writes[claim_id] = (snap_node, filtered_edges)
+
+            if to_delete and self.store.claims_dir.is_dir():
+                for md_path in sorted(self.store.claims_dir.glob("*.md")):
+                    other_id = md_path.stem
+                    if other_id in to_delete or other_id in planned_writes:
+                        continue
+                    raw_other = md_path.read_text(encoding="utf-8")
+                    try:
+                        other_node, other_edges = parse_claim_markdown(
+                            raw_other, default_id=other_id
+                        )
+                    except Exception:
+                        continue
+                    remaining = [e for e in other_edges if e.target not in to_delete]
+                    if len(remaining) != len(other_edges):
+                        current_raw_by_id[other_id] = raw_other
+                        pre_titles[other_id] = other_node.title
+                        planned_writes[other_id] = (other_node, remaining)
+
+            restored_nodes: list[str] = []
+            deleted_nodes: list[str] = []
+            actual_revert_before_files: dict[str, str | None] = {}
+            node_actions: dict[str, Literal["added", "updated", "removed", "linked"]] = {}
+            title_by_id: dict[str, str] = {}
+
+            for claim_id in sorted(planned_deletes):
+                if self.store.delete_claim(claim_id):
+                    deleted_nodes.append(claim_id)
+                    actual_revert_before_files[claim_id] = current_raw_by_id[claim_id]
+                    node_actions[claim_id] = "removed"
+                    title_by_id[claim_id] = pre_titles.get(claim_id, claim_id)
+
+            for claim_id in sorted(planned_writes):
+                target_node, target_edges = planned_writes[claim_id]
+                prev_disk = current_raw_by_id.get(claim_id)
+                self.store.write_claim(target_node, target_edges)
+                restored_nodes.append(claim_id)
+                actual_revert_before_files[claim_id] = prev_disk
+                node_actions[claim_id] = "added" if prev_disk is None else "updated"
+                title_by_id[claim_id] = target_node.title
+
+            entries[target_idx] = {**target, "reverted": True}
+            affected_nodes = sorted(set(restored_nodes) | set(deleted_nodes))
+
+            if affected_nodes:
+                seq = _safe_int(state.get("next_seq"), 1)
+                state["next_seq"] = seq + 1
+                actor_kind = _classify_actor_kind(actor)
+                revert_entry = GraphChangeEntry(
+                    change_id=f"chg-{seq:04d}-{uuid.uuid4().hex[:6]}",
+                    seq=seq,
+                    timestamp=datetime.now(UTC).isoformat(timespec="seconds"),
+                    actor=actor,
+                    actor_kind=actor_kind,
+                    action="revert_change",
+                    summary=f"Reverted: {target.get('summary', cid_clean)}",
+                    affected_nodes=affected_nodes,
+                    affected_titles=[title_by_id.get(nid, nid) for nid in affected_nodes],
+                    node_actions=node_actions,
+                    reversible=bool(actual_revert_before_files),
+                    reverted=False,
+                    seen=(actor_kind == "researcher"),
+                )
+                stored_revert = revert_entry.model_dump(mode="json")
+                stored_revert["before_files"] = actual_revert_before_files
+                entries.append(stored_revert)
+                state["entries"] = entries
+                self._save_history_state(state)
+
+                self.store.append_event(
+                    action="revert_change",
+                    actor=actor,
+                    payload={
+                        "reverted_change_id": cid_clean,
+                        "restored_nodes": restored_nodes,
+                        "deleted_nodes": deleted_nodes,
+                    },
+                )
+                self.rebuild_index()
+            else:
+                state["entries"] = entries
+                self._save_history_state(state)
+
+            return {
+                "reverted_change_id": cid_clean,
+                "restored_nodes": restored_nodes,
+                "deleted_nodes": deleted_nodes,
+            }
+
+    def list_researcher_changes_since(
+        self,
+        since_seq: int,
+        *,
+        min_timestamp_iso: str | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Return non-reverted researcher graph edits after `since_seq` and the latest seq."""
+        state = self._load_history_state()
+        entries = list(state["entries"])
+        latest_seq = max(
+            (_safe_int(e.get("seq"), 0) for e in entries),
+            default=max(0, _safe_int(state.get("next_seq"), 1) - 1),
+        )
+        min_dt = _parse_iso_utc(min_timestamp_iso) if min_timestamp_iso else None
+        matched: list[dict[str, Any]] = []
+        for raw in entries:
+            if raw.get("reverted", False):
+                continue
+            if raw.get("actor_kind") != "researcher":
+                continue
+            if str(raw.get("action") or "") not in _RESEARCHER_DELTA_ACTIONS:
+                continue
+            seq = _safe_int(raw.get("seq"), 0)
+            if seq <= since_seq:
+                continue
+            if min_dt is not None:
+                entry_dt = _parse_iso_utc(raw.get("timestamp"))
+                if entry_dt is None or entry_dt < min_dt:
+                    continue
+            matched.append({k: v for k, v in raw.items() if k != "before_files"})
+        return matched, latest_seq
 
     def _build_downstream_adjacency(
         self,
@@ -821,21 +1760,37 @@ class KnowledgeGraphEngine:
         direct, transitive = self._collect_downstream_bfs(trigger_id, adj)
 
         now = datetime.now(UTC).isoformat(timespec="seconds")
-        with self._connect() as conn:
-            for cid in transitive:
-                node = nodes_by_id[cid]
-                if node.status not in {
-                    EpistemicStatus.REFUTED,
-                    EpistemicStatus.SUPERSEDED,
-                    EpistemicStatus.STALE,
-                }:
-                    updated = node.model_copy(
-                        update={"status": EpistemicStatus.STALE, "updated_at": now}
-                    )
-                    nodes_by_id[cid] = updated
-                    edges = edges_by_source.get(cid, [])
-                    self.store.write_claim(updated, edges)
-                    self._index_claim(conn, updated, edges)
+        with self._change_scope() as (before_files, is_outer):
+            with self._connect() as conn:
+                for cid in transitive:
+                    node = nodes_by_id[cid]
+                    if node.status not in {
+                        EpistemicStatus.REFUTED,
+                        EpistemicStatus.SUPERSEDED,
+                        EpistemicStatus.STALE,
+                    }:
+                        self._snapshot_claim_before_write(cid)
+                        updated = node.model_copy(
+                            update={"status": EpistemicStatus.STALE, "updated_at": now}
+                        )
+                        nodes_by_id[cid] = updated
+                        edges = edges_by_source.get(cid, [])
+                        self.store.write_claim(updated, edges)
+                        self._index_claim(conn, updated, edges)
+
+            if is_outer and before_files:
+                affected = sorted(before_files.keys())
+                trigger_title = nodes_by_id[trigger_id].title
+                noun = "claim" if len(affected) == 1 else "claims"
+                self._record_change(
+                    actor=actor,
+                    action="mark_stale",
+                    summary=f"Propagated staleness from '{trigger_title}' ({len(affected)} {noun})",
+                    affected_nodes=affected,
+                    affected_titles=[nodes_by_id[cid].title for cid in affected],
+                    node_actions={cid: "updated" for cid in affected},
+                    before_files=before_files,
+                )
 
         manuscript_files: set[str] = set()
         for cid in [trigger_id, *transitive]:
@@ -910,42 +1865,58 @@ class KnowledgeGraphEngine:
             raise KeyError(f"Claim '{claim_id}' does not exist")
         node, edges = existing
         now = datetime.now(UTC).isoformat(timespec="seconds")
-        refuted_node = node.model_copy(
-            update={"status": EpistemicStatus.REFUTED, "updated_at": now}
-        )
-        self.store.write_claim(refuted_node, edges)
-        with self._connect() as conn:
-            self._index_claim(conn, refuted_node, edges)
-
-        if evidence_id is not None and self.get_node(evidence_id) is not None:
-            self.add_edge(
-                KnowledgeEdge(
-                    source=evidence_id,
-                    target=claim_id,
-                    kind=EdgeKind.REFUTES,
-                    valence=-1.0,
-                    note=reason,
-                ),
-                actor=actor,
+        with self._change_scope() as (before_files, is_outer):
+            self._snapshot_claim_before_write(claim_id)
+            refuted_node = node.model_copy(
+                update={"status": EpistemicStatus.REFUTED, "updated_at": now}
             )
+            self.store.write_claim(refuted_node, edges)
+            with self._connect() as conn:
+                self._index_claim(conn, refuted_node, edges)
 
-        staleness = self.propagate_staleness(
-            claim_id, reason=f"refuted: {reason}", actor=actor
-        )
-        affected_scope = set(staleness.transitively_affected) | {claim_id}
-        bottlenecks = self.bottleneck_assumptions(subset_ids=affected_scope)
+            if evidence_id is not None and self.get_node(evidence_id) is not None:
+                self.add_edge(
+                    KnowledgeEdge(
+                        source=evidence_id,
+                        target=claim_id,
+                        kind=EdgeKind.REFUTES,
+                        valence=-1.0,
+                        note=reason,
+                    ),
+                    actor=actor,
+                )
 
-        self.store.append_event(
-            action="refute_claim",
-            actor=actor,
-            payload={
-                "claim_id": claim_id,
-                "reason": reason,
-                "evidence_id": evidence_id,
-                "transitively_affected": staleness.transitively_affected,
-                "affected_manuscript_files": staleness.affected_manuscript_files,
-            },
-        )
+            staleness = self.propagate_staleness(
+                claim_id, reason=f"refuted: {reason}", actor=actor
+            )
+            affected_scope = set(staleness.transitively_affected) | {claim_id}
+            bottlenecks = self.bottleneck_assumptions(subset_ids=affected_scope)
+
+            self.store.append_event(
+                action="refute_claim",
+                actor=actor,
+                payload={
+                    "claim_id": claim_id,
+                    "reason": reason,
+                    "evidence_id": evidence_id,
+                    "transitively_affected": staleness.transitively_affected,
+                    "affected_manuscript_files": staleness.affected_manuscript_files,
+                },
+            )
+            if is_outer and before_files:
+                affected = [claim_id] + [cid for cid in before_files if cid != claim_id]
+                self._record_change(
+                    actor=actor,
+                    action="update_claim",
+                    summary=f"Refuted '{node.title}': {reason}",
+                    affected_nodes=affected,
+                    affected_titles=[
+                        node.title if cid == claim_id else self._title_for_claim(cid)
+                        for cid in affected
+                    ],
+                    node_actions={cid: "updated" for cid in affected},
+                    before_files=before_files,
+                )
         return RefutationReport(
             refuted_id=claim_id,
             trigger_id=staleness.trigger_id,
@@ -963,29 +1934,49 @@ class KnowledgeGraphEngine:
         nodes_by_id, edges_by_source, _ = self._load_graph_snapshot()
         now = datetime.now(UTC).isoformat(timespec="seconds")
         triggers: list[str] = []
-        with self._connect() as conn:
-            for cid, node in nodes_by_id.items():
-                if (
-                    node.conventions_sha256
-                    and node.conventions_sha256 != new_conventions_sha256
-                    and node.status
-                    not in {EpistemicStatus.REFUTED, EpistemicStatus.SUPERSEDED}
-                ):
-                    updated = node.model_copy(
-                        update={"status": EpistemicStatus.STALE, "updated_at": now}
-                    )
-                    self.store.write_claim(updated, edges_by_source.get(cid, []))
-                    self._index_claim(conn, updated, edges_by_source.get(cid, []))
-                    triggers.append(cid)
+        with self._change_scope() as (before_files, is_outer):
+            with self._connect() as conn:
+                for cid, node in nodes_by_id.items():
+                    if (
+                        node.conventions_sha256
+                        and node.conventions_sha256 != new_conventions_sha256
+                        and node.status
+                        not in {EpistemicStatus.REFUTED, EpistemicStatus.SUPERSEDED}
+                    ):
+                        if node.status != EpistemicStatus.STALE:
+                            self._snapshot_claim_before_write(cid)
+                            updated = node.model_copy(
+                                update={"status": EpistemicStatus.STALE, "updated_at": now}
+                            )
+                            nodes_by_id[cid] = updated
+                            self.store.write_claim(updated, edges_by_source.get(cid, []))
+                            self._index_claim(conn, updated, edges_by_source.get(cid, []))
+                        triggers.append(cid)
 
-        return [
-            self.propagate_staleness(
-                cid,
-                reason=f"conventions_sha256_changed:{new_conventions_sha256[:12]}",
-                actor=actor,
-            )
-            for cid in triggers
-        ]
+            reports = [
+                self.propagate_staleness(
+                    cid,
+                    reason=f"conventions_sha256_changed:{new_conventions_sha256[:12]}",
+                    actor=actor,
+                )
+                for cid in triggers
+            ]
+            if is_outer and before_files:
+                affected = sorted(before_files.keys())
+                noun = "claim" if len(affected) == 1 else "claims"
+                self._record_change(
+                    actor=actor,
+                    action="mark_stale",
+                    summary=f"Flagged {len(affected)} {noun} stale after conventions change",
+                    affected_nodes=affected,
+                    affected_titles=[
+                        nodes_by_id[cid].title if cid in nodes_by_id else self._title_for_claim(cid)
+                        for cid in affected
+                    ],
+                    node_actions={cid: "updated" for cid in affected},
+                    before_files=before_files,
+                )
+            return reports
 
     def flag_logic_hash_change(
         self, old_logic_hash: str, new_logic_hash: str, *, actor: str = "agent"
@@ -994,30 +1985,50 @@ class KnowledgeGraphEngine:
         nodes_by_id, edges_by_source, _ = self._load_graph_snapshot()
         now = datetime.now(UTC).isoformat(timespec="seconds")
         triggers: list[str] = []
-        with self._connect() as conn:
-            for cid, node in nodes_by_id.items():
-                has_match = any(
-                    art.logic_hash == old_logic_hash for art in node.artifacts
-                )
-                if has_match and node.status not in {
-                    EpistemicStatus.REFUTED,
-                    EpistemicStatus.SUPERSEDED,
-                }:
-                    updated = node.model_copy(
-                        update={"status": EpistemicStatus.STALE, "updated_at": now}
+        with self._change_scope() as (before_files, is_outer):
+            with self._connect() as conn:
+                for cid, node in nodes_by_id.items():
+                    has_match = any(
+                        art.logic_hash == old_logic_hash for art in node.artifacts
                     )
-                    self.store.write_claim(updated, edges_by_source.get(cid, []))
-                    self._index_claim(conn, updated, edges_by_source.get(cid, []))
-                    triggers.append(cid)
+                    if has_match and node.status not in {
+                        EpistemicStatus.REFUTED,
+                        EpistemicStatus.SUPERSEDED,
+                    }:
+                        if node.status != EpistemicStatus.STALE:
+                            self._snapshot_claim_before_write(cid)
+                            updated = node.model_copy(
+                                update={"status": EpistemicStatus.STALE, "updated_at": now}
+                            )
+                            nodes_by_id[cid] = updated
+                            self.store.write_claim(updated, edges_by_source.get(cid, []))
+                            self._index_claim(conn, updated, edges_by_source.get(cid, []))
+                        triggers.append(cid)
 
-        return [
-            self.propagate_staleness(
-                cid,
-                reason=f"logic_hash_changed:{old_logic_hash[:12]}->{new_logic_hash[:12]}",
-                actor=actor,
-            )
-            for cid in triggers
-        ]
+            reports = [
+                self.propagate_staleness(
+                    cid,
+                    reason=f"logic_hash_changed:{old_logic_hash[:12]}->{new_logic_hash[:12]}",
+                    actor=actor,
+                )
+                for cid in triggers
+            ]
+            if is_outer and before_files:
+                affected = sorted(before_files.keys())
+                noun = "claim" if len(affected) == 1 else "claims"
+                self._record_change(
+                    actor=actor,
+                    action="mark_stale",
+                    summary=f"Flagged {len(affected)} {noun} stale after code logic change",
+                    affected_nodes=affected,
+                    affected_titles=[
+                        nodes_by_id[cid].title if cid in nodes_by_id else self._title_for_claim(cid)
+                        for cid in affected
+                    ],
+                    node_actions={cid: "updated" for cid in affected},
+                    before_files=before_files,
+                )
+            return reports
 
     def slice_cone(
         self,
@@ -1067,15 +2078,6 @@ class KnowledgeGraphEngine:
                 for edge in incoming_by_target.get(curr, []):
                     if (
                         edge.kind in {EdgeKind.SUPPORTS, EdgeKind.REFUTES}
-                        and edge.source in nodes_by_id
-                    ):
-                        next_ids.add(edge.source)
-            # Also handle inverted Claim --visualizes--> Figure if target is a Figure
-            curr_node = nodes_by_id[curr]
-            if curr_node.kind == ClaimKind.FIGURE:
-                for edge in incoming_by_target.get(curr, []):
-                    if (
-                        edge.kind == EdgeKind.VISUALIZES
                         and edge.source in nodes_by_id
                     ):
                         next_ids.add(edge.source)
@@ -1176,6 +2178,7 @@ class KnowledgeGraphEngine:
                     id=target_id,
                     kind=ClaimKind(str(op_spec.get("kind", first.kind.value))),
                     title=str(op_spec.get("title", first.title)),
+                    summary=str(op_spec.get("summary", first.summary)),
                     statement=str(
                         op_spec.get("statement", "\n\n".join(statements))
                     ),
@@ -1195,6 +2198,11 @@ class KnowledgeGraphEngine:
                     conventions_sha256=first.conventions_sha256,
                     cluster=op_spec.get("cluster", first.cluster),
                     color=op_spec.get("color", first.color),
+                    card_template=(
+                        parse_card_template(op_spec["card_template"])
+                        if "card_template" in op_spec
+                        else first.card_template
+                    ),
                 )
                 sim_nodes[target_id] = target_node
                 sim_edges.setdefault(target_id, [])
@@ -1274,6 +2282,7 @@ class KnowledgeGraphEngine:
                         id=nid,
                         kind=ClaimKind(str(spec.get("kind", src_node.kind.value))),
                         title=str(spec.get("title", nid)),
+                        summary=str(spec.get("summary", "")),
                         statement=str(spec.get("statement", "")),
                         status=EpistemicStatus(
                             str(spec.get("status", EpistemicStatus.PROPOSED.value))
@@ -1291,6 +2300,11 @@ class KnowledgeGraphEngine:
                         conventions_sha256=src_node.conventions_sha256,
                         cluster=spec.get("cluster", src_node.cluster),
                         color=spec.get("color", src_node.color),
+                        card_template=(
+                            parse_card_template(spec["card_template"])
+                            if "card_template" in spec
+                            else src_node.card_template
+                        ),
                     )
                     sim_nodes[nid] = new_node
                     sim_edges.setdefault(nid, [])
@@ -1339,6 +2353,10 @@ class KnowledgeGraphEngine:
                                 _coerce_artifact_ref(a).model_dump(mode="python")
                                 for a in payload["artifacts"]
                             ]
+                        if "card_template" in payload:
+                            payload["card_template"] = parse_card_template(
+                                payload["card_template"]
+                            )
                         sim_nodes[new_id] = ClaimNode.model_validate(payload)
                         sim_edges.setdefault(new_id, [])
                         touched.add(new_id)
@@ -1455,10 +2473,36 @@ class KnowledgeGraphEngine:
                         base_regime.update(extra_regime)
                         fields["regime"] = base_regime
 
+                if "card_template" in fields:
+                    fields["card_template"] = parse_card_template(fields["card_template"])
+                if "summary" in fields and fields["summary"] is not None:
+                    fields["summary"] = str(fields["summary"]).strip()
+
                 merged_payload.update(fields)
                 merged_payload["id"] = nid
                 sim_nodes[nid] = ClaimNode.model_validate(merged_payload)
                 touched.add(nid)
+
+            elif op == "delete_node":
+                raw_nid = op_spec.get("node_id") or op_spec.get("claim_id") or op_spec.get("id")
+                if not raw_nid:
+                    raise ValueError(
+                        "delete_node requires 'node_id' (e.g. {'op': 'delete_node', 'node_id': 'C-01'})."
+                    )
+                nid = str(raw_nid)
+                if nid not in sim_nodes:
+                    raise KeyError(f"Cannot delete missing claim '{nid}'")
+                sim_nodes.pop(nid, None)
+                sim_edges.pop(nid, None)
+                deleted.add(nid)
+                touched.add(nid)
+                for other_id, other_edges in list(sim_edges.items()):
+                    remaining = [
+                        e for e in other_edges if e.source != nid and e.target != nid
+                    ]
+                    if len(remaining) != len(other_edges):
+                        sim_edges[other_id] = remaining
+                        touched.add(other_id)
 
             elif op == "add_edge":
                 raw_src = op_spec.get("source") or op_spec.get("from")
@@ -1490,12 +2534,15 @@ class KnowledgeGraphEngine:
                 tgt = str(raw_tgt)
                 kind = EdgeKind(str(raw_kind))
                 if src in sim_edges:
-                    sim_edges[src] = [
+                    before_edges = sim_edges[src]
+                    after_edges = [
                         e
-                        for e in sim_edges[src]
+                        for e in before_edges
                         if not (e.source == src and e.target == tgt and e.kind == kind)
                     ]
-                    touched.add(src)
+                    if len(after_edges) != len(before_edges):
+                        sim_edges[src] = after_edges
+                        touched.add(src)
             else:
                 supported = ", ".join(_SUPPORTED_PR_OPS)
                 raise ValueError(
@@ -1513,8 +2560,6 @@ class KnowledgeGraphEngine:
         concurrency_conflict: bool = False,
     ) -> KnowledgePRProposal:
         """Preview a graph refactor as a unified diff WITHOUT mutating canonical files."""
-        # Always rebuild disposable SQLite index from canonical Markdown so direct VS Code edits are visible.
-        self.rebuild_index()
         nodes_by_id, edges_by_source, _ = self._load_graph_snapshot()
         sim_nodes, sim_edges, touched, deleted = self._simulate_operations(
             nodes_by_id, edges_by_source, copy.deepcopy(operations)
@@ -1541,7 +2586,11 @@ class KnowledgeGraphEngine:
                     before_text.splitlines(keepends=True),
                     after_text.splitlines(keepends=True),
                     fromfile=f"a/knowledge/claims/{cid}.md",
-                    tofile=f"b/knowledge/claims/{cid}.md",
+                    tofile=(
+                        "/dev/null"
+                        if cid in deleted or cid not in sim_nodes
+                        else f"b/knowledge/claims/{cid}.md"
+                    ),
                 )
             )
             if chunk:
@@ -1569,7 +2618,6 @@ class KnowledgeGraphEngine:
             unified_diff=unified_diff,
             concurrency_conflict=concurrency_conflict,
         )
-        # Cache proposal metadata in disposable `.research/proposals/` (never touches canonical `knowledge/`).
         self.proposals_dir.mkdir(parents=True, exist_ok=True)
         (self.proposals_dir / f"{proposal_id}.json").write_text(
             proposal.model_dump_json(indent=2), encoding="utf-8"
@@ -1600,8 +2648,6 @@ class KnowledgeGraphEngine:
         else:
             proposal_obj = proposal
 
-        # Always rebuild disposable SQLite index from canonical Markdown before applying PR.
-        self.rebuild_index()
         nodes_by_id, edges_by_source, _ = self._load_graph_snapshot()
         sim_nodes, sim_edges, touched, deleted = self._simulate_operations(
             nodes_by_id, edges_by_source, copy.deepcopy(proposal_obj.operations)
@@ -1611,12 +2657,11 @@ class KnowledgeGraphEngine:
         semantically_changed: list[str] = []
         applied: list[str] = []
 
-        with self._connect() as conn:
+        with self._change_scope() as (before_files, is_outer):
             for cid in sorted(touched):
+                self._snapshot_claim_before_write(cid)
                 if cid in deleted or cid not in sim_nodes:
                     self.store.delete_claim(cid)
-                    conn.execute("DELETE FROM edges WHERE source = ?", (cid,))
-                    conn.execute("DELETE FROM nodes WHERE id = ?", (cid,))
                     applied.append(cid)
                     continue
 
@@ -1624,7 +2669,6 @@ class KnowledgeGraphEngine:
                 new_node = sim_nodes[cid].model_copy(update={"updated_at": now})
                 new_edges = sim_edges.get(cid, [])
                 self.store.write_claim(new_node, new_edges)
-                self._index_claim(conn, new_node, new_edges)
                 applied.append(cid)
 
                 if old_node is not None:
@@ -1642,31 +2686,84 @@ class KnowledgeGraphEngine:
                     if content_changed or invalidating_status:
                         semantically_changed.append(cid)
 
-        self.store.append_event(
-            action="apply_knowledge_pr",
-            actor=actor,
-            payload={
-                "proposal_id": proposal_obj.proposal_id,
-                "title": proposal_obj.title,
-                "applied_nodes": applied,
-                "deleted_nodes": sorted(deleted),
-            },
-        )
+            self.store.append_event(
+                action="apply_knowledge_pr",
+                actor=actor,
+                payload={
+                    "proposal_id": proposal_obj.proposal_id,
+                    "title": proposal_obj.title,
+                    "applied_nodes": applied,
+                    "deleted_nodes": sorted(deleted),
+                },
+            )
 
-        if propagate_staleness:
-            for cid in semantically_changed:
-                if cid not in deleted and cid in sim_nodes:
-                    self.propagate_staleness(
-                        cid,
-                        reason=f"knowledge_pr:{proposal_obj.proposal_id}",
-                        actor=actor,
-                    )
+            self.rebuild_index()
+
+            if propagate_staleness:
+                for cid in semantically_changed:
+                    if cid not in deleted and cid in sim_nodes:
+                        self.propagate_staleness(
+                            cid,
+                            reason=f"knowledge_pr:{proposal_obj.proposal_id}",
+                            actor=actor,
+                        )
+
+            if is_outer and before_files:
+                affected = sorted(before_files.keys())
+                node_actions: dict[str, Literal["added", "updated", "removed", "linked"]] = {}
+                affected_titles: list[str] = []
+                for cid in affected:
+                    if cid in deleted or cid not in sim_nodes:
+                        node_actions[cid] = "removed"
+                        old_n = nodes_by_id.get(cid)
+                        affected_titles.append(old_n.title if old_n is not None else cid)
+                    elif cid not in nodes_by_id:
+                        node_actions[cid] = "added"
+                        affected_titles.append(sim_nodes[cid].title)
+                    else:
+                        node_actions[cid] = "updated"
+                        affected_titles.append(sim_nodes[cid].title)
+                self._record_change(
+                    actor=actor,
+                    action="apply_proposal",
+                    summary=f"Applied proposal: {proposal_obj.title}",
+                    affected_nodes=affected,
+                    affected_titles=affected_titles,
+                    node_actions=node_actions,
+                    before_files=before_files,
+                )
 
         prop_file = self.proposals_dir / f"{proposal_obj.proposal_id}.json"
         if prop_file.is_file():
             prop_file.unlink()
 
         return applied
+
+    def dismiss_proposal(self, proposal_id: str, *, actor: str = "human") -> bool:
+        """Dismiss a pending knowledge proposal without mutating canonical claim files."""
+        validate_claim_id(proposal_id)
+        prop_file = self.proposals_dir / f"{proposal_id}.json"
+        if not prop_file.is_file():
+            raise KeyError(f"Knowledge PR proposal '{proposal_id}' not found")
+
+        title = ""
+        try:
+            raw = json.loads(prop_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            raw = None
+        if isinstance(raw, dict) and isinstance(raw.get("title"), str):
+            title = raw["title"]
+
+        prop_file.unlink()
+        self.store.append_event(
+            action="dismiss_knowledge_pr",
+            actor=actor,
+            payload={
+                "proposal_id": proposal_id,
+                "title": title,
+            },
+        )
+        return True
 
     def verify_event_log(self) -> ChainVerificationResult:
         """Verify the SHA-256 hash chain of `knowledge/events.jsonl`."""

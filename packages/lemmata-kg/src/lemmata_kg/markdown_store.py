@@ -19,6 +19,7 @@ from typing import Any
 import yaml
 from lemmata_core.models import (
     ArtifactRef,
+    CardTemplate,
     ClaimKind,
     ClaimNode,
     ClaimPriority,
@@ -26,6 +27,7 @@ from lemmata_core.models import (
     EpistemicStatus,
     KnowledgeEdge,
     KnowledgeEvent,
+    parse_card_template,
 )
 from pydantic import BaseModel, Field
 
@@ -92,23 +94,29 @@ def render_claim_markdown(
         "id": node.id,
         "kind": node.kind.value if isinstance(node.kind, ClaimKind) else str(node.kind),
         "title": node.title,
-        "status": (
-            node.status.value
-            if isinstance(node.status, EpistemicStatus)
-            else str(node.status)
-        ),
-        "priority": (
-            node.priority.value
-            if isinstance(node.priority, ClaimPriority)
-            else str(node.priority)
-        ),
-        "regime": node.regime,
-        "artifacts": [
-            art.model_dump(mode="json", exclude_none=True) for art in node.artifacts
-        ],
-        "tags": list(node.tags),
-        "conventions_sha256": node.conventions_sha256,
     }
+    if node.summary:
+        frontmatter["summary"] = node.summary
+    frontmatter.update(
+        {
+            "status": (
+                node.status.value
+                if isinstance(node.status, EpistemicStatus)
+                else str(node.status)
+            ),
+            "priority": (
+                node.priority.value
+                if isinstance(node.priority, ClaimPriority)
+                else str(node.priority)
+            ),
+            "regime": node.regime,
+            "artifacts": [
+                art.model_dump(mode="json", exclude_none=True) for art in node.artifacts
+            ],
+            "tags": list(node.tags),
+            "conventions_sha256": node.conventions_sha256,
+        }
+    )
     if node.priority_rationale:
         frontmatter["priority_rationale"] = node.priority_rationale
     if node.spine_order is not None:
@@ -124,6 +132,16 @@ def render_claim_markdown(
             "cluster": node.cluster,
             "color": node.color,
             "pinned_layout": bool(node.pinned_layout),
+        }
+    )
+    if node.card_template is not None:
+        frontmatter["card_template"] = (
+            node.card_template.value
+            if isinstance(node.card_template, CardTemplate)
+            else str(node.card_template)
+        )
+    frontmatter.update(
+        {
             "created_at": node.created_at,
             "updated_at": node.updated_at,
             "edges": [_serialize_edge(e) for e in outgoing],
@@ -207,10 +225,13 @@ def parse_claim_markdown(
         ArtifactRef.model_validate(a) for a in raw_artifacts if isinstance(a, dict)
     ]
 
+    parsed_card_template = parse_card_template(meta.get("card_template"))
+
     node_kwargs: dict[str, Any] = {
         "id": claim_id,
-        "kind": ClaimKind(str(meta.get("kind", ClaimKind.CLAIM.value))),
+        "kind": ClaimKind(str(meta.get("kind", ClaimKind.NUMERIC.value))),
         "title": str(meta.get("title", claim_id)),
+        "summary": str(meta.get("summary") or "").strip(),
         "statement": statement,
         "status": EpistemicStatus(
             str(meta.get("status", EpistemicStatus.PROPOSED.value))
@@ -239,6 +260,7 @@ def parse_claim_markdown(
         "cluster": meta.get("cluster"),
         "color": meta.get("color"),
         "pinned_layout": bool(meta.get("pinned_layout", False)),
+        "card_template": parsed_card_template,
     }
     if meta.get("created_at") is not None:
         node_kwargs["created_at"] = str(meta["created_at"])

@@ -9,10 +9,13 @@ import importlib.util
 import json
 import math
 import os
+import shutil
+import subprocess
 import sys
 import threading
 import time
 import traceback
+import urllib.parse
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
@@ -125,7 +128,8 @@ def _runtime_event_detail(
     if error is not None:
         detail: dict[str, Any] = {"error_type": type(error).__name__, "error": str(error)}
         if method == "hook/permission":
-            tool_call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
+            raw_tool_call = params.get("toolCall")
+            tool_call: dict[str, Any] = raw_tool_call if isinstance(raw_tool_call, dict) else {}
             tool_name = _first_nonempty_str(tool_call.get("name"), params.get("tool"))
             if tool_name:
                 detail["tool_name"] = tool_name
@@ -135,7 +139,8 @@ def _runtime_event_detail(
         return {"injected_context": bool(isinstance(result, dict) and result.get("context"))}
 
     if method == "hook/permission":
-        tool_call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
+        raw_tool_call = params.get("toolCall")
+        tool_call = raw_tool_call if isinstance(raw_tool_call, dict) else {}
         tool_name = _first_nonempty_str(tool_call.get("name"), params.get("tool"))
         detail = {}
         if tool_name:
@@ -166,6 +171,55 @@ def _runtime_event_detail(
         return {"handled": result["handled"]}
 
     return {}
+
+
+def acpira_session_uri(session_id: str) -> str | None:
+    sid = session_id.strip()
+    if not sid or sid.startswith("plugin:"):
+        return None
+    return f"acpira://session/{urllib.parse.quote(sid, safe='')}"
+
+
+def _launch_acpira_session_uri(session_id: str) -> bool:
+    if os.environ.get("LEMMATA_NO_LAUNCH_ACPIRA") == "1":
+        return False
+    uri = acpira_session_uri(session_id)
+    if uri is None:
+        return False
+    try:
+        if sys.platform == "darwin":
+            if not shutil.which("open"):
+                return False
+            proc = subprocess.run(
+                ["open", uri],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+                check=False,
+            )
+            return proc.returncode == 0
+        if sys.platform == "win32":
+            startfile = getattr(os, "startfile", None)
+            if not callable(startfile):
+                return False
+            startfile(uri)
+            return True
+        if sys.platform.startswith("linux"):
+            if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+                return False
+            if not shutil.which("xdg-open"):
+                return False
+            proc = subprocess.run(
+                ["xdg-open", uri],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+                check=False,
+            )
+            return proc.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return False
 
 
 class MethodNotFoundError(Exception):
@@ -215,14 +269,37 @@ class Plugin:
         self._tools: dict[str, Handler] = {}
         self._schedules: dict[str, Handler] = {}
         self._events: list[tuple[str, Handler]] = []
+        self._on_initialize: list[Callable[[], None]] = []
+        self._on_shutdown: list[Callable[[], None]] = []
         self._lock = threading.Lock()
         self._waits_lock = threading.Lock()
         self._waits: dict[str, Future[Any]] = {}
         self._next_req_id = 1
+        self._cwd_lock = threading.Lock()
         self._session_cwd_cache: dict[str, str] = {}
         self._last_active_cwd: str | None = None
         self._out: TextIO = sys.stdout
         self.rows = _RowsSurface(self)
+
+    def get_cached_session_cwd(self, session_id: str) -> str | None:
+        with self._cwd_lock:
+            return self._session_cwd_cache.get(session_id)
+
+    def set_cached_session_cwd(self, session_id: str, cwd: str) -> None:
+        with self._cwd_lock:
+            self._session_cwd_cache[session_id] = cwd
+
+    def pop_cached_session_cwd(self, session_id: str) -> str | None:
+        with self._cwd_lock:
+            return self._session_cwd_cache.pop(session_id, None)
+
+    def get_last_active_cwd(self) -> str | None:
+        with self._cwd_lock:
+            return self._last_active_cwd
+
+    def set_last_active_cwd(self, cwd: str) -> None:
+        with self._cwd_lock:
+            self._last_active_cwd = cwd
 
     def hook(self, name: str) -> Callable[[Handler], Handler]:
         def _decorator(fn: Handler) -> Handler:
@@ -260,6 +337,16 @@ class Plugin:
             return fn
 
         return _decorator
+
+    def on_initialize(self, fn: Callable[[], None]) -> Callable[[], None]:
+        """Register a callback invoked right after `initialize` sets `engine_connected`."""
+        self._on_initialize.append(fn)
+        return fn
+
+    def on_shutdown(self, fn: Callable[[], None]) -> Callable[[], None]:
+        """Register a callback invoked when `shutdown` is dispatched."""
+        self._on_shutdown.append(fn)
+        return fn
 
     @staticmethod
     def _event_matches(pattern: str, kind: str) -> bool:
@@ -346,14 +433,21 @@ class Plugin:
         if category:
             payload["category"] = category
         resp = self.request("session/start", payload, timeout=8.0)
-        if isinstance(resp, dict) and isinstance(resp.get("session"), str) and resp["session"]:
-            return resp["session"]
+        if isinstance(resp, dict):
+            session_val = resp.get("session")
+            if isinstance(session_val, str) and session_val:
+                return str(session_val)
         raise RuntimeError("Acpira did not return a session id from session/start")
 
     def ui_open(self, session_id: str) -> bool:
         if not self.engine_connected:
             return False
-        self.request("ui/open", {"session": session_id}, timeout=2.0)
+        sid = session_id.strip()
+        if not sid:
+            return False
+        if _launch_acpira_session_uri(sid):
+            return True
+        self.request("ui/open", {"session": sid}, timeout=2.0)
         return True
 
     def ui_toast(self, text: str, level: str = "info") -> None:
@@ -437,25 +531,27 @@ class Plugin:
         """Resolve active project directory from explicit `cwd`, Acpira `session`, cache, or env."""
         explicit_cwd = params.get("cwd")
         if isinstance(explicit_cwd, str) and explicit_cwd.strip():
-            self._last_active_cwd = explicit_cwd.strip()
-            return Path(explicit_cwd.strip())
+            resolved_explicit = explicit_cwd.strip()
+            self.set_last_active_cwd(resolved_explicit)
+            return Path(resolved_explicit)
 
         session_id = params.get("session")
         if isinstance(session_id, str) and session_id.strip():
-            cached = self._session_cwd_cache.get(session_id)
+            cached = self.get_cached_session_cwd(session_id)
             if cached:
-                self._last_active_cwd = cached
+                self.set_last_active_cwd(cached)
                 return Path(cached)
             sess_obj = self.session_get(session_id, turns=0)
             if isinstance(sess_obj, dict) and isinstance(sess_obj.get("cwd"), str):
                 cwd_val = sess_obj["cwd"].strip()
                 if cwd_val:
-                    self._session_cwd_cache[session_id] = cwd_val
-                    self._last_active_cwd = cwd_val
+                    self.set_cached_session_cwd(session_id, cwd_val)
+                    self.set_last_active_cwd(cwd_val)
                     return Path(cwd_val)
 
-        if self._last_active_cwd:
-            return Path(self._last_active_cwd)
+        last_cwd = self.get_last_active_cwd()
+        if last_cwd:
+            return Path(last_cwd)
 
         if self.engine_connected:
             sessions = self.session_list()
@@ -463,7 +559,7 @@ class Plugin:
                 for s in sessions:
                     scwd = s.get("cwd")
                     if isinstance(scwd, str) and scwd.strip():
-                        self._last_active_cwd = scwd.strip()
+                        self.set_last_active_cwd(scwd.strip())
                         return Path(scwd.strip())
 
         fallback = (
@@ -500,6 +596,11 @@ class Plugin:
                 raw_data = plugin_meta.get("data")
                 if isinstance(raw_data, str) and raw_data.strip():
                     self.data_dir = Path(raw_data.strip()).expanduser()
+            for cb in self._on_initialize:
+                try:
+                    cb()
+                except Exception as exc:
+                    self.log(f"on_initialize callback failed: {exc}", level="warn")
             declared = params.get("hooks") or list(self._hooks)
             return True, {
                 "protocolVersion": 1,
@@ -514,6 +615,11 @@ class Plugin:
                 },
             }
         if method == "shutdown":
+            for cb in self._on_shutdown:
+                try:
+                    cb()
+                except Exception as exc:
+                    self.log(f"on_shutdown callback failed: {exc}", level="warn")
             return False, {"ok": True}
 
         if method.startswith("hook/"):
@@ -596,12 +702,13 @@ class Plugin:
                     outcome = "ok"
 
                 inner = self._unwrap_rpc_params(params) if method.startswith("rpc/") else {}
-                data = params.get("data") if isinstance(params.get("data"), dict) else {}
+                raw_data = params.get("data")
+                data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else {}
                 workspace = _first_nonempty_str(
                     params.get("cwd"),
                     inner.get("cwd"),
                     data.get("cwd"),
-                    self._last_active_cwd,
+                    self.get_last_active_cwd(),
                 )
                 session = _first_nonempty_str(
                     params.get("session"),

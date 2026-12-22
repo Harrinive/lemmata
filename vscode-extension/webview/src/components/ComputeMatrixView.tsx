@@ -133,14 +133,12 @@ export function ComputeMatrixView({
   const [stepIdx, setStepIdx] = useState(0);
   const [mutatingStudy, setMutatingStudy] = useState(false);
 
-  // Reset sub-indices cleanly when switching study
   useEffect(() => {
     setHeatmapIdx(0);
     setStepperAxisIdx(0);
     setStepIdx(0);
   }, [studyDetail?.study_id]);
 
-  // Rank heatmaps so primary physical observables come first (e.g. f01 before abs_n_01)
   const rankedHeatmaps = useMemo(() => {
     const hms = studyDetail?.heatmaps ?? [];
     if (hms.length <= 1) return hms;
@@ -157,7 +155,6 @@ export function ComputeMatrixView({
   const activeAxis = stepperAxes[stepperAxisIdx] ?? stepperAxes[0] ?? null;
   const activeStep = activeAxis?.steps[stepIdx] ?? activeAxis?.steps[0] ?? null;
 
-  // Keyboard arrow stepping in 1D Stepper
   useEffect(() => {
     if (subTab !== 'stepper' || !activeAxis || activeAxis.steps.length <= 1) return;
     const onKey = (ev: KeyboardEvent) => {
@@ -184,7 +181,6 @@ export function ComputeMatrixView({
     return () => window.removeEventListener('keydown', onKey);
   }, [subTab, activeAxis]);
 
-  // Active Quest jobs strip — COMPLETELY HIDDEN when zero active jobs and breaker closed
   const activeJobs = useMemo(
     () =>
       (clusterStatus?.jobs ?? []).filter((j) =>
@@ -252,7 +248,6 @@ export function ComputeMatrixView({
     [studyDetail],
   );
 
-  // Uniform tabular decimal precision for 2D Heatmap grid & axes
   const heatmapPrecision = useMemo(() => {
     if (!activeHeatmap) return { grid: 3, x: 2, y: 0 };
     const flatGrid: (number | null)[] = [];
@@ -280,7 +275,6 @@ export function ComputeMatrixView({
     [heatmapHealthGrid],
   );
 
-  // Uniform tabular decimal precision per column in Changed-Only Diff
   const diffColumnDecimals = useMemo(() => {
     const phys = new Map<string, number>();
     const num = new Map<string, number>();
@@ -298,7 +292,6 @@ export function ComputeMatrixView({
     return { phys, num, obs };
   }, [studyDetail, rankedObsColumns]);
 
-  // Only show Plots column in Changed-Only Diff when plot counts actually vary across runs
   const showDiffPlotsCol = useMemo(() => {
     const runs = studyDetail?.runs ?? [];
     if (runs.length === 0) return false;
@@ -306,7 +299,6 @@ export function ComputeMatrixView({
     return distinct.size > 1;
   }, [studyDetail]);
 
-  // Harmonize 1D Stepper axis & observable decimal precision with 2D Heatmap & Changed-Only Diff
   const stepperAxisDecimals = useMemo(() => {
     if (!activeAxis) return 2;
     return inferUniformDecimals(
@@ -341,7 +333,6 @@ export function ComputeMatrixView({
 
   return (
     <div className="wb-compute-shell">
-      {/* Active Quest Jobs Strip — completely hidden when idle & breaker closed */}
       {showClusterStrip && (
         <section
           className="wb-quest-strip"
@@ -405,7 +396,6 @@ export function ComputeMatrixView({
       )}
 
       <div className="wb-compute-body">
-        {/* Left Rail: Grouped Studies List */}
         <aside className="wb-study-rail" aria-label="Studies list">
           <div className="wb-rail-filters" role="group" aria-label="Filter studies">
             {(
@@ -504,7 +494,6 @@ export function ComputeMatrixView({
           </div>
         </aside>
 
-        {/* Main Study Exploration Workspace */}
         <section className="wb-study-main" aria-label="Study details">
           {!studyDetail ? (
             <div className="wb-empty">
@@ -515,7 +504,6 @@ export function ComputeMatrixView({
             </div>
           ) : (
             <>
-              {/* Study Header */}
               <div className="wb-study-header">
                 <div className="wb-study-header-text">
                   <div className="wb-study-header-badges">
@@ -578,7 +566,6 @@ export function ComputeMatrixView({
                 </div>
               </div>
 
-              {/* Constant Parameters Strip & Deduplicated Per-File H5Web Buttons */}
               {(constantEntries.length > 0 || h5Files.length > 0) && (
                 <div className="wb-const-bar">
                   {constantEntries.length > 0 && (
@@ -620,7 +607,6 @@ export function ComputeMatrixView({
                 </div>
               )}
 
-              {/* Sub-View Tab Bar */}
               <div className="wb-subtabs" role="tablist" aria-label="Study visualizations">
                 {(
                   [
@@ -644,9 +630,7 @@ export function ComputeMatrixView({
                 ))}
               </div>
 
-              {/* Sub-View Content */}
               <div className="wb-subview-content">
-                {/* 1. Overview & Plots */}
                 {subTab === 'overview' && (
                   <div className="wb-overview-pane">
                     {varyingEntries.length > 0 && (
@@ -712,7 +696,6 @@ export function ComputeMatrixView({
                   </div>
                 )}
 
-                {/* 2. 2D Regime Heatmap (WCAG AA >= 4.5:1 Guaranteed) */}
                 {subTab === 'heatmap' && (
                   <div className="wb-heatmap-pane">
                     {!activeHeatmap ? (
@@ -861,7 +844,6 @@ export function ComputeMatrixView({
                   </div>
                 )}
 
-                {/* 3. 1D Parameter Stepper */}
                 {subTab === 'stepper' && (
                   <div className="wb-stepper-pane">
                     {!activeAxis || !activeStep ? (
@@ -1016,7 +998,6 @@ export function ComputeMatrixView({
                   </div>
                 )}
 
-                {/* 4. Changed-Only Diff Table */}
                 {subTab === 'diff' && (
                   <div className="wb-diff-pane">
                     <div

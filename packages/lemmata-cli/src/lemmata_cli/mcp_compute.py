@@ -339,6 +339,7 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
             mem: str | None = None,
             time_limit: str | None = None,
             gpus: str | None = None,
+            claim_ids: list[str] | None = None,
             workspace: str | None = None,
         ) -> dict[str, Any]:
             """Inspect Slurm queue, lint sbatch scripts, fast-submit via SSH stdin, or selectively pull plots & summaries."""
@@ -396,6 +397,10 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                         spec_kwargs["time_limit"] = time_limit
                     if gpus is not None:
                         spec_kwargs["gpus"] = gpus
+                    if claim_ids:
+                        spec_kwargs["claim_ids"] = [
+                            str(c).strip() for c in claim_ids if str(c).strip()
+                        ]
                     spec = ClusterJobSpec(**spec_kwargs)
                     try:
                         return dict(adapter.submit(spec).model_dump(mode="json"))

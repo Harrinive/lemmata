@@ -191,7 +191,7 @@ export function formatPriorityLabel(
       ? `#${spineOrder} Core`
       : 'Core';
   }
-  if (norm === 'exploratory') return 'Exploratory';
+  if (norm === 'exploratory') return 'Side Branch';
   if (norm === 'archived') return 'Archived';
   return 'Supporting';
 }
@@ -214,7 +214,9 @@ export function priorityChipStyle(priority: ClaimPriority): CSSProperties {
       fontSize: 10.5,
       fontWeight: 500,
       padding: '1px 6px',
+      borderWidth: '1.5px',
       borderStyle: 'dashed',
+      borderColor: 'var(--line-strong, var(--line))',
       background: 'transparent',
       color: 'var(--fg-2)',
     };
@@ -225,8 +227,11 @@ export function priorityChipStyle(priority: ClaimPriority): CSSProperties {
       fontSize: 10.5,
       fontWeight: 500,
       padding: '1px 6px',
-      borderStyle: 'dashed',
-      background: 'transparent',
+      borderStyle: 'solid',
+      borderColor: 'var(--line)',
+      backgroundColor: 'transparent',
+      backgroundImage:
+        'repeating-linear-gradient(-45deg, transparent 0 5px, rgba(128, 136, 152, 0.08) 5px 6.5px)',
       color: 'var(--fg-3, var(--fg-2))',
     };
   }
@@ -263,16 +268,23 @@ export function priorityCardStyle(
   if (priority === 'exploratory') {
     return {
       ...base,
+      borderWidth: '2px',
       borderStyle: 'dashed',
       borderColor: 'var(--line-strong, var(--line))',
+      background: 'transparent',
+      boxShadow: 'none',
     };
   }
   if (priority === 'archived') {
     return {
       ...base,
-      borderStyle: 'dashed',
+      borderWidth: '1px',
+      borderStyle: 'solid',
       borderColor: 'var(--line)',
-      opacity: opts.isExpanded ? 1 : 0.78,
+      backgroundColor: opts.isExpanded ? 'var(--bg-1, transparent)' : 'transparent',
+      backgroundImage:
+        'repeating-linear-gradient(-45deg, transparent 0 6px, rgba(128, 136, 152, 0.065) 6px 7.5px)',
+      boxShadow: 'none',
     };
   }
   return {

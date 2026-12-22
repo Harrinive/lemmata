@@ -1,0 +1,389 @@
+"""Unit tests for VS Code multi-folder workspace resolution and pending view handoff."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+from lemmata_cli.vscode_workspace import (
+    VSCodeWorkspaceTarget,
+    launch_vscode_target,
+    normalize_window_placement,
+    parse_code_workspace_folders,
+    pending_vscode_view_path,
+    resolve_vscode_workspace_target,
+    write_pending_vscode_view,
+)
+from lemmata_cli.workbench_service import WorkbenchService
+from lemmata_core import LemmataConfig, load_lemmata_config
+
+
+def _write_code_workspace(path: Path, folders: list[dict[str, str]]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"folders": folders}, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def _write_storage_json(
+    path: Path,
+    *,
+    last_active: Path | None = None,
+    opened: list[Path] | None = None,
+    profile_workspaces: list[Path] | None = None,
+) -> Path:
+    windows_state: dict[str, Any] = {}
+    if last_active is not None:
+        windows_state["lastActiveWindow"] = {
+            "workspaceIdentifier": {"configURIPath": last_active.resolve().as_uri()}
+        }
+    if opened:
+        windows_state["openedWindows"] = [
+            {"workspaceIdentifier": {"configURIPath": p.resolve().as_uri()}} for p in opened
+        ]
+    ws_map: dict[str, str] = {}
+    for p in profile_workspaces or []:
+        ws_map[p.resolve().as_uri()] = "__default__profile__"
+
+    payload = {
+        "windowsState": windows_state,
+        "profileAssociations": {"workspaces": ws_map},
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+@pytest.mark.unit
+def test_parse_code_workspace_folders_handles_jsonc_and_remote_uris(tmp_path: Path) -> None:
+    proj_a = (tmp_path / "Auto Research").resolve()
+    proj_b = (tmp_path / "sibling-lib").resolve()
+    proj_a.mkdir()
+    proj_b.mkdir()
+
+    ws_file = tmp_path / "workspaces" / "multi.code-workspace"
+    ws_file.parent.mkdir(parents=True)
+    ws_file.write_text(
+        """
+        {
+          // Leading line comment
+          "folders": [
+            {
+              "name": "Primary // not a comment /* still string */",
+              "path": "../Auto Research", // trailing comma after comment
+            },
+            {
+              /* Multi-line
+                 block comment */
+              "uri": "vscode-remote://ssh-remote+quest/home/researcher/sim",
+            },
+            {
+              "name": "Quoted \\"escaped\\" path",
+              "path": "../sibling-lib",
+            },
+          ],
+          "settings": {
+            "editor.fontSize": 13,
+          },
+        }
+        """,
+        encoding="utf-8",
+    )
+
+    parsed = parse_code_workspace_folders(ws_file)
+    assert parsed == [proj_a, proj_b]
+
+
+@pytest.mark.unit
+def test_workspace_target_ranking_and_config_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ws = (tmp_path / "fluxonium").resolve()
+    other = (tmp_path / "notes").resolve()
+    ws.mkdir()
+    other.mkdir()
+
+    empty_storage = _write_storage_json(tmp_path / "storage.json")
+    monkeypatch.setenv("LEMMATA_VSCODE_STORAGE_JSON", str(empty_storage))
+
+    # 1. Folder fallback when no `.code-workspace` matches.
+    fallback = resolve_vscode_workspace_target(ws)
+    assert fallback == VSCodeWorkspaceTarget(
+        path=ws,
+        kind="folder",
+        source="folder_fallback",
+    )
+
+    # 2. Local scan: workspace-local file beats sibling workspaces/ file, and stem match beats non-match.
+    sibling_ws_other_name = _write_code_workspace(
+        tmp_path / "workspaces" / "alpha.code-workspace",
+        [{"path": "../fluxonium"}, {"path": "../notes"}],
+    )
+    sibling_ws_same_name = _write_code_workspace(
+        tmp_path / "workspaces" / "Fluxonium.code-workspace",
+        [{"path": "../fluxonium"}, {"path": "../notes"}],
+    )
+    local_ws_other_name = _write_code_workspace(
+        ws / "zzz.code-workspace",
+        [{"path": "."}, {"path": "../notes"}],
+    )
+    local_ws_same_name = _write_code_workspace(
+        ws / "fluxonium.code-workspace",
+        [{"path": "."}, {"path": "../notes"}],
+    )
+
+    # Stem match (tier 3) beats non-matching stem even across sibling vs local;
+    # when both match stem, local inside workspace (tier 4) wins over sibling workspaces/.
+    resolved_local = resolve_vscode_workspace_target(ws, storage_json_path=empty_storage)
+    assert resolved_local == VSCodeWorkspaceTarget(
+        path=local_ws_same_name.resolve(),
+        kind="workspace_file",
+        source="local_scan",
+    )
+
+    local_ws_same_name.unlink()
+    resolved_sibling_stem = resolve_vscode_workspace_target(ws, storage_json_path=empty_storage)
+    assert resolved_sibling_stem == VSCodeWorkspaceTarget(
+        path=sibling_ws_same_name.resolve(),
+        kind="workspace_file",
+        source="local_scan",
+    )
+
+    # Without stem match, local inside workspace beats sibling workspaces/.
+    sibling_ws_same_name.unlink()
+    resolved_local_dir = resolve_vscode_workspace_target(ws, storage_json_path=empty_storage)
+    assert resolved_local_dir == VSCodeWorkspaceTarget(
+        path=local_ws_other_name.resolve(),
+        kind="workspace_file",
+        source="local_scan",
+    )
+
+    # 3. Storage ranking: openedWindows > profileAssociations > local_scan,
+    #    and primary folder (index 0) beats secondary folder (index > 0) even if secondary is opened.
+    external_profile = _write_code_workspace(
+        tmp_path / "external" / "profile_primary.code-workspace",
+        [{"path": "../fluxonium"}, {"path": "../notes"}],
+    )
+    external_opened_secondary = _write_code_workspace(
+        tmp_path / "external" / "opened_secondary.code-workspace",
+        [{"path": "../notes"}, {"path": "../fluxonium"}],
+    )
+    external_opened_primary = _write_code_workspace(
+        tmp_path / "external" / "opened_primary.code-workspace",
+        [{"path": "../fluxonium"}, {"path": "../notes"}],
+    )
+
+    storage_profile_vs_secondary = _write_storage_json(
+        tmp_path / "storage_rank1.json",
+        opened=[external_opened_secondary],
+        profile_workspaces=[external_profile],
+    )
+    res_primary_over_secondary = resolve_vscode_workspace_target(
+        ws, storage_json_path=storage_profile_vs_secondary
+    )
+    assert res_primary_over_secondary == VSCodeWorkspaceTarget(
+        path=external_profile.resolve(),
+        kind="workspace_file",
+        source="vscode_storage",
+    )
+
+    storage_opened_vs_profile = _write_storage_json(
+        tmp_path / "storage_rank2.json",
+        last_active=external_opened_primary,
+        profile_workspaces=[external_profile],
+    )
+    res_opened = resolve_vscode_workspace_target(ws, storage_json_path=storage_opened_vs_profile)
+    assert res_opened == VSCodeWorkspaceTarget(
+        path=external_opened_primary.resolve(),
+        kind="workspace_file",
+        source="vscode_storage",
+    )
+
+    # 4. Explicit config override (via lemmata.yaml or arg) beats everything.
+    (ws / "lemmata.yaml").write_text(
+        "schema_version: 1\nvscode_workspace: ../workspaces/alpha.code-workspace\n",
+        encoding="utf-8",
+    )
+    cfg = load_lemmata_config(ws / "lemmata.yaml")
+    assert cfg.vscode_workspace == "../workspaces/alpha.code-workspace"
+    assert LemmataConfig().vscode_workspace is None
+
+    res_yaml_override = resolve_vscode_workspace_target(
+        ws, storage_json_path=storage_opened_vs_profile
+    )
+    assert res_yaml_override == VSCodeWorkspaceTarget(
+        path=sibling_ws_other_name.resolve(),
+        kind="workspace_file",
+        source="config",
+    )
+
+    res_arg_override = resolve_vscode_workspace_target(
+        ws,
+        storage_json_path=storage_opened_vs_profile,
+        config_override=str(local_ws_other_name),
+    )
+    assert res_arg_override == VSCodeWorkspaceTarget(
+        path=local_ws_other_name.resolve(),
+        kind="workspace_file",
+        source="config",
+    )
+
+
+@pytest.mark.unit
+def test_open_vscode_workspace_knowledge_compute_and_dry_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = (tmp_path / "Auto Research Proj").resolve()
+    ws.mkdir()
+    ws_file = _write_code_workspace(
+        tmp_path / "workspaces" / "Auto Research Proj.code-workspace",
+        [{"path": "../Auto Research Proj"}],
+    )
+    storage = _write_storage_json(tmp_path / "storage.json", last_active=ws_file)
+    monkeypatch.setenv("LEMMATA_VSCODE_STORAGE_JSON", str(storage))
+    monkeypatch.delenv("LEMMATA_NO_LAUNCH_VSCODE", raising=False)
+
+    launched_targets: list[VSCodeWorkspaceTarget] = []
+
+    def _fake_launch(target: VSCodeWorkspaceTarget) -> bool:
+        launched_targets.append(target)
+        return True
+
+    monkeypatch.setattr("lemmata_cli.service_cluster.launch_vscode_target", _fake_launch)
+
+    svc = WorkbenchService(ws)
+    pending_file = pending_vscode_view_path(ws)
+
+    # 1. Dry-run (launch=False): no pending file written, no launch.
+    dry = svc.open_vscode(view="knowledge", launch=False)
+    assert dry["ok"] is True
+    assert dry["view"] == "knowledge"
+    assert dry["window"] == "main"
+    assert dry["launched"] is False
+    assert dry["target"] == str(ws_file.resolve())
+    assert dry["target_kind"] == "workspace_file"
+    assert dry["target_source"] == "vscode_storage"
+    assert dry["uri"].startswith("vscode://lemmata.lemmata/open?")
+    assert "window=main" in dry["uri"]
+    assert "pending_view_path" not in dry
+    assert not pending_file.exists()
+    assert launched_targets == []
+
+    # 2. view="workspace" with launch=True: launches `.code-workspace`, does NOT write pending file.
+    open_ws = svc.open_vscode(view="workspace", launch=True)
+    assert open_ws["ok"] is True
+    assert open_ws["view"] == "workspace"
+    assert open_ws["window"] == "main"
+    assert open_ws["launched"] is True
+    assert open_ws["uri"] == ws_file.resolve().as_uri()
+    assert open_ws["target"] == str(ws_file.resolve())
+    assert "pending_view_path" not in open_ws
+    assert not pending_file.exists()
+    assert len(launched_targets) == 1
+    assert launched_targets[0].path == ws_file.resolve()
+
+    # 3. view="knowledge" with launch=True: writes pending file (default window="main") + launches.
+    open_kg = svc.open_vscode(view="knowledge", launch=True)
+    assert open_kg["ok"] is True
+    assert open_kg["view"] == "knowledge"
+    assert open_kg["window"] == "main"
+    assert open_kg["launched"] is True
+    assert open_kg["pending_view_path"] == str(pending_file)
+    assert "window=main" in open_kg["uri"]
+    assert pending_file.is_file()
+    kg_payload = json.loads(pending_file.read_text(encoding="utf-8"))
+    assert kg_payload["view"] == "knowledge"
+    assert kg_payload["window"] == "main"
+    assert kg_payload["workspace"] == str(ws)
+    assert isinstance(kg_payload["token"], str) and len(kg_payload["token"]) >= 16
+    assert kg_payload["expires_at"] > kg_payload["created_at"]
+    assert len(launched_targets) == 2
+
+    # 4. view="compute" (via alias "sweep") with window="new_window": overwrites pending file with fresh token.
+    open_comp = svc.open_vscode(view="sweep", window="new_window", launch=True)
+    assert open_comp["view"] == "compute"
+    assert open_comp["window"] == "new_window"
+    assert open_comp["launched"] is True
+    assert "window=new_window" in open_comp["uri"]
+    comp_payload = json.loads(pending_file.read_text(encoding="utf-8"))
+    assert comp_payload["view"] == "compute"
+    assert comp_payload["window"] == "new_window"
+    assert comp_payload["token"] != kg_payload["token"]
+    assert len(launched_targets) == 3
+
+    # 5. Alias normalization ("detach" -> "new_window", "dock" -> "main").
+    open_alias = svc.open_vscode(view="knowledge", window="detach", launch=False)
+    assert open_alias["window"] == "new_window"
+    assert "window=new_window" in open_alias["uri"]
+    open_dock = svc.open_vscode(view="knowledge", window="dock", launch=False)
+    assert open_dock["window"] == "main"
+    assert "window=main" in open_dock["uri"]
+
+    # 6. LEMMATA_NO_LAUNCH_VSCODE=1 still writes pending file on launch=True without spawning VS Code.
+    monkeypatch.setenv("LEMMATA_NO_LAUNCH_VSCODE", "1")
+    open_no_launch = svc.open_vscode(view="knowledge", window="standalone", launch=True)
+    assert open_no_launch["launched"] is False
+    assert open_no_launch["window"] == "new_window"
+    assert open_no_launch["pending_view_path"] == str(pending_file)
+    no_launch_payload = json.loads(pending_file.read_text(encoding="utf-8"))
+    assert no_launch_payload["view"] == "knowledge"
+    assert no_launch_payload["window"] == "new_window"
+    assert len(launched_targets) == 3
+
+
+@pytest.mark.unit
+def test_normalize_window_placement_and_pending_view_serialization(tmp_path: Path) -> None:
+    for raw in (None, "", "  ", "main", "MAIN", "dock", "inline", "unknown"):
+        assert normalize_window_placement(raw) == "main"
+    for raw in ("new_window", "NEW_WINDOW", "new", "detach", "standalone", " detach "):
+        assert normalize_window_placement(raw) == "new_window"
+
+    ws = tmp_path / "proj"
+    ws.mkdir()
+
+    pending_default = write_pending_vscode_view(ws, "knowledge", ttl_seconds=10.0, now=500.0)
+    assert pending_default.window == "main"
+    raw_default = json.loads(pending_vscode_view_path(ws).read_text(encoding="utf-8"))
+    assert raw_default["window"] == "main"
+
+    pending_detached = write_pending_vscode_view(
+        ws, "compute", window="new_window", ttl_seconds=10.0, now=510.0
+    )
+    assert pending_detached.window == "new_window"
+    raw_detached = json.loads(pending_vscode_view_path(ws).read_text(encoding="utf-8"))
+    assert raw_detached["view"] == "compute"
+    assert raw_detached["window"] == "new_window"
+
+
+@pytest.mark.unit
+def test_write_pending_view_and_launch_vscode_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = tmp_path / "proj"
+    ws.mkdir()
+
+    pending = write_pending_vscode_view(ws, "compute", ttl_seconds=15.0, now=1000.0)
+    assert pending.view == "compute"
+    assert pending.window == "main"
+    assert pending.workspace == str(ws.resolve())
+    assert pending.created_at == 1000.0
+    assert pending.expires_at == 1015.0
+    assert pending_vscode_view_path(ws).is_file()
+
+    spawned: list[list[str]] = []
+
+    def _fake_popen(cmd: list[str], **_kwargs: Any) -> Any:
+        spawned.append(cmd)
+        return object()
+
+    monkeypatch.setattr("lemmata_cli.vscode_workspace.find_vscode_cli", lambda: "/usr/local/bin/code")
+    monkeypatch.setattr(subprocess, "Popen", _fake_popen)
+    target = VSCodeWorkspaceTarget(path=ws.resolve(), kind="folder", source="folder_fallback")
+    assert launch_vscode_target(target) is True
+    assert spawned == [["/usr/local/bin/code", str(ws.resolve())]]
+
+    def _failing_popen(_cmd: list[str], **_kwargs: Any) -> Any:
+        raise OSError("boom")
+
+    monkeypatch.setattr(subprocess, "Popen", _failing_popen)
+    assert launch_vscode_target(target) is False

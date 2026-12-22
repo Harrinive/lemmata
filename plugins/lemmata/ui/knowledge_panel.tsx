@@ -39,9 +39,13 @@ import {
 interface ArtifactChip {
   kind: string;
   label: string;
+  human_label?: string | null;
+  role?: string | null;
   target: string;
   path?: string | null;
   line_start?: number | null;
+  line_end?: number | null;
+  anchor?: string | null;
   vscode_uri?: string | null;
   thumbnail_data_uri?: string | null;
 }
@@ -66,6 +70,7 @@ interface ClaimItem {
   topic: string;
   cluster?: string | null;
   file?: string | null;
+  summary?: string;
   takeaway: string;
   statement: string;
   regime_chips: string[];
@@ -164,8 +169,6 @@ function formatFrontierReason(reason: string): string {
       return 'Stale root';
     case 'ready_core_leaf':
       return 'Ready to verify';
-    case 'unexplained_negative_result':
-      return 'Physical obstruction';
     case 'competing_pictures':
       return 'Competing pictures';
     case 'open_question':
@@ -437,12 +440,27 @@ export default function KnowledgePanel() {
     const priority = normalizePriority(item.priority);
     const priorityLabel = formatPriorityLabel(priority, item.spine_order);
     const thumbSrc = item.plot_thumbnail || item.figure_previews?.[0]?.data_uri || null;
-    const rawBody = isExpanded ? item.statement || item.takeaway : item.takeaway;
+    const summaryText = item.summary ?? item.takeaway;
+    const rawBody = isExpanded ? item.statement || summaryText : summaryText;
     const bodyText =
       !isExpanded && rawBody
         ? rawBody.replace(/(\$\$|\\\])\s*(?:…|\.{3})\s*$/, '$1')
         : rawBody;
     const rationale = (item.priority_rationale ?? '').trim();
+    const nonFigureLocalSources = item.artifacts.filter(
+      (art) =>
+        (art.kind === 'file' || art.kind === 'hdf5') &&
+        art.role !== 'figure' &&
+        Boolean(art.path || art.target.split('#')[0]),
+    );
+    const primarySource =
+      nonFigureLocalSources.find((art) => art.role === 'canonical') ??
+      nonFigureLocalSources.find((art) => art.role === 'script') ??
+      nonFigureLocalSources[0] ??
+      null;
+    const primarySourcePath = primarySource
+      ? primarySource.path || primarySource.target.split('#')[0]
+      : null;
 
     return (
       <article key={item.id} data-claim-card={item.id} data-priority={priority}>
@@ -450,7 +468,6 @@ export default function KnowledgePanel() {
           onClick={() => setExpandedId(isExpanded ? null : item.id)}
           style={priorityCardStyle(priority, { isExpanded })}
         >
-          {/* Quiet Priority + Status Eyebrow Row */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', minWidth: 0 }}>
             <span aria-hidden="true" style={{ display: 'inline-flex', alignItems: 'center', flex: 'none' }}>
               <Dot tone={statusTone(item.status)} size={7} />
@@ -468,7 +485,6 @@ export default function KnowledgePanel() {
             )}
           </div>
 
-          {/* Full-width Math-Rendered Title */}
           <button
             type="button"
             aria-expanded={isExpanded}
@@ -487,16 +503,20 @@ export default function KnowledgePanel() {
               cursor: 'pointer',
               font: 'inherit',
               fontSize: 'var(--text-2, 13px)',
-              fontWeight: priority === 'core' ? 600 : 500,
+              fontWeight: priority === 'core' ? 600 : priority === 'archived' ? 400 : 500,
               lineHeight: 1.38,
-              color: 'var(--fg-1)',
+              color:
+                priority === 'archived' && !isExpanded
+                  ? 'var(--fg-3, var(--fg-2))'
+                  : 'var(--fg-1)',
+              textDecoration: priority === 'archived' && !isExpanded ? 'line-through' : 'none',
+              textDecorationColor: 'var(--fg-3, var(--fg-2))',
               overflowWrap: 'break-word',
             }}
           >
             <MathText text={item.title} />
           </button>
 
-          {/* Concise Wrapped Math-Rendered Takeaway or Expanded Statement */}
           {bodyText && (
             <div
               style={{
@@ -511,7 +531,6 @@ export default function KnowledgePanel() {
             </div>
           )}
 
-          {/* Inline Plot Thumbnail (aspect-matched frame, zero glaring white side pillars) */}
           {thumbSrc && (
             <div>
               <div style={PLOT_THUMB_OUTER_STYLE}>
@@ -534,7 +553,6 @@ export default function KnowledgePanel() {
             </div>
           )}
 
-          {/* Regime & Quiet Artifact Chips */}
           {(item.regime_chips.length > 0 || item.artifacts.length > 0) && (
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
               {item.regime_chips.slice(0, 3).map((rc) => (
@@ -607,7 +625,6 @@ export default function KnowledgePanel() {
             </div>
           )}
 
-          {/* Progressive Disclosure Details */}
           {isExpanded && (
             <div
               data-claim-details={item.id}
@@ -651,16 +668,20 @@ export default function KnowledgePanel() {
                 <span>{humanizeKind(item.kind)}</span>
               </div>
               <Stack row style={{ gap: 6, flexWrap: 'wrap' }}>
-                <Chip
-                  onClick={(e: MouseEvent) => {
-                    e.stopPropagation();
-                    void handleOpenVscode({
-                      path: item.file || `knowledge/claims/${item.id}.md`,
-                    });
-                  }}
-                >
-                  Open note in VS Code
-                </Chip>
+                {primarySource && primarySourcePath && (
+                  <Chip
+                    title={`Open ${primarySource.human_label || primarySource.label} in VS Code`}
+                    onClick={(e: MouseEvent) => {
+                      e.stopPropagation();
+                      void handleOpenVscode({
+                        path: primarySourcePath,
+                        line: primarySource.line_start ?? undefined,
+                      });
+                    }}
+                  >
+                    Open source
+                  </Chip>
+                )}
                 <Chip
                   onClick={(e: MouseEvent) => {
                     e.stopPropagation();
@@ -687,7 +708,6 @@ export default function KnowledgePanel() {
           '8px var(--frame-trail, var(--pad, 10px)) var(--pad, 12px) var(--frame-lead, var(--pad, 10px))',
       }}
     >
-      {/* Top Header */}
       <header
         style={{
           display: 'flex',
@@ -815,14 +835,12 @@ export default function KnowledgePanel() {
         </section>
       )}
 
-      {/* Attention Queue (only rendered when proposals or stale claims exist) */}
       {hasAttention && (
         <section
           aria-label="Attention Queue"
           data-attention-queue="active"
           style={{ display: 'flex', flexDirection: 'column', gap: 5 }}
         >
-          {/* Pending Knowledge PR Proposals (collapsed by default to 1-line triage banner) */}
           {proposals.length > 0 && (
             <div data-attention-proposals="true">
               <Card
@@ -967,7 +985,6 @@ export default function KnowledgePanel() {
             </div>
           )}
 
-          {/* Stale Claims Needing Re-Verification (compact 1-line triage banner, expandable) */}
           {staleQueue.length > 0 && (
             <div data-attention-stale="true">
               <Card

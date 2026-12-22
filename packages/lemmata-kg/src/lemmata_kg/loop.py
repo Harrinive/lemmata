@@ -30,11 +30,13 @@ from lemmata_core.models import (
     EpistemicStatus,
     LoopConfig,
     ResearchFrontier,
+    WorkActivity,
     load_workspace_receipts,
 )
 from lemmata_core.write_guard import is_scientific_binary
 from pydantic import BaseModel, Field, ValidationError
 
+from lemmata_kg.activity import record_activity, update_activity_state
 from lemmata_kg.curator import DEFAULT_STATE_REL, load_curator_state
 from lemmata_kg.engine import KnowledgeGraphEngine, is_claim_protected
 from lemmata_kg.frontier import build_context_packet, compute_research_frontier
@@ -78,6 +80,8 @@ def _count_active_cluster_jobs(root: Path) -> int:
 
 
 def _claim_passes_artifact_and_receipt_gate(root: Path, node: ClaimNode) -> tuple[bool, str]:
+    if node.kind == ClaimKind.QUESTION:
+        return False, f"Open question '{node.id}' cannot be marked verified."
     existing_artifacts = [
         a
         for a in node.artifacts
@@ -106,10 +110,7 @@ def _select_target(
         node = eng.get_node(config.target_id)
         if node is None:
             raise KeyError(f"Target claim '{config.target_id}' does not exist.")
-        if config.intent == "explore_question" or node.kind in {
-            ClaimKind.QUESTION,
-            ClaimKind.NEGATIVE_RESULT,
-        }:
+        if config.intent == "explore_question" or node.kind == ClaimKind.QUESTION:
             return (
                 node.id,
                 "explore",
@@ -166,8 +167,8 @@ def _build_worker_prompt(
         if queue == "verify"
         else "Focus on bounded exploration: test the cheapest discriminating toy model or extreme limit "
         "for this question or physical obstruction. Record speculative hypotheses freely as status='proposed', "
-        "log technical dead ends to knowledge/BACKTRACKS.md, and link unexpected physical obstructions as "
-        "negative_result claims."
+        "log technical dead ends to knowledge/BACKTRACKS.md, and record unexpected physical obstructions or "
+        "counterexamples as analytic or numeric claims linked via refutes edges."
     )
     return (
         f"You are executing one scoped Lemmata research cycle targeting `{packet.target_id}` "
@@ -258,6 +259,7 @@ def run_independent_verifier(
         "claim_id": target_node.id,
         "kind": target_node.kind.value,
         "title": target_node.title,
+        "summary": target_node.summary,
         "status": target_node.status.value,
         "statement": target_node.statement,
         "regime": target_node.regime,
@@ -495,123 +497,160 @@ def run_single_cycle(
         {p.name for p in eng.proposals_dir.glob("*.json")} if eng.proposals_dir.is_dir() else set()
     )
 
-    with tempfile.TemporaryDirectory(prefix="lemmata-loop-mcp-") as tmp_mcp:
-        mcp_cfg = build_workbench_mcp_config(root, Path(tmp_mcp) / "mcp_config.json")
-        mcp_spec = resolve_workbench_mcp_spec(root) if config.backend == "codex" else None
-        argv = build_agent_command(
-            config.backend,
-            prompt,
-            workspace_root=root,
-            model=config.model,
-            system_context=sys_ctx,
-            mcp_config_path=mcp_cfg,
-            mcp_server_spec=mcp_spec,
-            with_mcp=True,
-            allowed_tools="Read,Glob,Grep,Edit,Write,Bash,mcp__lemmata__*",
-            max_turns=config.max_worker_turns,
-        )
-        worker_res = invoke_worker(argv, root, env, config.cycle_timeout_seconds)
+    activity_id = f"loop-{target_id}-{os.getpid()}"
+    record_activity(
+        root,
+        WorkActivity(
+            id=activity_id,
+            kind="agent",
+            role=queue,
+            state="running",
+            claim_ids=[target_id],
+            title=f"{'Verify' if queue == 'verify' else 'Explore'}: {pre_node.title}",
+            summary=suggested_action[:160],
+            source="loop",
+            pid=os.getpid(),
+        ),
+    )
+    final_activity_state: Literal["done", "failed"] = "failed"
+    final_activity_summary: str | None = None
 
-    reply_text, _ = parse_agent_stream_json(worker_res.stdout)
-    worker_summary = (reply_text or worker_res.stdout or worker_res.stderr).strip()
-    if worker_res.exit_code != 0 and not worker_summary:
+    try:
+        with tempfile.TemporaryDirectory(prefix="lemmata-loop-mcp-") as tmp_mcp:
+            mcp_cfg = build_workbench_mcp_config(root, Path(tmp_mcp) / "mcp_config.json")
+            mcp_spec = resolve_workbench_mcp_spec(root) if config.backend == "codex" else None
+            argv = build_agent_command(
+                config.backend,
+                prompt,
+                workspace_root=root,
+                model=config.model,
+                system_context=sys_ctx,
+                mcp_config_path=mcp_cfg,
+                mcp_server_spec=mcp_spec,
+                with_mcp=True,
+                allowed_tools="Read,Glob,Grep,Edit,Write,Bash,mcp__lemmata__*",
+                max_turns=config.max_worker_turns,
+            )
+            worker_res = invoke_worker(argv, root, env, config.cycle_timeout_seconds)
+
+        reply_text, _ = parse_agent_stream_json(worker_res.stdout)
+        worker_summary = (reply_text or worker_res.stdout or worker_res.stderr).strip()
+        if worker_res.exit_code != 0 and not worker_summary:
+            final_activity_state = "failed"
+            final_activity_summary = f"Worker exited with code {worker_res.exit_code}"
+            return CycleOutcome(
+                cycle_index=cycle_index,
+                target_id=target_id,
+                queue=queue,
+                read_event_seq=packet.event_seq,
+                worker_summary=f"Worker exited with code {worker_res.exit_code}: {worker_res.stderr[:240]}",
+                verifier_verdict="needs_revision",
+                commit_action="no_op",
+                stop_reason="worker_failed",
+                wall_seconds=round(time.perf_counter() - t0, 3),
+            )
+
+        post_node = eng.get_node(target_id)
+        post_sha = post_node.semantic_sha256() if post_node is not None else pre_sha
+        existing_proposals_after = (
+            {p.name for p in eng.proposals_dir.glob("*.json")} if eng.proposals_dir.is_dir() else set()
+        )
+        new_proposals = sorted(existing_proposals_after - existing_proposals_before)
+        proposal_id = Path(new_proposals[-1]).stem if new_proposals else None
+
+        commit_action: Literal["direct", "knowledge_pr", "conflict_deferred", "no_op"] = "no_op"
+        if proposal_id:
+            commit_action = "knowledge_pr"
+            try:
+                prop_data = json.loads((eng.proposals_dir / new_proposals[-1]).read_text(encoding="utf-8"))
+                if bool(prop_data.get("concurrency_conflict")):
+                    commit_action = "conflict_deferred"
+            except (OSError, json.JSONDecodeError):
+                pass
+        elif post_node is not None and (post_sha != pre_sha or post_node.status != pre_status):
+            commit_action = "direct"
+
+        verdict: Literal["verified", "proposed", "refuted", "needs_revision", "brief_only"] = "brief_only"
+        missing_checks: list[str] = []
+
+        needs_verifier = (
+            post_node is not None
+            and (
+                post_node.status == EpistemicStatus.VERIFIED
+                or (queue == "verify" and post_node.kind not in {ClaimKind.QUESTION})
+            )
+        )
+        if needs_verifier and post_node is not None:
+            update_activity_state(
+                root,
+                activity_id,
+                "running",
+                summary="Running independent verifier",
+            )
+            v_res = run_independent_verifier(
+                root,
+                post_node,
+                config=config,
+                verifier_runner=verifier_runner,
+            )
+            verdict = v_res.verdict
+            missing_checks = list(v_res.missing_checks)
+            if post_node.status == EpistemicStatus.VERIFIED and v_res.verdict != "verified":
+                note = f"\n\nIndependent verification pending: {v_res.rationale}"
+                downgraded = post_node.model_copy(
+                    update={
+                        "status": EpistemicStatus.PROPOSED,
+                        "statement": post_node.statement.rstrip() + note,
+                    }
+                )
+                eng.upsert_node(downgraded, actor="lemmata-verifier", auto_propagate=False)
+                commit_action = "direct"
+        elif queue == "explore":
+            verdict = "brief_only"
+        elif post_node is not None:
+            verdict = (
+                "refuted"
+                if post_node.status == EpistemicStatus.REFUTED
+                else "proposed"
+            )
+
+        brief_path_str: str | None = None
+        if queue == "explore" or config.intent == "explore_question":
+            bp = write_physics_brief(
+                root,
+                target_id=target_id,
+                target_title=pre_node.title,
+                queue=queue,
+                read_event_seq=packet.event_seq,
+                worker_summary=worker_summary,
+                verifier_verdict=verdict,
+                missing_checks=missing_checks,
+            )
+            brief_path_str = str(bp.relative_to(root))
+
+        final_activity_state = "failed" if worker_res.exit_code != 0 else "done"
+        final_activity_summary = f"Finished ({verdict})"
         return CycleOutcome(
             cycle_index=cycle_index,
             target_id=target_id,
             queue=queue,
             read_event_seq=packet.event_seq,
-            worker_summary=f"Worker exited with code {worker_res.exit_code}: {worker_res.stderr[:240]}",
-            verifier_verdict="needs_revision",
-            commit_action="no_op",
-            stop_reason="worker_failed",
+            worker_summary=worker_summary[:2000],
+            verifier_verdict=verdict,
+            commit_action=commit_action,
+            brief_path=brief_path_str,
+            proposal_id=proposal_id,
+            stop_reason="worker_failed" if worker_res.exit_code != 0 else None,
             wall_seconds=round(time.perf_counter() - t0, 3),
         )
-
-    post_node = eng.get_node(target_id)
-    post_sha = post_node.semantic_sha256() if post_node is not None else pre_sha
-    existing_proposals_after = (
-        {p.name for p in eng.proposals_dir.glob("*.json")} if eng.proposals_dir.is_dir() else set()
-    )
-    new_proposals = sorted(existing_proposals_after - existing_proposals_before)
-    proposal_id = Path(new_proposals[-1]).stem if new_proposals else None
-
-    commit_action: Literal["direct", "knowledge_pr", "conflict_deferred", "no_op"] = "no_op"
-    if proposal_id:
-        commit_action = "knowledge_pr"
-        try:
-            prop_data = json.loads((eng.proposals_dir / new_proposals[-1]).read_text(encoding="utf-8"))
-            if bool(prop_data.get("concurrency_conflict")):
-                commit_action = "conflict_deferred"
-        except (OSError, json.JSONDecodeError):
-            pass
-    elif post_node is not None and (post_sha != pre_sha or post_node.status != pre_status):
-        commit_action = "direct"
-
-    verdict: Literal["verified", "proposed", "refuted", "needs_revision", "brief_only"] = "brief_only"
-    missing_checks: list[str] = []
-
-    needs_verifier = (
-        post_node is not None
-        and (
-            post_node.status == EpistemicStatus.VERIFIED
-            or (queue == "verify" and post_node.kind not in {ClaimKind.QUESTION})
-        )
-    )
-    if needs_verifier and post_node is not None:
-        v_res = run_independent_verifier(
-            root,
-            post_node,
-            config=config,
-            verifier_runner=verifier_runner,
-        )
-        verdict = v_res.verdict
-        missing_checks = list(v_res.missing_checks)
-        if post_node.status == EpistemicStatus.VERIFIED and v_res.verdict != "verified":
-            note = f"\n\nIndependent verification pending: {v_res.rationale}"
-            downgraded = post_node.model_copy(
-                update={
-                    "status": EpistemicStatus.PROPOSED,
-                    "statement": post_node.statement.rstrip() + note,
-                }
+    finally:
+        with suppress(Exception):
+            update_activity_state(
+                root,
+                activity_id,
+                final_activity_state,
+                summary=final_activity_summary,
             )
-            eng.upsert_node(downgraded, actor="lemmata-verifier", auto_propagate=False)
-            commit_action = "direct"
-    elif queue == "explore":
-        verdict = "brief_only"
-    elif post_node is not None:
-        verdict = (
-            "refuted"
-            if post_node.status == EpistemicStatus.REFUTED
-            else "proposed"
-        )
-
-    brief_path_str: str | None = None
-    if queue == "explore" or config.intent == "explore_question":
-        bp = write_physics_brief(
-            root,
-            target_id=target_id,
-            target_title=pre_node.title,
-            queue=queue,
-            read_event_seq=packet.event_seq,
-            worker_summary=worker_summary,
-            verifier_verdict=verdict,
-            missing_checks=missing_checks,
-        )
-        brief_path_str = str(bp.relative_to(root))
-
-    return CycleOutcome(
-        cycle_index=cycle_index,
-        target_id=target_id,
-        queue=queue,
-        read_event_seq=packet.event_seq,
-        worker_summary=worker_summary[:2000],
-        verifier_verdict=verdict,
-        commit_action=commit_action,
-        brief_path=brief_path_str,
-        proposal_id=proposal_id,
-        stop_reason="worker_failed" if worker_res.exit_code != 0 else None,
-        wall_seconds=round(time.perf_counter() - t0, 3),
-    )
 
 
 def run_research_loop(

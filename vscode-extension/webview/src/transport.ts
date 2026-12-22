@@ -1,4 +1,10 @@
-import type { HostNavigateEvent, ThemeMode, WorkbenchTab, WorkbenchTransport } from './types';
+import type {
+  HostNavigateEvent,
+  OpenFileOptions,
+  ThemeMode,
+  WorkbenchTab,
+  WorkbenchTransport,
+} from './types';
 
 interface VsCodeApi {
   postMessage(message: unknown): void;
@@ -10,6 +16,18 @@ declare global {
   interface Window {
     acquireVsCodeApi?: () => VsCodeApi;
   }
+}
+
+const VSCODE_INLINE_THUMBNAIL_MIN_WIDTH = 1200;
+const CARD_PREVIEW_WIDTH = 920;
+
+function isResolvedWebviewUrl(url?: string | null): url is string {
+  return Boolean(
+    url &&
+      (url.startsWith('https://') ||
+        url.startsWith('vscode-webview-resource:') ||
+        url.startsWith('data:')),
+  );
 }
 
 function normalizeTab(raw?: string | null): WorkbenchTab {
@@ -85,22 +103,63 @@ export function createVscodeTransport(): WorkbenchTransport {
     });
   };
 
+  const resolveVscodeImageUrl = (
+    relPath?: string | null,
+    preferredUrl?: string | null,
+    dataUri?: string | null,
+  ): string | null => {
+    if (isResolvedWebviewUrl(preferredUrl)) return preferredUrl;
+    if (dataUri) return dataUri;
+    if (relPath && relPath.startsWith('data:')) return relPath;
+    return null;
+  };
+
   return {
     kind: 'vscode',
     call,
-    async openFile(relPath: string, line?: number): Promise<void> {
+    async openFile(relPath: string, line?: number, opts?: OpenFileOptions): Promise<void> {
       if (!relPath) return;
-      api.postMessage({ type: 'openFile', path: relPath, line });
+      await call('host.openFile', {
+        path: relPath,
+        line,
+        lineEnd: opts?.lineEnd ?? undefined,
+        anchor: opts?.anchor ?? undefined,
+      });
     },
-    resolveImageUrl(relPath?: string | null, preferredUrl?: string | null, dataUri?: string | null): string | null {
-      // Extension host hydrates full_url via webview.asWebviewUri; fall back to dataUri if needed.
-      if (preferredUrl && (preferredUrl.startsWith('https://') || preferredUrl.startsWith('vscode-webview-resource:') || preferredUrl.startsWith('data:'))) {
-        return preferredUrl;
+    async openView(
+      view: WorkbenchTab,
+      opts?: { focusId?: string; studyId?: string },
+    ): Promise<void> {
+      await call('host.openView', {
+        view,
+        focusId: opts?.focusId,
+        studyId: opts?.studyId,
+      });
+    },
+    async copyText(text: string): Promise<boolean> {
+      try {
+        await call('host.copyText', { text });
+        return true;
+      } catch {
+        return false;
       }
-      if (dataUri) return dataUri;
-      // Only fall back to non-relative URL if already resolved
-      if (relPath && relPath.startsWith('data:')) return relPath;
-      return null;
+    },
+    resolveImageUrl: resolveVscodeImageUrl,
+    resolveCardPreviewUrl(
+      relPath?: string | null,
+      _previewUrl?: string | null,
+      preferredUrl?: string | null,
+      dataUri?: string | null,
+      naturalWidth?: number | null,
+    ): string | null {
+      if (
+        dataUri &&
+        typeof naturalWidth === 'number' &&
+        naturalWidth > VSCODE_INLINE_THUMBNAIL_MIN_WIDTH
+      ) {
+        return dataUri;
+      }
+      return resolveVscodeImageUrl(relPath, preferredUrl, dataUri);
     },
     onThemeChange(cb: (theme: ThemeMode) => void): () => void {
       themeListeners.add(cb);
@@ -142,12 +201,49 @@ export function createHttpTransport(onShowFileNotice?: (relPath: string) => void
       const url = '/api/file?path=' + encodeURIComponent(cleanPath);
       window.open(url, '_blank', 'noopener,noreferrer');
     },
+    async copyText(text: string): Promise<boolean> {
+      if (navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(text);
+          return true;
+        } catch {}
+      }
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-9999px';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        return ok;
+      } catch {
+        return false;
+      }
+    },
     resolveImageUrl(relPath?: string | null, preferredUrl?: string | null, dataUri?: string | null): string | null {
       if (preferredUrl) return preferredUrl;
       if (relPath && relPath.trim()) {
         const clean = relPath.split('#', 1)[0]?.trim() ?? '';
         if (clean) return '/api/file?path=' + encodeURIComponent(clean);
       }
+      return dataUri ?? null;
+    },
+    resolveCardPreviewUrl(
+      relPath?: string | null,
+      previewUrl?: string | null,
+      preferredUrl?: string | null,
+      dataUri?: string | null,
+    ): string | null {
+      if (previewUrl) return previewUrl;
+      if (relPath && relPath.trim()) {
+        const clean = relPath.split('#', 1)[0]?.trim() ?? '';
+        if (clean) return `/api/file?path=${encodeURIComponent(clean)}&w=${CARD_PREVIEW_WIDTH}`;
+      }
+      if (preferredUrl) return preferredUrl;
       return dataUri ?? null;
     },
   };

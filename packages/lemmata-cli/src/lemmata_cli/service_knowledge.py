@@ -17,17 +17,24 @@ from lemmata_core import (
     EdgeKind,
     EpistemicStatus,
     KnowledgeEdge,
+    parse_card_template,
 )
-from lemmata_kg import KnowledgeGraphEngine, compute_research_frontier, parse_claim_markdown
+from lemmata_kg import (
+    KnowledgeGraphEngine,
+    compute_research_frontier,
+    list_active_work,
+    parse_claim_markdown,
+)
 
 from lemmata_cli.service_base import _ServiceBase
 from lemmata_cli.service_formatting import (
     _PRIORITY_SORT_ORDER,
     _STATUS_SORT_ORDER,
     _UUID_RE,
+    CARD_PREVIEW_WIDTH,
     IMAGE_EXTENSIONS,
+    RASTER_PREVIEW_EXTENSIONS,
     _clean_proposal_text,
-    _first_sentences,
     _pluralize,
     _read_json_safe,
     _summarize_proposal_changes,
@@ -62,6 +69,12 @@ class _KnowledgeMixin(_ServiceBase):
         return nodes, edges, parse_errors
 
     def _format_artifact_chip(self, art: ArtifactRef) -> dict[str, Any]:
+        meta = {
+            "role": art.role,
+            "line_end": art.line_end,
+            "human_label": art.label,
+            "anchor": art.anchor,
+        }
         if art.file:
             rel_path = self._normalize_rel_path(art.file) or art.file
             p = Path(rel_path)
@@ -78,6 +91,7 @@ class _KnowledgeMixin(_ServiceBase):
                 "thumbnail_data_uri": (
                     self._cached_thumbnail_data_uri(art.file) if is_img else None
                 ),
+                **meta,
             }
         if art.hdf5_path:
             file_part, _, dset = art.hdf5_path.partition("#")
@@ -87,9 +101,11 @@ class _KnowledgeMixin(_ServiceBase):
                 "label": f"{Path(rel_file).name}#{dset}" if dset else Path(rel_file).name,
                 "path": rel_file,
                 "target": f"{rel_file}#{dset}" if dset else rel_file,
+                "line_start": art.line_start,
                 "full_url": self._api_file_url(rel_file),
                 "vscode_uri": _vscode_file_uri(self.workspace, rel_file),
                 "thumbnail_data_uri": None,
+                **meta,
             }
         if art.arxiv_id:
             return {
@@ -97,9 +113,11 @@ class _KnowledgeMixin(_ServiceBase):
                 "label": f"arXiv:{art.arxiv_id}",
                 "path": None,
                 "target": f"https://arxiv.org/abs/{art.arxiv_id}",
+                "line_start": None,
                 "full_url": None,
                 "vscode_uri": None,
                 "thumbnail_data_uri": None,
+                **meta,
             }
         if art.zotero_key:
             return {
@@ -107,9 +125,11 @@ class _KnowledgeMixin(_ServiceBase):
                 "label": f"Zotero:{art.zotero_key}",
                 "path": None,
                 "target": art.zotero_key,
+                "line_start": None,
                 "full_url": None,
                 "vscode_uri": None,
                 "thumbnail_data_uri": None,
+                **meta,
             }
         if art.run_id:
             run_label = "Linked run" if _UUID_RE.match(art.run_id) else art.run_id
@@ -118,22 +138,38 @@ class _KnowledgeMixin(_ServiceBase):
                 "label": run_label,
                 "path": None,
                 "target": art.run_id,
+                "line_start": None,
                 "full_url": None,
                 "vscode_uri": None,
                 "thumbnail_data_uri": None,
+                **meta,
             }
         return {
             "kind": "ref",
             "label": "artifact",
             "path": None,
             "target": "",
+            "line_start": None,
             "full_url": None,
             "vscode_uri": None,
             "thumbnail_data_uri": None,
+            **meta,
         }
 
+    @staticmethod
+    def _read_image_dimensions(path: Path) -> tuple[int | None, int | None]:
+        if not path.is_file() or path.suffix.lower() == ".svg":
+            return None, None
+        try:
+            from PIL import Image
+
+            with Image.open(path) as img:
+                w, h = img.size
+                return int(w), int(h)
+        except Exception:
+            return None, None
+
     def _build_figure_previews(self, artifacts: list[ArtifactRef]) -> list[dict[str, Any]]:
-        """Extract deduplicated plot previews (`path`, `data_uri`, `full_url`) from claim artifacts."""
         previews: list[dict[str, Any]] = []
         seen: set[str] = set()
         for art in artifacts:
@@ -142,15 +178,26 @@ class _KnowledgeMixin(_ServiceBase):
             rel_path = self._normalize_rel_path(art.file)
             if not rel_path or rel_path in seen:
                 continue
-            if Path(rel_path).suffix.lower() not in IMAGE_EXTENSIONS:
+            suffix = Path(rel_path).suffix.lower()
+            if suffix not in IMAGE_EXTENSIONS:
                 continue
             seen.add(rel_path)
+            width, height = self._read_image_dimensions(self.workspace / rel_path)
+            full_url = self._api_file_url(rel_path)
+            preview_url = (
+                self._api_file_url(rel_path, width=CARD_PREVIEW_WIDTH)
+                if suffix in RASTER_PREVIEW_EXTENSIONS
+                else full_url
+            )
             previews.append(
                 {
                     "path": rel_path,
                     "name": Path(rel_path).name,
                     "data_uri": self._cached_thumbnail_data_uri(rel_path),
-                    "full_url": self._api_file_url(rel_path),
+                    "preview_url": preview_url,
+                    "full_url": full_url,
+                    "width": width,
+                    "height": height,
                 }
             )
         return previews
@@ -200,7 +247,6 @@ class _KnowledgeMixin(_ServiceBase):
                 adj[flow_src].append(flow_tgt)
                 indeg[flow_tgt] += 1
 
-        # Longest-path layering (cycle-safe)
         layer: dict[str, int] = {nid: 0 for nid in node_ids}
         q = deque(sorted(nid for nid, deg in indeg.items() if deg == 0))
         visited: set[str] = set()
@@ -305,7 +351,7 @@ class _KnowledgeMixin(_ServiceBase):
                 elif n.priority.value != p_filter:
                     continue
             if q_lower:
-                hay = f"{n.title} {n.statement} {' '.join(n.tags)} {n.cluster or ''} {n.priority_rationale}".lower()
+                hay = f"{n.title} {n.summary} {n.statement} {' '.join(n.tags)} {n.cluster or ''} {n.priority_rationale}".lower()
                 if q_lower not in hay:
                     continue
             chips = [self._format_artifact_chip(a) for a in n.artifacts]
@@ -328,10 +374,12 @@ class _KnowledgeMixin(_ServiceBase):
                     "is_refuted": n.status == EpistemicStatus.REFUTED,
                     "cluster": n.cluster,
                     "topic": n.cluster or (n.tags[0] if n.tags else "General"),
+                    "card_template": n.card_template.value if n.card_template is not None else None,
                     "curated_by": n.curated_by,
                     "user_locked": n.user_locked,
                     "file": f"knowledge/claims/{n.id}.md",
-                    "takeaway": _first_sentences(n.statement, max_chars=180),
+                    "summary": n.summary,
+                    "takeaway": n.summary,
                     "statement": n.statement,
                     "regime_chips": self._format_regime_chips(n.regime, convention_labels=conv_labels),
                     "artifacts": chips,
@@ -449,11 +497,13 @@ class _KnowledgeMixin(_ServiceBase):
                     "spine_order": n.spine_order,
                     "cluster": n.cluster,
                     "topic": n.cluster or (n.tags[0] if n.tags else "General"),
+                    "card_template": n.card_template.value if n.card_template is not None else None,
                     "curated_by": n.curated_by,
                     "user_locked": n.user_locked,
                     "pinned_layout": n.pinned_layout,
                     "file": f"knowledge/claims/{n.id}.md",
-                    "takeaway": _first_sentences(n.statement, max_chars=180),
+                    "summary": n.summary,
+                    "takeaway": n.summary,
                     "statement": n.statement,
                     "regime": n.regime,
                     "regime_labels": {
@@ -485,6 +535,12 @@ class _KnowledgeMixin(_ServiceBase):
 
         proposals = self.list_knowledge_proposals()
         counts = self._knowledge_counts(nodes, edges, len(proposals))
+        active_work = [item.model_dump(mode="json") for item in list_active_work(self.workspace)]
+        history_path = self.workspace / ".research" / "change_history.json"
+        if history_path.is_file():
+            hist = KnowledgeGraphEngine(self.workspace).list_change_history(limit=40)
+        else:
+            hist = {"changes": [], "seen_change_seq": 0, "unseen_agent_changes": 0}
         return {
             "nodes": graph_nodes,
             "edges": graph_edges,
@@ -494,7 +550,36 @@ class _KnowledgeMixin(_ServiceBase):
             "focus_id": focus_id,
             "depth": depth,
             "proposals": proposals,
+            "active_work": active_work,
+            "change_history": hist["changes"],
+            "seen_change_seq": hist["seen_change_seq"],
+            "unseen_agent_changes": hist["unseen_agent_changes"],
         }
+
+    def enrich_proposal(
+        self,
+        data: dict[str, Any],
+        *,
+        title_by_id: dict[str, str] | None = None,
+        conv_labels: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        if title_by_id is None:
+            nodes, _ = self._load_kg_nodes_and_edges()
+            title_by_id = {n.id: n.title for n in nodes}
+        if conv_labels is None:
+            conv_labels = self._load_convention_labels()
+        enriched = dict(data)
+        affected_ids = [str(cid) for cid in (enriched.get("affected_nodes") or [])]
+        change_summaries = _summarize_proposal_changes(enriched, title_by_id, conv_labels)
+        affected_titles = [title_by_id.get(cid, cid.replace("_", " ")) for cid in affected_ids]
+        unique_targets = list(dict.fromkeys(c["target"] for c in change_summaries if c.get("target")))
+        enriched["affected_titles"] = affected_titles or unique_targets
+        enriched["affected_count"] = len(affected_ids) if affected_ids else len(unique_targets)
+        enriched["clean_rationale"] = _clean_proposal_text(
+            str(enriched.get("rationale") or ""), title_by_id, conv_labels
+        )
+        enriched["change_summaries"] = change_summaries
+        return enriched
 
     def list_knowledge_proposals(self) -> list[dict[str, Any]]:
         prop_dir = self.workspace / ".research" / "proposals"
@@ -507,18 +592,9 @@ class _KnowledgeMixin(_ServiceBase):
         for p in sorted(prop_dir.glob("*.json")):
             data = _read_json_safe(p, None)
             if isinstance(data, dict):
-                enriched = dict(data)
-                affected_ids = [str(cid) for cid in (enriched.get("affected_nodes") or [])]
-                change_summaries = _summarize_proposal_changes(enriched, title_by_id, conv_labels)
-                affected_titles = [title_by_id.get(cid, cid.replace("_", " ")) for cid in affected_ids]
-                unique_targets = list(dict.fromkeys(c["target"] for c in change_summaries if c.get("target")))
-                enriched["affected_titles"] = affected_titles or unique_targets
-                enriched["affected_count"] = len(affected_ids) if affected_ids else len(unique_targets)
-                enriched["clean_rationale"] = _clean_proposal_text(
-                    str(enriched.get("rationale") or ""), title_by_id, conv_labels
+                proposals.append(
+                    self.enrich_proposal(data, title_by_id=title_by_id, conv_labels=conv_labels)
                 )
-                enriched["change_summaries"] = change_summaries
-                proposals.append(enriched)
         return proposals
 
     def capture_claim(
@@ -526,7 +602,8 @@ class _KnowledgeMixin(_ServiceBase):
         *,
         title: str,
         statement: str,
-        kind: str = "claim",
+        summary: str = "",
+        kind: str = "numeric",
         status: str = "proposed",
         priority: str = "supporting",
         priority_rationale: str = "",
@@ -536,6 +613,7 @@ class _KnowledgeMixin(_ServiceBase):
         edges: list[dict[str, Any]] | None = None,
         tags: list[str] | None = None,
         cluster: str | None = None,
+        card_template: str | None = None,
         claim_id: str | None = None,
     ) -> dict[str, Any]:
         """Create or update a grounded Markdown claim using real `KnowledgeGraphEngine`."""
@@ -554,6 +632,7 @@ class _KnowledgeMixin(_ServiceBase):
         except ValueError as exc:
             valid = ", ".join(p.value for p in ClaimPriority)
             raise ValueError(f"Invalid claim priority {priority!r}; expected one of: {valid}") from exc
+        parsed_card_template = parse_card_template(card_template)
 
         parsed_edges: list[tuple[str, EdgeKind, float, str]] = []
         for raw_edge in edges or []:
@@ -579,6 +658,7 @@ class _KnowledgeMixin(_ServiceBase):
             id=cid,
             kind=parsed_kind,
             title=title.strip(),
+            summary=summary.strip(),
             statement=statement.strip(),
             status=parsed_status,
             priority=parsed_priority,
@@ -588,6 +668,7 @@ class _KnowledgeMixin(_ServiceBase):
             artifacts=art_objs,
             tags=tags or [],
             cluster=cluster,
+            card_template=parsed_card_template,
         )
         eng.upsert_node(node, actor="lemmata")
         created_edges: list[dict[str, Any]] = []
@@ -604,10 +685,12 @@ class _KnowledgeMixin(_ServiceBase):
         return {
             "id": cid,
             "title": node.title,
+            "summary": node.summary,
             "status": node.status.value,
             "priority": node.priority.value,
             "priority_rationale": node.priority_rationale,
             "spine_order": node.spine_order,
+            "card_template": node.card_template.value if node.card_template is not None else None,
             "file": f"knowledge/claims/{cid}.md",
             "edges": created_edges,
         }
