@@ -27,7 +27,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 
 def _bootstrap_workspace_python() -> None:
@@ -127,6 +127,13 @@ _pending_quotes_lock = threading.Lock()
 _PENDING_QUOTES_MAX_ENTRIES = 64
 _PENDING_QUOTES_TTL_SECONDS = 30 * 60.0
 _pending_quoted_claims: OrderedDict[str, tuple[float, list[str]]] = OrderedDict()
+_ACTIVITY_ROLES: dict[str, Literal["verify", "explore", "discuss", "curate", "sweep"]] = {
+    "verify": "verify",
+    "explore": "explore",
+    "discuss": "discuss",
+    "curate": "curate",
+    "sweep": "sweep",
+}
 _CLAIM_MENTION_RE = re.compile(
     r"\[(?P<bracketed>[A-Za-z0-9][A-Za-z0-9._-]{0,127})\]"
     r"|(?<![A-Za-z0-9._-])(?P<bare>[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9_-])?)(?![A-Za-z0-9_-])"
@@ -403,12 +410,18 @@ def _read_tracked_activity(workspace: Path, activity_id: str) -> dict[str, Any] 
     return None
 
 
-def _extract_existing_claim_ids(workspace: Path, prompt_text: str) -> list[str]:
+def _existing_claim_stems(workspace: Path) -> set[str]:
     claims_dir = workspace / "knowledge" / "claims"
     if not claims_dir.is_dir():
-        return []
-    existing = {p.stem for p in claims_dir.glob("*.md")}
-    if not existing:
+        return set()
+    return {p.stem for p in claims_dir.glob("*.md")}
+
+
+def _extract_existing_claim_ids(
+    workspace: Path, prompt_text: str, *, existing: set[str] | None = None
+) -> list[str]:
+    valid = _existing_claim_stems(workspace) if existing is None else existing
+    if not valid:
         return []
     found: list[str] = []
     seen: set[str] = set()
@@ -416,12 +429,12 @@ def _extract_existing_claim_ids(workspace: Path, prompt_text: str) -> list[str]:
         bracketed = match.group("bracketed")
         if bracketed is not None:
             tok = bracketed
-            if tok in existing and tok not in seen:
+            if tok in valid and tok not in seen:
                 seen.add(tok)
                 found.append(tok)
             continue
         bare = match.group("bare")
-        if bare is not None and bare in existing and bare not in seen and _is_strict_bare_claim_id(bare):
+        if bare is not None and bare in valid and bare not in seen and _is_strict_bare_claim_id(bare):
             seen.add(bare)
             found.append(bare)
     return found
@@ -846,70 +859,71 @@ def on_prompt(params: dict[str, Any]) -> dict[str, Any] | None:
     session_id = str(params.get("session") or "").strip() or None
     is_first = bool(params.get("first", False))
 
-    if session_id and svc.workspace.is_dir():
-        _remember_activity_workspace(svc.workspace)
-        plugin.set_cached_session_cwd(session_id, str(svc.workspace))
-        with _pending_quotes_lock:
-            _prune_pending_quotes_locked(time.monotonic())
-            popped = _pending_quoted_claims.pop(session_id, None)
-            quoted_ids = popped[1] if popped is not None else []
+    matched_ids: list[str] = []
+    if svc.workspace.is_dir():
+        quoted_ids: list[str] = []
+        if session_id:
+            _remember_activity_workspace(svc.workspace)
+            plugin.set_cached_session_cwd(session_id, str(svc.workspace))
+            with _pending_quotes_lock:
+                _prune_pending_quotes_locked(time.monotonic())
+                popped = _pending_quoted_claims.pop(session_id, None)
+                quoted_ids = popped[1] if popped is not None else []
         with contextlib.suppress(Exception):
-            mentioned_ids = _extract_existing_claim_ids(svc.workspace, prompt_text)
-            if quoted_ids:
-                claims_dir = svc.workspace / "knowledge" / "claims"
-                valid_existing = (
-                    {p.stem for p in claims_dir.glob("*.md")} if claims_dir.is_dir() else set()
-                )
-                valid_quoted = [cid for cid in quoted_ids if cid in valid_existing]
-                matched_ids = list(dict.fromkeys([*valid_quoted, *mentioned_ids]))
-            else:
-                matched_ids = mentioned_ids
-
-            existing = _read_tracked_activity(svc.workspace, session_id)
-            existing_claims = (
-                [
-                    str(c).strip()
-                    for c in existing.get("claim_ids", [])
-                    if isinstance(c, str) and c.strip()
-                ]
-                if isinstance(existing, dict) and isinstance(existing.get("claim_ids"), list)
-                else []
+            valid_existing = _existing_claim_stems(svc.workspace)
+            mentioned_ids = _extract_existing_claim_ids(
+                svc.workspace, prompt_text, existing=valid_existing
             )
-            if matched_ids:
-                existing_role = str(existing.get("role") or "discuss") if existing else "discuss"
-                role = (
-                    existing_role
-                    if existing_role in {"verify", "explore", "discuss", "curate", "sweep"}
-                    else "discuss"
+            valid_quoted = [cid for cid in quoted_ids if cid in valid_existing]
+            matched_ids = list(dict.fromkeys([*valid_quoted, *mentioned_ids]))
+
+            if session_id:
+                existing = _read_tracked_activity(svc.workspace, session_id)
+                existing_claims = (
+                    [
+                        str(c).strip()
+                        for c in existing.get("claim_ids", [])
+                        if isinstance(c, str) and c.strip()
+                    ]
+                    if isinstance(existing, dict) and isinstance(existing.get("claim_ids"), list)
+                    else []
                 )
-                first_title = _claim_title_or_default(svc.workspace, matched_ids[0], matched_ids[0])
-                default_title = (
-                    str(existing.get("title") or "").strip()
-                    if existing and str(existing.get("title") or "").strip()
-                    else f"Discuss: {first_title}"
-                )
-                record_activity(
-                    svc.workspace,
-                    WorkActivity(
-                        id=session_id,
-                        kind="agent",
-                        role=role,  # type: ignore[arg-type]
-                        state="running",
-                        claim_ids=matched_ids,
-                        title=default_title,
-                        source="acpira",
-                        session_id=session_id,
-                    ),
-                )
-                plugin.ui_post({"kind": "refresh", "source": "prompt"})
-            elif existing is not None and existing_claims:
-                update_activity_state(svc.workspace, session_id, "running")
-                plugin.ui_post({"kind": "refresh", "source": "prompt"})
+                if matched_ids:
+                    existing_role = (
+                        str(existing.get("role") or "discuss") if existing else "discuss"
+                    )
+                    role = _ACTIVITY_ROLES.get(existing_role, "discuss")
+                    first_title = _claim_title_or_default(
+                        svc.workspace, matched_ids[0], matched_ids[0]
+                    )
+                    default_title = (
+                        str(existing.get("title") or "").strip()
+                        if existing and str(existing.get("title") or "").strip()
+                        else f"Discuss: {first_title}"
+                    )
+                    record_activity(
+                        svc.workspace,
+                        WorkActivity(
+                            id=session_id,
+                            kind="agent",
+                            role=role,
+                            state="running",
+                            claim_ids=matched_ids,
+                            title=default_title,
+                            source="acpira",
+                            session_id=session_id,
+                        ),
+                    )
+                    plugin.ui_post({"kind": "refresh", "source": "prompt"})
+                elif existing is not None and existing_claims:
+                    update_activity_state(svc.workspace, session_id, "running")
+                    plugin.ui_post({"kind": "refresh", "source": "prompt"})
 
     return svc.check_prompt_hooks(
         prompt_text=prompt_text,
         session_id=session_id,
         is_first_turn=is_first,
+        quoted_claim_ids=matched_ids or None,
     )
 
 

@@ -38,6 +38,9 @@ import {
   formatClaimPriorityLabel,
   formatEdgeKind,
   formatFlowEdgeKind,
+  formatInlineClaimQuote,
+  formatInlineEdgeQuote,
+  formatInlineSectionQuote,
   formatLinkCount,
   formatSourceLocation,
   formatSourcePathLine,
@@ -2753,18 +2756,7 @@ function KnowledgeMapInner({
 
   const handleQuoteClaim = useCallback(
     (claim: GraphNode) => {
-      const lines = [
-        `[${claim.id}] ${claim.title} (${formatClaimKindLabel(claim.kind)}, ${formatStatusLabel(claim.status)})`,
-      ];
-      const summary = selectCardBodyText(claim);
-      if (summary) {
-        lines.push(`Summary: ${summary}`);
-      }
-      const primary = selectPrimarySourceArtifact(claim.artifacts ?? []);
-      if (primary) {
-        lines.push(`Source: ${formatSourcePathLine(primary)}`);
-      }
-      handleQuoteText(lines.join('\n'), claim.id, [claim.id]);
+      handleQuoteText(formatInlineClaimQuote(claim), claim.id, [claim.id]);
     },
     [handleQuoteText],
   );
@@ -2938,20 +2930,14 @@ function KnowledgeMapInner({
   );
 
   const handleQuoteSection = useCallback(
-    (_clusterId: string, label: string, sectionIndex: number, claimIds: string[]) => {
-      const byId = new Map((graph?.nodes ?? []).map((n) => [n.id, n]));
-      const lines = [`Section §${sectionIndex} — ${label} (${formatClaimCount(claimIds.length)}):`];
-      for (const cid of claimIds) {
-        const node = byId.get(cid);
-        if (node) {
-          lines.push(`- [${node.id}] ${node.title} (${formatStatusLabel(node.status)})`);
-        } else {
-          lines.push(`- [${cid}]`);
-        }
-      }
-      void handleQuoteText(lines.join('\n'), `§${sectionIndex} ${label}`, claimIds);
+    (label: string, sectionIndex: number, claimIds: string[]) => {
+      void handleQuoteText(
+        formatInlineSectionQuote(label, sectionIndex),
+        `§${sectionIndex} ${label}`,
+        claimIds,
+      );
     },
-    [graph?.nodes, handleQuoteText],
+    [handleQuoteText],
   );
 
   const handleCopySectionIds = useCallback(
@@ -3001,18 +2987,13 @@ function KnowledgeMapInner({
   );
 
   const handleQuoteEdge = useCallback(
-    (edge: GraphEdge, sourceTitle: string, targetTitle: string, relationLabel: string) => {
+    (edge: GraphEdge, relationLabel: string) => {
       const { flowSource, flowTarget } = orientEdgeForFlow(edge);
-      const srcLabel = sourceTitle ? `[${flowSource}] ${sourceTitle}` : `[${flowSource}]`;
-      const tgtLabel = targetTitle ? `[${flowTarget}] ${targetTitle}` : `[${flowTarget}]`;
-      const lines = [`${srcLabel} —(${relationLabel})→ ${tgtLabel}`];
-      if (edge.note?.trim()) {
-        lines.push(`Note: ${edge.note.trim()}`);
-      }
-      void handleQuoteText(lines.join('\n'), `link ${flowSource} → ${flowTarget}`, [
-        edge.source,
-        edge.target,
-      ]);
+      void handleQuoteText(
+        formatInlineEdgeQuote(flowSource, flowTarget, relationLabel),
+        `link ${flowSource} → ${flowTarget}`,
+        [flowSource, flowTarget],
+      );
     },
     [handleQuoteText],
   );

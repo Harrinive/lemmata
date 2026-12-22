@@ -2156,3 +2156,116 @@ def test_plugin_ui_open_os_uri_launch_and_rpc_fallbacks(
     assert launched_cmds == []
     assert rpc_calls == [("ui/open", {"session": "plugin:lemmata:map"})]
 
+
+@pytest.mark.unit
+def test_prompt_hooks_inject_quoted_claim_context_and_dedupe_stale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    eng = KnowledgeGraphEngine(tmp_path)
+    eng.upsert_node(
+        ClaimNode(
+            id="C-01",
+            kind=ClaimKind.ANALYTIC,
+            title="Fluxonium parity splitting",
+            summary="Parity splitting vanishes at half-flux sweet spot when offset charge is symmetric.",
+            status=EpistemicStatus.VERIFIED,
+            artifacts=[
+                ArtifactRef(
+                    file="notes/parity.tex",
+                    line_start=42,
+                    line_end=58,
+                    anchor="Eq. 3",
+                ),
+                ArtifactRef(run_id="run-007"),
+            ],
+        ),
+        actor="agent",
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="C-02",
+            kind=ClaimKind.NUMERIC,
+            title="Purcell decay bound",
+            summary="Readout resonator Purcell rate stays below 1/(2 ms) across the sweep.",
+            status=EpistemicStatus.STALE,
+            artifacts=[ArtifactRef(file="scripts/purcell_sweep.py", line_start=12)],
+        ),
+        actor="agent",
+    )
+
+    rt = _load_runtime_module()
+    composer_inserts: list[dict[str, Any]] = []
+    monkeypatch.setattr(rt.plugin, "engine_connected", True)
+    monkeypatch.setattr(
+        rt.plugin,
+        "ui_composer",
+        lambda text, **kwargs: (composer_inserts.append({"text": text, **kwargs}) or True),
+    )
+    monkeypatch.setattr(rt.plugin, "ui_toast", lambda *args, **kwargs: None)
+    monkeypatch.setattr(rt.plugin, "ui_post", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        rt.plugin,
+        "session_list",
+        lambda cwd=None: [{"id": "sess-inline-1", "cwd": str(tmp_path)}],
+    )
+    monkeypatch.setattr(rt.curator_scheduler, "schedule", lambda *args, **kwargs: None)
+
+    quote_res = rt.rpc_acpira_quote(
+        {
+            "cwd": str(tmp_path),
+            "text": "(§1: Coherence & Readout)",
+            "claim_ids": ["C-01", "C-02"],
+        }
+    )
+    assert quote_res == {"delivered": True, "via": "acpira", "session": "sess-inline-1"}
+    assert composer_inserts == [
+        {"text": "(§1: Coherence & Readout)", "session": "sess-inline-1", "replace": False}
+    ]
+    hook_out = rt.on_prompt(
+        {
+            "cwd": str(tmp_path),
+            "session": "sess-inline-1",
+            "text": "Compare (§1: Coherence & Readout) with the latest Purcell decay run.",
+        }
+    )
+    assert hook_out is not None
+    ctx = hook_out["context"]
+    assert "Referenced Knowledge Map claims (quoted in this prompt):" in ctx
+    assert "[C-01] Fluxonium parity splitting (analytic, verified) — knowledge/claims/C-01.md" in ctx
+    assert "Parity splitting vanishes at half-flux sweet spot" in ctx
+    assert "Sources: notes/parity.tex:42-58 (Eq. 3), run:run-007" in ctx
+    assert "[C-02] Purcell decay bound (numeric, stale) — knowledge/claims/C-02.md" in ctx
+    assert "Source: scripts/purcell_sweep.py:12" in ctx
+    assert "Relevant stale or refuted claims in knowledge/claims/:" not in ctx
+
+    pasted_out = rt.on_prompt(
+        {
+            "cwd": str(tmp_path),
+            "session": "sess-inline-2",
+            "text": "Does (Fluxonium parity splitting [C-01]) hold at EJ/EC = 4?",
+        }
+    )
+    assert pasted_out is not None
+    assert "[C-01] Fluxonium parity splitting" in pasted_out["context"]
+    assert "notes/parity.tex:42-58 (Eq. 3)" in pasted_out["context"]
+
+    for idx in range(3, 12):
+        eng.upsert_node(
+            ClaimNode(
+                id=f"C-{idx:02d}",
+                kind=ClaimKind.NUMERIC,
+                title=f"Extra claim {idx}",
+                summary=f"Summary for extra claim {idx}.",
+            ),
+            actor="agent",
+        )
+    svc = WorkbenchService(tmp_path)
+    capped = svc.check_prompt_hooks(
+        prompt_text="Check (§9: Large section)",
+        quoted_claim_ids=[f"C-{idx:02d}" for idx in range(1, 12)],
+    )
+    assert capped is not None
+    assert "(+3 more quoted claims in knowledge/claims/)" in capped["context"]
+    assert "[C-08]" in capped["context"]
+    assert "[C-09]" not in capped["context"]
+

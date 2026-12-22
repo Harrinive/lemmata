@@ -69,7 +69,6 @@ export interface ContextMenuActions {
   onSetClaimRole: (claim: GraphNode, priority: ClaimPriority) => void;
   onDeleteClaim: (claim: GraphNode) => void;
   onQuoteSection: (
-    clusterId: string,
     label: string,
     sectionIndex: number,
     claimIds: string[],
@@ -80,8 +79,6 @@ export interface ContextMenuActions {
   onPromptRenameSection: (oldCluster: string, sectionIndex: number) => void;
   onQuoteEdge: (
     edge: GraphEdge,
-    sourceTitle: string,
-    targetTitle: string,
     relationLabel: string,
   ) => void;
   onRemoveEdge: (
@@ -513,7 +510,6 @@ export function ContextMenu({
             onClick={() =>
               runAndClose(() =>
                 actions.onQuoteSection(
-                  target.clusterId,
                   target.label,
                   target.sectionIndex,
                   target.claimIds,
@@ -588,8 +584,6 @@ export function ContextMenu({
             runAndClose(() =>
               actions.onQuoteEdge(
                 target.edge,
-                target.sourceTitle,
-                target.targetTitle,
                 target.relationLabel,
               ),
             )

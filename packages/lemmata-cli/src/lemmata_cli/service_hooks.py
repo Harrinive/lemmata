@@ -2,18 +2,50 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from lemmata_core import evaluate_write_request, file_lock, load_backtracks
-from lemmata_kg import KnowledgeGraphEngine, match_relevant_claims
+from lemmata_core import ArtifactRef, evaluate_write_request, file_lock, load_backtracks
+from lemmata_kg import KnowledgeGraphEngine, match_relevant_claims, parse_claim_markdown
 
 from lemmata_cli.service_base import _ServiceBase
-from lemmata_cli.service_formatting import _STOPWORDS, _read_json_safe, _write_json_safe
+from lemmata_cli.service_formatting import (
+    _STOPWORDS,
+    _read_json_safe,
+    _write_json_safe,
+    truncate_word_boundary,
+)
 
 _NEW_SESSION_LOOKBACK_MINUTES = 15
 _MAX_SESSION_WATERMARKS = 200
+_MAX_QUOTED_CLAIMS_IN_CONTEXT = 8
+_MAX_QUOTED_SUMMARY_CHARS = 320
+_MAX_QUOTED_SOURCES_PER_CLAIM = 3
+
+
+def _format_artifact_source_hint(art: ArtifactRef) -> str | None:
+    if art.file and art.file.strip():
+        loc = art.file.strip()
+        if art.line_start and art.line_start > 0:
+            if art.line_end and art.line_end > art.line_start:
+                loc = f"{loc}:{art.line_start}-{art.line_end}"
+            else:
+                loc = f"{loc}:{art.line_start}"
+        if art.anchor and art.anchor.strip():
+            loc = f"{loc} ({art.anchor.strip()})"
+        return loc
+    if art.hdf5_path and art.hdf5_path.strip():
+        return art.hdf5_path.strip()
+    if art.run_id and art.run_id.strip():
+        return f"run:{art.run_id.strip()}"
+    if art.arxiv_id and art.arxiv_id.strip():
+        return f"arXiv:{art.arxiv_id.strip()}"
+    if art.zotero_key and art.zotero_key.strip():
+        return f"zotero:{art.zotero_key.strip()}"
+    return None
 
 
 class _HooksMixin(_ServiceBase):
@@ -113,6 +145,74 @@ class _HooksMixin(_ServiceBase):
             "(respect these and do not revert them):\n" + "\n".join(lines)
         )
 
+    def _format_quoted_claims_context(
+        self, claim_ids: Sequence[str]
+    ) -> tuple[str | None, set[str]]:
+        claims_dir = self.workspace / "knowledge" / "claims"
+        if not claims_dir.is_dir():
+            return None, set()
+        existing = {p.stem for p in claims_dir.glob("*.md")}
+        if not existing:
+            return None, set()
+
+        ordered_valid: list[str] = []
+        seen: set[str] = set()
+        for raw_cid in claim_ids:
+            cid = raw_cid.strip()
+            if cid and cid in existing and cid not in seen:
+                seen.add(cid)
+                ordered_valid.append(cid)
+        if not ordered_valid:
+            return None, set()
+
+        blocks: list[str] = []
+        injected_ids: set[str] = set()
+        for cid in ordered_valid[:_MAX_QUOTED_CLAIMS_IN_CONTEXT]:
+            claim_md = claims_dir / f"{cid}.md"
+            node = None
+            with contextlib.suppress(Exception):
+                node, _ = parse_claim_markdown(
+                    claim_md.read_text(encoding="utf-8"), default_id=cid
+                )
+            if node is None:
+                continue
+            injected_ids.add(node.id)
+            title = re.sub(r"\s+", " ", node.title).strip() or node.id
+            lines = [
+                f"- [{node.id}] {title} ({node.kind.value}, {node.status.value})"
+                f" — knowledge/claims/{node.id}.md"
+            ]
+            raw_summary = node.summary.strip() or node.statement.strip()
+            if raw_summary:
+                lines.append(
+                    f"  Summary: {truncate_word_boundary(raw_summary, _MAX_QUOTED_SUMMARY_CHARS)}"
+                )
+            sources: list[str] = []
+            seen_sources: set[str] = set()
+            for art in node.artifacts:
+                hint = _format_artifact_source_hint(art)
+                if hint and hint not in seen_sources:
+                    seen_sources.add(hint)
+                    sources.append(hint)
+                    if len(sources) >= _MAX_QUOTED_SOURCES_PER_CLAIM:
+                        break
+            if sources:
+                label = "Source" if len(sources) == 1 else "Sources"
+                lines.append(f"  {label}: {', '.join(sources)}")
+            blocks.append("\n".join(lines))
+
+        if not blocks:
+            return None, set()
+
+        overflow = len(ordered_valid) - _MAX_QUOTED_CLAIMS_IN_CONTEXT
+        if overflow > 0:
+            blocks.append(f"- (+{overflow} more quoted claims in knowledge/claims/)")
+
+        return (
+            "Referenced Knowledge Map claims (quoted in this prompt):\n" + "\n".join(blocks),
+            injected_ids,
+        )
+
     def check_prompt_hooks(
         self,
         *,
@@ -120,12 +220,24 @@ class _HooksMixin(_ServiceBase):
         session_id: str | None = None,
         live_sessions: list[dict[str, Any]] | None = None,
         is_first_turn: bool = False,
+        quoted_claim_ids: Sequence[str] | None = None,
     ) -> dict[str, Any] | None:
-        """Quiet prompt hook injecting backtracks, stale or refuted claims, and one-shot researcher map updates."""
+        """Quiet prompt hook injecting quoted claim details, backtracks, stale/refuted claims, and researcher map updates."""
         _ = (live_sessions, is_first_turn)
         if not prompt_text.strip():
             return None
         sections: list[str] = []
+        injected_quoted_ids: set[str] = set()
+        if quoted_claim_ids:
+            try:
+                quoted_ctx, injected_quoted_ids = self._format_quoted_claims_context(
+                    quoted_claim_ids
+                )
+                if quoted_ctx:
+                    sections.append(quoted_ctx)
+            except Exception:
+                pass
+
         bt_path = self.workspace / "knowledge" / "BACKTRACKS.md"
         if bt_path.is_file():
             try:
@@ -164,7 +276,7 @@ class _HooksMixin(_ServiceBase):
                 hits = [
                     c
                     for c in match_relevant_claims(self.workspace, prompt_text, limit=5)
-                    if c["status"] in {"stale", "refuted"}
+                    if c["status"] in {"stale", "refuted"} and c["id"] not in injected_quoted_ids
                 ]
                 if hits:
                     claim_lines = [

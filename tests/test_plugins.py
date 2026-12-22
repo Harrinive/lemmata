@@ -1242,7 +1242,7 @@ def test_frontend_physics_format_and_mathtext_inline_code_rendering(tmp_path: Pa
             [
                 "import React from 'react';",
                 "import { renderToStaticMarkup } from 'react-dom/server';",
-                f"import {{ humanizePhysicsKey, formatRegimeBadge, humanizeRegimeValue, formatNumber }} from {json.dumps(str(REPO_ROOT / 'vscode-extension' / 'webview' / 'src' / 'physicsFormat.ts'))};",
+                f"import {{ humanizePhysicsKey, formatRegimeBadge, humanizeRegimeValue, formatNumber, formatInlineClaimQuote, formatInlineSectionQuote, formatInlineEdgeQuote }} from {json.dumps(str(REPO_ROOT / 'vscode-extension' / 'webview' / 'src' / 'physicsFormat.ts'))};",
                 f"import {{ MathText as WebviewMathText, stripLatexToAccessibleText as webviewStrip }} from {json.dumps(str(REPO_ROOT / 'vscode-extension' / 'webview' / 'src' / 'components' / 'MathText.tsx'))};",
                 f"import {{ MathText as AcpiraMathText, stripLatexToAccessibleText as acpiraStrip }} from {json.dumps(str(WORKBENCH_DIR / 'ui' / 'shared' / 'math_text.tsx'))};",
                 "const sample = 'See `desired-connectivity.tex` and `$HOME` / `$PATH` at $\\\\Phi_{\\\\mathrm{ext}} = 0.5\\\\Phi_0$ with `foo_bar.py` and $\\\\chi_{01}/2\\\\pi$ (MHz).';",
@@ -1276,6 +1276,16 @@ def test_frontend_physics_format_and_mathtext_inline_code_rendering(tmp_path: Pa
                 "  webviewPlainCodeHtml: renderToStaticMarkup(React.createElement(WebviewMathText, { text: 'Open `desired-connectivity.tex`.' })),",
                 "  webviewAccessible: webviewStrip(sample),",
                 "  acpiraAccessible: acpiraStrip(sample),",
+                "  quotes: {",
+                "    claimShort: formatInlineClaimQuote({ id: 'C-01', title: 'Fluxonium parity splitting' }),",
+                "    claimLong: formatInlineClaimQuote({ id: 'C-02', title: 'Dispersive readout shift suppression across the half-flux sweet spot at $\\\\Phi_{\\\\mathrm{ext}} = 0.5\\\\Phi_0$' }),",
+                "    claimBlank: formatInlineClaimQuote({ id: 'C-03', title: '' }),",
+                "    claimSameAsId: formatInlineClaimQuote({ id: 'C-04', title: 'C-04' }),",
+                "    section: formatInlineSectionQuote('Dispersive readout & Purcell decay', 2),",
+                "    sectionLong: formatInlineSectionQuote('Very long section title covering superconducting qubit readout and calibration sweeps', 3),",
+                "    edge: formatInlineEdgeQuote('C-01', 'C-02', 'supports'),",
+                "    edgeNoRel: formatInlineEdgeQuote('C-01', 'C-02', ''),",
+                "  },",
                 "};",
                 "console.log(JSON.stringify(payload));",
             ]
@@ -1348,6 +1358,21 @@ def test_frontend_physics_format_and_mathtext_inline_code_rendering(tmp_path: Pa
         tick_html = data[tick_key]
         assert ">solver.py</code>" in tick_html
         assert 'data-math-rendered="true"' in tick_html
+
+    quotes = data["quotes"]
+    assert quotes["claimShort"] == "(Fluxonium parity splitting [C-01])"
+    assert "\n" not in quotes["claimLong"]
+    assert quotes["claimLong"].startswith("(")
+    assert quotes["claimLong"].endswith("… [C-02])")
+    assert len(quotes["claimLong"]) < 70
+    assert quotes["claimBlank"] == "([C-03])"
+    assert quotes["claimSameAsId"] == "([C-04])"
+    assert quotes["section"] == "(§2: Dispersive readout & Purcell decay)"
+    assert "\n" not in quotes["sectionLong"]
+    assert quotes["sectionLong"].startswith("(§3: ")
+    assert quotes["sectionLong"].endswith("…)")
+    assert quotes["edge"] == "(C-01 → C-02, supports)"
+    assert quotes["edgeNoRel"] == "(C-01 → C-02)"
 
     assert ">desired-connectivity.tex</code>" in data["webviewPlainCodeHtml"]
     assert 'data-math-rendered="true"' not in data["webviewPlainCodeHtml"]

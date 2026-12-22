@@ -1494,3 +1494,37 @@ export function heatmapCellStyle(t: number): { background: string; color: string
     rgb,
   };
 }
+
+export const INLINE_QUOTE_MAX_TITLE_CHARS = 42;
+
+export function formatInlineClaimQuote(
+  claim: { id: string; title?: string | null },
+  maxTitleChars = INLINE_QUOTE_MAX_TITLE_CHARS,
+): string {
+  const id = (claim.id ?? '').trim();
+  const rawTitle = (claim.title ?? '').replace(/\s+/g, ' ').trim();
+  const shortTitle =
+    rawTitle && rawTitle !== id ? truncateMathAwareTitle(rawTitle, maxTitleChars) : '';
+  return shortTitle ? `(${shortTitle} [${id}])` : `([${id}])`;
+}
+
+export function formatInlineSectionQuote(
+  label: string,
+  sectionIndex: number,
+  maxLabelChars = INLINE_QUOTE_MAX_TITLE_CHARS,
+): string {
+  const rawLabel = (label ?? '').replace(/\s+/g, ' ').trim();
+  const shortLabel = rawLabel ? truncateMathAwareTitle(rawLabel, maxLabelChars) : '';
+  return shortLabel ? `(§${sectionIndex}: ${shortLabel})` : `(§${sectionIndex})`;
+}
+
+export function formatInlineEdgeQuote(
+  sourceId: string,
+  targetId: string,
+  relationLabel?: string | null,
+): string {
+  const src = (sourceId ?? '').trim();
+  const tgt = (targetId ?? '').trim();
+  const rel = (relationLabel ?? '').replace(/\s+/g, ' ').trim();
+  return rel ? `(${src} → ${tgt}, ${rel})` : `(${src} → ${tgt})`;
+}
