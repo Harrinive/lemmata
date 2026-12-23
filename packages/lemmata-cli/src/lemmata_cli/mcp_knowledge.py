@@ -18,7 +18,6 @@ from lemmata_core import (
     EdgeKind,
     EpistemicStatus,
     KnowledgeEdge,
-    file_lock,
     format_card_template_guidance,
     load_workspace_receipts,
     parse_card_template,
@@ -31,14 +30,10 @@ from lemmata_kg import (
     compute_research_frontier,
     is_claim_protected,
     scan_research_corpus,
+    update_curator_watermarks,
     validate_claim_id,
 )
-from lemmata_kg.curator import (
-    DEFAULT_STATE_REL,
-    CuratorState,
-    load_curator_state,
-    save_curator_state,
-)
+from lemmata_kg.curator import DEFAULT_STATE_REL, CuratorState, load_curator_state
 from lemmata_kg.organizer import check_edge_semantics, find_antiparallel_edge_pairs
 from pydantic import BaseModel, Field
 
@@ -58,18 +53,6 @@ from lemmata_cli.mcp_schemas import (
     _resolve_workspace,
 )
 from lemmata_cli.workbench_service import WorkbenchService
-
-
-def _persist_agent_watermarks(
-    state_path: Path,
-    watermarks: Mapping[str, str],
-) -> None:
-    if not watermarks:
-        return
-    with file_lock(state_path):
-        latest_state, _ = load_curator_state(state_path)
-        latest_state.curator_last_semantic_sha256.update(watermarks)
-        save_curator_state(latest_state, state_path)
 
 
 def _validate_claim_artifacts(
@@ -713,9 +696,10 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
             if action in {"created", "updated"}:
                 eff_id = str(result.get("id") or "")
                 if eff_id in curator_state.curator_last_semantic_sha256:
-                    _persist_agent_watermarks(
-                        root / DEFAULT_STATE_REL,
-                        {eff_id: curator_state.curator_last_semantic_sha256[eff_id]},
+                    update_curator_watermarks(
+                        root,
+                        updates={eff_id: curator_state.curator_last_semantic_sha256[eff_id]},
+                        create_if_missing=True,
                     )
             return result
         except _BOUNDARY_ERRORS as exc:
@@ -978,7 +962,11 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                     for cid in (*created, *updated)
                     if cid in curator_state.curator_last_semantic_sha256
                 }
-                _persist_agent_watermarks(root / DEFAULT_STATE_REL, touched_watermarks)
+                update_curator_watermarks(
+                    root,
+                    updates=touched_watermarks,
+                    create_if_missing=True,
+                )
 
             if added_edges:
                 all_edges_now = eng.list_edges()

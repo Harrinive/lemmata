@@ -1,5 +1,3 @@
-"""Behavior tests for Option 1 KG storage, agent ownership, batch undo, conflict-checked revert, and doctor."""
-
 from __future__ import annotations
 
 import json
@@ -167,7 +165,7 @@ def test_render_claim_markdown_omits_unset_layout_fields_and_round_trips_set_val
 @pytest.mark.unit
 def test_mcp_agent_owned_draft_allows_direct_updates_until_human_disk_edit(tmp_path: Path) -> None:
     srv = build_workbench_mcp_server(tmp_path)
-    tools = srv._tool_manager._tools  # type: ignore[attr-defined]
+    tools = srv._tool_manager._tools
     eng = KnowledgeGraphEngine(tmp_path)
 
     r1 = tools["record_claim"].fn(
@@ -347,7 +345,7 @@ def test_curator_stage_c_new_edges_routes_protected_sources_to_proposals(tmp_pat
 @pytest.mark.unit
 def test_record_claims_batch_15_claims_20_edges_single_undo_entry(tmp_path: Path) -> None:
     srv = build_workbench_mcp_server(tmp_path)
-    tools = srv._tool_manager._tools  # type: ignore[attr-defined]
+    tools = srv._tool_manager._tools
     eng = KnowledgeGraphEngine(tmp_path)
 
     claims = [
@@ -394,7 +392,7 @@ def test_record_claims_batch_15_claims_20_edges_single_undo_entry(tmp_path: Path
 @pytest.mark.unit
 def test_revert_change_conflict_detection_force_override_and_watermark_sync(tmp_path: Path) -> None:
     srv = build_workbench_mcp_server(tmp_path)
-    tools = srv._tool_manager._tools  # type: ignore[attr-defined]
+    tools = srv._tool_manager._tools
     eng = KnowledgeGraphEngine(tmp_path)
 
     tools["record_claim"].fn(
@@ -412,7 +410,9 @@ def test_revert_change_conflict_detection_force_override_and_watermark_sync(tmp_
         workspace=str(tmp_path),
     )
     chg2 = eng.list_change_history(limit=1)["changes"][0]["change_id"]
-    sha_v2 = eng.get_node("C-SEQ").semantic_sha256()  # type: ignore[union-attr]
+    node_v2 = eng.get_node("C-SEQ")
+    assert node_v2 is not None
+    sha_v2 = node_v2.semantic_sha256()
 
     tools["record_claim"].fn(
         claim_id="C-SEQ",

@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 DEFAULT_EVENTS_REL = ".research/events.jsonl"
 LEGACY_EVENTS_REL = "knowledge/events.jsonl"
+DEFAULT_CURATOR_STATE_REL = ".research/kg_curator_state.json"
 
 
 class HostProfile(BaseModel):

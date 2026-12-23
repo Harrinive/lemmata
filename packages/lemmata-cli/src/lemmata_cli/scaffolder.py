@@ -272,7 +272,6 @@ def init_physics_project(
                 result=result,
             )
 
-    # 5. Initialize `.gitignore` and empty `.research/events.jsonl`
     _write_if_allowed(
         DEFAULT_GITIGNORE,
         dest_root / ".gitignore",

@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from lemmata_core.config import DEFAULT_EVENTS_REL
+from lemmata_core.config import DEFAULT_CURATOR_STATE_REL, DEFAULT_EVENTS_REL
 from lemmata_core.models import (
     VISUAL_LAYOUT_FIELDS,
     ArtifactRef,
@@ -315,6 +315,50 @@ def _downstream_targets_for_edge(
 
 
 AUTOMATED_CURATORS: frozenset[str] = frozenset({"curator", "agent"})
+
+
+def update_curator_watermarks(
+    project_root: Path,
+    *,
+    updates: Mapping[str, str] | None = None,
+    removals: Iterable[str] | None = None,
+    create_if_missing: bool = False,
+) -> None:
+    """Atomically update or remove claim watermarks in `.research/kg_curator_state.json`."""
+    update_map = dict(updates or {})
+    remove_ids = tuple(removals or ())
+    if not update_map and not remove_ids:
+        return
+    state_path = Path(project_root) / DEFAULT_CURATOR_STATE_REL
+    if not create_if_missing and not state_path.is_file():
+        return
+    with file_lock(state_path):
+        if state_path.is_file():
+            try:
+                raw_state = json.loads(state_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                if not create_if_missing:
+                    return
+                raw_state = {}
+            if not isinstance(raw_state, dict):
+                if not create_if_missing:
+                    return
+                raw_state = {}
+        else:
+            if not create_if_missing:
+                return
+            raw_state = {}
+        watermarks = raw_state.get("curator_last_semantic_sha256")
+        if not isinstance(watermarks, dict):
+            watermarks = {}
+            raw_state["curator_last_semantic_sha256"] = watermarks
+        watermarks.update(update_map)
+        for cid in remove_ids:
+            watermarks.pop(cid, None)
+        _atomic_write_text(
+            state_path,
+            json.dumps(raw_state, indent=2, ensure_ascii=False) + "\n",
+        )
 
 
 def _raw_md_sha256(raw: str | None) -> str | None:
@@ -1537,34 +1581,22 @@ class KnowledgeGraphEngine:
         is_delete_revert: bool,
         deleted_by_target: set[str],
     ) -> None:
-        state_path = self.project_root / ".research" / "kg_curator_state.json"
-        if not state_path.is_file():
-            return
-        with file_lock(state_path):
-            try:
-                raw_state = json.loads(state_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                return
-            if not isinstance(raw_state, dict):
-                return
-            watermarks = raw_state.get("curator_last_semantic_sha256")
-            if not isinstance(watermarks, dict):
-                watermarks = {}
-                raw_state["curator_last_semantic_sha256"] = watermarks
-            for cid in restored_nodes:
-                if cid not in parsed_before or (is_delete_revert and cid not in deleted_by_target):
-                    continue
-                node = planned_writes[cid][0]
-                if node.curated_by in AUTOMATED_CURATORS:
-                    watermarks[cid] = node.semantic_sha256()
-                else:
-                    watermarks.pop(cid, None)
-            for cid in deleted_nodes:
-                watermarks.pop(cid, None)
-            _atomic_write_text(
-                state_path,
-                json.dumps(raw_state, indent=2, ensure_ascii=False) + "\n",
-            )
+        updates: dict[str, str] = {}
+        removals: list[str] = list(deleted_nodes)
+        for cid in restored_nodes:
+            if cid not in parsed_before or (is_delete_revert and cid not in deleted_by_target):
+                continue
+            node = planned_writes[cid][0]
+            if node.curated_by in AUTOMATED_CURATORS:
+                updates[cid] = node.semantic_sha256()
+            else:
+                removals.append(cid)
+        update_curator_watermarks(
+            self.project_root,
+            updates=updates,
+            removals=removals,
+            create_if_missing=False,
+        )
 
     def revert_change(
         self,

@@ -25,6 +25,7 @@ from lemmata_core.codehash import (
     hash_python_source,
 )
 from lemmata_core.config import (
+    DEFAULT_CURATOR_STATE_REL,
     DEFAULT_EVENTS_REL,
     LEGACY_EVENTS_REL,
     AdapterSelection,
@@ -161,6 +162,7 @@ __all__ = [
     "ConventionLock",
     "CuratorConfig",
     "CycleOutcome",
+    "DEFAULT_CURATOR_STATE_REL",
     "DEFAULT_EVENTS_REL",
     "DEFAULT_RETENTION_DAYS",
     "EdgeKind",

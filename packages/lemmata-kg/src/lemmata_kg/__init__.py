@@ -32,6 +32,7 @@ from lemmata_kg.engine import (
     KnowledgeGraphEngine,
     RefutationReport,
     is_claim_protected,
+    update_curator_watermarks,
 )
 from lemmata_kg.frontier import (
     build_context_packet,
@@ -170,6 +171,7 @@ __all__ = [
     "scan_research_corpus",
     "unlink_activity_claim",
     "update_activity_state",
+    "update_curator_watermarks",
     "validate_claim_id",
     "write_physics_brief",
 ]

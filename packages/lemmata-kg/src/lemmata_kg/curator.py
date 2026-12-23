@@ -36,7 +36,7 @@ from typing import Any
 from lemmata_core.agent_runner import build_structured_json_command
 from lemmata_core.backtracks import load_backtracks
 from lemmata_core.codehash import compute_python_logic_hash
-from lemmata_core.config import CuratorConfig, load_lemmata_config
+from lemmata_core.config import DEFAULT_CURATOR_STATE_REL, CuratorConfig, load_lemmata_config
 from lemmata_core.conventions import load_conventions
 from lemmata_core.models import (
     ANALYTICAL_GROUNDED_VERIFIED_KINDS,
@@ -61,7 +61,7 @@ CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
 
 JACCARD_DEDUP_THRESHOLD = 0.72
 MIN_SUBSTANTIVE_TURN_CHARS = 120
-DEFAULT_STATE_REL = ".research/kg_curator_state.json"
+DEFAULT_STATE_REL = DEFAULT_CURATOR_STATE_REL
 
 _FIGURE_SUFFIXES = frozenset({".png", ".svg", ".pdf"})
 _IGNORED_SCAN_DIRS = frozenset(
