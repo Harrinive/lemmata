@@ -327,6 +327,233 @@ export interface StudyRunRow {
   params: Record<string, unknown>;
   numerical: Record<string, unknown>;
   observables: Record<string, unknown>;
+  all_params?: Record<string, unknown>;
+  all_numerical?: Record<string, unknown>;
+  all_observables?: Record<string, unknown>;
+  health_checks?: ToleranceCheck[];
+  coverage?: RegimeCoverage | null;
+  claim_ids?: string[];
+  source_files?: string[];
+  data_files?: string[];
+  tags?: string[];
+  scientific_intent?: string;
+  host?: string | null;
+  started_at?: string | null;
+  runtime_seconds?: number | null;
+  logic_hash?: string | null;
+}
+
+export type ComplexMode = 'magnitude' | 'phase' | 'real' | 'imag' | 'both';
+export type AxisScale = 'linear' | 'log';
+export type DataFileFormat = 'hdf5' | 'npz' | 'npy' | 'csv' | 'json';
+
+export interface ToleranceCheck {
+  name: string;
+  value?: number | null;
+  tolerance?: number | null;
+  status: string;
+  detail?: string;
+}
+
+export interface RegimeCoverage {
+  total_points: number;
+  converged_points: number;
+  failed_points: number;
+  oom_points: number;
+  unconverged_reason?: string;
+}
+
+export interface StudyAxisInfo {
+  key: string;
+  clean_key: string;
+  source: 'physical' | 'numerical';
+  label: string;
+  is_numeric: boolean;
+  values: Array<number | string | boolean>;
+}
+
+export interface DataFileRef {
+  path: string;
+  name: string;
+  format: DataFileFormat;
+  datasets: string[];
+  vscode_uri?: string | null;
+}
+
+export interface DataEntryInfo {
+  path: string;
+  shape: number[];
+  dtype: string;
+  nbytes: number;
+  is_complex: boolean;
+  ndim: number;
+  kind: 'array' | 'table' | 'scalar' | 'json';
+  columns: string[];
+  attrs: Record<string, unknown>;
+}
+
+export interface DataFileInspection {
+  file_path: string;
+  name: string;
+  format: DataFileFormat;
+  size_bytes: number;
+  entries: DataEntryInfo[];
+  error?: string | null;
+}
+
+export interface DatasetSlicePayload {
+  file_path: string;
+  dataset_path: string;
+  format: string;
+  selection: string;
+  shape: number[];
+  sliced_shape: number[];
+  dtype: string;
+  is_complex: boolean;
+  complex_mode: ComplexMode;
+  has_nan: boolean;
+  has_inf: boolean;
+  min_value?: number | null;
+  max_value?: number | null;
+  mean_value?: number | null;
+  truncated: boolean;
+  downsampled: boolean;
+  view_kind: 'scalar' | '1d' | '2d' | 'table' | 'json';
+  values_1d: Array<number | null>;
+  coords_1d: number[];
+  grid_2d: Array<Array<number | null>>;
+  x_coords_2d: number[];
+  y_coords_2d: number[];
+  table_columns: string[];
+  table_rows: Array<Record<string, unknown>>;
+  scalar_value?: unknown;
+  attrs: Record<string, unknown>;
+}
+
+export interface ReferenceLineSpec {
+  axis: 'x' | 'y';
+  value: number;
+  label?: string;
+  style?: 'dashed' | 'solid';
+}
+
+export interface InlineSeriesSpec {
+  label: string;
+  x: Array<number | string>;
+  y: Array<number | null>;
+  y_err?: Array<number | null> | null;
+  mode?: 'line' | 'scatter' | 'both';
+}
+
+export interface StudyViewSpec {
+  id: string;
+  title: string;
+  description?: string;
+  study_match?: string | null;
+  kind: 'curve' | 'scatter' | 'heatmap' | 'table' | 'comparison' | 'series_data';
+  x?: string | null;
+  y?: string[];
+  z?: string | null;
+  color_by?: string | null;
+  slice_fixed?: Record<string, unknown>;
+  x_scale?: AxisScale;
+  y_scale?: AxisScale;
+  z_scale?: AxisScale;
+  reference_lines?: ReferenceLineSpec[];
+  columns?: string[];
+  series?: InlineSeriesSpec[];
+  grid?: Array<Array<number | null>>;
+  x_values?: number[];
+  y_values?: number[];
+  x_label?: string | null;
+  y_label?: string | null;
+  z_label?: string | null;
+  source_path?: string | null;
+}
+
+export interface InspectorParamSpec {
+  name: string;
+  label?: string;
+  kind: 'number' | 'slider' | 'select' | 'text' | 'boolean';
+  default?: unknown;
+  min?: number | null;
+  max?: number | null;
+  step?: number | null;
+  options?: unknown[];
+}
+
+export interface StudyInspectorSpec {
+  id: string;
+  name: string;
+  path: string;
+  kind: 'python' | 'marimo';
+  description?: string;
+  study_match?: string | null;
+  params: InspectorParamSpec[];
+}
+
+export interface InspectorCard {
+  kind: 'markdown' | 'metrics' | 'table' | 'curve' | 'heatmap' | 'figure';
+  title?: string;
+  markdown?: string;
+  metrics?: Record<string, unknown>;
+  columns?: string[];
+  rows?: Array<Record<string, unknown>>;
+  series?: InlineSeriesSpec[];
+  x_label?: string;
+  y_label?: string;
+  x_scale?: AxisScale;
+  y_scale?: AxisScale;
+  reference_lines?: ReferenceLineSpec[];
+  grid?: Array<Array<number | null>>;
+  x_values?: number[];
+  y_values?: number[];
+  z_label?: string;
+  z_scale?: AxisScale;
+  figure_path?: string | null;
+  figure_url?: string | null;
+  figure_data_uri?: string | null;
+  caption?: string;
+}
+
+export interface InspectorRunResult {
+  ok: boolean;
+  inspector_id: string;
+  title?: string;
+  cards: InspectorCard[];
+  error?: string | null;
+  stderr_excerpt?: string;
+  duration_ms?: number;
+}
+
+export interface StudyComparisonMetricDelta {
+  a: unknown;
+  b: unknown;
+  delta?: number | null;
+  abs_diff?: number | null;
+  rel_diff?: number | null;
+  equal?: boolean;
+}
+
+export interface StudyComparisonMatchRow {
+  physical_point: Record<string, unknown>;
+  run_a_id: string;
+  run_b_id: string;
+  logic_hash_same: boolean;
+  numerical_diff: Record<string, { a: unknown; b: unknown }>;
+  observable_deltas: Record<string, StudyComparisonMetricDelta>;
+}
+
+export interface StudyComparisonResult {
+  mode: 'slice' | 'studies' | string;
+  label_a: string;
+  label_b: string;
+  match_keys: string[];
+  match_key_labels?: Record<string, string>;
+  observable_labels?: Record<string, string>;
+  matched: StudyComparisonMatchRow[];
+  only_in_a: string[];
+  only_in_b: string[];
 }
 
 export interface StudyDetail extends StudySummary {
@@ -343,6 +570,11 @@ export interface StudyDetail extends StudySummary {
   gallery: GalleryItem[];
   h5web_targets?: H5Target[];
   hdf5_files?: H5FileEntry[];
+  all_axes?: StudyAxisInfo[];
+  data_files?: DataFileRef[];
+  custom_views?: StudyViewSpec[];
+  custom_view_warnings?: Array<{ path: string; error: string }>;
+  inspectors?: StudyInspectorSpec[];
 }
 
 export interface FocusRequest {

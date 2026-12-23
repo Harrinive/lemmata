@@ -1,0 +1,670 @@
+import { useMemo, useState } from 'react';
+
+import { formatNumber, inferUniformDecimals, formatFixedNumber } from '../../physicsFormat';
+import type { AxisScale, InlineSeriesSpec, ReferenceLineSpec } from '../../types';
+import { MathText, stripLatexToAccessibleText } from '../MathText';
+
+export interface ChartSeries extends InlineSeriesSpec {
+  runIds?: Array<string | null>;
+  healths?: Array<string | null>;
+  color?: string;
+}
+
+export interface InteractiveChartProps {
+  series: ChartSeries[];
+  xLabel?: string;
+  yLabel?: string;
+  xScale?: AxisScale;
+  yScale?: AxisScale;
+  referenceLines?: ReferenceLineSpec[];
+  height?: number;
+  onSelectRunId?: (runId: string) => void;
+  ariaLabel?: string;
+}
+
+const SCIENTIFIC_PALETTE = [
+  '#4e8ff7',
+  '#2db894',
+  '#df9b36',
+  '#dc6b6b',
+  '#9c7ce8',
+  '#30b0d8',
+  '#8fb339',
+  '#d472a6',
+];
+
+interface PlottedPoint {
+  seriesIdx: number;
+  pointIdx: number;
+  rawX: number | string;
+  rawY: number;
+  yErr: number | null;
+  px: number;
+  py: number;
+  runId: string | null;
+  health: string | null;
+  seriesLabel: string;
+  color: string;
+}
+
+function niceTicks(minVal: number, maxVal: number, count = 5, isLog = false): number[] {
+  if (!Number.isFinite(minVal) || !Number.isFinite(maxVal)) return [];
+  if (isLog) {
+    if (minVal <= 0 || maxVal <= 0) return [];
+    const loExp = Math.floor(Math.log10(minVal));
+    const hiExp = Math.ceil(Math.log10(maxVal));
+    const ticks: number[] = [];
+    const step = Math.max(1, Math.ceil((hiExp - loExp) / 6));
+    for (let e = loExp; e <= hiExp; e += step) {
+      const v = Math.pow(10, e);
+      if (v >= minVal * 0.999 && v <= maxVal * 1.001) {
+        ticks.push(v);
+      }
+    }
+    if (ticks.length < 2) {
+      return [minVal, maxVal];
+    }
+    return ticks;
+  }
+
+  if (Math.abs(maxVal - minVal) < 1e-12) {
+    return [minVal];
+  }
+  const rawStep = (maxVal - minVal) / Math.max(1, count - 1);
+  const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
+  const norm = rawStep / mag;
+  const niceNorm = norm <= 1.5 ? 1 : norm <= 3 ? 2 : norm <= 7 ? 5 : 10;
+  const step = niceNorm * mag;
+  const start = Math.ceil(minVal / step - 1e-9) * step;
+  const ticks: number[] = [];
+  for (let v = start; v <= maxVal + step * 1e-6 && ticks.length < 10; v += step) {
+    ticks.push(Math.abs(v) < 1e-12 ? 0 : v);
+  }
+  return ticks.length >= 2 ? ticks : [minVal, maxVal];
+}
+
+export function InteractiveChart({
+  series,
+  xLabel,
+  yLabel,
+  xScale = 'linear',
+  yScale = 'linear',
+  referenceLines = [],
+  height = 310,
+  onSelectRunId,
+  ariaLabel,
+}: InteractiveChartProps) {
+  const [hovered, setHovered] = useState<PlottedPoint | null>(null);
+
+  const width = 720;
+  const pad = { top: 20, right: 24, bottom: 42, left: 68 };
+  const plotW = width - pad.left - pad.right;
+  const plotH = height - pad.top - pad.bottom;
+
+  const layout = useMemo(() => {
+    const allXRaw: Array<number | string> = [];
+    for (const s of series) {
+      for (const xv of s.x) {
+        if (xv !== null && xv !== undefined) allXRaw.push(xv);
+      }
+    }
+    const isNumericX =
+      allXRaw.length > 0 &&
+      allXRaw.every((v) => typeof v === 'number' && Number.isFinite(v));
+
+    const categories: string[] = [];
+    if (!isNumericX) {
+      for (const xv of allXRaw) {
+        const key = String(xv);
+        if (!categories.includes(key)) categories.push(key);
+      }
+    }
+
+    const effXScale: AxisScale = isNumericX ? xScale : 'linear';
+    let skippedLogCount = 0;
+
+    const validNumsX: number[] = [];
+    const validNumsY: number[] = [];
+
+    for (const s of series) {
+      const len = Math.min(s.x.length, s.y.length);
+      for (let i = 0; i < len; i++) {
+        const xv = s.x[i];
+        const yv = s.y[i];
+        if (yv === null || yv === undefined || typeof yv !== 'number' || !Number.isFinite(yv)) {
+          continue;
+        }
+        if (yScale === 'log' && yv <= 0) {
+          skippedLogCount += 1;
+          continue;
+        }
+        if (isNumericX) {
+          const xn = xv as number;
+          if (effXScale === 'log' && xn <= 0) {
+            skippedLogCount += 1;
+            continue;
+          }
+          validNumsX.push(xn);
+        }
+        validNumsY.push(yv);
+        const err = s.y_err?.[i];
+        if (typeof err === 'number' && Number.isFinite(err) && err > 0) {
+          if (yScale !== 'log' || yv - err > 0) {
+            validNumsY.push(yv - err);
+          }
+          validNumsY.push(yv + err);
+        }
+      }
+    }
+
+    for (const ref of referenceLines) {
+      if (!Number.isFinite(ref.value)) continue;
+      if (ref.axis === 'y' && (yScale !== 'log' || ref.value > 0)) {
+        validNumsY.push(ref.value);
+      } else if (ref.axis === 'x' && isNumericX && (effXScale !== 'log' || ref.value > 0)) {
+        validNumsX.push(ref.value);
+      }
+    }
+
+    let xMin = 0;
+    let xMax = 1;
+    if (isNumericX && validNumsX.length > 0) {
+      xMin = Math.min(...validNumsX);
+      xMax = Math.max(...validNumsX);
+      if (effXScale === 'log') {
+        if (xMin === xMax) {
+          xMin = xMin / 2;
+          xMax = xMax * 2;
+        } else {
+          const logSpan = Math.log10(xMax) - Math.log10(xMin);
+          xMin = Math.pow(10, Math.log10(xMin) - logSpan * 0.04);
+          xMax = Math.pow(10, Math.log10(xMax) + logSpan * 0.04);
+        }
+      } else if (Math.abs(xMax - xMin) < 1e-12) {
+        const delta = Math.abs(xMin) > 1e-9 ? Math.abs(xMin) * 0.1 : 1;
+        xMin -= delta;
+        xMax += delta;
+      } else {
+        const span = xMax - xMin;
+        xMin -= span * 0.04;
+        xMax += span * 0.04;
+      }
+    }
+
+    let yMin = 0;
+    let yMax = 1;
+    if (validNumsY.length > 0) {
+      yMin = Math.min(...validNumsY);
+      yMax = Math.max(...validNumsY);
+      if (yScale === 'log') {
+        if (yMin === yMax) {
+          yMin = yMin / 2;
+          yMax = yMax * 2;
+        } else {
+          const logSpan = Math.log10(yMax) - Math.log10(yMin);
+          yMin = Math.pow(10, Math.log10(yMin) - logSpan * 0.08);
+          yMax = Math.pow(10, Math.log10(yMax) + logSpan * 0.08);
+        }
+      } else if (Math.abs(yMax - yMin) < 1e-12) {
+        const delta = Math.abs(yMin) > 1e-9 ? Math.abs(yMin) * 0.1 : 1;
+        yMin -= delta;
+        yMax += delta;
+      } else {
+        const span = yMax - yMin;
+        yMin -= span * 0.08;
+        yMax += span * 0.08;
+      }
+    }
+
+    const mapX = (xv: number | string, seriesIdx = 0): number | null => {
+      if (!isNumericX) {
+        const idx = categories.indexOf(String(xv));
+        if (idx < 0) return null;
+        const step = plotW / Math.max(1, categories.length);
+        const jitter =
+          series.length > 1
+            ? ((seriesIdx - (series.length - 1) / 2) / Math.max(1, series.length)) *
+              Math.min(28, step * 0.42)
+            : 0;
+        return pad.left + (idx + 0.5) * step + jitter;
+      }
+      const xn = Number(xv);
+      if (!Number.isFinite(xn)) return null;
+      if (effXScale === 'log') {
+        if (xn <= 0 || xMin <= 0 || xMax <= 0) return null;
+        const t = (Math.log10(xn) - Math.log10(xMin)) / (Math.log10(xMax) - Math.log10(xMin));
+        return pad.left + t * plotW;
+      }
+      const t = (xn - xMin) / (xMax - xMin);
+      return pad.left + t * plotW;
+    };
+
+    const mapY = (yv: number): number | null => {
+      if (!Number.isFinite(yv)) return null;
+      if (yScale === 'log') {
+        if (yv <= 0 || yMin <= 0 || yMax <= 0) return null;
+        const t = (Math.log10(yv) - Math.log10(yMin)) / (Math.log10(yMax) - Math.log10(yMin));
+        return pad.top + (1 - t) * plotH;
+      }
+      const t = (yv - yMin) / (yMax - yMin);
+      return pad.top + (1 - t) * plotH;
+    };
+
+    const points: PlottedPoint[] = [];
+    const seriesPaths: Array<{
+      seriesIdx: number;
+      color: string;
+      mode: 'line' | 'scatter' | 'both';
+      label: string;
+      pathD: string;
+      pts: PlottedPoint[];
+    }> = [];
+
+    series.forEach((s, si) => {
+      const color = s.color || SCIENTIFIC_PALETTE[si % SCIENTIFIC_PALETTE.length];
+      const mode = s.mode ?? (isNumericX ? 'both' : 'scatter');
+      const pts: PlottedPoint[] = [];
+      const len = Math.min(s.x.length, s.y.length);
+
+      for (let i = 0; i < len; i++) {
+        const rawX = s.x[i];
+        const rawY = s.y[i];
+        if (rawY === null || rawY === undefined || typeof rawY !== 'number' || !Number.isFinite(rawY)) {
+          continue;
+        }
+        const px = mapX(rawX, si);
+        const py = mapY(rawY);
+        if (px === null || py === null) continue;
+        const err = s.y_err?.[i];
+        const pt: PlottedPoint = {
+          seriesIdx: si,
+          pointIdx: i,
+          rawX,
+          rawY,
+          yErr: typeof err === 'number' && Number.isFinite(err) && err > 0 ? err : null,
+          px,
+          py,
+          runId: s.runIds?.[i] ?? null,
+          health: s.healths?.[i] ?? null,
+          seriesLabel: s.label,
+          color,
+        };
+        pts.push(pt);
+        points.push(pt);
+      }
+
+      if (isNumericX) {
+        pts.sort((a, b) => Number(a.rawX) - Number(b.rawX));
+      }
+
+      let pathD = '';
+      if (isNumericX && (mode === 'line' || mode === 'both') && pts.length >= 2) {
+        pathD = pts
+          .map((p, idx) => `${idx === 0 ? 'M' : 'L'}${p.px.toFixed(1)},${p.py.toFixed(1)}`)
+          .join(' ');
+      }
+
+      seriesPaths.push({
+        seriesIdx: si,
+        color,
+        mode,
+        label: s.label,
+        pathD,
+        pts,
+      });
+    });
+
+    const xTicksNum = isNumericX ? niceTicks(xMin, xMax, 6, effXScale === 'log') : [];
+    const yTicksNum = validNumsY.length > 0 ? niceTicks(yMin, yMax, 5, yScale === 'log') : [];
+    const xDec = inferUniformDecimals(xTicksNum, 3);
+    const yDec = inferUniformDecimals(yTicksNum, 3);
+
+    return {
+      isNumericX,
+      effXScale,
+      categories,
+      points,
+      seriesPaths,
+      xTicksNum,
+      yTicksNum,
+      xDec,
+      yDec,
+      mapX,
+      mapY,
+      skippedLogCount,
+      hasData: points.length > 0,
+    };
+  }, [series, xScale, yScale, referenceLines, plotW, plotH, pad.left, pad.top]);
+
+  const showLegend = series.length > 1 || (series.length === 1 && series[0].label.trim().length > 0);
+
+  return (
+    <div
+      className="wb-chart-shell"
+      role="figure"
+      aria-label={
+        ariaLabel ||
+        `${stripLatexToAccessibleText(yLabel) || 'Observable'} versus ${stripLatexToAccessibleText(xLabel) || 'parameter'}`
+      }
+    >
+      {showLegend && (
+        <div className="wb-chart-legend">
+          {layout.seriesPaths.map((sp) => (
+            <span key={`${sp.seriesIdx}:${sp.label}`} className="wb-chart-legend-item">
+              <span
+                className="wb-chart-swatch"
+                style={{ backgroundColor: sp.color }}
+                aria-hidden="true"
+              />
+              <MathText text={sp.label} inlineOnly />
+            </span>
+          ))}
+          {layout.skippedLogCount > 0 && (
+            <span className="wb-chart-log-note wb-muted wb-num">
+              {layout.skippedLogCount} non-positive {layout.skippedLogCount === 1 ? 'value' : 'values'} omitted on log scale
+            </span>
+          )}
+        </div>
+      )}
+
+      {!layout.hasData ? (
+        <div className="wb-empty wb-empty-compact">
+          <p className="wb-empty-title">No plottable points for this selection</p>
+          <p className="wb-empty-sub">
+            {layout.skippedLogCount > 0
+              ? 'All points have non-positive coordinates and cannot be drawn on a logarithmic axis. Switch to linear scale.'
+              : 'Choose a numeric observable or relax slice filters.'}
+          </p>
+        </div>
+      ) : (
+        <div className="wb-chart-stage">
+          {yLabel && (
+            <div className="wb-chart-ylabel">
+              <MathText text={yLabel} inlineOnly />
+            </div>
+          )}
+
+          <div className="wb-chart-svg-wrap">
+            <svg
+              className="wb-chart-svg"
+              viewBox={`0 0 ${width} ${height}`}
+              preserveAspectRatio="xMidYMid meet"
+              onMouseLeave={() => setHovered(null)}
+            >
+              {layout.yTicksNum.map((tv, idx) => {
+                const py = layout.mapY(tv);
+                if (py === null) return null;
+                return (
+                  <g key={`yt:${idx}`}>
+                    <line
+                      x1={pad.left}
+                      x2={width - pad.right}
+                      y1={py}
+                      y2={py}
+                      className="wb-chart-gridline"
+                    />
+                    <text
+                      x={pad.left - 8}
+                      y={py + 4}
+                      textAnchor="end"
+                      className="wb-chart-tick wb-num"
+                    >
+                      {formatFixedNumber(tv, layout.yDec)}
+                    </text>
+                  </g>
+                );
+              })}
+
+              {layout.isNumericX
+                ? layout.xTicksNum.map((tv, idx) => {
+                    const px = layout.mapX(tv);
+                    if (px === null) return null;
+                    return (
+                      <g key={`xt:${idx}`}>
+                        <line
+                          x1={px}
+                          x2={px}
+                          y1={pad.top}
+                          y2={height - pad.bottom}
+                          className="wb-chart-gridline wb-chart-gridline-v"
+                        />
+                        <text
+                          x={px}
+                          y={height - pad.bottom + 18}
+                          textAnchor="middle"
+                          className="wb-chart-tick wb-num"
+                        >
+                          {formatFixedNumber(tv, layout.xDec)}
+                        </text>
+                      </g>
+                    );
+                  })
+                : layout.categories.map((cat, idx) => {
+                    const px = layout.mapX(cat, 0);
+                    if (px === null) return null;
+                    const shortCat = cat.length > 16 ? `${cat.slice(0, 15)}…` : cat;
+                    return (
+                      <g key={`xc:${idx}`}>
+                        <line
+                          x1={px}
+                          x2={px}
+                          y1={pad.top}
+                          y2={height - pad.bottom}
+                          className="wb-chart-gridline wb-chart-gridline-v"
+                        />
+                        <text
+                          x={px}
+                          y={height - pad.bottom + 18}
+                          textAnchor="middle"
+                          className="wb-chart-tick"
+                        >
+                          {shortCat}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+              <line
+                x1={pad.left}
+                x2={width - pad.right}
+                y1={height - pad.bottom}
+                y2={height - pad.bottom}
+                className="wb-chart-axis"
+              />
+              <line
+                x1={pad.left}
+                x2={pad.left}
+                y1={pad.top}
+                y2={height - pad.bottom}
+                className="wb-chart-axis"
+              />
+
+              {referenceLines.map((ref, ri) => {
+                const dash = ref.style === 'solid' ? undefined : '5 4';
+                if (ref.axis === 'y') {
+                  const py = layout.mapY(ref.value);
+                  if (py === null || py < pad.top - 2 || py > height - pad.bottom + 2) return null;
+                  return (
+                    <g key={`ref:${ri}`}>
+                      <line
+                        x1={pad.left}
+                        x2={width - pad.right}
+                        y1={py}
+                        y2={py}
+                        stroke="var(--ep-stale)"
+                        strokeWidth={1.3}
+                        strokeDasharray={dash}
+                      />
+                      {ref.label && (
+                        <text
+                          x={width - pad.right - 4}
+                          y={py - 5}
+                          textAnchor="end"
+                          className="wb-chart-reflabel"
+                        >
+                          {stripLatexToAccessibleText(ref.label)}
+                        </text>
+                      )}
+                    </g>
+                  );
+                }
+                if (!layout.isNumericX) return null;
+                const px = layout.mapX(ref.value);
+                if (px === null || px < pad.left - 2 || px > width - pad.right + 2) return null;
+                return (
+                  <g key={`ref:${ri}`}>
+                    <line
+                      x1={px}
+                      x2={px}
+                      y1={pad.top}
+                      y2={height - pad.bottom}
+                      stroke="var(--ep-stale)"
+                      strokeWidth={1.3}
+                      strokeDasharray={dash}
+                    />
+                    {ref.label && (
+                      <text
+                        x={px + 4}
+                        y={pad.top + 12}
+                        textAnchor="start"
+                        className="wb-chart-reflabel"
+                      >
+                        {stripLatexToAccessibleText(ref.label)}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+
+              {layout.seriesPaths.map((sp) =>
+                sp.pathD ? (
+                  <path
+                    key={`line:${sp.seriesIdx}`}
+                    d={sp.pathD}
+                    fill="none"
+                    stroke={sp.color}
+                    strokeWidth={2}
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                  />
+                ) : null,
+              )}
+
+              {layout.seriesPaths.map((sp) => {
+                const showDots = sp.mode !== 'line' || sp.pts.length <= 24;
+                return (
+                  <g key={`pts:${sp.seriesIdx}`}>
+                    {sp.pts.map((pt) => {
+                      const isHovered =
+                        hovered &&
+                        hovered.seriesIdx === pt.seriesIdx &&
+                        hovered.pointIdx === pt.pointIdx;
+                      const errHi = pt.yErr !== null ? layout.mapY(pt.rawY + pt.yErr) : null;
+                      const errLo = pt.yErr !== null ? layout.mapY(pt.rawY - pt.yErr) : null;
+                      const healthStroke =
+                        pt.health === 'fail'
+                          ? 'var(--ep-refuted)'
+                          : pt.health === 'warn'
+                            ? 'var(--ep-stale)'
+                            : 'var(--bg-1)';
+                      const clickable = Boolean(pt.runId && onSelectRunId);
+
+                      return (
+                        <g key={`p:${pt.seriesIdx}:${pt.pointIdx}`}>
+                          {errHi !== null && errLo !== null && (
+                            <g stroke={sp.color} strokeWidth={1.25} opacity={0.75}>
+                              <line x1={pt.px} x2={pt.px} y1={errHi} y2={errLo} />
+                              <line x1={pt.px - 3.5} x2={pt.px + 3.5} y1={errHi} y2={errHi} />
+                              <line x1={pt.px - 3.5} x2={pt.px + 3.5} y1={errLo} y2={errLo} />
+                            </g>
+                          )}
+                          {showDots && (
+                            <circle
+                              cx={pt.px}
+                              cy={pt.py}
+                              r={isHovered ? 5.5 : 3.8}
+                              fill={sp.color}
+                              stroke={healthStroke}
+                              strokeWidth={pt.health === 'fail' || pt.health === 'warn' ? 2 : 1.2}
+                              className={clickable ? 'wb-chart-pt-clickable' : undefined}
+                              onMouseEnter={() => setHovered(pt)}
+                              onClick={() => {
+                                if (pt.runId && onSelectRunId) onSelectRunId(pt.runId);
+                              }}
+                            />
+                          )}
+                          {!showDots && (
+                            <circle
+                              cx={pt.px}
+                              cy={pt.py}
+                              r={isHovered ? 4.5 : 6}
+                              fill={isHovered ? sp.color : 'transparent'}
+                              className={clickable ? 'wb-chart-pt-clickable' : undefined}
+                              onMouseEnter={() => setHovered(pt)}
+                              onClick={() => {
+                                if (pt.runId && onSelectRunId) onSelectRunId(pt.runId);
+                              }}
+                            />
+                          )}
+                        </g>
+                      );
+                    })}
+                  </g>
+                );
+              })}
+            </svg>
+
+            {hovered && (
+              <div
+                className="wb-chart-tooltip wb-num"
+                style={{
+                  left: `${Math.min(72, Math.max(8, (hovered.px / width) * 100))}%`,
+                  top: `${Math.max(4, (hovered.py / height) * 100 - 16)}%`,
+                }}
+              >
+                <div className="wb-chart-tooltip-head">
+                  <span
+                    className="wb-chart-swatch"
+                    style={{ backgroundColor: hovered.color }}
+                    aria-hidden="true"
+                  />
+                  <MathText text={hovered.seriesLabel || yLabel || 'Value'} inlineOnly />
+                  {hovered.health && (
+                    <span
+                      className={`wb-dot wb-dot-health-${hovered.health}`}
+                      aria-hidden="true"
+                    />
+                  )}
+                </div>
+                <div className="wb-chart-tooltip-row">
+                  <span className="wb-muted">
+                    {xLabel ? <MathText text={xLabel} inlineOnly /> : 'x'}:
+                  </span>
+                  <strong>{formatNumber(hovered.rawX)}</strong>
+                </div>
+                <div className="wb-chart-tooltip-row">
+                  <span className="wb-muted">
+                    {yLabel ? <MathText text={yLabel} inlineOnly /> : 'y'}:
+                  </span>
+                  <strong>
+                    {formatNumber(hovered.rawY)}
+                    {hovered.yErr !== null ? ` ± ${formatNumber(hovered.yErr)}` : ''}
+                  </strong>
+                </div>
+                {hovered.runId && onSelectRunId && (
+                  <div className="wb-chart-tooltip-hint">Click point to inspect run</div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {xLabel && (
+            <div className="wb-chart-xlabel">
+              <MathText text={xLabel} inlineOnly />
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

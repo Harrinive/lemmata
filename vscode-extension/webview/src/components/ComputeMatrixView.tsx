@@ -11,20 +11,39 @@ import {
   formatNumber,
   formatRunCount,
   formatStudyHeadline,
-  heatmapCellStyle,
   humanizePhysicsKey,
+  humanizeRegimeValue,
   inferUniformDecimals,
   isZeroElapsed,
   rankObservableKeys,
 } from '../physicsFormat';
 import type {
+  AxisScale,
   ClusterStatusData,
-  HeatmapSpec,
+  DataFileRef,
   StudyDetail,
+  StudyRunRow,
   StudySummary,
+  StudyViewSpec,
   WorkbenchTransport,
 } from '../types';
 import { MathText, stripLatexToAccessibleText } from './MathText';
+import { ComparisonPane } from './compute/ComparisonPane';
+import { CustomViewsPane } from './compute/CustomViewsPane';
+import { DatasetBrowserPane } from './compute/DatasetBrowserPane';
+import {
+  axisValueKey,
+  deriveStudyAxes,
+  getRunAxisValue,
+  getRunObservableValue,
+  HeatmapExplorer,
+} from './compute/HeatmapExplorer';
+import { type ChartSeries, InteractiveChart } from './compute/InteractiveChart';
+import {
+  cleanRunDisplayName,
+  healthLabel,
+  RunInspectorDrawer,
+} from './compute/RunInspectorDrawer';
 
 interface ComputeMatrixViewProps {
   studies: StudySummary[];
@@ -43,7 +62,7 @@ interface ComputeMatrixViewProps {
   onToggleArchive: (studyId: string) => Promise<void>;
 }
 
-type StudySubTab = 'overview' | 'heatmap' | 'stepper' | 'diff';
+type StudySubTab = 'overview' | 'explore' | 'heatmap' | 'stepper' | 'diff' | 'data' | 'custom';
 
 const ACTIVE_JOB_STATES = new Set([
   'running',
@@ -55,64 +74,6 @@ const ACTIVE_JOB_STATES = new Set([
   'out_of_memory',
 ]);
 
-function healthLabel(health: string): string {
-  const h = (health || 'unverified').toLowerCase();
-  if (h === 'pass') return 'Converged';
-  if (h === 'warn') return 'Warning';
-  if (h === 'fail') return 'Failed';
-  return 'Unverified';
-}
-
-function cleanRowLabel(name: string, idx: number): string {
-  const trimmed = (name ?? '').trim();
-  if (!trimmed || /^[0-9a-f-]{16,}$/i.test(trimmed)) {
-    return `Run ${idx + 1}`;
-  }
-  return `Run ${idx + 1}`;
-}
-
-const HEALTH_SEVERITY: Record<string, number> = {
-  pass: 0,
-  unverified: 1,
-  warn: 2,
-  fail: 3,
-};
-
-function resolveHeatmapHealthGrid(
-  heatmap: HeatmapSpec | null,
-  studyDetail: StudyDetail | null,
-): (string | null)[][] {
-  if (!heatmap) return [];
-  if (Array.isArray(heatmap.health_grid) && heatmap.health_grid.length === heatmap.y_values.length) {
-    return heatmap.health_grid;
-  }
-  const grid: (string | null)[][] = heatmap.y_values.map(() =>
-    heatmap.x_values.map(() => null),
-  );
-  if (!studyDetail?.runs?.length) return grid;
-
-  const lookupAxisVal = (row: StudyDetail['runs'][number], axisKey: string): number | null => {
-    const clean = axisKey.startsWith('num.') ? axisKey.slice(4) : axisKey;
-    const raw = row.params[clean] ?? row.numerical[clean];
-    return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
-  };
-
-  for (const row of studyDetail.runs) {
-    const xv = lookupAxisVal(row, heatmap.x_label);
-    const yv = lookupAxisVal(row, heatmap.y_label);
-    if (xv === null || yv === null) continue;
-    const xi = heatmap.x_values.findIndex((v) => Math.abs(v - xv) < 1e-9);
-    const yi = heatmap.y_values.findIndex((v) => Math.abs(v - yv) < 1e-9);
-    if (xi < 0 || yi < 0) continue;
-    const prev = grid[yi][xi];
-    const nextH = row.health || 'unverified';
-    if (!prev || (HEALTH_SEVERITY[nextH] ?? 0) > (HEALTH_SEVERITY[prev] ?? 0)) {
-      grid[yi][xi] = nextH;
-    }
-  }
-  return grid;
-}
-
 export function ComputeMatrixView({
   studies,
   studyCounts,
@@ -123,34 +84,76 @@ export function ComputeMatrixView({
   studyDetail,
   clusterStatus,
   transport,
+  onRefreshAll,
   onResetBreaker,
   onTogglePin,
   onToggleArchive,
 }: ComputeMatrixViewProps) {
   const [subTab, setSubTab] = useState<StudySubTab>('overview');
-  const [heatmapIdx, setHeatmapIdx] = useState(0);
   const [stepperAxisIdx, setStepperAxisIdx] = useState(0);
   const [stepIdx, setStepIdx] = useState(0);
+  const [stepperPins, setStepperPins] = useState<Record<string, string>>({});
   const [mutatingStudy, setMutatingStudy] = useState(false);
 
-  useEffect(() => {
-    setHeatmapIdx(0);
-    setStepperAxisIdx(0);
-    setStepIdx(0);
-  }, [studyDetail?.study_id]);
+  const [compareFigPaths, setCompareFigPaths] = useState<string[]>([]);
+  const [lightboxFig, setLightboxFig] = useState<{ path: string; name: string; src: string } | null>(
+    null,
+  );
 
-  const rankedHeatmaps = useMemo(() => {
-    const hms = studyDetail?.heatmaps ?? [];
-    if (hms.length <= 1) return hms;
-    const order = rankObservableKeys(
-      hms.map((h) => h.metric),
-      studyDetail?.headline_observable,
-    );
-    const rankMap = new Map(order.map((k, i) => [k, i]));
-    return [...hms].sort((a, b) => (rankMap.get(a.metric) ?? 99) - (rankMap.get(b.metric) ?? 99));
+  const [exploreXKey, setExploreXKey] = useState<string>('');
+  const [exploreYKeys, setExploreYKeys] = useState<string[]>([]);
+  const [exploreColorBy, setExploreColorBy] = useState<string>('');
+  const [explorePins, setExplorePins] = useState<Record<string, string>>({});
+  const [exploreXScale, setExploreXScale] = useState<AxisScale>('linear');
+  const [exploreYScale, setExploreYScale] = useState<AxisScale>('linear');
+  const [exploreSaveNotice, setExploreSaveNotice] = useState<string | null>(null);
+
+  const [browseDataPath, setBrowseDataPath] = useState<string | null>(null);
+  const [inspectedRunId, setInspectedRunId] = useState<string | null>(null);
+
+  const studyAxes = useMemo(() => deriveStudyAxes(studyDetail), [studyDetail]);
+
+  const rankedObservables = useMemo(() => {
+    if (!studyDetail) return [];
+    const keys = new Set<string>(studyDetail.changed_columns?.observables ?? []);
+    for (const r of studyDetail.runs ?? []) {
+      for (const [k, v] of Object.entries(r.all_observables ?? r.observables)) {
+        if (typeof v === 'number' && Number.isFinite(v)) keys.add(k);
+      }
+    }
+    return rankObservableKeys(Array.from(keys), studyDetail.headline_observable);
   }, [studyDetail]);
 
-  const activeHeatmap = rankedHeatmaps[heatmapIdx] ?? rankedHeatmaps[0] ?? null;
+  useEffect(() => {
+    setStepperAxisIdx(0);
+    setStepIdx(0);
+    setStepperPins({});
+    setCompareFigPaths([]);
+    setLightboxFig(null);
+    setInspectedRunId(null);
+    setBrowseDataPath(null);
+    setExploreSaveNotice(null);
+    setExplorePins({});
+    setExploreXScale('linear');
+    setExploreYScale('linear');
+    const defaultX = studyAxes.find((a) => a.is_numeric) ?? studyAxes[0];
+    const remainingAxes = studyAxes.filter((a) => a.key !== defaultX?.key);
+    const defaultSeries =
+      remainingAxes.find((a) => !a.is_numeric) ?? remainingAxes[0] ?? null;
+    setExploreXKey(defaultX?.key ?? '');
+    setExploreYKeys(rankedObservables[0] ? [rankedObservables[0]] : []);
+    setExploreColorBy(defaultSeries?.key ?? '');
+  }, [studyDetail?.study_id, studyAxes, rankedObservables]);
+
+  useEffect(() => {
+    if (!lightboxFig) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setLightboxFig(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightboxFig]);
+
   const stepperAxes = studyDetail?.stepper_axes ?? [];
   const activeAxis = stepperAxes[stepperAxisIdx] ?? stepperAxes[0] ?? null;
   const activeStep = activeAxis?.steps[stepIdx] ?? activeAxis?.steps[0] ?? null;
@@ -202,6 +205,25 @@ export function ComputeMatrixView({
     [studyDetail],
   );
 
+  const allDataFiles = useMemo<DataFileRef[]>(() => {
+    if (!studyDetail) return [];
+    if (Array.isArray(studyDetail.data_files) && studyDetail.data_files.length > 0) {
+      return studyDetail.data_files;
+    }
+    return h5Files.map((h5) => ({
+      path: h5.path,
+      name: h5.name || basenameOf(h5.path),
+      format: 'hdf5',
+      datasets: h5.datasets,
+      vscode_uri: h5.vscode_uri,
+    }));
+  }, [studyDetail, h5Files]);
+
+  const nonH5DataFiles = useMemo(
+    () => allDataFiles.filter((f) => f.format !== 'hdf5'),
+    [allDataFiles],
+  );
+
   const galleryItems = useMemo(() => {
     if (!studyDetail) return [];
     const raw = studyDetail.gallery ?? [];
@@ -229,6 +251,16 @@ export function ComputeMatrixView({
       );
   }, [studyDetail, transport]);
 
+  const compareGalleryPair = useMemo(
+    () =>
+      compareFigPaths
+        .map((p) => galleryItems.find((g) => g.path === p))
+        .filter(
+          (g): g is { path: string; name: string; runCount: number; src: string } => Boolean(g),
+        ),
+    [compareFigPaths, galleryItems],
+  );
+
   const constantEntries = useMemo(
     () => Object.entries(studyDetail?.constant_params ?? {}),
     [studyDetail],
@@ -239,65 +271,66 @@ export function ComputeMatrixView({
     [studyDetail],
   );
 
-  const rankedObsColumns = useMemo(
-    () =>
-      rankObservableKeys(
-        studyDetail?.changed_columns?.observables ?? [],
-        studyDetail?.headline_observable,
-      ),
-    [studyDetail],
-  );
+  const stepperExtraAxes = useMemo(() => {
+    if (!activeAxis) return [];
+    const cleanActive = activeAxis.axis.startsWith('num.')
+      ? activeAxis.axis.slice(4)
+      : activeAxis.axis;
+    return studyAxes.filter(
+      (a) => a.key !== activeAxis.axis && a.clean_key !== cleanActive,
+    );
+  }, [activeAxis, studyAxes]);
 
-  const heatmapPrecision = useMemo(() => {
-    if (!activeHeatmap) return { grid: 3, x: 2, y: 0 };
-    const flatGrid: (number | null)[] = [];
-    for (const row of activeHeatmap.grid) {
-      for (const cell of row) flatGrid.push(cell);
+  const effectiveStepperPins = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const ax of stepperExtraAxes) {
+      if (ax.key in stepperPins) {
+        out[ax.key] = stepperPins[ax.key];
+      } else {
+        out[ax.key] = ax.values.length > 0 ? axisValueKey(ax.values[0]) : '__all__';
+      }
     }
-    return {
-      grid: inferUniformDecimals(flatGrid, 4),
-      x: inferUniformDecimals(activeHeatmap.x_values, 4),
-      y: inferUniformDecimals(activeHeatmap.y_values, 4),
-    };
-  }, [activeHeatmap]);
+    return out;
+  }, [stepperExtraAxes, stepperPins]);
 
-  const heatmapHealthGrid = useMemo(
-    () => resolveHeatmapHealthGrid(activeHeatmap, studyDetail),
-    [activeHeatmap, studyDetail],
-  );
+  const activeStepRuns = useMemo<StudyRunRow[]>(() => {
+    if (!studyDetail || !activeAxis || !activeStep) return [];
+    const stepKey = axisValueKey(activeStep.value);
+    const matchingStep = studyDetail.runs.filter(
+      (r) => axisValueKey(getRunAxisValue(r, activeAxis.axis)) === stepKey,
+    );
+    if (stepperExtraAxes.length === 0) return matchingStep;
 
-  const heatmapHasWarn = useMemo(
-    () => heatmapHealthGrid.some((row) => row.some((h) => h === 'warn')),
-    [heatmapHealthGrid],
-  );
-  const heatmapHasFail = useMemo(
-    () => heatmapHealthGrid.some((row) => row.some((h) => h === 'fail')),
-    [heatmapHealthGrid],
-  );
+    const pinned = matchingStep.filter((r) =>
+      stepperExtraAxes.every((ax) => {
+        const pin = effectiveStepperPins[ax.key];
+        if (!pin || pin === '__all__') return true;
+        return axisValueKey(getRunAxisValue(r, ax.key)) === pin;
+      }),
+    );
+    return pinned;
+  }, [studyDetail, activeAxis, activeStep, stepperExtraAxes, effectiveStepperPins]);
 
-  const diffColumnDecimals = useMemo(() => {
-    const phys = new Map<string, number>();
-    const num = new Map<string, number>();
-    const obs = new Map<string, number>();
-    const runs = studyDetail?.runs ?? [];
-    for (const k of studyDetail?.changed_columns?.physical ?? []) {
-      phys.set(k, inferUniformDecimals(runs.map((r) => r.params[k]), 4));
+  const stepperDisplayObservables = useMemo(() => {
+    if (!activeStep) return {} as Record<string, number>;
+    if (activeStepRuns.length === 0) return activeStep.observables;
+    const obsKeys = rankObservableKeys(
+      Object.keys(activeStep.observables).length > 0
+        ? Object.keys(activeStep.observables)
+        : rankedObservables,
+      studyDetail?.headline_observable,
+    );
+    const out: Record<string, number> = {};
+    for (const ok of obsKeys) {
+      const nums = activeStepRuns
+        .map((r) => getRunObservableValue(r, ok))
+        .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+      if (nums.length > 0) {
+        out[ok] = nums.reduce((a, b) => a + b, 0) / nums.length;
+      }
     }
-    for (const k of studyDetail?.changed_columns?.numerical ?? []) {
-      num.set(k, inferUniformDecimals(runs.map((r) => r.numerical[k]), 4));
-    }
-    for (const k of rankedObsColumns) {
-      obs.set(k, inferUniformDecimals(runs.map((r) => r.observables[k]), 4));
-    }
-    return { phys, num, obs };
-  }, [studyDetail, rankedObsColumns]);
-
-  const showDiffPlotsCol = useMemo(() => {
-    const runs = studyDetail?.runs ?? [];
-    if (runs.length === 0) return false;
-    const distinct = new Set(runs.map((r) => r.figures?.length ?? 0));
-    return distinct.size > 1;
-  }, [studyDetail]);
+    return Object.keys(out).length > 0 ? out : activeStep.observables;
+  }, [activeStep, activeStepRuns, rankedObservables, studyDetail?.headline_observable]);
 
   const stepperAxisDecimals = useMemo(() => {
     if (!activeAxis) return 2;
@@ -310,26 +343,178 @@ export function ComputeMatrixView({
   const stepperObsDecimals = useMemo(() => {
     const map = new Map<string, number>();
     if (!activeAxis) return map;
-    const obsKeys = new Set<string>();
-    for (const st of activeAxis.steps) {
-      for (const k of Object.keys(st.observables)) obsKeys.add(k);
-    }
-    for (const ok of obsKeys) {
-      const fromDiff = diffColumnDecimals.obs.get(ok);
-      if (fromDiff !== undefined) {
-        map.set(ok, fromDiff);
-      } else {
-        map.set(
-          ok,
-          inferUniformDecimals(
-            activeAxis.steps.map((s) => s.observables[ok]),
-            4,
-          ),
-        );
-      }
+    for (const ok of Object.keys(stepperDisplayObservables)) {
+      map.set(
+        ok,
+        inferUniformDecimals(
+          activeAxis.steps.map((s) => s.observables[ok]),
+          4,
+        ),
+      );
     }
     return map;
-  }, [activeAxis, diffColumnDecimals]);
+  }, [activeAxis, stepperDisplayObservables]);
+
+  const exploreExtraAxes = useMemo(
+    () => studyAxes.filter((a) => a.key !== exploreXKey && a.key !== exploreColorBy),
+    [studyAxes, exploreXKey, exploreColorBy],
+  );
+
+  const effectiveExplorePins = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const ax of exploreExtraAxes) {
+      out[ax.key] =
+        ax.key in explorePins
+          ? explorePins[ax.key]
+          : ax.values.length > 0
+            ? axisValueKey(ax.values[0])
+            : '__all__';
+    }
+    return out;
+  }, [exploreExtraAxes, explorePins]);
+
+  const exploreSeries = useMemo<ChartSeries[]>(() => {
+    if (!studyDetail || !exploreXKey || exploreYKeys.length === 0) return [];
+    const filtered = studyDetail.runs.filter((r) =>
+      exploreExtraAxes.every((ax) => {
+        const pin = effectiveExplorePins[ax.key];
+        if (!pin || pin === '__all__') return true;
+        return axisValueKey(getRunAxisValue(r, ax.key)) === pin;
+      }),
+    );
+
+    const out: ChartSeries[] = [];
+    if (exploreColorBy) {
+      const groups = new Map<string, { display: string; runs: StudyRunRow[] }>();
+      for (const r of filtered) {
+        const gv = getRunAxisValue(r, exploreColorBy);
+        const gk = axisValueKey(gv);
+        const cur = groups.get(gk);
+        if (cur) cur.runs.push(r);
+        else {
+          groups.set(gk, {
+            display: `${humanizePhysicsKey(exploreColorBy, paramLabels)} = ${humanizeRegimeValue(gv)}`,
+            runs: [r],
+          });
+        }
+      }
+      for (const yk of exploreYKeys) {
+        for (const grp of groups.values()) {
+          const xs: Array<number | string> = [];
+          const ys: Array<number | null> = [];
+          const runIds: Array<string | null> = [];
+          const healths: Array<string | null> = [];
+          for (const r of grp.runs) {
+            const xv = getRunAxisValue(r, exploreXKey);
+            const yv = getRunObservableValue(r, yk);
+            if (xv === undefined || xv === null) continue;
+            xs.push(typeof xv === 'number' ? xv : String(xv));
+            ys.push(typeof yv === 'number' && Number.isFinite(yv) ? yv : null);
+            runIds.push(r.run_id);
+            healths.push(r.health);
+          }
+          const lbl =
+            exploreYKeys.length > 1
+              ? `${humanizePhysicsKey(yk, obsLabels)} · ${grp.display}`
+              : grp.display;
+          out.push({ label: lbl, x: xs, y: ys, mode: 'both', runIds, healths });
+        }
+      }
+    } else {
+      for (const yk of exploreYKeys) {
+        const xs: Array<number | string> = [];
+        const ys: Array<number | null> = [];
+        const runIds: Array<string | null> = [];
+        const healths: Array<string | null> = [];
+        for (const r of filtered) {
+          const xv = getRunAxisValue(r, exploreXKey);
+          const yv = getRunObservableValue(r, yk);
+          if (xv === undefined || xv === null) continue;
+          xs.push(typeof xv === 'number' ? xv : String(xv));
+          ys.push(typeof yv === 'number' && Number.isFinite(yv) ? yv : null);
+          runIds.push(r.run_id);
+          healths.push(r.health);
+        }
+        out.push({
+          label: humanizePhysicsKey(yk, obsLabels),
+          x: xs,
+          y: ys,
+          mode: 'both',
+          runIds,
+          healths,
+        });
+      }
+    }
+    return out;
+  }, [
+    studyDetail,
+    exploreXKey,
+    exploreYKeys,
+    exploreColorBy,
+    exploreExtraAxes,
+    effectiveExplorePins,
+    paramLabels,
+    obsLabels,
+  ]);
+
+  const inspectedRunEntry = useMemo(() => {
+    if (!studyDetail || !inspectedRunId) return null;
+    const idx = studyDetail.runs.findIndex((r) => r.run_id === inspectedRunId);
+    if (idx < 0) return null;
+    return { run: studyDetail.runs[idx], idx };
+  }, [studyDetail, inspectedRunId]);
+
+  const handleSaveExploreAsView = async () => {
+    if (!studyDetail || !exploreXKey || exploreYKeys.length === 0) return;
+    const sliceFixed: Record<string, unknown> = {};
+    for (const ax of exploreExtraAxes) {
+      const pinKey = effectiveExplorePins[ax.key];
+      if (!pinKey || pinKey === '__all__') continue;
+      const val = ax.values.find((v) => axisValueKey(v) === pinKey);
+      if (val !== undefined) sliceFixed[ax.key] = val;
+    }
+    const yLabel = humanizePhysicsKey(exploreYKeys[0], obsLabels);
+    const xLabel = humanizePhysicsKey(exploreXKey, paramLabels);
+    const view: StudyViewSpec = {
+      id: `explore-${Date.now().toString(36)}`,
+      title: `${stripLatexToAccessibleText(yLabel)} vs ${stripLatexToAccessibleText(xLabel)}`,
+      kind: 'curve',
+      study_match: studyDetail.study_id,
+      x: exploreXKey,
+      y: exploreYKeys,
+      color_by: exploreColorBy || null,
+      slice_fixed: sliceFixed,
+      x_scale: exploreXScale,
+      y_scale: exploreYScale,
+    };
+    try {
+      await transport.call('studies.save_view', { view });
+      setExploreSaveNotice('Saved to Custom Views');
+      await onRefreshAll();
+      window.setTimeout(() => setExploreSaveNotice(null), 2400);
+    } catch {
+      setExploreSaveNotice('Unable to save view');
+      window.setTimeout(() => setExploreSaveNotice(null), 2400);
+    }
+  };
+
+  const customCount =
+    (studyDetail?.custom_views?.length ?? 0) + (studyDetail?.inspectors?.length ?? 0);
+
+  const visibleSubTabs = useMemo(() => {
+    const tabs: Array<{ key: StudySubTab; label: string; count: number }> = [
+      { key: 'overview', label: 'Overview & Plots', count: galleryItems.length },
+      { key: 'explore', label: 'Explore', count: studyDetail?.runs.length ?? 0 },
+      { key: 'heatmap', label: '2D Heatmap', count: studyDetail?.heatmaps?.length ?? 0 },
+      { key: 'stepper', label: 'Slicer / Stepper', count: stepperAxes.length },
+      { key: 'diff', label: 'Compare & Diff', count: studyDetail?.runs.length ?? 0 },
+    ];
+    if (allDataFiles.length > 0) {
+      tabs.push({ key: 'data', label: 'Data', count: allDataFiles.length });
+    }
+    tabs.push({ key: 'custom', label: 'Custom Views', count: customCount });
+    return tabs;
+  }, [galleryItems.length, studyDetail, stepperAxes.length, allDataFiles.length, customCount]);
 
   return (
     <div className="wb-compute-shell">
@@ -442,7 +627,6 @@ export function ComputeMatrixView({
                     className={`wb-study-card ${isSelected ? 'is-selected' : ''}`}
                     data-study-id={s.study_id}
                     aria-pressed={isSelected}
-                    aria-label={stripLatexToAccessibleText(displayTitle)}
                     onClick={() => onSelectStudy(s.study_id)}
                   >
                     <div className="wb-study-card-top">
@@ -499,7 +683,7 @@ export function ComputeMatrixView({
             <div className="wb-empty">
               <p className="wb-empty-title">Select a study to explore</p>
               <p className="wb-empty-sub">
-                Inspect full-DPI plots, 2D regime heatmaps, 1D parameter steppers, and changed-only diffs.
+                Inspect full-DPI plots, interactive 1D/2D slices, controlled comparisons, raw datasets, and custom views.
               </p>
             </div>
           ) : (
@@ -566,7 +750,7 @@ export function ComputeMatrixView({
                 </div>
               </div>
 
-              {(constantEntries.length > 0 || h5Files.length > 0) && (
+              {(constantEntries.length > 0 || (subTab !== 'data' && allDataFiles.length > 0)) && (
                 <div className="wb-const-bar">
                   {constantEntries.length > 0 && (
                     <div className="wb-const-group" aria-label="Constant parameters">
@@ -583,8 +767,8 @@ export function ComputeMatrixView({
                     </div>
                   )}
 
-                  {h5Files.length > 0 && (
-                    <div className="wb-h5-group" aria-label="HDF5 data files">
+                  {subTab !== 'data' && allDataFiles.length > 0 && (
+                    <div className="wb-h5-group" aria-label="Attached data files">
                       {h5Files.map((h5) => (
                         <button
                           key={h5.path}
@@ -602,24 +786,42 @@ export function ComputeMatrixView({
                           )}
                         </button>
                       ))}
+                      {nonH5DataFiles.slice(0, 3).map((df) => (
+                        <button
+                          key={df.path}
+                          type="button"
+                          className="wb-btn wb-btn-subtle wb-btn-sm"
+                          onClick={() => {
+                            setBrowseDataPath(df.path);
+                            setSubTab('data');
+                          }}
+                        >
+                          <span className="wb-data-fmt-tag">{df.format.toUpperCase()}</span>
+                          <span>{df.name || basenameOf(df.path)}</span>
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        className="wb-link-btn"
+                        onClick={() => {
+                          setBrowseDataPath(allDataFiles[0]?.path ?? null);
+                          setSubTab('data');
+                        }}
+                      >
+                        Browse Data
+                      </button>
                     </div>
                   )}
                 </div>
               )}
 
               <div className="wb-subtabs" role="tablist" aria-label="Study visualizations">
-                {(
-                  [
-                    ['overview', 'Overview & Plots', galleryItems.length],
-                    ['heatmap', '2D Heatmap', rankedHeatmaps.length],
-                    ['stepper', '1D Stepper', stepperAxes.length],
-                    ['diff', 'Changed-Only Diff', studyDetail.runs.length],
-                  ] as const
-                ).map(([key, label, count]) => (
+                {visibleSubTabs.map(({ key, label, count }) => (
                   <button
                     key={key}
                     type="button"
                     role="tab"
+                    data-subview={key}
                     aria-selected={subTab === key}
                     className={`wb-subtab ${subTab === key ? 'is-active' : ''}`}
                     onClick={() => setSubTab(key)}
@@ -630,463 +832,627 @@ export function ComputeMatrixView({
                 ))}
               </div>
 
-              <div className="wb-subview-content">
-                {subTab === 'overview' && (
-                  <div className="wb-overview-pane">
-                    {varyingEntries.length > 0 && (
-                      <div className="wb-sweep-axes">
-                        {varyingEntries.map(([k, vals]) => {
-                          const nums = vals.filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
-                          const summary =
-                            nums.length >= 2
-                              ? `${nums.length} pts · ${formatNumber(nums[0])} – ${formatNumber(nums[nums.length - 1])}`
-                              : `${vals.length} values`;
-                          return (
-                            <div key={k} className="wb-axis-kpi">
-                              <span className="wb-axis-kpi-name">
-                                <MathText text={humanizePhysicsKey(k, paramLabels)} inlineOnly />
-                              </span>
-                              <span className="wb-axis-kpi-val wb-num">{summary}</span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {galleryItems.length === 0 ? (
-                      <div className="wb-empty wb-empty-compact">
-                        <p className="wb-empty-title">No plots attached to this study yet</p>
-                        <p className="wb-empty-sub">
-                          Switch to 2D Heatmap, 1D Stepper, or Changed-Only Diff to inspect numerical observables.
-                        </p>
-                      </div>
-                    ) : (
-                      <div className="wb-gallery-grid">
-                        {galleryItems.map((fig) => (
-                          <figure key={fig.path} className="wb-gallery-card">
-                            <div className="wb-gallery-img-wrap">
-                              <div className="wb-figure-mat">
-                                <img
-                                  src={fig.src}
-                                  alt={fig.name}
-                                  className="wb-gallery-img"
-                                  loading="eager"
-                                />
-                              </div>
-                            </div>
-                            <figcaption className="wb-gallery-cap">
-                              <div className="wb-gallery-cap-meta">
-                                <span className="wb-gallery-name wb-truncate">{fig.name}</span>
-                                <span className="wb-muted wb-num">
-                                  {formatRunCount(fig.runCount)}
-                                </span>
-                              </div>
-                              <button
-                                type="button"
-                                className="wb-link-btn"
-                                onClick={() => void transport.openFile(fig.path)}
-                              >
-                                Open split
-                              </button>
-                            </figcaption>
-                          </figure>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {subTab === 'heatmap' && (
-                  <div className="wb-heatmap-pane">
-                    {!activeHeatmap ? (
-                      <div className="wb-empty wb-empty-compact">
-                        <p className="wb-empty-title">2D Heatmap requires at least two swept parameters</p>
-                        <p className="wb-empty-sub">
-                          This study has {formatRunCount(studyDetail.run_count)}. Inspect Overview &amp; Plots or Changed-Only Diff instead.
-                        </p>
-                      </div>
-                    ) : (
-                      <>
-                        <div className="wb-pane-toolbar">
-                          <div className="wb-chip-row" role="group" aria-label="Heatmap observable">
-                            {rankedHeatmaps.map((hm, idx) => {
-                              const metricText =
-                                hm.metric_label || humanizePhysicsKey(hm.metric, obsLabels);
-                              return (
-                                <button
-                                  key={hm.metric}
-                                  type="button"
-                                  className={`wb-pill ${idx === heatmapIdx ? 'is-active' : ''}`}
-                                  aria-pressed={idx === heatmapIdx}
-                                  aria-label={stripLatexToAccessibleText(metricText) || hm.metric}
-                                  onClick={() => setHeatmapIdx(idx)}
-                                >
-                                  <MathText text={metricText} inlineOnly />
-                                </button>
-                              );
-                            })}
-                          </div>
-                          <div className="wb-heatmap-legend-group">
-                            {(heatmapHasWarn || heatmapHasFail) && (
-                              <span className="wb-hm-status-legend">
-                                {heatmapHasWarn && (
-                                  <span className="wb-hm-status-legend-item">
-                                    <span className="wb-hm-swatch-warn" aria-hidden="true" />
-                                    <span>Amber border: unconverged / warning</span>
-                                  </span>
-                                )}
-                                {heatmapHasFail && (
-                                  <span className="wb-hm-status-legend-item">
-                                    <span className="wb-hm-swatch-fail" aria-hidden="true" />
-                                    <span>Crimson border: failed</span>
-                                  </span>
-                                )}
-                              </span>
-                            )}
-                            <div className="wb-heatmap-legend wb-num">
-                              <span>{formatFixedNumber(activeHeatmap.z_min, heatmapPrecision.grid)}</span>
-                              <span className="wb-legend-bar" aria-hidden="true" />
-                              <span>{formatFixedNumber(activeHeatmap.z_max, heatmapPrecision.grid)}</span>
-                            </div>
-                          </div>
-                        </div>
-
-                        <div
-                          className="wb-heatmap-scroll"
-                          tabIndex={0}
-                          role="region"
-                          aria-label="2D parameter heatmap"
-                        >
-                          <table className="wb-heatmap-table">
-                            <thead>
-                              <tr>
-                                <th scope="col" className="wb-hm-corner">
-                                  <span className="wb-hm-corner-axes">
-                                    <MathText
-                                      text={
-                                        activeHeatmap.y_display_label ||
-                                        humanizePhysicsKey(activeHeatmap.y_label, paramLabels)
-                                      }
-                                      inlineOnly
-                                    />
-                                    <span className="wb-hm-sep" aria-hidden="true">/</span>
-                                    <MathText
-                                      text={
-                                        activeHeatmap.x_display_label ||
-                                        humanizePhysicsKey(activeHeatmap.x_label, paramLabels)
-                                      }
-                                      inlineOnly
-                                    />
-                                  </span>
-                                </th>
-                                {activeHeatmap.x_values.map((xv, xi) => (
-                                  <th key={xi} scope="col" className="wb-hm-colhead wb-num">
-                                    {formatFixedNumber(xv, heatmapPrecision.x)}
-                                  </th>
-                                ))}
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {activeHeatmap.y_values.map((yv, yi) => (
-                                <tr key={yi}>
-                                  <th scope="row" className="wb-hm-rowhead wb-num">
-                                    {formatFixedNumber(yv, heatmapPrecision.y)}
-                                  </th>
-                                  {activeHeatmap.x_values.map((xv, xi) => {
-                                    const val = activeHeatmap.grid[yi]?.[xi] ?? null;
-                                    const cellHealth = heatmapHealthGrid[yi]?.[xi] ?? null;
-                                    if (val === null || !Number.isFinite(val)) {
-                                      return (
-                                        <td key={xi} className="wb-hm-cell wb-hm-empty wb-num">
-                                          —
-                                        </td>
-                                      );
-                                    }
-                                    const span = activeHeatmap.z_max - activeHeatmap.z_min;
-                                    const t = span > 1e-12 ? (val - activeHeatmap.z_min) / span : 0.5;
-                                    const style = heatmapCellStyle(t);
-                                    const formattedVal = formatFixedNumber(val, heatmapPrecision.grid);
-                                    const healthClass =
-                                      cellHealth === 'fail'
-                                        ? 'wb-hm-cell-fail'
-                                        : cellHealth === 'warn'
-                                          ? 'wb-hm-cell-warn'
-                                          : '';
-                                    const healthNote =
-                                      cellHealth === 'fail'
-                                        ? ' (failed)'
-                                        : cellHealth === 'warn'
-                                          ? ' (warning — unconverged)'
-                                          : '';
-                                    return (
-                                      <td
-                                        key={xi}
-                                        className={`wb-hm-cell wb-num ${healthClass}`}
-                                        data-heatmap-cell="true"
-                                        data-cell-health={cellHealth || undefined}
-                                        style={{
-                                          backgroundColor: style.background,
-                                          color: style.color,
-                                        }}
-                                        title={`${formatFixedNumber(xv, heatmapPrecision.x)}, ${formatFixedNumber(yv, heatmapPrecision.y)} → ${formattedVal}${healthNote}`}
-                                      >
-                                        {formattedVal}
-                                      </td>
-                                    );
-                                  })}
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      </>
-                    )}
-                  </div>
-                )}
-
-                {subTab === 'stepper' && (
-                  <div className="wb-stepper-pane">
-                    {!activeAxis || !activeStep ? (
-                      <div className="wb-empty wb-empty-compact">
-                        <p className="wb-empty-title">No numeric sweep axis available</p>
-                        <p className="wb-empty-sub">
-                          1D Stepper activates when a study sweeps at least one numeric parameter across multiple values.
-                        </p>
-                      </div>
-                    ) : (
-                      <>
-                        <div className="wb-pane-toolbar">
-                          <div className="wb-chip-row" role="group" aria-label="Stepper axis">
-                            {stepperAxes.map((ax, idx) => {
-                              const axisText =
-                                ax.axis_label || humanizePhysicsKey(ax.axis, paramLabels);
-                              return (
-                                <button
-                                  key={ax.axis}
-                                  type="button"
-                                  className={`wb-pill ${idx === stepperAxisIdx ? 'is-active' : ''}`}
-                                  aria-pressed={idx === stepperAxisIdx}
-                                  aria-label={stripLatexToAccessibleText(axisText) || ax.axis}
-                                  onClick={() => {
-                                    setStepperAxisIdx(idx);
-                                    setStepIdx(0);
-                                  }}
-                                >
-                                  <MathText text={axisText} inlineOnly />
-                                </button>
-                              );
-                            })}
-                          </div>
-                          <span className="wb-muted wb-num">
-                            Step {Math.min(stepIdx + 1, activeAxis.steps.length)} / {activeAxis.steps.length}
-                          </span>
-                        </div>
-
-                        <div className="wb-stepper-control-card">
-                          <div className="wb-stepper-slider-row">
-                            <button
-                              type="button"
-                              className="wb-btn wb-btn-subtle"
-                              disabled={stepIdx <= 0}
-                              onClick={() => setStepIdx((i) => Math.max(0, i - 1))}
-                            >
-                              Prev
-                            </button>
-                            <div className="wb-stepper-slider-center">
-                              <div className="wb-stepper-readout">
-                                <span className="wb-stepper-axis-label">
-                                  <MathText
-                                    text={activeAxis.axis_label || humanizePhysicsKey(activeAxis.axis, paramLabels)}
-                                    inlineOnly
-                                  />
-                                  {' = '}
-                                  <strong className="wb-num">
-                                    {formatFixedNumber(activeStep.value, stepperAxisDecimals)}
-                                  </strong>
-                                </span>
-                                <span className="wb-muted wb-num">
-                                  {formatRunCount(activeStep.run_count)}
-                                </span>
-                              </div>
-                              <input
-                                type="range"
-                                className="wb-range"
-                                aria-label="Step parameter value"
-                                min={0}
-                                max={Math.max(0, activeAxis.steps.length - 1)}
-                                step={1}
-                                value={Math.min(stepIdx, Math.max(0, activeAxis.steps.length - 1))}
-                                onChange={(e) => setStepIdx(Number(e.target.value))}
-                              />
-                            </div>
-                            <button
-                              type="button"
-                              className="wb-btn wb-btn-subtle"
-                              disabled={stepIdx >= activeAxis.steps.length - 1}
-                              onClick={() =>
-                                setStepIdx((i) => Math.min(activeAxis.steps.length - 1, i + 1))
-                              }
-                            >
-                              Next
-                            </button>
-                          </div>
-
-                          {Object.keys(activeStep.observables).length > 0 && (
-                            <div className="wb-stepper-obs-row">
-                              {rankObservableKeys(
-                                Object.keys(activeStep.observables),
-                                studyDetail.headline_observable,
-                              ).map((ok) => (
-                                <div key={ok} className="wb-obs-chip">
-                                  <span className="wb-obs-chip-key">
-                                    <MathText text={humanizePhysicsKey(ok, obsLabels)} inlineOnly />
-                                  </span>
-                                  <span className="wb-obs-chip-val wb-num">
-                                    {formatFixedNumber(
-                                      activeStep.observables[ok],
-                                      stepperObsDecimals.get(ok) ?? 4,
-                                    )}
-                                  </span>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-
-                        {(() => {
-                          const stepImgSrc = transport.resolveImageUrl(
-                            activeStep.figure,
-                            activeStep.figure_full_url,
-                            activeStep.figure_data_uri,
-                          );
-                          if (!stepImgSrc) {
+              <div className="wb-study-content-shell">
+                <div className="wb-subview-content">
+                  {subTab === 'overview' && (
+                    <div className="wb-overview-pane">
+                      {varyingEntries.length > 0 && (
+                        <div className="wb-sweep-axes">
+                          {varyingEntries.map(([k, vals]) => {
+                            const nums = vals.filter(
+                              (v): v is number => typeof v === 'number' && Number.isFinite(v),
+                            );
+                            const summary =
+                              nums.length >= 2
+                                ? `${nums.length} pts · ${formatNumber(nums[0])} – ${formatNumber(nums[nums.length - 1])}`
+                                : `${vals.length} values`;
                             return (
-                              <div className="wb-empty wb-empty-compact">
-                                <p className="wb-empty-sub">No plot recorded at this parameter step.</p>
+                              <div key={k} className="wb-axis-kpi">
+                                <span className="wb-axis-kpi-name">
+                                  <MathText text={humanizePhysicsKey(k, paramLabels)} inlineOnly />
+                                </span>
+                                <span className="wb-axis-kpi-val wb-num">{summary}</span>
                               </div>
                             );
-                          }
-                          return (
-                            <figure className="wb-stepper-figure">
-                              <div className="wb-stepper-stage">
-                                <div className="wb-figure-mat">
-                                  <img
-                                    src={stepImgSrc}
-                                    alt={activeStep.figure ? basenameOf(activeStep.figure) : 'Step plot'}
-                                    className="wb-stepper-img"
-                                    loading="eager"
-                                  />
+                          })}
+                        </div>
+                      )}
+
+                      {compareGalleryPair.length === 2 && (
+                        <section className="wb-gallery-compare" aria-label="Side-by-side plot comparison">
+                          <div className="wb-pane-toolbar">
+                            <span className="wb-section-heading">Side-by-Side Comparison</span>
+                            <button
+                              type="button"
+                              className="wb-btn wb-btn-subtle wb-btn-sm"
+                              onClick={() => setCompareFigPaths([])}
+                            >
+                              Clear comparison
+                            </button>
+                          </div>
+                          <div className="wb-gallery-compare-grid">
+                            {compareGalleryPair.map((fig) => (
+                              <figure key={`cmp:${fig.path}`} className="wb-gallery-card">
+                                <div className="wb-gallery-img-wrap">
+                                  <div className="wb-figure-mat">
+                                    <img
+                                      src={fig.src}
+                                      alt={fig.name}
+                                      className="wb-gallery-img"
+                                      loading="eager"
+                                    />
+                                  </div>
                                 </div>
-                              </div>
-                              {activeStep.figure && (
                                 <figcaption className="wb-gallery-cap">
-                                  <span className="wb-truncate">{basenameOf(activeStep.figure)}</span>
+                                  <span className="wb-gallery-name wb-truncate">{fig.name}</span>
                                   <button
                                     type="button"
                                     className="wb-link-btn"
-                                    onClick={() => void transport.openFile(activeStep.figure!)}
+                                    onClick={() => void transport.openFile(fig.path)}
                                   >
                                     Open split
                                   </button>
                                 </figcaption>
-                              )}
-                            </figure>
-                          );
-                        })()}
-                      </>
-                    )}
-                  </div>
-                )}
+                              </figure>
+                            ))}
+                          </div>
+                        </section>
+                      )}
 
-                {subTab === 'diff' && (
-                  <div className="wb-diff-pane">
-                    <div
-                      className="wb-diff-scroll"
-                      tabIndex={0}
-                      role="region"
-                      aria-label="Changed-only run comparison"
-                    >
-                      <table className="wb-diff-table">
-                        <thead>
-                          <tr>
-                            <th scope="col">Run</th>
-                            <th scope="col">Health</th>
-                            {studyDetail.changed_columns.physical.map((k) => (
-                              <th key={`p:${k}`} scope="col" className="wb-th-num">
-                                <MathText text={humanizePhysicsKey(k, paramLabels)} inlineOnly />
-                              </th>
-                            ))}
-                            {studyDetail.changed_columns.numerical.map((k) => (
-                              <th key={`n:${k}`} scope="col" className="wb-th-num">
-                                <MathText text={humanizePhysicsKey(`num.${k}`, paramLabels)} inlineOnly />
-                              </th>
-                            ))}
-                            {rankedObsColumns.map((k) => (
-                              <th key={`o:${k}`} scope="col" className="wb-th-num wb-th-obs">
-                                <MathText text={humanizePhysicsKey(k, obsLabels)} inlineOnly />
-                              </th>
-                            ))}
-                            {showDiffPlotsCol && (
-                              <th scope="col" className="wb-th-num">Figures</th>
-                            )}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {studyDetail.runs.map((row, idx) => (
-                            <tr key={row.run_id}>
-                              <td className="wb-td-run wb-num">{cleanRowLabel(row.name, idx)}</td>
-                              <td>
-                                <span className="wb-td-health">
-                                  <span
-                                    className={`wb-dot wb-dot-health-${row.health}`}
-                                    aria-hidden="true"
-                                  />
-                                  <span>{healthLabel(row.health)}</span>
-                                </span>
-                              </td>
-                              {studyDetail.changed_columns.physical.map((k) => (
-                                <td key={`p:${k}`} className="wb-td-num wb-num">
-                                  {formatFixedNumber(
-                                    row.params[k],
-                                    diffColumnDecimals.phys.get(k) ?? 3,
-                                  )}
-                                </td>
-                              ))}
-                              {studyDetail.changed_columns.numerical.map((k) => (
-                                <td key={`n:${k}`} className="wb-td-num wb-num">
-                                  {formatFixedNumber(
-                                    row.numerical[k],
-                                    diffColumnDecimals.num.get(k) ?? 0,
-                                  )}
-                                </td>
-                              ))}
-                              {rankedObsColumns.map((k) => (
-                                <td key={`o:${k}`} className="wb-td-num wb-td-obs wb-num">
-                                  {formatFixedNumber(
-                                    row.observables[k],
-                                    diffColumnDecimals.obs.get(k) ?? 4,
-                                  )}
-                                </td>
-                              ))}
-                              {showDiffPlotsCol && (
-                                <td className="wb-td-num wb-num">
-                                  {row.figures && row.figures.length > 0
-                                    ? String(row.figures.length)
-                                    : '—'}
-                                </td>
-                              )}
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                      {galleryItems.length === 0 ? (
+                        <div className="wb-empty wb-empty-compact">
+                          <p className="wb-empty-title">No plots attached to this study yet</p>
+                          <p className="wb-empty-sub">
+                            Switch to Explore, 2D Heatmap, Slicer / Stepper, or Compare &amp; Diff to inspect numerical observables.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="wb-gallery-grid">
+                          {galleryItems.map((fig) => {
+                            const isCompared = compareFigPaths.includes(fig.path);
+                            return (
+                              <figure key={fig.path} className="wb-gallery-card">
+                                <div className="wb-gallery-img-wrap">
+                                  <button
+                                    type="button"
+                                    className="wb-figure-zoom-trigger"
+                                    aria-label={`Zoom ${fig.name}`}
+                                    onClick={() => setLightboxFig(fig)}
+                                  >
+                                    <div className="wb-figure-mat">
+                                      <img
+                                        src={fig.src}
+                                        alt={fig.name}
+                                        className="wb-gallery-img"
+                                        loading="eager"
+                                      />
+                                    </div>
+                                  </button>
+                                </div>
+                                <figcaption className="wb-gallery-cap">
+                                  <div className="wb-gallery-cap-meta">
+                                    <span className="wb-gallery-name wb-truncate">{fig.name}</span>
+                                    <span className="wb-muted wb-num">
+                                      {formatRunCount(fig.runCount)}
+                                    </span>
+                                  </div>
+                                  <div className="wb-gallery-cap-actions">
+                                    {galleryItems.length >= 2 && (
+                                      <button
+                                        type="button"
+                                        className={`wb-pill ${isCompared ? 'is-active' : ''}`}
+                                        aria-pressed={isCompared}
+                                        onClick={() =>
+                                          setCompareFigPaths((prev) => {
+                                            if (prev.includes(fig.path)) {
+                                              return prev.filter((p) => p !== fig.path);
+                                            }
+                                            return prev.length >= 2
+                                              ? [prev[1], fig.path]
+                                              : [...prev, fig.path];
+                                          })
+                                        }
+                                      >
+                                        {isCompared ? 'Comparing' : 'Compare'}
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      className="wb-link-btn"
+                                      onClick={() => void transport.openFile(fig.path)}
+                                    >
+                                      Open split
+                                    </button>
+                                  </div>
+                                </figcaption>
+                              </figure>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
-                  </div>
+                  )}
+
+                  {subTab === 'explore' && (
+                    <div className="wb-explore-pane">
+                      {studyAxes.length === 0 || rankedObservables.length === 0 ? (
+                        <div className="wb-empty wb-empty-compact">
+                          <p className="wb-empty-title">Explore requires at least one varying parameter and observable</p>
+                          <p className="wb-empty-sub">
+                            Inspect runs directly in Compare &amp; Diff or attach sweep parameters to plot curves.
+                          </p>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="wb-pane-toolbar">
+                            <div className="wb-axis-controls">
+                              <label className="wb-inline-select">
+                                <span className="wb-inline-select-lbl">X</span>
+                                <select
+                                  className="wb-select"
+                                  aria-label="Explore X axis"
+                                  value={exploreXKey}
+                                  onChange={(e) => {
+                                    const nextX = e.target.value;
+                                    setExploreXKey(nextX);
+                                    if (exploreColorBy === nextX) setExploreColorBy('');
+                                  }}
+                                >
+                                  {studyAxes.map((ax) => (
+                                    <option key={ax.key} value={ax.key}>
+                                      {stripLatexToAccessibleText(ax.label) || ax.clean_key}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+
+                              {studyAxes.length >= 2 && (
+                                <label className="wb-inline-select">
+                                  <span className="wb-inline-select-lbl">Series</span>
+                                  <select
+                                    className="wb-select"
+                                    aria-label="Group series by axis"
+                                    value={exploreColorBy}
+                                    onChange={(e) => setExploreColorBy(e.target.value)}
+                                  >
+                                    <option value="">None</option>
+                                    {studyAxes
+                                      .filter((ax) => ax.key !== exploreXKey)
+                                      .map((ax) => (
+                                        <option key={ax.key} value={ax.key}>
+                                          {stripLatexToAccessibleText(ax.label) || ax.clean_key}
+                                        </option>
+                                      ))}
+                                  </select>
+                                </label>
+                              )}
+
+                              <button
+                                type="button"
+                                className={`wb-pill ${exploreXScale === 'log' ? 'is-active' : ''}`}
+                                aria-pressed={exploreXScale === 'log'}
+                                onClick={() =>
+                                  setExploreXScale((s) => (s === 'linear' ? 'log' : 'linear'))
+                                }
+                              >
+                                Log X
+                              </button>
+                              <button
+                                type="button"
+                                className={`wb-pill ${exploreYScale === 'log' ? 'is-active' : ''}`}
+                                aria-pressed={exploreYScale === 'log'}
+                                onClick={() =>
+                                  setExploreYScale((s) => (s === 'linear' ? 'log' : 'linear'))
+                                }
+                              >
+                                Log Y
+                              </button>
+                            </div>
+
+                            <div className="wb-custom-view-actions">
+                              {exploreSaveNotice && (
+                                <span className="wb-refresh-done" role="status">
+                                  {exploreSaveNotice}
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                className="wb-btn wb-btn-subtle wb-btn-sm"
+                                onClick={() => void handleSaveExploreAsView()}
+                              >
+                                Save as Custom View
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="wb-chip-row" role="group" aria-label="Observables to plot">
+                            {rankedObservables.map((ok) => {
+                              const active = exploreYKeys.includes(ok);
+                              const lbl = humanizePhysicsKey(ok, obsLabels);
+                              return (
+                                <button
+                                  key={ok}
+                                  type="button"
+                                  className={`wb-pill ${active ? 'is-active' : ''}`}
+                                  aria-pressed={active}
+                                  aria-label={stripLatexToAccessibleText(lbl) || ok}
+                                  onClick={() =>
+                                    setExploreYKeys((prev) => {
+                                      if (prev.includes(ok)) {
+                                        return prev.length > 1 ? prev.filter((k) => k !== ok) : prev;
+                                      }
+                                      return [...prev, ok];
+                                    })
+                                  }
+                                >
+                                  <MathText text={lbl} inlineOnly />
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {exploreExtraAxes.length > 0 && (
+                            <div className="wb-nd-pins" role="group" aria-label="Pinned extra dimensions">
+                              <span className="wb-nd-pins-label">Slice pins</span>
+                              {exploreExtraAxes.map((ax) => (
+                                <label key={ax.key} className="wb-nd-pin-item">
+                                  <span className="wb-nd-pin-name">
+                                    <MathText text={ax.label} inlineOnly />
+                                  </span>
+                                  <select
+                                    className="wb-select wb-select-sm"
+                                    aria-label={`Pin ${stripLatexToAccessibleText(ax.label) || ax.clean_key}`}
+                                    value={effectiveExplorePins[ax.key] ?? '__all__'}
+                                    onChange={(e) =>
+                                      setExplorePins((prev) => ({ ...prev, [ax.key]: e.target.value }))
+                                    }
+                                  >
+                                    {ax.values.map((v) => {
+                                      const k = axisValueKey(v);
+                                      return (
+                                        <option key={k} value={k}>
+                                          {humanizeRegimeValue(v)}
+                                        </option>
+                                      );
+                                    })}
+                                    <option value="__all__">All</option>
+                                  </select>
+                                </label>
+                              ))}
+                            </div>
+                          )}
+
+                          <InteractiveChart
+                            series={exploreSeries}
+                            xLabel={humanizePhysicsKey(exploreXKey, paramLabels)}
+                            yLabel={
+                              exploreYKeys.length === 1
+                                ? humanizePhysicsKey(exploreYKeys[0], obsLabels)
+                                : 'Observables'
+                            }
+                            xScale={exploreXScale}
+                            yScale={exploreYScale}
+                            onSelectRunId={setInspectedRunId}
+                          />
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {subTab === 'heatmap' && (
+                    <HeatmapExplorer
+                      studyDetail={studyDetail}
+                      onSelectRunId={setInspectedRunId}
+                    />
+                  )}
+
+                  {subTab === 'stepper' && (
+                    <div className="wb-stepper-pane">
+                      {!activeAxis || !activeStep ? (
+                        <div className="wb-empty wb-empty-compact">
+                          <p className="wb-empty-title">No numeric sweep axis available</p>
+                          <p className="wb-empty-sub">
+                            Slicer / Stepper activates when a study sweeps at least one numeric parameter across multiple values.
+                          </p>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="wb-pane-toolbar">
+                            <div className="wb-chip-row" role="group" aria-label="Stepper axis">
+                              {stepperAxes.map((ax, idx) => {
+                                const axisText =
+                                  ax.axis_label || humanizePhysicsKey(ax.axis, paramLabels);
+                                return (
+                                  <button
+                                    key={ax.axis}
+                                    type="button"
+                                    className={`wb-pill ${idx === stepperAxisIdx ? 'is-active' : ''}`}
+                                    aria-pressed={idx === stepperAxisIdx}
+                                    aria-label={stripLatexToAccessibleText(axisText) || ax.axis}
+                                    onClick={() => {
+                                      setStepperAxisIdx(idx);
+                                      setStepIdx(0);
+                                    }}
+                                  >
+                                    <MathText text={axisText} inlineOnly />
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <span className="wb-muted wb-num">
+                              Step {Math.min(stepIdx + 1, activeAxis.steps.length)} / {activeAxis.steps.length}
+                            </span>
+                          </div>
+
+                          {stepperExtraAxes.length > 0 && (
+                            <div className="wb-nd-pins" role="group" aria-label="Pinned extra dimensions">
+                              <span className="wb-nd-pins-label">Slice pins</span>
+                              {stepperExtraAxes.map((ax) => (
+                                <label key={ax.key} className="wb-nd-pin-item">
+                                  <span className="wb-nd-pin-name">
+                                    <MathText text={ax.label} inlineOnly />
+                                  </span>
+                                  <select
+                                    className="wb-select wb-select-sm"
+                                    aria-label={`Pin ${stripLatexToAccessibleText(ax.label) || ax.clean_key}`}
+                                    value={effectiveStepperPins[ax.key] ?? '__all__'}
+                                    onChange={(e) =>
+                                      setStepperPins((prev) => ({
+                                        ...prev,
+                                        [ax.key]: e.target.value,
+                                      }))
+                                    }
+                                  >
+                                    {ax.values.map((v) => {
+                                      const k = axisValueKey(v);
+                                      return (
+                                        <option key={k} value={k}>
+                                          {humanizeRegimeValue(v)}
+                                        </option>
+                                      );
+                                    })}
+                                    <option value="__all__">All (mean across slice)</option>
+                                  </select>
+                                </label>
+                              ))}
+                            </div>
+                          )}
+
+                          <div className="wb-stepper-control-card">
+                            <div className="wb-stepper-slider-row">
+                              <button
+                                type="button"
+                                className="wb-btn wb-btn-subtle"
+                                disabled={stepIdx <= 0}
+                                onClick={() => setStepIdx((i) => Math.max(0, i - 1))}
+                              >
+                                Prev
+                              </button>
+                              <div className="wb-stepper-slider-center">
+                                <div className="wb-stepper-readout">
+                                  <span className="wb-stepper-axis-label">
+                                    <MathText
+                                      text={
+                                        activeAxis.axis_label ||
+                                        humanizePhysicsKey(activeAxis.axis, paramLabels)
+                                      }
+                                      inlineOnly
+                                    />
+                                    {' = '}
+                                    <strong className="wb-num">
+                                      {formatFixedNumber(activeStep.value, stepperAxisDecimals)}
+                                    </strong>
+                                  </span>
+                                  <span className="wb-muted wb-num">
+                                    {formatRunCount(
+                                      activeStepRuns.length > 0
+                                        ? activeStepRuns.length
+                                        : activeStep.run_count,
+                                    )}
+                                  </span>
+                                </div>
+                                <input
+                                  type="range"
+                                  className="wb-range"
+                                  aria-label="Step parameter value"
+                                  min={0}
+                                  max={Math.max(0, activeAxis.steps.length - 1)}
+                                  step={1}
+                                  value={Math.min(stepIdx, Math.max(0, activeAxis.steps.length - 1))}
+                                  onChange={(e) => setStepIdx(Number(e.target.value))}
+                                />
+                              </div>
+                              <button
+                                type="button"
+                                className="wb-btn wb-btn-subtle"
+                                disabled={stepIdx >= activeAxis.steps.length - 1}
+                                onClick={() =>
+                                  setStepIdx((i) => Math.min(activeAxis.steps.length - 1, i + 1))
+                                }
+                              >
+                                Next
+                              </button>
+                            </div>
+
+                            {Object.keys(stepperDisplayObservables).length > 0 && (
+                              <div className="wb-stepper-obs-row">
+                                {rankObservableKeys(
+                                  Object.keys(stepperDisplayObservables),
+                                  studyDetail.headline_observable,
+                                ).map((ok) => (
+                                  <div key={ok} className="wb-obs-chip">
+                                    <span className="wb-obs-chip-key">
+                                      <MathText text={humanizePhysicsKey(ok, obsLabels)} inlineOnly />
+                                    </span>
+                                    <span className="wb-obs-chip-val wb-num">
+                                      {formatFixedNumber(
+                                        stepperDisplayObservables[ok],
+                                        stepperObsDecimals.get(ok) ?? 4,
+                                      )}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {activeStepRuns.length > 0 && (
+                              <div className="wb-stepper-run-chips">
+                                <span className="wb-muted">Runs:</span>
+                                {activeStepRuns.slice(0, 6).map((r, rIdx) => (
+                                  <button
+                                    key={r.run_id}
+                                    type="button"
+                                    className={`wb-pill ${inspectedRunId === r.run_id ? 'is-active' : ''}`}
+                                    onClick={() => setInspectedRunId(r.run_id)}
+                                  >
+                                    <span
+                                      className={`wb-dot wb-dot-health-${r.health}`}
+                                      aria-hidden="true"
+                                    />
+                                    <MathText text={cleanRunDisplayName(r.name, rIdx)} inlineOnly />
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          {(() => {
+                            const pinnedFig = activeStepRuns.find((r) => r.figures?.length)?.figures?.[0] ?? null;
+                            const chosenFig = pinnedFig ?? activeStep.figure;
+                            const stepImgSrc =
+                              pinnedFig && pinnedFig !== activeStep.figure
+                                ? transport.resolveImageUrl(pinnedFig, null, null)
+                                : transport.resolveImageUrl(
+                                    activeStep.figure,
+                                    activeStep.figure_full_url,
+                                    activeStep.figure_data_uri,
+                                  );
+                            if (!stepImgSrc) {
+                              return (
+                                <div className="wb-empty wb-empty-compact">
+                                  <p className="wb-empty-sub">No plot recorded at this parameter step.</p>
+                                </div>
+                              );
+                            }
+                            return (
+                              <figure className="wb-stepper-figure">
+                                <div className="wb-stepper-stage">
+                                  <div className="wb-figure-mat">
+                                    <img
+                                      src={stepImgSrc}
+                                      alt={chosenFig ? basenameOf(chosenFig) : 'Step plot'}
+                                      className="wb-stepper-img"
+                                      loading="eager"
+                                    />
+                                  </div>
+                                </div>
+                                {chosenFig && (
+                                  <figcaption className="wb-gallery-cap">
+                                    <span className="wb-truncate">{basenameOf(chosenFig)}</span>
+                                    <button
+                                      type="button"
+                                      className="wb-link-btn"
+                                      onClick={() => void transport.openFile(chosenFig)}
+                                    >
+                                      Open split
+                                    </button>
+                                  </figcaption>
+                                )}
+                              </figure>
+                            );
+                          })()}
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {subTab === 'diff' && (
+                    <ComparisonPane
+                      studyDetail={studyDetail}
+                      studies={studies}
+                      transport={transport}
+                      onSelectRunId={setInspectedRunId}
+                    />
+                  )}
+
+                  {subTab === 'data' && (
+                    <DatasetBrowserPane
+                      studyDetail={studyDetail}
+                      transport={transport}
+                      initialFilePath={browseDataPath}
+                    />
+                  )}
+
+                  {subTab === 'custom' && (
+                    <CustomViewsPane
+                      studyDetail={studyDetail}
+                      transport={transport}
+                      onRefreshStudy={onRefreshAll}
+                      onSelectRunId={setInspectedRunId}
+                    />
+                  )}
+                </div>
+
+                {inspectedRunEntry && (
+                  <RunInspectorDrawer
+                    run={inspectedRunEntry.run}
+                    runIndex={inspectedRunEntry.idx}
+                    studyDetail={studyDetail}
+                    transport={transport}
+                    onClose={() => setInspectedRunId(null)}
+                    onBrowseDataFile={(path) => {
+                      setBrowseDataPath(path);
+                      setSubTab('data');
+                    }}
+                  />
                 )}
               </div>
             </>
           )}
         </section>
       </div>
+
+      {lightboxFig && (
+        <div
+          className="wb-lightbox-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Zoomed figure: ${lightboxFig.name}`}
+          onClick={() => setLightboxFig(null)}
+        >
+          <div className="wb-lightbox-card" onClick={(ev) => ev.stopPropagation()}>
+            <div className="wb-lightbox-head">
+              <span className="wb-gallery-name wb-truncate">{lightboxFig.name}</span>
+              <div className="wb-custom-view-actions">
+                <button
+                  type="button"
+                  className="wb-link-btn"
+                  onClick={() => void transport.openFile(lightboxFig.path)}
+                >
+                  Open split
+                </button>
+                <button
+                  type="button"
+                  className="wb-icon-btn"
+                  aria-label="Close figure zoom"
+                  onClick={() => setLightboxFig(null)}
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+            <div className="wb-lightbox-body">
+              <div className="wb-figure-mat">
+                <img
+                  src={lightboxFig.src}
+                  alt={lightboxFig.name}
+                  className="wb-lightbox-img"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,0 +1,856 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+
+import {
+  formatFixedNumber,
+  formatNumber,
+  heatmapCellStyle,
+  humanizePhysicsKey,
+  humanizeRegimeValue,
+  inferUniformDecimals,
+  rankObservableKeys,
+} from '../../physicsFormat';
+import type {
+  AxisScale,
+  HeatmapSpec,
+  StudyAxisInfo,
+  StudyDetail,
+  StudyRunRow,
+} from '../../types';
+import { MathText, stripLatexToAccessibleText } from '../MathText';
+
+const HEALTH_SEVERITY: Record<string, number> = {
+  pass: 0,
+  unverified: 1,
+  warn: 2,
+  fail: 3,
+};
+
+export function axisValueKey(val: unknown): string {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    return `n:${Number(val.toPrecision(12))}`;
+  }
+  if (typeof val === 'boolean') return `b:${val ? '1' : '0'}`;
+  return `s:${String(val)}`;
+}
+
+export function getRunAxisValue(run: StudyRunRow, axisKey: string): unknown {
+  const isNum = axisKey.startsWith('num.');
+  const clean = isNum ? axisKey.slice(4) : axisKey;
+  if (isNum) {
+    if (run.all_numerical && clean in run.all_numerical) return run.all_numerical[clean];
+    if (clean in run.numerical) return run.numerical[clean];
+  } else {
+    if (run.all_params && clean in run.all_params) return run.all_params[clean];
+    if (clean in run.params) return run.params[clean];
+    if (run.all_numerical && clean in run.all_numerical) return run.all_numerical[clean];
+    if (clean in run.numerical) return run.numerical[clean];
+  }
+  return undefined;
+}
+
+export function getRunObservableValue(run: StudyRunRow, obsKey: string): unknown {
+  if (run.all_observables && obsKey in run.all_observables) {
+    return run.all_observables[obsKey];
+  }
+  return run.observables[obsKey];
+}
+
+export function deriveStudyAxes(studyDetail: StudyDetail | null): StudyAxisInfo[] {
+  if (!studyDetail) return [];
+  if (Array.isArray(studyDetail.all_axes) && studyDetail.all_axes.length > 0) {
+    return studyDetail.all_axes;
+  }
+  const paramLabels = studyDetail.parameter_labels;
+  const axes: StudyAxisInfo[] = [];
+  for (const [key, rawVals] of Object.entries(studyDetail.varying_params ?? {})) {
+    const isNumSource = key.startsWith('num.');
+    const clean = isNumSource ? key.slice(4) : key;
+    const vals: Array<number | string | boolean> = [];
+    const seen = new Set<string>();
+    for (const v of rawVals) {
+      if (typeof v !== 'number' && typeof v !== 'string' && typeof v !== 'boolean') continue;
+      const k = axisValueKey(v);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      vals.push(v);
+    }
+    const isNumeric = vals.length > 0 && vals.every((v) => typeof v === 'number' && Number.isFinite(v));
+    if (isNumeric) {
+      vals.sort((a, b) => Number(a) - Number(b));
+    }
+    axes.push({
+      key,
+      clean_key: clean,
+      source: isNumSource ? 'numerical' : 'physical',
+      label: humanizePhysicsKey(key, paramLabels),
+      is_numeric: isNumeric,
+      values: vals,
+    });
+  }
+  return axes;
+}
+
+export function formatAxisTick(val: number | string | boolean, decimals: number): string {
+  if (typeof val === 'number') return formatFixedNumber(val, decimals);
+  return humanizeRegimeValue(val);
+}
+
+export interface StaticHeatmapGridProps {
+  grid: Array<Array<number | null>>;
+  xValues: Array<number | string | boolean>;
+  yValues: Array<number | string | boolean>;
+  xLabel: string;
+  yLabel: string;
+  zLabel?: string;
+  zScale?: AxisScale;
+  onChangeZScale?: (scale: AxisScale) => void;
+  healthGrid?: Array<Array<string | null>>;
+  overlapGrid?: number[][];
+  runIdGrid?: Array<Array<string | null>>;
+  onSelectRunId?: (runId: string) => void;
+  ariaLabel?: string;
+}
+
+export function StaticHeatmapGrid({
+  grid,
+  xValues,
+  yValues,
+  xLabel,
+  yLabel,
+  zLabel,
+  zScale: controlledScale,
+  onChangeZScale,
+  healthGrid,
+  overlapGrid,
+  runIdGrid,
+  onSelectRunId,
+  ariaLabel = '2D parameter heatmap',
+}: StaticHeatmapGridProps) {
+  const [internalScale, setInternalScale] = useState<AxisScale>(controlledScale ?? 'linear');
+  const zScale = controlledScale ?? internalScale;
+  const setZScale = (next: AxisScale) => {
+    setInternalScale(next);
+    onChangeZScale?.(next);
+  };
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [hoverInfo, setHoverInfo] = useState<{
+    xi: number;
+    yi: number;
+    val: number | null;
+    health: string | null;
+    overlap: number;
+  } | null>(null);
+
+  const isDense = xValues.length > 24 || yValues.length > 24;
+
+  const stats = useMemo(() => {
+    const finiteVals: number[] = [];
+    let nonPositiveCount = 0;
+    let hasWarn = false;
+    let hasFail = false;
+
+    for (let yi = 0; yi < yValues.length; yi++) {
+      const row = grid[yi] ?? [];
+      const hRow = healthGrid?.[yi];
+      for (let xi = 0; xi < xValues.length; xi++) {
+        const v = row[xi];
+        if (typeof v === 'number' && Number.isFinite(v)) {
+          if (zScale === 'log' && v <= 0) {
+            nonPositiveCount += 1;
+          } else {
+            finiteVals.push(v);
+          }
+        }
+        const h = hRow?.[xi];
+        if (h === 'warn') hasWarn = true;
+        if (h === 'fail') hasFail = true;
+      }
+    }
+
+    const zMin = finiteVals.length > 0 ? Math.min(...finiteVals) : 0;
+    const zMax = finiteVals.length > 0 ? Math.max(...finiteVals) : 1;
+    const gridDec = inferUniformDecimals(finiteVals, 4);
+    const xDec = inferUniformDecimals(
+      xValues.filter((v): v is number => typeof v === 'number'),
+      4,
+    );
+    const yDec = inferUniformDecimals(
+      yValues.filter((v): v is number => typeof v === 'number'),
+      4,
+    );
+
+    return { zMin, zMax, gridDec, xDec, yDec, nonPositiveCount, hasWarn, hasFail };
+  }, [grid, xValues, yValues, zScale, healthGrid]);
+
+  const computeT = (val: number): number | null => {
+    if (zScale === 'log') {
+      if (val <= 0 || stats.zMin <= 0 || stats.zMax <= 0) return null;
+      const lMin = Math.log10(stats.zMin);
+      const lMax = Math.log10(stats.zMax);
+      return lMax - lMin > 1e-12 ? (Math.log10(val) - lMin) / (lMax - lMin) : 0.5;
+    }
+    const span = stats.zMax - stats.zMin;
+    return span > 1e-12 ? (val - stats.zMin) / span : 0.5;
+  };
+
+  useEffect(() => {
+    if (!isDense || !canvasRef.current) return;
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const cols = Math.max(1, xValues.length);
+    const rows = Math.max(1, yValues.length);
+    const cw = canvas.width;
+    const ch = canvas.height;
+    const cellW = cw / cols;
+    const cellH = ch / rows;
+
+    ctx.clearRect(0, 0, cw, ch);
+    for (let yi = 0; yi < rows; yi++) {
+      const row = grid[yi] ?? [];
+      for (let xi = 0; xi < cols; xi++) {
+        const val = row[xi];
+        if (val === null || val === undefined || !Number.isFinite(val)) {
+          ctx.fillStyle = 'rgba(128, 134, 150, 0.16)';
+        } else {
+          const t = computeT(val);
+          ctx.fillStyle = t === null ? 'rgba(128, 134, 150, 0.25)' : heatmapCellStyle(t).background;
+        }
+        ctx.fillRect(
+          Math.floor(xi * cellW),
+          Math.floor(yi * cellH),
+          Math.ceil(cellW) + 1,
+          Math.ceil(cellH) + 1,
+        );
+      }
+    }
+
+    if (hoverInfo) {
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(
+        hoverInfo.xi * cellW + 0.5,
+        hoverInfo.yi * cellH + 0.5,
+        Math.max(2, cellW - 1),
+        Math.max(2, cellH - 1),
+      );
+    }
+  }, [isDense, grid, xValues, yValues, zScale, stats, hoverInfo]);
+
+  return (
+    <div className="wb-hm-static">
+      <div className="wb-hm-colorbar-row">
+        <div className="wb-hm-scale-toggle" role="group" aria-label="Color scale">
+          <button
+            type="button"
+            className={`wb-pill ${zScale === 'linear' ? 'is-active' : ''}`}
+            aria-pressed={zScale === 'linear'}
+            onClick={() => setZScale('linear')}
+          >
+            Linear
+          </button>
+          <button
+            type="button"
+            className={`wb-pill ${zScale === 'log' ? 'is-active' : ''}`}
+            aria-pressed={zScale === 'log'}
+            onClick={() => setZScale('log')}
+          >
+            Log
+          </button>
+          {zLabel && (
+            <span className="wb-hm-zlabel">
+              <MathText text={zLabel} inlineOnly />
+            </span>
+          )}
+          {zScale === 'log' && stats.nonPositiveCount > 0 && (
+            <span className="wb-muted wb-num">
+              ({stats.nonPositiveCount} non-positive masked)
+            </span>
+          )}
+        </div>
+
+        <div className="wb-heatmap-legend-group">
+          {(stats.hasWarn || stats.hasFail) && (
+            <span className="wb-hm-status-legend">
+              {stats.hasWarn && (
+                <span className="wb-hm-status-legend-item">
+                  <span className="wb-hm-swatch-warn" aria-hidden="true" />
+                  <span>Amber border: unconverged / warning</span>
+                </span>
+              )}
+              {stats.hasFail && (
+                <span className="wb-hm-status-legend-item">
+                  <span className="wb-hm-swatch-fail" aria-hidden="true" />
+                  <span>Crimson border: failed</span>
+                </span>
+              )}
+            </span>
+          )}
+          <div className="wb-heatmap-legend wb-num">
+            <span>{formatFixedNumber(stats.zMin, stats.gridDec)}</span>
+            <span className="wb-legend-bar" aria-hidden="true" />
+            <span>{formatFixedNumber(stats.zMax, stats.gridDec)}</span>
+          </div>
+        </div>
+      </div>
+
+      {isDense ? (
+        <div className="wb-hm-canvas-card">
+          <div className="wb-hm-canvas-readout wb-num">
+            {hoverInfo ? (
+              <>
+                <span>
+                  <MathText text={xLabel} inlineOnly /> ={' '}
+                  <strong>{formatAxisTick(xValues[hoverInfo.xi], stats.xDec)}</strong>
+                </span>
+                <span>
+                  <MathText text={yLabel} inlineOnly /> ={' '}
+                  <strong>{formatAxisTick(yValues[hoverInfo.yi], stats.yDec)}</strong>
+                </span>
+                <span>
+                  {zLabel ? <MathText text={zLabel} inlineOnly /> : 'Value'} ={' '}
+                  <strong>
+                    {hoverInfo.val !== null && Number.isFinite(hoverInfo.val)
+                      ? formatFixedNumber(hoverInfo.val, stats.gridDec)
+                      : '—'}
+                  </strong>
+                </span>
+                {hoverInfo.overlap > 1 && (
+                  <span className="wb-badge-warn">{hoverInfo.overlap} runs in cell</span>
+                )}
+              </>
+            ) : (
+              <span className="wb-muted">
+                Dense {yValues.length} × {xValues.length} grid — hover to inspect cell values
+              </span>
+            )}
+          </div>
+          <div className="wb-hm-canvas-stage">
+            <div className="wb-hm-canvas-ylabel">
+              <MathText text={yLabel} inlineOnly />
+            </div>
+            <div className="wb-hm-canvas-inner">
+              <canvas
+                ref={canvasRef}
+                width={640}
+                height={360}
+                className="wb-hm-canvas"
+                aria-label={ariaLabel}
+                onMouseMove={(ev) => {
+                  const rect = ev.currentTarget.getBoundingClientRect();
+                  const fx = Math.max(0, Math.min(0.9999, (ev.clientX - rect.left) / rect.width));
+                  const fy = Math.max(0, Math.min(0.9999, (ev.clientY - rect.top) / rect.height));
+                  const xi = Math.floor(fx * xValues.length);
+                  const yi = Math.floor(fy * yValues.length);
+                  setHoverInfo({
+                    xi,
+                    yi,
+                    val: grid[yi]?.[xi] ?? null,
+                    health: healthGrid?.[yi]?.[xi] ?? null,
+                    overlap: overlapGrid?.[yi]?.[xi] ?? 0,
+                  });
+                }}
+                onMouseLeave={() => setHoverInfo(null)}
+                onClick={() => {
+                  if (!hoverInfo || !onSelectRunId) return;
+                  const rid = runIdGrid?.[hoverInfo.yi]?.[hoverInfo.xi];
+                  if (rid) onSelectRunId(rid);
+                }}
+              />
+              <div className="wb-hm-canvas-ticks wb-num">
+                <span>{formatAxisTick(xValues[0], stats.xDec)}</span>
+                <span className="wb-hm-canvas-xlabel">
+                  <MathText text={xLabel} inlineOnly />
+                </span>
+                <span>{formatAxisTick(xValues[xValues.length - 1], stats.xDec)}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div
+          className="wb-heatmap-scroll"
+          tabIndex={0}
+          role="region"
+          aria-label={ariaLabel}
+        >
+          <table className="wb-heatmap-table">
+            <thead>
+              <tr>
+                <th scope="col" className="wb-hm-corner">
+                  <span className="wb-hm-corner-axes">
+                    <MathText text={yLabel} inlineOnly />
+                    <span className="wb-hm-sep" aria-hidden="true">/</span>
+                    <MathText text={xLabel} inlineOnly />
+                  </span>
+                </th>
+                {xValues.map((xv, xi) => (
+                  <th key={xi} scope="col" className="wb-hm-colhead wb-num">
+                    {formatAxisTick(xv, stats.xDec)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {yValues.map((yv, yi) => (
+                <tr key={yi}>
+                  <th scope="row" className="wb-hm-rowhead wb-num">
+                    {formatAxisTick(yv, stats.yDec)}
+                  </th>
+                  {xValues.map((xv, xi) => {
+                    const val = grid[yi]?.[xi] ?? null;
+                    const cellHealth = healthGrid?.[yi]?.[xi] ?? null;
+                    const overlapCount = overlapGrid?.[yi]?.[xi] ?? 0;
+                    const runId = runIdGrid?.[yi]?.[xi] ?? null;
+                    if (val === null || val === undefined || !Number.isFinite(val)) {
+                      return (
+                        <td key={xi} className="wb-hm-cell wb-hm-empty wb-num">
+                          —
+                        </td>
+                      );
+                    }
+                    const t = computeT(val);
+                    if (t === null) {
+                      return (
+                        <td
+                          key={xi}
+                          className="wb-hm-cell wb-hm-empty wb-num"
+                          title={`Non-positive value (${formatNumber(val)}) masked on log scale`}
+                        >
+                          ≤0
+                        </td>
+                      );
+                    }
+                    const style = heatmapCellStyle(t);
+                    const formattedVal = formatFixedNumber(val, stats.gridDec);
+                    const healthClass =
+                      cellHealth === 'fail'
+                        ? 'wb-hm-cell-fail'
+                        : cellHealth === 'warn'
+                          ? 'wb-hm-cell-warn'
+                          : '';
+                    const clickable = Boolean(runId && onSelectRunId);
+                    const healthNote =
+                      cellHealth === 'fail'
+                        ? ' (failed)'
+                        : cellHealth === 'warn'
+                          ? ' (warning — unconverged)'
+                          : '';
+                    const overlapNote =
+                      overlapCount > 1 ? ` · ${overlapCount} overlapping runs` : '';
+                    return (
+                      <td
+                        key={xi}
+                        className={`wb-hm-cell wb-num ${healthClass} ${clickable ? 'wb-hm-cell-clickable' : ''}`}
+                        data-heatmap-cell="true"
+                        data-cell-health={cellHealth || undefined}
+                        style={{
+                          backgroundColor: style.background,
+                          color: style.color,
+                        }}
+                        title={`${formatAxisTick(xv, stats.xDec)}, ${formatAxisTick(yv, stats.yDec)} → ${formattedVal}${healthNote}${overlapNote}`}
+                        onClick={clickable ? () => onSelectRunId?.(runId!) : undefined}
+                      >
+                        <span>{formattedVal}</span>
+                        {overlapCount > 1 && (
+                          <span className="wb-hm-overlap-tag" aria-label={`${overlapCount} runs`}>
+                            ×{overlapCount}
+                          </span>
+                        )}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface HeatmapExplorerProps {
+  studyDetail: StudyDetail;
+  onSelectRunId?: (runId: string) => void;
+}
+
+export function HeatmapExplorer({ studyDetail, onSelectRunId }: HeatmapExplorerProps) {
+  const paramLabels = studyDetail.parameter_labels;
+  const obsLabels = studyDetail.observable_labels;
+
+  const axes = useMemo(() => deriveStudyAxes(studyDetail), [studyDetail]);
+
+  const rankedObservables = useMemo(() => {
+    const keys = new Set<string>();
+    for (const hm of studyDetail.heatmaps ?? []) keys.add(hm.metric);
+    for (const k of studyDetail.changed_columns?.observables ?? []) keys.add(k);
+    for (const r of studyDetail.runs ?? []) {
+      for (const [k, v] of Object.entries(r.all_observables ?? r.observables)) {
+        if (typeof v === 'number' && Number.isFinite(v)) keys.add(k);
+      }
+    }
+    return rankObservableKeys(Array.from(keys), studyDetail.headline_observable);
+  }, [studyDetail]);
+
+  const rankedLegacyHeatmaps = useMemo(() => {
+    const hms = studyDetail.heatmaps ?? [];
+    if (hms.length <= 1) return hms;
+    const order = rankObservableKeys(
+      hms.map((h) => h.metric),
+      studyDetail.headline_observable,
+    );
+    const rankMap = new Map(order.map((k, i) => [k, i]));
+    return [...hms].sort((a, b) => (rankMap.get(a.metric) ?? 99) - (rankMap.get(b.metric) ?? 99));
+  }, [studyDetail]);
+
+  const defaultXKey = useMemo(() => {
+    const firstHm = rankedLegacyHeatmaps[0];
+    if (firstHm && axes.some((a) => a.key === firstHm.x_label || a.clean_key === firstHm.x_label)) {
+      const match = axes.find((a) => a.key === firstHm.x_label || a.clean_key === firstHm.x_label);
+      if (match) return match.key;
+    }
+    return axes[0]?.key ?? '';
+  }, [axes, rankedLegacyHeatmaps]);
+
+  const defaultYKey = useMemo(() => {
+    const firstHm = rankedLegacyHeatmaps[0];
+    if (firstHm && axes.some((a) => a.key === firstHm.y_label || a.clean_key === firstHm.y_label)) {
+      const match = axes.find((a) => a.key === firstHm.y_label || a.clean_key === firstHm.y_label);
+      if (match && match.key !== defaultXKey) return match.key;
+    }
+    return axes.find((a) => a.key !== defaultXKey)?.key ?? '';
+  }, [axes, rankedLegacyHeatmaps, defaultXKey]);
+
+  const [xAxisKey, setXAxisKey] = useState<string>(defaultXKey);
+  const [yAxisKey, setYAxisKey] = useState<string>(defaultYKey);
+  const [selectedObs, setSelectedObs] = useState<string>(rankedObservables[0] ?? '');
+  const [pinnedSlices, setPinnedSlices] = useState<Record<string, string>>({});
+  const [zScale, setZScale] = useState<AxisScale>('linear');
+
+  useEffect(() => {
+    setXAxisKey(defaultXKey);
+    setYAxisKey(defaultYKey);
+    setSelectedObs(rankedObservables[0] ?? '');
+    setPinnedSlices({});
+    setZScale('linear');
+  }, [studyDetail.study_id, defaultXKey, defaultYKey, rankedObservables]);
+
+  const xAxis = axes.find((a) => a.key === xAxisKey) ?? axes[0] ?? null;
+  const yAxis =
+    axes.find((a) => a.key === yAxisKey && a.key !== xAxis?.key) ??
+    axes.find((a) => a.key !== xAxis?.key) ??
+    null;
+
+  const extraAxes = useMemo(
+    () => axes.filter((a) => a.key !== xAxis?.key && a.key !== yAxis?.key),
+    [axes, xAxis, yAxis],
+  );
+
+  const effectivePins = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const ax of extraAxes) {
+      if (ax.key in pinnedSlices) {
+        out[ax.key] = pinnedSlices[ax.key];
+      } else {
+        const counts = new Map<string, number>();
+        for (const run of studyDetail.runs) {
+          const val = getRunAxisValue(run, ax.key);
+          if (val === undefined) continue;
+          const k = axisValueKey(val);
+          counts.set(k, (counts.get(k) ?? 0) + 1);
+        }
+        let bestKey = ax.values.length > 0 ? axisValueKey(ax.values[0]) : '__all__';
+        let bestCount = -1;
+        for (const v of ax.values) {
+          const k = axisValueKey(v);
+          const c = counts.get(k) ?? 0;
+          if (c > bestCount) {
+            bestCount = c;
+            bestKey = k;
+          }
+        }
+        out[ax.key] = bestKey;
+      }
+    }
+    return out;
+  }, [extraAxes, pinnedSlices, studyDetail.runs]);
+
+  const dynamicGrid = useMemo(() => {
+    if (!xAxis || !yAxis || !selectedObs || studyDetail.runs.length === 0) return null;
+
+    const xKeyToIdx = new Map(xAxis.values.map((v, i) => [axisValueKey(v), i]));
+    const yKeyToIdx = new Map(yAxis.values.map((v, i) => [axisValueKey(v), i]));
+
+    const buckets: StudyRunRow[][][] = yAxis.values.map(() =>
+      xAxis.values.map(() => []),
+    );
+
+    for (const run of studyDetail.runs) {
+      let pinMismatch = false;
+      for (const ax of extraAxes) {
+        const pin = effectivePins[ax.key];
+        if (!pin || pin === '__all__') continue;
+        const rv = getRunAxisValue(run, ax.key);
+        if (axisValueKey(rv) !== pin) {
+          pinMismatch = true;
+          break;
+        }
+      }
+      if (pinMismatch) continue;
+
+      const xv = getRunAxisValue(run, xAxis.key);
+      const yv = getRunAxisValue(run, yAxis.key);
+      const xi = xKeyToIdx.get(axisValueKey(xv));
+      const yi = yKeyToIdx.get(axisValueKey(yv));
+      if (xi === undefined || yi === undefined) continue;
+      buckets[yi][xi].push(run);
+    }
+
+    const grid: Array<Array<number | null>> = [];
+    const healthGrid: Array<Array<string | null>> = [];
+    const overlapGrid: number[][] = [];
+    const runIdGrid: Array<Array<string | null>> = [];
+
+    let overlappingCells = 0;
+    let maxOverlap = 0;
+    let populatedCells = 0;
+
+    for (let yi = 0; yi < yAxis.values.length; yi++) {
+      const gRow: Array<number | null> = [];
+      const hRow: Array<string | null> = [];
+      const oRow: number[] = [];
+      const rRow: Array<string | null> = [];
+      for (let xi = 0; xi < xAxis.values.length; xi++) {
+        const cellRuns = buckets[yi][xi];
+        oRow.push(cellRuns.length);
+        if (cellRuns.length > 1) {
+          overlappingCells += 1;
+          if (cellRuns.length > maxOverlap) maxOverlap = cellRuns.length;
+        }
+        if (cellRuns.length === 0) {
+          gRow.push(null);
+          hRow.push(null);
+          rRow.push(null);
+          continue;
+        }
+        const nums = cellRuns
+          .map((r) => getRunObservableValue(r, selectedObs))
+          .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+        const val =
+          nums.length === 0
+            ? null
+            : nums.reduce((acc, v) => acc + v, 0) / nums.length;
+        if (val !== null) populatedCells += 1;
+        gRow.push(val);
+
+        let worstHealth: string | null = null;
+        for (const r of cellRuns) {
+          const h = r.health || 'unverified';
+          if (!worstHealth || (HEALTH_SEVERITY[h] ?? 0) > (HEALTH_SEVERITY[worstHealth] ?? 0)) {
+            worstHealth = h;
+          }
+        }
+        hRow.push(worstHealth);
+        rRow.push(cellRuns[cellRuns.length - 1].run_id);
+      }
+      grid.push(gRow);
+      healthGrid.push(hRow);
+      overlapGrid.push(oRow);
+      runIdGrid.push(rRow);
+    }
+
+    return {
+      grid,
+      healthGrid,
+      overlapGrid,
+      runIdGrid,
+      overlappingCells,
+      maxOverlap,
+      populatedCells,
+    };
+  }, [xAxis, yAxis, selectedObs, studyDetail.runs, extraAxes, effectivePins]);
+
+  const fallbackHm: HeatmapSpec | null = useMemo(() => {
+    if (dynamicGrid && dynamicGrid.populatedCells > 0) return null;
+    return (
+      rankedLegacyHeatmaps.find((h) => h.metric === selectedObs) ??
+      rankedLegacyHeatmaps[0] ??
+      null
+    );
+  }, [dynamicGrid, rankedLegacyHeatmaps, selectedObs]);
+
+  if ((!xAxis || !yAxis || !dynamicGrid || dynamicGrid.populatedCells === 0) && !fallbackHm) {
+    return (
+      <div className="wb-empty wb-empty-compact">
+        <p className="wb-empty-title">2D Heatmap requires at least two swept parameters</p>
+        <p className="wb-empty-sub">
+          Inspect Overview &amp; Plots, Explore, or Compare &amp; Diff for single-axis or scalar runs.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="wb-heatmap-pane">
+      <div className="wb-pane-toolbar">
+        <div className="wb-chip-row" role="group" aria-label="Heatmap observable">
+          {rankedObservables.map((obsKey) => {
+            const metricText = humanizePhysicsKey(obsKey, obsLabels);
+            return (
+              <button
+                key={obsKey}
+                type="button"
+                className={`wb-pill ${obsKey === selectedObs ? 'is-active' : ''}`}
+                aria-pressed={obsKey === selectedObs}
+                aria-label={stripLatexToAccessibleText(metricText) || obsKey}
+                onClick={() => setSelectedObs(obsKey)}
+              >
+                <MathText text={metricText} inlineOnly />
+              </button>
+            );
+          })}
+        </div>
+
+        {axes.length >= 2 && xAxis && yAxis && (
+          <div className="wb-axis-controls">
+            <label className="wb-inline-select">
+              <span className="wb-inline-select-lbl">X</span>
+              <select
+                aria-label="Heatmap X axis"
+                className="wb-select"
+                value={xAxis.key}
+                onChange={(e) => {
+                  const nextX = e.target.value;
+                  if (nextX === yAxis.key) {
+                    setYAxisKey(xAxis.key);
+                  }
+                  setXAxisKey(nextX);
+                }}
+              >
+                {axes.map((ax) => (
+                  <option key={ax.key} value={ax.key}>
+                    {stripLatexToAccessibleText(ax.label) || ax.clean_key}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <button
+              type="button"
+              className="wb-btn wb-btn-subtle wb-btn-sm"
+              aria-label="Swap X and Y axes"
+              onClick={() => {
+                const prevX = xAxis.key;
+                setXAxisKey(yAxis.key);
+                setYAxisKey(prevX);
+              }}
+            >
+              Swap
+            </button>
+
+            <label className="wb-inline-select">
+              <span className="wb-inline-select-lbl">Y</span>
+              <select
+                aria-label="Heatmap Y axis"
+                className="wb-select"
+                value={yAxis.key}
+                onChange={(e) => {
+                  const nextY = e.target.value;
+                  if (nextY === xAxis.key) {
+                    setXAxisKey(yAxis.key);
+                  }
+                  setYAxisKey(nextY);
+                }}
+              >
+                {axes.map((ax) => (
+                  <option key={ax.key} value={ax.key}>
+                    {stripLatexToAccessibleText(ax.label) || ax.clean_key}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        )}
+      </div>
+
+      {extraAxes.length > 0 && (
+        <div className="wb-nd-pins" role="group" aria-label="Pinned extra dimensions">
+          <span className="wb-nd-pins-label">Slice pins</span>
+          {extraAxes.map((ax) => (
+            <label key={ax.key} className="wb-nd-pin-item">
+              <span className="wb-nd-pin-name">
+                <MathText text={ax.label} inlineOnly />
+              </span>
+              <select
+                className="wb-select wb-select-sm"
+                aria-label={`Pin ${stripLatexToAccessibleText(ax.label) || ax.clean_key}`}
+                value={effectivePins[ax.key] ?? '__all__'}
+                onChange={(e) =>
+                  setPinnedSlices((prev) => ({ ...prev, [ax.key]: e.target.value }))
+                }
+              >
+                {ax.values.map((v) => {
+                  const k = axisValueKey(v);
+                  return (
+                    <option key={k} value={k}>
+                      {humanizeRegimeValue(v)}
+                    </option>
+                  );
+                })}
+                <option value="__all__">All (warn on overlap)</option>
+              </select>
+            </label>
+          ))}
+        </div>
+      )}
+
+      {dynamicGrid && dynamicGrid.overlappingCells > 0 && (
+        <div className="wb-overlap-warning" role="status">
+          <span>
+            {dynamicGrid.maxOverlap} overlapping runs in {dynamicGrid.overlappingCells}{' '}
+            {dynamicGrid.overlappingCells === 1 ? 'cell' : 'cells'} — cell shows mean; pin remaining
+            axes to isolate individual runs.
+          </span>
+        </div>
+      )}
+
+      {fallbackHm ? (
+        <StaticHeatmapGrid
+          grid={fallbackHm.grid}
+          xValues={fallbackHm.x_values}
+          yValues={fallbackHm.y_values}
+          xLabel={fallbackHm.x_display_label || humanizePhysicsKey(fallbackHm.x_label, paramLabels)}
+          yLabel={fallbackHm.y_display_label || humanizePhysicsKey(fallbackHm.y_label, paramLabels)}
+          zLabel={fallbackHm.metric_label || humanizePhysicsKey(fallbackHm.metric, obsLabels)}
+          zScale={zScale}
+          onChangeZScale={setZScale}
+          healthGrid={fallbackHm.health_grid}
+          onSelectRunId={onSelectRunId}
+        />
+      ) : (
+        xAxis &&
+        yAxis &&
+        dynamicGrid && (
+          <StaticHeatmapGrid
+            grid={dynamicGrid.grid}
+            xValues={xAxis.values}
+            yValues={yAxis.values}
+            xLabel={xAxis.label}
+            yLabel={yAxis.label}
+            zLabel={humanizePhysicsKey(selectedObs, obsLabels)}
+            zScale={zScale}
+            onChangeZScale={setZScale}
+            healthGrid={dynamicGrid.healthGrid}
+            overlapGrid={dynamicGrid.overlapGrid}
+            runIdGrid={dynamicGrid.runIdGrid}
+            onSelectRunId={onSelectRunId}
+          />
+        )
+      )}
+    </div>
+  );
+}

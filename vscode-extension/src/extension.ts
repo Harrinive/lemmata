@@ -540,6 +540,17 @@ function hydrateRpcPayloadUris(
     return payload;
   }
 
+  if (method === 'studies.run_inspector') {
+    const res = payload as { cards?: Array<Record<string, unknown>> };
+    if (Array.isArray(res.cards)) {
+      for (const card of res.cards) {
+        const u = mapPath(card.figure_path);
+        if (u) card.figure_url = u;
+      }
+    }
+    return payload;
+  }
+
   return payload;
 }
 
