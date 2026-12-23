@@ -30,11 +30,12 @@ from lemmata_cli.service_formatting import (
     truncate_word_boundary,
 )
 from lemmata_cli.service_hooks import _HooksMixin
+from lemmata_cli.service_inspectors import _InspectorsMixin
 from lemmata_cli.service_knowledge import _KnowledgeMixin
 from lemmata_cli.service_studies import _StudiesMixin
 
 
-class WorkbenchService(_StudiesMixin, _KnowledgeMixin, _ClusterMixin, _HooksMixin):
+class WorkbenchService(_StudiesMixin, _InspectorsMixin, _KnowledgeMixin, _ClusterMixin, _HooksMixin):
     """Unified backend service composing studies, knowledge graph, cluster, and hooks."""
 
     def get_overview(self) -> dict[str, Any]:

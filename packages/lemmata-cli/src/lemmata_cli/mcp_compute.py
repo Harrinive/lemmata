@@ -46,7 +46,6 @@ def _resolve_primary_observable(
     primary_observable: str | None,
     observables: dict[str, Any],
 ) -> tuple[str | None, list[str]]:
-    """Ensure `primary_observable` never points at a non-existent key in `observables`."""
     if not primary_observable or not primary_observable.strip():
         return None, []
     req = primary_observable.strip()
@@ -94,7 +93,6 @@ def _discover_run_figures(
     *,
     recent_window_seconds: float = 180.0,
 ) -> list[str]:
-    """Auto-discover figures from `savefig(...)` calls in `source_files` and recent output plots."""
     discovered: list[str] = []
     seen: set[str] = set()
     root_resolved = root.resolve()
@@ -113,7 +111,6 @@ def _discover_run_figures(
         except OSError:
             return
 
-    # 1. Inspect source files via AST + regex for `savefig("...")` string literals
     for src in source_files or []:
         src_path = Path(src)
         abs_src = src_path if src_path.is_absolute() else (root / src_path)
@@ -141,7 +138,6 @@ def _discover_run_figures(
         except SyntaxError:
             pass
 
-    # 2. Scan standard output directories for recently written figures (last 3 minutes)
     if not discovered:
         now = time.time()
         candidates: list[tuple[float, Path]] = []
@@ -179,6 +175,9 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
         parameter_labels: dict[str, str] | None = None,
         figures: list[str] | None = None,
         hdf5_datasets: list[str] | None = None,
+        data_files: list[str] | None = None,
+        custom_views: list[str] | None = None,
+        inspectors: list[str] | None = None,
         source_files: list[str] | None = None,
         claim_ids: list[str] | None = None,
         tags: list[str] | None = None,
@@ -206,6 +205,14 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
             obs_dict = dict(observables or {})
             resolved_primary, warnings = _resolve_primary_observable(primary_observable, obs_dict)
 
+            def _norm_ref(raw_ref: str) -> str:
+                file_part, sep, frag = raw_ref.partition("#")
+                rel = _rel_workspace_path(
+                    Path(file_part) if Path(file_part).is_absolute() else root / file_part,
+                    root,
+                )
+                return f"{rel}#{frag}" if sep else rel
+
             card = RunCard(
                 run_id=run_id or f"run-{uuid.uuid4().hex[:8]}",
                 name=name,
@@ -230,6 +237,9 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 overall_health=HealthStatus(health),
                 figures=resolved_figures,
                 hdf5_datasets=hdf5_datasets or [],
+                data_files=[_norm_ref(df) for df in (data_files or []) if df and df.strip()],
+                custom_views=[_norm_ref(cv) for cv in (custom_views or []) if cv and cv.strip()],
+                inspectors=[_norm_ref(ins) for ins in (inspectors or []) if ins and ins.strip()],
                 tags=tags or [],
             )
             saved = store.log_run(card)
@@ -260,13 +270,30 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
         study_id: str | None = None,
         filter_mode: Literal["active", "pinned", "archived", "all"] = "active",
         hdf5_path: str | None = None,
+        data_path: str | None = None,
         dataset: str | None = None,
         selection: str = ":",
         complex_mode: Literal["magnitude", "phase", "real", "imag", "both"] = "magnitude",
+        save_view: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """List grouped Studies, inspect one Study (heatmaps & diffs), or slice a bounded complex HDF5 dataset."""
+        """List grouped Studies, inspect one Study, save declarative views, or inspect/slice scientific data files."""
         try:
             root = _resolve_workspace(workspace, default_root)
+            svc = WorkbenchService(root)
+
+            if save_view is not None:
+                return svc.save_custom_view(save_view)
+
+            if data_path:
+                if dataset is not None or selection != ":":
+                    return svc.slice_workspace_data_file(
+                        data_path,
+                        dataset=dataset or "",
+                        selection=selection,
+                        complex_mode=complex_mode,
+                    )
+                return svc.inspect_workspace_data_file(data_path)
+
             if hdf5_path:
                 adapter = LocalHdf5Adapter()
                 h5_abs = Path(hdf5_path)
@@ -285,38 +312,23 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                     ]
                 }
 
-            svc = WorkbenchService(root)
             if study_id:
-                detail = svc.get_study_detail(study_id)
+                detail = svc.get_study_detail(study_id, include_thumbnails=False)
                 if detail is None:
                     return {
                         "error": f"Study '{study_id}' not found",
                         "hint": "Call inspect_studies(filter_mode='all') to list available study_ids.",
                     }
-                # Strip large base64 thumbnails from LLM tool output to keep token budget lean
-                detail.pop("thumbnail_data_uri", None)
-                for g in detail.get("gallery", []):
-                    g.pop("data_uri", None)
-                for fi in detail.get("figure_items", []):
-                    fi.pop("data_uri", None)
-                for ax in detail.get("stepper_axes", []):
-                    for st in ax.get("steps", []):
-                        st.pop("figure_data_uri", None)
                 return detail
 
-            res = svc.list_studies(filter_mode=filter_mode)
-            for s in res["studies"]:
-                s.pop("thumbnail_data_uri", None)
-                for fi in s.get("figure_items", []):
-                    fi.pop("data_uri", None)
-            return res
+            return svc.list_studies(filter_mode=filter_mode, include_thumbnails=False)
         except _BOUNDARY_ERRORS as exc:
             return _boundary_error(
                 exc,
                 tool="inspect_studies",
                 hint=(
                     "Pass optional study_id, filter_mode in {'active','pinned','archived','all'}, "
-                    "or hdf5_path with optional dataset/selection."
+                    "hdf5_path or data_path with optional dataset/selection, or save_view dict."
                 ),
             )
 

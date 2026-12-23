@@ -6,9 +6,10 @@ import hashlib
 import re
 from collections import defaultdict
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from lemmata_core import HealthStatus, RunCard, RunStatus, StudyGroup
+from lemmata_runs import compare_runcards_intersection
 
 from lemmata_cli.service_base import _ServiceBase
 from lemmata_cli.service_formatting import (
@@ -23,11 +24,65 @@ from lemmata_cli.service_formatting import (
     truncate_word_boundary,
 )
 
+_DATA_FORMAT_BY_SUFFIX: dict[str, str] = {
+    ".h5": "hdf5",
+    ".hdf5": "hdf5",
+    ".npz": "npz",
+    ".npy": "npy",
+    ".csv": "csv",
+    ".tsv": "csv",
+    ".json": "json",
+}
+
+
+def _infer_data_file_format(path_str: str) -> str:
+    suffix = Path(path_str).suffix.lower()
+    return _DATA_FORMAT_BY_SUFFIX.get(suffix, suffix.lstrip(".") or "binary")
+
+
+def _axis_value_matches(actual: Any, target: Any) -> bool:
+    if isinstance(actual, bool) or isinstance(target, bool):
+        return isinstance(actual, bool) and isinstance(target, bool) and actual == target
+    if _is_numeric(actual):
+        if _is_numeric(target):
+            return float(actual) == float(target)
+        if isinstance(target, str):
+            try:
+                return float(actual) == float(target.strip())
+            except ValueError:
+                return False
+        return False
+    return bool(actual == target)
+
+
+def _extract_axis_value(run: RunCard, axis: str) -> Any:
+    if axis.startswith("num."):
+        return run.parameters.numerical.get(axis[4:])
+    if axis in run.parameters.physical:
+        return run.parameters.physical.get(axis)
+    return run.parameters.numerical.get(axis)
+
 
 class _StudiesMixin(_ServiceBase):
+    if TYPE_CHECKING:
+        def _discover_custom_views(
+            self,
+            study_id: str,
+            study_title: str,
+            study_tags: list[str],
+            run_view_paths: list[str],
+        ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]: ...
+
+        def _discover_inspectors(
+            self,
+            study_id: str,
+            study_title: str,
+            study_tags: list[str],
+            run_inspector_paths: list[str],
+        ) -> list[dict[str, Any]]: ...
+
     @staticmethod
     def _study_key_for_run(run: RunCard) -> tuple[str, str]:
-        """Determine stable `(study_id, default_title)` grouping related sweep runs."""
         for tag in run.tags:
             if tag.startswith("study:"):
                 label = tag.split(":", 1)[1].strip()
@@ -40,7 +95,6 @@ class _StudiesMixin(_ServiceBase):
                 r"[_-]?(?:pt|point|run|step|idx|sweep)?[_-]?\d+$", "", run.name
             ).replace("_", " ").replace("-", " ").strip()
             return sid, truncate_word_boundary(base_title or run.name.replace("_", " "), max_chars=72)
-        # Fallback: strip trailing point/index suffix
         stem = re.sub(r"[_-]?(?:pt|point|run|step|idx|n)?[_-]?\d+$", "", run.name).strip("_- ")
         label = (stem or run.name).replace("_", " ")
         sid = f"study-{hashlib.sha256(label.lower().encode()).hexdigest()[:10]}"
@@ -79,7 +133,6 @@ class _StudiesMixin(_ServiceBase):
         else:
             health = HealthStatus.UNVERIFIED
 
-        # Partition physical + numerical params into constant vs varying & merge explicit display metadata
         all_phys: dict[str, list[Any]] = defaultdict(list)
         all_num: dict[str, list[Any]] = defaultdict(list)
         all_obs: dict[str, list[Any]] = defaultdict(list)
@@ -130,7 +183,6 @@ class _StudiesMixin(_ServiceBase):
         _partition(all_phys)
         _partition(all_num, prefix="num.")
 
-        # Humanized labels for every observable & parameter (never expose raw snake_case!)
         observable_labels: dict[str, str] = {
             k: format_physics_key(k, explicit_obs_labels, conv_labels)
             for k in sorted(all_obs)
@@ -142,7 +194,6 @@ class _StudiesMixin(_ServiceBase):
             if full_k.startswith("num."):
                 parameter_labels.setdefault(full_k[4:], lbl)
 
-        # Headline observable selected by physics priority (primary_observable > f01/gap > chi > T1 > ... > abs_n)
         headline_obs: str | None = None
         headline_obs_label: str | None = None
         headline_range: str | None = None
@@ -155,7 +206,6 @@ class _StudiesMixin(_ServiceBase):
                 headline_range = _format_headline_range(headline_obs_label, nums)
                 break
 
-        # Collect figures, datasets, claim links
         figures: list[str] = []
         figure_run_counts: dict[str, int] = defaultdict(int)
         hdf5_datasets: list[str] = []
@@ -173,7 +223,6 @@ class _StudiesMixin(_ServiceBase):
                 if cid not in claim_ids:
                     claim_ids.append(cid)
 
-        # Cached downscaled thumbnails + full-DPI `/api/file` URLs (never drop >180 KiB PNGs!)
         figure_items: list[dict[str, Any]] = []
         for idx, fig in enumerate(figures[:24]):
             rel_fig = self._normalize_rel_path(fig) or fig
@@ -193,7 +242,6 @@ class _StudiesMixin(_ServiceBase):
         rep_fig = figures[0] if figures else None
         thumb_uri = figure_items[0]["data_uri"] if figure_items else None
 
-        # Deduplicated per-file HDF5 entries (strictly 1 H5Web entry per unique `.h5` file)
         h5_by_file: dict[str, list[str]] = {}
         for ds in hdf5_datasets:
             file_part, _, dset_part = ds.partition("#")
@@ -215,6 +263,37 @@ class _StudiesMixin(_ServiceBase):
             }
             for fpath, dsets in h5_by_file.items()
         ]
+
+        data_by_file: dict[str, dict[str, Any]] = {}
+        for h5_entry in hdf5_files:
+            data_by_file[h5_entry["path"]] = {
+                "path": h5_entry["path"],
+                "name": h5_entry["name"],
+                "format": "hdf5",
+                "datasets": list(h5_entry["datasets"]),
+                "vscode_uri": h5_entry["vscode_uri"],
+            }
+        for r in runs_sorted:
+            for raw_df in r.data_files:
+                file_part, _, dset_part = raw_df.partition("#")
+                file_part = file_part.strip()
+                if not file_part:
+                    continue
+                norm_df = self._normalize_rel_path(file_part) or file_part
+                entry = data_by_file.get(norm_df)
+                if entry is None:
+                    entry = {
+                        "path": norm_df,
+                        "name": Path(norm_df).name,
+                        "format": _infer_data_file_format(norm_df),
+                        "datasets": [],
+                        "vscode_uri": _vscode_file_uri(self.workspace, norm_df),
+                    }
+                    data_by_file[norm_df] = entry
+                dset_clean = dset_part.strip()
+                if dset_clean and dset_clean not in entry["datasets"]:
+                    entry["datasets"].append(dset_clean)
+        data_files: list[dict[str, Any]] = list(data_by_file.values())
 
         logic_hashes = sorted({r.logic_hash for r in runs_sorted if r.logic_hash})
         intents = [r.scientific_intent.strip() for r in runs_sorted if r.scientific_intent.strip()]
@@ -257,6 +336,7 @@ class _StudiesMixin(_ServiceBase):
         record["thumbnail_data_uri"] = thumb_uri
         record["figure_items"] = figure_items
         record["hdf5_files"] = hdf5_files
+        record["data_files"] = data_files
         record["varying_summary"] = [
             f"{parameter_labels.get(k, k)} ({len(vals)} pts: {_format_number(vals[0])}–{_format_number(vals[-1])})"
             if len(vals) > 1 and _is_numeric(vals[0]) and _is_numeric(vals[-1])
@@ -265,7 +345,6 @@ class _StudiesMixin(_ServiceBase):
         ]
 
         if include_runs:
-            # Changed-only columns
             varying_phys_keys = [k for k in varying_params if not k.startswith("num.")]
             varying_num_keys = [k[4:] for k in varying_params if k.startswith("num.")]
             varying_obs_keys = [
@@ -287,10 +366,38 @@ class _StudiesMixin(_ServiceBase):
                     "params": {k: r.parameters.physical.get(k) for k in varying_phys_keys},
                     "numerical": {k: r.parameters.numerical.get(k) for k in varying_num_keys},
                     "observables": {k: r.observables.get(k) for k in varying_obs_keys},
+                    "all_params": dict(r.parameters.physical),
+                    "all_numerical": dict(r.parameters.numerical),
+                    "all_observables": dict(r.observables),
+                    "health_checks": [hc.model_dump(mode="json") for hc in r.health_checks],
+                    "coverage": r.coverage.model_dump(mode="json") if r.coverage is not None else None,
+                    "claim_ids": list(r.claim_ids),
+                    "source_files": [self._normalize_rel_path(sf) or sf for sf in r.source_files],
+                    "data_files": [self._normalize_rel_path(df) or df for df in r.data_files],
+                    "tags": list(r.tags),
+                    "scientific_intent": r.scientific_intent,
+                    "host": r.host,
+                    "started_at": r.started_at,
+                    "runtime_seconds": r.runtime_seconds,
+                    "logic_hash": r.logic_hash,
                 }
                 table_rows.append(row)
 
-            # 2D regime heatmaps (pair top 2 numeric varying physical params, or 1 phys + 1 num)
+            all_axes: list[dict[str, Any]] = []
+            for full_k, vals in varying_params.items():
+                is_num_source = full_k.startswith("num.")
+                clean_k = full_k[4:] if is_num_source else full_k
+                all_axes.append(
+                    {
+                        "key": full_k,
+                        "clean_key": clean_k,
+                        "source": "numerical" if is_num_source else "physical",
+                        "label": parameter_labels.get(full_k, full_k),
+                        "is_numeric": bool(vals) and all(_is_numeric(v) for v in vals),
+                        "values": vals,
+                    }
+                )
+
             numeric_axes: list[tuple[str, str, str, list[float]]] = []
             for k, vals in varying_params.items():
                 if len(vals) >= 2 and all(_is_numeric(v) for v in vals):
@@ -346,7 +453,6 @@ class _StudiesMixin(_ServiceBase):
                             }
                         )
 
-            # 1D stepper axes (for parameter stepping)
             stepper_axes: list[dict[str, Any]] = []
             for axis_name, axis_src, axis_disp, axis_vals in numeric_axes:
                 steps: list[dict[str, Any]] = []
@@ -360,7 +466,11 @@ class _StudiesMixin(_ServiceBase):
                             matching.append(m)
                     first_fig = next((f for m in matching for f in m.figures), None)
                     rel_first = self._normalize_rel_path(first_fig) if first_fig else None
-                    fig_uri = self._cached_thumbnail_data_uri(first_fig) if first_fig else None
+                    fig_uri = (
+                        self._cached_thumbnail_data_uri(first_fig)
+                        if (include_thumbnails and first_fig)
+                        else None
+                    )
                     obs_summary = {}
                     for ok in varying_obs_keys[:4]:
                         nums = [float(m.observables[ok]) for m in matching if _is_numeric(m.observables.get(ok))]
@@ -380,7 +490,6 @@ class _StudiesMixin(_ServiceBase):
                     )
                 stepper_axes.append({"axis": axis_name, "axis_label": axis_disp, "steps": steps})
 
-            # Deduplicated HDF5 targets for 1-click VS Code `vscode-h5web` jump (1 per unique `.h5` file)
             h5_targets: list[dict[str, Any]] = [
                 {
                     "spec": f"{entry['path']}#{entry['datasets'][0]}" if entry["datasets"] else entry["path"],
@@ -394,20 +503,46 @@ class _StudiesMixin(_ServiceBase):
                 for entry in hdf5_files
             ]
 
+            study_tags: list[str] = list(
+                dict.fromkeys(tag for r in runs_sorted for tag in r.tags)
+            )
+            run_view_paths: list[str] = list(
+                dict.fromkeys(vp for r in runs_sorted for vp in r.custom_views)
+            )
+            run_inspector_paths: list[str] = list(
+                dict.fromkeys(ip for r in runs_sorted for ip in r.inspectors)
+            )
+
+            custom_views, custom_view_warnings = self._discover_custom_views(
+                study_id, title, study_tags, run_view_paths
+            )
+            inspectors = self._discover_inspectors(
+                study_id, title, study_tags, run_inspector_paths
+            )
+
             record["changed_columns"] = {
                 "physical": varying_phys_keys,
                 "numerical": varying_num_keys,
                 "observables": varying_obs_keys,
             }
+            record["all_axes"] = all_axes
             record["runs"] = table_rows
             record["heatmaps"] = heatmaps
             record["stepper_axes"] = stepper_axes
             record["gallery"] = figure_items
             record["h5web_targets"] = h5_targets
+            record["custom_views"] = custom_views
+            record["custom_view_warnings"] = custom_view_warnings
+            record["inspectors"] = inspectors
 
         return record
 
-    def list_studies(self, *, filter_mode: str = "active") -> dict[str, Any]:
+    def list_studies(
+        self,
+        *,
+        filter_mode: str = "active",
+        include_thumbnails: bool = True,
+    ) -> dict[str, Any]:
         """Group all runs into scalable Study cards filtered by `active | pinned | archived | all`."""
         runs = self._load_run_cards()
         study_state = self._load_study_state()
@@ -422,7 +557,12 @@ class _StudiesMixin(_ServiceBase):
         studies: list[dict[str, Any]] = []
         for sid, (title, group_runs) in grouped.items():
             rec = self._build_study_record(
-                sid, title, group_runs, study_state.get(sid, {}), include_runs=False
+                sid,
+                title,
+                group_runs,
+                study_state.get(sid, {}),
+                include_runs=False,
+                include_thumbnails=include_thumbnails,
             )
             studies.append(rec)
 
@@ -452,7 +592,12 @@ class _StudiesMixin(_ServiceBase):
             "filter": mode,
         }
 
-    def get_study_detail(self, study_id: str) -> dict[str, Any] | None:
+    def get_study_detail(
+        self,
+        study_id: str,
+        *,
+        include_thumbnails: bool = True,
+    ) -> dict[str, Any] | None:
         """Return full Study detail (heatmaps, changed-only diff table, gallery, stepper, H5Web links)."""
         runs = self._load_run_cards()
         study_state = self._load_study_state()
@@ -466,7 +611,12 @@ class _StudiesMixin(_ServiceBase):
             return None
         title, group_runs = grouped[study_id]
         return self._build_study_record(
-            study_id, title, group_runs, study_state.get(study_id, {}), include_runs=True
+            study_id,
+            title,
+            group_runs,
+            study_state.get(study_id, {}),
+            include_runs=True,
+            include_thumbnails=include_thumbnails,
         )
 
     def toggle_study_pin(self, study_id: str) -> dict[str, Any]:
@@ -496,4 +646,145 @@ class _StudiesMixin(_ServiceBase):
         state[study_id] = entry
         self._save_study_state(state)
         return {"study_id": study_id, "archived": entry["archived"]}
+
+    def compare_studies_or_slices(
+        self,
+        *,
+        mode: str = "slice",
+        study_id: str | None = None,
+        axis: str | None = None,
+        value_a: Any = None,
+        value_b: Any = None,
+        study_a_id: str | None = None,
+        study_b_id: str | None = None,
+        match_keys: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Compare two slices within a study or two distinct studies on matched physical coordinates."""
+        mode_clean = mode.strip().lower()
+        if mode_clean not in {"slice", "studies"}:
+            raise ValueError(f"Invalid comparison mode {mode!r}; expected 'slice' or 'studies'")
+
+        runs = self._load_run_cards()
+        study_state = self._load_study_state()
+        grouped: dict[str, tuple[str, list[RunCard]]] = {}
+        for r in runs:
+            sid, default_title = self._study_key_for_run(r)
+            if sid not in grouped:
+                state_entry = study_state.get(sid, {})
+                title = truncate_word_boundary(
+                    str(state_entry.get("title") or default_title), max_chars=72
+                )
+                grouped[sid] = (title, [])
+            grouped[sid][1].append(r)
+
+        meta: dict[str, Any] = {"mode": mode_clean}
+
+        if mode_clean == "slice":
+            if not study_id or not study_id.strip():
+                raise ValueError("Missing study_id for slice comparison")
+            if not axis or not axis.strip():
+                raise ValueError("Missing axis for slice comparison")
+            sid_clean = study_id.strip()
+            axis_clean = axis.strip()
+            if sid_clean not in grouped:
+                raise KeyError(f"Study not found: {sid_clean}")
+
+            study_title, group_runs = grouped[sid_clean]
+            cards_a = [r for r in group_runs if _axis_value_matches(_extract_axis_value(r, axis_clean), value_a)]
+            cards_b = [r for r in group_runs if _axis_value_matches(_extract_axis_value(r, axis_clean), value_b)]
+
+            if match_keys is not None:
+                resolved_keys = [k[4:] if k.startswith("num.") else k for k in match_keys]
+            else:
+                phys_axis_to_exclude = None if axis_clean.startswith("num.") else axis_clean
+                keys_a: set[str] = set()
+                keys_b: set[str] = set()
+                for c in cards_a:
+                    keys_a.update(c.parameters.physical.keys())
+                for c in cards_b:
+                    keys_b.update(c.parameters.physical.keys())
+                shared = keys_a & keys_b
+                if phys_axis_to_exclude is not None:
+                    shared.discard(phys_axis_to_exclude)
+                resolved_keys = sorted(shared)
+
+            meta.update(
+                {
+                    "study_id": sid_clean,
+                    "study_title": study_title,
+                    "axis": axis_clean,
+                    "value_a": value_a,
+                    "value_b": value_b,
+                }
+            )
+        else:
+            if not study_a_id or not study_a_id.strip() or not study_b_id or not study_b_id.strip():
+                raise ValueError("Missing study_a_id or study_b_id for studies comparison")
+            sa = study_a_id.strip()
+            sb = study_b_id.strip()
+            if sa not in grouped:
+                raise KeyError(f"Study not found: {sa}")
+            if sb not in grouped:
+                raise KeyError(f"Study not found: {sb}")
+
+            title_a, cards_a = grouped[sa]
+            title_b, cards_b = grouped[sb]
+            if match_keys is not None:
+                resolved_keys = [k[4:] if k.startswith("num.") else k for k in match_keys]
+            else:
+                keys_a = set()
+                keys_b = set()
+                for c in cards_a:
+                    keys_a.update(c.parameters.physical.keys())
+                for c in cards_b:
+                    keys_b.update(c.parameters.physical.keys())
+                resolved_keys = sorted(keys_a & keys_b)
+
+            meta.update(
+                {
+                    "study_a_id": sa,
+                    "study_b_id": sb,
+                    "study_a_title": title_a,
+                    "study_b_title": title_b,
+                    "label_a": title_a,
+                    "label_b": title_b,
+                }
+            )
+
+        comp = compare_runcards_intersection(cards_a, cards_b, match_keys=resolved_keys)
+
+        explicit_param_labels: dict[str, str] = {}
+        explicit_obs_labels: dict[str, str] = {}
+        for c in (*cards_a, *cards_b):
+            for k, lbl in c.parameter_labels.items():
+                if lbl and lbl.strip():
+                    explicit_param_labels[k] = lbl.strip()
+            for k, lbl in c.observable_labels.items():
+                if lbl and lbl.strip():
+                    explicit_obs_labels[k] = lbl.strip()
+        conv_labels = self._load_convention_labels()
+
+        if mode_clean == "slice" and axis:
+            axis_label = format_physics_key(axis.strip(), explicit_param_labels, conv_labels)
+            meta["axis_label"] = axis_label
+            meta["label_a"] = f"{axis_label} = {_format_number(value_a)}"
+            meta["label_b"] = f"{axis_label} = {_format_number(value_b)}"
+
+        match_key_labels = {
+            k: format_physics_key(k, explicit_param_labels, conv_labels)
+            for k in comp.match_keys
+        }
+        all_obs_keys = sorted(
+            {ok for pt in comp.matched for ok in pt.observable_deltas}
+        )
+        observable_labels = {
+            ok: format_physics_key(ok, explicit_obs_labels, conv_labels)
+            for ok in all_obs_keys
+        }
+
+        payload = dict(comp.model_dump(mode="json"))
+        payload.update(meta)
+        payload["match_key_labels"] = match_key_labels
+        payload["observable_labels"] = observable_labels
+        return payload
 

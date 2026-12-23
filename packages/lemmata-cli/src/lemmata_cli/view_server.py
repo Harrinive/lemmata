@@ -71,12 +71,15 @@ FILE_MIME_TYPES: dict[str, str] = {
     ".py": "text/plain; charset=utf-8",
     ".txt": "text/plain; charset=utf-8",
     ".csv": "text/csv; charset=utf-8",
+    ".tsv": "text/tab-separated-values; charset=utf-8",
     ".json": "application/json; charset=utf-8",
     ".yaml": "text/plain; charset=utf-8",
     ".yml": "text/plain; charset=utf-8",
     ".toml": "text/plain; charset=utf-8",
     ".h5": "application/octet-stream",
     ".hdf5": "application/octet-stream",
+    ".npz": "application/octet-stream",
+    ".npy": "application/octet-stream",
 }
 
 SVG_SANDBOX_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
@@ -479,6 +482,60 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
         if not sid:
             raise ValueError("Missing study_id")
         return _svc().toggle_study_archive(sid)
+    if method == "studies.compare":
+        raw_match_keys = params.get("match_keys")
+        match_keys = (
+            [str(k).strip() for k in raw_match_keys if str(k).strip()]
+            if isinstance(raw_match_keys, list)
+            else None
+        )
+        return _svc().compare_studies_or_slices(
+            mode=str(params.get("mode") or "slice"),
+            study_id=str(params.get("study_id") or "").strip() or None,
+            axis=str(params.get("axis") or "").strip() or None,
+            value_a=params.get("value_a"),
+            value_b=params.get("value_b"),
+            study_a_id=str(params.get("study_a_id") or "").strip() or None,
+            study_b_id=str(params.get("study_b_id") or "").strip() or None,
+            match_keys=match_keys,
+        )
+    if method == "data.inspect_file":
+        rel_path = str(params.get("path") or params.get("file_path") or "").strip()
+        if not rel_path:
+            raise ValueError("Missing path")
+        return _svc().inspect_workspace_data_file(rel_path)
+    if method == "data.slice":
+        rel_path = str(params.get("path") or params.get("file_path") or "").strip()
+        if not rel_path:
+            raise ValueError("Missing path")
+        return _svc().slice_workspace_data_file(
+            rel_path,
+            dataset=str(params.get("dataset") or ""),
+            selection=str(params.get("selection") or ":"),
+            complex_mode=str(params.get("complex_mode") or "magnitude"),
+            max_points_1d=int(params.get("max_points_1d", 512) or 512),
+            max_grid_2d=int(params.get("max_grid_2d", 64) or 64),
+        )
+    if method == "studies.save_view":
+        raw_view = params.get("view") if isinstance(params.get("view"), dict) else params
+        if not isinstance(raw_view, dict) or not raw_view:
+            raise ValueError("Missing view specification")
+        return _svc().save_custom_view(raw_view)
+    if method == "studies.delete_view":
+        vid = str(params.get("view_id") or params.get("id") or "").strip()
+        if not vid:
+            raise ValueError("Missing view_id")
+        return _svc().delete_custom_view(vid)
+    if method == "studies.run_inspector":
+        sid = str(params.get("study_id") or "").strip()
+        iid = str(params.get("inspector_id") or "").strip()
+        if not sid or not iid:
+            raise ValueError("Missing study_id or inspector_id")
+        raw_params = params.get("params")
+        insp_params = raw_params if isinstance(raw_params, dict) else None
+        raw_timeout = params.get("timeout_s")
+        timeout_s = float(raw_timeout) if raw_timeout is not None else 20.0
+        return _svc().run_study_inspector(sid, iid, params=insp_params, timeout_s=timeout_s)
     if method == "cluster.status":
         return _svc().get_cluster_status()
     if method == "cluster.poll":
@@ -712,7 +769,7 @@ def create_view_server(
                     params = {}
                 result = dispatch_canvas_rpc(resolved_ws, method, params)
                 self._send_json({"result": result})
-            except RpcMethodNotFoundError as exc:
+            except (RpcMethodNotFoundError, FileNotFoundError) as exc:
                 self._send_json({"error": str(exc)}, status=HTTPStatus.NOT_FOUND)
             except KeyError as exc:
                 msg = str(exc.args[0]) if exc.args else str(exc)
