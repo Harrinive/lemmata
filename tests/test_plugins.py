@@ -1838,6 +1838,94 @@ def test_rpc_open_vscode_forwards_window_placement(tmp_path: Path) -> None:
 
 
 @pytest.mark.unit
+def test_rpc_open_vscode_and_overview_handle_remote_ssh_sessions() -> None:
+    remote_cwd = "ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree"
+    expected_authority = "ssh-remote+7b22686f73744e616d65223a224d6f6e6f6e6f6b65227d"
+    responses = _run_rpc_session(
+        WORKBENCH_DIR,
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}},
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "event",
+                "params": {
+                    "type": "session.created",
+                    "data": {"session": "ssh-sess-1", "cwd": remote_cwd},
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "rpc/workbench.overview",
+                "params": {"params": {"session": "ssh-sess-1"}, "from": "statusbar"},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "rpc/workbench.open_vscode",
+                "params": {
+                    "params": {"session": "ssh-sess-1", "view": "workspace", "launch": False},
+                    "from": "statusbar",
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "rpc/workbench.open_vscode",
+                "params": {
+                    "params": {
+                        "cwd": "ssh://danyangpc/home/danyang/sim",
+                        "path": "run.py",
+                        "line": 18,
+                        "view": "knowledge",
+                        "launch": False,
+                    },
+                    "from": "panel",
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "hook/prompt",
+                "params": {
+                    "session": "ssh-sess-1",
+                    "cwd": remote_cwd,
+                    "text": "check fluxonium spectrum",
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "schedule/slurm-poll",
+                "params": {"session": "ssh-sess-1"},
+            },
+            {"jsonrpc": "2.0", "id": 8, "method": "shutdown", "params": {}},
+        ],
+    )
+    by_id = {r["id"]: r["result"] for r in responses}
+    assert by_id[3]["project_name"] == "Fluxonium-Tree (Mononoke)"
+    assert by_id[3]["remote_host"] == "Mononoke"
+    assert by_id[3]["remote_path"] == "/home/danyang/Projects/Fluxonium-Tree"
+    assert by_id[4]["ok"] is True
+    assert by_id[4]["target_kind"] == "remote_folder"
+    assert by_id[4]["target_source"] == "ssh_remote"
+    assert by_id[4]["remote_host"] == "Mononoke"
+    assert by_id[4]["remote_authority"] == expected_authority
+    assert (
+        by_id[4]["uri"]
+        == f"vscode-remote://{expected_authority}/home/danyang/Projects/Fluxonium-Tree"
+    )
+    assert by_id[5]["ok"] is True
+    assert by_id[5]["path"] == "run.py"
+    assert by_id[5]["remote_host"] == "danyangpc"
+    assert by_id[5]["uri"] == "vscode-remote://ssh-remote+danyangpc/home/danyang/sim/run.py"
+    assert by_id[6] is None
+    assert not (WORKBENCH_DIR / "ssh:").exists()
+    assert by_id[7] == {"skipped": True, "reason": "remote_workspace"}
+
+
+@pytest.mark.unit
 def test_acpira_vscode_launcher_renders_and_formats_tooltips(tmp_path: Path) -> None:
     node_bin = shutil.which("node")
     esbuild_bin = REPO_ROOT / "vscode-extension" / "node_modules" / ".bin" / "esbuild"

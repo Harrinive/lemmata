@@ -8,7 +8,7 @@ import subprocess
 import sys
 import urllib.parse
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import yaml
 from lemmata_core import file_lock
@@ -28,6 +28,7 @@ from lemmata_cli.service_formatting import (
 from lemmata_cli.vscode_workspace import (
     find_vscode_cli,
     launch_vscode_target,
+    normalize_vscode_view,
     normalize_window_placement,
     pending_vscode_view_path,
     resolve_vscode_workspace_target,
@@ -46,14 +47,7 @@ class _ClusterMixin(_ServiceBase):
         window: str | None = None,
     ) -> dict[str, Any]:
         """Launch VS Code on the matching multi-folder workspace (or confined file) cleanly."""
-        raw_view = str(view).strip().lower()
-        view_norm: Literal["workspace", "compute", "knowledge"]
-        if raw_view in {"workspace", "vscode", "code", "folder"}:
-            view_norm = "workspace"
-        elif raw_view in {"compute", "studies", "matrix", "sweep"}:
-            view_norm = "compute"
-        else:
-            view_norm = "knowledge"
+        view_norm = normalize_vscode_view(view)
         window_norm = normalize_window_placement(window)
 
         if path and str(path).strip():

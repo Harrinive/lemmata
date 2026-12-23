@@ -9,10 +9,16 @@ from typing import Any
 
 import pytest
 from lemmata_cli.vscode_workspace import (
+    RemoteSSHWorkspace,
     VSCodeWorkspaceTarget,
+    build_vscode_remote_uri,
+    format_vscode_ssh_remote_authority,
+    launch_vscode_remote_target,
     launch_vscode_target,
     normalize_window_placement,
+    open_remote_vscode,
     parse_code_workspace_folders,
+    parse_remote_ssh_workspace,
     pending_vscode_view_path,
     resolve_vscode_workspace_target,
     write_pending_vscode_view,
@@ -387,3 +393,173 @@ def test_write_pending_view_and_launch_vscode_target(
 
     monkeypatch.setattr(subprocess, "Popen", _failing_popen)
     assert launch_vscode_target(target) is False
+
+
+@pytest.mark.unit
+def test_parse_remote_ssh_workspace_and_authority_encoding() -> None:
+    mononoke = parse_remote_ssh_workspace("ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree")
+    assert mononoke == RemoteSSHWorkspace(
+        host="Mononoke",
+        remote_path="/home/danyang/Projects/Fluxonium-Tree",
+    )
+    assert (
+        format_vscode_ssh_remote_authority(mononoke)
+        == "ssh-remote+7b22686f73744e616d65223a224d6f6e6f6e6f6b65227d"
+    )
+    assert (
+        build_vscode_remote_uri(mononoke)
+        == "vscode-remote://ssh-remote+7b22686f73744e616d65223a224d6f6e6f6e6f6b65227d/home/danyang/Projects/Fluxonium-Tree"
+    )
+
+    lower = parse_remote_ssh_workspace("ssh://danyangpc/home/danyang/My%20Project/")
+    assert lower == RemoteSSHWorkspace(
+        host="danyangpc",
+        remote_path="/home/danyang/My Project",
+    )
+    assert format_vscode_ssh_remote_authority(lower) == "ssh-remote+danyangpc"
+    assert (
+        build_vscode_remote_uri(lower)
+        == "vscode-remote://ssh-remote+danyangpc/home/danyang/My%20Project"
+    )
+    assert (
+        build_vscode_remote_uri(
+            lower,
+            remote_path="/home/danyang/My Project/sim.py",
+            line=42,
+            for_url_handler=True,
+        )
+        == "vscode://vscode-remote/ssh-remote+danyangpc/home/danyang/My%20Project/sim.py:42"
+    )
+
+    with_user_port = parse_remote_ssh_workspace("SSH://danyang@quest:2222/home/danyang/runs")
+    assert with_user_port == RemoteSSHWorkspace(
+        host="quest",
+        remote_path="/home/danyang/runs",
+        user="danyang",
+        port=2222,
+    )
+    assert (
+        format_vscode_ssh_remote_authority(with_user_port)
+        == "ssh-remote+7b22686f73744e616d65223a227175657374222c2275736572223a2264616e79616e67222c22706f7274223a323232327d"
+    )
+
+    ipv6 = parse_remote_ssh_workspace("ssh://[::1]:2222/srv/work")
+    assert ipv6 == RemoteSSHWorkspace(host="::1", remote_path="/srv/work", port=2222)
+
+    ipv6_no_port = parse_remote_ssh_workspace("ssh://[::1]/srv/work")
+    assert ipv6_no_port == RemoteSSHWorkspace(host="::1", remote_path="/srv/work")
+    assert (
+        format_vscode_ssh_remote_authority(ipv6_no_port)
+        == "ssh-remote+7b22686f73744e616d65223a223a3a31227d"
+    )
+    assert (
+        build_vscode_remote_uri(ipv6_no_port)
+        == "vscode-remote://ssh-remote+7b22686f73744e616d65223a223a3a31227d/srv/work"
+    )
+
+    for non_remote in (
+        None,
+        "",
+        "/Users/harry/Documents/Programs/Auto Research",
+        "file:///Users/harry/proj",
+        "ssh://",
+        "ssh:///home/only",
+        "ssh://-oProxyCommand=evil/home/user",
+        "ssh://host:99999/home/user",
+        "ssh://host:notaport/home/user",
+        "ssh://host:\u00b2/home/user",
+        "ssh://[::1]:\u00b2/srv/work",
+    ):
+        assert parse_remote_ssh_workspace(non_remote) is None
+
+
+@pytest.mark.unit
+def test_launch_and_open_remote_vscode(monkeypatch: pytest.MonkeyPatch) -> None:
+    remote = RemoteSSHWorkspace(
+        host="Mononoke",
+        remote_path="/home/danyang/Projects/Fluxonium-Tree",
+    )
+    authority = format_vscode_ssh_remote_authority(remote)
+    expected_folder_uri = f"vscode-remote://{authority}/home/danyang/Projects/Fluxonium-Tree"
+
+    spawned: list[list[str]] = []
+
+    def _fake_popen(cmd: list[str], **_kwargs: Any) -> Any:
+        spawned.append(cmd)
+        return object()
+
+    monkeypatch.delenv("LEMMATA_NO_LAUNCH_VSCODE", raising=False)
+    monkeypatch.setattr("lemmata_cli.vscode_workspace.find_vscode_cli", lambda: "/usr/local/bin/code")
+    monkeypatch.setattr(subprocess, "Popen", _fake_popen)
+
+    ws_res = open_remote_vscode(remote, view="workspace", launch=True)
+    assert ws_res["ok"] is True
+    assert ws_res["launched"] is True
+    assert ws_res["uri"] == expected_folder_uri
+    assert ws_res["target"] == expected_folder_uri
+    assert ws_res["target_kind"] == "remote_folder"
+    assert ws_res["target_source"] == "ssh_remote"
+    assert ws_res["remote_host"] == "Mononoke"
+    assert ws_res["remote_path"] == "/home/danyang/Projects/Fluxonium-Tree"
+    assert ws_res["remote_authority"] == authority
+    assert spawned[-1] == ["/usr/local/bin/code", "--folder-uri", expected_folder_uri]
+
+    file_res = open_remote_vscode(remote, path="src/sim.py", view="knowledge", launch=True)
+    assert file_res["ok"] is True
+    assert file_res["launched"] is True
+    assert file_res["path"] == "src/sim.py"
+    assert file_res["uri"] == f"vscode-remote://{authority}/home/danyang/Projects/Fluxonium-Tree/src/sim.py"
+    assert spawned[-1] == [
+        "/usr/local/bin/code",
+        "--file-uri",
+        f"vscode-remote://{authority}/home/danyang/Projects/Fluxonium-Tree/src/sim.py",
+    ]
+
+    line_res = open_remote_vscode(remote, path="src/sim.py", line=42, launch=True)
+    assert line_res["launched"] is True
+    assert spawned[-1] == [
+        "/usr/local/bin/code",
+        "--remote",
+        authority,
+        "--goto",
+        "/home/danyang/Projects/Fluxonium-Tree/src/sim.py:42",
+    ]
+
+    assert (
+        launch_vscode_remote_target(
+            remote,
+            remote_path="home/danyang/Projects/Fluxonium-Tree/./src/sim.py",
+            is_file=True,
+            line=7,
+        )
+        is True
+    )
+    assert spawned[-1] == [
+        "/usr/local/bin/code",
+        "--remote",
+        authority,
+        "--goto",
+        "/home/danyang/Projects/Fluxonium-Tree/src/sim.py:7",
+    ]
+
+    with pytest.raises(ValueError, match="outside workspace"):
+        open_remote_vscode(remote, path="../secret.txt", launch=False)
+    with pytest.raises(ValueError, match="outside workspace"):
+        open_remote_vscode(remote, path="/etc/passwd", launch=False)
+
+    monkeypatch.setenv("LEMMATA_NO_LAUNCH_VSCODE", "1")
+    suppressed = open_remote_vscode(remote, view="workspace", launch=True)
+    assert suppressed["launched"] is False
+    assert len(spawned) == 4
+
+    monkeypatch.setattr("lemmata_cli.vscode_workspace.find_vscode_cli", lambda: None)
+    monkeypatch.setattr("lemmata_cli.vscode_workspace.sys.platform", "darwin")
+    monkeypatch.setattr(
+        "lemmata_cli.vscode_workspace.shutil.which",
+        lambda name: "/usr/bin/open" if name == "open" else None,
+    )
+    assert launch_vscode_remote_target(remote) is True
+    assert spawned[-1] == [
+        "/usr/bin/open",
+        f"vscode://vscode-remote/{authority}/home/danyang/Projects/Fluxonium-Tree",
+    ]

@@ -527,31 +527,33 @@ class Plugin:
         keys = resp.get("keys") if isinstance(resp, dict) else None
         return [str(k) for k in keys] if isinstance(keys, list) else []
 
-    def resolve_cwd(self, params: dict[str, Any]) -> Path:
-        """Resolve active project directory from explicit `cwd`, Acpira `session`, cache, or env."""
+    def resolve_cwd_raw(self, params: dict[str, Any]) -> str:
+        """Resolve active workspace string (local path or `ssh://...` URI) without `Path` mangling."""
         explicit_cwd = params.get("cwd")
         if isinstance(explicit_cwd, str) and explicit_cwd.strip():
             resolved_explicit = explicit_cwd.strip()
             self.set_last_active_cwd(resolved_explicit)
-            return Path(resolved_explicit)
+            return resolved_explicit
 
         session_id = params.get("session")
         if isinstance(session_id, str) and session_id.strip():
             cached = self.get_cached_session_cwd(session_id)
             if cached:
                 self.set_last_active_cwd(cached)
-                return Path(cached)
+                return cached
             sess_obj = self.session_get(session_id, turns=0)
-            if isinstance(sess_obj, dict) and isinstance(sess_obj.get("cwd"), str):
-                cwd_val = sess_obj["cwd"].strip()
-                if cwd_val:
-                    self.set_cached_session_cwd(session_id, cwd_val)
-                    self.set_last_active_cwd(cwd_val)
-                    return Path(cwd_val)
+            if isinstance(sess_obj, dict):
+                raw_sess_cwd = sess_obj.get("cwd")
+                if isinstance(raw_sess_cwd, str):
+                    cwd_val = raw_sess_cwd.strip()
+                    if cwd_val:
+                        self.set_cached_session_cwd(session_id, cwd_val)
+                        self.set_last_active_cwd(cwd_val)
+                        return cwd_val
 
         last_cwd = self.get_last_active_cwd()
         if last_cwd:
-            return Path(last_cwd)
+            return last_cwd
 
         if self.engine_connected:
             sessions = self.session_list()
@@ -560,14 +562,17 @@ class Plugin:
                     scwd = s.get("cwd")
                     if isinstance(scwd, str) and scwd.strip():
                         self.set_last_active_cwd(scwd.strip())
-                        return Path(scwd.strip())
+                        return scwd.strip()
 
-        fallback = (
+        return (
             os.environ.get("LEMMATA_PROJECT_ROOT")
             or os.environ.get("ACPIRA_WORKSPACE")
             or os.getcwd()
         )
-        return Path(fallback)
+
+    def resolve_cwd(self, params: dict[str, Any]) -> Path:
+        """Resolve active project directory from explicit `cwd`, Acpira `session`, cache, or env."""
+        return Path(self.resolve_cwd_raw(params))
 
     def _reply(self, req_id: Any, result: Any) -> None:
         self._write_message({"jsonrpc": "2.0", "id": req_id, "result": result})

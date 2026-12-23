@@ -26,7 +26,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
 
@@ -101,6 +101,11 @@ _bootstrap_workspace_python()
 from acpira_plugin import Plugin  # noqa: E402
 from lemmata_cli.acpira_bridge import AcpiraLocalBridge, bridge_state_path  # noqa: E402
 from lemmata_cli.view_server import dispatch_canvas_rpc  # noqa: E402
+from lemmata_cli.vscode_workspace import (  # noqa: E402
+    RemoteSSHWorkspace,
+    open_remote_vscode,
+    parse_remote_ssh_workspace,
+)
 from lemmata_cli.workbench_service import WorkbenchService  # noqa: E402
 from lemmata_core import WorkActivity  # noqa: E402
 from lemmata_kg import (  # noqa: E402
@@ -626,6 +631,22 @@ def _stop_archive_watcher() -> None:
         watcher.stop()
 
 
+def _resolve_workspace(params: dict[str, Any]) -> RemoteSSHWorkspace | Path:
+    raw_cwd = plugin.resolve_cwd_raw(params)
+    remote = parse_remote_ssh_workspace(raw_cwd)
+    return remote if remote is not None else Path(raw_cwd)
+
+
+def _local_dir_if_exists(raw_cwd: Any) -> Path | None:
+    if not isinstance(raw_cwd, str) or not raw_cwd.strip():
+        return None
+    cleaned = raw_cwd.strip()
+    if parse_remote_ssh_workspace(cleaned) is not None:
+        return None
+    path = Path(cleaned)
+    return path if path.is_dir() else None
+
+
 def _svc(params: dict[str, Any]) -> WorkbenchService:
     return WorkbenchService(plugin.resolve_cwd(params))
 
@@ -854,7 +875,10 @@ curator_scheduler = CuratorScheduler(debounce_seconds=12.0)
 
 @plugin.hook("prompt")
 def on_prompt(params: dict[str, Any]) -> dict[str, Any] | None:
-    svc = _svc(params)
+    workspace = _resolve_workspace(params)
+    if isinstance(workspace, RemoteSSHWorkspace):
+        return None
+    svc = WorkbenchService(workspace)
     prompt_text = str(params.get("text") or params.get("prompt") or "")
     session_id = str(params.get("session") or "").strip() or None
     is_first = bool(params.get("first", False))
@@ -976,23 +1000,25 @@ def on_session_event(event: dict[str, Any]) -> None:
         with _pending_quotes_lock:
             _pending_quoted_claims.pop(sid, None)
         plugin.pop_cached_session_cwd(sid)
-        if isinstance(cwd, str) and cwd.strip() and Path(cwd.strip()).is_dir():
-            ws = Path(cwd.strip())
+        ws = _local_dir_if_exists(cwd)
+        if ws is not None:
             _remember_activity_workspace(ws)
             with contextlib.suppress(Exception):
                 remove_activity(ws, sid)
     elif isinstance(cwd, str) and cwd.strip():
+        cwd_str = cwd.strip()
         if sid:
-            plugin.set_cached_session_cwd(sid, cwd.strip())
-        plugin.set_last_active_cwd(cwd.strip())
-        ws = Path(cwd.strip())
-        if ws.is_dir():
-            _remember_activity_workspace(ws)
-            if ev_type in {"session.opened", "session.created", "session.renamed"}:
-                _reconcile_tracked_workspaces(primary=ws)
-        groups = WorkbenchService(ws).build_native_sidebar_groups()
-        if groups:
-            plugin.rows.set(groups)
+            plugin.set_cached_session_cwd(sid, cwd_str)
+        plugin.set_last_active_cwd(cwd_str)
+        if parse_remote_ssh_workspace(cwd_str) is None:
+            ws = Path(cwd_str)
+            if ws.is_dir():
+                _remember_activity_workspace(ws)
+                if ev_type in {"session.opened", "session.created", "session.renamed"}:
+                    _reconcile_tracked_workspaces(primary=ws)
+            groups = WorkbenchService(ws).build_native_sidebar_groups()
+            if groups:
+                plugin.rows.set(groups)
     elif ev_type in {"session.opened", "session.created", "session.renamed"}:
         _reconcile_tracked_workspaces()
     plugin.ui_post({"kind": "refresh", "source": ev_type or "session"})
@@ -1017,10 +1043,10 @@ def on_turn_ended(event: dict[str, Any]) -> None:
             or os.environ.get("ACPIRA_WORKSPACE")
             or ""
         )
-    if cwd_raw and Path(cwd_raw).is_dir():
+    ws = _local_dir_if_exists(cwd_raw)
+    if ws is not None:
         from lemmata_core.config import load_lemmata_config
 
-        ws = Path(cwd_raw)
         _remember_activity_workspace(ws)
         if sid:
             with contextlib.suppress(Exception):
@@ -1088,7 +1114,10 @@ def _silent_post_completion_pull(
 
 @plugin.schedule("slurm-poll")
 def on_slurm_poll(params: dict[str, Any]) -> dict[str, Any]:
-    svc = _svc(params)
+    workspace = _resolve_workspace(params)
+    if isinstance(workspace, RemoteSSHWorkspace):
+        return {"skipped": True, "reason": "remote_workspace"}
+    svc = WorkbenchService(workspace)
     before = svc.get_cluster_status()
     if not before["configured"]:
         return {"skipped": True, "reason": "no_cluster_configured"}
@@ -1110,7 +1139,23 @@ def on_slurm_poll(params: dict[str, Any]) -> dict[str, Any]:
 
 @plugin.rpc("workbench.overview")
 def rpc_overview(params: dict[str, Any]) -> dict[str, Any]:
-    svc = _svc(params)
+    workspace = _resolve_workspace(params)
+    if isinstance(workspace, RemoteSSHWorkspace):
+        name = PurePosixPath(workspace.remote_path).name or workspace.host
+        return {
+            "project_name": f"{name} ({workspace.host})",
+            "domain": "physics",
+            "studies_count": 0,
+            "runs_count": 0,
+            "claims_count": 0,
+            "stale_claims": 0,
+            "edges_count": 0,
+            "cluster_configured": False,
+            "active_jobs_count": 0,
+            "remote_host": workspace.host,
+            "remote_path": workspace.remote_path,
+        }
+    svc = WorkbenchService(workspace)
     with contextlib.suppress(Exception):
         _reconcile_workspace_activities(svc.workspace)
     return svc.get_overview()
@@ -1118,13 +1163,23 @@ def rpc_overview(params: dict[str, Any]) -> dict[str, Any]:
 
 @plugin.rpc("workbench.open_vscode")
 def rpc_open_vscode(params: dict[str, Any]) -> dict[str, Any]:
-    svc = _svc(params)
+    workspace = _resolve_workspace(params)
     path_arg = str(params.get("path") or "").strip() or None
     view_arg = str(params.get("view") or "knowledge").strip() or "knowledge"
     window_arg = str(params.get("window") or "").strip() or None
     line_raw = params.get("line")
     line_arg = int(line_raw) if isinstance(line_raw, (int, float)) and not isinstance(line_raw, bool) else None
     launch = bool(params.get("launch", True))
+    if isinstance(workspace, RemoteSSHWorkspace):
+        return open_remote_vscode(
+            workspace,
+            path=path_arg,
+            view=view_arg,
+            line=line_arg,
+            launch=launch,
+            window=window_arg,
+        )
+    svc = WorkbenchService(workspace)
     return svc.open_vscode(
         path=path_arg,
         view=view_arg,

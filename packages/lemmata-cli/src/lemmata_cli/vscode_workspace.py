@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import posixpath
 import secrets
 import shutil
 import subprocess
@@ -13,17 +14,28 @@ import tempfile
 import time
 import urllib.parse
 from dataclasses import asdict, dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
 from lemmata_core import load_lemmata_config
 
 VSCodeTargetKind = Literal["workspace_file", "folder"]
 VSCodeTargetSource = Literal["config", "vscode_storage", "local_scan", "folder_fallback"]
+VSCodeViewKind = Literal["workspace", "compute", "knowledge"]
 PendingViewKind = Literal["knowledge", "compute"]
 WindowPlacement = Literal["main", "new_window"]
 
 PENDING_VSCODE_VIEW_RELPATH = Path(".research") / ".pending_vscode_view.json"
+
+
+def normalize_vscode_view(raw: str | None) -> VSCodeViewKind:
+    """Normalize a VS Code view string into `'workspace'`, `'compute'`, or `'knowledge'`."""
+    cleaned = (raw or "").strip().lower()
+    if cleaned in {"workspace", "vscode", "code", "folder"}:
+        return "workspace"
+    if cleaned in {"compute", "studies", "matrix", "sweep"}:
+        return "compute"
+    return "knowledge"
 
 
 def normalize_window_placement(raw: str | None) -> WindowPlacement:
@@ -458,6 +470,260 @@ def find_vscode_cli() -> str | None:
             if cand.is_file() and os.access(cand, os.X_OK):
                 return str(cand)
     return None
+
+
+def _normalize_remote_posix_path(raw_path: str) -> str:
+    collapsed = "/" + raw_path.lstrip("/") if raw_path else "/"
+    return posixpath.normpath(collapsed)
+
+
+def _is_ascii_digits(value: str) -> bool:
+    return bool(value) and value.isascii() and value.isdigit()
+
+
+def _open_os_url(url: str) -> bool:
+    try:
+        if sys.platform == "darwin":
+            open_bin = shutil.which("open")
+            if open_bin:
+                subprocess.Popen(
+                    [open_bin, url],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                return True
+        elif sys.platform == "win32":
+            startfile = getattr(os, "startfile", None)
+            if callable(startfile):
+                startfile(url)
+                return True
+        elif shutil.which("xdg-open"):
+            subprocess.Popen(
+                ["xdg-open", url],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True
+    except OSError:
+        return False
+    return False
+
+
+@dataclass(frozen=True)
+class RemoteSSHWorkspace:
+    host: str
+    remote_path: str
+    user: str | None = None
+    port: int | None = None
+
+
+def parse_remote_ssh_workspace(raw: str | None) -> RemoteSSHWorkspace | None:
+    """Parse an Acpira SSH workspace URI (`ssh://[user@]host[:port]/path`) preserving host case."""
+    if not raw:
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    parsed = urllib.parse.urlsplit(text)
+    if parsed.scheme.lower() != "ssh" or not parsed.netloc:
+        return None
+
+    # Parse `parsed.netloc` directly because `parsed.hostname` lowercases SSH host aliases.
+    netloc = parsed.netloc
+    if "@" in netloc:
+        raw_user, hostport = netloc.rsplit("@", 1)
+        user_part = raw_user.split(":", 1)[0]
+        user_clean = urllib.parse.unquote(user_part).strip()
+        user: str | None = user_clean or None
+    else:
+        user = None
+        hostport = netloc
+
+    port: int | None = None
+    if hostport.startswith("["):
+        end_bracket = hostport.find("]")
+        if end_bracket <= 1:
+            return None
+        raw_host = hostport[1:end_bracket]
+        remainder = hostport[end_bracket + 1 :]
+        if remainder:
+            if not remainder.startswith(":") or not _is_ascii_digits(remainder[1:]):
+                return None
+            port = int(remainder[1:])
+    elif ":" in hostport:
+        left, right = hostport.rsplit(":", 1)
+        if not _is_ascii_digits(right):
+            return None
+        raw_host = left
+        port = int(right)
+    else:
+        raw_host = hostport
+
+    host = urllib.parse.unquote(raw_host).strip()
+    if not host or host.startswith("-"):
+        return None
+    if any(ch.isspace() or ord(ch) < 32 for ch in host):
+        return None
+    if user is not None and any(ch.isspace() or ord(ch) < 32 for ch in user):
+        return None
+    if port is not None and not (1 <= port <= 65535):
+        return None
+
+    decoded_path = urllib.parse.unquote(parsed.path)
+    if any(ch in ("\x00", "\r", "\n") for ch in decoded_path):
+        return None
+    remote_path = _normalize_remote_posix_path(decoded_path)
+
+    return RemoteSSHWorkspace(host=host, remote_path=remote_path, user=user, port=port)
+
+
+def format_vscode_ssh_remote_authority(remote: RemoteSSHWorkspace) -> str:
+    """Format a VS Code Remote-SSH authority matching `HostInfo.toAuthorityString`.
+
+    VS Code hex-encodes a compact JSON descriptor whenever the host contains
+    uppercase letters, special characters (`/`, `\\`, `+`, `:`), a user, or a
+    port so URI parsers cannot lowercase or break SSH host aliases or IPv6 hosts.
+    """
+    needs_hex = bool(
+        remote.user
+        or remote.port is not None
+        or remote.host.lower() != remote.host
+        or any(ch in remote.host for ch in ("/", "\\", "+", ":"))
+    )
+    if needs_hex:
+        payload: dict[str, Any] = {"hostName": remote.host}
+        if remote.user:
+            payload["user"] = remote.user
+        if remote.port is not None:
+            payload["port"] = remote.port
+        encoded = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8").hex()
+        return f"ssh-remote+{encoded}"
+    return f"ssh-remote+{remote.host}"
+
+
+def build_vscode_remote_uri(
+    remote: RemoteSSHWorkspace,
+    *,
+    remote_path: str | None = None,
+    line: int | None = None,
+    for_url_handler: bool = False,
+) -> str:
+    """Build a `vscode-remote://` CLI URI or `vscode://vscode-remote/` OS URL for an SSH target."""
+    authority = format_vscode_ssh_remote_authority(remote)
+    raw_target = remote.remote_path if remote_path is None else remote_path
+    norm_path = _normalize_remote_posix_path(raw_target)
+    quoted_path = urllib.parse.quote(norm_path, safe="/:")
+    suffix = f":{line}" if line and line > 0 else ""
+    if for_url_handler:
+        return f"vscode://vscode-remote/{authority}{quoted_path}{suffix}"
+    return f"vscode-remote://{authority}{quoted_path}"
+
+
+def launch_vscode_remote_target(
+    remote: RemoteSSHWorkspace,
+    *,
+    remote_path: str | None = None,
+    is_file: bool = False,
+    line: int | None = None,
+) -> bool:
+    """Open a remote SSH folder or file in VS Code without blocking."""
+    authority = format_vscode_ssh_remote_authority(remote)
+    raw_target = remote.remote_path if remote_path is None else remote_path
+    target_path = _normalize_remote_posix_path(raw_target)
+    cli = find_vscode_cli()
+    if cli:
+        if is_file:
+            if line is not None and line > 0:
+                cmd = [cli, "--remote", authority, "--goto", f"{target_path}:{line}"]
+            else:
+                cmd = [cli, "--file-uri", build_vscode_remote_uri(remote, remote_path=target_path)]
+        else:
+            cmd = [cli, "--folder-uri", build_vscode_remote_uri(remote, remote_path=target_path)]
+        try:
+            subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True
+        except OSError:
+            return False
+
+    url = build_vscode_remote_uri(
+        remote,
+        remote_path=target_path,
+        line=line if is_file else None,
+        for_url_handler=True,
+    )
+    return _open_os_url(url)
+
+
+def open_remote_vscode(
+    remote: RemoteSSHWorkspace,
+    *,
+    path: str | None = None,
+    view: str = "knowledge",
+    line: int | None = None,
+    launch: bool = True,
+    window: str | None = None,
+) -> dict[str, Any]:
+    """Open a remote SSH workspace folder (or confined remote file) in a VS Code Remote-SSH window."""
+    view_norm = normalize_vscode_view(view)
+    window_norm = normalize_window_placement(window)
+    authority = format_vscode_ssh_remote_authority(remote)
+
+    if path and str(path).strip():
+        raw_path = str(path).strip()
+        if any(ch in ("\x00", "\r", "\n") for ch in raw_path):
+            raise ValueError(f"Refusing to open invalid remote path: {raw_path}")
+        if raw_path.startswith("/"):
+            candidate = _normalize_remote_posix_path(raw_path)
+        else:
+            candidate = _normalize_remote_posix_path(posixpath.join(remote.remote_path, raw_path))
+        root_posix = PurePosixPath(remote.remote_path)
+        cand_posix = PurePosixPath(candidate)
+        if not cand_posix.is_relative_to(root_posix):
+            raise ValueError(f"Refusing to open path outside workspace: {raw_path}")
+        rel_path = cand_posix.relative_to(root_posix).as_posix()
+        uri = build_vscode_remote_uri(remote, remote_path=candidate)
+        launched = False
+        if launch and os.environ.get("LEMMATA_NO_LAUNCH_VSCODE") != "1":
+            launched = launch_vscode_remote_target(
+                remote,
+                remote_path=candidate,
+                is_file=True,
+                line=line,
+            )
+        return {
+            "ok": True,
+            "uri": uri,
+            "view": view_norm,
+            "path": rel_path,
+            "launched": launched,
+            "remote_host": remote.host,
+            "remote_path": candidate,
+            "remote_authority": authority,
+        }
+
+    folder_uri = build_vscode_remote_uri(remote)
+    launched = False
+    if launch and os.environ.get("LEMMATA_NO_LAUNCH_VSCODE") != "1":
+        launched = launch_vscode_remote_target(remote, is_file=False)
+
+    return {
+        "ok": True,
+        "uri": folder_uri,
+        "view": view_norm,
+        "window": "main" if view_norm == "workspace" else window_norm,
+        "path": None,
+        "launched": launched,
+        "target": folder_uri,
+        "target_kind": "remote_folder",
+        "target_source": "ssh_remote",
+        "remote_host": remote.host,
+        "remote_path": remote.remote_path,
+        "remote_authority": authority,
+    }
 
 
 def launch_vscode_target(target: VSCodeWorkspaceTarget) -> bool:
