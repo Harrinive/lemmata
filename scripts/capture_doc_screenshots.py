@@ -2,8 +2,9 @@
 
 Builds a clean, domain-neutral general-physics workspace using real `lemmata` APIs
 (`H = a^dagger a + 1/2 + lambda x^4` in oscillator units hbar = m = omega = 1),
-serves it via `create_view_server`, and captures four dark/light PNG screenshots
-into `docs/assets/` with fail-fast runtime and KaTeX leak checks.
+serves its RPC and file APIs via `create_view_server`, renders the built VS Code
+extension webview bundle (`standalone=false`), and captures four dark/light PNG
+screenshots into `docs/assets/` with fail-fast runtime and KaTeX leak checks.
 """
 
 from __future__ import annotations
@@ -51,11 +52,14 @@ from lemmata_kg import KnowledgeGraphEngine
 from lemmata_runs import LemmataRunStore
 from lemmata_verify import PhysicsVerificationGate
 from PIL import Image, ImageDraw, ImageFont
-from playwright.sync_api import ConsoleMessage, Error, Page, Response, sync_playwright
+from playwright.sync_api import ConsoleMessage, Error, Page, Response, Route, sync_playwright
 from scipy.linalg import eigh
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUT_DIR = REPO_ROOT / "docs" / "assets"
+VSCODE_MEDIA_DIR = REPO_ROOT / "vscode-extension" / "media"
+VSCODE_WORKBENCH_JS = VSCODE_MEDIA_DIR / "workbench.js"
+VSCODE_WORKBENCH_CSS = VSCODE_MEDIA_DIR / "workbench.css"
 VIEWPORT_WIDTH = 1440
 VIEWPORT_HEIGHT = 860
 
@@ -168,6 +172,8 @@ VISIBLE_TEXT_AUDIT_JS = r"""
     theme: document.documentElement.getAttribute('data-theme') || '',
     visibleTexts,
     mathCount: document.querySelectorAll('.katex, math, [data-math-rendered="true"]').length,
+    navTabsCount: document.querySelectorAll('.wb-nav-tabs').length,
+    unseenChangeBadges: document.querySelectorAll('.wb-changes-badge, .wb-unread-dot').length,
     images,
     inspectorVisible: Boolean(document.querySelector('[data-testid="claim-inspector"]')),
     zoomTier: (document.querySelector('[data-zoom-tier]') || {}).getAttribute?.('data-zoom-tier') || '',
@@ -217,7 +223,9 @@ class CaptureResult:
     math_nodes: int
     loaded_images: int
     zoom_tier: str
+    card_count: int
     heatmap_cells: int
+    nav_tabs: int
 
 
 SCREENSHOT_SPECS: tuple[ScreenshotSpec, ...] = (
@@ -859,7 +867,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
             ],
             tags=["hamiltonian", "conventions"],
             conventions_sha256=conv_sha,
-            curated_by="researcher",
+            curated_by="agent",
             cluster="Model & Conventions",
             card_template=CardTemplate.STATEMENT_ONLY,
         ),
@@ -889,7 +897,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
             ],
             tags=["perturbation", "weak-coupling"],
             conventions_sha256=conv_sha,
-            curated_by="researcher",
+            curated_by="agent",
             cluster="Model & Conventions",
             card_template=CardTemplate.STATEMENT_ONLY,
         ),
@@ -930,7 +938,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
             ],
             tags=["convergence", "numerics"],
             conventions_sha256=conv_sha,
-            curated_by="researcher",
+            curated_by="agent",
             cluster="Spectrum & Convergence",
             card_template=CardTemplate.FIGURE_SPLIT,
         ),
@@ -974,7 +982,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
             ],
             tags=["spectrum", "nonperturbative"],
             conventions_sha256=conv_sha,
-            curated_by="researcher",
+            curated_by="agent",
             cluster="Spectrum & Convergence",
             card_template=CardTemplate.FIGURE_WIDE,
         ),
@@ -1004,7 +1012,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
             ],
             tags=["perturbation", "refuted"],
             conventions_sha256=conv_sha,
-            curated_by="researcher",
+            curated_by="agent",
             cluster="Asymptotics & Limits",
             card_template=CardTemplate.STATEMENT_ONLY,
         ),
@@ -1030,7 +1038,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
             ],
             tags=["scaling", "gap"],
             conventions_sha256=conv_sha,
-            curated_by="researcher",
+            curated_by="agent",
             cluster="Spectrum & Convergence",
             card_template=CardTemplate.REGIME_SUMMARY,
         ),
@@ -1051,13 +1059,13 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
             artifacts=[],
             tags=["asymptotics", "question"],
             conventions_sha256=conv_sha,
-            curated_by="researcher",
+            curated_by="agent",
             cluster="Asymptotics & Limits",
             card_template=CardTemplate.STATEMENT_ONLY,
         ),
     ]
     for node in claims:
-        kg.upsert_node(node, actor="researcher")
+        kg.upsert_node(node, actor="agent")
 
     edges: list[KnowledgeEdge] = [
         KnowledgeEdge(source="C-02", target="C-01", kind=EdgeKind.DERIVED_FROM, note="first-order expansion"),
@@ -1070,7 +1078,10 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
         KnowledgeEdge(source="C-07", target="C-04", kind=EdgeKind.DEPENDS_ON, note="strong-coupling extension"),
     ]
     for edge in edges:
-        kg.add_edge(edge, actor="researcher")
+        kg.add_edge(edge, actor="agent")
+    seen_state = kg.mark_changes_seen()
+    if int(seen_state.get("unseen_agent_changes", -1)) != 0:
+        raise RuntimeError(f"Expected 0 unseen agent changes after mark_changes_seen, got: {seen_state}")
 
     return {
         "workspace": str(root),
@@ -1195,14 +1206,74 @@ def _atomic_screenshot(page: Page, target_path: Path) -> int:
     return target_path.stat().st_size
 
 
+def _load_vscode_bundles() -> tuple[bytes, bytes]:
+    missing = [p for p in (VSCODE_WORKBENCH_JS, VSCODE_WORKBENCH_CSS) if not p.is_file()]
+    if missing:
+        joined = ", ".join(str(p) for p in missing)
+        raise FileNotFoundError(
+            f"Missing built VS Code webview bundle(s): {joined}. "
+            "Build vscode-extension before capturing documentation screenshots."
+        )
+    return VSCODE_WORKBENCH_JS.read_bytes(), VSCODE_WORKBENCH_CSS.read_bytes()
+
+
+def _render_vscode_preview_html(spec: ScreenshotSpec) -> str:
+    page_title = "Compute Matrix" if spec.tab == "compute" else "Knowledge Map"
+    return (
+        "<!doctype html>\n"
+        f'<html lang="en" data-theme="{spec.theme}">\n'
+        "<head>\n"
+        '  <meta charset="utf-8" />\n'
+        '  <meta name="viewport" content="width=device-width, initial-scale=1" />\n'
+        f"  <title>{page_title}</title>\n"
+        '  <link rel="stylesheet" href="/assets/workbench.css" />\n'
+        "</head>\n"
+        "<body>\n"
+        f'  <div id="root" data-initial-tab="{spec.tab}" '
+        f'data-initial-theme="{spec.theme}" data-host="vscode"></div>\n'
+        '  <script src="/assets/workbench.js"></script>\n'
+        "</body>\n"
+        "</html>\n"
+    )
+
+
 def _capture_one(
     page: Page,
     base_url: str,
     spec: ScreenshotSpec,
     out_dir: Path,
+    *,
+    workbench_js: bytes,
+    workbench_css: bytes,
 ) -> CaptureResult:
     console_errs, page_errs, failed_reqs = _attach_page_monitors(page)
-    page.goto(f"{base_url}/?tab={spec.tab}&theme={spec.theme}", wait_until="networkidle")
+    preview_html = _render_vscode_preview_html(spec)
+
+    def _fulfill_preview(route: Route) -> None:
+        route.fulfill(
+            status=200,
+            content_type="text/html; charset=utf-8",
+            body=preview_html,
+        )
+
+    def _fulfill_css(route: Route) -> None:
+        route.fulfill(
+            status=200,
+            content_type="text/css; charset=utf-8",
+            body=workbench_css,
+        )
+
+    def _fulfill_js(route: Route) -> None:
+        route.fulfill(
+            status=200,
+            content_type="application/javascript; charset=utf-8",
+            body=workbench_js,
+        )
+
+    page.route(f"{base_url}/vscode-preview", _fulfill_preview)
+    page.route(f"{base_url}/assets/workbench.css", _fulfill_css)
+    page.route(f"{base_url}/assets/workbench.js", _fulfill_js)
+    page.goto(f"{base_url}/vscode-preview", wait_until="networkidle")
 
     if spec.tab == "knowledge":
         page.locator(".wb-claim-card").first.wait_for(state="visible", timeout=8000)
@@ -1237,8 +1308,18 @@ def _capture_one(
         errors.append(f"failed requests: {failed_reqs}")
     if audit.get("theme") != spec.theme:
         errors.append(f"expected data-theme={spec.theme!r}, got {audit.get('theme')!r}")
+    nav_tabs = int(audit.get("navTabsCount", -1))
+    if nav_tabs != 0:
+        errors.append(f"expected 0 .wb-nav-tabs elements in VS Code chrome, found {nav_tabs}")
+    if int(audit.get("unseenChangeBadges", 0)) != 0:
+        errors.append(
+            f"expected clean Changes indicator on initial capture, found {audit.get('unseenChangeBadges')} badge(s)"
+        )
 
     visible_texts = [str(t) for t in audit.get("visibleTexts", [])]
+    for forbidden_chrome in ("Light theme", "Dark theme"):
+        if forbidden_chrome in visible_texts:
+            errors.append(f"standalone theme toggle {forbidden_chrome!r} found in visible DOM")
     raw_leaks = find_raw_latex_leaks(visible_texts)
     if raw_leaks:
         errors.append(f"raw LaTeX leaks: {raw_leaks[:5]}")
@@ -1257,14 +1338,15 @@ def _capture_one(
     if broken_imgs:
         errors.append(f"broken images: {broken_imgs}")
 
+    overlaps = list(audit.get("cardOverlaps", []))
+    if overlaps:
+        errors.append(f"overlapping claim cards: {overlaps[:4]}")
+
     if spec.select_claim_id is not None:
         if not audit.get("inspectorVisible"):
             errors.append(f"Side Inspector not visible after selecting {spec.select_claim_id}")
         if not images:
             errors.append(f"expected figure image in Side Inspector for {spec.select_claim_id}")
-        overlaps = list(audit.get("cardOverlaps", []))
-        if overlaps:
-            errors.append(f"overlapping claim cards: {overlaps[:4]}")
 
     if spec.subview == "heatmap" and int(audit.get("heatmapCells", 0)) == 0:
         errors.append("2D Heatmap rendered 0 cells")
@@ -1286,7 +1368,9 @@ def _capture_one(
         math_nodes=int(audit.get("mathCount", 0)),
         loaded_images=len(images),
         zoom_tier=str(audit.get("zoomTier", "")),
+        card_count=int(audit.get("cardCount", 0)),
         heatmap_cells=int(audit.get("heatmapCells", 0)),
+        nav_tabs=nav_tabs,
     )
 
 
@@ -1297,6 +1381,7 @@ def capture_doc_screenshots(
     specs: Sequence[ScreenshotSpec] = SCREENSHOT_SPECS,
 ) -> dict[str, Any]:
     """Build the demo workspace, start `create_view_server`, and capture all documentation screenshots."""
+    workbench_js, workbench_css = _load_vscode_bundles()
     resolved_out = out_dir.expanduser().resolve()
     resolved_out.mkdir(parents=True, exist_ok=True)
     chrome_bin = resolve_chrome_executable()
@@ -1324,7 +1409,16 @@ def capture_doc_screenshots(
                         )
                         try:
                             page = ctx.new_page()
-                            results.append(_capture_one(page, base_url, spec, resolved_out))
+                            results.append(
+                                _capture_one(
+                                    page,
+                                    base_url,
+                                    spec,
+                                    resolved_out,
+                                    workbench_js=workbench_js,
+                                    workbench_css=workbench_css,
+                                )
+                            )
                         finally:
                             ctx.close()
                 finally:
@@ -1347,7 +1441,9 @@ def capture_doc_screenshots(
                     "math_nodes": r.math_nodes,
                     "loaded_images": r.loaded_images,
                     "zoom_tier": r.zoom_tier,
+                    "card_count": r.card_count,
                     "heatmap_cells": r.heatmap_cells,
+                    "nav_tabs": r.nav_tabs,
                 }
                 for r in results
             ],
