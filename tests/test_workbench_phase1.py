@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import socket
 import sqlite3
 import stat
 import subprocess
@@ -14,12 +15,14 @@ import time
 import urllib.error
 import urllib.request
 from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
 
 import pytest
 from lemmata_cli.acpira_bridge import (
     AcpiraLocalBridge,
+    ReusableThreadingHTTPServer,
     bridge_state_path,
     focus_session_in_acpira,
     send_quote_to_acpira,
@@ -563,6 +566,25 @@ def test_curation_rpcs_via_dispatch_and_http_status_mapping(tmp_path: Path) -> N
         assert err_payload["error"] == "Claim 'NONEXISTENT' does not exist"
     finally:
         server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.unit
+def test_reusable_http_server_binds_without_dns_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _forbid_getfqdn(name: str = "") -> str:
+        raise AssertionError(f"unexpected socket.getfqdn({name!r})")
+
+    monkeypatch.setattr(socket, "getfqdn", _forbid_getfqdn)
+    server = ReusableThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+    try:
+        host, port = server.server_address[:2]
+        assert host == "127.0.0.1"
+        assert isinstance(port, int) and port > 0
+        assert server.server_name == "127.0.0.1"
+        assert server.server_port == port
+    finally:
         server.server_close()
 
 

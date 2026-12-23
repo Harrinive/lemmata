@@ -7,6 +7,7 @@ import hmac
 import json
 import os
 import secrets
+import socketserver
 import tempfile
 import threading
 import urllib.error
@@ -72,6 +73,12 @@ def _atomic_write_json_0600(path: Path, payload: dict[str, Any]) -> None:
 class ReusableThreadingHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+
+    def server_bind(self) -> None:
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = int(port)
 
 
 class AcpiraLocalBridge:

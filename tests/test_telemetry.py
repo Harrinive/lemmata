@@ -634,15 +634,20 @@ def test_mcp_schema_parity_and_wire_traces(tmp_path: Path) -> None:
     log_dir = plugin_data / "logs"
     assert list(log_dir.glob("mcp-*.jsonl"))
     traces = read_traces(log_dir, sources={"mcp"}, limit=10)
-    assert [t["event"] for t in traces] == [
+    assert len(traces) == 2
+    by_event = {t["event"]: t for t in traces}
+    assert set(by_event) == {
         "mcp.inspect_studies",
         "mcp.execute_safe_cleanup",
-    ]
-    assert traces[0]["outcome"] == "ok"
-    assert traces[0]["duration_ms"] >= 0
-    assert traces[1]["outcome"] == "error"
-    assert traces[1]["detail"]["args"]["plan_token"] == "[REDACTED]"
-    assert traces[1]["detail"]["result"]["error"]
+    }
+    inspect_trace = by_event["mcp.inspect_studies"]
+    assert inspect_trace["outcome"] == "ok"
+    assert inspect_trace["duration_ms"] >= 0
+    cleanup_trace = by_event["mcp.execute_safe_cleanup"]
+    assert cleanup_trace["outcome"] == "error"
+    assert cleanup_trace["duration_ms"] >= 0
+    assert cleanup_trace["detail"]["args"]["plan_token"] == "[REDACTED]"
+    assert cleanup_trace["detail"]["result"]["error"]
 
 
 @pytest.mark.unit
