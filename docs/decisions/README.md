@@ -1,0 +1,23 @@
+# Architecture Decision Records
+
+This directory records architectural, schema, and ontology decisions for Lemmata — especially choices that are expensive to reverse or likely to resurface in future discussions and agent sessions.
+
+Decisions are **append-only**: once accepted, a record is not rewritten to reflect a change of mind. Instead, add a new numbered record and update the earlier record's `Status` to `Superseded by NNNN`.
+
+## Index
+
+| ID | Decision | Status | Date |
+|---|---|---|---|
+| [0001](0001-keep-four-claim-kinds-no-citation-node.md) | Keep four `ClaimKind` values and omit a dedicated citation or literature node kind | Accepted | 2026-12-23 |
+| [0002](0002-keep-claims-in-git-move-events-to-research.md) | Keep per-claim Markdown in outer Git, move event log to `.research/events.jsonl`, and model automated claim ownership | Accepted | 2026-12-23 |
+
+## Lightweight template
+
+Use a short, scannable structure for new records (`NNNN-short-kebab-title.md`):
+
+- **Status:** Proposed | Accepted | Superseded by NNNN
+- **Date:** `YYYY-MM-DD`
+- **Context:** The concrete problem, constraint, or recurring question.
+- **Decision:** What we chose to do (and what we explicitly chose *not* to do).
+- **Consequences:** Accepted trade-offs, current workarounds, and known limitations.
+- **Revisit when:** Concrete triggers that warrant superseding this decision, plus guardrails to keep if revisited.

@@ -25,6 +25,8 @@ from lemmata_core.codehash import (
     hash_python_source,
 )
 from lemmata_core.config import (
+    DEFAULT_EVENTS_REL,
+    LEGACY_EVENTS_REL,
     AdapterSelection,
     CuratorConfig,
     HostProfile,
@@ -159,6 +161,7 @@ __all__ = [
     "ConventionLock",
     "CuratorConfig",
     "CycleOutcome",
+    "DEFAULT_EVENTS_REL",
     "DEFAULT_RETENTION_DAYS",
     "EdgeKind",
     "EpistemicStatus",
@@ -179,6 +182,7 @@ __all__ = [
     "KnowledgeEvent",
     "KnowledgeGraphAdapter",
     "KnowledgePRProposal",
+    "LEGACY_EVENTS_REL",
     "LayoutPaths",
     "LiteratureAdapter",
     "LoopConfig",

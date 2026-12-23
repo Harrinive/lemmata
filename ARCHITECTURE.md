@@ -1,8 +1,8 @@
 # Lemmata architecture
 
-Lemmata stores canonical physics state in plain, Git-tracked files (`conventions.yaml`, `knowledge/claims/*.md`, `knowledge/events.jsonl`, `knowledge/BACKTRACKS.md`, solver scripts, and notebooks). It isolates UI shells, storage backends, and cluster transports behind typed protocols in `packages/lemmata-core/`.
+Lemmata stores canonical physics state in plain, Git-tracked files (`conventions.yaml`, `knowledge/claims/*.md`, `knowledge/BACKTRACKS.md`, solver scripts, and notebooks), with a local hash-chained event log in `.research/events.jsonl`. It isolates UI shells, storage backends, and cluster transports behind typed protocols in `packages/lemmata-core/`.
 
-For the historical 117-repository ecosystem study that motivated these choices, see [docs/study/README.md](docs/study/README.md).
+For the historical 117-repository ecosystem study that motivated these choices, see [docs/study/README.md](docs/study/README.md). Ongoing architectural and ontology rulings (including deferred or rejected designs and their revisit triggers) are recorded in [docs/decisions/README.md](docs/decisions/README.md).
 
 ## 1. Two-window architecture
 
@@ -40,7 +40,7 @@ The `adapters` block in `lemmata.yaml` records intended stack metadata for docum
 
 `packages/lemmata-kg/` supports deterministic frontier planning and bounded execution loops over the canonical knowledge graph.
 
-1. **Deterministic frontier (`frontier.py` and `lemmata frontier`).** Reads `knowledge/claims/*.md`, `knowledge/events.jsonl`, and optional lenses under `knowledge/lenses/` to build prioritized `verify_queue` and `explore_queue` lists alongside provenance-preserving `ContextPacket` payloads.
+1. **Deterministic frontier (`frontier.py` and `lemmata frontier`).** Reads `knowledge/claims/*.md`, `.research/events.jsonl`, and optional lenses under `knowledge/lenses/` to build prioritized `verify_queue` and `explore_queue` lists alongside provenance-preserving `ContextPacket` payloads.
 2. **Idempotent research cycles (`loop.py`, `lemmata step`, and `lemmata run`).** Runs scoped cycles in `step`, `supervised`, or `autonomous` mode against `claude` or `codex` under hard caps (`--max-cycles`, `--max-probe-steps`, `--max-wall-seconds`, `--max-consecutive-failures`, `--max-cluster-jobs`).
 3. **Stripped-context independent verification.** After a worker finishes a cycle, an independent verifier evaluates the claimed evidence against disk artifacts and passing `VerificationReceipt` files before promoting status or committing updates.
 4. **Optimistic concurrency protection.** Claim updates carry `expected_event_seq` and `expected_semantic_sha256` fences so concurrent human edits convert safely into reviewable Knowledge PRs instead of overwriting local notes.

@@ -8,6 +8,9 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, Field
 
+DEFAULT_EVENTS_REL = ".research/events.jsonl"
+LEGACY_EVENTS_REL = "knowledge/events.jsonl"
+
 
 class HostProfile(BaseModel):
     """Connection metadata referencing an alias in `~/.ssh/config` (never stores secrets)."""
@@ -54,7 +57,7 @@ class LayoutPaths(BaseModel):
     conventions_file: str = "conventions.yaml"
     knowledge_dir: str = "knowledge"
     claims_dir: str = "knowledge/claims"
-    events_log: str = "knowledge/events.jsonl"
+    events_log: str = DEFAULT_EVENTS_REL
     backtracks_file: str = "knowledge/BACKTRACKS.md"
     runs_dir: str = "runs"
     research_state_dir: str = ".research"

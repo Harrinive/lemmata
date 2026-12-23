@@ -18,6 +18,7 @@ from lemmata_core import (
     EdgeKind,
     EpistemicStatus,
     KnowledgeEdge,
+    file_lock,
     format_card_template_guidance,
     load_workspace_receipts,
     parse_card_template,
@@ -32,7 +33,12 @@ from lemmata_kg import (
     scan_research_corpus,
     validate_claim_id,
 )
-from lemmata_kg.curator import DEFAULT_STATE_REL, CuratorState, load_curator_state
+from lemmata_kg.curator import (
+    DEFAULT_STATE_REL,
+    CuratorState,
+    load_curator_state,
+    save_curator_state,
+)
 from lemmata_kg.organizer import check_edge_semantics, find_antiparallel_edge_pairs
 from pydantic import BaseModel, Field
 
@@ -52,6 +58,18 @@ from lemmata_cli.mcp_schemas import (
     _resolve_workspace,
 )
 from lemmata_cli.workbench_service import WorkbenchService
+
+
+def _persist_agent_watermarks(
+    state_path: Path,
+    watermarks: Mapping[str, str],
+) -> None:
+    if not watermarks:
+        return
+    with file_lock(state_path):
+        latest_state, _ = load_curator_state(state_path)
+        latest_state.curator_last_semantic_sha256.update(watermarks)
+        save_curator_state(latest_state, state_path)
 
 
 def _validate_claim_artifacts(
@@ -465,12 +483,13 @@ def _record_or_propose_claim(
                 "card_template": target_card_template,
             }
         )
-        eng.upsert_node(
+        saved_upd = eng.upsert_node(
             updated_node,
             actor="lemmata",
             preserve_visual_layout=True,
             clear_card_template=explicit_card_template and target_card_template is None,
         )
+        curator_state.curator_last_semantic_sha256[cid] = saved_upd.semantic_sha256()
         created_edges_out: list[dict[str, Any]] = []
         if write_inline_edges:
             for edge in parsed_edges:
@@ -514,10 +533,13 @@ def _record_or_propose_claim(
         regime=dict(regime or {}),
         artifacts=art_objs,
         tags=list(tags or []),
+        curated_by="agent",
+        user_locked=False,
         cluster=cluster,
         card_template=parsed_card_template,
     )
-    eng.upsert_node(node, actor="lemmata")
+    saved_new = eng.upsert_node(node, actor="lemmata")
+    curator_state.curator_last_semantic_sha256[cid] = saved_new.semantic_sha256()
     created_edges_new: list[dict[str, Any]] = []
     if write_inline_edges:
         for edge in parsed_edges:
@@ -687,7 +709,14 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                 expected_semantic_sha256=expected_semantic_sha256,
                 write_inline_edges=True,
             )
-            result.pop("action", None)
+            action = result.pop("action", None)
+            if action in {"created", "updated"}:
+                eff_id = str(result.get("id") or "")
+                if eff_id in curator_state.curator_last_semantic_sha256:
+                    _persist_agent_watermarks(
+                        root / DEFAULT_STATE_REL,
+                        {eff_id: curator_state.curator_last_semantic_sha256[eff_id]},
+                    )
             return result
         except _BOUNDARY_ERRORS as exc:
             return _boundary_error(
@@ -805,126 +834,151 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                         continue
                 remaining_top_edges.append(edge_dict)
 
-            for raw_claim in normalized_claims:
-                claim_id_val = raw_claim.get("claim_id") or raw_claim.get("id")
-                cid_str = str(claim_id_val).strip() if claim_id_val is not None else None
-                inline_raw_edges = list(raw_claim.get("edges") or [])
-                if cid_str and cid_str in top_edges_by_protected_source:
-                    inline_raw_edges.extend(top_edges_by_protected_source[cid_str])
-
-                res = _record_or_propose_claim(
-                    root=root,
-                    eng=eng,
-                    curator_state=curator_state,
-                    title=str(raw_claim.get("title") or ""),
-                    summary=str(raw_claim.get("summary") or ""),
-                    statement=str(raw_claim.get("statement") or ""),
-                    kind=str(raw_claim.get("kind") or "numeric"),
-                    status=str(raw_claim.get("status") or "proposed"),
-                    priority=str(raw_claim.get("priority") or "supporting"),
-                    priority_rationale=str(raw_claim.get("priority_rationale") or ""),
-                    spine_order=(
-                        int(raw_claim["spine_order"])
-                        if raw_claim.get("spine_order") is not None
-                        else None
-                    ),
-                    explicit_priority="priority" in raw_claim,
-                    explicit_spine_order="spine_order" in raw_claim,
-                    regime=raw_claim.get("regime"),
-                    artifacts=raw_claim.get("artifacts"),
-                    edges=inline_raw_edges,
-                    tags=raw_claim.get("tags"),
-                    cluster=raw_claim.get("cluster"),
-                    card_template=raw_claim.get("card_template"),
-                    explicit_card_template="card_template" in raw_claim,
-                    claim_id=cid_str,
-                    receipt_id=raw_claim.get("receipt_id"),
-                    run_id=raw_claim.get("run_id"),
-                    write_inline_edges=False,
-                )
-
-                eff_id = str(res.get("id") or res.get("claim_id") or "")
-                for stripped_path in res.get("stripped_artifacts", []):
-                    if stripped_path not in stripped_artifacts:
-                        stripped_artifacts.append(stripped_path)
-                    warnings.append(
-                        f"Claim '{eff_id}': stripped ungrounded artifact '{stripped_path}'."
-                    )
-                if res.get("status_downgraded"):
-                    warnings.append(
-                        f"Claim '{eff_id}': downgraded verified -> proposed ({res.get('downgrade_reason', '')})."
-                    )
-
-                action = res.get("action")
-                if action == "created":
-                    created.append(eff_id)
-                    pending_edges.extend(_parse_edge_specs(eff_id, inline_raw_edges))
-                elif action == "updated":
-                    updated.append(eff_id)
-                    pending_edges.extend(_parse_edge_specs(eff_id, inline_raw_edges))
-                elif action == "routed_to_proposal":
-                    prop = res.get("proposal")
-                    routed_to_proposals.append(
-                        {
-                            "claim_id": eff_id,
-                            "proposal_id": prop["proposal_id"] if isinstance(prop, dict) else None,
-                            "reason": res.get("reason", ""),
-                        }
-                    )
-
-            for edge_dict in remaining_top_edges:
-                src = str(edge_dict.get("source") or edge_dict.get("from") or "").strip()
-                tgt = str(edge_dict.get("target") or edge_dict.get("to") or "").strip()
-                if not src or not tgt:
-                    warnings.append(f"Skipped edge missing source/target: {edge_dict!r}")
-                    continue
-                pending_edges.extend(_parse_edge_specs(src, [edge_dict]))
-
-            # Pass 2: Validate and apply edges after all batch claims exist
-            nodes_by_id = {n.id: n for n in eng.list_nodes()}
-            existing_edge_keys = {(e.source, e.target, e.kind.value) for e in eng.list_edges()}
-            created_set = set(created)
-            updated_set = set(updated)
             edges_added = 0
             added_edges: list[KnowledgeEdge] = []
             protected_edge_ops: dict[str, list[dict[str, Any]]] = {}
+            nodes_by_id: dict[str, ClaimNode] = {}
 
-            for edge in pending_edges:
-                if edge.source == edge.target:
-                    warnings.append(f"Skipped self-loop edge on claim '{edge.source}'.")
-                    continue
-                if edge.source not in nodes_by_id or edge.target not in nodes_by_id:
-                    warnings.append(
-                        f"Skipped edge {edge.source} -[{edge.kind.value}]-> {edge.target}: missing endpoint."
-                    )
-                    continue
-                ekey = (edge.source, edge.target, edge.kind.value)
-                if ekey in existing_edge_keys:
-                    continue
+            with eng.change_batch(actor="lemmata", action="batch_record") as batch:
+                for raw_claim in normalized_claims:
+                    claim_id_val = raw_claim.get("claim_id") or raw_claim.get("id")
+                    cid_str = str(claim_id_val).strip() if claim_id_val is not None else None
+                    inline_raw_edges = list(raw_claim.get("edges") or [])
+                    if cid_str and cid_str in top_edges_by_protected_source:
+                        inline_raw_edges.extend(top_edges_by_protected_source[cid_str])
 
-                if edge.source not in created_set and edge.source not in updated_set:
-                    src_node = nodes_by_id[edge.source]
-                    is_prot, _ = is_claim_protected(
-                        src_node, curator_state.curator_last_semantic_sha256
+                    res = _record_or_propose_claim(
+                        root=root,
+                        eng=eng,
+                        curator_state=curator_state,
+                        title=str(raw_claim.get("title") or ""),
+                        summary=str(raw_claim.get("summary") or ""),
+                        statement=str(raw_claim.get("statement") or ""),
+                        kind=str(raw_claim.get("kind") or "numeric"),
+                        status=str(raw_claim.get("status") or "proposed"),
+                        priority=str(raw_claim.get("priority") or "supporting"),
+                        priority_rationale=str(raw_claim.get("priority_rationale") or ""),
+                        spine_order=(
+                            int(raw_claim["spine_order"])
+                            if raw_claim.get("spine_order") is not None
+                            else None
+                        ),
+                        explicit_priority="priority" in raw_claim,
+                        explicit_spine_order="spine_order" in raw_claim,
+                        regime=raw_claim.get("regime"),
+                        artifacts=raw_claim.get("artifacts"),
+                        edges=inline_raw_edges,
+                        tags=raw_claim.get("tags"),
+                        cluster=raw_claim.get("cluster"),
+                        card_template=raw_claim.get("card_template"),
+                        explicit_card_template="card_template" in raw_claim,
+                        claim_id=cid_str,
+                        receipt_id=raw_claim.get("receipt_id"),
+                        run_id=raw_claim.get("run_id"),
+                        write_inline_edges=False,
                     )
-                    if is_prot:
-                        protected_edge_ops.setdefault(edge.source, []).append(
+
+                    eff_id = str(res.get("id") or res.get("claim_id") or "")
+                    for stripped_path in res.get("stripped_artifacts", []):
+                        if stripped_path not in stripped_artifacts:
+                            stripped_artifacts.append(stripped_path)
+                        warnings.append(
+                            f"Claim '{eff_id}': stripped ungrounded artifact '{stripped_path}'."
+                        )
+                    if res.get("status_downgraded"):
+                        warnings.append(
+                            f"Claim '{eff_id}': downgraded verified -> proposed ({res.get('downgrade_reason', '')})."
+                        )
+
+                    action = res.get("action")
+                    if action == "created":
+                        created.append(eff_id)
+                        pending_edges.extend(_parse_edge_specs(eff_id, inline_raw_edges))
+                    elif action == "updated":
+                        updated.append(eff_id)
+                        pending_edges.extend(_parse_edge_specs(eff_id, inline_raw_edges))
+                    elif action == "routed_to_proposal":
+                        prop = res.get("proposal")
+                        routed_to_proposals.append(
                             {
-                                "op": "add_edge",
-                                "source": edge.source,
-                                "target": edge.target,
-                                "kind": edge.kind.value,
-                                "valence": edge.valence,
-                                "note": edge.note,
+                                "claim_id": eff_id,
+                                "proposal_id": prop["proposal_id"] if isinstance(prop, dict) else None,
+                                "reason": res.get("reason", ""),
                             }
                         )
-                        existing_edge_keys.add(ekey)
+
+                for edge_dict in remaining_top_edges:
+                    src = str(edge_dict.get("source") or edge_dict.get("from") or "").strip()
+                    tgt = str(edge_dict.get("target") or edge_dict.get("to") or "").strip()
+                    if not src or not tgt:
+                        warnings.append(f"Skipped edge missing source/target: {edge_dict!r}")
+                        continue
+                    pending_edges.extend(_parse_edge_specs(src, [edge_dict]))
+
+                nodes_by_id = {n.id: n for n in eng.list_nodes()}
+                existing_edge_keys = {(e.source, e.target, e.kind.value) for e in eng.list_edges()}
+                created_set = set(created)
+                updated_set = set(updated)
+
+                for edge in pending_edges:
+                    if edge.source == edge.target:
+                        warnings.append(f"Skipped self-loop edge on claim '{edge.source}'.")
+                        continue
+                    if edge.source not in nodes_by_id or edge.target not in nodes_by_id:
+                        warnings.append(
+                            f"Skipped edge {edge.source} -[{edge.kind.value}]-> {edge.target}: missing endpoint."
+                        )
+                        continue
+                    ekey = (edge.source, edge.target, edge.kind.value)
+                    if ekey in existing_edge_keys:
                         continue
 
-                eng.add_edge(edge, actor="lemmata")
-                existing_edge_keys.add(ekey)
-                added_edges.append(edge)
-                edges_added += 1
+                    if edge.source not in created_set and edge.source not in updated_set:
+                        src_node = nodes_by_id[edge.source]
+                        is_prot, _ = is_claim_protected(
+                            src_node, curator_state.curator_last_semantic_sha256
+                        )
+                        if is_prot:
+                            protected_edge_ops.setdefault(edge.source, []).append(
+                                {
+                                    "op": "add_edge",
+                                    "source": edge.source,
+                                    "target": edge.target,
+                                    "kind": edge.kind.value,
+                                    "valence": edge.valence,
+                                    "note": edge.note,
+                                }
+                            )
+                            existing_edge_keys.add(ekey)
+                            continue
+
+                    eng.add_edge(edge, actor="lemmata")
+                    existing_edge_keys.add(ekey)
+                    added_edges.append(edge)
+                    edges_added += 1
+
+                summary_parts: list[str] = []
+                if created:
+                    summary_parts.append(f"created {len(created)}")
+                if updated:
+                    summary_parts.append(f"updated {len(updated)}")
+                if edges_added:
+                    summary_parts.append(
+                        f"linked {edges_added} edge{'s' if edges_added != 1 else ''}"
+                    )
+                batch["summary"] = (
+                    f"Batch record: {', '.join(summary_parts)}"
+                    if summary_parts
+                    else "Batch record"
+                )
+
+            if created or updated:
+                touched_watermarks = {
+                    cid: curator_state.curator_last_semantic_sha256[cid]
+                    for cid in (*created, *updated)
+                    if cid in curator_state.curator_last_semantic_sha256
+                }
+                _persist_agent_watermarks(root / DEFAULT_STATE_REL, touched_watermarks)
 
             if added_edges:
                 all_edges_now = eng.list_edges()

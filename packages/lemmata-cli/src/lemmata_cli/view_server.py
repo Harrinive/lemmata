@@ -405,7 +405,10 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
         change_id = str(params.get("change_id") or "").strip()
         if not change_id:
             raise ValueError("Missing change_id")
-        return KnowledgeGraphEngine(workspace).revert_change(change_id, actor="researcher")
+        force = bool(params.get("force", False))
+        return KnowledgeGraphEngine(workspace).revert_change(
+            change_id, actor="researcher", force=force
+        )
     if method == "activity.list":
         include_inactive = bool(params.get("include_inactive", False))
         items = list_active_work(workspace, include_inactive=include_inactive)

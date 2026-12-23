@@ -26,6 +26,7 @@ from lemmata_kg.curator import (
     run_stage_a,
 )
 from lemmata_kg.engine import (
+    AUTOMATED_CURATORS,
     BottleneckAssumption,
     ConeSlice,
     KnowledgeGraphEngine,
@@ -95,6 +96,7 @@ from lemmata_kg.synthesizer import (
 
 __all__ = [
     "ACTIVE_STATES",
+    "AUTOMATED_CURATORS",
     "GENESIS_HASH",
     "AcpiraSessionStatus",
     "AgentBackend",

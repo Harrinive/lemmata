@@ -37,7 +37,7 @@ Every backend harness change — prompts, skills, MCP tool contracts, HPC submis
   - Every artifact path, figure path, and `run_id` in a `CurationDelta` is validated against disk before writing; hallucinated references are stripped.
   - Unverified findings are capped strictly at `proposed`; promotion to `verified` requires a grounded passing `VerificationReceipt`.
 - **Sacred Human-Edit & Visual-Layout Boundary:**
-  - Never overwrite a `VERIFIED` claim, a `user_locked: true` claim, a human-authored claim (`curated_by != "curator"`), or any curator-authored claim whose `node.semantic_sha256()` drifted from `curator_last_semantic_sha256` (indicating direct human edits in VS Code).
+  - Never overwrite a `VERIFIED` claim, a `user_locked: true` claim, a hand-authored claim (`curated_by not in {"curator", "agent"}`), or any automated claim (`curated_by in {"curator", "agent"}`) whose `node.semantic_sha256()` drifted from `curator_last_semantic_sha256` in `.research/kg_curator_state.json` (indicating direct human edits in VS Code).
   - Instead, emit a reviewable Git-diffable Knowledge PR via `propose_refactor(...)`.
   - Visual layout fields (`layout_x`, `layout_y`, `cluster`, `color`, `pinned_layout`) are ALWAYS preserved across curator updates.
 

@@ -99,7 +99,8 @@ def test_lemmata_init_scaffolding_and_no_overwrite_without_force(tmp_path: Path)
     assert not (target / "srunx.toml").exists()
     assert (target / "knowledge" / "BACKTRACKS.md").is_file()
     assert (target / "knowledge" / "claims").is_dir()
-    assert (target / "knowledge" / "events.jsonl").is_file()
+    assert (target / ".research" / "events.jsonl").is_file()
+    assert not (target / "knowledge" / "events.jsonl").exists()
     assert (target / ".research" / "trash").is_dir()
     assert (target / ".agents" / "hooks.json").is_file()
     assert (target / "notebooks" / "inspect_sweep.py").is_file()
@@ -273,7 +274,7 @@ def test_lemmata_doctor_offline_checks(tmp_path: Path) -> None:
     assert by_name["lemmata.yaml"].status == "ok"
     assert by_name["pyproject.toml"].status == "ok"
     assert by_name["AGENTS.md"].status == "ok"
-    assert by_name["knowledge/events.jsonl"].status == "ok"
+    assert by_name[".research/events.jsonl"].status == "ok"
 
     # Verify server role omits desktop GUI checks (VS Code, Zotero)
     server_checks = run_doctor(

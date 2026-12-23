@@ -231,15 +231,15 @@ def test_markdown_frontmatter_round_trip_omission_and_strict_validation() -> Non
         assert parsed.card_template is tmpl
         assert parsed.semantic_sha256() == node.semantic_sha256()
 
-    upper_md = rendered_unset.replace("pinned_layout: false\n", "pinned_layout: false\ncard_template: FIGURE_WIDE\n")
+    upper_md = rendered_unset.replace("created_at:", "card_template: FIGURE_WIDE\ncreated_at:")
     parsed_upper, _ = parse_claim_markdown(upper_md)
     assert parsed_upper.card_template is CardTemplate.FIGURE_WIDE
 
-    empty_md = rendered_unset.replace("pinned_layout: false\n", "pinned_layout: false\ncard_template: ''\n")
+    empty_md = rendered_unset.replace("created_at:", "card_template: ''\ncreated_at:")
     parsed_empty, _ = parse_claim_markdown(empty_md)
     assert parsed_empty.card_template is None
 
-    bad_md = rendered_unset.replace("pinned_layout: false\n", "pinned_layout: false\ncard_template: two_column\n")
+    bad_md = rendered_unset.replace("created_at:", "card_template: two_column\ncreated_at:")
     with pytest.raises(ValueError) as exc_info:
         parse_claim_markdown(bad_md)
     for allowed in EXPECTED_TEMPLATES:

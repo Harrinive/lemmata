@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 
 import yaml
+from lemmata_core.config import DEFAULT_EVENTS_REL
 from lemmata_core.conventions import superconducting_qubit_conventions
 from pydantic import BaseModel, Field
 
@@ -271,7 +272,7 @@ def init_physics_project(
                 result=result,
             )
 
-    # 5. Initialize `.gitignore` and empty `knowledge/events.jsonl`
+    # 5. Initialize `.gitignore` and empty `.research/events.jsonl`
     _write_if_allowed(
         DEFAULT_GITIGNORE,
         dest_root / ".gitignore",
@@ -281,7 +282,7 @@ def init_physics_project(
     )
     _write_if_allowed(
         "",
-        dest_root / "knowledge" / "events.jsonl",
+        dest_root / DEFAULT_EVENTS_REL,
         force=force,
         rel_root=dest_root,
         result=result,

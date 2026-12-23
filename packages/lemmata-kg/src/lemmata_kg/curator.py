@@ -1761,6 +1761,8 @@ def apply_curation_delta(
     existing_edge_keys: set[tuple[str, str, EdgeKind]] = {
         (e.source, e.target, e.kind) for e in kg.list_edges()
     }
+    created_or_updated = set(report.created_claims) | set(report.updated_claims)
+    protected_edge_ops: dict[str, list[dict[str, Any]]] = {}
     for edge_prop in delta.new_edges:
         src = remapped_ids.get(edge_prop.source, edge_prop.source)
         tgt = remapped_ids.get(edge_prop.target, edge_prop.target)
@@ -1775,6 +1777,23 @@ def apply_curation_delta(
         edge_key = (src, tgt, edge_prop.kind)
         if edge_key in existing_edge_keys:
             continue
+        if src not in created_or_updated:
+            is_prot, _ = is_claim_protected(
+                nodes_by_id[src], cur_state.curator_last_semantic_sha256
+            )
+            if is_prot:
+                protected_edge_ops.setdefault(src, []).append(
+                    {
+                        "op": "add_edge",
+                        "source": src,
+                        "target": tgt,
+                        "kind": edge_prop.kind.value,
+                        "valence": float(edge_prop.valence),
+                        "note": edge_prop.note,
+                    }
+                )
+                existing_edge_keys.add(edge_key)
+                continue
         kg.add_edge(
             KnowledgeEdge(
                 source=src,
@@ -1787,6 +1806,16 @@ def apply_curation_delta(
         )
         existing_edge_keys.add(edge_key)
         report.created_edges += 1
+
+    for prot_src, ops in protected_edge_ops.items():
+        pr = kg.propose_refactor(
+            title=f"Curator proposed edges from protected claim {prot_src}",
+            rationale=(
+                f"Background curator proposed new edges from protected claim '{prot_src}'."
+            ),
+            operations=ops,
+        )
+        report.proposals_created.append(pr.proposal_id)
 
     # 4. Persist updated CuratorState atomically
     _update_and_save_state(

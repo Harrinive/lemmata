@@ -1,7 +1,8 @@
 """Living Logical Knowledge Graph engine (`lemmata-kg`).
 
 Architecture:
-- Canonical Git-tracked truth: `knowledge/claims/*.md` + hash-chained `knowledge/events.jsonl`.
+- Canonical Git-tracked truth: `knowledge/claims/*.md`.
+- Local append-only hash-chained event log: `.research/events.jsonl` (gitignored).
 - Disposable local cache: `.research/kg.sqlite` (SQLite WAL), strictly rebuilt from Markdown.
 - Visual-edit isolation (`forest` pattern): layout/cluster/color/pin edits never alter
   `semantic_sha256()` and trigger zero staleness.
@@ -27,12 +28,13 @@ import re
 import sqlite3
 import uuid
 from collections import deque
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
 import yaml
+from lemmata_core.config import DEFAULT_EVENTS_REL
 from lemmata_core.models import (
     VISUAL_LAYOUT_FIELDS,
     ArtifactRef,
@@ -312,6 +314,15 @@ def _downstream_targets_for_edge(
     return None
 
 
+AUTOMATED_CURATORS: frozenset[str] = frozenset({"curator", "agent"})
+
+
+def _raw_md_sha256(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 def is_claim_protected(
     existing: ClaimNode,
     curator_watermarks: Mapping[str, str] | None = None,
@@ -321,8 +332,11 @@ def is_claim_protected(
         return True, "claim is verified"
     if existing.user_locked:
         return True, "claim is user_locked"
-    if existing.curated_by != "curator":
-        return True, f"claim is not curator-owned (curated_by={existing.curated_by!r})"
+    if existing.curated_by not in AUTOMATED_CURATORS:
+        return (
+            True,
+            f"claim is not owned by an automated curator/agent (curated_by={existing.curated_by!r})",
+        )
     recorded_sha = (curator_watermarks or {}).get(existing.id)
     if recorded_sha is None or existing.semantic_sha256() != recorded_sha:
         return True, "human edit detected (semantic_sha256 drifted from curator watermark)"
@@ -339,7 +353,7 @@ class KnowledgeGraphEngine:
         project_root: Path,
         *,
         claims_rel: str = "knowledge/claims",
-        events_rel: str = "knowledge/events.jsonl",
+        events_rel: str = DEFAULT_EVENTS_REL,
         db_rel: str = ".research/kg.sqlite",
         proposals_rel: str = ".research/proposals",
     ) -> None:
@@ -365,6 +379,59 @@ class KnowledgeGraphEngine:
             yield captured, True
         finally:
             self._active_before_files = None
+
+    @contextlib.contextmanager
+    def change_batch(
+        self,
+        *,
+        actor: str = "lemmata",
+        action: str = "batch_record",
+        summary: str | None = None,
+    ) -> Iterator[dict[str, Any]]:
+        """Group multiple mutations into a single reversible change-history entry."""
+        ctx: dict[str, Any] = {"summary": summary}
+        with self._change_scope() as (before_files, is_outer):
+            yield ctx
+            if is_outer and before_files:
+                affected = sorted(before_files.keys())
+                node_actions: dict[str, Literal["added", "updated", "removed", "linked"]] = {}
+                affected_titles: list[str] = []
+                for cid in affected:
+                    prev_raw = before_files[cid]
+                    live = self.store.read_claim(cid)
+                    if prev_raw is None:
+                        node_actions[cid] = "added"
+                    elif live is None:
+                        node_actions[cid] = "removed"
+                    else:
+                        node_actions[cid] = "updated"
+                    if live is not None:
+                        affected_titles.append(live[0].title)
+                    elif prev_raw is not None:
+                        try:
+                            prev_node, _ = parse_claim_markdown(prev_raw, default_id=cid)
+                            affected_titles.append(prev_node.title)
+                        except Exception:
+                            affected_titles.append(cid)
+                    else:
+                        affected_titles.append(cid)
+                self._record_change(
+                    actor=actor,
+                    action=action,
+                    summary=str(ctx.get("summary") or f"Updated {len(affected)} claims"),
+                    affected_nodes=affected,
+                    affected_titles=affected_titles,
+                    node_actions=node_actions,
+                    before_files=before_files,
+                )
+
+    def _current_disk_hashes(self, claim_ids: Iterable[str]) -> dict[str, str | None]:
+        hashes: dict[str, str | None] = {}
+        for cid in claim_ids:
+            path = self.store.claim_path(cid)
+            raw = path.read_text(encoding="utf-8") if path.is_file() else None
+            hashes[cid] = _raw_md_sha256(raw)
+        return hashes
 
     def _snapshot_claim_before_write(self, claim_id: str) -> None:
         if self._active_before_files is None or claim_id in self._active_before_files:
@@ -450,6 +517,7 @@ class KnowledgeGraphEngine:
             )
             stored = entry.model_dump(mode="json")
             stored["before_files"] = dict(before_files)
+            stored["after_hashes"] = self._current_disk_hashes(before_files.keys())
             state["entries"].append(stored)
             self._save_history_state(state)
             return entry
@@ -1420,7 +1488,7 @@ class KnowledgeGraphEngine:
         unseen_agent = 0
         public_changes: list[dict[str, Any]] = []
         for raw in reversed(entries):
-            clean = {k: v for k, v in raw.items() if k != "before_files"}
+            clean = {k: v for k, v in raw.items() if k not in {"before_files", "after_hashes"}}
             try:
                 seq = int(clean.get("seq", 0))
                 clean["seen"] = (seq <= seen_seq) or (clean.get("actor_kind") == "researcher")
@@ -1459,11 +1527,51 @@ class KnowledgeGraphEngine:
                 "unseen_agent_changes": unseen_agent,
             }
 
+    def _sync_curator_state_after_revert(
+        self,
+        *,
+        restored_nodes: list[str],
+        deleted_nodes: list[str],
+        planned_writes: Mapping[str, tuple[ClaimNode, list[KnowledgeEdge]]],
+        parsed_before: Mapping[str, tuple[ClaimNode, list[KnowledgeEdge]] | None],
+        is_delete_revert: bool,
+        deleted_by_target: set[str],
+    ) -> None:
+        state_path = self.project_root / ".research" / "kg_curator_state.json"
+        if not state_path.is_file():
+            return
+        with file_lock(state_path):
+            try:
+                raw_state = json.loads(state_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                return
+            if not isinstance(raw_state, dict):
+                return
+            watermarks = raw_state.get("curator_last_semantic_sha256")
+            if not isinstance(watermarks, dict):
+                watermarks = {}
+                raw_state["curator_last_semantic_sha256"] = watermarks
+            for cid in restored_nodes:
+                if cid not in parsed_before or (is_delete_revert and cid not in deleted_by_target):
+                    continue
+                node = planned_writes[cid][0]
+                if node.curated_by in AUTOMATED_CURATORS:
+                    watermarks[cid] = node.semantic_sha256()
+                else:
+                    watermarks.pop(cid, None)
+            for cid in deleted_nodes:
+                watermarks.pop(cid, None)
+            _atomic_write_text(
+                state_path,
+                json.dumps(raw_state, indent=2, ensure_ascii=False) + "\n",
+            )
+
     def revert_change(
         self,
         change_id: str,
         *,
         actor: str = "researcher",
+        force: bool = False,
     ) -> dict[str, Any]:
         """Restore pre-mutation claim Markdown snapshots for `change_id` atomically and rebuild SQLite."""
         cid_clean = change_id.strip()
@@ -1602,6 +1710,20 @@ class KnowledgeGraphEngine:
                         pre_titles[other_id] = other_node.title
                         planned_writes[other_id] = (other_node, remaining)
 
+            after_hashes = target.get("after_hashes")
+            if not force and isinstance(after_hashes, dict):
+                conflicting: list[str] = []
+                for cid in sorted(set(planned_deletes) | set(planned_writes.keys())):
+                    if is_delete_revert and cid not in deleted_by_target:
+                        continue
+                    if cid in after_hashes and _raw_md_sha256(current_raw_by_id.get(cid)) != after_hashes[cid]:
+                        conflicting.append(cid)
+                if conflicting:
+                    raise ValueError(
+                        f"Cannot revert '{cid_clean}': claim(s) {', '.join(conflicting)} "
+                        "were modified after this change. Revert newer changes first or pass force=True."
+                    )
+
             restored_nodes: list[str] = []
             deleted_nodes: list[str] = []
             actual_revert_before_files: dict[str, str | None] = {}
@@ -1628,6 +1750,14 @@ class KnowledgeGraphEngine:
             affected_nodes = sorted(set(restored_nodes) | set(deleted_nodes))
 
             if affected_nodes:
+                self._sync_curator_state_after_revert(
+                    restored_nodes=restored_nodes,
+                    deleted_nodes=deleted_nodes,
+                    planned_writes=planned_writes,
+                    parsed_before=parsed_before,
+                    is_delete_revert=is_delete_revert,
+                    deleted_by_target=deleted_by_target,
+                )
                 seq = _safe_int(state.get("next_seq"), 1)
                 state["next_seq"] = seq + 1
                 actor_kind = _classify_actor_kind(actor)
@@ -1648,6 +1778,9 @@ class KnowledgeGraphEngine:
                 )
                 stored_revert = revert_entry.model_dump(mode="json")
                 stored_revert["before_files"] = actual_revert_before_files
+                stored_revert["after_hashes"] = self._current_disk_hashes(
+                    actual_revert_before_files.keys()
+                )
                 entries.append(stored_revert)
                 state["entries"] = entries
                 self._save_history_state(state)
@@ -1701,7 +1834,9 @@ class KnowledgeGraphEngine:
                 entry_dt = _parse_iso_utc(raw.get("timestamp"))
                 if entry_dt is None or entry_dt < min_dt:
                     continue
-            matched.append({k: v for k, v in raw.items() if k != "before_files"})
+            matched.append(
+                {k: v for k, v in raw.items() if k not in {"before_files", "after_hashes"}}
+            )
         return matched, latest_seq
 
     def _build_downstream_adjacency(
@@ -1808,11 +1943,12 @@ class KnowledgeGraphEngine:
             transitively_affected=transitive,
             affected_manuscript_files=sorted(manuscript_files),
         )
-        self.store.append_event(
-            action="propagate_staleness",
-            actor=actor,
-            payload=report.model_dump(mode="json"),
-        )
+        if direct or transitive:
+            self.store.append_event(
+                action="propagate_staleness",
+                actor=actor,
+                payload=report.model_dump(mode="json"),
+            )
         return report
 
     def bottleneck_assumptions(
@@ -2766,11 +2902,11 @@ class KnowledgeGraphEngine:
         return True
 
     def verify_event_log(self) -> ChainVerificationResult:
-        """Verify the SHA-256 hash chain of `knowledge/events.jsonl`."""
+        """Verify the SHA-256 hash chain of `.research/events.jsonl`."""
         return self.store.verify_chain()
 
     def latest_event_seq(self) -> int:
-        """Return the latest monotonic event sequence number from `knowledge/events.jsonl`."""
+        """Return the latest monotonic event sequence number from `.research/events.jsonl`."""
         return self.store.latest_event_seq()
 
     def check_claim_concurrency(
@@ -2811,6 +2947,10 @@ class KnowledgeGraphEngine:
                         payload.get("transitively_affected"),
                         payload.get("stale_ids"),
                         payload.get("affected_ids"),
+                        payload.get("restored_nodes"),
+                        payload.get("deleted_nodes"),
+                        payload.get("modified_neighbors"),
+                        payload.get("claim_ids"),
                     )
                     in_list = any(
                         isinstance(seq_val, list) and claim_id in seq_val

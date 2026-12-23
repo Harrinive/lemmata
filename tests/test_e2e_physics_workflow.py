@@ -770,7 +770,7 @@ def test_fluxonium_e2e_research_workflow(tmp_path: Path) -> None:
     assert clean_chain.valid is True
     assert clean_chain.event_count >= 6
 
-    events_file = repo / "knowledge" / "events.jsonl"
+    events_file = repo / ".research" / "events.jsonl"
     raw_lines = events_file.read_text(encoding="utf-8").splitlines()
     tampered_event = json.loads(raw_lines[0])
     tampered_event["actor"] = "unauthorized-editor"

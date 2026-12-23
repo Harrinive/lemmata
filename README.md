@@ -132,6 +132,8 @@ Exact diagonalization ($N_{\mathrm{cut}} = 80$) gives $E_0(0.5) = 0.696176$ and
 $\Delta E_{01}(0.5) = 1.628231$, diverging by $25.7\%$ from first-order perturbation theory.
 ```
 
+If you attach Lemmata to a shared collaborator or Overleaf repository and want to keep knowledge graph claims and run logs local, add `knowledge/` and `runs/*.jsonl` to `.git/info/exclude`.
+
 ## Visual Workbench
 
 The VS Code extension ([vscode-extension/README.md](vscode-extension/README.md)) and `lemmata view` share one compiled React and TypeScript interface with offline KaTeX math rendering and zero CDN calls.
@@ -155,7 +157,7 @@ uv run --with matplotlib python scripts/capture_doc_screenshots.py
 
 ## Core capabilities
 
-- **Living knowledge graph (`lemmata-kg`).** Git-diffable Markdown claims (`knowledge/claims/*.md`), hash-chained audit log (`knowledge/events.jsonl`), SQLite projection, staleness propagation, narrative priority tiers (`core`, `supporting`, `exploratory`, `archived`), corpus survey and 12 structural audits, reviewable Knowledge PRs, and optimistic concurrency guards.
+- **Living knowledge graph (`lemmata-kg`).** Git-diffable Markdown claims (`knowledge/claims/*.md`), local hash-chained event log (`.research/events.jsonl`), SQLite projection, staleness propagation, narrative priority tiers (`core`, `supporting`, `exploratory`, `archived`), corpus survey and 12 structural audits, reviewable Knowledge PRs, and optimistic concurrency guards.
 - **Closed-loop research frontier (`lemmata frontier`, `lemmata step`, `lemmata run`).** Computes deterministic `verify_queue` and `explore_queue` priorities from canonical claim files and optional lenses, executes bounded `step`, `supervised`, or `autonomous` cycles against `claude` or `codex`, and checks evidence with a stripped-context independent verifier.
 - **Verification and literature grounding (`lemmata-verify`).** Checks `ASSERT_CONVENTION(key == value)` locks, NaN/Inf, Hermiticity, unitarity, convergence ladders, LaTeX hardcoded-number audits, read-only local Zotero SQLite search, and rate-limited arXiv and CrossRef lookups.
 - **Simulation provenance and reversible cleanup (`lemmata-runs`, `lemmata-gc`, `hooks/`).** Logs Run Cards with AST logic hashes and `complex64`/`complex128` HDF5 slices, guards gitignored scientific binaries (`*.h5`, `*.hdf5`, `*.npz`, `*.zarr`, `*.ckpt`, `*.jld2`), and quarantines unreferenced files in 14-day soft trash under `.research/trash/`.

@@ -2,7 +2,7 @@
 
 Canonical files:
 - `knowledge/claims/<id>.md`: YAML frontmatter (metadata, layout, outgoing edges) + Markdown body (`statement`).
-- `knowledge/events.jsonl`: Append-only SHA-256 hash-chained audit event log.
+- `.research/events.jsonl`: Local append-only SHA-256 hash-chained audit event log.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from lemmata_core.config import DEFAULT_EVENTS_REL, LEGACY_EVENTS_REL
 from lemmata_core.models import (
     ArtifactRef,
     CardTemplate,
@@ -29,6 +30,7 @@ from lemmata_core.models import (
     KnowledgeEvent,
     parse_card_template,
 )
+from lemmata_core.paths import file_lock
 from pydantic import BaseModel, Field
 
 GENESIS_HASH = "0" * 64
@@ -36,7 +38,7 @@ _SAFE_CLAIM_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 class ChainVerificationResult(BaseModel):
-    """Result of verifying the SHA-256 hash chain in `knowledge/events.jsonl`."""
+    """Result of verifying the SHA-256 hash chain in `.research/events.jsonl`."""
 
     valid: bool
     event_count: int
@@ -125,15 +127,16 @@ def render_claim_markdown(
         frontmatter["curated_by"] = node.curated_by
     if node.user_locked:
         frontmatter["user_locked"] = True
-    frontmatter.update(
-        {
-            "layout_x": node.layout_x,
-            "layout_y": node.layout_y,
-            "cluster": node.cluster,
-            "color": node.color,
-            "pinned_layout": bool(node.pinned_layout),
-        }
-    )
+    if node.layout_x is not None:
+        frontmatter["layout_x"] = node.layout_x
+    if node.layout_y is not None:
+        frontmatter["layout_y"] = node.layout_y
+    if node.cluster is not None:
+        frontmatter["cluster"] = node.cluster
+    if node.color is not None:
+        frontmatter["color"] = node.color
+    if node.pinned_layout:
+        frontmatter["pinned_layout"] = True
     if node.card_template is not None:
         frontmatter["card_template"] = (
             node.card_template.value
@@ -290,18 +293,38 @@ def _atomic_write_text(path: Path, content: str) -> None:
 
 
 class MarkdownClaimStore:
-    """Plain-text Git-diffable claim store (`knowledge/claims/*.md` + `knowledge/events.jsonl`)."""
+    """Plain-text Git-diffable claim store (`knowledge/claims/*.md` + `.research/events.jsonl`)."""
 
     def __init__(
         self,
         project_root: Path,
         *,
         claims_rel: str = "knowledge/claims",
-        events_rel: str = "knowledge/events.jsonl",
+        events_rel: str = DEFAULT_EVENTS_REL,
     ) -> None:
         self.project_root = Path(project_root)
         self.claims_dir = self.project_root / claims_rel
         self.events_path = self.project_root / events_rel
+
+    def _ensure_events_migrated_locked(self) -> None:
+        if self.events_path != self.project_root / DEFAULT_EVENTS_REL or self.events_path.exists():
+            return
+        legacy = self.project_root / LEGACY_EVENTS_REL
+        if not legacy.is_file():
+            return
+        content = legacy.read_text(encoding="utf-8")
+        if content and not content.endswith("\n"):
+            content += "\n"
+        _atomic_write_text(self.events_path, content)
+
+    def _ensure_events_migrated(self) -> None:
+        if self.events_path != self.project_root / DEFAULT_EVENTS_REL or self.events_path.exists():
+            return
+        legacy = self.project_root / LEGACY_EVENTS_REL
+        if not legacy.is_file():
+            return
+        with file_lock(self.events_path):
+            self._ensure_events_migrated_locked()
 
     def claim_path(self, claim_id: str) -> Path:
         safe_id = validate_claim_id(claim_id)
@@ -348,7 +371,8 @@ class MarkdownClaimStore:
         return results
 
     def latest_event_seq(self) -> int:
-        """Return the highest event sequence number in `knowledge/events.jsonl`, or 0 if empty."""
+        """Return the highest event sequence number in `.research/events.jsonl`, or 0 if empty."""
+        self._ensure_events_migrated()
         if not self.events_path.exists():
             return 0
         lines = [
@@ -365,6 +389,7 @@ class MarkdownClaimStore:
             return 0
 
     def read_events(self) -> list[KnowledgeEvent]:
+        self._ensure_events_migrated()
         if not self.events_path.exists():
             return []
         events: list[KnowledgeEvent] = []
@@ -381,45 +406,49 @@ class MarkdownClaimStore:
         actor: str,
         payload: dict[str, Any] | None = None,
     ) -> KnowledgeEvent:
-        """Append a SHA-256 hash-chained event to `knowledge/events.jsonl`."""
-        self.events_path.parent.mkdir(parents=True, exist_ok=True)
-        prev_hash = GENESIS_HASH
-        next_seq = 1
-        if self.events_path.exists():
-            lines = [
-                ln.strip()
-                for ln in self.events_path.read_text(encoding="utf-8").splitlines()
-                if ln.strip()
-            ]
-            if lines:
-                last = KnowledgeEvent.model_validate_json(lines[-1])
-                prev_hash = last.event_hash
-                next_seq = last.seq + 1
+        """Append a SHA-256 hash-chained event to `.research/events.jsonl`."""
+        with file_lock(self.events_path):
+            self._ensure_events_migrated_locked()
+            self.events_path.parent.mkdir(parents=True, exist_ok=True)
+            prev_hash = GENESIS_HASH
+            next_seq = 1
+            if self.events_path.exists():
+                lines = [
+                    ln.strip()
+                    for ln in self.events_path.read_text(encoding="utf-8").splitlines()
+                    if ln.strip()
+                ]
+                if lines:
+                    last = KnowledgeEvent.model_validate_json(lines[-1])
+                    prev_hash = last.event_hash
+                    next_seq = last.seq + 1
 
-        event = KnowledgeEvent(
-            seq=next_seq,
-            timestamp=datetime.now(UTC).isoformat(timespec="seconds"),
-            action=action,
-            actor=actor,
-            payload=payload or {},
-            prev_hash=prev_hash,
-            event_hash="",
-        )
-        event.event_hash = compute_event_hash(event)
+            event = KnowledgeEvent(
+                seq=next_seq,
+                timestamp=datetime.now(UTC).isoformat(timespec="seconds"),
+                action=action,
+                actor=actor,
+                payload=payload or {},
+                prev_hash=prev_hash,
+                event_hash="",
+            )
+            event.event_hash = compute_event_hash(event)
 
-        line = json.dumps(
-            event.model_dump(mode="json"),
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-        )
-        with self.events_path.open("a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
-            fh.flush()
-        return event
+            line = json.dumps(
+                event.model_dump(mode="json"),
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+            )
+            with self.events_path.open("a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            return event
 
     def verify_chain(self) -> ChainVerificationResult:
         """Verify integrity of every sequence number, `prev_hash`, and `event_hash`."""
+        self._ensure_events_migrated()
         if not self.events_path.exists():
             return ChainVerificationResult(
                 valid=True, event_count=0, head_hash=GENESIS_HASH, errors=[]

@@ -34,7 +34,7 @@ CAPABILITY_BOUNDARIES: dict[str, CapabilityBoundary] = {
         unaffected_state=[
             "packages/lemmata-core, lemmata-runs, lemmata-verify, lemmata-gc, lemmata-hpc, lemmata-kg (MCP servers)",
             "conventions.yaml, lemmata.yaml, contracts/",
-            "knowledge/claims/*.md, knowledge/events.jsonl, knowledge/BACKTRACKS.md",
+            "knowledge/claims/*.md, .research/events.jsonl, knowledge/BACKTRACKS.md",
             "runs/, .research/sillon.db, paper/*.tex",
         ],
     ),
@@ -138,7 +138,7 @@ CAPABILITY_BOUNDARIES: dict[str, CapabilityBoundary] = {
         ],
         unaffected_state=[
             "packages/lemmata-core (ClaimNode, KnowledgeEdge, StalenessReport, KnowledgePRProposal)",
-            "Canonical Git-tracked knowledge/claims/*.md & knowledge/events.jsonl",
+            "Canonical Git-tracked knowledge/claims/*.md and local .research/events.jsonl",
             "packages/lemmata-runs, lemmata-verify, lemmata-gc, lemmata-hpc",
         ],
     ),

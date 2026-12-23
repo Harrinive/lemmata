@@ -20,7 +20,7 @@ paths:
   conventions_file: conventions.yaml
   knowledge_dir: knowledge
   claims_dir: knowledge/claims
-  events_log: knowledge/events.jsonl
+  events_log: .research/events.jsonl
   backtracks_file: knowledge/BACKTRACKS.md
   runs_dir: runs
   research_state_dir: .research
