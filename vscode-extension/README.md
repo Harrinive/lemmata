@@ -1,20 +1,20 @@
 # Lemmata Workbench (VS Code extension)
 
-Visual Workbench companion to [Lemmata](../README.md), providing two interactive cross-file views inside VS Code with offline KaTeX math rendering.
+Visual Workbench companion to [Lemmata](../README.md), built to pair with [Acpira](https://github.com/hotic/acpira) or standalone `lemmata-mcp` workflows. Provides two interactive cross-file views inside VS Code with offline KaTeX math rendering.
 
-- **Knowledge Map.** Deterministic `elkjs` layout inside collapsible sections, scroll-wheel and pinch zoom with drag panning, Macro, Meso, and Micro semantic zoom, calm epistemic status colors, focus-cone edge illumination, typed card templates, research frontier strip, single-click Side Inspector with full-DPI plots, compact inline quotes, Knowledge PR triage, per-file `Reveal in Knowledge Map`, and double-click jumps into native VS Code splits (`vscode.open` and `vscode-h5web`).
+- **Knowledge Map.** Deterministic `elkjs` layout inside collapsible sections, scroll-wheel and pinch zoom with drag panning, Macro, Meso, and Micro semantic zoom, calm epistemic status colors, focus-cone edge illumination, typed card templates, single-click Side Inspector with full-DPI plots, compact inline quotes, one-click `Changes` revert history, Knowledge PR triage, per-file `Reveal in Knowledge Map`, and double-click jumps into native VS Code splits (`vscode.open` and `vscode-h5web`).
 - **Compute and Sweep Matrix.** Live Slurm cluster pulse (hidden when no cluster is configured or active), grouped simulation studies, WCAG AA 2D regime heatmaps, 1D parameter stepper, changed-only comparison tables, and deduplicated per-file `H5Web` buttons.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../docs/assets/knowledge-map-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="../docs/assets/knowledge-map-light.png">
-  <img alt="Lemmata Knowledge Map in dark and light themes showing three topic clusters, focus-cone edges, KaTeX math, and Side Inspector plot." src="../docs/assets/knowledge-map-light.png">
+  <img alt="Lemmata Knowledge Map in VS Code in dark and light themes showing three topic sections, focus-cone edges, KaTeX math, and Side Inspector plot." src="../docs/assets/knowledge-map-light.png">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../docs/assets/compute-matrix-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="../docs/assets/compute-matrix-light.png">
-  <img alt="Lemmata Compute and Sweep Matrix showing a 24-run 2D heatmap with unconverged cell highlights." src="../docs/assets/compute-matrix-light.png">
+  <img alt="Lemmata Compute and Sweep Matrix in VS Code showing a 24-run 2D heatmap with unconverged cell highlights." src="../docs/assets/compute-matrix-light.png">
 </picture>
 
 ## Requirements

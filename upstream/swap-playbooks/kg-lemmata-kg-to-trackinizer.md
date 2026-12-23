@@ -36,10 +36,10 @@ All harness consumers depend on `KnowledgeGraphAdapter` (`upsert_node`, `add_edg
 | `lemmata-core` Type | `trackinizer` Inquiry / Edge Mapping | Notes |
 |---|---|---|
 | `ClaimKind.QUESTION` | `Issue` | Open research question / investigation target |
-| `ClaimKind.CLAIM` / `LEMMA` / `DERIVATION` | `Belief` (`judgement` mapped from `EpistemicStatus`) | Store original `ClaimKind`, `regime`, `artifacts`, `conventions_sha256` in 64 KiB `Inquiry.app` JSONB bag (`types/inquiries.py:305-322`) |
-| `ClaimKind.NEGATIVE_RESULT` | `Belief` (`judgement="disproven"`) | Preserves negative-result memory cleanly |
-| `ClaimKind.EVIDENCE` / `FIGURE` | `Experiment` / `Artifact` | Links `ArtifactRef(run_id, hdf5_path, file)` in `app` |
-| `ClaimKind.SOURCE` | `Paper` (`arXiv:` / `doi:` validated) | Native bibliographic support |
+| `ClaimKind.ASSUMPTION` | `Belief` (`judgement` mapped from `EpistemicStatus`) | Premises, definitions, regime bounds, and imported external assumptions; store original `ClaimKind`, `regime`, `artifacts`, `conventions_sha256` in 64 KiB `Inquiry.app` JSONB bag (`types/inquiries.py:305-322`) |
+| `ClaimKind.ANALYTIC` | `Belief` (`judgement` mapped from `EpistemicStatus`, or `"disproven"` when `status == REFUTED`) | Derivations, theorems, lemmas, and analytical obstructions |
+| `ClaimKind.NUMERIC` | `Experiment` / `Belief` (`judgement` mapped from `EpistemicStatus`, or `"disproven"` when `status == REFUTED`) | Simulations, sweeps, and numerical audits backed by `ArtifactRef(run_id, hdf5_path, file)` and passing `VerificationReceipt`s |
+| `ArtifactRef(arxiv_id/zotero_key)` | `Paper` (`arXiv:` / `doi:` validated) | Literature stays on `ArtifactRef` chips per ADR `0001` (no dedicated citation node kind) |
 | `EdgeKind.DEPENDS_ON` / `ASSUMES` | `requires` | Cascades staleness from parent → dependent |
 | `EdgeKind.SUPPORTS` | `proves` or `favors` (`valence = +1.0`) | Feeds `derived_confidence` log-odds fold |
 | `EdgeKind.REFUTES` | `proves` (`valence = -1.0`) | Shifts downstream derived confidence immediately |
@@ -87,6 +87,6 @@ adapters:
 - [ ] `uv run pytest tests/test_kg.py -v` passes against the adapter contract.
 
 **Instant Rollback:**
-1. Export any new/updated inquiries from `trackinizer` back into `knowledge/claims/*.md` + append to `knowledge/events.jsonl`.
+1. Export any new/updated inquiries from `trackinizer` back into `knowledge/claims/*.md` + append to `.research/events.jsonl`.
 2. Set `adapters.knowledge_graph: lemmata-kg` in `lemmata.yaml`.
 3. Call `rebuild_index()` to regenerate `.research/kg.sqlite` directly from `knowledge/claims/*.md`.

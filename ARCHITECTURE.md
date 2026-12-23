@@ -6,15 +6,16 @@ For the historical 117-repository ecosystem study that motivated these choices, 
 
 ## 1. Two-window architecture
 
-Lemmata separates lightweight agent management from wide visual inspection.
+Lemmata is designed first as a two-window setup pairing [Acpira](https://github.com/hotic/acpira) with VS Code, while keeping every core tool and visual view usable standalone through `lemmata-mcp`, the CLI, and `lemmata view`.
 
-1. **Agent and editor layer (VS Code and optional Acpira Desktop).**
-   - Coding agents (`claude`, `codex`, `opencode`, or Acpira sessions) talk to `lemmata-mcp` over stdio MCP.
-   - When you use Acpira, `plugins/lemmata/` adds two 320 px sidebar tabs (`Compute` and `Knowledge`), three statusbar launchers (`VS Code`, `Knowledge Map`, `Compute Matrix`), the `Check Provenance` message action, two slash commands (`/verify-physics`, `/study-summary`), a silent `beforeEdit` binary guard, silent prompt-context injection for inline Knowledge Map quotes, and a debounced background Knowledge Curator.
+1. **Agent and editor layer ([Acpira](https://github.com/hotic/acpira) recommended, or any MCP client).**
+   - Coding agents (`claude`, `codex`, `opencode`, or Acpira sessions) talk to `lemmata-mcp` over stdio MCP directly inside the interactive session.
+   - Inside Acpira, `plugins/lemmata/` adds automatic `.agents/hooks.json` interception (`beforePrompt`, `beforeEdit`, `afterTurn`), a debounced background Knowledge Curator on `turn.ended`, a 2-minute `slurm-poll` selective pull schedule, live Quote/Verify/Focus delivery with silent prompt-context injection (`acpira_bridge.py`), two 320 px sidebar tabs (`Compute` and `Knowledge`), three statusbar launchers (`VS Code`, `Knowledge Map`, `Compute Matrix`), the `Check Provenance` message action, and two slash commands (`/verify-physics`, `/study-summary`).
+   - Outside Acpira (Claude Code, Codex, Cursor, OpenCode), all `lemmata-mcp` tools, CLI commands, and Visual Workbench views work standalone, with Quote and Verify actions falling back to clipboard copy.
 2. **Wide Visual Workbench (`vscode-extension/` or `lemmata view`).**
-   - The VS Code extension (`lemmata.lemmata`) and the standalone loopback server (`lemmata view`) share one compiled React and TypeScript frontend (`@xyflow/react`, `elkjs`, offline KaTeX).
+   - The VS Code extension (`lemmata.lemmata`, `standalone={false}`) and the standalone loopback server (`lemmata view`, `standalone={true}`) share one compiled React and TypeScript frontend (`@xyflow/react`, `elkjs`, offline KaTeX).
    - Both frontends talk to `WorkbenchService` (`packages/lemmata-cli/src/lemmata_cli/workbench_service.py`), a facade composed from focused domain modules (`service_base.py`, `service_studies.py`, `service_knowledge.py`, `service_cluster.py`, `service_hooks.py`, `service_formatting.py`, `acpira_bridge.py`, and `vscode_workspace.py`).
-   - The workbench hosts two cross-file views. **Knowledge Map** renders Macro, Meso, and Micro semantic zoom, focus-cone illumination, typed card templates, a Side Inspector, a research frontier strip, compact inline quotes, and Knowledge PR triage. **Compute and Sweep Matrix** renders an active cluster pulse when configured, grouped simulation studies, 2D regime heatmaps, a 1D parameter stepper, changed-only comparison tables, and `vscode-h5web` links.
+   - The workbench hosts two cross-file views. **Knowledge Map** renders Macro, Meso, and Micro semantic zoom, focus-cone illumination, typed card templates, a Side Inspector, compact inline quotes, one-click `Changes` revert history backed by `.research/change_history.json`, and Knowledge PR triage. **Compute and Sweep Matrix** renders an active cluster pulse when configured, grouped simulation studies, 2D regime heatmaps, a 1D parameter stepper, changed-only comparison tables, and `vscode-h5web` links.
 
 ## 2. Unified MCP server and layer boundaries
 
@@ -36,14 +37,14 @@ Every core domain capability has an explicit Protocol interface in `packages/lem
 
 The `adapters` block in `lemmata.yaml` records intended stack metadata for documentation and `lemmata upstream swap-plan`. Runtime selection currently uses the active implementations in the table above.
 
-## 3. Closed-loop research frontier and verification
+## 3. Closed-loop research frontier, ownership, and verification
 
-`packages/lemmata-kg/` supports deterministic frontier planning and bounded execution loops over the canonical knowledge graph.
+`packages/lemmata-kg/` keeps the four-kind claim ontology (`assumption`, `analytic`, `numeric`, `question`; see [ADR 0001](docs/decisions/0001-keep-four-claim-kinds-no-citation-node.md)) and separates tracked claim prose in `knowledge/claims/*.md` from local state under `.research/` (`.research/events.jsonl` under `file_lock`, `.research/change_history.json`, `.research/kg_curator_state.json`; see [ADR 0002](docs/decisions/0002-keep-claims-in-git-move-events-to-research.md)).
 
-1. **Deterministic frontier (`frontier.py` and `lemmata frontier`).** Reads `knowledge/claims/*.md`, `.research/events.jsonl`, and optional lenses under `knowledge/lenses/` to build prioritized `verify_queue` and `explore_queue` lists alongside provenance-preserving `ContextPacket` payloads.
-2. **Idempotent research cycles (`loop.py`, `lemmata step`, and `lemmata run`).** Runs scoped cycles in `step`, `supervised`, or `autonomous` mode against `claude` or `codex` under hard caps (`--max-cycles`, `--max-probe-steps`, `--max-wall-seconds`, `--max-consecutive-failures`, `--max-cluster-jobs`).
-3. **Stripped-context independent verification.** After a worker finishes a cycle, an independent verifier evaluates the claimed evidence against disk artifacts and passing `VerificationReceipt` files before promoting status or committing updates.
-4. **Optimistic concurrency protection.** Claim updates carry `expected_event_seq` and `expected_semantic_sha256` fences so concurrent human edits convert safely into reviewable Knowledge PRs instead of overwriting local notes.
+1. **Deterministic frontier (`frontier.py` and `lemmata frontier`).** Reads `knowledge/claims/*.md`, `.research/events.jsonl`, and optional lenses under `knowledge/lenses/` to rank `verify_queue` (outdated roots and ready prerequisites) and `explore_queue` (competing pictures, open questions, untested assumptions) alongside `ContextPacket` payloads.
+2. **Bounded terminal runner (`loop.py`, `lemmata step`, and `lemmata run`).** Runs separately from interactive chat in `step`, `supervised`, or explicit-intent `autonomous` mode (`verify_lens` or `explore_question`) against `claude` or `codex` under hard caps (`--max-cycles`, `--max-probe-steps`, `--max-wall-seconds`, `--max-consecutive-failures`, `--max-cluster-jobs`), writing exploration summaries under `.research/briefs/`.
+3. **Fresh read-only verification.** After a worker finishes a verification step (or marks a claim `verified`), an independent read-only verifier with zero worker chat history checks disk artifacts, `conventions.yaml`, and passing `VerificationReceipt` files before allowing `verified` status to stand.
+4. **Automated ownership, batch undo, and concurrency protection.** Automated writes set `curated_by` (`"agent"` or `"curator"`) so agents can refine their own `proposed` drafts directly and undo multi-claim imports as one `change_batch` entry (with post-edit hash conflict checks on revert). `verified`, `user_locked`, hand-authored, and human-edited claims stay protected behind Knowledge PR proposals across both MCP tools and background curator edges, reinforced by `expected_event_seq` and `expected_semantic_sha256` fences.
 
 ## 4. Deployment topology
 

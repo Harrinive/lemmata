@@ -24,8 +24,8 @@ Execute this swap if **any** of the following occurs:
 
 | Surface | Impact | Notes |
 |---|---|---|
-| **MCP Servers** (`lemmata-mcp`, plus domain `lemmata-*-mcp`) | **Zero code change** | Register the exact same `.venv/bin/lemmata-mcp` stdio command in DeepSeek Harness's `mcp-manager` config. |
-| **Physics State** (`conventions.yaml`, `knowledge/claims/*.md`, `knowledge/events.jsonl`, `BACKTRACKS.md`, `.research/`, `contracts/`, `paper/*.tex`) | **Zero migration** | All canonical project truth lives in plain Git-tracked files and SQLite/HDF5 stores outside the shell. |
+| **MCP Server** (`lemmata-mcp`) | **Zero code change** | Register the exact same `.venv/bin/lemmata-mcp` stdio command in DeepSeek Harness's `mcp-manager` config (13 local tools plus auto-gated `cluster_jobs`). |
+| **Physics State** (`conventions.yaml`, `knowledge/claims/*.md`, `.research/events.jsonl`, `BACKTRACKS.md`, `.research/`, `contracts/`, `paper/*.tex`) | **Zero migration** | All canonical project truth lives in plain Git-tracked files and SQLite/HDF5 stores outside the shell. |
 | **Safety Hooks** (`hooks/guard_gitignored_binaries.py`) | **Config re-wire only** | Bind via `packages/experimental/hooks-claude-code` or a Cordis `tools/pre-execute` plugin listener. |
 | **Shell Plugin** (`plugins/lemmata`) | **Adapter port required** | Translate the Acpira Schema-1 manifest (`plugin.json` + Python ndjson `runtime.py` + `@acpira/plugin-ui`) into DeepSeek Harness Cordis Host+Client packages (`dsh plugin add` + `cordis.patch.yml`). |
 | **IDE Authoring** (VS Code + `vscode-extension/` + `vscode-h5web` + `h5grove` + `marimo-lsp` + `LaTeX Workshop`) | **Minimal change** | Connect via DeepSeek Harness `ui-open-in-app` or Remote-SSH instead of the Acpira VS Code extension. |
@@ -42,10 +42,8 @@ dsh --version
 ```
 Verify that optional non-permissive plugins (`@deepseek-ai/libreoffice-kit*` MPL-2.0, `@anthropic-ai/claude-agent-sdk*`) are **excluded** from your profile in `cordis.patch.yml`.
 
-### Step 2 — Register Unmodified Harness-Neutral MCP Servers
-Point DeepSeek Harness's `mcp-manager` at `lemmata-mcp` (or individual domain servers):
-- `lemmata-mcp`
-- `lemmata-runs-mcp`, `lemmata-verify-mcp`, `lemmata-gc-mcp`, `lemmata-hpc-mcp`, `lemmata-kg-mcp`
+### Step 2 — Register Unmodified Harness-Neutral MCP Server
+Point DeepSeek Harness's `mcp-manager` at the unified stdio server `lemmata-mcp` with `LEMMATA_PROJECT_ROOT` set to the project directory.
 
 ### Step 3 — Preserve Audited Safety Guards (CRITICAL)
 DeepSeek Harness's experimental `packages/experimental/worktree/src/removal.ts:111-138` **skips gitignored files** before calling `git worktree remove` (same class of data-loss bug as `claude-code#117682`). Before enabling worktrees:
@@ -76,7 +74,7 @@ Install the custom bundle with `dsh plugin add <pkg>` and pin your profile in `c
 ## 4. Verification & Rollback
 
 **Verification checklist:**
-- [ ] All 5 `lemmata-*-mcp` servers respond inside a DSH session (`list_runs`, `verify_contract`, `plan_cleanup`, `list_claims`).
+- [ ] `lemmata-mcp` responds inside a DSH session (`check_conventions_and_backtracks`, `verify_physics`, `plan_safe_cleanup`, `query_knowledge`, `inspect_studies`).
 - [ ] Attempt `rm -rf` or `git worktree remove` in a scratch directory containing a gitignored `test.h5` — verify `tools/pre-execute` blocks it fail-closed.
 - [ ] Fork a session mid-turn and verify KV-cache prefix continuity (`v3.sql` zero-copy segment created).
 - [ ] Run `uv run pytest -m unit` and `uv run lemmata doctor`.
