@@ -8,7 +8,7 @@ import type {
   StudySummary,
   WorkbenchTransport,
 } from './types';
-import { stripLatexToAccessibleText } from './components/MathText';
+import { parseMathSegments, stripLatexToAccessibleText } from './components/MathText';
 
 const UNIT_SUFFIXES: ReadonlyArray<readonly [string, string]> = [
   ['_THz', '(THz)'],
@@ -1418,15 +1418,210 @@ export function basenameOf(filePath: string): string {
   return clean.split(/[\\/]/).pop() ?? clean;
 }
 
+const SELECT_LATEX_UNICODE: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\\(?:left|right|bigl?|bigr?|Bigl?|Bigr?|biggl?|biggr?|Biggl?|Biggr?|displaystyle|textstyle|scriptstyle)\b/g, ''],
+  [/\\(?:quad|qquad|enspace|thinspace)\b/g, ' '],
+  [/\\[,;:!]/g, ' '],
+  [/\\langle\b/g, '⟨'],
+  [/\\rangle\b/g, '⟩'],
+  [/\\lVert\b|\\rVert\b/g, '‖'],
+  [/\\lvert\b|\\rvert\b|\\vert\b|\\mid\b/g, '|'],
+  [/\\Phi\b/g, 'Φ'],
+  [/\\(?:varphi|phi)\b/g, 'φ'],
+  [/\\chi\b/g, 'χ'],
+  [/\\Omega\b/g, 'Ω'],
+  [/\\omega\b/g, 'ω'],
+  [/\\alpha\b/g, 'α'],
+  [/\\beta\b/g, 'β'],
+  [/\\Gamma\b/g, 'Γ'],
+  [/\\gamma\b/g, 'γ'],
+  [/\\Delta\b/g, 'Δ'],
+  [/\\delta\b/g, 'δ'],
+  [/\\(?:varepsilon|epsilon)\b/g, 'ε'],
+  [/\\zeta\b/g, 'ζ'],
+  [/\\eta\b/g, 'η'],
+  [/\\Theta\b/g, 'Θ'],
+  [/\\(?:vartheta|theta)\b/g, 'θ'],
+  [/\\kappa\b/g, 'κ'],
+  [/\\Lambda\b/g, 'Λ'],
+  [/\\lambda\b/g, 'λ'],
+  [/\\mu\b/g, 'μ'],
+  [/\\nu\b/g, 'ν'],
+  [/\\Xi\b/g, 'Ξ'],
+  [/\\xi\b/g, 'ξ'],
+  [/\\Pi\b/g, 'Π'],
+  [/\\pi\b/g, 'π'],
+  [/\\(?:varrho|rho)\b/g, 'ρ'],
+  [/\\Sigma\b/g, 'Σ'],
+  [/\\sigma\b/g, 'σ'],
+  [/\\tau\b/g, 'τ'],
+  [/\\Psi\b/g, 'Ψ'],
+  [/\\psi\b/g, 'ψ'],
+  [/\\hbar\b/g, 'ℏ'],
+  [/\\ell\b/g, 'ℓ'],
+  [/\\infty\b/g, '∞'],
+  [/\\partial\b/g, '∂'],
+  [/\\nabla\b/g, '∇'],
+  [/\\dagger\b/g, '†'],
+  [/\\times\b/g, '×'],
+  [/\\cdot\b/g, '·'],
+  [/\\pm\b/g, '±'],
+  [/\\mp\b/g, '∓'],
+  [/\\approx\b/g, '≈'],
+  [/\\equiv\b/g, '≡'],
+  [/\\sim\b/g, '∼'],
+  [/\\neq\b|\\ne\b/g, '≠'],
+  [/\\leq\b|\\le\b/g, '≤'],
+  [/\\geq\b|\\ge\b/g, '≥'],
+  [/\\to\b|\\rightarrow\b/g, '→'],
+];
+
+const UNICODE_SUB_DIGITS: Record<string, string> = {
+  '0': '₀',
+  '1': '₁',
+  '2': '₂',
+  '3': '₃',
+  '4': '₄',
+  '5': '₅',
+  '6': '₆',
+  '7': '₇',
+  '8': '₈',
+  '9': '₉',
+};
+
+const UNICODE_SUP_MAP: Record<string, string> = {
+  '0': '⁰',
+  '1': '¹',
+  '2': '²',
+  '3': '³',
+  '4': '⁴',
+  '5': '⁵',
+  '6': '⁶',
+  '7': '⁷',
+  '8': '⁸',
+  '9': '⁹',
+  '+': '⁺',
+  '-': '⁻',
+};
+
+function formatSubscriptForSelect(sub: string): string {
+  const clean = sub.trim();
+  if (!clean) return '';
+  if (/^[0-9]+$/.test(clean)) {
+    return clean
+      .split('')
+      .map((ch) => UNICODE_SUB_DIGITS[ch] ?? ch)
+      .join('');
+  }
+  return `_${clean}`;
+}
+
+function formatSuperscriptForSelect(sup: string): string {
+  const clean = sup.trim();
+  if (!clean) return '';
+  if (/^[0-9+-]+$/.test(clean)) {
+    return clean
+      .split('')
+      .map((ch) => UNICODE_SUP_MAP[ch] ?? ch)
+      .join('');
+  }
+  return `^${clean}`;
+}
+
+function latexExprToSelectUnicode(expr: string): string {
+  let out = expr;
+  for (let pass = 0; pass < 3; pass++) {
+    const next = out.replace(/\\d?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, '$1/$2');
+    if (next === out) break;
+    out = next;
+  }
+  for (let pass = 0; pass < 4; pass++) {
+    const next = out
+      .replace(
+        /\\(?:text|textrm|textit|textbf|mathrm|mathbf|mathit|mathcal|mathbb|mathsf|operatorname|hat|bar|tilde|vec|dot|ddot|overline|underline)\s*\{([^{}]*)\}/g,
+        '$1',
+      )
+      .replace(/\\(?:hat|bar|tilde|vec|dot|ddot)\s+([A-Za-z0-9\\]+)/g, '$1');
+    if (next === out) break;
+    out = next;
+  }
+  for (const [re, repl] of SELECT_LATEX_UNICODE) {
+    out = out.replace(re, repl);
+  }
+  out = out.replace(/\\([A-Za-z]+)/g, '$1');
+  out = out
+    .replace(/_\s*\{([^{}]*)\}/g, (_m, s: string) => formatSubscriptForSelect(s))
+    .replace(/_\s*([A-Za-z0-9]+)/g, (_m, s: string) => formatSubscriptForSelect(s))
+    .replace(/\^\s*\{([^{}]*)\}/g, (_m, s: string) => formatSuperscriptForSelect(s))
+    .replace(/\^\s*([A-Za-z0-9+-]+)/g, (_m, s: string) => formatSuperscriptForSelect(s))
+    .replace(/[{}]/g, '');
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Convert a KaTeX-formatted physics label into clean Unicode symbols suitable for
+ * native `<select>` `<option>` labels (e.g. `$\lambda$` -> `λ`, `$N_{\text{cut}}$` -> `N_cut`).
+ */
+export function formatLatexForSelectOption(input?: string | null): string {
+  if (!input) return '';
+  const segments = parseMathSegments(input);
+  let out = '';
+  for (const seg of segments) {
+    if (seg.kind === 'text' || seg.kind === 'code') {
+      out += seg.content;
+    } else {
+      const sym = latexExprToSelectUnicode(seg.content);
+      if (sym) {
+        out += sym;
+      }
+    }
+  }
+  return out
+    .replace(/\s+/g, ' ')
+    .replace(/\s+([,.;:?!)\]])/g, '$1')
+    .replace(/([(\[])\s+/g, '$1')
+    .trim();
+}
+
+/**
+ * Format a complex-valued dataset label with its active projection (`|z|`, `arg`, `Re`, `Im`)
+ * so Y-axis titles and chart legends share clean mathematical notation.
+ */
+export function formatComplexProjectionLabel(
+  baseLabel: string,
+  complexMode?: string | null,
+): string {
+  const clean = (baseLabel ?? '').trim() || 'z';
+  const mode = (complexMode ?? '').trim().toLowerCase();
+  const isSingleMathSpan =
+    clean.startsWith('$') && clean.endsWith('$') && (clean.match(/\$/g) ?? []).length === 2;
+
+  if (isSingleMathSpan) {
+    const inner = clean.slice(1, -1).trim();
+    if (mode === 'magnitude') return `$|${inner}|$`;
+    if (mode === 'phase') return `$\\arg(${inner})$`;
+    if (mode === 'real') return `$\\operatorname{Re}(${inner})$`;
+    if (mode === 'imag') return `$\\operatorname{Im}(${inner})$`;
+    return clean;
+  }
+
+  if (mode === 'magnitude') return `|${clean}|`;
+  if (mode === 'phase') return `arg(${clean})`;
+  if (mode === 'real') return `Re(${clean})`;
+  if (mode === 'imag') return `Im(${clean})`;
+  return clean;
+}
+
 type Rgb = [number, number, number];
 
+// Strict cool analogous spectrum (deep indigo -> slate navy -> ocean teal -> cyan -> sky)
+// so warm amber remains reserved exclusively for unconverged/warning borders and highlights.
 const RAMP_STOPS: ReadonlyArray<readonly [number, Rgb]> = [
-  [0.0, [22, 46, 86]],
-  [0.25, [28, 86, 118]],
-  [0.45, [32, 112, 112]],
-  [0.55, [152, 206, 174]],
-  [0.78, [226, 210, 128]],
-  [1.0, [242, 182, 92]],
+  [0.0, [23, 37, 84]],
+  [0.25, [29, 68, 118]],
+  [0.5, [32, 108, 138]],
+  [0.75, [88, 178, 204]],
+  [1.0, [154, 218, 238]],
 ];
 
 function srgbToLinear(channel: number): number {
@@ -1450,8 +1645,8 @@ export function wcagContrastRatio(rgbA: Rgb, rgbB: Rgb): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-const DARK_INK_RGB: Rgb = [6, 9, 15];
-const LIGHT_INK_RGB: Rgb = [255, 255, 255];
+const DARK_INK_RGB: Rgb = [15, 23, 42];
+const LIGHT_INK_RGB: Rgb = [248, 250, 252];
 
 export function heatmapCellStyle(t: number): { background: string; color: string; rgb: Rgb } {
   const clamped = Math.max(0, Math.min(1, Number.isFinite(t) ? t : 0.5));
@@ -1473,21 +1668,21 @@ export function heatmapCellStyle(t: number): { background: string; color: string
 
   let crDark = wcagContrastRatio(rgb, DARK_INK_RGB);
   let crLight = wcagContrastRatio(rgb, LIGHT_INK_RGB);
-  if (Math.max(crDark, crLight) < 5.0) {
+  if (Math.max(crDark, crLight) < 4.8) {
     if (crLight >= crDark) {
-      rgb = [Math.round(rgb[0] * 0.72), Math.round(rgb[1] * 0.72), Math.round(rgb[2] * 0.72)];
+      rgb = [Math.round(rgb[0] * 0.8), Math.round(rgb[1] * 0.8), Math.round(rgb[2] * 0.8)];
     } else {
       rgb = [
-        Math.min(255, Math.round(rgb[0] + (255 - rgb[0]) * 0.35)),
-        Math.min(255, Math.round(rgb[1] + (255 - rgb[1]) * 0.35)),
-        Math.min(255, Math.round(rgb[2] + (255 - rgb[2]) * 0.35)),
+        Math.min(255, Math.round(rgb[0] + (255 - rgb[0]) * 0.25)),
+        Math.min(255, Math.round(rgb[1] + (255 - rgb[1]) * 0.25)),
+        Math.min(255, Math.round(rgb[2] + (255 - rgb[2]) * 0.25)),
       ];
     }
     crDark = wcagContrastRatio(rgb, DARK_INK_RGB);
     crLight = wcagContrastRatio(rgb, LIGHT_INK_RGB);
   }
 
-  const color = crDark >= crLight ? '#06090f' : '#ffffff';
+  const color = crDark >= crLight ? '#0f172a' : '#f8fafc';
   return {
     background: `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`,
     color,

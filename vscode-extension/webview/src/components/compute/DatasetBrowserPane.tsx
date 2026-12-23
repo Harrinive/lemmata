@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   basenameOf,
   dedupeH5Files,
+  formatComplexProjectionLabel,
   formatDatasetCount,
   formatNumber,
   humanizePhysicsKey,
@@ -199,7 +200,7 @@ export function DatasetBrowserPane({
             <button
               key={df.path}
               type="button"
-              className={`wb-pill ${activeFile?.path === df.path ? 'is-active' : ''}`}
+              className={`wb-pill wb-pill-brand ${activeFile?.path === df.path ? 'is-active' : ''}`}
               aria-pressed={activeFile?.path === df.path}
               onClick={() => setSelectedFilePath(df.path)}
             >
@@ -338,7 +339,7 @@ export function DatasetBrowserPane({
                       <button
                         key={modeKey}
                         type="button"
-                        className={`wb-pill ${complexMode === modeKey ? 'is-active' : ''}`}
+                        className={`wb-pill wb-pill-brand ${complexMode === modeKey ? 'is-active' : ''}`}
                         aria-pressed={complexMode === modeKey}
                         onClick={() => setComplexMode(modeKey)}
                       >
@@ -433,57 +434,57 @@ export function DatasetBrowserPane({
                     )}
                   </div>
 
-                  {slicePayload.view_kind === '1d' && (
-                    <div className="wb-data-viz-card">
-                      <div className="wb-pane-toolbar">
-                        <span className="wb-muted">1D Array Slice</span>
-                        <div className="wb-chip-row" role="group" aria-label="Y axis scale">
-                          <button
-                            type="button"
-                            className={`wb-pill ${lineYScale === 'linear' ? 'is-active' : ''}`}
-                            aria-pressed={lineYScale === 'linear'}
-                            onClick={() => setLineYScale('linear')}
-                          >
-                            Linear Y
-                          </button>
-                          <button
-                            type="button"
-                            className={`wb-pill ${lineYScale === 'log' ? 'is-active' : ''}`}
-                            aria-pressed={lineYScale === 'log'}
-                            onClick={() => setLineYScale('log')}
-                          >
-                            Log Y
-                          </button>
+                  {slicePayload.view_kind === '1d' && (() => {
+                    const baseLabel = humanizePhysicsKey(
+                      basenameOf(slicePayload.dataset_path),
+                      studyDetail.observable_labels,
+                    );
+                    const seriesLabel = slicePayload.is_complex
+                      ? formatComplexProjectionLabel(baseLabel, slicePayload.complex_mode)
+                      : baseLabel;
+                    return (
+                      <div className="wb-data-viz-card">
+                        <div className="wb-pane-toolbar">
+                          <span className="wb-muted">1D Array Slice</span>
+                          <div className="wb-chip-row" role="group" aria-label="Y axis scale">
+                            <button
+                              type="button"
+                              className={`wb-pill wb-pill-brand ${lineYScale === 'linear' ? 'is-active' : ''}`}
+                              aria-pressed={lineYScale === 'linear'}
+                              onClick={() => setLineYScale('linear')}
+                            >
+                              Linear Y
+                            </button>
+                            <button
+                              type="button"
+                              className={`wb-pill wb-pill-brand ${lineYScale === 'log' ? 'is-active' : ''}`}
+                              aria-pressed={lineYScale === 'log'}
+                              onClick={() => setLineYScale('log')}
+                            >
+                              Log Y
+                            </button>
+                          </div>
                         </div>
+                        <InteractiveChart
+                          series={[
+                            {
+                              label: seriesLabel,
+                              x:
+                                slicePayload.coords_1d.length === slicePayload.values_1d.length
+                                  ? slicePayload.coords_1d
+                                  : slicePayload.values_1d.map((_, i) => i),
+                              y: slicePayload.values_1d,
+                              mode: slicePayload.values_1d.length > 64 ? 'line' : 'both',
+                            },
+                          ]}
+                          xLabel="Index"
+                          yLabel={seriesLabel}
+                          yScale={lineYScale}
+                          height={285}
+                        />
                       </div>
-                      <InteractiveChart
-                        series={[
-                          {
-                            label: humanizePhysicsKey(
-                              basenameOf(slicePayload.dataset_path),
-                              studyDetail.observable_labels,
-                            ),
-                            x:
-                              slicePayload.coords_1d.length === slicePayload.values_1d.length
-                                ? slicePayload.coords_1d
-                                : slicePayload.values_1d.map((_, i) => i),
-                            y: slicePayload.values_1d,
-                            mode: slicePayload.values_1d.length > 64 ? 'line' : 'both',
-                          },
-                        ]}
-                        xLabel="Index"
-                        yLabel={
-                          slicePayload.is_complex
-                            ? `${humanizePhysicsKey(basenameOf(slicePayload.dataset_path), studyDetail.observable_labels)} (${slicePayload.complex_mode})`
-                            : humanizePhysicsKey(
-                                basenameOf(slicePayload.dataset_path),
-                                studyDetail.observable_labels,
-                              )
-                        }
-                        yScale={lineYScale}
-                      />
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   {slicePayload.view_kind === '2d' && (
                     <StaticHeatmapGrid
@@ -500,10 +501,20 @@ export function DatasetBrowserPane({
                       }
                       xLabel="Column"
                       yLabel="Row"
-                      zLabel={humanizePhysicsKey(
-                        basenameOf(slicePayload.dataset_path),
-                        studyDetail.observable_labels,
-                      )}
+                      zLabel={
+                        slicePayload.is_complex
+                          ? formatComplexProjectionLabel(
+                              humanizePhysicsKey(
+                                basenameOf(slicePayload.dataset_path),
+                                studyDetail.observable_labels,
+                              ),
+                              slicePayload.complex_mode,
+                            )
+                          : humanizePhysicsKey(
+                              basenameOf(slicePayload.dataset_path),
+                              studyDetail.observable_labels,
+                            )
+                      }
                       ariaLabel="2D dataset slice heatmap"
                     />
                   )}

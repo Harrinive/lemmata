@@ -97,7 +97,7 @@ export function InteractiveChart({
   const [hovered, setHovered] = useState<PlottedPoint | null>(null);
 
   const width = 720;
-  const pad = { top: 20, right: 24, bottom: 42, left: 68 };
+  const pad = { top: 18, right: 24, bottom: 30, left: 68 };
   const plotW = width - pad.left - pad.right;
   const plotH = height - pad.top - pad.bottom;
 
@@ -380,7 +380,9 @@ export function InteractiveChart({
         <div className="wb-chart-stage">
           {yLabel && (
             <div className="wb-chart-ylabel">
-              <MathText text={yLabel} inlineOnly />
+              <span className="wb-chart-ylabel-inner">
+                <MathText text={yLabel} inlineOnly />
+              </span>
             </div>
           )}
 
@@ -430,7 +432,7 @@ export function InteractiveChart({
                         />
                         <text
                           x={px}
-                          y={height - pad.bottom + 18}
+                          y={height - pad.bottom + 17}
                           textAnchor="middle"
                           className="wb-chart-tick wb-num"
                         >
@@ -454,7 +456,7 @@ export function InteractiveChart({
                         />
                         <text
                           x={px}
-                          y={height - pad.bottom + 18}
+                          y={height - pad.bottom + 17}
                           textAnchor="middle"
                           className="wb-chart-tick"
                         >

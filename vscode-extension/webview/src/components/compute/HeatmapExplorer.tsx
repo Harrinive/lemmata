@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   formatFixedNumber,
+  formatLatexForSelectOption,
   formatNumber,
   heatmapCellStyle,
   humanizePhysicsKey,
@@ -103,6 +104,7 @@ export interface StaticHeatmapGridProps {
   xLabel: string;
   yLabel: string;
   zLabel?: string;
+  showZLabelInBar?: boolean;
   zScale?: AxisScale;
   onChangeZScale?: (scale: AxisScale) => void;
   healthGrid?: Array<Array<string | null>>;
@@ -119,6 +121,7 @@ export function StaticHeatmapGrid({
   xLabel,
   yLabel,
   zLabel,
+  showZLabelInBar = true,
   zScale: controlledScale,
   onChangeZScale,
   healthGrid,
@@ -246,7 +249,7 @@ export function StaticHeatmapGrid({
         <div className="wb-hm-scale-toggle" role="group" aria-label="Color scale">
           <button
             type="button"
-            className={`wb-pill ${zScale === 'linear' ? 'is-active' : ''}`}
+            className={`wb-pill wb-pill-brand ${zScale === 'linear' ? 'is-active' : ''}`}
             aria-pressed={zScale === 'linear'}
             onClick={() => setZScale('linear')}
           >
@@ -254,13 +257,13 @@ export function StaticHeatmapGrid({
           </button>
           <button
             type="button"
-            className={`wb-pill ${zScale === 'log' ? 'is-active' : ''}`}
+            className={`wb-pill wb-pill-brand ${zScale === 'log' ? 'is-active' : ''}`}
             aria-pressed={zScale === 'log'}
             onClick={() => setZScale('log')}
           >
             Log
           </button>
-          {zLabel && (
+          {showZLabelInBar && zLabel && (
             <span className="wb-hm-zlabel">
               <MathText text={zLabel} inlineOnly />
             </span>
@@ -330,7 +333,9 @@ export function StaticHeatmapGrid({
           </div>
           <div className="wb-hm-canvas-stage">
             <div className="wb-hm-canvas-ylabel">
-              <MathText text={yLabel} inlineOnly />
+              <span className="wb-hm-canvas-ylabel-inner">
+                <MathText text={yLabel} inlineOnly />
+              </span>
             </div>
             <div className="wb-hm-canvas-inner">
               <canvas
@@ -704,7 +709,7 @@ export function HeatmapExplorer({ studyDetail, onSelectRunId }: HeatmapExplorerP
               <button
                 key={obsKey}
                 type="button"
-                className={`wb-pill ${obsKey === selectedObs ? 'is-active' : ''}`}
+                className={`wb-pill wb-pill-brand ${obsKey === selectedObs ? 'is-active' : ''}`}
                 aria-pressed={obsKey === selectedObs}
                 aria-label={stripLatexToAccessibleText(metricText) || obsKey}
                 onClick={() => setSelectedObs(obsKey)}
@@ -733,7 +738,7 @@ export function HeatmapExplorer({ studyDetail, onSelectRunId }: HeatmapExplorerP
               >
                 {axes.map((ax) => (
                   <option key={ax.key} value={ax.key}>
-                    {stripLatexToAccessibleText(ax.label) || ax.clean_key}
+                    {formatLatexForSelectOption(ax.label) || ax.clean_key}
                   </option>
                 ))}
               </select>
@@ -768,7 +773,7 @@ export function HeatmapExplorer({ studyDetail, onSelectRunId }: HeatmapExplorerP
               >
                 {axes.map((ax) => (
                   <option key={ax.key} value={ax.key}>
-                    {stripLatexToAccessibleText(ax.label) || ax.clean_key}
+                    {formatLatexForSelectOption(ax.label) || ax.clean_key}
                   </option>
                 ))}
               </select>
@@ -826,6 +831,7 @@ export function HeatmapExplorer({ studyDetail, onSelectRunId }: HeatmapExplorerP
           xLabel={fallbackHm.x_display_label || humanizePhysicsKey(fallbackHm.x_label, paramLabels)}
           yLabel={fallbackHm.y_display_label || humanizePhysicsKey(fallbackHm.y_label, paramLabels)}
           zLabel={fallbackHm.metric_label || humanizePhysicsKey(fallbackHm.metric, obsLabels)}
+          showZLabelInBar={false}
           zScale={zScale}
           onChangeZScale={setZScale}
           healthGrid={fallbackHm.health_grid}
@@ -842,6 +848,7 @@ export function HeatmapExplorer({ studyDetail, onSelectRunId }: HeatmapExplorerP
             xLabel={xAxis.label}
             yLabel={yAxis.label}
             zLabel={humanizePhysicsKey(selectedObs, obsLabels)}
+            showZLabelInBar={false}
             zScale={zScale}
             onChangeZScale={setZScale}
             healthGrid={dynamicGrid.healthGrid}

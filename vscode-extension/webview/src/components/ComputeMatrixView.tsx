@@ -8,6 +8,7 @@ import {
   formatDatasetCount,
   formatFixedNumber,
   formatJobState,
+  formatLatexForSelectOption,
   formatNumber,
   formatRunCount,
   formatStudyHeadline,
@@ -1000,7 +1001,7 @@ export function ComputeMatrixView({
                                 >
                                   {studyAxes.map((ax) => (
                                     <option key={ax.key} value={ax.key}>
-                                      {stripLatexToAccessibleText(ax.label) || ax.clean_key}
+                                      {formatLatexForSelectOption(ax.label) || ax.clean_key}
                                     </option>
                                   ))}
                                 </select>
@@ -1020,7 +1021,7 @@ export function ComputeMatrixView({
                                       .filter((ax) => ax.key !== exploreXKey)
                                       .map((ax) => (
                                         <option key={ax.key} value={ax.key}>
-                                          {stripLatexToAccessibleText(ax.label) || ax.clean_key}
+                                          {formatLatexForSelectOption(ax.label) || ax.clean_key}
                                         </option>
                                       ))}
                                   </select>
@@ -1029,7 +1030,7 @@ export function ComputeMatrixView({
 
                               <button
                                 type="button"
-                                className={`wb-pill ${exploreXScale === 'log' ? 'is-active' : ''}`}
+                                className={`wb-pill wb-pill-brand ${exploreXScale === 'log' ? 'is-active' : ''}`}
                                 aria-pressed={exploreXScale === 'log'}
                                 onClick={() =>
                                   setExploreXScale((s) => (s === 'linear' ? 'log' : 'linear'))
@@ -1039,7 +1040,7 @@ export function ComputeMatrixView({
                               </button>
                               <button
                                 type="button"
-                                className={`wb-pill ${exploreYScale === 'log' ? 'is-active' : ''}`}
+                                className={`wb-pill wb-pill-brand ${exploreYScale === 'log' ? 'is-active' : ''}`}
                                 aria-pressed={exploreYScale === 'log'}
                                 onClick={() =>
                                   setExploreYScale((s) => (s === 'linear' ? 'log' : 'linear'))
@@ -1073,7 +1074,7 @@ export function ComputeMatrixView({
                                 <button
                                   key={ok}
                                   type="button"
-                                  className={`wb-pill ${active ? 'is-active' : ''}`}
+                                  className={`wb-pill wb-pill-brand ${active ? 'is-active' : ''}`}
                                   aria-pressed={active}
                                   aria-label={stripLatexToAccessibleText(lbl) || ok}
                                   onClick={() =>
