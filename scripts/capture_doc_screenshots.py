@@ -393,13 +393,13 @@ DIAGRAM_SPECS: tuple[DiagramSpec, ...] = (
         filename="workflow-overview-dark.png",
         kind="workflow",
         theme="dark",
-        viewport_height=540,
+        viewport_height=400,
     ),
     DiagramSpec(
         filename="workflow-overview-light.png",
         kind="workflow",
         theme="light",
-        viewport_height=540,
+        viewport_height=400,
     ),
     DiagramSpec(
         filename="frontier-loop-dark.png",
@@ -1750,9 +1750,197 @@ sup {
 .dg-workflow-grid {
   flex: 1;
   display: grid;
-  grid-template-columns: 416px 46px 452px 46px 416px;
+  grid-template-columns: 422px 42px 456px 42px 414px;
   align-items: stretch;
   min-height: 0;
+}
+
+.dg-wf-panel {
+  border-radius: 14px;
+  background: var(--bg-1);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-card);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.dg-wf-panel-anchor {
+  border: 1.5px solid var(--brand-border);
+  box-shadow: var(--shadow-core);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--brand-soft) 36%, var(--bg-1)) 0%,
+    var(--bg-1) 42%
+  );
+}
+
+.dg-wf-title {
+  margin: 0;
+  font-size: 17.5px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--fg-strong);
+  white-space: nowrap;
+}
+
+.dg-wf-sub {
+  font-size: 13.5px;
+  color: var(--fg-3);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.dg-wf-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.dg-wf-prompt {
+  flex: 1;
+  border-radius: 11px;
+  background: var(--prio-core-surface);
+  border: 1px solid var(--prio-core-border);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+}
+
+.dg-wf-prompt-text {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--fg-strong);
+}
+
+.dg-wf-note-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  background: var(--dg-row);
+  border: 1px solid var(--line);
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--fg-1);
+  white-space: nowrap;
+}
+
+.dg-wf-hood-list {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 9px;
+}
+
+.dg-wf-hood-row {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 13px;
+  border-radius: 10px;
+  background: var(--dg-inner);
+  border: 1px solid var(--line);
+}
+
+.dg-wf-hood-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 14.2px;
+  font-weight: 650;
+  color: var(--fg-strong);
+  white-space: nowrap;
+}
+
+.dg-wf-hood-right {
+  font-size: 13.2px;
+  color: var(--fg-3);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.dg-wf-chip-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 9px;
+}
+
+.dg-wf-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--dg-inner);
+  border: 1px solid var(--line-strong);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--fg-1);
+  white-space: nowrap;
+}
+
+.dg-wf-chip svg {
+  flex: none;
+  color: var(--brand);
+}
+
+.dg-wf-own-box {
+  flex: 1;
+  border-radius: 11px;
+  background: var(--dg-inner);
+  border: 1px solid var(--line);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+}
+
+.dg-wf-own-row {
+  display: grid;
+  grid-template-columns: 136px 20px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.dg-wf-own-src {
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--dg-chip);
+  border: 1px solid var(--line-strong);
+  font-size: 13.2px;
+  font-weight: 600;
+  color: var(--fg-1);
+  text-align: center;
+  white-space: nowrap;
+}
+
+.dg-wf-own-dst {
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 13.2px;
+  font-weight: 650;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
 }
 
 .dg-pill-row {
@@ -2385,41 +2573,35 @@ def _svg_arrow_right(width: int, color_var: str) -> str:
 
 
 def _render_workflow_diagram_body() -> str:
-    arrow_primary = _svg_arrow_right(46, "--edge-active")
-    arrow_secondary = _svg_arrow_right(46, "--edge-quiet")
+    arrow_primary = _svg_arrow_right(42, "--edge-active")
+    arrow_secondary = _svg_arrow_right(42, "--edge-quiet")
     mini_arrow_quiet = _svg_arrow_right(20, "--edge-quiet")
     mini_arrow_active = _svg_arrow_right(20, "--edge-active")
     icon_graph = (
-        '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
-        'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'
+        '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+        'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'
         '<circle cx="3.5" cy="8" r="2"/><circle cx="12.5" cy="4" r="2"/><circle cx="12.5" cy="12" r="2"/>'
         '<path d="M5.4 7.2 10.6 4.8M5.4 8.8 10.6 11.2"/></svg>'
     )
     icon_grid = (
-        '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
-        'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'
+        '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+        'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'
         '<rect x="2.2" y="2.2" width="4.8" height="4.8" rx="1"/>'
         '<rect x="9" y="2.2" width="4.8" height="4.8" rx="1"/>'
         '<rect x="2.2" y="9" width="4.8" height="4.8" rx="1"/>'
         '<rect x="9" y="9" width="4.8" height="4.8" rx="1"/></svg>'
     )
     icon_layers = (
-        '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
-        'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'
+        '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+        'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'
         '<polygon points="8,2 14,5.3 8,8.6 2,5.3"/>'
         '<path d="M2 8.7 8 12l6-3.3M2 11.5 8 14.5l6-3"/></svg>'
     )
     icon_undo = (
-        '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
-        'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'
+        '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+        'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'
         '<path d="M4.5 6.5H10a3.5 3.5 0 1 1 0 7H6"/>'
         '<polyline points="7 4 4.5 6.5 7 9"/></svg>'
-    )
-    icon_shield = (
-        '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="var(--ep-verified)" '
-        'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'
-        '<path d="M8 1.8 13 3.8v4.1c0 3.2-2.1 5.3-5 6.3-2.9-1-5-3.1-5-6.3V3.8L8 1.8z"/>'
-        '<polyline points="5.8 8.2 7.3 9.7 10.4 6.5"/></svg>'
     )
     return f"""
 <div class="dg-canvas">
@@ -2427,159 +2609,94 @@ def _render_workflow_diagram_body() -> str:
     <div class="dg-header-left">
       <h1 class="dg-title" data-no-clip>How a research session works</h1>
       <span class="dg-divider"></span>
-      <p class="dg-subtitle" data-no-clip>You steer physics and verify results while Lemmata handles checks, provenance, and data safety under the hood</p>
+      <p class="dg-subtitle" data-no-clip>Focus on physics while Lemmata handles checks, provenance, and safety quietly</p>
     </div>
-    <span class="dg-header-tag" data-no-clip><span class="dg-tag-dot"></span>Zero plumbing in chat</span>
+    <span class="dg-header-tag" data-no-clip><span class="dg-tag-dot"></span>Plain text · Your tools</span>
   </header>
 
   <main class="dg-workflow-grid">
-    <section class="dg-panel" data-diagram-card="col-chat">
+    <section class="dg-wf-panel" data-diagram-card="col-chat">
       <div class="dg-col-head">
         <span class="dg-step-badge">1</span>
-        <h2 class="dg-col-title" data-no-clip>Ask &amp; steer</h2>
-        <span class="dg-col-sub" data-no-clip>(your agent)</span>
+        <h2 class="dg-wf-title" data-no-clip>Ask in chat</h2>
+        <span class="dg-wf-sub" data-no-clip>your coding agent</span>
       </div>
 
       <div class="dg-pill-row">
-        <span class="dg-pill dg-pill-brand" data-no-clip>Acpira</span>
-        <span class="dg-pill dg-pill-neutral" data-no-clip>Antigravity · Claude · Codex · Cursor</span>
+        <span class="dg-wf-pill dg-pill-brand" data-no-clip>Acpira</span>
+        <span class="dg-wf-pill dg-pill-neutral" data-no-clip>Claude · Codex · Cursor · Antigravity</span>
       </div>
 
-      <div class="dg-prompt-card" data-diagram-card="prompt-card">
+      <div class="dg-wf-prompt" data-diagram-card="prompt-card">
         <span class="dg-eyebrow">Your prompt</span>
-        <p class="dg-prompt-text">“Verify Fock cutoff convergence for λ ∈ [0, 1] and compare with perturbation theory.”</p>
+        <p class="dg-wf-prompt-text">“Verify Fock cutoff convergence for λ ∈ [0, 1] and compare with perturbation theory.”</p>
       </div>
 
-      <div class="dg-check-list">
-        <div class="dg-check-row" data-no-clip>
-          <span class="dg-check-icon">✓</span>
-          <span>Talk strictly in physics: equations, units, and plots</span>
-        </div>
-        <div class="dg-check-row" data-no-clip>
-          <span class="dg-check-icon">✓</span>
-          <span>Run local solvers or optional Slurm sweeps</span>
-        </div>
-        <div class="dg-check-row" data-no-clip>
-          <span class="dg-check-icon">✓</span>
-          <span>Quote claims or plots back into chat to steer work</span>
-        </div>
+      <div class="dg-wf-note-row" data-no-clip>
+        <span class="dg-check-icon">✓</span>
+        <span>Talk in physics: equations, units, and plots</span>
       </div>
     </section>
 
     <div class="dg-connector">{arrow_primary}</div>
 
-    <section class="dg-panel dg-panel-anchor" data-diagram-card="col-under-hood">
+    <section class="dg-wf-panel dg-wf-panel-anchor" data-diagram-card="col-under-hood">
       <div class="dg-col-head">
         <span class="dg-step-badge">2</span>
-        <h2 class="dg-col-title" data-no-clip>Under the hood</h2>
-        <span class="dg-col-sub" data-no-clip>(automatic)</span>
+        <h2 class="dg-wf-title" data-no-clip>Under the hood</h2>
+        <span class="dg-wf-sub" data-no-clip>automatic</span>
       </div>
 
-      <div class="dg-ws-stack">
-        <div class="dg-subbox dg-subbox-git" data-diagram-card="hood-physics">
-          <div class="dg-subbox-head">
-            <span class="dg-subbox-label dg-subbox-label-git" data-no-clip>
-              <span class="dg-dot dg-dot-verified"></span>Physics guardrails
-            </span>
-            <span class="dg-subbox-meta">checked quietly</span>
-          </div>
-          <div class="dg-file-list">
-            <div class="dg-file-row" data-no-clip>
-              <span class="dg-cap-name">Units &amp; sign locks</span>
-              <span class="dg-file-note">checked before runs</span>
-            </div>
-            <div class="dg-file-row" data-no-clip>
-              <span class="dg-cap-name">Ruled-out regimes</span>
-              <span class="dg-file-note">recalled before compute</span>
-            </div>
-            <div class="dg-file-row" data-no-clip>
-              <span class="dg-cap-name">Numerical checks</span>
-              <span class="dg-file-note">NaN, Hermiticity, cutoffs</span>
-            </div>
-            <div class="dg-file-row" data-no-clip>
-              <span class="dg-cap-name">Citation grounding</span>
-              <span class="dg-file-note">arXiv, CrossRef, Zotero</span>
-            </div>
-          </div>
+      <div class="dg-wf-hood-list">
+        <div class="dg-wf-hood-row" data-no-clip>
+          <span class="dg-wf-hood-left"><span class="dg-dot dg-dot-verified"></span>Units &amp; dead ends</span>
+          <span class="dg-wf-hood-right">checked before runs</span>
         </div>
-
-        <div class="dg-subbox" data-diagram-card="hood-safety">
-          <div class="dg-subbox-head">
-            <span class="dg-subbox-label" data-no-clip>
-              <span class="dg-dot dg-dot-proposed"></span>Provenance &amp; safety
-            </span>
-            <span class="dg-subbox-meta">plain text · Git-clean</span>
-          </div>
-          <div class="dg-file-list">
-            <div class="dg-file-row" data-no-clip>
-              <span class="dg-cap-name">Grounded claims</span>
-              <span class="dg-file-note">linked to code &amp; plots</span>
-            </div>
-            <div class="dg-file-row" data-no-clip>
-              <span class="dg-cap-name">Sweep provenance</span>
-              <span class="dg-file-note">params, hashes, figures</span>
-            </div>
-            <div class="dg-file-row" data-no-clip>
-              <span class="dg-cap-name">Binary protection</span>
-              <span class="dg-file-note">guards .h5 &amp; .npz data</span>
-            </div>
-            <div class="dg-file-row" data-no-clip>
-              <span class="dg-cap-name">Reversible edits</span>
-              <span class="dg-file-note">soft trash &amp; batch undo</span>
-            </div>
-          </div>
+        <div class="dg-wf-hood-row" data-no-clip>
+          <span class="dg-wf-hood-left"><span class="dg-dot dg-dot-verified"></span>Numerical checks</span>
+          <span class="dg-wf-hood-right">NaN, Hermiticity, cutoffs</span>
         </div>
-      </div>
-
-      <div class="dg-footer-pill" data-no-clip>
-        <span>Plain notes stay in Git; logs and large binaries stay gitignored</span>
+        <div class="dg-wf-hood-row" data-no-clip>
+          <span class="dg-wf-hood-left"><span class="dg-dot dg-dot-proposed"></span>Grounded provenance</span>
+          <span class="dg-wf-hood-right">linked to code &amp; plots</span>
+        </div>
+        <div class="dg-wf-hood-row" data-no-clip>
+          <span class="dg-wf-hood-left"><span class="dg-dot dg-dot-proposed"></span>Data &amp; Git safety</span>
+          <span class="dg-wf-hood-right">guards .h5, gitignores logs</span>
+        </div>
       </div>
     </section>
 
     <div class="dg-connector">{arrow_secondary}</div>
 
-    <section class="dg-panel" data-diagram-card="col-inspect">
+    <section class="dg-wf-panel" data-diagram-card="col-inspect">
       <div class="dg-col-head">
         <span class="dg-step-badge">3</span>
-        <h2 class="dg-col-title" data-no-clip>Inspect &amp; decide</h2>
-        <span class="dg-col-sub" data-no-clip>(you own results)</span>
+        <h2 class="dg-wf-title" data-no-clip>Inspect &amp; own</h2>
+        <span class="dg-wf-sub" data-no-clip>VS Code or browser</span>
       </div>
 
-      <div class="dg-right-stack">
-        <div class="dg-inspect-card" data-diagram-card="card-workbench">
-          <div class="dg-card-head-row">
-            <h3 class="dg-card-title" data-no-clip>Visual Workbench</h3>
-            <span class="dg-card-sub" data-no-clip>VS Code or <code>lemmata view</code></span>
-          </div>
-          <div class="dg-chip-grid">
-            <div class="dg-tool-chip" data-no-clip>{icon_graph}<span>Knowledge Map</span></div>
-            <div class="dg-tool-chip" data-no-clip>{icon_grid}<span>2D Sweep Matrix</span></div>
-            <div class="dg-tool-chip" data-no-clip>{icon_layers}<span>H5Web</span></div>
-            <div class="dg-tool-chip" data-no-clip>{icon_undo}<span>Changes Undo</span></div>
-          </div>
-        </div>
+      <div class="dg-wf-chip-grid">
+        <div class="dg-wf-chip" data-no-clip>{icon_graph}<span>Knowledge Map</span></div>
+        <div class="dg-wf-chip" data-no-clip>{icon_grid}<span>Sweep Matrix</span></div>
+        <div class="dg-wf-chip" data-no-clip>{icon_layers}<span>H5Web</span></div>
+        <div class="dg-wf-chip" data-no-clip>{icon_undo}<span>One-Click Undo</span></div>
+      </div>
 
-        <div class="dg-inspect-card" data-diagram-card="card-safety">
-          <div class="dg-card-head-row">
-            <h3 class="dg-card-title" data-no-clip>{icon_shield}<span>Human notes stay safe</span></h3>
-          </div>
-          <div class="dg-safe-flows">
-            <div class="dg-safe-row">
-              <span class="dg-safe-src" data-no-clip>Agent edits draft</span>
-              <span class="dg-connector">{mini_arrow_quiet}</span>
-              <span class="dg-safe-dst dg-safe-dst-direct" data-no-clip>
-                <span class="dg-dot dg-dot-verified"></span>Direct update
-              </span>
-            </div>
-            <div class="dg-safe-row">
-              <span class="dg-safe-src" data-no-clip>Verified / human note</span>
-              <span class="dg-connector">{mini_arrow_active}</span>
-              <span class="dg-safe-dst dg-safe-dst-pr" data-no-clip>
-                <span class="dg-dot dg-dot-stale"></span>Knowledge PR
-                <span class="dg-safe-dst-note">for review</span>
-              </span>
-            </div>
-          </div>
+      <div class="dg-wf-own-box" data-diagram-card="card-safety">
+        <div class="dg-wf-own-row">
+          <span class="dg-wf-own-src" data-no-clip>Agent draft</span>
+          <span class="dg-connector">{mini_arrow_quiet}</span>
+          <span class="dg-wf-own-dst dg-safe-dst-direct" data-no-clip>
+            <span class="dg-dot dg-dot-verified"></span>Direct update
+          </span>
+        </div>
+        <div class="dg-wf-own-row">
+          <span class="dg-wf-own-src" data-no-clip>Verified note</span>
+          <span class="dg-connector">{mini_arrow_active}</span>
+          <span class="dg-wf-own-dst dg-safe-dst-pr" data-no-clip>
+            <span class="dg-dot dg-dot-stale"></span>Knowledge PR
+          </span>
         </div>
       </div>
     </section>
