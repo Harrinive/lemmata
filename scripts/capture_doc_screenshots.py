@@ -1,10 +1,11 @@
-"""Generate the 1D quartic anharmonic oscillator demo workspace and capture Visual Workbench screenshots.
+"""Generate the 1D quartic anharmonic oscillator demo workspace and capture documentation assets.
 
 Builds a clean, domain-neutral general-physics workspace using real `lemmata` APIs
 (`H = a^dagger a + 1/2 + lambda x^4` in oscillator units hbar = m = omega = 1),
 serves its RPC and file APIs via `create_view_server`, renders the built VS Code
-extension webview bundle (`standalone=false`), and captures four dark/light PNG
-screenshots into `docs/assets/` with fail-fast runtime and KaTeX leak checks.
+extension webview bundle (`standalone=false`), and renders dark/light architecture
+diagrams using the workbench theme tokens into `docs/assets/` with fail-fast
+runtime, layout, and LaTeX leak checks.
 """
 
 from __future__ import annotations
@@ -60,8 +61,13 @@ DEFAULT_OUT_DIR = REPO_ROOT / "docs" / "assets"
 VSCODE_MEDIA_DIR = REPO_ROOT / "vscode-extension" / "media"
 VSCODE_WORKBENCH_JS = VSCODE_MEDIA_DIR / "workbench.js"
 VSCODE_WORKBENCH_CSS = VSCODE_MEDIA_DIR / "workbench.css"
+WORKBENCH_SRC_CSS = REPO_ROOT / "vscode-extension" / "webview" / "src" / "styles" / "workbench.css"
 VIEWPORT_WIDTH = 1440
 VIEWPORT_HEIGHT = 860
+DIAGRAM_SCALE_FACTOR = 1
+FORBIDDEN_DIAGRAM_JARGON_RE = re.compile(
+    r"\b(?:stale_root|ready_core_leaf|ContextPacket|expected_event_seq|VerificationReceipt|KG)\b"
+)
 
 COUPLINGS: tuple[float, ...] = (0.0, 0.05, 0.1, 0.25, 0.5, 1.0)
 FOCK_CUTOFFS: tuple[int, ...] = (10, 20, 40, 80)
@@ -186,6 +192,107 @@ VISIBLE_TEXT_AUDIT_JS = r"""
 }
 """
 
+DIAGRAM_AUDIT_JS = r"""
+() => {
+  function isSkipped(node) {
+    let el = node.parentElement;
+    while (el) {
+      const tag = el.tagName ? el.tagName.toUpperCase() : '';
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') {
+        return true;
+      }
+      const st = window.getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden') return true;
+      el = el.parentElement;
+    }
+    return false;
+  }
+
+  const visibleTexts = [];
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  let cur;
+  while ((cur = walker.nextNode())) {
+    const val = (cur.nodeValue || '').trim();
+    if (!val || isSkipped(cur)) continue;
+    visibleTexts.push(val);
+  }
+
+  const cardEls = Array.from(document.querySelectorAll('[data-diagram-card]'));
+  const cards = cardEls
+    .map((el) => {
+      const r = el.getBoundingClientRect();
+      return {
+        el,
+        id: el.getAttribute('data-diagram-card') || '',
+        x1: r.left,
+        y1: r.top,
+        x2: r.right,
+        y2: r.bottom,
+      };
+    })
+    .filter((c) => c.x2 - c.x1 > 0 && c.y2 - c.y1 > 0);
+  const cardOverlaps = [];
+  for (let i = 0; i < cards.length; i++) {
+    for (let j = i + 1; j < cards.length; j++) {
+      if (cards[i].el.contains(cards[j].el) || cards[j].el.contains(cards[i].el)) continue;
+      const ox = Math.min(cards[i].x2, cards[j].x2) - Math.max(cards[i].x1, cards[j].x1);
+      const oy = Math.min(cards[i].y2, cards[j].y2) - Math.max(cards[i].y1, cards[j].y1);
+      if (ox > 2 && oy > 2) {
+        cardOverlaps.push({ a: cards[i].id, b: cards[j].id, ox: Math.round(ox), oy: Math.round(oy) });
+      }
+    }
+  }
+
+  const clipped = [];
+  for (const el of document.querySelectorAll('[data-no-clip]')) {
+    if (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1) {
+      clipped.push({
+        text: (el.textContent || '').trim().slice(0, 60),
+        sw: el.scrollWidth,
+        cw: el.clientWidth,
+        sh: el.scrollHeight,
+        ch: el.clientHeight,
+      });
+    }
+  }
+
+  const outOfBounds = [];
+  for (const card of cards) {
+    for (const child of card.el.querySelectorAll('[data-no-clip], [data-diagram-card]')) {
+      if (child === card.el) continue;
+      const r = child.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (
+        r.left < card.x1 - 1 ||
+        r.right > card.x2 + 1 ||
+        r.top < card.y1 - 1 ||
+        r.bottom > card.y2 + 1
+      ) {
+        outOfBounds.push({
+          card: card.id,
+          text: (child.textContent || '').trim().slice(0, 50),
+          overflowRight: Math.round(r.right - card.x2),
+          overflowBottom: Math.round(r.bottom - card.y2),
+        });
+      }
+    }
+  }
+
+  return {
+    theme: document.documentElement.getAttribute('data-theme') || '',
+    visibleTexts,
+    viewportWidth: document.documentElement.clientWidth,
+    viewportHeight: document.documentElement.clientHeight,
+    scrollWidth: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth),
+    scrollHeight: Math.max(document.documentElement.scrollHeight, document.body.scrollHeight),
+    cardCount: cards.length,
+    cardOverlaps,
+    clipped,
+    outOfBounds,
+  };
+}
+"""
+
 
 @dataclass(frozen=True)
 class OscillatorPoint:
@@ -228,6 +335,28 @@ class CaptureResult:
     nav_tabs: int
 
 
+@dataclass(frozen=True)
+class DiagramSpec:
+    """Declarative specification for one demonstrative documentation diagram."""
+
+    filename: str
+    kind: Literal["workflow", "frontier"]
+    theme: Literal["dark", "light"]
+    viewport_height: int
+
+
+@dataclass(frozen=True)
+class DiagramCaptureResult:
+    """Summary of one verified rendered demonstrative diagram."""
+
+    path: Path
+    size_bytes: int
+    width: int
+    height: int
+    theme: str
+    kind: str
+
+
 SCREENSHOT_SPECS: tuple[ScreenshotSpec, ...] = (
     ScreenshotSpec(
         filename="knowledge-map-dark.png",
@@ -256,6 +385,33 @@ SCREENSHOT_SPECS: tuple[ScreenshotSpec, ...] = (
         theme="light",
         subview="heatmap",
         viewport_height=560,
+    ),
+)
+
+DIAGRAM_SPECS: tuple[DiagramSpec, ...] = (
+    DiagramSpec(
+        filename="workflow-overview-dark.png",
+        kind="workflow",
+        theme="dark",
+        viewport_height=540,
+    ),
+    DiagramSpec(
+        filename="workflow-overview-light.png",
+        kind="workflow",
+        theme="light",
+        viewport_height=540,
+    ),
+    DiagramSpec(
+        filename="frontier-loop-dark.png",
+        kind="frontier",
+        theme="dark",
+        viewport_height=420,
+    ),
+    DiagramSpec(
+        filename="frontier-loop-light.png",
+        kind="frontier",
+        theme="light",
+        viewport_height=420,
     ),
 )
 
@@ -1374,14 +1530,1356 @@ def _capture_one(
     )
 
 
+def _load_workbench_tokens_css() -> str:
+    if not WORKBENCH_SRC_CSS.is_file():
+        raise FileNotFoundError(f"Missing workbench stylesheet source: {WORKBENCH_SRC_CSS}")
+    source = WORKBENCH_SRC_CSS.read_text(encoding="utf-8")
+    marker = "\n*,\n*::before,"
+    cutoff = source.find(marker)
+    if cutoff == -1:
+        raise RuntimeError(f"Could not locate theme token block end in {WORKBENCH_SRC_CSS}")
+    tokens_css = source[:cutoff].strip()
+    required_markers = (
+        ':root[data-theme="dark"]',
+        ':root[data-theme="light"]',
+        "--bg-0:",
+        "--prio-core-surface:",
+        "--ep-verified:",
+        "--edge-active:",
+    )
+    missing = [token for token in required_markers if token not in tokens_css]
+    if missing:
+        raise RuntimeError(f"Missing expected theme tokens in {WORKBENCH_SRC_CSS}: {missing}")
+    return tokens_css
+
+
+def _diagram_styles_css() -> str:
+    return """
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+:root[data-theme="dark"] {
+  --dg-inner: var(--surface-card);
+  --dg-chip: var(--bg-2);
+  --dg-row: var(--bg-2);
+  --dg-core-pill: var(--surface-card);
+}
+
+:root[data-theme="light"] {
+  --dg-inner: var(--bg-0);
+  --dg-chip: var(--bg-1);
+  --dg-row: var(--bg-0);
+  --dg-core-pill: var(--bg-1);
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-0);
+  color: var(--fg-1);
+  font-family: var(--font);
+  font-size: 14px;
+  line-height: 1.42;
+  -webkit-font-smoothing: antialiased;
+}
+
+code {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  background: var(--bg-code);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 1px 5px;
+  color: var(--fg-strong);
+}
+
+sup {
+  font-size: 0.72em;
+  line-height: 0;
+  vertical-align: baseline;
+  position: relative;
+  top: -0.38em;
+}
+
+.dg-canvas {
+  width: 100%;
+  height: 100%;
+  padding: 22px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+}
+
+.dg-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex: none;
+}
+
+.dg-header-left {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  min-width: 0;
+}
+
+.dg-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--fg-strong);
+  white-space: nowrap;
+}
+
+.dg-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--line-strong);
+  align-self: center;
+  flex: none;
+}
+
+.dg-subtitle {
+  margin: 0;
+  font-size: 14px;
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+
+.dg-header-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: var(--bg-1);
+  border: 1px solid var(--line-strong);
+  color: var(--fg-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.dg-tag-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--brand);
+  flex: none;
+}
+
+.dg-step-badge {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--brand-soft);
+  border: 1px solid var(--brand-border);
+  color: var(--prio-core-fg);
+  font-size: 12.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.dg-col-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: none;
+}
+
+.dg-col-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--fg-strong);
+  white-space: nowrap;
+}
+
+.dg-col-sub {
+  font-size: 13px;
+  color: var(--fg-3);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.dg-panel {
+  border-radius: 13px;
+  background: var(--bg-1);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-card);
+  padding: 17px 19px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.dg-panel-anchor {
+  border: 1.5px solid var(--brand-border);
+  box-shadow: var(--shadow-core);
+}
+
+.dg-panel-core {
+  background: var(--prio-core-surface);
+  border: 1.5px solid var(--prio-core-border);
+  box-shadow: var(--shadow-core);
+}
+
+.dg-connector {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+}
+
+.dg-workflow-grid {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 416px 46px 452px 46px 416px;
+  align-items: stretch;
+  min-height: 0;
+}
+
+.dg-pill-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+
+.dg-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.dg-pill-brand {
+  background: var(--brand-soft);
+  border: 1px solid var(--brand-border);
+  color: var(--brand);
+}
+
+.dg-pill-neutral {
+  background: var(--chip);
+  border: 1px solid var(--line);
+  color: var(--fg-2);
+  font-weight: 500;
+}
+
+.dg-pill-verified {
+  background: var(--ep-verified-bg);
+  border: 1px solid color-mix(in srgb, var(--ep-verified) 40%, transparent);
+  color: var(--ep-verified-fg);
+}
+
+.dg-pill-stale {
+  background: var(--ep-stale-bg);
+  border: 1px solid color-mix(in srgb, var(--ep-stale) 52%, transparent);
+  color: var(--ep-stale-fg);
+}
+
+.dg-pill-proposed {
+  background: var(--ep-proposed-bg);
+  border: 1px solid color-mix(in srgb, var(--ep-proposed) 42%, transparent);
+  color: var(--ep-proposed-fg);
+}
+
+.dg-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.dg-dot-verified {
+  background: var(--ep-verified);
+}
+
+.dg-dot-stale {
+  background: var(--ep-stale);
+}
+
+.dg-dot-proposed {
+  background: var(--ep-proposed);
+}
+
+.dg-prompt-card {
+  border-radius: 10px;
+  background: var(--prio-core-surface);
+  border: 1px solid var(--prio-core-border);
+  padding: 11px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dg-eyebrow {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--prio-core-fg);
+  opacity: 0.9;
+}
+
+.dg-eyebrow-muted {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--fg-3);
+}
+
+.dg-prompt-text {
+  margin: 0;
+  font-size: 13.8px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--fg-strong);
+}
+
+.dg-check-list {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+}
+
+.dg-check-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--dg-row);
+  border: 1px solid var(--line);
+  font-size: 13.2px;
+  color: var(--fg-1);
+}
+
+.dg-check-icon {
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  background: var(--ep-verified-bg);
+  border: 1px solid color-mix(in srgb, var(--ep-verified) 48%, transparent);
+  color: var(--ep-verified-fg);
+  font-size: 11.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.dg-muted {
+  color: var(--fg-3);
+  font-style: italic;
+}
+
+.dg-ws-stack {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+.dg-subbox {
+  border-radius: 10px;
+  background: var(--dg-inner);
+  border: 1px solid var(--line-strong);
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dg-subbox-git {
+  border-color: color-mix(in srgb, var(--ep-verified) 44%, transparent);
+}
+
+.dg-subbox-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dg-subbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--fg-strong);
+}
+
+.dg-subbox-label-git {
+  color: var(--ep-verified-fg);
+}
+
+.dg-subbox-meta {
+  font-size: 11.5px;
+  color: var(--fg-3);
+}
+
+.dg-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.dg-file-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.6px;
+}
+
+.dg-file-path {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: var(--fg-1);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.dg-file-note {
+  font-size: 12px;
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+
+.dg-footer-pill {
+  border-radius: 8px;
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  padding: 7px 11px;
+  font-size: 12px;
+  color: var(--fg-2);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.dg-footer-pill code {
+  font-size: 11.5px;
+  padding: 0 4px;
+}
+
+.dg-right-stack {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+
+.dg-inspect-card {
+  flex: 1;
+  border-radius: 10px;
+  background: var(--dg-inner);
+  border: 1px solid var(--line);
+  padding: 14px 15px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 13px;
+}
+
+.dg-card-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dg-card-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--fg-strong);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.dg-card-sub {
+  font-size: 12px;
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+
+.dg-card-sub code {
+  font-size: 11.5px;
+  padding: 0 4px;
+}
+
+.dg-chip-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.dg-tool-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--dg-chip);
+  border: 1px solid var(--line-strong);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg-1);
+  white-space: nowrap;
+}
+
+.dg-tool-chip svg {
+  flex: none;
+  color: var(--brand);
+}
+
+.dg-safe-flows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dg-safe-row {
+  display: grid;
+  grid-template-columns: 142px 20px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+}
+
+.dg-safe-src {
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: var(--dg-chip);
+  border: 1px solid var(--line-strong);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg-1);
+  text-align: center;
+  white-space: nowrap;
+}
+
+.dg-safe-dst {
+  padding: 7px 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.dg-safe-dst-direct {
+  background: var(--ep-verified-bg);
+  border: 1px solid color-mix(in srgb, var(--ep-verified) 44%, transparent);
+  color: var(--ep-verified-fg);
+}
+
+.dg-safe-dst-pr {
+  background: var(--ep-stale-bg);
+  border: 1.5px solid var(--ep-stale);
+  color: var(--ep-stale-fg);
+}
+
+.dg-safe-dst-note {
+  font-weight: 500;
+  font-size: 11.4px;
+  color: var(--fg-2);
+}
+
+.dg-frontier-grid {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 266px 32px 310px 32px 362px 32px 342px;
+  align-items: stretch;
+  min-height: 0;
+}
+
+.dg-stage-card {
+  padding: 15px 17px;
+  gap: 11px;
+  justify-content: flex-start;
+}
+
+.dg-stage-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 11px;
+}
+
+.dg-stage-cmd {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--fg-strong);
+  white-space: nowrap;
+}
+
+.dg-cmd-sep {
+  color: var(--fg-3);
+  font-weight: 500;
+  margin: 0 2px;
+}
+
+.dg-mini-map {
+  border-radius: 9px;
+  background: var(--dg-inner);
+  border: 1px solid var(--line);
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dg-status-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dg-status-pill-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 12.8px;
+  font-weight: 600;
+}
+
+.dg-status-pill-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.dg-priority-list {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 9px;
+}
+
+.dg-priority-item {
+  border-radius: 9px;
+  background: var(--dg-inner);
+  border: 1px solid var(--line-strong);
+  padding: 11px 12px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13.3px;
+  font-weight: 500;
+  line-height: 1.38;
+  color: var(--fg-1);
+}
+
+.dg-priority-item-stale {
+  border-color: color-mix(in srgb, var(--ep-stale) 46%, transparent);
+}
+
+.dg-goal-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.dg-goal-pill {
+  flex: 1;
+  padding: 6px 8px;
+  border-radius: 8px;
+  font-size: 12.4px;
+  font-weight: 600;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.dg-goal-primary {
+  background: var(--brand-soft);
+  border: 1px solid var(--brand-border);
+  color: var(--prio-core-fg);
+}
+
+.dg-goal-secondary {
+  background: var(--dg-core-pill);
+  border: 1px solid var(--line-strong);
+  color: var(--fg-1);
+}
+
+.dg-or-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--fg-3);
+  flex: none;
+}
+
+.dg-budget-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+
+.dg-budget-pill {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--dg-core-pill);
+  border: 1px solid var(--line-strong);
+  font-size: 12.4px;
+  font-weight: 600;
+  color: var(--fg-1);
+  white-space: nowrap;
+}
+
+.dg-budget-pill svg {
+  flex: none;
+  color: var(--brand);
+}
+
+.dg-guard-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: var(--dg-core-pill);
+  border: 1px solid var(--line-strong);
+  font-size: 12.3px;
+  font-weight: 500;
+  color: var(--fg-2);
+  white-space: nowrap;
+}
+
+.dg-guard-strip svg {
+  flex: none;
+  color: var(--ep-verified);
+}
+
+.dg-verifier-sub {
+  margin: 0;
+  font-size: 12.7px;
+  line-height: 1.4;
+  color: var(--fg-2);
+  font-style: italic;
+}
+
+.dg-outcomes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dg-outcome-card {
+  border-radius: 9px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dg-outcome-pass {
+  background: var(--ep-verified-bg);
+  border: 1px solid color-mix(in srgb, var(--ep-verified) 48%, transparent);
+}
+
+.dg-outcome-draft {
+  background: var(--ep-stale-bg);
+  border: 1px solid color-mix(in srgb, var(--ep-stale) 48%, transparent);
+}
+
+.dg-outcome-title {
+  font-size: 13.4px;
+  font-weight: 700;
+}
+
+.dg-outcome-pass .dg-outcome-title {
+  color: var(--ep-verified-fg);
+}
+
+.dg-outcome-draft .dg-outcome-title {
+  color: var(--ep-stale-fg);
+}
+
+.dg-outcome-note {
+  font-size: 12.2px;
+  color: var(--fg-2);
+}
+
+.dg-loop-track {
+  position: relative;
+  height: 28px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dg-loop-track svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.dg-loop-label {
+  position: relative;
+  z-index: 1;
+  background: var(--bg-0);
+  padding: 2px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg-3);
+  border-radius: 999px;
+  border: 1px solid var(--line);
+}
+"""
+
+
+def _svg_arrow_right(width: int, color_var: str) -> str:
+    tip_x = width - 4
+    shaft_end = width - 11
+    return (
+        f'<svg width="{width}" height="24" viewBox="0 0 {width} 24" fill="none" aria-hidden="true">'
+        f'<line x1="4" y1="12" x2="{shaft_end}" y2="12" stroke="var({color_var})" stroke-width="2" stroke-linecap="round"/>'
+        f'<polygon points="{shaft_end - 2},6.5 {tip_x},12 {shaft_end - 2},17.5 {shaft_end + 0.5},12" fill="var({color_var})"/>'
+        "</svg>"
+    )
+
+
+def _render_workflow_diagram_body() -> str:
+    arrow_primary = _svg_arrow_right(46, "--edge-active")
+    arrow_secondary = _svg_arrow_right(46, "--edge-quiet")
+    mini_arrow_quiet = _svg_arrow_right(20, "--edge-quiet")
+    mini_arrow_active = _svg_arrow_right(20, "--edge-active")
+    icon_graph = (
+        '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+        'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'
+        '<circle cx="3.5" cy="8" r="2"/><circle cx="12.5" cy="4" r="2"/><circle cx="12.5" cy="12" r="2"/>'
+        '<path d="M5.4 7.2 10.6 4.8M5.4 8.8 10.6 11.2"/></svg>'
+    )
+    icon_grid = (
+        '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+        'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'
+        '<rect x="2.2" y="2.2" width="4.8" height="4.8" rx="1"/>'
+        '<rect x="9" y="2.2" width="4.8" height="4.8" rx="1"/>'
+        '<rect x="2.2" y="9" width="4.8" height="4.8" rx="1"/>'
+        '<rect x="9" y="9" width="4.8" height="4.8" rx="1"/></svg>'
+    )
+    icon_layers = (
+        '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+        'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'
+        '<polygon points="8,2 14,5.3 8,8.6 2,5.3"/>'
+        '<path d="M2 8.7 8 12l6-3.3M2 11.5 8 14.5l6-3"/></svg>'
+    )
+    icon_undo = (
+        '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+        'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="M4.5 6.5H10a3.5 3.5 0 1 1 0 7H6"/>'
+        '<polyline points="7 4 4.5 6.5 7 9"/></svg>'
+    )
+    icon_shield = (
+        '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="var(--ep-verified)" '
+        'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="M8 1.8 13 3.8v4.1c0 3.2-2.1 5.3-5 6.3-2.9-1-5-3.1-5-6.3V3.8L8 1.8z"/>'
+        '<polyline points="5.8 8.2 7.3 9.7 10.4 6.5"/></svg>'
+    )
+    return f"""
+<div class="dg-canvas">
+  <header class="dg-header">
+    <div class="dg-header-left">
+      <h1 class="dg-title" data-no-clip>How a research session works</h1>
+      <span class="dg-divider"></span>
+      <p class="dg-subtitle" data-no-clip>Chat normally while Lemmata keeps conventions, dead ends, data, and claims grounded in plain files</p>
+    </div>
+    <span class="dg-header-tag" data-no-clip><span class="dg-tag-dot"></span>Plain files · Git-native</span>
+  </header>
+
+  <main class="dg-workflow-grid">
+    <section class="dg-panel" data-diagram-card="col-chat">
+      <div class="dg-col-head">
+        <span class="dg-step-badge">1</span>
+        <h2 class="dg-col-title" data-no-clip>Interactive chat</h2>
+        <span class="dg-col-sub" data-no-clip>(Acpira or MCP)</span>
+      </div>
+
+      <div class="dg-pill-row">
+        <span class="dg-pill dg-pill-brand" data-no-clip>Acpira</span>
+        <span class="dg-pill dg-pill-neutral" data-no-clip>Claude · Codex · OpenCode</span>
+      </div>
+
+      <div class="dg-prompt-card" data-diagram-card="prompt-card">
+        <span class="dg-eyebrow">Research prompt</span>
+        <p class="dg-prompt-text">“Verify Fock cutoff convergence for λ ∈ [0, 1] and compare with perturbation theory.”</p>
+      </div>
+
+      <div class="dg-check-list">
+        <div class="dg-check-row" data-no-clip>
+          <span class="dg-check-icon">✓</span>
+          <span><code>conventions.yaml</code> units &amp; signs checked</span>
+        </div>
+        <div class="dg-check-row" data-no-clip>
+          <span class="dg-check-icon">✓</span>
+          <span><code>BACKTRACKS.md</code> dead ends recalled</span>
+        </div>
+        <div class="dg-check-row" data-no-clip>
+          <span class="dg-check-icon">✓</span>
+          <span><code>.h5</code> / <code>.npz</code> binaries guarded <span class="dg-muted">(auto in Acpira)</span></span>
+        </div>
+        <div class="dg-check-row" data-no-clip>
+          <span class="dg-check-icon">✓</span>
+          <span>Draft claims &amp; run cards logged quietly</span>
+        </div>
+      </div>
+    </section>
+
+    <div class="dg-connector">{arrow_primary}</div>
+
+    <section class="dg-panel dg-panel-anchor" data-diagram-card="col-workspace">
+      <div class="dg-col-head">
+        <span class="dg-step-badge">2</span>
+        <h2 class="dg-col-title" data-no-clip>Plain-text workspace</h2>
+      </div>
+
+      <div class="dg-ws-stack">
+        <div class="dg-subbox dg-subbox-git" data-diagram-card="ws-git">
+          <div class="dg-subbox-head">
+            <span class="dg-subbox-label dg-subbox-label-git" data-no-clip>
+              <span class="dg-dot dg-dot-verified"></span>Tracked in Git
+            </span>
+            <span class="dg-subbox-meta">diffable · portable</span>
+          </div>
+          <div class="dg-file-list">
+            <div class="dg-file-row" data-no-clip>
+              <span class="dg-file-path">conventions.yaml</span>
+              <span class="dg-file-note">units, signs &amp; labels</span>
+            </div>
+            <div class="dg-file-row" data-no-clip>
+              <span class="dg-file-path">knowledge/claims/*.md</span>
+              <span class="dg-file-note">claims, evidence &amp; status</span>
+            </div>
+            <div class="dg-file-row" data-no-clip>
+              <span class="dg-file-path">knowledge/BACKTRACKS.md</span>
+              <span class="dg-file-note">ruled-out regimes</span>
+            </div>
+            <div class="dg-file-row" data-no-clip>
+              <span class="dg-file-path">scripts/</span>
+              <span class="dg-file-note">solvers &amp; checks</span>
+            </div>
+            <div class="dg-file-row" data-no-clip>
+              <span class="dg-file-path">notebooks/</span>
+              <span class="dg-file-note">exploratory analysis</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="dg-subbox" data-diagram-card="ws-local">
+          <div class="dg-subbox-head">
+            <span class="dg-subbox-label" data-no-clip>
+              <span class="dg-dot dg-dot-proposed"></span>Local &amp; gitignored
+            </span>
+            <span class="dg-subbox-meta">machine-local state</span>
+          </div>
+          <div class="dg-file-list">
+            <div class="dg-file-row" data-no-clip>
+              <span class="dg-file-path">.research/events.jsonl</span>
+              <span class="dg-file-note">append-only log</span>
+            </div>
+            <div class="dg-file-row" data-no-clip>
+              <span class="dg-file-path">.research/change_history.json</span>
+              <span class="dg-file-note">session edits</span>
+            </div>
+            <div class="dg-file-row" data-no-clip>
+              <span class="dg-file-path">.research/trash/</span>
+              <span class="dg-file-note">14-day undo</span>
+            </div>
+            <div class="dg-file-row" data-no-clip>
+              <span class="dg-file-path">runs/*.h5</span>
+              <span class="dg-file-note">protected</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="dg-footer-pill" data-no-clip>
+        <span>Shared / Overleaf repo? Add <code>knowledge/</code> to <code>.git/info/exclude</code></span>
+      </div>
+    </section>
+
+    <div class="dg-connector">{arrow_secondary}</div>
+
+    <section class="dg-panel" data-diagram-card="col-inspect">
+      <div class="dg-col-head">
+        <span class="dg-step-badge">3</span>
+        <h2 class="dg-col-title" data-no-clip>Inspect &amp; protect</h2>
+      </div>
+
+      <div class="dg-right-stack">
+        <div class="dg-inspect-card" data-diagram-card="card-workbench">
+          <div class="dg-card-head-row">
+            <h3 class="dg-card-title" data-no-clip>Visual Workbench</h3>
+            <span class="dg-card-sub" data-no-clip>VS Code or <code>lemmata view</code></span>
+          </div>
+          <div class="dg-chip-grid">
+            <div class="dg-tool-chip" data-no-clip>{icon_graph}<span>Knowledge Map</span></div>
+            <div class="dg-tool-chip" data-no-clip>{icon_grid}<span>2D Sweep Matrix</span></div>
+            <div class="dg-tool-chip" data-no-clip>{icon_layers}<span>H5Web</span></div>
+            <div class="dg-tool-chip" data-no-clip>{icon_undo}<span>Changes Undo</span></div>
+          </div>
+        </div>
+
+        <div class="dg-inspect-card" data-diagram-card="card-safety">
+          <div class="dg-card-head-row">
+            <h3 class="dg-card-title" data-no-clip>{icon_shield}<span>Human notes stay safe</span></h3>
+          </div>
+          <div class="dg-safe-flows">
+            <div class="dg-safe-row">
+              <span class="dg-safe-src" data-no-clip>Agent edits draft</span>
+              <span class="dg-connector">{mini_arrow_quiet}</span>
+              <span class="dg-safe-dst dg-safe-dst-direct" data-no-clip>
+                <span class="dg-dot dg-dot-verified"></span>Direct update
+              </span>
+            </div>
+            <div class="dg-safe-row">
+              <span class="dg-safe-src" data-no-clip>Verified / human note</span>
+              <span class="dg-connector">{mini_arrow_active}</span>
+              <span class="dg-safe-dst dg-safe-dst-pr" data-no-clip>
+                <span class="dg-dot dg-dot-stale"></span>Knowledge PR
+                <span class="dg-safe-dst-note">for review</span>
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+"""
+
+
+def _render_frontier_diagram_body() -> str:
+    arrow_12 = _svg_arrow_right(32, "--edge-quiet")
+    arrow_23 = _svg_arrow_right(32, "--edge-active")
+    arrow_34 = _svg_arrow_right(32, "--edge-active")
+    icon_steps = (
+        '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+        'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="M3 12h3V9h3V6h4"/></svg>'
+    )
+    icon_clock = (
+        '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+        'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'
+        '<circle cx="8" cy="8" r="5.8"/><polyline points="8 4.8 8 8.2 10.4 9.6"/></svg>'
+    )
+    icon_stop = (
+        '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+        'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'
+        '<circle cx="8" cy="8" r="5.8"/><path d="M6 6l4 4M10 6l-4 4"/></svg>'
+    )
+    icon_cluster = (
+        '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+        'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'
+        '<rect x="2.2" y="2.8" width="11.6" height="4" rx="1"/>'
+        '<rect x="2.2" y="9.2" width="11.6" height="4" rx="1"/></svg>'
+    )
+    icon_lock = (
+        '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+        'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'
+        '<rect x="3.2" y="7.2" width="9.6" height="6.6" rx="1.5"/>'
+        '<path d="M5.4 7.2V5.3a2.6 2.6 0 1 1 5.2 0v1.9"/></svg>'
+    )
+    mini_map_svg = (
+        '<svg width="212" height="68" viewBox="0 0 212 68" fill="none" aria-hidden="true">'
+        '<path d="M26 34 L76 18 L130 18" stroke="var(--edge-active)" stroke-width="1.7" stroke-linecap="round"/>'
+        '<path d="M26 34 L76 50 L130 50" stroke="var(--edge-quiet)" stroke-width="1.6" stroke-linecap="round"/>'
+        '<path d="M130 18 L184 34" stroke="var(--edge-quiet)" stroke-width="1.5" stroke-dasharray="3.5 3" stroke-linecap="round"/>'
+        '<circle cx="26" cy="34" r="7" fill="var(--dg-inner)"/>'
+        '<circle cx="26" cy="34" r="6.2" fill="var(--ep-verified-bg)" stroke="var(--ep-verified)" stroke-width="1.8"/>'
+        '<circle cx="76" cy="18" r="7" fill="var(--dg-inner)"/>'
+        '<circle cx="76" cy="18" r="6.2" fill="var(--ep-verified-bg)" stroke="var(--ep-verified)" stroke-width="1.8"/>'
+        '<circle cx="130" cy="18" r="7" fill="var(--dg-inner)"/>'
+        '<circle cx="130" cy="18" r="6.2" fill="var(--ep-verified-bg)" stroke="var(--ep-verified)" stroke-width="1.8"/>'
+        '<circle cx="76" cy="50" r="7" fill="var(--dg-inner)"/>'
+        '<circle cx="76" cy="50" r="6.2" fill="var(--ep-verified-bg)" stroke="var(--ep-verified)" stroke-width="1.8"/>'
+        '<circle cx="130" cy="50" r="7.5" fill="var(--dg-inner)"/>'
+        '<circle cx="130" cy="50" r="6.6" fill="var(--ep-stale-bg)" stroke="var(--ep-stale)" stroke-width="1.9"/>'
+        '<circle cx="184" cy="34" r="7.5" fill="var(--dg-inner)"/>'
+        '<circle cx="184" cy="34" r="6.6" fill="var(--ep-proposed-bg)" stroke="var(--ep-proposed)" stroke-width="1.9"/>'
+        "</svg>"
+    )
+    loop_return_svg = (
+        '<svg viewBox="0 0 1376 28" fill="none" preserveAspectRatio="none" aria-hidden="true">'
+        '<path d="M 1205 1 L 1205 10 Q 1205 15 1198 15 L 140 15 Q 133 15 133 10 L 133 5" '
+        'stroke="var(--edge-quiet)" stroke-width="1.6" stroke-dasharray="4 4" stroke-linecap="round"/>'
+        '<polygon points="128,8 133,1 138,8 133,6.2" fill="var(--edge-quiet)"/>'
+        "</svg>"
+    )
+    return f"""
+<div class="dg-canvas">
+  <header class="dg-header">
+    <div class="dg-header-left">
+      <h1 class="dg-title" data-no-clip>Bounded unattended research loops</h1>
+      <span class="dg-divider"></span>
+      <p class="dg-subtitle" data-no-clip>Deterministic next-step ranking, hard execution budgets, and independent file-based verification</p>
+    </div>
+    <span class="dg-header-tag" data-no-clip><span class="dg-tag-dot"></span>Zero-token triage · Hard limits</span>
+  </header>
+
+  <main class="dg-frontier-grid">
+    <section class="dg-panel dg-stage-card" data-diagram-card="stage-map">
+      <div class="dg-col-head">
+        <span class="dg-step-badge">1</span>
+        <h2 class="dg-col-title" data-no-clip>Knowledge Map</h2>
+      </div>
+
+      <div class="dg-stage-body">
+        <div class="dg-mini-map">{mini_map_svg}</div>
+
+        <div class="dg-status-stack">
+          <div class="dg-status-pill-row dg-pill-verified" data-no-clip>
+            <span class="dg-status-pill-left"><span class="dg-dot dg-dot-verified"></span>4 Verified</span>
+          </div>
+          <div class="dg-status-pill-row dg-pill-stale" data-no-clip>
+            <span class="dg-status-pill-left"><span class="dg-dot dg-dot-stale"></span>1 Stale</span>
+          </div>
+          <div class="dg-status-pill-row dg-pill-proposed" data-no-clip>
+            <span class="dg-status-pill-left"><span class="dg-dot dg-dot-proposed"></span>1 Open Question</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="dg-connector">{arrow_12}</div>
+
+    <section class="dg-panel dg-stage-card" data-diagram-card="stage-frontier">
+      <div class="dg-col-head">
+        <span class="dg-step-badge">2</span>
+        <span class="dg-stage-cmd" data-no-clip>lemmata frontier</span>
+      </div>
+
+      <div class="dg-stage-body">
+        <div class="dg-pill-row">
+          <span class="dg-pill dg-pill-verified" data-no-clip>0 tokens</span>
+          <span class="dg-col-sub" data-no-clip>Next priority work</span>
+        </div>
+
+        <div class="dg-priority-list">
+          <span class="dg-eyebrow-muted">Queued from disk</span>
+          <div class="dg-priority-item dg-priority-item-stale" data-no-clip>
+            <span class="dg-dot dg-dot-stale"></span>
+            <span>Re-check outdated gap scaling</span>
+          </div>
+          <div class="dg-priority-item" data-no-clip>
+            <span class="dg-dot dg-dot-proposed"></span>
+            <span>Test λ<sup>1/3</sup> strong-coupling question</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="dg-connector">{arrow_23}</div>
+
+    <section class="dg-panel dg-panel-core dg-stage-card" data-diagram-card="stage-run">
+      <div class="dg-col-head">
+        <span class="dg-step-badge">3</span>
+        <span class="dg-stage-cmd" data-no-clip>lemmata step <span class="dg-cmd-sep">/</span> lemmata run</span>
+      </div>
+
+      <div class="dg-stage-body">
+        <div class="dg-goal-row">
+          <span class="dg-goal-pill dg-goal-primary" data-no-clip>Verify main results</span>
+          <span class="dg-or-label">OR</span>
+          <span class="dg-goal-pill dg-goal-secondary" data-no-clip>Explore one question</span>
+        </div>
+
+        <div class="dg-budget-grid">
+          <div class="dg-budget-pill" data-no-clip>{icon_steps}<span>Max steps</span></div>
+          <div class="dg-budget-pill" data-no-clip>{icon_clock}<span>Max time</span></div>
+          <div class="dg-budget-pill" data-no-clip>{icon_stop}<span>Max failures</span></div>
+          <div class="dg-budget-pill" data-no-clip>{icon_cluster}<span>Max cluster jobs</span></div>
+        </div>
+
+        <div class="dg-guard-strip" data-no-clip>
+          {icon_lock}
+          <span>Read-only contracts &amp; protected binaries</span>
+        </div>
+      </div>
+    </section>
+
+    <div class="dg-connector">{arrow_34}</div>
+
+    <section class="dg-panel dg-stage-card" data-diagram-card="stage-check">
+      <div class="dg-col-head">
+        <span class="dg-step-badge">4</span>
+        <h2 class="dg-col-title" data-no-clip>Fresh Read-Only Check</h2>
+      </div>
+
+      <div class="dg-stage-body">
+        <p class="dg-verifier-sub">Reads files &amp; check results only. Never sees worker chat.</p>
+
+        <div class="dg-outcomes">
+          <div class="dg-outcome-card dg-outcome-pass" data-diagram-card="outcome-verified">
+            <span class="dg-outcome-title" data-no-clip>Verified ✓</span>
+            <span class="dg-outcome-note" data-no-clip>Files back up claim</span>
+          </div>
+          <div class="dg-outcome-card dg-outcome-draft" data-diagram-card="outcome-draft">
+            <span class="dg-outcome-title" data-no-clip>Draft + missing checks</span>
+            <span class="dg-outcome-note" data-no-clip>or Knowledge PR for protected notes</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="dg-loop-track">
+    {loop_return_svg}
+    <span class="dg-loop-label" data-no-clip>Updates Knowledge Map for next bounded step</span>
+  </div>
+</div>
+"""
+
+
+def _render_diagram_html(spec: DiagramSpec, tokens_css: str) -> str:
+    body = (
+        _render_workflow_diagram_body()
+        if spec.kind == "workflow"
+        else _render_frontier_diagram_body()
+    )
+    title = "How a research session works" if spec.kind == "workflow" else "Bounded unattended research loops"
+    return (
+        "<!doctype html>\n"
+        f'<html lang="en" data-theme="{spec.theme}">\n'
+        "<head>\n"
+        '  <meta charset="utf-8" />\n'
+        f"  <title>{title}</title>\n"
+        f"  <style>\n{tokens_css}\n{_diagram_styles_css()}\n  </style>\n"
+        "</head>\n"
+        f"<body>{body}</body>\n"
+        "</html>\n"
+    )
+
+
+def _capture_diagram(
+    page: Page,
+    spec: DiagramSpec,
+    out_dir: Path,
+    *,
+    tokens_css: str,
+) -> DiagramCaptureResult:
+    console_errs, page_errs, failed_reqs = _attach_page_monitors(page)
+    page.set_content(_render_diagram_html(spec, tokens_css), wait_until="load")
+    _wait_for_render_settled(page)
+    audit = dict(page.evaluate(DIAGRAM_AUDIT_JS))
+
+    errors: list[str] = []
+    if console_errs:
+        errors.append(f"console errors: {console_errs}")
+    if page_errs:
+        errors.append(f"page errors: {page_errs}")
+    if failed_reqs:
+        errors.append(f"failed requests: {failed_reqs}")
+    if audit.get("theme") != spec.theme:
+        errors.append(f"expected data-theme={spec.theme!r}, got {audit.get('theme')!r}")
+
+    visible_texts = [str(t) for t in audit.get("visibleTexts", [])]
+    raw_leaks = find_raw_latex_leaks(visible_texts)
+    if raw_leaks:
+        errors.append(f"raw LaTeX leaks: {raw_leaks[:5]}")
+
+    joined_text = "\n".join(visible_texts)
+    for forbidden in ("/Users/", "/home/", "/var/folders/"):
+        if forbidden in joined_text:
+            errors.append(f"host path leak {forbidden!r} in diagram DOM")
+    jargon_hits = sorted(set(FORBIDDEN_DIAGRAM_JARGON_RE.findall(joined_text)))
+    if jargon_hits:
+        errors.append(f"forbidden internal jargon in diagram DOM: {jargon_hits}")
+
+    overlaps = list(audit.get("cardOverlaps", []))
+    if overlaps:
+        errors.append(f"overlapping diagram cards: {overlaps[:4]}")
+
+    clipped = list(audit.get("clipped", []))
+    if clipped:
+        errors.append(f"clipped diagram elements: {clipped[:4]}")
+
+    out_of_bounds = list(audit.get("outOfBounds", []))
+    if out_of_bounds:
+        errors.append(f"elements overflowing parent card: {out_of_bounds[:4]}")
+
+    if int(audit.get("scrollWidth", 0)) > int(audit.get("viewportWidth", 0)) + 1:
+        errors.append(
+            f"horizontal overflow: scrollWidth={audit.get('scrollWidth')} > viewportWidth={audit.get('viewportWidth')}"
+        )
+    if int(audit.get("scrollHeight", 0)) > int(audit.get("viewportHeight", 0)) + 1:
+        errors.append(
+            f"vertical overflow: scrollHeight={audit.get('scrollHeight')} > viewportHeight={audit.get('viewportHeight')}"
+        )
+
+    if errors:
+        raise RuntimeError(f"Diagram audit failed for {spec.filename}: " + "; ".join(errors))
+
+    dest = out_dir / spec.filename
+    size_bytes = _atomic_screenshot(page, dest)
+    with Image.open(dest) as img:
+        width, height = img.size
+    return DiagramCaptureResult(
+        path=dest,
+        size_bytes=size_bytes,
+        width=width,
+        height=height,
+        theme=str(audit.get("theme", "")),
+        kind=spec.kind,
+    )
+
+
 def capture_doc_screenshots(
     *,
     out_dir: Path = DEFAULT_OUT_DIR,
     keep_workspace: Path | None = None,
     specs: Sequence[ScreenshotSpec] = SCREENSHOT_SPECS,
+    diagram_specs: Sequence[DiagramSpec] = DIAGRAM_SPECS,
 ) -> dict[str, Any]:
-    """Build the demo workspace, start `create_view_server`, and capture all documentation screenshots."""
+    """Build the demo workspace, start `create_view_server`, and capture all documentation assets."""
     workbench_js, workbench_css = _load_vscode_bundles()
+    tokens_css = _load_workbench_tokens_css()
     resolved_out = out_dir.expanduser().resolve()
     resolved_out.mkdir(parents=True, exist_ok=True)
     chrome_bin = resolve_chrome_executable()
@@ -1395,6 +2893,7 @@ def capture_doc_screenshots(
         thread.start()
 
         results: list[CaptureResult] = []
+        diagram_results: list[DiagramCaptureResult] = []
         try:
             launch_kwargs: dict[str, Any] = {"headless": True}
             if chrome_bin is not None:
@@ -1417,6 +2916,23 @@ def capture_doc_screenshots(
                                     resolved_out,
                                     workbench_js=workbench_js,
                                     workbench_css=workbench_css,
+                                )
+                            )
+                        finally:
+                            ctx.close()
+                    for diagram_spec in diagram_specs:
+                        ctx = browser.new_context(
+                            viewport={"width": VIEWPORT_WIDTH, "height": diagram_spec.viewport_height},
+                            device_scale_factor=DIAGRAM_SCALE_FACTOR,
+                        )
+                        try:
+                            page = ctx.new_page()
+                            diagram_results.append(
+                                _capture_diagram(
+                                    page,
+                                    diagram_spec,
+                                    resolved_out,
+                                    tokens_css=tokens_css,
                                 )
                             )
                         finally:
@@ -1446,6 +2962,17 @@ def capture_doc_screenshots(
                     "nav_tabs": r.nav_tabs,
                 }
                 for r in results
+            ],
+            "diagrams": [
+                {
+                    "path": str(d.path),
+                    "bytes": d.size_bytes,
+                    "width": d.width,
+                    "height": d.height,
+                    "theme": d.theme,
+                    "kind": d.kind,
+                }
+                for d in diagram_results
             ],
         }
 
