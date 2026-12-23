@@ -1959,11 +1959,10 @@ sup {
   font-size: 12.6px;
 }
 
-.dg-file-path {
-  font-family: var(--font-mono);
-  font-size: 12.5px;
+.dg-cap-name {
+  font-size: 12.6px;
   color: var(--fg-1);
-  font-weight: 500;
+  font-weight: 600;
   white-space: nowrap;
 }
 
@@ -2428,119 +2427,112 @@ def _render_workflow_diagram_body() -> str:
     <div class="dg-header-left">
       <h1 class="dg-title" data-no-clip>How a research session works</h1>
       <span class="dg-divider"></span>
-      <p class="dg-subtitle" data-no-clip>Chat normally while Lemmata keeps conventions, dead ends, data, and claims grounded in plain files</p>
+      <p class="dg-subtitle" data-no-clip>You steer physics and verify results while Lemmata handles checks, provenance, and data safety under the hood</p>
     </div>
-    <span class="dg-header-tag" data-no-clip><span class="dg-tag-dot"></span>Plain files · Git-native</span>
+    <span class="dg-header-tag" data-no-clip><span class="dg-tag-dot"></span>Zero plumbing in chat</span>
   </header>
 
   <main class="dg-workflow-grid">
     <section class="dg-panel" data-diagram-card="col-chat">
       <div class="dg-col-head">
         <span class="dg-step-badge">1</span>
-        <h2 class="dg-col-title" data-no-clip>Interactive chat</h2>
-        <span class="dg-col-sub" data-no-clip>(Acpira or MCP)</span>
+        <h2 class="dg-col-title" data-no-clip>Ask &amp; steer</h2>
+        <span class="dg-col-sub" data-no-clip>(your agent)</span>
       </div>
 
       <div class="dg-pill-row">
         <span class="dg-pill dg-pill-brand" data-no-clip>Acpira</span>
-        <span class="dg-pill dg-pill-neutral" data-no-clip>Claude · Codex · OpenCode</span>
+        <span class="dg-pill dg-pill-neutral" data-no-clip>Antigravity · Claude · Codex · Cursor</span>
       </div>
 
       <div class="dg-prompt-card" data-diagram-card="prompt-card">
-        <span class="dg-eyebrow">Research prompt</span>
+        <span class="dg-eyebrow">Your prompt</span>
         <p class="dg-prompt-text">“Verify Fock cutoff convergence for λ ∈ [0, 1] and compare with perturbation theory.”</p>
       </div>
 
       <div class="dg-check-list">
         <div class="dg-check-row" data-no-clip>
           <span class="dg-check-icon">✓</span>
-          <span><code>conventions.yaml</code> units &amp; signs checked</span>
+          <span>Talk strictly in physics: equations, units, and plots</span>
         </div>
         <div class="dg-check-row" data-no-clip>
           <span class="dg-check-icon">✓</span>
-          <span><code>BACKTRACKS.md</code> dead ends recalled</span>
+          <span>Run local solvers or optional Slurm sweeps</span>
         </div>
         <div class="dg-check-row" data-no-clip>
           <span class="dg-check-icon">✓</span>
-          <span><code>.h5</code> / <code>.npz</code> binaries guarded <span class="dg-muted">(auto in Acpira)</span></span>
-        </div>
-        <div class="dg-check-row" data-no-clip>
-          <span class="dg-check-icon">✓</span>
-          <span>Draft claims &amp; run cards logged quietly</span>
+          <span>Quote claims or plots back into chat to steer work</span>
         </div>
       </div>
     </section>
 
     <div class="dg-connector">{arrow_primary}</div>
 
-    <section class="dg-panel dg-panel-anchor" data-diagram-card="col-workspace">
+    <section class="dg-panel dg-panel-anchor" data-diagram-card="col-under-hood">
       <div class="dg-col-head">
         <span class="dg-step-badge">2</span>
-        <h2 class="dg-col-title" data-no-clip>Plain-text workspace</h2>
+        <h2 class="dg-col-title" data-no-clip>Under the hood</h2>
+        <span class="dg-col-sub" data-no-clip>(automatic)</span>
       </div>
 
       <div class="dg-ws-stack">
-        <div class="dg-subbox dg-subbox-git" data-diagram-card="ws-git">
+        <div class="dg-subbox dg-subbox-git" data-diagram-card="hood-physics">
           <div class="dg-subbox-head">
             <span class="dg-subbox-label dg-subbox-label-git" data-no-clip>
-              <span class="dg-dot dg-dot-verified"></span>Tracked in Git
+              <span class="dg-dot dg-dot-verified"></span>Physics guardrails
             </span>
-            <span class="dg-subbox-meta">diffable · portable</span>
+            <span class="dg-subbox-meta">checked quietly</span>
           </div>
           <div class="dg-file-list">
             <div class="dg-file-row" data-no-clip>
-              <span class="dg-file-path">conventions.yaml</span>
-              <span class="dg-file-note">units, signs &amp; labels</span>
+              <span class="dg-cap-name">Units &amp; sign locks</span>
+              <span class="dg-file-note">checked before runs</span>
             </div>
             <div class="dg-file-row" data-no-clip>
-              <span class="dg-file-path">knowledge/claims/*.md</span>
-              <span class="dg-file-note">claims, evidence &amp; status</span>
+              <span class="dg-cap-name">Ruled-out regimes</span>
+              <span class="dg-file-note">recalled before compute</span>
             </div>
             <div class="dg-file-row" data-no-clip>
-              <span class="dg-file-path">knowledge/BACKTRACKS.md</span>
-              <span class="dg-file-note">ruled-out regimes</span>
+              <span class="dg-cap-name">Numerical checks</span>
+              <span class="dg-file-note">NaN, Hermiticity, cutoffs</span>
             </div>
             <div class="dg-file-row" data-no-clip>
-              <span class="dg-file-path">scripts/</span>
-              <span class="dg-file-note">solvers &amp; checks</span>
-            </div>
-            <div class="dg-file-row" data-no-clip>
-              <span class="dg-file-path">notebooks/</span>
-              <span class="dg-file-note">exploratory analysis</span>
+              <span class="dg-cap-name">Citation grounding</span>
+              <span class="dg-file-note">arXiv, CrossRef, Zotero</span>
             </div>
           </div>
         </div>
 
-        <div class="dg-subbox" data-diagram-card="ws-local">
+        <div class="dg-subbox" data-diagram-card="hood-safety">
           <div class="dg-subbox-head">
             <span class="dg-subbox-label" data-no-clip>
-              <span class="dg-dot dg-dot-proposed"></span>Local &amp; gitignored
+              <span class="dg-dot dg-dot-proposed"></span>Provenance &amp; safety
             </span>
-            <span class="dg-subbox-meta">machine-local state</span>
+            <span class="dg-subbox-meta">plain text · Git-clean</span>
           </div>
           <div class="dg-file-list">
             <div class="dg-file-row" data-no-clip>
-              <span class="dg-file-path">.research/events.jsonl</span>
-              <span class="dg-file-note">append-only log</span>
+              <span class="dg-cap-name">Grounded claims</span>
+              <span class="dg-file-note">linked to code &amp; plots</span>
             </div>
             <div class="dg-file-row" data-no-clip>
-              <span class="dg-file-path">.research/change_history.json</span>
-              <span class="dg-file-note">session edits</span>
+              <span class="dg-cap-name">Sweep provenance</span>
+              <span class="dg-file-note">params, hashes, figures</span>
             </div>
             <div class="dg-file-row" data-no-clip>
-              <span class="dg-file-path">.research/trash/</span>
-              <span class="dg-file-note">14-day undo</span>
+              <span class="dg-cap-name">Binary protection</span>
+              <span class="dg-file-note">guards .h5 &amp; .npz data</span>
             </div>
             <div class="dg-file-row" data-no-clip>
-              <span class="dg-file-path">runs/*.h5</span>
-              <span class="dg-file-note">protected</span>
+              <span class="dg-cap-name">Reversible edits</span>
+              <span class="dg-file-note">soft trash &amp; batch undo</span>
             </div>
           </div>
         </div>
       </div>
 
       <div class="dg-footer-pill" data-no-clip>
-        <span>Shared / Overleaf repo? Add <code>knowledge/</code> to <code>.git/info/exclude</code></span>
+        <span>Plain notes stay in Git; logs and large binaries stay gitignored</span>
       </div>
     </section>
 
@@ -2549,7 +2541,8 @@ def _render_workflow_diagram_body() -> str:
     <section class="dg-panel" data-diagram-card="col-inspect">
       <div class="dg-col-head">
         <span class="dg-step-badge">3</span>
-        <h2 class="dg-col-title" data-no-clip>Inspect &amp; protect</h2>
+        <h2 class="dg-col-title" data-no-clip>Inspect &amp; decide</h2>
+        <span class="dg-col-sub" data-no-clip>(you own results)</span>
       </div>
 
       <div class="dg-right-stack">

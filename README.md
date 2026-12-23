@@ -22,12 +22,19 @@ Lemmata is a research workbench for computational and theoretical physicists wor
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/workflow-overview-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/workflow-overview-light.png">
-  <img alt="Three-stage diagram of a Lemmata research session: interactive chat in Acpira or MCP, plain-text Git workspace with local gitignored state, and visual inspection with Knowledge PR protection." src="docs/assets/workflow-overview-light.png">
+  <img alt="Three-stage diagram of a Lemmata research session separating user workflow from under-the-hood automation: ask and steer in your coding agent, automatic physics guardrails and provenance safety under the hood, and visual inspection with Knowledge PR ownership." src="docs/assets/workflow-overview-light.png">
 </picture>
 
-- **Talk physics in chat.** Work normally in [Acpira](https://github.com/hotic/acpira) or any MCP client while conventions, dead ends, and binary guards run quietly under the hood.
-- **Keep Git clean.** Track readable claims, conventions, and scripts in Git while local logs and large `.h5` binaries stay gitignored.
-- **Protect human notes.** Agents update their own drafts directly, while verified and human-edited claims wait behind reviewable Knowledge PRs.
+**What you work with**
+
+- **Talk physics in your agent.** Ask questions, run local or Slurm sweeps, and quote claims or plots back into Antigravity, Claude Code, Codex, Cursor, OpenCode, or [Acpira](https://github.com/hotic/acpira).
+- **Inspect visually in VS Code or a browser.** Review causal claims, KaTeX equations, 2D sweep heatmaps, and HDF5 datasets in the Visual Workbench.
+- **Own verified results.** Agents update their own drafts directly, while verified claims and your human notes wait behind reviewable Knowledge PRs with one-click undo.
+
+**Handled under the hood**
+
+- **Physics guardrails.** Enforces unit and sign locks, recalls ruled-out regimes before spending compute, checks NaN/Inf, Hermiticity, and cutoff convergence, and grounds citations against arXiv, CrossRef, and optional Zotero.
+- **Provenance and data safety.** Links claims to exact script lines and sweep parameters, guards `.h5` and `.npz` binaries from accidental deletion, and keeps readable notes in Git while local logs, undo history, and large binaries stay gitignored automatically.
 
 `lemmata init` defaults to domain-neutral `general-physics` and supports opt-in subfield presets such as `--domain superconducting-qubits`.
 
@@ -218,7 +225,7 @@ uv run --with matplotlib python scripts/capture_doc_screenshots.py
 |---|---|
 | `lemmata init <dir>` | Create a physics project (`pyproject.toml`, `lemmata.yaml`, `conventions.yaml`, `AGENTS.md`, `knowledge/`, `hooks/`, `notebooks/`) |
 | `lemmata publish init [dir]` | Add opt-in `calkit.yaml`, `paper/main.tex`, and `paper/figs/` |
-| `lemmata doctor [--project dir]` | Inspect Python, tools, MCP executables, plugins, optional Zotero DB (`LEMMATA_ZOTERO_DB`), `.research/events.jsonl`, and SSH aliases |
+| `lemmata doctor [--project dir]` | Inspect Python, tools, MCP executables, plugins, optional Zotero DB (`LEMMATA_ZOTERO_DB`), local workspace state, and SSH aliases |
 | `lemmata status` | Combine local health checks with cached Upstream Repo Radar alerts |
 | `lemmata view [dir]` | Launch the loopback browser Visual Workbench (`--tab knowledge\|compute`, `--port 8765`) |
 | `lemmata frontier [-w dir]` | List outdated checks and open questions from canonical knowledge files |
