@@ -12,7 +12,7 @@ Lemmata is a research workbench for computational and theoretical physicists wor
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-overview-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-overview-light.png">
-  <img alt="Overview of why generic AI auto-research loops break on physics and what Lemmata adds: causal knowledge map, physics verification gate, 2D convergence and sweep matrix, and safe binary data with zero IDE lock-in." src="docs/assets/hero-overview-light.png">
+  <img alt="Overview of Lemmata's four core capabilities: Causal Claim Map linking assumptions and findings, Math Plots and Code provenance, 2D Convergence Matrix highlighting unconverged regimes in amber, and Human-in-the-Loop approval with one-click undo." src="docs/assets/hero-overview-light.png">
 </picture>
 
 ## How a research session works

@@ -344,6 +344,7 @@ class DiagramSpec:
     theme: Literal["dark", "light"]
     viewport_height: int
     viewport_width: int = VIEWPORT_WIDTH
+    scale_factor: int = DIAGRAM_SCALE_FACTOR
 
 
 @dataclass(frozen=True)
@@ -394,15 +395,17 @@ DIAGRAM_SPECS: tuple[DiagramSpec, ...] = (
         filename="hero-overview-dark.png",
         kind="hero",
         theme="dark",
-        viewport_height=516,
-        viewport_width=1280,
+        viewport_height=640,
+        viewport_width=1160,
+        scale_factor=2,
     ),
     DiagramSpec(
         filename="hero-overview-light.png",
         kind="hero",
         theme="light",
-        viewport_height=516,
-        viewport_width=1280,
+        viewport_height=640,
+        viewport_width=1160,
+        scale_factor=2,
     ),
     DiagramSpec(
         filename="workflow-overview-dark.png",
@@ -2841,141 +2844,696 @@ def _svg_arrow_right(width: int, color_var: str) -> str:
     )
 
 
-def _render_hero_diagram_body() -> str:
-    arrow_main = _svg_arrow_right(34, "--edge-active")
-    mini_graph_svg = (
-        '<svg width="346" height="44" viewBox="0 0 346 44" fill="none">'
-        '<line x1="94" y1="22" x2="122" y2="22" stroke="var(--edge-active)" stroke-width="2"/>'
-        '<polygon points="122,22 115,18 115,26" fill="var(--edge-active)"/>'
-        '<line x1="216" y1="22" x2="244" y2="22" stroke="var(--ep-stale)" stroke-width="2" stroke-dasharray="4 3"/>'
-        '<polygon points="244,22 237,18 237,26" fill="var(--ep-stale)"/>'
-        '<rect x="2" y="7" width="92" height="30" rx="8" fill="var(--dg-chip)" stroke="var(--line-strong)" stroke-width="1.3"/>'
-        '<text x="48" y="26" text-anchor="middle" fill="var(--fg-1)" font-size="12.5" font-weight="650" font-family="system-ui, sans-serif">Assumption</text>'
-        '<rect x="122" y="7" width="94" height="30" rx="8" fill="var(--ep-verified-bg)" stroke="var(--ep-verified)" stroke-width="1.4"/>'
-        '<text x="169" y="26" text-anchor="middle" fill="var(--ep-verified-fg)" font-size="12.5" font-weight="700" font-family="system-ui, sans-serif">Verified ✓</text>'
-        '<rect x="244" y="7" width="100" height="30" rx="8" fill="var(--ep-stale-bg)" stroke="var(--ep-stale)" stroke-width="1.4"/>'
-        '<text x="294" y="26" text-anchor="middle" fill="var(--ep-stale-fg)" font-size="12.5" font-weight="700" font-family="system-ui, sans-serif">Stale / PR</text>'
-        "</svg>"
+def _hero_exact_curve_points() -> tuple[str, str, list[tuple[float, float]]]:
+    """Generate smooth analytic E(lambda) curve tangent to Approx at lambda=0."""
+    x0, x1 = 28.0, 222.0
+    y0, y1 = 98.0, 18.0
+
+    def f_exact(t: float) -> float:
+        return (1.0 - math.exp(-1.4 * t)) / 1.4
+
+    n_samples = 40
+    pts: list[tuple[float, float]] = []
+    for i in range(n_samples + 1):
+        t = i / n_samples
+        pts.append((x0 + (x1 - x0) * t, y0 - (y0 - y1) * f_exact(t)))
+
+    line_d = "M " + " L ".join(f"{x:.2f} {y:.2f}" for x, y in pts)
+    area_d = f"{line_d} L {x1:.2f} 104.00 L {x0:.2f} 104.00 Z"
+    markers = [(x0 + (x1 - x0) * t, y0 - (y0 - y1) * f_exact(t)) for t in (0.0, 0.5, 1.0)]
+    return line_d, area_d, markers
+
+
+def _hero_theme_vars(theme: Literal["dark", "light"]) -> dict[str, str]:
+    if theme == "dark":
+        return {
+            "outer_bg": "#0d1117",
+            "card_bg": "#161b22",
+            "card_border": "#2b3545",
+            "stage_bg": "#0f141c",
+            "stage_border": "#232d3d",
+            "canvas_dot": "#232f42",
+            "surface": "#1c2431",
+            "surface_2": "#1d2636",
+            "surface_border": "#36445a",
+            "eq_bg": "#121822",
+            "eq_border": "#344259",
+            "fg": "#f0f6fc",
+            "fg_muted": "#9fb0c7",
+            "fg_soft": "#cbd5e1",
+            "fg_dim": "#8b9bb3",
+            "blue": "#60a5fa",
+            "blue_bg": "#152845",
+            "blue_border": "#294f8a",
+            "green": "#4ade80",
+            "green_bg": "#112c20",
+            "green_border": "#216142",
+            "amber": "#fbbf24",
+            "amber_bg": "#36250c",
+            "amber_border": "#855814",
+            "red": "#f87171",
+            "red_bg": "#36181d",
+            "red_border": "#7c2d35",
+            "purple": "#c084fc",
+            "purple_bg": "#281b3d",
+            "purple_border": "#58378a",
+            "grid_line": "#222d3e",
+            "axis_line": "#38465c",
+            "bar_muted": "#2d3a4f",
+            "shadow": "0 8px 24px rgba(0, 0, 0, 0.36)",
+            "card_shadow": "inset 0 1px 0 rgba(255, 255, 255, 0.045), 0 4px 14px rgba(0, 0, 0, 0.30)",
+            "pill_neutral_bg": "#1e2736",
+            "pill_neutral_fg": "#d0dbe8",
+            "pill_neutral_border": "#3c4c66",
+            "btn_bg": "#222c3c",
+            "btn_fg": "#dbe5f1",
+            "btn_border": "#3f4f68",
+            "btn_primary_bg": "#2563eb",
+            "btn_primary_fg": "#ffffff",
+            "code_bg": "#1d2636",
+            "code_fg": "#d2dce9",
+            "code_border": "#3a4a63",
+            "hm_0": "#1b335c",
+            "hm_1": "#1f4e79",
+            "hm_2": "#1f738c",
+            "hm_3": "#359cb8",
+            "hm_warn_1": "#4c3310",
+            "hm_warn_2": "#5e3c10",
+            "hm_warn_border": "#f59e0b",
+            "hm_warn_glow": "rgba(245, 158, 11, 0.25)",
+            "hm_warn_dot_bg": "#fbbf24",
+            "hm_warn_dot_ring": "#451a03",
+        }
+    return {
+        "outer_bg": "#f6f8fb",
+        "card_bg": "#ffffff",
+        "card_border": "#e1e7f0",
+        "stage_bg": "#f8fafd",
+        "stage_border": "#e5ecf4",
+        "canvas_dot": "#d9e2ee",
+        "surface": "#ffffff",
+        "surface_2": "#f4f7fb",
+        "surface_border": "#d4deec",
+        "eq_bg": "#f6f9fd",
+        "eq_border": "#dde6f2",
+        "fg": "#0f172a",
+        "fg_muted": "#526075",
+        "fg_soft": "#334155",
+        "fg_dim": "#64748b",
+        "blue": "#2563eb",
+        "blue_bg": "#eff5ff",
+        "blue_border": "#bfd6ff",
+        "green": "#15803d",
+        "green_bg": "#ecfdf3",
+        "green_border": "#b5e9c9",
+        "amber": "#b45309",
+        "amber_bg": "#fffbeb",
+        "amber_border": "#f3c15f",
+        "red": "#dc2626",
+        "red_bg": "#fef2f2",
+        "red_border": "#fecaca",
+        "purple": "#7e22ce",
+        "purple_bg": "#f5f0ff",
+        "purple_border": "#d8c4fc",
+        "grid_line": "#e6ecf5",
+        "axis_line": "#cbd6e6",
+        "bar_muted": "#e4ebf4",
+        "shadow": "0 6px 20px rgba(15, 23, 42, 0.045)",
+        "card_shadow": "0 3px 10px rgba(15, 23, 42, 0.055)",
+        "pill_neutral_bg": "#f3f6fb",
+        "pill_neutral_fg": "#334155",
+        "pill_neutral_border": "#cfd9e8",
+        "btn_bg": "#f8fafc",
+        "btn_fg": "#334155",
+        "btn_border": "#cbd5e1",
+        "btn_primary_bg": "#2563eb",
+        "btn_primary_fg": "#ffffff",
+        "code_bg": "#f4f7fb",
+        "code_fg": "#334155",
+        "code_border": "#d4deec",
+        "hm_0": "#1d3557",
+        "hm_1": "#255780",
+        "hm_2": "#28829c",
+        "hm_3": "#4db0c9",
+        "hm_warn_1": "#fef0c7",
+        "hm_warn_2": "#fde29c",
+        "hm_warn_border": "#d97706",
+        "hm_warn_glow": "rgba(217, 119, 6, 0.18)",
+        "hm_warn_dot_bg": "#d97706",
+        "hm_warn_dot_ring": "#fffbeb",
+    }
+
+
+def _render_hero_showcase_html(spec: DiagramSpec) -> str:
+    t = _hero_theme_vars(spec.theme)
+    line_d, area_d, markers = _hero_exact_curve_points()
+    markers_svg = "\n".join(
+        f'              <circle cx="{x:.2f}" cy="{y:.2f}" r="3.6" fill="{t["blue"]}" '
+        f'stroke="{t["stage_bg"]}" stroke-width="1.5" />'
+        for x, y in markers
     )
-    mini_heatmap_svg = (
-        '<svg width="346" height="44" viewBox="0 0 346 44" fill="none">'
-        '<rect x="2" y="5" width="38" height="15" rx="4" fill="var(--ep-stale-bg)" stroke="var(--ep-stale)" stroke-width="1.4"/>'
-        '<rect x="44" y="5" width="38" height="15" rx="4" fill="var(--ep-stale-bg)" stroke="var(--ep-stale)" stroke-width="1.4"/>'
-        '<rect x="86" y="5" width="38" height="15" rx="4" fill="var(--ep-verified-bg)" stroke="var(--ep-verified)" stroke-width="1.2"/>'
-        '<rect x="128" y="5" width="38" height="15" rx="4" fill="var(--ep-verified-bg)" stroke="var(--ep-verified)" stroke-width="1.2"/>'
-        '<rect x="2" y="24" width="38" height="15" rx="4" fill="var(--ep-verified-bg)" stroke="var(--ep-verified)" stroke-width="1.2"/>'
-        '<rect x="44" y="24" width="38" height="15" rx="4" fill="var(--ep-verified-bg)" stroke="var(--ep-verified)" stroke-width="1.2"/>'
-        '<rect x="86" y="24" width="38" height="15" rx="4" fill="var(--brand-soft)" stroke="var(--brand-border)" stroke-width="1.2"/>'
-        '<rect x="128" y="24" width="38" height="15" rx="4" fill="var(--brand-soft)" stroke="var(--brand-border)" stroke-width="1.2"/>'
-        '<text x="180" y="17" fill="var(--fg-1)" font-size="13" font-weight="650" font-family="system-ui, sans-serif">λ × N<tspan dy="3" font-size="9.5">cut</tspan><tspan dy="-3"> heatmaps</tspan></text>'
-        '<text x="180" y="34" fill="var(--fg-3)" font-size="12.2" font-weight="500" font-family="system-ui, sans-serif">H5Web · safe Slurm pull</text>'
-        "</svg>"
-    )
-    return f"""
-<div class="dg-hero-canvas">
-  <header class="dg-hero-header">
-    <div class="dg-hero-brand">
-      <h1 class="dg-hero-title" data-no-clip>Lemmata</h1>
-      <span class="dg-divider"></span>
-      <p class="dg-hero-tagline" data-no-clip>Built for physics research, not ML leaderboards</p>
+    return f"""<!doctype html>
+<html lang="en" data-theme="{spec.theme}">
+<head>
+<meta charset="utf-8" />
+<title>Lemmata: Visual workbench &amp; guardrails for physics research with coding agents</title>
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  body {{
+    width: {spec.viewport_width}px;
+    height: {spec.viewport_height}px;
+    overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+    background: {t['outer_bg']};
+    color: {t['fg']};
+    padding: 18px 20px 20px;
+    -webkit-font-smoothing: antialiased;
+  }}
+  .mono {{ font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace; }}
+  .math {{ font-family: "Times New Roman", "STIXGeneral", Georgia, serif; font-style: italic; }}
+  .top {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 14px;
+    padding: 0 2px;
+  }}
+  .top-left {{ display: flex; align-items: baseline; gap: 10px; }}
+  .brand {{ font-size: 19px; font-weight: 800; letter-spacing: -0.025em; }}
+  .div {{ color: {t['surface_border']}; }}
+  .tag {{ font-size: 14px; color: {t['fg_muted']}; font-weight: 500; }}
+  .top-pill {{
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    color: {t['blue']};
+    background: {t['blue_bg']};
+    border: 1px solid {t['blue_border']};
+  }}
+  .top-pill .dot {{ width: 6px; height: 6px; border-radius: 50%; background: {t['blue']}; }}
+  .grid {{
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: 1fr 1fr;
+    gap: 14px;
+    height: {spec.viewport_height - 74}px;
+  }}
+  .panel {{
+    background: {t['card_bg']};
+    border: 1px solid {t['card_border']};
+    border-radius: 14px;
+    box-shadow: {t['shadow']};
+    padding: 13px 14px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }}
+  .phead {{ display: flex; align-items: center; gap: 10px; height: 36px; flex: 0 0 36px; }}
+  .pnum {{
+    width: 24px; height: 24px; border-radius: 7px; flex: 0 0 24px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 12.5px; font-weight: 800;
+  }}
+  .pnum-1 {{ background: {t['blue_bg']}; color: {t['blue']}; border: 1px solid {t['blue_border']}; }}
+  .pnum-2 {{ background: {t['green_bg']}; color: {t['green']}; border: 1px solid {t['green_border']}; }}
+  .pnum-3 {{ background: {t['amber_bg']}; color: {t['amber']}; border: 1px solid {t['amber_border']}; }}
+  .pnum-4 {{ background: {t['purple_bg']}; color: {t['purple']}; border: 1px solid {t['purple_border']}; }}
+  .ptitle {{ font-size: 15px; font-weight: 700; line-height: 1.2; letter-spacing: -0.01em; }}
+  .psub {{ font-size: 12.5px; color: {t['fg_muted']}; margin-top: 1px; }}
+  .stage {{
+    flex: 1;
+    background: {t['stage_bg']};
+    border: 1px solid {t['stage_border']};
+    border-radius: 10px;
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }}
+  .stage-canvas {{
+    background-color: {t['stage_bg']};
+    background-image: radial-gradient({t['canvas_dot']} 1px, transparent 1px);
+    background-size: 16px 16px;
+  }}
+  .pill {{
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2.5px 8px;
+    border-radius: 999px;
+    line-height: 1.2;
+    white-space: nowrap;
+  }}
+  .pill-sm {{ font-size: 10.5px; padding: 2px 7px; gap: 4px; }}
+  .pill-dot {{ width: 6px; height: 6px; border-radius: 50%; flex: 0 0 6px; }}
+  .pill-blue {{ background: {t['blue_bg']}; color: {t['blue']}; border: 1px solid {t['blue_border']}; }}
+  .pill-green {{ background: {t['green_bg']}; color: {t['green']}; border: 1px solid {t['green_border']}; }}
+  .pill-red {{ background: {t['red_bg']}; color: {t['red']}; border: 1px solid {t['red_border']}; }}
+  .pill-amber {{ background: {t['amber_bg']}; color: {t['amber']}; border: 1px solid {t['amber_border']}; }}
+  .pill-purple {{ background: {t['purple_bg']}; color: {t['purple']}; border: 1px solid {t['purple_border']}; }}
+  .pill-neutral {{
+    background: {t['pill_neutral_bg']};
+    color: {t['pill_neutral_fg']};
+    border: 1px solid {t['pill_neutral_border']};
+  }}
+  .sk-line {{ height: 6px; border-radius: 999px; background: {t['bar_muted']}; }}
+  .p1-wrap {{ width: 521px; height: 201px; position: relative; }}
+  .p1-svg {{ position: absolute; inset: 0; width: 521px; height: 201px; z-index: 6; pointer-events: none; }}
+  .node {{
+    position: absolute;
+    z-index: 4;
+    background: {t['surface']};
+    border: 1.5px solid {t['surface_border']};
+    border-radius: 11px;
+    padding: 10px 11px 11px;
+    box-shadow: {t['card_shadow']};
+    width: 116px;
+    height: 84px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }}
+  .node.active {{ border-color: {t['blue']}; box-shadow: 0 0 0 3px {t['blue_bg']}, {t['card_shadow']}; }}
+  .node.refuted {{ border-color: {t['red_border']}; background: {t['red_bg']}; }}
+  .node-title {{ font-size: 14.5px; font-weight: 750; color: {t['fg']}; letter-spacing: -0.015em; }}
+  .edge-pill {{
+    position: absolute;
+    z-index: 10;
+    transform: translate(-50%, -50%);
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 7.5px;
+    border-radius: 999px;
+    line-height: 1.2;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+  }}
+  .edge-pill-g {{ background: {t['green_bg']}; color: {t['green']}; border: 1px solid {t['green_border']}; }}
+  .edge-pill-r {{ background: {t['red_bg']}; color: {t['red']}; border: 1px solid {t['red_border']}; }}
+  .p2-card {{
+    width: calc(100% - 24px);
+    height: calc(100% - 22px);
+    background: {t['surface']};
+    border: 1px solid {t['surface_border']};
+    border-radius: 11px;
+    box-shadow: {t['card_shadow']};
+    padding: 12px 14px;
+    display: grid;
+    grid-template-columns: 0.90fr 1.20fr;
+    gap: 14px;
+    align-items: center;
+  }}
+  .p2-left {{ display: flex; flex-direction: column; gap: 10px; }}
+  .p2-badges {{ display: flex; align-items: center; gap: 6px; }}
+  .p2-title {{ font-size: 15.5px; font-weight: 750; letter-spacing: -0.015em; }}
+  .p2-eq {{
+    background: {t['eq_bg']};
+    border: 1px solid {t['eq_border']};
+    border-radius: 8px;
+    padding: 9px 12px;
+    font-size: 18px;
+    color: {t['fg']};
+    text-align: center;
+    letter-spacing: 0.01em;
+  }}
+  .p2-code {{
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: {t['code_fg']};
+    background: {t['code_bg']};
+    border: 1px solid {t['code_border']};
+    border-radius: 7px;
+    padding: 4.5px 9px;
+    width: fit-content;
+  }}
+  .p2-plot {{
+    height: 100%;
+    background: {t['stage_bg']};
+    border: 1px solid {t['eq_border']};
+    border-radius: 9px;
+    padding: 8px 10px 6px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }}
+  .p2-plot-hdr {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: {t['fg_soft']};
+    font-weight: 600;
+  }}
+  .p2-leg {{ display: flex; gap: 11px; font-size: 10.5px; font-weight: 600; }}
+  .leg-item {{ display: inline-flex; align-items: center; gap: 5px; }}
+  .p3-wrap {{
+    width: calc(100% - 24px);
+    height: calc(100% - 22px);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 9px;
+  }}
+  .p3-top {{ display: flex; align-items: center; justify-content: space-between; gap: 8px; }}
+  .p3-left-pills {{ display: flex; align-items: center; gap: 7px; }}
+  .p3-grid-box {{
+    flex: 1;
+    background: {t['surface']};
+    border: 1px solid {t['surface_border']};
+    border-radius: 10px;
+    padding: 7px 14px 10px;
+    box-shadow: {t['card_shadow']};
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 5px;
+  }}
+  .hm-axis-top {{
+    display: grid;
+    grid-template-columns: 46px 1fr;
+    gap: 7px;
+    font-size: 13.5px;
+    font-weight: 700;
+    color: {t['fg_soft']};
+    line-height: 1;
+  }}
+  .hm-cols {{
+    display: grid;
+    grid-template-columns: 46px repeat(4, 1fr);
+    gap: 7px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: {t['fg_muted']};
+    text-align: center;
+    align-items: baseline;
+    margin-bottom: 1px;
+  }}
+  .hm-ncut {{ text-align: right; padding-right: 4px; font-size: 12.5px; color: {t['fg_soft']}; font-weight: 600; }}
+  .hm-ncut sub {{
+    font-size: 9.5px;
+    font-style: normal;
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+    font-weight: 700;
+    vertical-align: -2px;
+  }}
+  .hm-row {{ display: grid; grid-template-columns: 46px repeat(4, 1fr); gap: 7px; align-items: center; }}
+  .hm-rlbl {{ font-size: 11.5px; font-weight: 600; color: {t['fg_muted']}; text-align: right; padding-right: 4px; }}
+  .hm-cell {{ height: 27px; border-radius: 6px; position: relative; }}
+  .hm-cell.warn {{ border: 2px solid {t['hm_warn_border']}; box-shadow: 0 0 0 2px {t['hm_warn_glow']}; }}
+  .hm-cell.warn::after {{
+    content: "";
+    position: absolute;
+    top: 4px;
+    right: 5px;
+    width: 6.5px;
+    height: 6.5px;
+    border-radius: 50%;
+    background: {t['hm_warn_dot_bg']};
+    box-shadow: 0 0 0 1.5px {t['hm_warn_dot_ring']};
+  }}
+  .p4-wrap {{
+    width: calc(100% - 24px);
+    height: calc(100% - 22px);
+    display: grid;
+    grid-template-columns: 0.72fr 60px 1.28fr;
+    align-items: center;
+  }}
+  .p4-claim {{
+    background: {t['surface']};
+    border: 1.5px solid {t['blue']};
+    border-radius: 11px;
+    padding: 13px 13px;
+    box-shadow: 0 0 0 3px {t['blue_bg']}, {t['card_shadow']};
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }}
+  .p4-arrow {{ display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }}
+  .p4-pr {{
+    background: {t['surface']};
+    border: 1px solid {t['surface_border']};
+    border-radius: 11px;
+    padding: 12px 14px;
+    box-shadow: {t['card_shadow']};
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }}
+  .pr-top {{ display: flex; align-items: center; justify-content: space-between; }}
+  .pr-title {{ font-size: 13.5px; font-weight: 700; letter-spacing: -0.01em; }}
+  .diff-box {{
+    background: {t['eq_bg']};
+    border: 1px solid {t['eq_border']};
+    border-radius: 7px;
+    padding: 7px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 11.5px;
+  }}
+  .diff-line {{ display: flex; align-items: center; gap: 7px; padding: 3.5px 6px; border-radius: 5px; font-weight: 600; }}
+  .diff-del {{ background: {t['red_bg']}; color: {t['red']}; }}
+  .diff-add {{ background: {t['green_bg']}; color: {t['green']}; }}
+  .pr-actions {{ display: flex; justify-content: flex-end; gap: 7px; }}
+  .btn {{
+    font-size: 11.5px;
+    font-weight: 700;
+    padding: 5px 11px;
+    border-radius: 7px;
+    border: 1px solid {t['btn_border']};
+    background: {t['btn_bg']};
+    color: {t['btn_fg']};
+  }}
+  .btn-primary {{ background: {t['btn_primary_bg']}; border-color: {t['btn_primary_bg']}; color: {t['btn_primary_fg']}; }}
+</style>
+</head>
+<body>
+  <div class="top">
+    <div class="top-left">
+      <span class="brand" data-no-clip>Lemmata</span>
+      <span class="div">|</span>
+      <span class="tag" data-no-clip>Visual workbench &amp; guardrails for physics research with coding agents</span>
     </div>
-    <span class="dg-header-tag" data-no-clip><span class="dg-tag-dot"></span>VS Code · Any MCP agent · Plain Git files</span>
-  </header>
+    <div class="top-pill" data-no-clip><span class="dot"></span>VS Code · Any MCP agent · Plain Git</div>
+  </div>
 
-  <main class="dg-hero-grid">
-    <section class="dg-hero-problem" data-diagram-card="hero-problem">
-      <div class="dg-hero-section-head">
-        <h2 class="dg-hero-section-title" data-no-clip>Why generic AI loops break</h2>
-      </div>
-
-      <div class="dg-hero-problem-list">
-        <div class="dg-hero-pain" data-no-clip>
-          <span class="dg-hero-x">×</span>
-          <div class="dg-hero-pain-copy">
-            <span class="dg-hero-pain-title">Git tree ≠ physics logic</span>
-            <span class="dg-hero-pain-sub">Bug fixes tangle unrelated results</span>
-          </div>
-        </div>
-        <div class="dg-hero-pain" data-no-clip>
-          <span class="dg-hero-x">×</span>
-          <div class="dg-hero-pain-copy">
-            <span class="dg-hero-pain-title">One ML score ≠ truth</span>
-            <span class="dg-hero-pain-sub">Misses units, signs &amp; convergence</span>
-          </div>
-        </div>
-        <div class="dg-hero-pain" data-no-clip>
-          <span class="dg-hero-x">×</span>
-          <div class="dg-hero-pain-copy">
-            <span class="dg-hero-pain-title">Silent data &amp; note loss</span>
-            <span class="dg-hero-pain-sub">Overwrites notes, wipes .h5 runs</span>
-          </div>
-        </div>
-        <div class="dg-hero-pain" data-no-clip>
-          <span class="dg-hero-x">×</span>
-          <div class="dg-hero-pain-copy">
-            <span class="dg-hero-pain-title">Forked IDE lock-in</span>
-            <span class="dg-hero-pain-sub">Forces you off VS Code &amp; your agent</span>
-          </div>
+  <div class="grid">
+    <div class="panel" data-diagram-card="hero-map">
+      <div class="phead">
+        <span class="pnum pnum-1">1</span>
+        <div>
+          <div class="ptitle" data-no-clip>Causal Claim Map</div>
+          <div class="psub" data-no-clip>Link findings by logic so stale results surface.</div>
         </div>
       </div>
-    </section>
-
-    <div class="dg-connector">{arrow_main}</div>
-
-    <section class="dg-hero-solution" data-diagram-card="hero-solution">
-      <div class="dg-hero-section-head">
-        <h2 class="dg-hero-section-title" data-no-clip>What Lemmata adds to your workflow</h2>
-        <span class="dg-wf-sub" data-no-clip>Acpira · Antigravity · Claude · Codex · Cursor</span>
+      <div class="stage stage-canvas">
+        <div class="p1-wrap">
+          <svg class="p1-svg" viewBox="0 0 521 201">
+            <defs>
+              <marker id="arr-g" markerWidth="8" markerHeight="8" refX="6.5" refY="4" orient="auto">
+                <path d="M0.5,1 L7,4 L0.5,7 z" fill="{t['green']}" />
+              </marker>
+              <marker id="arr-r" markerWidth="8" markerHeight="8" refX="6.5" refY="4" orient="auto">
+                <path d="M0.5,1 L7,4 L0.5,7 z" fill="{t['red']}" />
+              </marker>
+            </defs>
+            <path d="M 135 114 C 165 114, 167 86, 196 86" fill="none" stroke="{t['green']}" stroke-width="2.1" stroke-linecap="round" marker-end="url(#arr-g)" />
+            <circle cx="132" cy="114" r="3.2" fill="{t['surface']}" stroke="{t['green']}" stroke-width="2" />
+            <path d="M 321 86 C 352 86, 354 114, 384 114" fill="none" stroke="{t['red']}" stroke-width="2.3" stroke-dasharray="5 3.2" stroke-linecap="round" marker-end="url(#arr-r)" />
+            <circle cx="318" cy="86" r="3.2" fill="{t['surface']}" stroke="{t['red']}" stroke-width="2" />
+          </svg>
+          <div class="edge-pill edge-pill-g" style="left: 165px; top: 58px;" data-no-clip>supports</div>
+          <div class="edge-pill edge-pill-r" style="left: 355.5px; top: 58px;" data-no-clip>refutes</div>
+          <div class="node" style="left: 16px; top: 72px;">
+            <div><span class="pill pill-sm pill-blue"><span class="pill-dot" style="background:{t['blue']};"></span>Assumed</span></div>
+            <div class="node-title" data-no-clip>Claim A</div>
+            <div class="sk-line" style="width: 78%;"></div>
+          </div>
+          <div class="node active" style="left: 202px; top: 44px;">
+            <div><span class="pill pill-sm pill-green"><span class="pill-dot" style="background:{t['green']};"></span>Verified</span></div>
+            <div class="node-title" data-no-clip>Claim B</div>
+            <div class="sk-line" style="width: 84%;"></div>
+          </div>
+          <div class="node refuted" style="left: 389px; top: 72px;">
+            <div><span class="pill pill-sm pill-red"><span class="pill-dot" style="background:{t['red']};"></span>Refuted</span></div>
+            <div class="node-title" data-no-clip>Claim C</div>
+            <div class="sk-line" style="width: 70%; opacity: 0.65;"></div>
+          </div>
+        </div>
       </div>
+    </div>
 
-      <div class="dg-hero-pillars">
-        <article class="dg-hero-card" data-diagram-card="pillar-map">
-          <div class="dg-hero-card-head">
-            <h3 class="dg-hero-card-title" data-no-clip>Causal Knowledge Map</h3>
-            <span class="dg-hero-card-tag dg-hero-card-tag-brand" data-no-clip>Not a Git tree</span>
-          </div>
-          <div class="dg-hero-visual">{mini_graph_svg}</div>
-          <p class="dg-hero-card-desc">Tracks claims by physics dependency, flags stale results, and protects human notes.</p>
-        </article>
-
-        <article class="dg-hero-card" data-diagram-card="pillar-verify">
-          <div class="dg-hero-card-head">
-            <h3 class="dg-hero-card-title" data-no-clip>Physics Verification Gate</h3>
-            <span class="dg-hero-card-tag dg-hero-card-tag-verified" data-no-clip>Not one score</span>
-          </div>
-          <div class="dg-hero-visual">
-            <span class="dg-hero-mini-pill dg-hero-mini-pill-verified" data-no-clip>✓ Units &amp; signs</span>
-            <span class="dg-hero-mini-pill dg-hero-mini-pill-verified" data-no-clip>✓ Cutoffs</span>
-            <span class="dg-hero-mini-pill" data-no-clip>Read-only check</span>
-          </div>
-          <p class="dg-hero-card-desc">Recalls ruled-out regimes and runs fresh read-only checks before marking verified.</p>
-        </article>
-
-        <article class="dg-hero-card" data-diagram-card="pillar-sweeps">
-          <div class="dg-hero-card-head">
-            <h3 class="dg-hero-card-title" data-no-clip>Sweep &amp; Compute Matrix</h3>
-            <span class="dg-hero-card-tag dg-hero-card-tag-brand" data-no-clip>Regime-aware</span>
-          </div>
-          <div class="dg-hero-visual">{mini_heatmap_svg}</div>
-          <p class="dg-hero-card-desc">Inspects 2D regime sweeps, flags unconverged cutoffs, and pulls Slurm outputs.</p>
-        </article>
-
-        <article class="dg-hero-card" data-diagram-card="pillar-safety">
-          <div class="dg-hero-card-head">
-            <h3 class="dg-hero-card-title" data-no-clip>Safe Data &amp; Zero Lock-In</h3>
-            <span class="dg-hero-card-tag dg-hero-card-tag-neutral" data-no-clip>Your tools</span>
-          </div>
-          <div class="dg-hero-visual">
-            <span class="dg-hero-mini-pill dg-hero-mini-pill-verified" data-no-clip>✓ .h5 guarded</span>
-            <span class="dg-hero-mini-pill" data-no-clip>Plain Git</span>
-            <span class="dg-hero-mini-pill" data-no-clip>Customizable</span>
-          </div>
-          <p class="dg-hero-card-desc">Blocks accidental binary deletion, plugs into VS Code and MCP, and extends in Python.</p>
-        </article>
+    <div class="panel" data-diagram-card="hero-math">
+      <div class="phead">
+        <span class="pnum pnum-2">2</span>
+        <div>
+          <div class="ptitle" data-no-clip>Math, Plots &amp; Code</div>
+          <div class="psub" data-no-clip>Bind equations, plots, and code to claims.</div>
+        </div>
       </div>
-    </section>
-  </main>
-</div>
+      <div class="stage">
+        <div class="p2-card">
+          <div class="p2-left">
+            <div class="p2-badges">
+              <span class="pill pill-green"><span class="pill-dot" style="background:{t['green']};"></span>Verified</span>
+            </div>
+            <div class="p2-title" data-no-clip>Claim B</div>
+            <div class="p2-eq" data-no-clip>
+              <span class="math">H&#x03C8;</span> = <span class="math">E</span>(<span class="math">&#x03BB;</span>)<span class="math">&#x03C8;</span>
+            </div>
+            <div class="p2-code mono" data-no-clip>
+              <span style="color:{t['blue']}; font-weight:700;">&lt;/&gt;</span> solver.py:12–28
+            </div>
+          </div>
+          <div class="p2-plot">
+            <div class="p2-plot-hdr">
+              <span><span class="math">E</span>(<span class="math">&#x03BB;</span>)</span>
+              <div class="p2-leg">
+                <span class="leg-item" style="color:{t['blue']};">
+                  <svg width="16" height="6" viewBox="0 0 16 6" aria-hidden="true">
+                    <line x1="1" y1="3" x2="15" y2="3" stroke="{t['blue']}" stroke-width="2.4" stroke-linecap="round" />
+                  </svg>
+                  Exact
+                </span>
+                <span class="leg-item" style="color:{t['amber']};">
+                  <svg width="16" height="6" viewBox="0 0 16 6" aria-hidden="true">
+                    <line x1="1" y1="3" x2="15" y2="3" stroke="{t['amber']}" stroke-width="2.2" stroke-dasharray="4 3" stroke-linecap="round" />
+                  </svg>
+                  Approx
+                </span>
+              </div>
+            </div>
+            <svg width="100%" height="122" viewBox="0 0 240 122">
+              <defs>
+                <linearGradient id="exact-fill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="{t['blue']}" stop-opacity="0.18" />
+                  <stop offset="100%" stop-color="{t['blue']}" stop-opacity="0.0" />
+                </linearGradient>
+              </defs>
+              <line x1="22" y1="22" x2="230" y2="22" stroke="{t['grid_line']}" stroke-width="1" />
+              <line x1="22" y1="54" x2="230" y2="54" stroke="{t['grid_line']}" stroke-width="1" />
+              <line x1="22" y1="86" x2="230" y2="86" stroke="{t['grid_line']}" stroke-width="1" />
+              <line x1="22" y1="12" x2="22" y2="104" stroke="{t['axis_line']}" stroke-width="1.5" />
+              <line x1="22" y1="104" x2="230" y2="104" stroke="{t['axis_line']}" stroke-width="1.5" />
+              <path d="{area_d}" fill="url(#exact-fill)" />
+              <path d="M 28 98 L 222 18" fill="none" stroke="{t['amber']}" stroke-width="2.2" stroke-dasharray="5 4" stroke-linecap="round" />
+              <path d="{line_d}" fill="none" stroke="{t['blue']}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+{markers_svg}
+              <text x="126" y="118" text-anchor="middle" font-size="11.5" font-style="italic" font-family="Georgia, serif" fill="{t['fg_muted']}">&#x03BB;</text>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel" data-diagram-card="hero-matrix">
+      <div class="phead">
+        <span class="pnum pnum-3">3</span>
+        <div>
+          <div class="ptitle" data-no-clip>2D Convergence Matrix</div>
+          <div class="psub" data-no-clip>Spot unconverged regimes in amber and open HDF5.</div>
+        </div>
+      </div>
+      <div class="stage">
+        <div class="p3-wrap">
+          <div class="p3-top">
+            <div class="p3-left-pills">
+              <span class="pill pill-neutral" data-no-clip><span class="math">&#x0127;</span> = 1</span>
+              <span class="pill pill-amber" data-no-clip><span class="pill-dot" style="background:{t['amber']};"></span>2 unconverged</span>
+            </div>
+            <span class="pill pill-blue mono" data-no-clip>H5Web · sweep.h5</span>
+          </div>
+          <div class="p3-grid-box">
+            <div class="hm-axis-top">
+              <div></div>
+              <div style="text-align:center;"><span class="math">&#x03BB;</span></div>
+            </div>
+            <div class="hm-cols">
+              <div class="hm-ncut"><span class="math">N</span><sub>cut</sub></div>
+              <div class="mono">0.1</div>
+              <div class="mono">0.3</div>
+              <div class="mono">0.6</div>
+              <div class="mono">1.0</div>
+            </div>
+            <div class="hm-row">
+              <div class="hm-rlbl mono">10</div>
+              <div class="hm-cell" style="background:{t['hm_0']};"></div>
+              <div class="hm-cell" style="background:{t['hm_1']};"></div>
+              <div class="hm-cell warn" style="background:{t['hm_warn_1']};"></div>
+              <div class="hm-cell warn" style="background:{t['hm_warn_2']};"></div>
+            </div>
+            <div class="hm-row">
+              <div class="hm-rlbl mono">40</div>
+              <div class="hm-cell" style="background:{t['hm_0']};"></div>
+              <div class="hm-cell" style="background:{t['hm_1']};"></div>
+              <div class="hm-cell" style="background:{t['hm_2']};"></div>
+              <div class="hm-cell" style="background:{t['hm_3']};"></div>
+            </div>
+            <div class="hm-row">
+              <div class="hm-rlbl mono">80</div>
+              <div class="hm-cell" style="background:{t['hm_0']};"></div>
+              <div class="hm-cell" style="background:{t['hm_1']};"></div>
+              <div class="hm-cell" style="background:{t['hm_2']};"></div>
+              <div class="hm-cell" style="background:{t['hm_3']};"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel" data-diagram-card="hero-hitl">
+      <div class="phead">
+        <span class="pnum pnum-4">4</span>
+        <div>
+          <div class="ptitle" data-no-clip>Human-in-the-Loop</div>
+          <div class="psub" data-no-clip>Approve agent proposals interactively with one-click undo.</div>
+        </div>
+      </div>
+      <div class="stage">
+        <div class="p4-wrap">
+          <div class="p4-claim">
+            <div>
+              <span class="pill pill-sm pill-green"><span class="pill-dot" style="background:{t['green']};"></span>Verified</span>
+            </div>
+            <div class="node-title" data-no-clip>Claim B</div>
+            <div class="sk-line" style="width: 90%;"></div>
+            <div class="sk-line" style="width: 68%;"></div>
+          </div>
+          <div class="p4-arrow">
+            <span class="pill pill-sm pill-purple" style="font-size:10px; padding:1.5px 6.5px;" data-no-clip>Agent</span>
+            <svg width="34" height="14" viewBox="0 0 34 14" aria-hidden="true">
+              <path d="M2 7 H28 M23.5 2.5 L29 7 L23.5 11.5" fill="none" stroke="{t['purple']}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </div>
+          <div class="p4-pr">
+            <div class="pr-top">
+              <span class="pr-title" data-no-clip>Update Claim B</span>
+              <span class="pill pill-amber" data-no-clip>Human review</span>
+            </div>
+            <div class="diff-box mono">
+              <div class="diff-line diff-del" data-no-clip><span>−</span><span>cutoff N = 10</span></div>
+              <div class="diff-line diff-add" data-no-clip><span>+</span><span>cutoff N = 40 (converged)</span></div>
+            </div>
+            <div class="pr-actions">
+              <span class="btn" data-no-clip>Dismiss</span>
+              <span class="btn btn-primary" data-no-clip>Approve</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
 """
 
 
@@ -3296,9 +3854,8 @@ def _render_frontier_diagram_body() -> str:
 
 def _render_diagram_html(spec: DiagramSpec, tokens_css: str) -> str:
     if spec.kind == "hero":
-        body = _render_hero_diagram_body()
-        title = "Lemmata: Built for physics research, not ML leaderboards"
-    elif spec.kind == "workflow":
+        return _render_hero_showcase_html(spec)
+    if spec.kind == "workflow":
         body = _render_workflow_diagram_body()
         title = "How a research session works"
     else:
@@ -3446,7 +4003,7 @@ def capture_doc_screenshots(
                                 "width": diagram_spec.viewport_width,
                                 "height": diagram_spec.viewport_height,
                             },
-                            device_scale_factor=DIAGRAM_SCALE_FACTOR,
+                            device_scale_factor=diagram_spec.scale_factor,
                         )
                         try:
                             page = ctx.new_page()
