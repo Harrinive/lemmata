@@ -340,9 +340,10 @@ class DiagramSpec:
     """Declarative specification for one demonstrative documentation diagram."""
 
     filename: str
-    kind: Literal["workflow", "frontier"]
+    kind: Literal["hero", "workflow", "frontier"]
     theme: Literal["dark", "light"]
     viewport_height: int
+    viewport_width: int = VIEWPORT_WIDTH
 
 
 @dataclass(frozen=True)
@@ -389,6 +390,20 @@ SCREENSHOT_SPECS: tuple[ScreenshotSpec, ...] = (
 )
 
 DIAGRAM_SPECS: tuple[DiagramSpec, ...] = (
+    DiagramSpec(
+        filename="hero-overview-dark.png",
+        kind="hero",
+        theme="dark",
+        viewport_height=516,
+        viewport_width=1280,
+    ),
+    DiagramSpec(
+        filename="hero-overview-light.png",
+        kind="hero",
+        theme="light",
+        viewport_height=516,
+        viewport_width=1280,
+    ),
     DiagramSpec(
         filename="workflow-overview-dark.png",
         kind="workflow",
@@ -1943,6 +1958,260 @@ sup {
   white-space: nowrap;
 }
 
+.dg-hero-canvas {
+  width: 100%;
+  height: 100%;
+  padding: 24px 28px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  background: var(--bg-0);
+}
+
+.dg-hero-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex: none;
+}
+
+.dg-hero-brand {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  min-width: 0;
+}
+
+.dg-hero-title {
+  margin: 0;
+  font-size: 25px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  color: var(--fg-strong);
+  white-space: nowrap;
+}
+
+.dg-hero-tagline {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--fg-2);
+  white-space: nowrap;
+}
+
+.dg-hero-grid {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 356px 34px minmax(0, 1fr);
+  align-items: stretch;
+  min-height: 0;
+}
+
+.dg-hero-problem {
+  border-radius: 15px;
+  background: var(--bg-1);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-card);
+  padding: 18px 19px;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  min-width: 0;
+}
+
+.dg-hero-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dg-hero-section-title {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 750;
+  letter-spacing: -0.015em;
+  color: var(--fg-strong);
+  white-space: nowrap;
+}
+
+.dg-hero-problem-list {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.dg-hero-pain {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--dg-inner);
+  border: 1px solid var(--line);
+}
+
+.dg-hero-x {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--ep-stale-bg);
+  border: 1px solid color-mix(in srgb, var(--ep-stale) 45%, transparent);
+  color: var(--ep-stale-fg);
+  font-size: 14px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.dg-hero-pain-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.dg-hero-pain-title {
+  font-size: 14.8px;
+  font-weight: 700;
+  color: var(--fg-strong);
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.dg-hero-pain-sub {
+  font-size: 13.4px;
+  color: var(--fg-3);
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.dg-hero-solution {
+  border-radius: 15px;
+  border: 1.5px solid var(--brand-border);
+  box-shadow: var(--shadow-core);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--brand-soft) 32%, var(--bg-1)) 0%,
+    var(--bg-1) 34%
+  );
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  min-width: 0;
+}
+
+.dg-hero-pillars {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  gap: 12px;
+  min-height: 0;
+}
+
+.dg-hero-card {
+  border-radius: 12px;
+  background: var(--dg-inner);
+  border: 1px solid var(--line-strong);
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 9px;
+  min-width: 0;
+}
+
+.dg-hero-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dg-hero-card-title {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 750;
+  letter-spacing: -0.015em;
+  color: var(--fg-strong);
+  white-space: nowrap;
+}
+
+.dg-hero-card-tag {
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.dg-hero-card-tag-brand {
+  background: var(--brand-soft);
+  border: 1px solid var(--brand-border);
+  color: var(--prio-core-fg);
+}
+
+.dg-hero-card-tag-verified {
+  background: var(--ep-verified-bg);
+  border: 1px solid color-mix(in srgb, var(--ep-verified) 42%, transparent);
+  color: var(--ep-verified-fg);
+}
+
+.dg-hero-card-tag-neutral {
+  background: var(--dg-chip);
+  border: 1px solid var(--line-strong);
+  color: var(--fg-2);
+}
+
+.dg-hero-visual {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+}
+
+.dg-hero-mini-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--dg-chip);
+  border: 1px solid var(--line-strong);
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--fg-1);
+  white-space: nowrap;
+}
+
+.dg-hero-mini-pill-verified {
+  background: var(--ep-verified-bg);
+  border-color: color-mix(in srgb, var(--ep-verified) 44%, transparent);
+  color: var(--ep-verified-fg);
+}
+
+.dg-hero-mini-pill-stale {
+  background: var(--ep-stale-bg);
+  border-color: color-mix(in srgb, var(--ep-stale) 48%, transparent);
+  color: var(--ep-stale-fg);
+}
+
+.dg-hero-card-desc {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--fg-2);
+}
+
 .dg-pill-row {
   display: flex;
   align-items: center;
@@ -2572,6 +2841,144 @@ def _svg_arrow_right(width: int, color_var: str) -> str:
     )
 
 
+def _render_hero_diagram_body() -> str:
+    arrow_main = _svg_arrow_right(34, "--edge-active")
+    mini_graph_svg = (
+        '<svg width="346" height="44" viewBox="0 0 346 44" fill="none">'
+        '<line x1="94" y1="22" x2="122" y2="22" stroke="var(--edge-active)" stroke-width="2"/>'
+        '<polygon points="122,22 115,18 115,26" fill="var(--edge-active)"/>'
+        '<line x1="216" y1="22" x2="244" y2="22" stroke="var(--ep-stale)" stroke-width="2" stroke-dasharray="4 3"/>'
+        '<polygon points="244,22 237,18 237,26" fill="var(--ep-stale)"/>'
+        '<rect x="2" y="7" width="92" height="30" rx="8" fill="var(--dg-chip)" stroke="var(--line-strong)" stroke-width="1.3"/>'
+        '<text x="48" y="26" text-anchor="middle" fill="var(--fg-1)" font-size="12.5" font-weight="650" font-family="system-ui, sans-serif">Assumption</text>'
+        '<rect x="122" y="7" width="94" height="30" rx="8" fill="var(--ep-verified-bg)" stroke="var(--ep-verified)" stroke-width="1.4"/>'
+        '<text x="169" y="26" text-anchor="middle" fill="var(--ep-verified-fg)" font-size="12.5" font-weight="700" font-family="system-ui, sans-serif">Verified ✓</text>'
+        '<rect x="244" y="7" width="100" height="30" rx="8" fill="var(--ep-stale-bg)" stroke="var(--ep-stale)" stroke-width="1.4"/>'
+        '<text x="294" y="26" text-anchor="middle" fill="var(--ep-stale-fg)" font-size="12.5" font-weight="700" font-family="system-ui, sans-serif">Stale / PR</text>'
+        "</svg>"
+    )
+    mini_heatmap_svg = (
+        '<svg width="346" height="44" viewBox="0 0 346 44" fill="none">'
+        '<rect x="2" y="5" width="38" height="15" rx="4" fill="var(--ep-stale-bg)" stroke="var(--ep-stale)" stroke-width="1.4"/>'
+        '<rect x="44" y="5" width="38" height="15" rx="4" fill="var(--ep-stale-bg)" stroke="var(--ep-stale)" stroke-width="1.4"/>'
+        '<rect x="86" y="5" width="38" height="15" rx="4" fill="var(--ep-verified-bg)" stroke="var(--ep-verified)" stroke-width="1.2"/>'
+        '<rect x="128" y="5" width="38" height="15" rx="4" fill="var(--ep-verified-bg)" stroke="var(--ep-verified)" stroke-width="1.2"/>'
+        '<rect x="2" y="24" width="38" height="15" rx="4" fill="var(--ep-verified-bg)" stroke="var(--ep-verified)" stroke-width="1.2"/>'
+        '<rect x="44" y="24" width="38" height="15" rx="4" fill="var(--ep-verified-bg)" stroke="var(--ep-verified)" stroke-width="1.2"/>'
+        '<rect x="86" y="24" width="38" height="15" rx="4" fill="var(--brand-soft)" stroke="var(--brand-border)" stroke-width="1.2"/>'
+        '<rect x="128" y="24" width="38" height="15" rx="4" fill="var(--brand-soft)" stroke="var(--brand-border)" stroke-width="1.2"/>'
+        '<text x="180" y="17" fill="var(--fg-1)" font-size="13" font-weight="650" font-family="system-ui, sans-serif">λ × N<tspan dy="3" font-size="9.5">cut</tspan><tspan dy="-3"> heatmaps</tspan></text>'
+        '<text x="180" y="34" fill="var(--fg-3)" font-size="12.2" font-weight="500" font-family="system-ui, sans-serif">H5Web · safe Slurm pull</text>'
+        "</svg>"
+    )
+    return f"""
+<div class="dg-hero-canvas">
+  <header class="dg-hero-header">
+    <div class="dg-hero-brand">
+      <h1 class="dg-hero-title" data-no-clip>Lemmata</h1>
+      <span class="dg-divider"></span>
+      <p class="dg-hero-tagline" data-no-clip>Built for physics research, not ML leaderboards</p>
+    </div>
+    <span class="dg-header-tag" data-no-clip><span class="dg-tag-dot"></span>VS Code · Any MCP agent · Plain Git files</span>
+  </header>
+
+  <main class="dg-hero-grid">
+    <section class="dg-hero-problem" data-diagram-card="hero-problem">
+      <div class="dg-hero-section-head">
+        <h2 class="dg-hero-section-title" data-no-clip>Why generic AI loops break</h2>
+      </div>
+
+      <div class="dg-hero-problem-list">
+        <div class="dg-hero-pain" data-no-clip>
+          <span class="dg-hero-x">×</span>
+          <div class="dg-hero-pain-copy">
+            <span class="dg-hero-pain-title">Git tree ≠ physics logic</span>
+            <span class="dg-hero-pain-sub">Bug fixes tangle unrelated results</span>
+          </div>
+        </div>
+        <div class="dg-hero-pain" data-no-clip>
+          <span class="dg-hero-x">×</span>
+          <div class="dg-hero-pain-copy">
+            <span class="dg-hero-pain-title">One ML score ≠ truth</span>
+            <span class="dg-hero-pain-sub">Misses units, signs &amp; convergence</span>
+          </div>
+        </div>
+        <div class="dg-hero-pain" data-no-clip>
+          <span class="dg-hero-x">×</span>
+          <div class="dg-hero-pain-copy">
+            <span class="dg-hero-pain-title">Silent data &amp; note loss</span>
+            <span class="dg-hero-pain-sub">Overwrites notes, wipes .h5 runs</span>
+          </div>
+        </div>
+        <div class="dg-hero-pain" data-no-clip>
+          <span class="dg-hero-x">×</span>
+          <div class="dg-hero-pain-copy">
+            <span class="dg-hero-pain-title">Forked IDE lock-in</span>
+            <span class="dg-hero-pain-sub">Forces you off VS Code &amp; your agent</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="dg-connector">{arrow_main}</div>
+
+    <section class="dg-hero-solution" data-diagram-card="hero-solution">
+      <div class="dg-hero-section-head">
+        <h2 class="dg-hero-section-title" data-no-clip>What Lemmata adds to your workflow</h2>
+        <span class="dg-wf-sub" data-no-clip>Acpira · Antigravity · Claude · Codex · Cursor</span>
+      </div>
+
+      <div class="dg-hero-pillars">
+        <article class="dg-hero-card" data-diagram-card="pillar-map">
+          <div class="dg-hero-card-head">
+            <h3 class="dg-hero-card-title" data-no-clip>Causal Knowledge Map</h3>
+            <span class="dg-hero-card-tag dg-hero-card-tag-brand" data-no-clip>Not a Git tree</span>
+          </div>
+          <div class="dg-hero-visual">{mini_graph_svg}</div>
+          <p class="dg-hero-card-desc">Tracks claims by physics dependency, flags stale results, and protects human notes.</p>
+        </article>
+
+        <article class="dg-hero-card" data-diagram-card="pillar-verify">
+          <div class="dg-hero-card-head">
+            <h3 class="dg-hero-card-title" data-no-clip>Physics Verification Gate</h3>
+            <span class="dg-hero-card-tag dg-hero-card-tag-verified" data-no-clip>Not one score</span>
+          </div>
+          <div class="dg-hero-visual">
+            <span class="dg-hero-mini-pill dg-hero-mini-pill-verified" data-no-clip>✓ Units &amp; signs</span>
+            <span class="dg-hero-mini-pill dg-hero-mini-pill-verified" data-no-clip>✓ Cutoffs</span>
+            <span class="dg-hero-mini-pill" data-no-clip>Read-only check</span>
+          </div>
+          <p class="dg-hero-card-desc">Recalls ruled-out regimes and runs fresh read-only checks before marking verified.</p>
+        </article>
+
+        <article class="dg-hero-card" data-diagram-card="pillar-sweeps">
+          <div class="dg-hero-card-head">
+            <h3 class="dg-hero-card-title" data-no-clip>Sweep &amp; Compute Matrix</h3>
+            <span class="dg-hero-card-tag dg-hero-card-tag-brand" data-no-clip>Regime-aware</span>
+          </div>
+          <div class="dg-hero-visual">{mini_heatmap_svg}</div>
+          <p class="dg-hero-card-desc">Inspects 2D regime sweeps, flags unconverged cutoffs, and pulls Slurm outputs.</p>
+        </article>
+
+        <article class="dg-hero-card" data-diagram-card="pillar-safety">
+          <div class="dg-hero-card-head">
+            <h3 class="dg-hero-card-title" data-no-clip>Safe Data &amp; Zero Lock-In</h3>
+            <span class="dg-hero-card-tag dg-hero-card-tag-neutral" data-no-clip>Your tools</span>
+          </div>
+          <div class="dg-hero-visual">
+            <span class="dg-hero-mini-pill dg-hero-mini-pill-verified" data-no-clip>✓ .h5 guarded</span>
+            <span class="dg-hero-mini-pill" data-no-clip>Plain Git</span>
+            <span class="dg-hero-mini-pill" data-no-clip>Customizable</span>
+          </div>
+          <p class="dg-hero-card-desc">Blocks accidental binary deletion, plugs into VS Code and MCP, and extends in Python.</p>
+        </article>
+      </div>
+    </section>
+  </main>
+</div>
+"""
+
+
 def _render_workflow_diagram_body() -> str:
     arrow_primary = _svg_arrow_right(42, "--edge-active")
     arrow_secondary = _svg_arrow_right(42, "--edge-quiet")
@@ -2888,12 +3295,15 @@ def _render_frontier_diagram_body() -> str:
 
 
 def _render_diagram_html(spec: DiagramSpec, tokens_css: str) -> str:
-    body = (
-        _render_workflow_diagram_body()
-        if spec.kind == "workflow"
-        else _render_frontier_diagram_body()
-    )
-    title = "How a research session works" if spec.kind == "workflow" else "Bounded unattended research loops"
+    if spec.kind == "hero":
+        body = _render_hero_diagram_body()
+        title = "Lemmata: Built for physics research, not ML leaderboards"
+    elif spec.kind == "workflow":
+        body = _render_workflow_diagram_body()
+        title = "How a research session works"
+    else:
+        body = _render_frontier_diagram_body()
+        title = "Bounded unattended research loops"
     return (
         "<!doctype html>\n"
         f'<html lang="en" data-theme="{spec.theme}">\n'
@@ -3032,7 +3442,10 @@ def capture_doc_screenshots(
                             ctx.close()
                     for diagram_spec in diagram_specs:
                         ctx = browser.new_context(
-                            viewport={"width": VIEWPORT_WIDTH, "height": diagram_spec.viewport_height},
+                            viewport={
+                                "width": diagram_spec.viewport_width,
+                                "height": diagram_spec.viewport_height,
+                            },
                             device_scale_factor=DIAGRAM_SCALE_FACTOR,
                         )
                         try:

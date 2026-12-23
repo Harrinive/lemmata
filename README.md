@@ -10,12 +10,10 @@ Lemmata is a research workbench for computational and theoretical physicists wor
 [How it works](#how-a-research-session-works) · [Visual workbench](#visual-workbench) · [Unattended loops](#unattended-research-loops) · [Quick start](#quick-start) · [Customize and extend](#customize-and-extend) · [CLI & MCP](#cli-reference)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/knowledge-map-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/knowledge-map-light.png">
-  <img alt="Lemmata Knowledge Map in VS Code showing a 1D quartic anharmonic oscillator example with three topic sections, focus-cone causal edges, rendered KaTeX equations, and a Side Inspector plot." src="docs/assets/knowledge-map-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-overview-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-overview-light.png">
+  <img alt="Overview of why generic AI auto-research loops break on physics and what Lemmata adds: causal knowledge map, physics verification gate, 2D convergence and sweep matrix, and safe binary data with zero IDE lock-in." src="docs/assets/hero-overview-light.png">
 </picture>
-
-*Knowledge Map for a 1D quartic anharmonic oscillator (H = a†a + 1/2 + λx⁴). Selecting `C-04` illuminates its causal cone, renders KaTeX equations, and opens its spectrum plot in the Side Inspector.*
 
 ## How a research session works
 
@@ -43,6 +41,14 @@ Lemmata is a research workbench for computational and theoretical physicists wor
 The VS Code extension ([vscode-extension/README.md](vscode-extension/README.md)) and `lemmata view` share one offline React interface with local KaTeX math rendering.
 
 ### Knowledge map
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/knowledge-map-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/knowledge-map-light.png">
+  <img alt="Lemmata Knowledge Map in VS Code showing a 1D quartic anharmonic oscillator example with three topic sections, focus-cone causal edges, rendered KaTeX equations, and a Side Inspector plot." src="docs/assets/knowledge-map-light.png">
+</picture>
+
+*Knowledge Map for a 1D quartic anharmonic oscillator (H = a†a + 1/2 + λx⁴). Selecting `C-04` illuminates its causal cone, renders KaTeX equations, and opens its spectrum plot in the Side Inspector.*
 
 - **Zoomable causal map.** Collapsible topic sections with Macro, Meso, and Micro zoom and hover focus-cone highlighting.
 - **Math and plot inspector.** Single-click Side Inspector with KaTeX equations, full-DPI figures, and source line links.
@@ -211,7 +217,7 @@ uv run lemmata setup --role laptop
 bash scripts/bootstrap_remote_server.sh <ssh-host-alias>
 ```
 
-Regenerate all eight dark and light screenshots and figures under `docs/assets/`:
+Regenerate all ten dark and light screenshots and figures under `docs/assets/`:
 
 ```bash
 uv run --with matplotlib python scripts/capture_doc_screenshots.py
