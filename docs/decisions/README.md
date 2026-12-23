@@ -10,6 +10,7 @@ Decisions are **append-only**: once accepted, a record is not rewritten to refle
 |---|---|---|---|
 | [0001](0001-keep-four-claim-kinds-no-citation-node.md) | Keep four `ClaimKind` values and omit a dedicated citation or literature node kind | Accepted | 2026-12-23 |
 | [0002](0002-keep-claims-in-git-move-events-to-research.md) | Keep per-claim Markdown in outer Git, move event log to `.research/events.jsonl`, and model automated claim ownership | Accepted | 2026-12-23 |
+| [0003](0003-three-tier-data-inspection.md) | Adopt a three-tier physics data inspection architecture (nD built-ins, declarative views, and explicit-run Python or Marimo inspectors) | Accepted | 2026-12-23 |
 
 ## Lightweight template
 

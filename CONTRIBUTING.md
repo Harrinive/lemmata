@@ -53,6 +53,7 @@ uv run --with matplotlib python scripts/capture_doc_screenshots.py
 
 - **Add a `--domain` preset.** Define the preset `ConventionLock` in `packages/lemmata-core/src/lemmata_core/conventions.py`, wire the preset name in `packages/lemmata-cli/src/lemmata_cli/scaffolder.py`, and add a unit test in `tests/test_external_release.py` confirming `general-physics` remains unaffected.
 - **Add custom numerical or convention checks.** Implement checks in `packages/lemmata-verify/` and gate subfield-specific rules on `conventions.yaml` keys so unrelated physics projects get zero false positives.
+- **Add project-specific data views or custom inspectors.** Place declarative `StudyViewSpec` YAML or JSON files under `.lemmata/views/` or `studies/views/` to define curves, scatter plots, heatmaps, reference lines, and tables. For specialized diagnostics, place Python scripts defining `inspect(ctx)` or Marimo notebooks under `inspectors/`; discovery uses `ast.parse` with zero execution and scripts run only on explicit click.
 - **Swap a storage, HPC, or literature backend.** Implement the matching `Protocol` in `packages/lemmata-core/src/lemmata_core/protocols.py` and verify offline invariants with `uv run pytest evals/test_offline_harness.py`.
 
 ## Publishing releases (GitHub Releases, PyPI, and VS Code)

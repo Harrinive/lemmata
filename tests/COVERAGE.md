@@ -2,7 +2,7 @@
 
 Keep this document updated after meaningful batches of tests or API changes.
 
-Last updated: 2026-12-20
+Last updated: 2026-12-23
 
 ## Test patterns
 
@@ -31,13 +31,13 @@ Preferred order for pure helpers: **A > B > C > D > E**. Use **S** sparingly.
 |-------|-------|--------|
 | `packages/lemmata-core/` (Phase 1) | 8 tested / 8 total | 98% line coverage; all Pydantic schemas, conventions, backtracks, and protocols verified (`test_contracts.py`, 6 tests) |
 | `packages/lemmata-upstream/` (Phase 1–2) | 5 tested / 5 total | 89% line coverage; registry, health evaluation, dashboard, swap planner, and CLI verified (`test_upstream.py`, 20 tests) |
-| `packages/lemmata-runs/` (Phase 2) | 5 tested / 5 total | 84% line coverage; AST code hashing, 6 `sillon` guards, WAL RunCard store, `complex128` HDF5, and MCP server (`test_runs.py`, 10 tests + E2E + wire) |
+| `packages/lemmata-runs/` (Phase 2) | 6 tested / 6 total | AST code hashing, 6 `sillon` guards, WAL RunCard store, shared `compare_runcards_intersection`, `complex128` HDF5, and multi-format `dataset_browser.py` (`test_runs.py`, `test_dataset_browser.py`, E2E) |
 | `packages/lemmata-verify/` (Phase 2) | 4 tested / 4 total | 82% line coverage; quantum matrix/convergence/branch invariants, anti-tamper gate, `BACKTRACKS.md`, read-only Zotero/arXiv/CrossRef (`test_verify.py`, 13 tests + E2E + wire) |
 | `packages/lemmata-gc/` (Phase 2) | 5 tested / 5 total | 77% line coverage; 5-root reachability, gitignored-binary guard, 2-phase trash/restore, `-pgid` reaper, CLI & MCP (`test_gc.py`, 5 tests + E2E + wire) |
 | `packages/lemmata-hpc/` (Phase 2, M6.3) | 5 tested / 5 total | 89% line coverage; 1-RTT SSH stdin submit, `#SBATCH` preservation, safe `$HOME`/`$SCRATCH` expansion, `execute_selective_pull()`, auth circuit breaker, container quoting, `sbatch` linter (`test_hpc.py`, 16 tests + offline evals + E2E + wire) |
 | `packages/lemmata-kg/` (Phase 2, M6.4, M9) | 6 tested / 6 total | 86% aggregate (`organizer.py` 88% across 1,311 stmts, `curator.py` 84% across 1,026 stmts, `synthesizer.py` 82% across 682 stmts, `engine.py` 87%, `markdown_store.py` 86%); corpus cartography, 12 deterministic KG audits, lenses, Stage-2 Cold Referee, background curator, Markdown/SQLite store (`test_kg.py`, `test_curator.py`, `test_organizer.py`, `test_kg_org_benchmark.py`) |
 | `packages/lemmata-sidechat/` (Phase 2) | 2 tested / 2 total | 86% line coverage; arbitrary-depth tree, 3-mode KV-cache prefix assembly, read-only tool guard, draft-only distill, KG promotion, cascade delete & MCP (`test_sidechat.py`, 7 tests + E2E + wire) |
-| `packages/lemmata-cli/` (Phase 2–9) | 9 tested / 9 total | 72% aggregate across 4,031 stmts (`doctor` 87%, `lifecycle` 88%, `scaffolder` 88%, `plugins_installer` 80%, `view_server` 71%, `main` 67%, `workbench_mcp` 69%, `workbench_service` 68%); tested via `test_cli.py`, `test_lifecycle.py`, `test_plugins.py`, `test_mcp_wire.py`, `test_organizer.py`, `test_e2e_physics_workflow.py`, and `evals/test_offline_harness.py` |
+| `packages/lemmata-cli/` (Phase 2–9) | 25 modules (`lemmata_cli/*.py`) | Modular `service_*` (including `service_studies.py` and `service_inspectors.py`) and `mcp_*` modules, `view_server.py`, `doctor.py`, `lifecycle.py`, `scaffolder.py`, `plugins_installer.py`; tested via `test_cli.py`, `test_study_inspection.py`, `test_lifecycle.py`, `test_plugins.py`, `test_mcp_wire.py`, `test_organizer.py`, `test_e2e_physics_workflow.py`, and `evals/test_offline_harness.py` |
 | `hooks/`, `plugins/` & `vscode-extension/` (Phase 2–9) | 4 hooks + `lemmata` v0.4.0 + VS Code Webview | Fail-closed Stage-0 hooks (`test_hooks.py`), Acpira v2.2.4 schema-1 zero-symlink `lemmata` v0.4.0 runtime (`test_plugins.py`), VS Code `.vsix` v0.4.0 (`test_vscode_bridge.py`) + `esbuild`/`tsc` 0 errors, Playwright+Chrome+`axe-core` (`132/132` on `fluxonium` & held-out `transmon`, UI Blind Grader `93/94 PASS`) |
 | Automated Evals (`evals/`, M7–M9) | 6 modules + 3 immutable canons | `evals/test_offline_harness.py` (`@pytest.mark.eval_offline`), `evals/ui_hillclimb.py` (I1-I7 + Micro/Priority), `evals/kg_org_benchmark.py` (spoiler-free corpus isolation + hard gates), `evals/run_live_evals.py` (S1-S6) |
 | End-to-End & MCP Wire (Phase 3–5) | 2 integration suites | Full fluxonium qubit workflow with opt-in `lemmata publish init` (`test_e2e_physics_workflow.py`, 2 tests) + live stdio JSON-RPC 2.0 handshake across all 7 MCP servers including `lemmata-mcp` (`test_mcp_wire.py`, 14 tests) |
@@ -448,6 +448,7 @@ Total: **209 passed**, **14,310 statements**, **2,587 missed**, **82% overall co
 
 Newest first. One line per meaningful batch of work.
 
+- 2026-12-23: Three-tier physics data inspection — Added `test_dataset_browser.py` (Tier 1 contracts and `.h5`/`.npz`/`.npy`/`.csv`/`.tsv`/`.json` `complex128` slicing) and `test_study_inspection.py` (nD `all_axes`, `studies.compare` SQLite/JSONL, `data.inspect_file`/`data.slice` confinement, Tier 2 `.lemmata/views/` discovery/save/delete, Tier 3 AST-only discovery + Marimo + bounded subprocess `studies.run_inspector`, and MCP `log_study_run`/`inspect_studies` extensions); full suite 305 passed, 2 skipped; `evals.ui_hillclimb` 137/137 on `fluxonium` and `transmon`.
 - 2026-12-20: v0.4.0 Milestone 9 — Added `ClaimPriority` schema/UI tests, `test_organizer.py`, and `test_kg_org_benchmark.py` covering corpus cartography, 12 deterministic KG audits, lenses, compact MCP survey payloads, and spoiler-free isolation (209 passed, 82% coverage across 14,310 statements, 0 ruff/mypy/tsc issues; 132/132 Playwright UI checks on `fluxonium` and `transmon`).
 - 2026-12-20: v0.3.0 Milestones 6–8 — Added `test_curator.py`, `test_vscode_bridge.py`, and `evals/test_offline_harness.py` (159 passed, 80% coverage across 11,582 statements, 0 ruff/mypy issues).
 

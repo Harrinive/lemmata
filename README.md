@@ -26,7 +26,7 @@ Lemmata is a research workbench for computational and theoretical physicists wor
 **What you work with**
 
 - **Talk physics in your agent.** Ask questions, run local or Slurm sweeps, and quote claims or plots back into Antigravity, Claude Code, Codex, Cursor, OpenCode, or [Acpira](https://github.com/hotic/acpira).
-- **Inspect visually in VS Code or a browser.** Review causal claims, KaTeX equations, 2D sweep heatmaps, and HDF5 datasets in the Visual Workbench.
+- **Inspect visually in VS Code or a browser.** Review causal claims, KaTeX equations, nD sweep curves and heatmaps, in-panel HDF5, NPZ, CSV, and JSON arrays, declarative custom views, and on-demand Python or Marimo inspectors in the Visual Workbench.
 - **Own verified results.** Agents update their own drafts directly, while verified claims and your human notes wait behind reviewable Knowledge PRs with one-click undo.
 
 **Handled under the hood**
@@ -64,8 +64,9 @@ The VS Code extension ([vscode-extension/README.md](vscode-extension/README.md))
 
 *Compute and Sweep Matrix for the 24-run anharmonic oscillator sweep (λ × N_cut). Amber borders mark the three unconverged N_cut = 10 points while fixed parameters (ħ = 1, ω = 1) stay pinned in the header.*
 
-- **Sweep inspection.** Grouped runs with 2D convergence heatmaps, a 1D parameter stepper, and changed-only diff tables.
-- **Native HDF5 access.** Deduplicated `H5Web` links for complex-valued datasets, plus loopback `h5grove` for large or remote files.
+- **General nD exploration and comparison.** Explore 1D, scatter, categorical, and log-scale curves, slice higher-dimensional sweeps with explicit axis pinning across 2D heatmaps and the parameter stepper, open per-run tolerance scorecards from any point, and compare slices or studies on matched physical coordinates.
+- **In-panel scientific data browser.** Browse `.h5`, `.hdf5`, `.npz`, `.npy`, `.csv`, `.tsv`, and `.json` files with native `complex128` magnitude, phase, real, and imaginary projections, alongside deduplicated `H5Web` links and loopback `h5grove` for large or remote files.
+- **Declarative custom views and on-demand inspectors.** Save reusable `.lemmata/views/*.yaml` view specs from the UI or MCP, detect Marimo notebooks with local launch commands, and run custom `inspectors/*.py` scripts on demand in a bounded subprocess with zero execution during discovery.
 - **Cluster pulse.** Live Slurm status when configured, hidden when idle.
 
 ## Unattended research loops
@@ -158,6 +159,7 @@ When ready to draft a paper, add opt-in Calkit and LaTeX files (`calkit.yaml`, `
 Lemmata is built to be adapted to your own subfield and research tooling without forking an IDE.
 
 - **Per-project rules in plain text.** Edit `conventions.yaml` (units, signs, custom convention assertions), `knowledge/BACKTRACKS.md` (ruled-out regimes), `AGENTS.md` (agent instructions), and `hooks/` (pre-edit and post-run checks) directly inside your physics repository.
+- **Custom data views and inspectors.** Add declarative YAML or JSON views under `.lemmata/views/` or `studies/views/` to define study-specific curves, heatmaps, reference lines, and tables. For specialized diagnostics such as Floquet branch tracking or tomography, place Python scripts defining `inspect(ctx)` or Marimo notebooks under `inspectors/`; Lemmata discovers metadata via AST parsing and runs code only when you click **Run Inspector**.
 - **Subfield presets and custom verifiers.** `lemmata init` defaults to `general-physics` and ships `--domain superconducting-qubits` as a reference preset. Add new presets in `packages/lemmata-core/src/lemmata_core/conventions.py` and domain-specific checks in `packages/lemmata-verify/`.
 - **Swappable backends.** Core boundaries (`KnowledgeGraphAdapter`, `SimulationStoreAdapter`, `HpcRunnerAdapter`, `VerificationGateAdapter`, `CleanupOracleAdapter`, `LiteratureAdapter`) are defined as typed Python `Protocol` classes in `packages/lemmata-core/src/lemmata_core/protocols.py`. See [ARCHITECTURE.md](ARCHITECTURE.md) for how the eight workspace packages separate storage, verification, HPC, and UI layers.
 - **Test your changes offline.** Run `uv run pytest` and `uv run pytest evals/test_offline_harness.py` with no API keys, network access, or cluster credentials to verify custom hooks, verifiers, and UI changes. See [CONTRIBUTING.md](CONTRIBUTING.md) and [evals/README.md](evals/README.md).
@@ -265,7 +267,7 @@ uv run --with matplotlib python scripts/capture_doc_screenshots.py
 ├── packages/
 │   ├── lemmata-core/           # Shared Pydantic schemas, conventions lock, write guards, and telemetry
 │   ├── lemmata-kg/             # Living knowledge graph, curator, organizer, frontier, and research loop
-│   ├── lemmata-runs/           # Run Cards store, code hashing, and complex128 HDF5 slice adapter
+│   ├── lemmata-runs/           # Run Cards store, code hashing, and complex128 HDF5, NPZ, NPY, CSV, and JSON browser
 │   ├── lemmata-verify/         # Verification gate, physics invariants, and Zotero/arXiv/CrossRef grounding
 │   ├── lemmata-gc/             # Reference-aware cleanup, binary guard, and 14-day soft trash
 │   ├── lemmata-hpc/            # Slurm/SSH bridge, sbatch linter, circuit breaker, and selective pull
@@ -291,7 +293,7 @@ uv run --with matplotlib python scripts/capture_doc_screenshots.py
 
 - [docs/install-agent.md](docs/install-agent.md). Non-interactive installation runbook for coding agents (Antigravity, Claude Code, Cursor, Codex, OpenCode).
 - [ARCHITECTURE.md](ARCHITECTURE.md). System design, layer boundaries, closed-loop verification, deployment topology, and security controls.
-- [docs/decisions/README.md](docs/decisions/README.md). Append-only Architecture Decision Records (`0001` claim ontology, `0002` storage and claim ownership).
+- [docs/decisions/README.md](docs/decisions/README.md). Append-only Architecture Decision Records (`0001` claim ontology, `0002` storage and claim ownership, `0003` three-tier data inspection).
 - [vscode-extension/README.md](vscode-extension/README.md). VS Code extension commands, shortcuts, settings, and build steps.
 - [ROADMAP.md](ROADMAP.md). Four-gate maturity matrix and planned milestones.
 - [CHANGELOG.md](CHANGELOG.md). Release history and unreleased changes on `main`.

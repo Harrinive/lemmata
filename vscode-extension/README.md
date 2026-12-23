@@ -22,8 +22,9 @@ Visual Workbench companion to [Lemmata](../README.md). It adds an offline Knowle
   <img alt="Lemmata Compute and Sweep Matrix in VS Code showing a 24-run 2D heatmap with unconverged cell highlights." src="../docs/assets/compute-matrix-light.png">
 </picture>
 
-- **Sweep views.** Grouped studies with WCAG AA 2D heatmaps, a 1D parameter stepper, and changed-only diff tables.
-- **Native HDF5 links.** Deduplicated per-file `H5Web` buttons into dataset arrays.
+- **General nD inspection views.** Browse grouped studies across **Overview & Plots** (with two-plot comparison and lightbox), **Explore** (interactive 1D, scatter, categorical, and log-scale SVG curves), **2D Heatmap** (X and Y axis pickers, explicit extra-dimension pinning, WCAG AA cells up to 24 by 24, and Canvas crosshair for denser grids), **Slicer / Stepper** (explicit slice pinning), and **Compare & Diff** (changed-only table plus controlled intersection comparison). Clicking any chart point, heatmap cell, or table row opens the **Run Inspector** drawer with full parameters, provenance, and tolerance scorecards.
+- **In-panel scientific data browser and H5Web.** Inspect `.h5`, `.hdf5`, `.npz`, `.npy`, `.csv`, `.tsv`, and `.json` files inside the **Data** tab with `complex128` magnitude, phase, real, and imaginary projections, while keeping one deduplicated `H5Web` jump per `.h5` file.
+- **Custom Views and explicit-run inspectors.** Render declarative YAML and JSON views from `.lemmata/views/` and `studies/views/`, create or delete views in place, view Marimo notebook launch commands, and run AST-discovered `inspectors/*.py` scripts on demand in a bounded subprocess.
 - **Live cluster pulse.** Active Slurm job status when configured, hidden when idle.
 
 ## Requirements
