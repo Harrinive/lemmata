@@ -453,10 +453,10 @@ export default function ComputePanel() {
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                   <h2 style={SECTION_HEADING_STYLE}>
-                    {clusterStatus?.clusters?.[0]?.display_name ||
-                      (clusterStatus?.clusters?.[0]?.name
-                        ? clusterStatus.clusters[0].name.charAt(0).toUpperCase() +
-                          clusterStatus.clusters[0].name.slice(1)
+                    {clusterData?.clusters?.[0]?.display_name ||
+                      (clusterData?.clusters?.[0]?.name
+                        ? clusterData.clusters[0].name.charAt(0).toUpperCase() +
+                          clusterData.clusters[0].name.slice(1)
                         : 'Cluster')}
                   </h2>
                   {questSummaryParts.length > 0 && (
