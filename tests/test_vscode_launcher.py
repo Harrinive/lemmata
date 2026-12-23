@@ -397,50 +397,50 @@ def test_write_pending_view_and_launch_vscode_target(
 
 @pytest.mark.unit
 def test_parse_remote_ssh_workspace_and_authority_encoding() -> None:
-    mononoke = parse_remote_ssh_workspace("ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree")
-    assert mononoke == RemoteSSHWorkspace(
-        host="Mononoke",
-        remote_path="/home/danyang/Projects/Fluxonium-Tree",
+    lab_host = parse_remote_ssh_workspace("ssh://LabHost/srv/projects/oscillator-study")
+    assert lab_host == RemoteSSHWorkspace(
+        host="LabHost",
+        remote_path="/srv/projects/oscillator-study",
     )
     assert (
-        format_vscode_ssh_remote_authority(mononoke)
-        == "ssh-remote+7b22686f73744e616d65223a224d6f6e6f6e6f6b65227d"
+        format_vscode_ssh_remote_authority(lab_host)
+        == "ssh-remote+7b22686f73744e616d65223a224c6162486f7374227d"
     )
     assert (
-        build_vscode_remote_uri(mononoke)
-        == "vscode-remote://ssh-remote+7b22686f73744e616d65223a224d6f6e6f6e6f6b65227d/home/danyang/Projects/Fluxonium-Tree"
+        build_vscode_remote_uri(lab_host)
+        == "vscode-remote://ssh-remote+7b22686f73744e616d65223a224c6162486f7374227d/srv/projects/oscillator-study"
     )
 
-    lower = parse_remote_ssh_workspace("ssh://danyangpc/home/danyang/My%20Project/")
+    lower = parse_remote_ssh_workspace("ssh://lab-box/srv/workspaces/My%20Project/")
     assert lower == RemoteSSHWorkspace(
-        host="danyangpc",
-        remote_path="/home/danyang/My Project",
+        host="lab-box",
+        remote_path="/srv/workspaces/My Project",
     )
-    assert format_vscode_ssh_remote_authority(lower) == "ssh-remote+danyangpc"
+    assert format_vscode_ssh_remote_authority(lower) == "ssh-remote+lab-box"
     assert (
         build_vscode_remote_uri(lower)
-        == "vscode-remote://ssh-remote+danyangpc/home/danyang/My%20Project"
+        == "vscode-remote://ssh-remote+lab-box/srv/workspaces/My%20Project"
     )
     assert (
         build_vscode_remote_uri(
             lower,
-            remote_path="/home/danyang/My Project/sim.py",
+            remote_path="/srv/workspaces/My Project/sim.py",
             line=42,
             for_url_handler=True,
         )
-        == "vscode://vscode-remote/ssh-remote+danyangpc/home/danyang/My%20Project/sim.py:42"
+        == "vscode://vscode-remote/ssh-remote+lab-box/srv/workspaces/My%20Project/sim.py:42"
     )
 
-    with_user_port = parse_remote_ssh_workspace("SSH://danyang@quest:2222/home/danyang/runs")
+    with_user_port = parse_remote_ssh_workspace("SSH://researcher@cluster:2222/srv/runs")
     assert with_user_port == RemoteSSHWorkspace(
-        host="quest",
-        remote_path="/home/danyang/runs",
-        user="danyang",
+        host="cluster",
+        remote_path="/srv/runs",
+        user="researcher",
         port=2222,
     )
     assert (
         format_vscode_ssh_remote_authority(with_user_port)
-        == "ssh-remote+7b22686f73744e616d65223a227175657374222c2275736572223a2264616e79616e67222c22706f7274223a323232327d"
+        == "ssh-remote+7b22686f73744e616d65223a22636c7573746572222c2275736572223a2272657365617263686572222c22706f7274223a323232327d"
     )
 
     ipv6 = parse_remote_ssh_workspace("ssh://[::1]:2222/srv/work")
@@ -460,14 +460,14 @@ def test_parse_remote_ssh_workspace_and_authority_encoding() -> None:
     for non_remote in (
         None,
         "",
-        "/Users/harry/Documents/Programs/Auto Research",
-        "file:///Users/harry/proj",
+        "/tmp/local-workspace/my-project",
+        "file:///tmp/local-workspace/proj",
         "ssh://",
-        "ssh:///home/only",
-        "ssh://-oProxyCommand=evil/home/user",
-        "ssh://host:99999/home/user",
-        "ssh://host:notaport/home/user",
-        "ssh://host:\u00b2/home/user",
+        "ssh:///srv/only",
+        "ssh://-oProxyCommand=evil/srv/work",
+        "ssh://host:99999/srv/work",
+        "ssh://host:notaport/srv/work",
+        "ssh://host:\u00b2/srv/work",
         "ssh://[::1]:\u00b2/srv/work",
     ):
         assert parse_remote_ssh_workspace(non_remote) is None
@@ -476,11 +476,11 @@ def test_parse_remote_ssh_workspace_and_authority_encoding() -> None:
 @pytest.mark.unit
 def test_launch_and_open_remote_vscode(monkeypatch: pytest.MonkeyPatch) -> None:
     remote = RemoteSSHWorkspace(
-        host="Mononoke",
-        remote_path="/home/danyang/Projects/Fluxonium-Tree",
+        host="LabHost",
+        remote_path="/srv/projects/oscillator-study",
     )
     authority = format_vscode_ssh_remote_authority(remote)
-    expected_folder_uri = f"vscode-remote://{authority}/home/danyang/Projects/Fluxonium-Tree"
+    expected_folder_uri = f"vscode-remote://{authority}/srv/projects/oscillator-study"
 
     spawned: list[list[str]] = []
 
@@ -499,8 +499,8 @@ def test_launch_and_open_remote_vscode(monkeypatch: pytest.MonkeyPatch) -> None:
     assert ws_res["target"] == expected_folder_uri
     assert ws_res["target_kind"] == "remote_folder"
     assert ws_res["target_source"] == "ssh_remote"
-    assert ws_res["remote_host"] == "Mononoke"
-    assert ws_res["remote_path"] == "/home/danyang/Projects/Fluxonium-Tree"
+    assert ws_res["remote_host"] == "LabHost"
+    assert ws_res["remote_path"] == "/srv/projects/oscillator-study"
     assert ws_res["remote_authority"] == authority
     assert spawned[-1] == ["/usr/local/bin/code", "--folder-uri", expected_folder_uri]
 
@@ -508,11 +508,11 @@ def test_launch_and_open_remote_vscode(monkeypatch: pytest.MonkeyPatch) -> None:
     assert file_res["ok"] is True
     assert file_res["launched"] is True
     assert file_res["path"] == "src/sim.py"
-    assert file_res["uri"] == f"vscode-remote://{authority}/home/danyang/Projects/Fluxonium-Tree/src/sim.py"
+    assert file_res["uri"] == f"vscode-remote://{authority}/srv/projects/oscillator-study/src/sim.py"
     assert spawned[-1] == [
         "/usr/local/bin/code",
         "--file-uri",
-        f"vscode-remote://{authority}/home/danyang/Projects/Fluxonium-Tree/src/sim.py",
+        f"vscode-remote://{authority}/srv/projects/oscillator-study/src/sim.py",
     ]
 
     line_res = open_remote_vscode(remote, path="src/sim.py", line=42, launch=True)
@@ -522,13 +522,13 @@ def test_launch_and_open_remote_vscode(monkeypatch: pytest.MonkeyPatch) -> None:
         "--remote",
         authority,
         "--goto",
-        "/home/danyang/Projects/Fluxonium-Tree/src/sim.py:42",
+        "/srv/projects/oscillator-study/src/sim.py:42",
     ]
 
     assert (
         launch_vscode_remote_target(
             remote,
-            remote_path="home/danyang/Projects/Fluxonium-Tree/./src/sim.py",
+            remote_path="srv/projects/oscillator-study/./src/sim.py",
             is_file=True,
             line=7,
         )
@@ -539,7 +539,7 @@ def test_launch_and_open_remote_vscode(monkeypatch: pytest.MonkeyPatch) -> None:
         "--remote",
         authority,
         "--goto",
-        "/home/danyang/Projects/Fluxonium-Tree/src/sim.py:7",
+        "/srv/projects/oscillator-study/src/sim.py:7",
     ]
 
     with pytest.raises(ValueError, match="outside workspace"):
@@ -561,5 +561,5 @@ def test_launch_and_open_remote_vscode(monkeypatch: pytest.MonkeyPatch) -> None:
     assert launch_vscode_remote_target(remote) is True
     assert spawned[-1] == [
         "/usr/bin/open",
-        f"vscode://vscode-remote/{authority}/home/danyang/Projects/Fluxonium-Tree",
+        f"vscode://vscode-remote/{authority}/srv/projects/oscillator-study",
     ]
