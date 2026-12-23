@@ -1,22 +1,30 @@
-# Security Policy
+# Security policy
+
+## Supported versions
+
+| Version | Supported |
+|---|---|
+| `main` / `0.4.x` | Yes |
+| `< 0.4.0` | No |
 
 ## Scope
 
-`lemmata` runs local MCP servers, workspace hooks, a loopback HTTP viewer (`lemmata view`), optional SSH and Slurm commands (`lemmata-hpc`), and a VS Code extension. Security boundaries cover:
+Lemmata runs a local stdio MCP server (`lemmata-mcp`), workspace hooks, a loopback HTTP viewer (`lemmata view`), optional SSH and Slurm commands (`lemmata-hpc`), bounded agent research loops (`lemmata step`, `lemmata run`), and a VS Code extension. Security boundaries cover four areas.
 
 - Preventing command and option injection in SSH, `rsync`, and `sbatch` invocations.
-- Confining file reads, trash restores, and VS Code URI handling to trusted workspace directories.
-- Keeping local web viewers (`lemmata view`, `lemmata h5serve`) bound to loopback with CSP sandboxing on workspace files.
-- Protecting gitignored scientific data files (`*.h5`, `*.hdf5`, `*.npz`, `*.zarr`, `*.ckpt`, `*.jld2`) from accidental deletion.
+- Confining file reads, trash restores, and VS Code URI opens to trusted workspace directories.
+- Keeping local web viewers (`lemmata view`, `lemmata h5serve`) bound to loopback with CSP sandboxing on workspace files and DNS-rebinding `Host` checks.
+- Protecting gitignored scientific data files (`*.h5`, `*.hdf5`, `*.npz`, `*.zarr`, `*.ckpt`, `*.jld2`), `contracts/`, and human-edited or verified claims from silent deletion or overwrite.
 
-## Reporting a Vulnerability
+## Reporting a vulnerability
 
-Do not open a public GitHub issue for security vulnerabilities. Report vulnerabilities privately via GitHub Security Advisories on the repository (`Security` -> `Report a vulnerability`) with reproduction steps, affected component, and version.
+Do not open a public GitHub issue for security vulnerabilities. Report vulnerabilities privately via GitHub Security Advisories on the repository (**Security** > **Report a vulnerability**) with reproduction steps, affected component, and version.
 
 We aim to acknowledge reports within 5 business days and provide a fix or mitigation guidance after reproduction.
 
-## Operational Guidance
+## Operational guidance
 
 - Keep cluster usernames, allocations, and hostnames in `~/.ssh/config` and `~/.config/lemmata/`, never in tracked repository files.
 - Open only trusted workspaces when using the VS Code extension or running project hooks.
-- Keep `lemmata view` and `lemmata h5serve` bound to `127.0.0.1` and use SSH port forwarding for remote access instead of exposing `0.0.0.0`.
+- Keep `lemmata view` and `lemmata h5serve` bound to `127.0.0.1`, and use SSH port forwarding for remote access instead of exposing `0.0.0.0`.
+- Prefer `lemmata step` or `lemmata run --mode supervised` with explicit caps (`--max-cycles`, `--max-wall-seconds`) before running unattended autonomous loops.
