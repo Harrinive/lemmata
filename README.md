@@ -12,7 +12,7 @@ Lemmata is a research workbench for computational and theoretical physicists wor
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-overview-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-overview-light.png">
-  <img alt="Overview of Lemmata's four core capabilities: Causal Claim Map linking assumptions and findings, Math Plots and Code provenance, 2D Convergence Matrix highlighting unconverged regimes in amber, and Human-in-the-Loop approval with one-click undo." src="docs/assets/hero-overview-light.png">
+  <img alt="Overview of Lemmata's four core capabilities: Causal Claim Map linking assumptions and findings, Math Plots and Code provenance, nD Sweeps, Data and Views highlighting unconverged regimes in amber, and Human-in-the-Loop approval with one-click undo." src="docs/assets/hero-overview-light.png">
 </picture>
 
 ## How a research session works
@@ -26,8 +26,8 @@ Lemmata is a research workbench for computational and theoretical physicists wor
 **What you work with**
 
 - **Talk physics in your agent.** Ask questions, run local or Slurm sweeps, and quote claims or plots back into Antigravity, Claude Code, Codex, Cursor, OpenCode, or [Acpira](https://github.com/hotic/acpira).
-- **Inspect visually in VS Code or a browser.** Review causal claims, KaTeX equations, nD sweep curves and heatmaps, in-panel HDF5, NPZ, CSV, and JSON arrays, declarative custom views, and on-demand Python or Marimo inspectors in the Visual Workbench.
-- **Own verified results.** Agents update their own drafts directly, while verified claims and your human notes wait behind reviewable Knowledge PRs with one-click undo.
+- **Inspect visually in VS Code or a browser.** Review causal claims, KaTeX equations, nD sweep curves and heatmaps, in-panel HDF5, NPZ, CSV, and JSON arrays, and custom Python or YAML views in the Visual Workbench.
+- **Approve verified results.** Agents update their own drafts directly, while verified claims and your notes wait behind interactive Knowledge PRs with one-click undo.
 
 **Handled under the hood**
 
@@ -54,20 +54,28 @@ The VS Code extension ([vscode-extension/README.md](vscode-extension/README.md))
 - **Math and plot inspector.** Single-click Side Inspector with KaTeX equations, full-DPI figures, and source line links.
 - **Safe editing.** Compact inline chat quotes, per-file `Reveal in Knowledge Map`, one-click `Changes` undo, and Knowledge PR review.
 
-### Compute and sweep matrix
+### Compute and data workbench
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/compute-matrix-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/compute-matrix-light.png">
-  <img alt="Lemmata Compute and Sweep Matrix in VS Code showing a 24-run 2D heatmap of ground-state energy E0 across quartic coupling lambda and Fock cutoff N_cut with amber borders marking unconverged low-cutoff cells." src="docs/assets/compute-matrix-light.png">
+  <img alt="Lemmata Compute and Data Workbench in VS Code showing a 24-run 2D heatmap of ground-state energy E0 across quartic coupling lambda and Fock cutoff N_cut, with cool converged cells, amber borders marking unconverged low-cutoff runs, axis pickers, and seven inspection tabs." src="docs/assets/compute-matrix-light.png">
 </picture>
 
-*Compute and Sweep Matrix for the 24-run anharmonic oscillator sweep (λ × N_cut). Amber borders mark the three unconverged N_cut = 10 points while fixed parameters (ħ = 1, ω = 1) stay pinned in the header.*
+*Compute and Data Workbench for the 24-run anharmonic oscillator sweep (λ × N_cut). Amber borders flag the three unconverged N_cut = 10 points against a cool converged scale, while fixed constants (ħ = 1, ω = 1) stay pinned above the seven inspection tabs.*
 
-- **General nD exploration and comparison.** Explore 1D, scatter, categorical, and log-scale curves, slice higher-dimensional sweeps with explicit axis pinning across 2D heatmaps and the parameter stepper, open per-run tolerance scorecards from any point, and compare slices or studies on matched physical coordinates.
-- **In-panel scientific data browser.** Browse `.h5`, `.hdf5`, `.npz`, `.npy`, `.csv`, `.tsv`, and `.json` files with native `complex128` magnitude, phase, real, and imaginary projections, alongside deduplicated `H5Web` links and loopback `h5grove` for large or remote files.
-- **Declarative custom views and on-demand inspectors.** Save reusable `.lemmata/views/*.yaml` view specs from the UI or MCP, detect Marimo notebooks with local launch commands, and run custom `inspectors/*.py` scripts on demand in a bounded subprocess with zero execution during discovery.
-- **Cluster pulse.** Live Slurm status when configured, hidden when idle.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/compute-data-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/compute-data-light.png">
+  <img alt="Lemmata in-panel Data browser in VS Code slicing a complex128 wavefunction array from wavefunctions.npz alongside anharmonic_sweep.h5, with magnitude, phase, real, and imaginary projection controls." src="docs/assets/compute-data-light.png">
+</picture>
+
+*In-panel Data browser inspecting a `complex128` wavefunction array in `wavefunctions.npz` next to `anharmonic_sweep.h5`. Switch between `|z|`, `Phase`, `Re`, and `Im` projections or slice arrays directly without leaving the workbench.*
+
+- **General nD sweeps and comparison.** Plot interactive 1D, scatter, categorical, and log-scale curves in **Explore**. Slice higher-dimensional sweeps with explicit axis pinning in **2D Heatmap** and **Slicer / Stepper**, click any point for its **Run Inspector** tolerance scorecard, and compare studies on matched coordinates in **Compare & Diff**.
+- **In-panel scientific data browser.** Slice `.h5`, `.hdf5`, `.npz`, `.npy`, `.csv`, `.tsv`, and `.json` files in **Data** with native `complex128` projections (`|z|`, `Phase`, `Re`, `Im`). Deduplicated `H5Web` links and loopback `h5grove` remain one click away for large or remote HDF5 files.
+- **Declarative views and on-demand inspectors.** Save reusable `.lemmata/views/*.yaml` view specs from **Explore** or MCP. Detect Marimo notebooks with local launch commands, and run AST-discovered `inspectors/*.py` scripts in a bounded subprocess only when you click **Run Inspector**.
+- **Cluster pulse.** Live Slurm status appears when configured and hides when idle.
 
 ## Unattended research loops
 
@@ -219,7 +227,7 @@ uv run lemmata setup --role laptop
 bash scripts/bootstrap_remote_server.sh <ssh-host-alias>
 ```
 
-Regenerate all ten dark and light screenshots and figures under `docs/assets/`:
+Regenerate all twelve dark and light screenshots and figures under `docs/assets/`:
 
 ```bash
 uv run --with matplotlib python scripts/capture_doc_screenshots.py

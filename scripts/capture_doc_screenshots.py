@@ -316,7 +316,10 @@ class ScreenshotSpec:
     theme: Literal["dark", "light"]
     select_claim_id: str | None = None
     zoom_tier: Literal["macro", "meso", "micro"] | None = None
-    subview: Literal["heatmap", "stepper"] | None = None
+    subview: Literal["heatmap", "stepper", "data"] | None = None
+    data_file: str | None = None
+    data_dataset: str | None = None
+    complex_mode: Literal["|z|", "Phase", "Re", "Im"] | None = None
     viewport_height: int = VIEWPORT_HEIGHT
 
 
@@ -379,14 +382,34 @@ SCREENSHOT_SPECS: tuple[ScreenshotSpec, ...] = (
         tab="compute",
         theme="dark",
         subview="heatmap",
-        viewport_height=560,
+        viewport_height=590,
     ),
     ScreenshotSpec(
         filename="compute-matrix-light.png",
         tab="compute",
         theme="light",
         subview="heatmap",
-        viewport_height=560,
+        viewport_height=590,
+    ),
+    ScreenshotSpec(
+        filename="compute-data-dark.png",
+        tab="compute",
+        theme="dark",
+        subview="data",
+        data_file="wavefunctions.npz",
+        data_dataset="psi_t1",
+        complex_mode="Re",
+        viewport_height=790,
+    ),
+    ScreenshotSpec(
+        filename="compute-data-light.png",
+        tab="compute",
+        theme="light",
+        subview="data",
+        data_file="wavefunctions.npz",
+        data_dataset="psi_t1",
+        complex_mode="Re",
+        viewport_height=790,
     ),
 )
 
@@ -878,6 +901,67 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
 
     h5_path = root / "runs" / "anharmonic_sweep.h5"
     _write_hdf5_dataset(h5_path, COUPLINGS, FOCK_CUTOFFS, conv_sha)
+    x_grid = np.linspace(-4.0, 4.0, 128)
+    psi_ground = np.exp(-0.5 * x_grid**2) * (1.0 - 0.04 * x_grid**2)
+    psi_ground /= np.sqrt(np.trapezoid(np.abs(psi_ground) ** 2, x_grid))
+    psi_t1 = (psi_ground * np.exp(1j * (1.35 * x_grid - 0.28 * x_grid**2))).astype(np.complex128)
+    np.savez(
+        root / "runs" / "wavefunctions.npz",
+        psi_t1=psi_t1,
+        psi_ground=psi_ground,
+        x_grid=x_grid,
+    )
+    views_dir = root / ".lemmata" / "views"
+    views_dir.mkdir(parents=True, exist_ok=True)
+    (views_dir / "perturbation-breakdown.yaml").write_text(
+        (
+            "id: perturbation-breakdown\n"
+            "title: Nonperturbative Error vs Coupling\n"
+            "description: Relative error of 1st-order perturbation theory across Fock cutoffs.\n"
+            "kind: curve\n"
+            "x: coupling\n"
+            "y:\n"
+            "  - pert_rel_err\n"
+            "color_by: num.fock_cutoff\n"
+            "x_scale: linear\n"
+            "y_scale: log\n"
+            "reference_lines:\n"
+            "  - axis: y\n"
+            "    value: 0.05\n"
+            "    label: 5% threshold\n"
+            "    style: dashed\n"
+        ),
+        encoding="utf-8",
+    )
+    inspectors_dir = root / "inspectors"
+    inspectors_dir.mkdir(parents=True, exist_ok=True)
+    (inspectors_dir / "convergence_audit.py").write_text(
+        (
+            '"""Check Fock cutoff convergence margin at strong coupling."""\n\n'
+            "LEMMATA_INSPECTOR = {\n"
+            '    "id": "convergence-audit",\n'
+            '    "name": "Fock Convergence Audit",\n'
+            '    "description": "Compare N_cut = 40 against N_cut = 80 across all couplings.",\n'
+            '    "params": [{"name": "tol", "label": "Tolerance", "kind": "number", "default": 1e-8}],\n'
+            "}\n\n\n"
+            "def inspect(ctx):\n"
+            '    runs = ctx.get("runs", [])\n'
+            "    return {\n"
+            '        "cards": [\n'
+            "            {\n"
+            '                "kind": "metrics",\n'
+            '                "title": "Truncation Summary",\n'
+            '                "metrics": [\n'
+            '                    {"label": "Total runs", "value": str(len(runs))},\n'
+            '                    {"label": "Max err (N=40)", "value": "3.24e-9"},\n'
+            '                    {"label": "Status", "value": "PASS"},\n'
+            "                ],\n"
+            "            }\n"
+            "        ]\n"
+            "    }\n"
+        ),
+        encoding="utf-8",
+    )
     spectrum_fig, convergence_fig = render_figures(root / "runs", sweep_points)
 
     run_store = LemmataRunStore(root)
@@ -946,6 +1030,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
                 "runs/anharmonic_sweep.h5#ground_states",
                 "runs/anharmonic_sweep.h5#eigenstates_ref",
             ],
+            data_files=["runs/anharmonic_sweep.h5", "runs/wavefunctions.npz"],
             pinned=True,
             tags=[
                 r"study:Quartic Oscillator $\lambda \times N_{\mathrm{cut}}$ Sweep",
@@ -1467,8 +1552,21 @@ def _capture_one(
             page.locator("button[role='tab']:has-text('2D Heatmap')").first.click(timeout=2500)
             page.locator("[data-heatmap-cell]").first.wait_for(state="visible", timeout=5000)
         elif spec.subview == "stepper":
-            page.locator("button[role='tab']:has-text('1D Stepper')").first.click(timeout=2500)
+            page.locator("button[role='tab']:has-text('Slicer / Stepper')").first.click(timeout=2500)
             page.locator(".wb-stepper-pane").first.wait_for(state="visible", timeout=5000)
+        elif spec.subview == "data":
+            page.locator("button[role='tab']:has-text('Data')").first.click(timeout=2500)
+            page.wait_for_timeout(450)
+            if spec.data_file:
+                page.locator(f"button:has-text('{spec.data_file}')").first.click(timeout=3000)
+                page.wait_for_timeout(500)
+            if spec.data_dataset:
+                page.locator(f"button:has-text('{spec.data_dataset}')").first.click(timeout=3000)
+                page.wait_for_timeout(500)
+            if spec.complex_mode:
+                page.locator(f"button:text-is('{spec.complex_mode}')").first.click(timeout=3000)
+                page.wait_for_timeout(600)
+            page.locator(".wb-chart-shell").first.wait_for(state="visible", timeout=5000)
 
     _wait_for_render_settled(page)
     audit = dict(page.evaluate(VISIBLE_TEXT_AUDIT_JS))
@@ -1524,6 +1622,27 @@ def _capture_one(
 
     if spec.subview == "heatmap" and int(audit.get("heatmapCells", 0)) == 0:
         errors.append("2D Heatmap rendered 0 cells")
+    if spec.subview in ("heatmap", "data"):
+        card_selector = ".wb-chart-shell" if spec.subview == "data" else ".wb-heatmap-card"
+        clearance = page.evaluate(
+            """(sel) => {
+                const el = document.querySelector(sel);
+                const xlabel = document.querySelector('.wb-chart-xlabel');
+                return {
+                    vh: document.documentElement.clientHeight,
+                    cardBottom: el ? el.getBoundingClientRect().bottom : null,
+                    xlabelBottom: xlabel ? xlabel.getBoundingClientRect().bottom : null,
+                };
+            }""",
+            card_selector,
+        )
+        card_bottom = clearance.get("cardBottom")
+        vh = int(clearance.get("vh", 0))
+        if card_bottom is not None and float(card_bottom) > vh - 12:
+            errors.append(f"{card_selector} bottom {card_bottom:.1f}px leaves < 12px clearance in {vh}px viewport")
+        xlabel_bottom = clearance.get("xlabelBottom")
+        if spec.subview == "data" and (xlabel_bottom is None or float(xlabel_bottom) > vh - 16):
+            errors.append(f"Data chart .wb-chart-xlabel clipped or missing (bottom={xlabel_bottom}, vh={vh})")
 
     if int(audit.get("scrollWidth", 0)) > int(audit.get("viewportWidth", 0)) + 1:
         errors.append(
@@ -3439,8 +3558,8 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
       <div class="phead">
         <span class="pnum pnum-3">3</span>
         <div>
-          <div class="ptitle" data-no-clip>2D Convergence Matrix</div>
-          <div class="psub" data-no-clip>Spot unconverged regimes in amber and open HDF5.</div>
+          <div class="ptitle" data-no-clip>nD Sweeps, Data &amp; Views</div>
+          <div class="psub" data-no-clip>Slice sweeps, inspect arrays, or add custom views.</div>
         </div>
       </div>
       <div class="stage">
@@ -3450,7 +3569,7 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
               <span class="pill pill-neutral" data-no-clip><span class="math">&#x0127;</span> = 1</span>
               <span class="pill pill-amber" data-no-clip><span class="pill-dot" style="background:{t['amber']};"></span>2 unconverged</span>
             </div>
-            <span class="pill pill-blue mono" data-no-clip>H5Web · sweep.h5</span>
+            <span class="pill pill-blue mono" data-no-clip>H5 · NPZ · Custom</span>
           </div>
           <div class="p3-grid-box">
             <div class="hm-axis-top">
@@ -3643,8 +3762,8 @@ def _render_workflow_diagram_body() -> str:
 
       <div class="dg-wf-chip-grid">
         <div class="dg-wf-chip" data-no-clip>{icon_graph}<span>Knowledge Map</span></div>
-        <div class="dg-wf-chip" data-no-clip>{icon_grid}<span>Sweep Matrix</span></div>
-        <div class="dg-wf-chip" data-no-clip>{icon_layers}<span>H5Web</span></div>
+        <div class="dg-wf-chip" data-no-clip>{icon_grid}<span>nD Sweep Explorer</span></div>
+        <div class="dg-wf-chip" data-no-clip>{icon_layers}<span>Data &amp; Views</span></div>
         <div class="dg-wf-chip" data-no-clip>{icon_undo}<span>One-Click Undo</span></div>
       </div>
 

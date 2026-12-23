@@ -14,18 +14,24 @@ Visual Workbench companion to [Lemmata](../README.md). It adds an offline Knowle
 - **Side Inspector and jumps.** Full-DPI plots, offline KaTeX math, per-file `Reveal in Knowledge Map`, and double-click opens into native VS Code splits (`vscode.open`, `vscode-h5web`).
 - **Safe collaboration.** Compact inline quotes, one-click `Changes` undo history, and Knowledge PR triage.
 
-## Compute and sweep matrix
+## Compute and data workbench
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../docs/assets/compute-matrix-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="../docs/assets/compute-matrix-light.png">
-  <img alt="Lemmata Compute and Sweep Matrix in VS Code showing a 24-run 2D heatmap with unconverged cell highlights." src="../docs/assets/compute-matrix-light.png">
+  <img alt="Lemmata Compute and Data Workbench in VS Code showing a 24-run 2D heatmap with cool converged cells, amber unconverged highlights, axis pickers, and seven inspection tabs." src="../docs/assets/compute-matrix-light.png">
 </picture>
 
-- **General nD inspection views.** Browse grouped studies across **Overview & Plots** (with two-plot comparison and lightbox), **Explore** (interactive 1D, scatter, categorical, and log-scale SVG curves), **2D Heatmap** (X and Y axis pickers, explicit extra-dimension pinning, WCAG AA cells up to 24 by 24, and Canvas crosshair for denser grids), **Slicer / Stepper** (explicit slice pinning), and **Compare & Diff** (changed-only table plus controlled intersection comparison). Clicking any chart point, heatmap cell, or table row opens the **Run Inspector** drawer with full parameters, provenance, and tolerance scorecards.
-- **In-panel scientific data browser and H5Web.** Inspect `.h5`, `.hdf5`, `.npz`, `.npy`, `.csv`, `.tsv`, and `.json` files inside the **Data** tab with `complex128` magnitude, phase, real, and imaginary projections, while keeping one deduplicated `H5Web` jump per `.h5` file.
-- **Custom Views and explicit-run inspectors.** Render declarative YAML and JSON views from `.lemmata/views/` and `studies/views/`, create or delete views in place, view Marimo notebook launch commands, and run AST-discovered `inspectors/*.py` scripts on demand in a bounded subprocess.
-- **Live cluster pulse.** Active Slurm job status when configured, hidden when idle.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../docs/assets/compute-data-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="../docs/assets/compute-data-light.png">
+  <img alt="Lemmata in-panel Data browser in VS Code slicing a complex128 wavefunction array from wavefunctions.npz alongside anharmonic_sweep.h5." src="../docs/assets/compute-data-light.png">
+</picture>
+
+- **General nD sweep views.** Inspect grouped studies across **Overview & Plots**, interactive SVG **Explore** curves, nD **2D Heatmap** (with X and Y pickers, extra-axis pinning, WCAG AA cells up to 24 by 24, and Canvas crosshair above that), **Slicer / Stepper**, and **Compare & Diff**. Click any chart point, heatmap cell, or table row to open the **Run Inspector** drawer with parameters, provenance, and tolerance scorecards.
+- **In-panel scientific data browser and H5Web.** Slice `.h5`, `.hdf5`, `.npz`, `.npy`, `.csv`, `.tsv`, and `.json` files inside **Data** with native `complex128` projections (`|z|`, `Phase`, `Re`, `Im`), while keeping one deduplicated `H5Web` button per `.h5` file.
+- **Custom Views and explicit-run inspectors.** Render declarative YAML and JSON views from `.lemmata/views/` and `studies/views/`, create or delete views in place, copy Marimo launch commands, and run AST-discovered `inspectors/*.py` scripts on demand in a bounded subprocess.
+- **Live cluster pulse.** Active Slurm status appears when configured and hides when idle.
 
 ## Requirements
 
