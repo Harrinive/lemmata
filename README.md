@@ -1,6 +1,7 @@
 # Lemmata
 
 [![CI](https://github.com/Harrinive/lemmata/actions/workflows/ci.yml/badge.svg)](https://github.com/Harrinive/lemmata/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/lemmata.svg)](https://pypi.org/project/lemmata/)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
@@ -98,11 +99,10 @@ The agent installs `lemmata` and `lemmata-mcp`, wires MCP into your app via `lem
 ### Path A. Recommended setup ([Acpira](https://github.com/hotic/acpira) + VS Code)
 
 ```bash
-# 1. Install CLI and MCP server (uses PyPI once published, or GitHub directly)
-uv tool install git+https://github.com/Harrinive/lemmata.git
+# 1. Install CLI and MCP server from PyPI
+uv tool install lemmata
 
 # 2. Install VS Code extension, companion extensions, tools, and Acpira plugin
-#    (no git clone needed once a release tag with .vsix is published)
 lemmata setup --role laptop --profile full --client auto
 
 # 3. Install Acpira Desktop v2.2.4 if not already installed:
@@ -116,7 +116,7 @@ lemmata init ./my-physics-project && cd ./my-physics-project && uv sync
 ### Path B. Standalone CLI and MCP (Antigravity, Claude Code, Codex, Cursor, OpenCode)
 
 ```bash
-uv tool install git+https://github.com/Harrinive/lemmata.git
+uv tool install lemmata
 lemmata mcp-install --client auto          # or --client claude|antigravity|cursor|codex|opencode
 lemmata install-vscode-extension           # optional: installs the VS Code Visual Workbench
 lemmata init ./my-physics-project && cd ./my-physics-project && uv sync
