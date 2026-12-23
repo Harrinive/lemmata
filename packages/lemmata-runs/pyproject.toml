@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "lemmata-runs"
 version = "0.4.0"
-description = "Physics simulation provenance store, complex128 HDF5 slice inspection, and Run Cards MCP server"
+description = "Physics simulation provenance store, complex128 HDF5 slice inspection, and Run Cards"
 requires-python = ">=3.11"
 license = "MIT"
 authors = [

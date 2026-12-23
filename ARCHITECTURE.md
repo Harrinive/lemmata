@@ -1,6 +1,6 @@
 # Lemmata architecture
 
-Lemmata stores canonical physics state in plain, Git-tracked files (`conventions.yaml`, `knowledge/claims/*.md`, `knowledge/BACKTRACKS.md`, solver scripts, and notebooks), with a local hash-chained event log in `.research/events.jsonl`. It isolates UI shells, storage backends, and cluster transports behind typed protocols in `packages/lemmata-core/`.
+Lemmata stores canonical physics state in plain, Git-tracked files (`conventions.yaml`, `knowledge/claims/*.md`, `knowledge/BACKTRACKS.md`, solver scripts, and notebooks), with a local hash-chained event log in `.research/events.jsonl`. It plugs into existing tools (VS Code, stdio MCP clients, optional Acpira, Slurm, Zotero, and LaTeX) without forking an IDE or agent shell, and isolates storage, verification, HPC, and UI layers behind typed Python `Protocol` interfaces in `packages/lemmata-core/` so physicists can extend or swap individual components.
 
 For the historical 117-repository ecosystem study that motivated these choices, see [docs/study/README.md](docs/study/README.md). Ongoing architectural and ontology rulings (including deferred or rejected designs and their revisit triggers) are recorded in [docs/decisions/README.md](docs/decisions/README.md).
 

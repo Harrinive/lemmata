@@ -9,7 +9,7 @@ This runbook is written for coding agents (Antigravity, Claude Code, Cursor, Cod
    - Default (already using Antigravity, Claude Code, Cursor, Codex, or OpenCode): `core` + MCP auto-registration (`--client auto`) + optional VS Code extension if VS Code is installed.
    - Full workbench (user asked for Acpira + VS Code + full stack): `full` + Acpira installation.
 3. **Never hardcode personal paths or fabricate tokens.**
-4. **End with a concise summary** listing what was installed, the `lemmata doctor` result, and only the unavoidable human clicks (usually 1–2 clicks: reload session / confirm Acpira plugin card / trust VS Code workspace).
+4. **End with a concise summary** listing what was installed, the `lemmata doctor` result, and only the unavoidable human clicks (usually 1 to 2 clicks: reload session, confirm Acpira plugin card, or trust the VS Code workspace).
 
 ---
 
@@ -36,12 +36,18 @@ If `uv` is missing:
 
 ---
 
-## Step 2. Install the `lemmata` CLI and `lemmata-mcp`
+## Step 2. Install `lemmata` and `lemmata-mcp`
 
-Install as a global `uv` tool (no `git clone` required):
+Install the published PyPI package as a global `uv` tool (no `git clone` required):
 
 ```bash
-uv tool install --upgrade lemmata || uv tool install --upgrade git+https://github.com/Harrinive/lemmata.git
+uv tool install --upgrade lemmata
+```
+
+If PyPI is unreachable in the current environment, fall back to GitHub:
+
+```bash
+uv tool install --upgrade git+https://github.com/Harrinive/lemmata.git
 ```
 
 Verify the executables are on `PATH`:
@@ -134,7 +140,7 @@ lemmata doctor --json
 Report back to the user with:
 1. Installed components (`lemmata`, `lemmata-mcp`, configured MCP client config paths, VS Code extension / Acpira plugin if installed).
 2. Any warnings from `lemmata doctor` that matter (ignore optional Zotero or SSH warnings unless requested).
-3. The **human-only actions** that cannot be bypassed programmatically (typically 1–2 items):
+3. The **human-only actions** that cannot be bypassed programmatically (typically 1 to 2 items):
    - **Reload / start a new session** in Antigravity, Claude Code, Cursor, Codex, or OpenCode so `lemmata-mcp` loads.
    - **Confirm plugin activation** on the Acpira card (if Acpira was configured).
    - **Trust the workspace** when opening the physics project in VS Code (if VS Code was configured).

@@ -1,8 +1,8 @@
 # Lemmata Workbench (VS Code extension)
 
-Visual Workbench companion to [Lemmata](../README.md), built to pair with [Acpira](https://github.com/hotic/acpira) or standalone `lemmata-mcp` workflows with offline KaTeX math rendering.
+Visual Workbench companion to [Lemmata](../README.md). It adds an offline Knowledge Map and Compute and Sweep Matrix to your existing VS Code setup, working with [Acpira](https://github.com/hotic/acpira) or standalone `lemmata-mcp` workflows.
 
-## Knowledge Map
+## Knowledge map
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../docs/assets/knowledge-map-dark.png">
@@ -14,7 +14,7 @@ Visual Workbench companion to [Lemmata](../README.md), built to pair with [Acpir
 - **Side Inspector and jumps.** Full-DPI plots, offline KaTeX math, per-file `Reveal in Knowledge Map`, and double-click opens into native VS Code splits (`vscode.open`, `vscode-h5web`).
 - **Safe collaboration.** Compact inline quotes, one-click `Changes` undo history, and Knowledge PR triage.
 
-## Compute and Sweep Matrix
+## Compute and sweep matrix
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../docs/assets/compute-matrix-dark.png">
@@ -29,13 +29,27 @@ Visual Workbench companion to [Lemmata](../README.md), built to pair with [Acpir
 ## Requirements
 
 - VS Code `1.85.0` or later.
-- Python 3.11+ with `lemmata` (or `lemmata-cli`) installed in the project `.venv`, on `PATH` (`lemmata`), or configured via `lemmata.pythonPath`.
-- Node.js 18+ and `npm` to build from source.
+- Python 3.11+ with `lemmata` installed via `uv tool install lemmata`, in the project `.venv`, or configured via `lemmata.pythonPath`.
+- Node.js 18+ and `npm` only if you build the extension from source.
 - A **trusted VS Code workspace** (untrusted workspaces are blocked from spawning the local Python backend).
 
-## Build and install from source
+## Install
 
-Run the following commands from `vscode-extension/` inside a Lemmata checkout:
+Install the prebuilt `.vsix` from GitHub Releases without Node.js or a git clone:
+
+```bash
+lemmata install-vscode-extension
+```
+
+Or install a downloaded `.vsix` directly:
+
+```bash
+code --install-extension lemmata-0.4.0.vsix
+```
+
+## Build from source
+
+Run these commands from `vscode-extension/` inside a Lemmata checkout to customize the webview or extension host:
 
 ```bash
 npm ci

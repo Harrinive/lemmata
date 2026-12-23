@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "lemmata-hpc"
 version = "0.4.0"
-description = "Modular Slurm/SSH physics compute bridge with selective artifact pull-back and auth circuit breaker"
+description = "Slurm and SSH physics compute bridge with selective artifact pull-back and auth circuit breaker"
 requires-python = ">=3.11"
 license = "MIT"
 authors = [

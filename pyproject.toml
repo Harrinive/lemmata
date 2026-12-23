@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "lemmata"
 version = "0.4.0"
-description = "Modular theoretical and computational physics research workbench, knowledge graph, verification gate, and HPC bridge"
+description = "Physics research workbench for coding agents with a plain-text knowledge map, verification checks, sweep matrix, and optional Slurm workflows"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"

@@ -5,9 +5,9 @@
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-Lemmata is a research workbench for computational and theoretical physics repositories. It works best pairing [Acpira](https://github.com/hotic/acpira) with VS Code, and also runs standalone via `lemmata-mcp`, the CLI, and `lemmata view` in Claude Code, Codex, Cursor, or OpenCode.
+Lemmata is a research workbench for computational and theoretical physicists working with coding agents. It plugs into your existing VS Code setup and coding agent (Antigravity, Claude Code, Codex, Cursor, OpenCode, or [Acpira](https://github.com/hotic/acpira)) with no new IDE to switch to. Every piece is plain text in Git, optional integrations (Acpira, VS Code, Slurm, Zotero, LaTeX) are opt-in, and clean Python interfaces let you customize conventions, verification checks, and research loops for your own subfield.
 
-[How it works](#how-a-research-session-works) · [Visual Workbench](#visual-workbench) · [Unattended loops](#unattended-research-loops) · [Acpira vs standalone MCP](#acpira--vs-code-vs-standalone-mcp) · [Quick start](#quick-start) · [CLI & MCP](#cli-reference)
+[How it works](#how-a-research-session-works) · [Visual workbench](#visual-workbench) · [Unattended loops](#unattended-research-loops) · [Quick start](#quick-start) · [Customize and extend](#customize-and-extend) · [CLI & MCP](#cli-reference)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/knowledge-map-dark.png">
@@ -31,17 +31,17 @@ Lemmata is a research workbench for computational and theoretical physics reposi
 
 `lemmata init` defaults to domain-neutral `general-physics` and supports opt-in subfield presets such as `--domain superconducting-qubits`.
 
-## Visual Workbench
+## Visual workbench
 
 The VS Code extension ([vscode-extension/README.md](vscode-extension/README.md)) and `lemmata view` share one offline React interface with local KaTeX math rendering.
 
-### Knowledge Map
+### Knowledge map
 
 - **Zoomable causal map.** Collapsible topic sections with Macro, Meso, and Micro zoom and hover focus-cone highlighting.
 - **Math and plot inspector.** Single-click Side Inspector with KaTeX equations, full-DPI figures, and source line links.
 - **Safe editing.** Compact inline chat quotes, per-file `Reveal in Knowledge Map`, one-click `Changes` undo, and Knowledge PR review.
 
-### Compute and Sweep Matrix
+### Compute and sweep matrix
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/compute-matrix-dark.png">
@@ -88,15 +88,15 @@ Before any result is marked verified, a fresh read-only check inspects only the 
 
 Requires **Python 3.11+**, [`uv`](https://docs.astral.sh/uv/) or `pip`, and **Git**.
 
-### Fastest way: Ask your coding agent to install Lemmata
+### Ask your coding agent to install Lemmata
 
-Paste this prompt into **Antigravity**, **Claude Code**, **Cursor**, **Codex**, or **OpenCode**:
+Paste this prompt into Antigravity, Claude Code, Cursor, Codex, or OpenCode:
 
 > Read `https://raw.githubusercontent.com/Harrinive/lemmata/main/docs/install-agent.md` and install Lemmata for my machine and current agent app.
 
-The agent installs `lemmata` and `lemmata-mcp`, wires MCP into your app via `lemmata mcp-install --client auto`, installs the VS Code extension when available, runs `lemmata doctor --json`, and leaves you with only 1–2 unavoidable clicks (reloading your session and confirming any app trust/plugin prompt). See [docs/install-agent.md](docs/install-agent.md) for the exact runbook.
+The agent installs `lemmata` and `lemmata-mcp` from PyPI, wires MCP into your app with `lemmata mcp-install --client auto`, installs the prebuilt VS Code extension when VS Code is present, verifies the setup with `lemmata doctor --json`, and lists the 1 to 2 remaining clicks (reloading your session and confirming any workspace trust or plugin prompt). See [docs/install-agent.md](docs/install-agent.md) for the runbook.
 
-### Path A. Recommended setup ([Acpira](https://github.com/hotic/acpira) + VS Code)
+### Path A. Full setup ([Acpira](https://github.com/hotic/acpira) + VS Code)
 
 ```bash
 # 1. Install CLI and MCP server from PyPI
@@ -113,12 +113,12 @@ lemmata setup --role laptop --profile full --client auto
 lemmata init ./my-physics-project && cd ./my-physics-project && uv sync
 ```
 
-### Path B. Standalone CLI and MCP (Antigravity, Claude Code, Codex, Cursor, OpenCode)
+### Path B. Use with your existing coding agent (Antigravity, Claude Code, Codex, Cursor, OpenCode)
 
 ```bash
 uv tool install lemmata
 lemmata mcp-install --client auto          # or --client claude|antigravity|cursor|codex|opencode
-lemmata install-vscode-extension           # optional: installs the VS Code Visual Workbench
+lemmata install-vscode-extension           # optional: installs the prebuilt VS Code extension
 lemmata init ./my-physics-project && cd ./my-physics-project && uv sync
 lemmata view .                             # browser Visual Workbench fallback (no VS Code required)
 ```
@@ -139,6 +139,15 @@ Or configure `lemmata-mcp` manually in any stdio MCP client:
 ```
 
 When ready to draft a paper, add opt-in Calkit and LaTeX files (`calkit.yaml`, `paper/main.tex`, `paper/figs/`) with `lemmata publish init .`.
+
+## Customize and extend
+
+Lemmata is built to be adapted to your own subfield and research tooling without forking an IDE.
+
+- **Per-project rules in plain text.** Edit `conventions.yaml` (units, signs, custom convention assertions), `knowledge/BACKTRACKS.md` (ruled-out regimes), `AGENTS.md` (agent instructions), and `hooks/` (pre-edit and post-run checks) directly inside your physics repository.
+- **Subfield presets and custom verifiers.** `lemmata init` defaults to `general-physics` and ships `--domain superconducting-qubits` as a reference preset. Add new presets in `packages/lemmata-core/src/lemmata_core/conventions.py` and domain-specific checks in `packages/lemmata-verify/`.
+- **Swappable backends.** Core boundaries (`KnowledgeGraphAdapter`, `SimulationStoreAdapter`, `HpcRunnerAdapter`, `VerificationGateAdapter`, `CleanupOracleAdapter`, `LiteratureAdapter`) are defined as typed Python `Protocol` classes in `packages/lemmata-core/src/lemmata_core/protocols.py`. See [ARCHITECTURE.md](ARCHITECTURE.md) for how the eight workspace packages separate storage, verification, HPC, and UI layers.
+- **Test your changes offline.** Run `uv run pytest` and `uv run pytest evals/test_offline_harness.py` with no API keys, network access, or cluster credentials to verify custom hooks, verifiers, and UI changes. See [CONTRIBUTING.md](CONTRIBUTING.md) and [evals/README.md](evals/README.md).
 
 <details>
 <summary><strong>Example plain-text files tracked in Git</strong></summary>

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "lemmata-cli"
 version = "0.4.0"
-description = "Unified CLI, Research Canvas viewer, and MCP workbench server for lemmata"
+description = "Unified CLI, Visual Workbench viewer, and MCP server for lemmata"
 requires-python = ">=3.11"
 license = "MIT"
 authors = [

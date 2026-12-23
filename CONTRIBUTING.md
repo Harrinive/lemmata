@@ -49,6 +49,12 @@ uv run --with matplotlib python scripts/capture_doc_screenshots.py
 - **Cover behavior with tests.** Add unit or integration tests in `tests/` for bug fixes and new behavior.
 - **Keep documentation in sync.** Update [README.md](README.md), [vscode-extension/README.md](vscode-extension/README.md), [ARCHITECTURE.md](ARCHITECTURE.md), and [CHANGELOG.md](CHANGELOG.md) when changing CLI commands, MCP tools, extension commands, or install behavior.
 
+## Extending Lemmata for your subfield
+
+- **Add a `--domain` preset.** Define the preset `ConventionLock` in `packages/lemmata-core/src/lemmata_core/conventions.py`, wire the preset name in `packages/lemmata-cli/src/lemmata_cli/scaffolder.py`, and add a unit test in `tests/test_external_release.py` confirming `general-physics` remains unaffected.
+- **Add custom numerical or convention checks.** Implement checks in `packages/lemmata-verify/` and gate subfield-specific rules on `conventions.yaml` keys so unrelated physics projects get zero false positives.
+- **Swap a storage, HPC, or literature backend.** Implement the matching `Protocol` in `packages/lemmata-core/src/lemmata_core/protocols.py` and verify offline invariants with `uv run pytest evals/test_offline_harness.py`.
+
 ## Publishing releases (GitHub Releases, PyPI, and VS Code)
 
 Pushing a version tag matching `pyproject.toml`, `stack.yaml`, `plugins/lemmata/plugin.json`, and `vscode-extension/package.json` triggers [.github/workflows/release.yml](.github/workflows/release.yml):
