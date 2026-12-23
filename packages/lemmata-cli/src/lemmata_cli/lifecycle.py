@@ -7,24 +7,36 @@ alerts and swap playbooks.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
 import shutil
 import subprocess
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
+import httpx
 import yaml
 from lemmata_upstream.registry import load_registry, resolve_registry_path, resolve_status_path
 from pydantic import BaseModel, Field
 
+from lemmata_cli.client_config import (
+    ClientSelector,
+    ConfigScope,
+    parse_client_selector,
+    register_mcp_clients,
+)
 from lemmata_cli.doctor import DoctorCheck, run_doctor
 from lemmata_cli.paths import find_lemmata_root, find_venv_bin
 from lemmata_cli.plugins_installer import install_acpira_plugins
 
 CommandRunner = Callable[[list[str], Path | None], subprocess.CompletedProcess[str]]
+SetupProfile = Literal["core", "vscode", "acpira", "full"]
+LEMMATA_GITHUB_REPO = "Harrinive/lemmata"
+LEMMATA_VSCODE_EXTENSION_ID = "lemmata.lemmata"
 
 
 class ShellSpec(BaseModel):
@@ -120,10 +132,21 @@ class PlannedAction(BaseModel):
 class LifecyclePlan(BaseModel):
     mode: Literal["setup", "update"]
     role: Literal["laptop", "server"]
+    profile: SetupProfile = "full"
     os_name: str
+    install_source: Literal["repo", "wheel"] = "repo"
     applied: bool = False
     actions: list[PlannedAction] = Field(default_factory=list)
     upstream_alerts: list[UpstreamAlert] = Field(default_factory=list)
+    human_next_steps: list[str] = Field(default_factory=list)
+
+
+class VsixInstallResult(BaseModel):
+    ok: bool
+    source: str
+    target: str = ""
+    detail: str = ""
+    code_cli: str = ""
 
 
 def load_stack_manifest(path: Path | None = None) -> StackManifest:
@@ -165,6 +188,23 @@ def resolve_machine_role(
     raise ValueError(f"Invalid role '{role}'. Expected 'auto', 'laptop', or 'server'.")
 
 
+def is_bundled_wheel_install(lemmata_root: Path) -> bool:
+    """Return True when running from an installed wheel's `_bundled` directory (not a repo checkout)."""
+    if lemmata_root.name == "_bundled":
+        return True
+    return not (lemmata_root / "pyproject.toml").is_file() and not (lemmata_root / ".venv").is_dir()
+
+
+def resolve_setup_profile(profile: str) -> SetupProfile:
+    """Validate and normalize a `--profile` CLI option (`core`, `vscode`, `acpira`, or `full`)."""
+    norm = profile.strip().lower()
+    if norm in {"core", "vscode", "acpira", "full"}:
+        return norm  # type: ignore[return-value]
+    raise ValueError(
+        f"Invalid profile '{profile}'. Expected 'core', 'vscode', 'acpira', or 'full'."
+    )
+
+
 def _detect_vscode_cli(
     which_fn: Callable[[str], str | None] = shutil.which,
     *,
@@ -173,11 +213,190 @@ def _detect_vscode_cli(
     on_path = which_fn("code")
     if on_path:
         return on_path
-    if (os_name or platform.system()).lower() == "darwin":
+    resolved_os = (os_name or platform.system()).lower()
+    if resolved_os == "darwin":
         mac_code = Path("/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code")
         if mac_code.is_file():
             return str(mac_code)
+    if resolved_os == "windows":
+        local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_app_data:
+            win_code = Path(local_app_data) / "Programs" / "Microsoft VS Code" / "bin" / "code.cmd"
+            if win_code.is_file():
+                return str(win_code)
     return None
+
+
+def _parse_sha256sums_for_file(text: str, filename: str) -> str | None:
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        digest, name = parts[0].lower(), parts[-1].lstrip("*")
+        if Path(name).name == filename and len(digest) == 64:
+            return digest
+    return None
+
+
+def install_lemmata_vscode_extension(
+    *,
+    version: str | None = None,
+    vsix_path: Path | None = None,
+    force: bool = False,
+    lemmata_root: Path | None = None,
+    os_name: str | None = None,
+    which_fn: Callable[[str], str | None] = shutil.which,
+    runner: CommandRunner | None = None,
+    http_client: httpx.Client | None = None,
+    release_repo: str = LEMMATA_GITHUB_REPO,
+) -> VsixInstallResult:
+    """Install the Lemmata VS Code extension from a local `.vsix`, GitHub Release, or Marketplace.
+
+    Resolution order:
+    1. Explicit `vsix_path`
+    2. Local repo build `<lemmata_root>/vscode-extension/lemmata-<version>.vsix`
+    3. Prebuilt GitHub Release asset `lemmata-<version>.vsix` (verified against `SHA256SUMS` when present)
+    4. Local `npm` build when running inside a source checkout with `npm` on PATH
+    5. Marketplace ID fallback (`lemmata.lemmata`)
+    """
+    root = (lemmata_root or find_lemmata_root()).resolve()
+    manifest = load_stack_manifest(root / "stack.yaml")
+    target_version = (version or manifest.lemmata_version).lstrip("v")
+    vsix_filename = f"lemmata-{target_version}.vsix"
+
+    code_cli = _detect_vscode_cli(which_fn, os_name=os_name)
+    if not code_cli:
+        return VsixInstallResult(
+            ok=False,
+            source="missing-vscode",
+            detail="VS Code `code` CLI not found on PATH. Install VS Code and enable the `code` shell command.",
+        )
+
+    exec_cmd = runner or _default_runner
+
+    def _run_code_install(target: str, source_label: str) -> VsixInstallResult:
+        cmd = [code_cli, "--install-extension", target]
+        if force:
+            cmd.append("--force")
+        try:
+            proc = exec_cmd(cmd, None)
+        except OSError as exc:
+            return VsixInstallResult(
+                ok=False,
+                source=source_label,
+                target=target,
+                code_cli=code_cli,
+                detail=str(exc),
+            )
+        output = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+        return VsixInstallResult(
+            ok=proc.returncode == 0,
+            source=source_label,
+            target=target,
+            code_cli=code_cli,
+            detail=output[:280] if output else f"Installed from {source_label}",
+        )
+
+    # 1. Explicit local .vsix
+    if vsix_path is not None:
+        resolved_vsix = vsix_path.expanduser().resolve()
+        if not resolved_vsix.is_file():
+            return VsixInstallResult(
+                ok=False,
+                source="explicit-vsix",
+                target=str(resolved_vsix),
+                code_cli=code_cli,
+                detail=f"VSIX file not found: {resolved_vsix}",
+            )
+        return _run_code_install(str(resolved_vsix), "explicit-vsix")
+
+    # 2. Local prebuilt .vsix inside repo checkout
+    local_vsix = root / "vscode-extension" / vsix_filename
+    if local_vsix.is_file():
+        return _run_code_install(str(local_vsix), "local-vsix")
+
+    # 3. GitHub Release prebuilt .vsix (with optional SHA256SUMS verification)
+    release_base = f"https://github.com/{release_repo}/releases/download/v{target_version}"
+    vsix_url = f"{release_base}/{vsix_filename}"
+    sums_url = f"{release_base}/SHA256SUMS"
+    release_error = ""
+
+    own_client = http_client is None
+    client = http_client or httpx.Client(follow_redirects=True, timeout=30.0)
+    try:
+        resp = client.get(vsix_url)
+        if resp.status_code == 200 and resp.content:
+            expected_sha: str | None = None
+            try:
+                sums_resp = client.get(sums_url)
+                if sums_resp.status_code == 200:
+                    expected_sha = _parse_sha256sums_for_file(sums_resp.text, vsix_filename)
+            except httpx.HTTPError:
+                expected_sha = None
+
+            actual_sha = hashlib.sha256(resp.content).hexdigest()
+            if expected_sha is not None and actual_sha != expected_sha:
+                return VsixInstallResult(
+                    ok=False,
+                    source="github-release",
+                    target=vsix_url,
+                    code_cli=code_cli,
+                    detail=(
+                        f"SHA256 mismatch for {vsix_filename}: "
+                        f"expected {expected_sha[:12]}..., got {actual_sha[:12]}..."
+                    ),
+                )
+
+            with tempfile.TemporaryDirectory(prefix="lemmata_vsix_") as tmp_dir:
+                tmp_vsix = Path(tmp_dir) / vsix_filename
+                tmp_vsix.write_bytes(resp.content)
+                return _run_code_install(str(tmp_vsix), "github-release")
+        release_error = f"HTTP {resp.status_code} at {vsix_url}"
+    except httpx.HTTPError as exc:
+        release_error = str(exc)
+    finally:
+        if own_client:
+            client.close()
+
+    # 4. Local repo checkout npm build fallback
+    ext_dir = root / "vscode-extension"
+    if (ext_dir / "package.json").is_file() and which_fn("npm"):
+        build_cmds = (
+            ["npm", "ci"],
+            ["npm", "run", "build"],
+            ["npm", "run", "package"],
+        )
+        built_ok = True
+        build_err = ""
+        for cmd in build_cmds:
+            proc = exec_cmd(cmd, ext_dir)
+            if proc.returncode != 0:
+                built_ok = False
+                build_err = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()[:240]
+                break
+        if built_ok and local_vsix.is_file():
+            return _run_code_install(str(local_vsix), "local-build")
+        if build_err:
+            release_error = f"{release_error}; local build failed: {build_err}"
+
+    # 5. Marketplace / Open VSX fallback
+    market_res = _run_code_install(LEMMATA_VSCODE_EXTENSION_ID, "marketplace")
+    if market_res.ok:
+        return market_res
+
+    return VsixInstallResult(
+        ok=False,
+        source="unavailable",
+        target=vsix_filename,
+        code_cli=code_cli,
+        detail=(
+            f"Could not install {vsix_filename} (release: {release_error}; "
+            f"marketplace: {market_res.detail}). Build locally in vscode-extension/ or pass --vsix."
+        ),
+    )
 
 
 def _npm_install_global_cmd(
@@ -386,23 +605,32 @@ def run_lifecycle(
     *,
     mode: Literal["setup", "update"],
     role: Literal["auto", "laptop", "server"] = "laptop",
+    profile: SetupProfile = "full",
+    client: ClientSelector | None = None,
+    client_scope: ConfigScope = "user",
+    project_dir: Path | None = None,
     apply: bool = False,
     include_optional: bool = False,
     os_name: str | None = None,
     lemmata_root: Path | None = None,
     acpira_home: Path | None = None,
+    home_dir: Path | None = None,
     local_bin: Path | None = None,
     which_fn: Callable[[str], str | None] = shutil.which,
     runner: CommandRunner | None = None,
     upstream_status_path: Path | None = None,
     upstream_registry_path: Path | None = None,
 ) -> LifecyclePlan:
-    """Plan (and optionally apply) portable `lemmata setup` or `lemmata update` across macOS & Ubuntu Linux."""
+    """Plan (and optionally apply) portable `lemmata setup` or `lemmata update` across repo and wheel installs."""
     root = (lemmata_root or find_lemmata_root()).resolve()
     manifest = load_stack_manifest(root / "stack.yaml")
     resolved_os = (os_name or platform.system()).lower()
     resolved_role = resolve_machine_role(role, os_name=resolved_os)
-    resolved_acpira = (acpira_home or (Path.home() / ".acpira")).expanduser()
+    resolved_profile = resolve_setup_profile(profile)
+    resolved_client = parse_client_selector(client) if client is not None else None
+    resolved_home = (home_dir or Path.home()).expanduser()
+    resolved_acpira = (acpira_home or (resolved_home / ".acpira")).expanduser()
+    bundled_wheel = is_bundled_wheel_install(root)
     exec_cmd = runner or _default_runner
 
     _, _, up_alerts, _ = _load_upstream_alerts_and_issues(
@@ -412,71 +640,109 @@ def run_lifecycle(
     )
 
     actions: list[PlannedAction] = []
+    human_next_steps: list[str] = []
 
-    # 1. Sync workspace packages + macOS iCloud sitecustomize + ~/.local/bin symlinks
-    actions.append(
-        PlannedAction(
-            step="Sync workspace Python packages",
-            category="workspace",
-            command=["uv", "sync", "--group", "dev"],
-            detail=f"In {root}",
-        )
-    )
+    def _add_next_step(msg: str) -> None:
+        if msg and msg not in human_next_steps:
+            human_next_steps.append(msg)
 
-    # 2. Managed uv tools filtered by role & optionality
-    for tool in manifest.uv_tools:
-        if resolved_role not in tool.roles:
-            continue
-        if tool.optional and not include_optional and not which_fn(tool.name):
-            continue
+    # 1. Workspace sync (source checkout only) or tool upgrade (wheel install on `update`)
+    if not bundled_wheel:
         actions.append(
             PlannedAction(
-                step=f"{'Upgrade' if mode == 'update' else 'Install'} {tool.name}",
-                category="uv_tool",
-                command=["uv", "tool", "install", "--upgrade", tool.spec],
-                detail=tool.purpose,
-                optional=tool.optional,
+                step="Sync workspace Python packages",
+                category="workspace",
+                command=["uv", "sync", "--group", "dev"],
+                detail=f"In {root}",
+            )
+        )
+    elif mode == "update" and which_fn("uv"):
+        actions.append(
+            PlannedAction(
+                step="Upgrade installed lemmata CLI tool",
+                category="workspace",
+                command=["uv", "tool", "upgrade", "lemmata"],
+                detail="Wheel installation detected; skipping repo-local `uv sync`",
             )
         )
 
-    # 3. Official ACP adapters via npm
-    npm_pkgs = [a.package for a in manifest.acp_adapters if resolved_role in a.roles]
-    if npm_pkgs:
-        npm_cmd = _npm_install_global_cmd(npm_pkgs, which_fn)
-        if which_fn("npm"):
+    include_uv_tools = resolved_profile in {"acpira", "full"}
+    include_acp_adapters = resolved_profile in {"acpira", "full"}
+    include_vscode = resolved_role == "laptop" and resolved_profile in {"vscode", "full"}
+    include_acpira_plugin = resolved_profile in {"acpira", "full"}
+
+    # 2. Managed uv tools filtered by role & optionality
+    if include_uv_tools:
+        for tool in manifest.uv_tools:
+            if resolved_role not in tool.roles:
+                continue
+            if tool.optional and not include_optional and not which_fn(tool.name):
+                continue
             actions.append(
                 PlannedAction(
-                    step=f"{'Update' if mode == 'update' else 'Install'} ACP adapters",
-                    category="acp_adapters",
-                    command=npm_cmd,
-                    detail=", ".join(npm_pkgs),
-                )
-            )
-        elif not apply:
-            actions.append(
-                PlannedAction(
-                    step=f"{'Update' if mode == 'update' else 'Install'} ACP adapters (requires npm)",
-                    category="acp_adapters",
-                    command=npm_cmd,
-                    detail=f"{', '.join(npm_pkgs)} (npm not currently on PATH)",
-                )
-            )
-        else:
-            actions.append(
-                PlannedAction(
-                    step=f"{'Update' if mode == 'update' else 'Install'} ACP adapters",
-                    category="acp_adapters",
-                    command=npm_cmd,
-                    detail=", ".join(npm_pkgs),
-                    executed=True,
-                    ok=False,
-                    output="npm not found on PATH; install Node.js/npm to install ACP adapters",
+                    step=f"{'Upgrade' if mode == 'update' else 'Install'} {tool.name}",
+                    category="uv_tool",
+                    command=["uv", "tool", "install", "--upgrade", tool.spec],
+                    detail=tool.purpose,
+                    optional=tool.optional,
                 )
             )
 
-    # 4. VS Code extensions (laptop role only — skipped on headless Ubuntu servers)
-    if resolved_role == "laptop":
+    # 3. Official ACP adapters via npm
+    if include_acp_adapters:
+        npm_pkgs = [a.package for a in manifest.acp_adapters if resolved_role in a.roles]
+        if npm_pkgs:
+            npm_cmd = _npm_install_global_cmd(npm_pkgs, which_fn)
+            if which_fn("npm"):
+                actions.append(
+                    PlannedAction(
+                        step=f"{'Update' if mode == 'update' else 'Install'} ACP adapters",
+                        category="acp_adapters",
+                        command=npm_cmd,
+                        detail=", ".join(npm_pkgs),
+                    )
+                )
+            elif not apply:
+                actions.append(
+                    PlannedAction(
+                        step=f"{'Update' if mode == 'update' else 'Install'} ACP adapters (requires npm)",
+                        category="acp_adapters",
+                        command=npm_cmd,
+                        detail=f"{', '.join(npm_pkgs)} (npm not currently on PATH)",
+                    )
+                )
+            else:
+                actions.append(
+                    PlannedAction(
+                        step=f"{'Update' if mode == 'update' else 'Install'} ACP adapters",
+                        category="acp_adapters",
+                        command=npm_cmd,
+                        detail=", ".join(npm_pkgs),
+                        executed=True,
+                        ok=False,
+                        output="npm not found on PATH; install Node.js/npm to install ACP adapters",
+                    )
+                )
+
+    # 4. VS Code extensions (laptop role only — skipped on headless Linux servers)
+    if include_vscode:
         code_cli = _detect_vscode_cli(which_fn, os_name=resolved_os) or "code"
+        vsix_cmd = [
+            "lemmata",
+            "install-vscode-extension",
+            "--version",
+            manifest.lemmata_version,
+        ]
+        if mode == "update":
+            vsix_cmd.append("--force")
+        actions.append(
+            PlannedAction(
+                step=f"Install Lemmata VS Code extension (v{manifest.lemmata_version})",
+                category="vscode",
+                command=vsix_cmd,
+                detail="Knowledge Map and Compute Matrix workbench inside VS Code",
+            )
+        )
         for ext in manifest.vscode_extensions:
             cmd = [code_cli, "--install-extension", ext.id]
             if mode == "update":
@@ -489,35 +755,55 @@ def run_lifecycle(
                     detail=ext.purpose,
                 )
             )
+        _add_next_step("Open your physics project in VS Code and click 'Yes, I trust the authors' when prompted.")
 
     # 5. Unified Acpira plugin install (--prune removes obsolete v1 5-plugin folders)
-    actions.append(
-        PlannedAction(
-            step="Install unified lemmata plugin (prune legacy v1 plugins)",
-            category="plugin",
-            command=["lemmata", "install-plugins", "--prune"],
-            detail=f"Target: {resolved_acpira / 'plugins'}",
-        )
-    )
-
-    if which_fn("acpira"):
-        for pid in manifest.acpira_plugins.active:
-            actions.append(
-                PlannedAction(
-                    step=f"Propose updated {pid} plugin in Acpira",
-                    category="plugin",
-                    command=["acpira", "plugin", "propose", pid],
-                    detail="Freezes and statically verifies the plugin snapshot for confirmation",
-                )
+    if include_acpira_plugin:
+        actions.append(
+            PlannedAction(
+                step="Install unified lemmata plugin (prune legacy v1 plugins)",
+                category="plugin",
+                command=["lemmata", "install-plugins", "--prune"],
+                detail=f"Target: {resolved_acpira / 'plugins'}",
             )
+        )
+
+        if which_fn("acpira"):
+            for pid in manifest.acpira_plugins.active:
+                actions.append(
+                    PlannedAction(
+                        step=f"Propose updated {pid} plugin in Acpira",
+                        category="plugin",
+                        command=["acpira", "plugin", "propose", pid],
+                        detail="Freezes and statically verifies the plugin snapshot for confirmation",
+                    )
+                )
+        _add_next_step("Confirm activation of the Lemmata plugin on the Acpira confirmation card.")
+
+    # 6. Optional MCP client auto-registration
+    if resolved_client is not None:
+        mcp_cmd_preview = ["lemmata", "mcp-install", "--client", resolved_client, "--scope", client_scope]
+        if project_dir is not None:
+            mcp_cmd_preview.extend(["--project", str(project_dir)])
+        actions.append(
+            PlannedAction(
+                step=f"Register lemmata-mcp for client '{resolved_client}'",
+                category="mcp_client",
+                command=mcp_cmd_preview,
+                detail=f"Scope: {client_scope}",
+            )
+        )
 
     plan = LifecyclePlan(
         mode=mode,
         role=resolved_role,
+        profile=resolved_profile,
         os_name=resolved_os,
+        install_source="wheel" if bundled_wheel else "repo",
         applied=apply,
         actions=actions,
         upstream_alerts=up_alerts,
+        human_next_steps=human_next_steps,
     )
 
     if not apply:
@@ -545,13 +831,51 @@ def run_lifecycle(
                 act.output = str(exc)
             continue
 
-        cwd = root if act.category == "workspace" else None
+        if (
+            act.category == "vscode"
+            and act.command[:2] == ["lemmata", "install-vscode-extension"]
+            and runner is None
+        ):
+            res = install_lemmata_vscode_extension(
+                version=manifest.lemmata_version,
+                force=mode == "update",
+                lemmata_root=root,
+                os_name=resolved_os,
+                which_fn=which_fn,
+            )
+            act.executed = True
+            act.ok = res.ok
+            act.output = res.detail
+            continue
+
+        if act.category == "mcp_client" and act.command[:2] == ["lemmata", "mcp-install"]:
+            assert resolved_client is not None
+            results = register_mcp_clients(
+                resolved_client,
+                scope=client_scope,
+                project_dir=project_dir,
+                home_dir=resolved_home,
+                acpira_home=resolved_acpira,
+                lemmata_root=root,
+                venv_bin=find_venv_bin(root),
+                which_fn=which_fn,
+                dry_run=False,
+            )
+            act.executed = True
+            act.ok = all(r.status != "error" for r in results)
+            act.output = "; ".join(f"{r.client}: {r.status} ({r.detail})" for r in results)[:280]
+            for r in results:
+                if r.human_next_step and r.human_next_step not in plan.human_next_steps:
+                    plan.human_next_steps.append(r.human_next_step)
+            continue
+
+        cwd = root if act.category == "workspace" and not bundled_wheel else None
         try:
             proc = exec_cmd(act.command, cwd)
             act.executed = True
             act.ok = proc.returncode == 0
             act.output = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()[:280]
-            if act.category == "workspace" and act.ok:
+            if act.category == "workspace" and act.ok and not bundled_wheel:
                 ensure_venv_sitecustomize(root)
                 link_workspace_executables(
                     manifest,

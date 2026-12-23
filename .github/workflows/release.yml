@@ -1,0 +1,178 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to verify/build (e.g., v0.4.0)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    name: Build & verify wheel, sdist, and VSIX
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: vscode-extension/package-lock.json
+
+      - name: Sync workspace and verify versions
+        id: meta
+        run: |
+          uv sync --group dev
+          VERSION="$(uv run python -c 'import tomllib, pathlib; print(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"])')"
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+            if [ -z "$TAG" ]; then
+              TAG="v${VERSION}"
+            fi
+          fi
+          if [ "$TAG" != "v${VERSION}" ]; then
+            echo "ERROR: Tag '${TAG}' does not match pyproject.toml version 'v${VERSION}'" >&2
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Run release readiness and isolated wheel checks
+        run: uv run python scripts/check_release_readiness.py --verify-wheels
+
+      - name: Build unified Python wheel and sdist
+        run: uv build --out-dir dist/python
+
+      - name: Build and package VS Code VSIX
+        working-directory: vscode-extension
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          npm run package
+          mkdir -p ../dist/vscode
+          cp "lemmata-${{ steps.meta.outputs.version }}.vsix" ../dist/vscode/
+
+      - name: Assemble release assets and SHA256SUMS
+        run: |
+          mkdir -p dist/release
+          cp dist/python/* dist/vscode/*.vsix dist/release/
+          (cd dist/release && sha256sum * > SHA256SUMS)
+          cat dist/release/SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-dist
+          path: dist/release/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-dist
+          path: dist/python/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vscode-dist
+          path: dist/vscode/
+
+  github-release:
+    name: Publish GitHub Release
+    needs: build-and-verify
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: dist/release
+
+      - name: Create GitHub Release with wheel, sdist, VSIX, and SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ needs.build-and-verify.outputs.tag }}" \
+            dist/release/* \
+            --repo "${{ github.repository }}" \
+            --title "Lemmata ${{ needs.build-and-verify.outputs.tag }}" \
+            --generate-notes
+
+  publish-pypi:
+    name: Publish to PyPI (OIDC Trusted Publisher)
+    needs: [build-and-verify, github-release]
+    if: >-
+      github.event_name == 'push' &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      vars.ENABLE_PYPI_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/lemmata
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-dist
+          path: dist/python
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/python
+
+  publish-vscode:
+    name: Publish VS Code Extension (Marketplace & Open VSX)
+    needs: [build-and-verify, github-release]
+    if: >-
+      github.event_name == 'push' &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      vars.ENABLE_VSCODE_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: vscode-marketplace
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: vscode-dist
+          path: dist/vscode
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Publish to VS Code Marketplace
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          if [ -n "${VSCE_PAT:-}" ]; then
+            npx --yes @vscode/vsce publish --packagePath "dist/vscode/lemmata-${{ needs.build-and-verify.outputs.version }}.vsix"
+          else
+            echo "VSCE_PAT secret not configured; skipping VS Code Marketplace publish."
+          fi
+
+      - name: Publish to Open VSX
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [ -n "${OVSX_PAT:-}" ]; then
+            npx --yes ovsx publish "dist/vscode/lemmata-${{ needs.build-and-verify.outputs.version }}.vsix"
+          else
+            echo "OVSX_PAT secret not configured; skipping Open VSX publish."
+          fi

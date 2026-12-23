@@ -35,6 +35,7 @@ USER_FACING_JARGON_EXACT: frozenset[str] = frozenset(
         "CHANGELOG.md",
         "CONTRIBUTING.md",
         "SECURITY.md",
+        "docs/install-agent.md",
         "vscode-extension/README.md",
         "vscode-extension/package.json",
         "evals/README.md",
@@ -350,6 +351,30 @@ def check_wheel_installs() -> list[str]:
                     errors.append(f"Clean-HOME `lemmata doctor` emitted unconfigured SSH warning: {chk}")
                 if chk.get("name") == "Zotero SQLite" and chk.get("status") == "missing":
                     errors.append(f"Clean-HOME `lemmata doctor` marked optional Zotero as missing: {chk}")
+
+        r_setup = _run(
+            [str(lemmata_bin), "setup", "--profile", "core", "--client", "antigravity", "--dry-run", "--json"],
+            cwd=tmp_path,
+            env=env,
+        )
+        if r_setup.returncode != 0:
+            errors.append(f"Wheel `lemmata setup --profile core --dry-run --json` failed:\n{r_setup.stderr}\n{r_setup.stdout}")
+        else:
+            setup_data = json.loads(r_setup.stdout)
+            if setup_data.get("install_source") != "wheel":
+                errors.append(
+                    f"Wheel `lemmata setup` reported install_source={setup_data.get('install_source')!r}, expected 'wheel'"
+                )
+            if any(a.get("command", [])[:2] == ["uv", "sync"] for a in setup_data.get("actions", [])):
+                errors.append("Wheel `lemmata setup` unexpectedly planned repo-local `uv sync`")
+
+        r_mcp_inst = _run(
+            [str(lemmata_bin), "mcp-install", "--client", "antigravity", "--dry-run", "--json"],
+            cwd=tmp_path,
+            env=env,
+        )
+        if r_mcp_inst.returncode != 0:
+            errors.append(f"Wheel `lemmata mcp-install --dry-run --json` failed:\n{r_mcp_inst.stderr}\n{r_mcp_inst.stdout}")
 
         root_venv_dir = tmp_path / "root_venv"
         rv = _run(["uv", "venv", str(root_venv_dir)], cwd=tmp_path)

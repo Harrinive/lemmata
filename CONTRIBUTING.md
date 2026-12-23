@@ -48,3 +48,17 @@ uv run --with matplotlib python scripts/capture_doc_screenshots.py
 - **Never commit private infrastructure details.** Do not commit personal filesystem paths, private SSH host aliases, cluster allocation IDs, or credentials.
 - **Cover behavior with tests.** Add unit or integration tests in `tests/` for bug fixes and new behavior.
 - **Keep documentation in sync.** Update [README.md](README.md), [vscode-extension/README.md](vscode-extension/README.md), [ARCHITECTURE.md](ARCHITECTURE.md), and [CHANGELOG.md](CHANGELOG.md) when changing CLI commands, MCP tools, extension commands, or install behavior.
+
+## Publishing releases (GitHub Releases, PyPI, and VS Code)
+
+Pushing a version tag matching `pyproject.toml`, `stack.yaml`, `plugins/lemmata/plugin.json`, and `vscode-extension/package.json` triggers [.github/workflows/release.yml](.github/workflows/release.yml):
+
+```bash
+git tag v0.4.1
+git push origin v0.4.1
+```
+
+The workflow runs `scripts/check_release_readiness.py --verify-wheels`, builds the unified Python wheel/sdist and `lemmata-<version>.vsix`, generates `SHA256SUMS`, and creates a GitHub Release with all assets attached.
+
+- **Enable automated PyPI publishing (one-time):** Configure a PyPI Trusted Publisher for this repository (`release.yml`, environment `pypi`) and set the GitHub repository variable `ENABLE_PYPI_PUBLISH=true`.
+- **Enable VS Code Marketplace / Open VSX publishing (one-time):** Create the `vscode-marketplace` GitHub environment, add `VSCE_PAT` and/or `OVSX_PAT` secrets, and set `ENABLE_VSCODE_PUBLISH=true`.

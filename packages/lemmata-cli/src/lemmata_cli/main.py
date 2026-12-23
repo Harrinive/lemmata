@@ -18,8 +18,22 @@ from rich.console import Console
 from rich.markup import escape as rich_escape
 from rich.table import Table
 
+from lemmata_cli.client_config import (
+    ClientSelector,
+    ConfigScope,
+    parse_client_selector,
+    parse_config_scope,
+    register_mcp_clients,
+)
 from lemmata_cli.doctor import run_doctor
-from lemmata_cli.lifecycle import build_status_report, resolve_machine_role, run_lifecycle
+from lemmata_cli.lifecycle import (
+    SetupProfile,
+    build_status_report,
+    install_lemmata_vscode_extension,
+    resolve_machine_role,
+    resolve_setup_profile,
+    run_lifecycle,
+)
 from lemmata_cli.logs import build_logs_report
 from lemmata_cli.paths import find_lemmata_root
 from lemmata_cli.plugins_installer import install_acpira_plugins
@@ -61,6 +75,29 @@ def _parse_role_option(role: str) -> Literal["laptop", "server"]:
         return resolve_machine_role(role)
     except ValueError as exc:
         raise typer.BadParameter(str(exc), param_hint="--role") from exc
+
+
+def _parse_profile_option(profile: str) -> SetupProfile:
+    try:
+        return resolve_setup_profile(profile)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--profile") from exc
+
+
+def _parse_client_option(client: str | None) -> ClientSelector | None:
+    if client is None or not client.strip():
+        return None
+    try:
+        return parse_client_selector(client)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--client") from exc
+
+
+def _parse_scope_option(scope: str) -> ConfigScope:
+    try:
+        return parse_config_scope(scope)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--scope") from exc
 
 
 def _parse_doctor_role_option(role: str) -> Literal["auto", "laptop", "server"]:
@@ -774,6 +811,114 @@ def status_cmd(
             )
 
 
+@app.command("install-vscode-extension")
+def install_vscode_extension_cmd(
+    version: Annotated[
+        str | None,
+        typer.Option("--version", help="Lemmata version to install (defaults to installed stack version)"),
+    ] = None,
+    vsix: Annotated[
+        Path | None,
+        typer.Option("--vsix", help="Explicit local path to a prebuilt lemmata-*.vsix package"),
+    ] = None,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Reinstall even if the same version is already installed"),
+    ] = False,
+    json_out: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON"),
+    ] = False,
+) -> None:
+    """Install the Lemmata VS Code extension from a local .vsix, GitHub Release, or Marketplace."""
+    res = install_lemmata_vscode_extension(version=version, vsix_path=vsix, force=force)
+    if json_out:
+        typer.echo(res.model_dump_json(indent=2))
+        if not res.ok:
+            raise typer.Exit(code=1)
+        return
+    if res.ok:
+        console.print(
+            f"[green]OK[/green] Installed Lemmata VS Code extension "
+            f"(source={rich_escape(res.source)}): {rich_escape(res.detail)}"
+        )
+        return
+    console.print(f"[red]FAILED[/red] ({rich_escape(res.source)}): {rich_escape(res.detail)}")
+    raise typer.Exit(code=1)
+
+
+@app.command("mcp-install")
+def mcp_install_cmd(
+    client: Annotated[
+        str,
+        typer.Option(
+            "--client",
+            help="Agent client to configure: auto, claude, cursor, antigravity, codex, opencode, or acpira",
+        ),
+    ] = "auto",
+    scope: Annotated[
+        str,
+        typer.Option("--scope", help="Config scope where supported: user or project"),
+    ] = "user",
+    project: Annotated[
+        Path | None,
+        typer.Option("--project", "-p", help="Optional physics project root to bind via LEMMATA_PROJECT_ROOT"),
+    ] = None,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Preview config changes without writing files"),
+    ] = False,
+    json_out: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON"),
+    ] = False,
+) -> None:
+    """Register `lemmata-mcp` automatically in installed agent clients."""
+    resolved_client = _parse_client_option(client)
+    assert resolved_client is not None
+    resolved_scope = _parse_scope_option(scope)
+    results = register_mcp_clients(
+        resolved_client,
+        scope=resolved_scope,
+        project_dir=project,
+        dry_run=dry_run,
+    )
+    if json_out:
+        typer.echo(json.dumps([r.model_dump() for r in results], indent=2))
+        if any(r.status == "error" for r in results):
+            raise typer.Exit(code=1)
+        return
+
+    tbl = Table(title=f"lemmata mcp-install ({'DRY-RUN' if dry_run else 'APPLIED'} · scope={resolved_scope})")
+    tbl.add_column("Client", style="bold")
+    tbl.add_column("Status")
+    tbl.add_column("Config", style="cyan")
+    tbl.add_column("Detail")
+    status_style = {
+        "configured": "[green]OK[/green]",
+        "planned": "[dim]planned[/dim]",
+        "skipped": "[yellow]SKIP[/yellow]",
+        "error": "[red]ERR[/red]",
+    }
+    next_steps: list[str] = []
+    for rec in results:
+        tbl.add_row(
+            rich_escape(rec.client),
+            status_style.get(rec.status, rich_escape(rec.status)),
+            rich_escape(rec.config_path or "-"),
+            rich_escape(rec.detail),
+        )
+        if rec.human_next_step and rec.human_next_step not in next_steps:
+            next_steps.append(rec.human_next_step)
+    console.print(tbl)
+    if next_steps:
+        console.print("\n[bold]Next steps (human action):[/bold]")
+        for step in next_steps:
+            console.print(f"  • {rich_escape(step)}")
+    if any(r.status == "error" for r in results):
+        raise typer.Exit(code=1)
+
+
 @app.command("update")
 def update_cmd(
     apply: Annotated[
@@ -784,20 +929,45 @@ def update_cmd(
         str,
         typer.Option("--role", help="Machine role: auto, laptop, or server"),
     ] = "auto",
+    profile: Annotated[
+        str,
+        typer.Option("--profile", help="Component profile: core, vscode, acpira, or full"),
+    ] = "full",
+    client: Annotated[
+        str | None,
+        typer.Option("--client", help="Optional MCP client to wire: auto, claude, cursor, antigravity, codex, opencode, acpira"),
+    ] = None,
     include_optional: Annotated[
         bool,
         typer.Option("--include-optional", help="Also install/upgrade optional tools such as calkit"),
     ] = False,
+    json_out: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON"),
+    ] = False,
 ) -> None:
     """Preview (default) or apply (`--apply`) unified updates across workspace, uv tools, ACP adapters, and plugins."""
     resolved_role = _parse_role_option(role)
+    resolved_profile = _parse_profile_option(profile)
+    resolved_client = _parse_client_option(client)
     plan = run_lifecycle(
         mode="update",
         role=resolved_role,
+        profile=resolved_profile,
+        client=resolved_client,
         apply=apply,
         include_optional=include_optional,
     )
-    title = f"lemmata update ({'APPLIED' if apply else 'DRY-RUN PREVIEW'} · role={plan.role})"
+    if json_out:
+        typer.echo(plan.model_dump_json(indent=2))
+        if apply and any(not a.ok for a in plan.actions):
+            raise typer.Exit(code=1)
+        return
+
+    title = (
+        f"lemmata update ({'APPLIED' if apply else 'DRY-RUN PREVIEW'} · "
+        f"role={plan.role} · profile={plan.profile})"
+    )
     tbl = Table(title=title)
     tbl.add_column("Step", style="bold")
     tbl.add_column("Command", style="cyan")
@@ -822,6 +992,11 @@ def update_cmd(
                 f"{rich_escape(alert.detail)}{rich_escape(pb)}"
             )
 
+    if plan.human_next_steps and apply:
+        console.print("\n[bold]Next steps (human action):[/bold]")
+        for step in plan.human_next_steps:
+            console.print(f"  • {rich_escape(step)}")
+
     if not apply:
         console.print("\n[dim]Re-run with `lemmata update --apply` to execute these steps.[/dim]")
     elif any(not a.ok for a in plan.actions):
@@ -834,6 +1009,22 @@ def setup_cmd(
         str,
         typer.Option("--role", help="Target machine role: auto, laptop (macOS + VS Code), or server (Ubuntu Linux headless)"),
     ] = "auto",
+    profile: Annotated[
+        str,
+        typer.Option("--profile", help="Component profile: core, vscode, acpira, or full"),
+    ] = "full",
+    client: Annotated[
+        str | None,
+        typer.Option("--client", help="Optional MCP client to wire: auto, claude, cursor, antigravity, codex, opencode, acpira"),
+    ] = None,
+    client_scope: Annotated[
+        str,
+        typer.Option("--client-scope", help="MCP client config scope when --client is set: user or project"),
+    ] = "user",
+    project: Annotated[
+        Path | None,
+        typer.Option("--project", "-p", help="Optional physics project root to bind when registering --client"),
+    ] = None,
     dry_run: Annotated[
         bool,
         typer.Option("--dry-run", help="Print the setup plan without modifying the machine"),
@@ -842,16 +1033,38 @@ def setup_cmd(
         bool,
         typer.Option("--include-optional", help="Also install optional tools such as calkit"),
     ] = False,
+    json_out: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON"),
+    ] = False,
 ) -> None:
-    """Portable machine bootstrapper driven by `stack.yaml` for macOS laptops and Ubuntu servers."""
+    """Portable machine bootstrapper driven by `stack.yaml` for laptops and headless servers."""
     resolved_role = _parse_role_option(role)
+    resolved_profile = _parse_profile_option(profile)
+    resolved_client = _parse_client_option(client)
+    resolved_scope = _parse_scope_option(client_scope)
     plan = run_lifecycle(
         mode="setup",
         role=resolved_role,
+        profile=resolved_profile,
+        client=resolved_client,
+        client_scope=resolved_scope,
+        project_dir=project,
         apply=not dry_run,
         include_optional=include_optional,
     )
-    tbl = Table(title=f"lemmata setup ({'DRY-RUN' if dry_run else 'APPLIED'} · role={plan.role} · os={plan.os_name})")
+    if json_out:
+        typer.echo(plan.model_dump_json(indent=2))
+        if not dry_run and any(not a.ok for a in plan.actions):
+            raise typer.Exit(code=1)
+        return
+
+    tbl = Table(
+        title=(
+            f"lemmata setup ({'DRY-RUN' if dry_run else 'APPLIED'} · "
+            f"role={plan.role} · profile={plan.profile} · os={plan.os_name} · source={plan.install_source})"
+        )
+    )
     tbl.add_column("Step", style="bold")
     tbl.add_column("Command", style="cyan")
     tbl.add_column("Status")
@@ -863,6 +1076,10 @@ def setup_cmd(
         )
         tbl.add_row(rich_escape(act.step), rich_escape(shlex.join(act.command)), status_str)
     console.print(tbl)
+    if plan.human_next_steps:
+        console.print("\n[bold]Next steps (human action):[/bold]")
+        for step in plan.human_next_steps:
+            console.print(f"  • {rich_escape(step)}")
     if not dry_run and any(not a.ok for a in plan.actions):
         raise typer.Exit(code=1)
 

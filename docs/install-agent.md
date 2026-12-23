@@ -1,0 +1,140 @@
+# Installing Lemmata With a Coding Agent
+
+This runbook is written for coding agents (Antigravity, Claude Code, Cursor, Codex, OpenCode, or Acpira) installing Lemmata on a user's machine with minimal human involvement.
+
+## Execution rules for the agent
+
+1. **Run non-interactively.** Do not pause to ask about defaults unless the user asked for a specific profile or an OS installer explicitly requires elevation.
+2. **Choose the lightest profile that matches the user's request:**
+   - Default (already using Antigravity, Claude Code, Cursor, Codex, or OpenCode): `core` + MCP auto-registration (`--client auto`) + optional VS Code extension if VS Code is installed.
+   - Full workbench (user asked for Acpira + VS Code + full stack): `full` + Acpira installation.
+3. **Never hardcode personal paths or fabricate tokens.**
+4. **End with a concise summary** listing what was installed, the `lemmata doctor` result, and only the unavoidable human clicks (usually 1–2 clicks: reload session / confirm Acpira plugin card / trust VS Code workspace).
+
+---
+
+## Step 1. Ensure `uv` and Git are available
+
+Check `uv` and `git`:
+
+```bash
+command -v git
+command -v uv
+```
+
+If `uv` is missing:
+
+- **macOS / Linux:**
+  ```bash
+  curl -LsSf https://astral.sh/uv/install.sh | sh
+  export PATH="$HOME/.local/bin:$PATH"
+  ```
+- **Windows (PowerShell):**
+  ```powershell
+  powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+  ```
+
+---
+
+## Step 2. Install the `lemmata` CLI and `lemmata-mcp`
+
+Install as a global `uv` tool (no `git clone` required):
+
+```bash
+uv tool install --upgrade lemmata || uv tool install --upgrade git+https://github.com/Harrinive/lemmata.git
+```
+
+Verify the executables are on `PATH`:
+
+```bash
+lemmata --help
+command -v lemmata-mcp
+```
+
+---
+
+## Step 3. Wire `lemmata-mcp` into the user's agent app
+
+Run automatic client detection and registration:
+
+```bash
+lemmata mcp-install --client auto --json
+```
+
+- If the user named a specific app, pass `--client claude`, `--client antigravity`, `--client cursor`, `--client codex`, `--client opencode`, or `--client acpira`.
+- If the user wants project-scoped wiring inside an existing repository, pass `--scope project --project <path>`.
+- Do **not** overwrite unrelated servers in the client config; `lemmata mcp-install` merges non-destructively.
+
+---
+
+## Step 4. Optional: Install the VS Code Visual Workbench
+
+Check whether VS Code (`code`) is installed:
+
+```bash
+command -v code || test -x "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
+```
+
+- If the user explicitly asked to install VS Code and it is missing:
+  - **macOS (Homebrew):** `brew install --cask visual-studio-code`
+  - **Linux (Debian/Ubuntu):** install via official Microsoft `.deb` or `snap install --classic code` (only if sudo/snap is available without blocking)
+  - **Windows:** `winget install -e --id Microsoft.VisualStudioCode`
+- Once `code` is available, install the Lemmata VS Code extension (resolves prebuilt GitHub Release `.vsix`, Marketplace, or local build automatically):
+  ```bash
+  lemmata install-vscode-extension --json
+  ```
+- To also install the companion physics VS Code extensions (`hotic.acpira`, `h5web.vscode-h5web`, `marimo-team.vscode-marimo`, `james-yu.latex-workshop`, `mblode.zotero`):
+  ```bash
+  lemmata setup --profile vscode --json
+  ```
+- If VS Code is not installed or the extension cannot be installed yet, the user can still use the full Visual Workbench in any browser via `lemmata view <project-dir>`.
+
+---
+
+## Step 5. Optional: Full Acpira Desktop + plugin stack
+
+Only run this step if the user asked for the full Acpira + VS Code setup (or already has Acpira installed):
+
+- **Apple Silicon macOS (if `/Applications/Acpira.app` is missing):**
+  Download the pinned Acpira release (`v2.2.4`) from `https://github.com/hotic/acpira/releases` (or clone Lemmata and run `bash scripts/install_mac.sh`).
+- **Intel macOS / Linux:**
+  Download the matching archive from `https://github.com/hotic/acpira/releases`.
+- **Install the Lemmata Acpira plugin and stack tools (works directly from the `uv tool` install):**
+  ```bash
+  lemmata setup --profile full --client auto --json
+  ```
+  If `npm` is not installed and the user does not need ACP adapters, install just the Acpira plugin instead:
+  ```bash
+  lemmata install-plugins --prune
+  ```
+
+---
+
+## Step 6. Optional: Initialize a physics workspace
+
+If the user asked to create or initialize a physics project directory:
+
+```bash
+lemmata init <target-dir>
+cd <target-dir> && uv sync
+```
+
+Add `--domain superconducting-qubits` or `--with-hpc` only when the user requests them.
+
+---
+
+## Step 7. Verify installation and report remaining human clicks
+
+Run diagnostics:
+
+```bash
+lemmata doctor --json
+```
+
+Report back to the user with:
+1. Installed components (`lemmata`, `lemmata-mcp`, configured MCP client config paths, VS Code extension / Acpira plugin if installed).
+2. Any warnings from `lemmata doctor` that matter (ignore optional Zotero or SSH warnings unless requested).
+3. The **human-only actions** that cannot be bypassed programmatically (typically 1–2 items):
+   - **Reload / start a new session** in Antigravity, Claude Code, Cursor, Codex, or OpenCode so `lemmata-mcp` loads.
+   - **Confirm plugin activation** on the Acpira card (if Acpira was configured).
+   - **Trust the workspace** when opening the physics project in VS Code (if VS Code was configured).

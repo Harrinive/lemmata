@@ -87,40 +87,43 @@ Before any result is marked verified, a fresh read-only check inspects only the 
 
 Requires **Python 3.11+**, [`uv`](https://docs.astral.sh/uv/) or `pip`, and **Git**.
 
+### Fastest way: Ask your coding agent to install Lemmata
+
+Paste this prompt into **Antigravity**, **Claude Code**, **Cursor**, **Codex**, or **OpenCode**:
+
+> Read `https://raw.githubusercontent.com/Harrinive/lemmata/main/docs/install-agent.md` and install Lemmata for my machine and current agent app.
+
+The agent installs `lemmata` and `lemmata-mcp`, wires MCP into your app via `lemmata mcp-install --client auto`, installs the VS Code extension when available, runs `lemmata doctor --json`, and leaves you with only 1–2 unavoidable clicks (reloading your session and confirming any app trust/plugin prompt). See [docs/install-agent.md](docs/install-agent.md) for the exact runbook.
+
 ### Path A. Recommended setup ([Acpira](https://github.com/hotic/acpira) + VS Code)
 
 ```bash
-# 1. Install CLI and MCP server
+# 1. Install CLI and MCP server (uses PyPI once published, or GitHub directly)
 uv tool install git+https://github.com/Harrinive/lemmata.git
 
-# 2. Install Acpira v2.2.4 + Lemmata plugin (Apple Silicon macOS)
-git clone https://github.com/Harrinive/lemmata.git
-cd lemmata && bash scripts/install_mac.sh
-# Intel macOS / Linux: install from https://github.com/hotic/acpira/releases, then run `lemmata install-plugins`
+# 2. Install VS Code extension, companion extensions, tools, and Acpira plugin
+#    (no git clone needed once a release tag with .vsix is published)
+lemmata setup --role laptop --profile full --client auto
 
-# 3. Build and install the VS Code extension (Node.js 18+, VS Code 1.85+)
-cd vscode-extension && npm ci && npm run build && npm run package
-code --install-extension lemmata-0.4.0.vsix
+# 3. Install Acpira Desktop v2.2.4 if not already installed:
+#    Apple Silicon macOS: git clone https://github.com/Harrinive/lemmata.git && bash lemmata/scripts/install_mac.sh
+#    Intel macOS / Linux: https://github.com/hotic/acpira/releases
 
 # 4. Create a physics workspace (add `--domain superconducting-qubits` or `--with-hpc` if needed)
 lemmata init ./my-physics-project && cd ./my-physics-project && uv sync
 ```
 
-### Path B. Standalone CLI and MCP (Claude Code, Codex, Cursor, OpenCode)
+### Path B. Standalone CLI and MCP (Antigravity, Claude Code, Codex, Cursor, OpenCode)
 
 ```bash
 uv tool install git+https://github.com/Harrinive/lemmata.git
+lemmata mcp-install --client auto          # or --client claude|antigravity|cursor|codex|opencode
+lemmata install-vscode-extension           # optional: installs the VS Code Visual Workbench
 lemmata init ./my-physics-project && cd ./my-physics-project && uv sync
-lemmata view .
+lemmata view .                             # browser Visual Workbench fallback (no VS Code required)
 ```
 
-Register `lemmata-mcp` with Claude Code (also reference `AGENTS.md` from `CLAUDE.md`):
-
-```bash
-claude mcp add lemmata -e LEMMATA_PROJECT_ROOT="$PWD" -- lemmata-mcp
-```
-
-Or add `lemmata-mcp` to Codex, Cursor, OpenCode, or another stdio MCP client:
+Or configure `lemmata-mcp` manually in any stdio MCP client:
 
 ```json
 {
@@ -216,7 +219,9 @@ uv run --with matplotlib python scripts/capture_doc_screenshots.py
 | `lemmata gc <subcmd>` | Reference-aware cleanup (`plan`, `apply`, `restore`, `list-trash`, `check-worktree`, `purge-expired`) |
 | `lemmata h5serve <dir>` | Launch the loopback `h5grove` HTTP slice server for large or remote HDF5 files |
 | `lemmata install-plugins` | Copy (zero-symlink) `plugins/lemmata/` into `~/.acpira/plugins/` |
-| `lemmata setup` / `lemmata update` | Declarative machine setup and update driven by `stack.yaml` (`--role auto\|laptop\|server`, `--dry-run`, `--apply`) |
+| `lemmata install-vscode-extension` | Install the Lemmata VS Code extension from a local `.vsix`, GitHub Release, or Marketplace |
+| `lemmata mcp-install` | Auto-register `lemmata-mcp` in Antigravity, Claude Code, Cursor, Codex, OpenCode, or Acpira |
+| `lemmata setup` / `lemmata update` | Declarative machine setup and update driven by `stack.yaml` (`--role auto\|laptop\|server`, `--profile core\|vscode\|acpira\|full`, `--client auto`, `--dry-run`, `--json`) |
 | `lemmata upstream <subcmd>` | Inspect tracked upstream repositories (`list`, `check`, `dashboard`, `swap-plan`, `sync-audit`) |
 
 ## MCP server tools
@@ -262,6 +267,7 @@ uv run --with matplotlib python scripts/capture_doc_screenshots.py
 
 ## Documentation and policies
 
+- [docs/install-agent.md](docs/install-agent.md). Non-interactive installation runbook for coding agents (Antigravity, Claude Code, Cursor, Codex, OpenCode).
 - [ARCHITECTURE.md](ARCHITECTURE.md). System design, layer boundaries, closed-loop verification, deployment topology, and security controls.
 - [docs/decisions/README.md](docs/decisions/README.md). Append-only Architecture Decision Records (`0001` claim ontology, `0002` storage and claim ownership).
 - [vscode-extension/README.md](vscode-extension/README.md). VS Code extension commands, shortcuts, settings, and build steps.
