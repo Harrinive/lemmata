@@ -1,7 +1,3 @@
-# Declarative stack manifest for `lemmata setup`, `lemmata status`, and `lemmata update`.
-# Single source of truth for desktop laptops and headless Linux agent servers.
-# Never commit private usernames, hostnames, allocation IDs, or credentials here.
-
 schema_version: 1
 lemmata_version: "0.4.0"
 
@@ -14,7 +10,6 @@ shell:
     - "hotic/acpira#19"
 
 vscode_extensions:
-  # Daily IDE is VS Code only
   - id: hotic.acpira
     purpose: "Multi-CLI Acpira panel & session bridge inside VS Code"
   - id: h5web.vscode-h5web
@@ -65,12 +60,6 @@ workspace_executables:
   - lemmata-mcp
   - lemmata-upstream
   - lemmata-gc
-  - lemmata-runs-mcp
-  - lemmata-verify-mcp
-  - lemmata-gc-mcp
-  - lemmata-hpc-mcp
-  - lemmata-kg-mcp
-  - lemmata-sidechat-mcp
 
 acpira_plugins:
   active:
