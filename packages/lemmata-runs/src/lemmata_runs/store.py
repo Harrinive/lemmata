@@ -109,6 +109,114 @@ class SweepIntersectionComparison(BaseModel):
     only_in_b: list[str] = Field(default_factory=list)
 
 
+def compare_runcards_intersection(
+    cards_a: Sequence[RunCard],
+    cards_b: Sequence[RunCard],
+    *,
+    match_keys: Sequence[str] | None = None,
+    observable_keys: Sequence[str] | None = None,
+) -> SweepIntersectionComparison:
+    """Compare two sequences of `RunCard`s strictly on their shared physical parameter intersection."""
+    if match_keys is not None:
+        keys = list(match_keys)
+    else:
+        keys_a: set[str] = set()
+        keys_b: set[str] = set()
+        for c in cards_a:
+            keys_a.update(c.parameters.physical.keys())
+        for c in cards_b:
+            keys_b.update(c.parameters.physical.keys())
+        keys = sorted(keys_a & keys_b)
+
+    def _coord_signature(card: RunCard) -> tuple[str, dict[str, Any]]:
+        point = {k: card.parameters.physical.get(k) for k in keys}
+        return _canonical_json(point), point
+
+    index_a: dict[str, tuple[RunCard, dict[str, Any]]] = {}
+    for card in cards_a:
+        sig, point = _coord_signature(card)
+        index_a[sig] = (card, point)
+
+    index_b: dict[str, tuple[RunCard, dict[str, Any]]] = {}
+    for card in cards_b:
+        sig, point = _coord_signature(card)
+        index_b[sig] = (card, point)
+
+    shared_sigs = [sig for sig in index_a if sig in index_b]
+    only_in_a = [index_a[sig][0].run_id for sig in index_a if sig not in index_b]
+    only_in_b = [index_b[sig][0].run_id for sig in index_b if sig not in index_a]
+
+    matched: list[MatchedPointDiff] = []
+    for sig in shared_sigs:
+        card_a, point = index_a[sig]
+        card_b, _ = index_b[sig]
+
+        num_keys = sorted(
+            set(card_a.parameters.numerical.keys()) | set(card_b.parameters.numerical.keys())
+        )
+        numerical_diff: dict[str, dict[str, Any]] = {}
+        for nk in num_keys:
+            va = card_a.parameters.numerical.get(nk)
+            vb = card_b.parameters.numerical.get(nk)
+            if _canonical_json(va) != _canonical_json(vb):
+                numerical_diff[nk] = {"a": va, "b": vb}
+
+        shared_obs = sorted(
+            set(card_a.observables.keys()) & set(card_b.observables.keys())
+        )
+        if observable_keys is not None:
+            allowed = set(observable_keys)
+            shared_obs = [k for k in shared_obs if k in allowed]
+
+        observable_deltas: dict[str, dict[str, Any]] = {}
+        for ok in shared_obs:
+            va = card_a.observables[ok]
+            vb = card_b.observables[ok]
+            if (
+                isinstance(va, int | float)
+                and not isinstance(va, bool)
+                and isinstance(vb, int | float)
+                and not isinstance(vb, bool)
+            ):
+                diff_val = float(vb) - float(va)
+                abs_diff = abs(diff_val)
+                denom = abs(float(va))
+                rel_diff = (abs_diff / denom) if denom > 0 and math.isfinite(abs_diff) else None
+                observable_deltas[ok] = {
+                    "a": float(va),
+                    "b": float(vb),
+                    "delta": diff_val,
+                    "abs_diff": abs_diff,
+                    "rel_diff": rel_diff,
+                }
+            else:
+                observable_deltas[ok] = {
+                    "a": va,
+                    "b": vb,
+                    "equal": _canonical_json(va) == _canonical_json(vb),
+                }
+
+        matched.append(
+            MatchedPointDiff(
+                physical_point=point,
+                run_a_id=card_a.run_id,
+                run_b_id=card_b.run_id,
+                logic_hash_same=(card_a.logic_hash == card_b.logic_hash),
+                numerical_diff=numerical_diff,
+                observable_deltas=observable_deltas,
+            )
+        )
+
+    return SweepIntersectionComparison(
+        sweep_a_ids=[c.run_id for c in cards_a],
+        sweep_b_ids=[c.run_id for c in cards_b],
+        match_keys=keys,
+        matched=matched,
+        only_in_a=only_in_a,
+        only_in_b=only_in_b,
+    )
+
+
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS runs (
     run_id TEXT PRIMARY KEY,
@@ -533,99 +641,11 @@ class LemmataRunStore:
         """Compare two sweeps strictly on their shared intersection of physical parameter points."""
         cards_a = self._load_required_runs(sweep_a_ids)
         cards_b = self._load_required_runs(sweep_b_ids)
-
-        if match_keys is not None:
-            keys = list(match_keys)
-        else:
-            keys_a: set[str] = set()
-            keys_b: set[str] = set()
-            for c in cards_a:
-                keys_a.update(c.parameters.physical.keys())
-            for c in cards_b:
-                keys_b.update(c.parameters.physical.keys())
-            keys = sorted(keys_a & keys_b)
-
-        def _coord_signature(card: RunCard) -> tuple[str, dict[str, Any]]:
-            point = {k: card.parameters.physical.get(k) for k in keys}
-            return _canonical_json(point), point
-
-        index_a: dict[str, tuple[RunCard, dict[str, Any]]] = {}
-        for card in cards_a:
-            sig, point = _coord_signature(card)
-            index_a[sig] = (card, point)
-
-        index_b: dict[str, tuple[RunCard, dict[str, Any]]] = {}
-        for card in cards_b:
-            sig, point = _coord_signature(card)
-            index_b[sig] = (card, point)
-
-        shared_sigs = [sig for sig in index_a if sig in index_b]
-        only_in_a = [index_a[sig][0].run_id for sig in index_a if sig not in index_b]
-        only_in_b = [index_b[sig][0].run_id for sig in index_b if sig not in index_a]
-
-        matched: list[MatchedPointDiff] = []
-        for sig in shared_sigs:
-            card_a, point = index_a[sig]
-            card_b, _ = index_b[sig]
-
-            num_keys = sorted(
-                set(card_a.parameters.numerical.keys()) | set(card_b.parameters.numerical.keys())
-            )
-            numerical_diff: dict[str, dict[str, Any]] = {}
-            for nk in num_keys:
-                va = card_a.parameters.numerical.get(nk)
-                vb = card_b.parameters.numerical.get(nk)
-                if _canonical_json(va) != _canonical_json(vb):
-                    numerical_diff[nk] = {"a": va, "b": vb}
-
-            shared_obs = sorted(
-                set(card_a.observables.keys()) & set(card_b.observables.keys())
-            )
-            if observable_keys is not None:
-                allowed = set(observable_keys)
-                shared_obs = [k for k in shared_obs if k in allowed]
-
-            observable_deltas: dict[str, dict[str, Any]] = {}
-            for ok in shared_obs:
-                va = card_a.observables[ok]
-                vb = card_b.observables[ok]
-                if isinstance(va, int | float) and not isinstance(va, bool) and isinstance(vb, int | float) and not isinstance(vb, bool):
-                    diff_val = float(vb) - float(va)
-                    abs_diff = abs(diff_val)
-                    denom = abs(float(va))
-                    rel_diff = (abs_diff / denom) if denom > 0 and math.isfinite(abs_diff) else None
-                    observable_deltas[ok] = {
-                        "a": float(va),
-                        "b": float(vb),
-                        "delta": diff_val,
-                        "abs_diff": abs_diff,
-                        "rel_diff": rel_diff,
-                    }
-                else:
-                    observable_deltas[ok] = {
-                        "a": va,
-                        "b": vb,
-                        "equal": _canonical_json(va) == _canonical_json(vb),
-                    }
-
-            matched.append(
-                MatchedPointDiff(
-                    physical_point=point,
-                    run_a_id=card_a.run_id,
-                    run_b_id=card_b.run_id,
-                    logic_hash_same=(card_a.logic_hash == card_b.logic_hash),
-                    numerical_diff=numerical_diff,
-                    observable_deltas=observable_deltas,
-                )
-            )
-
-        return SweepIntersectionComparison(
-            sweep_a_ids=[c.run_id for c in cards_a],
-            sweep_b_ids=[c.run_id for c in cards_b],
-            match_keys=keys,
-            matched=matched,
-            only_in_a=only_in_a,
-            only_in_b=only_in_b,
+        return compare_runcards_intersection(
+            cards_a,
+            cards_b,
+            match_keys=match_keys,
+            observable_keys=observable_keys,
         )
 
     def detect_sillon_project(self) -> Path | None:

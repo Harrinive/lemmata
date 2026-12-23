@@ -73,6 +73,9 @@ class RunCard(BaseModel):
     coverage: RegimeCoverage | None = None
     figures: list[str] = Field(default_factory=list)
     hdf5_datasets: list[str] = Field(default_factory=list)
+    data_files: list[str] = Field(default_factory=list)
+    custom_views: list[str] = Field(default_factory=list)
+    inspectors: list[str] = Field(default_factory=list)
     pinned: bool = False
     tags: list[str] = Field(default_factory=list)
     host: str | None = None
@@ -171,3 +174,174 @@ class Hdf5SliceResult(BaseModel):
     mean_value: float | None = None
     preview: list[Any] = Field(default_factory=list)
     truncated: bool = False
+
+
+ComplexMode = Literal["magnitude", "phase", "real", "imag", "both"]
+AxisScale = Literal["linear", "log"]
+DataFileFormat = Literal["hdf5", "npz", "npy", "csv", "json"]
+
+
+class DataEntryInfo(BaseModel):
+    """Metadata for one inspectable entry inside a scientific data file."""
+
+    path: str
+    shape: list[int]
+    dtype: str
+    nbytes: int
+    is_complex: bool = False
+    ndim: int = 0
+    kind: Literal["array", "table", "scalar", "json"] = "array"
+    columns: list[str] = Field(default_factory=list)
+    attrs: dict[str, Any] = Field(default_factory=dict)
+
+
+class DataFileInspection(BaseModel):
+    """Unified metadata listing for an HDF5, NPZ/NPY, CSV/TSV, or JSON data file."""
+
+    file_path: str
+    name: str
+    format: DataFileFormat
+    size_bytes: int
+    entries: list[DataEntryInfo] = Field(default_factory=list)
+    error: str | None = None
+
+
+class DatasetSlicePayload(BaseModel):
+    """Bounded, JSON-safe 1D/2D/table/scalar/JSON slice payload for physics data inspection."""
+
+    file_path: str
+    dataset_path: str
+    format: str
+    selection: str
+    shape: list[int]
+    sliced_shape: list[int]
+    dtype: str
+    is_complex: bool = False
+    complex_mode: ComplexMode = "magnitude"
+    has_nan: bool = False
+    has_inf: bool = False
+    min_value: float | None = None
+    max_value: float | None = None
+    mean_value: float | None = None
+    truncated: bool = False
+    downsampled: bool = False
+    view_kind: Literal["scalar", "1d", "2d", "table", "json"] = "1d"
+    values_1d: list[float | None] = Field(default_factory=list)
+    coords_1d: list[float] = Field(default_factory=list)
+    grid_2d: list[list[float | None]] = Field(default_factory=list)
+    x_coords_2d: list[float] = Field(default_factory=list)
+    y_coords_2d: list[float] = Field(default_factory=list)
+    table_columns: list[str] = Field(default_factory=list)
+    table_rows: list[dict[str, Any]] = Field(default_factory=list)
+    scalar_value: Any = None
+    attrs: dict[str, Any] = Field(default_factory=dict)
+
+
+class ReferenceLineSpec(BaseModel):
+    """Declarative reference line overlay for study views and inspector plots."""
+
+    axis: Literal["x", "y"] = "y"
+    value: float
+    label: str = ""
+    style: Literal["dashed", "solid"] = "dashed"
+
+
+class InlineSeriesSpec(BaseModel):
+    """Inline 1D series payload for declarative study views and custom inspector cards."""
+
+    label: str
+    x: list[float | str]
+    y: list[float | None]
+    y_err: list[float | None] | None = None
+    mode: Literal["line", "scatter", "both"] = "both"
+
+
+class StudyViewSpec(BaseModel):
+    """Tier 2 declarative custom view specification attached to a study or run."""
+
+    id: str
+    title: str
+    description: str = ""
+    study_match: str | None = None
+    kind: Literal["curve", "scatter", "heatmap", "table", "comparison", "series_data"]
+    x: str | None = None
+    y: list[str] = Field(default_factory=list)
+    z: str | None = None
+    color_by: str | None = None
+    slice_fixed: dict[str, Any] = Field(default_factory=dict)
+    x_scale: AxisScale = "linear"
+    y_scale: AxisScale = "linear"
+    z_scale: AxisScale = "linear"
+    reference_lines: list[ReferenceLineSpec] = Field(default_factory=list)
+    columns: list[str] = Field(default_factory=list)
+    series: list[InlineSeriesSpec] = Field(default_factory=list)
+    grid: list[list[float | None]] = Field(default_factory=list)
+    x_values: list[float] = Field(default_factory=list)
+    y_values: list[float] = Field(default_factory=list)
+    x_label: str | None = None
+    y_label: str | None = None
+    z_label: str | None = None
+    source_path: str | None = None
+
+
+class InspectorParamSpec(BaseModel):
+    """Typed parameter control exposed by a Tier 3 custom Python or Marimo inspector."""
+
+    name: str
+    label: str = ""
+    kind: Literal["number", "slider", "select", "text", "boolean"] = "text"
+    default: Any = None
+    min: float | None = None
+    max: float | None = None
+    step: float | None = None
+    options: list[Any] = Field(default_factory=list)
+
+
+class StudyInspectorSpec(BaseModel):
+    """Tier 3 custom Python or Marimo inspector registration."""
+
+    id: str
+    name: str
+    path: str
+    kind: Literal["python", "marimo"] = "python"
+    description: str = ""
+    study_match: str | None = None
+    params: list[InspectorParamSpec] = Field(default_factory=list)
+
+
+class InspectorCard(BaseModel):
+    """One rendered output card emitted by a Tier 3 custom inspector."""
+
+    kind: Literal["markdown", "metrics", "table", "curve", "heatmap", "figure"]
+    title: str = ""
+    markdown: str = ""
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    columns: list[str] = Field(default_factory=list)
+    rows: list[dict[str, Any]] = Field(default_factory=list)
+    series: list[InlineSeriesSpec] = Field(default_factory=list)
+    x_label: str = ""
+    y_label: str = ""
+    x_scale: AxisScale = "linear"
+    y_scale: AxisScale = "linear"
+    reference_lines: list[ReferenceLineSpec] = Field(default_factory=list)
+    grid: list[list[float | None]] = Field(default_factory=list)
+    x_values: list[float] = Field(default_factory=list)
+    y_values: list[float] = Field(default_factory=list)
+    z_label: str = ""
+    z_scale: AxisScale = "linear"
+    figure_path: str | None = None
+    figure_url: str | None = None
+    figure_data_uri: str | None = None
+    caption: str = ""
+
+
+class InspectorRunResult(BaseModel):
+    """Execution envelope returned by running a Tier 3 custom inspector."""
+
+    ok: bool = True
+    inspector_id: str
+    title: str = ""
+    cards: list[InspectorCard] = Field(default_factory=list)
+    error: str | None = None
+    stderr_excerpt: str = ""
+    duration_ms: float = 0.0

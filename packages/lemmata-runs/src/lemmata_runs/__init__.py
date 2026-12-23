@@ -7,6 +7,10 @@ from lemmata_runs.codehash import (
     hash_python_files,
     hash_python_source,
 )
+from lemmata_runs.dataset_browser import (
+    inspect_data_file,
+    slice_data_file,
+)
 from lemmata_runs.hdf5 import (
     H5GroveClientAdapter,
     LocalHdf5Adapter,
@@ -34,6 +38,7 @@ from lemmata_runs.store import (
     LemmataRunStore,
     MatchedPointDiff,
     SweepIntersectionComparison,
+    compare_runcards_intersection,
 )
 
 __version__ = "0.4.0"
@@ -53,17 +58,20 @@ __all__ = [
     "canonical_value_sha256",
     "check_safe_prune_targets",
     "classify_code_change",
+    "compare_runcards_intersection",
     "connect_wal_sqlite",
     "enforce_sqlite_wal",
     "format_hdf5_selection",
     "hash_python_file",
     "hash_python_files",
     "hash_python_source",
+    "inspect_data_file",
     "parse_hdf5_selection",
     "safe_excepthook_scope",
     "safe_extract_bundle_zip",
     "safe_json_extract_path",
     "sha256_file",
+    "slice_data_file",
     "summarize_array_slice",
     "validate_bundle_zip",
     "validate_filter_key",
