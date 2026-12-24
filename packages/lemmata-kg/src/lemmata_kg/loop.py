@@ -269,11 +269,16 @@ def run_independent_verifier(
         }
         for r in receipts
     ]
-    conventions_path = root / (selected_receipt.conventions_file if selected_receipt else "conventions.yaml")
-    conventions_text = (
-        conventions_path.read_text(encoding="utf-8")[:1500]
-        if conventions_path.is_file()
-        else "(no conventions.yaml)"
+    from lemmata_core.config import load_lemmata_config
+    conventions_path = root / (selected_receipt.conventions_file if selected_receipt else
+                               load_lemmata_config(root / "lemmata.yaml").paths.conventions_file)
+    conventions_full = (conventions_path.read_text(encoding="utf-8")
+                        if conventions_path.is_file() else "(file absent)")
+    conventions_text = conventions_full[:1500]
+    conventions_notice = (
+        f"context_omissions: conventions excerpt truncated; {len(conventions_full) - 1500} characters omitted. "
+        f"Read the full conventions_file at {conventions_path} before assessment.\n"
+        if len(conventions_full) > 1500 else ""
     )
 
     payload = {
@@ -287,11 +292,12 @@ def run_independent_verifier(
         "regime": target_node.regime,
         "artifacts": [a.model_dump(mode="json", exclude_none=True) for a in target_node.artifacts],
         "selected_receipt_id": selected_receipt.receipt_id if selected_receipt else None,
+        "conventions_file": str(conventions_path),
         "verification_checks": receipt_summaries,
     }
     verifier_prompt = (
         "You are an independent read-only physics verifier. You have NO prior conversation context.\n"
-        "Inspect ONLY the claim below, its canonical claim_file, conventions.yaml, and the listed artifact files on disk. If context_omissions is present, read the full claim and evidence before assessing it.\n"
+        "Inspect ONLY the claim below, its canonical claim_file, the exact conventions_file below, and the listed artifact files on disk. If context_omissions is present, read the full claim and evidence before assessing it.\n"
         "Assess support for this exact statement, observable and regime in the listed evidence. "
         "Finite numbers and citation identity alone do not establish applicability. "
         "Return needs_revision for missing source passages or unsupported scope. "
@@ -299,7 +305,7 @@ def run_independent_verifier(
         "Reply with ONLY a single JSON object matching:\n"
         '{"verdict": "verified" | "proposed" | "refuted" | "needs_revision", '
         '"rationale": "<concise physical assessment>", "missing_checks": ["..."]}\n\n'
-        f"conventions.yaml:\n{conventions_text}\n\n"
+        f"conventions_file: {conventions_path}\n{conventions_notice}{conventions_text}\n\n"
         f"Claim under review:\n```json\n{bounded_json(payload, 49152)}\n```"
     )
 

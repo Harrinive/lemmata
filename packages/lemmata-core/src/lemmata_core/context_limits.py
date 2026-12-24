@@ -5,7 +5,7 @@ import json
 from typing import Any
 
 _POINTER_FIELDS = {'id', 'claim_id', 'target_id', 'source', 'target', 'file', 'claim_file',
-                   'run_id', 'receipt_id', 'semantic_sha256', 'conventions_sha256'}
+                   'run_id', 'receipt_id', 'semantic_sha256', 'conventions_sha256', 'conventions_file'}
 
 
 def bounded_text(text: str, max_bytes: int, *, label: str = 'text') -> str:
