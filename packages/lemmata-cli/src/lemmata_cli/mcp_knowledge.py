@@ -34,6 +34,7 @@ from lemmata_kg import (
     validate_claim_id,
 )
 from lemmata_kg.curator import DEFAULT_STATE_REL, CuratorState, load_curator_state
+from lemmata_kg.engine import ClaimWriteConflict
 from lemmata_kg.organizer import check_edge_semantics, find_antiparallel_edge_pairs
 from pydantic import BaseModel, Field
 
@@ -307,6 +308,7 @@ def _record_or_propose_claim(
     clean_stmt = statement.strip()
     clean_rationale = priority_rationale.strip()
 
+    expected_markdown = eng._current_disk_hashes([cid])[cid] or "absent"
     existing_pair = eng.store.read_claim(cid)
     if existing_pair is None and (
         expected_event_seq is not None or expected_semantic_sha256 is not None
@@ -477,12 +479,17 @@ def _record_or_propose_claim(
                 "card_template": target_card_template,
             }
         )
-        saved_upd = eng.upsert_node(
-            updated_node,
-            actor="lemmata",
-            preserve_visual_layout=True,
-            clear_card_template=explicit_card_template and target_card_template is None,
-        )
+        try:
+            saved_upd = eng.upsert_node(
+                updated_node,
+                actor="lemmata",
+                preserve_visual_layout=True,
+                clear_card_template=explicit_card_template and target_card_template is None,
+                expected_markdown_sha256=expected_markdown,
+            )
+        except ClaimWriteConflict as exc:
+            return {"action": "conflict_deferred", "commit_action": "conflict_deferred",
+                    "concurrency_conflict": True, "claim_id": cid, "reason": str(exc)}
         curator_state.curator_last_semantic_sha256[cid] = saved_upd.semantic_sha256()
         created_edges_out: list[dict[str, Any]] = []
         if write_inline_edges:
@@ -532,7 +539,11 @@ def _record_or_propose_claim(
         cluster=cluster,
         card_template=parsed_card_template,
     )
-    saved_new = eng.upsert_node(node, actor="lemmata")
+    try:
+        saved_new = eng.upsert_node(node, actor="lemmata", expected_markdown_sha256=expected_markdown)
+    except ClaimWriteConflict as exc:
+        return {"action": "conflict_deferred", "commit_action": "conflict_deferred",
+                "concurrency_conflict": True, "claim_id": cid, "reason": str(exc)}
     curator_state.curator_last_semantic_sha256[cid] = saved_new.semantic_sha256()
     created_edges_new: list[dict[str, Any]] = []
     if write_inline_edges:

@@ -387,6 +387,10 @@ def is_claim_protected(
     return False, ""
 
 
+class ClaimWriteConflict(ValueError):
+    """The canonical preimage changed before a guarded write."""
+
+
 class KnowledgeGraphEngine:
     """Living Logical Knowledge Graph engine implementing `KnowledgeGraphAdapter`."""
 
@@ -418,14 +422,15 @@ class KnowledgeGraphEngine:
         if self._active_before_files is not None:
             yield self._active_before_files, False
             return
-        captured: dict[str, str | None] = {}
-        self._active_before_files = captured
-        self._active_before_watermarks = self._read_ownership_watermarks()
-        try:
-            yield captured, True
-        finally:
-            self._active_before_files = None
-            self._active_before_watermarks = {}
+        with file_lock(self.project_root / ".research" / "claim_mutations"):
+            captured: dict[str, str | None] = {}
+            self._active_before_files = captured
+            self._active_before_watermarks = self._read_ownership_watermarks()
+            try:
+                yield captured, True
+            finally:
+                self._active_before_files = None
+                self._active_before_watermarks = {}
 
     @contextlib.contextmanager
     def change_batch(
@@ -949,13 +954,21 @@ class KnowledgeGraphEngine:
         auto_propagate: bool = True,
         preserve_visual_layout: bool = True,
         clear_card_template: bool = False,
+        expected_markdown_sha256: str | None = None,
     ) -> ClaimNode:
         """Create or update a claim in Markdown + SQLite with visual-edit staleness isolation."""
         validate_claim_id(node.id)
-        existing = self.store.read_claim(node.id)
         now = datetime.now(UTC).isoformat(timespec="seconds")
 
         with self._change_scope() as (before_files, is_outer):
+            def check_preimage() -> None:
+                if expected_markdown_sha256 is not None:
+                    actual = self._current_disk_hashes([node.id])[node.id] or "absent"
+                    if actual != expected_markdown_sha256:
+                        raise ClaimWriteConflict(f"Claim '{node.id}' changed before write; read current state and retry.")
+
+            check_preimage()
+            existing = self.store.read_claim(node.id)
             if existing is not None:
                 old_node, old_edges = existing
                 final_edges = old_edges if edges is None else list(edges)
@@ -995,6 +1008,7 @@ class KnowledgeGraphEngine:
 
                 self._snapshot_claim_before_write(saved_node.id)
 
+                check_preimage()
                 self.store.write_claim(saved_node, final_edges)
                 with self._connect() as conn:
                     self._index_claim(conn, saved_node, final_edges)
@@ -1082,6 +1096,7 @@ class KnowledgeGraphEngine:
             final_edges = list(edges) if edges is not None else []
             saved_node = node.model_copy(update={"updated_at": now})
             self._snapshot_claim_before_write(saved_node.id)
+            check_preimage()
             self.store.write_claim(saved_node, final_edges)
             with self._connect() as conn:
                 self._index_claim(conn, saved_node, final_edges)

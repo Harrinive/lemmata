@@ -77,3 +77,25 @@ def test_batch_respects_expected_revision(tmp_path, stale):
     else:
         assert engine.store.read_claim('C-A')[0].statement == 'Replacement.'
         assert result['updated'] == ['C-A']
+
+
+def test_editor_save_after_mcp_checks_survives(tmp_path, monkeypatch):
+    from lemmata_cli.workbench_mcp import build_workbench_mcp_server
+    tools = build_workbench_mcp_server(tmp_path)._tool_manager._tools
+    tools['record_claim'].fn(claim_id='C-A', title='A', statement='Original.', workspace=str(tmp_path))
+    engine = KnowledgeGraphEngine(tmp_path)
+    check = KnowledgeGraphEngine.check_claim_concurrency
+
+    def interleave(self, claim_id, **kwargs):
+        result = check(self, claim_id, **kwargs)
+        path = self.store.claim_path(claim_id)
+        path.write_text(path.read_text().replace('Original.', 'Human.').replace(
+            'curated_by: agent', 'curated_by: agent\nuser_locked: true'))
+        return result
+
+    monkeypatch.setattr(KnowledgeGraphEngine, 'check_claim_concurrency', interleave)
+    result = tools['record_claim'].fn(claim_id='C-A', title='A', statement='Replacement.',
+        expected_semantic_sha256=engine.get_node('C-A').semantic_sha256(), workspace=str(tmp_path))
+    live = engine.store.read_claim('C-A')[0]
+    assert live.statement == 'Human.' and live.user_locked
+    assert result.get('concurrency_conflict')
