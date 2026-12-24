@@ -441,12 +441,27 @@ def _npy_metadata(stream: Any) -> tuple[tuple[int, ...], np.dtype]:
     elif version == (2, 0):
         shape, _, dtype = np.lib.format.read_array_header_2_0(stream)
     elif version == (3, 0):
-        size = struct.unpack("<I", stream.read(4))[0]
-        if size > 10000:
-            raise ValueError("NPY header exceeds the 10000 byte safety limit")
-        header = ast.literal_eval(stream.read(size).decode("utf-8"))
-        shape = header["shape"]
-        dtype = np.lib.format.descr_to_dtype(header["descr"])
+        try:
+            size_bytes = stream.read(4)
+            if len(size_bytes) != 4:
+                raise ValueError("Truncated NPY header length")
+            size = struct.unpack("<I", size_bytes)[0]
+            if size > 10000:
+                raise ValueError("NPY header exceeds the 10000 byte safety limit")
+            raw_header = stream.read(size)
+            if len(raw_header) != size:
+                raise ValueError("Truncated NPY header")
+            header = ast.literal_eval(raw_header.decode("utf-8"))
+            if not isinstance(header, dict) or set(header) != {"shape", "descr", "fortran_order"}:
+                raise ValueError("NPY header requires shape, descr, and fortran_order fields")
+            shape = header["shape"]
+            if not isinstance(shape, tuple) or any(type(d) is not int or d < 0 for d in shape):
+                raise ValueError("NPY shape must be a tuple of nonnegative integers")
+            if type(header["fortran_order"]) is not bool:
+                raise ValueError("NPY fortran_order must be a boolean")
+            dtype = np.lib.format.descr_to_dtype(header["descr"])
+        except (SyntaxError, TypeError, KeyError, ValueError) as exc:
+            raise ValueError(f"Invalid NPY v3 header: {exc}") from exc
     else:
         raise ValueError(f"Unsupported NPY header version {version}")
     if dtype.hasobject:
