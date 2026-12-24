@@ -402,6 +402,7 @@ _mutation_locks = threading.local()
 class ReviewCycleState(BaseModel):
     cycle_id: str
     pid: int = Field(gt=0)
+    state: Literal["active", "closing"] = "active"
     pending: dict[str, str] = Field(default_factory=dict)
 
 
@@ -1048,15 +1049,18 @@ class KnowledgeGraphEngine:
         import os
         import uuid
         path = self.project_root / ".research" / "review_cycle.json"
-        with file_lock(path):
+        with self.mutation_lock(), file_lock(path):
+            # Replacement must never erase a prepared predecessor's ownership.
+            self._check_pending_revert()
             if path.exists():
                 prior = ReviewCycleState.model_validate_json(path.read_text())
-                try:
-                    os.kill(prior.pid, 0)
-                except ProcessLookupError:
-                    pass
-                else:
-                    raise RuntimeError("An independent review cycle is already active in this workspace.")
+                if prior.state == "active":
+                    try:
+                        os.kill(prior.pid, 0)
+                    except ProcessLookupError:
+                        pass
+                    else:
+                        raise RuntimeError("An independent review cycle is already active in this workspace.")
             cycle_id = uuid.uuid4().hex
             _atomic_write_text(path, ReviewCycleState(cycle_id=cycle_id, pid=os.getpid()).model_dump_json())
             return cycle_id
@@ -1067,12 +1071,24 @@ class KnowledgeGraphEngine:
             data = ReviewCycleState.model_validate_json(path.read_text())
             if data.cycle_id != cycle_id:
                 raise RuntimeError("Independent review cycle changed.")
+            if data.state != "active":
+                raise RuntimeError("Independent review cycle is closing; recover the interrupted batch first.")
             return dict(data.pending)
 
     def finish_review_cycle(self, cycle_id: str) -> None:
+        """Close review, retaining its identity until prepared effects are recovered."""
         path = self.project_root / ".research" / "review_cycle.json"
-        with file_lock(path):
-            if path.exists() and ReviewCycleState.model_validate_json(path.read_text()).cycle_id == cycle_id:
+        with self.mutation_lock(), file_lock(path):
+            if not path.exists():
+                return
+            data = ReviewCycleState.model_validate_json(path.read_text())
+            if data.cycle_id != cycle_id:
+                return
+            if self._pending_batch_path.exists():
+                # Do not apply or discard journal effects in a failure finalizer.
+                data.state = "closing"
+                _atomic_write_text(path, data.model_dump_json())
+            else:
                 path.unlink()
 
     def review_evidence_snapshot(self, node: ClaimNode) -> dict[str, str]:
@@ -1097,6 +1113,8 @@ class KnowledgeGraphEngine:
             if not path.exists():
                 return False
             data = ReviewCycleState.model_validate_json(path.read_text())
+            if data.state != "active":
+                return False
             current = self.get_node(claim_id)
             if data.cycle_id != cycle_id or current is None or current.semantic_sha256() != expected_hash:
                 return False

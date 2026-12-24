@@ -252,6 +252,16 @@ def recover(engine: KnowledgeGraphEngine) -> dict:
         # Do not rebuild a partial graph. Every canonical and sidecar effect has
         # finished before removing the guard; SQLite is disposable and lazy.
         engine._pending_batch_path.unlink()
+        # A failed worker may have closed its owner while leaving these effects
+        # prepared. Every effect, including the pending-review delta, is durable
+        # before retiring that owner. Never publish a review during recovery.
+        # Journal removal precedes owner removal so a crash cannot strand a plan.
+        from .engine import ReviewCycleState
+        review_path = engine.project_root / '.research/review_cycle.json'
+        if review_path.exists():
+            owner = ReviewCycleState.model_validate_json(review_path.read_text())
+            if owner.state == 'closing':
+                review_path.unlink()
         result: dict[str, Any] = plan['result']
         return result
 
