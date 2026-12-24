@@ -59,7 +59,7 @@ def record_intended(engine: KnowledgeGraphEngine, claim_id: str,
 
 
 def reconcile(engine: KnowledgeGraphEngine) -> dict:
-    from .engine import _downstream_targets_for_edge
+    from .engine import _downstream_targets_for_edge, is_claim_staleness_eligible
     previous = _load(engine)
     nodes, raws, current, all_edges = {}, {}, {}, []
     for path in sorted(engine.store.claims_dir.glob('*.md')):
@@ -87,7 +87,7 @@ def reconcile(engine: KnowledgeGraphEngine) -> dict:
         affected.update(engine._collect_downstream_bfs(trigger, adj)[1])
     for cid in sorted(affected):
         affected_node = nodes.get(cid)
-        if affected_node is None or affected_node.status.value in {'stale', 'refuted', 'superseded'}:
+        if affected_node is None or not is_claim_staleness_eligible(affected_node) or affected_node.status.value == 'stale':
             continue
         path = engine.store.claim_path(cid)
         raw = raws[cid]

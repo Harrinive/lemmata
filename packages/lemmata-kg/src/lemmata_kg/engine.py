@@ -369,6 +369,13 @@ def _raw_md_sha256(raw: str | None) -> str | None:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+def is_claim_staleness_eligible(node: ClaimNode) -> bool:
+    """Retired claims keep their status; causal traversal remains independent."""
+    return node.priority != ClaimPriority.ARCHIVED and node.status not in {
+        EpistemicStatus.REFUTED, EpistemicStatus.SUPERSEDED, EpistemicStatus.QUARANTINED,
+    }
+
+
 def is_claim_protected(
     existing: ClaimNode,
     curator_watermarks: Mapping[str, str] | None = None,
@@ -1395,11 +1402,7 @@ class KnowledgeGraphEngine:
             node, edges = existing
             if node.priority == ClaimPriority.ARCHIVED:
                 raise ValueError(f"Cannot mark archived claim '{claim_id}' stale")
-            if node.status in {
-                EpistemicStatus.REFUTED,
-                EpistemicStatus.SUPERSEDED,
-                EpistemicStatus.QUARANTINED,
-            }:
+            if not is_claim_staleness_eligible(node):
                 raise ValueError(f"Cannot mark {node.status.value} claim '{claim_id}' stale")
 
             previous_status = node.status
@@ -2251,11 +2254,7 @@ class KnowledgeGraphEngine:
                 with self._connect() as conn:
                     for cid in transitive:
                         node = nodes_by_id[cid]
-                        if node.status not in {
-                            EpistemicStatus.REFUTED,
-                            EpistemicStatus.SUPERSEDED,
-                            EpistemicStatus.STALE,
-                        }:
+                        if is_claim_staleness_eligible(node) and node.status != EpistemicStatus.STALE:
                             self._snapshot_claim_before_write(cid)
                             updated = node.model_copy(
                                 update={"status": EpistemicStatus.STALE, "updated_at": now}
@@ -2431,10 +2430,8 @@ class KnowledgeGraphEngine:
                             node.conventions_sha256
                             and not any(a.role == "verification_receipt" and a.file for a in node.artifacts)
                             and node.conventions_sha256 != new_conventions_sha256
-                            and node.status
-                            not in {EpistemicStatus.REFUTED, EpistemicStatus.SUPERSEDED}
                         ):
-                            if node.status != EpistemicStatus.STALE:
+                            if is_claim_staleness_eligible(node) and node.status != EpistemicStatus.STALE:
                                 self._snapshot_claim_before_write(cid)
                                 updated = node.model_copy(
                                     update={"status": EpistemicStatus.STALE, "updated_at": now}
@@ -2483,11 +2480,8 @@ class KnowledgeGraphEngine:
                         has_match = any(
                             art.logic_hash == old_logic_hash for art in node.artifacts
                         )
-                        if has_match and node.status not in {
-                            EpistemicStatus.REFUTED,
-                            EpistemicStatus.SUPERSEDED,
-                        }:
-                            if node.status != EpistemicStatus.STALE:
+                        if has_match:
+                            if is_claim_staleness_eligible(node) and node.status != EpistemicStatus.STALE:
                                 self._snapshot_claim_before_write(cid)
                                 updated = node.model_copy(
                                     update={"status": EpistemicStatus.STALE, "updated_at": now}

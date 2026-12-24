@@ -52,7 +52,7 @@ from lemmata_core.paths import file_lock, resolve_workspace_file
 from lemmata_core.runs import RunCard
 from pydantic import BaseModel, Field, PrivateAttr, ValidationError
 
-from lemmata_kg.engine import KnowledgeGraphEngine, is_claim_protected
+from lemmata_kg.engine import KnowledgeGraphEngine, is_claim_protected, is_claim_staleness_eligible
 from lemmata_kg.markdown_store import _atomic_write_text, render_claim_markdown, validate_claim_id
 
 AcpiraGenerateFn = Callable[[str, str, str | None], str]
@@ -594,12 +594,7 @@ def run_stage_a(
             has_drifted_non_stale = any(
                 n.conventions_sha256
                 and n.conventions_sha256 != current_conv_sha
-                and n.status
-                not in {
-                    EpistemicStatus.STALE,
-                    EpistemicStatus.REFUTED,
-                    EpistemicStatus.SUPERSEDED,
-                }
+                and n.status != EpistemicStatus.STALE
                 for n in existing_nodes
             )
             conv_hash_changed = (
@@ -621,8 +616,11 @@ def run_stage_a(
             receipt_files = [a.file for a in node.artifacts if a.role == "verification_receipt" and a.file]
             if receipt_files and any(select_verification_receipt(root, receipt_id=Path(receipt_file).stem,
                                 run_ids={b.run_id for b in node.artifacts if b.run_id}) is None for receipt_file in receipt_files):
-                kg.upsert_node(node.model_copy(update={"status": EpistemicStatus.STALE}), actor="curator")
-                stale_flagged.append(node.id)
+                if is_claim_staleness_eligible(node):
+                    kg.upsert_node(node.model_copy(update={"status": EpistemicStatus.STALE}), actor="curator", auto_propagate=False)
+                    stale_flagged.append(node.id)
+                report = kg.propagate_staleness(node.id, reason="verification_receipt_changed", actor="curator")
+                stale_flagged.extend(report.transitively_affected)
 
         # 2. Discover runs, receipts, and figures
         all_runs = _discover_workspace_runs(root)
@@ -647,11 +645,7 @@ def run_stage_a(
 
         # 3a. Compare claim-referenced `.py` artifacts against live AST logic_hash on disk
         for node in existing_nodes:
-            if node.status in {
-                EpistemicStatus.STALE,
-                EpistemicStatus.REFUTED,
-                EpistemicStatus.SUPERSEDED,
-            }:
+            if node.status == EpistemicStatus.STALE:
                 continue
             for art in node.artifacts:
                 if not art.file or not art.file.lower().endswith(".py"):
@@ -698,11 +692,7 @@ def run_stage_a(
         if run_file_to_hash:
             existing_nodes = kg.list_nodes()
             for node in existing_nodes:
-                if node.status in {
-                    EpistemicStatus.STALE,
-                    EpistemicStatus.REFUTED,
-                    EpistemicStatus.SUPERSEDED,
-                }:
+                if node.status == EpistemicStatus.STALE:
                     continue
                 for art in node.artifacts:
                     if not art.file or not art.logic_hash:
