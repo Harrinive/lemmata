@@ -1686,7 +1686,7 @@ def test_revert_change_atomicity_dangling_edge_cleanup_and_neighbor_edit_preserv
             summary="Weak coupling.",
             status=EpistemicStatus.VERIFIED,
         ),
-        actor="human",
+        actor="agent",
     )
     eng.upsert_node(
         ClaimNode(
@@ -1696,7 +1696,7 @@ def test_revert_change_atomicity_dangling_edge_cleanup_and_neighbor_edit_preserv
             summary="Depends on base.",
             status=EpistemicStatus.VERIFIED,
         ),
-        actor="human",
+        actor="agent",
     )
     eng.upsert_node(
         ClaimNode(
@@ -2249,7 +2249,7 @@ def test_prompt_hooks_inject_quoted_claim_context_and_dedupe_stale(
                 ArtifactRef(run_id="run-007"),
             ],
         ),
-        actor="human",
+        actor="agent",
     )
     eng.upsert_node(
         ClaimNode(
