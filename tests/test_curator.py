@@ -37,21 +37,19 @@ from lemmata_kg.curator import compute_python_logic_hash
 
 
 def _make_signed_receipt(
-    *,
-    receipt_id: str = "rcpt-001",
-    contract_id: str = "conv-check",
-    run_id: str | None = "run-001",
-    passed: bool = True,
+    root: Path, *, receipt_id: str = "rcpt-001", contract_id: str = "conv-check",
+    run_id: str | None = "run-001", passed: bool = True,
 ) -> VerificationReceipt:
-    rcpt = VerificationReceipt(
-        receipt_id=receipt_id,
-        contract_id=contract_id,
-        contract_sha256="c" * 64,
-        run_id=run_id,
-        passed=passed,
-    )
-    rcpt.receipt_sha256 = rcpt.compute_digest()
-    return rcpt
+    import tempfile
+
+    from lemmata_core import VerificationContract
+    from lemmata_verify import PhysicsVerificationGate
+    assert root.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
+    if not (root / "conventions.yaml").exists():
+        save_conventions(ConventionLock(), root / "conventions.yaml")
+    return PhysicsVerificationGate(root).verify_contract(
+        VerificationContract(contract_id=contract_id,title="Check"),
+        metrics={"gap": .421 if passed else float("nan")},run_id=run_id)
 
 
 def _write_receipt(root: Path, rcpt: VerificationReceipt, *, subdir: str = ".research/receipts") -> Path:
@@ -432,9 +430,9 @@ def test_stage_c_hallucinated_artifact_stripping_and_receipt_gated_verified(tmp_
     _write_run(tmp_path, RunCard(run_id="run-fail", name="failed-sweep"))
     _write_run(tmp_path, RunCard(run_id="run-tamper", name="tampered-sweep"))
 
-    _write_receipt(tmp_path, _make_signed_receipt(receipt_id="rcpt-pass", run_id="run-good", passed=True))
-    _write_receipt(tmp_path, _make_signed_receipt(receipt_id="rcpt-fail", run_id="run-fail", passed=False))
-    tampered = _make_signed_receipt(receipt_id="rcpt-tamper", run_id="run-tamper", passed=True)
+    _write_receipt(tmp_path, _make_signed_receipt(tmp_path, receipt_id="rcpt-pass", run_id="run-good", passed=True))
+    _write_receipt(tmp_path, _make_signed_receipt(tmp_path, receipt_id="rcpt-fail", run_id="run-fail", passed=False))
+    tampered = _make_signed_receipt(tmp_path, receipt_id="rcpt-tamper", run_id="run-tamper", passed=True)
     tampered.receipt_sha256 = "0" * 64
     _write_receipt(tmp_path, tampered)
 
@@ -515,7 +513,8 @@ def test_stage_c_hallucinated_artifact_stripping_and_receipt_gated_verified(tmp_
     assert ok_node is not None
     assert ok_node.status == EpistemicStatus.VERIFIED
     assert ok_node.curated_by == "curator"
-    assert len(ok_node.artifacts) == 1
+    assert len(ok_node.artifacts) == 2
+    assert ok_node.artifacts[1].role == "verification_receipt"
     assert ok_node.artifacts[0].file == "figs/spectrum.png"
     assert ok_node.artifacts[0].run_id == "run-good"
 
@@ -815,7 +814,7 @@ def test_stage_a_collects_runs_receipts_figures_backtracks_and_acpira_blocks(
     )
     runs_jsonl.write_text(run_card.model_dump_json() + "\n", encoding="utf-8")
 
-    rcpt = _make_signed_receipt(receipt_id="rcpt-contracts-1", run_id="run-jsonl-1", passed=True)
+    rcpt = _make_signed_receipt(tmp_path, receipt_id="rcpt-contracts-1", run_id="run-jsonl-1", passed=True)
     _write_receipt(tmp_path, rcpt, subdir="contracts")
 
     fig = tmp_path / "figs" / "sweep.png"
@@ -850,7 +849,7 @@ def test_stage_a_collects_runs_receipts_figures_backtracks_and_acpira_blocks(
     stage_a = run_stage_a(tmp_path, engine=engine, session_turns=[acpira_turn], session_id="s-acpira")
     assert stage_a.should_run_stage_b is True
     assert [r.run_id for r in stage_a.evidence.new_runs] == ["run-jsonl-1"]
-    assert [r.receipt_id for r in stage_a.evidence.new_receipts] == ["rcpt-contracts-1"]
+    assert [r.receipt_id for r in stage_a.evidence.new_receipts] == [rcpt.receipt_id]
     assert "figs/sweep.png" in stage_a.evidence.modified_figures
     assert len(stage_a.evidence.backtracks_digest) == 1
     assert stage_a.evidence.turn_excerpts == ["Finished sweep with $f_{01} = 0.42$ GHz."]
@@ -865,7 +864,7 @@ def test_stage_a_collects_runs_receipts_figures_backtracks_and_acpira_blocks(
                 title="Verified directly via receipt_id",
                 statement="Passed convergence check.",
                 status=EpistemicStatus.VERIFIED,
-                receipt_id="rcpt-contracts-1",
+                receipt_id=rcpt.receipt_id,
                 artifacts=[ArtifactRef(file="figs/sweep.png")],
             )
         ]

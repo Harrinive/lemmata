@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import math
@@ -360,6 +361,7 @@ class PhysicsVerificationGate:
                 results.append(
                     InvariantResult(
                         name="conventions_match",
+                        observations=len(all_assertions),
                         passed=False,
                         status=HealthStatus.FAIL,
                         measured=float(len(drifts)),
@@ -371,6 +373,7 @@ class PhysicsVerificationGate:
                 results.append(
                     InvariantResult(
                         name="conventions_match",
+                        observations=len(all_assertions),
                         passed=True,
                         status=HealthStatus.PASS,
                         measured=0.0,
@@ -418,6 +421,7 @@ class PhysicsVerificationGate:
             results.append(
                 InvariantResult(
                     name="scqubits_chi_pitfalls",
+                    observations=sum(p.suffix.lower() == ".py" for p, _ in source_texts),
                     passed=passed_pitfalls,
                     status=(
                         HealthStatus.PASS
@@ -449,6 +453,7 @@ class PhysicsVerificationGate:
             results.append(
                 InvariantResult(
                     name="latex_provenance",
+                    observations=sum(p.suffix.lower() == ".tex" for p, _ in source_texts),
                     passed=passed_latex,
                     status=HealthStatus.PASS if passed_latex else HealthStatus.FAIL,
                     measured=float(len(latex_hits)),
@@ -663,6 +668,9 @@ class PhysicsVerificationGate:
             contract_sha256=live_sha,
             conventions_sha256=conventions_sha256,
             run_id=run_id,
+            source_sha256={str(p.relative_to(self.workspace_root)): hashlib.sha256(p.read_bytes()).hexdigest()
+                           for p, _ in source_texts if p.is_relative_to(self.workspace_root)},
+            conventions_file=str(conv_path),
             passed=overall_passed,
             results=results,
         )

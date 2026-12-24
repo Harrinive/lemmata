@@ -1,0 +1,262 @@
+"""Trust regressions using genuine receipts in disposable workspaces."""
+
+import tempfile
+from pathlib import Path
+
+import pytest
+from lemmata_cli.mcp_knowledge import _check_verified_claim_gate
+from lemmata_core import (
+    AgentInvocationResult,
+    ArtifactRef,
+    ClaimKind,
+    ClaimNode,
+    ConventionLock,
+    LoopConfig,
+    VerificationContract,
+    save_conventions,
+)
+from lemmata_kg.loop import run_independent_verifier
+from lemmata_verify import PhysicsVerificationGate, check_convergence_ladder
+
+
+@pytest.fixture
+def workspace(tmp_path):
+    assert tmp_path.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
+    save_conventions(ConventionLock(hbar="1", frequency_unit="GHz"), tmp_path / "conventions.yaml")
+    return tmp_path
+
+
+@pytest.mark.parametrize("points", [[(40, 0.5), (40, 0.5)], [("40", 0.5), ("40.0", 0.5)]])
+def test_duplicate_resolutions_fail(points):
+    assert not check_convergence_ladder(points, tol=1e-3).passed
+
+
+@pytest.mark.parametrize("points", [[(40, 0.5), (80, 0.5)], [(40, [0.5, 0.7]), (80, [0.5, 0.7])]])
+def test_distinct_resolutions_pass(points):
+    assert check_convergence_ladder(points, tol=1e-3).passed
+
+
+@pytest.mark.parametrize(
+    "invariants",
+    [["no_nan_inf", "conventions_match"], ["latex_provenance"], ["scqubits_chi_pitfalls"]],
+)
+def test_empty_checks_do_not_qualify(workspace, invariants):
+    receipt = PhysicsVerificationGate(workspace).verify_contract(
+        VerificationContract(contract_id="empty", title="Empty", required_invariants=invariants)
+    )
+    assert not receipt.has_non_vacuous_pass()
+
+
+@pytest.mark.parametrize("selection", ["unrelated", "absent", "matching", "conflicting"])
+def test_receipt_selection_requires_matching_run(workspace, selection):
+    gate = PhysicsVerificationGate(workspace)
+    contract = VerificationContract(contract_id="osc", title="Oscillator")
+    receipt = gate.verify_contract(contract, metrics={"gap": 0.5}, run_id="osc")
+    if selection == "conflicting":
+        gate.verify_contract(contract, metrics={"gap": float("nan")}, run_id="osc")
+    ok, _ = _check_verified_claim_gate(
+        workspace,
+        receipt_id=receipt.receipt_id if selection in {"unrelated", "matching"} else None,
+        run_id="box"
+        if selection == "unrelated"
+        else "osc"
+        if selection in {"matching", "conflicting"}
+        else None,
+        validated_artifacts=[],
+    )
+    assert ok == (selection == "matching")
+
+
+@pytest.mark.parametrize(
+    "code,rationale,missing,expected",
+    [
+        (124, "Checked", [], "needs_revision"),
+        (0, "", [], "needs_revision"),
+        (0, "Checked", ["proof"], "needs_revision"),
+        (0, "Checked", [], "verified"),
+    ],
+)
+def test_review_requires_clean_complete_result(workspace, code, rationale, missing, expected):
+    import json
+
+    (workspace / "proof.md").write_text("A local proof.\n")
+    node = ClaimNode(
+        id="A", title="Proof", kind=ClaimKind.ANALYTIC, artifacts=[ArtifactRef(file="proof.md")]
+    )
+
+    def runner(*args):
+        return AgentInvocationResult(
+            exit_code=code,
+            stdout=json.dumps(
+                dict(verdict="verified", rationale=rationale, missing_checks=missing)
+            ),
+            stderr="",
+            wall_seconds=0,
+        )
+
+    result = run_independent_verifier(workspace, node, config=LoopConfig(), verifier_runner=runner)
+    assert result.verdict == expected
+
+
+@pytest.mark.parametrize("review_ok", [False, True])
+def test_loop_reviews_pending_sibling_promotions(workspace, review_ok):
+    import json
+    import subprocess
+    import sys
+
+    from lemmata_core import EpistemicStatus
+    from lemmata_kg import KnowledgeGraphEngine, run_single_cycle
+
+    eng = KnowledgeGraphEngine(workspace)
+    (workspace / "proof.md").write_text("Local proof\n")
+    for cid in ("A", "B"):
+        eng.upsert_node(
+            ClaimNode(
+                id=cid, title=cid, kind=ClaimKind.ANALYTIC, artifacts=[ArtifactRef(file="proof.md")]
+            )
+        )
+
+    def worker(*args):
+        code = """from lemmata_kg import KnowledgeGraphEngine
+from lemmata_core import EpistemicStatus
+import sys
+eng=KnowledgeGraphEngine(sys.argv[1])
+for cid in ('A','B'):
+ n=eng.get_node(cid)
+ eng.upsert_node(n.model_copy(update={'status':EpistemicStatus.VERIFIED}),actor='worker')
+"""
+        subprocess.run([sys.executable, "-c", code, str(workspace)], check=True)
+        return AgentInvocationResult(0, "Done", "", 0)
+
+    seen = []
+
+    def reviewer(*args):
+        seen.append(True)
+        assert all(eng.get_node(cid).status == EpistemicStatus.PROPOSED for cid in ("A", "B"))
+        return AgentInvocationResult(
+            0,
+            json.dumps(
+                dict(
+                    verdict="verified" if review_ok else "needs_revision",
+                    rationale="Inspected proof",
+                    missing_checks=[],
+                )
+            ),
+            "",
+            0,
+        )
+
+    run_single_cycle(
+        workspace,
+        LoopConfig(target_id="A"),
+        runner=worker,
+        verifier_runner=reviewer,
+        system_context="",
+    )
+    assert len(seen) == 2
+    assert all(
+        eng.get_node(cid).status
+        == (EpistemicStatus.VERIFIED if review_ok else EpistemicStatus.PROPOSED)
+        for cid in ("A", "B")
+    )
+
+
+def test_review_rejects_intervening_edit_and_cycle_replacement(workspace):
+    from lemmata_core import EpistemicStatus
+    from lemmata_kg import KnowledgeGraphEngine
+
+    eng = KnowledgeGraphEngine(workspace)
+    cycle = eng.begin_review_cycle()
+    with pytest.raises(RuntimeError):
+        eng.begin_review_cycle()
+    saved = eng.upsert_node(
+        ClaimNode(id="A", title="A", kind=ClaimKind.ANALYTIC, status=EpistemicStatus.VERIFIED)
+    )
+    eng.upsert_node(saved.model_copy(update={"statement": "Human correction"}), actor="human")
+    assert not eng.publish_reviewed_claim("A", saved.semantic_sha256(), cycle)
+    eng.finish_review_cycle("unrelated")
+    assert "A" in eng.pending_review_claims(cycle)
+    eng.finish_review_cycle(cycle)
+    assert eng.get_node("A").status == EpistemicStatus.PROPOSED
+
+
+def test_interrupted_cycle_recovers_without_old_verdict(workspace):
+    import subprocess
+    import sys
+
+    from lemmata_kg import KnowledgeGraphEngine
+
+    code = "from lemmata_kg import KnowledgeGraphEngine; import sys; print(KnowledgeGraphEngine(sys.argv[1]).begin_review_cycle())"
+    previous = subprocess.check_output(
+        [sys.executable, "-c", code, str(workspace)], text=True
+    ).strip()
+    eng = KnowledgeGraphEngine(workspace)
+    current = eng.begin_review_cycle()
+    assert current != previous
+    assert not eng.publish_reviewed_claim("A", "old", previous)
+    eng.finish_review_cycle(current)
+
+
+@pytest.mark.parametrize("drift", ["source", "conventions", "failure"])
+def test_persisted_numeric_evidence_becomes_stale(workspace, drift):
+    from lemmata_core import EpistemicStatus
+    from lemmata_kg import KnowledgeGraphEngine
+    from lemmata_kg.curator import run_stage_a
+
+    source = workspace / "solver.py"
+    source.write_text("value = 0.5\n")
+    gate = PhysicsVerificationGate(workspace)
+    contract = VerificationContract(contract_id="gap", title="Gap")
+    receipt = gate.verify_contract(
+        contract, metrics={"gap": 0.5}, source_files=[source], run_id="osc"
+    )
+    eng = KnowledgeGraphEngine(workspace)
+    saved = eng.upsert_node(
+        ClaimNode(
+            id="N",
+            title="Gap",
+            kind=ClaimKind.NUMERIC,
+            status=EpistemicStatus.VERIFIED,
+            artifacts=[ArtifactRef(run_id="osc")],
+        )
+    )
+    assert saved.status == EpistemicStatus.VERIFIED
+    assert any(a.file and receipt.receipt_id in a.file for a in saved.artifacts)
+    if drift == "source":
+        source.write_text("value = 0.9\n")
+    elif drift == "conventions":
+        save_conventions(
+            ConventionLock(hbar="1", frequency_unit="MHz"), workspace / "conventions.yaml"
+        )
+    else:
+        gate.verify_contract(
+            contract, metrics={"gap": float("nan")}, source_files=[source], run_id="osc"
+        )
+    run_stage_a(workspace, engine=eng)
+    assert eng.get_node("N").status == EpistemicStatus.STALE
+
+
+def test_later_success_recovers_failed_run(workspace):
+    gate = PhysicsVerificationGate(workspace)
+    contract = VerificationContract(contract_id="gap", title="Gap")
+    gate.verify_contract(contract, metrics={"gap": float("nan")}, run_id="osc")
+    good = gate.verify_contract(contract, metrics={"gap": 0.5}, run_id="osc")
+    ok, _ = _check_verified_claim_gate(
+        workspace, receipt_id=good.receipt_id, run_id="osc", validated_artifacts=[]
+    )
+    assert ok
+
+
+@pytest.mark.parametrize("contents", [None, "bad: [yaml"])
+def test_invalid_conventions_invalidate_evidence(workspace, contents):
+    receipt = PhysicsVerificationGate(workspace).verify_contract(
+        VerificationContract(contract_id="gap", title="Gap"), metrics={"gap": 0.5}, run_id="osc"
+    )
+    if contents is None:
+        (workspace / "conventions.yaml").unlink()
+    else:
+        (workspace / "conventions.yaml").write_text(contents)
+    ok, _ = _check_verified_claim_gate(
+        workspace, receipt_id=receipt.receipt_id, run_id="osc", validated_artifacts=[]
+    )
+    assert not ok

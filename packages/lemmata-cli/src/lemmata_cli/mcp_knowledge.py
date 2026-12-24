@@ -19,7 +19,6 @@ from lemmata_core import (
     EpistemicStatus,
     KnowledgeEdge,
     format_card_template_guidance,
-    load_workspace_receipts,
     parse_card_template,
     resolve_workspace_file,
 )
@@ -138,51 +137,18 @@ def _check_verified_claim_gate(
             "Open questions (kind='question') cannot be marked verified; record the answer as a linked analytic or numeric claim.",
         )
 
-    receipts = load_workspace_receipts(root)
-    passing = [r for r in receipts if r.has_non_vacuous_pass()]
-
-    if receipt_id:
-        if any(r.receipt_id == receipt_id for r in passing):
-            return True, None
-        return (
-            False,
-            f"No valid passing VerificationReceipt with real checks found for receipt_id={receipt_id!r}.",
-        )
-
-    if run_id:
-        if any(r.run_id == run_id for r in passing):
-            return True, None
-        return (
-            False,
-            f"No valid passing VerificationReceipt with real checks found for run_id={run_id!r}.",
-        )
-
-    art_run_ids = {str(a["run_id"]) for a in validated_artifacts if a.get("run_id")}
-    for art_rid in sorted(art_run_ids):
-        has_failed = any(r.run_id == art_rid and not r.passed for r in receipts)
-        has_pass = any(r.run_id == art_rid for r in passing)
-        if has_failed and not has_pass:
-            return (
-                False,
-                f"Referenced run_id={art_rid!r} has a failed VerificationReceipt and no passing receipt.",
-            )
-
+    from lemmata_core.models import select_verification_receipt
     if claim_kind in ANALYTICAL_GROUNDED_VERIFIED_KINDS:
-        if len(validated_artifacts) >= 1:
+        if validated_artifacts:
             return True, None
-        return (
-            False,
-            f"Kind={claim_kind.value!r} requires at least one grounded artifact "
-            "(existing workspace file, citation, or passing VerificationReceipt) for status='verified'.",
-        )
-
-    if passing:
+        return False, "Analytical claims require a grounded artifact."
+    runs = {str(a["run_id"]) for a in validated_artifacts if a.get("run_id")}
+    if run_id:
+        runs.add(run_id)
+    receipt = select_verification_receipt(root, receipt_id=receipt_id, run_ids=runs)
+    if receipt:
         return True, None
-    return (
-        False,
-        "Numerical claims (kind='numeric') require a passing non-vacuous VerificationReceipt "
-        "in .research/receipts/; run verify_physics with metrics, convergence_values, or source_files first.",
-    )
+    return False, "Numerical claims require explicitly associated, current non-vacuous evidence without unresolved failed checks."
 
 
 def _parse_claim_enums(
@@ -304,6 +270,14 @@ def _record_or_propose_claim(
             effective_status = EpistemicStatus.PROPOSED
             downgrade_reason = reason
 
+    if effective_status == EpistemicStatus.VERIFIED and parsed_kind == ClaimKind.NUMERIC:
+        from lemmata_core.models import select_verification_receipt
+        selected = select_verification_receipt(root, receipt_id=receipt_id,
+            run_ids={a["run_id"] for a in validated_arts if a.get("run_id")})
+        if selected is not None:
+            validated_arts.append({"file": f".research/receipts/{selected.receipt_id}.json",
+                                   "run_id": selected.run_id, "role": "verification_receipt"})
+
     clean_summary = summary.strip()
     clean_stmt = statement.strip()
     clean_rationale = priority_rationale.strip()
@@ -333,11 +307,6 @@ def _record_or_propose_claim(
         )
 
         target_status = effective_status
-        if (
-            existing_node.status == EpistemicStatus.VERIFIED
-            and target_status == EpistemicStatus.PROPOSED
-        ):
-            target_status = EpistemicStatus.VERIFIED
 
         target_priority = parsed_priority if explicit_priority else existing_node.priority
         target_rationale = clean_rationale if clean_rationale else existing_node.priority_rationale
@@ -502,7 +471,7 @@ def _record_or_propose_claim(
             "kind": updated_node.kind.value,
             "title": updated_node.title,
             "summary": updated_node.summary,
-            "status": updated_node.status.value,
+            "status": saved_upd.status.value,
             "priority": updated_node.priority.value,
             "spine_order": updated_node.spine_order,
             "card_template": (
@@ -544,6 +513,7 @@ def _record_or_propose_claim(
     except ClaimWriteConflict as exc:
         return {"action": "conflict_deferred", "commit_action": "conflict_deferred",
                 "concurrency_conflict": True, "claim_id": cid, "reason": str(exc)}
+    node = saved_new
     curator_state.curator_last_semantic_sha256[cid] = saved_new.semantic_sha256()
     created_edges_new: list[dict[str, Any]] = []
     if write_inline_edges:

@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-import hmac
 import json
 import os
 import re
@@ -458,17 +457,8 @@ def _discover_workspace_runs(project_root: Path) -> list[RunCard]:
 def _is_valid_passing_receipt(
     receipt: VerificationReceipt, warnings: list[str]
 ) -> bool:
-    """Verify `receipt.passed` and check SHA-256 digest integrity when present."""
-    if not receipt.passed:
-        return False
-    if receipt.receipt_sha256:
-        expected = receipt.compute_digest()
-        if not hmac.compare_digest(receipt.receipt_sha256, expected):
-            warnings.append(
-                f"Rejected tampered VerificationReceipt '{receipt.receipt_id}' (digest mismatch)"
-            )
-            return False
-    return True
+    """Require integrity and observed checks, including for curator discovery."""
+    return receipt.has_non_vacuous_pass()
 
 
 def _discover_passing_receipts(
@@ -620,6 +610,17 @@ def run_stage_a(
                 stale_flagged.append(rep.trigger_id)
                 stale_flagged.extend(rep.transitively_affected)
             existing_nodes = kg.list_nodes()
+
+    # Revalidate the exact evidence selected by automated numerical promotion.
+    from lemmata_core.models import select_verification_receipt
+    for node in existing_nodes:
+        if node.status != EpistemicStatus.VERIFIED:
+            continue
+        evidence = [a for a in node.artifacts if a.role == "verification_receipt" and a.file]
+        if evidence and any(select_verification_receipt(root, receipt_id=Path(a.file).stem,
+                            run_ids={b.run_id for b in node.artifacts if b.run_id}) is None for a in evidence):
+            kg.upsert_node(node.model_copy(update={"status": EpistemicStatus.STALE}), actor="curator")
+            stale_flagged.append(node.id)
 
     # 2. Discover runs, receipts, and figures
     all_runs = _discover_workspace_runs(root)
@@ -1200,19 +1201,13 @@ def _has_passing_receipt_grounding(
     proposal: ClaimProposalDelta,
     validated_artifacts: Sequence[ArtifactRef],
     *,
-    passing_receipt_ids: set[str],
-    passing_run_ids: set[str],
-    passing_receipt_files: set[str],
+    root: Path,
     existing_artifacts: Sequence[ArtifactRef] = (),
 ) -> bool:
-    if proposal.receipt_id and proposal.receipt_id in passing_receipt_ids:
-        return True
-    for art in (*validated_artifacts, *existing_artifacts):
-        if art.run_id and art.run_id in passing_run_ids:
-            return True
-        if art.file and art.file in passing_receipt_files:
-            return True
-    return False
+    from lemmata_core.models import select_verification_receipt
+    artifacts = (*validated_artifacts, *existing_artifacts)
+    runs = {a.run_id for a in artifacts if a.run_id}
+    return select_verification_receipt(root, receipt_id=proposal.receipt_id, run_ids=runs) is not None
 
 
 def _find_jaccard_duplicate(
@@ -1543,13 +1538,12 @@ def apply_curation_delta(
     if eff_evidence is not None:
         known_run_ids.update(r.run_id for r in eff_evidence.new_runs)
 
-    passing_receipts, passing_receipt_files = _discover_passing_receipts(root, all_warnings)
+    passing_receipts, _ = _discover_passing_receipts(root, all_warnings)
     if eff_evidence is not None:
         for rcpt in eff_evidence.new_receipts:
             if _is_valid_passing_receipt(rcpt, all_warnings):
                 passing_receipts.append(rcpt)
 
-    passing_receipt_ids = {r.receipt_id for r in passing_receipts}
     passing_run_ids = {r.run_id for r in passing_receipts if r.run_id}
     known_run_ids.update(passing_run_ids)
 
@@ -1605,9 +1599,7 @@ def apply_curation_delta(
                 if not validated_arts and not _has_passing_receipt_grounding(
                     proposal,
                     validated_arts,
-                    passing_receipt_ids=passing_receipt_ids,
-                    passing_run_ids=passing_run_ids,
-                    passing_receipt_files=passing_receipt_files,
+                    root=root,
                 ):
                     effective_status = EpistemicStatus.PROPOSED
                     report.warnings.append(
@@ -1616,9 +1608,7 @@ def apply_curation_delta(
             elif not _has_passing_receipt_grounding(
                 proposal,
                 validated_arts,
-                passing_receipt_ids=passing_receipt_ids,
-                passing_run_ids=passing_run_ids,
-                passing_receipt_files=passing_receipt_files,
+                root=root,
             ):
                 effective_status = EpistemicStatus.PROPOSED
                 report.warnings.append(
@@ -1650,14 +1640,14 @@ def apply_curation_delta(
             # Re-check receipt grounding against `dup`'s existing artifacts if proposal requested verified
             dup_effective_status = effective_status
             if (
-                proposal.status == EpistemicStatus.VERIFIED
+                proposal.kind != ClaimKind.QUESTION
+                and dup.kind != ClaimKind.QUESTION
+                and proposal.status == EpistemicStatus.VERIFIED
                 and dup_effective_status != EpistemicStatus.VERIFIED
                 and _has_passing_receipt_grounding(
                     proposal,
                     validated_arts,
-                    passing_receipt_ids=passing_receipt_ids,
-                    passing_run_ids=passing_run_ids,
-                    passing_receipt_files=passing_receipt_files,
+                    root=root,
                     existing_artifacts=dup.artifacts,
                 )
             ):
@@ -1744,9 +1734,7 @@ def apply_curation_delta(
                     and not _has_passing_receipt_grounding(
                         proposal,
                         validated_arts,
-                        passing_receipt_ids=passing_receipt_ids,
-                        passing_run_ids=passing_run_ids,
-                        passing_receipt_files=passing_receipt_files,
+                        root=root,
                         existing_artifacts=existing.artifacts,
                     )
                 ):
@@ -1757,9 +1745,7 @@ def apply_curation_delta(
             elif not _has_passing_receipt_grounding(
                 proposal,
                 validated_arts,
-                passing_receipt_ids=passing_receipt_ids,
-                passing_run_ids=passing_run_ids,
-                passing_receipt_files=passing_receipt_files,
+                root=root,
                 existing_artifacts=existing.artifacts,
             ):
                 effective_status = EpistemicStatus.PROPOSED

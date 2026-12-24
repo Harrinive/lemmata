@@ -18,8 +18,6 @@ from lemmata_core import (
     ConventionLock,
     EdgeKind,
     EpistemicStatus,
-    HealthStatus,
-    InvariantResult,
     KnowledgeEdge,
     LoopConfig,
     VerificationReceipt,
@@ -98,26 +96,22 @@ def _seed_loop_workspace(root: Path) -> KnowledgeGraphEngine:
 
 
 def _write_passing_receipt(root: Path, run_id: str = "run-01") -> VerificationReceipt:
-    rcpt = VerificationReceipt(
-        receipt_id=f"rcpt-{run_id}",
-        contract_id="default",
-        contract_sha256="deadbeef",
-        run_id=run_id,
-        passed=True,
-        results=[
-            InvariantResult(
-                name="convergence_ladder",
-                passed=True,
-                status=HealthStatus.PASS,
-                message="Converged within 1e-4",
-            ),
-        ],
-    )
-    rcpt = rcpt.model_copy(update={"receipt_sha256": rcpt.compute_digest()})
-    rdir = root / ".research" / "receipts"
-    rdir.mkdir(parents=True, exist_ok=True)
-    (rdir / f"{rcpt.receipt_id}.json").write_text(rcpt.model_dump_json(indent=2), encoding="utf-8")
-    return rcpt
+    import tempfile
+
+    from lemmata_core import VerificationContract
+    from lemmata_verify import PhysicsVerificationGate
+    assert root.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
+    if not (root / "conventions.yaml").exists():
+        save_conventions(ConventionLock(), root / "conventions.yaml")
+    receipt = PhysicsVerificationGate(root).verify_contract(
+        VerificationContract(contract_id="test-check", title="Convergence"),
+        metrics={"convergence": {40: .487, 80: .487}}, run_id=run_id)
+    eng = KnowledgeGraphEngine(root)
+    node = eng.get_node("C-01")
+    if node is not None:
+        eng.upsert_node(node.model_copy(update={"artifacts": [*node.artifacts, ArtifactRef(run_id=run_id)]}))
+    return receipt
+
 
 
 @pytest.mark.unit
@@ -214,7 +208,7 @@ def test_stripped_context_verifier_blocks_unauthorized_verified_promotion(tmp_pa
     reloaded = eng.get_node("C-01")
     assert reloaded is not None
     assert reloaded.status == EpistemicStatus.PROPOSED
-    assert "Independent verification pending" in reloaded.statement
+    assert "SECRET_WORKER_HISTORY" not in reloaded.statement
 
 
 @pytest.mark.unit

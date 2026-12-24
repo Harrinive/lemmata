@@ -1022,7 +1022,92 @@ class KnowledgeGraphEngine:
             return all_edges
         return [e for e in all_edges if e.source == node_id or e.target == node_id]
 
-    def upsert_node(
+    def begin_review_cycle(self) -> str:
+        """Serialize cooperating automated promotions until this process finishes review."""
+        import os
+        import uuid
+        path = self.project_root / ".research" / "review_cycle.json"
+        with file_lock(path):
+            if path.exists():
+                prior = json.loads(path.read_text())
+                try:
+                    os.kill(prior["pid"], 0)
+                except ProcessLookupError:
+                    pass
+                else:
+                    raise RuntimeError("An independent review cycle is already active in this workspace.")
+            cycle_id = uuid.uuid4().hex
+            _atomic_write_text(path, json.dumps(dict(cycle_id=cycle_id, pid=os.getpid(), pending={})))
+            return cycle_id
+
+    def pending_review_claims(self, cycle_id: str) -> dict[str, str]:
+        path = self.project_root / ".research" / "review_cycle.json"
+        with file_lock(path):
+            data = json.loads(path.read_text())
+            if data["cycle_id"] != cycle_id:
+                raise RuntimeError("Independent review cycle changed.")
+            return dict(data["pending"])
+
+    def finish_review_cycle(self, cycle_id: str) -> None:
+        path = self.project_root / ".research" / "review_cycle.json"
+        with file_lock(path):
+            if path.exists() and json.loads(path.read_text())["cycle_id"] == cycle_id:
+                path.unlink()
+
+    def publish_reviewed_claim(self, claim_id: str, expected_hash: str, cycle_id: str, *, rationale: str = "") -> bool:
+        path = self.project_root / ".research" / "review_cycle.json"
+        with file_lock(path):
+            if not path.exists():
+                return False
+            data = json.loads(path.read_text())
+            current = self.get_node(claim_id)
+            if data["cycle_id"] != cycle_id or current is None or current.semantic_sha256() != expected_hash:
+                return False
+            if current.kind == ClaimKind.QUESTION:
+                return False
+            if not rationale.strip():
+                return False
+            saved = self._upsert_node(current.model_copy(update={"status": EpistemicStatus.VERIFIED}),
+                              actor="lemmata-verifier", auto_propagate=False)
+            self.store.append_event(action="independent_review", actor="lemmata-verifier",
+                payload={"claim_id": claim_id, "reviewed_sha256": expected_hash,
+                         "published_sha256": saved.semantic_sha256(), "cycle_id": cycle_id,
+                         "verdict": "verified", "rationale": rationale})
+            return True
+
+    def upsert_node(self, node: ClaimNode, **kwargs: Any) -> ClaimNode:
+        """Keep automated promotions proposed while a workspace review cycle is active.
+
+        The lock coordinates engine writers, including subprocess MCP servers. Raw Markdown
+        edits remain human-owned input, not a sandboxed write interface.
+        """
+        path = self.project_root / ".research" / "review_cycle.json"
+        with file_lock(path):
+            pending = (path.exists() and node.status == EpistemicStatus.VERIFIED
+                       and kwargs.get("actor", "agent") not in {"human", "researcher", "user"})
+            if node.kind == ClaimKind.QUESTION and node.status == EpistemicStatus.VERIFIED:
+                node = node.model_copy(update={"status": EpistemicStatus.PROPOSED})
+            if node.kind == ClaimKind.NUMERIC and node.status == EpistemicStatus.VERIFIED and kwargs.get("actor", "agent") not in {"human", "researcher", "user"}:
+                from lemmata_core.models import ArtifactRef, select_verification_receipt
+                receipt = select_verification_receipt(self.project_root,
+                    receipt_id=next((Path(a.file).stem for a in node.artifacts if a.file and a.role == "verification_receipt"), None),
+                    run_ids={a.run_id for a in node.artifacts if a.run_id})
+                if receipt is not None:
+                    artifacts = [a for a in node.artifacts if a.role != "verification_receipt"]
+                    artifacts.append(ArtifactRef(file=f".research/receipts/{receipt.receipt_id}.json",
+                                                 run_id=receipt.run_id, role="verification_receipt"))
+                    node = node.model_copy(update={"artifacts": artifacts,
+                                                  "conventions_sha256": receipt.conventions_sha256})
+            if pending:
+                node = node.model_copy(update={"status": EpistemicStatus.PROPOSED})
+            saved = self._upsert_node(node, **kwargs)
+            if pending:
+                data = json.loads(path.read_text())
+                data["pending"][saved.id] = saved.semantic_sha256()
+                _atomic_write_text(path, json.dumps(data))
+            return saved
+
+    def _upsert_node(
         self,
         node: ClaimNode,
         *,

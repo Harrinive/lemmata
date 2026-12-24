@@ -103,6 +103,7 @@ def check_no_nan_inf(
         status=HealthStatus.PASS if passed else HealthStatus.FAIL,
         measured=float(total_bad),
         tolerance=0.0,
+        observations=sum(int(arr.size) for _, arr in extracted),
         message=msg,
     )
 
@@ -354,6 +355,11 @@ def check_convergence_ladder(
     (supports real/complex scalars and NumPy arrays).
     """
     ordered = _order_ladder_points(values_by_param, decreasing_step=decreasing_step)
+    numeric_keys = _extract_numeric_ladder_keys([key for key, _ in ordered])
+    keys = numeric_keys if numeric_keys is not None else [str(key) for key, _ in ordered]
+    if len(set(keys)) != len(keys):
+        return InvariantResult(name=name, passed=False, status=HealthStatus.FAIL,
+                               tolerance=tol, message="Convergence requires distinct effective resolutions.")
     if len(ordered) < 2:
         return InvariantResult(
             name=name,
@@ -449,6 +455,7 @@ def check_convergence_ladder(
         status=HealthStatus.PASS if passed else HealthStatus.FAIL,
         measured=measured,
         tolerance=tol,
+        observations=len(arrays),
         message=msg,
     )
 

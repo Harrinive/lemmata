@@ -87,7 +87,9 @@ def _claim_passes_artifact_and_receipt_gate(root: Path, node: ClaimNode) -> tupl
         for a in node.artifacts
         if (a.file and (root / a.file).exists()) or a.run_id or a.arxiv_id or a.zotero_key or a.sha256
     ]
-    passing_receipts = [r for r in load_workspace_receipts(root) if r.has_non_vacuous_pass()]
+    from lemmata_core.models import select_verification_receipt
+    receipt = select_verification_receipt(root, run_ids={a.run_id for a in node.artifacts if a.run_id})
+    passing_receipts = [receipt] if receipt else []
     if node.kind in ANALYTICAL_GROUNDED_VERIFIED_KINDS:
         if existing_artifacts or passing_receipts:
             return True, "Grounded analytical claim artifacts found."
@@ -208,7 +210,10 @@ def _parse_verifier_result(raw_text: str) -> VerifierResult:
             continue
         if isinstance(data, dict) and "verdict" in data:
             try:
-                return VerifierResult.model_validate(data)
+                result = VerifierResult.model_validate(data)
+                if result.verdict == "verified" and (not result.rationale.strip() or result.missing_checks or "missing_checks" not in data):
+                    continue
+                return result
             except ValidationError:
                 continue
     return VerifierResult(
@@ -235,7 +240,8 @@ def run_independent_verifier(
             missing_checks=[gate_reason],
         )
 
-    receipts = [r for r in load_workspace_receipts(root) if r.has_non_vacuous_pass()]
+    runs = {a.run_id for a in target_node.artifacts if a.run_id}
+    receipts = [r for r in load_workspace_receipts(root) if r.run_id in runs]
     receipt_summaries = [
         {
             "receipt_id": r.receipt_id,
@@ -246,7 +252,7 @@ def run_independent_verifier(
                 for res in r.results
             ],
         }
-        for r in receipts[:5]
+        for r in receipts
     ]
     conventions_path = root / "conventions.yaml"
     conventions_text = (
@@ -292,7 +298,7 @@ def run_independent_verifier(
     env["LEMMATA_PROJECT_ROOT"] = str(root)
     invoke = verifier_runner or run_agent_subprocess
     res = invoke(argv, root, env, min(180, config.cycle_timeout_seconds))
-    if res.exit_code != 0 and not res.stdout.strip():
+    if res.exit_code != 0:
         return VerifierResult(
             verdict="needs_revision",
             rationale=f"Independent verifier exited with code {res.exit_code}: {res.stderr.strip()[:240]}",
@@ -497,6 +503,7 @@ def run_single_cycle(
         {p.name for p in eng.proposals_dir.glob("*.json")} if eng.proposals_dir.is_dir() else set()
     )
 
+    review_cycle_id = eng.begin_review_cycle()
     activity_id = f"loop-{target_id}-{os.getpid()}"
     record_activity(
         root,
@@ -573,46 +580,36 @@ def run_single_cycle(
         verdict: Literal["verified", "proposed", "refuted", "needs_revision", "brief_only"] = "brief_only"
         missing_checks: list[str] = []
 
-        needs_verifier = (
-            post_node is not None
-            and (
-                post_node.status == EpistemicStatus.VERIFIED
-                or (queue == "verify" and post_node.kind not in {ClaimKind.QUESTION})
-            )
-        )
-        if needs_verifier and post_node is not None:
-            update_activity_state(
-                root,
-                activity_id,
-                "running",
-                summary="Running independent verifier",
-            )
-            v_res = run_independent_verifier(
-                root,
-                post_node,
-                config=config,
-                verifier_runner=verifier_runner,
-            )
-            verdict = v_res.verdict
-            missing_checks = list(v_res.missing_checks)
-            if post_node.status == EpistemicStatus.VERIFIED and v_res.verdict != "verified":
-                note = f"\n\nIndependent verification pending: {v_res.rationale}"
-                downgraded = post_node.model_copy(
-                    update={
-                        "status": EpistemicStatus.PROPOSED,
-                        "statement": post_node.statement.rstrip() + note,
-                    }
-                )
-                eng.upsert_node(downgraded, actor="lemmata-verifier", auto_propagate=False)
-                commit_action = "direct"
-        elif queue == "explore":
-            verdict = "brief_only"
-        elif post_node is not None:
-            verdict = (
-                "refuted"
-                if post_node.status == EpistemicStatus.REFUTED
-                else "proposed"
-            )
+        pending = eng.pending_review_claims(review_cycle_id)
+        if post_node is not None and queue == "verify" and post_node.kind != ClaimKind.QUESTION:
+            pending.setdefault(post_node.id, post_node.semantic_sha256())
+        reviewed = []
+        if pending:
+            update_activity_state(root, activity_id, "running", summary="Running independent verifier")
+        for claim_id, expected_hash in pending.items():
+            candidate = eng.get_node(claim_id)
+            if candidate is None or candidate.semantic_sha256() != expected_hash:
+                verdict = "needs_revision"
+                missing_checks.append(f"Claim {claim_id} changed before independent review.")
+                continue
+            v_res = run_independent_verifier(root, candidate, config=config, verifier_runner=verifier_runner)
+            eng.store.append_event(action="independent_review_result", actor="lemmata-verifier",
+                payload={"claim_id": candidate.id, "reviewed_sha256": expected_hash,
+                         "cycle_id": review_cycle_id, **v_res.model_dump(mode="json")})
+            reviewed.append((candidate.id, expected_hash, v_res))
+            if candidate.id == target_id:
+                verdict = v_res.verdict
+            missing_checks.extend(v_res.missing_checks)
+        # Review the entire pending set before publishing any affirmative result.
+        for claim_id, expected_hash, v_res in reviewed:
+            if v_res.verdict == "verified":
+                if eng.publish_reviewed_claim(claim_id, expected_hash, review_cycle_id, rationale=v_res.rationale):
+                    commit_action = "direct"
+                else:
+                    verdict = "needs_revision"
+                    missing_checks.append(f"Claim {claim_id} changed during independent review.")
+        if not pending and post_node is not None and queue != "explore":
+            verdict = "refuted" if post_node.status == EpistemicStatus.REFUTED else "proposed"
 
         brief_path_str: str | None = None
         if queue == "explore" or config.intent == "explore_question":
@@ -644,6 +641,7 @@ def run_single_cycle(
             wall_seconds=round(time.perf_counter() - t0, 3),
         )
     finally:
+        eng.finish_review_cycle(review_cycle_id)
         with suppress(Exception):
             update_activity_state(
                 root,

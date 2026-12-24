@@ -43,6 +43,7 @@ class InvariantResult(BaseModel):
     measured: float | None = None
     tolerance: float | None = None
     message: str = ""
+    observations: int = Field(default=0, ge=0)
 
 
 class VerificationReceipt(BaseModel):
@@ -56,9 +57,11 @@ class VerificationReceipt(BaseModel):
     passed: bool
     results: list[InvariantResult] = Field(default_factory=list)
     created_at: str = Field(
-        default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds")
+        default_factory=lambda: datetime.now(UTC).isoformat(timespec="microseconds")
     )
     receipt_sha256: str = ""
+    source_sha256: dict[str, str] = Field(default_factory=dict)
+    conventions_file: str = "conventions.yaml"
 
     def compute_digest(self) -> str:
         data = self.model_dump(mode="json", exclude={"receipt_sha256"})
@@ -76,15 +79,27 @@ class VerificationReceipt(BaseModel):
             return False
         if not all(r.passed for r in self.results):
             return False
-        for r in self.results:
-            if r.name == "contract_integrity":
-                continue
-            if r.name == "no_nan_inf" and "All 0 numeric" in r.message:
-                continue
-            if r.name == "conventions_match" and "All 0 ASSERT_CONVENTION" in r.message:
-                continue
-            return True
-        return False
+        return any(r.observations > 0 for r in self.results)
+
+    def is_current(self, workspace_root: Path) -> bool:
+        from yaml import YAMLError
+
+        from lemmata_core.conventions import load_conventions
+        if self.conventions_sha256:
+            path = workspace_root / self.conventions_file
+            try:
+                if not path.is_file() or load_conventions(path).canonical_sha256() != self.conventions_sha256:
+                    return False
+            except (OSError, ValueError, YAMLError):
+                return False
+        for filename, digest in self.source_sha256.items():
+            path = (workspace_root / filename).resolve()
+            if not path.is_relative_to(workspace_root.resolve()) or not path.is_file():
+                return False
+            if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                return False
+        return True
+
 
 
 def load_workspace_receipts(workspace_root: Path | str) -> list[VerificationReceipt]:
@@ -110,6 +125,28 @@ def load_workspace_receipts(workspace_root: Path | str) -> list[VerificationRece
         if rcpt.is_integrity_valid():
             receipts.append(rcpt)
     return receipts
+
+
+def select_verification_receipt(
+    root: Path, *, receipt_id: str | None = None, run_ids: set[str] | None = None,
+) -> VerificationReceipt | None:
+    """Select explicit current evidence; unresolved failures in its run and contract block it."""
+    runs = run_ids or set()
+    receipts = load_workspace_receipts(root)
+    candidates = [r for r in receipts if (r.receipt_id == receipt_id if receipt_id else bool(runs) and r.run_id in runs)]
+    for receipt in sorted(candidates, key=lambda r: (r.created_at, r.receipt_id), reverse=True):
+        if runs and (receipt.run_id not in runs or len(runs) != 1):
+            continue
+        if not any(r.observations > 0 and (r.name == "no_nan_inf" or r.name.startswith(("convergence", "hermiticity", "unitarity", "density_matrix", "tolerance:"))) for r in receipt.results):
+            continue
+        if not receipt.has_non_vacuous_pass() or not receipt.is_current(root):
+            continue
+        if any(not other.passed and other.run_id == receipt.run_id
+               and other.contract_id == receipt.contract_id
+               and other.created_at >= receipt.created_at for other in receipts):
+            continue
+        return receipt
+    return None
 
 
 class CitationRecord(BaseModel):

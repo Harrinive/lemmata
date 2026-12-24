@@ -49,8 +49,6 @@ from lemmata_core import (
     ConventionLock,
     EdgeKind,
     EpistemicStatus,
-    HealthStatus,
-    InvariantResult,
     KnowledgeEdge,
     RunCard,
     RunStatus,
@@ -75,26 +73,18 @@ WORKBENCH_DIR = REPO_ROOT / "plugins" / "lemmata"
 
 
 def _write_passing_receipt(root: Path, run_id: str) -> VerificationReceipt:
-    rcpt = VerificationReceipt(
-        receipt_id=f"rcpt-{run_id}",
-        contract_id="phase1-check",
-        contract_sha256="a" * 64,
-        run_id=run_id,
-        passed=True,
-        results=[
-            InvariantResult(
-                name="convergence",
-                passed=True,
-                status=HealthStatus.PASS,
-                message="Converged within 1e-4",
-            )
-        ],
-    )
-    rcpt = rcpt.model_copy(update={"receipt_sha256": rcpt.compute_digest()})
-    rdir = root / ".research" / "receipts"
-    rdir.mkdir(parents=True, exist_ok=True)
-    (rdir / f"{rcpt.receipt_id}.json").write_text(rcpt.model_dump_json(indent=2), encoding="utf-8")
-    return rcpt
+    import tempfile
+
+    from lemmata_core import VerificationContract
+    from lemmata_verify import PhysicsVerificationGate
+    assert root.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
+    if not (root / "conventions.yaml").exists():
+        save_conventions(ConventionLock(), root / "conventions.yaml")
+    receipt = PhysicsVerificationGate(root).verify_contract(
+        VerificationContract(contract_id="test-check", title="Convergence"),
+        metrics={"convergence": {40: .487, 80: .487}}, run_id=run_id)
+    return receipt
+
 
 
 @pytest.mark.unit
