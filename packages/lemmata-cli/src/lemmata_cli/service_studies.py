@@ -115,7 +115,13 @@ class _StudiesMixin(_ServiceBase):
         converged = sum(
             1
             for r in runs_sorted
-            if r.status == RunStatus.SUCCESS and r.overall_health in {HealthStatus.PASS, HealthStatus.UNVERIFIED}
+            if r.status == RunStatus.SUCCESS
+            and r.overall_health not in {HealthStatus.FAIL, HealthStatus.WARN}
+            and r.coverage is not None
+            and r.coverage.total_points > 0
+            and r.coverage.converged_points == r.coverage.total_points
+            and r.coverage.failed_points == 0
+            and r.coverage.oom_points == 0
         )
         failed = sum(
             1
@@ -332,6 +338,9 @@ class _StudiesMixin(_ServiceBase):
         )
 
         record: dict[str, Any] = dict(group.model_dump(mode="json"))
+        record["unchecked_count"] = sum(r.coverage is None for r in runs_sorted)
+        record["warned_count"] = warned
+        record["successful_count"] = sum(r.status == RunStatus.SUCCESS for r in runs_sorted)
         record["coverage_pct"] = round(100.0 * converged / run_count, 1) if run_count else 0.0
         record["thumbnail_data_uri"] = thumb_uri
         record["figure_items"] = figure_items
