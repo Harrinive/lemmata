@@ -425,6 +425,7 @@ class KnowledgeGraphEngine:
             yield captured, True
         finally:
             self._active_before_files = None
+            self._active_before_watermarks = {}
 
     @contextlib.contextmanager
     def change_batch(
@@ -1588,7 +1589,6 @@ class KnowledgeGraphEngine:
         *,
         restored_nodes: list[str],
         deleted_nodes: list[str],
-        planned_writes: Mapping[str, tuple[ClaimNode, list[KnowledgeEdge]]],
         parsed_before: Mapping[str, tuple[ClaimNode, list[KnowledgeEdge]] | None],
         is_delete_revert: bool,
         deleted_by_target: set[str],
@@ -1799,7 +1799,6 @@ class KnowledgeGraphEngine:
                 self._sync_curator_state_after_revert(
                     restored_nodes=restored_nodes,
                     deleted_nodes=deleted_nodes,
-                    planned_writes=planned_writes,
                     parsed_before=parsed_before,
                     is_delete_revert=is_delete_revert,
                     deleted_by_target=deleted_by_target,

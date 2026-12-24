@@ -80,3 +80,24 @@ def test_stale_curator_save_preserves_newer_ownership(tmp_path: Path, curator_ch
     if curator_change == 'disjoint':
         current, _ = load_curator_state(state_path)
         assert current.curator_last_semantic_sha256['C-B'] == 'independent ownership'
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_undo_of_undo_and_legacy_ownership(tmp_path, legacy):
+    import json
+    record(tmp_path, 'Original draft.')
+    record(tmp_path, 'Updated draft.')
+    engine = KnowledgeGraphEngine(tmp_path)
+    change = engine.list_change_history(limit=1)['changes'][0]['change_id']
+    if legacy:
+        history = json.loads(engine.history_path.read_text())
+        for entry in history['entries']:
+            entry.pop('before_watermarks', None)
+        engine.history_path.write_text(json.dumps(history))
+    engine.revert_change(change)
+    if not legacy:
+        undo = engine.list_change_history(limit=1)['changes'][0]['change_id']
+        engine.revert_change(undo)
+        assert engine.get_node('C-A').statement == 'Updated draft.'
+    result = record(tmp_path, 'Final draft.')
+    assert bool(result.get('routed_to_proposal')) is legacy
