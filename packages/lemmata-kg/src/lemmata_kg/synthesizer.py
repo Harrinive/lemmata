@@ -512,11 +512,14 @@ def resolve_workbench_mcp_spec(
     workspace_root: Path,
     *,
     repo_root: Path | None = None,
+    managed_scope: str | None = None,
 ) -> dict[str, Any]:
     """Return `{command, args, env}` for launching `lemmata-mcp` against `workspace_root`."""
     resolved_ws = workspace_root.expanduser().resolve()
     root = repo_root or _find_repo_root()
     mcp_env = {"LEMMATA_PROJECT_ROOT": str(resolved_ws)}
+    if managed_scope:
+        mcp_env["LEMMATA_MANAGED_ADMISSION_SCOPE"] = managed_scope
 
     if root is not None:
         run_mcp = root / "plugins" / "lemmata" / "run_mcp.py"
@@ -539,9 +542,10 @@ def build_workbench_mcp_config(
     cfg_path: Path,
     *,
     repo_root: Path | None = None,
+    managed_scope: str | None = None,
 ) -> Path:
     """Write an MCP JSON config pointing headless Claude at `lemmata-mcp`."""
-    server_spec = resolve_workbench_mcp_spec(workspace_root, repo_root=repo_root)
+    server_spec = resolve_workbench_mcp_spec(workspace_root, repo_root=repo_root, managed_scope=managed_scope)
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     cfg_path.write_text(
         json.dumps({"mcpServers": {"lemmata": server_spec}}, indent=2) + "\n",

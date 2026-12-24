@@ -8,12 +8,14 @@ import re
 import subprocess
 import tempfile
 import time
+import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
+from lemmata_core.admission import configure_admission
 from lemmata_core.agent_runner import (
     AgentRunner,
     build_agent_command,
@@ -46,8 +48,12 @@ from lemmata_kg.synthesizer import (
     load_workbench_system_context,
     resolve_workbench_mcp_spec,
 )
-
-from lemmata_kg.terminal_checks import (artifact_sources, check_sources, load_terminal_conventions, source_snapshot)
+from lemmata_kg.terminal_checks import (
+    artifact_sources,
+    check_sources,
+    load_terminal_conventions,
+    source_snapshot,
+)
 
 ApprovalCallback = Callable[[str, str, ContextPacket], bool]
 
@@ -425,6 +431,7 @@ def run_single_cycle(
     run_deadline: float | None = None,
     clock: Callable[[], float] | None = None,
     probe_steps_remaining: int | None = None,
+    managed_scope: str | None = None,
 ) -> CycleOutcome:
     """Execute one idempotent research cycle from canonical frontier state."""
     t0 = time.perf_counter()
@@ -547,6 +554,8 @@ def run_single_cycle(
 
     if reason := deadline_reason():
         return failed_outcome(reason, "Local supervisor budget exhausted during preparation.")
+    managed_scope = managed_scope or uuid.uuid4().hex
+    configure_admission(root, managed_scope, config.max_cluster_jobs)
     active_jobs = _count_active_cluster_jobs(root)
     cluster_exhausted = config.max_cluster_jobs is not None and active_jobs >= config.max_cluster_jobs
     prompt = _build_worker_prompt(
@@ -567,6 +576,7 @@ def run_single_cycle(
     sys_ctx = bounded_text(sys_ctx, 16384, label="system context")
     env = dict(os.environ)
     env["LEMMATA_PROJECT_ROOT"] = str(root)
+    env["LEMMATA_MANAGED_ADMISSION_SCOPE"] = managed_scope
     invoke_worker = runner or run_agent_subprocess
 
     existing_proposals_before = (
@@ -593,8 +603,8 @@ def run_single_cycle(
             ),
         )
         with tempfile.TemporaryDirectory(prefix="lemmata-loop-mcp-") as tmp_mcp:
-            mcp_cfg = build_workbench_mcp_config(root, Path(tmp_mcp) / "mcp_config.json")
-            mcp_spec = resolve_workbench_mcp_spec(root) if config.backend == "codex" else None
+            mcp_cfg = build_workbench_mcp_config(root, Path(tmp_mcp) / "mcp_config.json", managed_scope=managed_scope)
+            mcp_spec = resolve_workbench_mcp_spec(root, managed_scope=managed_scope) if config.backend == "codex" else None
             argv = build_agent_command(
                 config.backend,
                 prompt,
@@ -773,6 +783,8 @@ def run_research_loop(
     probe_steps = 0
     cycle_limit = 1 if config.mode == "step" else config.max_cycles
 
+    managed_scope = uuid.uuid4().hex
+
     for idx in range(1, cycle_limit + 1):
         if not config.dry_run and run_deadline is not None and now() >= run_deadline:
             outcomes.append(
@@ -801,6 +813,7 @@ def run_research_loop(
             run_deadline=run_deadline,
             clock=now,
             probe_steps_remaining=config.max_probe_steps - probe_steps,
+            managed_scope=managed_scope,
         )
         outcomes.append(outcome)
 
