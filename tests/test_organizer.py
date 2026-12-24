@@ -1646,4 +1646,98 @@ def test_audit_r2_checks_archived_stale_lineage_antiparallel_and_core_title_leng
         assert phrase in joined_issues
 
 
+@pytest.mark.unit
+def test_audit_exempts_receipt_backed_proposed_numeric_claims_from_epistemic_tension(
+    tmp_path: Path,
+) -> None:
+    """Proposed numeric claims with current passing verification receipts are not epistemic tension."""
+    from lemmata_core import ConventionLock, VerificationContract, save_conventions
+    from lemmata_verify import PhysicsVerificationGate
+
+    save_conventions(ConventionLock(hbar="1", frequency_unit="GHz"), tmp_path / "conventions.yaml")
+    solver = tmp_path / "solver.py"
+    solver.write_text("energy_ghz = 5.3037\n", encoding="utf-8")
+    receipt = PhysicsVerificationGate(tmp_path).verify_contract(
+        VerificationContract(contract_id="bare-spectrum", title="Bare spectrum"),
+        metrics={"energy_ghz": 5.3037},
+        source_files=[solver],
+        run_id="run-stage1",
+    )
+    assert receipt.has_non_vacuous_pass()
+    receipt_art = ArtifactRef(
+        file=f".research/receipts/{receipt.receipt_id}.json",
+        run_id="run-stage1",
+        role="verification_receipt",
+    )
+
+    eng = KnowledgeGraphEngine(tmp_path)
+    eng.upsert_node(
+        ClaimNode(
+            id="C_CORE",
+            kind=ClaimKind.NUMERIC,
+            title="Receipt-backed core numeric result",
+            statement="Bare spectrum converged to 3e-13 GHz.",
+            status=EpistemicStatus.PROPOSED,
+            priority=ClaimPriority.CORE,
+            priority_rationale="Primary numerical finding.",
+            spine_order=1,
+            artifacts=[ArtifactRef(file="solver.py"), receipt_art],
+        ),
+        actor="agent",
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="C_NO_RECEIPT",
+            kind=ClaimKind.NUMERIC,
+            title="Unverified numeric claim",
+            statement="Unchecked numerical estimate.",
+            status=EpistemicStatus.PROPOSED,
+            priority=ClaimPriority.SUPPORTING,
+            artifacts=[ArtifactRef(file="solver.py")],
+        ),
+        actor="agent",
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="C_STALE_RECEIPT",
+            kind=ClaimKind.NUMERIC,
+            title="Stale numeric claim with receipt",
+            statement="Needs re-verification despite prior receipt.",
+            status=EpistemicStatus.STALE,
+            priority=ClaimPriority.SUPPORTING,
+            artifacts=[ArtifactRef(file="solver.py"), receipt_art],
+        ),
+        actor="agent",
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="C_REFUTED_RECEIPT",
+            kind=ClaimKind.NUMERIC,
+            title="Refuted numeric claim",
+            statement="Falsified numerical claim.",
+            status=EpistemicStatus.REFUTED,
+            priority=ClaimPriority.SUPPORTING,
+            artifacts=[ArtifactRef(file="solver.py"), receipt_art],
+        ),
+        actor="agent",
+    )
+    eng.add_edge(KnowledgeEdge(source="C_CORE", target="C_NO_RECEIPT", kind=EdgeKind.DEPENDS_ON))
+    eng.add_edge(KnowledgeEdge(source="C_CORE", target="C_STALE_RECEIPT", kind=EdgeKind.DEPENDS_ON))
+    eng.add_edge(KnowledgeEdge(source="C_CORE", target="C_REFUTED_RECEIPT", kind=EdgeKind.DEPENDS_ON))
+
+    audit = analyze_knowledge_graph(tmp_path, include_corpus_coverage=False)
+    assert "C_CORE" not in audit.epistemic_tension_ids
+    assert audit.epistemic_tension_ids == [
+        "C_NO_RECEIPT",
+        "C_REFUTED_RECEIPT",
+        "C_STALE_RECEIPT",
+    ]
+
+    # Once solver.py drifts after the receipt, C_CORE's receipt is no longer current -> flagged again!
+    solver.write_text("energy_ghz = 5.4000\n", encoding="utf-8")
+    audit_drifted = analyze_knowledge_graph(tmp_path, include_corpus_coverage=False)
+    assert "C_CORE" in audit_drifted.epistemic_tension_ids
+
+
+
 

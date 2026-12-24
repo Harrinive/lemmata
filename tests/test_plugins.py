@@ -2067,3 +2067,71 @@ def test_acpira_vscode_launcher_renders_and_formats_tooltips(tmp_path: Path) -> 
     assert ">VS Code</span>" in payload["html"]
     assert "overflow: hidden" in payload["html"]
     assert re.search(r"#[0-9a-fA-F]{3,8}\b", payload["html"]) is None
+
+
+@pytest.mark.unit
+def test_plugin_runtime_proposal_refresh_dismiss_apply_and_undo(tmp_path: Path) -> None:
+    """Plugin runtime exposes kg.refresh_proposal and returns reversible change_id for proposal rulings."""
+    eng = KnowledgeGraphEngine(tmp_path)
+    eng.upsert_node(
+        ClaimNode(id="C-03", title="Charge Sensitivity", statement="Initial C-03."),
+        actor="agent",
+    )
+    eng.upsert_node(
+        ClaimNode(id="H-02", title="Negligible ng", statement="Hypothesis."),
+        actor="agent",
+    )
+    pr = eng.propose_refactor(
+        "Link C-03 refutes H-02",
+        "Connect refutation edge",
+        [{"op": "add_edge", "source": "C-03", "target": "H-02", "kind": "refutes"}],
+    )
+    eng.upsert_node(
+        eng.get_node("C-03").model_copy(update={"statement": "Updated C-03."}),  # type: ignore[union-attr]
+        actor="agent",
+    )
+
+    def _call_plugin_rpc(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        responses = _run_rpc_session(
+            WORKBENCH_DIR,
+            [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}},
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": f"rpc/{method}",
+                    "params": {"params": {"cwd": str(tmp_path), **params}, "from": "panel"},
+                },
+                {"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": {}},
+            ],
+        )
+        by_id = {r["id"]: r["result"] for r in responses if "id" in r}
+        res: dict[str, Any] = by_id[2]
+        return res
+
+    listed_pr = _call_plugin_rpc("kg.proposals", {})["proposals"][0]
+    assert listed_pr["concurrency_conflict"] is True
+    assert listed_pr["stale_claims"] == ["C-03"]
+    assert "C-03" in listed_pr["stale_reason"]
+
+    refreshed = _call_plugin_rpc("kg.refresh_proposal", {"proposal_id": pr.proposal_id})
+    assert refreshed["status"] == "refreshed"
+    assert refreshed["proposal"]["concurrency_conflict"] is False
+
+    dismissed = _call_plugin_rpc("kg.dismiss_proposal", {"proposal_id": pr.proposal_id})
+    dismiss_chg = dismissed["change_id"]
+    assert dismissed["dismissed"] is True
+    assert isinstance(dismiss_chg, str) and dismiss_chg
+
+    reverted = _call_plugin_rpc("kg.revert_change", {"change_id": dismiss_chg})
+    assert reverted["reverted_change_id"] == dismiss_chg
+
+    applied = _call_plugin_rpc("kg.apply_proposal", {"proposal_id": pr.proposal_id})
+    assert applied["applied_ids"] == ["C-03"]
+    apply_chg = applied["change_id"]
+    assert isinstance(apply_chg, str) and apply_chg
+    assert any(
+        e.source == "C-03" and e.target == "H-02" and e.kind == EdgeKind.REFUTES
+        for e in eng.list_edges(node_id="C-03")
+    )
+

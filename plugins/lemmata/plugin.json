@@ -57,6 +57,7 @@
         "kg.check_provenance",
         "kg.apply_proposal",
         "kg.dismiss_proposal",
+        "kg.refresh_proposal",
         "kg.move_claim_section",
         "kg.set_claim_role",
         "kg.mark_claim_stale",

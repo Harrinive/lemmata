@@ -78,6 +78,7 @@ _RESEARCHER_DELTA_ACTIONS: frozenset[str] = frozenset(
         "move_section",
         "rename_section",
         "apply_proposal",
+        "dismiss_proposal",
         "revert_change",
         "create_claim",
         "update_claim",
@@ -436,7 +437,13 @@ class KnowledgeGraphEngine:
         self.history_path = self.project_root / ".research" / "change_history.json"
         self._active_before_files: dict[str, str | None] | None = None
         self._active_before_watermarks: dict[str, str] = {}
+        self._last_change_id: str | None = None
         self._ensure_schema()
+
+    @property
+    def last_change_id(self) -> str | None:
+        """Return the most recent change-history ID recorded by this engine instance."""
+        return self._last_change_id
 
     def reconcile_claims(self) -> dict[str, Any]:
         """Observe external semantic revisions before curation or a new mutation."""
@@ -590,6 +597,32 @@ class KnowledgeGraphEngine:
         marks = raw.get("curator_last_semantic_sha256", {}) if isinstance(raw, dict) else {}
         return dict(marks) if isinstance(marks, dict) else {}
 
+    def _preserve_curator_watermarks_for_status_flips(
+        self,
+        flipped_nodes: Mapping[str, tuple[str, ClaimNode]],
+    ) -> None:
+        """Advance curator watermarks strictly for claims already matching pre-flip hashes.
+
+        Automated staleness transitions mutate `status` (included in `semantic_sha256()`).
+        Advancing watermarks only when the pre-flip hash already matched preserves human-edit
+        protection while preventing automated staleness from fabricating human edits.
+        """
+        if not flipped_nodes:
+            return
+        watermarks = self._read_ownership_watermarks()
+        if not watermarks:
+            return
+        updates: dict[str, str] = {}
+        for cid, (pre_flip_sha, post_flip_node) in flipped_nodes.items():
+            if watermarks.get(cid) == pre_flip_sha:
+                updates[cid] = post_flip_node.semantic_sha256()
+        if updates:
+            update_curator_watermarks(
+                self.project_root,
+                updates=updates,
+                create_if_missing=False,
+            )
+
     def _current_disk_hashes(self, claim_ids: Iterable[str]) -> dict[str, str | None]:
         hashes: dict[str, str | None] = {}
         for cid in claim_ids:
@@ -659,7 +692,9 @@ class KnowledgeGraphEngine:
         node_actions: dict[str, Literal["added", "updated", "removed", "linked"]],
         before_files: Mapping[str, str | None],
         reversible: bool = True,
+        batch_effects: list[dict[str, Any]] | None = None,
     ) -> GraphChangeEntry:
+        effects = list(batch_effects or [])
         with file_lock(self.history_path):
             state = self._load_history_state()
             seq = _safe_int(state.get("next_seq"), 1)
@@ -676,16 +711,18 @@ class KnowledgeGraphEngine:
                 affected_nodes=list(dict.fromkeys(affected_nodes)),
                 affected_titles=list(affected_titles),
                 node_actions=dict(node_actions),
-                reversible=reversible and bool(before_files),
+                reversible=reversible and bool(before_files or effects),
                 reverted=False,
                 seen=(actor_kind == "researcher"),
             )
             stored = entry.model_dump(mode="json")
+            stored["batch_effects"] = effects
             stored["before_watermarks"] = {cid: self._active_before_watermarks.get(cid) for cid in before_files}
             stored["before_files"] = dict(before_files)
             stored["after_hashes"] = self._current_disk_hashes(before_files.keys())
             state["entries"].append(stored)
             self._save_history_state(state)
+            self._last_change_id = entry.change_id
             return entry
 
     def _title_for_claim(self, claim_id: str) -> str:
@@ -2207,7 +2244,11 @@ class KnowledgeGraphEngine:
                 if entry_dt is None or entry_dt < min_dt:
                     continue
             matched.append(
-                {k: v for k, v in raw.items() if k not in {"before_files", "after_hashes"}}
+                {
+                    k: v
+                    for k, v in raw.items()
+                    if k not in {"before_files", "after_hashes", "batch_effects", "before_watermarks"}
+                }
             )
         return matched, latest_seq
 
@@ -2268,12 +2309,14 @@ class KnowledgeGraphEngine:
             direct, transitive = self._collect_downstream_bfs(trigger_id, adj)
 
             now = datetime.now(UTC).isoformat(timespec="seconds")
+            flipped_nodes: dict[str, tuple[str, ClaimNode]] = {}
             with self._change_scope() as (before_files, is_outer):
                 with self._connect() as conn:
                     for cid in transitive:
                         node = nodes_by_id[cid]
                         if is_claim_staleness_eligible(node) and node.status != EpistemicStatus.STALE:
                             self._snapshot_claim_before_write(cid)
+                            pre_flip_sha = node.semantic_sha256()
                             updated = node.model_copy(
                                 update={"status": EpistemicStatus.STALE, "updated_at": now}
                             )
@@ -2281,6 +2324,9 @@ class KnowledgeGraphEngine:
                             edges = edges_by_source.get(cid, [])
                             self._write_claim(updated, edges)
                             self._index_claim(conn, updated, edges)
+                            flipped_nodes[cid] = (pre_flip_sha, updated)
+
+                self._preserve_curator_watermarks_for_status_flips(flipped_nodes)
 
                 if is_outer and before_files:
                     affected = sorted(before_files.keys())
@@ -2441,6 +2487,7 @@ class KnowledgeGraphEngine:
             nodes_by_id, edges_by_source, _ = self._load_graph_snapshot()
             now = datetime.now(UTC).isoformat(timespec="seconds")
             triggers: list[str] = []
+            flipped_nodes: dict[str, tuple[str, ClaimNode]] = {}
             with self._change_scope() as (before_files, is_outer):
                 with self._connect() as conn:
                     for cid, node in nodes_by_id.items():
@@ -2451,13 +2498,17 @@ class KnowledgeGraphEngine:
                         ):
                             if is_claim_staleness_eligible(node) and node.status != EpistemicStatus.STALE:
                                 self._snapshot_claim_before_write(cid)
+                                pre_flip_sha = node.semantic_sha256()
                                 updated = node.model_copy(
                                     update={"status": EpistemicStatus.STALE, "updated_at": now}
                                 )
                                 nodes_by_id[cid] = updated
                                 self._write_claim(updated, edges_by_source.get(cid, []))
                                 self._index_claim(conn, updated, edges_by_source.get(cid, []))
+                                flipped_nodes[cid] = (pre_flip_sha, updated)
                             triggers.append(cid)
+
+                self._preserve_curator_watermarks_for_status_flips(flipped_nodes)
 
                 reports = [
                     self.propagate_staleness(
@@ -2492,6 +2543,7 @@ class KnowledgeGraphEngine:
             nodes_by_id, edges_by_source, _ = self._load_graph_snapshot()
             now = datetime.now(UTC).isoformat(timespec="seconds")
             triggers: list[str] = []
+            flipped_nodes: dict[str, tuple[str, ClaimNode]] = {}
             with self._change_scope() as (before_files, is_outer):
                 with self._connect() as conn:
                     for cid, node in nodes_by_id.items():
@@ -2501,13 +2553,17 @@ class KnowledgeGraphEngine:
                         if has_match:
                             if is_claim_staleness_eligible(node) and node.status != EpistemicStatus.STALE:
                                 self._snapshot_claim_before_write(cid)
+                                pre_flip_sha = node.semantic_sha256()
                                 updated = node.model_copy(
                                     update={"status": EpistemicStatus.STALE, "updated_at": now}
                                 )
                                 nodes_by_id[cid] = updated
                                 self._write_claim(updated, edges_by_source.get(cid, []))
                                 self._index_claim(conn, updated, edges_by_source.get(cid, []))
+                                flipped_nodes[cid] = (pre_flip_sha, updated)
                             triggers.append(cid)
+
+                self._preserve_curator_watermarks_for_status_flips(flipped_nodes)
 
                 reports = [
                     self.propagate_staleness(
@@ -3069,6 +3125,47 @@ class KnowledgeGraphEngine:
 
         return sim_nodes, sim_edges, touched, deleted
 
+    def _build_proposal_diff(
+        self,
+        nodes_by_id: Mapping[str, ClaimNode],
+        sim_nodes: Mapping[str, ClaimNode],
+        sim_edges: Mapping[str, list[KnowledgeEdge]],
+        touched: set[str],
+        deleted: set[str],
+    ) -> tuple[str, list[str]]:
+        """Render unified diff and sorted affected node IDs for simulated proposal state."""
+        diff_chunks: list[str] = []
+        affected_nodes: list[str] = []
+        for cid in sorted(touched):
+            before_text = (
+                self.store.read_raw_markdown(cid)
+                if cid in nodes_by_id
+                else ""
+            )
+            after_text = (
+                ""
+                if cid in deleted or cid not in sim_nodes
+                else render_claim_markdown(sim_nodes[cid], sim_edges.get(cid, []))
+            )
+            if before_text == after_text:
+                continue
+            affected_nodes.append(cid)
+            chunk = "".join(
+                difflib.unified_diff(
+                    before_text.splitlines(keepends=True),
+                    after_text.splitlines(keepends=True),
+                    fromfile=f"a/knowledge/claims/{cid}.md",
+                    tofile=(
+                        "/dev/null"
+                        if cid in deleted or cid not in sim_nodes
+                        else f"b/knowledge/claims/{cid}.md"
+                    ),
+                )
+            )
+            if chunk:
+                diff_chunks.append(chunk)
+        return "\n".join(diff_chunks), affected_nodes
+
     def propose_refactor(
         self,
         title: str,
@@ -3085,38 +3182,9 @@ class KnowledgeGraphEngine:
                 nodes_by_id, edges_by_source, copy.deepcopy(operations)
             )
 
-            diff_chunks: list[str] = []
-            affected_nodes: list[str] = []
-            for cid in sorted(touched):
-                before_text = (
-                    self.store.read_raw_markdown(cid)
-                    if cid in nodes_by_id
-                    else ""
-                )
-                after_text = (
-                    ""
-                    if cid in deleted or cid not in sim_nodes
-                    else render_claim_markdown(sim_nodes[cid], sim_edges.get(cid, []))
-                )
-                if before_text == after_text:
-                    continue
-                affected_nodes.append(cid)
-                chunk = "".join(
-                    difflib.unified_diff(
-                        before_text.splitlines(keepends=True),
-                        after_text.splitlines(keepends=True),
-                        fromfile=f"a/knowledge/claims/{cid}.md",
-                        tofile=(
-                            "/dev/null"
-                            if cid in deleted or cid not in sim_nodes
-                            else f"b/knowledge/claims/{cid}.md"
-                        ),
-                    )
-                )
-                if chunk:
-                    diff_chunks.append(chunk)
-
-            unified_diff = "\n".join(diff_chunks)
+            unified_diff, affected_nodes = self._build_proposal_diff(
+                nodes_by_id, sim_nodes, sim_edges, touched, deleted
+            )
             if self._proposal_hashes(operations) != preview_hashes:
                 raise ClaimWriteConflict("Proposal conflict: graph changed during preview; retry.")
             digest_src = json.dumps(
@@ -3158,14 +3226,199 @@ class KnowledgeGraphEngine:
         proposal.concurrency_conflict = proposal.concurrency_conflict or self.proposal_is_stale(proposal)
         return proposal
 
+    def _proposal_dependency_ids(self, operations: list[dict[str, Any]]) -> set[str]:
+        """Compute the minimal claim-ID dependency scope per operation type."""
+        explicit_ids: set[str] = set()
+        incoming_edge_targets: set[str] = set()
+        fallback_whole_graph = False
+
+        for op_spec in operations:
+            if not isinstance(op_spec, Mapping):
+                fallback_whole_graph = True
+                break
+            op = str(op_spec.get("op", "")).strip().lower()
+            if op == "update_node":
+                raw_nid = op_spec.get("node_id") or op_spec.get("claim_id") or op_spec.get("id")
+                if raw_nid:
+                    explicit_ids.add(str(raw_nid))
+            elif op in {"add_edge", "remove_edge"}:
+                raw_src = op_spec.get("source") or op_spec.get("from")
+                if raw_src:
+                    explicit_ids.add(str(raw_src))
+            elif op == "recluster":
+                raw_ids = op_spec.get("node_ids") or op_spec.get("claim_ids") or op_spec.get("ids")
+                if isinstance(raw_ids, (list, tuple, set)):
+                    for nid in raw_ids:
+                        if nid:
+                            explicit_ids.add(str(nid))
+            elif op == "supersede":
+                for key in ("old_id", "new_id"):
+                    raw_id = op_spec.get(key)
+                    if raw_id:
+                        explicit_ids.add(str(raw_id))
+            elif op == "split":
+                raw_src = op_spec.get("source_id") or op_spec.get("node_id")
+                if raw_src:
+                    explicit_ids.add(str(raw_src))
+                new_nodes = op_spec.get("new_nodes")
+                if isinstance(new_nodes, list):
+                    for spec in new_nodes:
+                        if isinstance(spec, Mapping) and spec.get("id"):
+                            explicit_ids.add(str(spec["id"]))
+            elif op == "delete_node":
+                raw_nid = op_spec.get("node_id") or op_spec.get("claim_id") or op_spec.get("id")
+                if raw_nid:
+                    nid = str(raw_nid)
+                    explicit_ids.add(nid)
+                    incoming_edge_targets.add(nid)
+            elif op == "merge":
+                raw_sources = op_spec.get("source_ids")
+                if isinstance(raw_sources, (list, tuple, set)):
+                    for sid in raw_sources:
+                        if sid:
+                            sid_str = str(sid)
+                            explicit_ids.add(sid_str)
+                            incoming_edge_targets.add(sid_str)
+                raw_tgt = op_spec.get("target_id")
+                if raw_tgt:
+                    explicit_ids.add(str(raw_tgt))
+            else:
+                fallback_whole_graph = True
+                break
+
+        if fallback_whole_graph:
+            return (
+                {path.stem for path in self.store.claims_dir.glob("*.md")}
+                if self.store.claims_dir.is_dir()
+                else set()
+            )
+
+        if incoming_edge_targets and self.store.claims_dir.is_dir():
+            for md_path in sorted(self.store.claims_dir.glob("*.md")):
+                cid = md_path.stem
+                if cid in explicit_ids:
+                    continue
+                try:
+                    raw_text = md_path.read_text(encoding="utf-8")
+                    _, edges = parse_claim_markdown(raw_text, default_id=cid)
+                except Exception:
+                    continue
+                if any(edge.target in incoming_edge_targets for edge in edges):
+                    explicit_ids.add(cid)
+
+        return explicit_ids
+
     def _proposal_hashes(self, operations: list[dict[str, Any]]) -> dict[str, str]:
-        ids = {path.stem for path in self.store.claims_dir.glob("*.md")}
-        if all(op.get("op") == "update_node" for op in operations):
-            ids = {str(op.get("node_id") or op.get("claim_id") or op.get("id")) for op in operations}
+        ids = self._proposal_dependency_ids(operations)
         return {cid: digest or "absent" for cid, digest in self._current_disk_hashes(ids).items()}
 
+    def inspect_proposal_staleness(
+        self, proposal: KnowledgePRProposal
+    ) -> tuple[bool, list[str], str]:
+        """Return `(is_stale, stale_claims, stale_reason)` naming exact drifted claim IDs."""
+        if proposal.preview_hashes is None:
+            return (
+                True,
+                [],
+                "Proposal has no preview snapshot; refresh preview before approving.",
+            )
+        live_hashes = self._proposal_hashes(proposal.operations)
+        preview_hashes = proposal.preview_hashes
+        if live_hashes == preview_hashes:
+            return False, [], ""
+
+        changed: list[str] = []
+        added: list[str] = []
+        deleted: list[str] = []
+        for cid in sorted(set(live_hashes.keys()) | set(preview_hashes.keys())):
+            prev_digest = preview_hashes.get(cid)
+            live_digest = live_hashes.get(cid)
+            if prev_digest == live_digest:
+                continue
+            if prev_digest is None or prev_digest == "absent":
+                added.append(cid)
+            elif live_digest == "absent":
+                deleted.append(cid)
+            elif live_digest is None:
+                if self.store.claim_path(cid).is_file():
+                    changed.append(cid)
+                else:
+                    deleted.append(cid)
+            else:
+                changed.append(cid)
+
+        stale_claims = sorted(set(changed) | set(added) | set(deleted))
+        parts: list[str] = []
+        if changed:
+            parts.append(f"changed: {', '.join(changed)}")
+        if added:
+            parts.append(f"added: {', '.join(added)}")
+        if deleted:
+            parts.append(f"deleted: {', '.join(deleted)}")
+        detail = "; ".join(parts)
+        reason = (
+            f"Stale since preview ({detail}). Refresh preview before approving."
+            if detail
+            else "Graph changed since preview. Refresh preview before approving."
+        )
+        return True, stale_claims, reason
+
     def proposal_is_stale(self, proposal: KnowledgePRProposal) -> bool:
-        return proposal.preview_hashes is None or self._proposal_hashes(proposal.operations) != proposal.preview_hashes
+        return self.inspect_proposal_staleness(proposal)[0]
+
+    def refresh_proposal(self, proposal_id: str) -> dict[str, Any]:
+        """Re-simulate a pending proposal against the live graph and refresh its preview in place."""
+        validate_claim_id(proposal_id)
+        with self.mutation_lock():
+            prop_file = self.proposals_dir / f"{proposal_id}.json"
+            if not prop_file.is_file():
+                raise KeyError(f"Knowledge PR proposal '{proposal_id}' not found")
+            proposal = KnowledgePRProposal.model_validate_json(
+                prop_file.read_text(encoding="utf-8")
+            )
+            preview_hashes = self._proposal_hashes(proposal.operations)
+            nodes_by_id, edges_by_source, _ = self._load_graph_snapshot()
+            try:
+                sim_nodes, sim_edges, touched, deleted = self._simulate_operations(
+                    nodes_by_id, edges_by_source, copy.deepcopy(proposal.operations)
+                )
+            except (KeyError, ValueError, ValidationError) as exc:
+                return {
+                    "status": "unapplicable",
+                    "proposal_id": proposal_id,
+                    "reason": str(exc),
+                }
+
+            unified_diff, affected_nodes = self._build_proposal_diff(
+                nodes_by_id, sim_nodes, sim_edges, touched, deleted
+            )
+            if self._proposal_hashes(proposal.operations) != preview_hashes:
+                raise ClaimWriteConflict(
+                    "Proposal conflict: graph changed during preview refresh; retry."
+                )
+
+            if not unified_diff or not affected_nodes:
+                return {
+                    "status": "already_applied",
+                    "proposal_id": proposal_id,
+                    "reason": "All changes in this proposal are already present in the current graph.",
+                    "proposal": proposal.model_dump(mode="json"),
+                }
+
+            refreshed = proposal.model_copy(
+                update={
+                    "affected_nodes": affected_nodes,
+                    "unified_diff": unified_diff,
+                    "preview_hashes": preview_hashes,
+                    "concurrency_conflict": False,
+                }
+            )
+            _atomic_write_text(prop_file, refreshed.model_dump_json(indent=2))
+            return {
+                "status": "refreshed",
+                "proposal_id": proposal_id,
+                "proposal": refreshed.model_dump(mode="json"),
+            }
 
     def apply_proposal(
         self,
@@ -3175,6 +3428,7 @@ class KnowledgeGraphEngine:
         propagate_staleness: bool = True,
     ) -> list[str]:
         """Explicitly apply a reviewed Knowledge PR proposal to canonical Markdown + SQLite."""
+        self._last_change_id = None
         with self.mutation_lock():
             if isinstance(proposal, str):
                 loaded = self.load_proposal(proposal)
@@ -3195,19 +3449,25 @@ class KnowledgeGraphEngine:
             now = datetime.now(UTC).isoformat(timespec="seconds")
             semantically_changed: list[str] = []
             applied: list[str] = []
+            prop_file = self.proposals_dir / f"{proposal_obj.proposal_id}.json"
 
             with self._change_scope() as (before_files, is_outer):
                 if self.proposal_is_stale(proposal_obj):
                     raise ValueError("Proposal is stale: graph changed before apply. Generate a new proposal for review.")
+                raw_proposal = prop_file.read_text(encoding="utf-8") if prop_file.is_file() else None
                 expected_hashes = dict(proposal_obj.preview_hashes or {})
                 for cid in sorted(touched):
                     self._snapshot_claim_before_write(cid)
                 for cid in sorted(touched):
-                    if self._proposal_hashes(proposal_obj.operations) != expected_hashes:
+                    live_hashes = self._proposal_hashes(proposal_obj.operations)
+                    if any(expected_hashes.get(k) != digest for k, digest in live_hashes.items()):
+                        raise ClaimWriteConflict("Proposal conflict: graph changed before write; generate a new preview.")
+                    tracked_disk = self._current_disk_hashes(expected_hashes.keys())
+                    if any((tracked_disk[k] or "absent") != digest for k, digest in expected_hashes.items()):
                         raise ClaimWriteConflict("Proposal conflict: graph changed before write; generate a new preview.")
                     if cid in deleted or cid not in sim_nodes:
                         self._delete_claim(cid)
-                        expected_hashes.pop(cid, None)
+                        expected_hashes[cid] = "absent"
                         applied.append(cid)
                         continue
 
@@ -3255,7 +3515,20 @@ class KnowledgeGraphEngine:
                                 actor=actor,
                             )
 
-                if is_outer and before_files:
+                proposal_batch_effects: list[dict[str, Any]] = []
+                if raw_proposal is not None and prop_file.is_file():
+                    prop_file.unlink()
+                    prop_rel = str(prop_file.relative_to(self.project_root)).replace("\\", "/")
+                    proposal_batch_effects.append(
+                        {
+                            "kind": "file",
+                            "path": prop_rel,
+                            "before": raw_proposal,
+                            "after": None,
+                        }
+                    )
+
+                if is_outer and (before_files or proposal_batch_effects):
                     affected = sorted(before_files.keys())
                     node_actions: dict[str, Literal["added", "updated", "removed", "linked"]] = {}
                     affected_titles: list[str] = []
@@ -3278,39 +3551,89 @@ class KnowledgeGraphEngine:
                         affected_titles=affected_titles,
                         node_actions=node_actions,
                         before_files=before_files,
+                        batch_effects=proposal_batch_effects,
                     )
-
-            prop_file = self.proposals_dir / f"{proposal_obj.proposal_id}.json"
-            if prop_file.is_file():
-                prop_file.unlink()
 
             return applied
 
     def dismiss_proposal(self, proposal_id: str, *, actor: str = "human") -> bool:
-        """Dismiss a pending knowledge proposal without mutating canonical claim files."""
+        """Dismiss a pending knowledge proposal reversibly without mutating canonical claim files."""
+        self._last_change_id = None
         validate_claim_id(proposal_id)
-        prop_file = self.proposals_dir / f"{proposal_id}.json"
-        if not prop_file.is_file():
-            raise KeyError(f"Knowledge PR proposal '{proposal_id}' not found")
+        with self.mutation_lock():
+            self._check_pending_revert()
+            prop_file = self.proposals_dir / f"{proposal_id}.json"
+            if not prop_file.is_file():
+                raise KeyError(f"Knowledge PR proposal '{proposal_id}' not found")
 
-        title = ""
-        try:
-            raw = json.loads(prop_file.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            raw = None
-        if isinstance(raw, dict) and isinstance(raw.get("title"), str):
-            title = raw["title"]
+            raw_proposal = prop_file.read_text(encoding="utf-8")
+            title = ""
+            affected_nodes: list[str] = []
+            try:
+                parsed = json.loads(raw_proposal)
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, dict):
+                if isinstance(parsed.get("title"), str):
+                    title = parsed["title"]
+                raw_affected = parsed.get("affected_nodes")
+                if isinstance(raw_affected, list):
+                    affected_nodes = [str(cid) for cid in raw_affected if cid]
 
-        prop_file.unlink()
-        self.store.append_event(
-            action="dismiss_knowledge_pr",
-            actor=actor,
-            payload={
-                "proposal_id": proposal_id,
-                "title": title,
-            },
-        )
-        return True
+            prop_file.unlink()
+            self.store.append_event(
+                action="dismiss_knowledge_pr",
+                actor=actor,
+                payload={
+                    "proposal_id": proposal_id,
+                    "title": title,
+                },
+            )
+            prop_rel = str(prop_file.relative_to(self.project_root)).replace("\\", "/")
+            display_title = title or proposal_id
+            affected_titles = [self._title_for_claim(cid) for cid in affected_nodes]
+            self._record_change(
+                actor=actor,
+                action="dismiss_proposal",
+                summary=f"Dismissed proposal: {display_title}",
+                affected_nodes=affected_nodes,
+                affected_titles=affected_titles,
+                node_actions={cid: "updated" for cid in affected_nodes},
+                before_files={},
+                batch_effects=[
+                    {
+                        "kind": "file",
+                        "path": prop_rel,
+                        "before": raw_proposal,
+                        "after": None,
+                    }
+                ],
+            )
+            return True
+
+    def reopen_proposal(self, proposal_id: str, *, actor: str = "human") -> dict[str, Any]:
+        """Restore a previously dismissed proposal by reverting its latest active dismissal."""
+        validate_claim_id(proposal_id)
+        with self.mutation_lock():
+            prop_rel = str(
+                (self.proposals_dir / f"{proposal_id}.json").relative_to(self.project_root)
+            ).replace("\\", "/")
+            state = self._load_history_state()
+            target_change_id: str | None = None
+            for raw in reversed(state["entries"]):
+                if raw.get("action") != "dismiss_proposal" or raw.get("reverted", False):
+                    continue
+                effects = raw.get("batch_effects")
+                if isinstance(effects, list) and any(
+                    isinstance(eff, Mapping) and eff.get("path") == prop_rel for eff in effects
+                ):
+                    cid = raw.get("change_id")
+                    if isinstance(cid, str) and cid:
+                        target_change_id = cid
+                        break
+            if target_change_id is None:
+                raise KeyError(f"No reversible dismissal found for proposal '{proposal_id}'")
+            return self.revert_change(target_change_id, actor=actor)
 
     def verify_event_log(self) -> ChainVerificationResult:
         """Verify the SHA-256 hash chain of `.research/events.jsonl`."""

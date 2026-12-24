@@ -936,7 +936,9 @@ def test_dismiss_proposal_and_canvas_rpc_leave_claims_untouched(tmp_path: Path) 
     rpc_res = dispatch_canvas_rpc(
         tmp_path, "kg.dismiss_proposal", {"proposal_id": prop_rpc.proposal_id}
     )
-    assert rpc_res == {"dismissed": True, "proposal_id": prop_rpc.proposal_id}
+    assert rpc_res["dismissed"] is True
+    assert rpc_res["proposal_id"] == prop_rpc.proposal_id
+    assert isinstance(rpc_res["change_id"], str) and rpc_res["change_id"].startswith("chg-")
     assert not prop_rpc_file.exists()
     assert engine.store.read_raw_markdown("C-DISMISS") == before_md
 
@@ -960,3 +962,443 @@ def test_dismiss_proposal_and_canvas_rpc_leave_claims_untouched(tmp_path: Path) 
         "title": "Canvas dismissal proposal",
     }
     assert engine.verify_event_log().valid is True
+
+
+@pytest.mark.unit
+def test_automated_staleness_preserves_curator_watermarks_without_unprotecting_human_edits(
+    tmp_path: Path,
+) -> None:
+    """Automated staleness flips preserve agent watermarks while human edits stay protected."""
+    from lemmata_kg.engine import is_claim_protected, update_curator_watermarks
+
+    engine = KnowledgeGraphEngine(tmp_path)
+    c_up = engine.upsert_node(
+        ClaimNode(
+            id="C-UP",
+            kind=ClaimKind.NUMERIC,
+            title="Upstream claim",
+            statement="Initial upstream value.",
+            status=EpistemicStatus.PROPOSED,
+            conventions_sha256="conv-v1",
+            artifacts=[ArtifactRef(file="solver.py", logic_hash="logic-v1")],
+            curated_by="agent",
+        ),
+        actor="agent",
+    )
+    c_agent = engine.upsert_node(
+        ClaimNode(
+            id="C-AGENT",
+            kind=ClaimKind.NUMERIC,
+            title="Agent downstream claim",
+            statement="Depends on C-UP.",
+            status=EpistemicStatus.PROPOSED,
+            conventions_sha256="conv-v1",
+            artifacts=[ArtifactRef(file="solver.py", logic_hash="logic-v1")],
+            curated_by="agent",
+        ),
+        actor="agent",
+    )
+    c_human = engine.upsert_node(
+        ClaimNode(
+            id="C-HUMAN",
+            kind=ClaimKind.NUMERIC,
+            title="Human-edited downstream claim",
+            statement="Initial draft.",
+            status=EpistemicStatus.PROPOSED,
+            conventions_sha256="conv-v1",
+            artifacts=[ArtifactRef(file="solver.py", logic_hash="logic-v1")],
+            curated_by="agent",
+        ),
+        actor="agent",
+    )
+    engine.add_edge(KnowledgeEdge(source="C-AGENT", target="C-UP", kind=EdgeKind.DEPENDS_ON))
+    engine.add_edge(KnowledgeEdge(source="C-HUMAN", target="C-UP", kind=EdgeKind.DEPENDS_ON))
+    update_curator_watermarks(
+        tmp_path,
+        updates={
+            "C-UP": c_up.semantic_sha256(),
+            "C-AGENT": c_agent.semantic_sha256(),
+            "C-HUMAN": c_human.semantic_sha256(),
+        },
+        create_if_missing=True,
+    )
+    # Simulate an out-of-band human edit on C-HUMAN only.
+    human_path = engine.store.claim_path("C-HUMAN")
+    human_path.write_text(
+        human_path.read_text(encoding="utf-8").replace("Initial draft.", "Human refined note."),
+        encoding="utf-8",
+    )
+    engine.rebuild_index()
+
+    # 1. propagate_staleness via upstream update must NOT fabricate a human edit on C-AGENT.
+    engine.upsert_node(
+        engine.get_node("C-UP").model_copy(update={"statement": "Updated upstream value."}),  # type: ignore[union-attr]
+        actor="agent",
+    )
+    marks = engine._read_ownership_watermarks()
+    agent_after = engine.get_node("C-AGENT")
+    human_after = engine.get_node("C-HUMAN")
+    assert agent_after is not None and agent_after.status == EpistemicStatus.STALE
+    assert human_after is not None and human_after.status == EpistemicStatus.STALE
+    assert is_claim_protected(agent_after, marks) == (False, "")
+    assert is_claim_protected(human_after, marks)[0] is True
+
+    # Reset C-AGENT and C-HUMAN back to proposed (updating only C-AGENT watermark) for conventions/logic/reconcile checks.
+    for trigger_mode in ("conventions", "logic", "reconcile"):
+        re_agent = engine.upsert_node(
+            engine.get_node("C-AGENT").model_copy(update={"status": EpistemicStatus.PROPOSED}),  # type: ignore[union-attr]
+            actor="agent",
+            auto_propagate=False,
+        )
+        re_human = engine.upsert_node(
+            engine.get_node("C-HUMAN").model_copy(update={"status": EpistemicStatus.PROPOSED}),  # type: ignore[union-attr]
+            actor="human",
+            auto_propagate=False,
+        )
+        update_curator_watermarks(
+            tmp_path,
+            updates={"C-AGENT": re_agent.semantic_sha256()},
+            create_if_missing=False,
+        )
+        assert is_claim_protected(re_agent, engine._read_ownership_watermarks()) == (False, "")
+        assert is_claim_protected(re_human, engine._read_ownership_watermarks())[0] is True
+
+        if trigger_mode == "conventions":
+            engine.flag_conventions_change("conv-v2", actor="curator")
+        elif trigger_mode == "logic":
+            engine.flag_logic_hash_change("logic-v1", "logic-v2", actor="curator")
+        else:
+            engine.reconcile_claims()  # ensure baseline exists
+            up_path = engine.store.claim_path("C-UP")
+            up_path.write_text(
+                up_path.read_text(encoding="utf-8").replace(
+                    "Updated upstream value.", "External editor change."
+                ),
+                encoding="utf-8",
+            )
+            reconciled = engine.reconcile_claims()
+            assert "C-AGENT" in reconciled["stale_claim_ids"]
+            assert "C-HUMAN" in reconciled["stale_claim_ids"]
+
+        marks_now = engine._read_ownership_watermarks()
+        live_agent = engine.get_node("C-AGENT")
+        live_human = engine.get_node("C-HUMAN")
+        assert live_agent is not None and live_agent.status == EpistemicStatus.STALE
+        assert live_human is not None and live_human.status == EpistemicStatus.STALE
+        assert is_claim_protected(live_agent, marks_now) == (False, "")
+        assert is_claim_protected(live_human, marks_now)[0] is True
+
+
+@pytest.mark.unit
+def test_proposal_dependency_scope_ignores_unrelated_claims_across_all_ops(
+    tmp_path: Path,
+) -> None:
+    """Non-update ops stay fresh when unrelated claims change, while structural ops catch new incoming neighbors."""
+    from lemmata_cli.workbench_service import WorkbenchService
+
+    engine = KnowledgeGraphEngine(tmp_path)
+    for cid in ("C-01", "C-02", "C-03", "C-04", "C-05", "C-06", "H-02"):
+        engine.upsert_node(
+            ClaimNode(id=cid, title=f"Claim {cid}", statement=f"Body of {cid}."),
+            actor="agent",
+        )
+    engine.add_edge(KnowledgeEdge(source="C-02", target="C-01", kind=EdgeKind.CITES))
+
+    pr_add_edge = engine.propose_refactor(
+        "Link C-03 -> H-02",
+        "Connect refutation",
+        [{"op": "add_edge", "source": "C-03", "target": "H-02", "kind": "refutes"}],
+    )
+    pr_remove_edge = engine.propose_refactor(
+        "Remove C-02 -> C-01",
+        "Drop obsolete link",
+        [{"op": "remove_edge", "source": "C-02", "target": "C-01", "kind": "cites"}],
+    )
+    pr_recluster = engine.propose_refactor(
+        "Recluster C-04",
+        "Group claim",
+        [{"op": "recluster", "node_ids": ["C-04"], "cluster": "Operating Window"}],
+    )
+    pr_split = engine.propose_refactor(
+        "Split C-05",
+        "Separate subclaims",
+        [
+            {
+                "op": "split",
+                "source_id": "C-05",
+                "new_nodes": [{"id": "C-05A", "title": "Part A", "statement": "Part A."}],
+            }
+        ],
+    )
+    pr_supersede = engine.propose_refactor(
+        "Supersede C-06",
+        "Replace C-06",
+        [
+            {
+                "op": "supersede",
+                "old_id": "C-06",
+                "new_id": "C-06B",
+                "new_node": {"title": "Improved C-06", "statement": "Better result."},
+            }
+        ],
+    )
+    pr_mixed = engine.propose_refactor(
+        "Mixed update and edge",
+        "Refine C-01 and link to C-03",
+        [
+            {"op": "update_node", "node_id": "C-01", "fields": {"title": "Refined C-01"}},
+            {"op": "add_edge", "source": "C-01", "target": "C-03", "kind": "cites"},
+        ],
+    )
+
+    # Create and mutate unrelated claims — none of the 6 proposals should go stale.
+    engine.upsert_node(
+        ClaimNode(id="S-01", title="Unrelated new claim", statement="New study."),
+        actor="agent",
+    )
+    engine.upsert_node(
+        ClaimNode(id="S-01", title="Unrelated edited claim", statement="Edited study."),
+        actor="agent",
+    )
+
+    for pr in (pr_add_edge, pr_remove_edge, pr_recluster, pr_split, pr_supersede, pr_mixed):
+        loaded = engine.load_proposal(pr.proposal_id)
+        assert loaded is not None
+        is_stale, stale_claims, stale_reason = engine.inspect_proposal_staleness(loaded)
+        assert (is_stale, stale_claims, stale_reason) == (False, [], "")
+        assert loaded.concurrency_conflict is False
+
+    # Applying each proposal succeeds cleanly.
+    for pr in (pr_add_edge, pr_remove_edge, pr_recluster, pr_split, pr_supersede, pr_mixed):
+        engine.apply_proposal(pr.proposal_id, actor="researcher")
+
+    assert any(
+        e.source == "C-03" and e.target == "H-02" and e.kind == EdgeKind.REFUTES
+        for e in engine.list_edges(node_id="C-03")
+    )
+    assert engine.get_node("C-04").cluster == "Operating Window"  # type: ignore[union-attr]
+    assert engine.get_node("C-05A") is not None
+    assert engine.get_node("C-06B") is not None
+
+    # delete_node and merge: ignore unrelated claims, catch new incoming neighbors, and handle
+    # alphabetically earlier incoming neighbors cleanly during multi-file writes.
+    engine.upsert_node(ClaimNode(id="A-IN", title="Earlier neighbor", statement="Uses Z-DEL."))
+    engine.upsert_node(ClaimNode(id="Z-DEL", title="Delete target", statement="To remove."))
+    engine.add_edge(KnowledgeEdge(source="A-IN", target="Z-DEL", kind=EdgeKind.DEPENDS_ON))
+
+    pr_del = engine.propose_refactor(
+        "Delete Z-DEL",
+        "Remove obsolete node",
+        [{"op": "delete_node", "node_id": "Z-DEL"}],
+    )
+    engine.upsert_node(ClaimNode(id="U-UNREL", title="Unrelated", statement="No edge to Z-DEL."))
+    assert engine.proposal_is_stale(pr_del) is False
+
+    # Adding a new incoming neighbor trips staleness and names the neighbor.
+    engine.upsert_node(ClaimNode(id="N-NEW", title="New incoming", statement="Points to Z-DEL."))
+    engine.add_edge(KnowledgeEdge(source="N-NEW", target="Z-DEL", kind=EdgeKind.CITES))
+    stale_flag, stale_ids, stale_msg = engine.inspect_proposal_staleness(pr_del)
+    assert stale_flag is True
+    assert stale_ids == ["N-NEW"]
+    assert "N-NEW" in stale_msg
+
+    listed = WorkbenchService(tmp_path).list_knowledge_proposals()
+    del_item = next(p for p in listed if p["proposal_id"] == pr_del.proposal_id)
+    assert del_item["concurrency_conflict"] is True
+    assert del_item["stale_claims"] == ["N-NEW"]
+    assert "N-NEW" in del_item["stale_reason"]
+
+    # Refreshing preview includes N-NEW and applying deletes Z-DEL + strips edges on A-IN and N-NEW.
+    refreshed = engine.refresh_proposal(pr_del.proposal_id)
+    assert refreshed["status"] == "refreshed"
+    engine.apply_proposal(pr_del.proposal_id, actor="researcher")
+    assert engine.get_node("Z-DEL") is None
+    assert engine.list_edges(node_id="A-IN") == []
+    assert engine.list_edges(node_id="N-NEW") == []
+
+    # Merge with alphabetically earlier incoming neighbor and unrelated new claim.
+    engine.upsert_node(ClaimNode(id="A-MIN", title="Merge neighbor", statement="Uses M-1."))
+    engine.upsert_node(ClaimNode(id="M-1", title="Merge src 1", statement="Part 1."))
+    engine.upsert_node(ClaimNode(id="M-2", title="Merge src 2", statement="Part 2."))
+    engine.add_edge(KnowledgeEdge(source="A-MIN", target="M-1", kind=EdgeKind.DEPENDS_ON))
+    pr_merge = engine.propose_refactor(
+        "Merge M-1 and M-2",
+        "Consolidate claims",
+        [{"op": "merge", "source_ids": ["M-1", "M-2"], "target_id": "M-MERGED", "delete_sources": True}],
+    )
+    engine.upsert_node(ClaimNode(id="U-UNREL2", title="Unrelated 2", statement="Independent."))
+    assert engine.proposal_is_stale(pr_merge) is False
+    engine.apply_proposal(pr_merge.proposal_id, actor="researcher")
+    assert engine.get_node("M-MERGED") is not None
+    assert engine.get_node("M-1") is None
+    assert any(
+        e.source == "A-MIN" and e.target == "M-MERGED"
+        for e in engine.list_edges(node_id="A-MIN")
+    )
+
+
+@pytest.mark.unit
+def test_refresh_proposal_rebases_drifted_target_and_handles_already_applied_and_unapplicable(
+    tmp_path: Path,
+) -> None:
+    """Reproduces the Trial 3 C-03 proposal sequence: refresh rebases cleanly, and detects already_applied / unapplicable."""
+    from lemmata_cli.view_server import dispatch_canvas_rpc
+    from lemmata_cli.workbench_service import WorkbenchService
+
+    engine = KnowledgeGraphEngine(tmp_path)
+    engine.upsert_node(ClaimNode(id="C-03", title="Charge Sensitivity", statement="Initial C-03."))
+    engine.upsert_node(ClaimNode(id="H-02", title="Negligible n_g", statement="Refuted hypothesis."))
+
+    pr_edge = engine.propose_refactor(
+        "Link C-03 refutes H-02",
+        "Wire refutation edge",
+        [{"op": "add_edge", "source": "C-03", "target": "H-02", "kind": "refutes"}],
+    )
+    pr_update = engine.propose_refactor(
+        "Update C-03 Stage 3 results",
+        "Add Stage 3 results",
+        [{"op": "update_node", "node_id": "C-03", "fields": {"statement": "Stage 3 complete."}}],
+    )
+
+    # Creating an unrelated claim S-01 leaves pr_edge fresh.
+    engine.upsert_node(ClaimNode(id="S-01", title="Floquet validation", statement="Side claim."))
+    assert engine.proposal_is_stale(pr_edge) is False
+
+    # Approving pr_update legitimately changes C-03.md, making pr_edge stale on C-03.
+    apply_res = dispatch_canvas_rpc(
+        tmp_path, "kg.apply_proposal", {"proposal_id": pr_update.proposal_id}
+    )
+    assert "C-03" in apply_res["applied_ids"]
+    assert isinstance(apply_res["change_id"], str)
+
+    listed = WorkbenchService(tmp_path).list_knowledge_proposals()
+    edge_item = next(p for p in listed if p["proposal_id"] == pr_edge.proposal_id)
+    assert edge_item["concurrency_conflict"] is True
+    assert edge_item["stale_claims"] == ["C-03"]
+    assert "C-03" in edge_item["stale_reason"]
+
+    # Direct apply stays strictly bound to reviewed preview_hashes.
+    with pytest.raises(ValueError, match="stale"):
+        engine.apply_proposal(pr_edge.proposal_id, actor="researcher")
+
+    # Refresh rebases pr_edge in place onto the updated C-03 without changing proposal_id.
+    refresh_res = dispatch_canvas_rpc(
+        tmp_path, "kg.refresh_proposal", {"proposal_id": pr_edge.proposal_id}
+    )
+    assert refresh_res["status"] == "refreshed"
+    assert refresh_res["proposal_id"] == pr_edge.proposal_id
+    assert refresh_res["proposal"]["concurrency_conflict"] is False
+    assert refresh_res["proposal"]["stale_claims"] == []
+    assert "Stage 3 complete." in refresh_res["proposal"]["unified_diff"] or "refutes" in refresh_res["proposal"]["unified_diff"]
+
+    # Approving the refreshed proposal now succeeds cleanly.
+    edge_apply = dispatch_canvas_rpc(
+        tmp_path, "kg.apply_proposal", {"proposal_id": pr_edge.proposal_id}
+    )
+    assert edge_apply["applied_ids"] == ["C-03"]
+    assert any(
+        e.source == "C-03" and e.target == "H-02" and e.kind == EdgeKind.REFUTES
+        for e in engine.list_edges(node_id="C-03")
+    )
+
+    # already_applied case: proposal whose change was already performed manually.
+    pr_noop = engine.propose_refactor(
+        "Retitle C-03",
+        "Polish title",
+        [{"op": "update_node", "node_id": "C-03", "fields": {"title": "Charge Sensitivity v2"}}],
+    )
+    engine.upsert_node(
+        engine.get_node("C-03").model_copy(update={"title": "Charge Sensitivity v2"}),  # type: ignore[union-attr]
+        actor="human",
+    )
+    already_res = dispatch_canvas_rpc(
+        tmp_path, "kg.refresh_proposal", {"proposal_id": pr_noop.proposal_id}
+    )
+    assert already_res["status"] == "already_applied"
+    assert engine.load_proposal(pr_noop.proposal_id) is not None
+
+    # unapplicable case: target claim deleted before refresh.
+    pr_gone = engine.propose_refactor(
+        "Update S-01",
+        "Expand S-01",
+        [{"op": "update_node", "node_id": "S-01", "fields": {"statement": "Expanded."}}],
+    )
+    engine.delete_claim("S-01", actor="researcher")
+    unapp_res = dispatch_canvas_rpc(
+        tmp_path, "kg.refresh_proposal", {"proposal_id": pr_gone.proposal_id}
+    )
+    assert unapp_res["status"] == "unapplicable"
+    assert "S-01" in unapp_res["reason"]
+
+
+@pytest.mark.unit
+def test_dismiss_and_apply_proposal_are_fully_reversible_via_change_history(
+    tmp_path: Path,
+) -> None:
+    """Dismissing or approving a proposal can be undone cleanly, restoring claims and pending proposal JSON."""
+    from lemmata_cli.view_server import dispatch_canvas_rpc
+    from lemmata_cli.workbench_service import WorkbenchService
+
+    engine = KnowledgeGraphEngine(tmp_path)
+    engine.upsert_node(ClaimNode(id="C-03", title="Stage 3", statement="Original C-03."))
+    engine.upsert_node(ClaimNode(id="C-04", title="Stage 4", statement="Depends on C-03."))
+    engine.add_edge(KnowledgeEdge(source="C-04", target="C-03", kind=EdgeKind.DEPENDS_ON))
+
+    pr = engine.propose_refactor(
+        "Update C-03",
+        "Apply Stage 3 findings",
+        [{"op": "update_node", "node_id": "C-03", "fields": {"statement": "Updated C-03."}}],
+    )
+    prop_file = engine.proposals_dir / f"{pr.proposal_id}.json"
+    raw_before = prop_file.read_text(encoding="utf-8")
+
+    # 1. Dismiss -> revert_change restores the exact proposal file verbatim.
+    dismiss_res = dispatch_canvas_rpc(
+        tmp_path, "kg.dismiss_proposal", {"proposal_id": pr.proposal_id}
+    )
+    dismiss_chg = dismiss_res["change_id"]
+    assert isinstance(dismiss_chg, str) and dismiss_chg
+    assert not prop_file.exists()
+    assert WorkbenchService(tmp_path).list_knowledge_proposals() == []
+
+    # dismiss_proposal is tracked in researcher delta without leaking raw batch_effects.
+    res_deltas, _ = engine.list_researcher_changes_since(0)
+    dismiss_delta = next(d for d in res_deltas if d["change_id"] == dismiss_chg)
+    assert dismiss_delta["action"] == "dismiss_proposal"
+    assert "batch_effects" not in dismiss_delta
+
+    dispatch_canvas_rpc(tmp_path, "kg.revert_change", {"change_id": dismiss_chg})
+    assert prop_file.is_file()
+    assert prop_file.read_text(encoding="utf-8") == raw_before
+    restored_list = WorkbenchService(tmp_path).list_knowledge_proposals()
+    assert len(restored_list) == 1
+    assert restored_list[0]["proposal_id"] == pr.proposal_id
+    assert restored_list[0]["concurrency_conflict"] is False
+
+    # Re-dismiss and test reopen_proposal helper.
+    engine.dismiss_proposal(pr.proposal_id, actor="researcher")
+    assert not prop_file.exists()
+    engine.reopen_proposal(pr.proposal_id, actor="researcher")
+    assert prop_file.read_text(encoding="utf-8") == raw_before
+
+    # 2. Apply -> revert_change restores BOTH claims (including downstream staleness) AND the pending proposal.
+    c3_before = engine.store.read_raw_markdown("C-03")
+    c4_before = engine.store.read_raw_markdown("C-04")
+    apply_res = dispatch_canvas_rpc(
+        tmp_path, "kg.apply_proposal", {"proposal_id": pr.proposal_id}
+    )
+    apply_chg = apply_res["change_id"]
+    assert isinstance(apply_chg, str) and apply_chg
+    assert not prop_file.exists()
+    assert engine.get_node("C-03").statement == "Updated C-03."  # type: ignore[union-attr]
+    assert engine.get_node("C-04").status == EpistemicStatus.STALE  # type: ignore[union-attr]
+
+    dispatch_canvas_rpc(tmp_path, "kg.revert_change", {"change_id": apply_chg})
+    assert engine.store.read_raw_markdown("C-03") == c3_before
+    assert engine.store.read_raw_markdown("C-04") == c4_before
+    assert prop_file.is_file()
+    assert prop_file.read_text(encoding="utf-8") == raw_before
+    re_listed = WorkbenchService(tmp_path).list_knowledge_proposals()
+    assert len(re_listed) == 1
+    assert re_listed[0]["proposal_id"] == pr.proposal_id
+    assert re_listed[0]["concurrency_conflict"] is False

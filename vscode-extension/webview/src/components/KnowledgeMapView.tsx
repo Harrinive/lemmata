@@ -66,6 +66,7 @@ import type {
   GraphEdge,
   GraphNode,
   PriorityScope,
+  ProposalItem,
   ThemeMode,
   WorkActivityItem,
   WorkbenchTransport,
@@ -262,15 +263,28 @@ function formatRelativeTimestamp(iso: string): string {
 }
 
 function formatHistoryActionLabel(action: string): string {
+  if (action === 'apply_proposal') return 'Approved proposal';
+  if (action === 'dismiss_proposal') return 'Dismissed proposal';
   const clean = (action || '').trim().replace(/_/g, ' ');
   if (!clean) return 'Updated';
   return clean.charAt(0).toUpperCase() + clean.slice(1);
+}
+
+interface MapToastAction {
+  label: string;
+  onClick: () => void | Promise<void>;
 }
 
 interface MapToastState {
   id: number;
   message: string;
   tone: 'neutral' | 'ok' | 'warn';
+  action?: MapToastAction;
+}
+
+interface ProposalRefreshNotice {
+  status: 'already_applied' | 'unapplicable';
+  reason: string;
 }
 
 interface LightboxFigure {
@@ -1951,6 +1965,8 @@ function KnowledgeMapInner({
   const [expandedRawDiffs, setExpandedRawDiffs] = useState<Set<string>>(() => new Set());
   const [applyingPrId, setApplyingPrId] = useState<string | null>(null);
   const [dismissingPrId, setDismissingPrId] = useState<string | null>(null);
+  const [refreshingPrId, setRefreshingPrId] = useState<string | null>(null);
+  const [prRefreshNotices, setPrRefreshNotices] = useState<Record<string, ProposalRefreshNotice>>({});
   const [revertingChangeId, setRevertingChangeId] = useState<string | null>(null);
   const [markingSeen, setMarkingSeen] = useState(false);
   const [prError, setPrError] = useState<string | null>(null);
@@ -2815,6 +2831,7 @@ function KnowledgeMapInner({
       if (!target) return;
       if (popoverRef.current?.contains(target)) return;
       if (changesBtnRef.current?.contains(target)) return;
+      if (target instanceof HTMLElement && target.closest('.wb-map-toast')) return;
       closePopover();
     };
     document.addEventListener('pointerdown', onPointerDown, true);
@@ -3037,16 +3054,20 @@ function KnowledgeMapInner({
   );
 
   const showToast = useCallback(
-    (message: string, tone: 'neutral' | 'ok' | 'warn' = 'neutral') => {
+    (
+      message: string,
+      tone: 'neutral' | 'ok' | 'warn' = 'neutral',
+      action?: MapToastAction,
+    ) => {
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
       const id = ++toastSeqRef.current;
-      setToast({ id, message, tone });
+      setToast({ id, message, tone, action });
       toastTimerRef.current = window.setTimeout(() => {
         setToast((cur) => (cur && cur.id === id ? null : cur));
         toastTimerRef.current = null;
-      }, 3400);
+      }, action ? 6500 : 3400);
     },
     [],
   );
@@ -3811,13 +3832,28 @@ function KnowledgeMapInner({
     () => changeHistory.filter((entry) => entry.actor_kind === 'researcher').length,
     [changeHistory],
   );
+  const hiddenResearcherChangeCount = useMemo(
+    () =>
+      changeHistory.filter(
+        (entry) =>
+          entry.actor_kind === 'researcher' &&
+          entry.action !== 'apply_proposal' &&
+          entry.action !== 'dismiss_proposal',
+      ).length,
+    [changeHistory],
+  );
   const effectiveShowResearcherEdits =
     showResearcherEdits || (agentChangeCount === 0 && researcherChangeCount > 0);
   const visibleChangeHistory = useMemo(
     () =>
       effectiveShowResearcherEdits
         ? changeHistory
-        : changeHistory.filter((entry) => entry.actor_kind === 'agent'),
+        : changeHistory.filter(
+            (entry) =>
+              entry.actor_kind === 'agent' ||
+              entry.action === 'apply_proposal' ||
+              entry.action === 'dismiss_proposal',
+          ),
     [changeHistory, effectiveShowResearcherEdits],
   );
 
@@ -3924,22 +3960,73 @@ function KnowledgeMapInner({
     }
   }, [markingSeen, transport, onRefreshGraph]);
 
-  const handleRevertChange = useCallback(
-    async (entry: ChangeHistoryEntry) => {
+  const handleRevertChangeById = useCallback(
+    async (changeId: string, successMessage: string) => {
       if (revertingChangeId !== null) return;
-      setRevertingChangeId(entry.change_id);
+      setRevertingChangeId(changeId);
       setPrError(null);
       try {
-        await transport.call('kg.revert_change', { change_id: entry.change_id });
+        await transport.call('kg.revert_change', { change_id: changeId });
         await onRefreshGraph();
-        showToast(`Reverted: ${entry.summary}`, 'ok');
+        showToast(successMessage, 'ok');
       } catch (err) {
-        setPrError(err instanceof Error ? err.message : 'Unable to revert change');
+        const msg = err instanceof Error ? err.message : 'Unable to revert change';
+        setPrError(msg);
+        showToast(msg, 'warn');
       } finally {
         setRevertingChangeId(null);
       }
     },
     [revertingChangeId, transport, onRefreshGraph, showToast],
+  );
+
+  const handleRevertChange = useCallback(
+    async (entry: ChangeHistoryEntry) => {
+      const prefix = entry.action === 'dismiss_proposal' ? 'Restored' : 'Reverted';
+      await handleRevertChangeById(entry.change_id, `${prefix}: ${entry.summary}`);
+    },
+    [handleRevertChangeById],
+  );
+
+  const handleRefreshProposal = useCallback(
+    async (pr: ProposalItem) => {
+      if (refreshingPrId !== null || applyingPrId !== null || dismissingPrId !== null) return;
+      setRefreshingPrId(pr.proposal_id);
+      setPrError(null);
+      try {
+        const res = await transport.call<{
+          status?: 'refreshed' | 'already_applied' | 'unapplicable';
+          reason?: string;
+        }>('kg.refresh_proposal', { proposal_id: pr.proposal_id });
+        if (res?.status === 'already_applied' || res?.status === 'unapplicable') {
+          const fallbackReason =
+            res.status === 'already_applied'
+              ? 'All changes in this proposal are already present in the graph.'
+              : 'Target claims changed or were deleted; this proposal can no longer be applied.';
+          setPrRefreshNotices((prev) => ({
+            ...prev,
+            [pr.proposal_id]: {
+              status: res.status as 'already_applied' | 'unapplicable',
+              reason: res.reason || fallbackReason,
+            },
+          }));
+        } else {
+          setPrRefreshNotices((prev) => {
+            if (!(pr.proposal_id in prev)) return prev;
+            const next = { ...prev };
+            delete next[pr.proposal_id];
+            return next;
+          });
+          showToast(`Refreshed preview for "${pr.title}"`, 'ok');
+        }
+        await onRefreshGraph();
+      } catch (err) {
+        setPrError(err instanceof Error ? err.message : 'Unable to refresh proposal preview');
+      } finally {
+        setRefreshingPrId(null);
+      }
+    },
+    [refreshingPrId, applyingPrId, dismissingPrId, transport, onRefreshGraph, showToast],
   );
 
   const toggleChangesPopover = useCallback(() => {
@@ -5289,7 +5376,12 @@ function KnowledgeMapInner({
                           typeof pr.affected_count === 'number'
                             ? pr.affected_count
                             : overlay.affectedNodeIds.size;
-                        const busy = applyingPrId !== null || dismissingPrId !== null;
+                        const busy =
+                          applyingPrId !== null ||
+                          dismissingPrId !== null ||
+                          refreshingPrId !== null;
+                        const refreshNotice = prRefreshNotices[pr.proposal_id];
+                        const isStaleDraft = Boolean(pr.concurrency_conflict);
                         return (
                           <article
                             key={pr.proposal_id}
@@ -5309,8 +5401,16 @@ function KnowledgeMapInner({
                                 {isPreviewing && (
                                   <span className="wb-preview-pill">Previewing</span>
                                 )}
-                                {pr.concurrency_conflict && (
-                                  <span className="wb-conflict-pill">Modified since draft</span>
+                                {refreshNotice ? (
+                                  <span className="wb-conflict-pill">
+                                    {refreshNotice.status === 'already_applied'
+                                      ? 'Already applied'
+                                      : 'Cannot apply'}
+                                  </span>
+                                ) : (
+                                  isStaleDraft && (
+                                    <span className="wb-conflict-pill">Modified since draft</span>
+                                  )
                                 )}
                                 {affectedCount > 0 && (
                                   <span className="wb-meta-tag wb-num">
@@ -5319,6 +5419,39 @@ function KnowledgeMapInner({
                                 )}
                               </div>
                             </div>
+
+                            {refreshNotice ? (
+                              <div
+                                role="status"
+                                style={{
+                                  padding: '6px 9px',
+                                  borderRadius: 6,
+                                  background: 'var(--ep-stale-bg)',
+                                  color: 'var(--ep-stale-fg)',
+                                  fontSize: 11.5,
+                                  lineHeight: 1.4,
+                                }}
+                              >
+                                {refreshNotice.reason}
+                              </div>
+                            ) : (
+                              isStaleDraft && (
+                                <div
+                                  role="status"
+                                  style={{
+                                    padding: '6px 9px',
+                                    borderRadius: 6,
+                                    background: 'var(--ep-stale-bg)',
+                                    color: 'var(--ep-stale-fg)',
+                                    fontSize: 11.5,
+                                    lineHeight: 1.4,
+                                  }}
+                                >
+                                  {pr.stale_reason ||
+                                    'Modified since draft. Refresh preview before approving.'}
+                                </div>
+                              )
+                            )}
 
                             {(pr.clean_rationale || pr.rationale) && (
                               <p className="wb-change-rationale">
@@ -5382,17 +5515,42 @@ function KnowledgeMapInner({
                               <span className="wb-change-actions-spacer" />
                               <button
                                 type="button"
-                                className="wb-btn wb-btn-subtle wb-btn-compact"
+                                className={`wb-btn ${refreshNotice ? 'wb-btn-accent' : 'wb-btn-subtle'} wb-btn-compact`}
                                 disabled={busy}
                                 onClick={async (e) => {
                                   e.stopPropagation();
                                   setDismissingPrId(pr.proposal_id);
                                   setPrError(null);
                                   try {
-                                    await transport.call('kg.dismiss_proposal', {
+                                    const res = await transport.call<{
+                                      dismissed?: boolean;
+                                      proposal_id?: string;
+                                      change_id?: string | null;
+                                    }>('kg.dismiss_proposal', {
                                       proposal_id: pr.proposal_id,
                                     });
+                                    setPrRefreshNotices((prev) => {
+                                      if (!(pr.proposal_id in prev)) return prev;
+                                      const next = { ...prev };
+                                      delete next[pr.proposal_id];
+                                      return next;
+                                    });
                                     await onRefreshGraph();
+                                    const changeId = res?.change_id;
+                                    showToast(
+                                      `Dismissed "${pr.title}"`,
+                                      'neutral',
+                                      changeId
+                                        ? {
+                                            label: 'Undo',
+                                            onClick: () =>
+                                              void handleRevertChangeById(
+                                                changeId,
+                                                `Restored "${pr.title}"`,
+                                              ),
+                                          }
+                                        : undefined,
+                                    );
                                   } catch (err) {
                                     setPrError(
                                       err instanceof Error
@@ -5406,32 +5564,74 @@ function KnowledgeMapInner({
                               >
                                 {dismissingPrId === pr.proposal_id ? 'Dismissing…' : 'Dismiss'}
                               </button>
-                              <button
-                                type="button"
-                                className="wb-btn wb-btn-accent wb-btn-compact"
-                                disabled={busy}
-                                onClick={async (e) => {
-                                  e.stopPropagation();
-                                  setApplyingPrId(pr.proposal_id);
-                                  setPrError(null);
-                                  try {
-                                    await transport.call('kg.apply_proposal', {
-                                      proposal_id: pr.proposal_id,
-                                    });
-                                    await onRefreshGraph();
-                                  } catch (err) {
-                                    setPrError(
-                                      err instanceof Error
-                                        ? err.message
-                                        : 'Unable to approve proposal',
-                                    );
-                                  } finally {
-                                    setApplyingPrId(null);
-                                  }
-                                }}
-                              >
-                                {applyingPrId === pr.proposal_id ? 'Approving…' : 'Approve'}
-                              </button>
+                              {!refreshNotice &&
+                                (isStaleDraft ? (
+                                  <button
+                                    type="button"
+                                    className="wb-btn wb-btn-accent wb-btn-compact"
+                                    disabled={busy}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void handleRefreshProposal(pr);
+                                    }}
+                                  >
+                                    {refreshingPrId === pr.proposal_id
+                                      ? 'Refreshing…'
+                                      : 'Refresh preview'}
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="wb-btn wb-btn-accent wb-btn-compact"
+                                    disabled={busy}
+                                    onClick={async (e) => {
+                                      e.stopPropagation();
+                                      setApplyingPrId(pr.proposal_id);
+                                      setPrError(null);
+                                      try {
+                                        const res = await transport.call<{
+                                          applied_ids?: string[];
+                                          proposal_id?: string;
+                                          change_id?: string | null;
+                                        }>('kg.apply_proposal', {
+                                          proposal_id: pr.proposal_id,
+                                        });
+                                        setPrRefreshNotices((prev) => {
+                                          if (!(pr.proposal_id in prev)) return prev;
+                                          const next = { ...prev };
+                                          delete next[pr.proposal_id];
+                                          return next;
+                                        });
+                                        await onRefreshGraph();
+                                        const changeId = res?.change_id;
+                                        showToast(
+                                          `Approved "${pr.title}"`,
+                                          'ok',
+                                          changeId
+                                            ? {
+                                                label: 'Undo',
+                                                onClick: () =>
+                                                  void handleRevertChangeById(
+                                                    changeId,
+                                                    `Reverted "${pr.title}"`,
+                                                  ),
+                                              }
+                                            : undefined,
+                                        );
+                                      } catch (err) {
+                                        setPrError(
+                                          err instanceof Error
+                                            ? err.message
+                                            : 'Unable to approve proposal',
+                                        );
+                                      } finally {
+                                        setApplyingPrId(null);
+                                      }
+                                    }}
+                                  >
+                                    {applyingPrId === pr.proposal_id ? 'Approving…' : 'Approve'}
+                                  </button>
+                                ))}
                             </div>
 
                             {showRaw && pr.unified_diff && (
@@ -5457,7 +5657,7 @@ function KnowledgeMapInner({
                     <div className="wb-popover-section-bar">
                       <span className="wb-popover-section-head">Recent changes</span>
                       <div className="wb-popover-section-tools">
-                        {researcherChangeCount > 0 && agentChangeCount > 0 && (
+                        {hiddenResearcherChangeCount > 0 && agentChangeCount > 0 && (
                           <button
                             type="button"
                             className={`wb-history-toggle ${showResearcherEdits ? 'is-active' : ''}`}
@@ -5483,13 +5683,13 @@ function KnowledgeMapInner({
                     {visibleChangeHistory.length === 0 ? (
                       <div className="wb-history-empty">
                         <span>No recent agent changes.</span>
-                        {researcherChangeCount > 0 && (
+                        {hiddenResearcherChangeCount > 0 && (
                           <button
                             type="button"
                             className="wb-link-btn"
                             onClick={() => setShowResearcherEdits(true)}
                           >
-                            Show my edits ({researcherChangeCount})
+                            Show my edits ({hiddenResearcherChangeCount})
                           </button>
                         )}
                       </div>
@@ -5607,8 +5807,12 @@ function KnowledgeMapInner({
                                       }}
                                     >
                                       {revertingChangeId === entry.change_id
-                                        ? 'Reverting…'
-                                        : 'Revert'}
+                                        ? entry.action === 'dismiss_proposal'
+                                          ? 'Restoring…'
+                                          : 'Reverting…'
+                                        : entry.action === 'dismiss_proposal'
+                                          ? 'Restore'
+                                          : 'Revert'}
                                     </button>
                                   )}
                                 </div>
@@ -5958,8 +6162,27 @@ function KnowledgeMapInner({
               role="status"
               aria-live="polite"
               data-testid="map-toast"
+              style={
+                toast.action
+                  ? { pointerEvents: 'auto', display: 'inline-flex', alignItems: 'center', gap: 10 }
+                  : undefined
+              }
             >
-              {toast.message}
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{toast.message}</span>
+              {toast.action && (
+                <button
+                  type="button"
+                  className="wb-link-btn"
+                  style={{ flex: 'none', fontWeight: 600 }}
+                  onClick={() => {
+                    const act = toast.action;
+                    setToast(null);
+                    if (act) void act.onClick();
+                  }}
+                >
+                  {toast.action.label}
+                </button>
+              )}
             </div>
           )}
 

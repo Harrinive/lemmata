@@ -244,7 +244,20 @@ interface ProposalItem {
   affected_titles?: string[];
   affected_count?: number;
   change_summaries?: ProposalChangeRow[];
+  concurrency_conflict?: boolean;
+  stale_claims?: string[];
+  stale_reason?: string;
   unified_diff: string;
+}
+
+interface ProposalRefreshNotice {
+  status: 'already_applied' | 'unapplicable';
+  reason: string;
+}
+
+interface LastProposalRuling {
+  change_id: string;
+  label: string;
 }
 
 function statusTone(status: string): 'ok' | 'warn' | 'danger' | undefined {
@@ -290,6 +303,11 @@ export default function KnowledgePanel() {
   const [showProposals, setShowProposals] = useState(false);
   const [showStaleList, setShowStaleList] = useState(false);
   const [applyingId, setApplyingId] = useState<string | null>(null);
+  const [dismissingId, setDismissingId] = useState<string | null>(null);
+  const [refreshingId, setRefreshingId] = useState<string | null>(null);
+  const [revertingRuling, setRevertingRuling] = useState(false);
+  const [lastRuling, setLastRuling] = useState<LastProposalRuling | null>(null);
+  const [refreshNotices, setRefreshNotices] = useState<Record<string, ProposalRefreshNotice>>({});
   const reqSeq = useRef(0);
 
   useEffect(() => {
@@ -365,12 +383,100 @@ export default function KnowledgePanel() {
     setApplyingId(proposalId);
     setError(null);
     try {
-      await call('kg.apply_proposal', { session: sessionId, proposal_id: proposalId });
+      const res = await call<{ applied_ids?: string[]; change_id?: string | null }>(
+        'kg.apply_proposal',
+        { session: sessionId, proposal_id: proposalId },
+      );
+      setRefreshNotices((prev) => {
+        if (!(proposalId in prev)) return prev;
+        const next = { ...prev };
+        delete next[proposalId];
+        return next;
+      });
+      if (res?.change_id) {
+        setLastRuling({ change_id: res.change_id, label: 'Applied update' });
+      }
       await loadFeed();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not apply proposal');
     } finally {
       setApplyingId(null);
+    }
+  };
+
+  const handleDismissProposal = async (proposalId: string) => {
+    setDismissingId(proposalId);
+    setError(null);
+    try {
+      const res = await call<{ dismissed?: boolean; change_id?: string | null }>(
+        'kg.dismiss_proposal',
+        { session: sessionId, proposal_id: proposalId },
+      );
+      setRefreshNotices((prev) => {
+        if (!(proposalId in prev)) return prev;
+        const next = { ...prev };
+        delete next[proposalId];
+        return next;
+      });
+      if (res?.change_id) {
+        setLastRuling({ change_id: res.change_id, label: 'Dismissed proposal' });
+      }
+      await loadFeed();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not dismiss proposal');
+    } finally {
+      setDismissingId(null);
+    }
+  };
+
+  const handleRefreshProposal = async (proposalId: string) => {
+    setRefreshingId(proposalId);
+    setError(null);
+    try {
+      const res = await call<{
+        status?: 'refreshed' | 'already_applied' | 'unapplicable';
+        reason?: string;
+      }>('kg.refresh_proposal', { session: sessionId, proposal_id: proposalId });
+      if (res?.status === 'already_applied' || res?.status === 'unapplicable') {
+        const fallbackReason =
+          res.status === 'already_applied'
+            ? 'All changes in this proposal are already present in the graph.'
+            : 'Target claims changed or were deleted; this proposal can no longer be applied.';
+        setRefreshNotices((prev) => ({
+          ...prev,
+          [proposalId]: {
+            status: res.status as 'already_applied' | 'unapplicable',
+            reason: res.reason || fallbackReason,
+          },
+        }));
+      } else {
+        setRefreshNotices((prev) => {
+          if (!(proposalId in prev)) return prev;
+          const next = { ...prev };
+          delete next[proposalId];
+          return next;
+        });
+      }
+      await loadFeed();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not refresh proposal preview');
+    } finally {
+      setRefreshingId(null);
+    }
+  };
+
+  const handleUndoLastRuling = async () => {
+    if (!lastRuling || revertingRuling) return;
+    setRevertingRuling(true);
+    setError(null);
+    try {
+      await call('kg.revert_change', { session: sessionId, change_id: lastRuling.change_id });
+      setLastRuling(null);
+      await loadFeed();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not undo last proposal action');
+    } finally {
+      setRevertingRuling(false);
     }
   };
 
@@ -389,7 +495,7 @@ export default function KnowledgePanel() {
   };
 
   const counts = feed?.counts;
-  const hasAttention = proposals.length > 0 || staleQueue.length > 0;
+  const hasAttention = proposals.length > 0 || staleQueue.length > 0 || lastRuling !== null;
 
   const scopeCounts = useMemo(() => {
     const pc = counts?.priority_counts;
@@ -841,6 +947,50 @@ export default function KnowledgePanel() {
           data-attention-queue="active"
           style={{ display: 'flex', flexDirection: 'column', gap: 5 }}
         >
+          {lastRuling && (
+            <div data-last-ruling-undo="true">
+              <Card
+                style={{
+                  ...ELEVATED_CARD_STYLE,
+                  padding: '4px 8px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 6,
+                }}
+              >
+                <span
+                  style={{
+                    fontSize: 11,
+                    color: 'var(--fg-2)',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {lastRuling.label}
+                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 'none' }}>
+                  <Button
+                    disabled={revertingRuling}
+                    style={{ height: 20, padding: '0 7px', fontSize: 10.5 }}
+                    onClick={() => void handleUndoLastRuling()}
+                  >
+                    {revertingRuling ? 'Undoing…' : 'Undo'}
+                  </Button>
+                  <Button
+                    variant="icon"
+                    aria-label="Hide undo banner"
+                    style={{ height: 20, width: 20, fontSize: 11, color: 'var(--fg-3)' }}
+                    onClick={() => setLastRuling(null)}
+                  >
+                    ×
+                  </Button>
+                </div>
+              </Card>
+            </div>
+          )}
+
           {proposals.length > 0 && (
             <div data-attention-proposals="true">
               <Card
@@ -880,15 +1030,32 @@ export default function KnowledgePanel() {
                     >
                       {showProposals ? 'Hide' : 'Review'}
                     </Chip>
-                    {!showProposals && proposals.length === 1 && (
-                      <Button
-                        variant="primary"
-                        disabled={applyingId === proposals[0].proposal_id}
-                        style={{ height: 20, padding: '0 7px', fontSize: 10.5 }}
-                        onClick={() => void handleApplyProposal(proposals[0].proposal_id)}
-                      >
-                        {applyingId === proposals[0].proposal_id ? 'Applying…' : 'Apply'}
-                      </Button>
+                    {!showProposals && proposals.length === 1 && !refreshNotices[proposals[0].proposal_id] && (
+                      proposals[0].concurrency_conflict ? (
+                        <Button
+                          variant="primary"
+                          disabled={
+                            refreshingId === proposals[0].proposal_id ||
+                            dismissingId === proposals[0].proposal_id
+                          }
+                          style={{ height: 20, padding: '0 7px', fontSize: 10.5 }}
+                          onClick={() => void handleRefreshProposal(proposals[0].proposal_id)}
+                        >
+                          {refreshingId === proposals[0].proposal_id ? 'Refreshing…' : 'Refresh'}
+                        </Button>
+                      ) : (
+                        <Button
+                          variant="primary"
+                          disabled={
+                            applyingId === proposals[0].proposal_id ||
+                            dismissingId === proposals[0].proposal_id
+                          }
+                          style={{ height: 20, padding: '0 7px', fontSize: 10.5 }}
+                          onClick={() => void handleApplyProposal(proposals[0].proposal_id)}
+                        >
+                          {applyingId === proposals[0].proposal_id ? 'Applying…' : 'Apply'}
+                        </Button>
+                      )
                     )}
                   </div>
                 </div>
@@ -900,6 +1067,12 @@ export default function KnowledgePanel() {
                         ? p.affected_count
                         : (p.affected_nodes?.length ?? changeRows.length);
                     const displayRationale = p.clean_rationale || p.rationale;
+                    const notice = refreshNotices[p.proposal_id];
+                    const isStale = Boolean(p.concurrency_conflict);
+                    const busy =
+                      applyingId === p.proposal_id ||
+                      dismissingId === p.proposal_id ||
+                      refreshingId === p.proposal_id;
                     return (
                       <div
                         key={p.proposal_id}
@@ -915,6 +1088,40 @@ export default function KnowledgePanel() {
                         <div style={{ fontWeight: 500, fontSize: 12.5, color: 'var(--fg-1)', overflowWrap: 'break-word', lineHeight: 1.35 }}>
                           <MathText text={p.title} />
                         </div>
+                        {notice ? (
+                          <div
+                            role="status"
+                            style={{
+                              fontSize: 11,
+                              color: 'var(--warn)',
+                              padding: '4px 6px',
+                              borderRadius: 'var(--r-sm, 4px)',
+                              background: 'var(--bg-2)',
+                              border: '1px solid var(--warn)',
+                              lineHeight: 1.38,
+                            }}
+                          >
+                            {notice.reason}
+                          </div>
+                        ) : (
+                          isStale && (
+                            <div
+                              role="status"
+                              style={{
+                                fontSize: 11,
+                                color: 'var(--warn)',
+                                padding: '4px 6px',
+                                borderRadius: 'var(--r-sm, 4px)',
+                                background: 'var(--bg-2)',
+                                border: '1px solid var(--warn)',
+                                lineHeight: 1.38,
+                              }}
+                            >
+                              {p.stale_reason ||
+                                'Modified since draft. Refresh preview before applying.'}
+                            </div>
+                          )
+                        )}
                         {displayRationale && (
                           <div style={{ fontSize: 11.5, color: 'var(--fg-2)', lineHeight: 1.42, overflowWrap: 'break-word' }}>
                             <MathText text={displayRationale} />
@@ -969,14 +1176,38 @@ export default function KnowledgePanel() {
                           ) : (
                             <span />
                           )}
-                          <Button
-                            variant="primary"
-                            disabled={applyingId === p.proposal_id}
-                            style={{ height: 'var(--ctl-sm, 26px)', padding: '0 10px', fontSize: 11.5 }}
-                            onClick={() => void handleApplyProposal(p.proposal_id)}
-                          >
-                            {applyingId === p.proposal_id ? 'Applying…' : 'Apply Update'}
-                          </Button>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, flex: 'none' }}>
+                            <Button
+                              variant={notice ? 'primary' : undefined}
+                              disabled={busy}
+                              style={{ height: 'var(--ctl-sm, 26px)', padding: '0 8px', fontSize: 11.5 }}
+                              onClick={() => void handleDismissProposal(p.proposal_id)}
+                            >
+                              {dismissingId === p.proposal_id ? 'Dismissing…' : 'Dismiss'}
+                            </Button>
+                            {!notice &&
+                              (isStale ? (
+                                <Button
+                                  variant="primary"
+                                  disabled={busy}
+                                  style={{ height: 'var(--ctl-sm, 26px)', padding: '0 10px', fontSize: 11.5 }}
+                                  onClick={() => void handleRefreshProposal(p.proposal_id)}
+                                >
+                                  {refreshingId === p.proposal_id
+                                    ? 'Refreshing…'
+                                    : 'Refresh preview'}
+                                </Button>
+                              ) : (
+                                <Button
+                                  variant="primary"
+                                  disabled={busy}
+                                  style={{ height: 'var(--ctl-sm, 26px)', padding: '0 10px', fontSize: 11.5 }}
+                                  onClick={() => void handleApplyProposal(p.proposal_id)}
+                                >
+                                  {applyingId === p.proposal_id ? 'Applying…' : 'Apply Update'}
+                                </Button>
+                              ))}
+                          </div>
                         </div>
                       </div>
                     );

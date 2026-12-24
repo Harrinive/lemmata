@@ -151,6 +151,8 @@ export interface ProposalItem {
   change_summaries?: ProposalChangeRow[];
   operations?: ProposalOperation[];
   concurrency_conflict?: boolean;
+  stale_claims?: string[];
+  stale_reason?: string;
   unified_diff: string;
 }
 

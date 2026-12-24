@@ -329,14 +329,28 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
         pid = str(params.get("proposal_id") or "").strip()
         if not pid:
             raise ValueError("Missing proposal_id")
-        applied = KnowledgeGraphEngine(workspace).apply_proposal(pid, actor="researcher")
-        return {"applied_ids": applied, "proposal_id": pid}
+        eng = KnowledgeGraphEngine(workspace)
+        applied = eng.apply_proposal(pid, actor="researcher")
+        return {"applied_ids": applied, "proposal_id": pid, "change_id": eng.last_change_id}
     if method == "kg.dismiss_proposal":
         pid = str(params.get("proposal_id") or "").strip()
         if not pid:
             raise ValueError("Missing proposal_id")
-        KnowledgeGraphEngine(workspace).dismiss_proposal(pid, actor="researcher")
-        return {"dismissed": True, "proposal_id": pid}
+        eng = KnowledgeGraphEngine(workspace)
+        eng.dismiss_proposal(pid, actor="researcher")
+        return {"dismissed": True, "proposal_id": pid, "change_id": eng.last_change_id}
+    if method == "kg.refresh_proposal":
+        pid = str(params.get("proposal_id") or "").strip()
+        if not pid:
+            raise ValueError("Missing proposal_id")
+        res = KnowledgeGraphEngine(workspace).refresh_proposal(pid)
+        if isinstance(res.get("proposal"), dict):
+            prop_data = _svc().enrich_proposal(res["proposal"])
+            if res.get("status") == "refreshed":
+                prop_data["stale_claims"] = []
+                prop_data["stale_reason"] = ""
+            res["proposal"] = prop_data
+        return res
     if method == "kg.move_claim_section":
         cid = str(params.get("claim_id") or "").strip()
         if not cid:

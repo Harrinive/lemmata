@@ -600,18 +600,21 @@ class _KnowledgeMixin(_ServiceBase):
         engine = KnowledgeGraphEngine(self.workspace)
         for p in sorted(prop_dir.glob("*.json")):
             data = _read_json_safe(p, None)
-            if isinstance(data, dict):
-                try:
-                    proposal = engine.load_proposal(p.stem)
-                except (OSError, ValueError):
-                    continue
-                if proposal is None:
-                    continue
-                data["concurrency_conflict"] = proposal.concurrency_conflict
-            if isinstance(data, dict):
-                proposals.append(
-                    self.enrich_proposal(data, title_by_id=title_by_id, conv_labels=conv_labels)
-                )
+            if not isinstance(data, dict):
+                continue
+            try:
+                proposal = engine.load_proposal(p.stem)
+            except (OSError, ValueError):
+                continue
+            if proposal is None:
+                continue
+            is_stale, stale_claims, stale_reason = engine.inspect_proposal_staleness(proposal)
+            data["concurrency_conflict"] = proposal.concurrency_conflict or is_stale
+            data["stale_claims"] = stale_claims
+            data["stale_reason"] = stale_reason
+            proposals.append(
+                self.enrich_proposal(data, title_by_id=title_by_id, conv_labels=conv_labels)
+            )
         return proposals
 
     def capture_claim(

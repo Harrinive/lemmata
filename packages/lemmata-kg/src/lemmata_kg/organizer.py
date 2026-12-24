@@ -35,6 +35,7 @@ from lemmata_core.models import (
     EdgeKind,
     EpistemicStatus,
     KnowledgeEdge,
+    select_claim_receipt,
 )
 from lemmata_core.paths import resolve_workspace_file
 from pydantic import BaseModel, Field
@@ -1820,12 +1821,30 @@ def _is_stub_or_boilerplate_claim(root: Path, node: ClaimNode) -> bool:
     return all(_is_stub_or_style_file(p) for p in local_paths)
 
 
-def _has_epistemic_tension(node: ClaimNode) -> bool:
+def _has_passing_verification_receipt(root: Path, node: ClaimNode) -> bool:
+    """Return True iff the claim carries an explicit, current passing verification receipt."""
+    has_receipt_ref = any(
+        art.file
+        and (
+            art.role == "verification_receipt"
+            or Path(art.file).parent == Path(".research/receipts")
+        )
+        for art in node.artifacts
+    )
+    if not has_receipt_ref:
+        return False
+    return select_claim_receipt(root, node.artifacts) is not None
+
+
+def _has_epistemic_tension(node: ClaimNode, *, root: Path | None = None) -> bool:
     if node.status in _SEVERE_TENSION_STATUSES:
         return True
-    return (
-        node.status == EpistemicStatus.PROPOSED
-        and node.kind in _PROPOSED_TENSION_KINDS
+    if node.status != EpistemicStatus.PROPOSED or node.kind not in _PROPOSED_TENSION_KINDS:
+        return False
+    return not (
+        node.kind == ClaimKind.NUMERIC
+        and root is not None
+        and _has_passing_verification_receipt(root, node)
     )
 
 
@@ -1961,7 +1980,7 @@ def analyze_knowledge_graph(
         for cn in cone.nodes:
             core_cone_ids.add(cn.id)
     epistemic_tension_ids = sorted(
-        cid for cid in core_cone_ids if _has_epistemic_tension(nodes_by_id[cid])
+        cid for cid in core_cone_ids if _has_epistemic_tension(nodes_by_id[cid], root=root)
     )
 
     misprioritized_archived_ids = sorted(

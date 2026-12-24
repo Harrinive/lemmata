@@ -1278,33 +1278,26 @@ def rpc_kg_check_provenance(params: dict[str, Any]) -> dict[str, Any]:
 
 @plugin.rpc("kg.apply_proposal")
 def rpc_kg_apply_proposal(params: dict[str, Any]) -> dict[str, Any]:
-    from lemmata_kg import KnowledgeGraphEngine
-
-    svc = _svc(params)
-    pid = str(params.get("proposal_id") or "").strip()
-    if not pid:
-        raise ValueError("Missing proposal_id")
-    eng = KnowledgeGraphEngine(svc.workspace)
-    applied = eng.apply_proposal(pid, actor="researcher")
+    res: dict[str, Any] = dispatch_canvas_rpc(
+        plugin.resolve_cwd(params), "kg.apply_proposal", params
+    )
+    applied = res.get("applied_ids") or []
     noun = "claim" if len(applied) == 1 else "claims"
     plugin.ui_toast(f"Applied knowledge update ({len(applied)} {noun})")
     plugin.ui_post({"kind": "refresh", "source": "kg.apply_proposal"})
-    return {"applied_ids": applied, "proposal_id": pid}
+    return res
 
 
 @plugin.rpc("kg.dismiss_proposal")
 def rpc_kg_dismiss_proposal(params: dict[str, Any]) -> dict[str, Any]:
-    from lemmata_kg import KnowledgeGraphEngine
+    return _dispatch_and_refresh(
+        "kg.dismiss_proposal", params, toast="Dismissed knowledge proposal"
+    )
 
-    svc = _svc(params)
-    pid = str(params.get("proposal_id") or "").strip()
-    if not pid:
-        raise ValueError("Missing proposal_id")
-    eng = KnowledgeGraphEngine(svc.workspace)
-    eng.dismiss_proposal(pid, actor="researcher")
-    plugin.ui_toast("Dismissed knowledge proposal")
-    plugin.ui_post({"kind": "refresh", "source": "kg.dismiss_proposal"})
-    return {"dismissed": True, "proposal_id": pid}
+
+@plugin.rpc("kg.refresh_proposal")
+def rpc_kg_refresh_proposal(params: dict[str, Any]) -> dict[str, Any]:
+    return _dispatch_and_refresh("kg.refresh_proposal", params)
 
 
 def _dispatch_and_refresh(

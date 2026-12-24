@@ -82,6 +82,7 @@ def reconcile(engine: KnowledgeGraphEngine) -> dict:
     affected = {downstream for _, downstream in old_pairs ^ new_pairs}
     for trigger in changed | affected.copy():
         affected.update(engine._collect_downstream_bfs(trigger, adj)[1])
+    flipped_nodes: dict[str, tuple[str, ClaimNode]] = {}
     for cid in sorted(affected):
         affected_node = nodes.get(cid)
         if affected_node is None or not is_claim_staleness_eligible(affected_node) or affected_node.status.value == 'stale':
@@ -90,6 +91,7 @@ def reconcile(engine: KnowledgeGraphEngine) -> dict:
         raw = raws[cid]
         if path.read_text(encoding='utf-8') != raw:
             raise ValueError(f'Claim changed during observation: {cid}; retry reconciliation')
+        pre_flip_sha = affected_node.semantic_sha256()
         closing = re.search(r'(?m)^---(?:\n|$)', raw[4:])
         assert closing is not None
         end = 4 + closing.start()
@@ -112,9 +114,13 @@ def reconcile(engine: KnowledgeGraphEngine) -> dict:
             front = front[:end_mapping] + separator + 'status: stale' + front[end_mapping:]
         else:
             front += 'status: stale\n'
-        _atomic_write_text(path, raw[:4] + front + raw[end:])
+        updated_raw = raw[:4] + front + raw[end:]
+        _atomic_write_text(path, updated_raw)
+        post_node, _ = parse_claim_markdown(updated_raw, default_id=cid)
+        flipped_nodes[cid] = (pre_flip_sha, post_node)
         current[cid]['status'] = 'stale'
         result['stale_claim_ids'].append(cid)
+    engine._preserve_curator_watermarks_for_status_flips(flipped_nodes)
     result['changed_claim_ids'] = sorted(changed)
     _save(engine, current)
     return result
