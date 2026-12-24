@@ -989,19 +989,8 @@ class KnowledgeGraphEngine:
     def _get_node_unlocked(self, claim_id: str) -> ClaimNode | None:
         """Fetch a single `ClaimNode` by ID."""
         validate_claim_id(claim_id)
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM nodes WHERE id = ?", (claim_id,)
-            ).fetchone()
-        if row is not None:
-            return self._row_to_node(row)
-        stored = self.store.read_claim(claim_id)
-        if stored is None:
-            return None
-        node, edges = stored
-        with self._connect() as conn:
-            self._index_claim(conn, node, edges)
-        return node
+        nodes, _, _ = self._load_graph_snapshot_unlocked()
+        return nodes.get(claim_id)
 
     def get_claim(self, claim_id: str) -> tuple[ClaimNode, list[KnowledgeEdge]] | None:
         with self.mutation_lock():
@@ -1012,25 +1001,10 @@ class KnowledgeGraphEngine:
 
     def _get_claim_unlocked(self, claim_id: str) -> tuple[ClaimNode, list[KnowledgeEdge]] | None:
         """Fetch a `ClaimNode` together with its outgoing edges."""
-        node = self.get_node(claim_id)
-        if node is None:
-            return None
-        with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT source, target, kind, valence, note FROM edges WHERE source = ? ORDER BY target, kind",
-                (claim_id,),
-            ).fetchall()
-        edges = [
-            KnowledgeEdge(
-                source=r["source"],
-                target=r["target"],
-                kind=EdgeKind(r["kind"]),
-                valence=float(r["valence"]),
-                note=r["note"],
-            )
-            for r in rows
-        ]
-        return node, edges
+        validate_claim_id(claim_id)
+        nodes, edges, _ = self._load_graph_snapshot_unlocked()
+        node = nodes.get(claim_id)
+        return (node, edges.get(claim_id, [])) if node is not None else None
 
     def list_nodes(
         self,
