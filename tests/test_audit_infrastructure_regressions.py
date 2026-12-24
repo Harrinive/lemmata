@@ -76,3 +76,62 @@ def test_cleanup_refuses_unresolved_knowledge_transaction(tmp_path, marker):
     with pytest.raises(ValueError, match='knowledge.*pending|pending.*knowledge'):
         sweeper.execute_cleanup(plan, plan.plan_token)
     assert target.read_text() == 'scratch'
+
+@pytest.mark.parametrize('exit_code', [0, 23])
+def test_selective_pull_stages_and_reports_only_received_files(tmp_path, exit_code):
+    from lemmata_core.runs import ArtifactManifest
+    from lemmata_hpc.adapter import CommandResult, SrunxHpcAdapter
+    target = tmp_path / 'outputs'
+    target.mkdir()
+    (target / 'metrics.json').write_text('old')
+    (target / 'notes.txt').write_text('researcher note')
+    def receiver(argv, timeout):
+        dest = __import__('pathlib').Path(argv[-1])
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / 'metrics.json').write_text('new')
+        return CommandResult(returncode=exit_code, stderr='partial' if exit_code else '')
+    adapter = SrunxHpcAdapter(tmp_path, runner=receiver)
+    manifest = ArtifactManifest(job_id='42', run_id='run-42', remote_dir='/scratch/job42', local_target_dir=str(target))
+    result = adapter.execute_selective_pull(manifest)
+    assert (target / 'notes.txt').read_text() == 'researcher note'
+    assert (target / 'metrics.json').read_text() == ('old' if exit_code else 'new')
+    assert result['pulled_files'] == ([] if exit_code else ['metrics.json'])
+    assert set(result['checksums']) == (set() if exit_code else {'metrics.json'})
+    if not exit_code:
+        adapter = SrunxHpcAdapter(tmp_path, runner=lambda argv, timeout: CommandResult(returncode=0))
+        result = adapter.execute_selective_pull(manifest)
+        assert result['pulled_files'] == []
+        assert result['bytes_pulled'] == 0
+        assert result['checksums'] == {}
+
+def test_pull_receipt_excludes_previous_manifest_checksums(tmp_path):
+    from lemmata_core.runs import ArtifactManifest
+    from lemmata_hpc.adapter import CommandResult, SrunxHpcAdapter
+    adapter = SrunxHpcAdapter(tmp_path, runner=lambda argv, timeout: CommandResult(returncode=0))
+    manifest = ArtifactManifest(job_id='42', run_id='run-42', remote_dir='/scratch/job42', local_target_dir=str(tmp_path / 'outputs'), recorded_checksums={'old.json': 'old'})
+    assert adapter.execute_selective_pull(manifest)['checksums'] == {}
+
+
+def test_pull_publication_failure_restores_previous_files(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    import lemmata_hpc.adapter as module
+    from lemmata_core.runs import ArtifactManifest
+    target = tmp_path / 'outputs'
+    target.mkdir()
+    for name in ['a.json', 'b.json']:
+        (target / name).write_text('old')
+    def receiver(argv, timeout):
+        for name in ['a.json', 'b.json']:
+            (Path(argv[-1]) / name).write_text('new')
+        return module.CommandResult(returncode=0)
+    original_replace = module.os.replace
+    def fail_second(src, dst):
+        if Path(dst) == target / 'b.json' and Path(src).parent.name.startswith('.lemmata-pull-'):
+            raise OSError('simulated publication failure')
+        return original_replace(src, dst)
+    monkeypatch.setattr(module.os, 'replace', fail_second)
+    manifest = ArtifactManifest(job_id='42', run_id='run-42', remote_dir='/scratch/job42', local_target_dir=str(target))
+    with pytest.raises(OSError, match='simulated'):
+        module.SrunxHpcAdapter(tmp_path, runner=receiver).execute_selective_pull(manifest)
+    assert {p.name: p.read_text() for p in target.iterdir()} == {'a.json': 'old', 'b.json': 'old'}

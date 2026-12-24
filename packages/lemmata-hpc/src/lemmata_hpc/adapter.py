@@ -1033,7 +1033,13 @@ class SrunxHpcAdapter:
         *,
         cluster: str = "quest",
     ) -> dict[str, Any]:
-        """Execute a guarded, non-destructive selective `rsync` pull and record SHA-256 checksums."""
+        """Stage a selective pull; publish only after a successful receiver exit.
+
+        Receipt files, byte counts and checksums describe this transfer's staged
+        files, including any re-received unchanged bytes, never resident files.
+        Publication exceptions roll back replaced files. Abrupt process death
+        during multi-file publication is not yet a crash-atomic transaction.
+        """
         self.circuit_breaker.assert_allowed(cluster)
 
         target_resolved = self._resolve_pull_target(manifest.local_target_dir)
@@ -1058,26 +1064,67 @@ class SrunxHpcAdapter:
             ]
         assert_safe_rsync_argv(rsync_cmd)
 
-        target_resolved.mkdir(parents=True, exist_ok=True)
-        res = self._run_local_transfer(cluster, rsync_cmd)
-        if res.returncode != 0:
-            reason = (res.stderr or res.stdout or f"rsync exited with code {res.returncode}").strip()
-            return {
-                "ok": False,
-                "pulled_files": [],
-                "bytes_pulled": 0,
-                "checksums": {},
-                "local_target_dir": str(target_resolved),
-                "skipped_reason": reason,
-            }
+        # A failed receiver must never replace published scientific evidence.
+        target_resolved.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(
+            prefix=".lemmata-pull-", dir=target_resolved.parent,
+        ) as stage_name:
+            stage = Path(stage_name)
+            rsync_cmd[-1] = str(stage) + "/"
+            res = self._run_local_transfer(cluster, rsync_cmd)
+            if res.returncode != 0:
+                reason = (res.stderr or res.stdout or f"rsync exited with code {res.returncode}").strip()
+                return {
+                    "ok": False,
+                    "pulled_files": [],
+                    "bytes_pulled": 0,
+                    "checksums": {},
+                    "local_target_dir": str(target_resolved),
+                    "skipped_reason": reason,
+                }
 
-        updated = record_pulled_checksums(effective_manifest, target_resolved)
-        disk_files = sorted(p for p in target_resolved.rglob("*") if p.is_file())
-        pulled_files = [p.relative_to(target_resolved).as_posix() for p in disk_files]
-        bytes_pulled = sum(p.stat().st_size for p in disk_files)
+            disk_files = sorted(p for p in stage.rglob("*") if p.is_file())
+            # Reject links and destination escapes before publishing any file.
+            for path in stage.rglob("*"):
+                if path.is_symlink():
+                    raise ValueError(f"Pull contains unsupported symlink: {path.relative_to(stage)}")
+            for path in disk_files:
+                destination = target_resolved / path.relative_to(stage)
+                if not destination.resolve().is_relative_to(target_resolved):
+                    raise ValueError(f"Pull destination escapes target: {destination}")
+            updated = record_pulled_checksums(
+                effective_manifest.model_copy(update={"recorded_checksums": {}}), stage,
+            )
+            pulled_files = [p.relative_to(stage).as_posix() for p in disk_files]
+            bytes_pulled = sum(p.stat().st_size for p in disk_files)
+            target_resolved.mkdir(parents=True, exist_ok=True)
+            published: list[tuple[Path, Path | None]] = []
+            with tempfile.TemporaryDirectory(prefix=".lemmata-backup-", dir=stage.parent) as backup_name:
+                backup = Path(backup_name)
+                try:
+                    for path in disk_files:
+                        rel = path.relative_to(stage)
+                        destination = target_resolved / rel
+                        destination.parent.mkdir(parents=True, exist_ok=True)
+                        previous = None
+                        if destination.exists():
+                            previous = backup / rel
+                            previous.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(destination, previous)
+                        os.replace(path, destination)
+                        published.append((destination, previous))
+                except BaseException:
+                    for destination, previous in reversed(published):
+                        if previous is None:
+                            destination.unlink()
+                        else:
+                            os.replace(previous, destination)
+                    raise
 
         return {
             "ok": True,
+            "job_id": manifest.job_id,
+            "cluster": cluster,
             "pulled_files": pulled_files,
             "bytes_pulled": bytes_pulled,
             "checksums": dict(updated.recorded_checksums),
