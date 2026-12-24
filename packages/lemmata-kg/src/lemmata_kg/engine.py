@@ -409,6 +409,7 @@ class KnowledgeGraphEngine:
         self.proposals_dir = self.project_root / proposals_rel
         self.history_path = self.project_root / ".research" / "change_history.json"
         self._active_before_files: dict[str, str | None] | None = None
+        self._active_before_watermarks: dict[str, str] = {}
         self._ensure_schema()
 
     @contextlib.contextmanager
@@ -419,6 +420,7 @@ class KnowledgeGraphEngine:
             return
         captured: dict[str, str | None] = {}
         self._active_before_files = captured
+        self._active_before_watermarks = self._read_ownership_watermarks()
         try:
             yield captured, True
         finally:
@@ -468,6 +470,15 @@ class KnowledgeGraphEngine:
                     node_actions=node_actions,
                     before_files=before_files,
                 )
+
+    def _read_ownership_watermarks(self) -> dict[str, str]:
+        path = self.project_root / DEFAULT_CURATOR_STATE_REL
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        marks = raw.get("curator_last_semantic_sha256", {}) if isinstance(raw, dict) else {}
+        return dict(marks) if isinstance(marks, dict) else {}
 
     def _current_disk_hashes(self, claim_ids: Iterable[str]) -> dict[str, str | None]:
         hashes: dict[str, str | None] = {}
@@ -560,6 +571,7 @@ class KnowledgeGraphEngine:
                 seen=(actor_kind == "researcher"),
             )
             stored = entry.model_dump(mode="json")
+            stored["before_watermarks"] = {cid: self._active_before_watermarks.get(cid) for cid in before_files}
             stored["before_files"] = dict(before_files)
             stored["after_hashes"] = self._current_disk_hashes(before_files.keys())
             state["entries"].append(stored)
@@ -1580,15 +1592,16 @@ class KnowledgeGraphEngine:
         parsed_before: Mapping[str, tuple[ClaimNode, list[KnowledgeEdge]] | None],
         is_delete_revert: bool,
         deleted_by_target: set[str],
+        before_watermarks: Mapping[str, str | None],
     ) -> None:
         updates: dict[str, str] = {}
         removals: list[str] = list(deleted_nodes)
         for cid in restored_nodes:
             if cid not in parsed_before or (is_delete_revert and cid not in deleted_by_target):
                 continue
-            node = planned_writes[cid][0]
-            if node.curated_by in AUTOMATED_CURATORS:
-                updates[cid] = node.semantic_sha256()
+            previous = before_watermarks.get(cid)
+            if previous is not None:
+                updates[cid] = previous
             else:
                 removals.append(cid)
         update_curator_watermarks(
@@ -1756,6 +1769,7 @@ class KnowledgeGraphEngine:
                         "were modified after this change. Revert newer changes first or pass force=True."
                     )
 
+            current_watermarks = self._read_ownership_watermarks()
             restored_nodes: list[str] = []
             deleted_nodes: list[str] = []
             actual_revert_before_files: dict[str, str | None] = {}
@@ -1789,6 +1803,7 @@ class KnowledgeGraphEngine:
                     parsed_before=parsed_before,
                     is_delete_revert=is_delete_revert,
                     deleted_by_target=deleted_by_target,
+                    before_watermarks=target.get("before_watermarks", {}),
                 )
                 seq = _safe_int(state.get("next_seq"), 1)
                 state["next_seq"] = seq + 1
@@ -1809,6 +1824,7 @@ class KnowledgeGraphEngine:
                     seen=(actor_kind == "researcher"),
                 )
                 stored_revert = revert_entry.model_dump(mode="json")
+                stored_revert["before_watermarks"] = {cid: current_watermarks.get(cid) for cid in actual_revert_before_files}
                 stored_revert["before_files"] = actual_revert_before_files
                 stored_revert["after_hashes"] = self._current_disk_hashes(
                     actual_revert_before_files.keys()
