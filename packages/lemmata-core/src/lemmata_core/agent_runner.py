@@ -7,11 +7,13 @@ import os
 import selectors
 import signal
 import subprocess
+import threading
 import time
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
+from types import FrameType
 from typing import Any, Literal, Protocol
 
 AgentBackend = Literal["claude", "codex"]
@@ -194,7 +196,9 @@ def run_agent_subprocess(
 
     Descendants that deliberately create a new session and independently submitted
     scheduler jobs are outside this local process-group lifetime. Cleanup allows
-    up to one additional second after the selected subprocess deadline.
+    up to one additional second after the selected subprocess deadline. Main-thread
+    supervisors forward SIGTERM after stopping their owned group; thread callers
+    retain timeout/exception cleanup but cannot own process signal handlers.
     """
     t0 = time.monotonic()
     if timeout_s is None:
@@ -212,11 +216,25 @@ def run_agent_subprocess(
     except FileNotFoundError as exc:
         return AgentInvocationResult(127, "", f"CLI binary not found: {exc}", time.monotonic() - t0)
 
+    previous_sigterm = signal.getsignal(signal.SIGTERM)
+    owns_sigterm = threading.current_thread() is threading.main_thread()
+
+    def terminate(signum: int, frame: FrameType | None) -> None:
+        with suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        if callable(previous_sigterm):
+            previous_sigterm(signum, frame)
+        elif previous_sigterm == signal.SIG_DFL:
+            signal.signal(signal.SIGTERM, previous_sigterm)
+            os.kill(os.getpid(), signum)
+
     tails = {"stdout": bytearray(), "stderr": bytearray()}
     truncated = {"stdout": False, "stderr": False}
     timed_out = False
     pending_input = memoryview(input_text.encode() if input_text is not None else b"")
     try:
+        if owns_sigterm and previous_sigterm != signal.SIG_IGN:
+            signal.signal(signal.SIGTERM, terminate)
         with selectors.DefaultSelector() as selector:
             for stream, name in ((proc.stdout, "stdout"), (proc.stderr, "stderr")):
                 assert stream is not None
@@ -255,6 +273,8 @@ def run_agent_subprocess(
                         truncated[key.data] = True
                         del tail[:-_CAPTURE_BYTES]
     finally:
+        if owns_sigterm:
+            signal.signal(signal.SIGTERM, previous_sigterm)
         # Own the whole ordinary descendant group, including children surviving a
         # successful direct parent's exit. Never signal the supervisor's group.
         with suppress(ProcessLookupError):
