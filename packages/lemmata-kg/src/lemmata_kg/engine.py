@@ -3063,7 +3063,7 @@ class KnowledgeGraphEngine:
             affected_nodes: list[str] = []
             for cid in sorted(touched):
                 before_text = (
-                    render_claim_markdown(nodes_by_id[cid], edges_by_source.get(cid, []))
+                    self.store.read_raw_markdown(cid)
                     if cid in nodes_by_id
                     else ""
                 )
