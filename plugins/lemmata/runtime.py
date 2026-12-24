@@ -111,7 +111,9 @@ from lemmata_core import WorkActivity  # noqa: E402
 from lemmata_kg import (  # noqa: E402
     ACTIVE_STATES,
     AcpiraSessionStatus,
+    clear_active_session,
     lookup_acpira_session_statuses,
+    mark_active_session,
     parse_claim_markdown,
     reconcile_archived_acpira_activities,
     record_activity,
@@ -265,6 +267,9 @@ def _reconcile_workspace_activities(workspace: Path) -> list[str]:
         with _pending_quotes_lock:
             for sid in changed_sids:
                 _pending_quoted_claims.pop(sid, None)
+        for sid in changed_sids:
+            with contextlib.suppress(Exception):
+                clear_active_session(resolved, sid)
         plugin.ui_post({"kind": "refresh", "source": "session.archived"})
     return changed_sids
 
@@ -501,6 +506,7 @@ def _handle_bridge_verify(prompt: str, cwd: str, claim_id: str | None) -> dict[s
                 title = f"Verify: {claim_title}"
             else:
                 title = "Verification chat"
+            mark_active_session(ws_path, sid, role="verify", title=title)
             record_activity(
                 ws_path,
                 WorkActivity(
@@ -912,18 +918,26 @@ def on_prompt(params: dict[str, Any]) -> dict[str, Any] | None:
                     if isinstance(existing, dict) and isinstance(existing.get("claim_ids"), list)
                     else []
                 )
+                existing_role = (
+                    str(existing.get("role") or "discuss") if existing else "discuss"
+                )
+                role = _ACTIVITY_ROLES.get(existing_role, "discuss")
+                existing_title = (
+                    str(existing.get("title") or "").strip() if existing else ""
+                )
+                mark_active_session(
+                    svc.workspace,
+                    session_id,
+                    role=role,
+                    title=existing_title,
+                    clear_unlinked=matched_ids,
+                )
                 if matched_ids:
-                    existing_role = (
-                        str(existing.get("role") or "discuss") if existing else "discuss"
-                    )
-                    role = _ACTIVITY_ROLES.get(existing_role, "discuss")
                     first_title = _claim_title_or_default(
                         svc.workspace, matched_ids[0], matched_ids[0]
                     )
                     default_title = (
-                        str(existing.get("title") or "").strip()
-                        if existing and str(existing.get("title") or "").strip()
-                        else f"Discuss: {first_title}"
+                        existing_title if existing_title else f"Discuss: {first_title}"
                     )
                     record_activity(
                         svc.workspace,
@@ -1004,6 +1018,8 @@ def on_session_event(event: dict[str, Any]) -> None:
         if ws is not None:
             _remember_activity_workspace(ws)
             with contextlib.suppress(Exception):
+                clear_active_session(ws, sid)
+            with contextlib.suppress(Exception):
                 remove_activity(ws, sid)
     elif isinstance(cwd, str) and cwd.strip():
         cwd_str = cwd.strip()
@@ -1049,6 +1065,8 @@ def on_turn_ended(event: dict[str, Any]) -> None:
 
         _remember_activity_workspace(ws)
         if sid:
+            with contextlib.suppress(Exception):
+                clear_active_session(ws, sid)
             with contextlib.suppress(Exception):
                 tracked = _read_tracked_activity(ws, sid)
                 if tracked is not None:

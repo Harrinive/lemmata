@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -27,6 +28,7 @@ from lemmata_core import (
 from lemmata_kg import (
     KnowledgeGraphEngine,
     analyze_knowledge_graph,
+    attach_claims_to_active_session,
     build_context_packet,
     compute_research_frontier,
     is_claim_protected,
@@ -55,6 +57,15 @@ from lemmata_cli.mcp_schemas import (
     _resolve_workspace,
 )
 from lemmata_cli.workbench_service import WorkbenchService
+
+
+def _attach_active_session_claims(root: Path, claim_ids: Sequence[str]) -> None:
+    """Best-effort live activity attachment for claims focused or edited during an active turn."""
+    cleaned = [str(c).strip() for c in claim_ids if isinstance(c, str) and str(c).strip()]
+    if not cleaned:
+        return
+    with contextlib.suppress(Exception):
+        attach_claims_to_active_session(root, cleaned)
 
 
 def _validate_claim_artifacts(
@@ -696,14 +707,18 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                 write_inline_edges=True,
             )
             action = result.pop("action", None)
-            if action in {"created", "updated"}:
-                eff_id = str(result.get("id") or "")
-                if eff_id in curator_state.curator_last_semantic_sha256:
-                    update_curator_watermarks(
-                        root,
-                        updates={eff_id: curator_state.curator_last_semantic_sha256[eff_id]},
-                        create_if_missing=True,
-                    )
+            eff_id = str(result.get("id") or result.get("claim_id") or "")
+            if (
+                action in {"created", "updated"}
+                and eff_id in curator_state.curator_last_semantic_sha256
+            ):
+                update_curator_watermarks(
+                    root,
+                    updates={eff_id: curator_state.curator_last_semantic_sha256[eff_id]},
+                    create_if_missing=True,
+                )
+            if eff_id and action in {"created", "updated", "routed_to_proposal"}:
+                _attach_active_session_claims(root, [eff_id])
             return result
         except _BOUNDARY_ERRORS as exc:
             return _boundary_error(
@@ -1042,7 +1057,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                         }
                     )
 
-                return prepared.commit({
+                committed = prepared.commit({
                     "created": created,
                     "updated": updated,
                     "routed_to_proposals": routed_to_proposals,
@@ -1050,6 +1065,17 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                     "stripped_artifacts": stripped_artifacts,
                     "warnings": warnings,
                 })
+                batch_touched = [
+                    *created,
+                    *updated,
+                    *[
+                        str(p["claim_id"])
+                        for p in routed_to_proposals
+                        if isinstance(p, dict) and p.get("claim_id")
+                    ],
+                ]
+                _attach_active_session_claims(root, batch_touched)
+                return committed
         except _BOUNDARY_ERRORS as exc:
             return _boundary_error(
                 exc,
@@ -1167,6 +1193,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                     refute_reason or "Refuted by new verification evidence",
                     actor="agent",
                 )
+                _attach_active_session_claims(root, [refute_claim_id])
                 return dict(rep.model_dump(mode="json"))
             if as_context_packet:
                 pkt = build_context_packet(
@@ -1176,6 +1203,8 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                     lens_id=lens_id,
                     max_depth=depth if focus_claim_id else None,
                 )
+                if focus_claim_id:
+                    _attach_active_session_claims(root, [focus_claim_id])
                 out = dict(pkt.model_dump(mode="json"))
                 if include_frontier:
                     out["frontier"] = compute_research_frontier(root, lens_id=lens_id).model_dump(
@@ -1189,6 +1218,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
             svc = WorkbenchService(root)
             if focus_claim_id:
                 graph = svc.get_knowledge_graph(focus_id=focus_claim_id, depth=depth)
+                _attach_active_session_claims(root, [focus_claim_id])
                 for n in graph["nodes"]:
                     n.pop("plot_thumbnail", None)
                     for fp in n.get("figure_previews", []):
@@ -1341,6 +1371,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                 operations=normalized_ops,
                 concurrency_conflict=bool(conflict_reasons),
             )
+            _attach_active_session_claims(root, touched_ids)
             out = dict(proposal.model_dump(mode="json"))
             if conflict_reasons:
                 out["concurrency_conflict"] = True

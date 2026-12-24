@@ -1605,6 +1605,123 @@ def test_turn_ended_marks_done_and_followup_prompt_revives_running(
 
 
 @pytest.mark.unit
+def test_mcp_knowledge_attaches_focused_and_recorded_claims_to_unmentioned_active_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lemmata_cli.mcp_knowledge import register_knowledge_tools
+    from lemmata_kg import attach_claims_to_active_session, mark_active_session
+
+    eng = KnowledgeGraphEngine(tmp_path)
+    eng.upsert_node(
+        ClaimNode(
+            id="Q-01",
+            kind=ClaimKind.QUESTION,
+            title="High-Power Dispersive Readout Limit for a Transmon",
+        ),
+        actor="agent",
+    )
+    (tmp_path / "conventions.yaml").write_text("schema_version: 1\nhbar: '1'\n", encoding="utf-8")
+
+    class _FakeMCP:
+        def __init__(self) -> None:
+            self.tools: dict[str, Any] = {}
+
+        def tool(self) -> Any:
+            def _dec(fn: Any) -> Any:
+                self.tools[fn.__name__] = fn
+                return fn
+
+            return _dec
+
+    fake_mcp = _FakeMCP()
+    register_knowledge_tools(fake_mcp, tmp_path)
+
+    rt = _load_runtime_module()
+    monkeypatch.setattr(rt.plugin, "engine_connected", False)
+    monkeypatch.setattr(rt.plugin, "ui_post", lambda *args, **kwargs: None)
+    monkeypatch.setattr(rt.curator_scheduler, "schedule", lambda *args, **kwargs: None)
+    monkeypatch.setenv("LEMMATA_ACPIRA_SESSIONS_DB", "none")
+
+    rt.on_prompt(
+        {
+            "cwd": str(tmp_path),
+            "session": "sess-unmentioned",
+            "text": "How hard can we drive dispersive readout?",
+        }
+    )
+    assert list_active_work(tmp_path, include_inactive=True) == []
+
+    pkt = fake_mcp.tools["query_knowledge"](
+        workspace=str(tmp_path),
+        as_context_packet=True,
+        focus_claim_id="Q-01",
+    )
+    assert pkt["target_id"] == "Q-01"
+    active = list_active_work(tmp_path)
+    assert len(active) == 1
+    assert active[0].id == "sess-unmentioned"
+    assert active[0].state == "running"
+    assert active[0].claim_ids == ["Q-01"]
+    assert active[0].title == "Discuss: High-Power Dispersive Readout Limit for a Transmon"
+
+    rec = fake_mcp.tools["record_claim"](
+        title="Bare transmon spectrum",
+        statement="Bound states lie below $+E_J$.",
+        kind="analytic",
+        claim_id="A-01",
+        artifacts=[{"file": "conventions.yaml", "line_start": 1, "line_end": 2}],
+        workspace=str(tmp_path),
+    )
+    assert rec["id"] == "A-01"
+    batch_res = fake_mcp.tools["record_claims_batch"](
+        claims=[
+            {
+                "id": "C-01",
+                "title": "Floquet ionization threshold",
+                "statement": "Resonances appear well below $n_{\\mathrm{crit}}$.",
+                "kind": "numeric",
+                "artifacts": [{"file": "conventions.yaml", "line_start": 1, "line_end": 2}],
+            }
+        ],
+        workspace=str(tmp_path),
+    )
+    assert batch_res["created"] == ["C-01"]
+    active = list_active_work(tmp_path)
+    assert len(active) == 1
+    assert active[0].claim_ids == ["Q-01", "A-01", "C-01"]
+
+    assert unlink_activity_claim(tmp_path, "sess-unmentioned", "Q-01") is True
+    fake_mcp.tools["query_knowledge"](
+        workspace=str(tmp_path),
+        as_context_packet=True,
+        focus_claim_id="Q-01",
+    )
+    active = list_active_work(tmp_path)
+    assert active[0].claim_ids == ["A-01", "C-01"]
+
+    rt.on_turn_ended(
+        {"type": "turn.ended", "data": {"session": "sess-unmentioned", "cwd": str(tmp_path)}}
+    )
+    assert list_active_work(tmp_path) == []
+    fake_mcp.tools["query_knowledge"](
+        workspace=str(tmp_path),
+        as_context_packet=True,
+        focus_claim_id="Q-01",
+    )
+    assert list_active_work(tmp_path) == []
+
+    mark_active_session(tmp_path, "sess-parallel-1")
+    mark_active_session(tmp_path, "sess-parallel-2")
+    assert attach_claims_to_active_session(tmp_path, ["Q-01"]) is None
+    attached = attach_claims_to_active_session(
+        tmp_path, ["Q-01"], session_id="sess-parallel-2"
+    )
+    assert attached is not None
+    assert attached.id == "sess-parallel-2"
+    assert attached.claim_ids == ["Q-01"]
+
+
+@pytest.mark.unit
 def test_prompt_hooks_inject_researcher_edits_once_per_session_watermark(tmp_path: Path) -> None:
     eng = KnowledgeGraphEngine(tmp_path)
     eng.upsert_node(

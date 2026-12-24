@@ -21,7 +21,7 @@ from lemmata_core.models import WorkActivity
 from lemmata_core.paths import file_lock
 from lemmata_core.runs import RunCard, RunStatus
 
-from lemmata_kg.markdown_store import _atomic_write_text
+from lemmata_kg.markdown_store import _atomic_write_text, parse_claim_markdown
 
 ActivityState = Literal["queued", "running", "waiting_input", "done", "failed"]
 AcpiraSessionStatus = Literal["active", "archived", "trashed", "unknown"]
@@ -90,6 +90,289 @@ def _is_pid_alive(pid: int) -> bool:
 
 def _activity_path(workspace: Path | str) -> Path:
     return Path(workspace).expanduser().resolve() / ".research" / "activity.json"
+
+
+def _active_sessions_path(workspace: Path | str) -> Path:
+    return Path(workspace).expanduser().resolve() / ".research" / "active_sessions.json"
+
+
+_ACTIVITY_ROLES: dict[str, Literal["verify", "explore", "discuss", "curate", "sweep"]] = {
+    "verify": "verify",
+    "explore": "explore",
+    "discuss": "discuss",
+    "curate": "curate",
+    "sweep": "sweep",
+}
+_ACTIVITY_SOURCES: dict[str, Literal["acpira", "loop", "slurm", "local_run"]] = {
+    "acpira": "acpira",
+    "loop": "loop",
+    "slurm": "slurm",
+    "local_run": "local_run",
+}
+
+
+def _load_active_sessions_raw(workspace: Path | str) -> dict[str, dict[str, Any]]:
+    path = _active_sessions_path(workspace)
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    sessions = raw.get("sessions") if isinstance(raw, dict) else None
+    if not isinstance(sessions, dict):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for sid, entry in sessions.items():
+        if isinstance(sid, str) and sid.strip() and isinstance(entry, dict):
+            out[sid.strip()] = dict(entry)
+    return out
+
+
+def _save_active_sessions_raw(
+    workspace: Path | str, sessions: dict[str, dict[str, Any]]
+) -> None:
+    path = _active_sessions_path(workspace)
+    payload = {
+        "schema_version": 1,
+        "updated_at": _utc_now_iso(),
+        "sessions": sessions,
+    }
+    _atomic_write_text(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+
+
+def _prune_active_sessions(
+    sessions: dict[str, dict[str, Any]],
+    *,
+    ttl_s: float = _DEFAULT_RUNNING_TTL_S,
+    now_dt: datetime | None = None,
+) -> tuple[dict[str, dict[str, Any]], bool]:
+    ref_dt = _normalize_utc(now_dt)
+    kept: dict[str, dict[str, Any]] = {}
+    changed = False
+    for sid, entry in sessions.items():
+        ts_dt = _parse_iso_utc(entry.get("updated_at")) or _parse_iso_utc(entry.get("started_at"))
+        if ts_dt is not None and (ref_dt - ts_dt).total_seconds() > ttl_s:
+            changed = True
+            continue
+        kept[sid] = entry
+    return kept, changed
+
+
+def _claim_title_from_disk(root: Path, claim_id: str) -> str:
+    claim_md = root / "knowledge" / "claims" / f"{claim_id}.md"
+    if claim_md.is_file():
+        with contextlib.suppress(Exception):
+            node, _ = parse_claim_markdown(
+                claim_md.read_text(encoding="utf-8"), default_id=claim_id
+            )
+            if node.title.strip():
+                return node.title.strip()
+    return claim_id
+
+
+def mark_active_session(
+    workspace: Path | str,
+    session_id: str,
+    *,
+    role: Literal["verify", "explore", "discuss", "curate", "sweep"] = "discuss",
+    title: str = "",
+    source: str = "acpira",
+    clear_unlinked: Iterable[str] | None = None,
+    now: datetime | None = None,
+) -> None:
+    """Record an in-progress agent turn without polluting `.research/activity.json` until claims attach."""
+    sid = session_id.strip()
+    if not sid:
+        return
+    ref_dt = _normalize_utc(now)
+    ref_iso = ref_dt.isoformat(timespec="seconds")
+    clear_set = {str(c).strip() for c in (clear_unlinked or ()) if str(c).strip()}
+    with file_lock(_active_sessions_path(workspace)):
+        sessions, _ = _prune_active_sessions(
+            _load_active_sessions_raw(workspace), now_dt=ref_dt
+        )
+        prev = sessions.get(sid) or {}
+        prev_unlinked = [
+            str(c).strip()
+            for c in prev.get("unlinked_claim_ids", [])
+            if isinstance(c, str) and str(c).strip() and str(c).strip() not in clear_set
+        ]
+        eff_role = _ACTIVITY_ROLES.get(role, "discuss")
+        eff_title = title.strip() or str(prev.get("title") or "").strip()
+        sessions[sid] = {
+            "session_id": sid,
+            "role": eff_role,
+            "title": eff_title,
+            "source": _ACTIVITY_SOURCES.get(source.strip(), "acpira"),
+            "started_at": str(prev.get("started_at") or ref_iso),
+            "updated_at": ref_iso,
+            "unlinked_claim_ids": list(dict.fromkeys(prev_unlinked)),
+        }
+        _save_active_sessions_raw(workspace, sessions)
+
+
+def clear_active_session(workspace: Path | str, session_id: str) -> bool:
+    """Remove an ended or deleted session from `.research/active_sessions.json`."""
+    sid = session_id.strip()
+    if not sid:
+        return False
+    path = _active_sessions_path(workspace)
+    if not path.is_file():
+        return False
+    with file_lock(path):
+        sessions = _load_active_sessions_raw(workspace)
+        removed = sessions.pop(sid, None) is not None
+        kept, pruned_changed = _prune_active_sessions(sessions)
+        if removed or pruned_changed:
+            _save_active_sessions_raw(workspace, kept)
+        return removed
+
+
+def _record_active_session_unlink(workspace: Path | str, session_id: str, claim_id: str) -> None:
+    sid = session_id.strip()
+    cid = claim_id.strip()
+    if not sid or not cid:
+        return
+    path = _active_sessions_path(workspace)
+    if not path.is_file():
+        return
+    with file_lock(path):
+        sessions = _load_active_sessions_raw(workspace)
+        entry = sessions.get(sid)
+        if entry is None:
+            return
+        unlinked = [
+            str(c).strip()
+            for c in entry.get("unlinked_claim_ids", [])
+            if isinstance(c, str) and str(c).strip()
+        ]
+        if cid not in unlinked:
+            unlinked.append(cid)
+            entry["unlinked_claim_ids"] = unlinked
+            _save_active_sessions_raw(workspace, sessions)
+
+
+def attach_claims_to_active_session(
+    workspace: Path | str,
+    claim_ids: Iterable[str],
+    *,
+    session_id: str | None = None,
+    summary: str | None = None,
+    now: datetime | None = None,
+    acpira_session_lookup: AcpiraSessionLookup | None = None,
+) -> WorkActivity | None:
+    """Attach focused or edited claim IDs to the currently active in-turn session."""
+    root = Path(workspace).expanduser().resolve()
+    cleaned = _clean_claim_ids([str(c) for c in claim_ids])
+    if not cleaned:
+        return None
+    valid_claims = [
+        cid for cid in cleaned if (root / "knowledge" / "claims" / f"{cid}.md").is_file()
+    ]
+    if not valid_claims:
+        return None
+
+    path = _active_sessions_path(root)
+    if not path.is_file():
+        return None
+
+    ref_dt = _normalize_utc(now)
+    with file_lock(path):
+        sessions, pruned_changed = _prune_active_sessions(
+            _load_active_sessions_raw(root), now_dt=ref_dt
+        )
+        if pruned_changed:
+            _save_active_sessions_raw(root, sessions)
+
+    if not sessions:
+        return None
+
+    statuses = (
+        acpira_session_lookup(set(sessions))
+        if acpira_session_lookup is not None
+        else lookup_acpira_session_statuses(set(sessions))
+    )
+    live_sessions = {
+        sid: entry
+        for sid, entry in sessions.items()
+        if statuses.get(sid, "unknown") not in {"archived", "trashed"}
+    }
+    if not live_sessions:
+        return None
+
+    explicit_sid = (
+        (session_id or "").strip()
+        or os.environ.get("ACPIRA_SESSION_ID", "").strip()
+        or os.environ.get("ACPIRA_SESSION", "").strip()
+    )
+    target_sid: str | None = None
+    if explicit_sid:
+        if explicit_sid in live_sessions:
+            target_sid = explicit_sid
+    elif len(live_sessions) == 1:
+        target_sid = next(iter(live_sessions))
+    else:
+        existing_items = _load_ledger_items(root)
+        claim_set = set(valid_claims)
+        matching_sids = [
+            item.id
+            for item in existing_items
+            if item.id in live_sessions
+            and item.state == "running"
+            and bool(claim_set.intersection(item.claim_ids))
+        ]
+        if len(matching_sids) == 1:
+            target_sid = matching_sids[0]
+
+    if target_sid is None:
+        return None
+
+    entry = live_sessions[target_sid]
+    unlinked = {
+        str(c).strip()
+        for c in entry.get("unlinked_claim_ids", [])
+        if isinstance(c, str) and str(c).strip()
+    }
+    attachable = [cid for cid in valid_claims if cid not in unlinked]
+    if not attachable:
+        return None
+
+    existing_entry = next(
+        (item for item in _load_ledger_items(root) if item.id == target_sid), None
+    )
+    raw_role = str(
+        existing_entry.role if existing_entry is not None else entry.get("role") or "discuss"
+    )
+    eff_role = _ACTIVITY_ROLES.get(raw_role, "discuss")
+    existing_title = (existing_entry.title if existing_entry is not None else "").strip()
+    entry_title = str(entry.get("title") or "").strip()
+    if existing_title:
+        eff_title = existing_title
+    elif entry_title:
+        eff_title = entry_title
+    else:
+        first_title = _claim_title_from_disk(root, attachable[0])
+        eff_title = f"Discuss: {first_title}"
+
+    eff_source = _ACTIVITY_SOURCES.get(str(entry.get("source") or "acpira").strip(), "acpira")
+    ref_iso = ref_dt.isoformat(timespec="seconds")
+    return record_activity(
+        root,
+        WorkActivity(
+            id=target_sid,
+            kind="agent",
+            role=eff_role,
+            state="running",
+            claim_ids=attachable,
+            title=eff_title,
+            summary=(summary or "").strip(),
+            source=eff_source,
+            session_id=target_sid,
+            started_at=str(entry.get("started_at") or ref_iso),
+            updated_at=ref_iso,
+        ),
+    )
 
 
 def _load_ledger_items(workspace: Path | str) -> list[WorkActivity]:
@@ -361,6 +644,9 @@ def unlink_activity_claim(workspace: Path | str, activity_id: str, claim_id: str
 
         if ledger_changed or pruned_changed:
             _save_ledger_items(workspace, next_items)
+
+    if ledger_changed:
+        _record_active_session_unlink(workspace, activity_id, cid)
 
     slurm_changed = _unlink_slurm_job_claim(workspace, activity_id, cid)
     return ledger_changed or slurm_changed
@@ -711,9 +997,12 @@ __all__ = [
     "ACTIVE_STATES",
     "AcpiraSessionLookup",
     "AcpiraSessionStatus",
+    "attach_claims_to_active_session",
+    "clear_active_session",
     "default_acpira_sessions_db_path",
     "list_active_work",
     "lookup_acpira_session_statuses",
+    "mark_active_session",
     "reconcile_archived_acpira_activities",
     "record_activity",
     "remove_activity",
