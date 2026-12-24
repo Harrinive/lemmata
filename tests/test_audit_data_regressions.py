@@ -83,11 +83,22 @@ def test_numpy_metadata_does_not_read_payload(tmp_path, monkeypatch):
     assert count < 4096
 
 
-def test_large_npz_refuses_before_materializing(tmp_path):
+def test_large_npz_refuses_before_materializing(tmp_path, monkeypatch):
     path = tmp_path / "large.npz"
     np.savez_compressed(path, values=np.zeros(2_000_000))
+    delivered = 0
+    original = zipfile.ZipExtFile.read
+
+    def counted(self, *args, **kwargs):
+        nonlocal delivered
+        data = original(self, *args, **kwargs)
+        delivered += len(data)
+        return data
+
+    monkeypatch.setattr(zipfile.ZipExtFile, "read", counted)
     with pytest.raises(ValueError, match="limit"):
         slice_data_file(path, "/values", selection="2:4")
+    assert delivered < 4096
 
 
 def test_npy_slice_uses_mapping(tmp_path, monkeypatch):
