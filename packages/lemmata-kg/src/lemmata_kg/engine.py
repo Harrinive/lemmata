@@ -416,6 +416,7 @@ class KnowledgeGraphEngine:
         proposals_rel: str = ".research/proposals",
     ) -> None:
         self.project_root = Path(project_root)
+        self.evidence_root = self.project_root
         self.store = MarkdownClaimStore(
             self.project_root, claims_rel=claims_rel, events_rel=events_rel
         )
@@ -454,6 +455,33 @@ class KnowledgeGraphEngine:
         record_intended(self, claim_id, None)
         return deleted
 
+    def prepare_batch(self):
+        """Stage domain effects while evidence remains in the actual workspace."""
+        from .batch_recovery import prepare
+        return prepare(self)
+
+    def recover_pending_batch(self) -> dict[str, Any]:
+        """Finish a durably prepared batch without replanning earlier members."""
+        from .batch_recovery import recover
+        return recover(self)
+
+    def pending_batch_status(self) -> dict[str, Any]:
+        """Report exact completed, remaining and conflicting prepared effects."""
+        from .batch_recovery import status
+        return status(self)
+
+    @property
+    def _pending_batch_path(self) -> Path:
+        return self.project_root / ".research" / "pending_batch.json"
+
+    def _check_pending_batch(self) -> None:
+        if self._pending_batch_path.exists():
+            plan = json.loads(self._pending_batch_path.read_text(encoding="utf-8"))
+            raise ValueError(
+                f"Interrupted batch {plan['operation_id']} pending; "
+                "call recover_pending_batch() before graph reads or mutations"
+            )
+
     @contextlib.contextmanager
     def mutation_lock(self) -> Iterator[None]:
         """Serialize cooperating writers; reentrant across instances on the same thread.
@@ -482,8 +510,7 @@ class KnowledgeGraphEngine:
             if self._active_before_files is not None:
                 yield self._active_before_files, False
                 return
-            if self._pending_revert_path.exists():
-                raise ValueError("Interrupted undo pending; retry its revert_change before further mutations")
+            self._check_pending_revert()
             self.reconcile_claims()
             captured: dict[str, str | None] = {}
             self._active_before_files = captured
@@ -874,6 +901,7 @@ class KnowledgeGraphEngine:
 
     def rebuild_index(self) -> int:
         """Rebuild the disposable `.research/kg.sqlite` cache strictly from `knowledge/claims/*.md`."""
+        self._check_pending_batch()
         self._ensure_schema()
         claims = self.store.list_claims()
         fingerprint = self._claims_dir_fingerprint()
@@ -1064,7 +1092,7 @@ class KnowledgeGraphEngine:
         from lemmata_core.config import load_lemmata_config
         from lemmata_core.models import select_claim_receipt
 
-        root = self.project_root
+        root = self.evidence_root
         paths = {root / a.file for a in node.artifacts if a.file}
         receipt = select_claim_receipt(root, node.artifacts)
         if receipt:
@@ -1120,7 +1148,7 @@ class KnowledgeGraphEngine:
                 node = node.model_copy(update={"status": EpistemicStatus.PROPOSED})
             if node.kind == ClaimKind.NUMERIC and actor not in {"human", "researcher", "user"}:
                 from lemmata_core.models import select_claim_receipt
-                receipt = select_claim_receipt(self.project_root, node.artifacts)
+                receipt = select_claim_receipt(self.evidence_root, node.artifacts)
                 if receipt is not None:
                     artifacts = [a for a in node.artifacts if a.role != "verification_receipt"]
                     artifacts.append(ArtifactRef(file=f".research/receipts/{receipt.receipt_id}.json",
@@ -1749,6 +1777,7 @@ class KnowledgeGraphEngine:
 
     def list_change_history(self, *, limit: int = 40) -> dict[str, Any]:
         """Return recent reversible graph changes (newest first) and unseen agent count."""
+        self._check_pending_batch()
         state = self._load_history_state()
         seen_seq = _safe_int(state.get("seen_change_seq"), 0)
         entries = list(state["entries"])
@@ -1827,12 +1856,16 @@ class KnowledgeGraphEngine:
         return self.project_root / ".research" / "pending_revert.json"
 
     def _check_pending_revert(self) -> None:
+        self._check_pending_batch()
         if self._pending_revert_path.exists():
             plan = json.loads(self._pending_revert_path.read_text(encoding="utf-8"))
             change = plan["result"]["reverted_change_id"]
             raise ValueError(f"Interrupted undo pending; retry revert_change('{change}')")
 
     def _finish_prepared_revert(self, plan: dict[str, Any]) -> dict[str, Any]:
+        from .batch_recovery import apply, validate
+
+        validate(self, {"effects": plan.get("batch_effects", [])})
         before, after = plan["before_files"], plan["after_files"]
         current = {}
         for cid in after:
@@ -1854,6 +1887,8 @@ class KnowledgeGraphEngine:
                 else:
                     node, edges = parse_claim_markdown(raw, default_id=cid)
                     self._write_claim(node, edges)
+            for effect in plan.get("batch_effects", []):
+                apply(self, effect, review_locked=True)
             self._sync_curator_state_after_revert(
                 restored_nodes=plan["result"]["restored_nodes"],
                 deleted_nodes=plan["result"]["deleted_nodes"],
@@ -1900,7 +1935,8 @@ class KnowledgeGraphEngine:
         if not cid_clean:
             raise ValueError("Missing change_id")
 
-        with self.mutation_lock(), file_lock(self.history_path):
+        with self.mutation_lock(), file_lock(self.project_root / ".research/review_cycle.json"), file_lock(self.history_path):
+            self._check_pending_batch()
             if self._pending_revert_path.exists():
                 plan = json.loads(self._pending_revert_path.read_text(encoding="utf-8"))
                 if plan["result"]["reverted_change_id"] != cid_clean:
@@ -1922,8 +1958,11 @@ class KnowledgeGraphEngine:
             if target.get("reverted", False):
                 raise ValueError(f"Change '{cid_clean}' has already been reverted")
 
+            from .batch_recovery import reverse_effects
+
+            batch_effects = reverse_effects(self, target.get("batch_effects", []))
             before_files = target.get("before_files")
-            if not isinstance(before_files, dict) or not before_files:
+            if not isinstance(before_files, dict) or (not before_files and not batch_effects):
                 raise ValueError(f"Change '{cid_clean}' has no restorable snapshot")
 
             parsed_before: dict[str, tuple[ClaimNode, list[KnowledgeEdge]] | None] = {}
@@ -2078,7 +2117,7 @@ class KnowledgeGraphEngine:
             entries[target_idx] = {**target, "reverted": True}
             affected_nodes = sorted(set(restored_nodes) | set(deleted_nodes))
 
-            if affected_nodes:
+            if affected_nodes or batch_effects:
                 seq = _safe_int(state.get("next_seq"), 1)
                 state["next_seq"] = seq + 1
                 actor_kind = _classify_actor_kind(actor)
@@ -2093,11 +2132,12 @@ class KnowledgeGraphEngine:
                     affected_nodes=affected_nodes,
                     affected_titles=[title_by_id.get(nid, nid) for nid in affected_nodes],
                     node_actions=node_actions,
-                    reversible=bool(actual_revert_before_files),
+                    reversible=bool(actual_revert_before_files or batch_effects),
                     reverted=False,
                     seen=(actor_kind == "researcher"),
                 )
                 stored_revert = revert_entry.model_dump(mode="json")
+                stored_revert["batch_effects"] = batch_effects
                 stored_revert["before_watermarks"] = {cid: current_watermarks.get(cid) for cid in actual_revert_before_files}
                 stored_revert["before_files"] = actual_revert_before_files
                 stored_revert["after_hashes"] = {
@@ -2107,6 +2147,7 @@ class KnowledgeGraphEngine:
                     "operation_id": uuid.uuid4().hex,
                     "actor": actor,
                     "before_files": actual_revert_before_files,
+                    "batch_effects": batch_effects,
                     "after_files": after_files,
                     "entry": stored_revert,
                     "ownership_ids": list(parsed_before),
@@ -3085,8 +3126,8 @@ class KnowledgeGraphEngine:
             preview_hashes=preview_hashes,
         )
         self.proposals_dir.mkdir(parents=True, exist_ok=True)
-        (self.proposals_dir / f"{proposal_id}.json").write_text(
-            proposal.model_dump_json(indent=2), encoding="utf-8"
+        _atomic_write_text(
+            self.proposals_dir / f"{proposal_id}.json", proposal.model_dump_json(indent=2)
         )
         return proposal
 

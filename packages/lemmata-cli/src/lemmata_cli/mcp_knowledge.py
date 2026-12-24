@@ -758,9 +758,10 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                 raise TypeError("claims must be a list of claim dicts.")
             root = _resolve_workspace(workspace, default_root)
             eng = KnowledgeGraphEngine(root)
-            with eng.mutation_lock():
+            with eng.mutation_lock(), eng.prepare_batch() as prepared:
+                eng = prepared.engine
                 eng.rebuild_index()
-                curator_state, _ = load_curator_state(root / DEFAULT_STATE_REL)
+                curator_state, _ = load_curator_state(eng.project_root / DEFAULT_STATE_REL)
 
                 created: list[str] = []
                 updated: list[str] = []
@@ -979,7 +980,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                         if cid in curator_state.curator_last_semantic_sha256
                     }
                     update_curator_watermarks(
-                        root,
+                        eng.project_root,
                         updates=touched_watermarks,
                         create_if_missing=True,
                     )
@@ -1033,14 +1034,14 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                         }
                     )
 
-                return {
+                return prepared.commit({
                     "created": created,
                     "updated": updated,
                     "routed_to_proposals": routed_to_proposals,
                     "edges_added": edges_added,
                     "stripped_artifacts": stripped_artifacts,
                     "warnings": warnings,
-                }
+                })
         except _BOUNDARY_ERRORS as exc:
             return _boundary_error(
                 exc,
@@ -1051,6 +1052,25 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                     "tags, cluster, edges) and optional top-level edges "
                     "([{'source': 'C1', 'target': 'C2', 'kind': 'depends_on'}])."
                 ),
+            )
+
+    @mcp.tool()
+    def recover_pending_batch(
+        workspace: str | None = None,
+        inspect_only: bool = False,
+    ) -> dict[str, Any]:
+        """Resume an interrupted prepared claim batch, or inspect its exact remaining effects.
+
+        Preserves later human edits by refusing conflicting postimages. Recovery
+        retries use the same planned claims, proposals, events and undo entry.
+        """
+        try:
+            eng = KnowledgeGraphEngine(_resolve_workspace(workspace, default_root))
+            return eng.pending_batch_status() if inspect_only else eng.recover_pending_batch()
+        except _BOUNDARY_ERRORS as exc:
+            return _boundary_error(
+                exc, tool="recover_pending_batch",
+                hint="Inspect with inspect_only=True; resolve reported conflicting edits before retrying.",
             )
 
     @mcp.tool()
