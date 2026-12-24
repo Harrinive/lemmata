@@ -11,24 +11,26 @@ Lemmata tracks component maturity across four gates (`Unit`, `Live`, `UX`, `Dogf
 | **UX** | Inspected via automated Playwright, Chrome, and offline `axe-core` checks across 320 px narrow panels and 1440 px Visual Workbench views in dark and light themes |
 | **Dogfood** | Verified end-to-end in a fresh `lemmata init` physics project using natural prompts and isolated wheel installation |
 
-## Component status matrix (`main`, post-`v0.4.0`)
+## Development validation scope
 
-| Area | Unit | Live | UX | Dogfood | Notes |
-|---|:---:|:---:|:---:|:---:|---|
-| Core contracts and shared utilities (`lemmata-core`) | Pass | Pass | N/A | Pass | Domain-neutral `general-physics` default, opt-in `superconducting-qubits` preset, `ClaimPriority`, `KnowledgeEdge.valence` bounds, consolidated `paths`, `codehash`, `write_guard`, `agent_runner`, and `telemetry` |
-| Upstream Repo Radar (`lemmata-upstream`) | Pass | Pass | Pass | Pass | Bundled registry for wheel installs; integrated into `lemmata status` and `lemmata update` |
-| Project init, CLI, and unified MCP (`lemmata-cli`, root `lemmata`) | Pass | Pass | Pass | Pass | Modular `service_*` and `mcp_*` packages, unified 13+1 tool `lemmata-mcp`, installable root and subpackage wheels with bundled assets, opt-in `lemmata publish init` |
-| Telemetry and diagnostics (`lemmata-core`, `lemmata logs`) | Pass | Pass | N/A | Pass | Per-source JSONL tracing (`runtime`, `mcp`, `guard`, `curator`) and merged Acpira state and transcript inspection |
-| Agent workflows (`AGENTS.md`, `plugins/lemmata`) | Pass | Pass | Pass | Pass | Domain-neutral physics guidance, black-box MCP organizer contract, silent binary guard, silent inline-quote prompt context |
-| Unified Acpira plugin (`plugins/lemmata`) | Pass | Pass | Pass | Pass | Two 320 px tabs (`Compute`, `Knowledge`), statusbar launchers (`VS Code`, `Knowledge Map`, `Compute Matrix`), research frontier strip, archive reconciliation, offline KaTeX MathML |
-| Side-chat package and legacy per-package MCP servers | Retired | Retired | Retired | Retired | Retired in `v0.3.0` and removed from the repository in favor of upstream `hotic/acpira#19` and unified `lemmata-mcp` |
-| Knowledge Map and organizer (`lemmata-kg`, `vscode-extension`) | Pass | Pass | Pass | Pass | Macro, Meso, and Micro ELK semantic zoom, focus-cone dimming, card templates, Side Inspector, corpus survey, 12 structural audits, Stage-2 Cold Referee, compact inline quotes, `.research/events.jsonl` storage, `curated_by` ownership, and `change_batch` revert |
-| Closed-loop research frontier and runner (`lemmata-kg`, `lemmata frontier`/`step`/`run`) | Pass | Pass | Pass | Pass | Deterministic verify and explore queues, context packets, bounded `step`/`supervised`/`autonomous` cycles, stripped-context independent verifier, optimistic concurrency guards |
-| Simulation runs and Compute Matrix (`lemmata-runs`, `service_studies`, `service_inspectors`) | Pass | Pass | Pass | Pass | Three-tier data inspection: nD Explore curves, pinned 2D heatmaps and nD stepper, Run Inspector drawer, controlled intersection comparison, unified `.h5`/`.npz`/`.npy`/`.csv`/`.json` browser with `complex128` projections, `.lemmata/views/` declarative views, and AST-discovered on-demand Python and Marimo inspectors |
-| Verification, literature, and cleanup (`lemmata-verify`, `lemmata-gc`) | Pass | Pass | Pass | Pass | Convergence checks, opt-in `scqubits` checks, read-only Zotero SQLite, rate-limited arXiv and CrossRef, two-phase reversible trash |
-| Slurm SSH bridge (`lemmata-hpc`) | Pass | Pass | Pass | Pass | 1-RTT SSH stdin `.sbatch` submit, `#SBATCH` linter, SSH target validation, auth circuit breaker, selective pull-back |
-| Visual Workbench extension (`vscode-extension/`) | Pass | Pass | Pass | Pass | Workspace trust gate, open-workspace URI confinement, realpath symlink confinement, per-file `Reveal in Knowledge Map`, multi-folder launchers, window placement controls, `.vsix` packaging |
-| Automated evals and release gate (`evals/`, `scripts/check_release_readiness.py`) | Pass | Pass | Pass | Pass | Offline evaluation suite, Playwright and `axe-core` checks, user-facing terminology checks, wheel install and release hygiene gate in CI |
+The table records maintained checks and their boundaries. It is not a pass report for the current commit. Full-suite results, skipped cases, and exact revision evidence belong to the final validation report. Historical milestones below do not establish current native-client or remote-service readiness.
+
+| Area | Maintained checks | Evidence boundary |
+|---|---|---|
+| Core contracts and shared utilities | Schema, conventions, configuration, and local process tests | Local fixtures. Process-group supervision is POSIX-only. |
+| Upstream and installation | Endpoint-error fixtures, config preservation, exact local wheel origins, and bundled assets | Native loading, live upgrades, and Marketplace installation require separate observation. |
+| CLI and unified MCP | CLI outcomes and real local stdio handshake, exact advertised names, clean EOF | 14 local tools include `recover_pending_batch`. `cluster_jobs` is advertised only when configured. |
+| Telemetry and diagnostics | Installation integrity, explicit activation states, and activity observations | Missing activation and expired activity do not establish success or completion. |
+| Agent workflows | Scoped numerical review, source/evidence drift, rejection, and terminal checks with stand-ins | Native callbacks, hook loading, model behavior, and filesystem isolation are unobserved here. |
+| Acpira plugin and VS Code extension | Manifest, runtime protocol, bridge, build, and confinement fixtures | These checks do not establish native activation or end-to-end desktop behavior. |
+| Knowledge Map and local state | Ownership, guarded proposals, reconciliation, batch recovery, and undo conflicts | Managed local writers cooperate. Arbitrary external editors are outside the transaction boundary. |
+| Research frontier and loop | Selected witnesses, task-selected deadlines, failed attempts, context bounds, and local subprocess cleanup | Supervisor limits are distinct from independently submitted calculations. See [terminal loop boundaries](docs/research-loop.md). |
+| Simulation runs and Compute Matrix | Explicit point coverage, duplicate coordinates, finite contributors, empty selections, and bounded array reads | Real Chrome checks use synthetic temporary studies and the local built bundle. |
+| Verification, literature, and cleanup | Numerical receipts, revision-bound review, local citation fixtures, and reversible cleanup | A passing check is not proposition support. Live citation services require separate observation. |
+| Slurm SSH bridge | Injected scheduler and transfer responses, reconciliation, and pull failures | Live Slurm is unobserved. Submission admission and recovery work is tracked separately and is not declared complete by this table. |
+| Release checks and evaluations | Offline evaluations, tracked-bundle equality, and exact local wheel installation | Deterministic checks do not establish live readiness. Missing external corpus fixtures are skips. |
+
+The current test map and reproducible commands are in [tests/COVERAGE.md](tests/COVERAGE.md). The retired side-chat package and per-package MCP servers remain historical entries only.
 
 ## Completed milestones
 

@@ -24,7 +24,7 @@ Execute this swap if **any** of the following occurs:
 
 | Surface | Impact | Notes |
 |---|---|---|
-| **MCP Server** (`lemmata-mcp`) | **Zero code change** | Register the exact same `.venv/bin/lemmata-mcp` stdio command in DeepSeek Harness's `mcp-manager` config (13 local tools plus auto-gated `cluster_jobs`). |
+| **MCP Server** (`lemmata-mcp`) | **Zero code change** | Register the exact same `.venv/bin/lemmata-mcp` stdio command in DeepSeek Harness's `mcp-manager` config (14 local tools, including `recover_pending_batch`, plus auto-gated `cluster_jobs`). |
 | **Physics State** (`conventions.yaml`, `knowledge/claims/*.md`, `.research/events.jsonl`, `BACKTRACKS.md`, `.research/`, `contracts/`, `paper/*.tex`) | **Zero migration** | All canonical project truth lives in plain Git-tracked files and SQLite/HDF5 stores outside the shell. |
 | **Safety Hooks** (`hooks/guard_gitignored_binaries.py`) | **Config re-wire only** | Bind via `packages/experimental/hooks-claude-code` or a Cordis `tools/pre-execute` plugin listener. |
 | **Shell Plugin** (`plugins/lemmata`) | **Adapter port required** | Translate the Acpira Schema-1 manifest (`plugin.json` + Python ndjson `runtime.py` + `@acpira/plugin-ui`) into DeepSeek Harness Cordis Host+Client packages (`dsh plugin add` + `cordis.patch.yml`). |

@@ -25,7 +25,35 @@ Each symbol's **Pattern** column uses these shorthand codes:
 
 Preferred order for pure helpers: **A > B > C > D > E**. Use **S** sparingly.
 
-## Summary
+## Maintained development checks
+
+This section maps current regression suites to observable behavior. It does not report a final integrated run or current line coverage. Record the tested revision, command, import origin, pass/fail/skip counts, and skipped reasons with each run.
+
+| Behavior | Maintained tests | Scope |
+|---|---|---|
+| Claim ownership, reconciliation, and guarded mutations | `test_audit_ownership_regressions.py`, `test_claim_observations.py`, `test_mutation_boundaries.py`, `test_point_read_freshness.py` | Temporary local workspaces and cooperating writers |
+| Proposal, undo, and interrupted batch recovery | `test_audit_recovery_regressions.py`, `test_recovery_continuation.py`, `test_batch_recovery.py` | Deterministic interruptions, retry effects, and conflicting edits |
+| Numerical checks and scoped review | `test_audit_trust_regressions.py`, `test_trust_followup.py`, `test_verify.py` | Real receipts and controlled reviewer responses. Checks retain `proposed` status until independent scoped review. |
+| Coverage and array inspection | `test_audit_data_regressions.py`, `test_data_header_followup.py`, `test_dataset_browser.py`, `test_plugins.py`, `test_study_inspection.py` | Generic health does not imply convergence. Explicit complete point coverage supplies the positive control. |
+| Scientific display | `browser_data_regressions.py`, `browser_data_followup.py` | Eight cases per script in Chrome or Playwright Chromium. Temporary studies, real backend and local bundle. Dense and legacy response variants are synthetic. |
+| Installation, activation, and upstream status | `test_audit_installation_regressions.py`, `test_cli.py`, `test_telemetry.py`, `test_lifecycle.py`, `test_upstream.py` | Temporary homes, offline activation states, and injected endpoint responses |
+| Local execution and context | `test_execution_limits.py`, `test_agent_process_limits.py`, `test_terminal_checks.py`, `test_selection_witnesses.py`, `test_context_limits.py` | Task-selected deadlines, local POSIX groups, retained failures, semantic witnesses, and transport bounds |
+| Cleanup and cluster integration | `test_audit_infrastructure_regressions.py`, `test_gc.py`, `test_hpc.py` | Local fixtures with scheduler and transfer stand-ins. Live Slurm is unobserved. |
+| MCP protocol | `test_mcp_wire.py` | Actual local subprocess stdio. `MCP_SERVER_SPECS` explicitly expects 14 local tools, including `recover_pending_batch`, plus optional `cluster_jobs`. |
+| Packaging and frontend | `test_external_release.py`, `test_vscode_bridge.py`, `test_vscode_claim_index.py`, `test_vscode_launcher.py`, `scripts/check_release_readiness.py` | Exact locally built wheel origins, local bridge fixtures, and generated bundle equality |
+| Offline agent evaluations | `evals/test_offline_harness.py` | Deterministic fixtures, not native host or live model observations |
+
+Run the Python and offline suites with `uv run python -m pytest tests evals/test_offline_harness.py -ra`. Run each browser script with `uv run python tests/browser_data_regressions.py` and `uv run python tests/browser_data_followup.py`. Both assert that the server module and bundle resolve inside their worktree. They use temporary scientific fixtures and never require a real research workspace.
+
+Build with `npm --prefix vscode-extension ci`, then `npm --prefix vscode-extension run typecheck` and `npm --prefix vscode-extension run build`. Compare tracked bundles with `git diff --exit-code -- vscode-extension/media packages/lemmata-cli/src/lemmata_cli/assets`. Run `uv run python scripts/check_release_readiness.py --verify-wheels` for local wheel installation checks.
+
+Native VS Code and Acpira activation, real agent hooks and sandbox behavior, live remote jobs, and external literature services need separate evidence. Optional absent corpus fixtures remain skipped. Concurrent HPC admission work needs its own tests and integration evidence before being reported complete.
+
+## Historical coverage inventory
+
+The remaining inventory and line-coverage tables record earlier phases. Their counts, percentages, removed modules, and old MCP executable names are historical, not claims about the current checkout. The historical commands are retained for provenance and can reference packages that no longer exist. Use the maintained commands above for development checks.
+
+### Historical summary
 
 | Scope | Files | Status |
 |-------|-------|--------|
@@ -43,7 +71,7 @@ Preferred order for pure helpers: **A > B > C > D > E**. Use **S** sparingly.
 | End-to-End & MCP Wire (Phase 3–5) | 2 integration suites | Full fluxonium qubit workflow with opt-in `lemmata publish init` (`test_e2e_physics_workflow.py`, 2 tests) + live stdio JSON-RPC 2.0 handshake across all 7 MCP servers including `lemmata-mcp` (`test_mcp_wire.py`, 14 tests) |
 | **Deferred** | see below | Live SSH/Slurm cluster job execution, live arXiv/CrossRef HTTP, optional `h5grove[fastapi]` extra in base `.venv`, live `sillonlab` wheel |
 
-### Line coverage snapshot
+### Historical line coverage snapshot
 
 Run: `uv run pytest tests/ evals/test_offline_harness.py -v --cov=lemmata_core --cov=lemmata_upstream --cov=lemmata_runs --cov=lemmata_verify --cov=lemmata_gc --cov=lemmata_hpc --cov=lemmata_kg --cov=lemmata_sidechat --cov=lemmata_cli --cov-report=term`
 

@@ -1,6 +1,6 @@
 """Unified lean high-level intent MCP server (`lemmata-mcp`).
 
-Assembles the 13 local physics workflow tools plus auto-gated `cluster_jobs` from
+Assembles the 14 local physics workflow tools plus auto-gated `cluster_jobs` from
 focused domain modules (`mcp_verify`, `mcp_compute`, `mcp_knowledge`).
 """
 
@@ -238,9 +238,10 @@ def build_workbench_mcp_server(
             "Knowledge Graph contract: node kinds are assumption|analytic|numeric|question (default numeric); "
             "each claim carries a 1-2 sentence summary rendered verbatim in Micro view and grounded ArtifactRef pointers "
             "(file, line_start, line_end, role, label, anchor); "
-            "statuses are proposed|verified|stale|refuted|superseded|quarantined (verified strictly requires a passing "
-            "non-vacuous VerificationReceipt for numeric, or at least one grounded workspace artifact for assumption/analytic; "
-            "question can never be verified); "
+            "statuses are proposed|verified|stale|refuted|superseded|quarantined; "
+            "numeric checks retain proposed status with the selected receipt and convention pin; "
+            "automatic numeric verified status requires independent review of the exact statement, observable, regime, and current evidence; "
+            "assumption/analytic may be verified with a grounded workspace artifact; question can never be verified; "
             "priorities are core|supporting|exploratory|archived (orthogonal to status); "
             "card templates (optional) are statement_only|regime_summary|figure_split|figure_wide|figure_focus; "
             "edge kinds are supports|refutes|depends_on|assumes|derived_from|supersedes|valid_in|visualizes|cites; "

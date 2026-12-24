@@ -11,7 +11,7 @@ sacred human-edit trust boundary (HARNESS_CANON Section 2.H3):
   extraction (`acpira` `model/generate` -> headless `claude -p --model haiku ...`
   -> `codex exec --ephemeral -s read-only ...`).
 - **Stage C (`apply_curation_delta`)**: Deterministic path/run grounding validation,
-  receipt-gated `verified` enforcement, Jaccard deduplication (`>= 0.72`),
+  receipt selection and pending numerical review, Jaccard deduplication (`>= 0.72`),
   visual-layout preservation, and `semantic_sha256` human-edit drift protection
   (emitting reviewable Knowledge PRs via `propose_refactor` instead of clobbering).
 """
@@ -115,8 +115,9 @@ Rules:
    `assumption` (premises, definitions, operational scope, parameter regimes), `analytic`
    (mathematical derivations, theorems, lemmas, analytical no-gos), `numeric` (simulations,
    sweeps, numerical audits, empirical checks), or `question` (open research questions).
-   Set `status="verified"` for `numeric` ONLY when backed by a passing VerificationReceipt
-   in the EvidenceBundle; `assumption` and `analytic` may use `verified` when grounded in
+   Keep `numeric` claims `proposed` after checks and attach their selected evidence.
+   Automatic numeric `verified` status requires independent review of the exact statement,
+   observable, regime, and current evidence. `assumption` and `analytic` may use `verified` when grounded in
    existing workspace files; `question` can never be `verified`. Record falsified claims with
    `status="refuted"`.
 3. Summary & non-duplication: Write a concise `summary` (1-2 short complete sentences stating

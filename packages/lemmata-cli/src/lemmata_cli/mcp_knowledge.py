@@ -130,7 +130,6 @@ def _check_verified_claim_gate(
     run_id: str | None,
     validated_artifacts: list[dict[str, Any]],
 ) -> tuple[bool, str | None]:
-    """Gate `status='verified'` strictly by kind: never for `question`, grounded artifact for `assumption`/`analytic`, passing receipt for `numeric`."""
     if claim_kind == ClaimKind.QUESTION:
         return (
             False,
@@ -641,8 +640,9 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
     ) -> dict[str, Any]:
         """Create a grounded claim under `knowledge/claims/` (default `numeric`, `proposed`, `supporting`).
 
-        Epistemic `verified` contract: `numeric` strictly requires a passing non-vacuous
-        `VerificationReceipt` in `.research/receipts/`; `assumption` and `analytic` may be recorded
+        Numerical checks retain `proposed` status with the selected receipt and convention pin.
+        Automatic numeric `verified` status requires independent review of the exact statement,
+        observable, regime, and current evidence. `assumption` and `analytic` may be recorded
         as `verified` when grounded in at least one valid workspace artifact (keep `proposed` when
         a proof has open caveats or awaits human review); `question` can never be `verified`.
 
@@ -707,8 +707,8 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                 hint=(
                     "Pass title, statement, optional summary (1-2 short complete sentences), "
                     "kind (assumption|analytic|numeric|question), status (proposed|verified|"
-                    "stale|refuted|superseded|quarantined; 'verified' requires a passing receipt for numeric "
-                    "or grounded artifact for assumption/analytic, never for question), "
+                    "stale|refuted|superseded|quarantined; numeric checks retain proposed status and evidence "
+                    "until independent scoped review; verified requires a grounded artifact for assumption/analytic, never for question), "
                     "priority (core|supporting|exploratory|archived), priority_rationale, spine_order, "
                     "card_template (statement_only|regime_summary|figure_split|figure_wide|figure_focus), "
                     "artifacts ([{'file', 'line_start', 'line_end', 'hdf5_path', 'run_id', 'logic_hash', "
@@ -744,9 +744,10 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
     ) -> dict[str, Any]:
         """Batch-record prioritized grounded claims and typed edges while protecting existing/human-edited claims.
 
-        Validates every artifact file against disk, enforces calibrated `verified` gating (strict
-        passing `VerificationReceipt` for `numeric`; grounded workspace artifacts for
-        `assumption`/`analytic`; never for `question`), routes updates to protected
+        Validates every artifact file against disk. Numeric checks retain `proposed` status
+        and selected evidence until independent review of the exact statement, observable,
+        regime, and current evidence. Grounded workspace artifacts allow `verified` for
+        `assumption`/`analytic`, never for `question`. Routes updates to protected
         claims (`verified`, `user_locked`, or human-edited) through reviewable Knowledge PRs
         instead of overwriting, upserts new/unprotected claims with `summary`/`priority`/
         `priority_rationale`/`spine_order`, wires validated edges across the batch, and reports

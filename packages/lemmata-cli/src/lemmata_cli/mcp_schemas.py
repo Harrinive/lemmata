@@ -166,8 +166,9 @@ class BatchClaimInput(BaseModel):
         default="proposed",
         description=(
             "Epistemic status: proposed|verified|stale|refuted|superseded|quarantined "
-            "('verified' requires a passing non-vacuous VerificationReceipt for numeric, "
-            "or at least one grounded workspace artifact for assumption/analytic; question can never be verified)."
+            "(numeric checks retain proposed status and selected evidence until independent review "
+            "of the exact statement, observable, regime, and current evidence; "
+            "verified requires a grounded workspace artifact for assumption/analytic; question can never be verified)."
         ),
     )
     priority: ClaimPriorityLiteral = Field(

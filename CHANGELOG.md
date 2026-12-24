@@ -1,9 +1,18 @@
 # Changelog
 
 All notable changes to Lemmata are documented here.
-See [ROADMAP.md](ROADMAP.md) for the four-gate maturity matrix (`Unit`, `Live`, `UX`, `Dogfood`) and planned milestones.
+See [ROADMAP.md](ROADMAP.md) for validation scope, maturity gates, and planned milestones.
 
 ## [Unreleased]
+
+### Maintenance validation
+
+- Automated numeric writes retain `proposed` status and selected evidence after checks. Independent review assesses the exact statement, observable, regime, and current evidence before publication. Local analytical and assumption grounding rules remain unchanged.
+- Managed graph writes compare current claim revisions. Interrupted prepared batches expose `recover_pending_batch` for inspection and conflict-aware resumption of the saved effects.
+- Compute Matrix coverage requires explicit complete point assessments. Empty selections stay empty, duplicate coordinates remain visible, and heatmap means identify finite contributors. Malformed array headers return bounded inspection errors.
+- Plugin diagnostics separate clean installation from absent, invalid, unreadable, disabled, pending, and active states. Upstream endpoint failures remain visible. Local wheel checks verify exact built artifacts and bundled resources.
+- Terminal research loops use task-selected budgets, shared worker/reviewer deadlines, explicit failed-attempt outcomes, and bounded output. Local POSIX supervision does not own independently submitted remote jobs.
+- Reference validation descriptions distinguish deterministic fixtures and browser evidence from unobserved native clients, live models, and remote services. Final integrated counts belong to the validation report. HPC admission and recovery changes require separate integration evidence.
 
 ### Added
 - **Three-tier physics data inspection (`lemmata-core`, `lemmata-runs`, `lemmata-cli`, `vscode-extension`).**

@@ -168,7 +168,7 @@ release endpoint's HTTP 404 means no release, rather than a failed check. Unifie
 status includes `upstream_offline`. Wheels include declared swap playbooks and the
 audit index; an explicit target without a dedicated playbook reports that absence.
 
-Plugin diagnostics distinguish installation integrity from activation state.
+Plugin diagnostics distinguish installation integrity from activation state. Clean files with absent, unreadable, or invalid activation state produce a warning that names both facts. Disabled and pending plugins also warn. Only an enabled plugin with a valid installation receives an `ok` plugin check. These offline observations do not establish that a native host loaded the plugin.
 Expired activity observations remain visible with unknown liveness until the
 source reports a terminal state; a live local PID does not expire into completion.
 
