@@ -52,6 +52,7 @@ def read_acpira_plugin_status(
     state_path = acpira_home.expanduser() / "plugins" / "state.json"
     base: dict[str, Any] = {
         "state_present": False,
+        "activation_status": "absent",
         "plugin_id": plugin_id,
         "enabled": False,
         "proposed": False,
@@ -62,12 +63,17 @@ def read_acpira_plugin_status(
     }
     if not state_path.is_file():
         return base
+    base["state_present"] = True
     try:
         loaded = json.loads(state_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return base
-    if not isinstance(loaded, dict):
-        return base
+    except OSError as exc:
+        return {**base, "activation_status": "unreadable", "error": str(exc)}
+    except (json.JSONDecodeError, UnicodeError) as exc:
+        return {**base, "activation_status": "invalid", "error": str(exc)}
+    if not isinstance(loaded, dict) or any(
+        key in loaded and not isinstance(loaded[key], dict) for key in ("plugins", "proposals")
+    ):
+        return {**base, "activation_status": "invalid", "error": "Expected state mappings"}
 
     plugins = loaded.get("plugins")
     proposals = loaded.get("proposals")
@@ -101,6 +107,7 @@ def read_acpira_plugin_status(
 
     return {
         "state_present": True,
+        "activation_status": "active" if enabled else "pending" if proposed else "disabled",
         "plugin_id": plugin_id,
         "enabled": enabled,
         "proposed": proposed,

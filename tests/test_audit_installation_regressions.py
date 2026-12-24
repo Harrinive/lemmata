@@ -91,3 +91,52 @@ def test_publication_layout_metadata_remains_supported(tmp_path):
     assert cfg.paths.paper_dir == 'manuscript'
     from lemmata_cli.workbench_service import WorkbenchService
     WorkbenchService(tmp_path)
+
+
+@pytest.mark.parametrize('contents,expected', [('{"plugins":', 'invalid'), ('[]', 'invalid'), ('{"plugins":{},"proposals":{}}', 'disabled'), ('{"proposals":{"lemmata":{}}}', 'pending'), ('{"plugins":{"lemmata":{"enabled":true}}}', 'active'), (None, 'absent')])
+def test_activation_state_is_explicit(tmp_path, contents, expected):
+    from lemmata_cli.logs import read_acpira_plugin_status
+    if contents is not None:
+        (tmp_path / 'plugins').mkdir()
+        (tmp_path / 'plugins/state.json').write_text(contents)
+    status = read_acpira_plugin_status(tmp_path)
+    assert status['activation_status'] == expected
+    assert status['state_present'] == (contents is not None)
+
+
+@pytest.mark.parametrize('pid', ['live', None])
+def test_expired_activity_is_not_completed(tmp_path, pid):
+    import os
+    from datetime import UTC, datetime, timedelta
+    from lemmata_core import WorkActivity
+    from lemmata_kg import record_activity, list_active_work
+    now = datetime.now(UTC)
+    record_activity(tmp_path, WorkActivity(id='test', kind='agent', source='loop', claim_ids=['example'],
+        pid=os.getpid() if pid else None, state='running', started_at=now.isoformat(), updated_at=now.isoformat()))
+    items = list_active_work(tmp_path, now=now + timedelta(days=7), reconcile_acpira=False)
+    assert len(items) == 1
+    assert items[0].state != 'done'
+    if pid is None:
+        assert 'unknown' in items[0].summary.lower()
+
+
+def test_doctor_invalid_activation_warns(tmp_path, monkeypatch):
+    from lemmata_cli import doctor
+    (tmp_path / 'plugins/lemmata').mkdir(parents=True)
+    (tmp_path / 'plugins/state.json').write_text('{')
+    monkeypatch.setattr(doctor, '_validate_installed_workspace_bin', lambda _: None)
+    checks = doctor.run_doctor(role='server', acpira_home=tmp_path,
+        ssh_config_path=tmp_path / 'no-ssh', which_fn=lambda _: None)
+    check = next(c for c in checks if c.category == 'plugins' and c.name == 'lemmata')
+    assert check.status == 'warn'
+    assert 'activation invalid' in check.detail
+
+
+def test_explicit_activity_completion_remains_done(tmp_path):
+    from datetime import UTC, datetime, timedelta
+    from lemmata_core import WorkActivity
+    from lemmata_kg import record_activity, list_active_work
+    now = datetime.now(UTC)
+    record_activity(tmp_path, WorkActivity(id='done', kind='agent', source='loop', state='done'))
+    assert list_active_work(tmp_path, now=now + timedelta(days=7), reconcile_acpira=False) == []
+    assert list_active_work(tmp_path, include_inactive=True, reconcile_acpira=False)[0].state == 'done'

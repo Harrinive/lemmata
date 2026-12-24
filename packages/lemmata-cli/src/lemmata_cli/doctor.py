@@ -427,16 +427,12 @@ def run_doctor(
                 )
             else:
                 state_path = resolved_acpira / "plugins" / "state.json"
-                plugin_state = (
-                    read_acpira_plugin_status(resolved_acpira, plugin_id=pid)
-                    if state_path.is_file()
-                    else None
-                )
-                if (
-                    plugin_state is not None
-                    and plugin_state["state_present"]
-                    and not plugin_state["enabled"]
-                ):
+                plugin_state = read_acpira_plugin_status(resolved_acpira, plugin_id=pid)
+                activation = plugin_state["activation_status"]
+                if activation in {"absent", "invalid", "unreadable"}:
+                    checks.append(DoctorCheck(category="plugins", name=pid, status="warn",
+                        detail=f"Installed cleanly at {pdir}; activation {activation} at {state_path}"))
+                elif not plugin_state["enabled"]:
                     enabled_list = ", ".join(plugin_state["enabled_plugins"]) or "none"
                     if plugin_state["proposed"]:
                         detail_msg = (
