@@ -910,5 +910,8 @@ def run_lifecycle(
             act.executed = True
             act.ok = False
             act.output = str(exc)
+            if act.category == "workspace" and bundled_wheel:
+                plan.actions = [act]
+                return plan
 
     return plan

@@ -283,3 +283,28 @@ def test_unified_status_preserves_offline_provenance(tmp_path, monkeypatch):
     monkeypatch.setattr(lifecycle, 'run_doctor', lambda **kwargs: [])
     result = lifecycle.build_status_report(lemmata_root=root, upstream_status_path=status)
     assert result.model_dump()['upstream_offline'] is True
+
+
+@pytest.mark.parametrize('launch_error', [False, True])
+def test_failed_upgrade_never_installs_host_assets(tmp_path, monkeypatch, launch_error):
+    import subprocess
+
+    from lemmata_cli import lifecycle
+    root = Path(__file__).resolve().parents[1]
+    bundled = tmp_path / '_bundled'
+    bundled.mkdir()
+    (bundled / 'stack.yaml').write_text((root / 'stack.yaml').read_text())
+    seen = []
+    def run(cmd, cwd):
+        if launch_error:
+            raise OSError('fixture upgrade cannot start')
+        return subprocess.CompletedProcess(cmd, 1, '', 'fixture upgrade failed')
+    monkeypatch.setattr(lifecycle, '_default_runner', run)
+    def install(**kwargs):
+        seen.append(kwargs)
+        return lifecycle.VsixInstallResult(ok=True, source='fixture')
+    monkeypatch.setattr(lifecycle, 'install_lemmata_vscode_extension', install)
+    plan = lifecycle.run_lifecycle(mode='update', profile='vscode', role='laptop', apply=True,
+        lemmata_root=bundled, home_dir=tmp_path / 'home', os_name='linux', which_fn=lambda name: '/fixture/' + name)
+    assert not seen
+    assert len(plan.actions) == 1 and plan.actions[0].ok is False
