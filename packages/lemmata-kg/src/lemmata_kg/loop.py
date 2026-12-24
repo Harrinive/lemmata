@@ -503,26 +503,25 @@ def run_single_cycle(
         {p.name for p in eng.proposals_dir.glob("*.json")} if eng.proposals_dir.is_dir() else set()
     )
 
-    review_cycle_id = eng.begin_review_cycle()
     activity_id = f"loop-{target_id}-{os.getpid()}"
-    record_activity(
-        root,
-        WorkActivity(
-            id=activity_id,
-            kind="agent",
-            role=queue,
-            state="running",
-            claim_ids=[target_id],
-            title=f"{'Verify' if queue == 'verify' else 'Explore'}: {pre_node.title}",
-            summary=suggested_action[:160],
-            source="loop",
-            pid=os.getpid(),
-        ),
-    )
     final_activity_state: Literal["done", "failed"] = "failed"
     final_activity_summary: str | None = None
-
+    review_cycle_id = eng.begin_review_cycle()
     try:
+        record_activity(
+            root,
+            WorkActivity(
+                id=activity_id,
+                kind="agent",
+                role=queue,
+                state="running",
+                claim_ids=[target_id],
+                title=f"{'Verify' if queue == 'verify' else 'Explore'}: {pre_node.title}",
+                summary=suggested_action[:160],
+                source="loop",
+                pid=os.getpid(),
+            ),
+        )
         with tempfile.TemporaryDirectory(prefix="lemmata-loop-mcp-") as tmp_mcp:
             mcp_cfg = build_workbench_mcp_config(root, Path(tmp_mcp) / "mcp_config.json")
             mcp_spec = resolve_workbench_mcp_spec(root) if config.backend == "codex" else None
@@ -602,12 +601,15 @@ def run_single_cycle(
             missing_checks.extend(v_res.missing_checks)
         # Review the entire pending set before publishing any affirmative result.
         for claim_id, expected_hash, v_res in reviewed:
-            if v_res.verdict == "verified":
-                if eng.publish_reviewed_claim(claim_id, expected_hash, review_cycle_id, rationale=v_res.rationale):
-                    commit_action = "direct"
-                else:
-                    verdict = "needs_revision"
-                    missing_checks.append(f"Claim {claim_id} changed during independent review.")
+            status = (EpistemicStatus.VERIFIED if v_res.verdict == "verified"
+                      else EpistemicStatus.REFUTED if v_res.verdict == "refuted"
+                      else EpistemicStatus.PROPOSED)
+            if eng.publish_reviewed_claim(claim_id, expected_hash, review_cycle_id,
+                                          rationale=v_res.rationale, status=status):
+                commit_action = "direct"
+            else:
+                verdict = "needs_revision"
+                missing_checks.append(f"Claim {claim_id} changed during independent review.")
         if not pending and post_node is not None and queue != "explore":
             verdict = "refuted" if post_node.status == EpistemicStatus.REFUTED else "proposed"
 

@@ -1054,7 +1054,7 @@ class KnowledgeGraphEngine:
             if path.exists() and json.loads(path.read_text())["cycle_id"] == cycle_id:
                 path.unlink()
 
-    def publish_reviewed_claim(self, claim_id: str, expected_hash: str, cycle_id: str, *, rationale: str = "") -> bool:
+    def publish_reviewed_claim(self, claim_id: str, expected_hash: str, cycle_id: str, *, rationale: str = "", status: EpistemicStatus = EpistemicStatus.VERIFIED) -> bool:
         path = self.project_root / ".research" / "review_cycle.json"
         with file_lock(path):
             if not path.exists():
@@ -1065,14 +1065,14 @@ class KnowledgeGraphEngine:
                 return False
             if current.kind == ClaimKind.QUESTION:
                 return False
-            if not rationale.strip():
+            if status == EpistemicStatus.VERIFIED and not rationale.strip():
                 return False
-            saved = self._upsert_node(current.model_copy(update={"status": EpistemicStatus.VERIFIED}),
+            saved = self._upsert_node(current.model_copy(update={"status": status}),
                               actor="lemmata-verifier", auto_propagate=False)
             self.store.append_event(action="independent_review", actor="lemmata-verifier",
                 payload={"claim_id": claim_id, "reviewed_sha256": expected_hash,
                          "published_sha256": saved.semantic_sha256(), "cycle_id": cycle_id,
-                         "verdict": "verified", "rationale": rationale})
+                         "verdict": status.value, "rationale": rationale})
             return True
 
     def upsert_node(self, node: ClaimNode, **kwargs: Any) -> ClaimNode:
@@ -2367,6 +2367,7 @@ class KnowledgeGraphEngine:
                 for cid, node in nodes_by_id.items():
                     if (
                         node.conventions_sha256
+                        and not any(a.role == "verification_receipt" and a.file for a in node.artifacts)
                         and node.conventions_sha256 != new_conventions_sha256
                         and node.status
                         not in {EpistemicStatus.REFUTED, EpistemicStatus.SUPERSEDED}
