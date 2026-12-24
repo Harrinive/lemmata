@@ -566,135 +566,85 @@ def run_stage_a(
     """Run Stage A: sync Markdown, sweep conventions/logic staleness, and gate Stage B."""
     root = Path(project_root)
     kg = engine or KnowledgeGraphEngine(root)
-    resolved_state_path = state_path or (root / DEFAULT_STATE_REL)
+    with kg.mutation_lock():
+        resolved_state_path = state_path or (root / DEFAULT_STATE_REL)
 
-    harness_cfg = load_lemmata_config(root / "lemmata.yaml")
-    conv_file = root / (conventions_rel or harness_cfg.paths.conventions_file)
-    bt_file = root / (backtracks_rel or harness_cfg.paths.backtracks_file)
+        harness_cfg = load_lemmata_config(root / "lemmata.yaml")
+        conv_file = root / (conventions_rel or harness_cfg.paths.conventions_file)
+        bt_file = root / (backtracks_rel or harness_cfg.paths.backtracks_file)
 
-    # Always refresh SQLite cache from canonical Markdown so direct VS Code edits are visible.
-    observation = kg.reconcile_claims()
-    kg.rebuild_index()
+        # Always refresh SQLite cache from canonical Markdown so direct VS Code edits are visible.
+        observation = kg.reconcile_claims()
+        kg.rebuild_index()
 
-    state, warnings = load_curator_state(resolved_state_path)
-    stale_flagged: list[str] = list(observation["stale_claim_ids"])
+        state, warnings = load_curator_state(resolved_state_path)
+        stale_flagged: list[str] = list(observation["stale_claim_ids"])
 
-    # 1. Conventions staleness sweep
-    current_conv_sha: str | None = None
-    if conv_file.is_file():
-        try:
-            current_conv_sha = load_conventions(conv_file).canonical_sha256()
-        except Exception as exc:
-            warnings.append(f"Failed to parse conventions file {conv_file.name}: {exc}")
+        # 1. Conventions staleness sweep
+        current_conv_sha: str | None = None
+        if conv_file.is_file():
+            try:
+                current_conv_sha = load_conventions(conv_file).canonical_sha256()
+            except Exception as exc:
+                warnings.append(f"Failed to parse conventions file {conv_file.name}: {exc}")
 
-    existing_nodes = kg.list_nodes()
-    if current_conv_sha is not None:
-        has_drifted_non_stale = any(
-            n.conventions_sha256
-            and n.conventions_sha256 != current_conv_sha
-            and n.status
-            not in {
-                EpistemicStatus.STALE,
-                EpistemicStatus.REFUTED,
-                EpistemicStatus.SUPERSEDED,
-            }
-            for n in existing_nodes
-        )
-        conv_hash_changed = (
-            state.last_conventions_sha256 is not None
-            and state.last_conventions_sha256 != current_conv_sha
-        )
-        if has_drifted_non_stale or (conv_hash_changed and existing_nodes):
-            conv_reports = kg.flag_conventions_change(current_conv_sha, actor="curator")
-            for rep in conv_reports:
-                stale_flagged.append(rep.trigger_id)
-                stale_flagged.extend(rep.transitively_affected)
-            existing_nodes = kg.list_nodes()
-
-    # Revalidate the exact evidence selected by automated numerical promotion.
-    from lemmata_core.models import select_verification_receipt
-    for node in existing_nodes:
-        if node.status != EpistemicStatus.VERIFIED:
-            continue
-        receipt_files = [a.file for a in node.artifacts if a.role == "verification_receipt" and a.file]
-        if receipt_files and any(select_verification_receipt(root, receipt_id=Path(receipt_file).stem,
-                            run_ids={b.run_id for b in node.artifacts if b.run_id}) is None for receipt_file in receipt_files):
-            kg.upsert_node(node.model_copy(update={"status": EpistemicStatus.STALE}), actor="curator")
-            stale_flagged.append(node.id)
-
-    # 2. Discover runs, receipts, and figures
-    all_runs = _discover_workspace_runs(root)
-    seen_run_ids = set(state.last_run_ids)
-    new_runs = [r for r in all_runs if r.run_id not in seen_run_ids]
-
-    passing_receipts, _ = _discover_passing_receipts(root, warnings)
-    seen_receipt_ids = set(state.last_receipt_ids)
-    new_receipts = [r for r in passing_receipts if r.receipt_id not in seen_receipt_ids]
-
-    observed_figures = _discover_workspace_figures(root)
-    modified_figures = [
-        rel
-        for rel, mtime in observed_figures.items()
-        if rel not in state.last_figure_mtimes
-        or mtime > state.last_figure_mtimes[rel] + 1e-6
-    ]
-
-    # 3. Solver `logic_hash` staleness sweep (disk AST drift + RunCard logic_hash drift)
-    observed_logic_hashes: dict[str, str] = dict(state.last_logic_hashes)
-    flagged_logic_pairs: set[tuple[str, str]] = set()
-
-    # 3a. Compare claim-referenced `.py` artifacts against live AST logic_hash on disk
-    for node in existing_nodes:
-        if node.status in {
-            EpistemicStatus.STALE,
-            EpistemicStatus.REFUTED,
-            EpistemicStatus.SUPERSEDED,
-        }:
-            continue
-        for art in node.artifacts:
-            if not art.file or not art.file.lower().endswith(".py"):
-                continue
-            valid_rel = resolve_workspace_file(root, art.file)
-            if valid_rel is None:
-                continue
-            live_hash = compute_python_logic_hash(root / valid_rel)
-            if live_hash is None:
-                continue
-            agg_hash = _aggregate_single_file_logic_hash(valid_rel, live_hash)
-            prev_tracked = state.last_logic_hashes.get(valid_rel)
-            observed_logic_hashes[valid_rel] = live_hash
-
-            if not art.logic_hash:
-                continue
-            drifted = (
-                bool(_SHA256_HEX_RE.match(art.logic_hash))
-                and art.logic_hash not in {live_hash, agg_hash}
-            ) or (
-                prev_tracked is not None
-                and prev_tracked != live_hash
-                and art.logic_hash == prev_tracked
+        existing_nodes = kg.list_nodes()
+        if current_conv_sha is not None:
+            has_drifted_non_stale = any(
+                n.conventions_sha256
+                and n.conventions_sha256 != current_conv_sha
+                and n.status
+                not in {
+                    EpistemicStatus.STALE,
+                    EpistemicStatus.REFUTED,
+                    EpistemicStatus.SUPERSEDED,
+                }
+                for n in existing_nodes
             )
-
-            if drifted and (art.logic_hash, live_hash) not in flagged_logic_pairs:
-                flagged_logic_pairs.add((art.logic_hash, live_hash))
-                logic_reports = kg.flag_logic_hash_change(
-                    art.logic_hash, live_hash, actor="curator"
-                )
-                for rep in logic_reports:
+            conv_hash_changed = (
+                state.last_conventions_sha256 is not None
+                and state.last_conventions_sha256 != current_conv_sha
+            )
+            if has_drifted_non_stale or (conv_hash_changed and existing_nodes):
+                conv_reports = kg.flag_conventions_change(current_conv_sha, actor="curator")
+                for rep in conv_reports:
                     stale_flagged.append(rep.trigger_id)
                     stale_flagged.extend(rep.transitively_affected)
+                existing_nodes = kg.list_nodes()
 
-    # 3b. Compare newly logged RunCards' `(source_files, logic_hash)` against existing claims
-    run_file_to_hash: dict[str, str] = {}
-    for run in new_runs:
-        if not run.logic_hash:
-            continue
-        for src in run.source_files:
-            norm_src = src.replace("\\", "/").lstrip("./")
-            run_file_to_hash[norm_src] = run.logic_hash
+        # Revalidate the exact evidence selected by automated numerical promotion.
+        from lemmata_core.models import select_verification_receipt
+        for node in existing_nodes:
+            if node.status != EpistemicStatus.VERIFIED:
+                continue
+            receipt_files = [a.file for a in node.artifacts if a.role == "verification_receipt" and a.file]
+            if receipt_files and any(select_verification_receipt(root, receipt_id=Path(receipt_file).stem,
+                                run_ids={b.run_id for b in node.artifacts if b.run_id}) is None for receipt_file in receipt_files):
+                kg.upsert_node(node.model_copy(update={"status": EpistemicStatus.STALE}), actor="curator")
+                stale_flagged.append(node.id)
 
-    if run_file_to_hash:
-        existing_nodes = kg.list_nodes()
+        # 2. Discover runs, receipts, and figures
+        all_runs = _discover_workspace_runs(root)
+        seen_run_ids = set(state.last_run_ids)
+        new_runs = [r for r in all_runs if r.run_id not in seen_run_ids]
+
+        passing_receipts, _ = _discover_passing_receipts(root, warnings)
+        seen_receipt_ids = set(state.last_receipt_ids)
+        new_receipts = [r for r in passing_receipts if r.receipt_id not in seen_receipt_ids]
+
+        observed_figures = _discover_workspace_figures(root)
+        modified_figures = [
+            rel
+            for rel, mtime in observed_figures.items()
+            if rel not in state.last_figure_mtimes
+            or mtime > state.last_figure_mtimes[rel] + 1e-6
+        ]
+
+        # 3. Solver `logic_hash` staleness sweep (disk AST drift + RunCard logic_hash drift)
+        observed_logic_hashes: dict[str, str] = dict(state.last_logic_hashes)
+        flagged_logic_pairs: set[tuple[str, str]] = set()
+
+        # 3a. Compare claim-referenced `.py` artifacts against live AST logic_hash on disk
         for node in existing_nodes:
             if node.status in {
                 EpistemicStatus.STALE,
@@ -703,91 +653,142 @@ def run_stage_a(
             }:
                 continue
             for art in node.artifacts:
-                if not art.file or not art.logic_hash:
+                if not art.file or not art.file.lower().endswith(".py"):
                     continue
-                norm_art = art.file.replace("\\", "/").lstrip("./")
-                new_lh = run_file_to_hash.get(norm_art)
-                if (
-                    new_lh
-                    and art.logic_hash != new_lh
-                    and (art.logic_hash, new_lh) not in flagged_logic_pairs
-                ):
-                    flagged_logic_pairs.add((art.logic_hash, new_lh))
+                valid_rel = resolve_workspace_file(root, art.file)
+                if valid_rel is None:
+                    continue
+                live_hash = compute_python_logic_hash(root / valid_rel)
+                if live_hash is None:
+                    continue
+                agg_hash = _aggregate_single_file_logic_hash(valid_rel, live_hash)
+                prev_tracked = state.last_logic_hashes.get(valid_rel)
+                observed_logic_hashes[valid_rel] = live_hash
+
+                if not art.logic_hash:
+                    continue
+                drifted = (
+                    bool(_SHA256_HEX_RE.match(art.logic_hash))
+                    and art.logic_hash not in {live_hash, agg_hash}
+                ) or (
+                    prev_tracked is not None
+                    and prev_tracked != live_hash
+                    and art.logic_hash == prev_tracked
+                )
+
+                if drifted and (art.logic_hash, live_hash) not in flagged_logic_pairs:
+                    flagged_logic_pairs.add((art.logic_hash, live_hash))
                     logic_reports = kg.flag_logic_hash_change(
-                        art.logic_hash, new_lh, actor="curator"
+                        art.logic_hash, live_hash, actor="curator"
                     )
                     for rep in logic_reports:
                         stale_flagged.append(rep.trigger_id)
                         stale_flagged.extend(rep.transitively_affected)
 
-    if stale_flagged:
-        stale_flagged = _dedupe_ordered(stale_flagged)
-        existing_nodes = kg.list_nodes()
+        # 3b. Compare newly logged RunCards' `(source_files, logic_hash)` against existing claims
+        run_file_to_hash: dict[str, str] = {}
+        for run in new_runs:
+            if not run.logic_hash:
+                continue
+            for src in run.source_files:
+                norm_src = src.replace("\\", "/").lstrip("./")
+                run_file_to_hash[norm_src] = run.logic_hash
 
-    # 4. Slice incremental session turns & filter out chitchat
-    session_turn_counts = dict(state.last_session_turn_counts)
-    raw_new_turns: list[str] = []
-    if session_turns is not None:
-        normalized_turns = [_extract_turn_text(t) for t in session_turns]
-        if session_id:
-            prev_count = state.last_session_turn_counts.get(session_id, 0)
-            if len(normalized_turns) == prev_count:
-                raw_new_turns = []
-            elif len(normalized_turns) > prev_count:
-                raw_new_turns = normalized_turns[prev_count:]
+        if run_file_to_hash:
+            existing_nodes = kg.list_nodes()
+            for node in existing_nodes:
+                if node.status in {
+                    EpistemicStatus.STALE,
+                    EpistemicStatus.REFUTED,
+                    EpistemicStatus.SUPERSEDED,
+                }:
+                    continue
+                for art in node.artifacts:
+                    if not art.file or not art.logic_hash:
+                        continue
+                    norm_art = art.file.replace("\\", "/").lstrip("./")
+                    new_lh = run_file_to_hash.get(norm_art)
+                    if (
+                        new_lh
+                        and art.logic_hash != new_lh
+                        and (art.logic_hash, new_lh) not in flagged_logic_pairs
+                    ):
+                        flagged_logic_pairs.add((art.logic_hash, new_lh))
+                        logic_reports = kg.flag_logic_hash_change(
+                            art.logic_hash, new_lh, actor="curator"
+                        )
+                        for rep in logic_reports:
+                            stale_flagged.append(rep.trigger_id)
+                            stale_flagged.extend(rep.transitively_affected)
+
+        if stale_flagged:
+            stale_flagged = _dedupe_ordered(stale_flagged)
+            existing_nodes = kg.list_nodes()
+
+        # 4. Slice incremental session turns & filter out chitchat
+        session_turn_counts = dict(state.last_session_turn_counts)
+        raw_new_turns: list[str] = []
+        if session_turns is not None:
+            normalized_turns = [_extract_turn_text(t) for t in session_turns]
+            if session_id:
+                prev_count = state.last_session_turn_counts.get(session_id, 0)
+                if len(normalized_turns) == prev_count:
+                    raw_new_turns = []
+                elif len(normalized_turns) > prev_count:
+                    raw_new_turns = normalized_turns[prev_count:]
+                else:
+                    # Caller supplied a pre-sliced window shorter than stored watermark.
+                    raw_new_turns = normalized_turns
+                session_turn_counts[session_id] = max(prev_count, len(normalized_turns))
             else:
-                # Caller supplied a pre-sliced window shorter than stored watermark.
                 raw_new_turns = normalized_turns
-            session_turn_counts[session_id] = max(prev_count, len(normalized_turns))
-        else:
-            raw_new_turns = normalized_turns
 
-    substantive_turns = [t for t in raw_new_turns if _is_substantive_turn(t)]
+        substantive_turns = [t for t in raw_new_turns if _is_substantive_turn(t)]
 
-    # 5. Collect digests for Stage B
-    backtracks_digest: list[dict[str, Any]] = []
-    if bt_file.is_file():
-        try:
-            for entry in load_backtracks(bt_file):
-                backtracks_digest.append(
-                    {
-                        "id": entry.id,
-                        "title": entry.title,
-                        "regime": entry.regime,
-                        "reason_ruled_out": entry.reason_ruled_out,
-                    }
-                )
-        except Exception as exc:
-            warnings.append(f"Failed to parse backtracks file {bt_file.name}: {exc}")
+        # 5. Collect digests for Stage B
+        backtracks_digest: list[dict[str, Any]] = []
+        if bt_file.is_file():
+            try:
+                for entry in load_backtracks(bt_file):
+                    backtracks_digest.append(
+                        {
+                            "id": entry.id,
+                            "title": entry.title,
+                            "regime": entry.regime,
+                            "reason_ruled_out": entry.reason_ruled_out,
+                        }
+                    )
+            except Exception as exc:
+                warnings.append(f"Failed to parse backtracks file {bt_file.name}: {exc}")
 
-    evidence = EvidenceBundle(
-        turn_excerpts=substantive_turns,
-        new_runs=new_runs,
-        new_receipts=new_receipts,
-        modified_figures=modified_figures,
-        existing_claims_digest=_build_existing_claims_digest(existing_nodes, state),
-        backtracks_digest=backtracks_digest,
-        conventions_sha256=current_conv_sha,
-    )
+        evidence = EvidenceBundle(
+            turn_excerpts=substantive_turns,
+            new_runs=new_runs,
+            new_receipts=new_receipts,
+            modified_figures=modified_figures,
+            existing_claims_digest=_build_existing_claims_digest(existing_nodes, state),
+            backtracks_digest=backtracks_digest,
+            conventions_sha256=current_conv_sha,
+        )
 
-    has_substantive_evidence = bool(
-        substantive_turns or new_runs or new_receipts or modified_figures
-    )
-    skip_reason = "" if has_substantive_evidence else "no_substantive_evidence"
+        has_substantive_evidence = bool(
+            substantive_turns or new_runs or new_receipts or modified_figures
+        )
+        skip_reason = "" if has_substantive_evidence else "no_substantive_evidence"
 
-    return StageAResult(
-        should_run_stage_b=has_substantive_evidence,
-        skip_reason=skip_reason,
-        evidence=evidence,
-        stale_flagged=stale_flagged,
-        state=state,
-        observed_figure_mtimes=observed_figures,
-        observed_logic_hashes=observed_logic_hashes,
-        observed_run_ids=[r.run_id for r in all_runs],
-        observed_receipt_ids=[r.receipt_id for r in passing_receipts],
-        session_turn_counts=session_turn_counts,
-        warnings=warnings,
-    )
+        return StageAResult(
+            should_run_stage_b=has_substantive_evidence,
+            skip_reason=skip_reason,
+            evidence=evidence,
+            stale_flagged=stale_flagged,
+            state=state,
+            observed_figure_mtimes=observed_figures,
+            observed_logic_hashes=observed_logic_hashes,
+            observed_run_ids=[r.run_id for r in all_runs],
+            observed_receipt_ids=[r.receipt_id for r in passing_receipts],
+            session_turn_counts=session_turn_counts,
+            warnings=warnings,
+        )
 
 
 # ---------------------------------------------------------------------------

@@ -2420,105 +2420,107 @@ class KnowledgeGraphEngine:
         self, new_conventions_sha256: str, *, actor: str = "agent"
     ) -> list[StalenessReport]:
         """Flag all claims pinned to an outdated `conventions_sha256` and propagate staleness."""
-        nodes_by_id, edges_by_source, _ = self._load_graph_snapshot()
-        now = datetime.now(UTC).isoformat(timespec="seconds")
-        triggers: list[str] = []
-        with self._change_scope() as (before_files, is_outer):
-            with self._connect() as conn:
-                for cid, node in nodes_by_id.items():
-                    if (
-                        node.conventions_sha256
-                        and not any(a.role == "verification_receipt" and a.file for a in node.artifacts)
-                        and node.conventions_sha256 != new_conventions_sha256
-                        and node.status
-                        not in {EpistemicStatus.REFUTED, EpistemicStatus.SUPERSEDED}
-                    ):
-                        if node.status != EpistemicStatus.STALE:
-                            self._snapshot_claim_before_write(cid)
-                            updated = node.model_copy(
-                                update={"status": EpistemicStatus.STALE, "updated_at": now}
-                            )
-                            nodes_by_id[cid] = updated
-                            self._write_claim(updated, edges_by_source.get(cid, []))
-                            self._index_claim(conn, updated, edges_by_source.get(cid, []))
-                        triggers.append(cid)
+        with self.mutation_lock():
+            nodes_by_id, edges_by_source, _ = self._load_graph_snapshot()
+            now = datetime.now(UTC).isoformat(timespec="seconds")
+            triggers: list[str] = []
+            with self._change_scope() as (before_files, is_outer):
+                with self._connect() as conn:
+                    for cid, node in nodes_by_id.items():
+                        if (
+                            node.conventions_sha256
+                            and not any(a.role == "verification_receipt" and a.file for a in node.artifacts)
+                            and node.conventions_sha256 != new_conventions_sha256
+                            and node.status
+                            not in {EpistemicStatus.REFUTED, EpistemicStatus.SUPERSEDED}
+                        ):
+                            if node.status != EpistemicStatus.STALE:
+                                self._snapshot_claim_before_write(cid)
+                                updated = node.model_copy(
+                                    update={"status": EpistemicStatus.STALE, "updated_at": now}
+                                )
+                                nodes_by_id[cid] = updated
+                                self._write_claim(updated, edges_by_source.get(cid, []))
+                                self._index_claim(conn, updated, edges_by_source.get(cid, []))
+                            triggers.append(cid)
 
-            reports = [
-                self.propagate_staleness(
-                    cid,
-                    reason=f"conventions_sha256_changed:{new_conventions_sha256[:12]}",
-                    actor=actor,
-                )
-                for cid in triggers
-            ]
-            if is_outer and before_files:
-                affected = sorted(before_files.keys())
-                noun = "claim" if len(affected) == 1 else "claims"
-                self._record_change(
-                    actor=actor,
-                    action="mark_stale",
-                    summary=f"Flagged {len(affected)} {noun} stale after conventions change",
-                    affected_nodes=affected,
-                    affected_titles=[
-                        nodes_by_id[cid].title if cid in nodes_by_id else self._title_for_claim(cid)
-                        for cid in affected
-                    ],
-                    node_actions={cid: "updated" for cid in affected},
-                    before_files=before_files,
-                )
-            return reports
+                reports = [
+                    self.propagate_staleness(
+                        cid,
+                        reason=f"conventions_sha256_changed:{new_conventions_sha256[:12]}",
+                        actor=actor,
+                    )
+                    for cid in triggers
+                ]
+                if is_outer and before_files:
+                    affected = sorted(before_files.keys())
+                    noun = "claim" if len(affected) == 1 else "claims"
+                    self._record_change(
+                        actor=actor,
+                        action="mark_stale",
+                        summary=f"Flagged {len(affected)} {noun} stale after conventions change",
+                        affected_nodes=affected,
+                        affected_titles=[
+                            nodes_by_id[cid].title if cid in nodes_by_id else self._title_for_claim(cid)
+                            for cid in affected
+                        ],
+                        node_actions={cid: "updated" for cid in affected},
+                        before_files=before_files,
+                    )
+                return reports
 
     def flag_logic_hash_change(
         self, old_logic_hash: str, new_logic_hash: str, *, actor: str = "agent"
     ) -> list[StalenessReport]:
         """Flag claims grounded in code whose AST `logic_hash` changed and propagate staleness."""
-        nodes_by_id, edges_by_source, _ = self._load_graph_snapshot()
-        now = datetime.now(UTC).isoformat(timespec="seconds")
-        triggers: list[str] = []
-        with self._change_scope() as (before_files, is_outer):
-            with self._connect() as conn:
-                for cid, node in nodes_by_id.items():
-                    has_match = any(
-                        art.logic_hash == old_logic_hash for art in node.artifacts
-                    )
-                    if has_match and node.status not in {
-                        EpistemicStatus.REFUTED,
-                        EpistemicStatus.SUPERSEDED,
-                    }:
-                        if node.status != EpistemicStatus.STALE:
-                            self._snapshot_claim_before_write(cid)
-                            updated = node.model_copy(
-                                update={"status": EpistemicStatus.STALE, "updated_at": now}
-                            )
-                            nodes_by_id[cid] = updated
-                            self._write_claim(updated, edges_by_source.get(cid, []))
-                            self._index_claim(conn, updated, edges_by_source.get(cid, []))
-                        triggers.append(cid)
+        with self.mutation_lock():
+            nodes_by_id, edges_by_source, _ = self._load_graph_snapshot()
+            now = datetime.now(UTC).isoformat(timespec="seconds")
+            triggers: list[str] = []
+            with self._change_scope() as (before_files, is_outer):
+                with self._connect() as conn:
+                    for cid, node in nodes_by_id.items():
+                        has_match = any(
+                            art.logic_hash == old_logic_hash for art in node.artifacts
+                        )
+                        if has_match and node.status not in {
+                            EpistemicStatus.REFUTED,
+                            EpistemicStatus.SUPERSEDED,
+                        }:
+                            if node.status != EpistemicStatus.STALE:
+                                self._snapshot_claim_before_write(cid)
+                                updated = node.model_copy(
+                                    update={"status": EpistemicStatus.STALE, "updated_at": now}
+                                )
+                                nodes_by_id[cid] = updated
+                                self._write_claim(updated, edges_by_source.get(cid, []))
+                                self._index_claim(conn, updated, edges_by_source.get(cid, []))
+                            triggers.append(cid)
 
-            reports = [
-                self.propagate_staleness(
-                    cid,
-                    reason=f"logic_hash_changed:{old_logic_hash[:12]}->{new_logic_hash[:12]}",
-                    actor=actor,
-                )
-                for cid in triggers
-            ]
-            if is_outer and before_files:
-                affected = sorted(before_files.keys())
-                noun = "claim" if len(affected) == 1 else "claims"
-                self._record_change(
-                    actor=actor,
-                    action="mark_stale",
-                    summary=f"Flagged {len(affected)} {noun} stale after code logic change",
-                    affected_nodes=affected,
-                    affected_titles=[
-                        nodes_by_id[cid].title if cid in nodes_by_id else self._title_for_claim(cid)
-                        for cid in affected
-                    ],
-                    node_actions={cid: "updated" for cid in affected},
-                    before_files=before_files,
-                )
-            return reports
+                reports = [
+                    self.propagate_staleness(
+                        cid,
+                        reason=f"logic_hash_changed:{old_logic_hash[:12]}->{new_logic_hash[:12]}",
+                        actor=actor,
+                    )
+                    for cid in triggers
+                ]
+                if is_outer and before_files:
+                    affected = sorted(before_files.keys())
+                    noun = "claim" if len(affected) == 1 else "claims"
+                    self._record_change(
+                        actor=actor,
+                        action="mark_stale",
+                        summary=f"Flagged {len(affected)} {noun} stale after code logic change",
+                        affected_nodes=affected,
+                        affected_titles=[
+                            nodes_by_id[cid].title if cid in nodes_by_id else self._title_for_claim(cid)
+                            for cid in affected
+                        ],
+                        node_actions={cid: "updated" for cid in affected},
+                        before_files=before_files,
+                    )
+                return reports
 
     def slice_cone(
         self,

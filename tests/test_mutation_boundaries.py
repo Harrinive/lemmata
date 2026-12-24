@@ -181,3 +181,76 @@ def test_curator_repeated_update_and_edges_keep_intended_basis(graph):
     assert report.updated_claims == ['A', 'A']
     assert report.created_edges == 2
     assert graph.get_node('A').statement == 'Second update'
+
+
+@pytest.mark.parametrize('operation', ['conventions', 'logic'])
+def test_drift_sweep_keeps_snapshot_inside_writer_boundary(graph, monkeypatch, operation):
+    from lemmata_core import ArtifactRef
+    seeded = graph.get_node('A').model_copy(update={
+        'conventions_sha256': 'old-conventions',
+        'artifacts': [ArtifactRef(file='solver.py', logic_hash='old-logic')],
+    })
+    graph.upsert_node(seeded, actor='human')
+    human = graph.get_node('A').model_copy(update={'statement': 'Human correction', 'user_locked': True})
+    other = KnowledgeGraphEngine(graph.project_root)
+    original = graph._load_graph_snapshot
+    futures = []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        def snapshot():
+            result = original()
+            if not futures:
+                future = pool.submit(other.upsert_node, human, actor='human', auto_propagate=False)
+                futures.append(future)
+                with contextlib.suppress(TimeoutError):
+                    future.result(timeout=0.1)
+            return result
+        monkeypatch.setattr(graph, '_load_graph_snapshot', snapshot)
+        if operation == 'conventions':
+            graph.flag_conventions_change('new-conventions')
+        else:
+            graph.flag_logic_hash_change('old-logic', 'new-logic')
+        futures[0].result(timeout=5)
+    assert other.get_node('A').statement == 'Human correction'
+    assert other.get_node('A').user_locked
+
+
+def test_stage_a_receipt_revalidation_serializes_human_writer(graph, monkeypatch):
+    from lemmata_core import (
+        ArtifactRef,
+        ConventionLock,
+        EpistemicStatus,
+        VerificationContract,
+        save_conventions,
+    )
+    from lemmata_kg.curator import run_stage_a
+    from lemmata_verify import PhysicsVerificationGate
+    root = graph.project_root
+    save_conventions(ConventionLock(hbar='1', frequency_unit='GHz'), root / 'conventions.yaml')
+    source = root / 'solver.py'
+    source.write_text('x = 0.5\n')
+    receipt = PhysicsVerificationGate(root).verify_contract(
+        VerificationContract(contract_id='c', title='C'), metrics={'x': 0.5}, source_files=[source])
+    assert receipt.has_non_vacuous_pass()
+    graph.upsert_node(graph.get_node('A').model_copy(update={
+        'status': EpistemicStatus.VERIFIED,
+        'artifacts': [ArtifactRef(file=f'.research/receipts/{receipt.receipt_id}.json', role='verification_receipt')],
+    }), actor='human')
+    human = graph.get_node('A').model_copy(update={'statement': 'Human correction', 'user_locked': True})
+    source.write_text('x = 0.6\n')
+    other = KnowledgeGraphEngine(root)
+    original = graph.list_nodes
+    futures = []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        def nodes(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if not futures:
+                future = pool.submit(other.upsert_node, human, actor='human', auto_propagate=False)
+                futures.append(future)
+                with contextlib.suppress(TimeoutError):
+                    future.result(timeout=0.1)
+            return result
+        monkeypatch.setattr(graph, 'list_nodes', nodes)
+        run_stage_a(root, engine=graph)
+        futures[0].result(timeout=5)
+    assert other.get_node('A').statement == 'Human correction'
+    assert other.get_node('A').user_locked
