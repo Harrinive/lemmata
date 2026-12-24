@@ -12,6 +12,7 @@ import {
   formatSourceTooltip,
   formatStatusLabel,
   humanizePhysicsKey,
+  isSoftReferenceEdgeKind,
   normalizeClaimKind,
   normalizeClaimPriority,
   openSourceArtifact,
@@ -82,14 +83,13 @@ function buildRegimeEntries(node: GraphNode): RegimeEntry[] {
 }
 
 function upstreamRoleLabel(kind: string, isBackwardDep: boolean): string {
+  if (isSoftReferenceEdgeKind(kind)) return 'soft reference';
   if (isBackwardDep) return formatEdgeKind(kind);
   switch (kind) {
     case 'supports':
       return 'supported by';
     case 'refutes':
       return 'refuted by';
-    case 'visualizes':
-      return 'visualized by';
     default:
       return formatEdgeKind(kind);
   }
@@ -114,10 +114,21 @@ export function ClaimInspector({
 }: ClaimInspectorProps) {
   const nodeById = useMemo(() => new Map(allNodes.map((n) => [n.id, n])), [allNodes]);
 
-  const { upstream, downstream } = useMemo(() => {
+  const { upstream, downstream, softRefs } = useMemo(() => {
     const up: Array<{ edge: GraphEdge; neighbor: GraphNode; roleLabel: string }> = [];
     const down: Array<{ edge: GraphEdge; neighbor: GraphNode; roleLabel: string }> = [];
+    const soft: Array<{ edge: GraphEdge; neighbor: GraphNode; roleLabel: string }> = [];
     for (const e of edges) {
+      if (isSoftReferenceEdgeKind(e.kind)) {
+        const otherId = e.source === node.id ? e.target : e.target === node.id ? e.source : null;
+        if (otherId) {
+          const neighbor = nodeById.get(otherId);
+          if (neighbor) {
+            soft.push({ edge: e, neighbor, roleLabel: 'soft reference' });
+          }
+        }
+        continue;
+      }
       const { flowSource, flowTarget, reversed } = orientEdgeForFlow(e);
       if (flowTarget === node.id) {
         const src = nodeById.get(flowSource);
@@ -131,7 +142,7 @@ export function ClaimInspector({
         }
       }
     }
-    return { upstream: up, downstream: down };
+    return { upstream: up, downstream: down, softRefs: soft };
   }, [edges, node.id, nodeById]);
 
   const figures = useMemo(() => {
@@ -529,7 +540,7 @@ export function ClaimInspector({
           </section>
         )}
 
-        {(upstream.length > 0 || downstream.length > 0) && (
+        {(upstream.length > 0 || downstream.length > 0 || softRefs.length > 0) && (
           <section className="wb-section" aria-label="Causal links">
             <h3 className="wb-section-title">Causal Neighborhood</h3>
             {upstream.length > 0 && (
@@ -567,6 +578,34 @@ export function ClaimInspector({
                 </div>
                 <div className="wb-neighbor-list">
                   {downstream.map(({ edge, neighbor, roleLabel }) => (
+                    <button
+                      key={edge.id}
+                      type="button"
+                      className="wb-neighbor-btn"
+                      aria-label={`${stripLatexToAccessibleText(neighbor.title)} (${roleLabel})`}
+                      onClick={() => onSelectNode(neighbor.id)}
+                    >
+                      <span
+                        className={`wb-dot wb-dot-${neighbor.status}`}
+                        aria-hidden="true"
+                      />
+                      <span className="wb-neighbor-title">
+                        <MathText text={neighbor.title} inlineOnly />
+                      </span>
+                      <span className="wb-edge-tag">{roleLabel}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {softRefs.length > 0 && (
+              <div className="wb-neighbor-group">
+                <div className="wb-neighbor-subhead">
+                  Soft References ({softRefs.length})
+                </div>
+                <div className="wb-neighbor-list">
+                  {softRefs.map(({ edge, neighbor, roleLabel }) => (
                     <button
                       key={edge.id}
                       type="button"

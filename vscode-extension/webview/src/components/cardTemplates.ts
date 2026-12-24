@@ -2,7 +2,6 @@ import {
   formatSourceLocation,
   resolveArtifactOpenTarget,
   selectSourceArtifacts,
-  truncateMathAwareTitle,
 } from '../physicsFormat';
 import type { ArtifactChip, CardTemplate, GraphNode } from '../types';
 import { stripLatexToAccessibleText } from './MathText';
@@ -45,7 +44,7 @@ export const CARD_TEMPLATE_SPECS: Record<CardTemplate, CardTemplateSpec> = {
     maxArtifacts: 2,
     figureMat: null,
     minHeight: 118,
-    maxHeight: 400,
+    maxHeight: 460,
   },
   regime_summary: {
     template: 'regime_summary',
@@ -56,7 +55,7 @@ export const CARD_TEMPLATE_SPECS: Record<CardTemplate, CardTemplateSpec> = {
     maxArtifacts: 2,
     figureMat: null,
     minHeight: 136,
-    maxHeight: 440,
+    maxHeight: 500,
   },
   figure_split: {
     template: 'figure_split',
@@ -67,7 +66,7 @@ export const CARD_TEMPLATE_SPECS: Record<CardTemplate, CardTemplateSpec> = {
     maxArtifacts: 2,
     figureMat: { width: 194, height: 148 },
     minHeight: 178,
-    maxHeight: 420,
+    maxHeight: 480,
   },
   figure_wide: {
     template: 'figure_wide',
@@ -78,7 +77,7 @@ export const CARD_TEMPLATE_SPECS: Record<CardTemplate, CardTemplateSpec> = {
     maxArtifacts: 2,
     figureMat: { width: 400, height: 176 },
     minHeight: 276,
-    maxHeight: 480,
+    maxHeight: 540,
   },
   figure_focus: {
     template: 'figure_focus',
@@ -89,7 +88,7 @@ export const CARD_TEMPLATE_SPECS: Record<CardTemplate, CardTemplateSpec> = {
     maxArtifacts: 2,
     figureMat: { width: 396, height: 244 },
     minHeight: 328,
-    maxHeight: 500,
+    maxHeight: 560,
   },
 };
 
@@ -187,13 +186,13 @@ const MICRO_HEAD_PX = 22;
 const MICRO_TITLE_LINE_PX = 21;
 const MICRO_BODY_LINE_PX = 16.5;
 
-function estimateTitleHeight(title: string, maxChars: number, colWidthPx: number): number {
-  const truncated = truncateMathAwareTitle(title, maxChars);
-  const visualLen = stripLatexToAccessibleText(truncated).length;
+function estimateTitleHeight(title: string, colWidthPx: number): number {
+  const clean = title.trim();
+  const visualLen = stripLatexToAccessibleText(clean).length;
   const charsPerLine = Math.max(12, Math.floor(colWidthPx / 9.2));
   const lines = Math.max(1, Math.ceil(visualLen / charsPerLine));
-  const hasMath = MATH_PRESENT_RE.test(truncated);
-  const hasTallMath = TALL_MATH_RE.test(truncated);
+  const hasMath = MATH_PRESENT_RE.test(clean);
+  const hasTallMath = TALL_MATH_RE.test(clean);
   return lines * MICRO_TITLE_LINE_PX + (hasMath ? 6 : 0) + (hasTallMath ? 12 : 0);
 }
 
@@ -258,20 +257,20 @@ function estimateArtifactRowHeight(sources: readonly ArtifactChip[], colWidthPx:
 }
 
 export function estimateMapCardSize(node: GraphNode): CardLayoutSize {
-  const truncated = truncateMathAwareTitle(node.title, MAP_TITLE_MAX_CHARS);
-  const visualLen = stripLatexToAccessibleText(truncated).length;
+  const clean = node.title.trim();
+  const visualLen = stripLatexToAccessibleText(clean).length;
 
   const innerW = MAP_CLAIM_WIDTH - 22;
   const charsPerLine = Math.max(16, Math.floor(innerW / 8.0));
   const lines = Math.max(1, Math.ceil(visualLen / charsPerLine));
-  const hasMath = MATH_PRESENT_RE.test(truncated);
-  const hasTallMath = TALL_MATH_RE.test(truncated);
+  const hasMath = MATH_PRESENT_RE.test(clean);
+  const hasTallMath = TALL_MATH_RE.test(clean);
   const metaRowH = 24;
 
   const rawHeight = Math.ceil(
     18 + metaRowH + lines * 19.2 + (hasMath ? 6 : 0) + (hasTallMath ? 12 : 0),
   );
-  const cardHeight = Math.min(148, Math.max(72, rawHeight));
+  const cardHeight = Math.min(210, Math.max(72, rawHeight));
   return {
     template: resolveCardTemplate(node),
     width: MAP_CLAIM_WIDTH,
@@ -292,7 +291,7 @@ export function estimateCardLayoutSize(node: GraphNode): CardLayoutSize {
   switch (template) {
     case 'statement_only': {
       const innerW = spec.width - 24;
-      const titleH = estimateTitleHeight(node.title, spec.titleMaxChars, innerW);
+      const titleH = estimateTitleHeight(node.title, innerW);
       const bodyH = estimateBodyHeight(bodyText, innerW);
       const artH = estimateArtifactRowHeight(sources, innerW);
       microH =
@@ -306,7 +305,7 @@ export function estimateCardLayoutSize(node: GraphNode): CardLayoutSize {
     }
     case 'regime_summary': {
       const innerW = spec.width - 24;
-      const titleH = estimateTitleHeight(node.title, spec.titleMaxChars, innerW);
+      const titleH = estimateTitleHeight(node.title, innerW);
       const bodyH = estimateBodyHeight(bodyText, innerW);
       const chipsH = estimateWrappedChipsHeight(chips, innerW);
       const artH = estimateArtifactRowHeight(sources, innerW);
@@ -326,7 +325,7 @@ export function estimateCardLayoutSize(node: GraphNode): CardLayoutSize {
     case 'figure_split': {
       const rightColW = (spec.figureMat?.width ?? 194) + 10;
       const leftW = spec.width - 24 - rightColW - 10;
-      const titleH = estimateTitleHeight(node.title, spec.titleMaxChars, leftW);
+      const titleH = estimateTitleHeight(node.title, leftW);
       const bodyH = estimateBodyHeight(bodyText, leftW);
       const chipsH = estimateWrappedChipsHeight(chips, leftW);
       const artH = estimateArtifactRowHeight(sources, leftW);
@@ -345,7 +344,7 @@ export function estimateCardLayoutSize(node: GraphNode): CardLayoutSize {
     case 'figure_wide':
     case 'figure_focus': {
       const innerW = spec.width - 22;
-      const titleH = estimateTitleHeight(node.title, spec.titleMaxChars, innerW);
+      const titleH = estimateTitleHeight(node.title, innerW);
       const figH = spec.figureMat?.height ?? 176;
       const bodyH = estimateBodyHeight(bodyText, innerW);
       const chipsH = estimateWrappedChipsHeight(chips, innerW);

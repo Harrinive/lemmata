@@ -1385,7 +1385,17 @@ export function formatJobState(rawState: string): { label: string; tone: 'waitin
   return { label: 'done', tone: 'done' };
 }
 
+export const SOFT_REFERENCE_EDGE_KINDS: ReadonlySet<string> = new Set([
+  'cites',
+  'visualizes',
+]);
+
+export function isSoftReferenceEdgeKind(kind: string): boolean {
+  return SOFT_REFERENCE_EDGE_KINDS.has((kind ?? '').trim().toLowerCase());
+}
+
 export function formatEdgeKind(kind: string): string {
+  if (isSoftReferenceEdgeKind(kind)) return 'soft reference';
   return (kind ?? '').replace(/_/g, ' ').trim() || 'relates to';
 }
 
@@ -1394,6 +1404,7 @@ export function formatEdgeKind(kind: string): string {
  * so reading `A --[label]--> B` left to right is always grammatically true.
  */
 export function formatFlowEdgeKind(kind: string, reversed: boolean): string {
+  if (isSoftReferenceEdgeKind(kind)) return 'soft reference';
   if (!reversed) return formatEdgeKind(kind);
   switch (kind) {
     case 'depends_on':
@@ -1404,8 +1415,6 @@ export function formatFlowEdgeKind(kind: string, reversed: boolean): string {
       return 'yields';
     case 'valid_in':
       return 'regime for';
-    case 'cites':
-      return 'cited by';
     case 'supersedes':
       return 'superseded by';
     default:

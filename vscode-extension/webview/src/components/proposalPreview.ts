@@ -73,7 +73,7 @@ function summarizeFields(fields: Record<string, unknown> | undefined): string {
       continue;
     }
     const formatted = sanitizeDisplayText(humanizeRegimeValue(value));
-    const clipped = formatted.length > 56 ? `${formatted.slice(0, 55)}…` : formatted;
+    const clipped = formatted.length > 180 ? `${formatted.slice(0, 179)}…` : formatted;
     parts.push(`${label}: ${clipped}`);
   }
   return parts.slice(0, 3).join(' · ');

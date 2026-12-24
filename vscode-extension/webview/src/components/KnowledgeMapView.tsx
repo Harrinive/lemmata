@@ -47,13 +47,13 @@ import {
   formatSourceRoleLabel,
   formatStatusLabel,
   isCodeArtifact,
+  isSoftReferenceEdgeKind,
   normalizeClaimKind,
   normalizeClaimPriority,
   openSourceArtifact,
   resolveArtifactOpenTarget,
   selectPrimarySourceArtifact,
   selectSourceArtifacts,
-  truncateMathAwareTitle,
 } from '../physicsFormat';
 import type {
   ArtifactChip,
@@ -73,7 +73,6 @@ import type {
 } from '../types';
 import {
   CARD_TEMPLATE_SPECS,
-  MAP_TITLE_MAX_CHARS,
   extractCardSourceArtifacts,
   hasClaimFigure,
   resolveCardTemplate,
@@ -288,6 +287,7 @@ interface FocusConeState {
   hoveredClusterId: string | null;
   hoveredEdgeId: string | null;
   hoveredEdgeEndpoints: readonly [string, string] | null;
+  hoveredClaimEdgeId: string | null;
   nodeIds: ReadonlySet<string> | null;
   edgeIds: ReadonlySet<string> | null;
   previewOverlay: ProposalPreviewOverlay | null;
@@ -303,6 +303,7 @@ const FocusConeContext = createContext<FocusConeState>({
   hoveredClusterId: null,
   hoveredEdgeId: null,
   hoveredEdgeEndpoints: null,
+  hoveredClaimEdgeId: null,
   nodeIds: null,
   edgeIds: null,
   previewOverlay: null,
@@ -421,6 +422,8 @@ interface CausalEdgeData extends Record<string, unknown> {
   labelText: string;
   tooltipText?: string;
   bundleCount?: number;
+  bundlePairs?: ReadonlyArray<ClusterEdgePair>;
+  isPreviewRemove?: boolean;
   role: EdgeRole;
   clusterId?: string | null;
   sourceClusterId?: string | null;
@@ -428,6 +431,10 @@ interface CausalEdgeData extends Record<string, unknown> {
   route?: RoutedEdgePath;
   onHoverEdge?: (edgeId: string | null, endpoints: readonly [string, string] | null) => void;
   onHoverClaimEdge?: (entering: boolean) => void;
+  onBundlePillMouseEnter?: (ev: ReactMouseEvent, data: CausalEdgeData) => void;
+  onBundlePillMouseMove?: (ev: ReactMouseEvent, data: CausalEdgeData) => void;
+  onBundlePillMouseLeave?: (data: CausalEdgeData) => void;
+  onBundlePillClick?: (ev: ReactMouseEvent, data: CausalEdgeData) => void;
   onContextMenuEdge?: (
     ev: ReactMouseEvent,
     edge: GraphEdge,
@@ -435,6 +442,23 @@ interface CausalEdgeData extends Record<string, unknown> {
     targetTitle: string,
     relationLabel: string,
   ) => void;
+}
+
+interface EdgeTooltipState {
+  edgeId: string;
+  pinned: boolean;
+  x: number;
+  y: number;
+  role: EdgeRole;
+  edge?: GraphEdge;
+  kind: string;
+  relationLabel: string;
+  sourceTitle: string;
+  targetTitle: string;
+  note?: string;
+  bundlePairs?: ReadonlyArray<ClusterEdgePair>;
+  bundleCount?: number;
+  isPreviewRemove?: boolean;
 }
 
 const LEGEND_STORAGE_KEY = 'lemmata-map-show-legend';
@@ -465,10 +489,67 @@ function accessBoolStorage(key: string, action: 'get' | 'set', value?: boolean):
   }
 }
 
+type SemanticEdgeCategory = 'dependency' | 'supports' | 'refutes' | 'supersedes';
+
+function getEdgeSemanticCategory(kind: string): SemanticEdgeCategory {
+  if (kind === 'refutes') return 'refutes';
+  if (kind === 'supports') return 'supports';
+  if (kind === 'supersedes') return 'supersedes';
+  return 'dependency';
+}
+
 function activeEdgeColor(kind: string): string {
-  if (kind === 'refutes') return 'var(--ep-refuted)';
-  if (kind === 'supports' || kind === 'derived_from') return 'var(--ep-verified)';
-  return 'var(--edge-active)';
+  switch (getEdgeSemanticCategory(kind)) {
+    case 'refutes':
+      return 'var(--ep-refuted)';
+    case 'supports':
+      return 'var(--edge-supports)';
+    case 'supersedes':
+      return 'var(--edge-supersedes)';
+    default:
+      return 'var(--edge-active)';
+  }
+}
+
+function edgeStrokeDasharray(kind: string): string | undefined {
+  switch (getEdgeSemanticCategory(kind)) {
+    case 'supports':
+      return '2 3.5';
+    case 'refutes':
+    case 'supersedes':
+      return '5 4';
+    default:
+      return undefined;
+  }
+}
+
+function edgeArrowMarkerForColor(color: string): string | undefined {
+  switch (color) {
+    case 'var(--brand)':
+      return 'url(#wb-arrow-brand)';
+    case 'var(--edge-incoming)':
+      return 'url(#wb-arrow-incoming)';
+    case 'var(--ep-verified)':
+      return 'url(#wb-arrow-verified)';
+    case 'var(--edge-supports)':
+      return 'url(#wb-arrow-supports)';
+    case 'var(--ep-refuted)':
+      return 'url(#wb-arrow-refuted)';
+    case 'var(--edge-supersedes)':
+      return 'url(#wb-arrow-supersedes)';
+    case 'var(--edge-active)':
+      return 'url(#wb-arrow-active)';
+    case 'var(--edge-macro)':
+      return 'url(#wb-arrow-macro)';
+    default:
+      return undefined;
+  }
+}
+
+function formatEdgeRelationHeading(label: string): string {
+  const clean = (label || '').trim();
+  if (!clean) return 'Relates to';
+  return clean.charAt(0).toUpperCase() + clean.slice(1);
 }
 
 function formatSemanticKindCount(kind: string, count: number): string {
@@ -484,11 +565,10 @@ function formatSemanticKindCount(kind: string, count: number): string {
     case 'refutes':
       return `${count} refutes`;
     case 'visualizes':
-      return count === 1 ? '1 plot' : `${count} plots`;
+    case 'cites':
+      return count === 1 ? '1 soft ref' : `${count} soft refs`;
     case 'valid_in':
       return count === 1 ? '1 regime' : `${count} regimes`;
-    case 'cites':
-      return `${count} cited`;
     case 'supersedes':
       return `${count} superseded`;
     default:
@@ -522,8 +602,8 @@ function formatBundleKindsSummary(
 function formatBundleTooltip(pairs: readonly ClusterEdgePair[], totalCount: number): string {
   if (pairs.length === 0) return '';
   const lines = pairs.map((p) => {
-    const src = truncateMathAwareTitle(stripLatexToAccessibleText(p.sourceTitle), 44);
-    const tgt = truncateMathAwareTitle(stripLatexToAccessibleText(p.targetTitle), 44);
+    const src = stripLatexToAccessibleText(p.sourceTitle);
+    const tgt = stripLatexToAccessibleText(p.targetTitle);
     const verb = formatFlowEdgeKind(p.kind, BACKWARD_DEPENDENCY_KINDS.has(p.kind));
     return `${src} → ${tgt} (${verb})`;
   });
@@ -981,14 +1061,8 @@ const ClaimCardNode = memo(function ClaimCardNode({
   const statusText = formatStatusLabel(claim.status);
   const spec = CARD_TEMPLATE_SPECS[template];
 
-  const mesoTitle = useMemo(
-    () => truncateMathAwareTitle(claim.title, MAP_TITLE_MAX_CHARS),
-    [claim.title],
-  );
-  const microTitle = useMemo(
-    () => (mode === 'micro' ? truncateMathAwareTitle(claim.title, spec.titleMaxChars) : ''),
-    [mode, claim.title, spec.titleMaxChars],
-  );
+  const mesoTitle = claim.title.trim();
+  const microTitle = mode === 'micro' ? claim.title.trim() : '';
   const microBody = useMemo(
     () => (mode === 'micro' ? selectCardBodyText(claim) : ''),
     [mode, claim],
@@ -1370,8 +1444,10 @@ const CausalEdge = memo(function CausalEdge({
   }
 
   const kind = data?.kind ?? 'depends_on';
+  const semanticCategory = getEdgeSemanticCategory(kind);
   const bundleCount = data?.bundleCount ?? 1;
   const bundleHighlighted = isMesoBundle && !hasClaimFocus && !hasPreview && bundleIncident;
+  const isClaimEdgeHovered = !isMesoBundle && focus.hoveredClaimEdgeId === rawEdgeId;
 
   const strokeColor = isPreviewAdd
     ? 'var(--ep-verified)'
@@ -1383,9 +1459,7 @@ const CausalEdge = memo(function CausalEdge({
             ? 'var(--edge-incoming)'
             : 'var(--brand)'
           : 'var(--edge-macro)'
-        : focusActive
-          ? activeEdgeColor(kind)
-          : 'var(--edge-quiet)';
+        : activeEdgeColor(kind);
 
   const resolvedMarkerEnd = isPreviewAdd
     ? 'url(#wb-arrow-verified)'
@@ -1393,19 +1467,8 @@ const CausalEdge = memo(function CausalEdge({
       ? 'url(#wb-arrow-refuted)'
       : isMesoBundle && hasClaimFocus
         ? undefined
-        : strokeColor === 'var(--brand)'
-          ? 'url(#wb-arrow-brand)'
-          : strokeColor === 'var(--edge-incoming)'
-            ? 'url(#wb-arrow-incoming)'
-            : strokeColor === 'var(--ep-verified)'
-              ? 'url(#wb-arrow-verified)'
-              : strokeColor === 'var(--ep-refuted)'
-                ? 'url(#wb-arrow-refuted)'
-                : strokeColor === 'var(--edge-active)'
-                  ? 'url(#wb-arrow-active)'
-                  : isMesoBundle
-                    ? 'url(#wb-arrow-macro)'
-                    : markerEnd;
+        : edgeArrowMarkerForColor(strokeColor) ??
+          (isMesoBundle ? 'url(#wb-arrow-macro)' : markerEnd);
 
   const strokeWidth = isPreviewAdd
     ? 2.5
@@ -1427,11 +1490,11 @@ const CausalEdge = memo(function CausalEdge({
       ? '6 4'
       : isMesoBundle
         ? undefined
-        : kind === 'refutes'
-          ? '5 4'
-          : kind === 'visualizes' || kind === 'cites'
-            ? '3 3'
-            : undefined;
+        : edgeStrokeDasharray(kind);
+  const strokeLinecap =
+    !isMesoBundle && !isPreviewAdd && !isPreviewRemove && semanticCategory === 'supports'
+      ? 'round'
+      : undefined;
 
   const rawLabelText = data?.labelText ?? '';
   const resolvedLabelText = isPreviewAdd
@@ -1448,7 +1511,6 @@ const CausalEdge = memo(function CausalEdge({
     Boolean(resolvedLabelText) &&
     (isPreviewAdd ||
       isPreviewRemove ||
-      focusActive ||
       (isMesoBundle && !hasClaimFocus && !hasPreview && bundleIncident));
   const labelClass = isPreviewAdd
     ? 'is-preview-add'
@@ -1463,14 +1525,16 @@ const CausalEdge = memo(function CausalEdge({
   const edgeClasses = [
     'wb-edge-path',
     `wb-edge-${role}`,
+    !isMesoBundle && !isPreviewAdd ? `wb-edge-cat-${semanticCategory}` : '',
     isPreviewAdd ? 'is-preview-add' : '',
     isPreviewRemove ? 'is-preview-remove' : '',
     previewDimmed ? 'is-preview-dimmed' : '',
     bundleHighlighted ? 'is-bundle-active' : '',
     bundleDimmedByCluster ? 'is-bundle-dimmed' : '',
     focusActive ? 'is-focus-active' : '',
-    focusDimmed ? 'is-focus-dimmed' : '',
-    sectionDimmed ? 'is-section-dimmed' : '',
+    isClaimEdgeHovered ? 'is-edge-hovered' : '',
+    focusDimmed && !isClaimEdgeHovered ? 'is-focus-dimmed' : '',
+    sectionDimmed && !isClaimEdgeHovered ? 'is-section-dimmed' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -1505,10 +1569,11 @@ const CausalEdge = memo(function CausalEdge({
         path={edgePath}
         className={edgeClasses}
         markerEnd={resolvedMarkerEnd}
-        interactionWidth={isContextClaimEdge ? 26 : isMesoBundle ? 14 : 0}
+        interactionWidth={isContextClaimEdge ? 26 : isMesoBundle || isPreviewAdd ? 20 : 0}
         style={{
           stroke: strokeColor,
           strokeDasharray,
+          ...(strokeLinecap ? { strokeLinecap } : {}),
           ...(strokeWidth !== undefined ? { strokeWidth } : {}),
         }}
       />
@@ -1517,10 +1582,17 @@ const CausalEdge = memo(function CausalEdge({
           <div
             className={`wb-edge-label ${labelClass} ${isContextClaimEdge ? 'is-context-target' : ''}`.trim()}
             data-focus-active={focusActive ? 'true' : undefined}
-            title={isMesoBundle || isPreviewAdd ? data?.tooltipText || undefined : undefined}
             style={{
               transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
             }}
+            onClick={
+              isMesoBundle && data?.onBundlePillClick
+                ? (e) => {
+                    e.stopPropagation();
+                    data.onBundlePillClick?.(e, data);
+                  }
+                : undefined
+            }
             onContextMenu={
               isContextClaimEdge
                 ? handleEdgeContextMenu
@@ -1532,15 +1604,26 @@ const CausalEdge = memo(function CausalEdge({
                   : undefined
             }
             onMouseEnter={
-              isMesoBundle && data?.onHoverEdge && hoverEndpoints
-                ? () => data.onHoverEdge?.(rawEdgeId, hoverEndpoints)
+              isMesoBundle
+                ? (e) => {
+                    if (hoverEndpoints) data?.onHoverEdge?.(rawEdgeId, hoverEndpoints);
+                    if (data) data.onBundlePillMouseEnter?.(e, data);
+                  }
                 : isContextClaimEdge && data?.onHoverClaimEdge
                   ? () => data.onHoverClaimEdge?.(true)
                   : undefined
             }
+            onMouseMove={
+              isMesoBundle && data?.onBundlePillMouseMove
+                ? (e) => data.onBundlePillMouseMove?.(e, data)
+                : undefined
+            }
             onMouseLeave={
-              isMesoBundle && data?.onHoverEdge
-                ? () => data.onHoverEdge?.(null, null)
+              isMesoBundle
+                ? () => {
+                    data?.onHoverEdge?.(null, null);
+                    if (data) data.onBundlePillMouseLeave?.(data);
+                  }
                 : isContextClaimEdge && data?.onHoverClaimEdge
                   ? () => data.onHoverClaimEdge?.(false)
                   : undefined
@@ -1551,6 +1634,173 @@ const CausalEdge = memo(function CausalEdge({
         </EdgeLabelRenderer>
       )}
     </>
+  );
+});
+
+const EDGE_TOOLTIP_PAD_PX = 10;
+const EDGE_TOOLTIP_OFFSET_PX = 14;
+
+const EdgeTooltip = memo(function EdgeTooltip({
+  tooltip,
+  bounds,
+  onClose,
+}: {
+  tooltip: EdgeTooltipState;
+  bounds: { width: number; height: number };
+  onClose: () => void;
+}) {
+  const tipRef = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number }>({
+    left: tooltip.x + EDGE_TOOLTIP_OFFSET_PX,
+    top: tooltip.y + EDGE_TOOLTIP_OFFSET_PX,
+  });
+
+  useLayoutEffect(() => {
+    const el = tipRef.current;
+    const width = el?.offsetWidth || 272;
+    const height = el?.offsetHeight || 72;
+    const maxW = Math.max(EDGE_TOOLTIP_PAD_PX * 2, bounds.width);
+    const maxH = Math.max(EDGE_TOOLTIP_PAD_PX * 2, bounds.height);
+
+    let left = tooltip.x + EDGE_TOOLTIP_OFFSET_PX;
+    if (left + width > maxW - EDGE_TOOLTIP_PAD_PX) {
+      left = tooltip.x - width - EDGE_TOOLTIP_OFFSET_PX;
+    }
+    left = clamp(left, EDGE_TOOLTIP_PAD_PX, Math.max(EDGE_TOOLTIP_PAD_PX, maxW - width - EDGE_TOOLTIP_PAD_PX));
+
+    let top = tooltip.y + EDGE_TOOLTIP_OFFSET_PX;
+    if (top + height > maxH - EDGE_TOOLTIP_PAD_PX) {
+      top = tooltip.y - height - EDGE_TOOLTIP_OFFSET_PX;
+    }
+    top = clamp(top, EDGE_TOOLTIP_PAD_PX, Math.max(EDGE_TOOLTIP_PAD_PX, maxH - height - EDGE_TOOLTIP_PAD_PX));
+
+    setPos({ left: Math.round(left), top: Math.round(top) });
+  }, [tooltip.x, tooltip.y, tooltip.edgeId, tooltip.pinned, bounds.width, bounds.height]);
+
+  const isBundle = tooltip.role === 'meso-bundle';
+  const isPreviewAdd = tooltip.role === 'preview-add';
+  const isPreviewRemove = Boolean(tooltip.isPreviewRemove);
+  const swatchColor = isPreviewAdd
+    ? 'var(--ep-verified)'
+    : isPreviewRemove
+      ? 'var(--ep-refuted)'
+      : isBundle
+        ? 'var(--brand)'
+        : activeEdgeColor(tooltip.kind);
+  const semanticCat = getEdgeSemanticCategory(tooltip.kind);
+  const swatchDash =
+    isPreviewAdd || isPreviewRemove
+      ? '4 2.5'
+      : isBundle
+        ? undefined
+        : semanticCat === 'supports'
+          ? '2 2.5'
+          : semanticCat === 'refutes' || semanticCat === 'supersedes'
+            ? '3.5 2.5'
+            : undefined;
+  const swatchLineCap = !isBundle && !isPreviewAdd && !isPreviewRemove && semanticCat === 'supports'
+    ? 'round'
+    : undefined;
+
+  const heading = isBundle
+    ? tooltip.relationLabel
+    : isPreviewAdd
+      ? tooltip.relationLabel.startsWith('+ ')
+        ? tooltip.relationLabel
+        : `+ ${formatEdgeRelationHeading(tooltip.relationLabel)}`
+      : isPreviewRemove
+        ? `− ${formatEdgeRelationHeading(tooltip.relationLabel)}`
+        : formatEdgeRelationHeading(tooltip.relationLabel);
+
+  const pairs = tooltip.bundlePairs ?? [];
+  const totalCount = tooltip.bundleCount ?? pairs.length;
+  const visiblePairs = pairs.slice(0, 5);
+  const hiddenCount = Math.max(0, totalCount - visiblePairs.length);
+
+  return (
+    <div
+      ref={tipRef}
+      className={`wb-edge-tooltip ${tooltip.pinned ? 'is-pinned' : ''}`}
+      role={tooltip.pinned ? 'region' : 'tooltip'}
+      aria-label={tooltip.pinned ? 'Link details' : undefined}
+      data-testid="edge-tooltip"
+      data-pinned={tooltip.pinned ? 'true' : undefined}
+      style={{ left: `${pos.left}px`, top: `${pos.top}px` }}
+      onClick={(e) => e.stopPropagation()}
+      onMouseDown={(e) => e.stopPropagation()}
+    >
+      <div className="wb-edge-tooltip-head">
+        <span className="wb-edge-tooltip-kind">
+          <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true">
+            <line
+              x1="0"
+              y1="4"
+              x2="13"
+              y2="4"
+              stroke={swatchColor}
+              strokeWidth={semanticCat === 'supports' && !isBundle && !isPreviewAdd && !isPreviewRemove ? '1.5' : '1.8'}
+              strokeDasharray={swatchDash}
+              strokeLinecap={swatchLineCap}
+            />
+            <polygon points="12,1.5 18,4 12,6.5" fill={swatchColor} />
+          </svg>
+          <span>{heading}</span>
+        </span>
+        {tooltip.pinned && (
+          <button
+            type="button"
+            className="wb-edge-tooltip-close"
+            aria-label="Close link details"
+            title="Close"
+            onClick={onClose}
+          >
+            ✕
+          </button>
+        )}
+      </div>
+
+      {isBundle ? (
+        visiblePairs.length > 0 && (
+          <ul className="wb-edge-tooltip-pairs">
+            {visiblePairs.map((p, idx) => {
+              const verb = formatFlowEdgeKind(p.kind, BACKWARD_DEPENDENCY_KINDS.has(p.kind));
+              return (
+                <li key={`${p.sourceTitle}-${p.targetTitle}-${idx}`} className="wb-edge-tooltip-pair">
+                  <span className="wb-edge-tooltip-flow">
+                    <MathText text={p.sourceTitle} inlineOnly htmlOnly />
+                    <span className="wb-edge-tooltip-arrow" aria-hidden="true">
+                      →
+                    </span>
+                    <MathText text={p.targetTitle} inlineOnly htmlOnly />
+                  </span>
+                  <span className="wb-edge-tooltip-verb">{verb}</span>
+                </li>
+              );
+            })}
+            {hiddenCount > 0 && (
+              <li className="wb-edge-tooltip-more">+{hiddenCount} more</li>
+            )}
+          </ul>
+        )
+      ) : (
+        <>
+          {(tooltip.sourceTitle || tooltip.targetTitle) && (
+            <div className="wb-edge-tooltip-flow">
+              <MathText text={tooltip.sourceTitle} inlineOnly htmlOnly />
+              <span className="wb-edge-tooltip-arrow" aria-hidden="true">
+                →
+              </span>
+              <MathText text={tooltip.targetTitle} inlineOnly htmlOnly />
+            </div>
+          )}
+          {tooltip.note && (
+            <div className="wb-edge-tooltip-note">
+              <MathText text={tooltip.note} inlineOnly htmlOnly />
+            </div>
+          )}
+        </>
+      )}
+    </div>
   );
 });
 
@@ -1623,6 +1873,7 @@ function KnowledgeMapInner({
     id: string;
     endpoints: readonly [string, string];
   } | null>(null);
+  const [edgeTooltip, setEdgeTooltip] = useState<EdgeTooltipState | null>(null);
   const [viewportClusterId, setViewportClusterId] = useState<string | null>(null);
   const [priorityScope, setPriorityScope] = useState<PriorityScope>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -2157,7 +2408,10 @@ function KnowledgeMapInner({
   const filteredEdges = useMemo(
     () =>
       (graph?.edges ?? []).filter(
-        (e) => filteredNodeIdSet.has(e.source) && filteredNodeIdSet.has(e.target),
+        (e) =>
+          !isSoftReferenceEdgeKind(e.kind) &&
+          filteredNodeIdSet.has(e.source) &&
+          filteredNodeIdSet.has(e.target),
       ),
     [graph, filteredNodeIdSet],
   );
@@ -2442,6 +2696,11 @@ function KnowledgeMapInner({
           closePopover();
           return;
         }
+        if (edgeTooltip !== null) {
+          e.preventDefault();
+          setEdgeTooltip(null);
+          return;
+        }
         if (isEditing) return;
         if (selectedNodeId !== null) {
           cancelPendingFocus();
@@ -2462,6 +2721,7 @@ function KnowledgeMapInner({
     lightboxFigure,
     searchOpen,
     activePopover,
+    edgeTooltip,
     selectedNodeId,
     cancelPendingFocus,
     closePopover,
@@ -2529,10 +2789,27 @@ function KnowledgeMapInner({
     }
   }, [searchOpen]);
 
+  useEffect(() => {
+    if (!edgeTooltip) return;
+    const closeOnScroll = () => setEdgeTooltip(null);
+    window.addEventListener('wheel', closeOnScroll, true);
+    window.addEventListener('resize', closeOnScroll);
+    return () => {
+      window.removeEventListener('wheel', closeOnScroll, true);
+      window.removeEventListener('resize', closeOnScroll);
+    };
+  }, [edgeTooltip !== null]);
+
+  useEffect(() => {
+    setEdgeTooltip(null);
+  }, [activeTier, activeFilterKey]);
+
   const activeFocusId = activeTier === 'macro' ? null : (selectedNodeId ?? hoveredNodeId);
   const contextMenuEdge = contextMenu?.target.kind === 'edge' ? contextMenu.target.edge : null;
+  const pinnedTooltipEdge =
+    edgeTooltip?.pinned && edgeTooltip.role !== 'meso-bundle' ? (edgeTooltip.edge ?? null) : null;
   const focusCone = useMemo(() => {
-    if (!activeFocusId && !contextMenuEdge) return null;
+    if (!activeFocusId && !contextMenuEdge && !pinnedTooltipEdge) return null;
     const nodeIds = new Set<string>();
     const edgeIds = new Set<string>();
     if (activeFocusId) {
@@ -2550,8 +2827,13 @@ function KnowledgeMapInner({
       nodeIds.add(contextMenuEdge.target);
       edgeIds.add(contextMenuEdge.id);
     }
+    if (pinnedTooltipEdge) {
+      nodeIds.add(pinnedTooltipEdge.source);
+      nodeIds.add(pinnedTooltipEdge.target);
+      edgeIds.add(pinnedTooltipEdge.id);
+    }
     return { nodeIds, edgeIds };
-  }, [activeFocusId, contextMenuEdge, filteredEdges]);
+  }, [activeFocusId, contextMenuEdge, pinnedTooltipEdge, filteredEdges]);
 
   const handleToggleCollapse = useCallback(
     (clusterId: string) => {
@@ -2635,6 +2917,7 @@ function KnowledgeMapInner({
     (claimId: string) => {
       cancelPendingFocus();
       closePopover();
+      setEdgeTooltip(null);
       setSelectedNodeId(claimId);
 
       const layouts = tierLayoutsRef.current;
@@ -2692,9 +2975,108 @@ function KnowledgeMapInner({
       const rect = canvasRef.current?.getBoundingClientRect();
       const x = rect ? Math.round(ev.clientX - rect.left) : ev.clientX;
       const y = rect ? Math.round(ev.clientY - rect.top) : ev.clientY;
+      setEdgeTooltip(null);
       setContextMenu({ x, y, target });
     },
     [],
+  );
+
+  const getCanvasPointerCoords = useCallback((ev: ReactMouseEvent): { x: number; y: number } => {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    return {
+      x: rect ? Math.round(ev.clientX - rect.left) : ev.clientX,
+      y: rect ? Math.round(ev.clientY - rect.top) : ev.clientY,
+    };
+  }, []);
+
+  const buildEdgeTooltipPayload = useCallback(
+    (
+      edgeData: CausalEdgeData,
+      coords: { x: number; y: number },
+      pinned: boolean,
+    ): EdgeTooltipState | null => {
+      if (edgeData.role === 'meso-bundle') {
+        const pairs = edgeData.bundlePairs ?? [];
+        if (pairs.length === 0 && !edgeData.labelText) return null;
+        return {
+          edgeId: edgeData.rawEdgeId,
+          pinned,
+          x: coords.x,
+          y: coords.y,
+          role: 'meso-bundle',
+          kind: edgeData.kind,
+          relationLabel: edgeData.labelText,
+          sourceTitle: '',
+          targetTitle: '',
+          bundlePairs: pairs,
+          bundleCount: edgeData.bundleCount,
+        };
+      }
+      if (
+        edgeData.role === 'intra-claim' ||
+        edgeData.role === 'cross-claim' ||
+        edgeData.role === 'preview-add'
+      ) {
+        const note = (edgeData.edge?.note ?? edgeData.tooltipText ?? '').trim();
+        return {
+          edgeId: edgeData.rawEdgeId,
+          pinned,
+          x: coords.x,
+          y: coords.y,
+          role: edgeData.role,
+          edge: edgeData.edge,
+          kind: edgeData.kind,
+          relationLabel: edgeData.labelText,
+          sourceTitle: edgeData.sourceTitle ?? '',
+          targetTitle: edgeData.targetTitle ?? '',
+          note: note || undefined,
+          isPreviewRemove: Boolean(edgeData.isPreviewRemove),
+        };
+      }
+      return null;
+    },
+    [],
+  );
+
+  const handleEdgeTooltipEnter = useCallback(
+    (ev: ReactMouseEvent, edgeData: CausalEdgeData) => {
+      const coords = getCanvasPointerCoords(ev);
+      const next = buildEdgeTooltipPayload(edgeData, coords, false);
+      if (!next) return;
+      setEdgeTooltip((prev) => (prev?.pinned ? prev : next));
+    },
+    [getCanvasPointerCoords, buildEdgeTooltipPayload],
+  );
+
+  const handleEdgeTooltipMove = useCallback(
+    (ev: ReactMouseEvent, edgeData: CausalEdgeData) => {
+      const coords = getCanvasPointerCoords(ev);
+      setEdgeTooltip((prev) => {
+        if (!prev || prev.pinned || prev.edgeId !== edgeData.rawEdgeId) return prev;
+        if (Math.abs(prev.x - coords.x) < 2 && Math.abs(prev.y - coords.y) < 2) return prev;
+        return { ...prev, x: coords.x, y: coords.y };
+      });
+    },
+    [getCanvasPointerCoords],
+  );
+
+  const handleEdgeTooltipLeave = useCallback((edgeData: CausalEdgeData) => {
+    setEdgeTooltip((prev) =>
+      prev && !prev.pinned && prev.edgeId === edgeData.rawEdgeId ? null : prev,
+    );
+  }, []);
+
+  const handleEdgeTooltipClick = useCallback(
+    (ev: ReactMouseEvent, edgeData: CausalEdgeData) => {
+      setContextMenu(null);
+      const coords = getCanvasPointerCoords(ev);
+      const next = buildEdgeTooltipPayload(edgeData, coords, true);
+      if (!next) return;
+      setEdgeTooltip((prev) =>
+        prev && prev.pinned && prev.edgeId === edgeData.rawEdgeId ? null : next,
+      );
+    },
+    [getCanvasPointerCoords, buildEdgeTooltipPayload],
   );
 
   const handleOpenSource = useCallback(
@@ -3649,6 +4031,9 @@ function KnowledgeMapInner({
     [filteredNodes],
   );
 
+  const hoveredClaimEdgeId =
+    edgeTooltip && edgeTooltip.role !== 'meso-bundle' ? edgeTooltip.edgeId : null;
+
   const focusContextValue = useMemo<FocusConeState>(
     () => ({
       activeTier,
@@ -3658,6 +4043,7 @@ function KnowledgeMapInner({
       hoveredClusterId,
       hoveredEdgeId: hoveredEdgeState?.id ?? null,
       hoveredEdgeEndpoints: hoveredEdgeState?.endpoints ?? null,
+      hoveredClaimEdgeId,
       nodeIds: focusCone?.nodeIds ?? null,
       edgeIds: focusCone?.edgeIds ?? null,
       previewOverlay: activeProposalPreview,
@@ -3671,6 +4057,7 @@ function KnowledgeMapInner({
       focusedClusterId,
       hoveredClusterId,
       hoveredEdgeState,
+      hoveredClaimEdgeId,
       focusCone,
       activeProposalPreview,
       activeWorkByClaim,
@@ -3864,11 +4251,16 @@ function KnowledgeMapInner({
         ),
         tooltipText: formatBundleTooltip(ce.pairs, ce.count),
         bundleCount: ce.count,
+        bundlePairs: ce.pairs,
         role: 'meso-bundle',
         sourceClusterId: ce.sourceClusterId,
         targetClusterId: ce.targetClusterId,
         route: activeLayout.edgeRoutes.get(ce.id),
         onHoverEdge: handleHoverEdge,
+        onBundlePillMouseEnter: handleEdgeTooltipEnter,
+        onBundlePillMouseMove: handleEdgeTooltipMove,
+        onBundlePillMouseLeave: handleEdgeTooltipLeave,
+        onBundlePillClick: handleEdgeTooltipClick,
       } satisfies CausalEdgeData,
     }));
 
@@ -3906,11 +4298,7 @@ function KnowledgeMapInner({
           type: MarkerType.ArrowClosed,
           width: 12,
           height: 12,
-          color: isPreviewRemove
-            ? 'var(--ep-refuted)'
-            : isCrossCluster
-              ? activeEdgeColor(e.kind)
-              : 'var(--edge-quiet)',
+          color: isPreviewRemove ? 'var(--ep-refuted)' : activeEdgeColor(e.kind),
         },
         data: {
           rawEdgeId: e.id,
@@ -3919,6 +4307,7 @@ function KnowledgeMapInner({
           targetTitle: nodeById.get(flowTarget)?.title ?? flowTarget,
           kind: e.kind,
           labelText: formatFlowEdgeKind(e.kind, reversed),
+          isPreviewRemove,
           role,
           clusterId: isCrossCluster ? null : (sc ?? null),
           sourceClusterId: sc ?? null,
@@ -3936,6 +4325,7 @@ function KnowledgeMapInner({
         ...activeLayout.containers.map((c) => c.id),
       ]);
       for (const ae of activeProposalPreview.addedEdges) {
+        if (isSoftReferenceEdgeKind(ae.kind)) continue;
         const sc = activeLayout.nodeToCluster.get(ae.flowSource);
         const tc = activeLayout.nodeToCluster.get(ae.flowTarget);
         const sourceId = sc && collapsedClusters.has(sc) ? sc : ae.flowSource;
@@ -3957,6 +4347,8 @@ function KnowledgeMapInner({
           },
           data: {
             rawEdgeId: ae.id,
+            sourceTitle: nodeById.get(ae.flowSource)?.title ?? ae.flowSource,
+            targetTitle: nodeById.get(ae.flowTarget)?.title ?? ae.flowTarget,
             kind: ae.kind,
             labelText: ae.labelText,
             tooltipText: ae.note || undefined,
@@ -3977,6 +4369,10 @@ function KnowledgeMapInner({
     collapsedClusters,
     handleHoverEdge,
     handleHoverClaimEdge,
+    handleEdgeTooltipEnter,
+    handleEdgeTooltipMove,
+    handleEdgeTooltipLeave,
+    handleEdgeTooltipClick,
     handleContextMenuEdge,
     nodeById,
     activeProposalPreview,
@@ -4016,6 +4412,7 @@ function KnowledgeMapInner({
     (nodeId: string) => {
       cancelPendingFocus();
       closePopover();
+      setEdgeTooltip(null);
       ensureNodeVisibleInFilters(nodeId);
       setSelectedNodeId(nodeId);
 
@@ -4566,10 +4963,14 @@ function KnowledgeMapInner({
                     elementsSelectable
                     proOptions={{ hideAttribution: true }}
                     onViewportChange={handleViewportChange}
+                    onMoveStart={() => {
+                      setEdgeTooltip(null);
+                    }}
                     onPaneClick={() => {
                       cancelPendingFocus();
                       closePopover();
                       setContextMenu(null);
+                      setEdgeTooltip(null);
                       setSelectedNodeId(null);
                       setHoveredClusterId(null);
                       setHoveredEdgeState(null);
@@ -4579,6 +4980,13 @@ function KnowledgeMapInner({
                     onPaneContextMenu={(e) => {
                       e.preventDefault();
                       setContextMenu(null);
+                      setEdgeTooltip(null);
+                    }}
+                    onEdgeClick={(e, edge) => {
+                      const edgeData = edge.data as CausalEdgeData | undefined;
+                      if (!edgeData) return;
+                      e.stopPropagation();
+                      handleEdgeTooltipClick(e, edgeData);
                     }}
                     onEdgeContextMenu={(e, edge) => {
                       const edgeData = edge.data as CausalEdgeData | undefined;
@@ -4602,9 +5010,10 @@ function KnowledgeMapInner({
                         e.preventDefault();
                         e.stopPropagation();
                         setContextMenu(null);
+                        setEdgeTooltip(null);
                       }
                     }}
-                    onEdgeMouseEnter={(_e, edge) => {
+                    onEdgeMouseEnter={(e, edge) => {
                       const edgeData = edge.data as CausalEdgeData | undefined;
                       if (!edgeData) return;
                       if (edgeData.role === 'intra-claim' || edgeData.role === 'cross-claim') {
@@ -4619,6 +5028,12 @@ function KnowledgeMapInner({
                           edgeData.targetClusterId,
                         ]);
                       }
+                      handleEdgeTooltipEnter(e, edgeData);
+                    }}
+                    onEdgeMouseMove={(e, edge) => {
+                      const edgeData = edge.data as CausalEdgeData | undefined;
+                      if (!edgeData) return;
+                      handleEdgeTooltipMove(e, edgeData);
                     }}
                     onEdgeMouseLeave={(_e, edge) => {
                       const edgeData = edge.data as CausalEdgeData | undefined;
@@ -4628,6 +5043,7 @@ function KnowledgeMapInner({
                       } else if (edgeData.role === 'meso-bundle') {
                         handleHoverEdge(null, null);
                       }
+                      handleEdgeTooltipLeave(edgeData);
                     }}
                   >
                     <svg className="wb-arrow-defs" aria-hidden="true">
@@ -4638,8 +5054,10 @@ function KnowledgeMapInner({
                             ['wb-arrow-brand', 'var(--brand)'],
                             ['wb-arrow-incoming', 'var(--edge-incoming)'],
                             ['wb-arrow-active', 'var(--edge-active)'],
+                            ['wb-arrow-supports', 'var(--edge-supports)'],
                             ['wb-arrow-verified', 'var(--ep-verified)'],
                             ['wb-arrow-refuted', 'var(--ep-refuted)'],
+                            ['wb-arrow-supersedes', 'var(--edge-supersedes)'],
                           ] as const
                         ).map(([mid, fill]) => (
                           <marker
@@ -5012,7 +5430,7 @@ function KnowledgeMapInner({
                                 <div className="wb-history-nodes">
                                   {titleChips.slice(0, 3).map((labelText, idx) => (
                                     <span key={`${entry.change_id}-n-${idx}`} className="wb-history-node-chip">
-                                      <MathText text={truncateMathAwareTitle(labelText, 40)} inlineOnly htmlOnly />
+                                      <MathText text={labelText} inlineOnly htmlOnly />
                                     </span>
                                   ))}
                                   {titleChips.length > 3 && (
@@ -5100,43 +5518,64 @@ function KnowledgeMapInner({
                 </span>
                 <span className="wb-map-legend-sep" aria-hidden="true" />
                 <span className="wb-map-legend-group">
-                  <span className="wb-map-legend-item">
-                    <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true">
-                      <line x1="0" y1="4" x2="13" y2="4" stroke="var(--edge-active)" strokeWidth="1.8" />
-                      <polygon points="12,1.5 18,4 12,6.5" fill="var(--edge-active)" />
-                    </svg>
-                    {activeTier === 'macro' ? 'Outgoing' : 'Dependency'}
-                  </span>
-                  {activeTier === 'macro' && (
-                    <span className="wb-map-legend-item">
-                      <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true">
-                        <line x1="0" y1="4" x2="13" y2="4" stroke="var(--edge-incoming)" strokeWidth="1.8" />
-                        <polygon points="12,1.5 18,4 12,6.5" fill="var(--edge-incoming)" />
-                      </svg>
-                      Incoming
-                    </span>
+                  {activeTier === 'macro' ? (
+                    <>
+                      <span className="wb-map-legend-item">
+                        <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true">
+                          <line x1="0" y1="4" x2="13" y2="4" stroke="var(--brand)" strokeWidth="1.8" />
+                          <polygon points="12,1.5 18,4 12,6.5" fill="var(--brand)" />
+                        </svg>
+                        Outgoing
+                      </span>
+                      <span className="wb-map-legend-item">
+                        <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true">
+                          <line x1="0" y1="4" x2="13" y2="4" stroke="var(--edge-incoming)" strokeWidth="1.8" />
+                          <polygon points="12,1.5 18,4 12,6.5" fill="var(--edge-incoming)" />
+                        </svg>
+                        Incoming
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="wb-map-legend-item">
+                        <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true">
+                          <line x1="0" y1="4" x2="13" y2="4" stroke="var(--edge-active)" strokeWidth="1.8" />
+                          <polygon points="12,1.5 18,4 12,6.5" fill="var(--edge-active)" />
+                        </svg>
+                        Dependency
+                      </span>
+                      <span className="wb-map-legend-item">
+                        <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true">
+                          <line
+                            x1="0"
+                            y1="4"
+                            x2="13"
+                            y2="4"
+                            stroke="var(--edge-supports)"
+                            strokeWidth="1.5"
+                            strokeDasharray="2 2.5"
+                            strokeLinecap="round"
+                          />
+                          <polygon points="12,1.5 18,4 12,6.5" fill="var(--edge-supports)" />
+                        </svg>
+                        Supports
+                      </span>
+                      <span className="wb-map-legend-item">
+                        <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true">
+                          <line x1="0" y1="4" x2="13" y2="4" stroke="var(--ep-refuted)" strokeWidth="1.8" strokeDasharray="3.5 2.5" />
+                          <polygon points="12,1.5 18,4 12,6.5" fill="var(--ep-refuted)" />
+                        </svg>
+                        Refutes
+                      </span>
+                      <span className="wb-map-legend-item">
+                        <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true">
+                          <line x1="0" y1="4" x2="13" y2="4" stroke="var(--edge-supersedes)" strokeWidth="1.8" strokeDasharray="3.5 2.5" />
+                          <polygon points="12,1.5 18,4 12,6.5" fill="var(--edge-supersedes)" />
+                        </svg>
+                        Supersedes
+                      </span>
+                    </>
                   )}
-                  <span className="wb-map-legend-item">
-                    <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true">
-                      <line x1="0" y1="4" x2="13" y2="4" stroke="var(--ep-verified)" strokeWidth="1.8" />
-                      <polygon points="12,1.5 18,4 12,6.5" fill="var(--ep-verified)" />
-                    </svg>
-                    Supports / yields
-                  </span>
-                  <span className="wb-map-legend-item">
-                    <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true">
-                      <line x1="0" y1="4" x2="13" y2="4" stroke="var(--ep-refuted)" strokeWidth="1.8" strokeDasharray="3.5 2.5" />
-                      <polygon points="12,1.5 18,4 12,6.5" fill="var(--ep-refuted)" />
-                    </svg>
-                    Refutes
-                  </span>
-                  <span className="wb-map-legend-item">
-                    <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true">
-                      <line x1="0" y1="4" x2="13" y2="4" stroke="var(--edge-quiet)" strokeWidth="1.6" strokeDasharray="2 2.5" />
-                      <polygon points="12,1.5 18,4 12,6.5" fill="var(--edge-quiet)" />
-                    </svg>
-                    Cited / plot
-                  </span>
                 </span>
               </div>
               <button
@@ -5173,6 +5612,14 @@ function KnowledgeMapInner({
               onUnlinkActivity={(activityId, claimId) =>
                 void handleUnlinkActivity(activityId, claimId)
               }
+            />
+          )}
+
+          {edgeTooltip && !contextMenu && (
+            <EdgeTooltip
+              tooltip={edgeTooltip}
+              bounds={canvasSize}
+              onClose={() => setEdgeTooltip(null)}
             />
           )}
 
@@ -5455,7 +5902,7 @@ function KnowledgeMapInner({
                           <span className={`wb-dot wb-dot-${item.status}`} aria-hidden="true" />
                           <span className="wb-search-row-body">
                             <span className="wb-search-row-title">
-                              <MathText text={truncateMathAwareTitle(item.title, 78)} inlineOnly htmlOnly />
+                              <MathText text={item.title} inlineOnly htmlOnly />
                             </span>
                             <span className="wb-search-row-meta wb-num">
                               <span>{item.id}</span>

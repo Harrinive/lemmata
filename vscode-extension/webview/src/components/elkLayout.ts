@@ -1184,7 +1184,7 @@ function estimateOverviewCardHeight(
     highlightsH = 10;
     for (const h of summary.highlights) {
       const vLen = stripLatexToAccessibleText(h.title).length;
-      const hLines = Math.min(2, Math.max(1, Math.ceil(vLen / 40)));
+      const hLines = Math.min(4, Math.max(1, Math.ceil(vLen / 38)));
       highlightsH += hLines * 18 + (MATH_PRESENT_RE.test(h.title) ? 4 : 0) + 6;
     }
     if (summary.total > summary.highlights.length) {
@@ -1203,7 +1203,7 @@ function estimateOverviewCardHeight(
   const pillRows = activePills >= 3 ? 2 : 1;
   const bottomH = pillRows * 24 + (summary.inLinks + summary.outLinks > 0 ? 18 : 0);
 
-  return Math.min(292, Math.max(168, Math.ceil(28 + 20 + 8 + titleH + highlightsH + 10 + bottomH)));
+  return Math.min(360, Math.max(168, Math.ceil(28 + 20 + 8 + titleH + highlightsH + 10 + bottomH)));
 }
 
 function minContainerWidthForHeader(

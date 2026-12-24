@@ -50,8 +50,8 @@ The VS Code extension ([vscode-extension/README.md](vscode-extension/README.md))
 
 *Knowledge Map for a 1D quartic anharmonic oscillator (H = a†a + 1/2 + λx⁴). Selecting `C-04` illuminates its causal cone, renders KaTeX equations, and opens its spectrum plot in the Side Inspector.*
 
-- **Zoomable causal map.** Collapsible topic sections with Macro, Meso, and Micro zoom and hover focus-cone highlighting.
-- **Math and plot inspector.** Single-click Side Inspector with KaTeX equations, full-DPI figures, and source line links.
+- **Zoomable causal map.** Collapsible topic sections with Macro, Meso, and Micro zoom, color-coded causal links (Dependency, Supports, Refutes, Supersedes) with hover/click cursor tooltips, and focus-cone highlighting.
+- **Math and plot inspector.** Single-click Side Inspector with KaTeX equations, full-DPI figures, soft references, and source line links.
 - **Safe editing.** Compact inline chat quotes, per-file `Reveal in Knowledge Map`, one-click `Changes` undo, and Knowledge PR review.
 
 ### Compute and data workbench
