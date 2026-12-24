@@ -593,9 +593,13 @@ class _KnowledgeMixin(_ServiceBase):
         for p in sorted(prop_dir.glob("*.json")):
             data = _read_json_safe(p, None)
             if isinstance(data, dict):
-                proposal = engine.load_proposal(p.stem)
-                if proposal is not None:
-                    data["concurrency_conflict"] = proposal.concurrency_conflict
+                try:
+                    proposal = engine.load_proposal(p.stem)
+                except (OSError, ValueError):
+                    continue
+                if proposal is None:
+                    continue
+                data["concurrency_conflict"] = proposal.concurrency_conflict
             if isinstance(data, dict):
                 proposals.append(
                     self.enrich_proposal(data, title_by_id=title_by_id, conv_labels=conv_labels)
