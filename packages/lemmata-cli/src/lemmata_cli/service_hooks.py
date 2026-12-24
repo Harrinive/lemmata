@@ -8,8 +8,19 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from lemmata_core import ArtifactRef, evaluate_write_request, file_lock, load_backtracks
-from lemmata_kg import KnowledgeGraphEngine, match_relevant_claims, parse_claim_markdown
+from lemmata_core import (
+    ArtifactRef,
+    evaluate_write_request,
+    file_lock,
+    load_backtracks,
+    load_conventions,
+)
+from lemmata_kg import (
+    KnowledgeGraphEngine,
+    compute_research_frontier,
+    match_relevant_claims,
+    parse_claim_markdown,
+)
 
 from lemmata_cli.service_base import _ServiceBase
 from lemmata_cli.service_formatting import (
@@ -24,6 +35,21 @@ _MAX_SESSION_WATERMARKS = 200
 _MAX_QUOTED_CLAIMS_IN_CONTEXT = 8
 _MAX_QUOTED_SUMMARY_CHARS = 320
 _MAX_QUOTED_SOURCES_PER_CLAIM = 3
+_MAX_FIRST_TURN_HEADER_CHARS = 580
+_MAX_FIRST_TURN_CONV_CHARS = 280
+_MAX_FRONTIER_IDS_PER_QUEUE = 4
+_CORE_CONVENTION_KEYS: tuple[str, ...] = (
+    "hbar",
+    "frequency_unit",
+    "energy_unit",
+    "time_unit",
+    "fourier_sign",
+    "hamiltonian_factor",
+    "chi_convention",
+    "lamb_booked_separately",
+    "bare_to_dressed_rule",
+    "metric_signature",
+)
 
 
 def _format_artifact_source_hint(art: ArtifactRef) -> str | None:
@@ -213,6 +239,79 @@ class _HooksMixin(_ServiceBase):
             injected_ids,
         )
 
+    def _format_first_turn_header(self) -> str | None:
+        """Build a compact (<600 char) Turn-1 summary of conventions and frontier state."""
+        conv_path = self.workspace / "conventions.yaml"
+        claims_dir = self.workspace / "knowledge" / "claims"
+        has_conv = conv_path.is_file()
+        has_claims_dir = claims_dir.is_dir()
+        if not has_conv and not has_claims_dir:
+            return None
+
+        lines: list[str] = []
+        if has_conv:
+            with contextlib.suppress(Exception):
+                conv = load_conventions(conv_path)
+                dumped = conv.model_dump(exclude={"schema_version", "custom", "labels"})
+                pairs = [
+                    f"{k}={dumped[k]}"
+                    for k in _CORE_CONVENTION_KEYS
+                    if dumped.get(k) is not None
+                ]
+                if pairs:
+                    conv_text = truncate_word_boundary(", ".join(pairs), _MAX_FIRST_TURN_CONV_CHARS)
+                    lines.append(f"- Conventions: {conv_text}")
+
+        if has_claims_dir:
+            with contextlib.suppress(Exception):
+                claim_files = list(claims_dir.glob("*.md"))
+                if claim_files:
+                    frontier = compute_research_frontier(self.workspace)
+                    v_ids = [item.claim_id for item in frontier.verify_queue]
+                    e_ids = [item.claim_id for item in frontier.explore_queue]
+                    open_count = len(v_ids) + len(e_ids)
+                    queue_parts: list[str] = []
+                    if v_ids:
+                        shown = ", ".join(v_ids[:_MAX_FRONTIER_IDS_PER_QUEUE])
+                        extra = (
+                            f" +{len(v_ids) - _MAX_FRONTIER_IDS_PER_QUEUE}"
+                            if len(v_ids) > _MAX_FRONTIER_IDS_PER_QUEUE
+                            else ""
+                        )
+                        queue_parts.append(f"verify=[{shown}{extra}]")
+                    if e_ids:
+                        shown = ", ".join(e_ids[:_MAX_FRONTIER_IDS_PER_QUEUE])
+                        extra = (
+                            f" +{len(e_ids) - _MAX_FRONTIER_IDS_PER_QUEUE}"
+                            if len(e_ids) > _MAX_FRONTIER_IDS_PER_QUEUE
+                            else ""
+                        )
+                        queue_parts.append(f"explore=[{shown}{extra}]")
+                    suffix = f": {'; '.join(queue_parts)}" if queue_parts else ""
+                    lines.append(
+                        f"- Frontier ({len(claim_files)} claims, {open_count} open, "
+                        f"seq={frontier.event_seq}){suffix}"
+                    )
+                elif lines:
+                    lines.append("- Frontier: 0 claims")
+
+        bt_path = self.workspace / "knowledge" / "BACKTRACKS.md"
+        if lines and bt_path.is_file():
+            with contextlib.suppress(Exception):
+                bt_entries = load_backtracks(bt_path)
+                if bt_entries:
+                    shown_bt = ", ".join(e.id for e in bt_entries[:3])
+                    extra_bt = f" +{len(bt_entries) - 3}" if len(bt_entries) > 3 else ""
+                    lines.append(f"- Backtracks ({len(bt_entries)}): {shown_bt}{extra_bt}")
+
+        if not lines:
+            return None
+
+        header = "Workspace context (Turn 1):\n" + "\n".join(lines)
+        if len(header) > _MAX_FIRST_TURN_HEADER_CHARS:
+            header = truncate_word_boundary(header, _MAX_FIRST_TURN_HEADER_CHARS)
+        return header
+
     def check_prompt_hooks(
         self,
         *,
@@ -222,11 +321,16 @@ class _HooksMixin(_ServiceBase):
         is_first_turn: bool = False,
         quoted_claim_ids: Sequence[str] | None = None,
     ) -> dict[str, Any] | None:
-        """Quiet prompt hook injecting quoted claim details, backtracks, stale/refuted claims, and researcher map updates."""
-        _ = (live_sessions, is_first_turn)
+        """Quiet prompt hook injecting Turn-1 workspace summary, quoted claims, backtracks, stale/refuted claims, and researcher updates."""
+        _ = live_sessions
         if not prompt_text.strip():
             return None
         sections: list[str] = []
+        if is_first_turn:
+            with contextlib.suppress(Exception):
+                first_turn_ctx = self._format_first_turn_header()
+                if first_turn_ctx:
+                    sections.append(first_turn_ctx)
         injected_quoted_ids: set[str] = set()
         if quoted_claim_ids:
             try:

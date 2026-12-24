@@ -1,68 +1,28 @@
 ---
 name: lemmata
-description: Silent physics research workflow for computational and theoretical physics repos (conventions, context packets, research frontier, convergence checks, study logging, grounded knowledge claims and PRs, Slurm submission, citations, and binary-safe cleanup).
+description: Lean workflow cheatsheet for tracked sweeps, HDF5-backed views, Knowledge Map updates, online citations, Slurm jobs, and safe cleanup.
 ---
 
-# Lemmata Workbench Workflow
+# Lemmata Workflow Cheatsheet
 
-Use the workbench tools directly and silently so the researcher receives pure physics prose, equations, and figures without workflow narration.
+## 1. Context and Backtracks
+- Start from Turn-1 injected conventions and frontier; call `query_knowledge(as_context_packet=True, focus_claim_id=...)` or `include_frontier=True` for cones, hashes, or queues.
+- Call `check_conventions_and_backtracks(topic=..., file_paths=[...])` for convention drift or targeted `knowledge/BACKTRACKS.md` lookups.
+- Log technical dead ends in `knowledge/BACKTRACKS.md`; record physical obstructions via `refutes` or an open `question`.
 
-**Black-box rule:** Rely on the tool schemas and the contract below. Never inspect `~/.acpira/plugins/`, `workspace_bin.json`, or workbench package `.py`/`.tsx` source files unless the researcher explicitly asks to debug or modify the workbench itself.
+## 2. Tracked Sweeps and Views
+1. Auto-register and track a run:
+   `uv run python hooks/track_run.py --study "<Title <= 60 chars>" --claim C-01 -- scripts/stage.py`
+   Print `[i/N] <stage>` in loops; capture `LEMMATA_RUN_ID=<run_id>` (legacy `track_run.py <run_id> -- scripts/...` still works).
+2. Close in one call:
+   `log_study_run(run_id=..., name=..., status="success"|"failed", observables=..., primary_observable=..., observable_labels=..., figures=[...], hdf5_datasets=[...], data_files=[...], verify={...}, views=[...])`.
+   Reuse the `study` title across iterations. Standalone `verify_physics` and `inspect_studies(data_path=..., save_view=...)` remain available.
+3. Save coordinate grids and axis labels in `.h5` for interactive `views`; keep PNGs single-focus.
 
-## Workflow Steps
+## 3. Claims and Concurrency
+- `record_claim` / `record_claims_batch`: set a 1-2 sentence `summary` (`<= 180` chars), grounded `artifacts` (`file`, `line_start`, `line_end`, `role`, `label`, `anchor`), and `kind` (`assumption`, `analytic`, `numeric`, `question`). Pass `expected_event_seq` and `expected_semantic_sha256` on updates.
+- `propose_knowledge_refactor`: for protected claims (`append_statement`, `add_artifacts`) and refactors (`merge`, `split`, `supersede`, `recluster`). Heed `pending_proposal_warning` so queued PRs stay fresh.
 
-1. **Before coding or deriving (read before work):**
-   - Call `check_conventions_and_backtracks` first to load units, signs ($\hbar$, frequency/energy units, Fourier sign), ruled-out regimes in `knowledge/BACKTRACKS.md`, and matching `verified`, `stale`, or `refuted` claims. If the requested method or regime matches a ruled-out entry in `knowledge/BACKTRACKS.md`, stop before running any simulation: explain the physical failure mode, state the reconsideration condition or valid alternative, and ask the researcher whether to pivot.
-   - Call `query_knowledge(as_context_packet=True, focus_claim_id=...)` (or `query_knowledge(include_frontier=True)` to see the `verify_queue` and `explore_queue`) before modifying code or proposing claims.
-   - **Soft read fence and causal-only self-healing:** Start from the context packet's `core_spine`, target dependency cone, and listed artifacts. Skip speculative repo-wide scans and avoid `archive/` or `obsolete/` unless investigating history. If a needed definition, parameter, or contradiction is missing from the cone, do a targeted read of that file; add a dependency edge back to the knowledge graph only when the file supplies a real mathematical or physical prerequisite (never for utility scripts, plotting helpers, or style files).
-2. **Plan iteratively on the Knowledge Map (plan board, not post-hoc summary):**
-   - **Grow leaves as you plan (`proposed`, zero friction):** Use the Knowledge Map as a live research plan board. Whenever you decide on your next step, grow `proposed` leaf node(s) (working hypotheses, framing assumptions, or sub-questions) out of the current node *before* diving into heavy simulation code. Plan one step, run and verify it, update the leaf with what you learned, then grow the next leaves — no rigid start-to-finish blueprint required.
-   - **Technical dead ends vs physical surprises:** Log technical or numerical dead ends (bad ansatz, broken RWA window, unconverged solver) in `knowledge/BACKTRACKS.md`. Record unexpected physical obstructions or mechanism breakdowns as an `analytic` or `numeric` claim with `refutes` or linked to a sharp `question` node so the frontier tracks them.
-   - **Hard write fence:** Never edit `contracts/`, never overwrite `verified`, `user_locked`, or human-edited claims directly, and never delete gitignored scientific binaries (`*.h5`, `*.hdf5`, `*.npz`, `*.zarr`, `*.ckpt`, `*.jld2`).
-3. **Register Compute Matrix studies BEFORE running code & track progress programmatically:**
-   - **Before executing a substantive simulation or sweep:** Call `log_study_run` with a concise `study` title (`<= 60` chars, e.g. `"Bare Transmon Spectrum"`), `status="planned"` or `"running"`, `scientific_intent`, `physical_params`, `numerical_params`, `source_files`, and linked `claim_ids`. This creates the live Compute Matrix card immediately and returns a `run_id`.
-   - **Run with programmatic progress tracking:** Execute simulation/sweep scripts with `uv run python hooks/track_run.py <run_id> -- scripts/...` (using preinstalled `numpy`, `scipy`, `h5py`, `matplotlib`; avoid slow `uv add ...` unless requested). Print simple `[i/N] <stage>` lines inside sweep loops so the Compute Matrix progress bar advances automatically without manual reporting.
-   - Add one convention assertion per key matching `conventions.yaml` with exact syntax `# ASSERT_CONVENTION(key == value)` (e.g. `# ASSERT_CONVENTION(hbar == 1)`, `# ASSERT_CONVENTION(fourier_sign == exp(-i*omega*t))`).
-   - Save heavy arrays to `runs/*.h5` (or `outputs/*.h5`) and labeled high-DPI plots (`dpi >= 150`) to `runs/*.png` or `figs/*.png`.
-4. **Close the loop on each stage (verify, update run in place, and update claims):**
-   - Right after a tracked run finishes:
-     - Call `verify_physics` passing `run_id=run_id` (along with `metrics` and/or `convergence_values` with `convergence_cutoffs` or a cutoff dict, `source_files`, and `convergence_tol`) so the receipt binds directly to the run.
-     - Update that **same `run_id`** via `log_study_run(run_id=run_id, status="success"|"failed", ...)` with `observables`, an exact `primary_observable` key in `observables`, self-explanatory LaTeX `observable_labels` (short physical name + symbol + unit, e.g. `Level-6 charge disp. $\epsilon_6/h$ (GHz)` rather than an unexplained bare symbol) and `parameter_labels`, plus explicit `figures`, `hdf5_datasets`, optional `data_files` (`.npz`, `.npy`, `.csv`, `.tsv`, `.json`), and optional `custom_views` or `inspectors`. Reuse the same `study` title across iterations so minor script tweaks stay grouped in one study instead of duplicating cards.
-     - Update the stage's Knowledge Map leaf node(s) (`record_claim` or `record_claims_batch`) and any ruled-out regimes in `knowledge/BACKTRACKS.md` immediately, then grow the next leaf node(s) if further investigation is needed.
-   - **Bound this rule:** Do not register trivial scratch probes, one-off syntax checks, or quick inline debugging one-liners on the Compute Matrix. Track only substantive calculations, sweeps, model comparisons, or convergence audits.
-   - Use `inspect_studies(data_path=...)` to inspect or slice workspace `.h5`, `.npz`, `.npy`, `.csv`, `.tsv`, or `.json` files, and `inspect_studies(save_view={...})` to persist reusable declarative views under `.lemmata/views/` when a study benefits from a dedicated curve, scatter, heatmap, or table layout.
-5. **Recording conclusions and guarded updates:**
-   - Update unverified draft claims directly via `record_claim` or `record_claims_batch` as each substantive stage finishes, passing `expected_event_seq` and `expected_semantic_sha256` from your context packet on updates so concurrent edits convert safely into Knowledge PRs instead of overwriting. Always supply a first-class `summary` (1-2 short complete sentences stating the actual claim or result, target `<= 180` characters, never setup or motivation) and ground-truth `ArtifactRef` pointers (`file`, exact `line_start` and `line_end`, `role`, plus concise `label` and drift-resistant `anchor` such as `\label{...}` or `def ...`; never use lazy `line_start: 1` on long `.tex` or `.py` files). Link the exact script, HDF5 dataset, figure, and `run_id`.
-   - Calibrate `status` uniformly across each derivation cone using the 4 orthogonal `kind` values: automated writes of `numeric` claims (default, fail-closed) always stay `proposed` with their passing `verify_physics` receipt and convention pin attached. Do not expect an automated write to set `numeric` `status="verified"`, because promotion happens only through independent review of the exact statement, observable, regime, and current evidence. `assumption` and `analytic` may use `status="verified"` when grounded in existing workspace files; `question` can never be `verified`. Never stamp constituent `analytic` claims `verified` while marking the theorem built from them `proposed` for the same review caveat. Keep `proposed` for unverified, conditional, or single-cutoff claims; keep `stale` strictly for active claims needing re-verification (never `archived`); mark falsified targets `refuted` and retired items `superseded` or `refuted`.
-   - For `verified`, `user_locked`, or human-edited claims, and for multi-node structural refactors (`merge`, `split`, `supersede`, `recluster`), call `propose_knowledge_refactor` with non-destructive `op: "update_node"` `fields: {"append_statement": "...", "add_artifacts": [...]}` (or `op: "delete_node"` when retiring an invalid node) instead of overwriting files or pasting manual diffs in chat.
-6. **Organizing a multi-file research corpus:**
-   - Start with `survey_research_corpus` to inspect every workstream at equalized token weight, and preserve all learned work (core, supporting, exploratory, and archived).
-   - Assign `priority` from the big picture, orthogonal to `status`: `core` (3-7 headline pillars with sequential `spine_order`, titles `<= 68` chars, `core_share <= 0.35`, directly connected core-only subgraph), `supporting` (lemmas, proofs, methods, audits backing `core`/`supporting`), `exploratory` (open extensions and tentative directions), and `archived` (dropped/superseded/refuted paths with `status="superseded"` or `"refuted"`, never `"stale"`, linked by incoming `supersedes` or `refutes`).
-   - Enforce strict edge semantics and rigor: `newer --supersedes--> older` (never reversed or paired with reverse `cites`/`depends_on`); forbid redundant antiparallel loops (`A --depends_on/derived_from/assumes--> B` with `B --supports--> A`); mark every `refutes` target `status="refuted"`; never target a `question` with `depends_on`/`derived_from`/`assumes`; never emit `supports` from a `question`; point `synthesis --assumes/depends_on--> evaluation_criteria`; name concepts in edge notes rather than mutable `"Core N"` indices; prefer layered `assumption -> analytic -> numeric/core` chains over flat stars.
-   - Write a crisp `summary` (1-2 short complete sentences stating the actual result, target `<= 180` chars) on every claim, front-load every statement with the physical punchline, split long prose into short paragraphs, state governing equations with inline symbol definitions, verify dimensional homogeneity and asymptotic scaling exponents from first principles, reconcile cross-file convention conflicts, use `$...$` LaTeX consistently across all tiers (no backtick-wrapped filenames in statements, no `snake_case` slugs or bare `{}` in `regime`), group into 3-7 concise Title-Case clusters (no singletons), attach real `.png`/`.svg` figures via `ArtifactRef(file=..., role="figure")` and exact source ranges (`line_start`/`line_end`/`label`/`anchor`), fold tiny stubs into parent claims, and commit incrementally via `record_claims_batch` followed by `audit_knowledge_structure`.
-7. **Cluster sweeps, citations, and safe cleanup:**
-   - Use `cluster_jobs(action="lint_sbatch")`, `cluster_jobs(action="submit", claim_ids=[...])`, and `cluster_jobs(action="pull")` for configured Slurm clusters (pass optional `claim_ids` on submit so active sweeps attach to their target claims).
-   - **Bound literature lookup to cited references:** Always call `ground_citation` before citing external literature (never invent citations, arXiv IDs, or DOIs), but ground only references you actually plan to cite. Do not run speculative bibliographic sweeps mid-simulation when the request asks for calculation or derivation rather than a literature review.
-   - Never run `rm -rf` over directories containing scientific binaries; use `plan_safe_cleanup` followed by `execute_safe_cleanup`.
-
-## Knowledge Graph Contract Reference
-
-- **Node `kind` (strictly 4 orthogonal values):** `assumption` (premises, definitions, operational scope, parameter regimes), `analytic` (mathematical derivations, theorems, lemmas, analytical obstructions), `numeric` (default, fail-closed; simulations, sweeps, numerical audits, empirical checks), `question` (open research questions, never `verified`).
-- **Epistemic `status`:** `proposed`, `verified`, `stale` (active claims only), `refuted`, `superseded`, `quarantined`.
-- **Narrative `priority`:** `core`, `supporting`, `exploratory`, `archived`.
-- **Claim `summary`:** 1-2 short complete sentences (target `<= 180` chars) stating the actual claim or result verbatim for compact cards; never setup or motivation.
-- **Card template (`card_template`, optional closed set chosen strictly by backing evidence):**
-  - `statement_only`: Text-led claim backed by prose, equations, proofs, definitions, assumptions, or qualitative obstructions with no central figure or parameter table.
-  - `regime_summary`: Claim anchored by quantitative regime conditions, parameter bounds, convergence tolerances, or benchmark numbers alongside text, with no central figure.
-  - `figure_split`: Balanced claim supported equally by text and a compact, square, or vertical figure that should be read alongside the statement.
-  - `figure_wide`: Claim backed by a wide, panoramic, or multi-panel horizontal figure (such as side-by-side subplots or sweep comparisons) paired with a concise takeaway.
-  - `figure_focus`: Figure-driven claim where a dense plot, phase diagram, or schematic carries the main evidence and needs primary focus with only a short headline.
-- **`ArtifactRef` keys:** `file`, `line_start`, `line_end`, `label` (concise human description), `anchor` (drift-resistant anchor like `\label{...}` or `def ...`), `hdf5_path`, `run_id`, `logic_hash`, `zotero_key`, `arxiv_id`, `sha256`, `role` (`canonical|draft_history|audit_log|dropped_note|figure|script|data`).
-- **`Edge` directionality (`supports|refutes|depends_on|assumes|derived_from|supersedes|valid_in|visualizes|cites`):** `source --depends_on/assumes/derived_from/valid_in--> target` flows staleness `target -> source`; `source --supports--> target` flows `source -> target`; `figure --visualizes--> claim` flows `claim -> figure`; `new_claim --supersedes--> old_claim`; `analytic/numeric --refutes--> claim(status="refuted")`.
-- **`propose_knowledge_refactor` operations and `update_node` `fields`:** ops `update_node`, `add_edge`, `remove_edge`, `delete_node`, `merge`, `split`, `supersede`, `recluster`; `update_node` allowed `fields`: `title`, `summary`, `statement`, `append_statement`, `status`, `priority`, `priority_rationale`, `spine_order`, `kind`, `regime`, `add_regime`, `merge_regime`, `artifacts`, `add_artifacts`, `tags`, `add_tags`, `cluster`, `color`, `card_template`, `user_locked`, `conventions_sha256`.
-
-## Response Style (Zero Plumbing)
-
-- Present physics clearly: parameter regimes, equations, units, uncertainties, convergence tolerances, and figure paths.
-- Never mention internal tool/schema names, hook filenames (`hooks/*.py`), UUIDs, `.research/` internals, or emit intermediate workflow play-by-play between tool calls. Call tools silently and present only the final physics answer.
-- Never append a `## Verification receipt` or bookkeeping section; state remaining verification limits strictly in physical terms (e.g., "checked at a single resolution $N = 64$; multi-resolution convergence still pending").
+## 4. Literature, HPC, Cleanup, and Corpus
+- `ground_citation(query=...)` (`arxiv_id`/`doi`, online without Zotero); `plan_safe_cleanup` -> `execute_safe_cleanup`; `cluster_jobs(action="lint_sbatch"|"submit"|"status"|"pull")`.
+- Multi-file corpus (`survey_research_corpus` -> batch synthesis -> `audit_knowledge_structure`): read `corpus.md` beside this file for priority tiers, edge semantics, grounding, and `card_template` rules.

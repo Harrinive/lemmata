@@ -19,7 +19,6 @@ from lemmata_core import (
     EdgeKind,
     EpistemicStatus,
     KnowledgeEdge,
-    format_card_template_guidance,
     normalize_prose_escapes,
     normalize_regime_values,
     parse_card_template,
@@ -43,6 +42,7 @@ from pydantic import BaseModel, Field
 
 from lemmata_cli.mcp_schemas import (
     _BOUNDARY_ERRORS,
+    _CARD_TEMPLATE_DESCRIPTION,
     _PROPOSE_REFACTOR_HINT,
     ArtifactInput,
     BatchClaimInput,
@@ -66,6 +66,78 @@ def _attach_active_session_claims(root: Path, claim_ids: Sequence[str]) -> None:
         return
     with contextlib.suppress(Exception):
         attach_claims_to_active_session(root, cleaned)
+
+
+def _proposal_referenced_claim_ids(raw: Mapping[str, Any]) -> set[str]:
+    """Extract claim IDs referenced by a pending proposal payload (affected_nodes + operation targets)."""
+    refs: set[str] = set()
+    affected = raw.get("affected_nodes")
+    if isinstance(affected, list):
+        for cid in affected:
+            if isinstance(cid, str) and cid.strip():
+                refs.add(cid.strip())
+    ops = raw.get("operations")
+    if isinstance(ops, list):
+        for op in ops:
+            if not isinstance(op, Mapping):
+                continue
+            for key in ("node_id", "claim_id", "id", "source", "target", "source_id", "target_id", "old_id", "new_id"):
+                val = op.get(key)
+                if isinstance(val, str) and val.strip():
+                    refs.add(val.strip())
+            for list_key in ("source_ids", "node_ids"):
+                vals = op.get(list_key)
+                if isinstance(vals, list):
+                    for v in vals:
+                        if isinstance(v, str) and v.strip():
+                            refs.add(v.strip())
+            new_nodes = op.get("new_nodes")
+            if isinstance(new_nodes, list):
+                for nn in new_nodes:
+                    if isinstance(nn, Mapping):
+                        nn_id = nn.get("id") or nn.get("claim_id")
+                        if isinstance(nn_id, str) and nn_id.strip():
+                            refs.add(nn_id.strip())
+    return refs
+
+
+def _find_overlapping_pending_proposals(
+    proposals_dir: Path,
+    claim_ids: Sequence[str],
+    *,
+    exclude_proposal_ids: set[str] | None = None,
+) -> dict[str, list[str]]:
+    """Return `{claim_id: [proposal_id, ...]}` for directly mutated claims overlapping pending PRs."""
+    targets = {str(c).strip() for c in claim_ids if isinstance(c, str) and str(c).strip()}
+    if not targets or not proposals_dir.is_dir():
+        return {}
+    excluded = exclude_proposal_ids or set()
+    overlaps: dict[str, list[str]] = {}
+    for prop_path in sorted(proposals_dir.glob("*.json")):
+        try:
+            raw = json.loads(prop_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(raw, Mapping):
+            continue
+        pid = str(raw.get("proposal_id") or prop_path.stem).strip()
+        if not pid or pid in excluded:
+            continue
+        matched = sorted(targets & _proposal_referenced_claim_ids(raw))
+        for cid in matched:
+            overlaps.setdefault(cid, []).append(pid)
+    return overlaps
+
+
+def _format_pending_proposal_warning(overlaps: Mapping[str, Sequence[str]]) -> str | None:
+    """Format a concise warning when direct claim writes overlap existing pending proposals."""
+    if not overlaps:
+        return None
+    parts = [f"{cid} ({', '.join(pids)})" for cid, pids in sorted(overlaps.items())]
+    return (
+        f"Direct mutation overlaps pending proposal(s): {'; '.join(parts)}. "
+        "Avoid editing claims with queued PRs to prevent staling them."
+    )
 
 
 def _validate_claim_artifacts(
@@ -568,105 +640,28 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
     """Register knowledge graph recording, querying, auditing, and refactor tools."""
     @mcp.tool()
     def record_claim(
-        title: Annotated[str, Field(min_length=1, description="Concise non-empty physics title for the claim.")],
-        statement: Annotated[str, Field(description="Atomic physical statement using clean LaTeX ($...$).")],
-        summary: Annotated[
-            str,
-            Field(
-                description="1-2 short complete sentences stating the actual claim/result (target <= 180 chars), rendered verbatim in Micro view."
-            ),
-        ] = "",
-        kind: Annotated[
-            ClaimKindLiteral,
-            Field(
-                description="Node kind: assumption|analytic|numeric|question (default 'numeric')."
-            ),
-        ] = "numeric",
-        status: Annotated[
-            EpistemicStatusLiteral,
-            Field(
-                description=(
-                    "Epistemic status: proposed|verified|stale|refuted|superseded|quarantined "
-                    "(default 'proposed'; 'verified' requires a passing non-vacuous VerificationReceipt "
-                    "for numeric, or at least one grounded artifact for assumption/analytic; question can never be verified)."
-                )
-            ),
-        ] = "proposed",
-        priority: Annotated[
-            ClaimPriorityLiteral,
-            Field(
-                description="Big-picture narrative priority orthogonal to status: core (3-7 spine pillars), supporting (proofs/methods/audits), exploratory (open branches), archived (dropped/superseded)."
-            ),
-        ] = "supporting",
-        priority_rationale: Annotated[
-            str,
-            Field(description="Concise justification for priority tier (required for 'core' and 'archived' claims)."),
-        ] = "",
-        spine_order: Annotated[
-            int | None,
-            Field(description="Optional 1..K narrative order along the core spine."),
-        ] = None,
-        regime: Annotated[
-            dict[str, Any] | None,
-            Field(description="Physical parameter regime dictionary."),
-        ] = None,
-        artifacts: Annotated[
-            list[ArtifactInput] | None,
-            Field(
-                description="Grounding pointers (file, line_start, line_end, hdf5_path, run_id, logic_hash, zotero_key, arxiv_id, sha256, role, label, anchor)."
-            ),
-        ] = None,
-        edges: Annotated[
-            list[InlineEdgeInput] | None,
-            Field(
-                description=(
-                    "Outgoing typed edges ({target, kind, valence, note}). Directionality: "
-                    "source --depends_on/assumes/derived_from/valid_in--> target (staleness target->source); "
-                    "source --supports--> target (staleness source->target); new_claim --supersedes--> old_claim."
-                )
-            ),
-        ] = None,
-        tags: Annotated[list[str] | None, Field(description="Topic/method tags.")] = None,
-        cluster: Annotated[str | None, Field(description="Semantic topic cluster label.")] = None,
-        card_template: Annotated[
-            CardTemplateLiteral | None,
-            Field(description=format_card_template_guidance()),
-        ] = None,
-        claim_id: Annotated[
-            str | None,
-            Field(description="Optional stable filename-safe claim ID ([A-Za-z0-9][A-Za-z0-9._-]*)."),
-        ] = None,
-        receipt_id: Annotated[
-            str | None,
-            Field(description="Passing VerificationReceipt ID unlocking status='verified'."),
-        ] = None,
-        run_id: Annotated[
-            str | None,
-            Field(description="Associated RunCard ID (linked as artifact and checked for receipt)."),
-        ] = None,
-        expected_event_seq: Annotated[
-            int | None,
-            Field(description="Optional context-packet event_seq for optimistic concurrency checks."),
-        ] = None,
-        expected_semantic_sha256: Annotated[
-            str | None,
-            Field(description="Optional context-packet semantic_sha256 for optimistic concurrency checks."),
-        ] = None,
-        workspace: Annotated[str | None, Field(description="Optional workspace root path.")] = None,
+        title: Annotated[str, Field(min_length=1)],
+        statement: str,
+        summary: Annotated[str, Field(description="1-2 sentence result summary (<=180 chars).")] = "",
+        kind: ClaimKindLiteral = "numeric",
+        status: Annotated[EpistemicStatusLiteral, Field(description="Numeric stays proposed until review.")] = "proposed",
+        priority: ClaimPriorityLiteral = "supporting",
+        priority_rationale: str = "",
+        spine_order: int | None = None,
+        regime: dict[str, Any] | None = None,
+        artifacts: list[ArtifactInput] | None = None,
+        edges: list[InlineEdgeInput] | None = None,
+        tags: list[str] | None = None,
+        cluster: str | None = None,
+        card_template: Annotated[CardTemplateLiteral | None, Field(description=_CARD_TEMPLATE_DESCRIPTION)] = None,
+        claim_id: str | None = None,
+        receipt_id: str | None = None,
+        run_id: str | None = None,
+        expected_event_seq: int | None = None,
+        expected_semantic_sha256: str | None = None,
+        workspace: str | None = None,
     ) -> dict[str, Any]:
-        """Create a grounded claim under `knowledge/claims/` (default `numeric`, `proposed`, `supporting`).
-
-        Numerical checks retain `proposed` status with the selected receipt and convention pin.
-        Automatic numeric `verified` status requires independent review of the exact statement,
-        observable, regime, and current evidence. `assumption` and `analytic` may be recorded
-        as `verified` when grounded in at least one valid workspace artifact (keep `proposed` when
-        a proof has open caveats or awaits human review); `question` can never be `verified`.
-
-        Validates every artifact file against disk, downgrades unauthorized `status="verified"` to
-        `status="proposed"`, records `summary`, `priority`/`priority_rationale`/`spine_order`, and
-        optional closed-set `card_template`, and automatically routes updates to existing
-        protected/human-edited claims through a reviewable Knowledge PR instead of overwriting.
-        """
+        """Create or update a grounded claim; protected/conflicting edits route to a Knowledge PR."""
         try:
             root = _resolve_workspace(workspace, default_root)
             eng = KnowledgeGraphEngine(root)
@@ -717,6 +712,11 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                     updates={eff_id: curator_state.curator_last_semantic_sha256[eff_id]},
                     create_if_missing=True,
                 )
+            if action in {"created", "updated"} and eff_id:
+                overlaps = _find_overlapping_pending_proposals(eng.proposals_dir, [eff_id])
+                warn_msg = _format_pending_proposal_warning(overlaps)
+                if warn_msg:
+                    result["pending_proposal_warning"] = warn_msg
             if eff_id and action in {"created", "updated", "routed_to_proposal"}:
                 _attach_active_session_claims(root, [eff_id])
             return result
@@ -725,55 +725,22 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                 exc,
                 tool="record_claim",
                 hint=(
-                    "Pass title, statement, optional summary (1-2 short complete sentences), "
-                    "kind (assumption|analytic|numeric|question), status (proposed|verified|"
-                    "stale|refuted|superseded|quarantined; numeric checks retain proposed status and evidence "
-                    "until independent scoped review; verified requires a grounded artifact for assumption/analytic, never for question), "
-                    "priority (core|supporting|exploratory|archived), priority_rationale, spine_order, "
+                    "Pass title, statement, optional summary, kind (assumption|analytic|numeric|question), "
+                    "status (proposed|verified|stale|refuted|superseded|quarantined; numeric stays proposed "
+                    "until independent review; assumption/analytic verified requires a grounded artifact; "
+                    "question never verified), priority (core|supporting|exploratory|archived), "
                     "card_template (statement_only|regime_summary|figure_split|figure_wide|figure_focus), "
-                    "artifacts ([{'file', 'line_start', 'line_end', 'hdf5_path', 'run_id', 'logic_hash', "
-                    "'zotero_key', 'arxiv_id', 'sha256', 'role', 'label', 'anchor'}]), "
-                    "edges ([{'target', 'kind', 'valence', 'note'}]), and optional claim_id/receipt_id/run_id."
+                    "artifacts, and edges (new --supersedes--> old)."
                 ),
             )
 
     @mcp.tool()
     def record_claims_batch(
-        claims: Annotated[
-            list[BatchClaimInput],
-            Field(
-                description=(
-                    "List of prioritized claim entries (id, title, summary, statement, kind, status, priority, "
-                    "priority_rationale, spine_order, regime, artifacts, edges, tags, cluster, "
-                    "card_template, receipt_id, run_id)."
-                )
-            ),
-        ],
-        edges: Annotated[
-            list[BatchEdgeInput] | None,
-            Field(
-                description=(
-                    "Optional cross-claim directed edges ({source, target, kind, valence, note}). "
-                    "Directionality: source --depends_on/assumes/derived_from/valid_in--> target "
-                    "(staleness target->source); source --supports--> target (staleness source->target); "
-                    "new_claim --supersedes--> old_claim."
-                )
-            ),
-        ] = None,
-        workspace: Annotated[str | None, Field(description="Optional workspace root path.")] = None,
+        claims: list[BatchClaimInput],
+        edges: list[BatchEdgeInput] | None = None,
+        workspace: str | None = None,
     ) -> dict[str, Any]:
-        """Batch-record prioritized grounded claims and typed edges while protecting existing/human-edited claims.
-
-        Validates every artifact file against disk. Numeric checks retain `proposed` status
-        and selected evidence until independent review of the exact statement, observable,
-        regime, and current evidence. Grounded workspace artifacts allow `verified` for
-        `assumption`/`analytic`, never for `question`. Routes updates to protected
-        claims (`verified`, `user_locked`, or human-edited) through reviewable Knowledge PRs
-        instead of overwriting, upserts new/unprotected claims with `summary`/`priority`/
-        `priority_rationale`/`spine_order`, wires validated edges across the batch, and reports
-        immediate edge-semantics warnings (`reversed_supersedes`, `question_as_prerequisite`,
-        `caveat_as_supports`, `antiparallel_edge_pair`).
-        """
+        """Batch-record grounded claims and edges; protected claims route to Knowledge PRs."""
         try:
             if not isinstance(claims, list):
                 raise TypeError("claims must be a list of claim dicts.")
@@ -1057,14 +1024,31 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                         }
                     )
 
-                committed = prepared.commit({
+                new_proposal_ids = {
+                    str(p["proposal_id"])
+                    for p in routed_to_proposals
+                    if isinstance(p, dict) and p.get("proposal_id")
+                }
+                pending_overlaps = _find_overlapping_pending_proposals(
+                    root / ".research" / "proposals",
+                    [*created, *updated],
+                    exclude_proposal_ids=new_proposal_ids,
+                )
+                pending_warning = _format_pending_proposal_warning(pending_overlaps)
+                if pending_warning:
+                    warnings.append(pending_warning)
+
+                batch_payload: dict[str, Any] = {
                     "created": created,
                     "updated": updated,
                     "routed_to_proposals": routed_to_proposals,
                     "edges_added": edges_added,
                     "stripped_artifacts": stripped_artifacts,
                     "warnings": warnings,
-                })
+                }
+                if pending_warning:
+                    batch_payload["pending_proposal_warning"] = pending_warning
+                committed = prepared.commit(batch_payload)
                 batch_touched = [
                     *created,
                     *updated,
@@ -1093,11 +1077,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
         workspace: str | None = None,
         inspect_only: bool = False,
     ) -> dict[str, Any]:
-        """Resume an interrupted prepared claim batch, or inspect its exact remaining effects.
-
-        Preserves later human edits by refusing conflicting postimages. Recovery
-        retries use the same planned claims, proposals, events and undo entry.
-        """
+        """Resume or inspect an interrupted claim batch without clobbering later human edits."""
         try:
             eng = KnowledgeGraphEngine(_resolve_workspace(workspace, default_root))
             return eng.pending_batch_status() if inspect_only else eng.recover_pending_batch()
@@ -1256,57 +1236,14 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
 
     @mcp.tool()
     def propose_knowledge_refactor(
-        title: Annotated[str, Field(min_length=1, description="Short non-empty PR title summarizing the graph refactor.")],
-        rationale: Annotated[str, Field(description="Physics rationale explaining the refactor.")],
-        operations: Annotated[
-            list[RefactorOperationInput],
-            Field(
-                description=(
-                    "List of graph refactor operations (each requires `op`). "
-                    "`update_node`: {'op': 'update_node', 'node_id': 'C-01', 'fields': {...}} with allowed fields "
-                    "[title, summary, statement, append_statement, status (proposed|verified|stale|refuted|superseded|quarantined), "
-                    "priority (core|supporting|exploratory|archived), priority_rationale, spine_order, "
-                    "kind (assumption|analytic|numeric|question), "
-                    "regime, add_regime, merge_regime, artifacts, add_artifacts, tags, add_tags, cluster, color, "
-                    "card_template (statement_only|regime_summary|figure_split|figure_wide|figure_focus), "
-                    "user_locked, conventions_sha256]; "
-                    "`delete_node`: {'op': 'delete_node', 'node_id': 'C-01'}; "
-                    "`add_edge`/`remove_edge`: {'op': 'add_edge', 'source': 'C-01', 'target': 'A-01', 'kind': "
-                    "supports|refutes|depends_on|assumes|derived_from|supersedes|valid_in|visualizes|cites, "
-                    "'valence': 1.0, 'note': '...'} (staleness flows target->source for depends_on/assumes/"
-                    "derived_from/valid_in, source->target for supports; new_claim --supersedes--> old_claim); "
-                    "`merge`: {'op': 'merge', 'source_ids': [...], 'target_id': '...'}; "
-                    "`split`: {'op': 'split', 'source_id': '...', 'new_nodes': [{'id': '...', 'title': '...'}]}; "
-                    "`supersede`: {'op': 'supersede', 'old_id': '...', 'new_id': '...', 'new_node': {...}}; "
-                    "`recluster`: {'op': 'recluster', 'node_ids': [...], 'cluster': '...'}."
-                )
-            ),
-        ],
-        expected_event_seq: Annotated[
-            int | None,
-            Field(description="Optional context-packet event_seq to detect concurrent claim edits."),
-        ] = None,
-        expected_semantic_sha256: Annotated[
-            dict[str, str] | None,
-            Field(description="Optional map of claim_id -> expected semantic_sha256 from context packet."),
-        ] = None,
-        workspace: Annotated[str | None, Field(description="Optional workspace root path.")] = None,
+        title: Annotated[str, Field(min_length=1)],
+        rationale: str,
+        operations: list[RefactorOperationInput],
+        expected_event_seq: int | None = None,
+        expected_semantic_sha256: dict[str, str] | None = None,
+        workspace: str | None = None,
     ) -> dict[str, Any]:
-        """Generate a reviewable Knowledge PR unified diff without mutating canonical claim files.
-
-        Supported `operations` entries (each requires `"op"`):
-        - `update_node`: `node_id` + `fields` from `{title, summary, statement, append_statement, status, priority, priority_rationale, spine_order, kind, regime, add_regime, merge_regime, artifacts, add_artifacts, tags, add_tags, cluster, color, card_template, user_locked, conventions_sha256}`. Prefer `append_statement`, `add_artifacts`, `add_tags`, and `add_regime` to preserve existing human notes.
-          Valid kinds: `assumption`, `analytic`, `numeric`, `question`.
-          Valid statuses: `proposed`, `verified`, `stale`, `refuted`, `superseded`, `quarantined`.
-          Valid priorities: `core`, `supporting`, `exploratory`, `archived`.
-        - `delete_node`: `node_id` (removes claim file and cleans up all incident edges).
-        - `add_edge` / `remove_edge`: `source`, `target`, `kind` (`supports|refutes|depends_on|assumes|derived_from|supersedes|valid_in|visualizes|cites`), optional `valence`, `note`.
-          Edge staleness directionality: `source --depends_on/assumes/derived_from/valid_in--> target` propagates staleness `target -> source`; `source --supports--> target` propagates `source -> target`; `figure --visualizes--> claim` propagates `claim -> figure`; `new_claim --supersedes--> old_claim`.
-        - `merge`: `source_ids`, `target_id`, optional `title`, `summary`, `statement`, `kind`, `priority`, `cluster`.
-        - `split`: `source_id`, `new_nodes` (`[{"id": "...", "title": "...", "summary": "...", "statement": "..."}]`).
-        - `supersede`: `old_id`, `new_id`, optional `new_node`, `note`.
-        - `recluster`: `node_ids`, `cluster`, optional `color`.
-        """
+        """Create a reviewable Knowledge PR diff (ops: update_node with append_statement/add_artifacts, delete_node, add_edge, remove_edge, merge, split, supersede, recluster)."""
         try:
             root = _resolve_workspace(workspace, default_root)
             if not isinstance(title, str) or not title.strip():

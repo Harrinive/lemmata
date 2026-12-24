@@ -353,3 +353,111 @@ def test_preflight_backtracks_hook(tmp_path: Path) -> None:
     out_claim = json.loads(proc_claim.stdout)
     assert out_claim["matched_claims"][0]["id"] == "C-STALE"
     assert "C-STALE" in out_claim["hookSpecificOutput"]["additionalContext"]
+
+
+@pytest.mark.unit
+def test_service_prompt_hooks_inject_compact_first_turn_header_and_omit_turn_two(
+    tmp_path: Path,
+) -> None:
+    from lemmata_cli.workbench_service import WorkbenchService
+    from lemmata_core import ClaimKind, ClaimNode, EpistemicStatus
+    from lemmata_kg import KnowledgeGraphEngine
+
+    # Empty non-Lemmata directory produces zero noise even on Turn 1
+    empty_ws = tmp_path / "empty-dir"
+    empty_ws.mkdir()
+    assert (
+        WorkbenchService(empty_ws).check_prompt_hooks(
+            prompt_text="Hello workspace", is_first_turn=True
+        )
+        is None
+    )
+
+    # Configured workspace injects compact (<600 char) conventions + frontier summary on Turn 1 only
+    ws = tmp_path / "physics-ws"
+    ws.mkdir()
+    save_conventions(
+        ConventionLock(
+            hbar="1",
+            frequency_unit="GHz",
+            energy_unit="GHz",
+            time_unit="ns",
+            fourier_sign="exp(-i*omega*t)",
+            hamiltonian_factor="2*pi*f",
+        ),
+        ws / "conventions.yaml",
+    )
+    append_backtrack(
+        ws / "knowledge" / "BACKTRACKS.md",
+        BacktrackEntry(
+            id="BT-001",
+            title="RWA failure at high power",
+            reason_ruled_out="Counter-rotating terms shift ionization threshold.",
+        ),
+    )
+    eng = KnowledgeGraphEngine(ws)
+    eng.upsert_node(
+        ClaimNode(
+            id="Q-01",
+            kind=ClaimKind.QUESTION,
+            status=EpistemicStatus.PROPOSED,
+            title="Readout ionization window",
+        ),
+        actor="agent",
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="C-01",
+            kind=ClaimKind.NUMERIC,
+            status=EpistemicStatus.PROPOSED,
+            title="Bare transmon spectrum",
+        ),
+        actor="agent",
+    )
+
+    svc = WorkbenchService(ws)
+    turn1 = svc.check_prompt_hooks(
+        prompt_text="Start bare transmon analysis.",
+        session_id="sess-turn1",
+        is_first_turn=True,
+    )
+    assert turn1 is not None
+    ctx1 = turn1["context"]
+    assert len(ctx1) < 600
+    assert "hbar=1" in ctx1
+    assert "frequency_unit=GHz" in ctx1
+    assert "fourier_sign=exp(-i*omega*t)" in ctx1
+    assert "2 claims" in ctx1
+    assert "open" in ctx1
+    assert "C-01" in ctx1
+    assert "Q-01" in ctx1
+    assert "BT-001" in ctx1
+
+    # Turn 2 omits the first-turn header completely so subsequent turns stay lean
+    turn2 = svc.check_prompt_hooks(
+        prompt_text="Proceed with next calculation.",
+        session_id="sess-turn1",
+        is_first_turn=False,
+    )
+    assert turn2 is None
+
+    # Many claims still stay strictly under the 600-char cap
+    for idx in range(2, 18):
+        eng.upsert_node(
+            ClaimNode(
+                id=f"C-{idx:02d}",
+                kind=ClaimKind.NUMERIC,
+                status=EpistemicStatus.PROPOSED,
+                title=f"Sweep claim {idx}",
+            ),
+            actor="agent",
+        )
+    turn1_large = svc.check_prompt_hooks(
+        prompt_text="Check status.",
+        session_id="sess-large",
+        is_first_turn=True,
+    )
+    assert turn1_large is not None
+    assert len(turn1_large["context"]) < 600
+    assert "+1" in turn1_large["context"] or "18 claims" in turn1_large["context"]
+

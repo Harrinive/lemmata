@@ -656,8 +656,10 @@ def test_mcp_boundaries_service_payload_and_figure_dimensions(tmp_path: Path) ->
 
 @pytest.mark.unit
 def test_agent_prompts_document_closed_templates_without_shorthand_or_css() -> None:
+    agents_md = (REPO_ROOT / "templates/AGENTS.md").read_text(encoding="utf-8")
     physics_ctx = (REPO_ROOT / "plugins/lemmata/prompts/physics_context.md").read_text(encoding="utf-8")
     skill_md = (REPO_ROOT / "plugins/lemmata/skills/lemmata/SKILL.md").read_text(encoding="utf-8")
+    corpus_md = (REPO_ROOT / "plugins/lemmata/skills/lemmata/corpus.md").read_text(encoding="utf-8")
     stage3 = _build_stage3_editor_prompt(CorpusInventory(workspace_root="/tmp", families=[]), [])
     referee = _build_cold_referee_prompt(
         [],
@@ -667,10 +669,18 @@ def test_agent_prompts_document_closed_templates_without_shorthand_or_css() -> N
     )
 
     shorthand_re = re.compile(r"\b" + "K" + "G" + r"\b")
-    for text in (physics_ctx, skill_md, stage3, referee):
+    for text in (agents_md, physics_ctx, skill_md, corpus_md, stage3, referee):
+        assert not shorthand_re.search(text)
+
+    # Full template catalog lives in lazy corpus reference + organizer prompts (and typed MCP schemas),
+    # not duplicated across always-on prompts.
+    for text in (corpus_md, stage3, referee):
         for tmpl in EXPECTED_TEMPLATES:
             assert tmpl in text
-        assert not shorthand_re.search(text)
+    assert "corpus.md" in skill_md
+    template_section = corpus_md.split("## Card Templates", 1)[1].split("## ", 1)[0]
+    for forbidden in FORBIDDEN_STYLING_TOKENS:
+        assert not re.search(rf"\b{re.escape(forbidden)}\b", template_section.lower())
 
 
 @pytest.mark.unit

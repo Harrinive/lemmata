@@ -1,0 +1,217 @@
+"""Behavioral unit tests for `hooks/track_run.py` auto-registration and legacy compatibility."""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+from lemmata_cli.mcp_compute import register_compute_tools
+from lemmata_cli.workbench_service import WorkbenchService
+from lemmata_core import HealthStatus, ParameterSplit, RunCard, RunStatus
+from lemmata_runs import LemmataRunStore
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+TRACK_RUN_SCRIPT = REPO_ROOT / "hooks" / "track_run.py"
+
+
+class _FakeMCP:
+    def __init__(self) -> None:
+        self.tools: dict[str, Any] = {}
+
+    def tool(self) -> Any:
+        def _dec(fn: Any) -> Any:
+            self.tools[fn.__name__] = fn
+            return fn
+
+        return _dec
+
+
+def _run_track_cli(args: list[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(TRACK_RUN_SCRIPT), *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+
+
+@pytest.mark.unit
+def test_track_run_auto_registers_running_card_and_integrates_with_log_study_run(
+    tmp_path: Path,
+) -> None:
+    # Seed a prior study in SQLite so we prove live auto-registration coexists with existing runs
+    store = LemmataRunStore(tmp_path)
+    store.log_run(
+        RunCard(
+            run_id="run-prior",
+            name="stage0-seed",
+            status=RunStatus.SUCCESS,
+            overall_health=HealthStatus.PASS,
+            parameters=ParameterSplit(physical={"E_J": 10.0}),
+            tags=["study:Seed Study"],
+        )
+    )
+
+    script = tmp_path / "scripts" / "stage1_bare.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    snapshot_file = tmp_path / "mid_run_snapshot.json"
+    script.write_text(
+        "import json, os\n"
+        "from pathlib import Path\n"
+        "rid = os.environ['LEMMATA_RUN_ID']\n"
+        "lines = [json.loads(l) for l in Path('runs/runs.jsonl').read_text().splitlines() if l.strip()]\n"
+        "mine = [r for r in lines if r['run_id'] == rid]\n"
+        "Path('mid_run_snapshot.json').write_text(json.dumps({'run_id': rid, 'cards': mine}))\n"
+        "for i in range(1, 4):\n"
+        "    print(f'[{i}/3] Diagonalizing ng point {i}', flush=True)\n",
+        encoding="utf-8",
+    )
+
+    proc = _run_track_cli(
+        [
+            "--study",
+            "Bare Transmon Spectrum",
+            "--claim",
+            "C-01",
+            "--claim",
+            "C-02",
+            "--name",
+            "stage1-bare",
+            "--params",
+            '{"E_J": 14.0, "E_C": 0.28}',
+            "--",
+            "scripts/stage1_bare.py",
+        ],
+        cwd=tmp_path,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+    m = re.search(r"^LEMMATA_RUN_ID=(run-[0-9a-f]+)$", proc.stdout, re.MULTILINE)
+    assert m is not None, f"Missing LEMMATA_RUN_ID in stdout:\n{proc.stdout}"
+    run_id = m.group(1)
+
+    # Verify the card was genuinely registered as `running` while the script was executing
+    mid = json.loads(snapshot_file.read_text(encoding="utf-8"))
+    assert mid["run_id"] == run_id
+    assert len(mid["cards"]) == 1
+    running_card = mid["cards"][0]
+    assert running_card["status"] == "running"
+    assert running_card["name"] == "stage1-bare"
+    assert running_card["claim_ids"] == ["C-01", "C-02"]
+    assert running_card["tags"] == ["study:Bare Transmon Spectrum"]
+    assert running_card["parameters"]["physical"] == {"E_J": 14.0, "E_C": 0.28}
+    assert running_card["source_files"] == ["scripts/stage1_bare.py"]
+
+    # After exit, progress JSON and RunCard (in both runs.jsonl and SQLite) reflect completion
+    prog = json.loads((tmp_path / ".research" / "progress" / f"{run_id}.json").read_text(encoding="utf-8"))
+    assert prog["state"] == "completed"
+    assert prog["completed"] == 3
+    assert prog["total"] == 3
+    assert prog["pct"] == 100.0
+    assert prog["exit_code"] == 0
+
+    card_after = store.get_run(run_id)
+    assert card_after is not None
+    assert card_after.status == RunStatus.SUCCESS
+    assert card_after.overall_health == HealthStatus.UNVERIFIED
+    assert card_after.runtime_seconds is not None and card_after.runtime_seconds >= 0.0
+    assert card_after.claim_ids == ["C-01", "C-02"]
+
+    # WorkbenchService sees both the prior study and the auto-registered study cleanly
+    svc = WorkbenchService(tmp_path)
+    titles = {s["title"] for s in svc.list_studies(include_thumbnails=False)["studies"]}
+    assert {"Seed Study", "Bare Transmon Spectrum"} == titles
+
+    # Follow-up log_study_run updates the same run_id in place, inheriting study/claims/params
+    mcp = _FakeMCP()
+    register_compute_tools(mcp, tmp_path, cluster_configured=False)
+    done = mcp.tools["log_study_run"](
+        run_id=run_id,
+        name="stage1-bare",
+        status="success",
+        observables={"omega_01_GHz": 5.3037},
+        primary_observable="omega_01_GHz",
+        workspace=str(tmp_path),
+    )
+    assert done["run_id"] == run_id
+    assert done["claim_ids"] == ["C-01", "C-02"]
+    assert done["tags"] == ["study:Bare Transmon Spectrum"]
+    assert done["parameters"]["physical"] == {"E_J": 14.0, "E_C": 0.28}
+    assert done["observables"] == {"omega_01_GHz": 5.3037}
+    assert len(svc.list_studies(include_thumbnails=False)["studies"]) == 2
+
+
+@pytest.mark.unit
+def test_track_run_auto_keyword_kv_params_and_failure_status(tmp_path: Path) -> None:
+    script = tmp_path / "scripts" / "fail_sweep.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text(
+        "import sys\n"
+        "print('[1/5] Starting failing point', flush=True)\n"
+        "sys.exit(3)\n",
+        encoding="utf-8",
+    )
+
+    proc = _run_track_cli(
+        [
+            "auto",
+            "--study",
+            "Failure Handling",
+            "--claim",
+            "C-03,C-04",
+            "--params",
+            "omega_r=7.2,n_g=0.25,mode=floquet",
+            "--",
+            "scripts/fail_sweep.py",
+        ],
+        cwd=tmp_path,
+    )
+    assert proc.returncode == 3
+
+    m = re.search(r"^LEMMATA_RUN_ID=(run-[0-9a-f]+)$", proc.stdout, re.MULTILINE)
+    assert m is not None
+    run_id = m.group(1)
+
+    card = LemmataRunStore(tmp_path).get_run(run_id)
+    assert card is not None
+    assert card.status == RunStatus.FAILED
+    assert card.overall_health == HealthStatus.FAIL
+    assert card.name == "fail_sweep"
+    assert card.claim_ids == ["C-03", "C-04"]
+    assert card.parameters.physical == {"omega_r": 7.2, "n_g": 0.25, "mode": "floquet"}
+
+    jsonl_records = [
+        json.loads(line)
+        for line in (tmp_path / "runs" / "runs.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(jsonl_records) == 1
+    assert jsonl_records[0]["run_id"] == run_id
+    assert jsonl_records[0]["status"] == "failed"
+
+
+@pytest.mark.unit
+def test_track_run_legacy_explicit_run_id_mode_remains_backwards_compatible(tmp_path: Path) -> None:
+    script = tmp_path / "scripts" / "legacy.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("print('[2/2] done', flush=True)\n", encoding="utf-8")
+
+    proc = _run_track_cli(["run-legacy-42", "--", "scripts/legacy.py"], cwd=tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    assert "LEMMATA_RUN_ID=" not in proc.stdout
+    assert not (tmp_path / "runs" / "runs.jsonl").exists()
+
+    prog = json.loads(
+        (tmp_path / ".research" / "progress" / "run-legacy-42.json").read_text(encoding="utf-8")
+    )
+    assert prog["run_id"] == "run-legacy-42"
+    assert prog["state"] == "completed"
+    assert prog["pct"] == 100.0
+    assert prog["exit_code"] == 0

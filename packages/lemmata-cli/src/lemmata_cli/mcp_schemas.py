@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Any, Literal
 
-from lemmata_core import ANALYTICAL_GROUNDED_VERIFIED_KINDS, format_card_template_guidance
+from lemmata_core import ANALYTICAL_GROUNDED_VERIFIED_KINDS
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 _FIGURE_SUFFIXES = frozenset({".png", ".svg", ".pdf"})
@@ -37,7 +37,7 @@ CardTemplateLiteral = Literal[
     "figure_wide",
     "figure_focus",
 ]
-_CARD_TEMPLATE_DESCRIPTION = format_card_template_guidance()
+_CARD_TEMPLATE_DESCRIPTION = "Semantic card layout by backing evidence."
 EdgeKindLiteral = Literal[
     "supports",
     "refutes",
@@ -61,95 +61,55 @@ ArtifactRoleLiteral = Literal[
 
 
 class ArtifactInput(BaseModel):
-    """Grounded artifact pointer linking a claim to an existing workspace file, run, HDF5 dataset, or citation."""
+    """Grounded file, run, HDF5, or citation pointer."""
 
     model_config = ConfigDict(extra="allow")
 
-    file: str | None = Field(
-        default=None,
-        description="Workspace-relative path to an existing file on disk (non-existent or traversal paths are stripped).",
-    )
-    line_start: int | None = Field(default=None, description="1-based starting line number.")
-    line_end: int | None = Field(default=None, description="1-based ending line number.")
-    hdf5_path: str | None = Field(default=None, description="Dataset path inside an HDF5 archive.")
-    run_id: str | None = Field(default=None, description="Associated logged RunCard ID.")
-    logic_hash: str | None = Field(
-        default=None, description="AST logic_hash of the backing simulation/verification script."
-    )
-    zotero_key: str | None = Field(default=None, description="Verified local Zotero item key.")
-    arxiv_id: str | None = Field(default=None, description="Verified arXiv identifier.")
-    sha256: str | None = Field(default=None, description="Optional content SHA-256 digest.")
-    role: ArtifactRoleLiteral | str | None = Field(
-        default=None,
-        description="Artifact role: canonical, draft_history, audit_log, dropped_note, figure, script, or data.",
-    )
-    label: str | None = Field(
-        default=None,
-        description="Concise human description of this pointer (e.g. 'Proof of Proposition 2', 'Soft-mode curvature script').",
-    )
-    anchor: str | None = Field(
-        default=None,
-        description="Optional drift-resistant anchor in the file (e.g. '\\\\label{prop:gap}', section heading, or 'def compute_gap').",
-    )
+    file: str | None = Field(default=None, description="Workspace-relative existing file.")
+    line_start: int | None = None
+    line_end: int | None = None
+    hdf5_path: str | None = None
+    run_id: str | None = None
+    logic_hash: str | None = None
+    zotero_key: str | None = None
+    arxiv_id: str | None = None
+    sha256: str | None = None
+    role: ArtifactRoleLiteral | str | None = None
+    label: str | None = None
+    anchor: str | None = Field(default=None, description="Symbol or heading anchor.")
 
 
 class InlineEdgeInput(BaseModel):
-    """Outgoing typed edge from the claim being recorded."""
+    """Outgoing typed edge."""
 
-    target: str = Field(description="Target claim ID.")
-    kind: EdgeKindLiteral = Field(
-        default="depends_on",
-        description=(
-            "Edge kind: supports|refutes|depends_on|assumes|derived_from|supersedes|valid_in|visualizes|cites. "
-            "Directionality: source --depends_on/assumes/derived_from/valid_in--> target (staleness target->source); "
-            "source --supports--> target (staleness source->target); new_claim --supersedes--> old_claim."
-        ),
-    )
-    valence: float = Field(
-        default=1.0,
-        description="Edge valence: +1.0 for supporting/neutral, -1.0 for refuting.",
-    )
-    note: str = Field(default="", description="Brief physics note explaining the relationship.")
+    target: str
+    kind: EdgeKindLiteral = Field(default="depends_on", description="new --supersedes--> old")
+    valence: float = 1.0
+    note: str = ""
 
 
 class BatchEdgeInput(BaseModel):
-    """Explicit directed edge between two claim IDs in `record_claims_batch`."""
+    """Directed edge between two claim IDs."""
 
-    source: str = Field(description="Source claim ID.")
-    target: str = Field(description="Target claim ID.")
-    kind: EdgeKindLiteral = Field(
-        default="depends_on",
-        description=(
-            "Edge kind: supports|refutes|depends_on|assumes|derived_from|supersedes|valid_in|visualizes|cites. "
-            "Directionality: source --depends_on/assumes/derived_from/valid_in--> target (staleness target->source); "
-            "source --supports--> target (staleness source->target); new_claim --supersedes--> old_claim."
-        ),
-    )
-    valence: float = Field(
-        default=1.0,
-        description="Edge valence: +1.0 for supporting/neutral, -1.0 for refuting.",
-    )
-    note: str = Field(default="", description="Brief physics note explaining the relationship.")
+    source: str
+    target: str
+    kind: EdgeKindLiteral = Field(default="depends_on", description="new --supersedes--> old")
+    valence: float = 1.0
+    note: str = ""
 
 
 class BatchClaimInput(BaseModel):
-    """One claim entry passed to `record_claims_batch`."""
+    """Claim entry for `record_claims_batch`."""
 
     model_config = ConfigDict(extra="allow")
 
-    expected_event_seq: int | None = Field(default=None, description="Expected context-packet event sequence.")
-    expected_semantic_sha256: str | None = Field(default=None, description="Expected context-packet semantic revision.")
+    expected_event_seq: int | None = None
+    expected_semantic_sha256: str | None = None
 
-    id: str | None = Field(
-        default=None,
-        description="Optional filename-safe claim ID ([A-Za-z0-9][A-Za-z0-9._-]*). Auto-generated if omitted.",
-    )
-    title: str = Field(min_length=1, description="Concise non-empty physics title.")
-    summary: str = Field(
-        default="",
-        description="1-2 short complete sentences stating the actual claim/result (target <= 180 chars), rendered verbatim in Micro view.",
-    )
-    statement: str = Field(description="Atomic physical statement with clean LaTeX ($...$).")
+    id: str | None = None
+    title: str = Field(min_length=1)
+    summary: str = Field(default="", description="1-2 sentence result summary (<=180 chars).")
+    statement: str
 
     @field_validator("title")
     @classmethod
@@ -158,66 +118,31 @@ class BatchClaimInput(BaseModel):
         if not cleaned:
             raise ValueError("Claim title must be a non-empty string.")
         return cleaned
-    kind: ClaimKindLiteral = Field(
-        default="numeric",
-        description="Node kind: assumption|analytic|numeric|question.",
-    )
-    status: EpistemicStatusLiteral = Field(
-        default="proposed",
-        description=(
-            "Epistemic status: proposed|verified|stale|refuted|superseded|quarantined "
-            "(numeric checks retain proposed status and selected evidence until independent review "
-            "of the exact statement, observable, regime, and current evidence; "
-            "verified requires a grounded workspace artifact for assumption/analytic; question can never be verified)."
-        ),
-    )
-    priority: ClaimPriorityLiteral = Field(
-        default="supporting",
-        description="Narrative priority orthogonal to status: core (3-7 spine pillars), supporting (lemmas/proofs/audits), exploratory (open branches), archived (dropped/superseded).",
-    )
-    priority_rationale: str = Field(
-        default="",
-        description="Concise justification for priority (required for 'core' and 'archived' claims).",
-    )
-    spine_order: int | None = Field(
-        default=None,
-        description="Optional 1..K narrative ordering along the core spine.",
-    )
-    regime: dict[str, Any] = Field(
-        default_factory=dict,
-        description="Physical parameter regime dictionary (e.g. {'E_J_GHz': 4.0}).",
-    )
-    artifacts: list[ArtifactInput] = Field(
-        default_factory=list,
-        description="Grounding pointers to existing workspace files, runs, HDF5 datasets, or verified citations.",
-    )
-    edges: list[InlineEdgeInput] = Field(
-        default_factory=list,
-        description="Optional outgoing edges from this claim (may reference other claims in the same batch).",
-    )
-    tags: list[str] = Field(default_factory=list, description="Topic/method tags.")
-    cluster: str | None = Field(default=None, description="Semantic topic cluster label.")
+
+    kind: ClaimKindLiteral = "numeric"
+    status: EpistemicStatusLiteral = "proposed"
+    priority: ClaimPriorityLiteral = "supporting"
+    priority_rationale: str = ""
+    spine_order: int | None = None
+    regime: dict[str, Any] = Field(default_factory=dict)
+    artifacts: list[ArtifactInput] = Field(default_factory=list)
+    edges: list[InlineEdgeInput] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
+    cluster: str | None = None
     card_template: CardTemplateLiteral | None = Field(
         default=None,
         description=_CARD_TEMPLATE_DESCRIPTION,
     )
-    receipt_id: str | None = Field(
-        default=None, description="Passing VerificationReceipt ID unlocking status='verified'."
-    )
-    run_id: str | None = Field(
-        default=None, description="Associated RunCard ID (attached as artifact and checked for receipt)."
-    )
+    receipt_id: str | None = None
+    run_id: str | None = None
 
 
 class UpdateNodeFieldsInput(BaseModel):
-    """Complete set of allowed `fields` for `propose_knowledge_refactor` `update_node` operations."""
+    """Allowed `fields` for `update_node`."""
 
-    title: str | None = Field(default=None, description="Replacement claim title.")
-    summary: str | None = Field(
-        default=None,
-        description="Replacement 1-2 sentence summary (target <= 180 chars) rendered verbatim in Micro view.",
-    )
-    statement: str | None = Field(default=None, description="Replacement full statement text.")
+    title: str | None = None
+    summary: str | None = None
+    statement: str | None = None
 
     @field_validator("title")
     @classmethod
@@ -228,60 +153,32 @@ class UpdateNodeFieldsInput(BaseModel):
                 raise ValueError("Replacement claim title must be a non-empty string.")
             return cleaned
         return None
-    append_statement: str | None = Field(
-        default=None,
-        description="Non-destructive paragraph appended to the existing statement without overwriting human notes.",
-    )
-    status: EpistemicStatusLiteral | None = Field(
-        default=None,
-        description="Epistemic status: proposed|verified|stale|refuted|superseded|quarantined.",
-    )
-    priority: ClaimPriorityLiteral | None = Field(
-        default=None,
-        description="Narrative priority: core|supporting|exploratory|archived.",
-    )
-    priority_rationale: str | None = Field(
-        default=None, description="Justification for priority tier."
-    )
-    spine_order: int | None = Field(
-        default=None, description="1..K narrative spine order (or null to clear)."
-    )
-    kind: ClaimKindLiteral | None = Field(
-        default=None,
-        description="Node kind: assumption|analytic|numeric|question.",
-    )
-    regime: dict[str, Any] | None = Field(default=None, description="Replacement regime dict.")
-    add_regime: dict[str, Any] | None = Field(
-        default=None, description="Non-destructive regime keys merged into existing regime."
-    )
-    merge_regime: dict[str, Any] | None = Field(
-        default=None, description="Alias for add_regime."
-    )
-    artifacts: list[ArtifactInput] | None = Field(
-        default=None, description="Replacement artifact list."
-    )
-    add_artifacts: list[ArtifactInput] | None = Field(
-        default=None,
-        description="Non-destructive artifacts merged with existing artifacts (deduplicated).",
-    )
-    tags: list[str] | None = Field(default=None, description="Replacement tags list.")
-    add_tags: list[str] | None = Field(
-        default=None, description="Non-destructive tags appended to existing tags."
-    )
-    cluster: str | None = Field(default=None, description="Semantic topic cluster label.")
-    color: str | None = Field(default=None, description="Visual accent hex color.")
+
+    append_statement: str | None = Field(default=None, description="Non-destructive append.")
+    status: EpistemicStatusLiteral | None = None
+    priority: ClaimPriorityLiteral | None = None
+    priority_rationale: str | None = None
+    spine_order: int | None = None
+    kind: ClaimKindLiteral | None = None
+    regime: dict[str, Any] | None = None
+    add_regime: dict[str, Any] | None = None
+    merge_regime: dict[str, Any] | None = None
+    artifacts: list[ArtifactInput] | None = None
+    add_artifacts: list[ArtifactInput] | None = None
+    tags: list[str] | None = None
+    add_tags: list[str] | None = None
+    cluster: str | None = None
+    color: str | None = None
     card_template: CardTemplateLiteral | None = Field(
         default=None,
-        description=f"{_CARD_TEMPLATE_DESCRIPTION} Pass null to clear.",
+        description=_CARD_TEMPLATE_DESCRIPTION,
     )
-    user_locked: bool | None = Field(default=None, description="Explicit human-lock flag.")
-    conventions_sha256: str | None = Field(
-        default=None, description="Pinned conventions.yaml SHA-256 hash."
-    )
+    user_locked: bool | None = None
+    conventions_sha256: str | None = None
 
 
 class RefactorOperationInput(BaseModel):
-    """One Knowledge PR refactor operation passed to `propose_knowledge_refactor`."""
+    """One Knowledge PR refactor operation."""
 
     model_config = ConfigDict(extra="allow")
 
@@ -294,62 +191,36 @@ class RefactorOperationInput(BaseModel):
         "split",
         "supersede",
         "recluster",
-    ] = Field(description="Operation type.")
-    node_id: str | None = Field(
-        default=None, description="Target claim ID for update_node or delete_node."
-    )
-    fields: UpdateNodeFieldsInput | None = Field(
-        default=None,
-        description="Field updates for update_node (prefer append_statement/add_artifacts/add_tags/add_regime).",
-    )
-    source: str | None = Field(
-        default=None,
-        description="Source claim ID for add_edge/remove_edge (new_claim for supersedes).",
-    )
-    target: str | None = Field(
-        default=None,
-        description="Target claim ID for add_edge/remove_edge (old_claim for supersedes).",
-    )
-    kind: EdgeKindLiteral | ClaimKindLiteral | None = Field(
-        default=None,
-        description=(
-            "For add_edge/remove_edge: EdgeKind (supports|refutes|depends_on|assumes|derived_from|"
-            "supersedes|valid_in|visualizes|cites). For merge: optional ClaimKind."
-        ),
-    )
-    valence: float | None = Field(default=None, description="Edge valence for add_edge (+1.0 / -1.0).")
-    note: str | None = Field(default=None, description="Edge or supersede note.")
-    source_ids: list[str] | None = Field(default=None, description="Claim IDs merged by merge.")
-    target_id: str | None = Field(default=None, description="Merged target claim ID for merge.")
-    source_id: str | None = Field(default=None, description="Claim ID split by split.")
-    new_nodes: list[dict[str, Any]] | None = Field(
-        default=None, description="Replacement node dicts for split (each requires 'id' and 'title')."
-    )
-    old_id: str | None = Field(default=None, description="Replaced claim ID for supersede.")
-    new_id: str | None = Field(default=None, description="Replacement claim ID for supersede.")
-    new_node: dict[str, Any] | None = Field(
-        default=None, description="Optional new claim payload for supersede when new_id does not exist."
-    )
-    node_ids: list[str] | None = Field(default=None, description="Claim IDs updated by recluster.")
-    cluster: str | None = Field(default=None, description="Cluster label for recluster/merge.")
-    color: str | None = Field(default=None, description="Optional visual color for recluster/merge.")
+    ]
+    node_id: str | None = None
+    fields: UpdateNodeFieldsInput | None = None
+    source: str | None = None
+    target: str | None = None
+    kind: EdgeKindLiteral | ClaimKindLiteral | None = None
+    valence: float | None = None
+    note: str | None = None
+    source_ids: list[str] | None = None
+    target_id: str | None = None
+    source_id: str | None = None
+    new_nodes: list[dict[str, Any]] | None = None
+    old_id: str | None = None
+    new_id: str | None = None
+    new_node: dict[str, Any] | None = None
+    node_ids: list[str] | None = None
+    cluster: str | None = None
+    color: str | None = None
 
 
 _PROPOSE_REFACTOR_HINT = (
-    "Pass title (str), rationale (str), and operations (list of dicts). Supported ops: "
-    "{'op': 'update_node', 'node_id': 'C-01', 'fields': {'title'|'summary'|'statement'|'append_statement'|"
-    "'status'|'priority'|'priority_rationale'|'spine_order'|'kind'|'regime'|'add_regime'|'merge_regime'|"
-    "'artifacts'|'add_artifacts'|'tags'|'add_tags'|'cluster'|'color'|'card_template'|'user_locked'|'conventions_sha256'}}, "
-    "{'op': 'delete_node', 'node_id': 'C-01'}, "
-    "{'op': 'add_edge', 'source': 'C-01', 'target': 'A-01', 'kind': 'depends_on'|'assumes'|'derived_from'|"
-    "'valid_in'|'supports'|'refutes'|'supersedes'|'visualizes'|'cites'}, "
-    "{'op': 'remove_edge', 'source': '...', 'target': '...', 'kind': '...'}, "
-    "{'op': 'merge', 'source_ids': ['C-01', 'C-02'], 'target_id': 'C-03'}, "
-    "{'op': 'split', 'source_id': 'C-01', 'new_nodes': [{'id': 'C-01a', 'title': '...'}]}, "
-    "{'op': 'supersede', 'old_id': 'C-01', 'new_id': 'C-02', 'new_node': {...}}, "
-    "{'op': 'recluster', 'node_ids': ['C-01'], 'cluster': 'spectrum'}. "
-    "Edge staleness: source --depends_on/assumes/derived_from/valid_in--> target flows target->source; "
-    "source --supports--> target flows source->target; new_claim --supersedes--> old_claim."
+    "Pass title, rationale, and operations (each with 'op'): "
+    "update_node(node_id, fields={title|summary|statement|append_statement|status|priority|"
+    "priority_rationale|spine_order|kind|regime|add_regime|merge_regime|artifacts|add_artifacts|"
+    "tags|add_tags|cluster|color|card_template|user_locked|conventions_sha256}), "
+    "delete_node(node_id), add_edge/remove_edge(source, target, kind), "
+    "merge(source_ids, target_id), split(source_id, new_nodes), "
+    "supersede(old_id, new_id, new_node?), recluster(node_ids, cluster). "
+    "Staleness: depends_on/assumes/derived_from/valid_in target->source; supports source->target; "
+    "new_claim --supersedes--> old_claim."
 )
 
 
@@ -375,5 +246,3 @@ def _rel_workspace_path(path: Path, root: Path) -> str:
         return str(path.resolve().relative_to(root.resolve()))
     except ValueError:
         return str(path)
-
-
