@@ -159,24 +159,10 @@ def register_verify_tools(mcp: Any, default_root: Path) -> None:
         contract_id: str = "default-physics-check",
         metrics: dict[str, Any] | None = None,
         convergence_values: Annotated[
-            list[float]
-            | list[list[float]]
-            | dict[str, float | list[float] | dict[str, float | list[float]]]
-            | None,
-            Field(
-                description=(
-                    "Convergence ladder as a list of scalars `[v1, v2, ...]`, list of vectors "
-                    "`[[e0, e1], ...]`, cutoff mapping `{'60': 0.487, '80': 0.48701}` (scalar or "
-                    "vector values), or per-axis mapping `{'N_cut': {'60': 0.487, '80': 0.48701}}`."
-                )
-            ),
+            list[Any] | dict[str, Any] | None,
+            Field(description="Scalar/vector list or cutoff/axis mapping."),
         ] = None,
-        convergence_cutoffs: Annotated[
-            list[int | float] | None,
-            Field(
-                description="Optional cutoff/grid values pairing 1-to-1 with list `convergence_values` (e.g. `[60, 80, 100]`)."
-            ),
-        ] = None,
+        convergence_cutoffs: list[int | float] | None = None,
         convergence_tol: float = 1e-4,
         source_files: list[str] | None = None,
         check_latex_dir: str | None = None,
@@ -298,56 +284,18 @@ def register_verify_tools(mcp: Any, default_root: Path) -> None:
     def ground_citation(
         query: Annotated[
             str,
-            Field(
-                description=(
-                    "Keyword, author, title, or topic query (e.g. 'measurement-induced transmon ionization' "
-                    "or 'Shillito 2022'). Searches online arXiv/CrossRef even without a local Zotero database."
-                )
-            ),
+            Field(description="Keyword/author/title query; searches arXiv/CrossRef without Zotero."),
         ] = "",
-        arxiv_id: Annotated[
-            str | None,
-            Field(
-                description="Exact modern ('2402.06615') or legacy ('quant-ph/0703002') arXiv ID to resolve online."
-            ),
-        ] = None,
-        doi: Annotated[
-            str | None,
-            Field(
-                description="Exact DOI (e.g. '10.1103/PhysRevX.14.041023') to resolve online via CrossRef."
-            ),
-        ] = None,
-        zotero_db_path: Annotated[
-            str | None,
-            Field(
-                description="Optional path to a local Zotero SQLite database (read-only; never required)."
-            ),
-        ] = None,
+        arxiv_id: str | None = None,
+        doi: str | None = None,
+        zotero_db_path: str | None = None,
         source: Annotated[
             Literal["auto", "all", "zotero", "arxiv", "crossref"],
-            Field(
-                description=(
-                    "Search backend for `query`: 'auto' (default: local Zotero if present, then online arXiv, "
-                    "then CrossRef if still empty), 'all' (Zotero + arXiv + CrossRef deduplicated), "
-                    "'zotero' (local only), 'arxiv' (online arXiv only), or 'crossref' (online CrossRef only)."
-                )
-            ),
+            Field(description="auto: Zotero->arXiv->CrossRef; all: merge+dedup."),
         ] = "auto",
-        limit: Annotated[
-            int,
-            Field(
-                ge=1,
-                le=100,
-                description="Maximum number of search citations to return (default 8).",
-            ),
-        ] = 8,
+        limit: Annotated[int, Field(ge=1, le=100)] = 8,
     ) -> dict[str, Any]:
-        """Search and verify physics literature online (arXiv, CrossRef) and in optional local Zotero SQLite.
-
-        `query` works with no local Zotero database installed: in default `source='auto'` mode it checks
-        local Zotero when present, searches online arXiv when Zotero is absent or returns fewer than `limit`
-        hits, falls back to CrossRef if still empty, and deduplicates results by arXiv ID, DOI, and title.
-        """
+        """Search and verify physics literature online (arXiv, CrossRef) and optional local Zotero SQLite."""
         try:
             normalized_source = parse_literature_source(source)
             if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 100:
@@ -396,12 +344,7 @@ def register_verify_tools(mcp: Any, default_root: Path) -> None:
         workspace: str | None = None,
         protect_gitignored_binaries: bool = True,
     ) -> dict[str, Any]:
-        """Run the 5-root reachability oracle and return a SHA-256 confirmed soft-trash cleanup plan.
-
-        Directory targets (e.g. `["outputs"]`) are expanded recursively into descendant files
-        (excluding `.git`, `.research`, `.venv`) so protected binaries appear in `blocked` while
-        unreferenced clutter in the same directory appears in `eligible`.
-        """
+        """Run the 5-root reachability oracle (expanding directories recursively) and return a SHA-256 cleanup plan."""
         try:
             if not target_paths:
                 raise ValueError("target_paths must contain at least one workspace-relative path.")

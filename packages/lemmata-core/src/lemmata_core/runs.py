@@ -269,7 +269,7 @@ class DatasetSlicePayload(BaseModel):
 
 
 class ReferenceLineSpec(BaseModel):
-    """Declarative reference line overlay for study views and inspector plots."""
+    """Reference line."""
 
     axis: Literal["x", "y"] = "y"
     value: float
@@ -278,46 +278,19 @@ class ReferenceLineSpec(BaseModel):
 
 
 class Hdf5SeriesSource(BaseModel):
-    """Typed HDF5/data-file array source for a declarative study curve, scatter, or heatmap view."""
+    """HDF5/data source."""
 
-    path: str = Field(description="Workspace-relative path to HDF5 (or NPZ/NPY/CSV/JSON) data file.")
-    dataset: str = Field(description="Dataset path inside the file (e.g. '/nt_q_map').")
-    x_dataset: str | None = Field(
-        default=None,
-        description="Optional explicit 1D coordinate dataset for the X axis.",
-    )
-    y_dataset: str | None = Field(
-        default=None,
-        description="Optional explicit 1D coordinate dataset for the Y axis of a 2D heatmap.",
-    )
-    selection: str = Field(
-        default=":",
-        description="NumPy/HDF5 slice expression (e.g. '0, :, :' or '1, :').",
-    )
-    slice_axes: list[int] = Field(
-        default_factory=list,
-        description="Leading axis indices exposed as interactive slice/branch selectors (e.g. [0]).",
-    )
-    slice_axis_labels: dict[str, list[str]] = Field(
-        default_factory=dict,
-        description="Optional labels per slice axis index (e.g. {'0': ['|0> branch', '|1> branch']}).",
-    )
-    label: str | None = Field(
-        default=None,
-        description="Display legend label for this series or heatmap.",
-    )
-    complex_mode: ComplexMode = Field(
-        default="magnitude",
-        description="Projection for complex arrays: magnitude|phase|real|imag|both.",
-    )
-    mode: Literal["line", "scatter", "both"] = Field(
-        default="line",
-        description="1D rendering mode: line|scatter|both.",
-    )
-    reference_lines: list[ReferenceLineSpec] = Field(
-        default_factory=list,
-        description="Optional reference lines attached directly to this source.",
-    )
+    path: str
+    dataset: str
+    x_dataset: str | None = None
+    y_dataset: str | None = None
+    selection: str = ":"
+    slice_axes: list[int] = Field(default_factory=list)
+    slice_axis_labels: dict[str, list[str]] = Field(default_factory=dict)
+    label: str | None = None
+    complex_mode: ComplexMode = "magnitude"
+    mode: Literal["line", "scatter", "both"] = "line"
+    reference_lines: list[ReferenceLineSpec] = Field(default_factory=list)
 
 
 Hdf5DataSource = Hdf5SeriesSource

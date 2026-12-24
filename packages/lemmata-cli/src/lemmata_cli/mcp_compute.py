@@ -22,7 +22,6 @@ from lemmata_core import (
     ClusterJobSpec,
     Hdf5SliceRequest,
     HealthStatus,
-    InlineSeriesSpec,
     ParameterSplit,
     ReferenceLineSpec,
     RunCard,
@@ -44,7 +43,7 @@ from lemmata_hpc import (
 )
 from lemmata_runs import LemmataRunStore, LocalHdf5Adapter, hash_python_files, inspect_data_file
 from lemmata_verify import PhysicsVerificationGate
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from lemmata_cli.mcp_schemas import (
     _BOUNDARY_ERRORS,
@@ -212,104 +211,42 @@ def _compute_elapsed_seconds(started_at: str | None) -> float | None:
 
 
 class StudyViewInput(BaseModel):
-    """Typed declarative Compute Matrix view specification (HDF5-backed, multi-run sweep, or inline)."""
+    """Declarative study view (also accepts inline series/grid/columns)."""
 
-    id: str | None = Field(
-        default=None,
-        description="Optional filename-safe slug id (auto-generated from title if omitted).",
-    )
-    title: str = Field(min_length=1, description="Concise display title for the view.")
-    description: str = Field(default="", description="Optional physics caption or note.")
-    study_match: str | None = Field(
-        default=None,
-        description="Optional study_id, tag, or title glob (defaults to this study in log_study_run).",
-    )
-    kind: Literal["curve", "scatter", "heatmap", "table", "comparison", "series_data"] = Field(
-        description="View kind: curve|scatter|heatmap|table|comparison|series_data.",
-    )
-    data_source: Hdf5SeriesSource | None = Field(
-        default=None,
-        description="HDF5/data-file source for a 1D curve or 2D/3D heatmap slice view.",
-    )
-    series_sources: list[Hdf5SeriesSource] = Field(
-        default_factory=list,
-        description="Multiple HDF5/data-file 1D sources overlaid on one interactive chart.",
-    )
-    x: str | None = Field(
-        default=None,
-        description="RunCard sweep parameter key for X axis (multi-run studies).",
-    )
-    y: list[str] = Field(
-        default_factory=list,
-        description="RunCard observable key(s) for Y axis (or [y_param] for heatmap).",
-    )
-    z: str | None = Field(
-        default=None,
-        description="RunCard observable key for heatmap color axis.",
-    )
-    color_by: str | None = Field(
-        default=None,
-        description="Optional RunCard axis to group/color series by.",
-    )
-    slice_fixed: dict[str, Any] = Field(
-        default_factory=dict,
-        description="Pinned axis values for multi-run slices.",
-    )
-    x_scale: AxisScale = Field(default="linear", description="X axis scale: linear|log.")
-    y_scale: AxisScale = Field(default="linear", description="Y axis scale: linear|log.")
-    z_scale: AxisScale = Field(default="linear", description="Heatmap color scale: linear|log.")
-    reference_lines: list[ReferenceLineSpec] = Field(
-        default_factory=list,
-        description="Optional vertical/horizontal reference lines (e.g. n_crit).",
-    )
-    columns: list[str] = Field(
-        default_factory=list,
-        description="Optional column keys for table/comparison views.",
-    )
-    series: list[InlineSeriesSpec] = Field(
-        default_factory=list,
-        description="Optional inline 1D series data.",
-    )
-    grid: list[list[float | None]] = Field(
-        default_factory=list,
-        description="Optional inline 2D heatmap grid.",
-    )
-    x_values: list[float] = Field(default_factory=list, description="Optional inline X coordinates.")
-    y_values: list[float] = Field(default_factory=list, description="Optional inline Y coordinates.")
-    x_label: str | None = Field(default=None, description="Optional X axis label (supports LaTeX $...$).")
-    y_label: str | None = Field(default=None, description="Optional Y axis label (supports LaTeX $...$).")
-    z_label: str | None = Field(default=None, description="Optional Z/colorbar label (supports LaTeX $...$).")
+    model_config = ConfigDict(extra="allow")
+
+    id: str | None = None
+    title: str = Field(min_length=1)
+    description: str = ""
+    study_match: str | None = None
+    kind: Literal["curve", "scatter", "heatmap", "table", "comparison", "series_data"]
+    data_source: Hdf5SeriesSource | None = None
+    series_sources: list[Hdf5SeriesSource] = Field(default_factory=list)
+    x: str | None = None
+    y: list[str] = Field(default_factory=list)
+    z: str | None = None
+    color_by: str | None = None
+    x_scale: AxisScale = "linear"
+    y_scale: AxisScale = "linear"
+    z_scale: AxisScale = "linear"
+    reference_lines: list[ReferenceLineSpec] = Field(default_factory=list)
+    x_label: str | None = None
+    y_label: str | None = None
+    z_label: str | None = None
 
 
 class VerifyPhysicsInput(BaseModel):
-    """Inline physics verification payload run atomically during `log_study_run`."""
+    """Inline physics verification."""
 
-    contract_id: str = Field(
-        default="default-physics-check",
-        description="Verification contract identifier.",
-    )
-    metrics: dict[str, Any] = Field(
-        default_factory=dict,
-        description="Numeric metrics to check for NaN/Inf and bounds.",
-    )
-    convergence_values: (
-        list[float]
-        | list[list[float]]
-        | dict[str, float | list[float] | dict[str, float | list[float]]]
-        | None
-    ) = Field(
+    contract_id: str = "default-physics-check"
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    convergence_values: list[Any] | dict[str, Any] | None = Field(
         default=None,
-        description="Convergence ladder as scalar list, vector list, cutoff mapping, or per-axis mapping.",
+        description="Scalar/vector list or cutoff/axis mapping.",
     )
-    convergence_cutoffs: list[int | float] | None = Field(
-        default=None,
-        description="Optional cutoff/grid values pairing 1-to-1 with list convergence_values.",
-    )
-    convergence_tol: float = Field(default=1e-4, description="Convergence tolerance.")
-    source_files: list[str] | None = Field(
-        default=None,
-        description="Optional override of source files checked for ASSERT_CONVENTION.",
-    )
+    convergence_cutoffs: list[int | float] | None = None
+    convergence_tol: float = 1e-4
+    source_files: list[str] | None = None
 
 
 def _run_inline_verification(
@@ -572,12 +509,7 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
         workspace: str | None = None,
         run_id: str | None = None,
     ) -> dict[str, Any]:
-        """Register a planned/running study or atomically verify, complete, and save views for a run.
-
-        Pass `verify` and/or `views` on completion (`status="success"`) to run physics verification,
-        attach tolerance health checks, persist the RunCard, and save HDF5-backed declarative
-        Compute Matrix views in one atomic call.
-        """
+        """Register a planned/running study or atomically verify, complete, and save views for a run."""
         try:
             root = _resolve_workspace(workspace, default_root)
             svc = WorkbenchService(root)
