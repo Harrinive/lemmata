@@ -692,6 +692,7 @@ class UpstreamEntry(BaseModel):
     stale_after_days: int = 180
     replacement_candidates: list[str] = Field(default_factory=list)
     swap_playbook: str | None = None
+    swap_playbook_target: str | None = None  # Exact owner/repository covered by the playbook.
     tracked_issues: list[TrackedIssue] = Field(default_factory=list)
     notes: str = ""
 

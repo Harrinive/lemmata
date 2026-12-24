@@ -175,3 +175,7 @@ source reports a terminal state; a live local PID does not expire into completio
 Per-verification `VerificationContract.conventions_file` and explicit curator
 conventions inputs remain supported; the runtime layout restriction applies to
 global `lemmata.yaml` paths overrides.
+
+Custom upstream registries declare `swap_playbook_target: owner/repository` beside
+`swap_playbook`. The target must match exactly (case-insensitive); a playbook
+without target metadata is not assigned to an explicit replacement request.

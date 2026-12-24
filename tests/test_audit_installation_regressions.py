@@ -308,3 +308,15 @@ def test_failed_upgrade_never_installs_host_assets(tmp_path, monkeypatch, launch
         lemmata_root=bundled, home_dir=tmp_path / 'home', os_name='linux', which_fn=lambda name: '/fixture/' + name)
     assert not seen
     assert len(plan.actions) == 1 and plan.actions[0].ok is False
+
+
+def test_custom_registry_declares_exact_playbook_target(tmp_path):
+    from lemmata_upstream.registry import load_registry
+    from lemmata_upstream.swap import build_swap_plan
+    (tmp_path / 'custom.md').write_text('Custom migration and rollback')
+    path = tmp_path / 'registry.yaml'
+    path.write_text('entries:\n  - repo: fixture/current\n    capability: knowledge_graph\n    role: primary\n    expected_license: MIT\n    swap_playbook: custom.md\n    swap_playbook_target: fixture/next\n')
+    registry = load_registry(path)
+    plan = build_swap_plan(registry, 'knowledge_graph', target_repo='fixture/next', repo_root=tmp_path)
+    assert plan.playbook_content == 'Custom migration and rollback'
+    assert build_swap_plan(registry, 'knowledge_graph', target_repo='other/next', repo_root=tmp_path).playbook_content is None

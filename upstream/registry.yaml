@@ -15,6 +15,7 @@ entries:
       - spacering-net/codeg
       - Enderfga/claw-orchestrator
     swap_playbook: upstream/swap-playbooks/shell-acpira-to-deepseek-harness.md
+    swap_playbook_target: deepseek-ai/deepseek-harness
     tracked_issues:
       - number: 19
         title: "feat: improve Fork / Side-Chat UX (lineage in fork header, nested sidebar tree, return-to-parent flow, KV-cache-friendly native fork)"
@@ -39,6 +40,7 @@ entries:
       - spacering-net/codeg
       - Enderfga/claw-orchestrator
     swap_playbook: upstream/swap-playbooks/shell-acpira-to-deepseek-harness.md
+    swap_playbook_target: deepseek-ai/deepseek-harness
     notes: "Top fallback plugin kernel (Cordis IoC, 160+ UI slots, SQLite Segment Tree KV-cache forks); external CLIs run as one-shot subagents."
 
   - repo: spacering-net/codeg
@@ -88,6 +90,7 @@ entries:
       - gradio-app/trackio
       - glotzerlab/signac
     swap_playbook: upstream/swap-playbooks/sim-sillon-to-trackio.md
+    swap_playbook_target: gradio-app/trackio
     notes: "Primary local physics simulation store behind lemmata-runs (SQLite WAL + zero-RAM H5Ocopy + 3-tier AST logic_hash); skip LGPLv3 [gui] extra."
 
   - repo: gradio-app/trackio
@@ -101,6 +104,7 @@ entries:
     replacement_candidates:
       - glotzerlab/signac
     swap_playbook: upstream/swap-playbooks/sim-sillon-to-trackio.md
+    swap_playbook_target: gradio-app/trackio
     notes: "Top sim_store fallback (Gradio-free Starlette + SQLite->Parquet + Lustre/GPFS JSONL fragments + C-authorizer SQL + Lean 4 table export)."
 
   - repo: glotzerlab/signac
@@ -137,6 +141,7 @@ entries:
       - Charlie-Z-work/slurm-mcp-server
       - glotzerlab/row
     swap_playbook: upstream/swap-playbooks/hpc-srunx-to-slurm-mcp-server.md
+    swap_playbook_target: Charlie-Z-work/slurm-mcp-server
     notes: "Primary Slurm/SSH backend behind lemmata-hpc for SSH-key clusters; lemmata-hpc guards auth circuit breaker, shlex container quoting, and selective pull-back."
 
   - repo: Charlie-Z-work/slurm-mcp-server
@@ -150,6 +155,7 @@ entries:
     replacement_candidates:
       - glotzerlab/row
     swap_playbook: upstream/swap-playbooks/hpc-srunx-to-slurm-mcp-server.md
+    swap_playbook_target: Charlie-Z-work/slurm-mcp-server
     notes: "Primary fallback and drop-in for Duo/TOTP chained-MFA university clusters using OpenSSH ControlMaster fail-local guards."
 
   - repo: glotzerlab/row
@@ -297,6 +303,7 @@ entries:
       - rekursiv-ai/trackinizer
       - ModernRelay/omnigraph
     swap_playbook: upstream/swap-playbooks/kg-lemmata-kg-to-trackinizer.md
+    swap_playbook_target: rekursiv-ai/trackinizer
     notes: "Borrowed incremental staleness propagation, assumption-tracking, and SHA-256 hash-chained JSONL journal patterns for lemmata-kg."
 
   - repo: hotherio/claimgraph
@@ -309,6 +316,7 @@ entries:
     replacement_candidates:
       - rekursiv-ai/trackinizer
     swap_playbook: upstream/swap-playbooks/kg-lemmata-kg-to-trackinizer.md
+    swap_playbook_target: rekursiv-ai/trackinizer
     notes: "Borrowed transitive refutation blast-radius and LaTeX/Lean 3-way reconciliation algorithms for lemmata-kg."
 
   - repo: mikamikasuki/forest
@@ -321,6 +329,7 @@ entries:
     replacement_candidates:
       - rekursiv-ai/trackinizer
     swap_playbook: upstream/swap-playbooks/kg-lemmata-kg-to-trackinizer.md
+    swap_playbook_target: rekursiv-ai/trackinizer
     notes: "Borrowed visual-edit isolation (layout edits never trigger staleness) and producer/verifier context stripping for lemmata-kg."
 
   - repo: NyxFoundation/lean-atlas
@@ -333,6 +342,7 @@ entries:
     replacement_candidates:
       - rekursiv-ai/trackinizer
     swap_playbook: upstream/swap-playbooks/kg-lemmata-kg-to-trackinizer.md
+    swap_playbook_target: rekursiv-ai/trackinizer
     notes: "Borrowed edge-stratified dependency clutter slicing (69-94% reduction) informing lemmata-kg slice_cone."
 
   - repo: rekursiv-ai/trackinizer
@@ -345,6 +355,7 @@ entries:
     replacement_candidates:
       - ModernRelay/omnigraph
     swap_playbook: upstream/swap-playbooks/kg-lemmata-kg-to-trackinizer.md
+    swap_playbook_target: rekursiv-ai/trackinizer
     notes: "Top fallback production epistemological graph DB (Postgres/PGlite, 5k+ node clustering, signed valence); v2 canvas/chat routes are private."
 
   - repo: ModernRelay/omnigraph

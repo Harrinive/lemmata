@@ -213,17 +213,11 @@ def _find_playbook(
     target_repo: str | None,
     repo_root: Path,
 ) -> tuple[str | None, str | None]:
-    target_files = {
-        ("shell", "deepseek-ai/deepseek-harness"): "shell-acpira-to-deepseek-harness.md",
-        ("sim_store", "gradio-app/trackio"): "sim-sillon-to-trackio.md",
-        ("hpc_runner", "charlie-z-work/slurm-mcp-server"): "hpc-srunx-to-slurm-mcp-server.md",
-        ("knowledge_graph", "rekursiv-ai/trackinizer"): "kg-lemmata-kg-to-trackinizer.md",
-    }
-    filename = target_files.get((capability, (target_repo or "").lower()))
-    if filename is None:
+    if not target_repo:
         return None, None
     for entry in entries:
-        if entry.swap_playbook and Path(entry.swap_playbook).name == filename:
+        if (entry.swap_playbook and entry.swap_playbook_target
+                and entry.swap_playbook_target.lower() == target_repo.lower()):
             path = repo_root / entry.swap_playbook
             return entry.swap_playbook, path.read_text(encoding="utf-8") if path.is_file() else None
     return None, None

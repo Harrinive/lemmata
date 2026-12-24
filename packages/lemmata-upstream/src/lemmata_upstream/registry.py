@@ -61,6 +61,8 @@ class UpstreamRegistry(BaseModel):
                 raise ValueError(f"Entry '{entry.repo}' must declare a non-empty expected_license.")
             if not entry.capability.strip():
                 raise ValueError(f"Entry '{entry.repo}' must declare a non-empty capability.")
+            if entry.swap_playbook_target and not _REPO_SLUG_RE.match(entry.swap_playbook_target):
+                raise ValueError(f"Invalid swap_playbook_target: {entry.swap_playbook_target!r}")
             for candidate in entry.replacement_candidates:
                 if not _REPO_SLUG_RE.match(candidate):
                     raise ValueError(
