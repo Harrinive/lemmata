@@ -3,10 +3,28 @@ from pathlib import Path
 import pytest
 from lemmata_cli import mcp_knowledge
 from lemmata_cli.workbench_mcp import build_workbench_mcp_server
-from lemmata_core import ClaimNode
+from lemmata_core import ClaimNode, ConventionLock, VerificationContract, save_conventions
 from lemmata_kg import KnowledgeGraphEngine
 from lemmata_kg import engine as engine_module
 from lemmata_kg.markdown_store import MarkdownClaimStore
+from lemmata_verify import PhysicsVerificationGate
+
+
+def reviewed_batch_fixture(root, engine, ids):
+    import tempfile
+
+    assert root.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
+    save_conventions(ConventionLock(hbar="1", frequency_unit="GHz"), root / "conventions.yaml")
+    receipt = PhysicsVerificationGate(root).verify_contract(
+        VerificationContract(contract_id="batch", title="Finite observable"),
+        metrics={"observable": 0.5},
+    )
+    assert receipt.has_non_vacuous_pass() and receipt.is_current(root)
+    cycle_id = engine.begin_review_cycle()
+    claims = [{'id': cid, 'title': cid, 'statement': 'Batch content.',
+               'kind': 'numeric', 'status': 'verified', 'receipt_id': receipt.receipt_id}
+              for cid in ids]
+    return cycle_id, claims
 
 
 def domain_snapshot(root):
@@ -77,27 +95,17 @@ def test_live_producers_recover_exact_scope(tmp_path, monkeypatch, boundary, whe
 
     engine = KnowledgeGraphEngine(tmp_path)
     engine.upsert_node(ClaimNode(id='C-P', title='Protected', statement='Human premise.', curated_by='human'))
+    cycle_id, claims = reviewed_batch_fixture(tmp_path, engine, ('C-A', 'C-B', 'C-P'))
     cycle = tmp_path / '.research/review_cycle.json'
-    cycle.write_text(json.dumps({'cycle_id': 'cycle-one', 'pid': 123, 'pending': {}}))
-    observations = tmp_path / '.research/claim_observations.json'
-    observations.write_text(json.dumps({'version': 1, 'claims': {}}))
     tool = build_workbench_mcp_server(tmp_path)._tool_manager._tools['record_claims_batch'].fn
-    original_commit = batch_recovery.PreparedBatch.commit
-    def with_sidecars(self, result):
-        # Exercise the same domain producers used by review/observation modules;
-        # separate integration gates cover their policy decisions.
-        for name, data in [('review_cycle.json', {'cycle_id': 'cycle-one', 'pid': 123, 'pending': {'C-A': 'semantic'}}),
-                           ('claim_observations.json', {'version': 1, 'claims': {'C-A': {'content': 'semantic'}}})]:
-            batch_recovery._atomic_write_text(self.engine.project_root / '.research' / name, json.dumps(data))
-        return original_commit(self, result)
-    monkeypatch.setattr(batch_recovery.PreparedBatch, 'commit', with_sidecars)
+    from lemmata_kg import observation
     owner, name = {'claim': (MarkdownClaimStore, 'write_claim'),
                    'proposal': (engine_module, '_atomic_write_text'),
                    'event': (MarkdownClaimStore, 'append_event'),
                    'history': (KnowledgeGraphEngine, '_save_history_state'),
                    'watermark': (batch_recovery, '_atomic_write_text'),
                    'review': (batch_recovery, '_atomic_write_text'),
-                   'observation': (batch_recovery, '_atomic_write_text')}[boundary]
+                   'observation': (observation, '_atomic_write_text')}[boundary]
     original = getattr(owner, name)
     fired = False
     def failure(*args, **kwargs):
@@ -118,7 +126,7 @@ def test_live_producers_recover_exact_scope(tmp_path, monkeypatch, boundary, whe
     with monkeypatch.context() as patch:
         patch.setattr(owner, name, failure)
         with pytest.raises(OSError):
-            tool(claims=[{'id': cid, 'title': cid, 'statement': 'Batch content.'} for cid in ('C-A', 'C-B', 'C-P')])
+            tool(claims=claims)
     assert fired
     restarted = KnowledgeGraphEngine(tmp_path)
     status = restarted.pending_batch_status()
@@ -140,7 +148,13 @@ def test_live_producers_recover_exact_scope(tmp_path, monkeypatch, boundary, whe
     result = restarted.recover_pending_batch()
     assert result['created'] == ['C-A', 'C-B']
     assert restarted.recover_pending_batch() == {'status': 'no_pending_batch'}
-    assert json.loads(cycle.read_text())['pending'] == {'C-A': 'semantic', 'C-human': 'human'}
+    saved_a, saved_b = restarted.get_node('C-A'), restarted.get_node('C-B')
+    assert saved_a.status.value == saved_b.status.value == 'proposed'
+    assert any(a.role == 'verification_receipt' for a in saved_a.artifacts)
+    assert restarted.pending_review_claims(cycle_id) == {
+        'C-A': saved_a.semantic_sha256(), 'C-B': saved_b.semantic_sha256(), 'C-human': 'human'}
+    from lemmata_kg.observation import _load, _revision
+    assert _load(restarted)['C-A'] == _revision(*restarted.store.read_claim('C-A'))
     assert restarted._load_history_state()['seen_change_seq'] == 91
     events = restarted.store.read_events()
     assert len([e for e in events if e.action == 'human_note']) == 1
@@ -229,24 +243,16 @@ def test_staging_uses_actual_artifact_evidence_without_copying(tmp_path, monkeyp
 def test_batch_undo_includes_proposals_and_review_pending(tmp_path, monkeypatch, only_proposals):
     import json
 
-    from lemmata_kg import batch_recovery
-
     engine = KnowledgeGraphEngine(tmp_path)
     engine.upsert_node(ClaimNode(id='C-P', title='Protected', statement='Human premise.', curated_by='human'))
-    marker = tmp_path / '.research/review_cycle.json'
-    marker.write_text(json.dumps({'cycle_id': 'cycle', 'pid': 123, 'pending': {'C-human': 'original'}}))
-    original_commit = batch_recovery.PreparedBatch.commit
-    def with_marker(self, result):
-        if not only_proposals:
-            path = self.engine.project_root / '.research/review_cycle.json'
-            state = json.loads(path.read_text())
-            state['pending']['C-A'] = 'batch'
-            path.write_text(json.dumps(state))
-        return original_commit(self, result)
-    monkeypatch.setattr(batch_recovery.PreparedBatch, 'commit', with_marker)
-    tool = build_workbench_mcp_server(tmp_path)._tool_manager._tools['record_claims_batch'].fn
     ids = ['C-P'] if only_proposals else ['C-A', 'C-P']
-    tool(claims=[{'id': cid, 'title': cid, 'statement': 'Batch content.'} for cid in ids])
+    cycle_id, claims = reviewed_batch_fixture(tmp_path, engine, ids)
+    marker = tmp_path / '.research/review_cycle.json'
+    engine.upsert_node(ClaimNode(id='C-human', title='Human', status='verified'))
+    original_pending = engine.pending_review_claims(cycle_id)
+    tool = build_workbench_mcp_server(tmp_path)._tool_manager._tools['record_claims_batch'].fn
+    tool(claims=claims)
+    batch_pending = engine.pending_review_claims(cycle_id)
     proposals = list(engine.proposals_dir.glob('*.json'))
     assert len(proposals) == 1
     original_proposal = proposals[0].read_text()
@@ -264,13 +270,13 @@ def test_batch_undo_includes_proposals_and_review_pending(tmp_path, monkeypatch,
     proposals[0].write_text(original_proposal)
     engine.revert_change(batches[0]['change_id'])
     assert not proposals[0].exists()
-    assert json.loads(marker.read_text())['pending'] == {'C-human': 'original', 'C-later': 'later'}
+    assert json.loads(marker.read_text())['pending'] == {**original_pending, 'C-later': 'later'}
     undo = engine.list_change_history()['changes'][0]
     engine.revert_change(undo['change_id'])
     assert proposals[0].read_text() == original_proposal
     if not only_proposals:
         assert engine.get_node('C-A').statement == 'Batch content.'
-        assert json.loads(marker.read_text())['pending']['C-A'] == 'batch'
+        assert json.loads(marker.read_text())['pending']['C-A'] == batch_pending['C-A']
 
 
 @pytest.mark.parametrize('when', ['before', 'after'])

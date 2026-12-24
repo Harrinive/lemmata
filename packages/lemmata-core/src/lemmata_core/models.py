@@ -142,8 +142,8 @@ def select_verification_receipt(
             return None
 
     candidates = [r for r in receipts if (r.receipt_id == receipt_id if receipt_id else bool(runs) and r.run_id in runs)]
-    candidates = [r for r in candidates if timestamp(r) is not None]
-    for receipt in sorted(candidates, key=lambda r: (timestamp(r), r.receipt_id), reverse=True):
+    dated_candidates = [(stamp, r) for r in candidates if (stamp := timestamp(r)) is not None]
+    for receipt_time, receipt in sorted(dated_candidates, key=lambda pair: (pair[0], pair[1].receipt_id), reverse=True):
         if runs and (receipt.run_id not in runs or len(runs) != 1):
             continue
         if not any(r.observations > 0 and (r.name == "no_nan_inf" or r.name.startswith(("convergence", "hermiticity", "unitarity", "density_matrix", "branch_overlap", "tolerance:"))) for r in receipt.results):
@@ -152,7 +152,7 @@ def select_verification_receipt(
             continue
         if any(not other.passed and other.run_id == receipt.run_id
                and other.contract_id == receipt.contract_id
-               and (timestamp(other) is None or timestamp(other) >= timestamp(receipt)) for other in receipts):
+               and ((other_time := timestamp(other)) is None or other_time >= receipt_time) for other in receipts):
             continue
         return receipt
     return None

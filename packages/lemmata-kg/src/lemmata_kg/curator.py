@@ -616,9 +616,9 @@ def run_stage_a(
     for node in existing_nodes:
         if node.status != EpistemicStatus.VERIFIED:
             continue
-        evidence = [a for a in node.artifacts if a.role == "verification_receipt" and a.file]
-        if evidence and any(select_verification_receipt(root, receipt_id=Path(a.file).stem,
-                            run_ids={b.run_id for b in node.artifacts if b.run_id}) is None for a in evidence):
+        receipt_files = [a.file for a in node.artifacts if a.role == "verification_receipt" and a.file]
+        if receipt_files and any(select_verification_receipt(root, receipt_id=Path(receipt_file).stem,
+                            run_ids={b.run_id for b in node.artifacts if b.run_id}) is None for receipt_file in receipt_files):
             kg.upsert_node(node.model_copy(update={"status": EpistemicStatus.STALE}), actor="curator")
             stale_flagged.append(node.id)
 

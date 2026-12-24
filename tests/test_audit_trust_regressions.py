@@ -222,6 +222,7 @@ def test_persisted_numeric_evidence_becomes_stale(workspace, drift):
     )
     assert saved.status == EpistemicStatus.PROPOSED
     import json
+
     from lemmata_kg import run_single_cycle
 
     run_single_cycle(

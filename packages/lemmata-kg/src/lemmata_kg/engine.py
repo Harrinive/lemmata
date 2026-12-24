@@ -54,6 +54,7 @@ from lemmata_core.models import (
 from lemmata_core.paths import file_lock
 from pydantic import BaseModel, Field, ValidationError
 
+from lemmata_kg.batch_recovery import PreparedBatch
 from lemmata_kg.markdown_store import (
     ChainVerificationResult,
     MarkdownClaimStore,
@@ -456,7 +457,7 @@ class KnowledgeGraphEngine:
         record_intended(self, claim_id, None)
         return deleted
 
-    def prepare_batch(self):
+    def prepare_batch(self) -> contextlib.AbstractContextManager[PreparedBatch]:
         """Stage domain effects while evidence remains in the actual workspace."""
         from .batch_recovery import prepare
         return prepare(self)
@@ -1914,10 +1915,11 @@ class KnowledgeGraphEngine:
             self.rebuild_index()
             from .observation import record_intended
             for cid, raw in after.items():
-                node, edges = parse_claim_markdown(raw, default_id=cid) if raw is not None else (None, [])
-                record_intended(self, cid, node, edges)
+                intended_node, intended_edges = parse_claim_markdown(raw, default_id=cid) if raw is not None else (None, [])
+                record_intended(self, cid, intended_node, intended_edges)
             self._pending_revert_path.unlink()
-            return plan["result"]
+            result: dict[str, Any] = plan["result"]
+            return result
         except BaseException:
             # Keep the prepared operation for an explicit retry; disk remains canonical.
             with contextlib.suppress(Exception):

@@ -80,7 +80,7 @@ class PreparedBatch:
     def __init__(self, live: KnowledgeGraphEngine, staged: KnowledgeGraphEngine, before: dict):
         self.live, self.engine, self.before = live, staged, before
 
-    def commit(self, result: dict) -> dict:
+    def commit(self, result: dict[str, Any]) -> dict[str, Any]:
         after = snapshot(self.engine)
         root = self.live.project_root
         effects: list[dict[str, Any]] = []
@@ -252,7 +252,8 @@ def recover(engine: KnowledgeGraphEngine) -> dict:
         # Do not rebuild a partial graph. Every canonical and sidecar effect has
         # finished before removing the guard; SQLite is disposable and lazy.
         engine._pending_batch_path.unlink()
-        return plan['result']
+        result: dict[str, Any] = plan['result']
+        return result
 
 
 def status(engine: KnowledgeGraphEngine) -> dict:
@@ -261,7 +262,9 @@ def status(engine: KnowledgeGraphEngine) -> dict:
         if not engine._pending_batch_path.exists():
             return {'status': 'no_pending_batch'}
         plan = json.loads(engine._pending_batch_path.read_text(encoding='utf-8'))
-        completed, remaining, conflicts = [], [], []
+        completed: list[dict[str, Any]] = []
+        remaining: list[dict[str, Any]] = []
+        conflicts: list[dict[str, Any]] = []
         for effect in plan['effects']:
             item = {'id': effect['id'], 'kind': effect['kind']}
             if 'path' in effect:

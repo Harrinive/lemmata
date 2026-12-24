@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import yaml
 from lemmata_core import ClaimNode, KnowledgeEdge
@@ -68,7 +68,7 @@ def reconcile(engine: KnowledgeGraphEngine) -> dict:
         nodes[node.id], raws[node.id] = node, raw
         current[node.id] = _revision(node, edges)
         all_edges.extend(edges)
-    result = {'baseline_only': previous is None, 'changed_claim_ids': [], 'stale_claim_ids': []}
+    result: dict[str, Any] = {'baseline_only': previous is None, 'changed_claim_ids': [], 'stale_claim_ids': []}
     if previous is None:
         _save(engine, current)
         return result
@@ -86,8 +86,8 @@ def reconcile(engine: KnowledgeGraphEngine) -> dict:
     for trigger in changed | affected.copy():
         affected.update(engine._collect_downstream_bfs(trigger, adj)[1])
     for cid in sorted(affected):
-        node = nodes.get(cid)
-        if node is None or node.status.value in {'stale', 'refuted', 'superseded'}:
+        affected_node = nodes.get(cid)
+        if affected_node is None or affected_node.status.value in {'stale', 'refuted', 'superseded'}:
             continue
         path = engine.store.claim_path(cid)
         raw = raws[cid]
