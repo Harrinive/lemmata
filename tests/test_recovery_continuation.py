@@ -95,3 +95,60 @@ def test_shared_engine_scopes_serialize(tmp_path):
         a.result()
         b.result()
     assert second_entered.is_set()
+
+
+def test_undo_recovers_after_process_exit(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    engine, change = seed(tmp_path)
+    script = '''
+import os
+import sys
+from pathlib import Path
+from lemmata_kg import KnowledgeGraphEngine
+engine = KnowledgeGraphEngine(Path(sys.argv[1]))
+original = engine.store.delete_claim
+def interrupted(cid):
+    if cid == 'C-B':
+        os._exit(29)
+    return original(cid)
+engine.store.delete_claim = interrupted
+engine.revert_change(sys.argv[2])
+'''
+    result = subprocess.run([sys.executable, '-c', script, str(tmp_path), change], env=os.environ.copy())
+    assert result.returncode == 29
+    restarted = KnowledgeGraphEngine(tmp_path)
+    with pytest.raises(ValueError, match='Interrupted undo'):
+        restarted.list_nodes()
+    assert restarted.revert_change(change)['deleted_nodes'] == ['C-A', 'C-B']
+    assert restarted.list_nodes() == []
+
+
+def test_restore_retry_keeps_ownership_and_full_undo(tmp_path, monkeypatch):
+    from lemmata_kg.engine import update_curator_watermarks
+
+    engine, _ = seed(tmp_path)
+    marks = {cid: engine.get_node(cid).semantic_sha256() for cid in ('C-A', 'C-B')}
+    update_curator_watermarks(tmp_path, updates=marks, create_if_missing=True)
+    with engine.change_batch():
+        for cid in ('C-A', 'C-B'):
+            engine.upsert_node(ClaimNode(id=cid, title=cid, statement='Replacement.'))
+    change = engine.list_change_history()['changes'][0]['change_id']
+    original = engine.store.write_claim
+    def fail(node, edges=None):
+        if node.id == 'C-B':
+            raise OSError('injected')
+        return original(node, edges)
+    monkeypatch.setattr(engine.store, 'write_claim', fail)
+    with pytest.raises(OSError):
+        engine.revert_change(change)
+    with pytest.raises(OSError):
+        engine.revert_change(change)
+    restarted = KnowledgeGraphEngine(tmp_path)
+    assert restarted.revert_change(change)['restored_nodes'] == ['C-A', 'C-B']
+    assert restarted._read_ownership_watermarks() == marks
+    undo = restarted.list_change_history()['changes'][0]['change_id']
+    restarted.revert_change(undo)
+    assert all(restarted.get_node(cid).statement == 'Replacement.' for cid in marks)
