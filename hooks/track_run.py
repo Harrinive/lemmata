@@ -444,6 +444,7 @@ def _build_runcard_dict(
     tags: list[str] = []
     if study and study.strip():
         tags.append(f"study:{study.strip()}")
+    tags.append("track_run_wrapper")
     return {
         "run_id": run_id,
         "name": name,
@@ -713,6 +714,7 @@ def run_tracked(
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
     env["LEMMATA_RUN_ID"] = safe_id
+    env["LEMMATA_TRACKED_RUN_ID"] = safe_id
     env["LEMMATA_PROGRESS_FILE"] = str(progress_path)
 
     proc = subprocess.Popen(

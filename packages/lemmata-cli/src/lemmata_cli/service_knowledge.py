@@ -70,7 +70,12 @@ class _KnowledgeMixin(_ServiceBase):
                 parse_errors.append({"file": md_path.name, "error": str(exc)})
         return nodes, edges, parse_errors
 
-    def _format_artifact_chip(self, art: ArtifactRef) -> dict[str, Any]:
+    def _format_artifact_chip(
+        self,
+        art: ArtifactRef,
+        *,
+        skip_thumbnail_paths: set[str] | None = None,
+    ) -> dict[str, Any]:
         meta = {
             "role": art.role,
             "line_end": art.line_end,
@@ -82,6 +87,7 @@ class _KnowledgeMixin(_ServiceBase):
             p = Path(rel_path)
             is_img = p.suffix.lower() in IMAGE_EXTENSIONS
             label = p.name + (f":{art.line_start}" if art.line_start else "")
+            omit_thumb = skip_thumbnail_paths is not None and rel_path in skip_thumbnail_paths
             return {
                 "kind": "plot" if is_img else "file",
                 "label": label,
@@ -91,7 +97,9 @@ class _KnowledgeMixin(_ServiceBase):
                 "full_url": self._api_file_url(rel_path),
                 "vscode_uri": _vscode_file_uri(self.workspace, rel_path, art.line_start),
                 "thumbnail_data_uri": (
-                    self._cached_thumbnail_data_uri(art.file) if is_img else None
+                    self._cached_thumbnail_data_uri(art.file)
+                    if (is_img and not omit_thumb)
+                    else None
                 ),
                 **meta,
             }
@@ -323,6 +331,15 @@ class _KnowledgeMixin(_ServiceBase):
             "pending_proposals": pending_proposals,
         }
 
+    def get_knowledge_overview_counts(self) -> dict[str, int]:
+        """Fast claim & edge counts for `workbench.overview` (zero thumbnails/PIL/proposals)."""
+        nodes, edges = self._load_kg_nodes_and_edges()
+        return {
+            "total": len(nodes),
+            "stale": sum(1 for n in nodes if n.status == EpistemicStatus.STALE),
+            "edges": len(edges),
+        }
+
     def get_knowledge_feed(
         self,
         *,
@@ -356,8 +373,12 @@ class _KnowledgeMixin(_ServiceBase):
                 hay = f"{n.title} {n.summary} {n.statement} {' '.join(n.tags)} {n.cluster or ''} {n.priority_rationale}".lower()
                 if q_lower not in hay:
                     continue
-            chips = [self._format_artifact_chip(a) for a in n.artifacts]
             figure_previews = self._build_figure_previews(n.artifacts)
+            preview_paths = {fp["path"] for fp in figure_previews if fp.get("path")}
+            chips = [
+                self._format_artifact_chip(a, skip_thumbnail_paths=preview_paths)
+                for a in n.artifacts
+            ]
             plot_thumb = (
                 figure_previews[0]["data_uri"]
                 if figure_previews
@@ -481,8 +502,12 @@ class _KnowledgeMixin(_ServiceBase):
         graph_nodes: list[dict[str, Any]] = []
         for n in filtered_nodes:
             x, y = positions.get(n.id, (60.0, 60.0))
-            chips = [self._format_artifact_chip(a) for a in n.artifacts]
             figure_previews = self._build_figure_previews(n.artifacts)
+            preview_paths = {fp["path"] for fp in figure_previews if fp.get("path")}
+            chips = [
+                self._format_artifact_chip(a, skip_thumbnail_paths=preview_paths)
+                for a in n.artifacts
+            ]
             plot_thumb = (
                 figure_previews[0]["data_uri"]
                 if figure_previews

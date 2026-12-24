@@ -23,7 +23,7 @@ from lemmata_core import (
     load_lemmata_config,
 )
 
-THUMBNAIL_MAX_WIDTH = 640
+THUMBNAIL_MAX_WIDTH = 480
 THUMBNAIL_TARGET_MAX_BYTES = 120 * 1024
 SVG_MAX_INLINE_BYTES = 2 * 1024 * 1024
 CARD_PREVIEW_WIDTH = 920
@@ -903,23 +903,49 @@ def _downscale_image_bytes(
     target_max_bytes: int = THUMBNAIL_TARGET_MAX_BYTES,
 ) -> tuple[bytes, str] | None:
     try:
+        orig_bytes = src.read_bytes()
+    except OSError:
+        return None
+    orig_size = len(orig_bytes)
+    if orig_size <= 0:
+        return None
+    orig_mime = mimetypes.guess_type(str(src))[0] or "image/png"
+
+    def _cap_to_original(cand_bytes: bytes, cand_mime: str) -> tuple[bytes, str]:
+        if len(cand_bytes) >= orig_size:
+            return orig_bytes, orig_mime
+        return cand_bytes, cand_mime
+
+    try:
         from PIL import Image
 
-        with Image.open(src) as opened:
+        with Image.open(io.BytesIO(orig_bytes)) as opened:
             img = opened.copy()
 
-        def _encode_png(pil_img: Any, *, quantize_colors: int | None = None) -> bytes:
+        def _encode_jpeg(pil_img: Any, *, quality: int = 82) -> bytes:
+            rgb = Image.new("RGB", pil_img.size, (255, 255, 255))
+            if pil_img.mode in {"RGBA", "LA"}:
+                rgb.paste(pil_img, mask=pil_img.split()[-1])
+            elif pil_img.mode == "P" and "transparency" in pil_img.info:
+                rgba = pil_img.convert("RGBA")
+                rgb.paste(rgba, mask=rgba.split()[-1])
+            else:
+                rgb.paste(pil_img.convert("RGB"))
+            buf = io.BytesIO()
+            rgb.save(buf, format="JPEG", quality=quality, optimize=True)
+            return buf.getvalue()
+
+        def _encode_quant_png(pil_img: Any, *, quantize_colors: int = 256) -> bytes:
             buf = io.BytesIO()
             work_img = pil_img
-            if quantize_colors is not None:
-                if work_img.mode not in {"RGB", "RGBA"}:
-                    work_img = work_img.convert("RGBA")
-                if work_img.mode == "RGBA":
-                    work_img = work_img.quantize(
-                        colors=quantize_colors, method=Image.Quantize.FASTOCTREE
-                    )
-                else:
-                    work_img = work_img.convert("RGB").quantize(colors=quantize_colors)
+            if work_img.mode not in {"RGB", "RGBA"}:
+                work_img = work_img.convert("RGBA")
+            if work_img.mode == "RGBA":
+                work_img = work_img.quantize(
+                    colors=quantize_colors, method=Image.Quantize.FASTOCTREE
+                )
+            else:
+                work_img = work_img.convert("RGB").quantize(colors=quantize_colors)
             work_img.save(buf, format="PNG", optimize=True)
             return buf.getvalue()
 
@@ -927,60 +953,64 @@ def _downscale_image_bytes(
             new_h = max(1, round(img.height * (max_width / img.width)))
             img = img.resize((max_width, new_h), Image.Resampling.LANCZOS)
 
-        png_bytes = _encode_png(img)
-        if len(png_bytes) <= target_max_bytes:
-            return png_bytes, "image/png"
+        jpeg_bytes = _encode_jpeg(img, quality=82)
+        png_bytes = _encode_quant_png(img, quantize_colors=256)
 
-        png_quant = _encode_png(img, quantize_colors=256)
-        if len(png_quant) <= target_max_bytes:
-            return png_quant, "image/png"
-
-        if img.width > 480:
-            small_h = max(1, round(img.height * (480 / img.width)))
-            small_img = img.resize((480, small_h), Image.Resampling.LANCZOS)
-            png_small = _encode_png(small_img, quantize_colors=128)
-            if len(png_small) <= target_max_bytes:
-                return png_small, "image/png"
-            img = small_img
-
-        rgb = Image.new("RGB", img.size, (255, 255, 255))
-        if img.mode in {"RGBA", "LA"}:
-            rgb.paste(img, mask=img.split()[-1])
+        if len(png_bytes) < len(jpeg_bytes):
+            best_bytes, best_mime = png_bytes, "image/png"
         else:
-            rgb.paste(img.convert("RGB"))
-        buf = io.BytesIO()
-        rgb.save(buf, format="JPEG", quality=82, optimize=True)
-        return buf.getvalue(), "image/jpeg"
+            best_bytes, best_mime = jpeg_bytes, "image/jpeg"
+
+        if len(best_bytes) > target_max_bytes:
+            jpeg_lo = _encode_jpeg(img, quality=70)
+            if len(jpeg_lo) < len(best_bytes):
+                best_bytes, best_mime = jpeg_lo, "image/jpeg"
+            if len(best_bytes) > target_max_bytes and img.width > 360:
+                small_h = max(1, round(img.height * (360 / img.width)))
+                small_img = img.resize((360, small_h), Image.Resampling.LANCZOS)
+                jpeg_sm = _encode_jpeg(small_img, quality=72)
+                if len(jpeg_sm) < len(best_bytes):
+                    best_bytes, best_mime = jpeg_sm, "image/jpeg"
+
+        return _cap_to_original(best_bytes, best_mime)
     except Exception:
         pass
 
     if shutil.which("sips"):
-        fd, tmp_out = tempfile.mkstemp(prefix="phys-thumb-", suffix=".png")
+        fd, tmp_out = tempfile.mkstemp(prefix="phys-thumb-", suffix=".jpg")
         os.close(fd)
         try:
             proc = subprocess.run(
-                ["sips", "-Z", str(max_width), "-s", "format", "png", str(src), "--out", tmp_out],
+                [
+                    "sips",
+                    "-Z",
+                    str(max_width),
+                    "-s",
+                    "format",
+                    "jpeg",
+                    "-s",
+                    "formatOptions",
+                    "82",
+                    str(src),
+                    "--out",
+                    tmp_out,
+                ],
                 capture_output=True,
                 timeout=15,
                 check=False,
             )
             out_path = Path(tmp_out)
             if proc.returncode == 0 and out_path.is_file() and out_path.stat().st_size > 0:
-                return out_path.read_bytes(), "image/png"
+                return _cap_to_original(out_path.read_bytes(), "image/jpeg")
         except (OSError, subprocess.SubprocessError):
             pass
         finally:
             with contextlib.suppress(OSError):
                 os.unlink(tmp_out)
 
-    try:
-        if src.stat().st_size > target_max_bytes:
-            return None
-        raw = src.read_bytes()
-        mime, _ = mimetypes.guess_type(str(src))
-        return raw, mime or "image/png"
-    except OSError:
+    if orig_size > target_max_bytes:
         return None
+    return orig_bytes, orig_mime
 
 
 def encode_image_data_uri(
@@ -1014,11 +1044,11 @@ def encode_image_data_uri(
         return f"data:image/svg+xml;base64,{base64.b64encode(raw).decode('ascii')}"
 
     cache_key = hashlib.sha256(
-        f"{resolved}|{st.st_mtime_ns}|{st.st_size}|{max_width}".encode()
+        f"v2|{resolved}|{st.st_mtime_ns}|{st.st_size}|{max_width}".encode()
     ).hexdigest()[:32]
 
     if cache_dir is not None:
-        for cand_ext, cand_mime in ((".png", "image/png"), (".jpg", "image/jpeg")):
+        for cand_ext, cand_mime in ((".jpg", "image/jpeg"), (".png", "image/png")):
             cached_path = cache_dir / f"{cache_key}{cand_ext}"
             if cached_path.is_file():
                 try:

@@ -105,7 +105,8 @@ def test_track_run_auto_registers_running_card_and_integrates_with_log_study_run
     assert running_card["status"] == "running"
     assert running_card["name"] == "stage1-bare"
     assert running_card["claim_ids"] == ["C-01", "C-02"]
-    assert running_card["tags"] == ["study:Bare Transmon Spectrum"]
+    assert "study:Bare Transmon Spectrum" in running_card["tags"]
+    assert "track_run_wrapper" in running_card["tags"]
     assert running_card["parameters"]["physical"] == {"E_J": 14.0, "E_C": 0.28}
     assert running_card["source_files"] == ["scripts/stage1_bare.py"]
 
@@ -142,7 +143,8 @@ def test_track_run_auto_registers_running_card_and_integrates_with_log_study_run
     )
     assert done["run_id"] == run_id
     assert done["claim_ids"] == ["C-01", "C-02"]
-    assert done["tags"] == ["study:Bare Transmon Spectrum"]
+    assert "study:Bare Transmon Spectrum" in done["tags"]
+    assert "track_run_wrapper" in done["tags"]
     assert done["parameters"]["physical"] == {"E_J": 14.0, "E_C": 0.28}
     assert done["observables"] == {"omega_01_GHz": 5.3037}
     assert len(svc.list_studies(include_thumbnails=False)["studies"]) == 2

@@ -77,8 +77,27 @@ _NON_COORD_TOKENS: frozenset[str] = frozenset(
         "flags",
     }
 )
+_EXPLICIT_COORD_TOKENS: frozenset[str] = frozenset(
+    {"grid", "axis", "axes", "coord", "coords", "mesh", "ladder", "zoom", "sweep"}
+)
+_STRICT_NON_COORD_TOKENS: frozenset[str] = frozenset(
+    {
+        "map",
+        "mat",
+        "matrix",
+        "err",
+        "error",
+        "loss",
+        "prob",
+        "rate",
+        "fidelity",
+        "mask",
+        "flag",
+        "flags",
+    }
+)
 _COORD_SUFFIX_RE = re.compile(
-    r"(?:_grid|_axis|_axes|_coord|_coords|_sweep|_mesh|_ticks|_pts|_points|_ladder|_index|_idx|_all(?:_[a-z0-9]+)?)$",
+    r"(?:_grid|_axis|_axes|_coord|_coords|_sweep|_mesh|_ticks|_pts|_points|_ladder|_zoom|_index|_idx|_all(?:_[a-z0-9]+)?)$",
     re.IGNORECASE,
 )
 _COORD_PREFIX_RE = re.compile(
@@ -140,6 +159,8 @@ def _looks_like_coord_name(ds_path: str) -> bool:
     if not base:
         return False
     tokens = [tok for tok in base.split("_") if tok]
+    if any(tok in _EXPLICIT_COORD_TOKENS for tok in tokens):
+        return not any(tok in _STRICT_NON_COORD_TOKENS for tok in tokens)
     if any(tok in _NON_COORD_TOKENS for tok in tokens):
         return False
     if base in _SHORT_COORD_EXACT:
@@ -744,6 +765,12 @@ def _project_complex(arr: np.ndarray[Any, Any], complex_mode: ComplexMode) -> np
     raise ValueError(f"Unsupported complex_mode: {complex_mode!r}")
 
 
+class _TransposableSlicePayload(DatasetSlicePayload):
+    """DatasetSlicePayload carrying an explicit `transposed` flag for auto-transposed 2D slices."""
+
+    transposed: bool = False
+
+
 def _build_array_slice_payload(
     arr: np.ndarray[Any, Any],
     *,
@@ -765,6 +792,7 @@ def _build_array_slice_payload(
     full_axis_names: list[str] | None = None,
     coords_inferred: bool = False,
     root_attrs: dict[str, Any] | None = None,
+    transposed: bool = False,
 ) -> DatasetSlicePayload:
     dtype = arr.dtype
     is_complex = bool(np.issubdtype(dtype, np.complexfloating))
@@ -944,35 +972,41 @@ def _build_array_slice_payload(
     x_coords_2d = x_all[::col_stride]
     grid_2d = [[_finite_or_none(float(v)) for v in row] for row in sampled_2d]
 
-    return DatasetSlicePayload(
-        file_path=file_path,
-        dataset_path=dataset_path,
-        format=fmt,
-        selection=selection,
-        shape=full_shape_list,
-        sliced_shape=sliced_shape,
-        dtype=str(dtype),
-        is_complex=is_complex,
-        complex_mode=complex_mode,
-        has_nan=has_nan,
-        has_inf=has_inf,
-        min_value=min_value,
-        max_value=max_value,
-        mean_value=mean_value,
-        truncated=truncated,
-        downsampled=downsampled,
-        view_kind="2d",
-        grid_2d=grid_2d,
-        x_coords_2d=x_coords_2d,
-        y_coords_2d=y_coords_2d,
-        axis_labels=list(axis_labels or []),
-        axis_names=list(axis_names or []),
-        full_axis_labels=list(full_axis_labels or []),
-        full_axis_names=list(full_axis_names or []),
-        coords_inferred=coords_inferred,
-        attrs=attrs or {},
-        root_attrs=root_attrs or {},
+    payload_cls: type[DatasetSlicePayload] = (
+        _TransposableSlicePayload if transposed else DatasetSlicePayload
     )
+    payload_kwargs: dict[str, Any] = {
+        "file_path": file_path,
+        "dataset_path": dataset_path,
+        "format": fmt,
+        "selection": selection,
+        "shape": full_shape_list,
+        "sliced_shape": sliced_shape,
+        "dtype": str(dtype),
+        "is_complex": is_complex,
+        "complex_mode": complex_mode,
+        "has_nan": has_nan,
+        "has_inf": has_inf,
+        "min_value": min_value,
+        "max_value": max_value,
+        "mean_value": mean_value,
+        "truncated": truncated,
+        "downsampled": downsampled,
+        "view_kind": "2d",
+        "grid_2d": grid_2d,
+        "x_coords_2d": x_coords_2d,
+        "y_coords_2d": y_coords_2d,
+        "axis_labels": list(axis_labels or []),
+        "axis_names": list(axis_names or []),
+        "full_axis_labels": list(full_axis_labels or []),
+        "full_axis_names": list(full_axis_names or []),
+        "coords_inferred": coords_inferred,
+        "attrs": attrs or {},
+        "root_attrs": root_attrs or {},
+    }
+    if transposed:
+        payload_kwargs["transposed"] = True
+    return payload_cls(**payload_kwargs)
 
 
 def _inspect_hdf5(target: Path, display: str, size_bytes: int) -> DataFileInspection:
@@ -1378,6 +1412,21 @@ def _slice_hdf5(
 
         # Apply explicit x_dataset / y_dataset overrides when provided by caller/view.
         override_coords: dict[int, list[float]] = {}
+        transposed = False
+
+        def _match_coord_to_axis(
+            cand_ds: h5py.Dataset, ax: int
+        ) -> tuple[np.ndarray[Any, Any] | None, list[float] | None] | None:
+            sl = bounded_indices[ax]
+            assert isinstance(sl, slice)
+            sliced_len = len(range(*sl.indices(shape[ax])))
+            full_vals = _read_1d_coord_values(cand_ds, shape[ax], require_monotonic=False)
+            if full_vals is not None:
+                return full_vals, None
+            sliced_vals = _read_1d_coord_values(cand_ds, sliced_len, require_monotonic=False)
+            if sliced_vals is not None:
+                return None, [float(v) for v in sliced_vals]
+            return None
 
         def _apply_axis_override(slice_pos: int, ref_name: str) -> None:
             if slice_pos >= len(sliced_axis_indices):
@@ -1390,24 +1439,17 @@ def _slice_hdf5(
             sl = bounded_indices[ax]
             assert isinstance(sl, slice)
             sliced_len = len(range(*sl.indices(shape[ax])))
-            full_vals = _read_1d_coord_values(cand_ds, shape[ax], require_monotonic=False)
-            if full_vals is not None:
+            matched = _match_coord_to_axis(cand_ds, ax)
+            if matched is not None:
+                full_vals, custom_vals = matched
                 axes_meta[ax] = _AxisMeta(
                     name=cand_path,
                     label=_label_for_coord_dataset(cand_ds),
                     values=full_vals,
                     inferred=False,
                 )
-                return
-            sliced_vals = _read_1d_coord_values(cand_ds, sliced_len, require_monotonic=False)
-            if sliced_vals is not None:
-                axes_meta[ax] = _AxisMeta(
-                    name=cand_path,
-                    label=_label_for_coord_dataset(cand_ds),
-                    values=None,
-                    inferred=False,
-                )
-                override_coords[slice_pos] = [float(v) for v in sliced_vals]
+                if custom_vals is not None:
+                    override_coords[slice_pos] = custom_vals
                 return
             raise ValueError(
                 f"Coordinate dataset {cand_path!r} shape {list(cand_ds.shape)} does not match "
@@ -1418,10 +1460,58 @@ def _slice_hdf5(
             if x_dataset and x_dataset.strip():
                 _apply_axis_override(0, x_dataset)
         elif len(sliced_axis_indices) == 2:
-            if y_dataset and y_dataset.strip():
-                _apply_axis_override(0, y_dataset)
-            if x_dataset and x_dataset.strip():
-                _apply_axis_override(1, x_dataset)
+            has_x = bool(x_dataset and x_dataset.strip())
+            has_y = bool(y_dataset and y_dataset.strip())
+            if has_x and has_y:
+                assert x_dataset is not None and y_dataset is not None
+                x_res = _resolve_h5_dataset_ref(fh, parent, x_dataset)
+                if x_res is None:
+                    raise KeyError(f"Coordinate dataset {x_dataset!r} not found in {target}")
+                y_res = _resolve_h5_dataset_ref(fh, parent, y_dataset)
+                if y_res is None:
+                    raise KeyError(f"Coordinate dataset {y_dataset!r} not found in {target}")
+                x_path, x_ds = x_res
+                y_path, y_ds = y_res
+                ax0, ax1 = sliced_axis_indices[0], sliced_axis_indices[1]
+
+                y_direct = _match_coord_to_axis(y_ds, ax0)
+                x_direct = _match_coord_to_axis(x_ds, ax1)
+                if y_direct is not None and x_direct is not None:
+                    _apply_axis_override(0, y_dataset)
+                    _apply_axis_override(1, x_dataset)
+                else:
+                    x_trans = _match_coord_to_axis(x_ds, ax0)
+                    y_trans = _match_coord_to_axis(y_ds, ax1)
+                    if x_trans is not None and y_trans is not None:
+                        transposed = True
+                        x_full, x_custom = x_trans
+                        y_full, y_custom = y_trans
+                        axes_meta[ax0] = _AxisMeta(
+                            name=x_path,
+                            label=_label_for_coord_dataset(x_ds),
+                            values=x_full,
+                            inferred=False,
+                        )
+                        axes_meta[ax1] = _AxisMeta(
+                            name=y_path,
+                            label=_label_for_coord_dataset(y_ds),
+                            values=y_full,
+                            inferred=False,
+                        )
+                        if x_custom is not None:
+                            override_coords[0] = x_custom
+                        if y_custom is not None:
+                            override_coords[1] = y_custom
+                    else:
+                        _apply_axis_override(0, y_dataset)
+                        _apply_axis_override(1, x_dataset)
+            else:
+                if has_y:
+                    assert y_dataset is not None
+                    _apply_axis_override(0, y_dataset)
+                if has_x:
+                    assert x_dataset is not None
+                    _apply_axis_override(1, x_dataset)
 
         axis_coords = _axis_coords_from_selection(bounded_indices, shape, axes_meta=axes_meta)
         for slice_pos, custom_vals in override_coords.items():
@@ -1435,6 +1525,11 @@ def _slice_hdf5(
         coords_inferred = any(axes_meta[ax].inferred for ax in sliced_axis_indices)
 
         data = np.asarray(ds[bounded_indices] if bounded_indices else ds[()])
+        if transposed and data.ndim == 2:
+            data = np.asarray(data.T)
+            axis_coords = [axis_coords[1], axis_coords[0]]
+            sliced_axis_labels = [sliced_axis_labels[1], sliced_axis_labels[0]]
+            sliced_axis_names = [sliced_axis_names[1], sliced_axis_names[0]]
         attrs = {str(k): _json_safe_value(v) for k, v in ds.attrs.items()}
 
     return _build_array_slice_payload(
@@ -1457,6 +1552,7 @@ def _slice_hdf5(
         full_axis_names=full_axis_names,
         coords_inferred=coords_inferred,
         root_attrs=root_attrs,
+        transposed=transposed,
     )
 
 

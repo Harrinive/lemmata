@@ -23,7 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from lemmata_core import ClaimPriority, EdgeKind
+from lemmata_core import ClaimPriority, EdgeKind, load_lemmata_config
 from lemmata_hpc import AuthCircuitBreaker
 from lemmata_kg import KnowledgeGraphEngine, list_active_work, unlink_activity_claim
 from lemmata_kg.activity import serialize_activity_with_progress
@@ -309,7 +309,31 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
         return svc_cache
 
     if method == "workbench.overview":
-        return _svc().get_overview()
+        svc = _svc()
+        study_counts = svc.get_studies_overview_counts()
+        kg_counts = svc.get_knowledge_overview_counts()
+        cluster = svc.get_cluster_status()
+        project_name = svc.workspace.name
+        domain = "physics"
+        hpath = svc.workspace / "lemmata.yaml"
+        if hpath.is_file():
+            try:
+                cfg = load_lemmata_config(hpath)
+                project_name = cfg.project_name
+                domain = cfg.domain
+            except Exception:
+                pass
+        return {
+            "project_name": project_name,
+            "domain": domain,
+            "studies_count": study_counts["active"],
+            "runs_count": study_counts["total_runs"],
+            "claims_count": kg_counts["total"],
+            "stale_claims": kg_counts["stale"],
+            "edges_count": kg_counts["edges"],
+            "cluster_configured": cluster["configured"],
+            "active_jobs_count": len(cluster.get("active_jobs", [])),
+        }
     if method == "kg.feed":
         return _svc().get_knowledge_feed(
             status_filter=str(params.get("status") or "") or None,
@@ -484,6 +508,8 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
         return focus_session_in_acpira(sid)
     if method == "studies.list":
         return _svc().list_studies(filter_mode=str(params.get("filter") or "active"))
+    if method == "studies.progress":
+        return _svc().get_studies_progress()
     if method == "studies.detail":
         sid = str(params.get("study_id") or "").strip()
         if not sid:

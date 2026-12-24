@@ -287,6 +287,9 @@ _MAX_IPYNB_BYTES = 524288
 _DEPENDENCY_CYCLE_EDGE_KINDS = frozenset(
     {EdgeKind.DEPENDS_ON, EdgeKind.DERIVED_FROM, EdgeKind.ASSUMES}
 )
+_FORWARD_CAUSAL_EDGE_KINDS = frozenset(
+    {EdgeKind.SUPPORTS, EdgeKind.REFUTES, EdgeKind.SUPERSEDES}
+)
 _SEVERE_TENSION_STATUSES = frozenset(
     {
         EpistemicStatus.STALE,
@@ -443,6 +446,8 @@ class GraphStructureAudit(BaseModel):
     core_subgraph_disconnected_ids: list[str] = Field(default_factory=list)
     has_dependency_cycle: bool = False
     cycle_nodes: list[str] = Field(default_factory=list)
+    causal_cycle_ids: list[str] = Field(default_factory=list)
+    spine_order_issues: list[str] = Field(default_factory=list)
     reversed_supersedes_edges: list[str] = Field(default_factory=list)
     unmarked_refuted_ids: list[str] = Field(default_factory=list)
     question_as_prerequisite_edges: list[str] = Field(default_factory=list)
@@ -1497,22 +1502,12 @@ def scan_research_corpus(
 # ---------------------------------------------------------------------------
 
 
-def _find_cycle_nodes(
+def _tarjan_cycle_nodes(
     node_ids: set[str],
-    edges: list[KnowledgeEdge],
+    adj: dict[str, list[str]],
+    self_loops: set[str],
 ) -> list[str]:
-    """Return sorted IDs participating in any directed dependency cycle (Tarjan SCC)."""
-    adj: dict[str, list[str]] = {nid: [] for nid in node_ids}
-    self_loops: set[str] = set()
-    for edge in edges:
-        if edge.kind not in _DEPENDENCY_CYCLE_EDGE_KINDS:
-            continue
-        if edge.source in node_ids and edge.target in node_ids:
-            if edge.source == edge.target:
-                self_loops.add(edge.source)
-            else:
-                adj[edge.source].append(edge.target)
-
+    """Return sorted node IDs participating in any directed cycle or self-loop (Tarjan SCC)."""
     index = 0
     indices: dict[str, int] = {}
     lowlink: dict[str, int] = {}
@@ -1551,6 +1546,119 @@ def _find_cycle_nodes(
             _strongconnect(nid)
 
     return sorted(cycle_members)
+
+
+def _find_cycle_nodes(
+    node_ids: set[str],
+    edges: list[KnowledgeEdge],
+) -> list[str]:
+    """Return sorted IDs participating in any directed dependency cycle (Tarjan SCC)."""
+    adj: dict[str, list[str]] = {nid: [] for nid in node_ids}
+    self_loops: set[str] = set()
+    for edge in edges:
+        if edge.kind not in _DEPENDENCY_CYCLE_EDGE_KINDS:
+            continue
+        if edge.source in node_ids and edge.target in node_ids:
+            if edge.source == edge.target:
+                self_loops.add(edge.source)
+            else:
+                adj[edge.source].append(edge.target)
+    return _tarjan_cycle_nodes(node_ids, adj, self_loops)
+
+
+def _find_causal_cycle_nodes(
+    node_ids: set[str],
+    edges: list[KnowledgeEdge],
+) -> list[str]:
+    """Return sorted IDs in any cycle under unified causal flow.
+
+    Causal flow directs prerequisite edges (`depends_on`, `derived_from`, `assumes`) from
+    prerequisite to dependent (`target -> source`), unified with evidence/lineage edges
+    (`supports`, `refutes`, `supersedes`) directed `source -> target`.
+    """
+    adj: dict[str, list[str]] = {nid: [] for nid in node_ids}
+    self_loops: set[str] = set()
+    for edge in edges:
+        if edge.source not in node_ids or edge.target not in node_ids:
+            continue
+        if edge.kind in _DEPENDENCY_CYCLE_EDGE_KINDS:
+            u, v = edge.target, edge.source
+        elif edge.kind in _FORWARD_CAUSAL_EDGE_KINDS:
+            u, v = edge.source, edge.target
+        else:
+            continue
+        if u == v:
+            self_loops.add(u)
+        else:
+            adj[u].append(v)
+    return _tarjan_cycle_nodes(node_ids, adj, self_loops)
+
+
+def _check_core_spine_order(
+    core_nodes: list[ClaimNode],
+    nodes_by_id: dict[str, ClaimNode],
+    edges: list[KnowledgeEdge],
+) -> list[str]:
+    """Detect duplicate or non-topological `spine_order` values on `core` claims."""
+    issues: list[str] = []
+    ordered_cores = [n for n in core_nodes if n.spine_order is not None]
+    if len(ordered_cores) < 2:
+        return issues
+
+    by_order: dict[int, list[str]] = defaultdict(list)
+    for node in ordered_cores:
+        assert node.spine_order is not None
+        by_order[node.spine_order].append(node.id)
+    for order_val, cids in sorted(by_order.items()):
+        if len(cids) > 1:
+            issues.append(
+                f"Duplicate spine_order={order_val} on core claims: {', '.join(sorted(cids))}"
+            )
+
+    # Build prerequisite reachability (target -> source for depends_on/derived_from/assumes)
+    prereq_adj: dict[str, set[str]] = defaultdict(set)
+    direct_supports: set[tuple[str, str]] = set()
+    for edge in edges:
+        if edge.source not in nodes_by_id or edge.target not in nodes_by_id:
+            continue
+        if edge.source == edge.target:
+            continue
+        if edge.kind in _DEPENDENCY_CYCLE_EDGE_KINDS:
+            prereq_adj[edge.target].add(edge.source)
+        elif edge.kind == EdgeKind.SUPPORTS:
+            direct_supports.add((edge.source, edge.target))
+
+    def _reachable_from(start: str) -> set[str]:
+        seen: set[str] = set()
+        q: deque[str] = deque([start])
+        while q:
+            cur = q.popleft()
+            for nxt in prereq_adj.get(cur, ()):
+                if nxt not in seen:
+                    seen.add(nxt)
+                    q.append(nxt)
+        return seen
+
+    ordered_ids = sorted(n.id for n in ordered_cores)
+    reach_map: dict[str, set[str]] = {cid: _reachable_from(cid) for cid in ordered_ids}
+    order_by_id: dict[str, int] = {
+        n.id: n.spine_order for n in ordered_cores if n.spine_order is not None
+    }
+
+    inversions: list[str] = []
+    for u in ordered_ids:
+        for v in ordered_ids:
+            if u == v:
+                continue
+            u_precedes_v = v in reach_map[u] or (u, v) in direct_supports
+            v_precedes_u = u in reach_map[v] or (v, u) in direct_supports
+            if u_precedes_v and not v_precedes_u and order_by_id[u] > order_by_id[v]:
+                inversions.append(
+                    f"Non-topological spine_order: {u} (spine_order={order_by_id[u]}) "
+                    f"precedes {v} (spine_order={order_by_id[v]}) causally"
+                )
+    issues.extend(sorted(inversions))
+    return issues
 
 
 def _check_core_spine_connectivity(
@@ -1926,7 +2034,9 @@ def analyze_knowledge_graph(
     )
 
     cycle_nodes = _find_cycle_nodes(set(nodes_by_id.keys()), edges)
-    has_dependency_cycle = bool(cycle_nodes)
+    causal_cycle_ids = _find_causal_cycle_nodes(set(nodes_by_id.keys()), edges)
+    has_dependency_cycle = bool(cycle_nodes or causal_cycle_ids)
+    spine_order_issues = _check_core_spine_order(core_nodes, nodes_by_id, edges)
 
     (
         reversed_supersedes_edges,
@@ -1983,6 +2093,12 @@ def analyze_knowledge_graph(
     priority_inversion_edges = sorted(priority_inversions)
 
     cluster_hygiene_issues: list[str] = []
+    if total_claims >= 6 and len(cluster_counts) == 1:
+        only_cluster = next(iter(cluster_counts))
+        cluster_hygiene_issues.append(
+            f"Monolithic single-cluster collapse: all {total_claims} claims share one cluster "
+            f"'{only_cluster}'; partition into 2-6 conceptual themes."
+        )
     if total_claims >= 10:
         if len(cluster_counts) > 8:
             cluster_hygiene_issues.append(
@@ -2138,8 +2254,17 @@ def analyze_knowledge_graph(
         issues.append(
             f"Disconnected core-only subgraph: {', '.join(core_subgraph_disconnected_ids)} lack direct core-to-core edges to the main core component."
         )
-    if has_dependency_cycle:
+    if cycle_nodes:
         issues.append(f"Dependency cycle detected among: {', '.join(cycle_nodes)}.")
+    if causal_cycle_ids and (set(causal_cycle_ids) - set(cycle_nodes)):
+        issues.append(
+            "Mixed causal cycle detected across dependency/support/refutation flow among: "
+            f"{', '.join(causal_cycle_ids)}."
+        )
+    if spine_order_issues:
+        issues.append(
+            f"Core spine_order issues ({len(spine_order_issues)}): {'; '.join(spine_order_issues)}."
+        )
     if reversed_supersedes_edges:
         issues.append(
             f"Reversed or cyclic supersedes edges ({len(reversed_supersedes_edges)}): "
@@ -2237,6 +2362,8 @@ def analyze_knowledge_graph(
         core_subgraph_disconnected_ids=core_subgraph_disconnected_ids,
         has_dependency_cycle=has_dependency_cycle,
         cycle_nodes=cycle_nodes,
+        causal_cycle_ids=causal_cycle_ids,
+        spine_order_issues=spine_order_issues,
         reversed_supersedes_edges=reversed_supersedes_edges,
         unmarked_refuted_ids=unmarked_refuted_ids,
         question_as_prerequisite_edges=question_as_prerequisite_edges,

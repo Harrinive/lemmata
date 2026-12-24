@@ -199,6 +199,88 @@ def _extract_axis_value(run: RunCard, axis: str) -> Any:
     return run.parameters.numerical.get(axis)
 
 
+def _is_empty_wrapper_run(run: RunCard, eff_status: RunStatus) -> bool:
+    """Return True if a completed run is an empty/unverified shell-wrapper stub (e.g. from track_run.py)."""
+    if eff_status != RunStatus.SUCCESS:
+        return False
+    if run.overall_health != HealthStatus.UNVERIFIED:
+        return False
+    if run.observables or run.figures:
+        return False
+    if "track_run_wrapper" in run.tags:
+        return True
+    return not run.parameters.physical and not run.parameters.numerical
+
+
+def _resolve_runs_live_status(
+    runs_sorted: list[RunCard],
+    progress_map: dict[str, RunProgress],
+    now_dt: datetime,
+) -> tuple[
+    dict[str, RunStatus],
+    dict[str, RunProgress | None],
+    int,
+    int,
+    RunProgress | None,
+]:
+    """Resolve effective status and live progress across sorted runs without touching HDF5/thumbnails."""
+    effective_status_by_run: dict[str, RunStatus] = {}
+    effective_progress_by_run: dict[str, RunProgress | None] = {}
+    for r in runs_sorted:
+        live_p = progress_map.get(r.run_id) or r.progress
+        eff_st = r.status
+        if live_p is not None:
+            if r.status in {RunStatus.PLANNED, RunStatus.RUNNING}:
+                if live_p.state == "running":
+                    eff_st = RunStatus.RUNNING
+                elif live_p.state == "failed":
+                    eff_st = RunStatus.FAILED
+            if eff_st == RunStatus.RUNNING and live_p.elapsed_seconds is None:
+                started_dt = _parse_iso_utc(live_p.started_at or r.started_at)
+                if started_dt is not None:
+                    live_p = live_p.model_copy(
+                        update={
+                            "elapsed_seconds": round(
+                                max(0.0, (now_dt - started_dt).total_seconds()), 1
+                            )
+                        }
+                    )
+        elif eff_st == RunStatus.RUNNING:
+            started_dt = _parse_iso_utc(r.started_at)
+            elapsed_f = (
+                round(max(0.0, (now_dt - started_dt).total_seconds()), 1)
+                if started_dt is not None
+                else None
+            )
+            live_p = RunProgress(
+                state="running",
+                elapsed_seconds=elapsed_f,
+                started_at=r.started_at,
+            )
+        effective_status_by_run[r.run_id] = eff_st
+        effective_progress_by_run[r.run_id] = live_p
+
+    planned_count = sum(
+        1 for r in runs_sorted if effective_status_by_run[r.run_id] == RunStatus.PLANNED
+    )
+    running_count = sum(
+        1 for r in runs_sorted if effective_status_by_run[r.run_id] == RunStatus.RUNNING
+    )
+    live_progress: RunProgress | None = None
+    for r in reversed(runs_sorted):
+        if effective_status_by_run[r.run_id] == RunStatus.RUNNING:
+            live_progress = effective_progress_by_run[r.run_id]
+            break
+
+    return (
+        effective_status_by_run,
+        effective_progress_by_run,
+        planned_count,
+        running_count,
+        live_progress,
+    )
+
+
 class _StudiesMixin(_ServiceBase):
     if TYPE_CHECKING:
         def _discover_custom_views(
@@ -417,52 +499,41 @@ class _StudiesMixin(_ServiceBase):
             self._load_run_progress_map() if progress_by_run is None else progress_by_run
         )
 
-        effective_status_by_run: dict[str, RunStatus] = {}
-        effective_progress_by_run: dict[str, RunProgress | None] = {}
         now_dt = datetime.now(UTC)
-        for r in runs_sorted:
-            live_p = progress_map.get(r.run_id) or r.progress
-            eff_st = r.status
-            if live_p is not None:
-                if r.status in {RunStatus.PLANNED, RunStatus.RUNNING}:
-                    if live_p.state == "running":
-                        eff_st = RunStatus.RUNNING
-                    elif live_p.state == "failed":
-                        eff_st = RunStatus.FAILED
-                if eff_st == RunStatus.RUNNING and live_p.elapsed_seconds is None:
-                    started_dt = _parse_iso_utc(live_p.started_at or r.started_at)
-                    if started_dt is not None:
-                        live_p = live_p.model_copy(
-                            update={"elapsed_seconds": round(max(0.0, (now_dt - started_dt).total_seconds()), 1)}
-                        )
-            elif eff_st == RunStatus.RUNNING:
-                started_dt = _parse_iso_utc(r.started_at)
-                elapsed_f = (
-                    round(max(0.0, (now_dt - started_dt).total_seconds()), 1)
-                    if started_dt is not None
-                    else None
-                )
-                live_p = RunProgress(
-                    state="running",
-                    elapsed_seconds=elapsed_f,
-                    started_at=r.started_at,
-                )
-            effective_status_by_run[r.run_id] = eff_st
-            effective_progress_by_run[r.run_id] = live_p
+        (
+            effective_status_by_run,
+            effective_progress_by_run,
+            planned_count,
+            running_count,
+            live_progress,
+        ) = _resolve_runs_live_status(runs_sorted, progress_map, now_dt)
 
-        planned_count = sum(1 for r in runs_sorted if effective_status_by_run[r.run_id] == RunStatus.PLANNED)
-        running_count = sum(1 for r in runs_sorted if effective_status_by_run[r.run_id] == RunStatus.RUNNING)
-        live_progress: RunProgress | None = None
-        for r in reversed(runs_sorted):
-            if effective_status_by_run[r.run_id] == RunStatus.RUNNING:
-                live_progress = effective_progress_by_run[r.run_id]
-                break
+        has_richer_or_verified_success = any(
+            effective_status_by_run[r.run_id] == RunStatus.SUCCESS
+            and not _is_empty_wrapper_run(r, effective_status_by_run[r.run_id])
+            and (
+                r.overall_health in {HealthStatus.PASS, HealthStatus.WARN}
+                or (bool(r.parameters.physical) and bool(r.observables))
+            )
+            for r in runs_sorted
+        )
+        superseded_wrapper_ids: set[str] = (
+            {
+                r.run_id
+                for r in runs_sorted
+                if _is_empty_wrapper_run(r, effective_status_by_run[r.run_id])
+            }
+            if has_richer_or_verified_success
+            else set()
+        )
 
         converged = 0
         unchecked = 0
         converged_run_ids: set[str] = set()
         passing_run_ids: set[str] = set()
         for r in runs_sorted:
+            if r.run_id in superseded_wrapper_ids:
+                continue
             eff_st = effective_status_by_run[r.run_id]
             if eff_st in {RunStatus.PLANNED, RunStatus.RUNNING, RunStatus.FAILED, RunStatus.CRASHED}:
                 continue
@@ -556,11 +627,12 @@ class _StudiesMixin(_ServiceBase):
                 RunStatus.FAILED,
                 RunStatus.CRASHED,
             }
-            if not (is_failed_run and not r.parameters.physical):
+            is_superseded_wrapper = r.run_id in superseded_wrapper_ids
+            if not is_superseded_wrapper and not (is_failed_run and not r.parameters.physical):
                 phys_param_run_count += 1
                 for k, v in r.parameters.physical.items():
                     all_phys[k].append(v)
-            if not (is_failed_run and not r.parameters.numerical):
+            if not is_superseded_wrapper and not (is_failed_run and not r.parameters.numerical):
                 num_param_run_count += 1
                 for k, v in r.parameters.numerical.items():
                     all_num[k].append(v)
@@ -646,24 +718,30 @@ class _StudiesMixin(_ServiceBase):
                 if cid not in claim_ids:
                     claim_ids.append(cid)
 
-        figure_items: list[dict[str, Any]] = []
-        for idx, fig in enumerate(figures[:24]):
-            rel_fig = self._normalize_rel_path(fig) or fig
-            need_thumb = include_thumbnails and (include_runs or idx == 0)
-            data_uri = self._cached_thumbnail_data_uri(fig) if need_thumb else None
-            figure_items.append(
-                {
-                    "path": rel_fig,
-                    "name": Path(rel_fig).name,
-                    "run_count": figure_run_counts[fig],
-                    "data_uri": data_uri,
-                    "full_url": self._api_file_url(rel_fig),
-                    "vscode_uri": _vscode_file_uri(self.workspace, rel_fig),
-                }
-            )
-
         rep_fig = figures[0] if figures else None
-        thumb_uri = figure_items[0]["data_uri"] if figure_items else None
+        thumb_uri = (
+            self._cached_thumbnail_data_uri(rep_fig)
+            if (include_thumbnails and rep_fig)
+            else None
+        )
+
+        figure_items: list[dict[str, Any]] = []
+        for fig in figures[:24]:
+            rel_fig = self._normalize_rel_path(fig) or fig
+            item: dict[str, Any] = {
+                "path": rel_fig,
+                "name": Path(rel_fig).name,
+                "run_count": figure_run_counts[rel_fig],
+                "full_url": self._api_file_url(rel_fig),
+                "vscode_uri": _vscode_file_uri(self.workspace, rel_fig),
+            }
+            if include_runs:
+                item["data_uri"] = (
+                    self._cached_thumbnail_data_uri(fig, max_width=640)
+                    if include_thumbnails
+                    else None
+                )
+            figure_items.append(item)
 
         h5_by_file: dict[str, list[str]] = {}
         for ds in hdf5_datasets:
@@ -828,11 +906,28 @@ class _StudiesMixin(_ServiceBase):
         record["unchecked_count"] = unchecked
         record["warned_count"] = warned
         record["superseded_failed_count"] = len(superseded_failed_ids)
+        record["superseded_wrapper_count"] = len(superseded_wrapper_ids)
         record["successful_count"] = sum(
-            effective_status_by_run[r.run_id] == RunStatus.SUCCESS for r in runs_sorted
+            1
+            for r in runs_sorted
+            if r.run_id not in superseded_wrapper_ids
+            and effective_status_by_run[r.run_id] == RunStatus.SUCCESS
+        )
+        record["passed_count"] = sum(
+            1
+            for r in runs_sorted
+            if r.run_id not in superseded_failed_ids
+            and r.run_id not in superseded_wrapper_ids
+            and effective_status_by_run[r.run_id] == RunStatus.SUCCESS
+            and r.overall_health == HealthStatus.PASS
         )
         completed_runs = max(
-            0, run_count - planned_count - running_count - len(superseded_failed_ids)
+            0,
+            run_count
+            - planned_count
+            - running_count
+            - len(superseded_failed_ids)
+            - len(superseded_wrapper_ids),
         )
         record["coverage_pct"] = (
             min(100.0, round(100.0 * converged / completed_runs, 1)) if completed_runs else 0.0
@@ -1053,6 +1148,51 @@ class _StudiesMixin(_ServiceBase):
             record["inspectors"] = inspectors
 
         return record
+
+    def get_studies_progress(self) -> dict[str, Any]:
+        """Lightweight poll of active run counts and live progress (no thumbnails, HDF5, or galleries)."""
+        runs = self._load_run_cards()
+        grouped = self._group_runs_by_study(runs)
+        progress_map = self._load_run_progress_map()
+        now_dt = datetime.now(UTC)
+
+        studies_out: dict[str, dict[str, Any]] = {}
+        has_active_runs = False
+        for sid, (_, group_runs) in grouped.items():
+            runs_sorted = sorted(group_runs, key=lambda r: (r.started_at or "", r.run_id))
+            _, _, planned_count, running_count, live_progress = _resolve_runs_live_status(
+                runs_sorted, progress_map, now_dt
+            )
+            if running_count > 0:
+                has_active_runs = True
+            studies_out[sid] = {
+                "run_count": len(runs_sorted),
+                "planned_count": planned_count,
+                "running_count": running_count,
+                "live_progress": (
+                    live_progress.model_dump(mode="json") if live_progress is not None else None
+                ),
+            }
+
+        return {
+            "studies": studies_out,
+            "has_active_runs": has_active_runs,
+        }
+
+    def get_studies_overview_counts(self) -> dict[str, int]:
+        """Fast study & run counts for `workbench.overview` (zero thumbnails/receipts/HDF5)."""
+        runs = self._load_run_cards()
+        study_state = self._load_study_state()
+        grouped = self._group_runs_by_study(runs)
+        active = sum(
+            1
+            for sid in grouped
+            if not bool(study_state.get(sid, {}).get("archived", False))
+        )
+        return {
+            "active": active,
+            "total_runs": len(runs),
+        }
 
     def list_studies(
         self,
