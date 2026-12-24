@@ -548,7 +548,7 @@ export function ComparisonPane({
 
           {compareLoading && !compareResult && (
             <div className="wb-empty wb-empty-compact">
-              <p className="wb-muted">Matching shared physical coordinates…</p>
+              <p className="wb-muted">Matching shared parameter coordinates…</p>
             </div>
           )}
 
