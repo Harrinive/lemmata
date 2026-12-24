@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import ast
 import csv
 import json
 import math
+import struct
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -431,25 +434,41 @@ def _inspect_hdf5(target: Path, display: str, size_bytes: int) -> DataFileInspec
     )
 
 
+def _npy_metadata(stream: Any) -> tuple[tuple[int, ...], np.dtype]:
+    version = np.lib.format.read_magic(stream)
+    if version == (1, 0):
+        shape, _, dtype = np.lib.format.read_array_header_1_0(stream)
+    elif version == (2, 0):
+        shape, _, dtype = np.lib.format.read_array_header_2_0(stream)
+    elif version == (3, 0):
+        size = struct.unpack("<I", stream.read(4))[0]
+        if size > 10000:
+            raise ValueError("NPY header exceeds the 10000 byte safety limit")
+        header = ast.literal_eval(stream.read(size).decode("utf-8"))
+        shape = header["shape"]
+        dtype = np.lib.format.descr_to_dtype(header["descr"])
+    else:
+        raise ValueError(f"Unsupported NPY header version {version}")
+    if dtype.hasobject:
+        raise ValueError("Object arrays cannot be loaded when allow_pickle=False")
+    return shape, dtype
+
+
 def _inspect_npz(target: Path, display: str, size_bytes: int) -> DataFileInspection:
     entries: list[DataEntryInfo] = []
     errors: list[str] = []
     try:
-        with np.load(target, allow_pickle=False) as archive:
-            for key in sorted(archive.files):
+        with zipfile.ZipFile(target) as archive:
+            for key in sorted(archive.namelist()):
+                if not key.endswith(".npy"):
+                    continue
                 try:
-                    arr = np.asarray(archive[key])
+                    with archive.open(key) as member:
+                        shape, dtype = _npy_metadata(member)
+                    entries.append(_entry_from_array_meta("/" + key[:-4].lstrip("/"), shape, dtype))
                 except (ValueError, OSError) as exc:
                     errors.append(f"{key}: {exc}")
-                    continue
-                entries.append(
-                    _entry_from_array_meta(
-                        "/" + key.lstrip("/"),
-                        tuple(int(d) for d in arr.shape),
-                        arr.dtype,
-                    )
-                )
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, zipfile.BadZipFile) as exc:
         return DataFileInspection(
             file_path=display,
             name=target.name,
@@ -470,7 +489,8 @@ def _inspect_npz(target: Path, display: str, size_bytes: int) -> DataFileInspect
 
 def _inspect_npy(target: Path, display: str, size_bytes: int) -> DataFileInspection:
     try:
-        arr = np.load(target, allow_pickle=False)
+        with target.open("rb") as stream:
+            shape, dtype = _npy_metadata(stream)
     except (OSError, ValueError) as exc:
         return DataFileInspection(
             file_path=display,
@@ -482,8 +502,8 @@ def _inspect_npy(target: Path, display: str, size_bytes: int) -> DataFileInspect
 
     entry = _entry_from_array_meta(
         "/array",
-        tuple(int(d) for d in arr.shape),
-        arr.dtype,
+        shape,
+        dtype,
     )
     return DataFileInspection(
         file_path=display,
@@ -810,6 +830,13 @@ def _slice_npz(
             selected_key = dataset.lstrip("/")
         else:
             raise KeyError(f"Dataset {dataset!r} not found in {target}")
+        with zipfile.ZipFile(target) as zipped:
+            member_name = selected_key + ".npy"
+            info = zipped.getinfo(member_name)
+            with zipped.open(info) as member:
+                shape, dtype = _npy_metadata(member)
+            if info.file_size > _DEFAULT_MAX_BYTES or math.prod(shape) * dtype.itemsize > _DEFAULT_MAX_BYTES:
+                raise ValueError(f"NPZ member exceeds preview decode limit ({_DEFAULT_MAX_BYTES} bytes); export it as NPY or HDF5 for bounded slices")
         arr = np.asarray(archive[selected_key])
 
     return _slice_numpy_array(
@@ -839,7 +866,9 @@ def _slice_npy(
     normalized = dataset.strip()
     if normalized not in ("", "array", "/array"):
         raise KeyError(f"Dataset {dataset!r} not found in {target}")
-    arr = np.asarray(np.load(target, allow_pickle=False))
+    with target.open("rb") as stream:
+        _npy_metadata(stream)
+    arr = np.load(target, allow_pickle=False, mmap_mode="r")
     return _slice_numpy_array(
         arr,
         display=display,
