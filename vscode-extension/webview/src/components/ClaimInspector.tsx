@@ -29,7 +29,8 @@ import type {
   WorkbenchTransport,
 } from '../types';
 import { orientEdgeForFlow } from './elkLayout';
-import { MathText, stripLatexToAccessibleText } from './MathText';
+import { MathText, normalizeProseEscapes, stripLatexToAccessibleText } from './MathText';
+import { openFigureFile } from '../transport';
 
 interface ClaimInspectorProps {
   node: GraphNode;
@@ -47,6 +48,7 @@ interface ClaimInspectorProps {
   onFocusAcpiraSession?: (sessionId: string) => void;
   onOpenComputeView?: (studyId?: string | null) => void;
   onUnlinkActivity?: (activityId: string, claimId: string) => void;
+  onZoomFigure?: (fig: { title: string; name: string; path: string; src: string }) => void;
 }
 
 interface RegimeEntry {
@@ -95,6 +97,93 @@ function upstreamRoleLabel(kind: string, isBackwardDep: boolean): string {
   }
 }
 
+function normalizeComparisonText(text: string): string {
+  return text.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function cleanActivityTitle(
+  rawTitle: string | undefined,
+  roleLabel: string,
+  claimTitle: string,
+  claimId: string,
+): string {
+  const trimmed = (rawTitle ?? '').trim();
+  if (!trimmed) return '';
+  const escapedRole = roleLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const stripped = trimmed
+    .replace(new RegExp(`^${escapedRole}\\s*[:—–-]\\s*`, 'i'), '')
+    .trim();
+  if (!stripped) return '';
+  const norm = normalizeComparisonText(stripped);
+  if (
+    norm === normalizeComparisonText(claimTitle) ||
+    norm === normalizeComparisonText(claimId)
+  ) {
+    return '';
+  }
+  return stripped;
+}
+
+type StatementBlock =
+  | { kind: 'paragraph'; text: string }
+  | { kind: 'ul'; items: string[] }
+  | { kind: 'ol'; items: string[] };
+
+const BULLET_LINE_RE = /^\s*[-*•]\s+(.+)$/;
+const ORDERED_LINE_RE = /^\s*\d+[.)]\s+(.+)$/;
+
+function parseStatementBlocks(rawStatement: string): StatementBlock[] {
+  const normalized = normalizeProseEscapes(rawStatement);
+  const blocks: StatementBlock[] = [];
+  let paraLines: string[] = [];
+  let listKind: 'ul' | 'ol' | null = null;
+  let listItems: string[] = [];
+
+  const flushPara = () => {
+    if (paraLines.length > 0) {
+      blocks.push({ kind: 'paragraph', text: paraLines.join('\n') });
+      paraLines = [];
+    }
+  };
+  const flushList = () => {
+    if (listKind && listItems.length > 0) {
+      blocks.push({ kind: listKind, items: listItems });
+      listKind = null;
+      listItems = [];
+    }
+  };
+
+  for (const rawLine of normalized.split('\n')) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      flushPara();
+      flushList();
+      continue;
+    }
+    const ulMatch = BULLET_LINE_RE.exec(rawLine);
+    if (ulMatch) {
+      flushPara();
+      if (listKind && listKind !== 'ul') flushList();
+      listKind = 'ul';
+      listItems.push(ulMatch[1].trim());
+      continue;
+    }
+    const olMatch = ORDERED_LINE_RE.exec(rawLine);
+    if (olMatch) {
+      flushPara();
+      if (listKind && listKind !== 'ol') flushList();
+      listKind = 'ol';
+      listItems.push(olMatch[1].trim());
+      continue;
+    }
+    flushList();
+    paraLines.push(trimmed);
+  }
+  flushPara();
+  flushList();
+  return blocks;
+}
+
 export function ClaimInspector({
   node,
   state = 'open',
@@ -111,6 +200,7 @@ export function ClaimInspector({
   onFocusAcpiraSession,
   onOpenComputeView,
   onUnlinkActivity,
+  onZoomFigure,
 }: ClaimInspectorProps) {
   const nodeById = useMemo(() => new Map(allNodes.map((n) => [n.id, n])), [allNodes]);
 
@@ -147,14 +237,26 @@ export function ClaimInspector({
 
   const figures = useMemo(() => {
     const seen = new Set<string>();
-    const items: Array<{ path: string; name: string; src: string }> = [];
+    const items: Array<{
+      path: string;
+      name: string;
+      src: string;
+      width?: number | null;
+      height?: number | null;
+    }> = [];
 
     for (const fp of node.figure_previews ?? []) {
       if (!fp.path || seen.has(fp.path)) continue;
       const src = transport.resolveImageUrl(fp.path, fp.full_url, fp.data_uri);
       if (!src) continue;
       seen.add(fp.path);
-      items.push({ path: fp.path, name: fp.name || basenameOf(fp.path), src });
+      items.push({
+        path: fp.path,
+        name: fp.name || basenameOf(fp.path),
+        src,
+        width: fp.width,
+        height: fp.height,
+      });
     }
 
     for (const art of node.artifacts ?? []) {
@@ -275,23 +377,57 @@ export function ClaimInspector({
                 : item.kind === 'compute'
                   ? 'Compute'
                   : 'Agent';
-              return (
-                <div
-                  key={item.id}
-                  className={`wb-live-work-row ${isWaiting ? 'is-waiting' : 'is-running'}`}
-                >
-                  <span
-                    className={`wb-live-ring ${
-                      isWaiting ? 'wb-live-ring-waiting' : 'wb-live-ring-running'
-                    }`}
-                    aria-hidden="true"
-                  />
-                  <div className="wb-live-work-info">
-                    <div className="wb-live-work-title">
-                      <span className="wb-live-work-role">{roleLabel}</span>
-                      <span className="wb-truncate">{item.title}</span>
-                    </div>
+              const displayTitle = cleanActivityTitle(
+                item.title,
+                roleLabel,
+                node.title,
+                node.id,
+              );
+              const ctaButton =
+                item.kind === 'agent' && item.session_id && onFocusAcpiraSession ? (
+                  <button
+                    type="button"
+                    className="wb-link-btn wb-live-work-cta"
+                    onClick={() => onFocusAcpiraSession(item.session_id!)}
+                  >
+                    Open in Acpira
+                  </button>
+                ) : item.kind === 'compute' && onOpenComputeView ? (
+                  <button
+                    type="button"
+                    className="wb-link-btn wb-live-work-cta"
+                    onClick={() => onOpenComputeView(item.study_id)}
+                  >
+                    View in Compute Matrix
+                  </button>
+                ) : null;
+              const unlinkButton =
+                (item.kind === 'agent' || item.source === 'slurm') && onUnlinkActivity ? (
+                  <button
+                    type="button"
+                    className="wb-icon-btn wb-live-work-unlink"
+                    aria-label="Unlink from claim"
+                    title="Unlink from claim"
+                    onClick={() => onUnlinkActivity(item.id, node.id)}
+                  >
+                    ×
+                  </button>
+                ) : null;
+
+              if (!displayTitle) {
+                return (
+                  <div
+                    key={item.id}
+                    className={`wb-live-work-row is-compact ${isWaiting ? 'is-waiting' : 'is-running'}`}
+                  >
                     <div className="wb-live-work-meta">
+                      <span
+                        className={`wb-live-ring ${
+                          isWaiting ? 'wb-live-ring-waiting' : 'wb-live-ring-running'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span className="wb-live-work-role">{roleLabel}</span>
                       <span
                         className={`wb-live-work-state ${isWaiting ? 'is-waiting' : 'is-running'}`}
                       >
@@ -300,37 +436,45 @@ export function ClaimInspector({
                       {item.cluster && <span className="wb-num">· {item.cluster}</span>}
                       {item.job_id && <span className="wb-num">· #{item.job_id}</span>}
                     </div>
+                    {(ctaButton || unlinkButton) && (
+                      <div className="wb-live-work-actions">
+                        {ctaButton}
+                        {unlinkButton}
+                      </div>
+                    )}
                   </div>
-                  <div className="wb-live-work-actions">
-                    {item.kind === 'agent' && item.session_id && onFocusAcpiraSession && (
-                      <button
-                        type="button"
-                        className="wb-link-btn wb-live-work-cta"
-                        onClick={() => onFocusAcpiraSession(item.session_id!)}
+                );
+              }
+
+              return (
+                <div
+                  key={item.id}
+                  className={`wb-live-work-row ${isWaiting ? 'is-waiting' : 'is-running'}`}
+                >
+                  <div className="wb-live-work-head">
+                    <span
+                      className={`wb-live-ring ${
+                        isWaiting ? 'wb-live-ring-waiting' : 'wb-live-ring-running'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span className="wb-live-work-title-text wb-truncate" title={displayTitle}>
+                      {displayTitle}
+                    </span>
+                    {unlinkButton}
+                  </div>
+                  <div className="wb-live-work-foot">
+                    <div className="wb-live-work-meta">
+                      <span className="wb-live-work-role">{roleLabel}</span>
+                      <span
+                        className={`wb-live-work-state ${isWaiting ? 'is-waiting' : 'is-running'}`}
                       >
-                        Open in Acpira
-                      </button>
-                    )}
-                    {item.kind === 'compute' && onOpenComputeView && (
-                      <button
-                        type="button"
-                        className="wb-link-btn wb-live-work-cta"
-                        onClick={() => onOpenComputeView(item.study_id)}
-                      >
-                        View in Compute Matrix
-                      </button>
-                    )}
-                    {(item.kind === 'agent' || item.source === 'slurm') && onUnlinkActivity && (
-                      <button
-                        type="button"
-                        className="wb-icon-btn wb-live-work-unlink"
-                        aria-label="Unlink from claim"
-                        title="Unlink from claim"
-                        onClick={() => onUnlinkActivity(item.id, node.id)}
-                      >
-                        ×
-                      </button>
-                    )}
+                        {stateLabel}
+                      </span>
+                      {item.cluster && <span className="wb-num">· {item.cluster}</span>}
+                      {item.job_id && <span className="wb-num">· #{item.job_id}</span>}
+                    </div>
+                    {ctaButton}
                   </div>
                 </div>
               );
@@ -399,15 +543,35 @@ export function ClaimInspector({
           <section className="wb-section" aria-label="Scientific statement">
             <h3 className="wb-section-title">Statement</h3>
             <div className="wb-statement">
-              {node.statement
-                .split(/\n{2,}/)
-                .map((para) => para.trim())
-                .filter(Boolean)
-                .map((para, idx) => (
+              {parseStatementBlocks(node.statement).map((block, idx) => {
+                if (block.kind === 'ul') {
+                  return (
+                    <ul key={idx} className="wb-statement-list">
+                      {block.items.map((item, itemIdx) => (
+                        <li key={itemIdx}>
+                          <MathText text={item} />
+                        </li>
+                      ))}
+                    </ul>
+                  );
+                }
+                if (block.kind === 'ol') {
+                  return (
+                    <ol key={idx} className="wb-statement-list">
+                      {block.items.map((item, itemIdx) => (
+                        <li key={itemIdx}>
+                          <MathText text={item} />
+                        </li>
+                      ))}
+                    </ol>
+                  );
+                }
+                return (
                   <p key={idx} className="wb-statement-para">
-                    <MathText text={para} />
+                    <MathText text={block.text} />
                   </p>
-                ))}
+                );
+              })}
             </div>
           </section>
         )}
@@ -419,25 +583,64 @@ export function ClaimInspector({
               {figures.map((fig, idx) => (
                 <figure key={`${fig.path}-${idx}`} className="wb-figure-card">
                   <div className="wb-figure-frame">
-                    <div className="wb-figure-mat">
-                      <img
-                        src={fig.src}
-                        alt={fig.name}
-                        className="wb-figure-img"
-                        loading="eager"
-                      />
-                    </div>
-                  </div>
-                  <figcaption className="wb-figure-cap">
-                    <span className="wb-truncate">{fig.name}</span>
-                    {fig.path && (
+                    {onZoomFigure ? (
                       <button
                         type="button"
-                        className="wb-link-btn"
-                        onClick={() => void transport.openFile(fig.path)}
+                        className="wb-figure-zoom-trigger"
+                        aria-label={`Zoom ${fig.name}`}
+                        onClick={() =>
+                          onZoomFigure({
+                            title: node.title,
+                            name: fig.name,
+                            path: fig.path,
+                            src: fig.src,
+                          })
+                        }
                       >
-                        Open split
+                        <div className="wb-figure-mat">
+                          <img
+                            src={fig.src}
+                            alt={fig.name}
+                            className="wb-figure-img"
+                            loading="eager"
+                          />
+                        </div>
                       </button>
+                    ) : (
+                      <div className="wb-figure-mat">
+                        <img
+                          src={fig.src}
+                          alt={fig.name}
+                          className="wb-figure-img"
+                          loading="eager"
+                        />
+                      </div>
+                    )}
+                  </div>
+                  <figcaption className="wb-figure-cap">
+                    <span className="wb-truncate" title={fig.name}>
+                      {fig.name}
+                    </span>
+                    {fig.path && (
+                      <div className="wb-figure-actions">
+                        <button
+                          type="button"
+                          className="wb-link-btn"
+                          onClick={(ev) => openFigureFile(transport, fig.path, 'split', ev.currentTarget, fig)}
+                        >
+                          Split
+                        </button>
+                        <span className="wb-figure-action-sep" aria-hidden="true">
+                          ·
+                        </span>
+                        <button
+                          type="button"
+                          className="wb-link-btn"
+                          onClick={(ev) => openFigureFile(transport, fig.path, 'window', ev.currentTarget, fig)}
+                        >
+                          New window
+                        </button>
+                      </div>
                     )}
                   </figcaption>
                 </figure>
@@ -469,7 +672,9 @@ export function ClaimInspector({
                   <span className="wb-source-body">
                     {humanLabel ? (
                       <>
-                        <span className="wb-source-label">{humanLabel}</span>
+                        <span className="wb-source-label">
+                          <MathText text={humanLabel} inlineOnly />
+                        </span>
                         <span className="wb-source-loc wb-num">{pathLine}</span>
                       </>
                     ) : (

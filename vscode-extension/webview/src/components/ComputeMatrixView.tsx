@@ -29,6 +29,7 @@ import type {
   WorkbenchTransport,
 } from '../types';
 import { MathText, stripLatexToAccessibleText } from './MathText';
+import { openFigureFile } from '../transport';
 import { ComparisonPane } from './compute/ComparisonPane';
 import { CustomViewsPane } from './compute/CustomViewsPane';
 import { DatasetBrowserPane } from './compute/DatasetBrowserPane';
@@ -887,13 +888,29 @@ export function ComputeMatrixView({
                                 </div>
                                 <figcaption className="wb-gallery-cap">
                                   <span className="wb-gallery-name wb-truncate">{fig.name}</span>
-                                  <button
-                                    type="button"
-                                    className="wb-link-btn"
-                                    onClick={() => void transport.openFile(fig.path)}
-                                  >
-                                    Open split
-                                  </button>
+                                  <div className="wb-figure-actions">
+                                    <button
+                                      type="button"
+                                      className="wb-link-btn"
+                                      onClick={(ev) =>
+                                        openFigureFile(transport, fig.path, 'split', ev.currentTarget)
+                                      }
+                                    >
+                                      Split
+                                    </button>
+                                    <span className="wb-figure-action-sep" aria-hidden="true">
+                                      ·
+                                    </span>
+                                    <button
+                                      type="button"
+                                      className="wb-link-btn"
+                                      onClick={(ev) =>
+                                        openFigureFile(transport, fig.path, 'window', ev.currentTarget)
+                                      }
+                                    >
+                                      New window
+                                    </button>
+                                  </div>
                                 </figcaption>
                               </figure>
                             ))}
@@ -958,13 +975,29 @@ export function ComputeMatrixView({
                                         {isCompared ? 'Comparing' : 'Compare'}
                                       </button>
                                     )}
-                                    <button
-                                      type="button"
-                                      className="wb-link-btn"
-                                      onClick={() => void transport.openFile(fig.path)}
-                                    >
-                                      Open split
-                                    </button>
+                                    <div className="wb-figure-actions">
+                                      <button
+                                        type="button"
+                                        className="wb-link-btn"
+                                        onClick={(ev) =>
+                                          openFigureFile(transport, fig.path, 'split', ev.currentTarget)
+                                        }
+                                      >
+                                        Split
+                                      </button>
+                                      <span className="wb-figure-action-sep" aria-hidden="true">
+                                        ·
+                                      </span>
+                                      <button
+                                        type="button"
+                                        className="wb-link-btn"
+                                        onClick={(ev) =>
+                                          openFigureFile(transport, fig.path, 'window', ev.currentTarget)
+                                        }
+                                      >
+                                        New window
+                                      </button>
+                                    </div>
                                   </div>
                                 </figcaption>
                               </figure>
@@ -1356,13 +1389,29 @@ export function ComputeMatrixView({
                                 {chosenFig && (
                                   <figcaption className="wb-gallery-cap">
                                     <span className="wb-truncate">{basenameOf(chosenFig)}</span>
-                                    <button
-                                      type="button"
-                                      className="wb-link-btn"
-                                      onClick={() => void transport.openFile(chosenFig)}
-                                    >
-                                      Open split
-                                    </button>
+                                    <div className="wb-figure-actions">
+                                      <button
+                                        type="button"
+                                        className="wb-link-btn"
+                                        onClick={(ev) =>
+                                          openFigureFile(transport, chosenFig, 'split', ev.currentTarget)
+                                        }
+                                      >
+                                        Split
+                                      </button>
+                                      <span className="wb-figure-action-sep" aria-hidden="true">
+                                        ·
+                                      </span>
+                                      <button
+                                        type="button"
+                                        className="wb-link-btn"
+                                        onClick={(ev) =>
+                                          openFigureFile(transport, chosenFig, 'window', ev.currentTarget)
+                                        }
+                                      >
+                                        New window
+                                      </button>
+                                    </div>
                                   </figcaption>
                                 )}
                               </figure>
@@ -1434,9 +1483,23 @@ export function ComputeMatrixView({
                 <button
                   type="button"
                   className="wb-link-btn"
-                  onClick={() => void transport.openFile(lightboxFig.path)}
+                  onClick={(ev) =>
+                    openFigureFile(transport, lightboxFig.path, 'split', ev.currentTarget)
+                  }
                 >
                   Open split
+                </button>
+                <span className="wb-figure-action-sep" aria-hidden="true">
+                  ·
+                </span>
+                <button
+                  type="button"
+                  className="wb-link-btn"
+                  onClick={(ev) =>
+                    openFigureFile(transport, lightboxFig.path, 'window', ev.currentTarget)
+                  }
+                >
+                  New window
                 </button>
                 <button
                   type="button"

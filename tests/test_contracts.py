@@ -73,6 +73,44 @@ def test_conventions_parse_and_drift(tmp_path: Path) -> None:
 
 
 @pytest.mark.unit
+def test_conventions_boolean_case_insensitive_drift(tmp_path: Path) -> None:
+    lock = ConventionLock(
+        frequency_unit="GHz",
+        lamb_booked_separately=True,
+        custom={"use_rwa": False, "solver_mode": "Exact"},
+    )
+    conv_path = tmp_path / "conventions.yaml"
+    save_conventions(lock, conv_path)
+    reloaded = load_conventions(conv_path)
+
+    matching_src = """
+    # ASSERT_CONVENTION(lamb_booked_separately == true)
+    # ASSERT_CONVENTION(lamb_booked_separately == True)
+    # ASSERT_CONVENTION(use_rwa == false)
+    # ASSERT_CONVENTION(use_rwa == False)
+    # ASSERT_CONVENTION(frequency_unit == GHz)
+    # ASSERT_CONVENTION(solver_mode == Exact)
+    """
+    matching_assertions = parse_convention_assertions(matching_src, file="solver.py")
+    assert check_convention_drift(reloaded, matching_assertions) == []
+
+    drifting_src = """
+    # ASSERT_CONVENTION(lamb_booked_separately == false)
+    # ASSERT_CONVENTION(use_rwa == true)
+    # ASSERT_CONVENTION(frequency_unit == ghz)
+    # ASSERT_CONVENTION(solver_mode == exact)
+    """
+    drifting_assertions = parse_convention_assertions(drifting_src, file="solver.py")
+    drifts = check_convention_drift(reloaded, drifting_assertions)
+    assert [d.key for d in drifts] == [
+        "lamb_booked_separately",
+        "use_rwa",
+        "frequency_unit",
+        "solver_mode",
+    ]
+
+
+@pytest.mark.unit
 def test_backtracks_round_trip_and_regime_match(tmp_path: Path) -> None:
     bt_path = tmp_path / "knowledge" / "BACKTRACKS.md"
     entry = BacktrackEntry(

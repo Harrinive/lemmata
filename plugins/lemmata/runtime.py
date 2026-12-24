@@ -1064,7 +1064,7 @@ def on_turn_ended(event: dict[str, Any]) -> None:
                             with _pending_quotes_lock:
                                 _pending_quoted_claims.pop(sid, None)
                         elif state in {"running", "queued"}:
-                            update_activity_state(ws, sid, "waiting_input")
+                            update_activity_state(ws, sid, "done")
         debounce = 12.0
         with contextlib.suppress(Exception):
             hpath = ws / "lemmata.yaml"

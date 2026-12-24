@@ -1063,7 +1063,11 @@ class WorkbenchPanelManager implements vscode.Disposable {
           const line = typeof msg.params?.line === 'number' ? msg.params.line : undefined;
           const lineEnd = typeof msg.params?.lineEnd === 'number' ? msg.params.lineEnd : undefined;
           const anchor = typeof msg.params?.anchor === 'string' ? msg.params.anchor : undefined;
-          await this.openWorkspaceFile(managed, rel, line, lineEnd, anchor);
+          const target =
+            msg.params?.target === 'split' || msg.params?.target === 'window'
+              ? msg.params.target
+              : undefined;
+          await this.openWorkspaceFile(managed, rel, line, lineEnd, anchor, target);
           void webview.postMessage({
             type: 'rpc:result',
             id: msg.id,
@@ -1096,6 +1100,7 @@ class WorkbenchPanelManager implements vscode.Disposable {
     line?: number,
     lineEnd?: number,
     anchor?: string,
+    target?: 'split' | 'window',
   ): Promise<void> {
     const ws = this.currentWorkspaceRoot;
     if (!ws) return;
@@ -1116,7 +1121,14 @@ class WorkbenchPanelManager implements vscode.Disposable {
     const ext = path.extname(resolved).toLowerCase();
     this.syncDetachedState(sourceManaged);
     const isDetached = Boolean(sourceManaged?.detached);
-    const targetColumn = isDetached ? vscode.ViewColumn.One : vscode.ViewColumn.Beside;
+    const targetColumn =
+      target === 'split'
+        ? vscode.ViewColumn.Beside
+        : target === 'window'
+          ? vscode.ViewColumn.Beside
+          : isDetached
+            ? vscode.ViewColumn.One
+            : vscode.ViewColumn.Beside;
 
     if (TEXT_LINE_EXTS.has(ext)) {
       const doc = await vscode.workspace.openTextDocument(uri);
@@ -1186,7 +1198,15 @@ class WorkbenchPanelManager implements vscode.Disposable {
 
     await vscode.commands.executeCommand('vscode.open', uri, {
       viewColumn: targetColumn,
+      preview: target !== 'window',
     });
+    if (target === 'window') {
+      try {
+        await vscode.commands.executeCommand('workbench.action.moveEditorToNewWindow');
+      } catch {
+        // Hosts without auxiliary window support keep the editor in the split pane.
+      }
+    }
   }
 
   private setupWatchers(workspaceRoot: string): void {

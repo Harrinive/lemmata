@@ -775,6 +775,10 @@ def test_format_physics_key_strips_literal_quotes_and_preserves_prose_subscripts
     assert format_physics_key("E_J_GHz") == "$E_J$ (GHz)"
     assert format_physics_key("flux_offset") == "Flux offset"
     assert format_physics_key('"flux_offset"') == "Flux offset"
+    assert format_physics_key("JosephsonRatio") == "Josephson ratio"
+    assert format_physics_key("ACStarkShift") == "AC stark shift"
+    assert format_physics_key("readoutSNR") == "Readout SNR"
+    assert format_physics_key("QubitFreqGHz") == "Qubit freq GHz"
 
 
 @pytest.mark.unit

@@ -594,6 +594,11 @@ export interface HostNavigateEvent {
 export interface OpenFileOptions {
   lineEnd?: number | null;
   anchor?: string | null;
+  /** 'split' opens beside the current panel; 'window' opens a small floating/auxiliary window. */
+  target?: 'split' | 'window';
+  /** Natural image dimensions (px) used to size a floating figure window. */
+  width?: number | null;
+  height?: number | null;
 }
 
 export interface WorkbenchTransport {

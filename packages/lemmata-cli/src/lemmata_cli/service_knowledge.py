@@ -17,6 +17,8 @@ from lemmata_core import (
     EdgeKind,
     EpistemicStatus,
     KnowledgeEdge,
+    normalize_prose_escapes,
+    normalize_regime_values,
     parse_card_template,
 )
 from lemmata_kg import (
@@ -486,14 +488,18 @@ class _KnowledgeMixin(_ServiceBase):
                 if figure_previews
                 else next((c["thumbnail_data_uri"] for c in chips if c.get("thumbnail_data_uri")), None)
             )
+            clean_regime = normalize_regime_values(n.regime)
+            clean_summary = normalize_prose_escapes(n.summary, single_line=True)
             graph_nodes.append(
                 {
                     "id": n.id,
-                    "title": n.title,
+                    "title": normalize_prose_escapes(n.title, single_line=True),
                     "kind": n.kind.value,
                     "status": n.status.value,
                     "priority": n.priority.value,
-                    "priority_rationale": n.priority_rationale,
+                    "priority_rationale": normalize_prose_escapes(
+                        n.priority_rationale, single_line=True
+                    ),
                     "spine_order": n.spine_order,
                     "cluster": n.cluster,
                     "topic": n.cluster or (n.tags[0] if n.tags else "General"),
@@ -502,15 +508,17 @@ class _KnowledgeMixin(_ServiceBase):
                     "user_locked": n.user_locked,
                     "pinned_layout": n.pinned_layout,
                     "file": f"knowledge/claims/{n.id}.md",
-                    "summary": n.summary,
-                    "takeaway": n.summary,
-                    "statement": n.statement,
-                    "regime": n.regime,
+                    "summary": clean_summary,
+                    "takeaway": clean_summary,
+                    "statement": normalize_prose_escapes(n.statement),
+                    "regime": clean_regime,
                     "regime_labels": {
                         k: format_physics_key(k, convention_labels=conv_labels)
-                        for k in n.regime
+                        for k in clean_regime
                     },
-                    "regime_chips": self._format_regime_chips(n.regime, convention_labels=conv_labels),
+                    "regime_chips": self._format_regime_chips(
+                        clean_regime, convention_labels=conv_labels
+                    ),
                     "artifacts": chips,
                     "figure_previews": figure_previews,
                     "plot_thumbnail": plot_thumb,
@@ -528,7 +536,7 @@ class _KnowledgeMixin(_ServiceBase):
                 "target": e.target,
                 "kind": e.kind.value,
                 "valence": e.valence,
-                "note": e.note,
+                "note": normalize_prose_escapes(e.note, single_line=True),
             }
             for e in filtered_edges
         ]

@@ -143,11 +143,22 @@ def parse_convention_assertions(text: str, file: str | None = None) -> list[Conv
     return results
 
 
+def _boolean_convention_keys(lock: ConventionLock) -> set[str]:
+    raw: dict[str, Any] = {
+        k: v
+        for k, v in lock.model_dump(exclude={"schema_version", "custom", "labels"}).items()
+        if v is not None
+    }
+    raw.update(lock.custom)
+    return {k for k, v in raw.items() if isinstance(v, bool)}
+
+
 def check_convention_drift(
     lock: ConventionLock, assertions: list[ConventionAssertion]
 ) -> list[ConventionDrift]:
     """Compare extracted assertions against the locked `conventions.yaml`."""
     locked = lock.flat_map()
+    bool_keys = _boolean_convention_keys(lock)
     drifts: list[ConventionDrift] = []
     for assertion in assertions:
         if assertion.key not in locked:
@@ -161,20 +172,27 @@ def check_convention_drift(
                     reason=f"Key '{assertion.key}' is not declared in conventions.yaml",
                 )
             )
-        elif locked[assertion.key] != assertion.expected:
-            drifts.append(
-                ConventionDrift(
-                    key=assertion.key,
-                    expected_in_source=assertion.expected,
-                    locked_value=locked[assertion.key],
-                    file=assertion.file,
-                    line=assertion.line,
-                    reason=(
-                        f"Convention drift for '{assertion.key}': "
-                        f"source asserts '{assertion.expected}', locked is '{locked[assertion.key]}'"
-                    ),
-                )
+        else:
+            locked_val = locked[assertion.key]
+            matches = (
+                locked_val.lower() == assertion.expected.lower()
+                if assertion.key in bool_keys
+                else locked_val == assertion.expected
             )
+            if not matches:
+                drifts.append(
+                    ConventionDrift(
+                        key=assertion.key,
+                        expected_in_source=assertion.expected,
+                        locked_value=locked_val,
+                        file=assertion.file,
+                        line=assertion.line,
+                        reason=(
+                            f"Convention drift for '{assertion.key}': "
+                            f"source asserts '{assertion.expected}', locked is '{locked_val}'"
+                        ),
+                    )
+                )
     return drifts
 
 

@@ -141,6 +141,7 @@ from lemmata_core.telemetry import (
     utc_now_iso,
     workspace_matches,
 )
+from lemmata_core.text_sanitize import normalize_prose_escapes, normalize_regime_values
 from lemmata_core.write_guard import (
     WriteGuardDecision,
     evaluate_write_request,
@@ -264,6 +265,8 @@ __all__ = [
     "load_conventions",
     "load_lemmata_config",
     "load_workspace_receipts",
+    "normalize_prose_escapes",
+    "normalize_regime_values",
     "parse_agent_stream_json",
     "parse_card_template",
     "parse_convention_assertions",

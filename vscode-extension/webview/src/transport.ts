@@ -20,6 +20,74 @@ declare global {
 
 const VSCODE_INLINE_THUMBNAIL_MIN_WIDTH = 1200;
 const CARD_PREVIEW_WIDTH = 920;
+const IMAGE_FILE_EXT_RE = /\.(?:png|jpe?g|webp|gif|svg)$/i;
+
+export function computeFigureWindowSize(
+  naturalWidth?: number | null,
+  naturalHeight?: number | null,
+): { width: number; height: number; left: number; top: number } {
+  const availW =
+    typeof window !== 'undefined' && window.screen?.availWidth ? window.screen.availWidth : 1440;
+  const availH =
+    typeof window !== 'undefined' && window.screen?.availHeight ? window.screen.availHeight : 900;
+  const maxW = Math.max(480, Math.min(980, Math.round(availW * 0.72)));
+  const maxH = Math.max(360, Math.min(720, Math.round(availH * 0.72)));
+  const minW = 440;
+  const minH = 300;
+  const chromeW = 36;
+  const chromeH = 68;
+
+  let width = 760;
+  let height = 520;
+  if (
+    typeof naturalWidth === 'number' &&
+    typeof naturalHeight === 'number' &&
+    Number.isFinite(naturalWidth) &&
+    Number.isFinite(naturalHeight) &&
+    naturalWidth > 0 &&
+    naturalHeight > 0
+  ) {
+    // High-DPI publication plots (150-300 DPI) scale down to crisp CSS px while keeping aspect ratio.
+    const baseScale = naturalWidth > 1400 || naturalHeight > 1000 ? 0.5 : 1;
+    let imgW = naturalWidth * baseScale;
+    let imgH = naturalHeight * baseScale;
+    const fitScale = Math.min((maxW - chromeW) / imgW, (maxH - chromeH) / imgH, 1);
+    imgW *= fitScale;
+    imgH *= fitScale;
+    const minScale = Math.max(1, Math.min((minW - chromeW) / imgW, (minH - chromeH) / imgH));
+    imgW *= minScale;
+    imgH *= minScale;
+    width = Math.round(Math.max(minW, Math.min(maxW, imgW + chromeW)));
+    height = Math.round(Math.max(minH, Math.min(maxH, imgH + chromeH)));
+  }
+
+  const left = Math.max(0, Math.round((availW - width) / 2));
+  const top = Math.max(0, Math.round((availH - height) / 2));
+  return { width, height, left, top };
+}
+
+export function openFigureFile(
+  transport: WorkbenchTransport,
+  path: string,
+  target: 'split' | 'window',
+  sourceEl?: HTMLElement | null,
+  fallbackDims?: { width?: number | null; height?: number | null },
+): void {
+  if (!path) return;
+  if (target === 'split') {
+    void transport.openFile(path, undefined, { target: 'split' });
+    return;
+  }
+  const container = sourceEl?.closest(
+    'figure, .wb-drawer-fig-card, .wb-lightbox-panel, .wb-lightbox-card',
+  );
+  const img = container?.querySelector('img');
+  const width =
+    (img && img.naturalWidth > 0 ? img.naturalWidth : fallbackDims?.width) ?? undefined;
+  const height =
+    (img && img.naturalHeight > 0 ? img.naturalHeight : fallbackDims?.height) ?? undefined;
+  void transport.openFile(path, undefined, { target: 'window', width, height });
+}
 
 function isResolvedWebviewUrl(url?: string | null): url is string {
   return Boolean(
@@ -119,11 +187,18 @@ export function createVscodeTransport(): WorkbenchTransport {
     call,
     async openFile(relPath: string, line?: number, opts?: OpenFileOptions): Promise<void> {
       if (!relPath) return;
+      const bounds =
+        opts?.target === 'window'
+          ? computeFigureWindowSize(opts.width, opts.height)
+          : undefined;
       await call('host.openFile', {
         path: relPath,
         line,
         lineEnd: opts?.lineEnd ?? undefined,
         anchor: opts?.anchor ?? undefined,
+        target: opts?.target ?? undefined,
+        width: bounds?.width ?? undefined,
+        height: bounds?.height ?? undefined,
       });
     },
     async openView(
@@ -191,11 +266,28 @@ export function createHttpTransport(onShowFileNotice?: (relPath: string) => void
       }
       return payload.result as T;
     },
-    async openFile(relPath: string): Promise<void> {
+    async openFile(relPath: string, _line?: number, opts?: OpenFileOptions): Promise<void> {
       if (!relPath) return;
       const cleanPath = relPath.split('#', 1)[0] ?? relPath;
       if (cleanPath.endsWith('.h5') || cleanPath.endsWith('.hdf5')) {
         onShowFileNotice?.(relPath);
+        return;
+      }
+      if (opts?.target === 'window') {
+        const bounds = computeFigureWindowSize(opts.width, opts.height);
+        const theme =
+          typeof document !== 'undefined' &&
+          document.documentElement.getAttribute('data-theme') === 'light'
+            ? 'light'
+            : 'dark';
+        const url = IMAGE_FILE_EXT_RE.test(cleanPath)
+          ? `/api/figure?path=${encodeURIComponent(cleanPath)}&theme=${theme}`
+          : `/api/file?path=${encodeURIComponent(cleanPath)}`;
+        window.open(
+          url,
+          '_blank',
+          `popup=yes,width=${bounds.width},height=${bounds.height},left=${bounds.left},top=${bounds.top},resizable=yes,scrollbars=yes`,
+        );
         return;
       }
       const url = '/api/file?path=' + encodeURIComponent(cleanPath);

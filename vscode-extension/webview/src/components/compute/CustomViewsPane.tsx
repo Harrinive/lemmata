@@ -19,7 +19,8 @@ import type {
   StudyViewSpec,
   WorkbenchTransport,
 } from '../../types';
-import { MathText, stripLatexToAccessibleText } from '../MathText';
+import { MathText, normalizeProseEscapes, stripLatexToAccessibleText } from '../MathText';
+import { openFigureFile } from '../../transport';
 import {
   axisValueKey,
   deriveStudyAxes,
@@ -245,7 +246,7 @@ function renderInspectorCard(
 
       {card.kind === 'markdown' && card.markdown && (
         <div className="wb-inspector-md">
-          {card.markdown.split(/\n{2,}/).map((block, pIdx) => {
+          {normalizeProseEscapes(card.markdown).split(/\n{2,}/).map((block, pIdx) => {
             const trimmed = block.trim();
             const fence = /^```[a-zA-Z0-9_-]*\n([\s\S]*?)\n```$/.exec(trimmed);
             if (fence) {
@@ -366,13 +367,29 @@ function renderInspectorCard(
                 )}
               </span>
               {card.figure_path && (
-                <button
-                  type="button"
-                  className="wb-link-btn"
-                  onClick={() => void transport.openFile(card.figure_path!)}
-                >
-                  Open split
-                </button>
+                <div className="wb-figure-actions">
+                  <button
+                    type="button"
+                    className="wb-link-btn"
+                    onClick={(ev) =>
+                      openFigureFile(transport, card.figure_path!, 'split', ev.currentTarget)
+                    }
+                  >
+                    Split
+                  </button>
+                  <span className="wb-figure-action-sep" aria-hidden="true">
+                    ·
+                  </span>
+                  <button
+                    type="button"
+                    className="wb-link-btn"
+                    onClick={(ev) =>
+                      openFigureFile(transport, card.figure_path!, 'window', ev.currentTarget)
+                    }
+                  >
+                    New window
+                  </button>
+                </div>
               )}
             </figcaption>
           </figure>

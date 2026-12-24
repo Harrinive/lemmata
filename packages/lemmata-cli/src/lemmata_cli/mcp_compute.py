@@ -17,6 +17,7 @@ from lemmata_core import (
     ParameterSplit,
     RunCard,
     RunStatus,
+    normalize_prose_escapes,
 )
 from lemmata_hpc import (
     ClusterAuthError,
@@ -215,9 +216,9 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
 
             card = RunCard(
                 run_id=run_id or f"run-{uuid.uuid4().hex[:8]}",
-                name=name,
+                name=normalize_prose_escapes(name, single_line=True),
                 status=RunStatus(status),
-                scientific_intent=scientific_intent,
+                scientific_intent=normalize_prose_escapes(scientific_intent),
                 claim_ids=claim_ids or [],
                 logic_hash=logic_hash,
                 ast_hash=ast_hash,

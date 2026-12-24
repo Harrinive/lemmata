@@ -52,6 +52,7 @@ from lemmata_core.models import (
     parse_card_template,
 )
 from lemmata_core.paths import file_lock
+from lemmata_core.text_sanitize import normalize_prose_escapes, normalize_regime_values
 from pydantic import BaseModel, Field, ValidationError
 
 from lemmata_kg.batch_recovery import PreparedBatch
@@ -2680,10 +2681,10 @@ class KnowledgeGraphEngine:
                 target_node = ClaimNode(
                     id=target_id,
                     kind=ClaimKind(str(op_spec.get("kind", first.kind.value))),
-                    title=str(op_spec.get("title", first.title)),
-                    summary=str(op_spec.get("summary", first.summary)),
-                    statement=str(
-                        op_spec.get("statement", "\n\n".join(statements))
+                    title=normalize_prose_escapes(str(op_spec.get("title", first.title)), single_line=True),
+                    summary=normalize_prose_escapes(str(op_spec.get("summary", first.summary)), single_line=True),
+                    statement=normalize_prose_escapes(
+                        str(op_spec.get("statement", "\n\n".join(statements)))
                     ),
                     status=EpistemicStatus(
                         str(op_spec.get("status", EpistemicStatus.PROPOSED.value))
@@ -2691,11 +2692,12 @@ class KnowledgeGraphEngine:
                     priority=ClaimPriority(
                         str(op_spec.get("priority", first.priority.value))
                     ),
-                    priority_rationale=str(
-                        op_spec.get("priority_rationale", first.priority_rationale)
+                    priority_rationale=normalize_prose_escapes(
+                        str(op_spec.get("priority_rationale", first.priority_rationale)),
+                        single_line=True,
                     ),
                     spine_order=op_spec.get("spine_order", first.spine_order),
-                    regime=dict(op_spec.get("regime", merged_regime)),
+                    regime=normalize_regime_values(dict(op_spec.get("regime", merged_regime))),
                     artifacts=merged_artifacts,
                     tags=list(op_spec.get("tags", merged_tags)),
                     conventions_sha256=first.conventions_sha256,
@@ -2784,20 +2786,21 @@ class KnowledgeGraphEngine:
                     new_node = ClaimNode(
                         id=nid,
                         kind=ClaimKind(str(spec.get("kind", src_node.kind.value))),
-                        title=str(spec.get("title", nid)),
-                        summary=str(spec.get("summary", "")),
-                        statement=str(spec.get("statement", "")),
+                        title=normalize_prose_escapes(str(spec.get("title", nid)), single_line=True),
+                        summary=normalize_prose_escapes(str(spec.get("summary", "")), single_line=True),
+                        statement=normalize_prose_escapes(str(spec.get("statement", ""))),
                         status=EpistemicStatus(
                             str(spec.get("status", EpistemicStatus.PROPOSED.value))
                         ),
                         priority=ClaimPriority(
                             str(spec.get("priority", src_node.priority.value))
                         ),
-                        priority_rationale=str(
-                            spec.get("priority_rationale", src_node.priority_rationale)
+                        priority_rationale=normalize_prose_escapes(
+                            str(spec.get("priority_rationale", src_node.priority_rationale)),
+                            single_line=True,
                         ),
                         spine_order=spec.get("spine_order", src_node.spine_order),
-                        regime=dict(spec.get("regime", src_node.regime)),
+                        regime=normalize_regime_values(dict(spec.get("regime", src_node.regime))),
                         artifacts=[_coerce_artifact_ref(a) for a in raw_arts],
                         tags=list(spec.get("tags", src_node.tags)),
                         conventions_sha256=src_node.conventions_sha256,
@@ -2928,10 +2931,14 @@ class KnowledgeGraphEngine:
                 merged_payload = curr_node.model_dump(mode="python")
 
                 # Non-destructive statement appending (preserves all existing human notes)
+                if "statement" in fields and fields["statement"] is not None:
+                    fields["statement"] = normalize_prose_escapes(str(fields["statement"]))
                 append_stmt_raw = fields.pop("append_statement", None)
                 if append_stmt_raw is not None:
-                    addition = str(append_stmt_raw).strip()
-                    base_stmt = str(fields.get("statement", curr_node.statement)).rstrip()
+                    addition = normalize_prose_escapes(str(append_stmt_raw))
+                    base_stmt = normalize_prose_escapes(
+                        str(fields.get("statement", curr_node.statement))
+                    ).rstrip()
                     if addition:
                         if addition not in base_stmt:
                             fields["statement"] = (
@@ -2978,8 +2985,16 @@ class KnowledgeGraphEngine:
 
                 if "card_template" in fields:
                     fields["card_template"] = parse_card_template(fields["card_template"])
+                if "title" in fields and fields["title"] is not None:
+                    fields["title"] = normalize_prose_escapes(str(fields["title"]), single_line=True)
                 if "summary" in fields and fields["summary"] is not None:
-                    fields["summary"] = str(fields["summary"]).strip()
+                    fields["summary"] = normalize_prose_escapes(str(fields["summary"]), single_line=True)
+                if "priority_rationale" in fields and fields["priority_rationale"] is not None:
+                    fields["priority_rationale"] = normalize_prose_escapes(
+                        str(fields["priority_rationale"]), single_line=True
+                    )
+                if "regime" in fields and isinstance(fields["regime"], Mapping):
+                    fields["regime"] = normalize_regime_values(dict(fields["regime"]))
 
                 merged_payload.update(fields)
                 merged_payload["id"] = nid
@@ -3021,7 +3036,7 @@ class KnowledgeGraphEngine:
                     target=str(raw_tgt),
                     kind=EdgeKind(str(raw_kind)),
                     valence=float(op_spec.get("valence", 1.0)),
-                    note=str(op_spec.get("note", "")),
+                    note=normalize_prose_escapes(str(op_spec.get("note", "")), single_line=True),
                 )
                 if edge.source not in sim_nodes:
                     raise KeyError(f"Edge source '{edge.source}' does not exist")

@@ -1502,11 +1502,11 @@ def test_runtime_activity_lifecycle_verify_turn_ended_prompt_and_delete(
     assert active[0].state == "running"
     assert active[0].claim_ids == ["C-01"]
 
-    # 3. turn.ended transitions running -> waiting_input
     rt.on_turn_ended({"type": "turn.ended", "data": {"session": "sess-v-1", "cwd": str(tmp_path)}})
-    active_after_turn = list_active_work(tmp_path)
-    assert len(active_after_turn) == 1
-    assert active_after_turn[0].state == "waiting_input"
+    assert list_active_work(tmp_path) == []
+    all_after_turn = {a.id: a for a in list_active_work(tmp_path, include_inactive=True)}
+    assert all_after_turn["sess-v-1"].state == "done"
+    assert all_after_turn["sess-v-1"].claim_ids == ["C-01"]
 
     # 4. Submitting a prompt on sess-q-1 creates a discuss activity linked to quoted + mentioned claims
     rt.on_prompt({"cwd": str(tmp_path), "session": "sess-q-1", "text": "Can we refine [C-01]?"})
@@ -1515,9 +1515,93 @@ def test_runtime_activity_lifecycle_verify_turn_ended_prompt_and_delete(
     assert by_id["sess-q-1"].state == "running"
     assert by_id["sess-q-1"].claim_ids == ["C-02", "C-01"]
 
-    # 5. session.deleted removes the activity cleanly
     rt.on_session_event({"type": "session.deleted", "data": {"session": "sess-v-1"}})
-    assert "sess-v-1" not in {a.id for a in list_active_work(tmp_path)}
+    assert "sess-v-1" not in {a.id for a in list_active_work(tmp_path, include_inactive=True)}
+
+
+@pytest.mark.unit
+def test_turn_ended_marks_done_and_followup_prompt_revives_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    eng = KnowledgeGraphEngine(tmp_path)
+    eng.upsert_node(
+        ClaimNode(id="C-01", kind=ClaimKind.NUMERIC, title="Primary dispersion relation"),
+        actor="agent",
+    )
+
+    rt = _load_runtime_module()
+    monkeypatch.setattr(rt.plugin, "engine_connected", True)
+    monkeypatch.setattr(rt.plugin, "session_start", lambda **kwargs: "sess-followup")
+    monkeypatch.setattr(rt.plugin, "ui_open", lambda sid: True)
+    monkeypatch.setattr(rt.plugin, "ui_composer", lambda text, **kwargs: True)
+    monkeypatch.setattr(rt.plugin, "ui_toast", lambda *args, **kwargs: None)
+    monkeypatch.setattr(rt.plugin, "ui_post", lambda *args, **kwargs: None)
+    monkeypatch.setattr(rt.curator_scheduler, "schedule", lambda *args, **kwargs: None)
+    monkeypatch.setenv("LEMMATA_ACPIRA_SESSIONS_DB", "none")
+
+    rt._handle_bridge_verify("Verify C-01", str(tmp_path), "C-01")
+    active = list_active_work(tmp_path)
+    assert len(active) == 1
+    assert active[0].id == "sess-followup"
+    assert active[0].state == "running"
+
+    rt.on_turn_ended(
+        {"type": "turn.ended", "data": {"session": "sess-followup", "cwd": str(tmp_path)}}
+    )
+    assert list_active_work(tmp_path) == []
+    done_item = next(
+        a for a in list_active_work(tmp_path, include_inactive=True) if a.id == "sess-followup"
+    )
+    assert done_item.state == "done"
+    assert done_item.claim_ids == ["C-01"]
+
+    act_path = tmp_path / ".research" / "activity.json"
+    raw = json.loads(act_path.read_text(encoding="utf-8"))
+    old_ts = "2020-01-01T00:00:00+00:00"
+    for entry in raw["activities"]:
+        if entry["id"] == "sess-followup":
+            entry["updated_at"] = old_ts
+    act_path.write_text(json.dumps(raw, indent=2), encoding="utf-8")
+
+    rt.on_prompt(
+        {"cwd": str(tmp_path), "session": "sess-followup", "text": "Please double-check step 2."}
+    )
+    revived = list_active_work(tmp_path)
+    assert len(revived) == 1
+    assert revived[0].id == "sess-followup"
+    assert revived[0].state == "running"
+    assert revived[0].claim_ids == ["C-01"]
+    assert revived[0].updated_at != old_ts
+
+    rt.on_turn_ended(
+        {"type": "turn.ended", "data": {"session": "sess-followup", "cwd": str(tmp_path)}}
+    )
+    assert list_active_work(tmp_path) == []
+    done_again = next(
+        a for a in list_active_work(tmp_path, include_inactive=True) if a.id == "sess-followup"
+    )
+    assert done_again.state == "done"
+
+    record_activity(
+        tmp_path,
+        WorkActivity(
+            id="sess-explicit-wait",
+            kind="agent",
+            role="verify",
+            state="waiting_input",
+            claim_ids=["C-01"],
+            title="Waiting on researcher",
+            source="acpira",
+            session_id="sess-explicit-wait",
+        ),
+    )
+    rt.on_turn_ended(
+        {"type": "turn.ended", "data": {"session": "sess-explicit-wait", "cwd": str(tmp_path)}}
+    )
+    waiting = list_active_work(tmp_path)
+    assert len(waiting) == 1
+    assert waiting[0].id == "sess-explicit-wait"
+    assert waiting[0].state == "waiting_input"
 
 
 @pytest.mark.unit

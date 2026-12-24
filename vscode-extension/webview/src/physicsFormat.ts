@@ -318,8 +318,33 @@ export function humanizePhysicsKey(
     }
   }
 
-  const rawWords = stem.split(/[_.\/]+/).filter(Boolean);
+  const mixedCaseUnits = new Set([
+    'THz', 'GHz', 'MHz', 'kHz', 'Hz',
+    'TeV', 'GeV', 'MeV', 'keV', 'meV', 'ueV', 'eV',
+    'mK', 'mT', 'Pa', 'mV', 'mA', 'dBm', 'dB',
+  ]);
+  const rawWords: string[] = [];
+  for (const seg of stem.split(/[_.\/]+/)) {
+    if (!seg) continue;
+    if (mixedCaseUnits.has(seg) || EXACT_PHYSICS_MAP[seg.toLowerCase()]) {
+      rawWords.push(seg);
+      continue;
+    }
+    for (const sub of seg.split(/(?<=[a-z0-9])(?=[A-Z])/)) {
+      if (!sub) continue;
+      if (mixedCaseUnits.has(sub)) {
+        rawWords.push(sub);
+      } else {
+        for (const piece of sub.split(/(?<=[A-Z])(?=[A-Z][a-z])/)) {
+          if (piece) rawWords.push(piece);
+        }
+      }
+    }
+  }
   const words = rawWords.map((w, idx) => {
+    if (mixedCaseUnits.has(w)) {
+      return w;
+    }
     if (/^(ghz|mhz|khz|hz|ns|ms|mk|db|snr|qed|rf|h5|hdf5|dc|ac)$/i.test(w)) {
       return w.toUpperCase();
     }
@@ -330,12 +355,12 @@ export function humanizePhysicsKey(
       return `$${w[0]}_{${w.slice(1)}}$`;
     }
     if (idx === 0) {
-      return w.charAt(0).toUpperCase() + w.slice(1);
+      return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
     }
     if (rawWords.length > 1) {
       return w.toLowerCase();
     }
-    return w.charAt(0).toUpperCase() + w.slice(1);
+    return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
   });
   const base = words.join(' ') || key.replace(/_/g, ' ');
   return [base, qualifier, unit].filter(Boolean).join(' ');

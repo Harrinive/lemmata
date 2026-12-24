@@ -731,7 +731,25 @@ def format_physics_key(
             )
 
     if base_label is None:
-        tokens = [t for t in re.split(r"[_.]+", work) if t]
+        _mixed_case_units = {
+            "THz", "GHz", "MHz", "kHz", "Hz",
+            "TeV", "GeV", "MeV", "keV", "meV", "ueV", "eV",
+            "mK", "mT", "Pa", "mV", "mA", "dBm", "dB",
+        }
+        tokens: list[str] = []
+        for raw_seg in re.split(r"[_.]+", work):
+            if not raw_seg:
+                continue
+            if raw_seg in _mixed_case_units or raw_seg.lower() in _EXACT_PHYSICS_SYMBOLS:
+                tokens.append(raw_seg)
+                continue
+            for sub in re.split(r"(?<=[a-z0-9])(?=[A-Z])", raw_seg):
+                if not sub:
+                    continue
+                if sub in _mixed_case_units:
+                    tokens.append(sub)
+                else:
+                    tokens.extend(p for p in re.split(r"(?<=[A-Z])(?=[A-Z][a-z])", sub) if p)
         if not tokens:
             base_label = stripped.replace("_", " ").strip()
         else:
@@ -745,7 +763,7 @@ def format_physics_key(
                 )
                 if sym is not None:
                     rendered_tokens.append(sym)
-                elif tok.isupper() and 2 <= len(tok) <= 5:
+                elif tok in _mixed_case_units or tok.isupper() and 2 <= len(tok) <= 5:
                     rendered_tokens.append(tok)
                 elif idx == 0:
                     rendered_tokens.append(tok.capitalize())

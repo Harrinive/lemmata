@@ -79,6 +79,7 @@ import {
   selectCardBodyText,
 } from './cardTemplates';
 import { ClaimInspector } from './ClaimInspector';
+import { openFigureFile } from '../transport';
 import {
   ContextMenu,
   type ContextMenuActions,
@@ -279,6 +280,20 @@ interface LightboxFigure {
   path: string;
 }
 
+type FilterHighlightKind =
+  | 'active'
+  | 'verified'
+  | 'stale'
+  | 'proposed'
+  | 'refuted'
+  | 'superseded'
+  | 'main';
+
+interface FilterHighlightState {
+  kind: FilterHighlightKind;
+  nodeIds: ReadonlySet<string>;
+}
+
 interface FocusConeState {
   activeTier: ZoomTier;
   activeFocusId: string | null;
@@ -290,6 +305,7 @@ interface FocusConeState {
   hoveredClaimEdgeId: string | null;
   nodeIds: ReadonlySet<string> | null;
   edgeIds: ReadonlySet<string> | null;
+  filterHighlight: FilterHighlightState | null;
   previewOverlay: ProposalPreviewOverlay | null;
   activeWorkByClaim: ReadonlyMap<string, WorkActivityItem[]>;
   pulsingNodeIds: ReadonlySet<string>;
@@ -306,6 +322,7 @@ const FocusConeContext = createContext<FocusConeState>({
   hoveredClaimEdgeId: null,
   nodeIds: null,
   edgeIds: null,
+  filterHighlight: null,
   previewOverlay: null,
   activeWorkByClaim: EMPTY_ACTIVE_WORK_MAP,
   pulsingNodeIds: EMPTY_PULSING_SET,
@@ -822,13 +839,23 @@ const OverviewCardNode = memo(function OverviewCardNode({
     previewOverlay !== null &&
     summary.nodeIds.some((nid) => previewOverlay.affectedNodeIds.has(nid));
   const previewDimmed = previewOverlay !== null && !previewAffected;
+  const filterHighlight = previewOverlay === null ? focus.filterHighlight : null;
+  const filterActive =
+    filterHighlight !== null &&
+    summary.nodeIds.some((nid) => filterHighlight.nodeIds.has(nid));
+  const filterDimmed = filterHighlight !== null && !filterActive;
   const activeCluster = focus.hoveredClusterId ?? focus.focusedClusterId;
   const edgeEndpointActive =
     focus.hoveredEdgeEndpoints !== null &&
     (focus.hoveredEdgeEndpoints[0] === id || focus.hoveredEdgeEndpoints[1] === id);
   const hasHighlight =
-    previewOverlay === null && (activeCluster !== null || focus.hoveredEdgeEndpoints !== null);
-  const isActive = previewOverlay === null && (activeCluster === id || edgeEndpointActive);
+    previewOverlay === null &&
+    filterHighlight === null &&
+    (activeCluster !== null || focus.hoveredEdgeEndpoints !== null);
+  const isActive =
+    previewOverlay === null &&
+    filterHighlight === null &&
+    (activeCluster === id || edgeEndpointActive);
   const isDimmed = hasHighlight && !isActive;
   const accessibleLabel = stripLatexToAccessibleText(label);
   const linkBadge = formatLinkDirectionBadge(summary.inLinks, summary.outLinks);
@@ -842,6 +869,8 @@ const OverviewCardNode = memo(function OverviewCardNode({
       data-cluster-id={id}
       data-overview-active={isActive ? 'true' : undefined}
       data-overview-dimmed={isDimmed ? 'true' : undefined}
+      data-filter-highlight={filterActive ? filterHighlight!.kind : undefined}
+      data-filter-dimmed={filterDimmed ? 'true' : undefined}
       data-preview-affected={previewAffected ? 'true' : undefined}
       data-preview-dimmed={previewDimmed ? 'true' : undefined}
       onClick={(e) => {
@@ -924,13 +953,21 @@ const TopicContainerNode = memo(function TopicContainerNode({
   const previewDimmed =
     previewOverlay !== null &&
     !summary.nodeIds.some((nid) => previewOverlay.affectedNodeIds.has(nid));
+  const filterHighlight = previewOverlay === null ? focus.filterHighlight : null;
+  const filterHasMatch =
+    filterHighlight !== null &&
+    summary.nodeIds.some((nid) => filterHighlight.nodeIds.has(nid));
+  const filterDimmed = filterHighlight !== null && !filterHasMatch;
   const focusDimmed =
     previewOverlay === null &&
+    filterHighlight === null &&
     focus.nodeIds !== null &&
     !summary.nodeIds.some((nid) => focus.nodeIds!.has(nid));
-  const sectionFocused = previewOverlay === null && focus.focusedClusterId === id;
+  const sectionFocused =
+    previewOverlay === null && filterHighlight === null && focus.focusedClusterId === id;
   const sectionDimmed =
     previewOverlay === null &&
+    filterHighlight === null &&
     focus.nodeIds === null &&
     focus.focusedClusterId !== null &&
     focus.focusedClusterId !== id;
@@ -944,6 +981,8 @@ const TopicContainerNode = memo(function TopicContainerNode({
       data-focus-dimmed={focusDimmed ? 'true' : undefined}
       data-section-focused={sectionFocused ? 'true' : undefined}
       data-section-dimmed={sectionDimmed ? 'true' : undefined}
+      data-filter-highlight={collapsed && filterHasMatch ? filterHighlight!.kind : undefined}
+      data-filter-dimmed={filterDimmed ? 'true' : undefined}
       data-preview-dimmed={previewDimmed ? 'true' : undefined}
       onDoubleClick={(e) => {
         e.stopPropagation();
@@ -1042,11 +1081,23 @@ const ClaimCardNode = memo(function ClaimCardNode({
   const previewOverlay = focus.previewOverlay;
   const previewAction = previewOverlay?.nodeActionById.get(claim.id) ?? null;
   const previewDimmed = previewOverlay !== null && previewAction === null;
+  const filterHighlight = previewOverlay === null ? focus.filterHighlight : null;
+  const filterActive = filterHighlight !== null && filterHighlight.nodeIds.has(claim.id);
+  const filterDimmed = filterHighlight !== null && !filterActive;
   const selected = focus.selectedNodeId === claim.id;
-  const focusActive = previewOverlay === null && focus.nodeIds !== null && focus.nodeIds.has(claim.id);
-  const focusDimmed = previewOverlay === null && focus.nodeIds !== null && !focusActive;
+  const focusActive =
+    previewOverlay === null &&
+    filterHighlight === null &&
+    focus.nodeIds !== null &&
+    focus.nodeIds.has(claim.id);
+  const focusDimmed =
+    previewOverlay === null &&
+    filterHighlight === null &&
+    focus.nodeIds !== null &&
+    !focusActive;
   const sectionDimmed =
     previewOverlay === null &&
+    filterHighlight === null &&
     focus.nodeIds === null &&
     focus.focusedClusterId !== null &&
     clusterId !== focus.focusedClusterId;
@@ -1321,6 +1372,8 @@ const ClaimCardNode = memo(function ClaimCardNode({
       data-focus-active={focusActive ? 'true' : undefined}
       data-focus-dimmed={focusDimmed ? 'true' : undefined}
       data-section-dimmed={sectionDimmed ? 'true' : undefined}
+      data-filter-highlight={filterActive ? filterHighlight!.kind : undefined}
+      data-filter-dimmed={filterDimmed ? 'true' : undefined}
       data-preview-action={previewAction ?? undefined}
       data-preview-dimmed={previewDimmed ? 'true' : undefined}
       data-live-state={liveState ?? undefined}
@@ -1375,6 +1428,14 @@ const CausalEdge = memo(function CausalEdge({
   const isPreviewRemove =
     !isMesoBundle && !isPreviewAdd && Boolean(focus.previewOverlay?.removedEdgeIds.has(rawEdgeId));
   const previewDimmed = hasPreview && !isPreviewAdd && !isPreviewRemove;
+  const filterHighlight = !hasPreview ? focus.filterHighlight : null;
+  const filterDimmed =
+    filterHighlight !== null &&
+    (isMesoBundle
+      ? true
+      : !data?.edge ||
+        !filterHighlight.nodeIds.has(data.edge.source) ||
+        !filterHighlight.nodeIds.has(data.edge.target));
   const hasClaimFocus = !hasPreview && focus.edgeIds !== null;
   const focusActive = !isMesoBundle && !isPreviewAdd && hasClaimFocus && focus.edgeIds!.has(rawEdgeId);
   const focusDimmed = hasClaimFocus && (isMesoBundle || !focusActive);
@@ -1535,6 +1596,7 @@ const CausalEdge = memo(function CausalEdge({
     isClaimEdgeHovered ? 'is-edge-hovered' : '',
     focusDimmed && !isClaimEdgeHovered ? 'is-focus-dimmed' : '',
     sectionDimmed && !isClaimEdgeHovered ? 'is-section-dimmed' : '',
+    filterDimmed ? 'is-filter-dimmed' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -1877,6 +1939,7 @@ function KnowledgeMapInner({
   const [viewportClusterId, setViewportClusterId] = useState<string | null>(null);
   const [priorityScope, setPriorityScope] = useState<PriorityScope>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [hoveredFilter, setHoveredFilter] = useState<FilterHighlightKind | null>(null);
   const [collapsedClusters, setCollapsedClusters] = useState<Set<string>>(() => new Set());
   const [showMinimap, setShowMinimap] = useState(true);
   const [showLegend, setShowLegend] = useState<boolean>(
@@ -2300,10 +2363,16 @@ function KnowledgeMapInner({
     });
   }, [graph, priorityScope]);
 
-  const activeClaimCount = useMemo(
-    () => priorityScopedNodes.filter((n) => activeWorkByClaim.has(n.id)).length,
+  const activeWorkSummary = useMemo(
+    () =>
+      summarizeClusterActiveWork(
+        priorityScopedNodes.map((n) => n.id),
+        activeWorkByClaim,
+      ),
     [priorityScopedNodes, activeWorkByClaim],
   );
+  const activeClaimCount = activeWorkSummary?.count ?? 0;
+  const activePillLiveState: LiveWorkState = activeWorkSummary?.state ?? 'running';
 
   const statusCounts = useMemo(
     () => ({
@@ -4034,6 +4103,24 @@ function KnowledgeMapInner({
   const hoveredClaimEdgeId =
     edgeTooltip && edgeTooltip.role !== 'meso-bundle' ? edgeTooltip.edgeId : null;
 
+  const filterHighlight = useMemo<FilterHighlightState | null>(() => {
+    if (!hoveredFilter) return null;
+    if (hoveredFilter === 'main' && priorityScope === 'main') return null;
+    if (hoveredFilter !== 'main' && effectiveStatusFilter === hoveredFilter) return null;
+    const nodeIds = new Set<string>();
+    for (const n of filteredNodes) {
+      if (hoveredFilter === 'main') {
+        const p = normalizeClaimPriority(n.priority);
+        if (p === 'core' || p === 'supporting') nodeIds.add(n.id);
+      } else if (hoveredFilter === 'active') {
+        if (activeWorkByClaim.has(n.id)) nodeIds.add(n.id);
+      } else if (n.status === hoveredFilter) {
+        nodeIds.add(n.id);
+      }
+    }
+    return nodeIds.size > 0 ? { kind: hoveredFilter, nodeIds } : null;
+  }, [hoveredFilter, priorityScope, effectiveStatusFilter, filteredNodes, activeWorkByClaim]);
+
   const focusContextValue = useMemo<FocusConeState>(
     () => ({
       activeTier,
@@ -4046,6 +4133,7 @@ function KnowledgeMapInner({
       hoveredClaimEdgeId,
       nodeIds: focusCone?.nodeIds ?? null,
       edgeIds: focusCone?.edgeIds ?? null,
+      filterHighlight,
       previewOverlay: activeProposalPreview,
       activeWorkByClaim,
       pulsingNodeIds,
@@ -4059,6 +4147,7 @@ function KnowledgeMapInner({
       hoveredEdgeState,
       hoveredClaimEdgeId,
       focusCone,
+      filterHighlight,
       activeProposalPreview,
       activeWorkByClaim,
       pulsingNodeIds,
@@ -4707,12 +4796,29 @@ function KnowledgeMapInner({
                   type="button"
                   className={`wb-scope-btn ${priorityScope === scopeKey ? 'is-active' : ''}`}
                   aria-pressed={priorityScope === scopeKey}
+                  onMouseEnter={
+                    scopeKey === 'main' ? () => setHoveredFilter('main') : undefined
+                  }
+                  onMouseLeave={
+                    scopeKey === 'main'
+                      ? () => setHoveredFilter((cur) => (cur === 'main' ? null : cur))
+                      : undefined
+                  }
+                  onFocus={scopeKey === 'main' ? () => setHoveredFilter('main') : undefined}
+                  onBlur={
+                    scopeKey === 'main'
+                      ? () => setHoveredFilter((cur) => (cur === 'main' ? null : cur))
+                      : undefined
+                  }
                   onClick={() => {
                     cancelPendingFocus();
-                    setPriorityScope(scopeKey);
+                    setHoveredFilter(null);
+                    const nextScope =
+                      scopeKey === 'all' || priorityScope === scopeKey ? 'all' : scopeKey;
+                    setPriorityScope(nextScope);
                     if (statusFilter !== 'all') {
                       const nextScoped =
-                        scopeKey === 'all'
+                        nextScope === 'all'
                           ? (graph?.nodes ?? [])
                           : (graph?.nodes ?? []).filter((n) => {
                               const p = normalizeClaimPriority(n.priority);
@@ -4757,14 +4863,31 @@ function KnowledgeMapInner({
                       effectiveStatusFilter === key ? 'is-active' : ''
                     }`.trim()}
                     aria-pressed={effectiveStatusFilter === key}
+                    onMouseEnter={key !== 'all' ? () => setHoveredFilter(key) : undefined}
+                    onMouseLeave={
+                      key !== 'all'
+                        ? () => setHoveredFilter((cur) => (cur === key ? null : cur))
+                        : undefined
+                    }
+                    onFocus={key !== 'all' ? () => setHoveredFilter(key) : undefined}
+                    onBlur={
+                      key !== 'all'
+                        ? () => setHoveredFilter((cur) => (cur === key ? null : cur))
+                        : undefined
+                    }
                     onClick={() => {
                       cancelPendingFocus();
-                      setStatusFilter(key);
+                      setHoveredFilter(null);
+                      setStatusFilter(key === 'all' || effectiveStatusFilter === key ? 'all' : key);
                     }}
                   >
                     {key === 'active' ? (
                       <span
-                        className="wb-live-ring wb-live-ring-running wb-live-ring-sm"
+                        className={`wb-live-ring wb-live-ring-sm ${
+                          activePillLiveState === 'waiting_input'
+                            ? 'wb-live-ring-waiting'
+                            : 'wb-live-ring-running'
+                        }`}
                         aria-hidden="true"
                       />
                     ) : (
@@ -5612,6 +5735,7 @@ function KnowledgeMapInner({
               onUnlinkActivity={(activityId, claimId) =>
                 void handleUnlinkActivity(activityId, claimId)
               }
+              onZoomFigure={(fig) => setLightboxFigure(fig)}
             />
           )}
 
@@ -5941,13 +6065,26 @@ function KnowledgeMapInner({
                   </div>
                   <div className="wb-lightbox-actions">
                     {lightboxFigure.path && (
-                      <button
-                        type="button"
-                        className="wb-btn wb-btn-subtle wb-btn-compact"
-                        onClick={() => void transport.openFile(lightboxFigure.path)}
-                      >
-                        Open file
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          className="wb-btn wb-btn-subtle wb-btn-compact"
+                          onClick={(ev) =>
+                            openFigureFile(transport, lightboxFigure.path, 'split', ev.currentTarget)
+                          }
+                        >
+                          Open split
+                        </button>
+                        <button
+                          type="button"
+                          className="wb-btn wb-btn-subtle wb-btn-compact"
+                          onClick={(ev) =>
+                            openFigureFile(transport, lightboxFigure.path, 'window', ev.currentTarget)
+                          }
+                        >
+                          New window
+                        </button>
+                      </>
                     )}
                     <button
                       type="button"

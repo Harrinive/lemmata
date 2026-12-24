@@ -19,6 +19,8 @@ from lemmata_core import (
     EpistemicStatus,
     KnowledgeEdge,
     format_card_template_guidance,
+    normalize_prose_escapes,
+    normalize_regime_values,
     parse_card_template,
     resolve_workspace_file,
 )
@@ -209,7 +211,7 @@ def _parse_edge_specs(
                 target=tgt,
                 kind=ekind,
                 valence=float(edge_map.get("valence", 1.0)),
-                note=str(edge_map.get("note", "")),
+                note=normalize_prose_escapes(str(edge_map.get("note", "")), single_line=True),
             )
         )
     return parsed
@@ -247,7 +249,10 @@ def _record_or_propose_claim(
     """Single validated write path shared by `record_claim` and `record_claims_batch`."""
     if not isinstance(title, str) or not title.strip():
         raise ValueError("Claim title must be a non-empty string.")
-    clean_title = title.strip()
+    clean_title = normalize_prose_escapes(title, single_line=True)
+    if not clean_title:
+        raise ValueError("Claim title must be a non-empty string.")
+    regime = normalize_regime_values(regime) if regime is not None else None
     parsed_kind, parsed_status, parsed_priority = _parse_claim_enums(kind, status, priority)
     parsed_card_template = parse_card_template(card_template)
     cid = validate_claim_id(claim_id.strip()) if claim_id and claim_id.strip() else f"C-{uuid.uuid4().hex[:8].upper()}"
@@ -279,9 +284,9 @@ def _record_or_propose_claim(
             validated_arts.append({"file": f".research/receipts/{selected.receipt_id}.json",
                                    "run_id": selected.run_id, "role": "verification_receipt"})
 
-    clean_summary = summary.strip()
-    clean_stmt = statement.strip()
-    clean_rationale = priority_rationale.strip()
+    clean_summary = normalize_prose_escapes(summary, single_line=True)
+    clean_stmt = normalize_prose_escapes(statement)
+    clean_rationale = normalize_prose_escapes(priority_rationale, single_line=True)
 
     expected_markdown = eng._current_disk_hashes([cid])[cid] or "absent"
     existing_pair = eng.store.read_claim(cid)

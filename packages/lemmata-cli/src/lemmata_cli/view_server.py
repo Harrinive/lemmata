@@ -10,6 +10,7 @@ and URL-controlled `?tab=knowledge|compute` & `?theme=dark|light` support.
 from __future__ import annotations
 
 import datetime as _dt
+import html as _html
 import io
 import json
 import math
@@ -711,6 +712,44 @@ def create_view_server(
                     self._send_json({"error": "Unable to read file"}, status=HTTPStatus.NOT_FOUND)
                     return
                 self._send_bytes(data, mime, extra_headers=extra)
+                return
+
+            if parsed.path == "/api/figure":
+                raw_path = (query.get("path", [""])[0] or "").strip()
+                theme = "light" if (query.get("theme", ["dark"])[0] or "").strip().lower() == "light" else "dark"
+                if not raw_path or "\x00" in raw_path:
+                    self._send_json({"error": "Invalid figure path"}, status=HTTPStatus.BAD_REQUEST)
+                    return
+                target = resolve_workspace_file(resolved_ws, raw_path)
+                if target is None or not target.is_file():
+                    self._send_json({"error": "Figure not found"}, status=HTTPStatus.NOT_FOUND)
+                    return
+                if target.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}:
+                    self._send_json({"error": "Unsupported figure format"}, status=HTTPStatus.BAD_REQUEST)
+                    return
+                rel_encoded = urllib.parse.quote(raw_path, safe="/")
+                safe_title = _html.escape(target.name)
+                bg = "#f4f6f9" if theme == "light" else "#12161f"
+                fg = "#24292f" if theme == "light" else "#e6edf3"
+                border = "#d0d7de" if theme == "light" else "#2d3646"
+                page = (
+                    "<!doctype html><html><head><meta charset='utf-8'>"
+                    f"<title>{safe_title}</title>"
+                    "<style>"
+                    f"html,body{{margin:0;height:100%;background:{bg};color:{fg};font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:flex;align-items:center;justify-content:center;padding:12px;box-sizing:border-box;}}"
+                    f".mat{{background:#ffffff;border:1px solid {border};border-radius:10px;padding:10px;max-width:100%;max-height:100%;display:flex;align-items:center;justify-content:center;box-sizing:border-box;}}"
+                    "img{display:block;max-width:calc(100vw - 44px);max-height:calc(100vh - 44px);width:auto;height:auto;object-fit:contain;}"
+                    "</style></head><body>"
+                    f"<div class='mat'><img src='/api/file?path={rel_encoded}' alt='{safe_title}' /></div>"
+                    "</body></html>"
+                ).encode()
+                self._send_bytes(
+                    page,
+                    "text/html; charset=utf-8",
+                    extra_headers={
+                        "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline';"
+                    },
+                )
                 return
 
             if parsed.path == "/health":

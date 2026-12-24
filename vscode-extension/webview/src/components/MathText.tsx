@@ -10,6 +10,215 @@ const MATH_CONTENT_HINT_RE = /[\\_^={}|<>+\-*/~≈≠≤≥±×·∈∀∃∞∂
 const CURRENCY_SPAN_RE =
   /^\d[\d,.]*\s+(?:and|or|to|per|vs|for|in|at|of|with|is|was|are|were|from|by)\b/i;
 
+const PROTECTED_SPAN_RE =
+  /```[\s\S]*?```|``[^`\n]+``|`[^`\n]+`|\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|(?<!\\)\$(?!\$)(?:\\.|[^$\\\n])+(?<!\\)\$/g;
+
+const LITERAL_CRLF_RE = /(?<!\\)\\r\\n/g;
+const LITERAL_LF_RE =
+  /(?<!\\)\\n(?!(?:u|abla|eq|e|eg|ot|ewline|less|gtr|mid|parallel|ormalsize|oindent|atural|subset|supset|subseteq|supseteq|sim|cong|approx|vdash|models|i|otag|umber|onumber|orm|ewcommand|ewenvironment|ewtheorem|ode)\b)/g;
+const LITERAL_TAB_RE = /(?<!\\)\\t(?![A-Za-z])/g;
+
+const BARE_GREEK_LATEX: Record<string, string> = {
+  omega: '\\omega',
+  Omega: '\\Omega',
+  chi: '\\chi',
+  phi: '\\phi',
+  Phi: '\\Phi',
+  varphi: '\\varphi',
+  Delta: '\\Delta',
+  delta: '\\delta',
+  alpha: '\\alpha',
+  beta: '\\beta',
+  gamma: '\\gamma',
+  Gamma: '\\Gamma',
+  kappa: '\\kappa',
+  lambda: '\\lambda',
+  Lambda: '\\Lambda',
+  sigma: '\\sigma',
+  Sigma: '\\Sigma',
+  tau: '\\tau',
+  theta: '\\theta',
+  Theta: '\\Theta',
+  psi: '\\psi',
+  Psi: '\\Psi',
+  eta: '\\eta',
+  zeta: '\\zeta',
+  xi: '\\xi',
+  Xi: '\\Xi',
+  epsilon: '\\epsilon',
+  varepsilon: '\\varepsilon',
+  mu: '\\mu',
+  nu: '\\nu',
+  rho: '\\rho',
+};
+
+const BARE_TEXT_SUBS = new Set([
+  'crit', 'eff', 'ext', 'osc', 'res', 'cav', 'phot', 'rot', 'tot', 'int',
+  'rms', 'avg', 'sat', 'ref', 'lab', 'min', 'max', 'ion', 'safe', 'leak',
+  'cut', 'th', 'dc', 'ac', 'rf', 'qr', 'qd', 'qb', 'ph', 'tr', 'eq', 'in', 'out',
+]);
+
+const BARE_GREEK_HEAD_PATTERN = Object.keys(BARE_GREEK_LATEX).join('|');
+const BARE_SUB_PATTERN =
+  '\\{[A-Za-z0-9\\\\,+\\-]+\\}|[0-9]{1,3}|[A-Za-z]{1,2}[0-9]?|crit|eff|ext|osc|res|cav|phot|rot|tot|int|rms|avg|sat|ref|lab|min|max|ion|safe|leak|cut|bar|th|dc|ac|rf|qr|qd|qb|ph|tr|eq|phi|varphi';
+
+const BARE_MATH_PROTECTED_RE =
+  /```[\s\S]*?```|``[^`\n]+``|`[^`\n]+`|\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|(?<!\\)\$(?!\$)(?:\\.|[^$\\\n])+(?<!\\)\$|https?:\/\/\S+|\b[\w./-]+\.(?:py|md|h5|hdf5|png|svg|jpe?g|webp|pdf|json|jsonl|ya?ml|csv|tsv|npz|npy|tex|bib|toml|sh|txt)\b/gi;
+
+const BARE_ATOM_RE = new RegExp(
+  `(\\|[0-9A-Za-z]{1,3}>)|(?<![A-Za-z0-9_\\\\$\`])((?:${BARE_GREEK_HEAD_PATTERN})|[A-Za-z])_(${BARE_SUB_PATTERN})(?![A-Za-z0-9_]|\\.[A-Za-z])`,
+  'g',
+);
+
+const MATH_SENTINEL_OPEN = '\uE000';
+const MATH_SENTINEL_CLOSE = '\uE001';
+
+function formatBareSubscript(head: string, rawSub: string): string {
+  if ((head === 'n' || head === 'N') && rawSub === 'bar') {
+    return `\\bar{${head}}`;
+  }
+  const macro = BARE_GREEK_LATEX[head] ?? head;
+  if (rawSub.startsWith('{') && rawSub.endsWith('}')) {
+    return `${macro}_${rawSub}`;
+  }
+  if (rawSub === 'phi' || rawSub === 'varphi') {
+    return `${macro}_{\\${rawSub}}`;
+  }
+  if (/^\d+$/.test(rawSub)) {
+    return rawSub.length === 1 ? `${macro}_${rawSub}` : `${macro}_{${rawSub}}`;
+  }
+  if (rawSub.length === 1) {
+    return `${macro}_${rawSub}`;
+  }
+  if (BARE_TEXT_SUBS.has(rawSub.toLowerCase())) {
+    return `${macro}_{\\text{${rawSub}}}`;
+  }
+  return `${macro}_{${rawSub}}`;
+}
+
+function toTexOp(op: string): string {
+  switch (op) {
+    case '<->':
+      return '\\leftrightarrow';
+    case '->':
+      return '\\to';
+    case '<=':
+      return '\\leq';
+    case '>=':
+      return '\\geq';
+    case '!=':
+      return '\\neq';
+    default:
+      return op;
+  }
+}
+
+function promoteBareMathChunk(chunk: string): string {
+  if (!chunk.includes('_') && !chunk.includes('>')) return chunk;
+  let promoted = false;
+  let out = chunk.replace(BARE_ATOM_RE, (_m, ket: string | undefined, head: string | undefined, sub: string | undefined) => {
+    promoted = true;
+    if (ket) {
+      return `${MATH_SENTINEL_OPEN}|${ket.slice(1, -1)}\\rangle${MATH_SENTINEL_CLOSE}`;
+    }
+    return `${MATH_SENTINEL_OPEN}${formatBareSubscript(head ?? '', sub ?? '')}${MATH_SENTINEL_CLOSE}`;
+  });
+  if (!promoted) return chunk;
+
+  // Merge function application like E_6(n_g) -> $E_6(n_g)$
+  for (let pass = 0; pass < 3; pass++) {
+    const next = out
+      .replace(
+        /\uE000([^\uE001]+)\uE001\(\uE000([^\uE001]+)\uE001\)/g,
+        `${MATH_SENTINEL_OPEN}$1($2)${MATH_SENTINEL_CLOSE}`,
+      )
+      .replace(
+        /\uE000([^\uE001]+)\uE001(\s*)(<->|->|<=|>=|!=|\/|=|<|>)(\s*)\uE000([^\uE001]+)\uE001/g,
+        (_m, lhs: string, _s1: string, op: string, _s2: string, rhs: string) => {
+          const texOp = toTexOp(op);
+          const sep = op === '/' ? '/' : ` ${texOp} `;
+          return `${MATH_SENTINEL_OPEN}${lhs}${sep}${rhs}${MATH_SENTINEL_CLOSE}`;
+        },
+      );
+    if (next === out) break;
+    out = next;
+  }
+
+  // Fold trailing numeric comparison/value like N_t >= 16, n_g = 0, n_bar <= 20-32
+  out = out.replace(
+    /\uE000([^\uE001]+)\uE001\s*(<=|>=|!=|=|<|>)\s*(-?\d+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?)(?!\.\.|[A-Za-z_])/g,
+    (_m, lhs: string, op: string, rhs: string) => {
+      const formattedRhs = rhs.includes('-') && !rhs.startsWith('-')
+        ? rhs.replace('-', '\\text{--}')
+        : rhs;
+      return `${MATH_SENTINEL_OPEN}${lhs} ${toTexOp(op)} ${formattedRhs}${MATH_SENTINEL_CLOSE}`;
+    },
+  );
+
+  return out.replace(/\uE000/g, '$').replace(/\uE001/g, '$');
+}
+
+/**
+ * Promote unambiguous bare physics notation (e.g. `E_6(n_g)`, `n_g = 0`, `E_J/E_C = 50`,
+ * `N_t >= 16`, `omega_d < omega_01`, `|1> <-> |6>`) outside existing math, code, and file paths.
+ */
+export function promoteBarePhysicsMath(input: string): string {
+  if (!input || (!input.includes('_') && !input.includes('>'))) return input;
+  let out = '';
+  let last = 0;
+  BARE_MATH_PROTECTED_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = BARE_MATH_PROTECTED_RE.exec(input)) !== null) {
+    if (m.index > last) {
+      out += promoteBareMathChunk(input.slice(last, m.index));
+    }
+    out += m[0];
+    last = m.index + m[0].length;
+  }
+  if (last < input.length) {
+    out += promoteBareMathChunk(input.slice(last));
+  }
+  return out;
+}
+
+function unescapeProseChunk(chunk: string): string {
+  if (!chunk.includes('\\')) return chunk;
+  return chunk
+    .replace(LITERAL_CRLF_RE, '\n')
+    .replace(LITERAL_LF_RE, '\n')
+    .replace(LITERAL_TAB_RE, ' ');
+}
+
+/**
+ * Convert literal `\n`, `\r\n`, and `\t` escapes outside math and code spans into
+ * real newlines/spaces while preserving LaTeX macros (`\nu`, `\nabla`, `\neq`, `\text`, etc.).
+ */
+export function normalizeProseEscapes(input?: string | null, singleLine = false): string {
+  if (!input) return '';
+  let raw = input.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  if (raw.includes('\\')) {
+    let out = '';
+    let last = 0;
+    PROTECTED_SPAN_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = PROTECTED_SPAN_RE.exec(raw)) !== null) {
+      if (m.index > last) {
+        out += unescapeProseChunk(raw.slice(last, m.index));
+      }
+      out += m[0];
+      last = m.index + m[0].length;
+    }
+    if (last < raw.length) {
+      out += unescapeProseChunk(raw.slice(last));
+    }
+    raw = out;
+  }
+  if (singleLine) {
+    return raw.replace(/\s*\n+\s*/g, ' ').trim();
+  }
+  return raw;
+}
+
 function findUnescapedDelimiter(text: string, start: number, delim: string): number {
   let idx = start;
   const limit = text.length - delim.length;
@@ -83,7 +292,7 @@ function findInlineCodeEnd(text: string, openIdx: number, tickRun: number): numb
  */
 export function parseMathSegments(input: string): MathSegment[] {
   const segments: MathSegment[] = [];
-  const text = input ?? '';
+  const text = promoteBarePhysicsMath(normalizeProseEscapes(input ?? ''));
   let i = 0;
   let textBuf = '';
 
@@ -331,6 +540,44 @@ type BoundMathItem =
   | { key: number; kind: 'display'; html: string }
   | { key: number; kind: 'inline'; html: string; lead: string; trail: string };
 
+const INLINE_BOLD_RE = /(^|[^\w])(\*\*(?!\s)([^\n*](?:[^\n]*?[^\n\s*])?)\*\*)(?=[^\w]|$)/g;
+
+function renderProseWithBold(content: string, keyPrefix: number) {
+  if (!content.includes('**')) {
+    return <span key={keyPrefix}>{content}</span>;
+  }
+  const parts: Array<string | { bold: string }> = [];
+  let last = 0;
+  INLINE_BOLD_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = INLINE_BOLD_RE.exec(content)) !== null) {
+    const lead = m[1] ?? '';
+    const boldStart = m.index + lead.length;
+    if (boldStart > last) {
+      parts.push(content.slice(last, boldStart));
+    }
+    parts.push({ bold: m[3] });
+    last = boldStart + m[2].length;
+  }
+  if (parts.length === 0) {
+    return <span key={keyPrefix}>{content}</span>;
+  }
+  if (last < content.length) {
+    parts.push(content.slice(last));
+  }
+  return (
+    <span key={keyPrefix}>
+      {parts.map((part, idx) =>
+        typeof part === 'string' ? (
+          <span key={idx}>{part}</span>
+        ) : (
+          <strong key={idx}>{part.bold}</strong>
+        ),
+      )}
+    </span>
+  );
+}
+
 export const MathText = memo(function MathText({
   text,
   className,
@@ -412,7 +659,7 @@ export const MathText = memo(function MathText({
     >
       {rendered.map((item) => {
         if (item.kind === 'text') {
-          return <span key={item.key}>{item.content}</span>;
+          return renderProseWithBold(item.content, item.key);
         }
         if (item.kind === 'code') {
           return (

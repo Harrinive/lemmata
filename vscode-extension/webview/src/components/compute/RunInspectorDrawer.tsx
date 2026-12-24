@@ -10,6 +10,7 @@ import {
 } from '../../physicsFormat';
 import type { StudyDetail, StudyRunRow, WorkbenchTransport } from '../../types';
 import { MathText, stripLatexToAccessibleText } from '../MathText';
+import { openFigureFile } from '../../transport';
 
 export function healthLabel(health?: string | null): string {
   const h = (health || 'unverified').toLowerCase();
@@ -273,13 +274,29 @@ export function RunInspectorDrawer({
                     )}
                     <div className="wb-drawer-fig-cap">
                       <span className="wb-truncate">{basenameOf(figPath)}</span>
-                      <button
-                        type="button"
-                        className="wb-link-btn"
-                        onClick={() => void transport.openFile(figPath)}
-                      >
-                        Open split
-                      </button>
+                      <div className="wb-figure-actions">
+                        <button
+                          type="button"
+                          className="wb-link-btn"
+                          onClick={(ev) =>
+                            openFigureFile(transport, figPath, 'split', ev.currentTarget)
+                          }
+                        >
+                          Split
+                        </button>
+                        <span className="wb-figure-action-sep" aria-hidden="true">
+                          ·
+                        </span>
+                        <button
+                          type="button"
+                          className="wb-link-btn"
+                          onClick={(ev) =>
+                            openFigureFile(transport, figPath, 'window', ev.currentTarget)
+                          }
+                        >
+                          New window
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );

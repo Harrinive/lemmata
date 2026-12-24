@@ -5,10 +5,20 @@ from __future__ import annotations
 import hashlib
 import re
 from collections import defaultdict
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from lemmata_core import HealthStatus, RunCard, RunStatus, StudyGroup
+from lemmata_core import (
+    HealthStatus,
+    RunCard,
+    RunStatus,
+    StudyGroup,
+    ToleranceCheck,
+    VerificationReceipt,
+    load_workspace_receipts,
+)
+from lemmata_kg import parse_claim_markdown
 from lemmata_runs import compare_runcards_intersection
 
 from lemmata_cli.service_base import _ServiceBase
@@ -55,6 +65,61 @@ def _axis_value_matches(actual: Any, target: Any) -> bool:
     return bool(actual == target)
 
 
+_STUDY_TITLE_MAX_CHARS = 96
+
+_GENERIC_RUN_NAME_RE = re.compile(
+    r"^(?:run|sweep|pt|point|step|idx|trial|sample|sim|job|test)(?:[\s_-]+(?:#?\d+|[a-z]))*$",
+    re.IGNORECASE,
+)
+
+
+def _is_descriptive_run_name(name: str) -> bool:
+    cleaned = name.strip()
+    if not cleaned or _GENERIC_RUN_NAME_RE.match(cleaned):
+        return False
+    return len(cleaned.split()) >= 2
+
+
+def _receipt_sort_key(receipt: VerificationReceipt) -> tuple[datetime, str, str]:
+    try:
+        parsed = datetime.fromisoformat(receipt.created_at.replace("Z", "+00:00"))
+        stamp = parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+    except ValueError:
+        stamp = datetime.min.replace(tzinfo=UTC)
+    return (stamp, receipt.created_at, receipt.receipt_id)
+
+
+def _receipt_has_passing_convergence(receipt: VerificationReceipt | None) -> bool:
+    if receipt is None or not receipt.passed:
+        return False
+    return any(
+        inv.name.startswith("convergence")
+        and inv.passed
+        and inv.status == HealthStatus.PASS
+        and inv.observations > 0
+        for inv in receipt.results
+    )
+
+
+def _receipt_is_verified_check(receipt: VerificationReceipt | None) -> bool:
+    if receipt is None or not receipt.passed:
+        return False
+    return receipt.has_non_vacuous_pass() or _receipt_has_passing_convergence(receipt)
+
+
+def _receipt_health_checks(receipt: VerificationReceipt) -> list[dict[str, Any]]:
+    return [
+        ToleranceCheck(
+            name=inv.name,
+            value=inv.measured,
+            tolerance=inv.tolerance,
+            status=inv.status,
+            detail=inv.message,
+        ).model_dump(mode="json")
+        for inv in receipt.results
+    ]
+
+
 def _extract_axis_value(run: RunCard, axis: str) -> Any:
     if axis.startswith("num."):
         return run.parameters.numerical.get(axis[4:])
@@ -88,17 +153,63 @@ class _StudiesMixin(_ServiceBase):
                 label = tag.split(":", 1)[1].strip()
                 if label:
                     sid = f"study-{hashlib.sha256(label.encode()).hexdigest()[:10]}"
-                    return sid, truncate_word_boundary(label, max_chars=72)
+                    return sid, truncate_word_boundary(label, max_chars=_STUDY_TITLE_MAX_CHARS)
         if run.logic_hash:
             sid = f"study-{run.logic_hash[:10]}"
-            base_title = run.scientific_intent.strip() or re.sub(
-                r"[_-]?(?:pt|point|run|step|idx|sweep)?[_-]?\d+$", "", run.name
-            ).replace("_", " ").replace("-", " ").strip()
-            return sid, truncate_word_boundary(base_title or run.name.replace("_", " "), max_chars=72)
+            if _is_descriptive_run_name(run.name):
+                base_title = run.name.strip()
+            else:
+                base_title = run.scientific_intent.strip() or re.sub(
+                    r"[_-]?(?:pt|point|run|step|idx|sweep)?[_-]?\d+$", "", run.name
+                ).replace("_", " ").replace("-", " ").strip()
+            return sid, truncate_word_boundary(
+                base_title or run.name.replace("_", " "), max_chars=_STUDY_TITLE_MAX_CHARS
+            )
         stem = re.sub(r"[_-]?(?:pt|point|run|step|idx|n)?[_-]?\d+$", "", run.name).strip("_- ")
         label = (stem or run.name).replace("_", " ")
         sid = f"study-{hashlib.sha256(label.lower().encode()).hexdigest()[:10]}"
-        return sid, truncate_word_boundary(label, max_chars=72)
+        return sid, truncate_word_boundary(label, max_chars=_STUDY_TITLE_MAX_CHARS)
+
+    def _group_runs_by_study(
+        self, runs: list[RunCard]
+    ) -> dict[str, tuple[str, list[RunCard]]]:
+        grouped: dict[str, tuple[str, list[RunCard]]] = {}
+        for r in sorted(runs, key=lambda run: (run.started_at or "", run.run_id)):
+            sid, default_title = self._study_key_for_run(r)
+            if sid not in grouped:
+                grouped[sid] = (default_title, [])
+            grouped[sid][1].append(r)
+        return grouped
+
+    def _load_latest_receipts_by_run(self) -> dict[str, VerificationReceipt]:
+        latest: dict[str, tuple[tuple[datetime, str, str], VerificationReceipt]] = {}
+        for receipt in load_workspace_receipts(self.workspace):
+            if not receipt.run_id:
+                continue
+            key = _receipt_sort_key(receipt)
+            prev = latest.get(receipt.run_id)
+            if prev is None or key > prev[0]:
+                latest[receipt.run_id] = (key, receipt)
+        return {run_id: pair[1] for run_id, pair in latest.items()}
+
+    def _load_claim_ids_by_run(self) -> dict[str, list[str]]:
+        claims_dir = self.workspace / "knowledge" / "claims"
+        if not claims_dir.is_dir():
+            return {}
+        mapping: dict[str, list[str]] = defaultdict(list)
+        for path in sorted(claims_dir.glob("*.md")):
+            if not path.is_file():
+                continue
+            try:
+                node, _ = parse_claim_markdown(
+                    path.read_text(encoding="utf-8"), default_id=path.stem
+                )
+            except Exception:
+                continue
+            for art in node.artifacts:
+                if art.run_id and node.id not in mapping[art.run_id]:
+                    mapping[art.run_id].append(node.id)
+        return dict(mapping)
 
     def _build_study_record(
         self,
@@ -109,20 +220,41 @@ class _StudiesMixin(_ServiceBase):
         *,
         include_runs: bool = False,
         include_thumbnails: bool = True,
+        receipts_by_run: dict[str, VerificationReceipt] | None = None,
+        claim_ids_by_run: dict[str, list[str]] | None = None,
     ) -> dict[str, Any]:
         runs_sorted = sorted(runs, key=lambda r: (r.started_at or "", r.run_id))
         run_count = len(runs_sorted)
-        converged = sum(
-            1
-            for r in runs_sorted
-            if r.status == RunStatus.SUCCESS
-            and r.overall_health not in {HealthStatus.FAIL, HealthStatus.WARN}
-            and r.coverage is not None
-            and r.coverage.total_points > 0
-            and r.coverage.converged_points == r.coverage.total_points
-            and r.coverage.failed_points == 0
-            and r.coverage.oom_points == 0
+        receipts_map = (
+            self._load_latest_receipts_by_run() if receipts_by_run is None else receipts_by_run
         )
+        claims_map = (
+            self._load_claim_ids_by_run() if claim_ids_by_run is None else claim_ids_by_run
+        )
+
+        converged = 0
+        unchecked = 0
+        for r in runs_sorted:
+            if r.coverage is not None:
+                if (
+                    r.status == RunStatus.SUCCESS
+                    and r.overall_health not in {HealthStatus.FAIL, HealthStatus.WARN}
+                    and r.coverage.total_points > 0
+                    and r.coverage.converged_points == r.coverage.total_points
+                    and r.coverage.failed_points == 0
+                    and r.coverage.oom_points == 0
+                ):
+                    converged += 1
+            else:
+                receipt = receipts_map.get(r.run_id)
+                if not _receipt_is_verified_check(receipt):
+                    unchecked += 1
+                elif (
+                    r.status == RunStatus.SUCCESS
+                    and r.overall_health not in {HealthStatus.FAIL, HealthStatus.WARN}
+                    and _receipt_has_passing_convergence(receipt)
+                ):
+                    converged += 1
         failed = sum(
             1
             for r in runs_sorted
@@ -216,6 +348,7 @@ class _StudiesMixin(_ServiceBase):
         figure_run_counts: dict[str, int] = defaultdict(int)
         hdf5_datasets: list[str] = []
         claim_ids: list[str] = []
+        merged_claim_ids_by_run: dict[str, list[str]] = {}
         for r in runs_sorted:
             for fig in r.figures:
                 rel_fig = self._normalize_rel_path(fig) or fig
@@ -225,7 +358,9 @@ class _StudiesMixin(_ServiceBase):
             for ds in r.hdf5_datasets:
                 if ds not in hdf5_datasets:
                     hdf5_datasets.append(ds)
-            for cid in r.claim_ids:
+            run_cids = list(dict.fromkeys([*r.claim_ids, *claims_map.get(r.run_id, ())]))
+            merged_claim_ids_by_run[r.run_id] = run_cids
+            for cid in run_cids:
                 if cid not in claim_ids:
                     claim_ids.append(cid)
 
@@ -308,7 +443,9 @@ class _StudiesMixin(_ServiceBase):
 
         pinned = bool(state_entry.get("pinned", any(r.pinned for r in runs_sorted)))
         archived = bool(state_entry.get("archived", False))
-        title = truncate_word_boundary(str(state_entry.get("title") or default_title), max_chars=72)
+        title = truncate_word_boundary(
+            str(state_entry.get("title") or default_title), max_chars=_STUDY_TITLE_MAX_CHARS
+        )
 
         group = StudyGroup(
             study_id=study_id,
@@ -338,7 +475,7 @@ class _StudiesMixin(_ServiceBase):
         )
 
         record: dict[str, Any] = dict(group.model_dump(mode="json"))
-        record["unchecked_count"] = sum(r.coverage is None for r in runs_sorted)
+        record["unchecked_count"] = unchecked
         record["warned_count"] = warned
         record["successful_count"] = sum(r.status == RunStatus.SUCCESS for r in runs_sorted)
         record["coverage_pct"] = round(100.0 * converged / run_count, 1) if run_count else 0.0
@@ -364,6 +501,12 @@ class _StudiesMixin(_ServiceBase):
 
             table_rows: list[dict[str, Any]] = []
             for r in runs_sorted:
+                receipt = receipts_map.get(r.run_id)
+                row_health_checks = (
+                    [hc.model_dump(mode="json") for hc in r.health_checks]
+                    if r.health_checks
+                    else (_receipt_health_checks(receipt) if receipt is not None else [])
+                )
                 row: dict[str, Any] = {
                     "run_id": r.run_id,
                     "name": r.name,
@@ -378,9 +521,9 @@ class _StudiesMixin(_ServiceBase):
                     "all_params": dict(r.parameters.physical),
                     "all_numerical": dict(r.parameters.numerical),
                     "all_observables": dict(r.observables),
-                    "health_checks": [hc.model_dump(mode="json") for hc in r.health_checks],
+                    "health_checks": row_health_checks,
                     "coverage": r.coverage.model_dump(mode="json") if r.coverage is not None else None,
-                    "claim_ids": list(r.claim_ids),
+                    "claim_ids": list(merged_claim_ids_by_run.get(r.run_id, r.claim_ids)),
                     "source_files": [self._normalize_rel_path(sf) or sf for sf in r.source_files],
                     "data_files": [self._normalize_rel_path(df) or df for df in r.data_files],
                     "tags": list(r.tags),
@@ -555,13 +698,9 @@ class _StudiesMixin(_ServiceBase):
         """Group all runs into scalable Study cards filtered by `active | pinned | archived | all`."""
         runs = self._load_run_cards()
         study_state = self._load_study_state()
-
-        grouped: dict[str, tuple[str, list[RunCard]]] = {}
-        for r in runs:
-            sid, default_title = self._study_key_for_run(r)
-            if sid not in grouped:
-                grouped[sid] = (default_title, [])
-            grouped[sid][1].append(r)
+        receipts_by_run = self._load_latest_receipts_by_run()
+        claim_ids_by_run = self._load_claim_ids_by_run()
+        grouped = self._group_runs_by_study(runs)
 
         studies: list[dict[str, Any]] = []
         for sid, (title, group_runs) in grouped.items():
@@ -572,6 +711,8 @@ class _StudiesMixin(_ServiceBase):
                 study_state.get(sid, {}),
                 include_runs=False,
                 include_thumbnails=include_thumbnails,
+                receipts_by_run=receipts_by_run,
+                claim_ids_by_run=claim_ids_by_run,
             )
             studies.append(rec)
 
@@ -610,12 +751,7 @@ class _StudiesMixin(_ServiceBase):
         """Return full Study detail (heatmaps, changed-only diff table, gallery, stepper, H5Web links)."""
         runs = self._load_run_cards()
         study_state = self._load_study_state()
-        grouped: dict[str, tuple[str, list[RunCard]]] = {}
-        for r in runs:
-            sid, default_title = self._study_key_for_run(r)
-            if sid not in grouped:
-                grouped[sid] = (default_title, [])
-            grouped[sid][1].append(r)
+        grouped = self._group_runs_by_study(runs)
         if study_id not in grouped:
             return None
         title, group_runs = grouped[study_id]
@@ -626,6 +762,8 @@ class _StudiesMixin(_ServiceBase):
             study_state.get(study_id, {}),
             include_runs=True,
             include_thumbnails=include_thumbnails,
+            receipts_by_run=self._load_latest_receipts_by_run(),
+            claim_ids_by_run=self._load_claim_ids_by_run(),
         )
 
     def toggle_study_pin(self, study_id: str) -> dict[str, Any]:
@@ -675,16 +813,16 @@ class _StudiesMixin(_ServiceBase):
 
         runs = self._load_run_cards()
         study_state = self._load_study_state()
-        grouped: dict[str, tuple[str, list[RunCard]]] = {}
-        for r in runs:
-            sid, default_title = self._study_key_for_run(r)
-            if sid not in grouped:
-                state_entry = study_state.get(sid, {})
-                title = truncate_word_boundary(
-                    str(state_entry.get("title") or default_title), max_chars=72
-                )
-                grouped[sid] = (title, [])
-            grouped[sid][1].append(r)
+        grouped: dict[str, tuple[str, list[RunCard]]] = {
+            sid: (
+                truncate_word_boundary(
+                    str(study_state.get(sid, {}).get("title") or default_title),
+                    max_chars=_STUDY_TITLE_MAX_CHARS,
+                ),
+                group_runs,
+            )
+            for sid, (default_title, group_runs) in self._group_runs_by_study(runs).items()
+        }
 
         meta: dict[str, Any] = {"mode": mode_clean}
 
