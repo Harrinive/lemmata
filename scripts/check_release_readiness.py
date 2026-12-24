@@ -248,6 +248,15 @@ for name, expected in json.loads(sys.argv[1]).items():
 for name in ('lemmata_cli', 'lemmata_core', 'lemmata_upstream', 'lemmata_kg'):
     module = importlib.import_module(name)
     assert Path(module.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()), module.__file__
+from lemmata_upstream.registry import load_registry, load_audit_index
+from lemmata_upstream.swap import build_swap_plan
+from lemmata_upstream.cli import app
+from typer.testing import CliRunner
+registry = load_registry()
+assert load_audit_index(Path(registry.audit_index))
+assert build_swap_plan(registry, 'knowledge_graph').playbook_content
+result = CliRunner().invoke(app, ['dashboard', '--out', 'wheel-dashboard.md'])
+assert result.exit_code == 0, (result.output, result.exception)
 """
     result = _run([str(py_bin), "-c", script, json.dumps(expected)], cwd=cwd, env=env)
     return [] if result.returncode == 0 else [f"Installed wheel provenance check failed: {result.stderr}"]
