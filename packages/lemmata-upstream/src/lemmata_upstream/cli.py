@@ -30,6 +30,8 @@ from lemmata_upstream.registry import (
     filter_entries,
     find_repo_root,
     load_registry,
+    resolve_registry_path,
+    resolve_status_path,
     save_registry,
     sync_from_audit_index,
 )
@@ -180,8 +182,9 @@ def dashboard_cmd(
     ] = DEFAULT_REGISTRY_PATH,
 ) -> None:
     """Render `UPSTREAM_DASHBOARD.md` from an existing status JSON file."""
-    report = load_status_report(status_path)
-    registry = load_registry(registry_path) if registry_path.exists() else None
+    report = load_status_report(resolve_status_path(status_path))
+    resolved_registry = resolve_registry_path(registry_path)
+    registry = load_registry(resolved_registry) if resolved_registry.exists() else None
     repo_root = find_repo_root(out_path.parent)
     written = write_dashboard(report, out_path=out_path, registry=registry, repo_root=repo_root)
     console.print(f"Rendered upstream dashboard -> {written}")

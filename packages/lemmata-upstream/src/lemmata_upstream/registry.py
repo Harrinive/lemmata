@@ -170,7 +170,13 @@ def load_registry(path: Path = DEFAULT_REGISTRY_PATH) -> UpstreamRegistry:
         raise ValueError(
             f"Expected mapping or entry list in {resolved}, got {type(raw).__name__}."
         )
-    return UpstreamRegistry.model_validate(_coerce_entry_strings(raw))
+    registry = UpstreamRegistry.model_validate(_coerce_entry_strings(raw))
+    if resolved.parent.name == "_bundled":
+        registry.audit_index = str(resolved.parent / registry.audit_index)
+        for entry in registry.entries:
+            if entry.swap_playbook:
+                entry.swap_playbook = str(resolved.parent / entry.swap_playbook)
+    return registry
 
 
 def save_registry(registry: UpstreamRegistry, path: Path = DEFAULT_REGISTRY_PATH) -> Path:

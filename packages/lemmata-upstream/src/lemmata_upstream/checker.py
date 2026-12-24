@@ -47,6 +47,7 @@ class RepoSnapshot(BaseModel):
     stars: int | None = None
     open_issues: int | None = None
     error: str | None = None
+    endpoint_errors: dict[str, str] = Field(default_factory=dict)
 
 
 class UpstreamStatusReport(BaseModel):
@@ -144,6 +145,7 @@ class GhCliFetcher:
         if err is not None or meta is None:
             return RepoSnapshot(repo=repo, error=err or "Failed to fetch repository metadata")
 
+        endpoint_errors: dict[str, str] = {}
         default_branch = meta.get("default_branch") or "main"
         license_obj = meta.get("license")
         live_license: str | None = (
@@ -154,6 +156,8 @@ class GhCliFetcher:
         # inspect the raw LICENSE text conservatively before flagging LICENSE_CHANGED.
         if live_license == "NOASSERTION":
             lic_payload, lic_err, _ = self._gh_json(f"repos/{repo}/license")
+            if lic_err is not None:
+                endpoint_errors["license"] = lic_err
             if lic_err is None and isinstance(lic_payload, dict):
                 encoded = lic_payload.get("content")
                 if isinstance(encoded, str) and encoded.strip():
@@ -168,6 +172,8 @@ class GhCliFetcher:
         latest_commit: str | None = None
         latest_commit_date: str | None = meta.get("pushed_at")
         commit_data, commit_err, _ = self._gh_json(f"repos/{repo}/commits/{default_branch}")
+        if commit_err is not None:
+            endpoint_errors["commit"] = commit_err
         if commit_err is None and isinstance(commit_data, dict):
             sha = commit_data.get("sha")
             if isinstance(sha, str) and sha:
@@ -183,6 +189,8 @@ class GhCliFetcher:
         latest_release: str | None = None
         latest_release_date: str | None = None
         rel_data, rel_err, _ = self._gh_json(f"repos/{repo}/releases/latest")
+        if rel_err is not None and not re.search(r"\bHTTP 404\b", rel_err):
+            endpoint_errors["release"] = rel_err
         if rel_err is None and isinstance(rel_data, dict):
             tag = rel_data.get("tag_name")
             if isinstance(tag, str) and tag:
@@ -193,6 +201,7 @@ class GhCliFetcher:
 
         return RepoSnapshot(
             repo=repo,
+            endpoint_errors=endpoint_errors,
             archived=bool(meta.get("archived", False)),
             disabled=bool(meta.get("disabled", False)),
             default_branch=default_branch,
@@ -321,14 +330,15 @@ def evaluate_entry(
     if commit_dt is not None:
         days_since_commit = max(0, (ref_now - commit_dt).days)
 
-    alerts: list[str] = []
+    alerts: list[str] = [f"Incomplete upstream check ({endpoint}): {error}"
+                         for endpoint, error in snapshot.endpoint_errors.items()]
     is_archived = bool(snapshot.archived or snapshot.disabled)
     if snapshot.archived:
         alerts.append("Repository is archived (read-only) on GitHub.")
     if snapshot.disabled:
         alerts.append("Repository is disabled on GitHub.")
 
-    license_drifted = not licenses_match(entry.expected_license, snapshot.live_license)
+    license_drifted = "license" not in snapshot.endpoint_errors and not licenses_match(entry.expected_license, snapshot.live_license)
     if license_drifted:
         alerts.append(
             f"License drift detected: expected '{entry.expected_license}', "
@@ -368,6 +378,8 @@ def evaluate_entry(
         health = HealthLevel.ARCHIVED
     elif license_drifted:
         health = HealthLevel.LICENSE_CHANGED
+    elif snapshot.endpoint_errors:
+        health = HealthLevel.UNREACHABLE
     elif is_stale:
         health = HealthLevel.STALE
     elif has_commit_update or has_release_update:

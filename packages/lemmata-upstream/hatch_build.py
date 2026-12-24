@@ -8,6 +8,8 @@ from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 _BUNDLED_ITEMS: tuple[tuple[str, str], ...] = (
     ("upstream/registry.yaml", "registry.yaml"),
     ("upstream/status.json", "status.json"),
+    ("upstream/swap-playbooks", "upstream/swap-playbooks"),
+    ("docs/study/02-repo-audits/_scores_index.json", "docs/study/02-repo-audits/_scores_index.json"),
 )
 
 

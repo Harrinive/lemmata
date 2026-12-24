@@ -113,6 +113,7 @@ class UnifiedStatusReport(BaseModel):
     warn_count: int = 0
     missing_count: int = 0
     upstream_generated_at: str | None = None
+    upstream_offline: bool | None = None
     upstream_summary: dict[str, int] = Field(default_factory=dict)
     upstream_alerts: list[UpstreamAlert] = Field(default_factory=list)
     tracked_issues: list[TrackedIssueSummary] = Field(default_factory=list)
@@ -485,6 +486,17 @@ def _load_upstream_alerts_and_issues(
     return generated_at, summary, alerts, tracked
 
 
+def _upstream_offline(root: Path, status_path: Path | None) -> bool | None:
+    path = status_path or root / "upstream" / "status.json"
+    if status_path is None and not path.is_file():
+        path = resolve_status_path()
+    try:
+        value = json.loads(path.read_text(encoding="utf-8")).get("offline")
+        return value if isinstance(value, bool) else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def build_status_report(
     *,
     project_dir: Path | None = None,
@@ -526,6 +538,7 @@ def build_status_report(
         warn_count=sum(1 for c in checks if c.status == "warn"),
         missing_count=sum(1 for c in checks if c.status == "missing"),
         upstream_generated_at=gen_at,
+        upstream_offline=_upstream_offline(root, upstream_status_path),
         upstream_summary=up_summary,
         upstream_alerts=up_alerts,
         tracked_issues=tracked,

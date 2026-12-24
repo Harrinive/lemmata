@@ -16,6 +16,8 @@ adapters:
   cleanup_oracle: lemmata-gc
   literature: zotero-arxiv
 
+# Runtime paths through trash_dir are canonical; overrides fail before research access.
+# paper_dir, notebooks_dir, and contracts_dir remain publication layout metadata.
 paths:
   conventions_file: conventions.yaml
   knowledge_dir: knowledge

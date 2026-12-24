@@ -213,37 +213,20 @@ def _find_playbook(
     target_repo: str | None,
     repo_root: Path,
 ) -> tuple[str | None, str | None]:
-    # 1. Exact match on entries' declared swap_playbook
-    candidates: list[str] = []
-    target_slug = target_repo.split("/")[-1].lower() if target_repo else ""
-
+    target_files = {
+        ("shell", "deepseek-ai/deepseek-harness"): "shell-acpira-to-deepseek-harness.md",
+        ("sim_store", "gradio-app/trackio"): "sim-sillon-to-trackio.md",
+        ("hpc_runner", "charlie-z-work/slurm-mcp-server"): "hpc-srunx-to-slurm-mcp-server.md",
+        ("knowledge_graph", "rekursiv-ai/trackinizer"): "kg-lemmata-kg-to-trackinizer.md",
+    }
+    filename = target_files.get((capability, (target_repo or "").lower()))
+    if filename is None:
+        return None, None
     for entry in entries:
-        if entry.swap_playbook and entry.swap_playbook not in candidates:
-            candidates.append(entry.swap_playbook)
-
-    # Prefer playbook whose filename mentions the requested target repo
-    if target_slug:
-        for rel in candidates:
-            if target_slug in Path(rel).name.lower():
-                abs_path = repo_root / rel
-                if abs_path.exists():
-                    return rel, abs_path.read_text(encoding="utf-8")
-
-    # Fallback: scan upstream/swap-playbooks/ for matching target or capability prefix
-    playbooks_dir = repo_root / "upstream" / "swap-playbooks"
-    if playbooks_dir.exists() and target_slug:
-        for path in sorted(playbooks_dir.glob("*.md")):
-            if target_slug in path.name.lower():
-                rel = str(path.relative_to(repo_root))
-                return rel, path.read_text(encoding="utf-8")
-
-    # Otherwise return the first existing declared playbook for this capability
-    for rel in candidates:
-        abs_path = repo_root / rel
-        if abs_path.exists():
-            return rel, abs_path.read_text(encoding="utf-8")
-
-    return (candidates[0] if candidates else None), None
+        if entry.swap_playbook and Path(entry.swap_playbook).name == filename:
+            path = repo_root / entry.swap_playbook
+            return entry.swap_playbook, path.read_text(encoding="utf-8") if path.is_file() else None
+    return None, None
 
 
 def build_swap_plan(

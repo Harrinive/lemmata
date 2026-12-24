@@ -68,7 +68,7 @@ lemmata mcp-install --client auto --json
 ```
 
 - If the user named a specific app, pass `--client claude`, `--client antigravity`, `--client cursor`, `--client codex`, `--client opencode`, or `--client acpira`.
-- If the user wants project-scoped wiring inside an existing repository, pass `--scope project --project <path>`.
+- For Claude Code, Cursor, Codex, or OpenCode project-scoped wiring, pass `--scope project --project <path>`.
 - Do **not** overwrite unrelated servers in the client config; `lemmata mcp-install` merges non-destructively.
 
 ---
@@ -85,7 +85,7 @@ command -v code || test -x "/Applications/Visual Studio Code.app/Contents/Resour
   - **macOS (Homebrew):** `brew install --cask visual-studio-code`
   - **Linux (Debian/Ubuntu):** install via official Microsoft `.deb` or `snap install --classic code` (only if sudo/snap is available without blocking)
   - **Windows:** `winget install -e --id Microsoft.VisualStudioCode`
-- Once `code` is available, install the Lemmata VS Code extension (resolves prebuilt GitHub Release `.vsix`, Marketplace, or local build automatically):
+- Once `code` is available, install the Lemmata VS Code extension (resolves a versioned GitHub Release `.vsix` or local build automatically):
   ```bash
   lemmata install-vscode-extension --json
   ```
@@ -156,3 +156,22 @@ knowledge/claims, backtracks, events, runs, research state, and trash. Overrides
 of those `paths` fields now fail before the MCP, browser, curator, or graph engine
 reads/writes research data; no automatic migration rewrites existing workspaces.
 `paper_dir`, `notebooks_dir`, and `contracts_dir` remain publication/layout metadata.
+
+Development updates reload the installed manifest after the CLI upgrade before
+planning host integrations. Missing versioned VSIX assets fail explicitly; the
+installer does not substitute an unversioned Marketplace extension. Live client
+activation and host launch-directory routing still require host-specific checks.
+
+Upstream checks with failed commit, release, or license endpoints report an
+incomplete/unreachable observation, preserving individual endpoint errors. A
+release endpoint's HTTP 404 means no release, rather than a failed check. Unified
+status includes `upstream_offline`. Wheels include declared swap playbooks and the
+audit index; an explicit target without a dedicated playbook reports that absence.
+
+Plugin diagnostics distinguish installation integrity from activation state.
+Expired activity observations remain visible with unknown liveness until the
+source reports a terminal state; a live local PID does not expire into completion.
+
+Per-verification `VerificationContract.conventions_file` and explicit curator
+conventions inputs remain supported; the runtime layout restriction applies to
+global `lemmata.yaml` paths overrides.

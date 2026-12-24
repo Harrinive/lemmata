@@ -75,6 +75,8 @@ include = [
     "/scripts/h5grove_server.py",
     "/upstream/registry.yaml",
     "/upstream/status.json",
+    "/upstream/swap-playbooks",
+    "/docs/study/02-repo-audits/_scores_index.json",
 ]
 
 [tool.hatch.build.targets.wheel]

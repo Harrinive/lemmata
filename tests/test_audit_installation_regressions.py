@@ -3,7 +3,6 @@ import tomllib
 from pathlib import Path
 
 import pytest
-
 from lemmata_cli.client_config import _merge_codex_toml, register_mcp_client
 
 
@@ -49,7 +48,7 @@ def test_unsupported_project_scope_no_write(tmp_path, client):
     result = register_mcp_client(client, scope='project', home_dir=home,
         project_dir=tmp_path / 'project', lemmata_root=tmp_path, which_fn=lambda _: None)
     assert result.status == 'error'
-    assert 'scope' in result.detail.lower()
+    assert 'Unsupported scope' in result.detail
     assert not home.exists()
 
 
@@ -64,11 +63,11 @@ def test_explicit_global_binding(tmp_path):
 @pytest.mark.parametrize('field', ['conventions_file', 'knowledge_dir', 'claims_dir', 'events_log', 'backtracks_file', 'runs_dir', 'research_state_dir', 'trash_dir'])
 @pytest.mark.parametrize('consumer', ['config', 'engine', 'browser', 'mcp', 'curator'])
 def test_unsupported_runtime_layout_fails_before_writes(tmp_path, field, consumer):
+    from lemmata_cli.mcp_schemas import _resolve_workspace
+    from lemmata_cli.workbench_service import WorkbenchService
     from lemmata_core.config import load_lemmata_config
     from lemmata_kg import KnowledgeGraphEngine
     from lemmata_kg.curator import run_stage_a
-    from lemmata_cli.workbench_service import WorkbenchService
-    from lemmata_cli.mcp_schemas import _resolve_workspace
     path = tmp_path / 'lemmata.yaml'
     original = f'paths:\n  {field}: alternate\n'
     path.write_text(original)
@@ -108,8 +107,9 @@ def test_activation_state_is_explicit(tmp_path, contents, expected):
 def test_expired_activity_is_not_completed(tmp_path, pid):
     import os
     from datetime import UTC, datetime, timedelta
+
     from lemmata_core import WorkActivity
-    from lemmata_kg import record_activity, list_active_work
+    from lemmata_kg import list_active_work, record_activity
     now = datetime.now(UTC)
     record_activity(tmp_path, WorkActivity(id='test', kind='agent', source='loop', claim_ids=['example'],
         pid=os.getpid() if pid else None, state='running', started_at=now.isoformat(), updated_at=now.isoformat()))
@@ -134,8 +134,9 @@ def test_doctor_invalid_activation_warns(tmp_path, monkeypatch):
 
 def test_explicit_activity_completion_remains_done(tmp_path):
     from datetime import UTC, datetime, timedelta
+
     from lemmata_core import WorkActivity
-    from lemmata_kg import record_activity, list_active_work
+    from lemmata_kg import list_active_work, record_activity
     now = datetime.now(UTC)
     record_activity(tmp_path, WorkActivity(id='done', kind='agent', source='loop', state='done'))
     assert list_active_work(tmp_path, now=now + timedelta(days=7), reconcile_acpira=False) == []
@@ -143,8 +144,9 @@ def test_explicit_activity_completion_remains_done(tmp_path):
 
 
 def test_missing_pinned_extension_never_installs_unversioned(tmp_path):
-    import httpx
     import subprocess
+
+    import httpx
     from lemmata_cli.lifecycle import install_lemmata_vscode_extension
     root = Path(__file__).resolve().parents[1]
     (tmp_path / 'stack.yaml').write_text((root / 'stack.yaml').read_text())
@@ -161,6 +163,7 @@ def test_upgrade_reloads_manifest_before_integrations(tmp_path, monkeypatch):
     import json
     import shutil
     import subprocess
+
     from lemmata_cli import lifecycle
     root = Path(__file__).resolve().parents[1]
     bundled = tmp_path / '_bundled'
@@ -173,7 +176,8 @@ def test_upgrade_reloads_manifest_before_integrations(tmp_path, monkeypatch):
         if cmd == ['uv', 'tool', 'upgrade', 'lemmata']:
             manifest_path.write_text(initial.replace('0.4.0', '0.4.1'))
             plugin = bundled / 'plugins/lemmata/plugin.json'
-            data = json.loads(plugin.read_text()); data['version'] = '0.4.1'
+            data = json.loads(plugin.read_text())
+            data['version'] = '0.4.1'
             plugin.write_text(json.dumps(data))
         return subprocess.CompletedProcess(cmd, 0, '', '')
     monkeypatch.setattr(lifecycle, '_default_runner', run)
@@ -187,3 +191,95 @@ def test_upgrade_reloads_manifest_before_integrations(tmp_path, monkeypatch):
     assert all(a.ok for a in plan.actions)
     assert seen == ['0.4.1']
     assert any('0.4.1' in a.command for a in plan.actions if a.category == 'vscode')
+
+
+@pytest.mark.parametrize('failed_endpoint', ['commits/main', 'releases/latest', 'license'])
+def test_partial_upstream_failure_is_not_healthy(failed_endpoint):
+    import json
+    import subprocess
+
+    from lemmata_upstream.checker import GhCliFetcher, check_entry
+    from lemmata_upstream.registry import load_registry
+    root = Path(__file__).resolve().parents[1]
+    entry = load_registry(root / 'upstream/registry.yaml').by_repo()['hotic/acpira']
+    def runner(cmd, timeout):
+        endpoint = cmd[-1]
+        if endpoint.endswith(failed_endpoint):
+            return subprocess.CompletedProcess(cmd, 1, '', 'HTTP 503 fixture')
+        data = {'default_branch': 'main', 'license': {'spdx_id': 'NOASSERTION' if failed_endpoint == 'license' else 'MIT'}}
+        if '/commits/' in endpoint:
+            data = {'sha': entry.audited_commit}
+        if '/releases/' in endpoint:
+            data = {'tag_name': entry.pinned_version}
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(data), '')
+    result = check_entry(entry, GhCliFetcher(runner=runner))
+    assert result.health.value == 'unreachable'
+    assert any('503' in alert for alert in result.alerts)
+
+
+def test_explicit_swap_target_never_gets_unrelated_playbook():
+    from lemmata_upstream.registry import load_registry
+    from lemmata_upstream.swap import build_swap_plan
+    root = Path(__file__).resolve().parents[1]
+    registry = load_registry(root / 'upstream/registry.yaml')
+    plan = build_swap_plan(registry, 'knowledge_graph', target_repo='ModernRelay/omnigraph', repo_root=root)
+    assert plan.playbook_path is None
+    assert plan.playbook_content is None
+
+
+def test_bundled_registry_resolves_declared_assets(tmp_path):
+    import shutil
+
+    from lemmata_upstream.registry import load_audit_index, load_registry
+    from lemmata_upstream.swap import build_swap_plan
+    root = Path(__file__).resolve().parents[1]
+    bundled = tmp_path / '_bundled'
+    shutil.copytree(root / 'upstream', bundled / 'upstream')
+    shutil.copy(root / 'upstream/registry.yaml', bundled / 'registry.yaml')
+    index = bundled / 'docs/study/02-repo-audits/_scores_index.json'
+    index.parent.mkdir(parents=True)
+    shutil.copy(root / 'docs/study/02-repo-audits/_scores_index.json', index)
+    registry = load_registry(bundled / 'registry.yaml')
+    assert load_audit_index(Path(registry.audit_index))
+    plan = build_swap_plan(registry, 'knowledge_graph', repo_root=tmp_path / 'outside')
+    assert plan.playbook_content and 'Rollback' in plan.playbook_content
+
+
+def test_upstream_release_404_is_known_absence():
+    import json
+    import subprocess
+
+    from lemmata_upstream.checker import GhCliFetcher
+    def runner(cmd, timeout):
+        if cmd[-1].endswith('/releases/latest'):
+            return subprocess.CompletedProcess(cmd, 1, '', 'HTTP 404 Not Found')
+        return subprocess.CompletedProcess(cmd, 0, json.dumps({'default_branch': 'main', 'license': {'spdx_id': 'MIT'}, 'sha': 'abc'}), '')
+    snapshot = GhCliFetcher(runner=runner).fetch('fixture/repo')
+    assert snapshot.latest_release is None
+    assert not snapshot.endpoint_errors
+
+
+def test_partial_upstream_cli_is_urgent(monkeypatch):
+    from lemmata_upstream import cli
+    from lemmata_upstream.checker import RepoSnapshot, evaluate_entry
+    from lemmata_upstream.registry import load_registry
+    from typer.testing import CliRunner
+    root = Path(__file__).resolve().parents[1]
+    entry = load_registry(root / 'upstream/registry.yaml').by_repo()['hotic/acpira']
+    result = evaluate_entry(entry, RepoSnapshot(repo=entry.repo, live_license='MIT', endpoint_errors={'commit': 'HTTP 503'}))
+    monkeypatch.setattr(cli, 'check_all', lambda *a, **kw: [result])
+    response = CliRunner().invoke(cli.app, ['check', '--registry', str(root / 'upstream/registry.yaml'), '--fail-on-urgent'])
+    assert response.exit_code == 2
+    assert '503' in response.output
+
+
+def test_unified_status_preserves_offline_provenance(tmp_path, monkeypatch):
+    import json
+
+    from lemmata_cli import lifecycle
+    root = Path(__file__).resolve().parents[1]
+    status = tmp_path / 'status.json'
+    status.write_text(json.dumps({'offline': True, 'summary': {}, 'results': []}))
+    monkeypatch.setattr(lifecycle, 'run_doctor', lambda **kwargs: [])
+    result = lifecycle.build_status_report(lemmata_root=root, upstream_status_path=status)
+    assert result.model_dump()['upstream_offline'] is True
