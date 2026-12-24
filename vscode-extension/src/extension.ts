@@ -1215,6 +1215,8 @@ class WorkbenchPanelManager implements vscode.Disposable {
       'knowledge/claims/*.md',
       '.research/runs/**',
       '.research/runs.sqlite*',
+      '.research/progress/*.json',
+      '.research/receipts/*.json',
       'runs/runs.jsonl',
       '.research/cluster_jobs.json',
       '.research/proposals/*.json',

@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 import ast
+import contextlib
+import json
+import os
+import re
+import tempfile
 import time
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -16,6 +22,7 @@ from lemmata_core import (
     HealthStatus,
     ParameterSplit,
     RunCard,
+    RunProgress,
     RunStatus,
     normalize_prose_escapes,
 )
@@ -162,12 +169,44 @@ def _discover_run_figures(
 
 
 
+def _progress_file_path(root: Path, run_id: str) -> Path:
+    safe_id = re.sub(r"[^A-Za-z0-9._-]+", "_", run_id.strip()) or "run"
+    return root / ".research" / "progress" / f"{safe_id}.json"
+
+
+def _write_run_progress_file(root: Path, run_id: str, payload: dict[str, Any]) -> None:
+    path = _progress_file_path(root, run_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2, ensure_ascii=False)
+            fh.write("\n")
+            fh.flush()
+        os.replace(tmp_name, path)
+    except Exception:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+
+
+def _compute_elapsed_seconds(started_at: str | None) -> float | None:
+    if not started_at:
+        return None
+    try:
+        parsed = datetime.fromisoformat(started_at.replace("Z", "+00:00"))
+        dt = parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+        return round(max(0.0, (datetime.now(UTC) - dt).total_seconds()), 2)
+    except ValueError:
+        return None
+
+
 def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: bool) -> None:
     """Register study logging, study inspection, and optional cluster_jobs tools."""
     @mcp.tool()
     def log_study_run(
         name: str,
-        scientific_intent: str,
+        scientific_intent: str = "",
+        study: str | None = None,
         physical_params: dict[str, Any] | None = None,
         numerical_params: dict[str, Any] | None = None,
         observables: dict[str, Any] | None = None,
@@ -182,29 +221,70 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
         source_files: list[str] | None = None,
         claim_ids: list[str] | None = None,
         tags: list[str] | None = None,
-        status: Literal["running", "success", "failed", "crashed", "cancelled"] = "success",
-        health: Literal["pass", "warn", "fail", "unverified"] = "pass",
+        status: Literal["planned", "running", "success", "failed", "crashed", "cancelled"] = "success",
+        health: Literal["pass", "warn", "fail", "unverified"] | None = None,
+        progress_completed: int | None = None,
+        progress_total: int | None = None,
+        progress_stage: str | None = None,
         workspace: str | None = None,
         run_id: str | None = None,
     ) -> dict[str, Any]:
-        """Record a simulation run with 3-tier AST logic hash, physics labels, and auto-discovered figures."""
+        """Register a planned/running study or update a completed simulation run in place.
+
+        Call with `status="planned"` or `status="running"` BEFORE executing a simulation
+        script so the Compute Matrix shows the study live; then pass the returned `run_id`
+        with `status="success"` (or `"failed"`) after completion to attach observables,
+        figures, and datasets without creating duplicate cards. Pass a concise `study`
+        title (<= 60 chars) to keep iterations grouped cleanly under one study card.
+        """
         try:
             root = _resolve_workspace(workspace, default_root)
             store = LemmataRunStore(root)
-            logic_hash = ast_hash = source_hash = None
-            if source_files:
-                resolved_src = [Path(p) if Path(p).is_absolute() else root / p for p in source_files]
-                existing = [p for p in resolved_src if p.is_file()]
-                if existing:
-                    cv = hash_python_files(existing)
+            existing_card = store.get_run(run_id) if run_id else None
+
+            resolved_source_files = (
+                [
+                    _rel_workspace_path(Path(p) if Path(p).is_absolute() else root / p, root)
+                    for p in source_files
+                ]
+                if source_files is not None
+                else (list(existing_card.source_files) if existing_card is not None else [])
+            )
+
+            logic_hash = existing_card.logic_hash if existing_card is not None else None
+            ast_hash = existing_card.ast_hash if existing_card is not None else None
+            source_hash = existing_card.source_hash if existing_card is not None else None
+            if resolved_source_files:
+                resolved_src = [
+                    Path(p) if Path(p).is_absolute() else root / p for p in resolved_source_files
+                ]
+                existing_src = [p for p in resolved_src if p.is_file()]
+                if existing_src:
+                    cv = hash_python_files(existing_src)
                     logic_hash, ast_hash, source_hash = cv.logic_hash, cv.ast_hash, cv.source_hash
 
-            resolved_figures = list(figures or [])
-            if not resolved_figures:
-                resolved_figures = _discover_run_figures(root, source_files)
+            if figures is not None:
+                resolved_figures = list(figures)
+            elif status in {"planned", "running"}:
+                resolved_figures = list(existing_card.figures) if existing_card is not None else []
+            else:
+                resolved_figures = (
+                    list(existing_card.figures) if existing_card is not None and existing_card.figures else []
+                )
+                if not resolved_figures:
+                    resolved_figures = _discover_run_figures(root, resolved_source_files)
 
-            obs_dict = dict(observables or {})
-            resolved_primary, warnings = _resolve_primary_observable(primary_observable, obs_dict)
+            obs_dict = (
+                dict(observables)
+                if observables is not None
+                else (dict(existing_card.observables) if existing_card is not None else {})
+            )
+            eff_primary = (
+                primary_observable
+                if primary_observable is not None
+                else (existing_card.primary_observable if existing_card is not None else None)
+            )
+            resolved_primary, warnings = _resolve_primary_observable(eff_primary, obs_dict)
 
             def _norm_ref(raw_ref: str) -> str:
                 file_part, sep, frag = raw_ref.partition("#")
@@ -214,41 +294,176 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 )
                 return f"{rel}#{frag}" if sep else rel
 
+            merged_tags = list(tags) if tags is not None else (list(existing_card.tags) if existing_card is not None else [])
+            clean_study = normalize_prose_escapes(study, single_line=True) if study else ""
+            if clean_study and not any(t.startswith("study:") for t in merged_tags):
+                merged_tags.insert(0, f"study:{clean_study}")
+
+            merged_claims = (
+                list(dict.fromkeys([*(existing_card.claim_ids if existing_card is not None else []), *claim_ids]))
+                if claim_ids is not None
+                else (list(existing_card.claim_ids) if existing_card is not None else [])
+            )
+            merged_phys = (
+                {**(existing_card.parameters.physical if existing_card is not None else {}), **physical_params}
+                if physical_params is not None
+                else (dict(existing_card.parameters.physical) if existing_card is not None else {})
+            )
+            merged_num = (
+                {**(existing_card.parameters.numerical if existing_card is not None else {}), **numerical_params}
+                if numerical_params is not None
+                else (dict(existing_card.parameters.numerical) if existing_card is not None else {})
+            )
+            merged_obs_labels = (
+                {**(existing_card.observable_labels if existing_card is not None else {}), **observable_labels}
+                if observable_labels is not None
+                else (dict(existing_card.observable_labels) if existing_card is not None else {})
+            )
+            merged_param_labels = (
+                {**(existing_card.parameter_labels if existing_card is not None else {}), **parameter_labels}
+                if parameter_labels is not None
+                else (dict(existing_card.parameter_labels) if existing_card is not None else {})
+            )
+
+            if health is not None:
+                eff_health = HealthStatus(health)
+            elif status in {"planned", "running", "cancelled"}:
+                eff_health = HealthStatus.UNVERIFIED
+            elif status in {"failed", "crashed"}:
+                eff_health = HealthStatus.FAIL
+            else:
+                eff_health = HealthStatus.PASS
+
+            now_iso = datetime.now(UTC).isoformat(timespec="seconds")
+            started_at = (
+                existing_card.started_at
+                if existing_card is not None and existing_card.started_at
+                else now_iso
+            )
+            runtime_seconds = existing_card.runtime_seconds if existing_card is not None else None
+            if (
+                status in {"success", "failed", "crashed", "cancelled"}
+                and runtime_seconds is None
+                and existing_card is not None
+                and existing_card.status == RunStatus.RUNNING
+            ):
+                runtime_seconds = _compute_elapsed_seconds(existing_card.started_at)
+
+            pct_val: float | None = None
+            if (
+                progress_completed is not None
+                and progress_total is not None
+                and progress_total > 0
+            ):
+                pct_val = round(max(0.0, min(100.0, 100.0 * progress_completed / progress_total)), 1)
+            elif status == "success":
+                pct_val = 100.0
+
+            progress_obj: RunProgress | None = None
+            if status in {"planned", "running"} or any(
+                x is not None for x in (progress_completed, progress_total, progress_stage)
+            ):
+                progress_obj = RunProgress(
+                    state="completed" if status == "success" else status,
+                    completed=progress_completed,
+                    total=progress_total,
+                    pct=pct_val,
+                    stage=normalize_prose_escapes(progress_stage or "", single_line=True),
+                    elapsed_seconds=runtime_seconds if runtime_seconds is not None else _compute_elapsed_seconds(started_at),
+                    started_at=started_at,
+                    updated_at=now_iso,
+                )
+
+            final_run_id = run_id or f"run-{uuid.uuid4().hex[:8]}"
+            eff_intent = (
+                normalize_prose_escapes(scientific_intent)
+                if scientific_intent.strip()
+                else (existing_card.scientific_intent if existing_card is not None else "")
+            )
+            eff_name = (
+                normalize_prose_escapes(name, single_line=True)
+                if name.strip()
+                else (existing_card.name if existing_card is not None else final_run_id)
+            )
+
             card = RunCard(
-                run_id=run_id or f"run-{uuid.uuid4().hex[:8]}",
-                name=normalize_prose_escapes(name, single_line=True),
+                run_id=final_run_id,
+                name=eff_name,
                 status=RunStatus(status),
-                scientific_intent=normalize_prose_escapes(scientific_intent),
-                claim_ids=claim_ids or [],
+                scientific_intent=eff_intent,
+                claim_ids=merged_claims,
                 logic_hash=logic_hash,
                 ast_hash=ast_hash,
                 source_hash=source_hash,
                 parameters=ParameterSplit(
-                    physical=physical_params or {},
-                    numerical=numerical_params or {},
+                    physical=merged_phys,
+                    numerical=merged_num,
                 ),
                 observables=obs_dict,
                 primary_observable=resolved_primary,
-                observable_labels=observable_labels or {},
-                parameter_labels=parameter_labels or {},
-                source_files=[
-                    _rel_workspace_path(Path(p) if Path(p).is_absolute() else root / p, root)
-                    for p in (source_files or [])
-                ],
-                overall_health=HealthStatus(health),
+                observable_labels=merged_obs_labels,
+                parameter_labels=merged_param_labels,
+                source_files=resolved_source_files,
+                overall_health=eff_health,
+                progress=progress_obj,
                 figures=resolved_figures,
-                hdf5_datasets=hdf5_datasets or [],
-                data_files=[_norm_ref(df) for df in (data_files or []) if df and df.strip()],
-                custom_views=[_norm_ref(cv) for cv in (custom_views or []) if cv and cv.strip()],
-                inspectors=[_norm_ref(ins) for ins in (inspectors or []) if ins and ins.strip()],
-                tags=tags or [],
+                hdf5_datasets=(
+                    list(hdf5_datasets)
+                    if hdf5_datasets is not None
+                    else (list(existing_card.hdf5_datasets) if existing_card is not None else [])
+                ),
+                data_files=(
+                    [_norm_ref(df) for df in data_files if df and df.strip()]
+                    if data_files is not None
+                    else (list(existing_card.data_files) if existing_card is not None else [])
+                ),
+                custom_views=(
+                    [_norm_ref(cv) for cv in custom_views if cv and cv.strip()]
+                    if custom_views is not None
+                    else (list(existing_card.custom_views) if existing_card is not None else [])
+                ),
+                inspectors=(
+                    [_norm_ref(ins) for ins in inspectors if ins and ins.strip()]
+                    if inspectors is not None
+                    else (list(existing_card.inspectors) if existing_card is not None else [])
+                ),
+                pinned=existing_card.pinned if existing_card is not None else False,
+                tags=merged_tags,
+                started_at=started_at,
+                runtime_seconds=runtime_seconds,
             )
             saved = store.log_run(card)
+
+            if status == "running":
+                _write_run_progress_file(
+                    root,
+                    saved.run_id,
+                    {
+                        "schema_version": 1,
+                        "run_id": saved.run_id,
+                        "state": "running",
+                        "completed": progress_completed,
+                        "total": progress_total,
+                        "pct": pct_val,
+                        "stage": normalize_prose_escapes(progress_stage or "", single_line=True),
+                        "elapsed_seconds": 0.0,
+                        "pid": None,
+                        "exit_code": None,
+                        "started_at": saved.started_at,
+                        "updated_at": now_iso,
+                    },
+                )
+            elif status in {"success", "failed", "crashed", "cancelled"}:
+                pfile = _progress_file_path(root, saved.run_id)
+                if pfile.is_file():
+                    with contextlib.suppress(OSError):
+                        pfile.unlink()
+
             for fig in resolved_figures:
                 fpath = Path(fig)
                 abs_fig = fpath if fpath.is_absolute() else root / fpath
                 if abs_fig.is_file():
-                    store.register_figure(abs_fig, [saved.run_id], used_datasets=hdf5_datasets or [])
+                    store.register_figure(abs_fig, [saved.run_id], used_datasets=saved.hdf5_datasets)
             out = dict(saved.model_dump(mode="json"))
             if warnings:
                 out["warnings"] = warnings
@@ -258,9 +473,10 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 exc,
                 tool="log_study_run",
                 hint=(
-                    "Pass name (str), scientific_intent (str), physical_params/numerical_params/observables "
-                    "(dicts), primary_observable matching a key in observables, status in "
-                    "{'running','success','failed','crashed','cancelled'}, and health in "
+                    "Pass name (str), optional study (short title), scientific_intent (str), "
+                    "physical_params/numerical_params/observables (dicts), primary_observable "
+                    "matching a key in observables, status in "
+                    "{'planned','running','success','failed','crashed','cancelled'}, and health in "
                     "{'pass','warn','fail','unverified'}."
                 ),
             )

@@ -102,7 +102,9 @@ const EXACT_PHYSICS_MAP: Record<string, string> = {
   gamma_phi: '$\\gamma_\\varphi$',
   n_cut: '$N_{\\text{cut}}$',
   ncut: '$N_{\\text{cut}}$',
-  n_cut_ladder: '$N_{\\text{cut}}$',
+  n_cut_ladder: '$N_{\\text{cut}}$ ladder',
+  n_cut_prod: '$N_{\\text{cut}}$ (prod)',
+  n_levels: '$N_{\\text{levels}}$',
   n_dim: '$N_{\\text{dim}}$',
   hilbert_dim: '$N_{\\text{dim}}$',
   alpha: '$\\alpha$',
@@ -1270,11 +1272,18 @@ export function cleanStudyTitle(study: Pick<StudySummary, 'title' | 'scientific_
   if (!rawTitle && intent) {
     return truncateWordBoundary(intent, 76);
   }
-  if (/^[a-z0-9]+(?:_[a-z0-9]+)+$/i.test(rawTitle) && !rawTitle.includes('$')) {
-    return rawTitle
-      .split('_')
-      .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-      .join(' ');
+  if (/^[a-z0-9]+(?:[_-][a-z0-9]+)+$/i.test(rawTitle) && !rawTitle.includes('$')) {
+    const stageMatch = /^stage[_-]?(\d+)[_-](.+)$/i.exec(rawTitle);
+    const prefix = stageMatch ? `Stage ${stageMatch[1]}: ` : '';
+    const body = stageMatch ? stageMatch[2] : rawTitle;
+    return (
+      prefix +
+      body
+        .split(/[_-]+/)
+        .filter(Boolean)
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+        .join(' ')
+    );
   }
   return sanitizeDisplayText(rawTitle).replace(/\.{3}$/, '\u2026');
 }
@@ -1318,7 +1327,13 @@ export function formatStudyHeadline(study: StudySummary): { label: string; value
     }
   }
 
-  return { label: label || 'Observable', valueText };
+  let cleanLabel = label || 'Observable';
+  const unitMatch = /^(.*?)\s*\(([^()$]{1,12})\)$/.exec(cleanLabel);
+  if (unitMatch && valueText && !valueText.includes(unitMatch[2])) {
+    cleanLabel = unitMatch[1].trim();
+    valueText = `${valueText} ${unitMatch[2].trim()}`;
+  }
+  return { label: cleanLabel, valueText };
 }
 
 export function rankObservableKeys(keys: string[], primary?: string | null): string[] {

@@ -412,13 +412,18 @@ def test_h4_label_humanizer_headline_ranker_truncation_h5_dedup_and_rows_set(tmp
     # Word-boundary title truncation (never slicing mid-word without ellipsis)
     title = str(single["title"])
     full_intent = str(single["scientific_intent"])
-    if len(title) < len(full_intent):
+    stem = title.rstrip("….").rstrip()
+    if full_intent.startswith(stem) and len(title) < len(full_intent):
         assert title.endswith("…") or title.endswith("..."), f"Truncated title missing ellipsis: {title!r}"
-        stem = title.rstrip("….").rstrip()
-        if full_intent.startswith(stem) and len(stem) < len(full_intent):
+        if len(stem) < len(full_intent):
             assert full_intent[len(stem)] in (" ", ",", ".", ";", ":", ")", "-"), (
                 f"Mid-word truncation detected: {title!r}"
             )
+    truncated_intent = ws_mod.truncate_word_boundary(full_intent, max_chars=72)
+    if len(truncated_intent) < len(full_intent):
+        assert truncated_intent.endswith("…")
+        t_stem = truncated_intent.rstrip("…").rstrip()
+        assert full_intent[len(t_stem)] in (" ", ",", ".", ";", ":", ")", "-")
 
     # Per-file H5Web deduplication (3 datasets in outputs/fluxonium.h5 -> 1 unique file entry!)
     detail = svc.get_study_detail(single["study_id"])

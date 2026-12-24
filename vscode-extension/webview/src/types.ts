@@ -231,16 +231,34 @@ export interface ClusterStatusData {
   any_tripped: boolean;
 }
 
+export interface RunProgress {
+  state: string;
+  completed?: number | null;
+  total?: number | null;
+  pct?: number | null;
+  stage?: string;
+  elapsed_seconds?: number | null;
+  pid?: number | null;
+  exit_code?: number | null;
+  started_at?: string | null;
+  updated_at?: string | null;
+}
+
 export interface StudySummary {
   study_id: string;
   title: string;
   scientific_intent: string;
   run_count: number;
+  planned_count?: number;
+  running_count?: number;
   converged_count: number;
   unchecked_count?: number;
+  warned_count?: number;
+  successful_count?: number;
   failed_count: number;
   coverage_pct: number;
   overall_health: string;
+  live_progress?: RunProgress | null;
   pinned: boolean;
   archived: boolean;
   constant_params?: Record<string, unknown>;
@@ -324,6 +342,7 @@ export interface StudyRunRow {
   status: string;
   health: string;
   pinned: boolean;
+  progress?: RunProgress | null;
   figures?: string[];
   hdf5_datasets?: string[];
   params: Record<string, unknown>;

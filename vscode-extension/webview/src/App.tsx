@@ -214,6 +214,16 @@ export function WorkbenchApp({
     void loadStudyDetail();
   }, [loadStudyDetail]);
 
+  const hasRunningStudy = studies.some((s) => (s.running_count ?? 0) > 0);
+  useEffect(() => {
+    if (!hasRunningStudy) return;
+    const timer = window.setInterval(() => {
+      void loadStudies();
+      void loadStudyDetail();
+    }, 1200);
+    return () => window.clearInterval(timer);
+  }, [hasRunningStudy, loadStudies, loadStudyDetail]);
+
   useEffect(() => {
     const unsubTheme = transport.onThemeChange?.((nextTheme) => setTheme(nextTheme));
     const unsubRefresh = transport.onRefresh?.(() => {

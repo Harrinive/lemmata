@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import re
 from collections import defaultdict
 from datetime import UTC, datetime
@@ -12,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from lemmata_core import (
     HealthStatus,
     RunCard,
+    RunProgress,
     RunStatus,
     StudyGroup,
     ToleranceCheck,
@@ -65,19 +68,87 @@ def _axis_value_matches(actual: Any, target: Any) -> bool:
     return bool(actual == target)
 
 
-_STUDY_TITLE_MAX_CHARS = 96
+_STUDY_TITLE_MAX_CHARS = 72
 
 _GENERIC_RUN_NAME_RE = re.compile(
     r"^(?:run|sweep|pt|point|step|idx|trial|sample|sim|job|test)(?:[\s_-]+(?:#?\d+|[a-z]))*$",
     re.IGNORECASE,
 )
+_SLUG_STAGE_PREFIX_RE = re.compile(r"^stage[_\s-]*(\d+)[\s_-]+(.+)$", re.IGNORECASE)
+_SLUG_TOKEN_RE = re.compile(r"^[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)+$")
 
 
 def _is_descriptive_run_name(name: str) -> bool:
     cleaned = name.strip()
     if not cleaned or _GENERIC_RUN_NAME_RE.match(cleaned):
         return False
-    return len(cleaned.split()) >= 2
+    if len(cleaned.split()) >= 2:
+        return True
+    if _SLUG_TOKEN_RE.match(cleaned):
+        alpha_tokens = [t for t in re.split(r"[_-]+", cleaned) if any(c.isalpha() for c in t)]
+        return len(alpha_tokens) >= 2
+    return False
+
+
+def _humanize_study_slug(raw: str) -> str:
+    cleaned = raw.strip()
+    if not cleaned or " " in cleaned or "$" in cleaned:
+        return cleaned
+    if not _SLUG_TOKEN_RE.match(cleaned):
+        return cleaned
+    prefix = ""
+    rest = cleaned
+    m_stage = _SLUG_STAGE_PREFIX_RE.match(cleaned)
+    if m_stage:
+        prefix = f"Stage {m_stage.group(1)}: "
+        rest = m_stage.group(2)
+    words = []
+    for tok in re.split(r"[_-]+", rest):
+        if not tok:
+            continue
+        if tok.isupper() and 2 <= len(tok) <= 5:
+            words.append(tok)
+        elif tok.lower() in {"ghz", "mhz", "khz", "hz", "cqed", "qed", "rwa", "mist", "zz", "ac", "dc"}:
+            words.append(
+                {"ghz": "GHz", "mhz": "MHz", "khz": "kHz", "hz": "Hz", "cqed": "cQED"}.get(
+                    tok.lower(), tok.upper()
+                )
+            )
+        else:
+            words.append(tok.capitalize())
+    return f"{prefix}{' '.join(words)}".strip() or cleaned
+
+
+def _normalized_run_identity(name: str) -> str:
+    stem = re.sub(r"[_-]?(?:pt|point|run|step|idx|v|rev|iter)?[_-]?\d+$", "", name.strip(), flags=re.IGNORECASE)
+    return re.sub(r"[\s_-]+", "-", (stem or name).strip().lower()).strip("-")
+
+
+def _is_pid_alive(pid: int | None) -> bool:
+    if pid is None or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _parse_iso_utc(raw: str | None) -> datetime | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+    except ValueError:
+        return None
 
 
 def _receipt_sort_key(receipt: VerificationReceipt) -> tuple[datetime, str, str]:
@@ -157,16 +228,19 @@ class _StudiesMixin(_ServiceBase):
         if run.logic_hash:
             sid = f"study-{run.logic_hash[:10]}"
             if _is_descriptive_run_name(run.name):
-                base_title = run.name.strip()
+                base_title = _humanize_study_slug(run.name.strip())
             else:
-                base_title = run.scientific_intent.strip() or re.sub(
-                    r"[_-]?(?:pt|point|run|step|idx|sweep)?[_-]?\d+$", "", run.name
-                ).replace("_", " ").replace("-", " ").strip()
+                base_title = run.scientific_intent.strip() or _humanize_study_slug(
+                    re.sub(r"[_-]?(?:pt|point|run|step|idx|sweep)?[_-]?\d+$", "", run.name).strip("_- ")
+                )
             return sid, truncate_word_boundary(
-                base_title or run.name.replace("_", " "), max_chars=_STUDY_TITLE_MAX_CHARS
+                base_title or _humanize_study_slug(run.name), max_chars=_STUDY_TITLE_MAX_CHARS
             )
-        stem = re.sub(r"[_-]?(?:pt|point|run|step|idx|n)?[_-]?\d+$", "", run.name).strip("_- ")
-        label = (stem or run.name).replace("_", " ")
+        if _is_descriptive_run_name(run.name):
+            label = _humanize_study_slug(run.name.strip())
+        else:
+            stem = re.sub(r"[_-]?(?:pt|point|run|step|idx|n)?[_-]?\d+$", "", run.name).strip("_- ")
+            label = _humanize_study_slug(stem or run.name)
         sid = f"study-{hashlib.sha256(label.lower().encode()).hexdigest()[:10]}"
         return sid, truncate_word_boundary(label, max_chars=_STUDY_TITLE_MAX_CHARS)
 
@@ -174,23 +248,128 @@ class _StudiesMixin(_ServiceBase):
         self, runs: list[RunCard]
     ) -> dict[str, tuple[str, list[RunCard]]]:
         grouped: dict[str, tuple[str, list[RunCard]]] = {}
+        by_name_and_source: dict[tuple[str, str], str] = {}
         for r in sorted(runs, key=lambda run: (run.started_at or "", run.run_id)):
+            has_explicit_study_tag = any(
+                t.startswith("study:") and t.split(":", 1)[1].strip() for t in r.tags
+            )
             sid, default_title = self._study_key_for_run(r)
+            norm_sources = [
+                self._normalize_rel_path(sf) or sf.strip()
+                for sf in r.source_files
+                if sf and sf.strip()
+            ]
+            norm_name = _normalized_run_identity(r.name)
+            if not has_explicit_study_tag and norm_name and norm_sources and sid not in grouped:
+                matched_sid: str | None = None
+                for sf in norm_sources:
+                    existing_sid = by_name_and_source.get((norm_name, sf))
+                    if existing_sid is not None and existing_sid in grouped:
+                        matched_sid = existing_sid
+                        break
+                if matched_sid is not None:
+                    sid = matched_sid
             if sid not in grouped:
                 grouped[sid] = (default_title, [])
             grouped[sid][1].append(r)
+            if not has_explicit_study_tag and norm_name and norm_sources:
+                for sf in norm_sources:
+                    by_name_and_source.setdefault((norm_name, sf), sid)
         return grouped
 
-    def _load_latest_receipts_by_run(self) -> dict[str, VerificationReceipt]:
+    def _load_latest_receipts_by_run(
+        self, runs: list[RunCard] | None = None
+    ) -> dict[str, VerificationReceipt]:
+        all_receipts = load_workspace_receipts(self.workspace)
         latest: dict[str, tuple[tuple[datetime, str, str], VerificationReceipt]] = {}
-        for receipt in load_workspace_receipts(self.workspace):
-            if not receipt.run_id:
-                continue
+        unlinked_by_source: dict[str, list[tuple[tuple[datetime, str, str], VerificationReceipt]]] = defaultdict(list)
+
+        for receipt in all_receipts:
             key = _receipt_sort_key(receipt)
-            prev = latest.get(receipt.run_id)
-            if prev is None or key > prev[0]:
-                latest[receipt.run_id] = (key, receipt)
-        return {run_id: pair[1] for run_id, pair in latest.items()}
+            if receipt.run_id:
+                prev = latest.get(receipt.run_id)
+                if prev is None or key > prev[0]:
+                    latest[receipt.run_id] = (key, receipt)
+            elif receipt.source_sha256:
+                for src_rel in receipt.source_sha256:
+                    norm_src = self._normalize_rel_path(src_rel) or src_rel.strip()
+                    if norm_src:
+                        unlinked_by_source[norm_src].append((key, receipt))
+
+        out: dict[str, VerificationReceipt] = {run_id: pair[1] for run_id, pair in latest.items()}
+
+        # Fallback: when `verify_physics` was called just before `log_study_run` (so receipt.run_id
+        # is None), match by exact source file path + closest timestamp within a tight window.
+        if runs and unlinked_by_source:
+            for r in runs:
+                if r.run_id in out or not r.source_files:
+                    continue
+                run_ts = _parse_iso_utc(r.started_at)
+                candidates: list[tuple[float, tuple[datetime, str, str], VerificationReceipt]] = []
+                for sf in r.source_files:
+                    norm_sf = self._normalize_rel_path(sf) or sf.strip()
+                    for key, rcpt in unlinked_by_source.get(norm_sf, ()):
+                        if run_ts is not None:
+                            delta = abs((key[0] - run_ts).total_seconds())
+                            if delta > 600.0:
+                                continue
+                        else:
+                            delta = 0.0
+                        candidates.append((delta, key, rcpt))
+                if candidates:
+                    candidates.sort(key=lambda item: (item[0], -item[1][0].timestamp()))
+                    out[r.run_id] = candidates[0][2]
+        return out
+
+    def _load_run_progress_map(self) -> dict[str, RunProgress]:
+        progress_dir = self.workspace / ".research" / "progress"
+        if not progress_dir.is_dir():
+            return {}
+        now_dt = datetime.now(UTC)
+        out: dict[str, RunProgress] = {}
+        for path in sorted(progress_dir.glob("*.json")):
+            if not path.is_file():
+                continue
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(raw, dict):
+                continue
+            rid = str(raw.get("run_id") or path.stem).strip()
+            if not rid:
+                continue
+            state = str(raw.get("state") or "running").strip().lower()
+            pid_raw = raw.get("pid")
+            pid = int(pid_raw) if isinstance(pid_raw, int) and not isinstance(pid_raw, bool) else None
+            if state == "running" and pid is not None and not _is_pid_alive(pid):
+                state = "stale"
+            elapsed = raw.get("elapsed_seconds")
+            elapsed_f = (
+                float(elapsed)
+                if isinstance(elapsed, (int, float)) and not isinstance(elapsed, bool)
+                else None
+            )
+            if state == "running":
+                started_dt = _parse_iso_utc(raw.get("started_at"))
+                if started_dt is not None:
+                    elapsed_f = round(max(0.0, (now_dt - started_dt).total_seconds()), 1)
+            completed = raw.get("completed")
+            total = raw.get("total")
+            pct = raw.get("pct")
+            out[rid] = RunProgress(
+                state=state,
+                completed=int(completed) if isinstance(completed, int) and not isinstance(completed, bool) else None,
+                total=int(total) if isinstance(total, int) and not isinstance(total, bool) else None,
+                pct=float(pct) if isinstance(pct, (int, float)) and not isinstance(pct, bool) else None,
+                stage=str(raw.get("stage") or "").strip(),
+                elapsed_seconds=elapsed_f,
+                pid=pid,
+                exit_code=int(raw["exit_code"]) if isinstance(raw.get("exit_code"), int) and not isinstance(raw.get("exit_code"), bool) else None,
+                started_at=str(raw.get("started_at") or "") or None,
+                updated_at=str(raw.get("updated_at") or "") or None,
+            )
+        return out
 
     def _load_claim_ids_by_run(self) -> dict[str, list[str]]:
         claims_dir = self.workspace / "knowledge" / "claims"
@@ -222,22 +401,72 @@ class _StudiesMixin(_ServiceBase):
         include_thumbnails: bool = True,
         receipts_by_run: dict[str, VerificationReceipt] | None = None,
         claim_ids_by_run: dict[str, list[str]] | None = None,
+        progress_by_run: dict[str, RunProgress] | None = None,
     ) -> dict[str, Any]:
         runs_sorted = sorted(runs, key=lambda r: (r.started_at or "", r.run_id))
         run_count = len(runs_sorted)
         receipts_map = (
-            self._load_latest_receipts_by_run() if receipts_by_run is None else receipts_by_run
+            self._load_latest_receipts_by_run(runs_sorted)
+            if receipts_by_run is None
+            else receipts_by_run
         )
         claims_map = (
             self._load_claim_ids_by_run() if claim_ids_by_run is None else claim_ids_by_run
         )
+        progress_map = (
+            self._load_run_progress_map() if progress_by_run is None else progress_by_run
+        )
+
+        effective_status_by_run: dict[str, RunStatus] = {}
+        effective_progress_by_run: dict[str, RunProgress | None] = {}
+        now_dt = datetime.now(UTC)
+        for r in runs_sorted:
+            live_p = progress_map.get(r.run_id) or r.progress
+            eff_st = r.status
+            if live_p is not None:
+                if r.status in {RunStatus.PLANNED, RunStatus.RUNNING}:
+                    if live_p.state == "running":
+                        eff_st = RunStatus.RUNNING
+                    elif live_p.state == "failed":
+                        eff_st = RunStatus.FAILED
+                if eff_st == RunStatus.RUNNING and live_p.elapsed_seconds is None:
+                    started_dt = _parse_iso_utc(live_p.started_at or r.started_at)
+                    if started_dt is not None:
+                        live_p = live_p.model_copy(
+                            update={"elapsed_seconds": round(max(0.0, (now_dt - started_dt).total_seconds()), 1)}
+                        )
+            elif eff_st == RunStatus.RUNNING:
+                started_dt = _parse_iso_utc(r.started_at)
+                elapsed_f = (
+                    round(max(0.0, (now_dt - started_dt).total_seconds()), 1)
+                    if started_dt is not None
+                    else None
+                )
+                live_p = RunProgress(
+                    state="running",
+                    elapsed_seconds=elapsed_f,
+                    started_at=r.started_at,
+                )
+            effective_status_by_run[r.run_id] = eff_st
+            effective_progress_by_run[r.run_id] = live_p
+
+        planned_count = sum(1 for r in runs_sorted if effective_status_by_run[r.run_id] == RunStatus.PLANNED)
+        running_count = sum(1 for r in runs_sorted if effective_status_by_run[r.run_id] == RunStatus.RUNNING)
+        live_progress: RunProgress | None = None
+        for r in reversed(runs_sorted):
+            if effective_status_by_run[r.run_id] == RunStatus.RUNNING:
+                live_progress = effective_progress_by_run[r.run_id]
+                break
 
         converged = 0
         unchecked = 0
         for r in runs_sorted:
+            eff_st = effective_status_by_run[r.run_id]
+            if eff_st in {RunStatus.PLANNED, RunStatus.RUNNING}:
+                continue
             if r.coverage is not None:
                 if (
-                    r.status == RunStatus.SUCCESS
+                    eff_st == RunStatus.SUCCESS
                     and r.overall_health not in {HealthStatus.FAIL, HealthStatus.WARN}
                     and r.coverage.total_points > 0
                     and r.coverage.converged_points == r.coverage.total_points
@@ -250,7 +479,7 @@ class _StudiesMixin(_ServiceBase):
                 if not _receipt_is_verified_check(receipt):
                     unchecked += 1
                 elif (
-                    r.status == RunStatus.SUCCESS
+                    eff_st == RunStatus.SUCCESS
                     and r.overall_health not in {HealthStatus.FAIL, HealthStatus.WARN}
                     and _receipt_has_passing_convergence(receipt)
                 ):
@@ -258,7 +487,8 @@ class _StudiesMixin(_ServiceBase):
         failed = sum(
             1
             for r in runs_sorted
-            if r.status in {RunStatus.FAILED, RunStatus.CRASHED} or r.overall_health == HealthStatus.FAIL
+            if effective_status_by_run[r.run_id] in {RunStatus.FAILED, RunStatus.CRASHED}
+            or r.overall_health == HealthStatus.FAIL
         )
         warned = sum(1 for r in runs_sorted if r.overall_health == HealthStatus.WARN)
 
@@ -266,7 +496,14 @@ class _StudiesMixin(_ServiceBase):
             health = HealthStatus.FAIL if failed == run_count else HealthStatus.WARN
         elif warned > 0:
             health = HealthStatus.WARN
-        elif any(r.overall_health == HealthStatus.PASS for r in runs_sorted):
+        elif running_count > 0 or (planned_count == run_count and run_count > 0):
+            health = HealthStatus.UNVERIFIED
+        elif converged > 0 or any(
+            effective_status_by_run[r.run_id] == RunStatus.SUCCESS
+            and r.overall_health == HealthStatus.PASS
+            and unchecked == 0
+            for r in runs_sorted
+        ):
             health = HealthStatus.PASS
         else:
             health = HealthStatus.UNVERIFIED
@@ -454,9 +691,12 @@ class _StudiesMixin(_ServiceBase):
             scientific_intent=intent,
             run_ids=[r.run_id for r in runs_sorted],
             run_count=run_count,
+            planned_count=planned_count,
+            running_count=running_count,
             converged_count=converged,
             failed_count=failed,
             overall_health=health,
+            live_progress=live_progress,
             pinned=pinned,
             archived=archived,
             constant_params=constant_params,
@@ -477,8 +717,13 @@ class _StudiesMixin(_ServiceBase):
         record: dict[str, Any] = dict(group.model_dump(mode="json"))
         record["unchecked_count"] = unchecked
         record["warned_count"] = warned
-        record["successful_count"] = sum(r.status == RunStatus.SUCCESS for r in runs_sorted)
-        record["coverage_pct"] = round(100.0 * converged / run_count, 1) if run_count else 0.0
+        record["successful_count"] = sum(
+            effective_status_by_run[r.run_id] == RunStatus.SUCCESS for r in runs_sorted
+        )
+        completed_runs = max(0, run_count - planned_count - running_count)
+        record["coverage_pct"] = (
+            round(100.0 * converged / completed_runs, 1) if completed_runs else 0.0
+        )
         record["thumbnail_data_uri"] = thumb_uri
         record["figure_items"] = figure_items
         record["hdf5_files"] = hdf5_files
@@ -507,12 +752,19 @@ class _StudiesMixin(_ServiceBase):
                     if r.health_checks
                     else (_receipt_health_checks(receipt) if receipt is not None else [])
                 )
+                eff_st = effective_status_by_run[r.run_id]
+                eff_prog = effective_progress_by_run[r.run_id]
                 row: dict[str, Any] = {
                     "run_id": r.run_id,
                     "name": r.name,
-                    "status": r.status.value,
-                    "health": r.overall_health.value,
+                    "status": eff_st.value,
+                    "health": (
+                        HealthStatus.FAIL.value
+                        if eff_st in {RunStatus.FAILED, RunStatus.CRASHED}
+                        else r.overall_health.value
+                    ),
                     "pinned": r.pinned,
+                    "progress": eff_prog.model_dump(mode="json") if eff_prog is not None else None,
                     "figures": r.figures,
                     "hdf5_datasets": r.hdf5_datasets,
                     "params": {k: r.parameters.physical.get(k) for k in varying_phys_keys},
@@ -698,8 +950,9 @@ class _StudiesMixin(_ServiceBase):
         """Group all runs into scalable Study cards filtered by `active | pinned | archived | all`."""
         runs = self._load_run_cards()
         study_state = self._load_study_state()
-        receipts_by_run = self._load_latest_receipts_by_run()
+        receipts_by_run = self._load_latest_receipts_by_run(runs)
         claim_ids_by_run = self._load_claim_ids_by_run()
+        progress_by_run = self._load_run_progress_map()
         grouped = self._group_runs_by_study(runs)
 
         studies: list[dict[str, Any]] = []
@@ -713,10 +966,20 @@ class _StudiesMixin(_ServiceBase):
                 include_thumbnails=include_thumbnails,
                 receipts_by_run=receipts_by_run,
                 claim_ids_by_run=claim_ids_by_run,
+                progress_by_run=progress_by_run,
             )
             studies.append(rec)
 
-        studies.sort(key=lambda s: (not s["pinned"], s["archived"], -(s["run_count"]), s["title"].lower()))
+        studies.sort(
+            key=lambda s: (
+                not s["pinned"],
+                s["archived"],
+                s.get("running_count", 0) == 0,
+                s.get("planned_count", 0) == 0,
+                -(s["run_count"]),
+                s["title"].lower(),
+            )
+        )
 
         counts = {
             "active": sum(1 for s in studies if not s["archived"]),
@@ -762,8 +1025,9 @@ class _StudiesMixin(_ServiceBase):
             study_state.get(study_id, {}),
             include_runs=True,
             include_thumbnails=include_thumbnails,
-            receipts_by_run=self._load_latest_receipts_by_run(),
+            receipts_by_run=self._load_latest_receipts_by_run(group_runs),
             claim_ids_by_run=self._load_claim_ids_by_run(),
+            progress_by_run=self._load_run_progress_map(),
         )
 
     def toggle_study_pin(self, study_id: str) -> dict[str, Any]:

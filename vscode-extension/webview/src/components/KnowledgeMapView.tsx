@@ -2220,9 +2220,21 @@ function KnowledgeMapInner({
 
   const activeWorkByClaim = useMemo(() => {
     const map = new Map<string, WorkActivityItem[]>();
+    const nodeStatusById = new Map<string, string>();
+    for (const n of graph?.nodes ?? []) {
+      nodeStatusById.set(n.id, (n.status ?? '').toLowerCase());
+    }
     for (const item of graph?.active_work ?? []) {
       if (!isActiveWorkItem(item)) continue;
       for (const cid of item.claim_ids ?? []) {
+        const nodeStatus = nodeStatusById.get(cid);
+        if (
+          nodeStatus === 'verified' &&
+          item.role !== 'verify' &&
+          (item.state === 'running' || item.state === 'queued')
+        ) {
+          continue;
+        }
         let bucket = map.get(cid);
         if (!bucket) {
           bucket = [];
@@ -2232,7 +2244,7 @@ function KnowledgeMapInner({
       }
     }
     return map;
-  }, [graph?.active_work]);
+  }, [graph?.active_work, graph?.nodes]);
 
   const activeClaimIdsKey = useMemo(
     () => Array.from(activeWorkByClaim.keys()).sort().join(','),

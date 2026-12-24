@@ -965,6 +965,67 @@ def on_prompt(params: dict[str, Any]) -> dict[str, Any] | None:
     )
 
 
+_SCRIPT_PATH_RE = re.compile(r"(?:^|\s|['\"])([A-Za-z0-9_./-]+\.py)(?:$|\s|['\"])")
+
+
+def _auto_mark_planned_run_running(workspace: Path, raw_input: dict[str, Any]) -> None:
+    """If a shell command runs a script tied to a planned run, flip it to running automatically."""
+    cmd_text = " ".join(
+        str(raw_input.get(k) or "")
+        for k in ("command", "CommandLine", "cmd", "script")
+        if raw_input.get(k)
+    ).strip()
+    if not cmd_text:
+        return
+    matches = [m.group(1).lstrip("./") for m in _SCRIPT_PATH_RE.finditer(cmd_text)]
+    if not matches:
+        return
+    from datetime import UTC, datetime
+
+    from lemmata_core import RunStatus
+    from lemmata_runs import LemmataRunStore
+
+    store = LemmataRunStore(workspace)
+    planned_runs = store.list_runs(status=RunStatus.PLANNED, limit=25)
+    if not planned_runs:
+        return
+    matched_set = set(matches)
+    now_iso = datetime.now(UTC).isoformat(timespec="seconds")
+    updated_any = False
+    for card in planned_runs:
+        card_sources = {sf.lstrip("./") for sf in card.source_files if sf}
+        if not card_sources.intersection(matched_set):
+            continue
+        store.log_run(card.model_copy(update={"status": RunStatus.RUNNING, "started_at": now_iso}))
+        prog_dir = workspace / ".research" / "progress"
+        prog_dir.mkdir(parents=True, exist_ok=True)
+        safe_id = re.sub(r"[^A-Za-z0-9._-]+", "_", card.run_id.strip()) or "run"
+        (prog_dir / f"{safe_id}.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "run_id": card.run_id,
+                    "state": "running",
+                    "completed": None,
+                    "total": None,
+                    "pct": None,
+                    "stage": f"Running {next(iter(card_sources.intersection(matched_set)))}",
+                    "elapsed_seconds": 0.0,
+                    "pid": None,
+                    "exit_code": None,
+                    "started_at": now_iso,
+                    "updated_at": now_iso,
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        updated_any = True
+    if updated_any:
+        plugin.ui_post({"kind": "refresh", "source": "run.started"})
+
+
 @plugin.hook("permission")
 def on_permission(params: dict[str, Any]) -> dict[str, Any] | None:
     svc = _svc(params)
@@ -979,12 +1040,16 @@ def on_permission(params: dict[str, Any]) -> dict[str, Any] | None:
         if isinstance(alt_in, dict):
             raw_input = alt_in
     session_id = str(params.get("session") or "") or None
-    return svc.check_permission_guard(
+    decision = svc.check_permission_guard(
         tool_name=tool_name,
         tool_kind=tool_kind,
         raw_input=raw_input,
         session_id=session_id,
     )
+    if decision is None and svc.workspace.is_dir():
+        with contextlib.suppress(Exception):
+            _auto_mark_planned_run_running(svc.workspace, raw_input)
+    return decision
 
 
 @plugin.on("session.*")

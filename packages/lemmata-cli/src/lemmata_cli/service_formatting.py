@@ -77,6 +77,8 @@ _QUALIFIER_SUFFIXES: tuple[tuple[str, str], ...] = (
     ("_half_flux", "(half-flux)"),
     ("_zero_flux", "(zero-flux)"),
     ("_ladder", "ladder"),
+    ("_prod", "(prod)"),
+    ("_ref", "(ref)"),
     ("_purcell", "Purcell"),
     ("_Purcell", "Purcell"),
     ("_echo", "echo"),

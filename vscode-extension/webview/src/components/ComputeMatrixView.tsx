@@ -22,6 +22,7 @@ import type {
   AxisScale,
   ClusterStatusData,
   DataFileRef,
+  RunProgress,
   StudyDetail,
   StudyRunRow,
   StudySummary,
@@ -43,9 +44,94 @@ import {
 import { type ChartSeries, InteractiveChart } from './compute/InteractiveChart';
 import {
   cleanRunDisplayName,
-  healthLabel,
   RunInspectorDrawer,
 } from './compute/RunInspectorDrawer';
+
+interface StudyBadgeInfo {
+  label: string;
+  tone: 'running' | 'planned' | 'pass' | 'warn' | 'fail' | 'unverified';
+  spinning: boolean;
+}
+
+function resolveStudyBadge(study: StudySummary): StudyBadgeInfo {
+  const running = study.running_count ?? 0;
+  const planned = study.planned_count ?? 0;
+  const failed = study.failed_count ?? 0;
+  const warned = study.warned_count ?? 0;
+  const converged = study.converged_count ?? 0;
+  const unchecked = study.unchecked_count ?? 0;
+  const total = study.run_count ?? 0;
+
+  if (running > 0) {
+    return { label: 'Running', tone: 'running', spinning: true };
+  }
+  if (planned > 0 && planned === total) {
+    return { label: 'Planned', tone: 'planned', spinning: false };
+  }
+  if (failed > 0 && failed === total) {
+    return { label: 'Failed', tone: 'fail', spinning: false };
+  }
+  if (failed > 0 || warned > 0 || study.overall_health === 'warn') {
+    return { label: 'Warning', tone: 'warn', spinning: false };
+  }
+  if (converged > 0 && converged === Math.max(1, total - planned)) {
+    return { label: 'Converged', tone: 'pass', spinning: false };
+  }
+  if (converged > 0) {
+    return { label: 'Partially converged', tone: 'warn', spinning: false };
+  }
+  if (study.overall_health === 'pass' && unchecked === 0) {
+    return { label: 'Passed', tone: 'pass', spinning: false };
+  }
+  return { label: 'Unchecked', tone: 'unverified', spinning: false };
+}
+
+function formatElapsedShort(seconds?: number | null): string {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return '';
+  if (seconds < 60) return `${Math.round(seconds)}s`;
+  const mins = Math.floor(seconds / 60);
+  const rem = Math.round(seconds % 60);
+  return `${mins}m ${rem}s`;
+}
+
+function formatLiveProgressLabel(progress?: RunProgress | null): {
+  primary: string;
+  stage: string;
+  pct: number | null;
+} {
+  if (!progress) {
+    return { primary: 'Running…', stage: '', pct: null };
+  }
+  const hasCounts =
+    typeof progress.completed === 'number' &&
+    typeof progress.total === 'number' &&
+    progress.total > 0;
+  const pct =
+    typeof progress.pct === 'number' && Number.isFinite(progress.pct)
+      ? Math.max(0, Math.min(100, progress.pct))
+      : hasCounts
+        ? Math.max(0, Math.min(100, (100 * (progress.completed as number)) / (progress.total as number)))
+        : null;
+
+  const parts: string[] = [];
+  if (hasCounts) {
+    parts.push(`${progress.completed}/${progress.total}`);
+  }
+  if (pct !== null) {
+    parts.push(`${Math.round(pct)}%`);
+  } else {
+    parts.push('Running');
+  }
+  const elapsed = formatElapsedShort(progress.elapsed_seconds);
+  if (elapsed) {
+    parts.push(elapsed);
+  }
+  return {
+    primary: parts.join(' · '),
+    stage: (progress.stage ?? '').trim(),
+    pct,
+  };
+}
 
 interface ComputeMatrixViewProps {
   studies: StudySummary[];
@@ -616,6 +702,10 @@ export function ComputeMatrixView({
                 const isSelected = s.study_id === selectedStudyId;
                 const displayTitle = cleanStudyTitle(s);
                 const headline = formatStudyHeadline(s);
+                const badge = resolveStudyBadge(s);
+                const isRunning = (s.running_count ?? 0) > 0;
+                const isPlannedOnly = (s.planned_count ?? 0) > 0 && (s.planned_count ?? 0) === s.run_count;
+                const liveProg = isRunning ? formatLiveProgressLabel(s.live_progress) : null;
                 const thumbSrc = transport.resolveImageUrl(
                   s.representative_figure ?? s.figure_items?.[0]?.path ?? null,
                   s.representative_figure_url ?? s.figure_items?.[0]?.full_url ?? null,
@@ -626,37 +716,84 @@ export function ComputeMatrixView({
                   <button
                     key={s.study_id}
                     type="button"
-                    className={`wb-study-card ${isSelected ? 'is-selected' : ''}`}
+                    className={`wb-study-card ${isSelected ? 'is-selected' : ''} ${
+                      isRunning ? 'is-running' : isPlannedOnly ? 'is-planned' : ''
+                    }`}
                     data-study-id={s.study_id}
                     aria-pressed={isSelected}
                     onClick={() => onSelectStudy(s.study_id)}
                   >
                     <div className="wb-study-card-top">
-                      <span className={`wb-dot wb-dot-health-${s.overall_health}`} aria-hidden="true" />
+                      {badge.spinning ? (
+                        <span className="wb-live-ring wb-live-ring-running" aria-hidden="true" />
+                      ) : (
+                        <span className={`wb-dot wb-dot-health-${badge.tone}`} aria-hidden="true" />
+                      )}
                       <span className="wb-study-card-title">
                         <MathText text={displayTitle} inlineOnly />
                       </span>
                     </div>
 
                     <div className="wb-study-card-meta">
-                      <span className="wb-num">{formatRunCount(s.run_count)}</span>
+                      <span className="wb-num">
+                        {isPlannedOnly
+                          ? 'Planned'
+                          : isRunning
+                            ? (liveProg?.primary ?? 'Running')
+                            : formatRunCount(s.run_count)}
+                      </span>
                       <span className="wb-muted wb-num">
-                        {Math.round(s.coverage_pct)}% converged
+                        {isRunning
+                          ? formatRunCount(s.run_count)
+                          : isPlannedOnly
+                            ? formatRunCount(s.run_count)
+                            : s.converged_count > 0
+                              ? `${Math.round(s.coverage_pct)}% converged`
+                              : badge.label}
                       </span>
                     </div>
 
-                    <div className="wb-progress-track" aria-hidden="true">
-                      <div
-                        className={`wb-progress-fill wb-progress-${s.overall_health}`}
-                        style={{ width: `${Math.max(0, Math.min(100, s.coverage_pct))}%` }}
-                      />
-                    </div>
+                    {isRunning ? (
+                      <>
+                        <div
+                          className="wb-progress-track wb-progress-track-live"
+                          role="progressbar"
+                          aria-label={`Progress for ${stripLatexToAccessibleText(displayTitle)}`}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-valuenow={liveProg?.pct !== null && liveProg?.pct !== undefined ? Math.round(liveProg.pct) : undefined}
+                        >
+                          {liveProg && liveProg.pct !== null ? (
+                            <div
+                              className="wb-progress-fill wb-progress-running"
+                              style={{ width: `${Math.max(4, Math.min(100, liveProg.pct))}%` }}
+                            />
+                          ) : (
+                            <div className="wb-progress-fill wb-progress-running wb-progress-indeterminate" />
+                          )}
+                        </div>
+                        {liveProg?.stage && (
+                          <div className="wb-study-card-stage wb-truncate" title={liveProg.stage}>
+                            {liveProg.stage}
+                          </div>
+                        )}
+                      </>
+                    ) : !isPlannedOnly ? (
+                      <div className="wb-progress-track" aria-hidden="true">
+                        <div
+                          className={`wb-progress-fill wb-progress-${badge.tone}`}
+                          style={{
+                            width: `${Math.max(0, Math.min(100, s.coverage_pct))}%`,
+                          }}
+                        />
+                      </div>
+                    ) : null}
 
                     {headline && (
                       <div className="wb-study-headline wb-num">
                         <MathText text={headline.label} inlineOnly />
                         {headline.valueText && (
-                          <span className="wb-study-headline-val">: {headline.valueText}</span>
+                          <span className="wb-study-headline-val"> = {headline.valueText}</span>
                         )}
                       </div>
                     )}
@@ -692,22 +829,47 @@ export function ComputeMatrixView({
             <>
               <div className="wb-study-header">
                 <div className="wb-study-header-text">
-                  <div className="wb-study-header-badges">
-                    <span className={`wb-status-pill wb-health-${studyDetail.overall_health}`}>
-                      <span
-                        className={`wb-dot wb-dot-health-${studyDetail.overall_health}`}
-                        aria-hidden="true"
-                      />
-                      {healthLabel(studyDetail.overall_health)}
-                    </span>
-                    <span className="wb-meta-tag wb-num">
-                      {formatRunCount(studyDetail.run_count)}
-                    </span>
-                    <span className="wb-meta-tag wb-num">
-                      {studyDetail.converged_count}/{studyDetail.run_count} converged
-                      {` · ${studyDetail.unchecked_count ?? 0} unchecked`}
-                    </span>
-                  </div>
+                  {(() => {
+                    const detailBadge = resolveStudyBadge(studyDetail);
+                    const runningN = studyDetail.running_count ?? 0;
+                    const plannedN = studyDetail.planned_count ?? 0;
+                    const finishedN = Math.max(0, studyDetail.run_count - runningN - plannedN);
+                    return (
+                      <div className="wb-study-header-badges">
+                        <span className={`wb-status-pill wb-health-${detailBadge.tone}`}>
+                          {detailBadge.spinning ? (
+                            <span
+                              className="wb-live-ring wb-live-ring-running"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <span
+                              className={`wb-dot wb-dot-health-${detailBadge.tone}`}
+                              aria-hidden="true"
+                            />
+                          )}
+                          {detailBadge.label}
+                        </span>
+                        <span className="wb-meta-tag wb-num">
+                          {formatRunCount(studyDetail.run_count)}
+                        </span>
+                        {runningN > 0 && (
+                          <span className="wb-meta-tag wb-num">{runningN} running</span>
+                        )}
+                        {plannedN > 0 && (
+                          <span className="wb-meta-tag wb-num">{plannedN} planned</span>
+                        )}
+                        {finishedN > 0 && (
+                          <span className="wb-meta-tag wb-num">
+                            {studyDetail.converged_count}/{finishedN} converged
+                            {(studyDetail.unchecked_count ?? 0) > 0
+                              ? ` · ${studyDetail.unchecked_count} unchecked`
+                              : ''}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
                   <h2 className="wb-study-title">
                     <MathText text={cleanStudyTitle(studyDetail)} />
                   </h2>
@@ -752,6 +914,45 @@ export function ComputeMatrixView({
                   </button>
                 </div>
               </div>
+
+              {(studyDetail.running_count ?? 0) > 0 && (() => {
+                const liveProg = formatLiveProgressLabel(studyDetail.live_progress);
+                return (
+                  <div
+                    className="wb-live-progress-banner"
+                    role="status"
+                    aria-live="polite"
+                    data-testid="study-live-progress"
+                  >
+                    <div className="wb-live-progress-head">
+                      <span className="wb-live-progress-title">
+                        <span className="wb-live-ring wb-live-ring-running" aria-hidden="true" />
+                        <span>Simulation in progress</span>
+                        {liveProg.stage && (
+                          <span className="wb-live-progress-stage">· {liveProg.stage}</span>
+                        )}
+                      </span>
+                      <span className="wb-live-progress-meta wb-num">{liveProg.primary}</span>
+                    </div>
+                    <div
+                      className="wb-progress-track wb-progress-track-banner"
+                      role="progressbar"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={liveProg.pct !== null ? Math.round(liveProg.pct) : undefined}
+                    >
+                      {liveProg.pct !== null ? (
+                        <div
+                          className="wb-progress-fill wb-progress-running"
+                          style={{ width: `${Math.max(4, Math.min(100, liveProg.pct))}%` }}
+                        />
+                      ) : (
+                        <div className="wb-progress-fill wb-progress-running wb-progress-indeterminate" />
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {(constantEntries.length > 0 || (subTab !== 'data' && allDataFiles.length > 0)) && (
                 <div className="wb-const-bar">
@@ -920,10 +1121,29 @@ export function ComputeMatrixView({
 
                       {galleryItems.length === 0 ? (
                         <div className="wb-empty wb-empty-compact">
-                          <p className="wb-empty-title">No plots attached to this study yet</p>
-                          <p className="wb-empty-sub">
-                            Switch to Explore, 2D Heatmap, Slicer / Stepper, or Compare &amp; Diff to inspect numerical observables.
-                          </p>
+                          {(studyDetail.running_count ?? 0) > 0 ? (
+                            <>
+                              <p className="wb-empty-title">Simulation running…</p>
+                              <p className="wb-empty-sub">
+                                Plots, observables, and datasets will appear here automatically once this run completes.
+                              </p>
+                            </>
+                          ) : (studyDetail.planned_count ?? 0) > 0 &&
+                            (studyDetail.planned_count ?? 0) === studyDetail.run_count ? (
+                            <>
+                              <p className="wb-empty-title">Planned study — ready to run</p>
+                              <p className="wb-empty-sub">
+                                Parameters and scope are registered on the board; results and plots will populate here as execution runs.
+                              </p>
+                            </>
+                          ) : (
+                            <>
+                              <p className="wb-empty-title">No plots attached to this study yet</p>
+                              <p className="wb-empty-sub">
+                                Switch to Explore, 2D Heatmap, Slicer / Stepper, or Compare &amp; Diff to inspect numerical observables.
+                              </p>
+                            </>
+                          )}
                         </div>
                       ) : (
                         <div className="wb-gallery-grid">

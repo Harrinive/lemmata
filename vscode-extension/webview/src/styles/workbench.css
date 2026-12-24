@@ -741,9 +741,25 @@ body,
 .wb-status-proposed,
 .wb-status-superseded,
 .wb-status-quarantined,
-.wb-health-unverified {
+.wb-health-unverified,
+.wb-health-planned {
   background: var(--ep-proposed-bg);
   color: var(--ep-proposed-fg);
+}
+.wb-health-running {
+  background: rgba(59, 130, 246, 0.16);
+  color: #60a5fa;
+}
+[data-theme='light'] .wb-health-running {
+  background: rgba(37, 99, 235, 0.12);
+  color: #1d4ed8;
+}
+.wb-dot-health-running {
+  background: #60a5fa;
+}
+.wb-dot-health-planned {
+  background: transparent;
+  border: 1.5px dashed var(--ep-proposed-fg);
 }
 
 .wb-meta-tag {
@@ -4245,11 +4261,37 @@ button.wb-source-row:hover {
   border-radius: 99px;
   background: var(--chip);
   overflow: hidden;
+  position: relative;
+}
+.wb-progress-track-live {
+  height: 5px;
+}
+.wb-progress-track-banner {
+  height: 6px;
 }
 .wb-progress-fill {
   height: 100%;
   border-radius: 99px;
   background: var(--ep-verified);
+  transition: width 260ms ease;
+}
+.wb-progress-running {
+  background: #3b82f6;
+}
+.wb-progress-indeterminate {
+  width: 38%;
+  position: absolute;
+  top: 0;
+  left: 0;
+  animation: wb-progress-slide 1.35s ease-in-out infinite;
+}
+@keyframes wb-progress-slide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(310%);
+  }
 }
 .wb-progress-warn {
   background: var(--ep-stale);
@@ -4257,8 +4299,58 @@ button.wb-source-row:hover {
 .wb-progress-fail {
   background: var(--ep-refuted);
 }
-.wb-progress-unverified {
+.wb-progress-unverified,
+.wb-progress-planned {
   background: var(--ep-proposed);
+}
+
+.wb-study-card.is-running {
+  border-color: rgba(59, 130, 246, 0.55);
+}
+.wb-study-card.is-planned {
+  border-style: dashed;
+}
+.wb-study-card-stage {
+  font-size: 11px;
+  color: var(--fg-2);
+}
+
+.wb-live-progress-banner {
+  margin: 0 20px 12px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  background: rgba(59, 130, 246, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.wb-live-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12.5px;
+}
+.wb-live-progress-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 600;
+  color: var(--fg-strong);
+  min-width: 0;
+}
+.wb-live-progress-stage {
+  font-weight: 400;
+  color: var(--fg-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-live-progress-meta {
+  font-size: 12px;
+  color: var(--fg-1);
+  flex-shrink: 0;
 }
 
 .wb-study-headline {

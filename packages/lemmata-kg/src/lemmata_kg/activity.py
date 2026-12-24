@@ -171,6 +171,20 @@ def _claim_title_from_disk(root: Path, claim_id: str) -> str:
     return claim_id
 
 
+_SETTLED_CLAIM_STATUSES: frozenset[str] = frozenset({"verified", "refuted", "superseded"})
+
+
+def _claim_status_from_disk(root: Path, claim_id: str) -> str | None:
+    claim_md = root / "knowledge" / "claims" / f"{claim_id}.md"
+    if claim_md.is_file():
+        with contextlib.suppress(Exception):
+            node, _ = parse_claim_markdown(
+                claim_md.read_text(encoding="utf-8"), default_id=claim_id
+            )
+            return str(node.status.value).strip().lower()
+    return None
+
+
 def mark_active_session(
     workspace: Path | str,
     session_id: str,
@@ -345,6 +359,37 @@ def attach_claims_to_active_session(
         existing_entry.role if existing_entry is not None else entry.get("role") or "discuss"
     )
     eff_role = _ACTIVITY_ROLES.get(raw_role, "discuss")
+
+    settled_ids: list[str] = []
+    live_attachable: list[str] = []
+    for cid in attachable:
+        st = _claim_status_from_disk(root, cid)
+        if eff_role != "verify" and st in _SETTLED_CLAIM_STATUSES:
+            settled_ids.append(cid)
+        else:
+            live_attachable.append(cid)
+
+    if settled_ids and existing_entry is not None:
+        settled_set = set(settled_ids)
+        remaining_ids = [c for c in existing_entry.claim_ids if c not in settled_set]
+        if len(remaining_ids) != len(existing_entry.claim_ids):
+            with file_lock(_activity_path(root)):
+                cur_items = _load_ledger_items(root)
+                updated_items: list[WorkActivity] = []
+                for it in cur_items:
+                    if it.id == target_sid:
+                        kept = [c for c in it.claim_ids if c not in settled_set]
+                        if kept:
+                            updated_items.append(
+                                it.model_copy(update={"claim_ids": kept, "updated_at": _utc_now_iso()})
+                            )
+                    else:
+                        updated_items.append(it)
+                _save_ledger_items(root, updated_items)
+
+    if not live_attachable:
+        return None
+
     existing_title = (existing_entry.title if existing_entry is not None else "").strip()
     entry_title = str(entry.get("title") or "").strip()
     if existing_title:
@@ -352,7 +397,7 @@ def attach_claims_to_active_session(
     elif entry_title:
         eff_title = entry_title
     else:
-        first_title = _claim_title_from_disk(root, attachable[0])
+        first_title = _claim_title_from_disk(root, live_attachable[0])
         eff_title = f"Discuss: {first_title}"
 
     eff_source = _ACTIVITY_SOURCES.get(str(entry.get("source") or "acpira").strip(), "acpira")
@@ -364,7 +409,7 @@ def attach_claims_to_active_session(
             kind="agent",
             role=eff_role,
             state="running",
-            claim_ids=attachable,
+            claim_ids=live_attachable,
             title=eff_title,
             summary=(summary or "").strip(),
             source=eff_source,

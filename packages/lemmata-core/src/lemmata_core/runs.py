@@ -16,11 +16,27 @@ class HealthStatus(StrEnum):
 
 
 class RunStatus(StrEnum):
+    PLANNED = "planned"
     RUNNING = "running"
     SUCCESS = "success"
     FAILED = "failed"
     CRASHED = "crashed"
     CANCELLED = "cancelled"
+
+
+class RunProgress(BaseModel):
+    """Live programmatic execution progress for an active or recently finished run."""
+
+    state: str = "running"
+    completed: int | None = None
+    total: int | None = None
+    pct: float | None = None
+    stage: str = ""
+    elapsed_seconds: float | None = None
+    pid: int | None = None
+    exit_code: int | None = None
+    started_at: str | None = None
+    updated_at: str | None = None
 
 
 class ParameterSplit(BaseModel):
@@ -71,6 +87,7 @@ class RunCard(BaseModel):
     health_checks: list[ToleranceCheck] = Field(default_factory=list)
     overall_health: HealthStatus = HealthStatus.UNVERIFIED
     coverage: RegimeCoverage | None = None
+    progress: RunProgress | None = None
     figures: list[str] = Field(default_factory=list)
     hdf5_datasets: list[str] = Field(default_factory=list)
     data_files: list[str] = Field(default_factory=list)
@@ -118,9 +135,12 @@ class StudyGroup(BaseModel):
     scientific_intent: str = ""
     run_ids: list[str] = Field(default_factory=list)
     run_count: int = 0
+    planned_count: int = 0
+    running_count: int = 0
     converged_count: int = 0
     failed_count: int = 0
     overall_health: HealthStatus = HealthStatus.UNVERIFIED
+    live_progress: RunProgress | None = None
     pinned: bool = False
     archived: bool = False
     constant_params: dict[str, Any] = Field(default_factory=dict)
