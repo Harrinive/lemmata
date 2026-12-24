@@ -37,3 +37,43 @@ def test_proposal_listing_isolates_bad_cache(tmp_path: Path, bad: str, stale: bo
     else:
         engine.apply_proposal(proposal.proposal_id)
         assert engine.get_node('C-A').statement == 'Approved.'
+
+
+@pytest.mark.parametrize('invalid', [{'id': 'bad id'}, {'kind': 'bad'}, {'spine_order': 'bad'}, {'card_template': 'bad'}])
+def test_batch_preflights_late_member(tmp_path, invalid):
+    from lemmata_cli.workbench_mcp import build_workbench_mcp_server
+    tools = build_workbench_mcp_server(tmp_path)._tool_manager._tools
+    tools['record_claim'].fn(claim_id='C-A', title='A', statement='Original.', workspace=str(tmp_path))
+    engine = KnowledgeGraphEngine(tmp_path)
+    before = engine.store.read_raw_markdown('C-A')
+    history = engine.history_path.read_text()
+    seq = engine.latest_event_seq()
+    result = tools['record_claims_batch'].fn(claims=[
+        {'id': 'C-A', 'title': 'A', 'statement': 'Replacement.'},
+        {'id': 'C-B', 'title': 'B', 'statement': 'B.', **invalid},
+    ], workspace=str(tmp_path))
+    assert result.get('error_type')
+    assert engine.store.read_raw_markdown('C-A') == before
+    assert engine.history_path.read_text() == history
+    assert engine.latest_event_seq() == seq
+
+
+@pytest.mark.parametrize('stale', [False, True])
+def test_batch_respects_expected_revision(tmp_path, stale):
+    from lemmata_cli.workbench_mcp import build_workbench_mcp_server
+    tools = build_workbench_mcp_server(tmp_path)._tool_manager._tools
+    tools['record_claim'].fn(claim_id='C-A', title='A', statement='Original.', workspace=str(tmp_path))
+    engine = KnowledgeGraphEngine(tmp_path)
+    expected = engine.get_node('C-A').semantic_sha256()
+    if stale:
+        tools['record_claim'].fn(claim_id='C-A', title='A', statement='New.', workspace=str(tmp_path))
+    result = tools['record_claims_batch'].fn(claims=[{
+        'id': 'C-A', 'title': 'A', 'statement': 'Replacement.',
+        'expected_semantic_sha256': expected,
+    }], workspace=str(tmp_path))
+    if stale:
+        assert engine.store.read_claim('C-A')[0].statement == 'New.'
+        assert result['routed_to_proposals']
+    else:
+        assert engine.store.read_claim('C-A')[0].statement == 'Replacement.'
+        assert result['updated'] == ['C-A']

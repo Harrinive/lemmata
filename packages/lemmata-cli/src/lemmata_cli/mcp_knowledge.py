@@ -794,6 +794,11 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                 raw_title = raw_item.get("title")
                 if not isinstance(raw_title, str) or not raw_title.strip():
                     raise ValueError(f"claims[{idx}] requires a non-empty string 'title'.")
+                validated = BatchClaimInput.model_validate(raw_item)
+                raw_item = validated.model_dump(mode="python", exclude_unset=True)
+                raw_id = raw_item.get("claim_id") or raw_item.get("id")
+                if raw_id:
+                    validate_claim_id(str(raw_id).strip())
                 normalized_claims.append(raw_item)
 
             normalized_top_edges: list[dict[str, Any]] = []
@@ -870,6 +875,8 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                         claim_id=cid_str,
                         receipt_id=raw_claim.get("receipt_id"),
                         run_id=raw_claim.get("run_id"),
+                        expected_event_seq=raw_claim.get("expected_event_seq"),
+                        expected_semantic_sha256=raw_claim.get("expected_semantic_sha256"),
                         write_inline_edges=False,
                     )
 
@@ -892,7 +899,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                     elif action == "updated":
                         updated.append(eff_id)
                         pending_edges.extend(_parse_edge_specs(eff_id, inline_raw_edges))
-                    elif action == "routed_to_proposal":
+                    elif action in {"routed_to_proposal", "conflict_deferred"}:
                         prop = res.get("proposal")
                         routed_to_proposals.append(
                             {

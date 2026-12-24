@@ -137,6 +137,9 @@ class BatchClaimInput(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
+    expected_event_seq: int | None = Field(default=None, description="Expected context-packet event sequence.")
+    expected_semantic_sha256: str | None = Field(default=None, description="Expected context-packet semantic revision.")
+
     id: str | None = Field(
         default=None,
         description="Optional filename-safe claim ID ([A-Za-z0-9][A-Za-z0-9._-]*). Auto-generated if omitted.",
