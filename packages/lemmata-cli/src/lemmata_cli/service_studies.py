@@ -703,7 +703,7 @@ class _StudiesMixin(_ServiceBase):
             cards_b = [r for r in group_runs if _axis_value_matches(_extract_axis_value(r, axis_clean), value_b)]
 
             if match_keys is not None:
-                resolved_keys = [k[4:] if k.startswith("num.") else k for k in match_keys]
+                resolved_keys = list(match_keys)
             else:
                 phys_axis_to_exclude = None if axis_clean.startswith("num.") else axis_clean
                 keys_a: set[str] = set()
@@ -739,7 +739,7 @@ class _StudiesMixin(_ServiceBase):
             title_a, cards_a = grouped[sa]
             title_b, cards_b = grouped[sb]
             if match_keys is not None:
-                resolved_keys = [k[4:] if k.startswith("num.") else k for k in match_keys]
+                resolved_keys = list(match_keys)
             else:
                 keys_a = set()
                 keys_b = set()

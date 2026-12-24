@@ -98,6 +98,12 @@ class MatchedPointDiff(BaseModel):
     observable_deltas: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
+class AmbiguousPoint(BaseModel):
+    physical_point: dict[str, Any]
+    run_a_ids: list[str]
+    run_b_ids: list[str]
+
+
 class SweepIntersectionComparison(BaseModel):
     """Intersection-only comparison between two parameter sweeps matched on physical coordinates."""
 
@@ -105,6 +111,7 @@ class SweepIntersectionComparison(BaseModel):
     sweep_b_ids: list[str] = Field(default_factory=list)
     match_keys: list[str] = Field(default_factory=list)
     matched: list[MatchedPointDiff] = Field(default_factory=list)
+    ambiguous: list[AmbiguousPoint] = Field(default_factory=list)
     only_in_a: list[str] = Field(default_factory=list)
     only_in_b: list[str] = Field(default_factory=list)
 
@@ -128,28 +135,42 @@ def compare_runcards_intersection(
             keys_b.update(c.parameters.physical.keys())
         keys = sorted(keys_a & keys_b)
 
-    def _coord_signature(card: RunCard) -> tuple[str, dict[str, Any]]:
-        point = {k: card.parameters.physical.get(k) for k in keys}
-        return _canonical_json(point), point
+    def value(card: RunCard, key: str) -> Any:
+        return (card.parameters.numerical.get(key[4:]) if key.startswith("num.")
+                else card.parameters.physical.get(key))
 
-    index_a: dict[str, tuple[RunCard, dict[str, Any]]] = {}
-    for card in cards_a:
-        sig, point = _coord_signature(card)
-        index_a[sig] = (card, point)
+    for key in keys:
+        if not any((key[4:] in c.parameters.numerical if key.startswith("num.")
+                    else key in c.parameters.physical) for c in [*cards_a, *cards_b]):
+            raise ValueError(f"Unknown match key: {key}")
 
-    index_b: dict[str, tuple[RunCard, dict[str, Any]]] = {}
-    for card in cards_b:
-        sig, point = _coord_signature(card)
-        index_b[sig] = (card, point)
+    def index(cards: Sequence[RunCard]) -> dict[str, list[RunCard]]:
+        buckets: dict[str, list[RunCard]] = {}
+        for card in cards:
+            point = {k: value(card, k) for k in keys}
+            buckets.setdefault(_canonical_json(point), []).append(card)
+        return buckets
 
-    shared_sigs = [sig for sig in index_a if sig in index_b]
-    only_in_a = [index_a[sig][0].run_id for sig in index_a if sig not in index_b]
-    only_in_b = [index_b[sig][0].run_id for sig in index_b if sig not in index_a]
-
+    incomplete_a = [c for c in cards_a if any(value(c, k) is None for k in keys)]
+    incomplete_b = [c for c in cards_b if any(value(c, k) is None for k in keys)]
+    index_a = index([c for c in cards_a if c not in incomplete_a])
+    index_b = index([c for c in cards_b if c not in incomplete_b])
+    shared_sigs = sorted(index_a.keys() & index_b.keys())
+    only_in_a = [c.run_id for sig, rows in index_a.items() if sig not in index_b for c in rows]
+    only_in_b = [c.run_id for sig, rows in index_b.items() if sig not in index_a for c in rows]
+    only_in_a.extend(c.run_id for c in incomplete_a)
+    only_in_b.extend(c.run_id for c in incomplete_b)
+    ambiguous: list[AmbiguousPoint] = []
     matched: list[MatchedPointDiff] = []
     for sig in shared_sigs:
-        card_a, point = index_a[sig]
-        card_b, _ = index_b[sig]
+        rows_a, rows_b = index_a[sig], index_b[sig]
+        point = {k: value(rows_a[0], k) for k in keys}
+        if len(rows_a) != 1 or len(rows_b) != 1:
+            ambiguous.append(AmbiguousPoint(physical_point=point,
+                run_a_ids=sorted(c.run_id for c in rows_a),
+                run_b_ids=sorted(c.run_id for c in rows_b)))
+            continue
+        card_a, card_b = rows_a[0], rows_b[0]
 
         num_keys = sorted(
             set(card_a.parameters.numerical.keys()) | set(card_b.parameters.numerical.keys())
@@ -212,6 +233,7 @@ def compare_runcards_intersection(
         sweep_b_ids=[c.run_id for c in cards_b],
         match_keys=keys,
         matched=matched,
+        ambiguous=ambiguous,
         only_in_a=only_in_a,
         only_in_b=only_in_b,
     )

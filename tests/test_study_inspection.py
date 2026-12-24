@@ -199,7 +199,14 @@ def test_studies_compare_slice_and_studies_modes_sqlite_and_jsonl(tmp_path: Path
         },
     )
     assert "method" not in cmp_cat["match_keys"]
-    assert len(cmp_cat["matched"]) == 3
+    assert cmp_cat["matched"] == []
+    assert len(cmp_cat["ambiguous"]) == 3
+    assert sum(len(p["run_a_ids"]) + len(p["run_b_ids"]) for p in cmp_cat["ambiguous"]) == 12
+    cmp_cat = dispatch_canvas_rpc(tmp_path, "studies.compare", {
+        "mode": "slice", "study_id": study_id, "axis": "method",
+        "value_a": "diag", "value_b": "perturb", "match_keys": ["phi_ext", "num.N_cut"],
+    })
+    assert len(cmp_cat["matched"]) == 6
     for pt in cmp_cat["matched"]:
         assert pytest.approx(pt["observable_deltas"]["f01_GHz"]["delta"], abs=1e-4) == 0.01
 
