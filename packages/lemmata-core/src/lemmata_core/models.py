@@ -522,11 +522,11 @@ class LoopConfig(BaseModel):
     verifier_model: str | None = None
     max_cycles: int = Field(default=1, ge=1)
     max_probe_steps: int = Field(default=3, ge=1)
-    max_wall_seconds: int = Field(default=1800, ge=1)
+    max_wall_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     max_consecutive_failures: int = Field(default=2, ge=1)
-    max_cluster_jobs: int = Field(default=4, ge=0)
+    max_cluster_jobs: int | None = Field(default=None, ge=0)
     max_worker_turns: int = Field(default=20, ge=1)
-    cycle_timeout_seconds: int = Field(default=300, ge=10)
+    cycle_timeout_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     dry_run: bool = False
 
 
@@ -544,6 +544,11 @@ class CycleOutcome(BaseModel):
     proposal_id: str | None = None
     stop_reason: str | None = None
     wall_seconds: float = 0.0
+    worker_admitted: bool = False
+    worker_exit_code: int | None = None
+    failure_reason: str | None = None
+    output_truncated: bool = False
+    selected_budgets: dict[str, float | int | None] = Field(default_factory=dict)
 
 
 # --- Safe Cleanup (GC) contracts ---

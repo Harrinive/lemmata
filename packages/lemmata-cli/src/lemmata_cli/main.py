@@ -1214,6 +1214,15 @@ def step(
         str,
         typer.Option("--model", help="Model name for the worker CLI"),
     ] = "sonnet",
+    max_wall_seconds: Annotated[
+        float | None, typer.Option("--max-wall-seconds", help="Task-selected local supervisor budget in seconds"),
+    ] = None,
+    max_cluster_jobs: Annotated[
+        int | None, typer.Option("--max-cluster-jobs", help="Task-selected Lemmata-managed concurrent job budget"),
+    ] = None,
+    cycle_timeout_seconds: Annotated[
+        float | None, typer.Option("--cycle-timeout-seconds", help="Task-selected local cycle budget in seconds"),
+    ] = None,
     dry_run: Annotated[
         bool,
         typer.Option("--dry-run", help="Show the selected frontier target without spawning an agent"),
@@ -1236,6 +1245,9 @@ def step(
             backend=_parse_agent_backend(backend),
             model=model,
             max_cycles=1,
+            max_wall_seconds=max_wall_seconds,
+            cycle_timeout_seconds=cycle_timeout_seconds,
+            max_cluster_jobs=max_cluster_jobs,
             dry_run=dry_run,
         )
         outcome = run_single_cycle(workspace, cfg)
@@ -1245,7 +1257,7 @@ def step(
 
     if json_out:
         typer.echo(outcome.model_dump_json(indent=2))
-        return
+        raise typer.Exit(code=1 if outcome.failure_reason else 0)
 
     console.print(
         f"Cycle {outcome.cycle_index} · target={rich_escape(str(outcome.target_id))} · "
@@ -1255,6 +1267,8 @@ def step(
         console.print(f"Physics brief: {rich_escape(outcome.brief_path)}")
     if outcome.worker_summary:
         console.print(rich_escape(outcome.worker_summary))
+    if outcome.failure_reason:
+        raise typer.Exit(code=1)
 
 
 @app.command()
@@ -1296,17 +1310,20 @@ def run(
         typer.Option("--max-probe-steps", help="Hard cap on exploratory probe steps"),
     ] = 3,
     max_wall_seconds: Annotated[
-        int,
-        typer.Option("--max-wall-seconds", help="Hard wall-clock timeout in seconds"),
-    ] = 1800,
+        float | None,
+        typer.Option("--max-wall-seconds", help="Task-selected local supervisor budget in seconds"),
+    ] = None,
     max_consecutive_failures: Annotated[
         int,
         typer.Option("--max-consecutive-failures", help="Hard cap on consecutive failed cycles"),
     ] = 2,
     max_cluster_jobs: Annotated[
-        int,
-        typer.Option("--max-cluster-jobs", help="Maximum concurrent Slurm jobs allowed"),
-    ] = 4,
+        int | None,
+        typer.Option("--max-cluster-jobs", help="Task-selected Lemmata-managed concurrent job budget"),
+    ] = None,
+    cycle_timeout_seconds: Annotated[
+        float | None, typer.Option("--cycle-timeout-seconds", help="Task-selected local cycle budget in seconds"),
+    ] = None,
     dry_run: Annotated[
         bool,
         typer.Option("--dry-run", help="Plan the first cycle without spawning an agent"),
@@ -1331,6 +1348,7 @@ def run(
             max_cycles=max_cycles,
             max_probe_steps=max_probe_steps,
             max_wall_seconds=max_wall_seconds,
+            cycle_timeout_seconds=cycle_timeout_seconds,
             max_consecutive_failures=max_consecutive_failures,
             max_cluster_jobs=max_cluster_jobs,
             dry_run=dry_run,
@@ -1342,7 +1360,7 @@ def run(
 
     if json_out:
         typer.echo(json.dumps([o.model_dump(mode="json") for o in outcomes], indent=2))
-        return
+        raise typer.Exit(code=1 if any(o.failure_reason for o in outcomes) else 0)
 
     tbl = Table(title=f"Research loop ({mode} / {intent})")
     tbl.add_column("#", justify="right")
@@ -1361,6 +1379,8 @@ def run(
             rich_escape(str(out.stop_reason or "")),
         )
     console.print(tbl)
+    if any(o.failure_reason for o in outcomes):
+        raise typer.Exit(code=1)
 
 
 if __name__ == "__main__":

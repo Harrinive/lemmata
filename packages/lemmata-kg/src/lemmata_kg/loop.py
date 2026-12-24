@@ -231,6 +231,8 @@ def run_independent_verifier(
     *,
     config: LoopConfig,
     verifier_runner: AgentRunner | None = None,
+    deadline: float | None = None,
+    clock: Callable[[], float] | None = None,
 ) -> VerifierResult:
     """Run a stripped-context, read-only independent verifier with zero worker chat history."""
     root = workspace_root.expanduser().resolve()
@@ -305,7 +307,14 @@ def run_independent_verifier(
     env = dict(os.environ)
     env["LEMMATA_PROJECT_ROOT"] = str(root)
     invoke = verifier_runner or run_agent_subprocess
-    res = invoke(argv, root, env, min(180, config.cycle_timeout_seconds))
+    now = clock or time.monotonic
+    timeout = deadline - now() if deadline is not None else config.cycle_timeout_seconds
+    if timeout is None:
+        raise ValueError("Choose cycle_timeout_seconds from the task estimate before verification.")
+    if timeout <= 0:
+        return VerifierResult(rationale="Independent review deadline exhausted.",
+                              missing_checks=["Re-run independent verification within its task budget."])
+    res = invoke(argv, root, env, timeout)
     if res.exit_code != 0:
         return VerifierResult(
             verdict="needs_revision",
@@ -409,9 +418,14 @@ def run_single_cycle(
     verifier_runner: AgentRunner | None = None,
     approval_callback: ApprovalCallback | None = None,
     system_context: str | None = None,
+    run_deadline: float | None = None,
+    clock: Callable[[], float] | None = None,
+    probe_steps_remaining: int | None = None,
 ) -> CycleOutcome:
     """Execute one idempotent research cycle from canonical frontier state."""
     t0 = time.perf_counter()
+    now = clock or time.monotonic
+    cycle_started = now()
     if config.mode == "autonomous" and config.intent == "auto":
         raise ValueError(
             "Autonomous mode requires an explicit intent ('verify_lens' or 'explore_question')."
@@ -455,6 +469,11 @@ def run_single_cycle(
             wall_seconds=round(time.perf_counter() - t0, 3),
         )
 
+    if queue == "explore" and probe_steps_remaining is not None and probe_steps_remaining <= 0:
+        return CycleOutcome(cycle_index=cycle_index, target_id=target_id, queue=queue,
+            read_event_seq=packet.event_seq, worker_summary="Exploratory attempt budget exhausted.",
+            verifier_verdict="brief_only", commit_action="no_op", stop_reason="max_probe_steps")
+
     curator_state, _ = load_curator_state(root / DEFAULT_STATE_REL)
     protected, protect_reason = is_claim_protected(
         pre_node, curator_state.curator_last_semantic_sha256
@@ -494,8 +513,38 @@ def run_single_cycle(
                 wall_seconds=round(time.perf_counter() - t0, 3),
             )
 
+    for field in ("max_wall_seconds", "cycle_timeout_seconds"):
+        if getattr(config, field) is None:
+            raise ValueError(f"Choose explicit {field} from the task estimate and user constraints before execution.")
+    assert config.max_wall_seconds is not None and config.cycle_timeout_seconds is not None
+    run_deadline = run_deadline if run_deadline is not None else cycle_started + config.max_wall_seconds
+    cycle_deadline = cycle_started + config.cycle_timeout_seconds
+    deadline = min(run_deadline, cycle_deadline)
+
+    def deadline_reason() -> str | None:
+        current = now()
+        if current >= run_deadline:
+            return "max_wall_seconds"
+        if current >= cycle_deadline:
+            return "cycle_timeout"
+        return None
+
+    selected_budgets = {name: getattr(config, name) for name in
+                        ("max_wall_seconds", "cycle_timeout_seconds", "max_cluster_jobs")}
+
+    def failed_outcome(reason: str, summary: str, *, exit_code: int | None = None,
+                       admitted: bool = False, truncated: bool = False) -> CycleOutcome:
+        return CycleOutcome(cycle_index=cycle_index, target_id=target_id, queue=queue,
+            read_event_seq=packet.event_seq, worker_summary=summary[:2000],
+            verifier_verdict="needs_revision", commit_action="no_op", stop_reason=reason,
+            failure_reason=reason, worker_exit_code=exit_code, worker_admitted=admitted,
+            selected_budgets=selected_budgets,
+            output_truncated=truncated, wall_seconds=round(time.perf_counter() - t0, 3))
+
+    if reason := deadline_reason():
+        return failed_outcome(reason, "Local supervisor budget exhausted during preparation.")
     active_jobs = _count_active_cluster_jobs(root)
-    cluster_exhausted = active_jobs >= config.max_cluster_jobs
+    cluster_exhausted = config.max_cluster_jobs is not None and active_jobs >= config.max_cluster_jobs
     prompt = _build_worker_prompt(
         packet,
         queue=queue,
@@ -545,24 +594,23 @@ def run_single_cycle(
                 allowed_tools="Read,Glob,Grep,Edit,Write,Bash,mcp__lemmata__*",
                 max_turns=config.max_worker_turns,
             )
-            worker_res = invoke_worker(argv, root, env, config.cycle_timeout_seconds)
+            if reason := deadline_reason():
+                final_activity_summary = reason
+                return failed_outcome(reason, "Local supervisor budget exhausted before worker admission.")
+            worker_res = invoke_worker(argv, root, env, deadline - now())
 
         reply_text, _ = parse_agent_stream_json(worker_res.stdout)
         worker_summary = (reply_text or worker_res.stdout or worker_res.stderr).strip()
-        if worker_res.exit_code != 0 and not worker_summary:
-            final_activity_state = "failed"
-            final_activity_summary = f"Worker exited with code {worker_res.exit_code}"
-            return CycleOutcome(
-                cycle_index=cycle_index,
-                target_id=target_id,
-                queue=queue,
-                read_event_seq=packet.event_seq,
-                worker_summary=f"Worker exited with code {worker_res.exit_code}: {worker_res.stderr[:240]}",
-                verifier_verdict="needs_revision",
-                commit_action="no_op",
-                stop_reason="worker_failed",
-                wall_seconds=round(time.perf_counter() - t0, 3),
-            )
+        truncated = worker_res.stdout_truncated or worker_res.stderr_truncated
+        if truncated:
+            worker_summary = "[Subprocess output omitted; retained bounded stream tails.]\n" + worker_summary
+        reason = deadline_reason()
+        if worker_res.exit_code != 0 or reason:
+            reason = reason or "worker_failed"
+            final_activity_summary = f"{reason}: worker exit {worker_res.exit_code}"
+            return failed_outcome(reason,
+                f"Worker exit {worker_res.exit_code}. Diagnostics (not completed findings):\n{worker_summary}",
+                exit_code=worker_res.exit_code, admitted=True, truncated=truncated)
 
         post_node = eng.get_node(target_id)
         post_sha = post_node.semantic_sha256() if post_node is not None else pre_sha
@@ -601,7 +649,11 @@ def run_single_cycle(
                 missing_checks.append(f"Claim {claim_id} changed before independent review.")
                 continue
             evidence = eng.review_evidence_snapshot(candidate)
-            v_res = run_independent_verifier(root, candidate, config=config, verifier_runner=verifier_runner)
+            v_res = run_independent_verifier(root, candidate, config=config, verifier_runner=verifier_runner,
+                                             deadline=deadline, clock=now)
+            if deadline_reason():
+                v_res = VerifierResult(rationale="Independent review exceeded the local supervisor deadline.",
+                                       missing_checks=["Repeat the review within the selected task budget."])
             eng.store.append_event(action="independent_review_result", actor="lemmata-verifier",
                 payload={"claim_id": candidate.id, "reviewed_sha256": expected_hash,
                          "cycle_id": review_cycle_id, "evidence_sha256": evidence, **v_res.model_dump(mode="json")})
@@ -611,6 +663,10 @@ def run_single_cycle(
             missing_checks.extend(v_res.missing_checks)
         # Review the entire pending set before publishing any affirmative result.
         for claim_id, expected_hash, raw_preimage, evidence, v_res in reviewed:
+            if deadline_reason():
+                v_res = VerifierResult(rationale="Review publication deadline exhausted.",
+                                       missing_checks=["Repeat the review within the selected task budget."])
+                verdict = "needs_revision"
             status = (EpistemicStatus.VERIFIED if v_res.verdict == "verified"
                       else EpistemicStatus.REFUTED if v_res.verdict == "refuted"
                       else EpistemicStatus.PROPOSED)
@@ -638,8 +694,9 @@ def run_single_cycle(
             )
             brief_path_str = str(bp.relative_to(root))
 
-        final_activity_state = "failed" if worker_res.exit_code != 0 else "done"
-        final_activity_summary = f"Finished ({verdict})"
+        failure = deadline_reason() or ("review_failed" if verdict == "needs_revision" else None)
+        final_activity_state = "failed" if failure else "done"
+        final_activity_summary = failure or f"Finished ({verdict})"
         return CycleOutcome(
             cycle_index=cycle_index,
             target_id=target_id,
@@ -650,7 +707,12 @@ def run_single_cycle(
             commit_action=commit_action,
             brief_path=brief_path_str,
             proposal_id=proposal_id,
-            stop_reason="worker_failed" if worker_res.exit_code != 0 else None,
+            stop_reason=failure,
+            failure_reason=failure,
+            worker_exit_code=worker_res.exit_code,
+            worker_admitted=True,
+            output_truncated=truncated,
+            selected_budgets=selected_budgets,
             wall_seconds=round(time.perf_counter() - t0, 3),
         )
     finally:
@@ -683,13 +745,14 @@ def run_research_loop(
     root = Path(workspace_root).expanduser().resolve()
     now = clock or time.monotonic
     start_t = now()
+    run_deadline = start_t + config.max_wall_seconds if config.max_wall_seconds is not None else None
     outcomes: list[CycleOutcome] = []
     consecutive_failures = 0
     probe_steps = 0
     cycle_limit = 1 if config.mode == "step" else config.max_cycles
 
     for idx in range(1, cycle_limit + 1):
-        if (now() - start_t) >= config.max_wall_seconds:
+        if not config.dry_run and run_deadline is not None and now() >= run_deadline:
             outcomes.append(
                 CycleOutcome(
                     cycle_index=idx,
@@ -700,21 +763,7 @@ def run_research_loop(
                     verifier_verdict="brief_only",
                     commit_action="no_op",
                     stop_reason="max_wall_seconds",
-                )
-            )
-            break
-
-        if config.intent == "explore_question" and probe_steps >= config.max_probe_steps:
-            outcomes.append(
-                CycleOutcome(
-                    cycle_index=idx,
-                    target_id=config.target_id,
-                    queue="explore",
-                    read_event_seq=KnowledgeGraphEngine(root).latest_event_seq(),
-                    worker_summary=f"Stopped: reached max_probe_steps={config.max_probe_steps}.",
-                    verifier_verdict="brief_only",
-                    commit_action="no_op",
-                    stop_reason="max_probe_steps",
+                    failure_reason="max_wall_seconds",
                 )
             )
             break
@@ -727,10 +776,13 @@ def run_research_loop(
             verifier_runner=verifier_runner,
             approval_callback=approval_callback,
             system_context=system_context,
+            run_deadline=run_deadline,
+            clock=now,
+            probe_steps_remaining=config.max_probe_steps - probe_steps,
         )
         outcomes.append(outcome)
 
-        if outcome.queue == "explore" and outcome.stop_reason is None:
+        if outcome.queue == "explore" and outcome.worker_admitted:
             probe_steps += 1
 
         if outcome.stop_reason in {
@@ -741,6 +793,9 @@ def run_research_loop(
             "checkpoint_required",
             "checkpoint_declined",
             "dry_run",
+            "max_probe_steps",
+            "max_wall_seconds",
+            "cycle_timeout",
         }:
             break
 

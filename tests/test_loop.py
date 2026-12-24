@@ -117,7 +117,7 @@ def _write_passing_receipt(root: Path, run_id: str = "run-01") -> VerificationRe
 @pytest.mark.unit
 def test_autonomous_mode_requires_explicit_intent(tmp_path: Path) -> None:
     _seed_loop_workspace(tmp_path)
-    cfg = LoopConfig(mode="autonomous", intent="auto", max_cycles=2)
+    cfg = LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, mode="autonomous", intent="auto", max_cycles=2)
     with pytest.raises(ValueError, match="explicit intent"):
         run_single_cycle(tmp_path, cfg)
     with pytest.raises(ValueError, match="explicit intent"):
@@ -134,7 +134,7 @@ def test_autonomous_mode_requires_explicit_intent(tmp_path: Path) -> None:
 @pytest.mark.unit
 def test_supervised_checkpoint_pauses_on_core_or_locked_claims(tmp_path: Path) -> None:
     _seed_loop_workspace(tmp_path)
-    cfg = LoopConfig(mode="supervised", intent="verify_lens", target_id="C-01", max_cycles=1)
+    cfg = LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, mode="supervised", intent="verify_lens", target_id="C-01", max_cycles=1)
 
     paused = run_single_cycle(tmp_path, cfg)
     assert paused.stop_reason == "checkpoint_required"
@@ -196,7 +196,7 @@ def test_stripped_context_verifier_blocks_unauthorized_verified_promotion(tmp_pa
             wall_seconds=0.01,
         )
 
-    cfg = LoopConfig(mode="autonomous", intent="verify_lens", target_id="C-01", max_cycles=1)
+    cfg = LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, mode="autonomous", intent="verify_lens", target_id="C-01", max_cycles=1)
     outcome = run_single_cycle(
         tmp_path,
         cfg,
@@ -243,7 +243,7 @@ def test_crash_restart_idempotency_and_hard_caps(tmp_path: Path) -> None:
 
     run1 = run_research_loop(
         tmp_path,
-        LoopConfig(mode="autonomous", intent="verify_lens", max_cycles=1),
+        LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, mode="autonomous", intent="verify_lens", max_cycles=1),
         runner=verify_worker,
         verifier_runner=approving_verifier,
     )
@@ -253,7 +253,7 @@ def test_crash_restart_idempotency_and_hard_caps(tmp_path: Path) -> None:
 
     run2 = run_research_loop(
         tmp_path,
-        LoopConfig(mode="autonomous", intent="verify_lens", max_cycles=5),
+        LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, mode="autonomous", intent="verify_lens", max_cycles=5),
         runner=verify_worker,
         verifier_runner=approving_verifier,
     )
@@ -267,7 +267,7 @@ def test_crash_restart_idempotency_and_hard_caps(tmp_path: Path) -> None:
     ticks = iter([0.0, 2000.0])
     wall_out = run_research_loop(
         tmp_path,
-        LoopConfig(mode="autonomous", intent="explore_question", max_cycles=5, max_wall_seconds=60),
+        LoopConfig(max_wall_seconds=60, cycle_timeout_seconds=15, max_cluster_jobs=0, mode="autonomous", intent="explore_question", max_cycles=5),
         runner=verify_worker,
         clock=lambda: next(ticks),
     )
@@ -280,7 +280,7 @@ def test_crash_restart_idempotency_and_hard_caps(tmp_path: Path) -> None:
 
     fail_out = run_research_loop(
         tmp_path,
-        LoopConfig(
+        LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0,
             mode="autonomous",
             intent="explore_question",
             target_id="Q-01",
@@ -309,7 +309,7 @@ def test_explore_question_writes_physics_brief_and_respects_max_probe_steps(tmp_
 
     outcomes = run_research_loop(
         tmp_path,
-        LoopConfig(
+        LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0,
             mode="autonomous",
             intent="explore_question",
             target_id="Q-01",

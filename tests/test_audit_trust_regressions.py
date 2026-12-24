@@ -94,7 +94,7 @@ def test_review_requires_clean_complete_result(workspace, code, rationale, missi
             wall_seconds=0,
         )
 
-    result = run_independent_verifier(workspace, node, config=LoopConfig(), verifier_runner=runner)
+    result = run_independent_verifier(workspace, node, config=LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, ), verifier_runner=runner)
     assert result.verdict == expected
 
 
@@ -148,7 +148,7 @@ for cid in ('A','B'):
 
     run_single_cycle(
         workspace,
-        LoopConfig(target_id="A"),
+        LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, target_id="A"),
         runner=worker,
         verifier_runner=reviewer,
         system_context="",
@@ -227,7 +227,7 @@ def test_persisted_numeric_evidence_becomes_stale(workspace, drift):
 
     run_single_cycle(
         workspace,
-        LoopConfig(target_id="N"),
+        LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, target_id="N"),
         runner=lambda *args: AgentInvocationResult(0, "No changes", "", 0),
         verifier_runner=lambda *args: AgentInvocationResult(
             0,

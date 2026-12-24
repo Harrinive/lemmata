@@ -80,7 +80,7 @@ def test_custom_contract_conventions_survive_stage_a(ws):
     assert record(ws, run_id="r", receipt_id=r.receipt_id)["status"] == "proposed"
     run_single_cycle(
         ws,
-        LoopConfig(target_id="N"),
+        LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, target_id="N"),
         runner=lambda *args: AgentInvocationResult(0, "No changes", "", 0),
         verifier_runner=lambda *args: answer(),
         system_context="",
@@ -95,7 +95,7 @@ def test_existing_verified_target_rejected_without_worker_write(ws, verdict):
     eng.upsert_node(node(status=S.VERIFIED), actor="human")
     out = run_single_cycle(
         ws,
-        LoopConfig(target_id="A"),
+        LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, target_id="A"),
         runner=lambda *a: AgentInvocationResult(0, "No changes", "", 0),
         verifier_runner=lambda *a: answer(verdict),
         system_context="",
@@ -112,7 +112,7 @@ def test_cycle_cleanup_after_worker_exception(ws):
         raise RuntimeError("runner error")
 
     with pytest.raises(RuntimeError, match="runner error"):
-        run_single_cycle(ws, LoopConfig(target_id="A"), runner=worker, system_context="")
+        run_single_cycle(ws, LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, target_id="A"), runner=worker, system_context="")
     cycle = eng.begin_review_cycle()
     eng.finish_review_cycle("wrong")
     assert eng.pending_review_claims(cycle) == {}
@@ -126,7 +126,7 @@ def test_setup_failure_releases_review_owner(ws):
     (ws / ".research/activity.json").mkdir()
     with pytest.raises(OSError):
         run_single_cycle(
-            ws, LoopConfig(target_id="A"), runner=lambda *a: answer(), system_context=""
+            ws, LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, target_id="A"), runner=lambda *a: answer(), system_context=""
         )
     assert not (ws / ".research/review_cycle.json").exists()
 
@@ -151,7 +151,7 @@ def test_source_edit_inside_reviewer_blocks_publication(ws, kind):
         return answer()
 
     outcome = run_single_cycle(
-        ws, LoopConfig(target_id="A"), runner=worker, verifier_runner=reviewer, system_context=""
+        ws, LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, target_id="A"), runner=worker, verifier_runner=reviewer, system_context=""
     )
     assert eng.get_node("A").status != S.VERIFIED
     assert outcome.verifier_verdict == "needs_revision"
@@ -184,7 +184,7 @@ def test_checks_remain_proposed_until_attributable_review(ws):
     assert any(a.role == "verification_receipt" for a in saved.artifacts)
     outcome = run_single_cycle(
         ws,
-        LoopConfig(target_id="N"),
+        LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, target_id="N"),
         runner=lambda *args: AgentInvocationResult(0, "No changes", "", 0),
         verifier_runner=lambda *args: answer(),
         system_context="",
@@ -251,7 +251,7 @@ def test_rejected_review_preserves_raw_editor_change(ws):
 
     out = run_single_cycle(
         ws,
-        LoopConfig(target_id="A"),
+        LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, target_id="A"),
         runner=lambda *args: AgentInvocationResult(0, "No changes", "", 0),
         verifier_runner=reviewer,
         system_context="",
@@ -330,7 +330,7 @@ def test_receipt_only_selection_reaches_review(ws, route):
     assert any(a.role == "verification_receipt" and r.receipt_id in a.file for a in saved.artifacts)
     outcome = run_single_cycle(
         ws,
-        LoopConfig(target_id="N"),
+        LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, target_id="N"),
         runner=lambda *args: AgentInvocationResult(0, "No changes", "", 0),
         verifier_runner=lambda *args: answer(),
         system_context="",

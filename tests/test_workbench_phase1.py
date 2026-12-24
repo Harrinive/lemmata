@@ -1619,7 +1619,7 @@ def test_loop_single_cycle_tracks_live_activity_and_cluster_mcp_forwards_claim_i
 
     outcome = run_single_cycle(
         tmp_path,
-        LoopConfig(mode="step", intent="verify_lens", target_id="C-LOOP"),
+        LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, mode="step", intent="verify_lens", target_id="C-LOOP"),
         runner=fake_worker,
         verifier_runner=fake_verifier,
         system_context="",

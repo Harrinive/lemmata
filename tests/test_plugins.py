@@ -881,7 +881,7 @@ def test_workbench_mcp_round1_regressions(tmp_path: Path) -> None:
     assert c_verified["status"] == "proposed"
     from lemmata_core import AgentInvocationResult, LoopConfig
     from lemmata_kg import KnowledgeGraphEngine, run_single_cycle
-    review = run_single_cycle(isolated_ws, LoopConfig(target_id="C-VER-01"),
+    review = run_single_cycle(isolated_ws, LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, target_id="C-VER-01"),
         runner=lambda *args: AgentInvocationResult(0, "No changes", "", 0),
         verifier_runner=lambda *args: AgentInvocationResult(0, json.dumps(dict(
             verdict="verified", rationale="Reviewed converged frequency in the stated regime",
