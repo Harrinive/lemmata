@@ -61,3 +61,22 @@ def test_unrelated_edit_does_not_invalidate_node_preview(tmp_path):
     engine.upsert_node(ClaimNode(id='C-B', title='Unrelated', statement='Independent.'))
     engine.apply_proposal(proposal.proposal_id)
     assert engine.get_node('C-A').statement == 'Approved.'
+
+
+@pytest.mark.parametrize('curator_change', ['none', 'same', 'disjoint'])
+def test_stale_curator_save_preserves_newer_ownership(tmp_path: Path, curator_change: str):
+    from lemmata_kg.curator import DEFAULT_STATE_REL, load_curator_state, save_curator_state
+    record(tmp_path, 'Original draft.')
+    state_path = tmp_path / DEFAULT_STATE_REL
+    stale, _ = load_curator_state(state_path)
+    record(tmp_path, 'New draft.')
+    if curator_change == 'same':
+        stale.curator_last_semantic_sha256['C-A'] = 'stale attempted replacement'
+    elif curator_change == 'disjoint':
+        stale.curator_last_semantic_sha256['C-B'] = 'independent ownership'
+    save_curator_state(stale, state_path)
+    result = record(tmp_path, 'Final draft.')
+    assert not result.get('routed_to_proposal')
+    if curator_change == 'disjoint':
+        current, _ = load_curator_state(state_path)
+        assert current.curator_last_semantic_sha256['C-B'] == 'independent ownership'

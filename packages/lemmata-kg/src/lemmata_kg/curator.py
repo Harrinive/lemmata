@@ -49,9 +49,9 @@ from lemmata_core.models import (
     KnowledgeEdge,
     VerificationReceipt,
 )
-from lemmata_core.paths import resolve_workspace_file
+from lemmata_core.paths import file_lock, resolve_workspace_file
 from lemmata_core.runs import RunCard
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, PrivateAttr, ValidationError
 
 from lemmata_kg.engine import KnowledgeGraphEngine, is_claim_protected
 from lemmata_kg.markdown_store import _atomic_write_text, validate_claim_id
@@ -146,6 +146,7 @@ Rules:
 class CuratorState(BaseModel):
     """Persistent curator watermarks stored at `.research/kg_curator_state.json`."""
 
+    _loaded_watermarks: dict[str, str] = PrivateAttr(default_factory=dict)
     last_session_turn_counts: dict[str, int] = Field(default_factory=dict)
     last_run_ids: list[str] = Field(default_factory=list)
     last_receipt_ids: list[str] = Field(default_factory=list)
@@ -359,15 +360,33 @@ def load_curator_state(state_path: Path) -> tuple[CuratorState, list[str]]:
         return CuratorState(), []
     try:
         data = json.loads(state_path.read_text(encoding="utf-8"))
-        return CuratorState.model_validate(data), []
+        state = CuratorState.model_validate(data)
+        state._loaded_watermarks = dict(state.curator_last_semantic_sha256)
+        return state, []
     except (OSError, json.JSONDecodeError, ValidationError) as exc:
         return CuratorState(), [f"Reset corrupted curator state ({exc})"]
 
 
 def save_curator_state(state: CuratorState, state_path: Path) -> Path:
     """Atomically persist `CuratorState` to `.research/kg_curator_state.json`."""
-    payload = state.model_dump_json(indent=2) + "\n"
-    _atomic_write_text(state_path, payload)
+    with file_lock(state_path):
+        current, _ = load_curator_state(state_path)
+        merged = dict(current.curator_last_semantic_sha256)
+        desired = state.curator_last_semantic_sha256
+        baseline = state._loaded_watermarks
+        for cid in baseline.keys() | desired.keys():
+            if baseline.get(cid) == desired.get(cid):
+                continue
+            if merged.get(cid) != baseline.get(cid):
+                continue
+            if cid in desired:
+                merged[cid] = desired[cid]
+            else:
+                merged.pop(cid, None)
+        state.curator_last_semantic_sha256 = merged
+        payload = state.model_dump_json(indent=2) + "\n"
+        _atomic_write_text(state_path, payload)
+        state._loaded_watermarks = dict(merged)
     return state_path
 
 
@@ -1501,6 +1520,10 @@ def apply_curation_delta(
     else:
         cur_state, load_warns = load_curator_state(resolved_state_path)
         all_warnings.extend(load_warns)
+
+    latest_state, _ = load_curator_state(resolved_state_path)
+    cur_state.curator_last_semantic_sha256 = dict(latest_state.curator_last_semantic_sha256)
+    cur_state._loaded_watermarks = dict(latest_state.curator_last_semantic_sha256)
 
     eff_evidence = evidence or (stage_a.evidence if stage_a is not None else None)
     eff_stale = list(
