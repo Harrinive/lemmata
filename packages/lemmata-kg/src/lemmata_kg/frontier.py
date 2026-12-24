@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from lemmata_core.context_limits import compact_value
 from lemmata_core.backtracks import load_backtracks, regime_value_matches
 from lemmata_core.models import (
     ClaimKind,
@@ -572,6 +573,78 @@ def match_relevant_claims(
     ]
 
 
+def _bounded_packet(packet: ContextPacket, max_bytes: int = 32768) -> ContextPacket:
+    """Keep target and selection witnesses first, disclosing every omitted section."""
+    if len(packet.model_dump_json().encode()) <= max_bytes:
+        return packet
+    data = packet.model_dump(mode="json")
+    list_fields = ("cone_nodes", "selection_witnesses", "cone_edges", "matching_backtracks",
+                   "core_spine", "matching_claims")
+    selected = {row["claim_id"] for row in packet.selection_witnesses}
+    nodes = sorted(packet.cone_nodes, key=lambda row: (row["id"] != packet.target_id,
+                                                     row["id"] not in selected, row["id"]))
+    result = packet.model_copy(deep=True)
+    for field in list_fields:
+        setattr(result, field, [])
+    result.node_hashes = {}
+    result.write_fence.protected_claim_ids = []
+    result.context_omissions = {field: len(data[field]) for field in list_fields}
+    result.context_omissions["protected_claim_ids"] = len(packet.write_fence.protected_claim_ids)
+    result.context_omissions["excerpted_fields_or_items"] = 0
+
+    def add(field: str, row: dict[str, Any]) -> bool:
+        compact, count = compact_value(row)
+        rows = getattr(result, field)
+        rows.append(compact)
+        cid = row.get("id")
+        prior_hash = result.node_hashes.get(cid) if cid else None
+        if cid and cid in packet.node_hashes:
+            result.node_hashes[cid] = packet.node_hashes[cid]
+        result.context_omissions[field] -= 1
+        result.context_omissions["excerpted_fields_or_items"] += count
+        if len(result.model_dump_json().encode()) > max_bytes:
+            rows.pop()
+            if cid:
+                if prior_hash is None:
+                    result.node_hashes.pop(cid, None)
+                else:
+                    result.node_hashes[cid] = prior_hash
+            result.context_omissions[field] += 1
+            result.context_omissions["excerpted_fields_or_items"] -= count
+            return False
+        return True
+
+    for row in nodes:
+        if row["id"] == packet.target_id:
+            if not add("cone_nodes", row):
+                raise ValueError("Context target cannot fit with exact artifact pointers; narrow the task.")
+        elif row["id"] in selected:
+            # The witness and its node are admitted together, so no decision
+            # pointer is left without its statement and artifact references.
+            before = result.model_copy(deep=True)
+            witnesses = [w for w in packet.selection_witnesses if w["claim_id"] == row["id"]]
+            if not add("cone_nodes", row) or not all(add("selection_witnesses", w) for w in witnesses):
+                result = before
+    for row in nodes:
+        if row["id"] != packet.target_id and row["id"] not in selected:
+            add("cone_nodes", row)
+    included = {row["id"] for row in result.cone_nodes}
+    for edge in packet.cone_edges:
+        if edge["source"] in included and edge["target"] in included:
+            add("cone_edges", edge)
+    for field in ("matching_backtracks", "core_spine", "matching_claims"):
+        for row in data[field]:
+            add(field, row)
+    for cid in packet.write_fence.protected_claim_ids:
+        result.write_fence.protected_claim_ids.append(cid)
+        result.context_omissions["protected_claim_ids"] -= 1
+        if len(result.model_dump_json().encode()) > max_bytes:
+            result.write_fence.protected_claim_ids.pop()
+            result.context_omissions["protected_claim_ids"] += 1
+            break
+    return result
+
+
 def build_context_packet(
     workspace_root: Path | str,
     *,
@@ -694,7 +767,7 @@ def build_context_packet(
         if is_claim_protected(node, curator_state.curator_last_semantic_sha256)[0]
     )
 
-    return ContextPacket(
+    return _bounded_packet(ContextPacket(
         target_id=target_id,
         event_seq=event_seq,
         node_hashes=node_hashes,
@@ -712,4 +785,4 @@ def build_context_packet(
             protected_claim_ids=protected_ids,
             require_receipt_for_verified=True,
         ),
-    )
+    ))

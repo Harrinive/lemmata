@@ -508,6 +508,7 @@ class ContextPacket(BaseModel):
     matching_backtracks: list[dict[str, Any]] = Field(default_factory=list)
     matching_claims: list[dict[str, Any]] = Field(default_factory=list)
     selection_witnesses: list[dict[str, Any]] = Field(default_factory=list)
+    context_omissions: dict[str, int] = Field(default_factory=dict)
     cone_nodes: list[dict[str, Any]] = Field(default_factory=list)
     cone_edges: list[dict[str, Any]] = Field(default_factory=list)
     read_policy: Literal["soft_fence"] = "soft_fence"

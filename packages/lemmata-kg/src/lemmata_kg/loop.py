@@ -20,6 +20,7 @@ from lemmata_core.agent_runner import (
     parse_agent_stream_json,
     run_agent_subprocess,
 )
+from lemmata_core.context_limits import bounded_json, bounded_text
 from lemmata_core.models import (
     ANALYTICAL_GROUNDED_VERIFIED_KINDS,
     ClaimKind,
@@ -160,7 +161,7 @@ def _build_worker_prompt(
     suggested_action: str,
     cluster_budget_exhausted: bool,
 ) -> str:
-    packet_json = packet.model_dump_json(indent=2)
+    packet_json = packet.model_dump_json()
     cluster_rule = (
         "- Cluster budget reached: do NOT submit new Slurm jobs this cycle; run local checks only.\n"
         if cluster_budget_exhausted
@@ -179,7 +180,7 @@ def _build_worker_prompt(
     return (
         f"You are executing one scoped Lemmata research cycle targeting `{packet.target_id}` "
         f"(queue: `{queue}`).\n"
-        f"Suggested action: {suggested_action}\n\n"
+        f"Suggested action: {bounded_text(suggested_action, 2048)}\n\n"
         "Operating rules:\n"
         f"- {queue_guidance}\n"
         "- Soft read fence: start from the ContextPacket below and its listed artifacts. Skip speculative "
@@ -190,7 +191,7 @@ def _build_worker_prompt(
         "(*.h5, *.hdf5, *.npz, *.zarr, *.ckpt, *.jld2), and never overwrite verified, user_locked, or "
         "human-edited claims directly (use propose_knowledge_refactor for protected claims).\n"
         f"{cluster_rule}\n"
-        "ContextPacket (canonical snapshot):\n"
+        "ContextPacket (canonical snapshot; context_omissions counts excluded/excerpted content; read full claims/artifacts by ID when needed):\n"
         f"```json\n{packet_json}\n```\n\n"
         "Finish with a concise physics summary stating what changed, key numbers or analytical checks, "
         "and any remaining open checks."
@@ -271,6 +272,7 @@ def run_independent_verifier(
 
     payload = {
         "claim_id": target_node.id,
+        "claim_file": f"knowledge/claims/{target_node.id}.md",
         "kind": target_node.kind.value,
         "title": target_node.title,
         "summary": target_node.summary,
@@ -283,7 +285,7 @@ def run_independent_verifier(
     }
     verifier_prompt = (
         "You are an independent read-only physics verifier. You have NO prior conversation context.\n"
-        "Inspect ONLY the claim below, conventions.yaml, and the listed artifact files on disk.\n"
+        "Inspect ONLY the claim below, its canonical claim_file, conventions.yaml, and the listed artifact files on disk. If context_omissions is present, read the full claim and evidence before assessing it.\n"
         "Assess support for this exact statement, observable and regime in the listed evidence. "
         "Finite numbers and citation identity alone do not establish applicability. "
         "Return needs_revision for missing source passages or unsupported scope. "
@@ -292,7 +294,7 @@ def run_independent_verifier(
         '{"verdict": "verified" | "proposed" | "refuted" | "needs_revision", '
         '"rationale": "<concise physical assessment>", "missing_checks": ["..."]}\n\n'
         f"conventions.yaml:\n{conventions_text}\n\n"
-        f"Claim under review:\n```json\n{json.dumps(payload, indent=2)}\n```"
+        f"Claim under review:\n```json\n{bounded_json(payload, 49152)}\n```"
     )
 
     verifier_model = config.verifier_model or config.model
@@ -560,8 +562,9 @@ def run_single_cycle(
                  "matched_backtracks": packet.matching_backtracks,
                  "findings": check_sources(root, checked_artifacts, locked_conventions),
                  "scope": "Warnings before execution; changed supported text and target artifacts checked afterward. Not a filesystem sandbox."}
-    prompt += "\n\nTerminal preflight:\n" + json.dumps(preflight, indent=2)
+    prompt += "\n\nTerminal preflight:\n" + bounded_json(preflight, 8192)
     sys_ctx = load_workbench_system_context() if system_context is None else system_context
+    sys_ctx = bounded_text(sys_ctx, 16384, label="system context")
     env = dict(os.environ)
     env["LEMMATA_PROJECT_ROOT"] = str(root)
     invoke_worker = runner or run_agent_subprocess
