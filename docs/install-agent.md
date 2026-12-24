@@ -144,3 +144,9 @@ Report back to the user with:
    - **Reload / start a new session** in Antigravity, Claude Code, Cursor, Codex, or OpenCode so `lemmata-mcp` loads.
    - **Confirm plugin activation** on the Acpira card (if Acpira was configured).
    - **Trust the workspace** when opening the physics project in VS Code (if VS Code was configured).
+
+Development installer scope support: Claude Code, Cursor, Codex, and OpenCode
+accept `user` and `project`. Antigravity and Acpira accept only `user`; requesting
+`project` returns an error before writing. `--scope user --project PATH` binds the
+MCP server globally to that workspace and is reported as a global binding.
+Acpira does not accept this binding; select its workspace in the host instead.

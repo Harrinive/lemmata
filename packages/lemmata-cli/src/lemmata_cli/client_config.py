@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import tempfile
 import tomllib
@@ -16,6 +15,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
+import tomlkit
 from pydantic import BaseModel
 
 from lemmata_cli.paths import find_lemmata_root, find_venv_bin
@@ -34,7 +34,11 @@ SUPPORTED_CLIENTS: tuple[ClientName, ...] = (
     "acpira",
 )
 
-_TOML_SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$")
+# Host config locations implemented by this installer; user scope is global.
+SUPPORTED_SCOPES = {
+    name: (("user",) if name in {"antigravity", "acpira"} else ("user", "project"))
+    for name in SUPPORTED_CLIENTS
+}
 
 
 class ClientRegistrationResult(BaseModel):
@@ -213,22 +217,21 @@ def _merge_codex_toml(
             # Fail closed on malformed TOML instead of corrupting the user's file.
             tomllib.loads(existing_text)
 
-    kept_lines: list[str] = []
-    skipping = False
-    for line in existing_text.splitlines(keepends=True):
-        m = _TOML_SECTION_RE.match(line)
-        if m:
-            section = m.group(1).strip()
-            if section == "mcp_servers.lemmata" or section.startswith("mcp_servers.lemmata."):
-                skipping = True
-                continue
-            skipping = False
-        if not skipping:
-            kept_lines.append(line)
-
-    prefix = "".join(kept_lines).rstrip()
-    block = _format_codex_toml_block(command, project_dir)
-    new_text = f"{prefix}\n\n{block}" if prefix else block
+    document = tomlkit.parse(existing_text)
+    servers = document.setdefault("mcp_servers", tomlkit.table())
+    if not isinstance(servers, dict):
+        raise ValueError("Expected a table for mcp_servers")
+    entry = {"command": command, "args": []}
+    if project_dir is not None:
+        entry["env"] = {"LEMMATA_PROJECT_ROOT": str(project_dir.resolve())}
+    if servers.get("lemmata") == entry:
+        return False, "Already up to date"
+    servers["lemmata"] = entry
+    new_text = tomlkit.dumps(document)
+    before = tomllib.loads(existing_text)
+    before.setdefault("mcp_servers", {})["lemmata"] = entry
+    if tomllib.loads(new_text) != before:
+        raise ValueError("TOML edit changed unrelated configuration")
 
     # Validate generated TOML before writing.
     tomllib.loads(new_text)
@@ -267,6 +270,12 @@ def register_mcp_client(
     dry_run: bool = False,
 ) -> ClientRegistrationResult:
     """Register `lemmata-mcp` for a single agent client."""
+    if scope not in SUPPORTED_SCOPES.get(client, ()):
+        return ClientRegistrationResult(client=client, status="error",
+            detail=f"Unsupported scope {scope!r} for {client}; supported scopes: {SUPPORTED_SCOPES.get(client, ())}")
+    if client == "acpira" and project_dir is not None:
+        return ClientRegistrationResult(client=client, status="error",
+            detail="Acpira does not support an installer workspace binding; select the workspace in Acpira")
     home = (home_dir or Path.home()).expanduser()
     resolved_project = project_dir.expanduser().resolve() if project_dir is not None else None
     if scope == "project" and resolved_project is None:
@@ -327,7 +336,7 @@ def register_mcp_client(
                 client="claude",
                 status="planned" if dry_run else "configured",
                 config_path=str(cfg_path),
-                detail=detail,
+                detail=detail + (f"; global workspace binding: {resolved_project}" if scope == "user" and resolved_project is not None else ""),
                 human_next_step="Start a new Claude Code session so the lemmata MCP server loads.",
             )
 
@@ -351,7 +360,7 @@ def register_mcp_client(
                 client="cursor",
                 status="planned" if dry_run else "configured",
                 config_path=str(cfg_path),
-                detail=detail,
+                detail=detail + (f"; global workspace binding: {resolved_project}" if scope == "user" and resolved_project is not None else ""),
                 human_next_step="Reload the Cursor window to activate the lemmata MCP server.",
             )
 
@@ -371,7 +380,7 @@ def register_mcp_client(
                 client="antigravity",
                 status="planned" if dry_run else "configured",
                 config_path=str(cfg_path),
-                detail=detail,
+                detail=detail + (f"; global workspace binding: {resolved_project}" if scope == "user" and resolved_project is not None else ""),
                 human_next_step="Start a new Antigravity session so the lemmata MCP server loads.",
             )
 
@@ -391,7 +400,7 @@ def register_mcp_client(
                 client="codex",
                 status="planned" if dry_run else "configured",
                 config_path=str(cfg_path),
-                detail=detail,
+                detail=detail + (f"; global workspace binding: {resolved_project}" if scope == "user" and resolved_project is not None else ""),
                 human_next_step="Start a new Codex session so the lemmata MCP server loads.",
             )
 
@@ -415,7 +424,7 @@ def register_mcp_client(
                 client="opencode",
                 status="planned" if dry_run else "configured",
                 config_path=str(cfg_path),
-                detail=detail,
+                detail=detail + (f"; global workspace binding: {resolved_project}" if scope == "user" and resolved_project is not None else ""),
                 human_next_step="Restart OpenCode so the lemmata MCP server loads.",
             )
 
