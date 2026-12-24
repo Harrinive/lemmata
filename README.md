@@ -45,7 +45,7 @@ The VS Code extension ([vscode-extension/README.md](vscode-extension/README.md))
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/knowledge-map-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/knowledge-map-light.png">
-  <img alt="Lemmata Knowledge Map in VS Code showing a 1D quartic anharmonic oscillator example with three topic sections, focus-cone causal edges, rendered KaTeX equations, and a Side Inspector plot." src="docs/assets/knowledge-map-light.png">
+  <img alt="Lemmata Knowledge Map in VS Code showing a 1D quartic anharmonic oscillator example with two topic sections, focus-cone causal edges, rendered KaTeX equations, and a Side Inspector plot." src="docs/assets/knowledge-map-light.png">
 </picture>
 
 *Knowledge Map for a 1D quartic anharmonic oscillator (H = a†a + 1/2 + λx⁴). Selecting `C-04` illuminates its causal cone, renders KaTeX equations, and opens its spectrum plot in the Side Inspector.*

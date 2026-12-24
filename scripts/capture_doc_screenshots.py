@@ -321,6 +321,8 @@ class ScreenshotSpec:
     data_dataset: str | None = None
     complex_mode: Literal["|z|", "Phase", "Re", "Im"] | None = None
     viewport_height: int = VIEWPORT_HEIGHT
+    viewport_width: int = VIEWPORT_WIDTH
+    scale_factor: int = 1
 
 
 @dataclass(frozen=True)
@@ -369,6 +371,9 @@ SCREENSHOT_SPECS: tuple[ScreenshotSpec, ...] = (
         theme="dark",
         select_claim_id="C-04",
         zoom_tier="meso",
+        viewport_width=1320,
+        viewport_height=760,
+        scale_factor=2,
     ),
     ScreenshotSpec(
         filename="knowledge-map-light.png",
@@ -376,6 +381,9 @@ SCREENSHOT_SPECS: tuple[ScreenshotSpec, ...] = (
         theme="light",
         select_claim_id="C-04",
         zoom_tier="meso",
+        viewport_width=1320,
+        viewport_height=760,
+        scale_factor=2,
     ),
     ScreenshotSpec(
         filename="compute-matrix-dark.png",
@@ -994,7 +1002,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
                 r"across coupling $\lambda$ and Fock cutoff $N_{\mathrm{cut}}$ to verify basis "
                 r"convergence and nonperturbative spectrum bending."
             ),
-            claim_ids=["C-03", "C-04", "C-06"],
+            claim_ids=["C-03", "C-04"],
             logic_hash=solver_version.logic_hash,
             ast_hash=solver_version.ast_hash,
             source_hash=solver_version.source_hash,
@@ -1100,7 +1108,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
         ClaimNode(
             id="C-01",
             kind=ClaimKind.ASSUMPTION,
-            title=r"Dimensionless Quartic Hamiltonian ($H = \hat{a}^\dagger \hat{a} + \tfrac{1}{2} + \lambda \hat{x}^4$)",
+            title=r"Quartic Hamiltonian ($H = \hat{a}^\dagger \hat{a} + \tfrac{1}{2} + \lambda \hat{x}^4$)",
             summary=r"In oscillator units ($\hbar = m = \omega = 1$), $H = \hat{a}^\dagger \hat{a} + \tfrac{1}{2} + \lambda \hat{x}^4$ with $\hat{x} = (\hat{a} + \hat{a}^\dagger)/\sqrt{2}$.",
             statement=(
                 "We study the 1D quantum anharmonic oscillator in dimensionless units "
@@ -1127,37 +1135,37 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
             tags=["hamiltonian", "conventions"],
             conventions_sha256=conv_sha,
             curated_by="agent",
-            cluster="Model & Conventions",
+            cluster="Foundations & Convergence",
             card_template=CardTemplate.STATEMENT_ONLY,
         ),
         ClaimNode(
             id="C-02",
             kind=ClaimKind.ANALYTIC,
-            title=r"First-Order Perturbation Agrees Within $1\%$ for $\lambda \le 0.05$",
+            title=r"Linear Perturbation Holds Up to $\lambda = 0.5$",
             summary=(
-                rf"Rayleigh–Schrödinger perturbation $E_0^{{(1)}} = \tfrac{{1}}{{2}} + \tfrac{{3}}{{4}}\lambda$ "
-                rf"agrees with exact diagonalization to ${pert_err_005_pct:.2f}\%$ at $\lambda = 0.05$."
+                rf"Refuted: $E_0^{{(1)}}(0.5) = {pt_050.e0_pert1:.4f}$ overshoots exact "
+                rf"$E_0(0.5) = {pt_050.e0:.4f}$ by ${pert_err_050_pct:.2f}\%$."
             ),
             statement=(
-                "Expanding around the harmonic ground state gives the first-order correction:\n\n"
-                "$$E_0^{(1)}(\\lambda) = \\frac{1}{2} + \\frac{3}{4}\\lambda$$\n\n"
-                f"At $\\lambda = 0.05$, $E_0^{{(1)}} = {pt_005.e0_pert1:.4f}$ matches exact "
-                f"$E_0 = {pt_005.e0:.6f}$ within ${pert_err_005_pct:.2f}\\%$ ($< 1\\%$)."
+                f"Linear extrapolation $E_0^{{(1)}}(\\lambda) = \\tfrac{{1}}{{2}} + \\tfrac{{3}}{{4}}\\lambda$ "
+                f"fails well before $\\lambda = 0.5$: relative error reaches ${pert_err_025_pct:.2f}\\%$ at "
+                f"$\\lambda = 0.25$ and ${pert_err_050_pct:.2f}\\%$ at $\\lambda = 0.5$."
             ),
-            status=EpistemicStatus.VERIFIED,
-            priority=ClaimPriority.SUPPORTING,
-            priority_rationale="Establishes the weak-coupling analytic benchmark against which exact diagonalization is checked.",
-            regime={"coupling": [0.0, 0.05]},
+            status=EpistemicStatus.REFUTED,
+            priority=ClaimPriority.ARCHIVED,
+            priority_rationale="Ruled-out perturbative accuracy bound preserved as negative-result memory.",
+            regime={"coupling": [0.0, 0.5]},
             artifacts=[
                 ArtifactRef(
-                    hdf5_path="runs/anharmonic_sweep.h5#eigenvalues",
-                    label="2D sweep eigenvalues",
+                    file="knowledge/BACKTRACKS.md",
+                    role="note",
+                    label="Ruled-out perturbative regime",
                 )
             ],
-            tags=["perturbation", "weak-coupling"],
+            tags=["perturbation", "refuted"],
             conventions_sha256=conv_sha,
             curated_by="agent",
-            cluster="Model & Conventions",
+            cluster="Nonperturbative Spectrum",
             card_template=CardTemplate.STATEMENT_ONLY,
         ),
         ClaimNode(
@@ -1190,7 +1198,8 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
                 ),
                 ArtifactRef(
                     file=f".research/receipts/{receipt.receipt_id}.json",
-                    role="audit_log",
+                    run_id=ref_run_id,
+                    role="verification_receipt",
                     label="Convergence verification receipt",
                 ),
                 ArtifactRef(run_id=ref_run_id),
@@ -1198,7 +1207,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
             tags=["convergence", "numerics"],
             conventions_sha256=conv_sha,
             curated_by="agent",
-            cluster="Spectrum & Convergence",
+            cluster="Foundations & Convergence",
             card_template=CardTemplate.FIGURE_SPLIT,
         ),
         ClaimNode(
@@ -1238,73 +1247,23 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
                     role="script",
                     label="Exact Fock-basis eigensolver",
                 ),
+                ArtifactRef(
+                    file=f".research/receipts/{receipt.receipt_id}.json",
+                    run_id=ref_run_id,
+                    role="verification_receipt",
+                    label="Convergence verification receipt",
+                ),
             ],
             tags=["spectrum", "nonperturbative"],
             conventions_sha256=conv_sha,
             curated_by="agent",
-            cluster="Spectrum & Convergence",
+            cluster="Nonperturbative Spectrum",
             card_template=CardTemplate.FIGURE_WIDE,
         ),
         ClaimNode(
             id="C-05",
-            kind=ClaimKind.ANALYTIC,
-            title=r"Linear Perturbation Stays Within $5\%$ Up to $\lambda = 0.5$",
-            summary=(
-                rf"Refuted: $E_0^{{(1)}}(0.5) = {pt_050.e0_pert1:.4f}$ overshoots exact "
-                rf"$E_0(0.5) = {pt_050.e0:.4f}$ by ${pert_err_050_pct:.2f}\%$."
-            ),
-            statement=(
-                f"Linear extrapolation $E_0^{{(1)}}(\\lambda) = \\tfrac{{1}}{{2}} + \\tfrac{{3}}{{4}}\\lambda$ "
-                f"fails well before $\\lambda = 0.5$: relative error reaches ${pert_err_025_pct:.2f}\\%$ at "
-                f"$\\lambda = 0.25$ and ${pert_err_050_pct:.2f}\\%$ at $\\lambda = 0.5$."
-            ),
-            status=EpistemicStatus.REFUTED,
-            priority=ClaimPriority.ARCHIVED,
-            priority_rationale="Ruled-out perturbative accuracy bound preserved as negative-result memory.",
-            regime={"coupling": [0.0, 0.5]},
-            artifacts=[
-                ArtifactRef(
-                    file="knowledge/BACKTRACKS.md",
-                    role="note",
-                    label="Ruled-out perturbative regime",
-                )
-            ],
-            tags=["perturbation", "refuted"],
-            conventions_sha256=conv_sha,
-            curated_by="agent",
-            cluster="Asymptotics & Limits",
-            card_template=CardTemplate.STATEMENT_ONLY,
-        ),
-        ClaimNode(
-            id="C-06",
-            kind=ClaimKind.NUMERIC,
-            title=r"Intermediate-Coupling Gap Scaling ($\lambda \in [0.1, 0.5]$)",
-            summary=r"Effective gap fit across $\lambda \in [0.1, 0.5]$ is marked stale pending refit over the extended $\lambda \le 1.0$ sweep.",
-            statement=(
-                "An earlier intermediate-coupling scaling fit over $\\lambda \\in [0.1, 0.5]$ at "
-                "$N_{\\mathrm{cut}} = 40$ must be refreshed against the full $\\lambda \\le 1.0$, "
-                "$N_{\\mathrm{cut}} = 80$ eigenvalue table."
-            ),
-            status=EpistemicStatus.STALE,
-            priority=ClaimPriority.SUPPORTING,
-            priority_rationale="Intermediate-regime gap scaling summary awaiting refresh after extending the coupling sweep.",
-            regime={"coupling": [0.1, 0.5], "fock_cutoff": 40},
-            artifacts=[
-                ArtifactRef(
-                    hdf5_path="runs/anharmonic_sweep.h5#eigenvalues",
-                    label="2D sweep eigenvalues",
-                )
-            ],
-            tags=["scaling", "gap"],
-            conventions_sha256=conv_sha,
-            curated_by="agent",
-            cluster="Spectrum & Convergence",
-            card_template=CardTemplate.REGIME_SUMMARY,
-        ),
-        ClaimNode(
-            id="C-07",
             kind=ClaimKind.QUESTION,
-            title=r"Does Strong-Coupling Scaling Match $E_0(\lambda) \propto \lambda^{1/3}$ for $\lambda \ge 10$?",
+            title=r"Does $E_0(\lambda) \propto \lambda^{1/3}$ Hold for $\lambda \ge 10$?",
             summary=r"Open question: determine the Fock cutoff needed to verify Symanzik $\lambda^{1/3}$ scaling within $1\%$ for $\lambda \ge 10$.",
             statement=(
                 "Under Symanzik rescaling, the quartic oscillator approaches "
@@ -1319,22 +1278,18 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
             tags=["asymptotics", "question"],
             conventions_sha256=conv_sha,
             curated_by="agent",
-            cluster="Asymptotics & Limits",
+            cluster="Nonperturbative Spectrum",
             card_template=CardTemplate.STATEMENT_ONLY,
         ),
     ]
     for node in claims:
-        kg.upsert_node(node, actor="agent")
+        kg.upsert_node(node, actor="researcher")
 
     edges: list[KnowledgeEdge] = [
-        KnowledgeEdge(source="C-02", target="C-01", kind=EdgeKind.DERIVED_FROM, note="first-order expansion"),
-        KnowledgeEdge(source="C-03", target="C-01", kind=EdgeKind.DEPENDS_ON, note="quartic Hamiltonian"),
         KnowledgeEdge(source="C-04", target="C-01", kind=EdgeKind.DEPENDS_ON, note="quartic Hamiltonian"),
         KnowledgeEdge(source="C-03", target="C-04", kind=EdgeKind.SUPPORTS, note="N_cut=40 convergence"),
-        KnowledgeEdge(source="C-04", target="C-05", kind=EdgeKind.REFUTES, valence=-1.0, note="25.69% error at lambda=0.5"),
-        KnowledgeEdge(source="C-05", target="C-02", kind=EdgeKind.DERIVED_FROM, note="extrapolated linear bound"),
-        KnowledgeEdge(source="C-06", target="C-03", kind=EdgeKind.DEPENDS_ON, note="N_cut=40 converged gap"),
-        KnowledgeEdge(source="C-07", target="C-04", kind=EdgeKind.DEPENDS_ON, note="strong-coupling extension"),
+        KnowledgeEdge(source="C-04", target="C-02", kind=EdgeKind.REFUTES, valence=-1.0, note="25.69% error at lambda=0.5"),
+        KnowledgeEdge(source="C-05", target="C-04", kind=EdgeKind.DEPENDS_ON, note="strong-coupling extension"),
     ]
     for edge in edges:
         kg.add_edge(edge, actor="agent")
@@ -3242,19 +3197,29 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
   .node.active {{ border-color: {t['blue']}; box-shadow: 0 0 0 3px {t['blue_bg']}, {t['card_shadow']}; }}
   .node.refuted {{ border-color: {t['red_border']}; background: {t['red_bg']}; }}
   .node-title {{ font-size: 14.5px; font-weight: 750; color: {t['fg']}; letter-spacing: -0.015em; }}
-  .edge-pill {{
+  .p1-legend {{
     position: absolute;
+    left: 16px;
+    bottom: 10px;
     z-index: 10;
-    transform: translate(-50%, -50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    padding: 4px 10px;
+    border-radius: 8px;
+    border: 1px solid {t['surface_border']};
+    background: {t['surface']};
     font-size: 10px;
-    font-weight: 700;
-    padding: 2px 7.5px;
-    border-radius: 999px;
-    line-height: 1.2;
+    font-weight: 600;
+    color: {t['fg_muted']};
     box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
   }}
-  .edge-pill-g {{ background: {t['green_bg']}; color: {t['green']}; border: 1px solid {t['green_border']}; }}
-  .edge-pill-r {{ background: {t['red_bg']}; color: {t['red']}; border: 1px solid {t['red_border']}; }}
+  .p1-leg-item {{
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }}
   .p2-card {{
     width: calc(100% - 24px);
     height: calc(100% - 22px);
@@ -3458,34 +3423,55 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
         <div class="p1-wrap">
           <svg class="p1-svg" viewBox="0 0 521 201">
             <defs>
-              <marker id="arr-g" markerWidth="8" markerHeight="8" refX="6.5" refY="4" orient="auto">
-                <path d="M0.5,1 L7,4 L0.5,7 z" fill="{t['green']}" />
+              <marker id="arr-b" markerWidth="8" markerHeight="8" refX="6.5" refY="4" orient="auto">
+                <path d="M0.5,1 L7,4 L0.5,7 z" fill="{t['blue']}" />
               </marker>
               <marker id="arr-r" markerWidth="8" markerHeight="8" refX="6.5" refY="4" orient="auto">
                 <path d="M0.5,1 L7,4 L0.5,7 z" fill="{t['red']}" />
               </marker>
             </defs>
-            <path d="M 135 114 C 165 114, 167 86, 196 86" fill="none" stroke="{t['green']}" stroke-width="2.1" stroke-linecap="round" marker-end="url(#arr-g)" />
-            <circle cx="132" cy="114" r="3.2" fill="{t['surface']}" stroke="{t['green']}" stroke-width="2" />
-            <path d="M 321 86 C 352 86, 354 114, 384 114" fill="none" stroke="{t['red']}" stroke-width="2.3" stroke-dasharray="5 3.2" stroke-linecap="round" marker-end="url(#arr-r)" />
-            <circle cx="318" cy="86" r="3.2" fill="{t['surface']}" stroke="{t['red']}" stroke-width="2" />
+            <path d="M 135 102 C 165 102, 167 74, 196 74" fill="none" stroke="{t['blue']}" stroke-width="2.1" stroke-linecap="round" marker-end="url(#arr-b)" />
+            <circle cx="132" cy="102" r="3.2" fill="{t['surface']}" stroke="{t['blue']}" stroke-width="2" />
+            <path d="M 321 74 C 352 74, 354 102, 384 102" fill="none" stroke="{t['red']}" stroke-width="2.2" stroke-dasharray="5 3.2" stroke-linecap="round" marker-end="url(#arr-r)" />
+            <circle cx="318" cy="74" r="3.2" fill="{t['surface']}" stroke="{t['red']}" stroke-width="2" />
           </svg>
-          <div class="edge-pill edge-pill-g" style="left: 165px; top: 58px;" data-no-clip>supports</div>
-          <div class="edge-pill edge-pill-r" style="left: 355.5px; top: 58px;" data-no-clip>refutes</div>
-          <div class="node" style="left: 16px; top: 72px;">
+          <div class="node" style="left: 16px; top: 60px;">
             <div><span class="pill pill-sm pill-blue"><span class="pill-dot" style="background:{t['blue']};"></span>Assumed</span></div>
             <div class="node-title" data-no-clip>Claim A</div>
             <div class="sk-line" style="width: 78%;"></div>
           </div>
-          <div class="node active" style="left: 202px; top: 44px;">
+          <div class="node active" style="left: 202px; top: 32px;">
             <div><span class="pill pill-sm pill-green"><span class="pill-dot" style="background:{t['green']};"></span>Verified</span></div>
             <div class="node-title" data-no-clip>Claim B</div>
             <div class="sk-line" style="width: 84%;"></div>
           </div>
-          <div class="node refuted" style="left: 389px; top: 72px;">
+          <div class="node refuted" style="left: 389px; top: 60px;">
             <div><span class="pill pill-sm pill-red"><span class="pill-dot" style="background:{t['red']};"></span>Refuted</span></div>
             <div class="node-title" data-no-clip>Claim C</div>
             <div class="sk-line" style="width: 70%; opacity: 0.65;"></div>
+          </div>
+          <div class="p1-legend" data-no-clip>
+            <span class="p1-leg-item">
+              <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true">
+                <line x1="0" y1="4" x2="13" y2="4" stroke="{t['blue']}" stroke-width="1.8" />
+                <polygon points="12,1.5 18,4 12,6.5" fill="{t['blue']}" />
+              </svg>
+              Dependency
+            </span>
+            <span class="p1-leg-item">
+              <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true">
+                <line x1="0" y1="4" x2="13" y2="4" stroke="{t['fg_dim']}" stroke-width="1.5" stroke-dasharray="2 2.5" stroke-linecap="round" />
+                <polygon points="12,1.5 18,4 12,6.5" fill="{t['fg_dim']}" />
+              </svg>
+              Supports
+            </span>
+            <span class="p1-leg-item">
+              <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true">
+                <line x1="0" y1="4" x2="13" y2="4" stroke="{t['red']}" stroke-width="1.8" stroke-dasharray="3.5 2.5" />
+                <polygon points="12,1.5 18,4 12,6.5" fill="{t['red']}" />
+              </svg>
+              Refutes
+            </span>
           </div>
         </div>
       </div>
@@ -4099,8 +4085,8 @@ def capture_doc_screenshots(
                 try:
                     for spec in specs:
                         ctx = browser.new_context(
-                            viewport={"width": VIEWPORT_WIDTH, "height": spec.viewport_height},
-                            device_scale_factor=1,
+                            viewport={"width": spec.viewport_width, "height": spec.viewport_height},
+                            device_scale_factor=spec.scale_factor,
                         )
                         try:
                             page = ctx.new_page()

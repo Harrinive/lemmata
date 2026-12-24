@@ -7,7 +7,7 @@ Visual Workbench companion to [Lemmata](../README.md). It adds an offline Knowle
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../docs/assets/knowledge-map-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="../docs/assets/knowledge-map-light.png">
-  <img alt="Lemmata Knowledge Map in VS Code in dark and light themes showing three topic sections, focus-cone edges, KaTeX math, and Side Inspector plot." src="../docs/assets/knowledge-map-light.png">
+  <img alt="Lemmata Knowledge Map in VS Code in dark and light themes showing two topic sections, focus-cone edges, KaTeX math, and Side Inspector plot." src="../docs/assets/knowledge-map-light.png">
 </picture>
 
 - **Zoomable causal map.** Collapsible topic sections, Macro, Meso, and Micro zoom, calm epistemic status colors, color-coded causal links (Dependency, Supports, Refutes, Supersedes) with hover/click cursor tooltips, and focus-cone highlighting.
