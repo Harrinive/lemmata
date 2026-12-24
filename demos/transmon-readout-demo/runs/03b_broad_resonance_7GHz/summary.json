@@ -1,0 +1,58 @@
+{
+  "f_d_GHz": 7.0,
+  "ng": 0.45,
+  "n_crit_textbook": 71.93267878631775,
+  "bare_3ph_detuning_1_to_6_GHz": 0.2575970411545754,
+  "avoided_crossing_n_bar": 27.5,
+  "avoided_crossing_min_gap_MHz": 2.4955635317729374,
+  "cutoff_convergence": {
+    "6": {
+      "n_ion_1": NaN,
+      "Nt_branch1_at_n40": 1.0491322122279039,
+      "max_unitarity_err": 1.0169642905566434e-13
+    },
+    "8": {
+      "n_ion_1": 46.0,
+      "Nt_branch1_at_n40": 1.0651877976716884,
+      "max_unitarity_err": 1.4277468096679513e-13
+    },
+    "10": {
+      "n_ion_1": 27.75,
+      "Nt_branch1_at_n40": 5.941987185359587,
+      "max_unitarity_err": 1.325606291402437e-13
+    },
+    "12": {
+      "n_ion_1": 27.5,
+      "Nt_branch1_at_n40": 5.9481757640511415,
+      "max_unitarity_err": 1.262323578998803e-13
+    },
+    "16": {
+      "n_ion_1": 27.5,
+      "Nt_branch1_at_n40": 5.948205421286186,
+      "max_unitarity_err": 1.5698553568199713e-13
+    },
+    "22": {
+      "n_ion_1": 27.5,
+      "Nt_branch1_at_n40": 5.948205421362838,
+      "max_unitarity_err": 4.205524817280093e-13
+    },
+    "26": {
+      "n_ion_1": 27.5,
+      "Nt_branch1_at_n40": 5.948205421362847,
+      "max_unitarity_err": 7.791545186819349e-13
+    },
+    "30": {
+      "n_ion_1": 27.5,
+      "Nt_branch1_at_n40": 5.948205421362725,
+      "max_unitarity_err": 2.1747048606357566e-12
+    }
+  },
+  "quantized_crosscheck": {
+    "Nph80_n_ion_1": NaN,
+    "Nph100_n_ion_1": NaN,
+    "herm_err": 2.220446049250313e-16
+  },
+  "ringup_40ns_max_leak": 0.097772824240278,
+  "ringup_40ns_n_1pct": 26.0,
+  "ringup_duffing_40ns_max_leak": 1.809960941090427e-05
+}

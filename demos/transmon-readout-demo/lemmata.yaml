@@ -1,0 +1,43 @@
+schema_version: 1
+project_name: transmon-readout-demo
+domain: superconducting-qubits
+adapters:
+  shell: acpira
+  sim_store: sillon
+  hpc_runner: srunx
+  hdf5_viewer: h5grove
+  knowledge_graph: lemmata-kg
+  cleanup_oracle: lemmata-gc
+  literature: zotero-arxiv
+paths:
+  conventions_file: conventions.yaml
+  knowledge_dir: knowledge
+  claims_dir: knowledge/claims
+  events_log: .research/events.jsonl
+  backtracks_file: knowledge/BACKTRACKS.md
+  runs_dir: runs
+  research_state_dir: .research
+  trash_dir: .research/trash
+  paper_dir: paper
+  notebooks_dir: notebooks
+  contracts_dir: contracts
+hosts:
+  local:
+    name: local
+    ssh_alias: null
+    role: laptop
+    scheduler: none
+    work_root: .
+    scratch_root: null
+    default_account: null
+    default_partition: null
+    notes: Local workstation or laptop authoring environment.
+protected_binary_globs:
+- '*.h5'
+- '*.hdf5'
+- '*.npz'
+- '*.zarr'
+- '*.ckpt'
+- '*.jld2'
+trash_retention_days: 14
+max_auto_pull_mb: 20.0
