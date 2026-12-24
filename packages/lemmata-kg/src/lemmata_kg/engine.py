@@ -444,10 +444,12 @@ class KnowledgeGraphEngine:
     @contextlib.contextmanager
     def _change_scope(self) -> Iterator[tuple[dict[str, str | None], bool]]:
         """Capture pre-mutation markdown files once across nested mutations for clean undo."""
-        if self._active_before_files is not None:
-            yield self._active_before_files, False
-            return
         with self.mutation_lock():
+            if self._active_before_files is not None:
+                yield self._active_before_files, False
+                return
+            if self._pending_revert_path.exists():
+                raise ValueError("Interrupted undo pending; retry its revert_change before further mutations")
             captured: dict[str, str | None] = {}
             self._active_before_files = captured
             self._active_before_watermarks = self._read_ownership_watermarks()
@@ -855,7 +857,12 @@ class KnowledgeGraphEngine:
             )
         return len(claims)
 
-    def _load_graph_snapshot(
+    def _load_graph_snapshot(self) -> tuple[dict[str, ClaimNode], dict[str, list[KnowledgeEdge]], list[KnowledgeEdge]]:
+        with self.mutation_lock():
+            self._check_pending_revert()
+            return self._load_graph_snapshot_unlocked()
+
+    def _load_graph_snapshot_unlocked(
         self,
     ) -> tuple[dict[str, ClaimNode], dict[str, list[KnowledgeEdge]], list[KnowledgeEdge]]:
         """Load nodes and edges from SQLite, auto-rebuilding whenever Markdown claims changed on disk."""
@@ -902,6 +909,11 @@ class KnowledgeGraphEngine:
         return nodes_by_id, edges_by_source, all_edges
 
     def get_node(self, claim_id: str) -> ClaimNode | None:
+        with self.mutation_lock():
+            self._check_pending_revert()
+            return self._get_node_unlocked(claim_id)
+
+    def _get_node_unlocked(self, claim_id: str) -> ClaimNode | None:
         """Fetch a single `ClaimNode` by ID."""
         validate_claim_id(claim_id)
         with self._connect() as conn:
@@ -919,6 +931,11 @@ class KnowledgeGraphEngine:
         return node
 
     def get_claim(self, claim_id: str) -> tuple[ClaimNode, list[KnowledgeEdge]] | None:
+        with self.mutation_lock():
+            self._check_pending_revert()
+            return self._get_claim_unlocked(claim_id)
+
+    def _get_claim_unlocked(self, claim_id: str) -> tuple[ClaimNode, list[KnowledgeEdge]] | None:
         """Fetch a `ClaimNode` together with its outgoing edges."""
         node = self.get_node(claim_id)
         if node is None:
@@ -1651,6 +1668,68 @@ class KnowledgeGraphEngine:
             create_if_missing=False,
         )
 
+    @property
+    def _pending_revert_path(self) -> Path:
+        return self.project_root / ".research" / "pending_revert.json"
+
+    def _check_pending_revert(self) -> None:
+        if self._pending_revert_path.exists():
+            plan = json.loads(self._pending_revert_path.read_text(encoding="utf-8"))
+            change = plan["result"]["reverted_change_id"]
+            raise ValueError(f"Interrupted undo pending; retry revert_change('{change}')")
+
+    def _finish_prepared_revert(self, plan: dict[str, Any]) -> dict[str, Any]:
+        before, after = plan["before_files"], plan["after_files"]
+        current = {}
+        for cid in after:
+            path = self.store.claim_path(cid)
+            current[cid] = path.read_text(encoding="utf-8") if path.exists() else None
+        conflicts = [cid for cid in after if current[cid] not in (before[cid], after[cid])]
+        if conflicts:
+            raise ValueError(f"Interrupted undo conflict: modified claims {', '.join(conflicts)}")
+        try:
+            for cid, raw in after.items():
+                if current[cid] == raw:
+                    continue
+                path = self.store.claim_path(cid)
+                live = path.read_text(encoding="utf-8") if path.exists() else None
+                if live != current[cid]:
+                    raise ValueError(f"Interrupted undo conflict: modified claim {cid}")
+                if raw is None:
+                    self.store.delete_claim(cid)
+                else:
+                    node, edges = parse_claim_markdown(raw, default_id=cid)
+                    self.store.write_claim(node, edges)
+            self._sync_curator_state_after_revert(
+                restored_nodes=plan["result"]["restored_nodes"],
+                deleted_nodes=plan["result"]["deleted_nodes"],
+                parsed_before={cid: None for cid in plan["ownership_ids"]},
+                is_delete_revert=plan["is_delete_revert"],
+                deleted_by_target=set(plan["deleted_by_target"]),
+                before_watermarks=plan["before_watermarks"],
+            )
+            state = self._load_history_state()
+            for entry in state["entries"]:
+                if entry["change_id"] == plan["result"]["reverted_change_id"]:
+                    entry["reverted"] = True
+            if not any(e["change_id"] == plan["entry"]["change_id"] for e in state["entries"]):
+                state["entries"].append(plan["entry"])
+            state["next_seq"] = max(state["next_seq"], plan["entry"]["seq"] + 1)
+            self._save_history_state(state)
+            if not any(e.payload.get("operation_id") == plan["operation_id"] for e in self.store.read_events()):
+                self.store.append_event(
+                    action="revert_change", actor=plan["actor"],
+                    payload={**plan["result"], "operation_id": plan["operation_id"]},
+                )
+            self.rebuild_index()
+            self._pending_revert_path.unlink()
+            return plan["result"]
+        except BaseException:
+            # Keep the prepared operation for an explicit retry; disk remains canonical.
+            with contextlib.suppress(Exception):
+                self.rebuild_index()
+            raise
+
     def revert_change(
         self,
         change_id: str,
@@ -1658,12 +1737,17 @@ class KnowledgeGraphEngine:
         actor: str = "researcher",
         force: bool = False,
     ) -> dict[str, Any]:
-        """Restore pre-mutation claim Markdown snapshots for `change_id` atomically and rebuild SQLite."""
+        """Restore a validated undo plan, retaining durable recovery state on interruption."""
         cid_clean = change_id.strip()
         if not cid_clean:
             raise ValueError("Missing change_id")
 
-        with file_lock(self.history_path):
+        with self.mutation_lock(), file_lock(self.history_path):
+            if self._pending_revert_path.exists():
+                plan = json.loads(self._pending_revert_path.read_text(encoding="utf-8"))
+                if plan["result"]["reverted_change_id"] != cid_clean:
+                    raise ValueError("Another interrupted undo is pending; retry that change first")
+                return self._finish_prepared_revert(plan)
             state = self._load_history_state()
             entries = list(state["entries"])
             target_idx: int | None = None
@@ -1816,17 +1900,18 @@ class KnowledgeGraphEngine:
             node_actions: dict[str, Literal["added", "updated", "removed", "linked"]] = {}
             title_by_id: dict[str, str] = {}
 
+            after_files: dict[str, str | None] = {}
             for claim_id in sorted(planned_deletes):
-                if self.store.delete_claim(claim_id):
-                    deleted_nodes.append(claim_id)
-                    actual_revert_before_files[claim_id] = current_raw_by_id[claim_id]
-                    node_actions[claim_id] = "removed"
-                    title_by_id[claim_id] = pre_titles.get(claim_id, claim_id)
+                after_files[claim_id] = None
+                deleted_nodes.append(claim_id)
+                actual_revert_before_files[claim_id] = current_raw_by_id[claim_id]
+                node_actions[claim_id] = "removed"
+                title_by_id[claim_id] = pre_titles.get(claim_id, claim_id)
 
             for claim_id in sorted(planned_writes):
                 target_node, target_edges = planned_writes[claim_id]
                 prev_disk = current_raw_by_id.get(claim_id)
-                self.store.write_claim(target_node, target_edges)
+                after_files[claim_id] = render_claim_markdown(target_node, target_edges)
                 restored_nodes.append(claim_id)
                 actual_revert_before_files[claim_id] = prev_disk
                 node_actions[claim_id] = "added" if prev_disk is None else "updated"
@@ -1836,14 +1921,6 @@ class KnowledgeGraphEngine:
             affected_nodes = sorted(set(restored_nodes) | set(deleted_nodes))
 
             if affected_nodes:
-                self._sync_curator_state_after_revert(
-                    restored_nodes=restored_nodes,
-                    deleted_nodes=deleted_nodes,
-                    parsed_before=parsed_before,
-                    is_delete_revert=is_delete_revert,
-                    deleted_by_target=deleted_by_target,
-                    before_watermarks=target.get("before_watermarks", {}),
-                )
                 seq = _safe_int(state.get("next_seq"), 1)
                 state["next_seq"] = seq + 1
                 actor_kind = _classify_actor_kind(actor)
@@ -1865,23 +1942,27 @@ class KnowledgeGraphEngine:
                 stored_revert = revert_entry.model_dump(mode="json")
                 stored_revert["before_watermarks"] = {cid: current_watermarks.get(cid) for cid in actual_revert_before_files}
                 stored_revert["before_files"] = actual_revert_before_files
-                stored_revert["after_hashes"] = self._current_disk_hashes(
-                    actual_revert_before_files.keys()
-                )
-                entries.append(stored_revert)
-                state["entries"] = entries
-                self._save_history_state(state)
-
-                self.store.append_event(
-                    action="revert_change",
-                    actor=actor,
-                    payload={
+                stored_revert["after_hashes"] = {
+                    cid: _raw_md_sha256(raw) for cid, raw in after_files.items()
+                }
+                plan = {
+                    "operation_id": uuid.uuid4().hex,
+                    "actor": actor,
+                    "before_files": actual_revert_before_files,
+                    "after_files": after_files,
+                    "entry": stored_revert,
+                    "ownership_ids": list(parsed_before),
+                    "is_delete_revert": is_delete_revert,
+                    "deleted_by_target": sorted(deleted_by_target),
+                    "before_watermarks": target.get("before_watermarks", {}),
+                    "result": {
                         "reverted_change_id": cid_clean,
                         "restored_nodes": restored_nodes,
                         "deleted_nodes": deleted_nodes,
                     },
-                )
-                self.rebuild_index()
+                }
+                _atomic_write_text(self._pending_revert_path, json.dumps(plan, indent=2) + "\n")
+                return self._finish_prepared_revert(plan)
             else:
                 state["entries"] = entries
                 self._save_history_state(state)
