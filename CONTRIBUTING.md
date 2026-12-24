@@ -24,7 +24,7 @@ uv run pytest evals/test_offline_harness.py
 uv run python scripts/check_release_readiness.py --verify-wheels
 ```
 
-If you modify `vscode-extension/` or `plugins/lemmata/ui/`, rebuild, typecheck, and confirm tracked bundles are up to date:
+If you modify `vscode-extension/` or `plugins/lemmata/ui/`, rebuild, typecheck, confirm tracked bundles are up to date, and run the browser regressions:
 
 ```bash
 cd vscode-extension
@@ -33,6 +33,10 @@ npm run typecheck
 npm run build
 cd ..
 git diff --exit-code vscode-extension/media packages/lemmata-cli/src/lemmata_cli/assets
+uv run python tests/browser_data_regressions.py
+uv run python tests/browser_data_followup.py
+uv run python -m evals.ui_hillclimb --fixture fluxonium
+uv run python -m evals.ui_hillclimb --fixture transmon
 ```
 
 If your UI changes affect the public documentation screenshots under `docs/assets/`, regenerate them with:
@@ -65,7 +69,7 @@ git tag v0.4.1
 git push origin v0.4.1
 ```
 
-The workflow runs `scripts/check_release_readiness.py --verify-wheels`, builds the unified Python wheel/sdist and `lemmata-<version>.vsix`, generates `SHA256SUMS`, and creates a GitHub Release with all assets attached.
+The workflow builds and typechecks the frontend and checks tracked-bundle equality, then runs `scripts/check_release_readiness.py --verify-wheels`, packages the unified Python wheel/sdist and `lemmata-<version>.vsix` from those verified bundles, generates `SHA256SUMS`, and creates a GitHub Release with all assets attached.
 
 - **Enable automated PyPI publishing (one-time):** Configure a PyPI Trusted Publisher for this repository (`release.yml`, environment `pypi`) and set the GitHub repository variable `ENABLE_PYPI_PUBLISH=true`.
 - **Enable VS Code Marketplace / Open VSX publishing (one-time):** Create the `vscode-marketplace` GitHub environment, add `VSCE_PAT` and/or `OVSX_PAT` secrets, and set `ENABLE_VSCODE_PUBLISH=true`.

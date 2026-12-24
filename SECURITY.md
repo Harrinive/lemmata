@@ -9,12 +9,12 @@
 
 ## Scope
 
-Lemmata runs a local stdio MCP server (`lemmata-mcp`), workspace hooks, a loopback HTTP viewer (`lemmata view`), optional SSH and Slurm commands (`lemmata-hpc`), bounded agent research loops (`lemmata step`, `lemmata run`), and a VS Code extension. Security boundaries cover four areas.
+Lemmata runs a local stdio MCP server (`lemmata-mcp`), workspace hooks, a loopback HTTP viewer (`lemmata view`), optional SSH and Slurm commands (`lemmata-hpc`), bounded agent research loops (`lemmata step`, `lemmata run`), and a VS Code extension. Security boundaries cover five areas.
 
 - Preventing command and option injection in SSH, `rsync`, and `sbatch` invocations.
 - Confining file reads, trash restores, and VS Code URI opens to trusted workspace directories.
 - Keeping local web viewers (`lemmata view`, `lemmata h5serve`) bound to loopback with CSP sandboxing on workspace files and DNS-rebinding `Host` checks.
-- Protecting gitignored scientific data files (`*.h5`, `*.hdf5`, `*.npz`, `*.zarr`, `*.ckpt`, `*.jld2`), `contracts/`, and human-edited or verified claims from silent deletion or overwrite.
+- Protecting human-edited or verified claims from silent overwrite on managed mutation routes, and protecting `contracts/` and gitignored scientific data files (`*.h5`, `*.hdf5`, `*.npz`, `*.zarr`, `*.ckpt`, `*.jld2`) from silent deletion or overwrite when a native host guard is configured.
 - Preventing arbitrary code execution during data inspection: `.npy` and `.npz` reads enforce `allow_pickle=False`, `inspectors/*.py` discovery uses `ast.parse` with zero execution, and clicking **Run Inspector** runs scripts in a timeout-bounded, shell-free subprocess with a filtered environment and workspace-confined figure paths.
 
 ## Reporting a vulnerability
