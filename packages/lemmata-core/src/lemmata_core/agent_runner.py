@@ -220,7 +220,7 @@ def run_agent_subprocess(
     owns_sigterm = threading.current_thread() is threading.main_thread()
 
     def terminate(signum: int, frame: FrameType | None) -> None:
-        with suppress(ProcessLookupError):
+        with suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
         if callable(previous_sigterm):
             previous_sigterm(signum, frame)
@@ -277,7 +277,7 @@ def run_agent_subprocess(
             signal.signal(signal.SIGTERM, previous_sigterm)
         # Own the whole ordinary descendant group, including children surviving a
         # successful direct parent's exit. Never signal the supervisor's group.
-        with suppress(ProcessLookupError):
+        with suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
         try:
             proc.wait(timeout=_CLEANUP_SECONDS)

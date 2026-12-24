@@ -111,3 +111,89 @@ def test_timeout_leaves_independent_session_alive(workspace):
             with __import__('contextlib').suppress(ProcessLookupError):
                 assert os.getpgid(independent) == independent
                 os.killpg(independent, signal.SIGKILL)
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='POSIX process-group ownership')
+def test_raising_sigterm_handler_propagates_after_reaping_group(workspace):
+    descendant = "import time,pathlib; time.sleep(.4); pathlib.Path('orphan').write_text('alive'); time.sleep(10)"
+    child = (
+        f"import os,sys,json,subprocess,time,pathlib; "
+        f"subprocess.Popen([sys.executable,'-c',{descendant!r}], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+        f"pathlib.Path('group.json').write_text(json.dumps(dict(pid=os.getpid(),pgid=os.getpgrp()))); "
+        f"time.sleep(10)"
+    )
+    supervisor = "\n".join([
+        "import signal",
+        "from pathlib import Path",
+        "import lemmata_core.agent_runner as m",
+        f"assert Path(m.__file__).resolve().is_relative_to(Path({str(ROOT)!r}))",
+        "def _prev(s, f):",
+        "    Path('chained.txt').write_text(str(s))",
+        "    raise SystemExit(42)",
+        "signal.signal(signal.SIGTERM, _prev)",
+        f"m.run_agent_subprocess([{sys.executable!r}, '-c', {child!r}], Path.cwd(), timeout_s=20)",
+    ])
+    proc = subprocess.Popen(
+        [sys.executable, '-c', supervisor],
+        cwd=workspace,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    group = None
+    try:
+        deadline = time.monotonic() + 5
+        while not (workspace / 'group.json').exists() and time.monotonic() < deadline:
+            time.sleep(.01)
+        group = json.loads((workspace / 'group.json').read_text())
+        assert group['pid'] == group['pgid'] != os.getpgrp()
+        proc.send_signal(signal.SIGTERM)
+        _, stderr = proc.communicate(timeout=5)
+        time.sleep(.5)
+        assert (workspace / 'chained.txt').read_text() == str(signal.SIGTERM.value)
+        assert proc.returncode == 42, f'expected chained SystemExit(42), got {proc.returncode}; stderr={stderr!r}'
+        assert not (workspace / 'orphan').exists()
+    finally:
+        if group:
+            with __import__('contextlib').suppress(ProcessLookupError, PermissionError):
+                assert os.getpgid(group['pid']) == group['pgid']
+                os.killpg(group['pgid'], signal.SIGKILL)
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=3)
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='POSIX process-group ownership')
+def test_zombie_child_unwind_preserves_caller_exception(workspace, monkeypatch):
+    import selectors
+
+    real_selector = selectors.DefaultSelector
+
+    class _ExplodingSelector:
+        def __init__(self):
+            self._inner = real_selector()
+
+        def __enter__(self):
+            self._inner.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._inner.__exit__(*exc)
+
+        def register(self, fileobj, events, data=None):
+            return self._inner.register(fileobj, events, data)
+
+        def unregister(self, fileobj):
+            return self._inner.unregister(fileobj)
+
+        def get_map(self):
+            return self._inner.get_map()
+
+        def select(self, timeout=None):
+            time.sleep(.15)
+            raise RuntimeError('caller-selector-boom')
+
+    monkeypatch.setattr(selectors, 'DefaultSelector', _ExplodingSelector)
+    with pytest.raises(RuntimeError, match='caller-selector-boom'):
+        run_agent_subprocess([sys.executable, '-c', 'pass'], workspace, timeout_s=5)
