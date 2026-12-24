@@ -17,12 +17,14 @@ import type {
   DataFileInspection,
   DataFileRef,
   DatasetSlicePayload,
+  Hdf5SeriesSource,
   StudyDetail,
+  StudyViewSpec,
   WorkbenchTransport,
 } from '../../types';
-import { MathText } from '../MathText';
-import { InteractiveChart } from './InteractiveChart';
-import { StaticHeatmapGrid } from './HeatmapExplorer';
+import { MathText, stripLatexToAccessibleText } from '../MathText';
+import { type ChartSeries, InteractiveChart } from './InteractiveChart';
+import { formatHdf5AxisLabel, StaticHeatmapGrid } from './HeatmapExplorer';
 
 function formatBytes(nbytes: number): string {
   if (!Number.isFinite(nbytes) || nbytes < 0) return '—';
@@ -32,35 +34,92 @@ function formatBytes(nbytes: number): string {
   return `${(nbytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
 }
 
-function defaultSelectionForEntry(entry: DataEntryInfo): string {
+type DatasetModeFilter = 'all' | '1d' | '2d' | 'nd';
+
+interface OverlayEntry {
+  datasetPath: string;
+  selection: string;
+  label: string;
+  payload: DatasetSlicePayload;
+}
+
+function defaultSelectionForEntry(entry: DataEntryInfo, modeFilter: DatasetModeFilter = 'all'): string {
+  if (modeFilter === '1d' && entry.ndim === 2 && (entry.shape[0] ?? 0) <= 8) {
+    return '0, :';
+  }
   if (entry.ndim <= 2) return ':';
   const leading = entry.shape.slice(0, -2).map(() => '0');
   return [...leading, ':', ':'].join(', ');
+}
+
+function defaultLeadingIndices(entry: DataEntryInfo, modeFilter: DatasetModeFilter): number[] {
+  if (modeFilter === '1d' && entry.ndim === 2 && (entry.shape[0] ?? 0) <= 8) {
+    return [0];
+  }
+  return entry.ndim > 2 ? entry.shape.slice(0, -2).map(() => 0) : [];
+}
+
+function entryMatchesMode(entry: DataEntryInfo, modeFilter: DatasetModeFilter): boolean {
+  if (modeFilter === 'all') return true;
+  if (entry.kind !== 'array') return false;
+  if (modeFilter === '1d') {
+    return (entry.ndim === 1 && !entry.is_coordinate) || (entry.ndim === 2 && (entry.shape[0] ?? 0) <= 8);
+  }
+  if (modeFilter === '2d') {
+    return entry.ndim >= 2;
+  }
+  return entry.ndim >= 3 || (entry.ndim === 2 && (entry.shape[0] ?? 0) <= 8);
+}
+
+function formatDatasetValueLabel(
+  payload: DatasetSlicePayload,
+  observableLabels?: Record<string, string>,
+): string {
+  const attrLabel =
+    typeof payload.attrs?.label === 'string' && payload.attrs.label.trim()
+      ? payload.attrs.label.trim()
+      : '';
+  const attrUnits =
+    typeof payload.attrs?.units === 'string' && payload.attrs.units.trim()
+      ? payload.attrs.units.trim()
+      : '';
+  let base = attrLabel || humanizePhysicsKey(basenameOf(payload.dataset_path), observableLabels);
+  if (attrUnits && !base.toLowerCase().includes(attrUnits.toLowerCase())) {
+    base = `${base} (${attrUnits})`;
+  }
+  return payload.is_complex ? formatComplexProjectionLabel(base, payload.complex_mode) : base;
 }
 
 export interface DatasetBrowserPaneProps {
   studyDetail: StudyDetail;
   transport: WorkbenchTransport;
   initialFilePath?: string | null;
+  modeFilter?: DatasetModeFilter;
+  onRefreshStudy?: () => Promise<void>;
 }
 
 export function DatasetBrowserPane({
   studyDetail,
   transport,
   initialFilePath,
+  modeFilter = 'all',
+  onRefreshStudy,
 }: DatasetBrowserPaneProps) {
   const dataFiles = useMemo<DataFileRef[]>(() => {
-    if (Array.isArray(studyDetail.data_files) && studyDetail.data_files.length > 0) {
-      return studyDetail.data_files;
-    }
-    return dedupeH5Files(studyDetail).map((h5) => ({
-      path: h5.path,
-      name: h5.name || basenameOf(h5.path),
-      format: 'hdf5',
-      datasets: h5.datasets,
-      vscode_uri: h5.vscode_uri,
-    }));
-  }, [studyDetail]);
+    const base =
+      Array.isArray(studyDetail.data_files) && studyDetail.data_files.length > 0
+        ? studyDetail.data_files
+        : dedupeH5Files(studyDetail).map((h5) => ({
+            path: h5.path,
+            name: h5.name || basenameOf(h5.path),
+            format: 'hdf5' as const,
+            datasets: h5.datasets,
+            vscode_uri: h5.vscode_uri,
+          }));
+    if (modeFilter === 'all') return base;
+    const h5First = base.filter((f) => f.format === 'hdf5' || f.format === 'npz');
+    return h5First.length > 0 ? h5First : base;
+  }, [studyDetail, modeFilter]);
 
   const [selectedFilePath, setSelectedFilePath] = useState<string>(
     () => initialFilePath || dataFiles[0]?.path || '',
@@ -68,16 +127,29 @@ export function DatasetBrowserPane({
   const [inspection, setInspection] = useState<DataFileInspection | null>(null);
   const [inspectLoading, setInspectLoading] = useState(false);
   const [inspectError, setInspectError] = useState<string | null>(null);
+  const [showAllEntries, setShowAllEntries] = useState(false);
 
   const [selectedEntryPath, setSelectedEntryPath] = useState<string>('');
   const [selectionExpr, setSelectionExpr] = useState<string>(':');
   const [axisIndices, setAxisIndices] = useState<number[]>([]);
   const [complexMode, setComplexMode] = useState<ComplexMode>('magnitude');
   const [lineYScale, setLineYScale] = useState<AxisScale>('linear');
+  const [heatmapZScale, setHeatmapZScale] = useState<AxisScale>('linear');
 
   const [slicePayload, setSlicePayload] = useState<DatasetSlicePayload | null>(null);
   const [sliceLoading, setSliceLoading] = useState(false);
   const [sliceError, setSliceError] = useState<string | null>(null);
+
+  const [overlays, setOverlays] = useState<OverlayEntry[]>([]);
+  const [overlayBusy, setOverlayBusy] = useState(false);
+  const [pinNotice, setPinNotice] = useState<string | null>(null);
+  const [pinning, setPinning] = useState(false);
+
+  useEffect(() => {
+    setShowAllEntries(false);
+    setOverlays([]);
+    setPinNotice(null);
+  }, [studyDetail.study_id, modeFilter]);
 
   useEffect(() => {
     if (initialFilePath && dataFiles.some((f) => f.path === initialFilePath)) {
@@ -89,11 +161,32 @@ export function DatasetBrowserPane({
 
   const activeFile = dataFiles.find((f) => f.path === selectedFilePath) ?? dataFiles[0] ?? null;
 
+  const pickDefaultEntry = useCallback(
+    (entries: DataEntryInfo[]): DataEntryInfo | null => {
+      if (entries.length === 0) return null;
+      const modeMatches = entries.filter((e) => entryMatchesMode(e, modeFilter));
+      if (modeFilter === '2d') {
+        const dense2d = modeMatches.find(
+          (e) => e.ndim >= 3 || (e.ndim === 2 && (e.shape[0] ?? 0) > 4),
+        );
+        if (dense2d) return dense2d;
+      }
+      if (modeFilter === 'nd') {
+        const trueNd = modeMatches.find((e) => e.ndim >= 3);
+        if (trueNd) return trueNd;
+      }
+      if (modeMatches.length > 0) return modeMatches[0];
+      return entries.find((e) => !e.is_coordinate) ?? entries[0];
+    },
+    [modeFilter],
+  );
+
   useEffect(() => {
     if (!activeFile) {
       setInspection(null);
       setSelectedEntryPath('');
       setSlicePayload(null);
+      setOverlays([]);
       return;
     }
     let cancelled = false;
@@ -101,6 +194,7 @@ export function DatasetBrowserPane({
     setInspectError(null);
     setInspection(null);
     setSlicePayload(null);
+    setOverlays([]);
 
     transport
       .call<DataFileInspection>('data.inspect_file', { path: activeFile.path })
@@ -110,14 +204,12 @@ export function DatasetBrowserPane({
         if (res.error) {
           setInspectError(sanitizeDisplayText(res.error));
         }
-        const firstEntry = res.entries?.[0] ?? null;
+        const firstEntry = pickDefaultEntry(res.entries ?? []);
         if (firstEntry) {
           setSelectedEntryPath(firstEntry.path);
-          const defSel = defaultSelectionForEntry(firstEntry);
+          const defSel = defaultSelectionForEntry(firstEntry, modeFilter);
           setSelectionExpr(defSel);
-          setAxisIndices(
-            firstEntry.ndim > 2 ? firstEntry.shape.slice(0, -2).map(() => 0) : [],
-          );
+          setAxisIndices(defaultLeadingIndices(firstEntry, modeFilter));
         } else {
           setSelectedEntryPath('');
         }
@@ -135,7 +227,14 @@ export function DatasetBrowserPane({
     return () => {
       cancelled = true;
     };
-  }, [activeFile?.path, transport]);
+  }, [activeFile?.path, transport, modeFilter, pickDefaultEntry]);
+
+  const displayedEntries = useMemo(() => {
+    if (!inspection) return [];
+    if (modeFilter === 'all' || showAllEntries) return inspection.entries;
+    const filtered = inspection.entries.filter((e) => entryMatchesMode(e, modeFilter));
+    return filtered.length > 0 ? filtered : inspection.entries;
+  }, [inspection, modeFilter, showAllEntries]);
 
   const activeEntry = useMemo(
     () =>
@@ -159,7 +258,7 @@ export function DatasetBrowserPane({
           selection: sel,
           complex_mode: cMode,
           max_points_1d: 1024,
-          max_grid_2d: 64,
+          max_grid_2d: 256,
         });
         if (seq !== sliceSeqRef.current) return;
         setSlicePayload(res);
@@ -180,6 +279,154 @@ export function DatasetBrowserPane({
     if (!activeFile || !activeEntry) return;
     void loadSlice(activeFile.path, activeEntry.path, selectionExpr, complexMode);
   }, [activeFile?.path, activeEntry?.path, complexMode, loadSlice]);
+
+  const overlayCandidates = useMemo(() => {
+    if (!inspection || !activeEntry || slicePayload?.view_kind !== '1d') return [];
+    const activeOverlayPaths = new Set(overlays.map((o) => o.datasetPath));
+    return inspection.entries.filter((e) => {
+      if (e.kind !== 'array' || e.is_coordinate) return false;
+      if (e.path === activeEntry.path || activeOverlayPaths.has(e.path)) return false;
+      return e.ndim === 1 || (e.ndim === 2 && (e.shape[0] ?? 0) <= 8);
+    });
+  }, [inspection, activeEntry, slicePayload?.view_kind, overlays]);
+
+  const handleAddOverlay = async (datasetPath: string) => {
+    if (!activeFile || !datasetPath || !inspection) return;
+    const entry = inspection.entries.find((e) => e.path === datasetPath);
+    if (!entry) return;
+    const sel = entry.ndim === 2 ? '0, :' : ':';
+    setOverlayBusy(true);
+    try {
+      const payload = await transport.call<DatasetSlicePayload>('data.slice', {
+        path: activeFile.path,
+        dataset: datasetPath,
+        selection: sel,
+        complex_mode: complexMode,
+        max_points_1d: 1024,
+        max_grid_2d: 256,
+      });
+      if (payload.view_kind === '1d') {
+        setOverlays((prev) => [
+          ...prev,
+          {
+            datasetPath,
+            selection: payload.selection,
+            label: formatDatasetValueLabel(payload, studyDetail.observable_labels),
+            payload,
+          },
+        ]);
+      }
+    } catch {
+      // Ignore incompatible overlay error silently.
+    } finally {
+      setOverlayBusy(false);
+    }
+  };
+
+  const handlePinAsView = async () => {
+    if (!activeFile || !activeEntry || !slicePayload) return;
+    if (slicePayload.view_kind !== '1d' && slicePayload.view_kind !== '2d') return;
+    setPinning(true);
+    setPinNotice(null);
+
+    const varLabel = formatDatasetValueLabel(slicePayload, studyDetail.observable_labels);
+    const slugBase = basenameOf(slicePayload.dataset_path)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 32);
+
+    let view: StudyViewSpec;
+    if (slicePayload.view_kind === '1d') {
+      const xRaw = slicePayload.axis_labels?.[0] ?? '';
+      const xFmt = formatHdf5AxisLabel(xRaw, studyDetail.parameter_labels) || 'Index';
+      const primarySrc: Hdf5SeriesSource = {
+        path: activeFile.path,
+        dataset: slicePayload.dataset_path,
+        x_dataset: slicePayload.axis_names?.[0]?.startsWith('/') ? slicePayload.axis_names[0] : null,
+        selection: slicePayload.selection,
+        label: varLabel,
+        complex_mode: slicePayload.complex_mode,
+        mode: slicePayload.values_1d.length > 64 ? 'line' : 'both',
+      };
+      if (overlays.length > 0) {
+        const allSources: Hdf5SeriesSource[] = [
+          primarySrc,
+          ...overlays.map((ov) => ({
+            path: activeFile.path,
+            dataset: ov.datasetPath,
+            x_dataset: ov.payload.axis_names?.[0]?.startsWith('/')
+              ? ov.payload.axis_names[0]
+              : null,
+            selection: ov.selection,
+            label: ov.label,
+            complex_mode: ov.payload.complex_mode,
+            mode: (ov.payload.values_1d.length > 64 ? 'line' : 'both') as 'line' | 'both',
+          })),
+        ];
+        view = {
+          id: `h5-${slugBase || 'curve'}-${Date.now().toString(36).slice(-4)}`,
+          title: `${stripLatexToAccessibleText(varLabel)} (+${overlays.length} overlay${overlays.length === 1 ? '' : 's'})`,
+          kind: 'curve',
+          study_match: studyDetail.study_id,
+          series_sources: allSources,
+          x_label: xFmt,
+          y_label: varLabel,
+          y_scale: lineYScale,
+        };
+      } else {
+        view = {
+          id: `h5-${slugBase || 'curve'}-${Date.now().toString(36).slice(-4)}`,
+          title: `${stripLatexToAccessibleText(varLabel)} vs ${stripLatexToAccessibleText(xFmt)}`,
+          kind: 'curve',
+          study_match: studyDetail.study_id,
+          data_source: primarySrc,
+          x_label: xFmt,
+          y_label: varLabel,
+          y_scale: lineYScale,
+        };
+      }
+    } else {
+      const yRaw = slicePayload.axis_labels?.[0] ?? '';
+      const xRaw = slicePayload.axis_labels?.[1] ?? '';
+      const yFmt = formatHdf5AxisLabel(yRaw, studyDetail.parameter_labels) || 'Row';
+      const xFmt = formatHdf5AxisLabel(xRaw, studyDetail.parameter_labels) || 'Column';
+      const sliceAxes =
+        activeEntry.ndim > 2 ? activeEntry.shape.slice(0, -2).map((_, idx) => idx) : [];
+      view = {
+        id: `h5-${slugBase || 'map'}-${Date.now().toString(36).slice(-4)}`,
+        title: `${stripLatexToAccessibleText(varLabel)} (${stripLatexToAccessibleText(yFmt)} × ${stripLatexToAccessibleText(xFmt)})`,
+        kind: 'heatmap',
+        study_match: studyDetail.study_id,
+        data_source: {
+          path: activeFile.path,
+          dataset: slicePayload.dataset_path,
+          y_dataset: slicePayload.axis_names?.[0]?.startsWith('/') ? slicePayload.axis_names[0] : null,
+          x_dataset: slicePayload.axis_names?.[1]?.startsWith('/') ? slicePayload.axis_names[1] : null,
+          selection: slicePayload.selection,
+          slice_axes: sliceAxes,
+          label: varLabel,
+          complex_mode: slicePayload.complex_mode,
+        },
+        x_label: xFmt,
+        y_label: yFmt,
+        z_label: varLabel,
+        z_scale: heatmapZScale,
+      };
+    }
+
+    try {
+      await transport.call('studies.save_view', { view });
+      setPinNotice('Pinned to Overview & Custom Views');
+      await onRefreshStudy?.();
+      window.setTimeout(() => setPinNotice(null), 2600);
+    } catch {
+      setPinNotice('Unable to pin view');
+      window.setTimeout(() => setPinNotice(null), 2600);
+    } finally {
+      setPinning(false);
+    }
+  };
 
   if (dataFiles.length === 0) {
     return (
@@ -234,19 +481,39 @@ export function DatasetBrowserPane({
       <div className="wb-data-layout">
         <aside className="wb-data-tree" aria-label="Dataset entries">
           <div className="wb-data-tree-head">
-            <span>Datasets</span>
-            {inspection && (
-              <span className="wb-muted wb-num">{formatBytes(inspection.size_bytes)}</span>
-            )}
+            <span>
+              {modeFilter === '1d'
+                ? '1D Curves'
+                : modeFilter === '2d'
+                  ? '2D Heatmaps'
+                  : modeFilter === 'nd'
+                    ? 'N-D Slices'
+                    : 'Datasets'}
+            </span>
+            <div className="wb-data-tree-head-right">
+              {modeFilter !== 'all' && inspection && inspection.entries.length > displayedEntries.length && (
+                <button
+                  type="button"
+                  className="wb-link-btn"
+                  onClick={() => setShowAllEntries((v) => !v)}
+                >
+                  {showAllEntries ? 'Filtered' : `All (${inspection.entries.length})`}
+                </button>
+              )}
+              {inspection && (
+                <span className="wb-muted wb-num">{formatBytes(inspection.size_bytes)}</span>
+              )}
+            </div>
           </div>
           {inspectLoading ? (
             <div className="wb-data-tree-empty wb-muted">Inspecting file…</div>
-          ) : !inspection || inspection.entries.length === 0 ? (
+          ) : !inspection || displayedEntries.length === 0 ? (
             <div className="wb-data-tree-empty wb-muted">No inspectable entries found.</div>
           ) : (
             <div className="wb-data-entry-list">
-              {inspection.entries.map((entry) => {
+              {displayedEntries.map((entry) => {
                 const isSelected = entry.path === selectedEntryPath;
+                const resolvedAxes = (entry.axis_labels ?? []).filter(Boolean);
                 return (
                   <button
                     key={entry.path}
@@ -255,11 +522,10 @@ export function DatasetBrowserPane({
                     aria-pressed={isSelected}
                     onClick={() => {
                       setSelectedEntryPath(entry.path);
-                      const defSel = defaultSelectionForEntry(entry);
+                      setOverlays([]);
+                      const defSel = defaultSelectionForEntry(entry, modeFilter);
                       setSelectionExpr(defSel);
-                      setAxisIndices(
-                        entry.ndim > 2 ? entry.shape.slice(0, -2).map(() => 0) : [],
-                      );
+                      setAxisIndices(defaultLeadingIndices(entry, modeFilter));
                       if (activeFile) {
                         void loadSlice(activeFile.path, entry.path, defSel, complexMode);
                       }
@@ -268,6 +534,7 @@ export function DatasetBrowserPane({
                     <div className="wb-data-entry-top">
                       <span className="wb-data-entry-path wb-truncate">{entry.path}</span>
                       {entry.is_complex && <span className="wb-badge-complex">complex</span>}
+                      {entry.is_coordinate && <span className="wb-meta-tag">axis</span>}
                     </div>
                     <div className="wb-data-entry-meta wb-num">
                       <span>
@@ -276,6 +543,11 @@ export function DatasetBrowserPane({
                       <span className="wb-muted">{entry.dtype}</span>
                       <span className="wb-muted">{formatBytes(entry.nbytes)}</span>
                     </div>
+                    {resolvedAxes.length > 0 && (
+                      <div className="wb-data-entry-axes wb-muted wb-truncate">
+                        {resolvedAxes.join(' × ')}
+                      </div>
+                    )}
                     {entry.columns.length > 0 && (
                       <div className="wb-data-entry-cols wb-muted">
                         {entry.columns.length}{' '}
@@ -350,14 +622,59 @@ export function DatasetBrowserPane({
                 )}
               </div>
 
-              {activeEntry.ndim > 2 && axisIndices.length > 0 && (
+              {axisIndices.length > 0 && (
                 <div className="wb-data-nd-sliders">
                   {axisIndices.map((val, axIdx) => {
                     const dimLen = Math.max(1, activeEntry.shape[axIdx] ?? 1);
+                    const rawAxLabel =
+                      activeEntry.axis_labels?.[axIdx] ||
+                      slicePayload?.full_axis_labels?.[axIdx] ||
+                      '';
+                    const axTitle =
+                      formatHdf5AxisLabel(rawAxLabel, studyDetail.parameter_labels) ||
+                      (dimLen <= 4 && axIdx === 0 ? 'Branch' : `Axis ${axIdx}`);
+                    const trailingCount = activeEntry.ndim - axisIndices.length;
+                    const trailingTokens = Array.from({ length: Math.max(1, trailingCount) }, () => ':');
+
+                    const applyLeading = (nextVal: number) => {
+                      const nextIndices = axisIndices.map((old, i) =>
+                        i === axIdx ? nextVal : old,
+                      );
+                      setAxisIndices(nextIndices);
+                      const expr = [...nextIndices.map(String), ...trailingTokens].join(', ');
+                      setSelectionExpr(expr);
+                      if (activeFile) {
+                        void loadSlice(activeFile.path, activeEntry.path, expr, complexMode);
+                      }
+                    };
+
+                    if (dimLen <= 6) {
+                      return (
+                        <div key={axIdx} className="wb-hdf5-slice-group">
+                          <span className="wb-nd-pins-label">
+                            <MathText text={axTitle} inlineOnly />
+                          </span>
+                          <div className="wb-chip-row" role="group" aria-label={`Leading axis ${axIdx}`}>
+                            {Array.from({ length: dimLen }, (_, idx) => (
+                              <button
+                                key={idx}
+                                type="button"
+                                className={`wb-pill wb-pill-brand ${val === idx ? 'is-active' : ''}`}
+                                aria-pressed={val === idx}
+                                onClick={() => applyLeading(idx)}
+                              >
+                                {idx}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    }
+
                     return (
                       <label key={axIdx} className="wb-data-nd-slider">
                         <span className="wb-num">
-                          Axis {axIdx}: <strong>{val}</strong> / {dimLen - 1}
+                          <MathText text={axTitle} inlineOnly />: <strong>{val}</strong> / {dimLen - 1}
                         </span>
                         <input
                           type="range"
@@ -367,18 +684,7 @@ export function DatasetBrowserPane({
                           max={Math.max(0, dimLen - 1)}
                           step={1}
                           value={val}
-                          onChange={(e) => {
-                            const nextVal = Number(e.target.value);
-                            const nextIndices = axisIndices.map((old, i) =>
-                              i === axIdx ? nextVal : old,
-                            );
-                            setAxisIndices(nextIndices);
-                            const expr = [...nextIndices.map(String), ':', ':'].join(', ');
-                            setSelectionExpr(expr);
-                            if (activeFile) {
-                              void loadSlice(activeFile.path, activeEntry.path, expr, complexMode);
-                            }
-                          }}
+                          onChange={(e) => applyLeading(Number(e.target.value))}
                         />
                       </label>
                     );
@@ -420,6 +726,14 @@ export function DatasetBrowserPane({
                         Mean: {formatNumber(slicePayload.mean_value)}
                       </span>
                     )}
+                    {slicePayload.coords_inferred && (
+                      <span
+                        className="wb-meta-tag"
+                        title="Physical axis coordinates inferred from unique-length HDF5 grid dataset"
+                      >
+                        Inferred physical axis
+                      </span>
+                    )}
                     {slicePayload.has_nan && (
                       <span className="wb-status-pill wb-health-fail">Contains NaN</span>
                     )}
@@ -432,20 +746,105 @@ export function DatasetBrowserPane({
                     {slicePayload.truncated && (
                       <span className="wb-status-pill wb-health-unverified">Bounded slice</span>
                     )}
+
+                    {(slicePayload.view_kind === '1d' || slicePayload.view_kind === '2d') && (
+                      <div className="wb-data-pin-bar">
+                        {pinNotice && (
+                          <span className="wb-refresh-done" role="status">
+                            {pinNotice}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          className="wb-btn wb-btn-subtle wb-btn-sm"
+                          disabled={pinning}
+                          onClick={() => void handlePinAsView()}
+                        >
+                          {pinning ? 'Pinning…' : 'Pin as Study View'}
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   {slicePayload.view_kind === '1d' && (() => {
-                    const baseLabel = humanizePhysicsKey(
-                      basenameOf(slicePayload.dataset_path),
+                    const seriesLabel = formatDatasetValueLabel(
+                      slicePayload,
                       studyDetail.observable_labels,
                     );
-                    const seriesLabel = slicePayload.is_complex
-                      ? formatComplexProjectionLabel(baseLabel, slicePayload.complex_mode)
-                      : baseLabel;
+                    const xRawLabel = slicePayload.axis_labels?.[0] ?? '';
+                    const xAxisLabel =
+                      formatHdf5AxisLabel(xRawLabel, studyDetail.parameter_labels) || 'Index';
+
+                    const chartSeries: ChartSeries[] = [
+                      {
+                        label: seriesLabel,
+                        x:
+                          slicePayload.coords_1d.length === slicePayload.values_1d.length
+                            ? slicePayload.coords_1d
+                            : slicePayload.values_1d.map((_, i) => i),
+                        y: slicePayload.values_1d,
+                        mode: slicePayload.values_1d.length > 64 ? 'line' : 'both',
+                      },
+                      ...overlays.map((ov) => ({
+                        label: ov.label,
+                        x:
+                          ov.payload.coords_1d.length === ov.payload.values_1d.length
+                            ? ov.payload.coords_1d
+                            : ov.payload.values_1d.map((_, i) => i),
+                        y: ov.payload.values_1d,
+                        mode: (ov.payload.values_1d.length > 64 ? 'line' : 'both') as
+                          | 'line'
+                          | 'both',
+                      })),
+                    ];
+
                     return (
                       <div className="wb-data-viz-card">
                         <div className="wb-pane-toolbar">
-                          <span className="wb-muted">1D Array Slice</span>
+                          <div className="wb-data-overlay-bar">
+                            {overlayCandidates.length > 0 && (
+                              <label className="wb-inline-select">
+                                <span className="wb-inline-select-lbl">+ Overlay</span>
+                                <select
+                                  className="wb-select wb-select-sm"
+                                  aria-label="Overlay dataset"
+                                  disabled={overlayBusy}
+                                  value=""
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    if (val) void handleAddOverlay(val);
+                                  }}
+                                >
+                                  <option value="">Add 1D dataset…</option>
+                                  {overlayCandidates.map((cand) => (
+                                    <option key={cand.path} value={cand.path}>
+                                      {cand.path} ({cand.shape.join('×')})
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            )}
+                            {overlays.length > 0 && (
+                              <div className="wb-data-overlay-chips">
+                                {overlays.map((ov) => (
+                                  <button
+                                    key={ov.datasetPath}
+                                    type="button"
+                                    className="wb-pill is-active"
+                                    title={`Remove overlay ${ov.datasetPath}`}
+                                    onClick={() =>
+                                      setOverlays((prev) =>
+                                        prev.filter((item) => item.datasetPath !== ov.datasetPath),
+                                      )
+                                    }
+                                  >
+                                    <span>{basenameOf(ov.datasetPath)}</span>
+                                    <span aria-hidden="true">×</span>
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
                           <div className="wb-chip-row" role="group" aria-label="Y axis scale">
                             <button
                               type="button"
@@ -466,19 +865,9 @@ export function DatasetBrowserPane({
                           </div>
                         </div>
                         <InteractiveChart
-                          series={[
-                            {
-                              label: seriesLabel,
-                              x:
-                                slicePayload.coords_1d.length === slicePayload.values_1d.length
-                                  ? slicePayload.coords_1d
-                                  : slicePayload.values_1d.map((_, i) => i),
-                              y: slicePayload.values_1d,
-                              mode: slicePayload.values_1d.length > 64 ? 'line' : 'both',
-                            },
-                          ]}
-                          xLabel="Index"
-                          yLabel={seriesLabel}
+                          series={chartSeries}
+                          xLabel={xAxisLabel}
+                          yLabel={overlays.length > 0 ? 'Value' : seriesLabel}
                           yScale={lineYScale}
                           height={285}
                         />
@@ -486,38 +875,39 @@ export function DatasetBrowserPane({
                     );
                   })()}
 
-                  {slicePayload.view_kind === '2d' && (
-                    <StaticHeatmapGrid
-                      grid={slicePayload.grid_2d}
-                      xValues={
-                        slicePayload.x_coords_2d.length === (slicePayload.grid_2d[0]?.length ?? 0)
-                          ? slicePayload.x_coords_2d
-                          : (slicePayload.grid_2d[0] ?? []).map((_, i) => i)
-                      }
-                      yValues={
-                        slicePayload.y_coords_2d.length === slicePayload.grid_2d.length
-                          ? slicePayload.y_coords_2d
-                          : slicePayload.grid_2d.map((_, i) => i)
-                      }
-                      xLabel="Column"
-                      yLabel="Row"
-                      zLabel={
-                        slicePayload.is_complex
-                          ? formatComplexProjectionLabel(
-                              humanizePhysicsKey(
-                                basenameOf(slicePayload.dataset_path),
-                                studyDetail.observable_labels,
-                              ),
-                              slicePayload.complex_mode,
-                            )
-                          : humanizePhysicsKey(
-                              basenameOf(slicePayload.dataset_path),
-                              studyDetail.observable_labels,
-                            )
-                      }
-                      ariaLabel="2D dataset slice heatmap"
-                    />
-                  )}
+                  {slicePayload.view_kind === '2d' && (() => {
+                    const yRawLabel = slicePayload.axis_labels?.[0] ?? '';
+                    const xRawLabel = slicePayload.axis_labels?.[1] ?? '';
+                    const yAxisLabel =
+                      formatHdf5AxisLabel(yRawLabel, studyDetail.parameter_labels) || 'Row';
+                    const xAxisLabel =
+                      formatHdf5AxisLabel(xRawLabel, studyDetail.parameter_labels) || 'Column';
+                    const zAxisLabel = formatDatasetValueLabel(
+                      slicePayload,
+                      studyDetail.observable_labels,
+                    );
+                    return (
+                      <StaticHeatmapGrid
+                        grid={slicePayload.grid_2d}
+                        xValues={
+                          slicePayload.x_coords_2d.length === (slicePayload.grid_2d[0]?.length ?? 0)
+                            ? slicePayload.x_coords_2d
+                            : (slicePayload.grid_2d[0] ?? []).map((_, i) => i)
+                        }
+                        yValues={
+                          slicePayload.y_coords_2d.length === slicePayload.grid_2d.length
+                            ? slicePayload.y_coords_2d
+                            : slicePayload.grid_2d.map((_, i) => i)
+                        }
+                        xLabel={xAxisLabel}
+                        yLabel={yAxisLabel}
+                        zLabel={zAxisLabel}
+                        zScale={heatmapZScale}
+                        onChangeZScale={setHeatmapZScale}
+                        ariaLabel="2D dataset slice heatmap"
+                      />
+                    );
+                  })()}
 
                   {slicePayload.view_kind === 'table' && (
                     <div className="wb-diff-scroll" tabIndex={0} role="region" aria-label="Dataset table preview">
@@ -563,7 +953,7 @@ export function DatasetBrowserPane({
                   {Object.keys(slicePayload.attrs ?? {}).length > 0 && (
                     <details className="wb-data-attrs">
                       <summary className="wb-data-attrs-summary">
-                        Attributes ({Object.keys(slicePayload.attrs).length})
+                        Dataset Attributes ({Object.keys(slicePayload.attrs).length})
                       </summary>
                       <dl className="wb-kv-grid wb-data-attrs-grid">
                         {Object.entries(slicePayload.attrs).map(([ak, av]) => (
@@ -574,6 +964,26 @@ export function DatasetBrowserPane({
                             <dd className="wb-kv-val wb-num">{humanizeRegimeValue(av)}</dd>
                           </div>
                         ))}
+                      </dl>
+                    </details>
+                  )}
+
+                  {Object.keys(inspection?.root_attrs ?? slicePayload.root_attrs ?? {}).length > 0 && (
+                    <details className="wb-data-attrs">
+                      <summary className="wb-data-attrs-summary">
+                        File Metadata ({Object.keys(inspection?.root_attrs ?? slicePayload.root_attrs ?? {}).length})
+                      </summary>
+                      <dl className="wb-kv-grid wb-data-attrs-grid">
+                        {Object.entries(inspection?.root_attrs ?? slicePayload.root_attrs ?? {}).map(
+                          ([ak, av]) => (
+                            <div key={ak} className="wb-kv-item">
+                              <dt className="wb-kv-key">
+                                <MathText text={humanizePhysicsKey(ak)} inlineOnly />
+                              </dt>
+                              <dd className="wb-kv-val wb-num">{humanizeRegimeValue(av)}</dd>
+                            </div>
+                          ),
+                        )}
                       </dl>
                     </details>
                   )}

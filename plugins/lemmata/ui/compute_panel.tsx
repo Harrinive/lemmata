@@ -592,7 +592,16 @@ export default function ComputePanel() {
                     ? 'var(--ok)'
                     : 'var(--fg-3, var(--fg-2))';
             const pct = Math.min(100, Math.max(0, Math.round(st.coverage_pct)));
-            const constantEntries = Object.entries(st.constant_params ?? {}).slice(0, 4);
+            const constantEntries = Object.entries(st.constant_params ?? {})
+              .filter(
+                ([, v]) =>
+                  v !== null &&
+                  v !== undefined &&
+                  !Array.isArray(v) &&
+                  typeof v !== 'object' &&
+                  String(v).length <= 28,
+              )
+              .slice(0, 4);
             const showExtraIntent =
               Boolean(st.scientific_intent) &&
               st.scientific_intent.trim() !== st.title.trim();
@@ -674,7 +683,7 @@ export default function ComputePanel() {
                           width: 'auto',
                           maxWidth: '100%',
                           height: 'auto',
-                          maxHeight: 140,
+                          maxHeight: 170,
                           objectFit: 'contain',
                           borderRadius: 3,
                         }}

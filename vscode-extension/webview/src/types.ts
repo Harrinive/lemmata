@@ -399,6 +399,8 @@ export interface DataFileRef {
   format: DataFileFormat;
   datasets: string[];
   vscode_uri?: string | null;
+  entries?: DataEntryInfo[];
+  root_attrs?: Record<string, unknown>;
 }
 
 export interface DataEntryInfo {
@@ -411,6 +413,10 @@ export interface DataEntryInfo {
   kind: 'array' | 'table' | 'scalar' | 'json';
   columns: string[];
   attrs: Record<string, unknown>;
+  axis_labels?: string[];
+  axis_names?: string[];
+  coords_inferred?: boolean;
+  is_coordinate?: boolean;
 }
 
 export interface DataFileInspection {
@@ -419,6 +425,7 @@ export interface DataFileInspection {
   format: DataFileFormat;
   size_bytes: number;
   entries: DataEntryInfo[];
+  root_attrs?: Record<string, unknown>;
   error?: string | null;
 }
 
@@ -445,10 +452,16 @@ export interface DatasetSlicePayload {
   grid_2d: Array<Array<number | null>>;
   x_coords_2d: number[];
   y_coords_2d: number[];
+  axis_labels?: string[];
+  axis_names?: string[];
+  full_axis_labels?: string[];
+  full_axis_names?: string[];
+  coords_inferred?: boolean;
   table_columns: string[];
   table_rows: Array<Record<string, unknown>>;
   scalar_value?: unknown;
   attrs: Record<string, unknown>;
+  root_attrs?: Record<string, unknown>;
 }
 
 export interface ReferenceLineSpec {
@@ -456,6 +469,20 @@ export interface ReferenceLineSpec {
   value: number;
   label?: string;
   style?: 'dashed' | 'solid';
+}
+
+export interface Hdf5SeriesSource {
+  path: string;
+  dataset: string;
+  x_dataset?: string | null;
+  y_dataset?: string | null;
+  selection?: string;
+  slice_axes?: number[];
+  slice_axis_labels?: Record<string, string[]>;
+  label?: string | null;
+  complex_mode?: ComplexMode;
+  mode?: 'line' | 'scatter' | 'both';
+  reference_lines?: ReferenceLineSpec[];
 }
 
 export interface InlineSeriesSpec {
@@ -472,6 +499,8 @@ export interface StudyViewSpec {
   description?: string;
   study_match?: string | null;
   kind: 'curve' | 'scatter' | 'heatmap' | 'table' | 'comparison' | 'series_data';
+  data_source?: Hdf5SeriesSource | null;
+  series_sources?: Hdf5SeriesSource[];
   x?: string | null;
   y?: string[];
   z?: string | null;

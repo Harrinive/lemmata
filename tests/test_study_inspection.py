@@ -688,3 +688,256 @@ def test_mcp_compute_log_study_run_and_inspect_studies_extensions(tmp_path: Path
     detail = _call_tool("inspect_studies", {"workspace": str(tmp_path), "study_id": sid})
     assert {"mcp-dispersion", "run-linked-view"} <= {v["id"] for v in detail["custom_views"]}
     assert "check_spec" in {i["id"] for i in detail["inspectors"]}
+
+
+@pytest.mark.unit
+def test_hdf5_backed_declarative_views_resolution_and_confinement(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    h5_path = ws / "runs" / "sweep.h5"
+    h5_path.parent.mkdir(parents=True, exist_ok=True)
+    ng = np.linspace(0.0, 0.5, 11, dtype=np.float64)
+    n_phot = np.linspace(0.0, 50.0, 51, dtype=np.float64)
+    nt_map = np.zeros((2, 11, 51), dtype=np.float64)
+    nt_map[0] = np.outer(ng, n_phot) * 0.1
+    nt_map[1] = np.outer(ng, n_phot) * 0.2 + 5.0
+    curve_a = np.linspace(1.0, 4.0, 51, dtype=np.float64)
+    curve_b = np.linspace(1.5, 6.0, 51, dtype=np.float64)
+    with h5py.File(h5_path, "w") as fh:
+        fh.attrs["n_crit"] = 40.0
+        fh.create_dataset("ng_q_grid", data=ng)
+        fh.create_dataset("n_phot_grid", data=n_phot)
+        fh.create_dataset("nt_q_map", data=nt_map)
+        fh.create_dataset("cosine_nt", data=curve_a)
+        fh.create_dataset("duffing_nt", data=curve_b)
+
+    store = LemmataRunStore(ws)
+    store.log_run(
+        RunCard(
+            run_id="run-h5-1",
+            name="Single-run HDF5 sweep",
+            data_files=["runs/sweep.h5"],
+            tags=["study:HDF5 Sweep"],
+        )
+    )
+    svc = WorkbenchService(ws)
+    sid = svc.list_studies()["studies"][0]["study_id"]
+
+    # Auto-discovered HDF5 entries and datasets appear on get_study_detail even when hdf5_datasets=[].
+    detail = svc.get_study_detail(sid, include_thumbnails=False)
+    assert detail is not None
+    df = detail["data_files"][0]
+    assert df["path"] == "runs/sweep.h5"
+    assert "/nt_q_map" in df["datasets"]
+    entries_by_path = {e["path"]: e for e in df["entries"]}
+    assert entries_by_path["/nt_q_map"]["axis_labels"] == ["", "ng_q_grid", "n_phot_grid"]
+    assert df["root_attrs"]["n_crit"] == pytest.approx(40.0)
+
+    # Save 1D multi-dataset overlay view with reference line.
+    saved_overlay = svc.save_custom_view(
+        {
+            "id": "cosine-vs-duffing",
+            "title": "Cosine vs Duffing branch",
+            "kind": "curve",
+            "study_match": sid,
+            "series_sources": [
+                {"path": "runs/sweep.h5", "dataset": "/cosine_nt", "label": "Cosine"},
+                {"path": "runs/sweep.h5", "dataset": "/duffing_nt", "label": "Duffing"},
+            ],
+            "reference_lines": [{"axis": "x", "value": 40.0, "label": "n_crit"}],
+        }
+    )
+    assert saved_overlay["saved"] is True
+    resolved_1d = svc.resolve_study_view(saved_overlay["view"])
+    assert resolved_1d["view_kind"] == "1d"
+    assert [s["label"] for s in resolved_1d["series"]] == ["Cosine", "Duffing"]
+    assert resolved_1d["series"][0]["x"][-1] == pytest.approx(50.0)
+    assert resolved_1d["series"][1]["y"][-1] == pytest.approx(6.0)
+    assert resolved_1d["x_label"] == "n_phot_grid"
+    assert resolved_1d["reference_lines"][0]["value"] == pytest.approx(40.0)
+
+    # Save 3D HDF5 heatmap view with interactive slice_axes=[0] and verify slice_overrides.
+    saved_3d = svc.save_custom_view(
+        {
+            "id": "nt-map-3d",
+            "title": "Transmon population map",
+            "kind": "heatmap",
+            "study_match": sid,
+            "data_source": {
+                "path": "runs/sweep.h5",
+                "dataset": "/nt_q_map",
+                "selection": "0, :, :",
+                "slice_axes": [0],
+                "slice_axis_labels": {"0": ["|0> branch", "|1> branch"]},
+            },
+        }
+    )
+    res_b0 = svc.resolve_study_view(saved_3d["view"])
+    assert res_b0["view_kind"] == "2d"
+    assert res_b0["y_values"][-1] == pytest.approx(0.5)
+    assert res_b0["x_values"][-1] == pytest.approx(50.0)
+    assert res_b0["grid"][-1][-1] == pytest.approx(0.5 * 50.0 * 0.1)
+
+    res_b1 = svc.resolve_study_view(saved_3d["view"], slice_overrides={0: 1})
+    assert res_b1["selection"] == "1,:,:"
+    assert res_b1["grid"][-1][-1] == pytest.approx(0.5 * 50.0 * 0.2 + 5.0)
+
+    # Path traversal in HDF5 view source must be rejected.
+    with pytest.raises(ValueError, match="Forbidden"):
+        svc.save_custom_view(
+            {
+                "id": "escape-view",
+                "title": "Escape",
+                "kind": "curve",
+                "data_source": {"path": "../secret.h5", "dataset": "/x"},
+            }
+        )
+
+
+@pytest.mark.unit
+def test_mcp_typed_save_view_schema_and_fused_log_study_run_verify_views(tmp_path: Path) -> None:
+    h5_path = tmp_path / "runs" / "stage4.h5"
+    h5_path.parent.mkdir(parents=True, exist_ok=True)
+    wr = np.linspace(3.2, 8.4, 33, dtype=np.float64)
+    ng = np.linspace(0.0, 0.5, 9, dtype=np.float64)
+    with h5py.File(h5_path, "w") as fh:
+        fh.create_dataset("wr_all_GHz", data=wr)
+        fh.create_dataset("ng_sweep_grid", data=ng)
+        fh.create_dataset("gamma_opt_safe_MHz", data=np.linspace(38.0, 20.0, 33))
+        fh.create_dataset("n_safe_mat", data=np.full((33, 9), 30.0))
+
+    script = tmp_path / "scripts" / "stage4.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("# ASSERT_CONVENTION: units=GHz\nx = 1\n", encoding="utf-8")
+
+    mcp_srv = build_workbench_mcp_server(tmp_path)
+
+    # 1. Verify typed JSON Schema for inspect_studies.save_view and log_study_run.views/verify.
+    tools = {t.name: t for t in asyncio.run(mcp_srv.list_tools())}
+    inspect_schema = json.dumps(tools["inspect_studies"].input_schema)
+    assert "data_source" in inspect_schema
+    assert "series_sources" in inspect_schema
+    assert "slice_axes" in inspect_schema
+    assert "reference_lines" in inspect_schema
+
+    log_schema = json.dumps(tools["log_study_run"].input_schema)
+    assert "verify" in log_schema
+    assert "convergence_values" in log_schema
+    assert "views" in log_schema
+    assert "series_sources" in log_schema
+
+    def _call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        result = asyncio.run(mcp_srv.call_tool(name, arguments))
+        payload = getattr(result, "structured_content", None)
+        assert isinstance(payload, dict)
+        return payload
+
+    # 2. Invalid escaping view fails atomically BEFORE logging the run.
+    bad = _call(
+        "log_study_run",
+        {
+            "name": "atomic_fail_run",
+            "study": "Atomic Check",
+            "views": [
+                {
+                    "title": "Bad",
+                    "kind": "curve",
+                    "data_source": {"path": "../outside.h5", "dataset": "/x"},
+                }
+            ],
+            "workspace": str(tmp_path),
+        },
+    )
+    assert "error" in bad
+    assert LemmataRunStore(tmp_path).list_runs() == []
+
+    # 3. Fused atomic log_study_run: verify + auto-discover HDF5 + save interactive views in 1 call!
+    fused = _call(
+        "log_study_run",
+        {
+            "name": "stage4_operating_window",
+            "study": "Operating Window Map",
+            "scientific_intent": "Map safe photon number and readout rate vs resonator frequency",
+            "physical_params": {"E_J_GHz": 14.0, "E_C_GHz": 0.28},
+            "observables": {"gamma_opt_safe_MHz": 38.0},
+            "data_files": ["runs/stage4.h5"],
+            "source_files": ["scripts/stage4.py"],
+            "verify": {
+                "metrics": {"gamma_opt_safe_MHz": 38.0, "n_safe_worst": 30.0},
+                "convergence_values": [37.95, 37.999, 38.0],
+                "convergence_cutoffs": [16, 20, 24],
+                "convergence_tol": 1e-2,
+            },
+            "views": [
+                {
+                    "id": "stage4-safe-map",
+                    "title": "Safe Photon Number Map",
+                    "kind": "heatmap",
+                    "data_source": {
+                        "path": "runs/stage4.h5",
+                        "dataset": "/n_safe_mat",
+                    },
+                },
+                {
+                    "id": "stage4-gamma-curve",
+                    "title": "Optimal Readout Rate",
+                    "kind": "curve",
+                    "data_source": {
+                        "path": "runs/stage4.h5",
+                        "dataset": "/gamma_opt_safe_MHz",
+                    },
+                },
+            ],
+            "workspace": str(tmp_path),
+        },
+    )
+    assert "error" not in fused
+    assert fused["overall_health"] == "pass"
+    assert fused["verification"]["receipt"]["passed"] is True
+    assert fused["verification"]["receipt"]["run_id"] == fused["run_id"]
+    assert len(fused["health_checks"]) >= 2
+    assert any(hc["name"].startswith("convergence") for hc in fused["health_checks"])
+    assert "runs/stage4.h5#/n_safe_mat" in fused["hdf5_datasets"]
+    assert "runs/stage4.h5#/gamma_opt_safe_MHz" in fused["hdf5_datasets"]
+    assert len(fused["saved_views"]) == 2
+    assert fused["saved_views"][0]["view"]["study_match"] == fused["study_id"]
+
+    # Confirm get_study_detail shows converged=1, health_checks, and both saved views immediately.
+    detail = _call(
+        "inspect_studies",
+        {"workspace": str(tmp_path), "study_id": fused["study_id"]},
+    )
+    assert detail["converged_count"] == 1
+    assert {v["id"] for v in detail["custom_views"]} == {
+        "stage4-safe-map",
+        "stage4-gamma-curve",
+    }
+    assert len(detail["runs"][0]["health_checks"]) >= 2
+
+    # 4. Separate verify_physics followed by log_study_run auto-attaches receipt health_checks.
+    separate_id = "run-sep-verify"
+    v_res = _call(
+        "verify_physics",
+        {
+            "workspace": str(tmp_path),
+            "metrics": {"gap_GHz": 5.3},
+            "convergence_values": [5.3001, 5.30001],
+            "convergence_cutoffs": [20, 30],
+            "convergence_tol": 1e-3,
+            "run_id": separate_id,
+        },
+    )
+    assert v_res["receipt"]["passed"] is True
+
+    logged_sep = _call(
+        "log_study_run",
+        {
+            "run_id": separate_id,
+            "name": "separate_verify_run",
+            "study": "Separate Verify",
+            "observables": {"gap_GHz": 5.3},
+            "workspace": str(tmp_path),
+        },
+    )
+    assert len(logged_sep["health_checks"]) >= 2
+    assert any(hc["name"].startswith("convergence") for hc in logged_sep["health_checks"])

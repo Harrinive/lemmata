@@ -414,3 +414,140 @@ def test_phase1_pydantic_contracts_and_runcard_backward_compat() -> None:
     )
     assert insp.entries[0].path == "/a"
     assert slice_payload.complex_mode == "magnitude"
+
+
+@pytest.mark.unit
+def test_hdf5_dimension_scales_and_explicit_attrs_priority(tmp_path: Path) -> None:
+    h5_path = tmp_path / "scales_and_attrs.h5"
+    flux_vals = np.linspace(0.0, 0.5, 11, dtype=np.float64)
+    freq_vals = np.linspace(4.0, 8.0, 21, dtype=np.float64)
+    grid = np.outer(flux_vals, freq_vals)
+
+    with h5py.File(h5_path, "w") as fh:
+        fh.attrs["E_J_GHz"] = 14.0
+        fh.attrs["n_crit"] = 89.9
+
+        ds_flux = fh.create_dataset("flux_scale", data=flux_vals)
+        ds_flux.attrs["units"] = "Phi_0"
+        ds_flux.make_scale("flux_scale")
+
+        ds_freq = fh.create_dataset("freq_scale", data=freq_vals)
+        ds_freq.attrs["label"] = "Readout frequency"
+        ds_freq.attrs["units"] = "GHz"
+        ds_freq.make_scale("freq_scale")
+
+        ds_dim = fh.create_dataset("transmission", data=grid)
+        ds_dim.dims[0].label = "External flux"
+        ds_dim.dims[0].attach_scale(ds_flux)
+        ds_dim.dims[1].attach_scale(ds_freq)
+
+        ds_attr = fh.create_dataset("attr_map", data=grid)
+        ds_attr.attrs["axis_datasets"] = ["/flux_scale", "/freq_scale"]
+        ds_attr.attrs["axis_labels"] = ["Flux ($\\Phi_{\\text{ext}}$)", "Drive (GHz)"]
+        ds_attr.attrs["units"] = "MHz"
+        ds_attr.attrs["label"] = "Dispersive shift"
+
+    insp = inspect_data_file(h5_path)
+    assert insp.root_attrs["E_J_GHz"] == pytest.approx(14.0)
+    assert insp.root_attrs["n_crit"] == pytest.approx(89.9)
+    by_path = {e.path: e for e in insp.entries}
+
+    assert by_path["/flux_scale"].is_coordinate is True
+    assert by_path["/transmission"].coords_inferred is False
+    assert by_path["/transmission"].axis_names == ["/flux_scale", "/freq_scale"]
+    assert by_path["/transmission"].axis_labels == [
+        "External flux (Phi_0)",
+        "Readout frequency (GHz)",
+    ]
+
+    assert by_path["/attr_map"].coords_inferred is False
+    assert by_path["/attr_map"].axis_names == ["/flux_scale", "/freq_scale"]
+    assert by_path["/attr_map"].axis_labels == ["Flux ($\\Phi_{\\text{ext}}$)", "Drive (GHz)"]
+
+    sl_dim = slice_data_file(h5_path, "/transmission", selection="2:6, 5:10")
+    assert sl_dim.coords_inferred is False
+    assert sl_dim.axis_labels == ["External flux (Phi_0)", "Readout frequency (GHz)"]
+    assert sl_dim.y_coords_2d == pytest.approx(flux_vals[2:6].tolist())
+    assert sl_dim.x_coords_2d == pytest.approx(freq_vals[5:10].tolist())
+    assert sl_dim.root_attrs["E_J_GHz"] == pytest.approx(14.0)
+
+    sl_attr = slice_data_file(h5_path, "/attr_map")
+    assert sl_attr.coords_inferred is False
+    assert sl_attr.axis_labels == ["Flux ($\\Phi_{\\text{ext}}$)", "Drive (GHz)"]
+    assert sl_attr.y_coords_2d[0] == pytest.approx(0.0)
+    assert sl_attr.y_coords_2d[-1] == pytest.approx(0.5)
+    assert sl_attr.x_coords_2d[0] == pytest.approx(4.0)
+    assert sl_attr.x_coords_2d[-1] == pytest.approx(8.0)
+
+
+@pytest.mark.unit
+def test_hdf5_trial3_sibling_inference_conservatism_and_256_default(tmp_path: Path) -> None:
+    h5_path = tmp_path / "trial3_like.h5"
+    wr = np.linspace(3.2, 8.4, 33, dtype=np.float64)
+    ng_sweep = np.linspace(0.0, 0.5, 9, dtype=np.float64)
+    ng_dense = np.linspace(0.0, 0.5, 21, dtype=np.float64)
+    n_phot = np.linspace(0.0, 95.0, 96, dtype=np.float64)
+    n_bar = np.linspace(0.0, 95.0, 191, dtype=np.float64)
+    ng_fl = np.linspace(0.0, 0.5, 41, dtype=np.float64)
+
+    with h5py.File(h5_path, "w") as fh:
+        fh.attrs["omega_01_GHz"] = 5.304
+        fh.create_dataset("wr_all_GHz", data=wr)
+        fh.create_dataset("ng_sweep_grid", data=ng_sweep)
+        fh.create_dataset("n_phot_grid", data=n_phot)
+        fh.create_dataset("n_bar_grid", data=n_bar)
+        fh.create_dataset("ng_fl_grid", data=ng_fl)
+        fh.create_dataset("n_safe_mat", data=np.ones((33, 9), dtype=np.float64) * 30.0)
+        fh.create_dataset("gamma_opt_safe_MHz", data=np.linspace(38.0, 20.0, 33))
+        fh.create_dataset("n_track_cap", data=np.full((33,), 100, dtype=np.int64))
+        fh.create_dataset("nt_fl_map", data=np.zeros((2, 41, 191), dtype=np.float64))
+
+        grp = fh.create_group("opt_blue_dense")
+        grp.create_dataset("ng_grid", data=ng_dense)
+        grp.create_dataset("n_safe", data=np.full((21,), 35.0, dtype=np.float64))
+
+        sub = fh.create_group("quantized")
+        sub.create_dataset("nt_branch", data=np.zeros((4, 96), dtype=np.float64))
+
+        # Ambiguous duplicate-length coordinate pair must NOT be guessed.
+        amb = fh.create_group("ambiguous")
+        amb.create_dataset("x_grid", data=np.linspace(0.0, 1.0, 7))
+        amb.create_dataset("y_grid", data=np.linspace(10.0, 20.0, 7))
+        amb.create_dataset("obs", data=np.arange(7, dtype=np.float64))
+
+    insp = inspect_data_file(h5_path)
+    by_path = {e.path: e for e in insp.entries}
+
+    assert by_path["/wr_all_GHz"].is_coordinate is True
+    assert by_path["/n_track_cap"].is_coordinate is False
+    assert by_path["/n_safe_mat"].coords_inferred is True
+    assert by_path["/n_safe_mat"].axis_labels == ["wr_all_GHz", "ng_sweep_grid"]
+    assert by_path["/n_safe_mat"].axis_names == ["/wr_all_GHz", "/ng_sweep_grid"]
+    assert by_path["/gamma_opt_safe_MHz"].axis_labels == ["wr_all_GHz"]
+    assert by_path["/opt_blue_dense/n_safe"].axis_names == ["/opt_blue_dense/ng_grid"]
+    assert by_path["/quantized/nt_branch"].axis_names == ["", "/n_phot_grid"]
+    assert by_path["/ambiguous/obs"].axis_names == [""]
+    assert by_path["/ambiguous/obs"].coords_inferred is False
+
+    # Default max_grid_2d=256 renders 41 x 191 without downsampling and resolves both physical axes.
+    sl_fl = slice_data_file(h5_path, "/nt_fl_map", selection="1, :, :")
+    assert sl_fl.view_kind == "2d"
+    assert sl_fl.downsampled is False
+    assert sl_fl.sliced_shape == [41, 191]
+    assert sl_fl.coords_inferred is True
+    assert sl_fl.axis_labels == ["ng_fl_grid", "n_bar_grid"]
+    assert sl_fl.full_axis_labels == ["", "ng_fl_grid", "n_bar_grid"]
+    assert sl_fl.y_coords_2d[0] == pytest.approx(0.0)
+    assert sl_fl.y_coords_2d[-1] == pytest.approx(0.5)
+    assert sl_fl.x_coords_2d[0] == pytest.approx(0.0)
+    assert sl_fl.x_coords_2d[-1] == pytest.approx(95.0)
+
+    # Explicit x_dataset override clears coords_inferred and rejects mismatched lengths.
+    sl_ov = slice_data_file(h5_path, "/ambiguous/obs", x_dataset="/ambiguous/y_grid")
+    assert sl_ov.coords_inferred is False
+    assert sl_ov.axis_labels == ["y_grid"]
+    assert sl_ov.coords_1d[0] == pytest.approx(10.0)
+    assert sl_ov.coords_1d[-1] == pytest.approx(20.0)
+
+    with pytest.raises(ValueError, match="does not match"):
+        slice_data_file(h5_path, "/ambiguous/obs", x_dataset="/wr_all_GHz")

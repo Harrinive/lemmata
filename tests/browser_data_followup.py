@@ -83,7 +83,8 @@ with TemporaryDirectory(prefix="lemmata-followup-") as tmp:
                 if mode == "dense":
                     canvas = page.locator(".wb-heatmap-pane canvas")
                     box = canvas.bounding_box()
-                    canvas.hover(position={"x": box["width"] / 50, "y": box["height"] * 1.5 / 25})
+                    # Physics Y-up convention: gain=1 (yi=1 of 0..24) sits at visual row 23.
+                    canvas.hover(position={"x": box["width"] / 50, "y": box["height"] * 23.5 / 25})
                     text = page.locator(".wb-hm-canvas-readout").inner_text()
                     check(
                         "dense finite contributors",
@@ -92,7 +93,7 @@ with TemporaryDirectory(prefix="lemmata-followup-") as tmp:
                         and "Mean of 2" not in text,
                         text,
                     )
-                    canvas.click(position={"x": box["width"] / 50, "y": box["height"] * 1.5 / 25})
+                    canvas.click(position={"x": box["width"] / 50, "y": box["height"] * 23.5 / 25})
                     check(
                         "dense aggregate does not select a run",
                         page.locator(".wb-heatmap-pane").is_visible(),

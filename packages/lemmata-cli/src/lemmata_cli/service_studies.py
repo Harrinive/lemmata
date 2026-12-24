@@ -22,7 +22,7 @@ from lemmata_core import (
     load_workspace_receipts,
 )
 from lemmata_kg import parse_claim_markdown
-from lemmata_runs import compare_runcards_intersection
+from lemmata_runs import compare_runcards_intersection, inspect_data_file
 
 from lemmata_cli.service_base import _ServiceBase
 from lemmata_cli.service_formatting import (
@@ -672,6 +672,61 @@ class _StudiesMixin(_ServiceBase):
                 if dset_clean and dset_clean not in entry["datasets"]:
                     entry["datasets"].append(dset_clean)
         data_files: list[dict[str, Any]] = list(data_by_file.values())
+        for df_entry in data_files:
+            if df_entry.get("format") == "hdf5" and df_entry["path"] not in h5_by_file:
+                h5_by_file[df_entry["path"]] = list(df_entry["datasets"])
+                hdf5_files.append(
+                    {
+                        "path": df_entry["path"],
+                        "name": df_entry["name"],
+                        "datasets": list(df_entry["datasets"]),
+                        "vscode_uri": df_entry["vscode_uri"],
+                    }
+                )
+
+        if include_runs:
+            root_resolved = self.workspace.expanduser().resolve()
+            for df_entry in data_files:
+                if df_entry.get("format") not in {"hdf5", "npz"}:
+                    continue
+                rel_p = str(df_entry.get("path") or "").strip()
+                if not rel_p:
+                    continue
+                try:
+                    cand = (root_resolved / rel_p).resolve()
+                except OSError:
+                    continue
+                if not cand.is_relative_to(root_resolved) or not cand.is_file():
+                    continue
+                try:
+                    insp = inspect_data_file(cand, display_path=rel_p)
+                except (OSError, ValueError, KeyError):
+                    continue
+                if insp.error:
+                    continue
+                df_entry["entries"] = [e.model_dump(mode="json") for e in insp.entries]
+                if insp.root_attrs:
+                    df_entry["root_attrs"] = dict(insp.root_attrs)
+                existing_dsets = [
+                    d for d in df_entry.get("datasets", []) if d and d != "/"
+                ]
+                if not existing_dsets and insp.entries:
+                    discovered_paths = [e.path for e in insp.entries]
+                    df_entry["datasets"] = discovered_paths
+                    if df_entry.get("format") == "hdf5":
+                        for h5_item in hdf5_files:
+                            if h5_item["path"] == rel_p:
+                                h5_item["datasets"] = list(discovered_paths)
+                                break
+                        else:
+                            hdf5_files.append(
+                                {
+                                    "path": rel_p,
+                                    "name": df_entry["name"],
+                                    "datasets": list(discovered_paths),
+                                    "vscode_uri": df_entry["vscode_uri"],
+                                }
+                            )
 
         logic_hashes = sorted({r.logic_hash for r in runs_sorted if r.logic_hash})
         intents = [r.scientific_intent.strip() for r in runs_sorted if r.scientific_intent.strip()]

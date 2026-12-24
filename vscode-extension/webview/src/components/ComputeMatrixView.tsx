@@ -32,7 +32,7 @@ import type {
 import { MathText, stripLatexToAccessibleText } from './MathText';
 import { openFigureFile } from '../transport';
 import { ComparisonPane } from './compute/ComparisonPane';
-import { CustomViewsPane } from './compute/CustomViewsPane';
+import { CustomViewsPane, StudyViewCard } from './compute/CustomViewsPane';
 import { DatasetBrowserPane } from './compute/DatasetBrowserPane';
 import {
   axisValueKey,
@@ -354,6 +354,24 @@ export function ComputeMatrixView({
     [studyDetail],
   );
 
+  const { scalarConstantEntries, nestedConstantEntries } = useMemo(() => {
+    const scalars: Array<[string, unknown]> = [];
+    const nested: Array<[string, unknown]> = [];
+    for (const entry of constantEntries) {
+      const [, val] = entry;
+      const isComplexVal =
+        Array.isArray(val) ||
+        (val !== null && typeof val === 'object') ||
+        (typeof val === 'string' && val.length > 36);
+      if (isComplexVal) {
+        nested.push(entry);
+      } else {
+        scalars.push(entry);
+      }
+    }
+    return { scalarConstantEntries: scalars, nestedConstantEntries: nested };
+  }, [constantEntries]);
+
   const varyingEntries = useMemo(
     () => Object.entries(studyDetail?.varying_params ?? {}),
     [studyDetail],
@@ -586,23 +604,87 @@ export function ComputeMatrixView({
     }
   };
 
-  const customCount =
-    (studyDetail?.custom_views?.length ?? 0) + (studyDetail?.inspectors?.length ?? 0);
+  const customViews = studyDetail?.custom_views ?? [];
+  const customCount = customViews.length + (studyDetail?.inspectors?.length ?? 0);
+
+  const hasRunExplore = studyAxes.length > 0 && rankedObservables.length > 0;
+  const hasRunHeatmap = studyAxes.length >= 2 || (studyDetail?.heatmaps?.length ?? 0) > 0;
+  const hasRunStepper = stepperAxes.length > 0;
+  const hasH5Fallback = studyAxes.length === 0 && h5Files.length > 0;
+
+  const hdf5Capabilities = useMemo(() => {
+    const entries = allDataFiles
+      .filter((f) => f.format === 'hdf5' || f.format === 'npz')
+      .flatMap((f) => f.entries ?? []);
+    const count1D = entries.filter(
+      (e) =>
+        e.kind === 'array' &&
+        ((e.ndim === 1 && !e.is_coordinate) || (e.ndim === 2 && (e.shape[0] ?? 0) <= 8)),
+    ).length;
+    const count2D = entries.filter((e) => e.kind === 'array' && e.ndim >= 2).length;
+    const countND = entries.filter((e) => e.kind === 'array' && e.ndim >= 3).length;
+    return { total: entries.length, count1D, count2D, countND };
+  }, [allDataFiles]);
 
   const visibleSubTabs = useMemo(() => {
     const tabs: Array<{ key: StudySubTab; label: string; count: number }> = [
-      { key: 'overview', label: 'Overview & Plots', count: galleryItems.length },
-      { key: 'explore', label: 'Explore', count: studyDetail?.runs.length ?? 0 },
-      { key: 'heatmap', label: '2D Heatmap', count: studyDetail?.heatmaps?.length ?? 0 },
-      { key: 'stepper', label: 'Slicer / Stepper', count: stepperAxes.length },
-      { key: 'diff', label: 'Compare & Diff', count: studyDetail?.runs.length ?? 0 },
+      { key: 'overview', label: 'Overview & Plots', count: galleryItems.length + customViews.length },
     ];
+    if (hasRunExplore) {
+      tabs.push({ key: 'explore', label: 'Explore', count: studyDetail?.runs.length ?? 0 });
+    } else if (hasH5Fallback && (hdf5Capabilities.count1D > 0 || hdf5Capabilities.total === 0)) {
+      tabs.push({ key: 'explore', label: 'Explore', count: hdf5Capabilities.count1D });
+    }
+    if (hasRunHeatmap) {
+      tabs.push({ key: 'heatmap', label: '2D Heatmap', count: studyDetail?.heatmaps?.length ?? 0 });
+    } else if (hasH5Fallback && hdf5Capabilities.count2D > 0) {
+      tabs.push({ key: 'heatmap', label: '2D Heatmap', count: hdf5Capabilities.count2D });
+    }
+    if (hasRunStepper) {
+      tabs.push({ key: 'stepper', label: 'Slicer / Stepper', count: stepperAxes.length });
+    } else if (hasH5Fallback && hdf5Capabilities.countND > 0) {
+      tabs.push({ key: 'stepper', label: 'Slicer / Stepper', count: hdf5Capabilities.countND });
+    }
+    if ((studyDetail?.runs.length ?? 0) > 1 || studies.length > 1) {
+      tabs.push({ key: 'diff', label: 'Compare & Diff', count: studyDetail?.runs.length ?? 0 });
+    }
     if (allDataFiles.length > 0) {
       tabs.push({ key: 'data', label: 'Data', count: allDataFiles.length });
     }
-    tabs.push({ key: 'custom', label: 'Custom Views', count: customCount });
+    if (customCount > 0 || studyAxes.length > 0 || allDataFiles.length > 0) {
+      tabs.push({ key: 'custom', label: 'Custom Views', count: customCount });
+    }
     return tabs;
-  }, [galleryItems.length, studyDetail, stepperAxes.length, allDataFiles.length, customCount]);
+  }, [
+    galleryItems.length,
+    customViews.length,
+    hasRunExplore,
+    hasRunHeatmap,
+    hasRunStepper,
+    hasH5Fallback,
+    hdf5Capabilities,
+    studyDetail,
+    stepperAxes.length,
+    studies.length,
+    allDataFiles.length,
+    customCount,
+    studyAxes.length,
+  ]);
+
+  useEffect(() => {
+    if (!visibleSubTabs.some((t) => t.key === subTab)) {
+      setSubTab('overview');
+    }
+  }, [visibleSubTabs, subTab]);
+
+  const handleDeleteOverviewView = async (viewId: string) => {
+    try {
+      await transport.call('studies.delete_view', { view_id: viewId });
+      await onRefreshAll();
+    } catch {
+      // Ignore delete error here; full error banner lives in Custom Views tab.
+    }
+  };
 
   return (
     <div className="wb-compute-shell">
@@ -954,19 +1036,37 @@ export function ComputeMatrixView({
                 );
               })()}
 
-              {(constantEntries.length > 0 || (subTab !== 'data' && allDataFiles.length > 0)) && (
+              {(scalarConstantEntries.length > 0 ||
+                nestedConstantEntries.length > 0 ||
+                (subTab !== 'data' && allDataFiles.length > 0)) && (
                 <div className="wb-const-bar">
-                  {constantEntries.length > 0 && (
+                  {(scalarConstantEntries.length > 0 || nestedConstantEntries.length > 0) && (
                     <div className="wb-const-group" aria-label="Constant parameters">
                       <span className="wb-const-label">Fixed</span>
                       <div className="wb-const-chips">
-                        {constantEntries.map(([k, v]) => (
+                        {scalarConstantEntries.map(([k, v]) => (
                           <span key={k} className="wb-const-chip wb-num">
                             <MathText text={humanizePhysicsKey(k, paramLabels)} inlineOnly />
                             <span className="wb-const-eq">=</span>
                             <span>{formatNumber(v)}</span>
                           </span>
                         ))}
+                        {nestedConstantEntries.length > 0 && (
+                          <button
+                            type="button"
+                            className="wb-const-chip wb-const-more-btn wb-num"
+                            title={nestedConstantEntries
+                              .map(([k]) => stripLatexToAccessibleText(humanizePhysicsKey(k, paramLabels)))
+                              .join(', ')}
+                            onClick={() => {
+                              const firstRunId = studyDetail.runs[0]?.run_id;
+                              if (firstRunId) setInspectedRunId(firstRunId);
+                            }}
+                          >
+                            +{nestedConstantEntries.length} grid{' '}
+                            {nestedConstantEntries.length === 1 ? 'param' : 'params'}
+                          </button>
+                        )}
                       </div>
                     </div>
                   )}
@@ -1119,7 +1219,75 @@ export function ComputeMatrixView({
                         </section>
                       )}
 
-                      {galleryItems.length === 0 ? (
+                      {customViews.length > 0 && (
+                        <section
+                          className="wb-overview-views"
+                          aria-label="Interactive study views"
+                        >
+                          <div className="wb-overview-section-head">
+                            <h3 className="wb-section-heading">Interactive Views</h3>
+                            <button
+                              type="button"
+                              className="wb-link-btn"
+                              onClick={() => setSubTab('custom')}
+                            >
+                              Manage Views ({customViews.length})
+                            </button>
+                          </div>
+                          <div className="wb-custom-views-list">
+                            {customViews.map((view) => (
+                              <StudyViewCard
+                                key={view.id}
+                                view={view}
+                                studyDetail={studyDetail}
+                                transport={transport}
+                                onSelectRunId={setInspectedRunId}
+                                onDelete={(id) => void handleDeleteOverviewView(id)}
+                              />
+                            ))}
+                          </div>
+                        </section>
+                      )}
+
+                      {hasH5Fallback && customViews.length === 0 && (
+                        <div className="wb-overview-hdf5-hint" role="region" aria-label="Interactive HDF5 sweep data">
+                          <span className="wb-muted">
+                            Sweep arrays live in attached HDF5 outputs ({hdf5Capabilities.total}{' '}
+                            {hdf5Capabilities.total === 1 ? 'dataset' : 'datasets'}) — explore physical axes or pin interactive views directly to Overview.
+                          </span>
+                          <div className="wb-chip-row">
+                            {visibleSubTabs.some((t) => t.key === 'explore') && (
+                              <button
+                                type="button"
+                                className="wb-btn wb-btn-subtle wb-btn-sm"
+                                onClick={() => setSubTab('explore')}
+                              >
+                                Explore 1D Curves
+                              </button>
+                            )}
+                            {visibleSubTabs.some((t) => t.key === 'heatmap') && (
+                              <button
+                                type="button"
+                                className="wb-btn wb-btn-subtle wb-btn-sm"
+                                onClick={() => setSubTab('heatmap')}
+                              >
+                                Open 2D Heatmap
+                              </button>
+                            )}
+                            {visibleSubTabs.some((t) => t.key === 'stepper') && (
+                              <button
+                                type="button"
+                                className="wb-btn wb-btn-subtle wb-btn-sm"
+                                onClick={() => setSubTab('stepper')}
+                              >
+                                Slice N-D Array
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {galleryItems.length === 0 && customViews.length === 0 ? (
                         <div className="wb-empty wb-empty-compact">
                           {(studyDetail.running_count ?? 0) > 0 ? (
                             <>
@@ -1140,12 +1308,12 @@ export function ComputeMatrixView({
                             <>
                               <p className="wb-empty-title">No plots attached to this study yet</p>
                               <p className="wb-empty-sub">
-                                Switch to Explore, 2D Heatmap, Slicer / Stepper, or Compare &amp; Diff to inspect numerical observables.
+                                Switch to Explore, 2D Heatmap, Data, or Compare &amp; Diff to inspect numerical observables.
                               </p>
                             </>
                           )}
                         </div>
-                      ) : (
+                      ) : galleryItems.length > 0 ? (
                         <div className="wb-gallery-grid">
                           {galleryItems.map((fig) => {
                             const isCompared = compareFigPaths.includes(fig.path);
@@ -1224,13 +1392,20 @@ export function ComputeMatrixView({
                             );
                           })}
                         </div>
-                      )}
+                      ) : null}
                     </div>
                   )}
 
                   {subTab === 'explore' && (
                     <div className="wb-explore-pane">
-                      {studyAxes.length === 0 || rankedObservables.length === 0 ? (
+                      {!hasRunExplore && hasH5Fallback ? (
+                        <DatasetBrowserPane
+                          studyDetail={studyDetail}
+                          transport={transport}
+                          modeFilter="1d"
+                          onRefreshStudy={onRefreshAll}
+                        />
+                      ) : studyAxes.length === 0 || rankedObservables.length === 0 ? (
                         <div className="wb-empty wb-empty-compact">
                           <p className="wb-empty-title">Explore requires at least one varying parameter and observable</p>
                           <p className="wb-empty-sub">
@@ -1394,16 +1569,31 @@ export function ComputeMatrixView({
                     </div>
                   )}
 
-                  {subTab === 'heatmap' && (
-                    <HeatmapExplorer
-                      studyDetail={studyDetail}
-                      onSelectRunId={setInspectedRunId}
-                    />
-                  )}
+                  {subTab === 'heatmap' &&
+                    (!hasRunHeatmap && hasH5Fallback ? (
+                      <DatasetBrowserPane
+                        studyDetail={studyDetail}
+                        transport={transport}
+                        modeFilter="2d"
+                        onRefreshStudy={onRefreshAll}
+                      />
+                    ) : (
+                      <HeatmapExplorer
+                        studyDetail={studyDetail}
+                        onSelectRunId={setInspectedRunId}
+                      />
+                    ))}
 
                   {subTab === 'stepper' && (
                     <div className="wb-stepper-pane">
-                      {!activeAxis || !activeStep ? (
+                      {!hasRunStepper && hasH5Fallback ? (
+                        <DatasetBrowserPane
+                          studyDetail={studyDetail}
+                          transport={transport}
+                          modeFilter="nd"
+                          onRefreshStudy={onRefreshAll}
+                        />
+                      ) : !activeAxis || !activeStep ? (
                         <div className="wb-empty wb-empty-compact">
                           <p className="wb-empty-title">No numeric sweep axis available</p>
                           <p className="wb-empty-sub">
@@ -1656,6 +1846,7 @@ export function ComputeMatrixView({
                       studyDetail={studyDetail}
                       transport={transport}
                       initialFilePath={browseDataPath}
+                      onRefreshStudy={onRefreshAll}
                     />
                   )}
 

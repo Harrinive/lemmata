@@ -97,6 +97,27 @@ export function formatAxisTick(val: number | string | boolean, decimals: number)
   return humanizeRegimeValue(val);
 }
 
+/**
+ * Format an HDF5 coordinate axis label (dimension scale label, dataset attr, or sibling coord
+ * dataset basename such as `wr_all_GHz`, `ng_sweep_grid`, `n_phot_grid`, `n_bar_floquet`).
+ */
+export function formatHdf5AxisLabel(
+  rawLabel?: string | null,
+  explicitLabels?: Record<string, string> | null,
+): string {
+  const cleaned = (rawLabel ?? '').trim().replace(/^\/+/, '');
+  if (!cleaned) return '';
+  if (cleaned.includes('$')) return cleaned;
+  if (explicitLabels && explicitLabels[cleaned]) return explicitLabels[cleaned];
+  if (/^wr(?:_all)?_GHz$/i.test(cleaned)) return '$\\omega_r / 2\\pi$ (GHz)';
+  if (/^wr(?:_all)?_MHz$/i.test(cleaned)) return '$\\omega_r / 2\\pi$ (MHz)';
+  if (/^ng(?:_(?:grid|sweep_grid|q_grid|fl_grid))?$/i.test(cleaned)) return '$n_g$';
+  if (/^n_phot(?:_(?:grid|red|blue))?$/i.test(cleaned)) return '$n_{\\text{phot}}$';
+  if (/^n_bar(?:_(?:grid|floquet))?$/i.test(cleaned)) return '$\\bar{n}$';
+  const withoutGrid = cleaned.replace(/_(?:grid|axis|axes|sweep|coord|coords)$/i, '');
+  return humanizePhysicsKey(withoutGrid || cleaned, explicitLabels);
+}
+
 export function summarizeHeatmapCell(runs: StudyRunRow[], observable: string) {
   const contributors = runs.filter(r => {
     const value = getRunObservableValue(r, observable);
@@ -178,6 +199,20 @@ export function StaticHeatmapGrid({
   };
 
   const isDense = xValues.length > 24 || yValues.length > 24;
+  const isNumericY =
+    yValues.length > 1 &&
+    yValues.every((v) => typeof v === 'number' && Number.isFinite(v));
+  // Physics convention (matching pcolormesh / imshow origin='lower'): increasing numeric Y goes upward.
+  const invertY =
+    isNumericY && Number(yValues[yValues.length - 1]) > Number(yValues[0]);
+
+  const yRowOrder = useMemo(
+    () =>
+      invertY
+        ? yValues.map((_, i) => yValues.length - 1 - i)
+        : yValues.map((_, i) => i),
+    [invertY, yValues],
+  );
 
   const stats = useMemo(() => {
     const finiteVals: number[] = [];
@@ -244,6 +279,7 @@ export function StaticHeatmapGrid({
 
     ctx.clearRect(0, 0, cw, ch);
     for (let yi = 0; yi < rows; yi++) {
+      const visualRow = invertY ? rows - 1 - yi : yi;
       const row = grid[yi] ?? [];
       for (let xi = 0; xi < cols; xi++) {
         const val = row[xi];
@@ -255,7 +291,7 @@ export function StaticHeatmapGrid({
         }
         ctx.fillRect(
           Math.floor(xi * cellW),
-          Math.floor(yi * cellH),
+          Math.floor(visualRow * cellH),
           Math.ceil(cellW) + 1,
           Math.ceil(cellH) + 1,
         );
@@ -263,16 +299,17 @@ export function StaticHeatmapGrid({
     }
 
     if (hoverInfo) {
+      const hoverVisualRow = invertY ? rows - 1 - hoverInfo.yi : hoverInfo.yi;
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 1.5;
       ctx.strokeRect(
         hoverInfo.xi * cellW + 0.5,
-        hoverInfo.yi * cellH + 0.5,
+        hoverVisualRow * cellH + 0.5,
         Math.max(2, cellW - 1),
         Math.max(2, cellH - 1),
       );
     }
-  }, [isDense, grid, xValues, yValues, zScale, stats, hoverInfo]);
+  }, [isDense, invertY, grid, xValues, yValues, zScale, stats, hoverInfo]);
 
   return (
     <div className="wb-hm-static">
@@ -369,34 +406,61 @@ export function StaticHeatmapGrid({
               </span>
             </div>
             <div className="wb-hm-canvas-inner">
-              <canvas
-                ref={canvasRef}
-                width={640}
-                height={360}
-                className="wb-hm-canvas"
-                aria-label={ariaLabel}
-                onMouseMove={(ev) => {
-                  const rect = ev.currentTarget.getBoundingClientRect();
-                  const fx = Math.max(0, Math.min(0.9999, (ev.clientX - rect.left) / rect.width));
-                  const fy = Math.max(0, Math.min(0.9999, (ev.clientY - rect.top) / rect.height));
-                  const xi = Math.floor(fx * xValues.length);
-                  const yi = Math.floor(fy * yValues.length);
-                  setHoverInfo({
-                    xi,
-                    yi,
-                    val: grid[yi]?.[xi] ?? null,
-                    health: healthGrid?.[yi]?.[xi] ?? null,
-                    overlap: overlapGrid?.[yi]?.[xi] ?? 0,
-                  });
-                }}
-                onMouseLeave={() => setHoverInfo(null)}
-                onClick={() => {
-                  if (!hoverInfo || !onSelectRunId) return;
-                  const rid = runIdGrid?.[hoverInfo.yi]?.[hoverInfo.xi];
-                  if (rid) onSelectRunId(rid);
-                }}
-              />
-              <div className="wb-hm-canvas-ticks wb-num">
+              <div className="wb-hm-canvas-plotrow">
+                {yValues.length > 0 && (
+                  <div className="wb-hm-canvas-yticks wb-num" aria-hidden="true">
+                    <span>
+                      {formatAxisTick(
+                        invertY ? yValues[yValues.length - 1] : yValues[0],
+                        stats.yDec,
+                      )}
+                    </span>
+                    {yValues.length >= 3 && (
+                      <span>
+                        {formatAxisTick(
+                          yValues[Math.floor((yValues.length - 1) / 2)],
+                          stats.yDec,
+                        )}
+                      </span>
+                    )}
+                    <span>
+                      {formatAxisTick(
+                        invertY ? yValues[0] : yValues[yValues.length - 1],
+                        stats.yDec,
+                      )}
+                    </span>
+                  </div>
+                )}
+                <canvas
+                  ref={canvasRef}
+                  width={640}
+                  height={360}
+                  className="wb-hm-canvas"
+                  aria-label={ariaLabel}
+                  onMouseMove={(ev) => {
+                    const rect = ev.currentTarget.getBoundingClientRect();
+                    const fx = Math.max(0, Math.min(0.9999, (ev.clientX - rect.left) / rect.width));
+                    const fy = Math.max(0, Math.min(0.9999, (ev.clientY - rect.top) / rect.height));
+                    const xi = Math.floor(fx * xValues.length);
+                    const visualRow = Math.floor(fy * yValues.length);
+                    const yi = invertY ? yValues.length - 1 - visualRow : visualRow;
+                    setHoverInfo({
+                      xi,
+                      yi,
+                      val: grid[yi]?.[xi] ?? null,
+                      health: healthGrid?.[yi]?.[xi] ?? null,
+                      overlap: overlapGrid?.[yi]?.[xi] ?? 0,
+                    });
+                  }}
+                  onMouseLeave={() => setHoverInfo(null)}
+                  onClick={() => {
+                    if (!hoverInfo || !onSelectRunId) return;
+                    const rid = runIdGrid?.[hoverInfo.yi]?.[hoverInfo.xi];
+                    if (rid) onSelectRunId(rid);
+                  }}
+                />
+              </div>
+              <div className="wb-hm-canvas-ticks wb-hm-canvas-ticks-offset wb-num">
                 <span>{formatAxisTick(xValues[0], stats.xDec)}</span>
                 <span className="wb-hm-canvas-xlabel">
                   <MathText text={xLabel} inlineOnly />
@@ -431,7 +495,9 @@ export function StaticHeatmapGrid({
               </tr>
             </thead>
             <tbody>
-              {yValues.map((yv, yi) => (
+              {yRowOrder.map((yi) => {
+                const yv = yValues[yi];
+                return (
                 <tr key={yi}>
                   <th scope="row" className="wb-hm-rowhead wb-num">
                     {formatAxisTick(yv, stats.yDec)}
@@ -500,7 +566,8 @@ export function StaticHeatmapGrid({
                     );
                   })}
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

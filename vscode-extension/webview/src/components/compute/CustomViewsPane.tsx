@@ -1,7 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import {
   basenameOf,
+  dedupeH5Files,
+  formatComplexProjectionLabel,
   formatNumber,
   humanizePhysicsKey,
   humanizeRegimeValue,
@@ -10,9 +12,14 @@ import {
 } from '../../physicsFormat';
 import type {
   AxisScale,
+  ComplexMode,
+  DataFileRef,
+  DatasetSlicePayload,
+  Hdf5SeriesSource,
   InspectorCard,
   InspectorParamSpec,
   InspectorRunResult,
+  ReferenceLineSpec,
   StudyDetail,
   StudyInspectorSpec,
   StudyRunRow,
@@ -24,6 +31,7 @@ import { openFigureFile } from '../../transport';
 import {
   axisValueKey,
   deriveStudyAxes,
+  formatHdf5AxisLabel,
   getRunAxisValue,
   getRunObservableValue,
   StaticHeatmapGrid,
@@ -417,6 +425,753 @@ function defaultInspectorParamValues(params: InspectorParamSpec[]): Record<strin
   return out;
 }
 
+function isHdf5BackedView(view: StudyViewSpec): boolean {
+  return Boolean(view.data_source || (view.series_sources && view.series_sources.length > 0));
+}
+
+function parseInitialSliceIndices(
+  selection: string | undefined,
+  sliceAxes: number[],
+): Record<number, number> {
+  const out: Record<number, number> = {};
+  const tokens = (selection ?? '')
+    .split(',')
+    .map((t) => t.trim())
+    .filter(Boolean);
+  for (const ax of sliceAxes) {
+    const tok = tokens[ax];
+    const parsed = tok !== undefined && /^-?\d+$/.test(tok) ? Number(tok) : 0;
+    out[ax] = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+  }
+  return out;
+}
+
+function buildSelectionWithOverrides(
+  baseSelection: string | undefined,
+  shape: number[],
+  overrides: Record<number, number>,
+): string {
+  const ndim = shape.length;
+  const raw = (baseSelection ?? ':').trim();
+  if (ndim === 0) return raw || ':';
+
+  let tokens: string[];
+  if (!raw || raw === ':' || raw === '...') {
+    tokens =
+      ndim > 2
+        ? [...shape.slice(0, -2).map(() => '0'), ':', ':']
+        : shape.map(() => ':');
+  } else {
+    tokens = raw.split(',').map((t) => t.trim());
+    const ellIdx = tokens.indexOf('...');
+    if (ellIdx >= 0) {
+      const missing = Math.max(0, ndim - (tokens.length - 1));
+      tokens = [
+        ...tokens.slice(0, ellIdx),
+        ...Array.from({ length: missing }, () => ':'),
+        ...tokens.slice(ellIdx + 1),
+      ];
+    }
+    while (tokens.length < ndim) tokens.push(':');
+  }
+
+  for (const [axKey, val] of Object.entries(overrides)) {
+    const ax = Number(axKey);
+    if (Number.isInteger(ax) && ax >= 0 && ax < tokens.length) {
+      const maxIdx = Math.max(0, (shape[ax] ?? 1) - 1);
+      tokens[ax] = String(Math.max(0, Math.min(maxIdx, val)));
+    }
+  }
+  return tokens.join(', ');
+}
+
+function resampleCoordsToLen(raw: number[], targetLen: number): number[] | null {
+  if (targetLen <= 0 || raw.length === 0) return null;
+  if (raw.length === targetLen) return raw;
+  if (raw.length > targetLen) {
+    const stride = Math.ceil(raw.length / targetLen);
+    const sampled: number[] = [];
+    for (let i = 0; i < raw.length; i += stride) sampled.push(raw[i]);
+    if (sampled.length === targetLen) return sampled;
+  }
+  return null;
+}
+
+async function fetchHdf5SourceSlice(
+  transport: WorkbenchTransport,
+  src: Hdf5SeriesSource,
+  selection: string,
+  complexMode: ComplexMode,
+): Promise<{
+  payload: DatasetSlicePayload;
+  xCoords?: number[];
+  yCoords?: number[];
+  xLabel?: string;
+  yLabel?: string;
+}> {
+  const payload = await transport.call<DatasetSlicePayload>('data.slice', {
+    path: src.path,
+    dataset: src.dataset,
+    selection,
+    complex_mode: complexMode,
+    max_points_1d: 1024,
+    max_grid_2d: 256,
+  });
+
+  let xCoords: number[] | undefined;
+  let yCoords: number[] | undefined;
+  let xLabel: string | undefined;
+  let yLabel: string | undefined;
+
+  const normDs = (p?: string | null) => (p ? '/' + p.trim().replace(/^\/+/, '') : '');
+  const resolvedXName =
+    payload.view_kind === '2d' ? payload.axis_names?.[1] : payload.axis_names?.[0];
+  const resolvedYName = payload.view_kind === '2d' ? payload.axis_names?.[0] : undefined;
+
+  if (src.x_dataset && normDs(src.x_dataset) !== resolvedXName) {
+    try {
+      const xSl = await transport.call<DatasetSlicePayload>('data.slice', {
+        path: src.path,
+        dataset: src.x_dataset,
+        selection: ':',
+        complex_mode: 'real',
+        max_points_1d: 2048,
+        max_grid_2d: 256,
+      });
+      const nums = xSl.values_1d.filter(
+        (v): v is number => typeof v === 'number' && Number.isFinite(v),
+      );
+      const targetLen =
+        payload.view_kind === '2d'
+          ? (payload.grid_2d[0]?.length ?? 0)
+          : payload.values_1d.length;
+      const aligned = resampleCoordsToLen(nums, targetLen);
+      if (aligned) {
+        xCoords = aligned;
+        xLabel = basenameOf(src.x_dataset);
+      }
+    } catch {
+      // Fall back to payload's resolved coordinates.
+    }
+  }
+
+  if (payload.view_kind === '2d' && src.y_dataset && normDs(src.y_dataset) !== resolvedYName) {
+    try {
+      const ySl = await transport.call<DatasetSlicePayload>('data.slice', {
+        path: src.path,
+        dataset: src.y_dataset,
+        selection: ':',
+        complex_mode: 'real',
+        max_points_1d: 2048,
+        max_grid_2d: 256,
+      });
+      const nums = ySl.values_1d.filter(
+        (v): v is number => typeof v === 'number' && Number.isFinite(v),
+      );
+      const aligned = resampleCoordsToLen(nums, payload.grid_2d.length);
+      if (aligned) {
+        yCoords = aligned;
+        yLabel = basenameOf(src.y_dataset);
+      }
+    } catch {
+      // Fall back to payload's resolved coordinates.
+    }
+  }
+
+  return { payload, xCoords, yCoords, xLabel, yLabel };
+}
+
+function Hdf5BackedViewBody({
+  view,
+  studyDetail,
+  transport,
+}: {
+  view: StudyViewSpec;
+  studyDetail: StudyDetail;
+  transport: WorkbenchTransport;
+}) {
+  const paramLabels = studyDetail.parameter_labels;
+  const obsLabels = studyDetail.observable_labels;
+
+  const primarySource = view.data_source ?? view.series_sources?.[0] ?? null;
+  const declaredSliceAxes = useMemo(
+    () => (primarySource?.slice_axes ? [...primarySource.slice_axes] : []),
+    [primarySource?.slice_axes],
+  );
+
+  const [sliceIndices, setSliceIndices] = useState<Record<number, number>>(() =>
+    parseInitialSliceIndices(primarySource?.selection, declaredSliceAxes),
+  );
+  const [complexMode, setComplexMode] = useState<ComplexMode>(
+    primarySource?.complex_mode ?? 'magnitude',
+  );
+  const [yScale, setYScale] = useState<AxisScale>(view.y_scale ?? 'linear');
+  const [zScale, setZScale] = useState<AxisScale>(view.z_scale ?? 'linear');
+
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [resolved1D, setResolved1D] = useState<{
+    series: ChartSeries[];
+    xLabel: string;
+    yLabel: string;
+    isComplex: boolean;
+    coordsInferred: boolean;
+    shape: number[];
+    fullAxisLabels: string[];
+  } | null>(null);
+  const [resolved2D, setResolved2D] = useState<{
+    grid: Array<Array<number | null>>;
+    xValues: number[];
+    yValues: number[];
+    xLabel: string;
+    yLabel: string;
+    zLabel: string;
+    isComplex: boolean;
+    coordsInferred: boolean;
+    shape: number[];
+    fullAxisLabels: string[];
+  } | null>(null);
+
+  const sliceKey = JSON.stringify(sliceIndices);
+  const sourcesKey = JSON.stringify({
+    d: view.data_source ?? null,
+    s: view.series_sources ?? [],
+  });
+
+  useEffect(() => {
+    setSliceIndices(parseInitialSliceIndices(primarySource?.selection, declaredSliceAxes));
+    setComplexMode(primarySource?.complex_mode ?? 'magnitude');
+    setYScale(view.y_scale ?? 'linear');
+    setZScale(view.z_scale ?? 'linear');
+  }, [view.id, sourcesKey]);
+
+  const [knownShape, setKnownShape] = useState<number[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+
+    const run = async () => {
+      const seriesSources = view.series_sources ?? [];
+      if (seriesSources.length > 0) {
+        const results = await Promise.all(
+          seriesSources.map((src) => {
+            const effSel =
+              Object.keys(sliceIndices).length > 0 && knownShape.length > 0
+                ? buildSelectionWithOverrides(src.selection, knownShape, sliceIndices)
+                : (src.selection ?? ':');
+            return fetchHdf5SourceSlice(transport, src, effSel, complexMode);
+          }),
+        );
+        if (cancelled) return;
+        const series: ChartSeries[] = [];
+        let inferredAny = false;
+        let complexAny = false;
+        let firstXLabel = '';
+        let firstShape: number[] = [];
+        let firstFullAxisLabels: string[] = [];
+
+        results.forEach(({ payload, xCoords, xLabel: ovXLabel }, idx) => {
+          const src = seriesSources[idx];
+          if (idx === 0) {
+            firstShape = payload.shape;
+            firstFullAxisLabels = payload.full_axis_labels ?? [];
+          }
+          inferredAny = inferredAny || Boolean(payload.coords_inferred);
+          complexAny = complexAny || Boolean(payload.is_complex);
+          if (!firstXLabel) {
+            firstXLabel =
+              ovXLabel ||
+              (payload.axis_labels?.[0] ?? '');
+          }
+          const rawLabel =
+            src.label ||
+            humanizePhysicsKey(basenameOf(src.dataset), obsLabels);
+          const lbl = payload.is_complex
+            ? formatComplexProjectionLabel(rawLabel, payload.complex_mode)
+            : rawLabel;
+          const xs =
+            xCoords && xCoords.length === payload.values_1d.length
+              ? xCoords
+              : payload.coords_1d.length === payload.values_1d.length
+                ? payload.coords_1d
+                : payload.values_1d.map((_, i) => i);
+          series.push({
+            label: lbl,
+            x: xs,
+            y: payload.values_1d,
+            mode: src.mode ?? (payload.values_1d.length > 64 ? 'line' : 'both'),
+          });
+        });
+
+        setKnownShape((prev) => (prev.length === firstShape.length ? prev : firstShape));
+        setResolved2D(null);
+        setResolved1D({
+          series,
+          xLabel: view.x_label || formatHdf5AxisLabel(firstXLabel, paramLabels) || 'Index',
+          yLabel: view.y_label || (series.length === 1 ? series[0].label : 'Value'),
+          isComplex: complexAny,
+          coordsInferred: inferredAny,
+          shape: firstShape,
+          fullAxisLabels: firstFullAxisLabels,
+        });
+        return;
+      }
+
+      if (view.data_source) {
+        const src = view.data_source;
+        const effSel =
+          Object.keys(sliceIndices).length > 0 && knownShape.length > 0
+            ? buildSelectionWithOverrides(src.selection, knownShape, sliceIndices)
+            : Object.keys(sliceIndices).length > 0
+              ? buildSelectionWithOverrides(
+                  src.selection,
+                  Array.from(
+                    { length: Math.max(...Object.keys(sliceIndices).map(Number), 0) + 3 },
+                    () => 1000,
+                  ),
+                  sliceIndices,
+                )
+              : (src.selection ?? ':');
+
+        const { payload, xCoords, yCoords, xLabel: ovXLabel, yLabel: ovYLabel } =
+          await fetchHdf5SourceSlice(transport, src, effSel, complexMode);
+        if (cancelled) return;
+
+        setKnownShape((prev) =>
+          prev.length === payload.shape.length &&
+          prev.every((v, i) => v === payload.shape[i])
+            ? prev
+            : payload.shape,
+        );
+
+        const dsFallback = humanizePhysicsKey(basenameOf(src.dataset), obsLabels);
+        const attrLabel =
+          typeof payload.attrs?.label === 'string' && payload.attrs.label.trim()
+            ? payload.attrs.label.trim()
+            : '';
+        const baseVarLabel = src.label || attrLabel || dsFallback;
+        const varLabel = payload.is_complex
+          ? formatComplexProjectionLabel(baseVarLabel, payload.complex_mode)
+          : baseVarLabel;
+
+        if (payload.view_kind === '2d') {
+          const yRaw = ovYLabel || payload.axis_labels?.[0] || '';
+          const xRaw = ovXLabel || payload.axis_labels?.[1] || '';
+          setResolved1D(null);
+          setResolved2D({
+            grid: payload.grid_2d,
+            xValues:
+              xCoords && xCoords.length === (payload.grid_2d[0]?.length ?? 0)
+                ? xCoords
+                : payload.x_coords_2d.length === (payload.grid_2d[0]?.length ?? 0)
+                  ? payload.x_coords_2d
+                  : (payload.grid_2d[0] ?? []).map((_, i) => i),
+            yValues:
+              yCoords && yCoords.length === payload.grid_2d.length
+                ? yCoords
+                : payload.y_coords_2d.length === payload.grid_2d.length
+                  ? payload.y_coords_2d
+                  : payload.grid_2d.map((_, i) => i),
+            xLabel: view.x_label || formatHdf5AxisLabel(xRaw, paramLabels) || 'Column',
+            yLabel: view.y_label || formatHdf5AxisLabel(yRaw, paramLabels) || 'Row',
+            zLabel: view.z_label || varLabel,
+            isComplex: payload.is_complex,
+            coordsInferred: Boolean(payload.coords_inferred),
+            shape: payload.shape,
+            fullAxisLabels: payload.full_axis_labels ?? [],
+          });
+        } else if (payload.view_kind === '1d') {
+          const xRaw = ovXLabel || payload.axis_labels?.[0] || '';
+          setResolved2D(null);
+          setResolved1D({
+            series: [
+              {
+                label: varLabel,
+                x:
+                  xCoords && xCoords.length === payload.values_1d.length
+                    ? xCoords
+                    : payload.coords_1d.length === payload.values_1d.length
+                      ? payload.coords_1d
+                      : payload.values_1d.map((_, i) => i),
+                y: payload.values_1d,
+                mode: src.mode ?? (payload.values_1d.length > 64 ? 'line' : 'both'),
+              },
+            ],
+            xLabel: view.x_label || formatHdf5AxisLabel(xRaw, paramLabels) || 'Index',
+            yLabel: view.y_label || varLabel,
+            isComplex: payload.is_complex,
+            coordsInferred: Boolean(payload.coords_inferred),
+            shape: payload.shape,
+            fullAxisLabels: payload.full_axis_labels ?? [],
+          });
+        } else {
+          setError(`Unsupported HDF5 view slice kind: ${payload.view_kind}`);
+        }
+      }
+    };
+
+    run()
+      .catch((err) => {
+        if (!cancelled) {
+          setError(
+            sanitizeDisplayText(err instanceof Error ? err.message : 'Unable to load HDF5 view'),
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [sourcesKey, sliceKey, complexMode, transport]);
+
+  const activeShape = resolved2D?.shape ?? resolved1D?.shape ?? knownShape;
+  const fullAxisLabels = resolved2D?.fullAxisLabels ?? resolved1D?.fullAxisLabels ?? [];
+  const effectiveSliceAxes = useMemo(() => {
+    if (declaredSliceAxes.length > 0) return declaredSliceAxes;
+    if (activeShape.length > 2) {
+      return activeShape.slice(0, -2).map((_, idx) => idx);
+    }
+    return [];
+  }, [declaredSliceAxes, activeShape]);
+
+  const mergedRefLines = useMemo<ReferenceLineSpec[]>(() => {
+    const out: ReferenceLineSpec[] = [...(view.reference_lines ?? [])];
+    if (view.data_source?.reference_lines) out.push(...view.data_source.reference_lines);
+    for (const src of view.series_sources ?? []) {
+      if (src.reference_lines) out.push(...src.reference_lines);
+    }
+    return out;
+  }, [view]);
+
+  const isComplex = Boolean(resolved1D?.isComplex || resolved2D?.isComplex);
+  const coordsInferred = Boolean(resolved1D?.coordsInferred || resolved2D?.coordsInferred);
+
+  return (
+    <div className="wb-hdf5-view-body">
+      {(effectiveSliceAxes.length > 0 || isComplex || resolved1D) && (
+        <div className="wb-pane-toolbar wb-hdf5-view-controls">
+          {effectiveSliceAxes.length > 0 && (
+            <div className="wb-hdf5-slice-controls" role="group" aria-label="Interactive slice selectors">
+              {effectiveSliceAxes.map((axIdx) => {
+                const dimLen = Math.max(1, activeShape[axIdx] ?? 1);
+                const curVal = Math.max(0, Math.min(dimLen - 1, sliceIndices[axIdx] ?? 0));
+                const customLabels = primarySource?.slice_axis_labels?.[String(axIdx)];
+                const axTitle =
+                  formatHdf5AxisLabel(fullAxisLabels[axIdx], paramLabels) ||
+                  (dimLen <= 4 ? 'Branch' : `Axis ${axIdx}`);
+
+                if (dimLen <= 6) {
+                  return (
+                    <div key={axIdx} className="wb-hdf5-slice-group">
+                      <span className="wb-nd-pins-label">
+                        <MathText text={axTitle} inlineOnly />
+                      </span>
+                      <div className="wb-chip-row">
+                        {Array.from({ length: dimLen }, (_, idx) => {
+                          const pillLabel = customLabels?.[idx] || `${idx}`;
+                          return (
+                            <button
+                              key={idx}
+                              type="button"
+                              className={`wb-pill wb-pill-brand ${curVal === idx ? 'is-active' : ''}`}
+                              aria-pressed={curVal === idx}
+                              onClick={() =>
+                                setSliceIndices((prev) => ({ ...prev, [axIdx]: idx }))
+                              }
+                            >
+                              <MathText text={pillLabel} inlineOnly />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <label key={axIdx} className="wb-data-nd-slider">
+                    <span className="wb-num">
+                      <MathText text={axTitle} inlineOnly />:{' '}
+                      <strong>{customLabels?.[curVal] || curVal}</strong> / {dimLen - 1}
+                    </span>
+                    <input
+                      type="range"
+                      className="wb-range"
+                      min={0}
+                      max={Math.max(0, dimLen - 1)}
+                      step={1}
+                      value={curVal}
+                      onChange={(e) =>
+                        setSliceIndices((prev) => ({ ...prev, [axIdx]: Number(e.target.value) }))
+                      }
+                    />
+                  </label>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="wb-chip-row">
+            {isComplex &&
+              (
+                [
+                  ['magnitude', '|z|'],
+                  ['phase', 'Phase'],
+                  ['real', 'Re'],
+                  ['imag', 'Im'],
+                ] as const
+              ).map(([mk, lbl]) => (
+                <button
+                  key={mk}
+                  type="button"
+                  className={`wb-pill wb-pill-brand ${complexMode === mk ? 'is-active' : ''}`}
+                  aria-pressed={complexMode === mk}
+                  onClick={() => setComplexMode(mk)}
+                >
+                  {lbl}
+                </button>
+              ))}
+            {resolved1D && (
+              <>
+                <button
+                  type="button"
+                  className={`wb-pill wb-pill-brand ${yScale === 'linear' ? 'is-active' : ''}`}
+                  aria-pressed={yScale === 'linear'}
+                  onClick={() => setYScale('linear')}
+                >
+                  Linear Y
+                </button>
+                <button
+                  type="button"
+                  className={`wb-pill wb-pill-brand ${yScale === 'log' ? 'is-active' : ''}`}
+                  aria-pressed={yScale === 'log'}
+                  onClick={() => setYScale('log')}
+                >
+                  Log Y
+                </button>
+              </>
+            )}
+            {coordsInferred && (
+              <span
+                className="wb-meta-tag"
+                title="Physical coordinates inferred from matching HDF5 grid dataset"
+              >
+                Physical axis
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
+      {error && (
+        <div className="wb-overlap-warning" role="alert">
+          {error}
+        </div>
+      )}
+
+      {loading && !resolved1D && !resolved2D && (
+        <div className="wb-empty wb-empty-compact">
+          <p className="wb-muted">Loading HDF5 view…</p>
+        </div>
+      )}
+
+      {resolved1D && (
+        <InteractiveChart
+          series={resolved1D.series}
+          xLabel={resolved1D.xLabel}
+          yLabel={resolved1D.yLabel}
+          xScale={view.x_scale ?? 'linear'}
+          yScale={yScale}
+          referenceLines={mergedRefLines}
+          height={295}
+        />
+      )}
+
+      {resolved2D && (
+        <StaticHeatmapGrid
+          grid={resolved2D.grid}
+          xValues={resolved2D.xValues}
+          yValues={resolved2D.yValues}
+          xLabel={resolved2D.xLabel}
+          yLabel={resolved2D.yLabel}
+          zLabel={resolved2D.zLabel}
+          zScale={zScale}
+          onChangeZScale={setZScale}
+          ariaLabel={stripLatexToAccessibleText(view.title) || 'HDF5 study heatmap view'}
+        />
+      )}
+    </div>
+  );
+}
+
+export interface StudyViewCardProps {
+  view: StudyViewSpec;
+  studyDetail: StudyDetail;
+  transport: WorkbenchTransport;
+  onSelectRunId?: (runId: string) => void;
+  onDelete?: (viewId: string) => void;
+}
+
+export function StudyViewCard({
+  view,
+  studyDetail,
+  transport,
+  onSelectRunId,
+  onDelete,
+}: StudyViewCardProps) {
+  const paramLabels = studyDetail.parameter_labels;
+  const obsLabels = studyDetail.observable_labels;
+
+  const observables = useMemo(() => {
+    const keys = new Set<string>(studyDetail.changed_columns?.observables ?? []);
+    for (const r of studyDetail.runs) {
+      for (const k of Object.keys(r.all_observables ?? r.observables)) keys.add(k);
+    }
+    return rankObservableKeys(Array.from(keys), studyDetail.headline_observable);
+  }, [studyDetail]);
+
+  const hdf5Backed = isHdf5BackedView(view);
+  const chartBuilt =
+    !hdf5Backed && (view.kind === 'curve' || view.kind === 'scatter' || view.kind === 'series_data')
+      ? buildViewSeries(view, studyDetail)
+      : null;
+  const hmBuilt = !hdf5Backed && view.kind === 'heatmap' ? buildViewHeatmap(view, studyDetail) : null;
+  const tableRuns =
+    !hdf5Backed && (view.kind === 'table' || view.kind === 'comparison')
+      ? filterRunsByFixed(studyDetail.runs, view.slice_fixed)
+      : [];
+  const tableCols =
+    view.columns && view.columns.length > 0
+      ? view.columns
+      : [
+          ...studyDetail.changed_columns.physical,
+          ...studyDetail.changed_columns.numerical.map((k) => `num.${k}`),
+          ...observables.slice(0, 4),
+        ];
+
+  return (
+    <article className="wb-custom-view-card" data-view-id={view.id}>
+      <div className="wb-custom-view-head">
+        <div>
+          <h4 className="wb-custom-view-title">
+            <MathText text={sanitizeDisplayText(view.title)} />
+          </h4>
+          {view.description && (
+            <p className="wb-muted">
+              <MathText text={sanitizeDisplayText(view.description)} />
+            </p>
+          )}
+        </div>
+        <div className="wb-custom-view-actions">
+          <span className="wb-meta-tag">
+            {hdf5Backed ? `HDF5 · ${view.kind.replace('_', ' ')}` : view.kind.replace('_', ' ')}
+          </span>
+          {view.source_path && (
+            <button
+              type="button"
+              className="wb-link-btn"
+              onClick={() => void transport.openFile(view.source_path!)}
+            >
+              Edit YAML
+            </button>
+          )}
+          {onDelete && (
+            <button
+              type="button"
+              className="wb-btn wb-btn-subtle wb-btn-sm"
+              onClick={() => onDelete(view.id)}
+            >
+              Delete
+            </button>
+          )}
+        </div>
+      </div>
+
+      {hdf5Backed && (
+        <Hdf5BackedViewBody view={view} studyDetail={studyDetail} transport={transport} />
+      )}
+
+      {chartBuilt && (
+        <InteractiveChart
+          series={chartBuilt.series}
+          xLabel={chartBuilt.xLabel}
+          yLabel={chartBuilt.yLabel}
+          xScale={view.x_scale ?? 'linear'}
+          yScale={view.y_scale ?? 'linear'}
+          referenceLines={view.reference_lines}
+          onSelectRunId={onSelectRunId}
+        />
+      )}
+
+      {hmBuilt && (
+        <StaticHeatmapGrid
+          grid={hmBuilt.grid}
+          xValues={hmBuilt.xValues}
+          yValues={hmBuilt.yValues}
+          xLabel={hmBuilt.xLabel}
+          yLabel={hmBuilt.yLabel}
+          zLabel={hmBuilt.zLabel}
+          zScale={view.z_scale ?? 'linear'}
+          runIdGrid={hmBuilt.runIdGrid}
+          runIdsGrid={hmBuilt.runIdsGrid}
+          contributorIdsGrid={hmBuilt.contributorIdsGrid}
+          overlapGrid={hmBuilt.overlapGrid}
+          healthGrid={hmBuilt.healthGrid}
+          onSelectRunId={onSelectRunId}
+        />
+      )}
+
+      {!hdf5Backed && (view.kind === 'table' || view.kind === 'comparison') && (
+        <div className="wb-diff-scroll" tabIndex={0} role="region" aria-label={view.title}>
+          <table className="wb-diff-table">
+            <thead>
+              <tr>
+                <th scope="col">Run</th>
+                <th scope="col">Health</th>
+                {tableCols.map((col) => (
+                  <th key={col} scope="col" className="wb-th-num">
+                    <MathText
+                      text={humanizePhysicsKey(col, { ...paramLabels, ...obsLabels })}
+                      inlineOnly
+                    />
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {tableRuns.map((r, rIdx) => (
+                <tr
+                  key={r.run_id}
+                  className={onSelectRunId ? 'wb-tr-clickable' : undefined}
+                  onClick={onSelectRunId ? () => onSelectRunId(r.run_id) : undefined}
+                >
+                  <td className="wb-td-run">
+                    <MathText text={cleanRunDisplayName(r.name, rIdx)} inlineOnly />
+                  </td>
+                  <td>{healthLabel(r.health)}</td>
+                  {tableCols.map((col) => {
+                    const val = getRunObservableValue(r, col) ?? getRunAxisValue(r, col);
+                    return (
+                      <td key={col} className="wb-td-num wb-num">
+                        {formatNumber(val)}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </article>
+  );
+}
+
 export function CustomViewsPane({
   studyDetail,
   transport,
@@ -438,7 +1193,23 @@ export function CustomViewsPane({
   const paramLabels = studyDetail.parameter_labels;
   const obsLabels = studyDetail.observable_labels;
 
+  const hdf5Files = useMemo<DataFileRef[]>(() => {
+    if (Array.isArray(studyDetail.data_files) && studyDetail.data_files.length > 0) {
+      return studyDetail.data_files.filter((f) => f.format === 'hdf5' || f.format === 'npz');
+    }
+    return dedupeH5Files(studyDetail).map((h5) => ({
+      path: h5.path,
+      name: h5.name || basenameOf(h5.path),
+      format: 'hdf5',
+      datasets: h5.datasets,
+      vscode_uri: h5.vscode_uri,
+    }));
+  }, [studyDetail]);
+
   const [showBuilder, setShowBuilder] = useState(false);
+  const [sourceMode, setSourceMode] = useState<'runs' | 'hdf5'>(() =>
+    axes.length === 0 && hdf5Files.length > 0 ? 'hdf5' : 'runs',
+  );
   const [newTitle, setNewTitle] = useState('');
   const [newKind, setNewKind] = useState<'curve' | 'scatter' | 'heatmap' | 'table'>('curve');
   const [newX, setNewX] = useState<string>(axes[0]?.key ?? '');
@@ -447,9 +1218,39 @@ export function CustomViewsPane({
   const [newColorBy, setNewColorBy] = useState<string>('');
   const [newXScale, setNewXScale] = useState<AxisScale>('linear');
   const [newYScale, setNewYScale] = useState<AxisScale>('linear');
+  const [newH5Path, setNewH5Path] = useState<string>(hdf5Files[0]?.path ?? '');
+  const [newH5Dataset, setNewH5Dataset] = useState<string>(
+    hdf5Files[0]?.entries?.find((e) => !e.is_coordinate)?.path ?? hdf5Files[0]?.datasets?.[0] ?? '',
+  );
+  const [newH5Selection, setNewH5Selection] = useState<string>(':');
   const [scopeToStudy, setScopeToStudy] = useState(true);
   const [savingView, setSavingView] = useState(false);
   const [viewError, setViewError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSourceMode(axes.length === 0 && hdf5Files.length > 0 ? 'hdf5' : 'runs');
+    const firstFile = hdf5Files[0];
+    setNewH5Path(firstFile?.path ?? '');
+    const firstEntry =
+      firstFile?.entries?.find((e) => !e.is_coordinate) ?? firstFile?.entries?.[0];
+    setNewH5Dataset(firstEntry?.path ?? firstFile?.datasets?.[0] ?? '');
+    setNewH5Selection(
+      firstEntry && firstEntry.ndim > 2
+        ? [...firstEntry.shape.slice(0, -2).map(() => '0'), ':', ':'].join(', ')
+        : ':',
+    );
+  }, [studyDetail.study_id, axes.length, hdf5Files]);
+
+  const activeH5File = hdf5Files.find((f) => f.path === newH5Path) ?? hdf5Files[0] ?? null;
+  const activeH5Datasets = useMemo(() => {
+    if (!activeH5File) return [] as Array<{ path: string; ndim: number; shape: number[] }>;
+    if (activeH5File.entries && activeH5File.entries.length > 0) {
+      return activeH5File.entries
+        .filter((e) => e.kind === 'array' && !e.is_coordinate)
+        .map((e) => ({ path: e.path, ndim: e.ndim, shape: e.shape }));
+    }
+    return (activeH5File.datasets ?? []).map((d) => ({ path: d, ndim: 1, shape: [] }));
+  }, [activeH5File]);
 
   const [paramStateById, setParamStateById] = useState<Record<string, Record<string, unknown>>>({});
   const [runningById, setRunningById] = useState<Record<string, boolean>>({});
@@ -474,19 +1275,45 @@ export function CustomViewsPane({
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '')
       .slice(0, 40);
-    const spec: StudyViewSpec = {
-      id: `${slug || 'view'}-${Date.now().toString(36).slice(-4)}`,
-      title,
-      kind: newKind,
-      study_match: scopeToStudy ? studyDetail.study_id : null,
-      x: newX || axes[0]?.key || null,
-      y: newKind === 'heatmap' ? [axes.find((a) => a.key !== newX)?.key || axes[1]?.key || ''] : newY ? [newY] : [],
-      z: newKind === 'heatmap' ? newZ || observables[0] || null : null,
-      color_by: newColorBy || null,
-      x_scale: newXScale,
-      y_scale: newYScale,
-      z_scale: 'linear',
-    };
+    let spec: StudyViewSpec;
+    if (sourceMode === 'hdf5' && activeH5File && newH5Dataset) {
+      const dsMeta = activeH5Datasets.find((d) => d.path === newH5Dataset);
+      const inferredKind =
+        newKind === 'heatmap' || (dsMeta && dsMeta.ndim >= 2 && newH5Selection.includes(':'))
+          ? newKind
+          : 'curve';
+      const sliceAxes =
+        dsMeta && dsMeta.ndim > 2 ? dsMeta.shape.slice(0, -2).map((_, idx) => idx) : [];
+      spec = {
+        id: `${slug || 'view'}-${Date.now().toString(36).slice(-4)}`,
+        title,
+        kind: inferredKind === 'table' ? 'curve' : inferredKind,
+        study_match: scopeToStudy ? studyDetail.study_id : null,
+        data_source: {
+          path: activeH5File.path,
+          dataset: newH5Dataset,
+          selection: newH5Selection.trim() || ':',
+          slice_axes: sliceAxes,
+        },
+        x_scale: newXScale,
+        y_scale: newYScale,
+        z_scale: 'linear',
+      };
+    } else {
+      spec = {
+        id: `${slug || 'view'}-${Date.now().toString(36).slice(-4)}`,
+        title,
+        kind: newKind,
+        study_match: scopeToStudy ? studyDetail.study_id : null,
+        x: newX || axes[0]?.key || null,
+        y: newKind === 'heatmap' ? [axes.find((a) => a.key !== newX)?.key || axes[1]?.key || ''] : newY ? [newY] : [],
+        z: newKind === 'heatmap' ? newZ || observables[0] || null : null,
+        color_by: newColorBy || null,
+        x_scale: newXScale,
+        y_scale: newYScale,
+        z_scale: 'linear',
+      };
+    }
     try {
       await transport.call('studies.save_view', { view: spec });
       setNewTitle('');
@@ -571,6 +1398,27 @@ export function CustomViewsPane({
 
         {showBuilder && (
           <form className="wb-view-builder" onSubmit={(ev) => void handleSaveView(ev)}>
+            {axes.length > 0 && hdf5Files.length > 0 && (
+              <div className="wb-chip-row" role="group" aria-label="View data backing">
+                <button
+                  type="button"
+                  className={`wb-pill ${sourceMode === 'runs' ? 'is-active' : ''}`}
+                  aria-pressed={sourceMode === 'runs'}
+                  onClick={() => setSourceMode('runs')}
+                >
+                  Run Parameters
+                </button>
+                <button
+                  type="button"
+                  className={`wb-pill ${sourceMode === 'hdf5' ? 'is-active' : ''}`}
+                  aria-pressed={sourceMode === 'hdf5'}
+                  onClick={() => setSourceMode('hdf5')}
+                >
+                  HDF5 Dataset
+                </button>
+              </div>
+            )}
+
             <div className="wb-builder-grid">
               <label className="wb-field">
                 <span>View title</span>
@@ -596,77 +1444,148 @@ export function CustomViewsPane({
                   <option value="curve">Line + Scatter Curve</option>
                   <option value="scatter">Scatter</option>
                   <option value="heatmap">2D Heatmap</option>
-                  <option value="table">Table</option>
+                  {sourceMode === 'runs' && <option value="table">Table</option>}
                 </select>
               </label>
 
-              {axes.length > 0 && (
-                <label className="wb-field">
-                  <span>X axis</span>
-                  <select
-                    className="wb-select"
-                    value={newX || axes[0]?.key || ''}
-                    onChange={(e) => setNewX(e.target.value)}
-                  >
-                    {axes.map((ax) => (
-                      <option key={ax.key} value={ax.key}>
-                        {stripLatexToAccessibleText(ax.label) || ax.clean_key}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
+              {sourceMode === 'hdf5' && hdf5Files.length > 0 ? (
+                <>
+                  <label className="wb-field">
+                    <span>Data file</span>
+                    <select
+                      className="wb-select"
+                      value={activeH5File?.path ?? ''}
+                      onChange={(e) => {
+                        const nextPath = e.target.value;
+                        setNewH5Path(nextPath);
+                        const nextFile = hdf5Files.find((f) => f.path === nextPath);
+                        const first =
+                          nextFile?.entries?.find((en) => !en.is_coordinate) ??
+                          nextFile?.entries?.[0];
+                        setNewH5Dataset(first?.path ?? nextFile?.datasets?.[0] ?? '');
+                      }}
+                    >
+                      {hdf5Files.map((f) => (
+                        <option key={f.path} value={f.path}>
+                          {f.name || basenameOf(f.path)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
 
-              {newKind !== 'heatmap' && observables.length > 0 && (
-                <label className="wb-field">
-                  <span>Y observable</span>
-                  <select
-                    className="wb-select"
-                    value={newY || observables[0] || ''}
-                    onChange={(e) => setNewY(e.target.value)}
-                  >
-                    {observables.map((ok) => (
-                      <option key={ok} value={ok}>
-                        {stripLatexToAccessibleText(humanizePhysicsKey(ok, obsLabels)) || ok}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
+                  <label className="wb-field">
+                    <span>Dataset</span>
+                    <select
+                      className="wb-select"
+                      value={newH5Dataset}
+                      onChange={(e) => {
+                        const nextDs = e.target.value;
+                        setNewH5Dataset(nextDs);
+                        const meta = activeH5Datasets.find((d) => d.path === nextDs);
+                        if (meta && meta.ndim > 2) {
+                          setNewH5Selection(
+                            [...meta.shape.slice(0, -2).map(() => '0'), ':', ':'].join(', '),
+                          );
+                          setNewKind('heatmap');
+                        } else if (meta && meta.ndim === 2) {
+                          setNewH5Selection(':');
+                          setNewKind('heatmap');
+                        } else {
+                          setNewH5Selection(':');
+                          setNewKind('curve');
+                        }
+                      }}
+                    >
+                      {activeH5Datasets.map((d) => (
+                        <option key={d.path} value={d.path}>
+                          {d.path} {d.shape.length > 0 ? `(${d.shape.join('×')})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
 
-              {newKind === 'heatmap' && observables.length > 0 && (
-                <label className="wb-field">
-                  <span>Z observable</span>
-                  <select
-                    className="wb-select"
-                    value={newZ || observables[0] || ''}
-                    onChange={(e) => setNewZ(e.target.value)}
-                  >
-                    {observables.map((ok) => (
-                      <option key={ok} value={ok}>
-                        {stripLatexToAccessibleText(humanizePhysicsKey(ok, obsLabels)) || ok}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
+                  <label className="wb-field">
+                    <span>Slice selection</span>
+                    <input
+                      type="text"
+                      className="wb-input wb-num"
+                      value={newH5Selection}
+                      onChange={(e) => setNewH5Selection(e.target.value)}
+                      placeholder=": or 0, :, :"
+                    />
+                  </label>
+                </>
+              ) : (
+                <>
+                  {axes.length > 0 && (
+                    <label className="wb-field">
+                      <span>X axis</span>
+                      <select
+                        className="wb-select"
+                        value={newX || axes[0]?.key || ''}
+                        onChange={(e) => setNewX(e.target.value)}
+                      >
+                        {axes.map((ax) => (
+                          <option key={ax.key} value={ax.key}>
+                            {stripLatexToAccessibleText(ax.label) || ax.clean_key}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
 
-              {newKind !== 'heatmap' && axes.length > 1 && (
-                <label className="wb-field">
-                  <span>Color / group by</span>
-                  <select
-                    className="wb-select"
-                    value={newColorBy}
-                    onChange={(e) => setNewColorBy(e.target.value)}
-                  >
-                    <option value="">None</option>
-                    {axes.map((ax) => (
-                      <option key={ax.key} value={ax.key}>
-                        {stripLatexToAccessibleText(ax.label) || ax.clean_key}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                  {newKind !== 'heatmap' && observables.length > 0 && (
+                    <label className="wb-field">
+                      <span>Y observable</span>
+                      <select
+                        className="wb-select"
+                        value={newY || observables[0] || ''}
+                        onChange={(e) => setNewY(e.target.value)}
+                      >
+                        {observables.map((ok) => (
+                          <option key={ok} value={ok}>
+                            {stripLatexToAccessibleText(humanizePhysicsKey(ok, obsLabels)) || ok}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+
+                  {newKind === 'heatmap' && observables.length > 0 && (
+                    <label className="wb-field">
+                      <span>Z observable</span>
+                      <select
+                        className="wb-select"
+                        value={newZ || observables[0] || ''}
+                        onChange={(e) => setNewZ(e.target.value)}
+                      >
+                        {observables.map((ok) => (
+                          <option key={ok} value={ok}>
+                            {stripLatexToAccessibleText(humanizePhysicsKey(ok, obsLabels)) || ok}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+
+                  {newKind !== 'heatmap' && axes.length > 1 && (
+                    <label className="wb-field">
+                      <span>Color / group by</span>
+                      <select
+                        className="wb-select"
+                        value={newColorBy}
+                        onChange={(e) => setNewColorBy(e.target.value)}
+                      >
+                        <option value="">None</option>
+                        {axes.map((ax) => (
+                          <option key={ax.key} value={ax.key}>
+                            {stripLatexToAccessibleText(ax.label) || ax.clean_key}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </>
               )}
 
               <label className="wb-field">
@@ -714,140 +1633,21 @@ export function CustomViewsPane({
           <div className="wb-empty wb-empty-compact">
             <p className="wb-empty-title">No custom declarative views saved yet</p>
             <p className="wb-empty-sub">
-              Click “Create View” above or save a view from the Explore tab to persist reusable plots alongside this workspace.
+              Click “Create View” above or pin any plot from Explore, 2D Heatmap, or Data to persist interactive views right in Overview.
             </p>
           </div>
         ) : (
           <div className="wb-custom-views-list">
-            {customViews.map((view) => {
-              const chartBuilt =
-                view.kind === 'curve' || view.kind === 'scatter' || view.kind === 'series_data'
-                  ? buildViewSeries(view, studyDetail)
-                  : null;
-              const hmBuilt = view.kind === 'heatmap' ? buildViewHeatmap(view, studyDetail) : null;
-              const tableRuns =
-                view.kind === 'table' || view.kind === 'comparison'
-                  ? filterRunsByFixed(studyDetail.runs, view.slice_fixed)
-                  : [];
-              const tableCols =
-                view.columns && view.columns.length > 0
-                  ? view.columns
-                  : [
-                      ...studyDetail.changed_columns.physical,
-                      ...studyDetail.changed_columns.numerical.map((k) => `num.${k}`),
-                      ...observables.slice(0, 4),
-                    ];
-
-              return (
-                <article key={view.id} className="wb-custom-view-card">
-                  <div className="wb-custom-view-head">
-                    <div>
-                      <h4 className="wb-custom-view-title">
-                        <MathText text={sanitizeDisplayText(view.title)} />
-                      </h4>
-                      {view.description && (
-                        <p className="wb-muted">
-                          <MathText text={sanitizeDisplayText(view.description)} />
-                        </p>
-                      )}
-                    </div>
-                    <div className="wb-custom-view-actions">
-                      <span className="wb-meta-tag">{view.kind.replace('_', ' ')}</span>
-                      {view.source_path && (
-                        <button
-                          type="button"
-                          className="wb-link-btn"
-                          onClick={() => void transport.openFile(view.source_path!)}
-                        >
-                          Edit YAML
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="wb-btn wb-btn-subtle wb-btn-sm"
-                        onClick={() => void handleDeleteView(view.id)}
-                      >
-                        Delete
-                      </button>
-                    </div>
-                  </div>
-
-                  {chartBuilt && (
-                    <InteractiveChart
-                      series={chartBuilt.series}
-                      xLabel={chartBuilt.xLabel}
-                      yLabel={chartBuilt.yLabel}
-                      xScale={view.x_scale ?? 'linear'}
-                      yScale={view.y_scale ?? 'linear'}
-                      referenceLines={view.reference_lines}
-                      onSelectRunId={onSelectRunId}
-                    />
-                  )}
-
-                  {hmBuilt && (
-                    <StaticHeatmapGrid
-                      grid={hmBuilt.grid}
-                      xValues={hmBuilt.xValues}
-                      yValues={hmBuilt.yValues}
-                      xLabel={hmBuilt.xLabel}
-                      yLabel={hmBuilt.yLabel}
-                      zLabel={hmBuilt.zLabel}
-                      zScale={view.z_scale ?? 'linear'}
-                      runIdGrid={hmBuilt.runIdGrid}
-                      runIdsGrid={hmBuilt.runIdsGrid}
-                      contributorIdsGrid={hmBuilt.contributorIdsGrid}
-                      overlapGrid={hmBuilt.overlapGrid}
-                      healthGrid={hmBuilt.healthGrid}
-                      onSelectRunId={onSelectRunId}
-                    />
-                  )}
-
-                  {(view.kind === 'table' || view.kind === 'comparison') && (
-                    <div className="wb-diff-scroll" tabIndex={0} role="region" aria-label={view.title}>
-                      <table className="wb-diff-table">
-                        <thead>
-                          <tr>
-                            <th scope="col">Run</th>
-                            <th scope="col">Health</th>
-                            {tableCols.map((col) => (
-                              <th key={col} scope="col" className="wb-th-num">
-                                <MathText
-                                  text={humanizePhysicsKey(col, { ...paramLabels, ...obsLabels })}
-                                  inlineOnly
-                                />
-                              </th>
-                            ))}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {tableRuns.map((r, rIdx) => (
-                            <tr
-                              key={r.run_id}
-                              className={onSelectRunId ? 'wb-tr-clickable' : undefined}
-                              onClick={onSelectRunId ? () => onSelectRunId(r.run_id) : undefined}
-                            >
-                              <td className="wb-td-run">
-                                <MathText text={cleanRunDisplayName(r.name, rIdx)} inlineOnly />
-                              </td>
-                              <td>{healthLabel(r.health)}</td>
-                              {tableCols.map((col) => {
-                                const val =
-                                  getRunObservableValue(r, col) ?? getRunAxisValue(r, col);
-                                return (
-                                  <td key={col} className="wb-td-num wb-num">
-                                    {formatNumber(val)}
-                                  </td>
-                                );
-                              })}
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </article>
-              );
-            })}
+            {customViews.map((view) => (
+              <StudyViewCard
+                key={view.id}
+                view={view}
+                studyDetail={studyDetail}
+                transport={transport}
+                onSelectRunId={onSelectRunId}
+                onDelete={(id) => void handleDeleteView(id)}
+              />
+            ))}
           </div>
         )}
       </section>

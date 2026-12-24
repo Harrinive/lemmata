@@ -213,6 +213,10 @@ class DataEntryInfo(BaseModel):
     kind: Literal["array", "table", "scalar", "json"] = "array"
     columns: list[str] = Field(default_factory=list)
     attrs: dict[str, Any] = Field(default_factory=dict)
+    axis_labels: list[str] = Field(default_factory=list)
+    axis_names: list[str] = Field(default_factory=list)
+    coords_inferred: bool = False
+    is_coordinate: bool = False
 
 
 class DataFileInspection(BaseModel):
@@ -223,6 +227,7 @@ class DataFileInspection(BaseModel):
     format: DataFileFormat
     size_bytes: int
     entries: list[DataEntryInfo] = Field(default_factory=list)
+    root_attrs: dict[str, Any] = Field(default_factory=dict)
     error: str | None = None
 
 
@@ -251,10 +256,16 @@ class DatasetSlicePayload(BaseModel):
     grid_2d: list[list[float | None]] = Field(default_factory=list)
     x_coords_2d: list[float] = Field(default_factory=list)
     y_coords_2d: list[float] = Field(default_factory=list)
+    axis_labels: list[str] = Field(default_factory=list)
+    axis_names: list[str] = Field(default_factory=list)
+    full_axis_labels: list[str] = Field(default_factory=list)
+    full_axis_names: list[str] = Field(default_factory=list)
+    coords_inferred: bool = False
     table_columns: list[str] = Field(default_factory=list)
     table_rows: list[dict[str, Any]] = Field(default_factory=list)
     scalar_value: Any = None
     attrs: dict[str, Any] = Field(default_factory=dict)
+    root_attrs: dict[str, Any] = Field(default_factory=dict)
 
 
 class ReferenceLineSpec(BaseModel):
@@ -264,6 +275,52 @@ class ReferenceLineSpec(BaseModel):
     value: float
     label: str = ""
     style: Literal["dashed", "solid"] = "dashed"
+
+
+class Hdf5SeriesSource(BaseModel):
+    """Typed HDF5/data-file array source for a declarative study curve, scatter, or heatmap view."""
+
+    path: str = Field(description="Workspace-relative path to HDF5 (or NPZ/NPY/CSV/JSON) data file.")
+    dataset: str = Field(description="Dataset path inside the file (e.g. '/nt_q_map').")
+    x_dataset: str | None = Field(
+        default=None,
+        description="Optional explicit 1D coordinate dataset for the X axis.",
+    )
+    y_dataset: str | None = Field(
+        default=None,
+        description="Optional explicit 1D coordinate dataset for the Y axis of a 2D heatmap.",
+    )
+    selection: str = Field(
+        default=":",
+        description="NumPy/HDF5 slice expression (e.g. '0, :, :' or '1, :').",
+    )
+    slice_axes: list[int] = Field(
+        default_factory=list,
+        description="Leading axis indices exposed as interactive slice/branch selectors (e.g. [0]).",
+    )
+    slice_axis_labels: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description="Optional labels per slice axis index (e.g. {'0': ['|0> branch', '|1> branch']}).",
+    )
+    label: str | None = Field(
+        default=None,
+        description="Display legend label for this series or heatmap.",
+    )
+    complex_mode: ComplexMode = Field(
+        default="magnitude",
+        description="Projection for complex arrays: magnitude|phase|real|imag|both.",
+    )
+    mode: Literal["line", "scatter", "both"] = Field(
+        default="line",
+        description="1D rendering mode: line|scatter|both.",
+    )
+    reference_lines: list[ReferenceLineSpec] = Field(
+        default_factory=list,
+        description="Optional reference lines attached directly to this source.",
+    )
+
+
+Hdf5DataSource = Hdf5SeriesSource
 
 
 class InlineSeriesSpec(BaseModel):
@@ -284,6 +341,8 @@ class StudyViewSpec(BaseModel):
     description: str = ""
     study_match: str | None = None
     kind: Literal["curve", "scatter", "heatmap", "table", "comparison", "series_data"]
+    data_source: Hdf5SeriesSource | None = None
+    series_sources: list[Hdf5SeriesSource] = Field(default_factory=list)
     x: str | None = None
     y: list[str] = Field(default_factory=list)
     z: str | None = None

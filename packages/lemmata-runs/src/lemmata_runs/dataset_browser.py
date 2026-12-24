@@ -6,8 +6,10 @@ import ast
 import csv
 import json
 import math
+import re
 import struct
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +31,379 @@ from lemmata_runs.hdf5 import (
 )
 
 _DEFAULT_MAX_BYTES = 8 * 1024 * 1024
+_DEFAULT_MAX_GRID_2D = 256
+_MAX_COORD_LEN = 1_000_000
 _VALID_COMPLEX_MODES: frozenset[str] = frozenset({"magnitude", "phase", "real", "imag", "both"})
+
+_NON_COORD_TOKENS: frozenset[str] = frozenset(
+    {
+        "map",
+        "mat",
+        "matrix",
+        "err",
+        "error",
+        "opt",
+        "safe",
+        "ion",
+        "ion0",
+        "ion1",
+        "hyb",
+        "worst",
+        "cap",
+        "crit",
+        "eff",
+        "branch",
+        "avg",
+        "evals",
+        "eval",
+        "chi",
+        "chi0",
+        "dispersion",
+        "transition",
+        "prob",
+        "rate",
+        "fidelity",
+        "loss",
+        "spectrum",
+        "psi",
+        "rho",
+        "wavefunction",
+        "signal",
+        "observable",
+        "count",
+        "counts",
+        "mask",
+        "flag",
+        "flags",
+    }
+)
+_COORD_SUFFIX_RE = re.compile(
+    r"(?:_grid|_axis|_axes|_coord|_coords|_sweep|_mesh|_ticks|_pts|_points|_all(?:_[a-z0-9]+)?)$",
+    re.IGNORECASE,
+)
+_COORD_PREFIX_RE = re.compile(
+    r"^(?:ng|n_g|n_phot|n_bar|nbar|nphot|wr|w_r|omega_r|omega_d|omega_q|"
+    r"f_r|f_d|fd|fr|freq|freqs|flux|phi_ext|phi|varphi|time|times|"
+    r"detuning|delta|epsilon|amp|drive|power|temp|temperature|theta|kx|ky|kz)(?:$|_.*)",
+    re.IGNORECASE,
+)
+_SHORT_COORD_EXACT: frozenset[str] = frozenset({"x", "y", "z", "t", "k", "q", "f"})
+
+
+@dataclass
+class _AxisMeta:
+    name: str = ""
+    label: str = ""
+    values: np.ndarray[Any, Any] | None = None
+    inferred: bool = False
+
+
+def _is_real_numeric_dtype(dtype: np.dtype[Any]) -> bool:
+    return not bool(np.issubdtype(dtype, np.bool_)) and bool(
+        np.issubdtype(dtype, np.floating) or np.issubdtype(dtype, np.integer)
+    )
+
+
+def _looks_like_coord_name(ds_path: str) -> bool:
+    base = ds_path.rsplit("/", 1)[-1].strip().lower()
+    if not base:
+        return False
+    tokens = [tok for tok in base.split("_") if tok]
+    if any(tok in _NON_COORD_TOKENS for tok in tokens):
+        return False
+    if base in _SHORT_COORD_EXACT:
+        return True
+    if _COORD_SUFFIX_RE.search(base):
+        return True
+    return bool(_COORD_PREFIX_RE.match(base))
+
+
+def _is_h5_dim_scale(ds: h5py.Dataset) -> bool:
+    try:
+        cls_attr = ds.attrs.get("CLASS")
+        if isinstance(cls_attr, bytes | np.bytes_):
+            return bytes(cls_attr).decode("utf-8", errors="ignore").strip() == "DIMENSION_SCALE"
+        if isinstance(cls_attr, str):
+            return cls_attr.strip() == "DIMENSION_SCALE"
+    except Exception:
+        return False
+    return False
+
+
+def _attr_to_str(raw: Any) -> str:
+    if raw is None:
+        return ""
+    if isinstance(raw, bytes):
+        return raw.decode("utf-8", errors="replace").strip()
+    if isinstance(raw, np.bytes_):
+        return bytes(raw).decode("utf-8", errors="replace").strip()
+    if isinstance(raw, np.ndarray) and raw.ndim == 0:
+        return _attr_to_str(raw.item())
+    return str(raw).strip()
+
+
+def _coerce_str_sequence(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, bytes | np.bytes_ | str):
+        text = _attr_to_str(raw)
+        if not text:
+            return []
+        if text.startswith("[") and text.endswith("]"):
+            try:
+                parsed = json.loads(text)
+                if isinstance(parsed, list):
+                    return [_attr_to_str(x) for x in parsed]
+            except json.JSONDecodeError:
+                pass
+        return [part.strip() for part in text.split(",")]
+    if isinstance(raw, np.ndarray):
+        if raw.ndim == 0:
+            return _coerce_str_sequence(raw.item())
+        return [_attr_to_str(x) for x in raw.tolist()]
+    if isinstance(raw, list | tuple):
+        return [_attr_to_str(x) for x in raw]
+    return []
+
+
+def _label_for_coord_dataset(scale_ds: h5py.Dataset, explicit_label: str = "") -> str:
+    label = explicit_label.strip()
+    if not label:
+        label = _attr_to_str(scale_ds.attrs.get("label")) or _attr_to_str(
+            scale_ds.attrs.get("long_name")
+        )
+    if not label:
+        label = str(scale_ds.name).rsplit("/", 1)[-1].strip()
+    units = _attr_to_str(scale_ds.attrs.get("units"))
+    if units and label and units.lower() not in label.lower():
+        label = f"{label} ({units})"
+    return label
+
+
+def _read_1d_coord_values(
+    ds: h5py.Dataset,
+    expected_len: int,
+    *,
+    require_monotonic: bool,
+) -> np.ndarray[Any, Any] | None:
+    if ds.ndim != 1 or int(ds.shape[0]) != expected_len:
+        return None
+    if expected_len <= 0 or expected_len > _MAX_COORD_LEN:
+        return None
+    if not _is_real_numeric_dtype(ds.dtype):
+        return None
+    try:
+        arr = np.asarray(ds[()], dtype=np.float64)
+    except Exception:
+        return None
+    if arr.ndim != 1 or arr.shape[0] != expected_len or not bool(np.isfinite(arr).all()):
+        return None
+    if require_monotonic:
+        if expected_len < 2:
+            return None
+        diffs = np.diff(arr)
+        if not (bool(np.all(diffs > 0)) or bool(np.all(diffs < 0))):
+            return None
+    return arr
+
+
+def _resolve_h5_dataset_ref(
+    fh: h5py.File,
+    parent_group: str,
+    ref: str,
+) -> tuple[str, h5py.Dataset] | None:
+    cleaned = ref.strip()
+    if not cleaned:
+        return None
+    candidates: list[str] = []
+    if cleaned.startswith("/"):
+        candidates.append("/" + cleaned.lstrip("/"))
+    else:
+        if parent_group and parent_group != "/":
+            candidates.append(f"{parent_group.rstrip('/')}/{cleaned}")
+        candidates.append("/" + cleaned.lstrip("/"))
+    for cand_path in candidates:
+        if cand_path in fh:
+            obj = fh[cand_path]
+            if isinstance(obj, h5py.Dataset):
+                return cand_path, obj
+    return None
+
+
+def _parent_group_path(ds_path: str) -> str:
+    norm = "/" + ds_path.lstrip("/")
+    if "/" not in norm[1:]:
+        return "/"
+    return norm.rsplit("/", 1)[0] or "/"
+
+
+def _ancestor_groups(group_path: str) -> list[str]:
+    norm = "/" + group_path.strip("/") if group_path.strip("/") else "/"
+    groups: list[str] = [norm]
+    cur = norm
+    while cur != "/":
+        cur = cur.rsplit("/", 1)[0] or "/"
+        groups.append(cur)
+    return groups
+
+
+def _build_h5_coord_index(
+    fh: h5py.File,
+) -> tuple[dict[str, list[tuple[str, int, h5py.Dataset]]], dict[str, np.ndarray[Any, Any] | None]]:
+    """Index 1D monotonic coordinate candidate datasets grouped by parent HDF5 group."""
+    by_group: dict[str, list[tuple[str, int, h5py.Dataset]]] = {}
+    values_cache: dict[str, np.ndarray[Any, Any] | None] = {}
+
+    def _visitor(name: str, obj: Any) -> None:
+        if not isinstance(obj, h5py.Dataset):
+            return
+        if obj.ndim != 1 or int(obj.shape[0]) < 2 or not _is_real_numeric_dtype(obj.dtype):
+            return
+        ds_path = "/" + name.lstrip("/")
+        if not (_is_h5_dim_scale(obj) or _looks_like_coord_name(ds_path)):
+            return
+        arr = _read_1d_coord_values(obj, int(obj.shape[0]), require_monotonic=True)
+        values_cache[ds_path] = arr
+        if arr is None:
+            return
+        parent = _parent_group_path(ds_path)
+        by_group.setdefault(parent, []).append((ds_path, int(obj.shape[0]), obj))
+
+    fh.visititems(_visitor)
+    for grp_items in by_group.values():
+        grp_items.sort(key=lambda item: item[0])
+    return by_group, values_cache
+
+
+def _resolve_hdf5_axes(
+    fh: h5py.File,
+    ds: h5py.Dataset,
+    ds_path: str,
+    *,
+    coord_index: dict[str, list[tuple[str, int, h5py.Dataset]]],
+    coord_values: dict[str, np.ndarray[Any, Any] | None],
+    load_values: bool = True,
+) -> list[_AxisMeta]:
+    """Resolve physical per-axis coordinates and labels via (1) dims, (2) attrs, (3) sibling matching."""
+    ndim = ds.ndim
+    shape = tuple(int(d) for d in ds.shape)
+    if ndim == 0:
+        return []
+
+    parent = _parent_group_path(ds_path)
+    axes_meta = [_AxisMeta() for _ in range(ndim)]
+
+    # Priority 1: HDF5 Dimension Scales (ds.dims)
+    for ax in range(ndim):
+        dim_len = shape[ax]
+        try:
+            dim = ds.dims[ax]
+            dim_label = _attr_to_str(getattr(dim, "label", ""))
+            if dim_label:
+                axes_meta[ax].label = dim_label
+                axes_meta[ax].name = dim_label
+            for scale in dim.values():
+                if not isinstance(scale, h5py.Dataset):
+                    continue
+                if scale.ndim != 1 or int(scale.shape[0]) != dim_len:
+                    continue
+                if not _is_real_numeric_dtype(scale.dtype):
+                    continue
+                scale_path = "/" + str(scale.name).lstrip("/")
+                vals = (
+                    _read_1d_coord_values(scale, dim_len, require_monotonic=False)
+                    if load_values
+                    else None
+                )
+                if load_values and vals is None:
+                    continue
+                axes_meta[ax].name = scale_path
+                axes_meta[ax].label = _label_for_coord_dataset(scale, dim_label)
+                axes_meta[ax].values = vals
+                axes_meta[ax].inferred = False
+                break
+        except Exception:
+            continue
+
+    # Priority 2: Explicit dataset attrs (axis_datasets, x_dataset, y_dataset, axis_labels, axis_names)
+    attr_datasets = _coerce_str_sequence(ds.attrs.get("axis_datasets"))
+    if not attr_datasets:
+        x_attr = _attr_to_str(ds.attrs.get("x_dataset"))
+        y_attr = _attr_to_str(ds.attrs.get("y_dataset"))
+        if ndim == 1 and x_attr:
+            attr_datasets = [x_attr]
+        elif ndim == 2 and (x_attr or y_attr):
+            attr_datasets = [y_attr, x_attr]
+
+    for ax in range(min(ndim, len(attr_datasets))):
+        ref = attr_datasets[ax]
+        if not ref:
+            continue
+        if axes_meta[ax].values is not None or (not load_values and axes_meta[ax].name.startswith("/")):
+            continue
+        resolved = _resolve_h5_dataset_ref(fh, parent, ref)
+        if resolved is None:
+            continue
+        cand_path, cand_ds = resolved
+        dim_len = shape[ax]
+        if cand_ds.ndim != 1 or int(cand_ds.shape[0]) != dim_len or not _is_real_numeric_dtype(cand_ds.dtype):
+            continue
+        vals = (
+            _read_1d_coord_values(cand_ds, dim_len, require_monotonic=False)
+            if load_values
+            else None
+        )
+        if load_values and vals is None:
+            continue
+        axes_meta[ax].name = cand_path
+        if not axes_meta[ax].label:
+            axes_meta[ax].label = _label_for_coord_dataset(cand_ds)
+        axes_meta[ax].values = vals
+        axes_meta[ax].inferred = False
+
+    attr_labels = _coerce_str_sequence(ds.attrs.get("axis_labels"))
+    for ax in range(min(ndim, len(attr_labels))):
+        if attr_labels[ax]:
+            axes_meta[ax].label = attr_labels[ax]
+
+    attr_names = _coerce_str_sequence(ds.attrs.get("axis_names"))
+    for ax in range(min(ndim, len(attr_names))):
+        if attr_names[ax] and not axes_meta[ax].name:
+            axes_meta[ax].name = attr_names[ax]
+
+    # Priority 3: Conservative unique-length sibling/ancestor coordinate dataset matching
+    scopes = _ancestor_groups(parent)
+    for ax in range(ndim):
+        has_coord = axes_meta[ax].values is not None or (
+            not load_values and axes_meta[ax].name.startswith("/")
+        )
+        dim_len = shape[ax]
+        if has_coord or dim_len < 2:
+            continue
+        for scope in scopes:
+            matches = [
+                (cand_path, cand_ds)
+                for cand_path, cand_len, cand_ds in coord_index.get(scope, ())
+                if cand_len == dim_len and cand_path != ds_path
+            ]
+            if len(matches) == 1:
+                cand_path, cand_ds = matches[0]
+                vals = coord_values.get(cand_path) if load_values else None
+                if load_values and vals is None:
+                    vals = _read_1d_coord_values(cand_ds, dim_len, require_monotonic=True)
+                if load_values and vals is None:
+                    break
+                axes_meta[ax].name = cand_path
+                if not axes_meta[ax].label:
+                    axes_meta[ax].label = _label_for_coord_dataset(cand_ds)
+                axes_meta[ax].values = vals
+                axes_meta[ax].inferred = True
+                break
+            if len(matches) > 1:
+                # Ambiguous candidate lengths in this scope: stay conservative and do not guess.
+                break
+
+    return axes_meta
 
 _FORMAT_BY_SUFFIX: dict[str, DataFileFormat] = {
     ".h5": "hdf5",
@@ -111,6 +485,10 @@ def _entry_from_array_meta(
     dtype: np.dtype[Any],
     *,
     attrs: dict[str, Any] | None = None,
+    axis_labels: list[str] | None = None,
+    axis_names: list[str] | None = None,
+    coords_inferred: bool = False,
+    is_coordinate: bool = False,
 ) -> DataEntryInfo:
     shape_list = [int(d) for d in shape]
     nbytes = int(math.prod(shape_list) * dtype.itemsize) if shape_list else int(dtype.itemsize)
@@ -133,6 +511,10 @@ def _entry_from_array_meta(
         kind=kind,
         columns=columns,
         attrs=attrs or {},
+        axis_labels=list(axis_labels or []),
+        axis_names=list(axis_names or []),
+        coords_inferred=coords_inferred,
+        is_coordinate=is_coordinate,
     )
 
 
@@ -166,12 +548,19 @@ def _resolve_array_selection(
 def _axis_coords_from_selection(
     indices: tuple[int | slice, ...],
     full_shape: tuple[int, ...],
+    *,
+    axes_meta: list[_AxisMeta] | None = None,
 ) -> list[list[float]]:
     coords: list[list[float]] = []
-    for idx, dim_len in zip(indices, full_shape, strict=True):
+    for ax_idx, (idx, dim_len) in enumerate(zip(indices, full_shape, strict=True)):
         if isinstance(idx, slice):
             start, stop, step = idx.indices(dim_len)
-            coords.append([float(i) for i in range(start, stop, step)])
+            meta = axes_meta[ax_idx] if axes_meta and ax_idx < len(axes_meta) else None
+            if meta is not None and meta.values is not None and len(meta.values) == dim_len:
+                sliced_vals = meta.values[idx]
+                coords.append([float(v) for v in sliced_vals])
+            else:
+                coords.append([float(i) for i in range(start, stop, step)])
     return coords
 
 
@@ -202,6 +591,12 @@ def _build_array_slice_payload(
     max_table_rows: int,
     truncated: bool = False,
     attrs: dict[str, Any] | None = None,
+    axis_labels: list[str] | None = None,
+    axis_names: list[str] | None = None,
+    full_axis_labels: list[str] | None = None,
+    full_axis_names: list[str] | None = None,
+    coords_inferred: bool = False,
+    root_attrs: dict[str, Any] | None = None,
 ) -> DatasetSlicePayload:
     dtype = arr.dtype
     is_complex = bool(np.issubdtype(dtype, np.complexfloating))
@@ -231,6 +626,7 @@ def _build_array_slice_payload(
             table_columns=columns,
             table_rows=rows,
             attrs=attrs or {},
+            root_attrs=root_attrs or {},
         )
 
     is_numeric = is_complex or bool(
@@ -313,7 +709,10 @@ def _build_array_slice_payload(
             truncated=truncated,
             view_kind="scalar",
             scalar_value=scalar_value,
+            full_axis_labels=list(full_axis_labels or []),
+            full_axis_names=list(full_axis_names or []),
             attrs=attrs or {},
+            root_attrs=root_attrs or {},
         )
 
     if projected.ndim == 1:
@@ -349,7 +748,13 @@ def _build_array_slice_payload(
             view_kind="1d",
             values_1d=values_1d,
             coords_1d=coords_1d,
+            axis_labels=list(axis_labels or []),
+            axis_names=list(axis_names or []),
+            full_axis_labels=list(full_axis_labels or []),
+            full_axis_names=list(full_axis_names or []),
+            coords_inferred=coords_inferred,
             attrs=attrs or {},
+            root_attrs=root_attrs or {},
         )
 
     nrows, ncols = projected.shape[0], projected.shape[1]
@@ -392,25 +797,47 @@ def _build_array_slice_payload(
         grid_2d=grid_2d,
         x_coords_2d=x_coords_2d,
         y_coords_2d=y_coords_2d,
+        axis_labels=list(axis_labels or []),
+        axis_names=list(axis_names or []),
+        full_axis_labels=list(full_axis_labels or []),
+        full_axis_names=list(full_axis_names or []),
+        coords_inferred=coords_inferred,
         attrs=attrs or {},
+        root_attrs=root_attrs or {},
     )
 
 
 def _inspect_hdf5(target: Path, display: str, size_bytes: int) -> DataFileInspection:
     entries: list[DataEntryInfo] = []
+    root_attrs: dict[str, Any] = {}
     try:
         with _open_h5_readonly(target) as fh:
+            root_attrs = {str(k): _json_safe_value(v) for k, v in fh.attrs.items()}
+            coord_index, coord_values = _build_h5_coord_index(fh)
+            coord_paths = {p for p, vals in coord_values.items() if vals is not None}
 
             def _visitor(name: str, obj: Any) -> None:
                 if isinstance(obj, h5py.Dataset):
                     ds_path = "/" + name.lstrip("/")
                     attrs = {str(k): _json_safe_value(v) for k, v in obj.attrs.items()}
+                    axes_meta = _resolve_hdf5_axes(
+                        fh,
+                        obj,
+                        ds_path,
+                        coord_index=coord_index,
+                        coord_values=coord_values,
+                        load_values=False,
+                    )
                     entries.append(
                         _entry_from_array_meta(
                             ds_path,
                             tuple(int(d) for d in obj.shape),
                             obj.dtype,
                             attrs=attrs,
+                            axis_labels=[m.label for m in axes_meta],
+                            axis_names=[m.name for m in axes_meta],
+                            coords_inferred=any(m.inferred for m in axes_meta),
+                            is_coordinate=(ds_path in coord_paths or _is_h5_dim_scale(obj)),
                         )
                     )
 
@@ -431,6 +858,7 @@ def _inspect_hdf5(target: Path, display: str, size_bytes: int) -> DataFileInspec
         format="hdf5",
         size_bytes=size_bytes,
         entries=entries,
+        root_attrs=root_attrs,
     )
 
 
@@ -734,8 +1162,11 @@ def _slice_hdf5(
     max_points_1d: int,
     max_grid_2d: int,
     max_table_rows: int,
+    x_dataset: str | None = None,
+    y_dataset: str | None = None,
 ) -> DatasetSlicePayload:
     with _open_h5_readonly(target) as fh:
+        root_attrs = {str(k): _json_safe_value(v) for k, v in fh.attrs.items()}
         if dataset.strip():
             ds_path = "/" + dataset.lstrip("/")
         else:
@@ -764,7 +1195,77 @@ def _slice_hdf5(
         )
         if truncated:
             effective_selection = format_hdf5_selection(bounded_indices) or ":"
-        axis_coords = _axis_coords_from_selection(bounded_indices, shape)
+
+        coord_index, coord_values = _build_h5_coord_index(fh)
+        axes_meta = _resolve_hdf5_axes(
+            fh,
+            ds,
+            ds_path,
+            coord_index=coord_index,
+            coord_values=coord_values,
+            load_values=True,
+        )
+        sliced_axis_indices = [i for i, idx in enumerate(bounded_indices) if isinstance(idx, slice)]
+        parent = _parent_group_path(ds_path)
+
+        # Apply explicit x_dataset / y_dataset overrides when provided by caller/view.
+        override_coords: dict[int, list[float]] = {}
+
+        def _apply_axis_override(slice_pos: int, ref_name: str) -> None:
+            if slice_pos >= len(sliced_axis_indices):
+                return
+            ax = sliced_axis_indices[slice_pos]
+            resolved = _resolve_h5_dataset_ref(fh, parent, ref_name)
+            if resolved is None:
+                raise KeyError(f"Coordinate dataset {ref_name!r} not found in {target}")
+            cand_path, cand_ds = resolved
+            sl = bounded_indices[ax]
+            assert isinstance(sl, slice)
+            sliced_len = len(range(*sl.indices(shape[ax])))
+            full_vals = _read_1d_coord_values(cand_ds, shape[ax], require_monotonic=False)
+            if full_vals is not None:
+                axes_meta[ax] = _AxisMeta(
+                    name=cand_path,
+                    label=_label_for_coord_dataset(cand_ds),
+                    values=full_vals,
+                    inferred=False,
+                )
+                return
+            sliced_vals = _read_1d_coord_values(cand_ds, sliced_len, require_monotonic=False)
+            if sliced_vals is not None:
+                axes_meta[ax] = _AxisMeta(
+                    name=cand_path,
+                    label=_label_for_coord_dataset(cand_ds),
+                    values=None,
+                    inferred=False,
+                )
+                override_coords[slice_pos] = [float(v) for v in sliced_vals]
+                return
+            raise ValueError(
+                f"Coordinate dataset {cand_path!r} shape {list(cand_ds.shape)} does not match "
+                f"axis {ax} length {shape[ax]} (sliced {sliced_len})"
+            )
+
+        if len(sliced_axis_indices) == 1:
+            if x_dataset and x_dataset.strip():
+                _apply_axis_override(0, x_dataset)
+        elif len(sliced_axis_indices) == 2:
+            if y_dataset and y_dataset.strip():
+                _apply_axis_override(0, y_dataset)
+            if x_dataset and x_dataset.strip():
+                _apply_axis_override(1, x_dataset)
+
+        axis_coords = _axis_coords_from_selection(bounded_indices, shape, axes_meta=axes_meta)
+        for slice_pos, custom_vals in override_coords.items():
+            if slice_pos < len(axis_coords):
+                axis_coords[slice_pos] = custom_vals
+
+        sliced_axis_labels = [axes_meta[ax].label for ax in sliced_axis_indices]
+        sliced_axis_names = [axes_meta[ax].name for ax in sliced_axis_indices]
+        full_axis_labels = [m.label for m in axes_meta]
+        full_axis_names = [m.name for m in axes_meta]
+        coords_inferred = any(axes_meta[ax].inferred for ax in sliced_axis_indices)
+
         data = np.asarray(ds[bounded_indices] if bounded_indices else ds[()])
         attrs = {str(k): _json_safe_value(v) for k, v in ds.attrs.items()}
 
@@ -782,6 +1283,12 @@ def _slice_hdf5(
         max_table_rows=max_table_rows,
         truncated=truncated,
         attrs=attrs,
+        axis_labels=sliced_axis_labels,
+        axis_names=sliced_axis_names,
+        full_axis_labels=full_axis_labels,
+        full_axis_names=full_axis_names,
+        coords_inferred=coords_inferred,
+        root_attrs=root_attrs,
     )
 
 
@@ -1113,9 +1620,11 @@ def slice_data_file(
     selection: str = ":",
     complex_mode: ComplexMode = "magnitude",
     max_points_1d: int = 512,
-    max_grid_2d: int = 64,
+    max_grid_2d: int = _DEFAULT_MAX_GRID_2D,
     max_table_rows: int = 200,
     display_path: str | None = None,
+    x_dataset: str | None = None,
+    y_dataset: str | None = None,
 ) -> DatasetSlicePayload:
     """Read a bounded, JSON-safe slice preview from an HDF5, NPZ/NPY, CSV/TSV, or JSON file."""
     target = Path(file_path)
@@ -1143,6 +1652,8 @@ def slice_data_file(
             max_points_1d=max_points_1d,
             max_grid_2d=max_grid_2d,
             max_table_rows=max_table_rows,
+            x_dataset=x_dataset,
+            y_dataset=y_dataset,
         )
     if fmt == "npz":
         return _slice_npz(

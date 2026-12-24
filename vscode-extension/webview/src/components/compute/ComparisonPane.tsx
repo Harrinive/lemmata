@@ -48,7 +48,9 @@ export function ComparisonPane({
     [studies, studyDetail.study_id],
   );
 
-  const [intersectionKind, setIntersectionKind] = useState<IntersectionKind>('slice');
+  const [intersectionKind, setIntersectionKind] = useState<IntersectionKind>(() =>
+    axes.length === 0 && otherStudies.length > 0 ? 'studies' : 'slice',
+  );
   const [sliceAxisKey, setSliceAxisKey] = useState<string>(axes[0]?.key ?? '');
   const [sliceValA, setSliceValA] = useState<string>('');
   const [sliceValB, setSliceValB] = useState<string>('');
@@ -65,11 +67,15 @@ export function ComparisonPane({
     const firstAx = axes[0] ?? null;
     setSliceAxisKey(firstAx?.key ?? '');
     if (firstAx && firstAx.values.length >= 2) {
+      setIntersectionKind('slice');
       setSliceValA(axisValueKey(firstAx.values[0]));
       setSliceValB(axisValueKey(firstAx.values[firstAx.values.length - 1]));
     } else {
       setSliceValA('');
       setSliceValB('');
+      if (otherStudies.length > 0) {
+        setIntersectionKind('studies');
+      }
     }
     setStudyBId(otherStudies[0]?.study_id ?? '');
     setCompareResult(null);
@@ -438,14 +444,16 @@ export function ComparisonPane({
         <div className="wb-compare-panel">
           <div className="wb-compare-controls">
             <div className="wb-chip-row" role="group" aria-label="Intersection compare mode">
-              <button
-                type="button"
-                className={`wb-pill ${intersectionKind === 'slice' ? 'is-active' : ''}`}
-                aria-pressed={intersectionKind === 'slice'}
-                onClick={() => setIntersectionKind('slice')}
-              >
-                Slice vs. Slice
-              </button>
+              {axes.length > 0 && (
+                <button
+                  type="button"
+                  className={`wb-pill ${intersectionKind === 'slice' ? 'is-active' : ''}`}
+                  aria-pressed={intersectionKind === 'slice'}
+                  onClick={() => setIntersectionKind('slice')}
+                >
+                  Slice vs. Slice
+                </button>
+              )}
               <button
                 type="button"
                 className={`wb-pill ${intersectionKind === 'studies' ? 'is-active' : ''}`}

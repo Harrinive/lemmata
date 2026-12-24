@@ -25,7 +25,9 @@ from lemmata_core import (
     StudyInspectorSpec,
     StudyViewSpec,
 )
+from lemmata_core.runs import Hdf5SeriesSource
 from lemmata_runs import inspect_data_file, slice_data_file
+from lemmata_runs.hdf5 import format_hdf5_selection, parse_hdf5_selection
 from pydantic import ValidationError
 
 from lemmata_cli.service_base import _ServiceBase
@@ -292,7 +294,9 @@ class _InspectorsMixin(_ServiceBase):
         selection: str = ":",
         complex_mode: str = "magnitude",
         max_points_1d: int = 512,
-        max_grid_2d: int = 64,
+        max_grid_2d: int = 256,
+        x_dataset: str | None = None,
+        y_dataset: str | None = None,
     ) -> dict[str, Any]:
         """Slice a workspace-confined scientific data file into a bounded JSON-safe payload."""
         target, norm_rel = _resolve_confined_file(self.workspace, rel_path)
@@ -311,8 +315,208 @@ class _InspectorsMixin(_ServiceBase):
             max_points_1d=max_points_1d,
             max_grid_2d=max_grid_2d,
             display_path=norm_rel,
+            x_dataset=x_dataset,
+            y_dataset=y_dataset,
         )
         return dict(payload.model_dump(mode="json"))
+
+    def _confine_view_sources(self, spec: StudyViewSpec) -> StudyViewSpec:
+        """Validate workspace confinement and normalize relative paths on HDF5 view sources."""
+        updates: dict[str, Any] = {}
+        if spec.data_source is not None:
+            _, norm_p = _resolve_confined_file(self.workspace, spec.data_source.path)
+            updates["data_source"] = spec.data_source.model_copy(update={"path": norm_p})
+        if spec.series_sources:
+            confined_list: list[Hdf5SeriesSource] = []
+            for src in spec.series_sources:
+                _, norm_p = _resolve_confined_file(self.workspace, src.path)
+                confined_list.append(src.model_copy(update={"path": norm_p}))
+            updates["series_sources"] = confined_list
+        return spec.model_copy(update=updates) if updates else spec
+
+    def resolve_study_view(
+        self,
+        view: dict[str, Any] | StudyViewSpec,
+        *,
+        slice_overrides: dict[int, int] | None = None,
+        complex_mode_override: str | None = None,
+        max_points_1d: int = 1024,
+        max_grid_2d: int = 256,
+    ) -> dict[str, Any]:
+        """Resolve an HDF5-backed declarative `StudyViewSpec` into plottable 1D series or 2D grid data."""
+        spec = view if isinstance(view, StudyViewSpec) else StudyViewSpec.model_validate(view)
+        spec = self._confine_view_sources(spec)
+
+        def _effective_selection(src: Hdf5SeriesSource) -> str:
+            base_sel = (src.selection or ":").strip() or ":"
+            if not slice_overrides:
+                return base_sel
+            insp = self.inspect_workspace_data_file(src.path)
+            norm_ds = "/" + src.dataset.lstrip("/")
+            entry = next((e for e in insp.get("entries", []) if e.get("path") == norm_ds), None)
+            if entry is None:
+                return base_sel
+            shape = tuple(int(d) for d in entry.get("shape", []))
+            if not shape:
+                return base_sel
+            parsed = list(parse_hdf5_selection(base_sel, shape))
+            for ax_idx, val_idx in slice_overrides.items():
+                if 0 <= ax_idx < len(shape):
+                    clamped = max(0, min(shape[ax_idx] - 1, int(val_idx)))
+                    parsed[ax_idx] = clamped
+            return format_hdf5_selection(tuple(parsed)) or ":"
+
+        merged_refs = [r.model_dump(mode="json") for r in spec.reference_lines]
+        if spec.series_sources:
+            resolved_series: list[dict[str, Any]] = []
+            x_label = spec.x_label or ""
+            y_label = spec.y_label or ""
+            any_inferred = False
+            any_complex = False
+            for src in spec.series_sources:
+                sel = _effective_selection(src)
+                c_mode = complex_mode_override or src.complex_mode
+                sl = self.slice_workspace_data_file(
+                    src.path,
+                    dataset=src.dataset,
+                    selection=sel,
+                    complex_mode=c_mode,
+                    max_points_1d=max_points_1d,
+                    max_grid_2d=max_grid_2d,
+                    x_dataset=src.x_dataset,
+                    y_dataset=src.y_dataset,
+                )
+                if sl["view_kind"] != "1d":
+                    raise ValueError(
+                        f"Series source {src.path}#{src.dataset} selection {sel!r} resolved to "
+                        f"{sl['view_kind']!r}, expected '1d'"
+                    )
+                if not x_label and sl.get("axis_labels"):
+                    x_label = str(sl["axis_labels"][0] or "")
+                any_inferred = any_inferred or bool(sl.get("coords_inferred"))
+                any_complex = any_complex or bool(sl.get("is_complex"))
+                for ref in src.reference_lines:
+                    merged_refs.append(ref.model_dump(mode="json"))
+                lbl = src.label or src.dataset.rsplit("/", 1)[-1]
+                resolved_series.append(
+                    {
+                        "label": lbl,
+                        "x": sl["coords_1d"],
+                        "y": sl["values_1d"],
+                        "mode": src.mode,
+                        "dataset_path": sl["dataset_path"],
+                        "selection": sl["selection"],
+                        "axis_labels": sl.get("axis_labels", []),
+                        "axis_names": sl.get("axis_names", []),
+                        "coords_inferred": bool(sl.get("coords_inferred")),
+                    }
+                )
+            return {
+                "id": spec.id,
+                "title": spec.title,
+                "kind": spec.kind,
+                "view_kind": "1d",
+                "series": resolved_series,
+                "x_label": x_label,
+                "y_label": y_label,
+                "x_scale": spec.x_scale,
+                "y_scale": spec.y_scale,
+                "reference_lines": merged_refs,
+                "coords_inferred": any_inferred,
+                "is_complex": any_complex,
+            }
+
+        if spec.data_source is not None:
+            src = spec.data_source
+            sel = _effective_selection(src)
+            c_mode = complex_mode_override or src.complex_mode
+            sl = self.slice_workspace_data_file(
+                src.path,
+                dataset=src.dataset,
+                selection=sel,
+                complex_mode=c_mode,
+                max_points_1d=max_points_1d,
+                max_grid_2d=max_grid_2d,
+                x_dataset=src.x_dataset,
+                y_dataset=src.y_dataset,
+            )
+            for ref in src.reference_lines:
+                merged_refs.append(ref.model_dump(mode="json"))
+            ax_labels = sl.get("axis_labels") or []
+            if sl["view_kind"] == "2d":
+                y_lbl = spec.y_label or (str(ax_labels[0]) if len(ax_labels) >= 1 and ax_labels[0] else "")
+                x_lbl = spec.x_label or (str(ax_labels[1]) if len(ax_labels) >= 2 and ax_labels[1] else "")
+                z_lbl = spec.z_label or src.label or src.dataset.rsplit("/", 1)[-1]
+                return {
+                    "id": spec.id,
+                    "title": spec.title,
+                    "kind": "heatmap",
+                    "view_kind": "2d",
+                    "grid": sl["grid_2d"],
+                    "x_values": sl["x_coords_2d"],
+                    "y_values": sl["y_coords_2d"],
+                    "x_label": x_lbl,
+                    "y_label": y_lbl,
+                    "z_label": z_lbl,
+                    "z_scale": spec.z_scale,
+                    "shape": sl["shape"],
+                    "sliced_shape": sl["sliced_shape"],
+                    "selection": sl["selection"],
+                    "axis_labels": ax_labels,
+                    "axis_names": sl.get("axis_names", []),
+                    "full_axis_labels": sl.get("full_axis_labels", []),
+                    "slice_axes": list(src.slice_axes),
+                    "slice_axis_labels": dict(src.slice_axis_labels),
+                    "coords_inferred": bool(sl.get("coords_inferred")),
+                    "is_complex": bool(sl.get("is_complex")),
+                    "complex_mode": sl.get("complex_mode", c_mode),
+                    "reference_lines": merged_refs,
+                }
+            if sl["view_kind"] == "1d":
+                x_lbl = spec.x_label or (str(ax_labels[0]) if ax_labels and ax_labels[0] else "")
+                y_lbl = spec.y_label or src.label or src.dataset.rsplit("/", 1)[-1]
+                return {
+                    "id": spec.id,
+                    "title": spec.title,
+                    "kind": spec.kind,
+                    "view_kind": "1d",
+                    "series": [
+                        {
+                            "label": src.label or src.dataset.rsplit("/", 1)[-1],
+                            "x": sl["coords_1d"],
+                            "y": sl["values_1d"],
+                            "mode": src.mode,
+                            "dataset_path": sl["dataset_path"],
+                            "selection": sl["selection"],
+                        }
+                    ],
+                    "x_label": x_lbl,
+                    "y_label": y_lbl,
+                    "x_scale": spec.x_scale,
+                    "y_scale": spec.y_scale,
+                    "shape": sl["shape"],
+                    "sliced_shape": sl["sliced_shape"],
+                    "selection": sl["selection"],
+                    "axis_labels": ax_labels,
+                    "axis_names": sl.get("axis_names", []),
+                    "full_axis_labels": sl.get("full_axis_labels", []),
+                    "slice_axes": list(src.slice_axes),
+                    "slice_axis_labels": dict(src.slice_axis_labels),
+                    "coords_inferred": bool(sl.get("coords_inferred")),
+                    "is_complex": bool(sl.get("is_complex")),
+                    "complex_mode": sl.get("complex_mode", c_mode),
+                    "reference_lines": merged_refs,
+                }
+            return {
+                "id": spec.id,
+                "title": spec.title,
+                "kind": spec.kind,
+                "view_kind": sl["view_kind"],
+                "slice": sl,
+                "reference_lines": merged_refs,
+            }
+
+        return dict(spec.model_dump(mode="json"))
 
     def _discover_custom_views(
         self,
@@ -408,7 +612,7 @@ class _InspectorsMixin(_ServiceBase):
                     item_data["id"] = stem if len(raw_items) == 1 else f"{stem}-{idx + 1}"
                 item_data["source_path"] = rel_path
                 try:
-                    spec = StudyViewSpec.model_validate(item_data)
+                    spec = self._confine_view_sources(StudyViewSpec.model_validate(item_data))
                 except (ValidationError, ValueError, TypeError) as exc:
                     warnings.append({"path": rel_path, "error": str(exc)})
                     continue
@@ -445,7 +649,7 @@ class _InspectorsMixin(_ServiceBase):
         rel_path = f".lemmata/views/{safe_id}.yaml"
         data["source_path"] = rel_path
 
-        spec = StudyViewSpec.model_validate(data)
+        spec = self._confine_view_sources(StudyViewSpec.model_validate(data))
         views_dir = (self.workspace / ".lemmata" / "views").resolve()
         target = (views_dir / f"{spec.id}.yaml").resolve()
         if not target.is_relative_to(views_dir):

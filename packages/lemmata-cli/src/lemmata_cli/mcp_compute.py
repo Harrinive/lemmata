@@ -10,6 +10,7 @@ import re
 import tempfile
 import time
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -17,15 +18,23 @@ from typing import Any, Literal
 import yaml
 from lemmata_core import (
     ArtifactManifest,
+    AxisScale,
     ClusterJobSpec,
     Hdf5SliceRequest,
     HealthStatus,
+    InlineSeriesSpec,
     ParameterSplit,
+    ReferenceLineSpec,
     RunCard,
     RunProgress,
     RunStatus,
+    ToleranceCheck,
+    VerificationContract,
+    VerificationReceipt,
+    load_workspace_receipts,
     normalize_prose_escapes,
 )
+from lemmata_core.runs import Hdf5SeriesSource, StudyViewSpec
 from lemmata_hpc import (
     ClusterAuthError,
     SbatchIndeterminateError,
@@ -33,7 +42,9 @@ from lemmata_hpc import (
     SrunxHpcAdapter,
     validate_sbatch_script,
 )
-from lemmata_runs import LemmataRunStore, LocalHdf5Adapter, hash_python_files
+from lemmata_runs import LemmataRunStore, LocalHdf5Adapter, hash_python_files, inspect_data_file
+from lemmata_verify import PhysicsVerificationGate
+from pydantic import BaseModel, Field
 
 from lemmata_cli.mcp_schemas import (
     _BOUNDARY_ERRORS,
@@ -200,6 +211,336 @@ def _compute_elapsed_seconds(started_at: str | None) -> float | None:
         return None
 
 
+class StudyViewInput(BaseModel):
+    """Typed declarative Compute Matrix view specification (HDF5-backed, multi-run sweep, or inline)."""
+
+    id: str | None = Field(
+        default=None,
+        description="Optional filename-safe slug id (auto-generated from title if omitted).",
+    )
+    title: str = Field(min_length=1, description="Concise display title for the view.")
+    description: str = Field(default="", description="Optional physics caption or note.")
+    study_match: str | None = Field(
+        default=None,
+        description="Optional study_id, tag, or title glob (defaults to this study in log_study_run).",
+    )
+    kind: Literal["curve", "scatter", "heatmap", "table", "comparison", "series_data"] = Field(
+        description="View kind: curve|scatter|heatmap|table|comparison|series_data.",
+    )
+    data_source: Hdf5SeriesSource | None = Field(
+        default=None,
+        description="HDF5/data-file source for a 1D curve or 2D/3D heatmap slice view.",
+    )
+    series_sources: list[Hdf5SeriesSource] = Field(
+        default_factory=list,
+        description="Multiple HDF5/data-file 1D sources overlaid on one interactive chart.",
+    )
+    x: str | None = Field(
+        default=None,
+        description="RunCard sweep parameter key for X axis (multi-run studies).",
+    )
+    y: list[str] = Field(
+        default_factory=list,
+        description="RunCard observable key(s) for Y axis (or [y_param] for heatmap).",
+    )
+    z: str | None = Field(
+        default=None,
+        description="RunCard observable key for heatmap color axis.",
+    )
+    color_by: str | None = Field(
+        default=None,
+        description="Optional RunCard axis to group/color series by.",
+    )
+    slice_fixed: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Pinned axis values for multi-run slices.",
+    )
+    x_scale: AxisScale = Field(default="linear", description="X axis scale: linear|log.")
+    y_scale: AxisScale = Field(default="linear", description="Y axis scale: linear|log.")
+    z_scale: AxisScale = Field(default="linear", description="Heatmap color scale: linear|log.")
+    reference_lines: list[ReferenceLineSpec] = Field(
+        default_factory=list,
+        description="Optional vertical/horizontal reference lines (e.g. n_crit).",
+    )
+    columns: list[str] = Field(
+        default_factory=list,
+        description="Optional column keys for table/comparison views.",
+    )
+    series: list[InlineSeriesSpec] = Field(
+        default_factory=list,
+        description="Optional inline 1D series data.",
+    )
+    grid: list[list[float | None]] = Field(
+        default_factory=list,
+        description="Optional inline 2D heatmap grid.",
+    )
+    x_values: list[float] = Field(default_factory=list, description="Optional inline X coordinates.")
+    y_values: list[float] = Field(default_factory=list, description="Optional inline Y coordinates.")
+    x_label: str | None = Field(default=None, description="Optional X axis label (supports LaTeX $...$).")
+    y_label: str | None = Field(default=None, description="Optional Y axis label (supports LaTeX $...$).")
+    z_label: str | None = Field(default=None, description="Optional Z/colorbar label (supports LaTeX $...$).")
+
+
+class VerifyPhysicsInput(BaseModel):
+    """Inline physics verification payload run atomically during `log_study_run`."""
+
+    contract_id: str = Field(
+        default="default-physics-check",
+        description="Verification contract identifier.",
+    )
+    metrics: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Numeric metrics to check for NaN/Inf and bounds.",
+    )
+    convergence_values: (
+        list[float]
+        | list[list[float]]
+        | dict[str, float | list[float] | dict[str, float | list[float]]]
+        | None
+    ) = Field(
+        default=None,
+        description="Convergence ladder as scalar list, vector list, cutoff mapping, or per-axis mapping.",
+    )
+    convergence_cutoffs: list[int | float] | None = Field(
+        default=None,
+        description="Optional cutoff/grid values pairing 1-to-1 with list convergence_values.",
+    )
+    convergence_tol: float = Field(default=1e-4, description="Convergence tolerance.")
+    source_files: list[str] | None = Field(
+        default=None,
+        description="Optional override of source files checked for ASSERT_CONVENTION.",
+    )
+
+
+def _run_inline_verification(
+    root: Path,
+    verify: VerifyPhysicsInput,
+    *,
+    default_source_files: list[str],
+    run_id: str,
+) -> tuple[VerificationReceipt, dict[str, Any]]:
+    """Run `PhysicsVerificationGate` inline for `log_study_run(verify=...)`."""
+    gate = PhysicsVerificationGate(root)
+    req_invariants = ["no_nan_inf", "conventions_match"]
+    tolerances: dict[str, float] = {}
+    run_metrics: dict[str, Any] = dict(verify.metrics or {})
+
+    if verify.convergence_values is not None:
+        req_invariants.append("convergence")
+        tolerances["convergence"] = float(verify.convergence_tol)
+        cv = verify.convergence_values
+        cutoffs = verify.convergence_cutoffs
+        if isinstance(cv, Mapping):
+            conv_map: dict[str, Any] = {}
+            for k, v in cv.items():
+                if (
+                    cutoffs is not None
+                    and not _is_numeric_key_str(k)
+                    and isinstance(v, list)
+                    and len(v) == len(cutoffs)
+                ):
+                    conv_map[str(k)] = [
+                        (cutoff, val) for cutoff, val in zip(cutoffs, v, strict=True)
+                    ]
+                else:
+                    conv_map[str(k)] = v
+            run_metrics["convergence"] = conv_map
+        elif isinstance(cv, list):
+            if cutoffs is not None:
+                if len(cutoffs) != len(cv):
+                    raise ValueError(
+                        f"convergence_cutoffs length ({len(cutoffs)}) must match "
+                        f"convergence_values length ({len(cv)})."
+                    )
+                run_metrics["convergence"] = [
+                    (cutoff, val) for cutoff, val in zip(cutoffs, cv, strict=True)
+                ]
+            else:
+                run_metrics["convergence"] = [(idx, val) for idx, val in enumerate(cv)]
+        else:
+            raise TypeError(
+                "convergence_values must be a list of numbers/vectors or a dict mapping cutoffs/axes to values."
+            )
+
+    src_list = verify.source_files if verify.source_files is not None else default_source_files
+    src_paths = [Path(p) if Path(p).is_absolute() else (root / p) for p in src_list]
+    contract = VerificationContract(
+        contract_id=verify.contract_id,
+        title=f"Verification: {verify.contract_id}",
+        required_invariants=req_invariants,
+        tolerances=tolerances,
+    )
+    receipt = gate.verify_contract(
+        contract,
+        metrics=run_metrics,
+        source_files=src_paths or None,
+        run_id=run_id,
+    )
+    out: dict[str, Any] = {"receipt": receipt.model_dump(mode="json")}
+    conv_results = [r for r in receipt.results if r.name.startswith("convergence")]
+    if len(conv_results) == 1:
+        out["convergence"] = conv_results[0].model_dump(mode="json")
+    elif len(conv_results) > 1:
+        out["convergence"] = {
+            "passed": all(r.passed for r in conv_results),
+            "ladders": [r.model_dump(mode="json") for r in conv_results],
+        }
+    if receipt.passed and not receipt.has_non_vacuous_pass():
+        out["warning"] = (
+            "No numeric metrics, convergence ladder, or convention assertions were checked; "
+            "this vacuous receipt will not satisfy verified claim gating."
+        )
+    return receipt, out
+
+
+def _tolerance_checks_from_receipt(receipt: VerificationReceipt) -> list[ToleranceCheck]:
+    return [
+        ToleranceCheck(
+            name=inv.name,
+            value=inv.measured,
+            tolerance=inv.tolerance,
+            status=inv.status,
+            detail=inv.message,
+        )
+        for inv in receipt.results
+    ]
+
+
+def _find_matching_receipt_checks(
+    root: Path,
+    *,
+    run_id: str,
+    source_files: list[str],
+    started_at: str | None,
+) -> list[ToleranceCheck]:
+    receipts = load_workspace_receipts(root)
+    if not receipts:
+        return []
+
+    def _stamp(r: VerificationReceipt) -> tuple[datetime, str, str]:
+        try:
+            parsed = datetime.fromisoformat(r.created_at.replace("Z", "+00:00"))
+            dt = parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+        except ValueError:
+            dt = datetime.min.replace(tzinfo=UTC)
+        return (dt, r.created_at, r.receipt_id)
+
+    by_run = [r for r in receipts if r.run_id == run_id]
+    if by_run:
+        latest = max(by_run, key=_stamp)
+        return _tolerance_checks_from_receipt(latest)
+
+    if not source_files:
+        return []
+
+    norm_sources = {
+        _rel_workspace_path(Path(sf) if Path(sf).is_absolute() else root / sf, root)
+        for sf in source_files
+        if sf and sf.strip()
+    }
+    run_ts: datetime | None = None
+    if started_at:
+        try:
+            p = datetime.fromisoformat(started_at.replace("Z", "+00:00"))
+            run_ts = p.replace(tzinfo=UTC) if p.tzinfo is None else p.astimezone(UTC)
+        except ValueError:
+            run_ts = None
+
+    candidates: list[tuple[float, tuple[datetime, str, str], VerificationReceipt]] = []
+    for rcpt in receipts:
+        if rcpt.run_id or not rcpt.source_sha256:
+            continue
+        rcpt_sources = {
+            _rel_workspace_path(Path(s) if Path(s).is_absolute() else root / s, root)
+            for s in rcpt.source_sha256
+        }
+        if not (norm_sources & rcpt_sources):
+            continue
+        key = _stamp(rcpt)
+        if run_ts is not None:
+            delta = abs((key[0] - run_ts).total_seconds())
+            if delta > 600.0:
+                continue
+        else:
+            delta = 0.0
+        candidates.append((delta, key, rcpt))
+
+    if not candidates:
+        return []
+    candidates.sort(key=lambda item: (item[0], -item[1][0].timestamp()))
+    return _tolerance_checks_from_receipt(candidates[0][2])
+
+
+def _discover_run_hdf5_datasets(
+    root: Path,
+    data_files: list[str],
+    hdf5_datasets: list[str],
+) -> tuple[list[str], list[str]]:
+    """Auto-discover datasets from attached `.h5`/`.hdf5` files when not explicitly enumerated."""
+    root_resolved = root.resolve()
+    explicit_by_file: dict[str, list[str]] = {}
+    bare_h5_files: list[str] = []
+    out_data_files: list[str] = list(dict.fromkeys(data_files))
+
+    for ref in hdf5_datasets:
+        file_part, sep, frag = ref.partition("#")
+        file_part = file_part.strip()
+        if not file_part:
+            continue
+        rel_file = _rel_workspace_path(
+            Path(file_part) if Path(file_part).is_absolute() else root / file_part,
+            root,
+        )
+        if Path(rel_file).suffix.lower() in {".h5", ".hdf5"} and rel_file not in out_data_files:
+            out_data_files.append(rel_file)
+        dset = frag.strip()
+        if sep and dset and dset != "/":
+            explicit_by_file.setdefault(rel_file, [])
+            norm_entry = f"{rel_file}#/{dset.lstrip('/')}"
+            if norm_entry not in explicit_by_file[rel_file]:
+                explicit_by_file[rel_file].append(norm_entry)
+        else:
+            if rel_file not in bare_h5_files:
+                bare_h5_files.append(rel_file)
+
+    for df in out_data_files:
+        file_part, _, _ = df.partition("#")
+        if (
+            Path(file_part).suffix.lower() in {".h5", ".hdf5"}
+            and file_part not in explicit_by_file
+            and file_part not in bare_h5_files
+        ):
+            bare_h5_files.append(file_part)
+
+    out_datasets: list[str] = []
+    for entries in explicit_by_file.values():
+        for e in entries:
+            if e not in out_datasets:
+                out_datasets.append(e)
+
+    for rel_file in bare_h5_files:
+        if rel_file in explicit_by_file:
+            continue
+        try:
+            abs_p = (root_resolved / rel_file).resolve()
+        except OSError:
+            continue
+        if not abs_p.is_relative_to(root_resolved) or not abs_p.is_file():
+            continue
+        try:
+            insp = inspect_data_file(abs_p, display_path=rel_file)
+        except (OSError, ValueError, KeyError):
+            continue
+        if insp.error:
+            continue
+        for entry in insp.entries:
+            spec_str = f"{rel_file}#{entry.path}"
+            if spec_str not in out_datasets:
+                out_datasets.append(spec_str)
+
+    return out_data_files, out_datasets
+
+
 def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: bool) -> None:
     """Register study logging, study inspection, and optional cluster_jobs tools."""
     @mcp.tool()
@@ -226,21 +567,32 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
         progress_completed: int | None = None,
         progress_total: int | None = None,
         progress_stage: str | None = None,
+        verify: VerifyPhysicsInput | None = None,
+        views: list[StudyViewInput] | None = None,
         workspace: str | None = None,
         run_id: str | None = None,
     ) -> dict[str, Any]:
-        """Register a planned/running study or update a completed simulation run in place.
+        """Register a planned/running study or atomically verify, complete, and save views for a run.
 
-        Call with `status="planned"` or `status="running"` BEFORE executing a simulation
-        script so the Compute Matrix shows the study live; then pass the returned `run_id`
-        with `status="success"` (or `"failed"`) after completion to attach observables,
-        figures, and datasets without creating duplicate cards. Pass a concise `study`
-        title (<= 60 chars) to keep iterations grouped cleanly under one study card.
+        Pass `verify` and/or `views` on completion (`status="success"`) to run physics verification,
+        attach tolerance health checks, persist the RunCard, and save HDF5-backed declarative
+        Compute Matrix views in one atomic call.
         """
         try:
             root = _resolve_workspace(workspace, default_root)
+            svc = WorkbenchService(root)
             store = LemmataRunStore(root)
             existing_card = store.get_run(run_id) if run_id else None
+
+            # Validate any inline declarative views up front so invalid paths/specs fail atomically.
+            validated_view_dicts: list[dict[str, Any]] = []
+            if views:
+                for v_in in views:
+                    raw_v = v_in.model_dump(mode="json", exclude_none=True)
+                    probe = dict(raw_v)
+                    probe.setdefault("id", "probe-view")
+                    svc._confine_view_sources(StudyViewSpec.model_validate(probe))
+                    validated_view_dicts.append(raw_v)
 
             resolved_source_files = (
                 [
@@ -325,15 +677,6 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 else (dict(existing_card.parameter_labels) if existing_card is not None else {})
             )
 
-            if health is not None:
-                eff_health = HealthStatus(health)
-            elif status in {"planned", "running", "cancelled"}:
-                eff_health = HealthStatus.UNVERIFIED
-            elif status in {"failed", "crashed"}:
-                eff_health = HealthStatus.FAIL
-            else:
-                eff_health = HealthStatus.PASS
-
             now_iso = datetime.now(UTC).isoformat(timespec="seconds")
             started_at = (
                 existing_card.started_at
@@ -348,6 +691,49 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 and existing_card.status == RunStatus.RUNNING
             ):
                 runtime_seconds = _compute_elapsed_seconds(existing_card.started_at)
+
+            final_run_id = run_id or f"run-{uuid.uuid4().hex[:8]}"
+
+            verification_out: dict[str, Any] | None = None
+            resolved_health_checks: list[ToleranceCheck] = (
+                list(existing_card.health_checks) if existing_card is not None else []
+            )
+            verify_health: HealthStatus | None = None
+            if verify is not None:
+                receipt, verification_out = _run_inline_verification(
+                    root,
+                    verify,
+                    default_source_files=resolved_source_files,
+                    run_id=final_run_id,
+                )
+                resolved_health_checks = _tolerance_checks_from_receipt(receipt)
+                if not receipt.passed:
+                    verify_health = HealthStatus.FAIL
+                elif receipt.has_non_vacuous_pass() or any(
+                    r.name.startswith("convergence") and r.passed and r.observations > 0
+                    for r in receipt.results
+                ):
+                    verify_health = HealthStatus.PASS
+                else:
+                    verify_health = HealthStatus.UNVERIFIED
+            elif not resolved_health_checks and status == "success":
+                resolved_health_checks = _find_matching_receipt_checks(
+                    root,
+                    run_id=final_run_id,
+                    source_files=resolved_source_files,
+                    started_at=started_at,
+                )
+
+            if health is not None:
+                eff_health = HealthStatus(health)
+            elif verify_health is not None:
+                eff_health = verify_health
+            elif status in {"planned", "running", "cancelled"}:
+                eff_health = HealthStatus.UNVERIFIED
+            elif status in {"failed", "crashed"}:
+                eff_health = HealthStatus.FAIL
+            else:
+                eff_health = HealthStatus.PASS
 
             pct_val: float | None = None
             if (
@@ -374,7 +760,6 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                     updated_at=now_iso,
                 )
 
-            final_run_id = run_id or f"run-{uuid.uuid4().hex[:8]}"
             eff_intent = (
                 normalize_prose_escapes(scientific_intent)
                 if scientific_intent.strip()
@@ -385,6 +770,23 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 if name.strip()
                 else (existing_card.name if existing_card is not None else final_run_id)
             )
+
+            raw_h5 = (
+                list(hdf5_datasets)
+                if hdf5_datasets is not None
+                else (list(existing_card.hdf5_datasets) if existing_card is not None else [])
+            )
+            raw_data_files = (
+                [_norm_ref(df) for df in data_files if df and df.strip()]
+                if data_files is not None
+                else (list(existing_card.data_files) if existing_card is not None else [])
+            )
+            if status not in {"planned", "running"}:
+                resolved_data_files, resolved_h5 = _discover_run_hdf5_datasets(
+                    root, raw_data_files, raw_h5
+                )
+            else:
+                resolved_data_files, resolved_h5 = raw_data_files, raw_h5
 
             card = RunCard(
                 run_id=final_run_id,
@@ -404,19 +806,12 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 observable_labels=merged_obs_labels,
                 parameter_labels=merged_param_labels,
                 source_files=resolved_source_files,
+                health_checks=resolved_health_checks,
                 overall_health=eff_health,
                 progress=progress_obj,
                 figures=resolved_figures,
-                hdf5_datasets=(
-                    list(hdf5_datasets)
-                    if hdf5_datasets is not None
-                    else (list(existing_card.hdf5_datasets) if existing_card is not None else [])
-                ),
-                data_files=(
-                    [_norm_ref(df) for df in data_files if df and df.strip()]
-                    if data_files is not None
-                    else (list(existing_card.data_files) if existing_card is not None else [])
-                ),
+                hdf5_datasets=resolved_h5,
+                data_files=resolved_data_files,
                 custom_views=(
                     [_norm_ref(cv) for cv in custom_views if cv and cv.strip()]
                     if custom_views is not None
@@ -433,6 +828,7 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 runtime_seconds=runtime_seconds,
             )
             saved = store.log_run(card)
+            study_id, _ = WorkbenchService._study_key_for_run(saved)
 
             if status == "running":
                 _write_run_progress_file(
@@ -464,7 +860,20 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 abs_fig = fpath if fpath.is_absolute() else root / fpath
                 if abs_fig.is_file():
                     store.register_figure(abs_fig, [saved.run_id], used_datasets=saved.hdf5_datasets)
+
+            saved_views: list[dict[str, Any]] = []
+            for raw_v in validated_view_dicts:
+                v_payload = dict(raw_v)
+                if not v_payload.get("study_match"):
+                    v_payload["study_match"] = study_id
+                saved_views.append(svc.save_custom_view(v_payload))
+
             out = dict(saved.model_dump(mode="json"))
+            out["study_id"] = study_id
+            if verification_out is not None:
+                out["verification"] = verification_out
+            if saved_views:
+                out["saved_views"] = saved_views
             if warnings:
                 out["warnings"] = warnings
             return out
@@ -475,7 +884,8 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 hint=(
                     "Pass name (str), optional study (short title), scientific_intent (str), "
                     "physical_params/numerical_params/observables (dicts), primary_observable "
-                    "matching a key in observables, status in "
+                    "matching a key in observables, optional verify (VerifyPhysicsInput), "
+                    "optional views (list[StudyViewInput]), status in "
                     "{'planned','running','success','failed','crashed','cancelled'}, and health in "
                     "{'pass','warn','fail','unverified'}."
                 ),
@@ -491,7 +901,7 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
         dataset: str | None = None,
         selection: str = ":",
         complex_mode: Literal["magnitude", "phase", "real", "imag", "both"] = "magnitude",
-        save_view: dict[str, Any] | None = None,
+        save_view: StudyViewInput | None = None,
     ) -> dict[str, Any]:
         """List grouped Studies, inspect one Study, save declarative views, or inspect/slice scientific data files."""
         try:
@@ -499,7 +909,7 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
             svc = WorkbenchService(root)
 
             if save_view is not None:
-                return svc.save_custom_view(save_view)
+                return svc.save_custom_view(save_view.model_dump(mode="json", exclude_none=True))
 
             if data_path:
                 if dataset is not None or selection != ":":

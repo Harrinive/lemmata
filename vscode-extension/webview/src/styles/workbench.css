@@ -4506,6 +4506,43 @@ button.wb-source-row:hover {
   color: var(--fg-3);
 }
 
+.wb-const-more-btn {
+  cursor: pointer;
+  color: var(--brand);
+  border-color: var(--brand-soft);
+  background: transparent;
+}
+
+.wb-const-more-btn:hover {
+  background: var(--brand-soft);
+}
+
+.wb-overview-views {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wb-overview-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.wb-overview-hdf5-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 13px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--bg-1);
+  font-size: 12px;
+}
+
 .wb-h5-group {
   display: flex;
   align-items: center;
@@ -5400,7 +5437,29 @@ button.wb-source-row:hover {
   gap: 6px;
 }
 
+.wb-hm-canvas-plotrow {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wb-hm-canvas-yticks {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-end;
+  min-width: 44px;
+  flex: none;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--fg-3);
+  padding: 2px 0;
+}
+
 .wb-hm-canvas {
+  flex: 1;
+  min-width: 0;
   width: 100%;
   height: 320px;
   border-radius: 6px;
@@ -5415,6 +5474,10 @@ button.wb-source-row:hover {
   justify-content: space-between;
   font-size: 11.5px;
   color: var(--fg-3);
+}
+
+.wb-hm-canvas-ticks-offset {
+  padding-left: 52px;
 }
 
 .wb-hm-canvas-xlabel {
@@ -5681,11 +5744,71 @@ button.wb-source-row:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 8px 11px;
   border-bottom: 1px solid var(--line);
   font-size: 12px;
   font-weight: 600;
   color: var(--fg-strong);
+}
+
+.wb-data-tree-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.wb-data-entry-axes {
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+}
+
+.wb-data-pin-bar {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wb-data-overlay-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wb-data-overlay-chips {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.wb-hdf5-view-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wb-hdf5-view-controls {
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.wb-hdf5-slice-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.wb-hdf5-slice-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .wb-data-tree-empty {

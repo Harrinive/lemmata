@@ -36,6 +36,25 @@ export function cleanRunDisplayName(name?: string | null, idx?: number): string 
   return cleaned || (typeof idx === 'number' ? `Run ${idx + 1}` : 'Run');
 }
 
+function formatInspectorParamValue(val: unknown): string {
+  if (Array.isArray(val)) {
+    const items = val.map((item) =>
+      Array.isArray(item)
+        ? `[${item.map((sub) => humanizeRegimeValue(sub)).join(', ')}]`
+        : typeof item === 'object' && item !== null
+          ? JSON.stringify(item)
+          : humanizeRegimeValue(item),
+    );
+    return `[${items.join(', ')}]`;
+  }
+  if (val !== null && typeof val === 'object') {
+    const entries = Object.entries(val as Record<string, unknown>);
+    if (entries.length === 0) return '{}';
+    return entries.map(([k, v]) => `${k}: ${formatInspectorParamValue(v)}`).join(', ');
+  }
+  return humanizeRegimeValue(val);
+}
+
 function formatDuration(seconds?: number | null): string | null {
   if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return null;
   if (seconds < 1) return `${Math.round(seconds * 1000)} ms`;
@@ -226,7 +245,7 @@ export function RunInspectorDrawer({
                   <dt className="wb-kv-key">
                     <MathText text={humanizePhysicsKey(k, paramLabels)} inlineOnly />
                   </dt>
-                  <dd className="wb-kv-val wb-num">{humanizeRegimeValue(v)}</dd>
+                  <dd className="wb-kv-val wb-num">{formatInspectorParamValue(v)}</dd>
                 </div>
               ))}
             </dl>
@@ -242,7 +261,7 @@ export function RunInspectorDrawer({
                   <dt className="wb-kv-key">
                     <MathText text={humanizePhysicsKey(`num.${k}`, paramLabels)} inlineOnly />
                   </dt>
-                  <dd className="wb-kv-val wb-num">{humanizeRegimeValue(v)}</dd>
+                  <dd className="wb-kv-val wb-num">{formatInspectorParamValue(v)}</dd>
                 </div>
               ))}
             </dl>
