@@ -2,8 +2,15 @@
 import json
 
 import pytest
-from lemmata_core import (AgentInvocationResult, ArtifactRef, ClaimNode, ConventionLock,
-    LoopConfig, VerificationContract, save_conventions)
+from lemmata_core import (
+    AgentInvocationResult,
+    ArtifactRef,
+    ClaimNode,
+    ConventionLock,
+    LoopConfig,
+    VerificationContract,
+    save_conventions,
+)
 from lemmata_kg import KnowledgeGraphEngine
 from lemmata_kg.loop import run_independent_verifier
 from lemmata_verify import PhysicsVerificationGate

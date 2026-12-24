@@ -1,13 +1,23 @@
-from pathlib import Path
-import tempfile
 import json
-import pytest
-import lemmata_kg.engine as em
+import tempfile
+from pathlib import Path
+
 import lemmata_kg.batch_recovery as br
-from lemmata_core import ClaimNode, ArtifactRef, ConventionLock, save_conventions, VerificationContract, LoopConfig, AgentInvocationResult
-from lemmata_kg import KnowledgeGraphEngine, run_single_cycle
+import lemmata_kg.engine as em
+import pytest
 from lemmata_cli.workbench_mcp import build_workbench_mcp_server
+from lemmata_core import (
+    AgentInvocationResult,
+    ArtifactRef,
+    ClaimNode,
+    ConventionLock,
+    LoopConfig,
+    VerificationContract,
+    save_conventions,
+)
+from lemmata_kg import KnowledgeGraphEngine, run_single_cycle
 from lemmata_verify import PhysicsVerificationGate
+
 
 @pytest.mark.parametrize('interrupted',[False,True])
 def test_worker_batch_remains_recoverable_after_cycle_finalizer(tmp_path,monkeypatch,interrupted):
