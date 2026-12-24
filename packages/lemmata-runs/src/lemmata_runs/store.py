@@ -88,7 +88,7 @@ class FigureProvenance(BaseModel):
 
 
 class MatchedPointDiff(BaseModel):
-    """Comparison of one matched physical coordinate across two sweeps."""
+    """Comparison of one matched physical/numerical coordinate across two sweeps."""
 
     physical_point: dict[str, Any]
     run_a_id: str
@@ -105,7 +105,7 @@ class AmbiguousPoint(BaseModel):
 
 
 class SweepIntersectionComparison(BaseModel):
-    """Intersection-only comparison between two parameter sweeps matched on physical coordinates."""
+    """Intersection-only comparison between sweeps matched on physical/numerical coordinates."""
 
     sweep_a_ids: list[str] = Field(default_factory=list)
     sweep_b_ids: list[str] = Field(default_factory=list)
@@ -123,7 +123,10 @@ def compare_runcards_intersection(
     match_keys: Sequence[str] | None = None,
     observable_keys: Sequence[str] | None = None,
 ) -> SweepIntersectionComparison:
-    """Compare two sequences of `RunCard`s strictly on their shared physical parameter intersection."""
+    """Compare shared complete coordinates; bare match keys select physical parameters.
+
+    Keys prefixed with ``num.`` select numerical parameters. With no explicit keys,
+    use shared physical keys. Duplicate coordinates are reported as ambiguous."""
     if match_keys is not None:
         keys = list(match_keys)
     else:
@@ -660,7 +663,7 @@ class LemmataRunStore:
         match_keys: Sequence[str] | None = None,
         observable_keys: Sequence[str] | None = None,
     ) -> SweepIntersectionComparison:
-        """Compare two sweeps strictly on their shared intersection of physical parameter points."""
+        """Compare complete shared coordinates using physical or ``num.`` numerical keys."""
         cards_a = self._load_required_runs(sweep_a_ids)
         cards_b = self._load_required_runs(sweep_b_ids)
         return compare_runcards_intersection(
