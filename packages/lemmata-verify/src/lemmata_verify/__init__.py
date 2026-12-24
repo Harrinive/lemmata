@@ -23,10 +23,13 @@ from lemmata_verify.invariants import (
 )
 from lemmata_verify.literature import (
     CitationAuditReport,
+    LiteratureSource,
     ZoteroArxivAdapter,
     audit_citations_in_text,
+    deduplicate_citations,
     normalize_arxiv_id,
     normalize_doi,
+    parse_literature_source,
 )
 
 __version__ = "0.4.0"
@@ -34,6 +37,7 @@ __version__ = "0.4.0"
 __all__ = [
     "CitationAuditReport",
     "LatexNumberFinding",
+    "LiteratureSource",
     "PhysicsVerificationGate",
     "PitfallFinding",
     "ZoteroArxivAdapter",
@@ -49,10 +53,12 @@ __all__ = [
     "check_no_nan_inf",
     "check_scqubits_chi_pitfalls",
     "check_unitarity",
+    "deduplicate_citations",
     "format_backtrack_warnings",
     "load_receipt",
     "match_branches",
     "normalize_arxiv_id",
     "normalize_doi",
+    "parse_literature_source",
     "verify_receipt_integrity",
 ]

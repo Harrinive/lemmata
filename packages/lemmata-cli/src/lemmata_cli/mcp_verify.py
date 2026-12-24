@@ -6,9 +6,10 @@ import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from lemmata_core import (
+    CitationRecord,
     VerificationContract,
     check_convention_drift,
     load_backtracks,
@@ -21,6 +22,8 @@ from lemmata_verify import (
     PhysicsVerificationGate,
     ZoteroArxivAdapter,
     check_latex_hardcoded_numbers,
+    deduplicate_citations,
+    parse_literature_source,
 )
 from pydantic import Field
 
@@ -293,34 +296,98 @@ def register_verify_tools(mcp: Any, default_root: Path) -> None:
 
     @mcp.tool()
     def ground_citation(
-        query: str = "",
-        arxiv_id: str | None = None,
-        doi: str | None = None,
-        zotero_db_path: str | None = None,
+        query: Annotated[
+            str,
+            Field(
+                description=(
+                    "Keyword, author, title, or topic query (e.g. 'measurement-induced transmon ionization' "
+                    "or 'Shillito 2022'). Searches online arXiv/CrossRef even without a local Zotero database."
+                )
+            ),
+        ] = "",
+        arxiv_id: Annotated[
+            str | None,
+            Field(
+                description="Exact modern ('2402.06615') or legacy ('quant-ph/0703002') arXiv ID to resolve online."
+            ),
+        ] = None,
+        doi: Annotated[
+            str | None,
+            Field(
+                description="Exact DOI (e.g. '10.1103/PhysRevX.14.041023') to resolve online via CrossRef."
+            ),
+        ] = None,
+        zotero_db_path: Annotated[
+            str | None,
+            Field(
+                description="Optional path to a local Zotero SQLite database (read-only; never required)."
+            ),
+        ] = None,
+        source: Annotated[
+            Literal["auto", "all", "zotero", "arxiv", "crossref"],
+            Field(
+                description=(
+                    "Search backend for `query`: 'auto' (default: local Zotero if present, then online arXiv, "
+                    "then CrossRef if still empty), 'all' (Zotero + arXiv + CrossRef deduplicated), "
+                    "'zotero' (local only), 'arxiv' (online arXiv only), or 'crossref' (online CrossRef only)."
+                )
+            ),
+        ] = "auto",
+        limit: Annotated[
+            int,
+            Field(
+                ge=1,
+                le=100,
+                description="Maximum number of search citations to return (default 8).",
+            ),
+        ] = 8,
     ) -> dict[str, Any]:
-        """Verify literature references against local read-only Zotero SQLite, arXiv, or CrossRef."""
+        """Search and verify physics literature online (arXiv, CrossRef) and in optional local Zotero SQLite.
+
+        `query` works with no local Zotero database installed: in default `source='auto'` mode it checks
+        local Zotero when present, searches online arXiv when Zotero is absent or returns fewer than `limit`
+        hits, falls back to CrossRef if still empty, and deduplicates results by arXiv ID, DOI, and title.
+        """
         try:
+            normalized_source = parse_literature_source(source)
+            if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 100:
+                raise ValueError("limit must be an integer between 1 and 100.")
+
             adapter = ZoteroArxivAdapter(
                 zotero_db_path=Path(zotero_db_path).expanduser() if zotero_db_path else None
             )
-            results: list[dict[str, Any]] = []
+            exact_records: list[CitationRecord] = []
             if arxiv_id:
                 rec = adapter.lookup_arxiv(arxiv_id)
                 if rec:
-                    results.append(rec.model_dump(mode="json"))
+                    exact_records.append(rec)
             if doi:
                 rec = adapter.lookup_doi(doi)
                 if rec:
-                    results.append(rec.model_dump(mode="json"))
+                    exact_records.append(rec)
+
+            records: list[CitationRecord] = list(exact_records)
             if query.strip():
-                for rec in adapter.search_zotero(query, limit=8):
-                    results.append(rec.model_dump(mode="json"))
+                records.extend(
+                    adapter.search(query, source=normalized_source, limit=limit)
+                )
+                deduped = deduplicate_citations(
+                    records, limit=max(limit, len(exact_records))
+                )
+            else:
+                deduped = deduplicate_citations(records)
+
+            results = [rec.model_dump(mode="json") for rec in deduped]
             return {"count": len(results), "citations": results}
         except _BOUNDARY_ERRORS as exc:
             return _boundary_error(
                 exc,
                 tool="ground_citation",
-                hint="Pass query (str), arxiv_id (e.g. '2401.12345'), or doi (e.g. '10.1103/...').",
+                hint=(
+                    "Pass query (str, searches online arXiv/CrossRef even without Zotero), "
+                    "arxiv_id (e.g. '2402.06615'), or doi (e.g. '10.1103/...'), with optional "
+                    "source ('auto'|'all'|'zotero'|'arxiv'|'crossref') and limit (1..100)."
+                ),
             )
 
     @mcp.tool()

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from lemmata_core.models import (
     CitationRecord,
@@ -121,6 +121,9 @@ class CleanupOracleAdapter(Protocol):
     def restore_trash(self, trash_id: str) -> Path: ...
 
 
+LiteratureSource = Literal["auto", "all", "zotero", "arxiv", "crossref"]
+
+
 @runtime_checkable
 class LiteratureAdapter(Protocol):
     """Zero-hallucination literature lookup (`Zotero` read-only SQLite + arXiv/CrossRef)."""
@@ -132,3 +135,15 @@ class LiteratureAdapter(Protocol):
     def lookup_doi(self, doi: str) -> CitationRecord | None: ...
 
     def search_zotero(self, query: str, limit: int = 10) -> list[CitationRecord]: ...
+
+    def search_arxiv(self, query: str, limit: int = 8) -> list[CitationRecord]: ...
+
+    def search_crossref(self, query: str, limit: int = 8) -> list[CitationRecord]: ...
+
+    def search(
+        self,
+        query: str,
+        *,
+        source: LiteratureSource = "auto",
+        limit: int = 8,
+    ) -> list[CitationRecord]: ...

@@ -7,6 +7,7 @@ import re
 import sqlite3
 import threading
 import time
+import unicodedata
 import urllib.parse
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable
@@ -15,10 +16,15 @@ from typing import Any
 
 import httpx
 from lemmata_core.models import CitationRecord
+from lemmata_core.protocols import LiteratureSource
 from pydantic import BaseModel, Field
 
 _GLOBAL_ARXIV_LOCK = threading.Lock()
 _GLOBAL_LAST_ARXIV_REQUEST_AT: float | None = None
+
+_VALID_LITERATURE_SOURCES: frozenset[str] = frozenset(
+    {"auto", "all", "zotero", "arxiv", "crossref"}
+)
 
 # Modern arXiv IDs: 2401.12345 or 2401.12345v2 (since April 2007)
 _MODERN_ARXIV_RE = re.compile(r"^\d{4}\.\d{4,5}(?:v\d+)?$")
@@ -28,8 +34,17 @@ _ARXIV_EXTRACT_RE = re.compile(
     r"(?:arXiv\s*:\s*)?(\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+(?:\.[A-Za-z-]+)?/\d{7}(?:v\d+)?)",
     re.IGNORECASE,
 )
+_ARXIV_VERSION_SUFFIX_RE = re.compile(r"v\d+$", re.IGNORECASE)
+_ARXIV_EXPLICIT_FIELD_RE = re.compile(r"(?:^|[\s(])(?:ti|au|abs|co|jr|cat|rn|id|all):")
+_ARXIV_DATACITE_DOI_RE = re.compile(r"^10\.48550/arxiv\.(.+)$", re.IGNORECASE)
+_QUERY_TOKEN_RE = re.compile(r'"([^"]+)"|(\S+)')
+_ARXIV_LUCENE_UNSAFE_RE = re.compile(r'[()[\]{}^~*?:\\"]')
+_ARXIV_SAFE_BARE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_]+$")
+_ARXIV_BOOLEAN_OPS = frozenset({"AND", "OR", "NOT", "ANDNOT"})
 _DOI_RE = re.compile(r"^10\.\d{4,9}/\S+$")
 _YEAR_RE = re.compile(r"\b((?:19|20)\d{2})\b")
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_MAX_QUERY_TOKENS = 20
 
 _ATOM_NS = {
     "atom": "http://www.w3.org/2005/Atom",
@@ -51,6 +66,20 @@ class CitationAuditReport(BaseModel):
     verified_keys: list[str] = Field(default_factory=list)
     ungrounded_keys: list[str] = Field(default_factory=list)
     passed: bool = True
+
+
+def parse_literature_source(source: str) -> LiteratureSource:
+    """Validate and normalize a literature search source selector at a system boundary."""
+    if not isinstance(source, str):
+        raise ValueError(
+            f"Invalid source={source!r}. Valid options: auto, all, zotero, arxiv, crossref."
+        )
+    cleaned = source.strip().lower()
+    if cleaned not in _VALID_LITERATURE_SOURCES:
+        raise ValueError(
+            f"Invalid source={source!r}. Valid options: auto, all, zotero, arxiv, crossref."
+        )
+    return cleaned  # type: ignore[return-value]
 
 
 def normalize_arxiv_id(raw_id: str) -> str | None:
@@ -82,6 +111,376 @@ def normalize_doi(raw_doi: str) -> str | None:
     return None
 
 
+def _canonical_arxiv_dedup_key(arxiv_id: str | None) -> str | None:
+    if not arxiv_id:
+        return None
+    normalized = normalize_arxiv_id(arxiv_id)
+    if normalized is None:
+        return None
+    return _ARXIV_VERSION_SUFFIX_RE.sub("", normalized).lower()
+
+
+def _canonical_doi_dedup_key(doi: str | None) -> str | None:
+    if not doi:
+        return None
+    normalized = normalize_doi(doi)
+    return normalized.lower() if normalized is not None else None
+
+
+def _canonical_title_dedup_key(title: str | None) -> str | None:
+    if not title:
+        return None
+    decomposed = unicodedata.normalize("NFKD", title)
+    ascii_folded = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    cleaned = _NON_ALNUM_RE.sub(" ", ascii_folded.casefold()).strip()
+    return cleaned or None
+
+
+def deduplicate_citations(
+    records: Iterable[CitationRecord],
+    *,
+    limit: int | None = None,
+) -> list[CitationRecord]:
+    """Deduplicate citations by version-stripped arXiv ID, lowercase DOI, or normalized title."""
+    if limit is not None and limit <= 0:
+        return []
+
+    kept: list[CitationRecord] = []
+    seen_arxiv: set[str] = set()
+    seen_dois: set[str] = set()
+    seen_titles: set[str] = set()
+
+    for rec in records:
+        arxiv_key = _canonical_arxiv_dedup_key(rec.arxiv_id)
+        doi_key = _canonical_doi_dedup_key(rec.doi)
+        title_key = _canonical_title_dedup_key(rec.title)
+
+        is_dup = (
+            (arxiv_key is not None and arxiv_key in seen_arxiv)
+            or (doi_key is not None and doi_key in seen_dois)
+            or (title_key is not None and title_key in seen_titles)
+        )
+        if arxiv_key is not None:
+            seen_arxiv.add(arxiv_key)
+        if doi_key is not None:
+            seen_dois.add(doi_key)
+        if title_key is not None:
+            seen_titles.add(title_key)
+
+        if is_dup:
+            continue
+
+        kept.append(rec)
+        if limit is not None and len(kept) >= limit:
+            break
+
+    return kept
+
+
+def _extract_query_terms(query: str) -> list[tuple[str, bool]]:
+    """Extract `(term, is_quoted)` pairs preserving quoted phrases."""
+    terms: list[tuple[str, bool]] = []
+    for match in _QUERY_TOKEN_RE.finditer(query.strip()):
+        quoted, bare = match.groups()
+        if quoted is not None:
+            cleaned = " ".join(quoted.split())
+            if cleaned:
+                terms.append((cleaned, True))
+        elif bare is not None:
+            terms.append((bare, False))
+    return terms
+
+
+def _tokenize_zotero_query(query: str) -> list[str]:
+    """Split a free-text query into deduplicated tokens for multi-column Zotero matching."""
+    stripped = query.strip()
+    if not stripped:
+        return []
+
+    tokens: list[str] = []
+    seen: set[str] = set()
+    for term, is_quoted in _extract_query_terms(stripped):
+        cleaned = term if is_quoted else term.strip(",;()[]{}<>\"'")
+        if not cleaned:
+            continue
+        folded = cleaned.casefold()
+        if folded not in seen:
+            seen.add(folded)
+            tokens.append(cleaned)
+            if len(tokens) >= _MAX_QUERY_TOKENS:
+                break
+
+    return tokens if tokens else [stripped]
+
+
+def _escape_like_pattern(token: str) -> str:
+    """Escape SQLite `LIKE` wildcards (`\\`, `%`, `_`) for use with `ESCAPE '\\'`."""
+    return token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _build_arxiv_search_query(query: str) -> str:
+    """Convert a free-text query into an arXiv API `search_query` string.
+
+    Preserves explicit arXiv field expressions (`ti:`, `au:`, `cat:`, `all:`, etc.).
+    """
+    cleaned = query.strip()
+    if not cleaned:
+        return ""
+    if _ARXIV_EXPLICIT_FIELD_RE.search(cleaned):
+        return cleaned
+
+    clauses: list[str] = []
+    seen: set[str] = set()
+    for term, is_quoted in _extract_query_terms(cleaned):
+        sanitized = _ARXIV_LUCENE_UNSAFE_RE.sub("", term)
+        sanitized = " ".join(sanitized.split()) if is_quoted else sanitized.strip(",;'")
+        if not sanitized:
+            continue
+        if not is_quoted and sanitized in _ARXIV_BOOLEAN_OPS:
+            continue
+        folded = sanitized.casefold()
+        if folded in seen:
+            continue
+        seen.add(folded)
+
+        if is_quoted or not _ARXIV_SAFE_BARE_TOKEN_RE.match(sanitized):
+            clauses.append(f'all:"{sanitized}"')
+        else:
+            clauses.append(f"all:{sanitized}")
+        if len(clauses) >= _MAX_QUERY_TOKENS:
+            break
+
+    return " AND ".join(clauses)
+
+
+def _extract_arxiv_id_from_entry(entry: ET.Element) -> str | None:
+    id_el = entry.find("atom:id", _ATOM_NS)
+    if id_el is not None and id_el.text:
+        parsed = normalize_arxiv_id(id_el.text)
+        if parsed is not None:
+            return parsed
+
+    for link_el in entry.findall("atom:link", _ATOM_NS):
+        href = link_el.attrib.get("href", "")
+        if "arxiv.org" in href.lower():
+            parsed = normalize_arxiv_id(href)
+            if parsed is not None:
+                return parsed
+    return None
+
+
+def _parse_arxiv_entry(
+    entry: ET.Element,
+    *,
+    fallback_arxiv_id: str | None = None,
+) -> CitationRecord | None:
+    """Parse one arXiv Atom `<entry>` into a verified `CitationRecord`, or `None` if invalid."""
+    id_el = entry.find("atom:id", _ATOM_NS)
+    raw_id = (id_el.text or "").strip() if id_el is not None else ""
+    if "/api/errors" in raw_id.lower():
+        return None
+
+    title_el = entry.find("atom:title", _ATOM_NS)
+    title = " ".join((title_el.text or "").split()) if title_el is not None else ""
+    if not title or title.lower() == "error":
+        return None
+
+    parsed_id = _extract_arxiv_id_from_entry(entry)
+    arxiv_id = fallback_arxiv_id or parsed_id
+
+    authors: list[str] = []
+    for author_el in entry.findall("atom:author", _ATOM_NS):
+        name_el = author_el.find("atom:name", _ATOM_NS)
+        if name_el is not None and name_el.text:
+            name = " ".join(name_el.text.split())
+            if name:
+                authors.append(name)
+
+    year: int | None = None
+    for date_tag in ("atom:published", "atom:updated"):
+        date_el = entry.find(date_tag, _ATOM_NS)
+        if date_el is not None and date_el.text:
+            ym = _YEAR_RE.search(date_el.text)
+            if ym:
+                year = int(ym.group(1))
+                break
+
+    doi_el = entry.find("arxiv:doi", _ATOM_NS)
+    doi = normalize_doi(doi_el.text) if doi_el is not None and doi_el.text else None
+    if doi is None:
+        for link_el in entry.findall("atom:link", _ATOM_NS):
+            if link_el.attrib.get("title", "").lower() == "doi":
+                href = link_el.attrib.get("href", "")
+                doi = normalize_doi(href)
+                if doi is not None:
+                    break
+
+    summary_el = entry.find("atom:summary", _ATOM_NS)
+    excerpt = (
+        " ".join((summary_el.text or "").split())[:500] or None
+        if summary_el is not None and summary_el.text
+        else None
+    )
+
+    return CitationRecord(
+        key=_make_citation_key(authors, year, arxiv_id or title),
+        title=title,
+        authors=authors,
+        year=year,
+        doi=doi,
+        arxiv_id=arxiv_id,
+        source="arxiv",
+        verified=True,
+        excerpt=excerpt,
+    )
+
+
+def _parse_arxiv_feed(
+    xml_text: str,
+    *,
+    fallback_arxiv_id: str | None = None,
+) -> list[CitationRecord]:
+    """Parse an arXiv Atom XML response into verified `CitationRecord` entries."""
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return []
+
+    records: list[CitationRecord] = []
+    for entry in root.findall("atom:entry", _ATOM_NS):
+        rec = _parse_arxiv_entry(entry, fallback_arxiv_id=fallback_arxiv_id)
+        if rec is not None:
+            records.append(rec)
+    return records
+
+
+def _parse_crossref_work(
+    message: dict[str, Any],
+    *,
+    fallback_doi: str | None = None,
+) -> CitationRecord | None:
+    """Parse one CrossRef work JSON object into a verified `CitationRecord`, or `None` if invalid."""
+    titles = message.get("title")
+    title = ""
+    if isinstance(titles, list):
+        for candidate in titles:
+            if isinstance(candidate, str) and candidate.strip():
+                title = " ".join(candidate.split())
+                break
+    elif isinstance(titles, str):
+        title = " ".join(titles.split())
+    if not title:
+        return None
+
+    raw_doi = message.get("DOI") or message.get("doi")
+    parsed_doi = normalize_doi(str(raw_doi)) if isinstance(raw_doi, str) else None
+    doi = fallback_doi or parsed_doi
+
+    arxiv_id: str | None = None
+    if doi is not None:
+        am = _ARXIV_DATACITE_DOI_RE.match(doi)
+        if am:
+            arxiv_id = normalize_arxiv_id(am.group(1))
+
+    authors: list[str] = []
+    raw_authors = message.get("author") or []
+    if isinstance(raw_authors, list):
+        for entry in raw_authors:
+            if not isinstance(entry, dict):
+                continue
+            given = str(entry.get("given", "")).strip()
+            family = str(entry.get("family", "")).strip()
+            full = f"{given} {family}".strip() if given else family
+            if not full and entry.get("name"):
+                full = str(entry["name"]).strip()
+            if full:
+                authors.append(full)
+
+    year: int | None = None
+    for date_field in ("published-print", "published-online", "published", "issued", "created"):
+        block = message.get(date_field)
+        if isinstance(block, dict):
+            parts = block.get("date-parts")
+            if isinstance(parts, list) and parts and isinstance(parts[0], list) and parts[0]:
+                try:
+                    year = int(parts[0][0])
+                    break
+                except (TypeError, ValueError):
+                    pass
+
+    abstract = message.get("abstract")
+    excerpt = (
+        " ".join(re.sub(r"<[^>]+>", " ", str(abstract)).split())[:500] or None
+        if isinstance(abstract, str) and abstract.strip()
+        else None
+    )
+
+    return CitationRecord(
+        key=_make_citation_key(authors, year, doi or title),
+        title=title,
+        authors=authors,
+        year=year,
+        doi=doi,
+        arxiv_id=arxiv_id,
+        source="crossref",
+        verified=True,
+        excerpt=excerpt,
+    )
+
+
+def _parse_crossref_search(payload: Any) -> list[CitationRecord]:
+    """Parse a CrossRef `/works?query=...` JSON response into verified `CitationRecord` entries."""
+    if not isinstance(payload, dict):
+        return []
+    message = payload.get("message")
+    if not isinstance(message, dict):
+        return []
+    items = message.get("items")
+    if not isinstance(items, list):
+        return []
+
+    records: list[CitationRecord] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        rec = _parse_crossref_work(item)
+        if rec is not None:
+            records.append(rec)
+    return records
+
+
+def _merge_all_sources(
+    zotero_hits: list[CitationRecord],
+    arxiv_hits: list[CitationRecord],
+    crossref_hits: list[CitationRecord],
+    *,
+    limit: int,
+) -> list[CitationRecord]:
+    """Merge Zotero, arXiv, and CrossRef hits without starving CrossRef or inverting source priority."""
+    zotero_unique = deduplicate_citations(zotero_hits)
+    if len(zotero_unique) >= limit:
+        return zotero_unique[:limit]
+
+    zotero_plus_arxiv = deduplicate_citations([*zotero_unique, *arxiv_hits])
+    arxiv_unique = zotero_plus_arxiv[len(zotero_unique) :]
+
+    all_unique = deduplicate_citations([*zotero_plus_arxiv, *crossref_hits])
+    crossref_unique = all_unique[len(zotero_plus_arxiv) :]
+
+    merged: list[CitationRecord] = list(zotero_unique)
+    idx = 0
+    while len(merged) < limit and (idx < len(arxiv_unique) or idx < len(crossref_unique)):
+        if idx < len(arxiv_unique):
+            merged.append(arxiv_unique[idx])
+            if len(merged) >= limit:
+                break
+        if idx < len(crossref_unique):
+            merged.append(crossref_unique[idx])
+        idx += 1
+
+    return merged[:limit]
+
+
 def _make_citation_key(authors: list[str], year: int | None, fallback: str) -> str:
     """Build a readable BibTeX-style citation key from first author last name + year."""
     surname = ""
@@ -92,7 +491,10 @@ def _make_citation_key(authors: list[str], year: int | None, fallback: str) -> s
         else:
             parts = first.split()
             surname = parts[-1] if parts else ""
-    surname_clean = re.sub(r"[^A-Za-z0-9]", "", surname)
+    folded = "".join(
+        ch for ch in unicodedata.normalize("NFKD", surname) if not unicodedata.combining(ch)
+    )
+    surname_clean = re.sub(r"[^A-Za-z0-9]", "", folded)
     if surname_clean and year:
         return f"{surname_clean}{year}"
     if surname_clean:
@@ -240,56 +642,36 @@ class ZoteroArxivAdapter:
         if resp is None or resp.status_code != 200:
             return None
 
-        try:
-            root = ET.fromstring(resp.text)
-        except ET.ParseError:
-            return None
+        records = _parse_arxiv_feed(resp.text, fallback_arxiv_id=canonical)
+        return records[0] if records else None
 
-        entry = root.find("atom:entry", _ATOM_NS)
-        if entry is None:
-            return None
+    def search_arxiv(self, query: str, limit: int = 8) -> list[CitationRecord]:
+        """Search arXiv online via `https://export.arxiv.org/api/query` with 3s rate limiting."""
+        if not query or not query.strip() or limit <= 0:
+            return []
 
-        title_el = entry.find("atom:title", _ATOM_NS)
-        title = " ".join((title_el.text or "").split()) if title_el is not None else ""
-        if not title or title.lower() == "error":
-            return None
+        if normalize_arxiv_id(query) is not None:
+            rec = self.lookup_arxiv(query)
+            return [rec] if rec is not None else []
 
-        authors: list[str] = []
-        for author_el in entry.findall("atom:author", _ATOM_NS):
-            name_el = author_el.find("atom:name", _ATOM_NS)
-            if name_el is not None and name_el.text:
-                name = " ".join(name_el.text.split())
-                if name:
-                    authors.append(name)
+        search_query = _build_arxiv_search_query(query)
+        if not search_query:
+            return []
 
-        published_el = entry.find("atom:published", _ATOM_NS)
-        year: int | None = None
-        if published_el is not None and published_el.text:
-            ym = _YEAR_RE.search(published_el.text)
-            if ym:
-                year = int(ym.group(1))
-
-        doi_el = entry.find("arxiv:doi", _ATOM_NS)
-        doi = normalize_doi(doi_el.text) if doi_el is not None and doi_el.text else None
-
-        summary_el = entry.find("atom:summary", _ATOM_NS)
-        excerpt = (
-            " ".join((summary_el.text or "").split())[:500]
-            if summary_el is not None and summary_el.text
-            else None
+        cap = int(limit)
+        self._wait_for_arxiv_slot()
+        resp = self._http_get(
+            "https://export.arxiv.org/api/query",
+            params={
+                "search_query": search_query,
+                "start": "0",
+                "max_results": str(cap),
+            },
         )
+        if resp is None or resp.status_code != 200:
+            return []
 
-        return CitationRecord(
-            key=_make_citation_key(authors, year, canonical),
-            title=title,
-            authors=authors,
-            year=year,
-            doi=doi,
-            arxiv_id=canonical,
-            source="arxiv",
-            verified=True,
-            excerpt=excerpt,
-        )
+        return _parse_arxiv_feed(resp.text)[:cap]
 
     def lookup_doi(self, doi: str) -> CitationRecord | None:
         """Resolve a DOI via CrossRef, returning `None` on 404 or error (never hallucinates)."""
@@ -314,59 +696,68 @@ class ZoteroArxivAdapter:
         if not isinstance(message, dict):
             return None
 
-        titles = message.get("title")
-        if isinstance(titles, list) and titles:
-            title = " ".join(str(titles[0]).split())
-        elif isinstance(titles, str):
-            title = " ".join(titles.split())
-        else:
-            return None
-        if not title:
-            return None
+        return _parse_crossref_work(message, fallback_doi=canonical)
 
-        authors: list[str] = []
-        raw_authors = message.get("author") or []
-        if isinstance(raw_authors, list):
-            for entry in raw_authors:
-                if not isinstance(entry, dict):
-                    continue
-                given = str(entry.get("given", "")).strip()
-                family = str(entry.get("family", "")).strip()
-                full = f"{given} {family}".strip() if given else family
-                if not full and entry.get("name"):
-                    full = str(entry["name"]).strip()
-                if full:
-                    authors.append(full)
+    def search_crossref(self, query: str, limit: int = 8) -> list[CitationRecord]:
+        """Search CrossRef online via `https://api.crossref.org/works`, returning `[]` on errors."""
+        if not query or not query.strip() or limit <= 0:
+            return []
 
-        year: int | None = None
-        for date_field in ("published-print", "published-online", "issued", "created"):
-            block = message.get(date_field)
-            if isinstance(block, dict):
-                parts = block.get("date-parts")
-                if isinstance(parts, list) and parts and isinstance(parts[0], list) and parts[0]:
-                    try:
-                        year = int(parts[0][0])
-                        break
-                    except (TypeError, ValueError):
-                        pass
+        if normalize_doi(query) is not None:
+            rec = self.lookup_doi(query)
+            return [rec] if rec is not None else []
 
-        abstract = message.get("abstract")
-        excerpt = (
-            re.sub(r"<[^>]+>", " ", str(abstract)).strip()[:500]
-            if isinstance(abstract, str) and abstract.strip()
-            else None
+        cap = int(limit)
+        resp = self._http_get(
+            "https://api.crossref.org/works",
+            params={"query": query.strip(), "rows": str(cap)},
+            headers={"Accept": "application/json"},
         )
+        if resp is None or resp.status_code != 200:
+            return []
 
-        return CitationRecord(
-            key=_make_citation_key(authors, year, canonical),
-            title=title,
-            authors=authors,
-            year=year,
-            doi=canonical,
-            source="crossref",
-            verified=True,
-            excerpt=excerpt,
-        )
+        try:
+            payload: Any = resp.json()
+        except ValueError:
+            return []
+
+        return _parse_crossref_search(payload)[:cap]
+
+    def search(
+        self,
+        query: str,
+        *,
+        source: LiteratureSource = "auto",
+        limit: int = 8,
+    ) -> list[CitationRecord]:
+        """Search literature across optional local Zotero and online arXiv/CrossRef with deduplication."""
+        normalized_source = parse_literature_source(source)
+        if not query or not query.strip() or limit <= 0:
+            return []
+
+        cap = int(limit)
+        if normalized_source == "zotero":
+            return deduplicate_citations(self.search_zotero(query, limit=cap), limit=cap)
+        if normalized_source == "arxiv":
+            return deduplicate_citations(self.search_arxiv(query, limit=cap), limit=cap)
+        if normalized_source == "crossref":
+            return deduplicate_citations(self.search_crossref(query, limit=cap), limit=cap)
+        if normalized_source == "all":
+            return _merge_all_sources(
+                self.search_zotero(query, limit=cap),
+                self.search_arxiv(query, limit=cap),
+                self.search_crossref(query, limit=cap),
+                limit=cap,
+            )
+
+        results = deduplicate_citations(self.search_zotero(query, limit=cap), limit=cap)
+        if len(results) < cap:
+            arxiv_hits = self.search_arxiv(query, limit=cap)
+            results = deduplicate_citations([*results, *arxiv_hits], limit=cap)
+        if not results:
+            crossref_hits = self.search_crossref(query, limit=cap)
+            results = deduplicate_citations(crossref_hits, limit=cap)
+        return results
 
     @staticmethod
     def _build_readonly_uri(db_path: Path) -> str:
@@ -376,14 +767,18 @@ class ZoteroArxivAdapter:
         return f"file:{quoted}?mode=ro&immutable=1"
 
     def search_zotero(self, query: str, limit: int = 10) -> list[CitationRecord]:
-        """Search a local Zotero SQLite library strictly read-only (`mode=ro&immutable=1`)."""
-        if not query or not query.strip() or limit <= 0:
+        """Search a local Zotero SQLite library strictly read-only (`mode=ro&immutable=1`).
+
+        Multi-word queries are split into tokens and every token must match across item key,
+        metadata fields (title, date, DOI, extra, abstract, etc.), or creators.
+        """
+        tokens = _tokenize_zotero_query(query)
+        if not tokens or limit <= 0:
             return []
         if not self.zotero_db_path.is_file():
             return []
 
         uri = self._build_readonly_uri(self.zotero_db_path)
-        like_pat = f"%{query.strip()}%"
 
         try:
             conn = sqlite3.connect(uri, uri=True)
@@ -417,40 +812,71 @@ class ZoteroArxivAdapter:
                 if has_types
                 else ""
             )
-            creator_match_clause = (
-                """
-                OR EXISTS (
-                    SELECT 1
-                    FROM itemCreators ic
-                    JOIN creators c ON c.creatorID = ic.creatorID
-                    WHERE ic.itemID = i.itemID
-                      AND (c.lastName LIKE ? COLLATE NOCASE
-                           OR c.firstName LIKE ? COLLATE NOCASE)
-                )
-                """
-                if has_creators
-                else ""
-            )
+
+            token_clauses: list[str] = []
+            params: list[Any] = []
+            for token in tokens:
+                like_pat = f"%{_escape_like_pattern(token)}%"
+                if has_creators:
+                    token_clauses.append(
+                        """(
+                            i.key LIKE ? ESCAPE '\\' COLLATE NOCASE
+                            OR EXISTS (
+                                SELECT 1
+                                FROM itemData id
+                                JOIN itemDataValues idv ON idv.valueID = id.valueID
+                                WHERE id.itemID = i.itemID
+                                  AND idv.value LIKE ? ESCAPE '\\' COLLATE NOCASE
+                            )
+                            OR EXISTS (
+                                SELECT 1
+                                FROM itemCreators ic
+                                JOIN creators c ON c.creatorID = ic.creatorID
+                                WHERE ic.itemID = i.itemID
+                                  AND (
+                                      c.lastName LIKE ? ESCAPE '\\' COLLATE NOCASE
+                                      OR c.firstName LIKE ? ESCAPE '\\' COLLATE NOCASE
+                                      OR (COALESCE(c.firstName, '') || ' ' || COALESCE(c.lastName, ''))
+                                          LIKE ? ESCAPE '\\' COLLATE NOCASE
+                                  )
+                            )
+                        )"""
+                    )
+                    params.extend([like_pat, like_pat, like_pat, like_pat, like_pat])
+                else:
+                    token_clauses.append(
+                        """(
+                            i.key LIKE ? ESCAPE '\\' COLLATE NOCASE
+                            OR EXISTS (
+                                SELECT 1
+                                FROM itemData id
+                                JOIN itemDataValues idv ON idv.valueID = id.valueID
+                                WHERE id.itemID = i.itemID
+                                  AND idv.value LIKE ? ESCAPE '\\' COLLATE NOCASE
+                            )
+                        )"""
+                    )
+                    params.extend([like_pat, like_pat])
 
             sql = f"""
-                SELECT DISTINCT i.itemID, i.key
+                SELECT i.itemID, i.key
                 FROM items i
                 {type_join}
-                LEFT JOIN itemData id ON id.itemID = i.itemID
-                LEFT JOIN itemDataValues idv ON idv.valueID = id.valueID
-                WHERE (
-                    i.key LIKE ? COLLATE NOCASE
-                    OR idv.value LIKE ? COLLATE NOCASE
-                    {creator_match_clause}
-                )
+                WHERE {' AND '.join(token_clauses)}
+                  AND EXISTS (
+                      SELECT 1
+                      FROM itemData idt
+                      JOIN fields ft ON ft.fieldID = idt.fieldID
+                      JOIN itemDataValues idvt ON idvt.valueID = idt.valueID
+                      WHERE idt.itemID = i.itemID
+                        AND ft.fieldName = 'title'
+                        AND TRIM(idvt.value) != ''
+                  )
                 {deleted_clause}
                 {type_clause}
                 ORDER BY i.itemID DESC
                 LIMIT ?
             """
-            params: list[Any] = [like_pat, like_pat]
-            if has_creators:
-                params.extend([like_pat, like_pat])
             params.append(int(limit))
 
             item_rows = conn.execute(sql, params).fetchall()
