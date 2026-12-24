@@ -71,6 +71,19 @@ def _streaming_sha256(path: Path) -> str | None:
     return h.hexdigest()
 
 
+def _file_identity(path: Path) -> str:
+    """Snapshot identities and metadata, including every directory descendant."""
+    entries = [path]
+    if path.is_dir() and not path.is_symlink():
+        entries.extend(sorted(path.rglob("*")))
+    rows = []
+    for entry in entries:
+        st = entry.lstat()
+        rows.append((str(entry.relative_to(path)), st.st_dev, st.st_ino,
+                     st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+    return json.dumps(rows, separators=(",", ":"))
+
+
 def _atomic_write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
@@ -86,15 +99,20 @@ def _compute_plan_token(
     workspace_root: str,
     eligible: Sequence[CleanupCandidate],
     blocked: Sequence[CleanupCandidate],
+    protect_gitignored_binaries: bool,
+    binary_globs: Sequence[str],
 ) -> str:
     """Compute a deterministic SHA-256 confirmation token binding exact eligible & blocked paths."""
     canonical = {
         "workspace_root": workspace_root,
+        "protect_gitignored_binaries": protect_gitignored_binaries,
+        "binary_globs": list(binary_globs),
         "eligible": sorted(
             [
                 {
                     "path": c.path,
                     "size_bytes": c.size_bytes,
+                    "file_identity": c.file_identity,
                     "is_gitignored_binary": c.is_gitignored_binary,
                 }
                 for c in eligible
@@ -399,7 +417,12 @@ class ReferenceAwareSweeper:
                 )
             )
 
-        plan_token = _compute_plan_token(str(self.workspace_root), eligible, blocked)
+        for candidate in eligible:
+            candidate.file_identity = _file_identity(self.workspace_root / candidate.path)
+        plan_token = _compute_plan_token(
+            str(self.workspace_root), eligible, blocked,
+            protect_gitignored_binaries, self.binary_globs,
+        )
         total_reclaim = sum(c.size_bytes for c in eligible)
         return CleanupPlan(
             plan_token=plan_token,
@@ -407,6 +430,8 @@ class ReferenceAwareSweeper:
             eligible=eligible,
             blocked=blocked,
             total_reclaim_bytes=total_reclaim,
+            protect_gitignored_binaries=protect_gitignored_binaries,
+            binary_globs=list(self.binary_globs),
         )
 
     def execute_cleanup(
@@ -423,7 +448,10 @@ class ReferenceAwareSweeper:
         if not confirm_token or not plan.plan_token:
             raise ValueError("Confirmation token is required to execute cleanup.")
 
-        recomputed = _compute_plan_token(plan.workspace_root, plan.eligible, plan.blocked)
+        recomputed = _compute_plan_token(
+            plan.workspace_root, plan.eligible, plan.blocked,
+            plan.protect_gitignored_binaries, plan.binary_globs,
+        )
         if not (
             hmac.compare_digest(confirm_token, plan.plan_token)
             and hmac.compare_digest(plan.plan_token, recomputed)
@@ -437,6 +465,18 @@ class ReferenceAwareSweeper:
                 f"Plan workspace_root '{plan.workspace_root}' does not match sweeper root "
                 f"'{self.workspace_root}'."
             )
+
+        # Validate the entire batch before moving even the first candidate.
+        if list(self.binary_globs) != plan.binary_globs:
+            raise ValueError("Cleanup protection settings changed; generate a fresh plan.")
+        fresh = self.plan_cleanup(
+            [Path(c.path) for c in [*plan.eligible, *plan.blocked]],
+            protect_gitignored_binaries=plan.protect_gitignored_binaries,
+            now=now,
+        )
+        if fresh.plan_token != plan.plan_token:
+            reasons = "; ".join(c.reason for c in fresh.blocked)
+            raise ValueError(f"Cleanup plan is stale: files or references changed. {reasons}")
 
         ts_now = now or datetime.now(UTC)
         if ts_now.tzinfo is None:

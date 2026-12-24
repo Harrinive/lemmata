@@ -564,6 +564,7 @@ class ProtectedReference(BaseModel):
 
 
 class CleanupCandidate(BaseModel):
+    file_identity: str | None = None
     path: str
     size_bytes: int
     reason: str
@@ -576,6 +577,8 @@ class CleanupPlan(BaseModel):
 
     plan_token: str
     workspace_root: str
+    protect_gitignored_binaries: bool = True
+    binary_globs: list[str] = Field(default_factory=list)
     eligible: list[CleanupCandidate] = Field(default_factory=list)
     blocked: list[CleanupCandidate] = Field(default_factory=list)
     total_reclaim_bytes: int = 0

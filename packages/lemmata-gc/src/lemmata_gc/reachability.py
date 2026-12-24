@@ -196,6 +196,11 @@ class ReachabilityCollector:
 
     def collect(self) -> ReachabilityIndex:
         """Scan all five protected roots and return a `ReachabilityIndex`."""
+        for marker in ("pending_revert.json", "pending_batch.json"):
+            if (self.workspace_root / ".research" / marker).exists():
+                raise ValueError(
+                    f"Cleanup refused: knowledge transaction pending ({marker}); recover it first."
+                )
         refs: dict[Path, list[ProtectedReference]] = {}
         self._scan_latex_files(refs)
         self._scan_calkit_yaml(refs)
@@ -356,7 +361,7 @@ class ReachabilityCollector:
         run_id = str(record.get("run_id") or record.get("id") or "unknown")
         referrer = f"{source_label} (pinned run {run_id})"
 
-        for field in ("figures", "hdf5_datasets", "artifacts", "files"):
+        for field in ("figures", "hdf5_datasets", "data_files", "artifacts", "files"):
             items = record.get(field)
             if isinstance(items, str):
                 try:
@@ -369,6 +374,7 @@ class ReachabilityCollector:
                         cleaned = (
                             _normalize_hdf5_file_ref(item)
                             if field == "hdf5_datasets"
+                            else item.partition("#")[0].strip() if field == "data_files"
                             else item
                         )
                         resolved = self._resolve_ref_path(cleaned)
