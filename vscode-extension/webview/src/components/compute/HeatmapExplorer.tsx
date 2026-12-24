@@ -154,6 +154,16 @@ export interface StaticHeatmapGridProps {
   ariaLabel?: string;
 }
 
+function percentileSorted(sorted: number[], p: number): number {
+  if (sorted.length === 0) return 0;
+  if (sorted.length === 1) return sorted[0];
+  const idx = Math.max(0, Math.min(sorted.length - 1, p * (sorted.length - 1)));
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  const frac = idx - lo;
+  return sorted[lo] * (1 - frac) + sorted[hi] * frac;
+}
+
 export function StaticHeatmapGrid({
   grid,
   xValues,
@@ -173,6 +183,7 @@ export function StaticHeatmapGrid({
   ariaLabel = '2D parameter heatmap',
 }: StaticHeatmapGridProps) {
   const [internalScale, setInternalScale] = useState<AxisScale>(controlledScale ?? 'linear');
+  const [clipOutliers, setClipOutliers] = useState(false);
   const zScale = controlledScale ?? internalScale;
   const setZScale = (next: AxisScale) => {
     setInternalScale(next);
@@ -240,6 +251,17 @@ export function StaticHeatmapGrid({
 
     const zMin = finiteVals.length > 0 ? Math.min(...finiteVals) : 0;
     const zMax = finiteVals.length > 0 ? Math.max(...finiteVals) : 1;
+    let p2 = zMin;
+    let p98 = zMax;
+    let canClip = false;
+    if (finiteVals.length >= 25) {
+      const sorted = [...finiteVals].sort((a, b) => a - b);
+      p2 = percentileSorted(sorted, 0.02);
+      p98 = percentileSorted(sorted, 0.98);
+      canClip = p98 - p2 > 1e-12 && (p2 > zMin + 1e-12 || p98 < zMax - 1e-12);
+    }
+    const effMin = clipOutliers && canClip ? p2 : zMin;
+    const effMax = clipOutliers && canClip ? p98 : zMax;
     const gridDec = inferUniformDecimals(finiteVals, 4);
     const xDec = inferUniformDecimals(
       xValues.filter((v): v is number => typeof v === 'number'),
@@ -250,18 +272,32 @@ export function StaticHeatmapGrid({
       4,
     );
 
-    return { zMin, zMax, gridDec, xDec, yDec, nonPositiveCount, hasWarn, hasFail };
-  }, [grid, xValues, yValues, zScale, healthGrid]);
+    return {
+      zMin,
+      zMax,
+      effMin,
+      effMax,
+      canClip,
+      gridDec,
+      xDec,
+      yDec,
+      nonPositiveCount,
+      hasWarn,
+      hasFail,
+    };
+  }, [grid, xValues, yValues, zScale, healthGrid, clipOutliers]);
 
   const computeT = (val: number): number | null => {
     if (zScale === 'log') {
-      if (val <= 0 || stats.zMin <= 0 || stats.zMax <= 0) return null;
-      const lMin = Math.log10(stats.zMin);
-      const lMax = Math.log10(stats.zMax);
-      return lMax - lMin > 1e-12 ? (Math.log10(val) - lMin) / (lMax - lMin) : 0.5;
+      if (val <= 0 || stats.effMin <= 0 || stats.effMax <= 0) return null;
+      const lMin = Math.log10(stats.effMin);
+      const lMax = Math.log10(stats.effMax);
+      const rawT = lMax - lMin > 1e-12 ? (Math.log10(val) - lMin) / (lMax - lMin) : 0.5;
+      return Math.max(0, Math.min(1, rawT));
     }
-    const span = stats.zMax - stats.zMin;
-    return span > 1e-12 ? (val - stats.zMin) / span : 0.5;
+    const span = stats.effMax - stats.effMin;
+    const rawT = span > 1e-12 ? (val - stats.effMin) / span : 0.5;
+    return Math.max(0, Math.min(1, rawT));
   };
 
   useEffect(() => {
@@ -331,6 +367,17 @@ export function StaticHeatmapGrid({
           >
             Log
           </button>
+          {stats.canClip && (
+            <button
+              type="button"
+              className={`wb-pill wb-pill-brand ${clipOutliers ? 'is-active' : ''}`}
+              aria-pressed={clipOutliers}
+              title="Clamp color scale to 2nd–98th percentiles to improve contrast"
+              onClick={() => setClipOutliers((c) => !c)}
+            >
+              Clip 2–98%
+            </button>
+          )}
           {showZLabelInBar && zLabel && (
             <span className="wb-hm-zlabel">
               <MathText text={zLabel} inlineOnly />
@@ -361,9 +408,9 @@ export function StaticHeatmapGrid({
             </span>
           )}
           <div className="wb-heatmap-legend wb-num">
-            <span>{formatFixedNumber(stats.zMin, stats.gridDec)}</span>
+            <span>{formatFixedNumber(stats.effMin, stats.gridDec)}</span>
             <span className="wb-legend-bar" aria-hidden="true" />
-            <span>{formatFixedNumber(stats.zMax, stats.gridDec)}</span>
+            <span>{formatFixedNumber(stats.effMax, stats.gridDec)}</span>
           </div>
         </div>
       </div>

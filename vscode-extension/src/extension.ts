@@ -249,6 +249,7 @@ class ClaimIndexController implements vscode.Disposable {
     this.clearWatchers();
     const folders = vscode.workspace.workspaceFolders ?? [];
     for (const folder of folders) {
+      const dirGlobs = new Set(['knowledge/claims', 'knowledge', '.research']);
       for (const glob of [
         'knowledge/claims/*.md',
         'knowledge/claims',
@@ -256,12 +257,19 @@ class ClaimIndexController implements vscode.Disposable {
         'lemmata.yaml',
         'conventions.yaml',
         '.research',
+        '.research/cluster_jobs.json',
         'runs/runs.jsonl',
       ]) {
+        const ignoreChange = dirGlobs.has(glob);
         const watcher = vscode.workspace.createFileSystemWatcher(
           new vscode.RelativePattern(folder, glob),
+          false,
+          ignoreChange,
+          false,
         );
-        watcher.onDidChange(() => this.scheduleRebuild());
+        if (!ignoreChange) {
+          watcher.onDidChange(() => this.scheduleRebuild());
+        }
         watcher.onDidCreate(() => this.scheduleRebuild());
         watcher.onDidDelete(() => this.scheduleRebuild());
         this.folderWatchers.push(watcher);
@@ -577,6 +585,7 @@ interface ManagedPanel {
   suppressCleanupOnDispose: boolean;
   webviewReady: boolean;
   pendingNavigate: PendingNavigatePayload | null;
+  pendingRefreshScope: 'progress' | 'full' | null;
 }
 
 const PANEL_META: Record<WorkbenchView, { viewType: string; title: string }> = {
@@ -596,6 +605,7 @@ class WorkbenchPanelManager implements vscode.Disposable {
   private bridge: PythonWorkbenchBridge | null = null;
   private watchers: vscode.FileSystemWatcher[] = [];
   private refreshTimer: NodeJS.Timeout | null = null;
+  private pendingRefreshScope: 'progress' | 'full' | null = null;
   private currentWorkspaceRoot: string | null = null;
   private openQueue: Promise<void> = Promise.resolve();
   private disposables: vscode.Disposable[] = [];
@@ -896,6 +906,7 @@ class WorkbenchPanelManager implements vscode.Disposable {
       suppressCleanupOnDispose: false,
       webviewReady: false,
       pendingNavigate: null,
+      pendingRefreshScope: null,
     };
     this.panels[options.view] = managed;
 
@@ -923,6 +934,11 @@ class WorkbenchPanelManager implements vscode.Disposable {
 
     panel.onDidChangeViewState(() => {
       this.syncDetachedState(managed);
+      if (managed.panel.visible && managed.webviewReady && managed.pendingRefreshScope) {
+        const scope = managed.pendingRefreshScope;
+        managed.pendingRefreshScope = null;
+        void managed.panel.webview.postMessage({ type: 'host:refresh', scope });
+      }
     });
 
     panel.webview.onDidReceiveMessage((msg: WebviewIncomingMessage) => {
@@ -1209,39 +1225,82 @@ class WorkbenchPanelManager implements vscode.Disposable {
     }
   }
 
+  private scheduleRefresh(scope: 'progress' | 'full'): void {
+    if (scope === 'full') {
+      this.pendingRefreshScope = 'full';
+      if (this.refreshTimer) clearTimeout(this.refreshTimer);
+      this.refreshTimer = setTimeout(() => this.flushRefresh(), 320);
+      return;
+    }
+
+    // Coalesce rapid progress/activity writes without restarting an active timer
+    // or downgrading a pending full refresh.
+    if (this.pendingRefreshScope === 'full') {
+      return;
+    }
+    this.pendingRefreshScope = 'progress';
+    if (!this.refreshTimer) {
+      this.refreshTimer = setTimeout(() => this.flushRefresh(), 800);
+    }
+  }
+
+  private flushRefresh(): void {
+    this.refreshTimer = null;
+    const scope = this.pendingRefreshScope ?? 'full';
+    this.pendingRefreshScope = null;
+
+    for (const managed of this.getOpenPanels()) {
+      if (!managed.webviewReady) continue;
+      if (!managed.panel.visible) {
+        if (managed.pendingRefreshScope !== 'full') {
+          managed.pendingRefreshScope = scope;
+        }
+        continue;
+      }
+      managed.pendingRefreshScope = null;
+      void managed.panel.webview.postMessage({ type: 'host:refresh', scope });
+    }
+  }
+
   private setupWatchers(workspaceRoot: string): void {
     this.clearWatchers();
-    const patterns = [
+    // Watch ONLY canonical non-WAL workspace files (never *.sqlite*, *-wal, or *-shm,
+    // because read-only SQLite RPCs create/delete WAL sidecars and cause an infinite CPU loop).
+    const fullPatterns = [
       'knowledge/claims/*.md',
-      '.research/runs/**',
-      '.research/runs.sqlite*',
-      '.research/progress/*.json',
+      '.research/events.jsonl',
+      '.research/runs/*.json',
       '.research/receipts/*.json',
       'runs/runs.jsonl',
+      'runs/figures.jsonl',
       '.research/cluster_jobs.json',
       '.research/proposals/*.json',
-      '.research/activity.json',
       '.research/change_history.json',
+      '.lemmata/views/*.yaml',
+      '.lemmata/views/*.yml',
       'conventions.yaml',
     ];
+    const progressPatterns = [
+      '.research/progress/*.json',
+      '.research/activity.json',
+    ];
 
-    const triggerRefresh = () => {
-      if (this.refreshTimer) clearTimeout(this.refreshTimer);
-      this.refreshTimer = setTimeout(() => {
-        for (const managed of this.getOpenPanels()) {
-          void managed.panel.webview.postMessage({ type: 'host:refresh' });
-        }
-      }, 250);
-    };
-
-    for (const glob of patterns) {
+    const addWatcher = (glob: string, scope: 'progress' | 'full') => {
       const watcher = vscode.workspace.createFileSystemWatcher(
         new vscode.RelativePattern(workspaceRoot, glob),
       );
-      watcher.onDidChange(triggerRefresh);
-      watcher.onDidCreate(triggerRefresh);
-      watcher.onDidDelete(triggerRefresh);
+      const onEvent = () => this.scheduleRefresh(scope);
+      watcher.onDidChange(onEvent);
+      watcher.onDidCreate(onEvent);
+      watcher.onDidDelete(onEvent);
       this.watchers.push(watcher);
+    };
+
+    for (const glob of fullPatterns) {
+      addWatcher(glob, 'full');
+    }
+    for (const glob of progressPatterns) {
+      addWatcher(glob, 'progress');
     }
   }
 
@@ -1250,6 +1309,7 @@ class WorkbenchPanelManager implements vscode.Disposable {
       clearTimeout(this.refreshTimer);
       this.refreshTimer = null;
     }
+    this.pendingRefreshScope = null;
     for (const w of this.watchers) {
       w.dispose();
     }

@@ -12,6 +12,7 @@ import {
   getSmoothStepPath,
   useReactFlow,
   useStore,
+  useUpdateNodeInternals,
   type Edge,
   type EdgeProps,
   type Node,
@@ -181,6 +182,53 @@ function resolveClaimLiveState(items: readonly WorkActivityItem[] | undefined): 
   return null;
 }
 
+interface ClaimLiveProgressInfo {
+  pct: number | null;
+  countLabel: string | null;
+  stage: string;
+  elapsedLabel: string | null;
+  hasDetails: boolean;
+}
+
+function formatCompactElapsed(seconds?: number | null): string | null {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return null;
+  if (seconds < 60) return `${Math.round(seconds)}s`;
+  const mins = Math.floor(seconds / 60);
+  const rem = Math.round(seconds % 60);
+  return `${mins}m ${rem}s`;
+}
+
+function summarizeClaimLiveProgress(
+  items: readonly WorkActivityItem[] | undefined,
+): ClaimLiveProgressInfo | null {
+  if (!items || items.length === 0) return null;
+  const preferred =
+    items.find((w) => (w.state === 'running' || w.state === 'queued') && w.progress) ??
+    items.find((w) => w.progress) ??
+    null;
+  const prog = preferred?.progress;
+  if (!prog) return null;
+
+  const hasCounts =
+    typeof prog.current === 'number' &&
+    Number.isFinite(prog.current) &&
+    typeof prog.total === 'number' &&
+    Number.isFinite(prog.total) &&
+    prog.total > 0;
+  const pct =
+    typeof prog.pct === 'number' && Number.isFinite(prog.pct)
+      ? Math.max(0, Math.min(100, prog.pct))
+      : hasCounts
+        ? Math.max(0, Math.min(100, (100 * (prog.current as number)) / (prog.total as number)))
+        : null;
+  const countLabel = hasCounts ? `${prog.current}/${prog.total}` : null;
+  const stage = (prog.stage ?? '').trim();
+  const elapsedLabel = formatCompactElapsed(prog.elapsed_s);
+  const hasDetails = pct !== null || countLabel !== null || stage.length > 0 || elapsedLabel !== null;
+  if (!hasDetails) return null;
+  return { pct, countLabel, stage, elapsedLabel, hasDetails };
+}
+
 function formatLiveWorkTooltip(items: readonly WorkActivityItem[]): string {
   if (items.length === 0) return '';
   if (items.length === 1) {
@@ -191,7 +239,14 @@ function formatLiveWorkTooltip(items: readonly WorkActivityItem[]): string {
         : item.state === 'queued'
           ? 'Queued'
           : 'Running';
-    return `${item.title} · ${stateLabel}`;
+    const prog = summarizeClaimLiveProgress(items);
+    const progBits: string[] = [];
+    if (prog?.countLabel) progBits.push(prog.countLabel);
+    if (prog && prog.pct !== null) progBits.push(`${Math.round(prog.pct)}%`);
+    if (prog?.stage) progBits.push(prog.stage);
+    return progBits.length > 0
+      ? `${item.title} · ${stateLabel} (${progBits.join(' · ')})`
+      : `${item.title} · ${stateLabel}`;
   }
   const names = items.slice(0, 2).map((w) => w.title).join(', ');
   const extra = items.length > 2 ? ` +${items.length - 2}` : '';
@@ -1117,6 +1172,7 @@ const ClaimCardNode = memo(function ClaimCardNode({
     clusterId !== focus.focusedClusterId;
   const claimActiveWork = focus.activeWorkByClaim.get(claim.id);
   const liveState = resolveClaimLiveState(claimActiveWork);
+  const liveProgress = summarizeClaimLiveProgress(claimActiveWork);
   const liveTooltip = liveState && claimActiveWork ? formatLiveWorkTooltip(claimActiveWork) : '';
   const isJustChanged = focus.pulsingNodeIds.has(claim.id);
   const priority = normalizeClaimPriority(claim.priority);
@@ -1166,15 +1222,62 @@ const ClaimCardNode = memo(function ClaimCardNode({
 
   const statusIndicator = liveState ? (
     <span
-      className={`wb-live-ring ${
-        liveState === 'waiting_input' ? 'wb-live-ring-waiting' : 'wb-live-ring-running'
-      }`}
+      className={`wb-live-badge ${
+        liveState === 'waiting_input' ? 'wb-live-badge-waiting' : 'wb-live-badge-running'
+      } wb-num`}
       title={liveTooltip}
-      aria-label={liveTooltip}
-    />
+      aria-label={liveTooltip || (liveState === 'waiting_input' ? 'Waiting' : 'Running')}
+    >
+      <span
+        className={`wb-live-ring wb-live-ring-sm ${
+          liveState === 'waiting_input' ? 'wb-live-ring-waiting' : 'wb-live-ring-running'
+        }`}
+        aria-hidden="true"
+      />
+      <span>{liveState === 'waiting_input' ? 'Waiting' : 'Running'}</span>
+      {liveProgress && liveProgress.pct !== null && (
+        <span className="wb-live-badge-pct">{Math.round(liveProgress.pct)}%</span>
+      )}
+    </span>
   ) : (
     <span className={`wb-dot wb-dot-${claim.status}`} title={statusText} aria-hidden="true" />
   );
+
+  const liveProgressStrip =
+    liveState && liveProgress ? (
+      <div className="wb-claim-progress" title={liveTooltip}>
+        <div
+          className="wb-claim-progress-track"
+          role="progressbar"
+          aria-label={liveTooltip || 'Claim run progress'}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={liveProgress.pct !== null ? Math.round(liveProgress.pct) : undefined}
+        >
+          {liveProgress.pct !== null ? (
+            <div
+              className={`wb-claim-progress-fill ${
+                liveState === 'waiting_input' ? 'is-waiting' : 'is-running'
+              }`}
+              style={{ width: `${Math.max(4, Math.min(100, liveProgress.pct))}%` }}
+            />
+          ) : (
+            <div className="wb-claim-progress-fill is-running wb-progress-indeterminate" />
+          )}
+        </div>
+        {(liveProgress.countLabel || liveProgress.stage || liveProgress.elapsedLabel) && (
+          <div className="wb-claim-progress-meta wb-num">
+            {liveProgress.countLabel && <span>{liveProgress.countLabel}</span>}
+            {liveProgress.stage && (
+              <span className="wb-claim-progress-stage wb-truncate">{liveProgress.stage}</span>
+            )}
+            {liveProgress.elapsedLabel && (
+              <span className="wb-claim-progress-elapsed">{liveProgress.elapsedLabel}</span>
+            )}
+          </div>
+        )}
+      </div>
+    ) : null;
 
   const renderMesoFace = () => (
     <div className="wb-claim-meso-face">
@@ -1189,20 +1292,24 @@ const ClaimCardNode = memo(function ClaimCardNode({
       <div className="wb-claim-title">
         <MathText text={mesoTitle} inlineOnly htmlOnly />
       </div>
+      {liveProgressStrip}
     </div>
   );
 
   const renderMicroContent = () => {
     const microHeadEl = (
-      <div className="wb-micro-head">
-        {statusIndicator}
-        <span className={`wb-kind-pill wb-kind-${claimKind}`}>{kindLabel}</span>
-        <span className="wb-micro-status wb-num">
-          <span className={`wb-prio-text-${priority}`}>{priorityLabel}</span>
-          <span className="wb-micro-status-ep"> · {statusText}</span>
-        </span>
-        {attachIcons}
-      </div>
+      <>
+        <div className="wb-micro-head">
+          {statusIndicator}
+          <span className={`wb-kind-pill wb-kind-${claimKind}`}>{kindLabel}</span>
+          <span className="wb-micro-status wb-num">
+            <span className={`wb-prio-text-${priority}`}>{priorityLabel}</span>
+            <span className="wb-micro-status-ep"> · {statusText}</span>
+          </span>
+          {attachIcons}
+        </div>
+        {liveProgressStrip}
+      </>
     );
 
     const microTitleEl = (
@@ -1921,6 +2028,7 @@ function KnowledgeMapInner({
   onOpenComputeView,
 }: KnowledgeMapViewProps) {
   const { zoomTo, getZoom, getViewport, setViewport } = useReactFlow();
+  const updateNodeInternals = useUpdateNodeInternals();
   const shellRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const flowStageRef = useRef<HTMLDivElement | null>(null);
@@ -4408,6 +4516,37 @@ function KnowledgeMapInner({
     handleContextMenuSection,
     handleContextMenuSectionHeader,
   ]);
+
+  const nodeInternalsSync = useMemo(() => {
+    const ids: string[] = [];
+    const parts: string[] = [activeTier];
+    for (const n of rfNodes) {
+      ids.push(n.id);
+      parts.push(
+        `${n.id}:${n.type ?? ''}:${n.parentId ?? ''}:${Math.round(n.position.x)},${Math.round(n.position.y)}:${n.width ?? ''}x${n.height ?? ''}`,
+      );
+    }
+    return { ids, sig: parts.join('|') };
+  }, [activeTier, rfNodes]);
+
+  // React Flow v12 requires updating node internals after dynamic layout/tier/parent changes
+  // so parented claimCard handle bounds stay registered and intra-cluster edges never vanish.
+  useEffect(() => {
+    const ids = nodeInternalsSync.ids;
+    if (ids.length === 0) return;
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = window.requestAnimationFrame(() => {
+      updateNodeInternals(ids);
+      raf2 = window.requestAnimationFrame(() => {
+        updateNodeInternals(ids);
+      });
+    });
+    return () => {
+      if (raf1) window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [nodeInternalsSync.sig, updateNodeInternals]);
 
   const rfEdges = useMemo<Edge[]>(() => {
     if (!activeLayout) return [];

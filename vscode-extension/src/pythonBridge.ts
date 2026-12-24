@@ -4,10 +4,44 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 
-interface PendingRequest {
+interface Waiter {
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
+}
+
+interface PendingRequest {
+  waiters: Waiter[];
   timer: NodeJS.Timeout;
+}
+
+interface QueuedRequest {
+  method: string;
+  params: Record<string, unknown>;
+  coalesceKey: string | null;
+  priority: 'interactive' | 'mutation' | 'background';
+  waiters: Waiter[];
+}
+
+const INTERACTIVE_READ_METHODS = new Set([
+  'studies.detail',
+  'data.slice',
+  'data.inspect_file',
+  'studies.compare',
+  'studies.run_inspector',
+]);
+
+const BACKGROUND_READ_METHODS = new Set([
+  'workbench.overview',
+  'cluster.status',
+  'studies.list',
+  'kg.graph',
+  'activity.list',
+]);
+
+function classifyRpcPriority(method: string): 'interactive' | 'mutation' | 'background' {
+  if (INTERACTIVE_READ_METHODS.has(method)) return 'interactive';
+  if (BACKGROUND_READ_METHODS.has(method)) return 'background';
+  return 'mutation';
 }
 
 interface PythonCandidate {
@@ -304,7 +338,9 @@ export class PythonWorkbenchBridge {
   private startPromise: Promise<void> | null = null;
   private generation = 0;
   private nextId = 1;
+  private inFlightId: number | null = null;
   private pending = new Map<number, PendingRequest>();
+  private queue: QueuedRequest[] = [];
 
   constructor(workspaceRoot: string, extensionPath: string, explicitPythonPath?: string) {
     this.workspaceRoot = path.resolve(workspaceRoot);
@@ -336,28 +372,98 @@ export class PythonWorkbenchBridge {
     if (!proc || proc.killed || !proc.stdin.writable) {
       throw new Error('Workbench Python bridge is not running');
     }
-    const id = this.nextId++;
-    const payload = JSON.stringify({ id, method, params }) + '\n';
+
+    const priority = classifyRpcPriority(method);
+    const coalesceKey = priority === 'mutation' ? null : `${method}\0${JSON.stringify(params)}`;
 
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`RPC timeout calling ${method}`));
-      }, 20_000);
-
-      this.pending.set(id, {
+      const waiter: Waiter = {
         resolve: (val) => resolve(val as T),
         reject,
-        timer,
-      });
+      };
 
-      proc.stdin.write(payload, 'utf8', (err) => {
-        if (err) {
-          clearTimeout(timer);
-          this.pending.delete(id);
-          reject(err);
+      // Coalesce duplicate read-only requests that are still waiting in the queue
+      // after the most recent queued mutation (never coalescing across a mutation).
+      if (coalesceKey !== null) {
+        for (let i = this.queue.length - 1; i >= 0; i--) {
+          const item = this.queue[i];
+          if (item.priority === 'mutation') break;
+          if (item.coalesceKey === coalesceKey) {
+            item.waiters.push(waiter);
+            return;
+          }
         }
-      });
+      }
+
+      const entry: QueuedRequest = {
+        method,
+        params,
+        coalesceKey,
+        priority,
+        waiters: [waiter],
+      };
+
+      // Allow user-interactive reads (e.g. clicking a study or slicing HDF5) to jump
+      // ahead of queued background refreshes without ever jumping ahead of a mutation.
+      if (priority === 'interactive') {
+        let insertAt = this.queue.length;
+        for (let i = this.queue.length - 1; i >= 0; i--) {
+          if (this.queue[i].priority !== 'background') break;
+          insertAt = i;
+        }
+        this.queue.splice(insertAt, 0, entry);
+      } else {
+        this.queue.push(entry);
+      }
+
+      this.pumpQueue();
+    });
+  }
+
+  private pumpQueue(): void {
+    if (this.inFlightId !== null) return;
+    const next = this.queue.shift();
+    if (!next) return;
+
+    const proc = this.proc;
+    if (!proc || proc.killed || !proc.stdin.writable) {
+      const err = new Error('Workbench Python bridge is not running');
+      for (const w of next.waiters) w.reject(err);
+      this.pumpQueue();
+      return;
+    }
+
+    const id = this.nextId++;
+    this.inFlightId = id;
+    const payload = JSON.stringify({ id, method: next.method, params: next.params }) + '\n';
+
+    const timer = setTimeout(() => {
+      const entry = this.pending.get(id);
+      if (!entry) return;
+      this.pending.delete(id);
+      if (this.inFlightId === id) {
+        this.inFlightId = null;
+      }
+      const err = new Error(`RPC timeout calling ${next.method}`);
+      for (const w of entry.waiters) w.reject(err);
+      this.pumpQueue();
+    }, 20_000);
+
+    this.pending.set(id, {
+      waiters: next.waiters,
+      timer,
+    });
+
+    proc.stdin.write(payload, 'utf8', (err) => {
+      if (err) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        if (this.inFlightId === id) {
+          this.inFlightId = null;
+        }
+        for (const w of next.waiters) w.reject(err);
+        this.pumpQueue();
+      }
     });
   }
 
@@ -523,12 +629,17 @@ export class PythonWorkbenchBridge {
         const entry = this.pending.get(msg.id);
         if (!entry) return;
         this.pending.delete(msg.id);
+        if (this.inFlightId === msg.id) {
+          this.inFlightId = null;
+        }
         clearTimeout(entry.timer);
         if (msg.error) {
-          entry.reject(new Error(msg.error));
+          const err = new Error(msg.error);
+          for (const w of entry.waiters) w.reject(err);
         } else {
-          entry.resolve(msg.result);
+          for (const w of entry.waiters) w.resolve(msg.result);
         }
+        this.pumpQueue();
       } catch {
       }
     });
@@ -541,10 +652,16 @@ export class PythonWorkbenchBridge {
       if (this.generation !== gen) {
         return;
       }
+      this.inFlightId = null;
+      const err = new Error(reason);
       for (const [id, entry] of this.pending.entries()) {
         clearTimeout(entry.timer);
-        entry.reject(new Error(reason));
+        for (const w of entry.waiters) w.reject(err);
         this.pending.delete(id);
+      }
+      const queued = this.queue.splice(0);
+      for (const item of queued) {
+        for (const w of item.waiters) w.reject(err);
       }
     };
 
@@ -577,10 +694,16 @@ export class PythonWorkbenchBridge {
       } catch {
       }
     }
+    this.inFlightId = null;
+    const disposeErr = new Error('Workbench bridge disposed');
     for (const [id, entry] of this.pending.entries()) {
       clearTimeout(entry.timer);
-      entry.reject(new Error('Workbench bridge disposed'));
+      for (const w of entry.waiters) w.reject(disposeErr);
       this.pending.delete(id);
+    }
+    const queued = this.queue.splice(0);
+    for (const item of queued) {
+      for (const w of item.waiters) w.reject(disposeErr);
     }
   }
 }

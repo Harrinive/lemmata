@@ -12,6 +12,29 @@ import type { StudyDetail, StudyRunRow, WorkbenchTransport } from '../../types';
 import { MathText, stripLatexToAccessibleText } from '../MathText';
 import { openFigureFile } from '../../transport';
 
+export interface RunRowStatusInfo {
+  tone: 'running' | 'planned' | 'pass' | 'warn' | 'fail' | 'unverified';
+  label: string;
+  spinning: boolean;
+}
+
+export function resolveRunRowStatus(
+  run: Pick<StudyRunRow, 'status' | 'health'>,
+): RunRowStatusInfo {
+  const status = (run.status || '').toLowerCase();
+  if (status === 'running') {
+    return { tone: 'running', label: 'Running', spinning: true };
+  }
+  if (status === 'planned') {
+    return { tone: 'planned', label: 'Planned', spinning: false };
+  }
+  const h = (run.health || 'unverified').toLowerCase();
+  if (h === 'pass') return { tone: 'pass', label: 'Converged', spinning: false };
+  if (h === 'warn') return { tone: 'warn', label: 'Warning', spinning: false };
+  if (h === 'fail') return { tone: 'fail', label: 'Failed', spinning: false };
+  return { tone: 'unverified', label: 'Unverified', spinning: false };
+}
+
 export function healthLabel(health?: string | null): string {
   const h = (health || 'unverified').toLowerCase();
   if (h === 'pass') return 'Converged';
@@ -104,6 +127,8 @@ export function RunInspectorDrawer({
   const runtimeLabel = formatDuration(run.runtime_seconds);
   const displayName = cleanRunDisplayName(run.name, runIndex);
 
+  const runStatusInfo = resolveRunRowStatus(run);
+
   return (
     <aside
       className="wb-run-drawer"
@@ -113,11 +138,15 @@ export function RunInspectorDrawer({
       <div className="wb-run-drawer-head">
         <div className="wb-run-drawer-title-block">
           <div className="wb-run-drawer-badges">
-            <span className={`wb-status-pill wb-health-${run.health}`}>
-              <span className={`wb-dot wb-dot-health-${run.health}`} aria-hidden="true" />
-              {healthLabel(run.health)}
+            <span className={`wb-status-pill wb-health-${runStatusInfo.tone}`}>
+              {runStatusInfo.spinning ? (
+                <span className="wb-live-ring wb-live-ring-sm wb-live-ring-running" aria-hidden="true" />
+              ) : (
+                <span className={`wb-dot wb-dot-health-${runStatusInfo.tone}`} aria-hidden="true" />
+              )}
+              {runStatusInfo.label}
             </span>
-            {run.status && (
+            {run.status && run.status.toLowerCase() !== runStatusInfo.tone && (
               <span className="wb-meta-tag">{run.status}</span>
             )}
             {runtimeLabel && <span className="wb-meta-tag wb-num">{runtimeLabel}</span>}

@@ -419,6 +419,68 @@ export function ClaimInspector({
                   </button>
                 ) : null;
 
+              const prog = item.progress;
+              const progHasCounts =
+                typeof prog?.current === 'number' &&
+                Number.isFinite(prog.current) &&
+                typeof prog?.total === 'number' &&
+                Number.isFinite(prog.total) &&
+                prog.total > 0;
+              const progPct =
+                typeof prog?.pct === 'number' && Number.isFinite(prog.pct)
+                  ? Math.max(0, Math.min(100, prog.pct))
+                  : progHasCounts
+                    ? Math.max(
+                        0,
+                        Math.min(100, (100 * (prog!.current as number)) / (prog!.total as number)),
+                      )
+                    : null;
+              const progStage = (prog?.stage ?? '').trim();
+              const progMetaParts: string[] = [];
+              if (progHasCounts) progMetaParts.push(`${prog!.current}/${prog!.total}`);
+              if (progPct !== null) progMetaParts.push(`${Math.round(progPct)}%`);
+              if (
+                typeof prog?.elapsed_s === 'number' &&
+                Number.isFinite(prog.elapsed_s) &&
+                prog.elapsed_s >= 0
+              ) {
+                const secs = Math.round(prog.elapsed_s);
+                progMetaParts.push(
+                  secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m ${secs % 60}s`,
+                );
+              }
+              const progressBlock =
+                prog && (progPct !== null || progStage || progMetaParts.length > 0) ? (
+                  <div className="wb-claim-progress wb-inspector-progress">
+                    <div
+                      className="wb-claim-progress-track"
+                      role="progressbar"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={progPct !== null ? Math.round(progPct) : undefined}
+                    >
+                      {progPct !== null ? (
+                        <div
+                          className={`wb-claim-progress-fill ${isWaiting ? 'is-waiting' : 'is-running'}`}
+                          style={{ width: `${Math.max(4, Math.min(100, progPct))}%` }}
+                        />
+                      ) : (
+                        <div className="wb-claim-progress-fill is-running wb-progress-indeterminate" />
+                      )}
+                    </div>
+                    {(progMetaParts.length > 0 || progStage) && (
+                      <div className="wb-claim-progress-meta wb-num">
+                        {progMetaParts.length > 0 && <span>{progMetaParts.join(' · ')}</span>}
+                        {progStage && (
+                          <span className="wb-claim-progress-stage wb-truncate" title={progStage}>
+                            {progStage}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ) : null;
+
               if (!displayTitle) {
                 return (
                   <div
@@ -441,6 +503,7 @@ export function ClaimInspector({
                       {item.cluster && <span className="wb-num">· {item.cluster}</span>}
                       {item.job_id && <span className="wb-num">· #{item.job_id}</span>}
                     </div>
+                    {progressBlock}
                     {(ctaButton || unlinkButton) && (
                       <div className="wb-live-work-actions">
                         {ctaButton}
@@ -468,6 +531,7 @@ export function ClaimInspector({
                     </span>
                     {unlinkButton}
                   </div>
+                  {progressBlock}
                   <div className="wb-live-work-foot">
                     <div className="wb-live-work-meta">
                       <span className="wb-live-work-role">{roleLabel}</span>

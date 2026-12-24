@@ -497,6 +497,20 @@ function resampleCoordsToLen(raw: number[], targetLen: number): number[] | null 
   return null;
 }
 
+function transposeGrid2D<T>(grid: T[][]): T[][] {
+  const rows = grid.length;
+  const cols = grid[0]?.length ?? 0;
+  if (rows === 0 || cols === 0) return [];
+  const out: T[][] = Array.from({ length: cols }, () => new Array<T>(rows));
+  for (let r = 0; r < rows; r++) {
+    const row = grid[r];
+    for (let c = 0; c < cols; c++) {
+      out[c][r] = row[c];
+    }
+  }
+  return out;
+}
+
 async function fetchHdf5SourceSlice(
   transport: WorkbenchTransport,
   src: Hdf5SeriesSource,
@@ -504,10 +518,15 @@ async function fetchHdf5SourceSlice(
   complexMode: ComplexMode,
 ): Promise<{
   payload: DatasetSlicePayload;
+  grid2D: Array<Array<number | null>>;
   xCoords?: number[];
   yCoords?: number[];
   xLabel?: string;
   yLabel?: string;
+  transposed: boolean;
+  xMismatch: boolean;
+  yMismatch: boolean;
+  axisWarning?: string;
 }> {
   const payload = await transport.call<DatasetSlicePayload>('data.slice', {
     path: src.path,
@@ -518,67 +537,182 @@ async function fetchHdf5SourceSlice(
     max_grid_2d: 256,
   });
 
+  const normDs = (p?: string | null) => (p ? '/' + p.trim().replace(/^\/+/, '') : '');
+  const resolvedXName =
+    payload.view_kind === '2d' ? normDs(payload.axis_names?.[1]) : normDs(payload.axis_names?.[0]);
+  const resolvedYName = payload.view_kind === '2d' ? normDs(payload.axis_names?.[0]) : '';
+  const reqXName = normDs(src.x_dataset);
+  const reqYName = normDs(src.y_dataset);
+
+  const loadCoordNums = async (
+    dsPath: string | null | undefined,
+    reqNorm: string,
+  ): Promise<{ nums: number[] | null; fetchError: boolean }> => {
+    if (!dsPath || !reqNorm) return { nums: null, fetchError: false };
+    if (payload.view_kind === '2d') {
+      if (reqNorm === resolvedXName && payload.x_coords_2d.length > 0) {
+        return { nums: payload.x_coords_2d, fetchError: false };
+      }
+      if (reqNorm === resolvedYName && payload.y_coords_2d.length > 0) {
+        return { nums: payload.y_coords_2d, fetchError: false };
+      }
+    } else if (reqNorm === resolvedXName && payload.coords_1d.length > 0) {
+      return { nums: payload.coords_1d, fetchError: false };
+    }
+    try {
+      const sl = await transport.call<DatasetSlicePayload>('data.slice', {
+        path: src.path,
+        dataset: dsPath,
+        selection: ':',
+        complex_mode: 'real',
+        max_points_1d: 2048,
+        max_grid_2d: 256,
+      });
+      const nums = sl.values_1d.filter(
+        (v): v is number => typeof v === 'number' && Number.isFinite(v),
+      );
+      return { nums, fetchError: false };
+    } catch {
+      return { nums: null, fetchError: true };
+    }
+  };
+
+  if (payload.view_kind !== '2d') {
+    let xCoords: number[] | undefined;
+    let xLabel: string | undefined;
+    let xMismatch = false;
+    let axisWarning: string | undefined;
+
+    if (src.x_dataset) {
+      const { nums, fetchError } = await loadCoordNums(src.x_dataset, reqXName);
+      const targetLen = payload.values_1d.length;
+      const aligned = nums ? resampleCoordsToLen(nums, targetLen) : null;
+      if (aligned) {
+        xCoords = aligned;
+        xLabel = basenameOf(src.x_dataset);
+      } else {
+        xMismatch = true;
+        axisWarning = fetchError
+          ? `Could not load x_dataset (${basenameOf(src.x_dataset)}); showing index coordinates.`
+          : `Axis length mismatch: x_dataset (${basenameOf(src.x_dataset)}, len ${nums?.length ?? 0}) does not match 1D dataset length ${targetLen}; showing index coordinates.`;
+      }
+    }
+
+    return {
+      payload,
+      grid2D: payload.grid_2d,
+      xCoords,
+      yCoords: undefined,
+      xLabel,
+      yLabel: undefined,
+      transposed: false,
+      xMismatch,
+      yMismatch: false,
+      axisWarning,
+    };
+  }
+
+  const rows = payload.grid_2d.length;
+  const cols = payload.grid_2d[0]?.length ?? 0;
+
+  const [xLoaded, yLoaded] = await Promise.all([
+    loadCoordNums(src.x_dataset, reqXName),
+    loadCoordNums(src.y_dataset, reqYName),
+  ]);
+
+  const xDirect = xLoaded.nums ? resampleCoordsToLen(xLoaded.nums, cols) : null;
+  const yDirect = yLoaded.nums ? resampleCoordsToLen(yLoaded.nums, rows) : null;
+  const xTrans = xLoaded.nums ? resampleCoordsToLen(xLoaded.nums, rows) : null;
+  const yTrans = yLoaded.nums ? resampleCoordsToLen(yLoaded.nums, cols) : null;
+
+  const explicitSquareSwap =
+    rows === cols &&
+    Boolean(resolvedXName && resolvedYName && resolvedXName !== resolvedYName) &&
+    ((Boolean(reqXName) && reqXName === resolvedYName) ||
+      (Boolean(reqYName) && reqYName === resolvedXName));
+
+  let shouldTranspose = false;
+  if (src.x_dataset && src.y_dataset) {
+    const directOk = xDirect !== null && yDirect !== null;
+    const transOk = xTrans !== null && yTrans !== null;
+    if (transOk && (!directOk || explicitSquareSwap)) {
+      shouldTranspose = true;
+    }
+  } else if (src.x_dataset && !src.y_dataset) {
+    if (xTrans !== null && (xDirect === null || explicitSquareSwap)) {
+      shouldTranspose = true;
+    }
+  } else if (!src.x_dataset && src.y_dataset) {
+    if (yTrans !== null && (yDirect === null || explicitSquareSwap)) {
+      shouldTranspose = true;
+    }
+  }
+
+  const grid2D = shouldTranspose ? transposeGrid2D(payload.grid_2d) : payload.grid_2d;
+  const effRows = grid2D.length;
+  const effCols = grid2D[0]?.length ?? 0;
+
   let xCoords: number[] | undefined;
   let yCoords: number[] | undefined;
   let xLabel: string | undefined;
   let yLabel: string | undefined;
+  let xMismatch = false;
+  let yMismatch = false;
+  const mismatchNotes: string[] = [];
 
-  const normDs = (p?: string | null) => (p ? '/' + p.trim().replace(/^\/+/, '') : '');
-  const resolvedXName =
-    payload.view_kind === '2d' ? payload.axis_names?.[1] : payload.axis_names?.[0];
-  const resolvedYName = payload.view_kind === '2d' ? payload.axis_names?.[0] : undefined;
-
-  if (src.x_dataset && normDs(src.x_dataset) !== resolvedXName) {
-    try {
-      const xSl = await transport.call<DatasetSlicePayload>('data.slice', {
-        path: src.path,
-        dataset: src.x_dataset,
-        selection: ':',
-        complex_mode: 'real',
-        max_points_1d: 2048,
-        max_grid_2d: 256,
-      });
-      const nums = xSl.values_1d.filter(
-        (v): v is number => typeof v === 'number' && Number.isFinite(v),
+  if (src.x_dataset) {
+    const chosenX = shouldTranspose ? xTrans : xDirect;
+    if (chosenX) {
+      xCoords = chosenX;
+      xLabel = basenameOf(src.x_dataset);
+    } else {
+      xMismatch = true;
+      mismatchNotes.push(
+        xLoaded.fetchError
+          ? `x_dataset (${basenameOf(src.x_dataset)}) could not be read`
+          : `x_dataset (${basenameOf(src.x_dataset)}, len ${xLoaded.nums?.length ?? 0}) does not match grid shape (${rows}×${cols})`,
       );
-      const targetLen =
-        payload.view_kind === '2d'
-          ? (payload.grid_2d[0]?.length ?? 0)
-          : payload.values_1d.length;
-      const aligned = resampleCoordsToLen(nums, targetLen);
-      if (aligned) {
-        xCoords = aligned;
-        xLabel = basenameOf(src.x_dataset);
-      }
-    } catch {
-      // Fall back to payload's resolved coordinates.
     }
+  } else if (shouldTranspose && payload.y_coords_2d.length === effCols) {
+    xCoords = payload.y_coords_2d;
+    xLabel = payload.axis_labels?.[0] || undefined;
   }
 
-  if (payload.view_kind === '2d' && src.y_dataset && normDs(src.y_dataset) !== resolvedYName) {
-    try {
-      const ySl = await transport.call<DatasetSlicePayload>('data.slice', {
-        path: src.path,
-        dataset: src.y_dataset,
-        selection: ':',
-        complex_mode: 'real',
-        max_points_1d: 2048,
-        max_grid_2d: 256,
-      });
-      const nums = ySl.values_1d.filter(
-        (v): v is number => typeof v === 'number' && Number.isFinite(v),
+  if (src.y_dataset) {
+    const chosenY = shouldTranspose ? yTrans : yDirect;
+    if (chosenY) {
+      yCoords = chosenY;
+      yLabel = basenameOf(src.y_dataset);
+    } else {
+      yMismatch = true;
+      mismatchNotes.push(
+        yLoaded.fetchError
+          ? `y_dataset (${basenameOf(src.y_dataset)}) could not be read`
+          : `y_dataset (${basenameOf(src.y_dataset)}, len ${yLoaded.nums?.length ?? 0}) does not match grid shape (${rows}×${cols})`,
       );
-      const aligned = resampleCoordsToLen(nums, payload.grid_2d.length);
-      if (aligned) {
-        yCoords = aligned;
-        yLabel = basenameOf(src.y_dataset);
-      }
-    } catch {
-      // Fall back to payload's resolved coordinates.
     }
+  } else if (shouldTranspose && payload.x_coords_2d.length === effRows) {
+    yCoords = payload.x_coords_2d;
+    yLabel = payload.axis_labels?.[1] || undefined;
   }
 
-  return { payload, xCoords, yCoords, xLabel, yLabel };
+  const axisWarning =
+    mismatchNotes.length > 0
+      ? `Axis coordinate mismatch: ${mismatchNotes.join('; ')}. Unmatched axes are displayed using raw array indices.`
+      : undefined;
+
+  return {
+    payload,
+    grid2D,
+    xCoords,
+    yCoords,
+    xLabel,
+    yLabel,
+    transposed: shouldTranspose,
+    xMismatch,
+    yMismatch,
+    axisWarning,
+  };
 }
 
 function Hdf5BackedViewBody({
@@ -618,6 +752,7 @@ function Hdf5BackedViewBody({
     coordsInferred: boolean;
     shape: number[];
     fullAxisLabels: string[];
+    axisWarning?: string;
   } | null>(null);
   const [resolved2D, setResolved2D] = useState<{
     grid: Array<Array<number | null>>;
@@ -630,6 +765,7 @@ function Hdf5BackedViewBody({
     coordsInferred: boolean;
     shape: number[];
     fullAxisLabels: string[];
+    axisWarning?: string;
   } | null>(null);
 
   const sliceKey = JSON.stringify(sliceIndices);
@@ -671,8 +807,10 @@ function Hdf5BackedViewBody({
         let firstXLabel = '';
         let firstShape: number[] = [];
         let firstFullAxisLabels: string[] = [];
+        const axisWarnings: string[] = [];
+        let anyXMismatch = false;
 
-        results.forEach(({ payload, xCoords, xLabel: ovXLabel }, idx) => {
+        results.forEach(({ payload, xCoords, xLabel: ovXLabel, xMismatch, axisWarning }, idx) => {
           const src = seriesSources[idx];
           if (idx === 0) {
             firstShape = payload.shape;
@@ -680,6 +818,10 @@ function Hdf5BackedViewBody({
           }
           inferredAny = inferredAny || Boolean(payload.coords_inferred);
           complexAny = complexAny || Boolean(payload.is_complex);
+          if (xMismatch) anyXMismatch = true;
+          if (axisWarning && !axisWarnings.includes(axisWarning)) {
+            axisWarnings.push(axisWarning);
+          }
           if (!firstXLabel) {
             firstXLabel =
               ovXLabel ||
@@ -694,7 +836,7 @@ function Hdf5BackedViewBody({
           const xs =
             xCoords && xCoords.length === payload.values_1d.length
               ? xCoords
-              : payload.coords_1d.length === payload.values_1d.length
+              : !xMismatch && payload.coords_1d.length === payload.values_1d.length
                 ? payload.coords_1d
                 : payload.values_1d.map((_, i) => i);
           series.push({
@@ -707,14 +849,18 @@ function Hdf5BackedViewBody({
 
         setKnownShape((prev) => (prev.length === firstShape.length ? prev : firstShape));
         setResolved2D(null);
+        const defaultXLabel = view.x_label || formatHdf5AxisLabel(firstXLabel, paramLabels) || 'Index';
         setResolved1D({
           series,
-          xLabel: view.x_label || formatHdf5AxisLabel(firstXLabel, paramLabels) || 'Index',
+          xLabel: anyXMismatch
+            ? `Index (expected ${stripLatexToAccessibleText(defaultXLabel) || 'x'})`
+            : defaultXLabel,
           yLabel: view.y_label || (series.length === 1 ? series[0].label : 'Value'),
           isComplex: complexAny,
           coordsInferred: inferredAny,
           shape: firstShape,
           fullAxisLabels: firstFullAxisLabels,
+          axisWarning: axisWarnings.length > 0 ? axisWarnings.join(' · ') : undefined,
         });
         return;
       }
@@ -735,8 +881,18 @@ function Hdf5BackedViewBody({
                 )
               : (src.selection ?? ':');
 
-        const { payload, xCoords, yCoords, xLabel: ovXLabel, yLabel: ovYLabel } =
-          await fetchHdf5SourceSlice(transport, src, effSel, complexMode);
+        const {
+          payload,
+          grid2D,
+          xCoords,
+          yCoords,
+          xLabel: ovXLabel,
+          yLabel: ovYLabel,
+          transposed,
+          xMismatch,
+          yMismatch,
+          axisWarning,
+        } = await fetchHdf5SourceSlice(transport, src, effSel, complexMode);
         if (cancelled) return;
 
         setKnownShape((prev) =>
@@ -757,33 +913,44 @@ function Hdf5BackedViewBody({
           : baseVarLabel;
 
         if (payload.view_kind === '2d') {
-          const yRaw = ovYLabel || payload.axis_labels?.[0] || '';
-          const xRaw = ovXLabel || payload.axis_labels?.[1] || '';
+          const gridRows = grid2D.length;
+          const gridCols = grid2D[0]?.length ?? 0;
+          const yRaw = ovYLabel || (transposed ? payload.axis_labels?.[1] : payload.axis_labels?.[0]) || '';
+          const xRaw = ovXLabel || (transposed ? payload.axis_labels?.[0] : payload.axis_labels?.[1]) || '';
+          const fallbackXValues =
+            !xMismatch && !transposed && payload.x_coords_2d.length === gridCols
+              ? payload.x_coords_2d
+              : (grid2D[0] ?? []).map((_, i) => i);
+          const fallbackYValues =
+            !yMismatch && !transposed && payload.y_coords_2d.length === gridRows
+              ? payload.y_coords_2d
+              : grid2D.map((_, i) => i);
+          const resolvedXLabel = view.x_label || formatHdf5AxisLabel(xRaw, paramLabels) || 'Column';
+          const resolvedYLabel = view.y_label || formatHdf5AxisLabel(yRaw, paramLabels) || 'Row';
+
           setResolved1D(null);
           setResolved2D({
-            grid: payload.grid_2d,
+            grid: grid2D,
             xValues:
-              xCoords && xCoords.length === (payload.grid_2d[0]?.length ?? 0)
-                ? xCoords
-                : payload.x_coords_2d.length === (payload.grid_2d[0]?.length ?? 0)
-                  ? payload.x_coords_2d
-                  : (payload.grid_2d[0] ?? []).map((_, i) => i),
+              xCoords && xCoords.length === gridCols ? xCoords : fallbackXValues,
             yValues:
-              yCoords && yCoords.length === payload.grid_2d.length
-                ? yCoords
-                : payload.y_coords_2d.length === payload.grid_2d.length
-                  ? payload.y_coords_2d
-                  : payload.grid_2d.map((_, i) => i),
-            xLabel: view.x_label || formatHdf5AxisLabel(xRaw, paramLabels) || 'Column',
-            yLabel: view.y_label || formatHdf5AxisLabel(yRaw, paramLabels) || 'Row',
+              yCoords && yCoords.length === gridRows ? yCoords : fallbackYValues,
+            xLabel: xMismatch
+              ? `Column index (expected ${stripLatexToAccessibleText(resolvedXLabel) || 'x'})`
+              : resolvedXLabel,
+            yLabel: yMismatch
+              ? `Row index (expected ${stripLatexToAccessibleText(resolvedYLabel) || 'y'})`
+              : resolvedYLabel,
             zLabel: view.z_label || varLabel,
             isComplex: payload.is_complex,
-            coordsInferred: Boolean(payload.coords_inferred),
+            coordsInferred: Boolean(payload.coords_inferred) || Boolean(xCoords || yCoords),
             shape: payload.shape,
             fullAxisLabels: payload.full_axis_labels ?? [],
+            axisWarning,
           });
         } else if (payload.view_kind === '1d') {
           const xRaw = ovXLabel || payload.axis_labels?.[0] || '';
+          const resolvedXLabel = view.x_label || formatHdf5AxisLabel(xRaw, paramLabels) || 'Index';
           setResolved2D(null);
           setResolved1D({
             series: [
@@ -792,19 +959,22 @@ function Hdf5BackedViewBody({
                 x:
                   xCoords && xCoords.length === payload.values_1d.length
                     ? xCoords
-                    : payload.coords_1d.length === payload.values_1d.length
+                    : !xMismatch && payload.coords_1d.length === payload.values_1d.length
                       ? payload.coords_1d
                       : payload.values_1d.map((_, i) => i),
                 y: payload.values_1d,
                 mode: src.mode ?? (payload.values_1d.length > 64 ? 'line' : 'both'),
               },
             ],
-            xLabel: view.x_label || formatHdf5AxisLabel(xRaw, paramLabels) || 'Index',
+            xLabel: xMismatch
+              ? `Index (expected ${stripLatexToAccessibleText(resolvedXLabel) || 'x'})`
+              : resolvedXLabel,
             yLabel: view.y_label || varLabel,
             isComplex: payload.is_complex,
-            coordsInferred: Boolean(payload.coords_inferred),
+            coordsInferred: Boolean(payload.coords_inferred) || Boolean(xCoords),
             shape: payload.shape,
             fullAxisLabels: payload.full_axis_labels ?? [],
+            axisWarning,
           });
         } else {
           setError(`Unsupported HDF5 view slice kind: ${payload.view_kind}`);
@@ -971,6 +1141,12 @@ function Hdf5BackedViewBody({
       {error && (
         <div className="wb-overlap-warning" role="alert">
           {error}
+        </div>
+      )}
+
+      {(resolved2D?.axisWarning || resolved1D?.axisWarning) && (
+        <div className="wb-overlap-warning" role="alert">
+          {resolved2D?.axisWarning || resolved1D?.axisWarning}
         </div>
       )}
 
@@ -1153,7 +1329,13 @@ export function StudyViewCard({
                   <td className="wb-td-run">
                     <MathText text={cleanRunDisplayName(r.name, rIdx)} inlineOnly />
                   </td>
-                  <td>{healthLabel(r.health)}</td>
+                  <td>
+                    {(r.status || '').toLowerCase() === 'running'
+                      ? 'Running'
+                      : (r.status || '').toLowerCase() === 'planned'
+                        ? 'Planned'
+                        : healthLabel(r.health)}
+                  </td>
                   {tableCols.map((col) => {
                     const val = getRunObservableValue(r, col) ?? getRunAxisValue(r, col);
                     return (

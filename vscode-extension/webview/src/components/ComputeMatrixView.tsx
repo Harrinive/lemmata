@@ -141,6 +141,7 @@ interface ComputeMatrixViewProps {
   selectedStudyId: string | null;
   onSelectStudy: (studyId: string) => void;
   studyDetail: StudyDetail | null;
+  studyDetailLoading?: boolean;
   clusterStatus: ClusterStatusData | null;
   transport: WorkbenchTransport;
   onRefreshAll: () => Promise<void>;
@@ -170,6 +171,7 @@ export function ComputeMatrixView({
   selectedStudyId,
   onSelectStudy,
   studyDetail,
+  studyDetailLoading = false,
   clusterStatus,
   transport,
   onRefreshAll,
@@ -178,6 +180,10 @@ export function ComputeMatrixView({
   onToggleArchive,
 }: ComputeMatrixViewProps) {
   const [subTab, setSubTab] = useState<StudySubTab>('overview');
+  const [overviewSection, setOverviewSection] = useState<'figures' | 'views'>('figures');
+  const [exploreSource, setExploreSource] = useState<'auto' | 'hdf5' | 'runs'>('auto');
+  const [heatmapSource, setHeatmapSource] = useState<'auto' | 'hdf5' | 'runs'>('auto');
+  const [stepperSource, setStepperSource] = useState<'auto' | 'hdf5' | 'runs'>('auto');
   const [stepperAxisIdx, setStepperAxisIdx] = useState(0);
   const [stepIdx, setStepIdx] = useState(0);
   const [stepperPins, setStepperPins] = useState<Record<string, string>>({});
@@ -213,6 +219,10 @@ export function ComputeMatrixView({
   }, [studyDetail]);
 
   useEffect(() => {
+    setOverviewSection('figures');
+    setExploreSource('auto');
+    setHeatmapSource('auto');
+    setStepperSource('auto');
     setStepperAxisIdx(0);
     setStepIdx(0);
     setStepperPins({});
@@ -610,7 +620,9 @@ export function ComputeMatrixView({
   const hasRunExplore = studyAxes.length > 0 && rankedObservables.length > 0;
   const hasRunHeatmap = studyAxes.length >= 2 || (studyDetail?.heatmaps?.length ?? 0) > 0;
   const hasRunStepper = stepperAxes.length > 0;
-  const hasH5Fallback = studyAxes.length === 0 && h5Files.length > 0;
+  const hasH5Data =
+    h5Files.length > 0 ||
+    allDataFiles.some((f) => f.format === 'hdf5' || f.format === 'npz');
 
   const hdf5Capabilities = useMemo(() => {
     const entries = allDataFiles
@@ -626,24 +638,69 @@ export function ComputeMatrixView({
     return { total: entries.length, count1D, count2D, countND };
   }, [allDataFiles]);
 
+  const hasH5Explore = hasH5Data && (hdf5Capabilities.count1D > 0 || hdf5Capabilities.total === 0);
+  const hasH5Heatmap = hasH5Data && hdf5Capabilities.count2D > 0;
+  const hasH5Stepper = hasH5Data && hdf5Capabilities.countND > 0;
+
+  const hasPhysicalRunAxis = useMemo(
+    () => studyAxes.some((a) => a.source === 'physical' && a.values.length >= 2),
+    [studyAxes],
+  );
+  const maxRunAxisLen = useMemo(
+    () => studyAxes.reduce((mx, a) => Math.max(mx, a.values.length), 0),
+    [studyAxes],
+  );
+
+  const preferH5Explore =
+    hasH5Explore &&
+    (!hasRunExplore ||
+      (!hasPhysicalRunAxis && hdf5Capabilities.count1D > 0) ||
+      (maxRunAxisLen <= 2 && hdf5Capabilities.count1D >= 3));
+  const preferH5Heatmap = hasH5Heatmap && !hasRunHeatmap;
+  const preferH5Stepper =
+    hasH5Stepper &&
+    (!hasRunStepper || (!hasPhysicalRunAxis && hdf5Capabilities.countND > 0));
+
+  const useH5Explore =
+    hasH5Explore &&
+    (exploreSource === 'hdf5' ||
+      (exploreSource === 'auto' && preferH5Explore) ||
+      !hasRunExplore);
+  const useH5Heatmap =
+    hasH5Heatmap &&
+    (heatmapSource === 'hdf5' ||
+      (heatmapSource === 'auto' && preferH5Heatmap) ||
+      !hasRunHeatmap);
+  const useH5Stepper =
+    hasH5Stepper &&
+    (stepperSource === 'hdf5' ||
+      (stepperSource === 'auto' && preferH5Stepper) ||
+      !hasRunStepper);
+
   const visibleSubTabs = useMemo(() => {
     const tabs: Array<{ key: StudySubTab; label: string; count: number }> = [
       { key: 'overview', label: 'Overview & Plots', count: galleryItems.length + customViews.length },
     ];
-    if (hasRunExplore) {
-      tabs.push({ key: 'explore', label: 'Explore', count: studyDetail?.runs.length ?? 0 });
-    } else if (hasH5Fallback && (hdf5Capabilities.count1D > 0 || hdf5Capabilities.total === 0)) {
-      tabs.push({ key: 'explore', label: 'Explore', count: hdf5Capabilities.count1D });
+    if (hasRunExplore || hasH5Explore) {
+      tabs.push({
+        key: 'explore',
+        label: 'Explore',
+        count: useH5Explore ? hdf5Capabilities.count1D : (studyDetail?.runs.length ?? 0),
+      });
     }
-    if (hasRunHeatmap) {
-      tabs.push({ key: 'heatmap', label: '2D Heatmap', count: studyDetail?.heatmaps?.length ?? 0 });
-    } else if (hasH5Fallback && hdf5Capabilities.count2D > 0) {
-      tabs.push({ key: 'heatmap', label: '2D Heatmap', count: hdf5Capabilities.count2D });
+    if (hasRunHeatmap || hasH5Heatmap) {
+      tabs.push({
+        key: 'heatmap',
+        label: '2D Heatmap',
+        count: useH5Heatmap ? hdf5Capabilities.count2D : (studyDetail?.heatmaps?.length ?? 0),
+      });
     }
-    if (hasRunStepper) {
-      tabs.push({ key: 'stepper', label: 'Slicer / Stepper', count: stepperAxes.length });
-    } else if (hasH5Fallback && hdf5Capabilities.countND > 0) {
-      tabs.push({ key: 'stepper', label: 'Slicer / Stepper', count: hdf5Capabilities.countND });
+    if (hasRunStepper || hasH5Stepper) {
+      tabs.push({
+        key: 'stepper',
+        label: 'Slicer / Stepper',
+        count: useH5Stepper ? hdf5Capabilities.countND : stepperAxes.length,
+      });
     }
     if ((studyDetail?.runs.length ?? 0) > 1 || studies.length > 1) {
       tabs.push({ key: 'diff', label: 'Compare & Diff', count: studyDetail?.runs.length ?? 0 });
@@ -661,7 +718,12 @@ export function ComputeMatrixView({
     hasRunExplore,
     hasRunHeatmap,
     hasRunStepper,
-    hasH5Fallback,
+    hasH5Explore,
+    hasH5Heatmap,
+    hasH5Stepper,
+    useH5Explore,
+    useH5Heatmap,
+    useH5Stepper,
     hdf5Capabilities,
     studyDetail,
     stepperAxes.length,
@@ -670,6 +732,17 @@ export function ComputeMatrixView({
     customCount,
     studyAxes.length,
   ]);
+
+  const selectedStudySummary = useMemo(
+    () => studies.find((s) => s.study_id === selectedStudyId) ?? null,
+    [studies, selectedStudyId],
+  );
+  const effectiveOverviewSection: 'figures' | 'views' =
+    galleryItems.length > 0 && customViews.length > 0
+      ? overviewSection
+      : galleryItems.length > 0
+        ? 'figures'
+        : 'views';
 
   useEffect(() => {
     if (!visibleSubTabs.some((t) => t.key === subTab)) {
@@ -814,6 +887,9 @@ export function ComputeMatrixView({
                       <span className="wb-study-card-title">
                         <MathText text={displayTitle} inlineOnly />
                       </span>
+                      {isRunning && (
+                        <span className="wb-study-running-pill">Running</span>
+                      )}
                     </div>
 
                     <div className="wb-study-card-meta">
@@ -901,12 +977,28 @@ export function ComputeMatrixView({
 
         <section className="wb-study-main" aria-label="Study details">
           {!studyDetail ? (
-            <div className="wb-empty">
-              <p className="wb-empty-title">Select a study to explore</p>
-              <p className="wb-empty-sub">
-                Inspect full-DPI plots, interactive 1D/2D slices, controlled comparisons, raw datasets, and custom views.
-              </p>
-            </div>
+            selectedStudyId && studyDetailLoading ? (
+              <div className="wb-empty" role="status" aria-live="polite" data-testid="study-loading">
+                <span className="wb-live-ring wb-live-ring-running" aria-hidden="true" />
+                <p className="wb-empty-title">
+                  {selectedStudySummary ? (
+                    <>
+                      Loading <MathText text={cleanStudyTitle(selectedStudySummary)} inlineOnly />…
+                    </>
+                  ) : (
+                    'Loading study…'
+                  )}
+                </p>
+                <p className="wb-empty-sub">Fetching runs, plots, and attached HDF5 metadata.</p>
+              </div>
+            ) : (
+              <div className="wb-empty">
+                <p className="wb-empty-title">Select a study to explore</p>
+                <p className="wb-empty-sub">
+                  Inspect full-DPI plots, interactive 1D/2D slices, controlled comparisons, raw datasets, and custom views.
+                </p>
+              </div>
+            )
           ) : (
             <>
               <div className="wb-study-header">
@@ -1219,13 +1311,27 @@ export function ComputeMatrixView({
                         </section>
                       )}
 
-                      {customViews.length > 0 && (
-                        <section
-                          className="wb-overview-views"
-                          aria-label="Interactive study views"
-                        >
-                          <div className="wb-overview-section-head">
-                            <h3 className="wb-section-heading">Interactive Views</h3>
+                      {galleryItems.length > 0 && customViews.length > 0 && (
+                        <div className="wb-overview-switcher">
+                          <div className="wb-segmented" role="group" aria-label="Overview display">
+                            <button
+                              type="button"
+                              className={`wb-segmented-btn ${effectiveOverviewSection === 'figures' ? 'is-active' : ''}`}
+                              aria-pressed={effectiveOverviewSection === 'figures'}
+                              onClick={() => setOverviewSection('figures')}
+                            >
+                              Figures ({galleryItems.length})
+                            </button>
+                            <button
+                              type="button"
+                              className={`wb-segmented-btn ${effectiveOverviewSection === 'views' ? 'is-active' : ''}`}
+                              aria-pressed={effectiveOverviewSection === 'views'}
+                              onClick={() => setOverviewSection('views')}
+                            >
+                              Interactive Views ({customViews.length})
+                            </button>
+                          </div>
+                          {effectiveOverviewSection === 'views' && (
                             <button
                               type="button"
                               className="wb-link-btn"
@@ -1233,23 +1339,11 @@ export function ComputeMatrixView({
                             >
                               Manage Views ({customViews.length})
                             </button>
-                          </div>
-                          <div className="wb-custom-views-list">
-                            {customViews.map((view) => (
-                              <StudyViewCard
-                                key={view.id}
-                                view={view}
-                                studyDetail={studyDetail}
-                                transport={transport}
-                                onSelectRunId={setInspectedRunId}
-                                onDelete={(id) => void handleDeleteOverviewView(id)}
-                              />
-                            ))}
-                          </div>
-                        </section>
+                          )}
+                        </div>
                       )}
 
-                      {hasH5Fallback && customViews.length === 0 && (
+                      {hasH5Data && !hasPhysicalRunAxis && customViews.length === 0 && (
                         <div className="wb-overview-hdf5-hint" role="region" aria-label="Interactive HDF5 sweep data">
                           <span className="wb-muted">
                             Sweep arrays live in attached HDF5 outputs ({hdf5Capabilities.total}{' '}
@@ -1313,7 +1407,7 @@ export function ComputeMatrixView({
                             </>
                           )}
                         </div>
-                      ) : galleryItems.length > 0 ? (
+                      ) : effectiveOverviewSection === 'figures' && galleryItems.length > 0 ? (
                         <div className="wb-gallery-grid">
                           {galleryItems.map((fig) => {
                             const isCompared = compareFigPaths.includes(fig.path);
@@ -1392,13 +1486,65 @@ export function ComputeMatrixView({
                             );
                           })}
                         </div>
+                      ) : customViews.length > 0 ? (
+                        <section
+                          className="wb-overview-views"
+                          aria-label="Interactive study views"
+                        >
+                          {galleryItems.length === 0 && (
+                            <div className="wb-overview-section-head">
+                              <h3 className="wb-section-heading">Interactive Views</h3>
+                              <button
+                                type="button"
+                                className="wb-link-btn"
+                                onClick={() => setSubTab('custom')}
+                              >
+                                Manage Views ({customViews.length})
+                              </button>
+                            </div>
+                          )}
+                          <div className="wb-custom-views-list">
+                            {customViews.map((view) => (
+                              <StudyViewCard
+                                key={view.id}
+                                view={view}
+                                studyDetail={studyDetail}
+                                transport={transport}
+                                onSelectRunId={setInspectedRunId}
+                                onDelete={(id) => void handleDeleteOverviewView(id)}
+                              />
+                            ))}
+                          </div>
+                        </section>
                       ) : null}
                     </div>
                   )}
 
                   {subTab === 'explore' && (
                     <div className="wb-explore-pane">
-                      {!hasRunExplore && hasH5Fallback ? (
+                      {hasH5Explore && hasRunExplore && (
+                        <div className="wb-source-switch-bar">
+                          <div className="wb-segmented" role="group" aria-label="Explore data source">
+                            <button
+                              type="button"
+                              className={`wb-segmented-btn ${useH5Explore ? 'is-active' : ''}`}
+                              aria-pressed={useH5Explore}
+                              onClick={() => setExploreSource('hdf5')}
+                            >
+                              HDF5 Arrays{hdf5Capabilities.count1D > 0 ? ` (${hdf5Capabilities.count1D})` : ''}
+                            </button>
+                            <button
+                              type="button"
+                              className={`wb-segmented-btn ${!useH5Explore ? 'is-active' : ''}`}
+                              aria-pressed={!useH5Explore}
+                              onClick={() => setExploreSource('runs')}
+                            >
+                              Run Sweep ({studyDetail.runs.length})
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                      {useH5Explore ? (
                         <DatasetBrowserPane
                           studyDetail={studyDetail}
                           transport={transport}
@@ -1569,24 +1715,71 @@ export function ComputeMatrixView({
                     </div>
                   )}
 
-                  {subTab === 'heatmap' &&
-                    (!hasRunHeatmap && hasH5Fallback ? (
-                      <DatasetBrowserPane
-                        studyDetail={studyDetail}
-                        transport={transport}
-                        modeFilter="2d"
-                        onRefreshStudy={onRefreshAll}
-                      />
-                    ) : (
-                      <HeatmapExplorer
-                        studyDetail={studyDetail}
-                        onSelectRunId={setInspectedRunId}
-                      />
-                    ))}
+                  {subTab === 'heatmap' && (
+                    <>
+                      {hasH5Heatmap && hasRunHeatmap && (
+                        <div className="wb-source-switch-bar">
+                          <div className="wb-segmented" role="group" aria-label="Heatmap data source">
+                            <button
+                              type="button"
+                              className={`wb-segmented-btn ${useH5Heatmap ? 'is-active' : ''}`}
+                              aria-pressed={useH5Heatmap}
+                              onClick={() => setHeatmapSource('hdf5')}
+                            >
+                              HDF5 Arrays ({hdf5Capabilities.count2D})
+                            </button>
+                            <button
+                              type="button"
+                              className={`wb-segmented-btn ${!useH5Heatmap ? 'is-active' : ''}`}
+                              aria-pressed={!useH5Heatmap}
+                              onClick={() => setHeatmapSource('runs')}
+                            >
+                              Run Sweep
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                      {useH5Heatmap ? (
+                        <DatasetBrowserPane
+                          studyDetail={studyDetail}
+                          transport={transport}
+                          modeFilter="2d"
+                          onRefreshStudy={onRefreshAll}
+                        />
+                      ) : (
+                        <HeatmapExplorer
+                          studyDetail={studyDetail}
+                          onSelectRunId={setInspectedRunId}
+                        />
+                      )}
+                    </>
+                  )}
 
                   {subTab === 'stepper' && (
                     <div className="wb-stepper-pane">
-                      {!hasRunStepper && hasH5Fallback ? (
+                      {hasH5Stepper && hasRunStepper && (
+                        <div className="wb-source-switch-bar">
+                          <div className="wb-segmented" role="group" aria-label="Slicer data source">
+                            <button
+                              type="button"
+                              className={`wb-segmented-btn ${useH5Stepper ? 'is-active' : ''}`}
+                              aria-pressed={useH5Stepper}
+                              onClick={() => setStepperSource('hdf5')}
+                            >
+                              HDF5 Arrays ({hdf5Capabilities.countND})
+                            </button>
+                            <button
+                              type="button"
+                              className={`wb-segmented-btn ${!useH5Stepper ? 'is-active' : ''}`}
+                              aria-pressed={!useH5Stepper}
+                              onClick={() => setStepperSource('runs')}
+                            >
+                              Run Sweep ({stepperAxes.length})
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                      {useH5Stepper ? (
                         <DatasetBrowserPane
                           studyDetail={studyDetail}
                           transport={transport}

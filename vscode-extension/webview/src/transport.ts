@@ -1,6 +1,7 @@
 import type {
   HostNavigateEvent,
   OpenFileOptions,
+  RefreshScope,
   ThemeMode,
   WorkbenchTab,
   WorkbenchTransport,
@@ -112,7 +113,7 @@ export function createVscodeTransport(): WorkbenchTransport {
   let nextId = 1;
   const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   const themeListeners = new Set<(t: ThemeMode) => void>();
-  const refreshListeners = new Set<() => void>();
+  const refreshListeners = new Set<(scope?: RefreshScope) => void>();
   const navigateListeners = new Set<(ev: HostNavigateEvent) => void>();
 
   window.addEventListener('message', (event: MessageEvent) => {
@@ -143,7 +144,8 @@ export function createVscodeTransport(): WorkbenchTransport {
     }
 
     if (msg.type === 'host:refresh') {
-      for (const cb of refreshListeners) cb();
+      const scope: RefreshScope = msg.scope === 'progress' ? 'progress' : 'full';
+      for (const cb of refreshListeners) cb(scope);
       return;
     }
 
@@ -240,7 +242,7 @@ export function createVscodeTransport(): WorkbenchTransport {
       themeListeners.add(cb);
       return () => themeListeners.delete(cb);
     },
-    onRefresh(cb: () => void): () => void {
+    onRefresh(cb: (scope?: RefreshScope) => void): () => void {
       refreshListeners.add(cb);
       return () => refreshListeners.delete(cb);
     },

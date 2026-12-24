@@ -13,15 +13,30 @@ import {
 import type {
   StudyComparisonResult,
   StudyDetail,
+  StudyRunRow,
   StudySummary,
   WorkbenchTransport,
 } from '../../types';
 import { MathText, stripLatexToAccessibleText } from '../MathText';
 import { axisValueKey, deriveStudyAxes } from './HeatmapExplorer';
-import { cleanRunDisplayName, healthLabel } from './RunInspectorDrawer';
+import { cleanRunDisplayName, resolveRunRowStatus } from './RunInspectorDrawer';
 
 type CompareSubMode = 'table' | 'compare';
 type IntersectionKind = 'slice' | 'studies';
+
+function hasPopulatedObservables(row: StudyRunRow): boolean {
+  return Object.values(row.observables ?? {}).some(
+    (v) => v !== null && v !== undefined && v !== '',
+  );
+}
+
+function isFailedAttemptRun(row: StudyRunRow): boolean {
+  const st = (row.status || '').toLowerCase();
+  if (st === 'failed' || st === 'crashed' || st === 'error') {
+    return true;
+  }
+  return (row.health || '').toLowerCase() === 'fail' && !hasPopulatedObservables(row);
+}
 
 export interface ComparisonPaneProps {
   studyDetail: StudyDetail;
@@ -39,6 +54,7 @@ export function ComparisonPane({
   const [mode, setMode] = useState<CompareSubMode>('table');
   const [searchQuery, setSearchQuery] = useState('');
   const [healthFilter, setHealthFilter] = useState<'all' | 'pass' | 'warn' | 'fail'>('all');
+  const [showFailedAttempts, setShowFailedAttempts] = useState(false);
   const [sortCol, setSortCol] = useState<string>('');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
 
@@ -78,6 +94,7 @@ export function ComparisonPane({
       }
     }
     setStudyBId(otherStudies[0]?.study_id ?? '');
+    setShowFailedAttempts(false);
     setCompareResult(null);
     setCompareError(null);
   }, [studyDetail.study_id, axes, otherStudies]);
@@ -182,12 +199,24 @@ export function ComparisonPane({
     return distinct.size > 1;
   }, [studyDetail]);
 
-  const filteredSortedRuns = useMemo(() => {
+  const hasPassingRuns = useMemo(
+    () =>
+      studyDetail.runs.some(
+        (r) =>
+          !isFailedAttemptRun(r) &&
+          ((r.health || '').toLowerCase() === 'pass' ||
+            (r.status || '').toLowerCase() === 'success'),
+      ),
+    [studyDetail.runs],
+  );
+
+  const { filteredSortedRuns, collapsedFailedCount } = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const indexed = studyDetail.runs.map((row, idx) => ({ row, idx }));
 
-    const filtered = indexed.filter(({ row, idx }) => {
-      if (healthFilter !== 'all' && (row.health || 'unverified') !== healthFilter) {
+    const matchesQueryAndHealth = indexed.filter(({ row, idx }) => {
+      const rowStatus = resolveRunRowStatus(row);
+      if (healthFilter !== 'all' && rowStatus.tone !== healthFilter) {
         return false;
       }
       if (!q) return true;
@@ -202,11 +231,20 @@ export function ComparisonPane({
       return false;
     });
 
-    if (!sortCol) return filtered;
+    const canCollapseFailed = hasPassingRuns && healthFilter !== 'fail';
+    const failedCount = canCollapseFailed
+      ? matchesQueryAndHealth.filter(({ row }) => isFailedAttemptRun(row)).length
+      : 0;
+    const filtered =
+      canCollapseFailed && !showFailedAttempts
+        ? matchesQueryAndHealth.filter(({ row }) => !isFailedAttemptRun(row))
+        : matchesQueryAndHealth;
+
+    if (!sortCol) return { filteredSortedRuns: filtered, collapsedFailedCount: failedCount };
 
     const getVal = (item: { row: StudyDetail['runs'][number]; idx: number }): number | string => {
       if (sortCol === '__run') return cleanRunDisplayName(item.row.name, item.idx);
-      if (sortCol === '__health') return item.row.health || 'unverified';
+      if (sortCol === '__health') return resolveRunRowStatus(item.row).label;
       if (sortCol.startsWith('p:')) {
         const v = item.row.params[sortCol.slice(2)];
         return typeof v === 'number' ? v : String(v ?? '');
@@ -223,7 +261,7 @@ export function ComparisonPane({
     };
 
     const dir = sortDir === 'asc' ? 1 : -1;
-    return [...filtered].sort((a, b) => {
+    const sorted = [...filtered].sort((a, b) => {
       const va = getVal(a);
       const vb = getVal(b);
       if (typeof va === 'number' && typeof vb === 'number') {
@@ -231,7 +269,8 @@ export function ComparisonPane({
       }
       return String(va).localeCompare(String(vb)) * dir;
     });
-  }, [studyDetail.runs, searchQuery, healthFilter, sortCol, sortDir]);
+    return { filteredSortedRuns: sorted, collapsedFailedCount: failedCount };
+  }, [studyDetail.runs, searchQuery, healthFilter, hasPassingRuns, showFailedAttempts, sortCol, sortDir]);
 
   const toggleSort = (col: string) => {
     if (sortCol === col) {
@@ -308,138 +347,164 @@ export function ComparisonPane({
       </div>
 
       {mode === 'table' ? (
-        <div
-          className="wb-diff-scroll"
-          tabIndex={0}
-          role="region"
-          aria-label="Changed-only run comparison"
-        >
-          <table className="wb-diff-table">
-            <thead>
-              <tr>
-                <th scope="col">
-                  <button
-                    type="button"
-                    className="wb-th-sort-btn"
-                    onClick={() => toggleSort('__run')}
-                  >
-                    Run {sortCol === '__run' ? (sortDir === 'asc' ? '↑' : '↓') : ''}
-                  </button>
-                </th>
-                <th scope="col">
-                  <button
-                    type="button"
-                    className="wb-th-sort-btn"
-                    onClick={() => toggleSort('__health')}
-                  >
-                    Health {sortCol === '__health' ? (sortDir === 'asc' ? '↑' : '↓') : ''}
-                  </button>
-                </th>
-                {studyDetail.changed_columns.physical.map((k) => {
-                  const lbl = humanizePhysicsKey(k, paramLabels);
-                  return (
-                    <th key={`p:${k}`} scope="col" className="wb-th-num">
-                      <button
-                        type="button"
-                        className="wb-th-sort-btn wb-th-sort-num"
-                        aria-label={`Sort by ${stripLatexToAccessibleText(lbl) || k}`}
-                        onClick={() => toggleSort(`p:${k}`)}
-                      >
-                        <MathText text={lbl} inlineOnly />
-                        {sortCol === `p:${k}` ? (sortDir === 'asc' ? ' ↑' : ' ↓') : ''}
-                      </button>
-                    </th>
-                  );
-                })}
-                {studyDetail.changed_columns.numerical.map((k) => {
-                  const lbl = humanizePhysicsKey(`num.${k}`, paramLabels);
-                  return (
-                    <th key={`n:${k}`} scope="col" className="wb-th-num">
-                      <button
-                        type="button"
-                        className="wb-th-sort-btn wb-th-sort-num"
-                        aria-label={`Sort by ${stripLatexToAccessibleText(lbl) || k}`}
-                        onClick={() => toggleSort(`n:${k}`)}
-                      >
-                        <MathText text={lbl} inlineOnly />
-                        {sortCol === `n:${k}` ? (sortDir === 'asc' ? ' ↑' : ' ↓') : ''}
-                      </button>
-                    </th>
-                  );
-                })}
-                {rankedObsColumns.map((k) => {
-                  const lbl = humanizePhysicsKey(k, obsLabels);
-                  return (
-                    <th key={`o:${k}`} scope="col" className="wb-th-num wb-th-obs">
-                      <button
-                        type="button"
-                        className="wb-th-sort-btn wb-th-sort-num"
-                        aria-label={`Sort by ${stripLatexToAccessibleText(lbl) || k}`}
-                        onClick={() => toggleSort(`o:${k}`)}
-                      >
-                        <MathText text={lbl} inlineOnly />
-                        {sortCol === `o:${k}` ? (sortDir === 'asc' ? ' ↑' : ' ↓') : ''}
-                      </button>
-                    </th>
-                  );
-                })}
-                {showDiffPlotsCol && (
-                  <th scope="col" className="wb-th-num">
-                    Figures
+        <>
+          <div
+            className="wb-diff-scroll"
+            tabIndex={0}
+            role="region"
+            aria-label="Changed-only run comparison"
+          >
+            <table className="wb-diff-table">
+              <thead>
+                <tr>
+                  <th scope="col">
+                    <button
+                      type="button"
+                      className="wb-th-sort-btn"
+                      onClick={() => toggleSort('__run')}
+                    >
+                      Run {sortCol === '__run' ? (sortDir === 'asc' ? '↑' : '↓') : ''}
+                    </button>
                   </th>
-                )}
-              </tr>
-            </thead>
-            <tbody>
-              {filteredSortedRuns.map(({ row, idx }) => (
-                <tr
-                  key={row.run_id}
-                  className={onSelectRunId ? 'wb-tr-clickable' : undefined}
-                  onClick={onSelectRunId ? () => onSelectRunId(row.run_id) : undefined}
-                >
-                  <td className="wb-td-run">
-                    <MathText text={cleanRunDisplayName(row.name, idx)} inlineOnly />
-                  </td>
-                  <td>
-                    <span className="wb-td-health">
-                      <span
-                        className={`wb-dot wb-dot-health-${row.health}`}
-                        aria-hidden="true"
-                      />
-                      <span>{healthLabel(row.health)}</span>
-                    </span>
-                  </td>
-                  {studyDetail.changed_columns.physical.map((k) => (
-                    <td key={`p:${k}`} className="wb-td-num wb-num">
-                      {typeof row.params[k] === 'number'
-                        ? formatFixedNumber(row.params[k], diffColumnDecimals.phys.get(k) ?? 3)
-                        : humanizeRegimeValue(row.params[k])}
-                    </td>
-                  ))}
-                  {studyDetail.changed_columns.numerical.map((k) => (
-                    <td key={`n:${k}`} className="wb-td-num wb-num">
-                      {typeof row.numerical[k] === 'number'
-                        ? formatFixedNumber(row.numerical[k], diffColumnDecimals.num.get(k) ?? 0)
-                        : humanizeRegimeValue(row.numerical[k])}
-                    </td>
-                  ))}
-                  {rankedObsColumns.map((k) => (
-                    <td key={`o:${k}`} className="wb-td-num wb-td-obs wb-num">
-                      {typeof row.observables[k] === 'number'
-                        ? formatFixedNumber(row.observables[k], diffColumnDecimals.obs.get(k) ?? 4)
-                        : humanizeRegimeValue(row.observables[k])}
-                    </td>
-                  ))}
+                  <th scope="col">
+                    <button
+                      type="button"
+                      className="wb-th-sort-btn"
+                      onClick={() => toggleSort('__health')}
+                    >
+                      Health {sortCol === '__health' ? (sortDir === 'asc' ? '↑' : '↓') : ''}
+                    </button>
+                  </th>
+                  {studyDetail.changed_columns.physical.map((k) => {
+                    const lbl = humanizePhysicsKey(k, paramLabels);
+                    return (
+                      <th key={`p:${k}`} scope="col" className="wb-th-num">
+                        <button
+                          type="button"
+                          className="wb-th-sort-btn wb-th-sort-num"
+                          aria-label={`Sort by ${stripLatexToAccessibleText(lbl) || k}`}
+                          onClick={() => toggleSort(`p:${k}`)}
+                        >
+                          <MathText text={lbl} inlineOnly />
+                          {sortCol === `p:${k}` ? (sortDir === 'asc' ? ' ↑' : ' ↓') : ''}
+                        </button>
+                      </th>
+                    );
+                  })}
+                  {studyDetail.changed_columns.numerical.map((k) => {
+                    const lbl = humanizePhysicsKey(`num.${k}`, paramLabels);
+                    return (
+                      <th key={`n:${k}`} scope="col" className="wb-th-num">
+                        <button
+                          type="button"
+                          className="wb-th-sort-btn wb-th-sort-num"
+                          aria-label={`Sort by ${stripLatexToAccessibleText(lbl) || k}`}
+                          onClick={() => toggleSort(`n:${k}`)}
+                        >
+                          <MathText text={lbl} inlineOnly />
+                          {sortCol === `n:${k}` ? (sortDir === 'asc' ? ' ↑' : ' ↓') : ''}
+                        </button>
+                      </th>
+                    );
+                  })}
+                  {rankedObsColumns.map((k) => {
+                    const lbl = humanizePhysicsKey(k, obsLabels);
+                    return (
+                      <th key={`o:${k}`} scope="col" className="wb-th-num wb-th-obs">
+                        <button
+                          type="button"
+                          className="wb-th-sort-btn wb-th-sort-num"
+                          aria-label={`Sort by ${stripLatexToAccessibleText(lbl) || k}`}
+                          onClick={() => toggleSort(`o:${k}`)}
+                        >
+                          <MathText text={lbl} inlineOnly />
+                          {sortCol === `o:${k}` ? (sortDir === 'asc' ? ' ↑' : ' ↓') : ''}
+                        </button>
+                      </th>
+                    );
+                  })}
                   {showDiffPlotsCol && (
-                    <td className="wb-td-num wb-num">
-                      {row.figures && row.figures.length > 0 ? String(row.figures.length) : '—'}
-                    </td>
+                    <th scope="col" className="wb-th-num">
+                      Figures
+                    </th>
                   )}
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {filteredSortedRuns.map(({ row, idx }) => {
+                  const rowStatus = resolveRunRowStatus(row);
+                  return (
+                    <tr
+                      key={row.run_id}
+                      className={onSelectRunId ? 'wb-tr-clickable' : undefined}
+                      onClick={onSelectRunId ? () => onSelectRunId(row.run_id) : undefined}
+                    >
+                      <td className="wb-td-run">
+                        <MathText text={cleanRunDisplayName(row.name, idx)} inlineOnly />
+                      </td>
+                      <td>
+                        <span className={`wb-td-health wb-td-health-${rowStatus.tone}`}>
+                          {rowStatus.spinning ? (
+                            <span
+                              className="wb-live-ring wb-live-ring-sm wb-live-ring-running"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <span
+                              className={`wb-dot wb-dot-health-${rowStatus.tone}`}
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span>{rowStatus.label}</span>
+                        </span>
+                      </td>
+                      {studyDetail.changed_columns.physical.map((k) => (
+                        <td key={`p:${k}`} className="wb-td-num wb-num">
+                          {typeof row.params[k] === 'number'
+                            ? formatFixedNumber(row.params[k], diffColumnDecimals.phys.get(k) ?? 3)
+                            : humanizeRegimeValue(row.params[k])}
+                        </td>
+                      ))}
+                      {studyDetail.changed_columns.numerical.map((k) => (
+                        <td key={`n:${k}`} className="wb-td-num wb-num">
+                          {typeof row.numerical[k] === 'number'
+                            ? formatFixedNumber(row.numerical[k], diffColumnDecimals.num.get(k) ?? 0)
+                            : humanizeRegimeValue(row.numerical[k])}
+                        </td>
+                      ))}
+                      {rankedObsColumns.map((k) => (
+                        <td key={`o:${k}`} className="wb-td-num wb-td-obs wb-num">
+                          {typeof row.observables[k] === 'number'
+                            ? formatFixedNumber(row.observables[k], diffColumnDecimals.obs.get(k) ?? 4)
+                            : humanizeRegimeValue(row.observables[k])}
+                        </td>
+                      ))}
+                      {showDiffPlotsCol && (
+                        <td className="wb-td-num wb-num">
+                          {row.figures && row.figures.length > 0 ? String(row.figures.length) : '—'}
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {collapsedFailedCount > 0 && (
+            <div className="wb-failed-toggle-bar">
+              <button
+                type="button"
+                className="wb-btn wb-btn-subtle wb-btn-sm"
+                aria-expanded={showFailedAttempts}
+                onClick={() => setShowFailedAttempts((v) => !v)}
+              >
+                {showFailedAttempts
+                  ? `Hide ${collapsedFailedCount} failed ${collapsedFailedCount === 1 ? 'attempt' : 'attempts'}`
+                  : `Show ${collapsedFailedCount} failed ${collapsedFailedCount === 1 ? 'attempt' : 'attempts'}`}
+              </button>
+            </div>
+          )}
+        </>
       ) : (
         <div className="wb-compare-panel">
           <div className="wb-compare-controls">

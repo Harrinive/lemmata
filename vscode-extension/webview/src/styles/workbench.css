@@ -970,6 +970,8 @@ body,
   position: relative;
   overflow: hidden;
   background: var(--bg-0);
+  --changes-popover-width: min(392px, calc(100% - 24px));
+  --changes-panel-reserve: 404px;
   --panel-right-reserve: 0px;
   --minimap-right-reserve: 0px;
   --legend-right-reserve: calc(var(--panel-right-reserve) + var(--minimap-right-reserve));
@@ -981,11 +983,11 @@ body,
 }
 
 .wb-map-canvas[data-popover-open="changes"] {
-  --panel-right-reserve: 452px;
+  --panel-right-reserve: var(--changes-panel-reserve);
 }
 
 .wb-map-canvas[data-minimap-open="true"] {
-  --minimap-right-reserve: 148px;
+  --minimap-right-reserve: 172px;
 }
 
 .wb-tier-stage {
@@ -1782,6 +1784,117 @@ body,
   animation: wbLiveBreathe 2.4s ease-in-out infinite;
 }
 
+@keyframes wbClaimRunningGlow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.32), var(--shadow-card);
+  }
+  50% {
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.24), 0 0 12px rgba(59, 130, 246, 0.16), var(--shadow-card);
+  }
+}
+
+.wb-claim-card[data-live-state="running"] {
+  border-color: rgba(59, 130, 246, 0.78);
+  animation: wbClaimRunningGlow 2.4s ease-in-out infinite;
+}
+
+.wb-claim-card[data-live-state="waiting_input"] {
+  border-color: var(--ep-stale);
+  box-shadow: 0 0 0 2px var(--ep-stale-bg), var(--shadow-card);
+}
+
+.wb-live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 99px;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  flex: none;
+  border: 1px solid transparent;
+}
+
+.wb-live-badge-running {
+  background: rgba(59, 130, 246, 0.14);
+  border-color: rgba(59, 130, 246, 0.48);
+  color: #3b82f6;
+}
+
+[data-theme="dark"] .wb-live-badge-running {
+  background: rgba(59, 130, 246, 0.22);
+  border-color: rgba(96, 165, 250, 0.55);
+  color: #93c5fd;
+}
+
+.wb-live-badge-waiting {
+  background: var(--ep-stale-bg);
+  border-color: var(--ep-stale);
+  color: var(--ep-stale-fg, var(--ep-stale));
+}
+
+.wb-live-badge-pct {
+  opacity: 0.9;
+}
+
+.wb-claim-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 2px;
+  min-width: 0;
+}
+
+.wb-claim-progress-track {
+  position: relative;
+  height: 3.5px;
+  border-radius: 99px;
+  background: var(--chip);
+  overflow: hidden;
+}
+
+.wb-claim-progress-fill {
+  height: 100%;
+  border-radius: 99px;
+  transition: width 260ms ease;
+}
+
+.wb-claim-progress-fill.is-running {
+  background: #3b82f6;
+}
+
+.wb-claim-progress-fill.is-waiting {
+  background: var(--ep-stale);
+}
+
+.wb-claim-progress-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 9.5px;
+  line-height: 1.25;
+  color: var(--fg-2);
+  min-width: 0;
+}
+
+.wb-claim-progress-stage {
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-claim-progress-elapsed {
+  flex: none;
+  color: var(--fg-3);
+}
+
+.wb-inspector-progress {
+  margin-top: 6px;
+}
+
 @keyframes wbArrivalPulse {
   0% {
     border-color: var(--brand);
@@ -2447,17 +2560,17 @@ body,
   bottom: 10px;
   left: 12px;
   z-index: 24;
-  max-width: min(calc(100% - 24px), max(120px, calc(100% - 24px - var(--legend-right-reserve))));
+  max-width: min(calc(100% - 24px), max(160px, calc(100% - 24px - var(--legend-right-reserve))));
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 5px 10px;
-  border-radius: 10px;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 9px;
   border: 1px solid var(--line-strong);
   background: var(--bg-1);
   box-shadow: var(--shadow-dock);
-  font-size: 10.5px;
+  font-size: 10px;
   color: var(--fg-2);
   opacity: 1;
   transform: translateY(0);
@@ -2472,19 +2585,26 @@ body,
 .wb-map-legend-groups {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 12px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  gap: 8px;
   min-width: 0;
+}
+.wb-map-legend-groups::-webkit-scrollbar {
+  display: none;
 }
 .wb-map-legend-group {
   display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 10px;
+  flex-wrap: nowrap;
+  flex: none;
+  gap: 8px;
 }
 .wb-map-legend-sep {
   width: 1px;
-  height: 12px;
+  height: 11px;
   background: var(--line);
   flex: none;
 }
@@ -2495,7 +2615,7 @@ body,
   cursor: pointer;
   font-size: 11px;
   line-height: 1;
-  padding: 2px 5px;
+  padding: 2px 4px;
   border-radius: 4px;
   flex: none;
 }
@@ -2506,15 +2626,16 @@ body,
 .wb-map-legend-item {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   line-height: 1.2;
   color: var(--fg-2);
   white-space: nowrap;
+  flex: none;
 }
 .wb-map-legend-swatch {
   display: inline-block;
-  width: 14px;
-  height: 10px;
+  width: 12px;
+  height: 9px;
   border-radius: 3px;
   background: var(--surface-card);
   border: 1px solid var(--line-strong);
@@ -2851,7 +2972,7 @@ body,
 }
 
 .wb-map-canvas[data-popover-open="changes"] .react-flow__panel.bottom.right {
-  transform: translateX(-454px);
+  transform: translateX(calc(-1 * var(--changes-panel-reserve) - 2px));
 }
 
 @keyframes wbPopoverIn {
@@ -2882,7 +3003,48 @@ body,
 }
 
 .wb-popover-changes {
-  width: min(440px, calc(100% - 24px));
+  width: var(--changes-popover-width);
+  max-height: min(74%, calc(100% - 20px));
+}
+
+@media (max-width: 960px) {
+  .wb-map-canvas {
+    --changes-popover-width: min(332px, calc(100% - 24px));
+    --changes-panel-reserve: 344px;
+  }
+  .wb-popover-changes {
+    max-height: min(62vh, calc(100% - 20px));
+  }
+  .wb-popover-changes .wb-popover-head {
+    padding: 8px 10px;
+  }
+  .wb-popover-changes .wb-popover-body {
+    padding: 8px 10px;
+    gap: 9px;
+    max-height: min(360px, calc(100% - 72px));
+  }
+  .wb-map-legend {
+    padding: 3px 7px;
+    gap: 6px;
+    font-size: 9.5px;
+  }
+  .wb-map-legend-groups,
+  .wb-map-legend-group {
+    gap: 6px;
+  }
+}
+
+@media (max-width: 720px) {
+  .wb-map-canvas {
+    --changes-popover-width: min(296px, calc(100% - 24px));
+    --changes-panel-reserve: 0px;
+  }
+  .wb-popover-changes {
+    max-height: min(54vh, calc(100% - 20px));
+  }
+  .wb-map-canvas[data-popover-open="changes"] .react-flow__panel.bottom.right {
+    transform: none;
+  }
 }
 
 .wb-popover-head {
@@ -4246,6 +4408,28 @@ button.wb-source-row:hover {
   line-height: 1.35;
   color: var(--fg-strong);
   word-break: break-word;
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-study-running-pill {
+  flex: none;
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 99px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(59, 130, 246, 0.45);
+  color: #3b82f6;
+  white-space: nowrap;
+}
+
+[data-theme="dark"] .wb-study-running-pill {
+  background: rgba(59, 130, 246, 0.22);
+  border-color: rgba(96, 165, 250, 0.55);
+  color: #93c5fd;
 }
 
 .wb-study-card-meta {
@@ -4557,8 +4741,15 @@ button.wb-source-row:hover {
   padding: 0 20px;
   border-bottom: 1px solid var(--line);
   background: var(--bg-1);
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
   flex: none;
+}
+
+.wb-subtabs::-webkit-scrollbar {
+  display: none;
 }
 
 .wb-subtab {
@@ -4576,6 +4767,36 @@ button.wb-source-row:hover {
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+  flex: none;
+}
+
+.wb-overview-switcher,
+.wb-source-switch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.wb-source-switch-bar {
+  margin-bottom: 10px;
+}
+
+.wb-failed-toggle-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  margin-top: 10px;
+}
+
+.wb-td-health-running {
+  color: #3b82f6;
+  font-weight: 600;
+}
+
+[data-theme="dark"] .wb-td-health-running {
+  color: #93c5fd;
 }
 .wb-subtab:hover {
   color: var(--fg-strong);
@@ -6351,7 +6572,8 @@ button.wb-source-row:hover {
   .wb-loading-spinner,
   .wb-refresh-icon.is-spinning,
   .wb-refresh-bar::after,
-  .wb-claim-card[data-just-changed="true"] {
+  .wb-claim-card[data-just-changed="true"],
+  .wb-claim-card[data-live-state="running"] {
     animation: none;
   }
   .wb-claim-card[data-just-changed="true"] {

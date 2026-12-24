@@ -45,6 +45,7 @@ interface PlottedPoint {
   health: string | null;
   seriesLabel: string;
   color: string;
+  isolated?: boolean;
 }
 
 function niceTicks(minVal: number, maxVal: number, count = 5, isLog = false): number[] {
@@ -263,18 +264,29 @@ export function InteractiveChart({
     series.forEach((s, si) => {
       const color = s.color || SCIENTIFIC_PALETTE[si % SCIENTIFIC_PALETTE.length];
       const mode = s.mode ?? (isNumericX ? 'both' : 'scatter');
-      const pts: PlottedPoint[] = [];
+      const slots: Array<{ rawX: number | string; origIdx: number; pt: PlottedPoint | null }> = [];
       const len = Math.min(s.x.length, s.y.length);
 
       for (let i = 0; i < len; i++) {
         const rawX = s.x[i];
         const rawY = s.y[i];
+        if (rawX === null || rawX === undefined) {
+          slots.push({ rawX: i, origIdx: i, pt: null });
+          continue;
+        }
+        if (isNumericX && (typeof rawX !== 'number' || !Number.isFinite(rawX))) {
+          continue;
+        }
         if (rawY === null || rawY === undefined || typeof rawY !== 'number' || !Number.isFinite(rawY)) {
+          slots.push({ rawX, origIdx: i, pt: null });
           continue;
         }
         const px = mapX(rawX, si);
         const py = mapY(rawY);
-        if (px === null || py === null) continue;
+        if (px === null || py === null) {
+          slots.push({ rawX, origIdx: i, pt: null });
+          continue;
+        }
         const err = s.y_err?.[i];
         const pt: PlottedPoint = {
           seriesIdx: si,
@@ -289,27 +301,47 @@ export function InteractiveChart({
           seriesLabel: s.label,
           color,
         };
-        pts.push(pt);
+        slots.push({ rawX, origIdx: i, pt });
         points.push(pt);
       }
 
       if (isNumericX) {
-        pts.sort((a, b) => Number(a.rawX) - Number(b.rawX));
+        slots.sort((a, b) => Number(a.rawX) - Number(b.rawX) || a.origIdx - b.origIdx);
       }
 
-      let pathD = '';
-      if (isNumericX && (mode === 'line' || mode === 'both') && pts.length >= 2) {
-        pathD = pts
-          .map((p, idx) => `${idx === 0 ? 'M' : 'L'}${p.px.toFixed(1)},${p.py.toFixed(1)}`)
-          .join(' ');
+      const pts: PlottedPoint[] = [];
+      const pathSegments: string[] = [];
+      let runPts: PlottedPoint[] = [];
+
+      const flushRun = () => {
+        if (runPts.length === 1) {
+          runPts[0].isolated = true;
+        } else if (isNumericX && (mode === 'line' || mode === 'both') && runPts.length >= 2) {
+          pathSegments.push(
+            runPts
+              .map((p, idx) => `${idx === 0 ? 'M' : 'L'}${p.px.toFixed(1)},${p.py.toFixed(1)}`)
+              .join(' '),
+          );
+        }
+        runPts = [];
+      };
+
+      for (const slot of slots) {
+        if (slot.pt) {
+          pts.push(slot.pt);
+          runPts.push(slot.pt);
+        } else {
+          flushRun();
+        }
       }
+      flushRun();
 
       seriesPaths.push({
         seriesIdx: si,
         color,
         mode,
         label: s.label,
-        pathD,
+        pathD: pathSegments.join(' '),
         pts,
       });
     });
@@ -513,6 +545,10 @@ export function InteractiveChart({
                 if (!layout.isNumericX) return null;
                 const px = layout.mapX(ref.value);
                 if (px === null || px < pad.left - 2 || px > width - pad.right + 2) return null;
+                const nearRightEdge = px - pad.left > plotW * 0.68 || px > plotW * 0.72;
+                const xRefIndex = referenceLines
+                  .slice(0, ri)
+                  .filter((prev) => prev.axis === 'x').length;
                 return (
                   <g key={`ref:${ri}`}>
                     <line
@@ -526,9 +562,9 @@ export function InteractiveChart({
                     />
                     {ref.label && (
                       <text
-                        x={px + 4}
-                        y={pad.top + 12}
-                        textAnchor="start"
+                        x={nearRightEdge ? px - 5 : px + 4}
+                        y={pad.top + 12 + (xRefIndex % 3) * 14}
+                        textAnchor={nearRightEdge ? 'end' : 'start'}
                         className="wb-chart-reflabel"
                       >
                         {stripLatexToAccessibleText(ref.label)}
@@ -580,11 +616,11 @@ export function InteractiveChart({
                               <line x1={pt.px - 3.5} x2={pt.px + 3.5} y1={errLo} y2={errLo} />
                             </g>
                           )}
-                          {showDots && (
+                          {(showDots || pt.isolated) && (
                             <circle
                               cx={pt.px}
                               cy={pt.py}
-                              r={isHovered ? 5.5 : 3.8}
+                              r={isHovered ? 5.5 : pt.isolated && !showDots ? 3.2 : 3.8}
                               fill={sp.color}
                               stroke={healthStroke}
                               strokeWidth={pt.health === 'fail' || pt.health === 'warn' ? 2 : 1.2}
@@ -595,7 +631,7 @@ export function InteractiveChart({
                               }}
                             />
                           )}
-                          {!showDots && (
+                          {!showDots && !pt.isolated && (
                             <circle
                               cx={pt.px}
                               cy={pt.py}

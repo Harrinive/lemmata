@@ -1,4 +1,5 @@
 export type WorkbenchTab = 'knowledge' | 'compute';
+export type RefreshScope = 'full' | 'progress';
 export type ThemeMode = 'dark' | 'light';
 export type ZoomTier = 'macro' | 'meso' | 'micro';
 export type DetailMode = 'auto' | ZoomTier;
@@ -156,6 +157,14 @@ export interface ProposalItem {
   unified_diff: string;
 }
 
+export interface WorkActivityProgress {
+  pct?: number | null;
+  current?: number | null;
+  total?: number | null;
+  stage?: string;
+  elapsed_s?: number | null;
+}
+
 export interface WorkActivityItem {
   id: string;
   kind: 'agent' | 'compute';
@@ -171,6 +180,7 @@ export interface WorkActivityItem {
   cluster?: string | null;
   started_at?: string;
   updated_at?: string;
+  progress?: WorkActivityProgress | null;
 }
 
 export interface ChangeHistoryEntry {
@@ -667,6 +677,6 @@ export interface WorkbenchTransport {
     naturalWidth?: number | null,
   ): string | null;
   onThemeChange?(cb: (theme: ThemeMode) => void): () => void;
-  onRefresh?(cb: () => void): () => void;
+  onRefresh?(cb: (scope?: RefreshScope) => void): () => void;
   onNavigate?(cb: (ev: HostNavigateEvent) => void): () => void;
 }
