@@ -821,7 +821,7 @@ class SrunxHpcAdapter:
         comment = 'lemmata:' + submission_id
         commands = ["squeue --noheader -u $USER -o '%100i|%T|%200k'",
                     "sacct -n -P -u $USER -S " + shlex.quote(record['created_at'][:10]) + " -o JobIDRaw,State,Comment"]
-        matches = {}
+        matches: dict[str, JobState] = {}
         for command in commands:
             response = self._run_remote(spec.cluster, command)
             if response.returncode:
