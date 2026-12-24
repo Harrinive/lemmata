@@ -280,6 +280,24 @@ def _build_verify_queue(
     return verify_items
 
 
+def _question_hypotheses(
+    question_id: str, nodes: dict[str, ClaimNode], edges: list[KnowledgeEdge],
+) -> list[KnowledgeEdge]:
+    """Proposed affirmative/counterexample evidence directed at a question.
+
+    Citation and prerequisite links alone do not assert competing explanations.
+    Use this same predicate for ranking and worker selection provenance.
+    """
+    return sorted((edge for edge in edges
+                   if edge.target == question_id
+                   and edge.kind in {EdgeKind.SUPPORTS, EdgeKind.REFUTES}
+                   and edge.source in nodes
+                   and nodes[edge.source].kind != ClaimKind.QUESTION
+                   and nodes[edge.source].status == EpistemicStatus.PROPOSED
+                   and nodes[edge.source].priority != ClaimPriority.ARCHIVED),
+                  key=lambda edge: (edge.source, edge.kind.value))
+
+
 def _build_explore_queue(
     nodes_by_id: dict[str, ClaimNode],
     all_edges: list[KnowledgeEdge],
@@ -303,20 +321,14 @@ def _build_explore_queue(
             EpistemicStatus.REFUTED,
         }:
             continue
-        linked_proposed: set[str] = set()
+        linked_proposed = {edge.source for edge in _question_hypotheses(cid, nodes_by_id, all_edges)}
         resolved_by_verified = False
         for edge in incident_edges.get(cid, ()):
             other_id = edge.target if edge.source == cid else edge.source
             other = nodes_by_id.get(other_id)
             if other is None or other.kind == ClaimKind.QUESTION:
                 continue
-            if other.status == EpistemicStatus.PROPOSED and other.kind in {
-                ClaimKind.ASSUMPTION,
-                ClaimKind.ANALYTIC,
-                ClaimKind.NUMERIC,
-            }:
-                linked_proposed.add(other_id)
-            elif (
+            if (
                 other.status == EpistemicStatus.VERIFIED
                 and edge.source == other_id
                 and edge.target == cid
@@ -573,7 +585,7 @@ def build_context_packet(
     root = Path(workspace_root).expanduser().resolve()
     eng = engine or KnowledgeGraphEngine(root)
     snapshot = eng._load_graph_snapshot()
-    nodes_by_id, _, _ = snapshot
+    nodes_by_id, _, all_edges = snapshot
     event_seq = eng.latest_event_seq()
     curator_state, _ = load_curator_state(root / DEFAULT_STATE_REL)
 
@@ -689,6 +701,9 @@ def build_context_packet(
         core_spine=core_spine,
         matching_backtracks=matching_backtracks,
         matching_claims=matching_claims,
+        selection_witnesses=[{"claim_id": edge.source, "edge": edge.model_dump(mode="json")}
+                             for edge in _question_hypotheses(target_id, nodes_by_id, all_edges)]
+                             if target_id and nodes_by_id[target_id].kind == ClaimKind.QUESTION else [],
         cone_nodes=cone_nodes_out,
         cone_edges=cone_edges_out,
         read_policy="soft_fence",

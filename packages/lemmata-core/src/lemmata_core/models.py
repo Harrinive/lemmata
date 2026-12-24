@@ -488,7 +488,10 @@ class ResearchFrontier(BaseModel):
 
 
 class WriteFence(BaseModel):
-    """Hard write boundaries enforced mechanically during scoped research cycles."""
+    """Write rules enforced by managed mutation routes or configured host guards.
+
+    Terminal prompt metadata alone does not intercept arbitrary filesystem writes.
+    """
 
     readonly_paths: list[str] = Field(default_factory=lambda: ["contracts/"])
     protected_claim_ids: list[str] = Field(default_factory=list)
@@ -504,6 +507,7 @@ class ContextPacket(BaseModel):
     core_spine: list[dict[str, Any]] = Field(default_factory=list)
     matching_backtracks: list[dict[str, Any]] = Field(default_factory=list)
     matching_claims: list[dict[str, Any]] = Field(default_factory=list)
+    selection_witnesses: list[dict[str, Any]] = Field(default_factory=list)
     cone_nodes: list[dict[str, Any]] = Field(default_factory=list)
     cone_edges: list[dict[str, Any]] = Field(default_factory=list)
     read_policy: Literal["soft_fence"] = "soft_fence"

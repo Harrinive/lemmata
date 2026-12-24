@@ -147,7 +147,7 @@ def _seed_physics_graph(root: Path) -> KnowledgeGraphEngine:
             priority=ClaimPriority.EXPLORATORY,
             artifacts=[ArtifactRef(file="toy.py")],
         ),
-        edges=[KnowledgeEdge(source="P-01", target="Q-01", kind=EdgeKind.CITES)],
+        edges=[KnowledgeEdge(source="P-01", target="Q-01", kind=EdgeKind.SUPPORTS)],
         auto_propagate=False,
     )
     eng.upsert_node(
@@ -160,7 +160,7 @@ def _seed_physics_graph(root: Path) -> KnowledgeGraphEngine:
             priority=ClaimPriority.EXPLORATORY,
             artifacts=[ArtifactRef(file="toy.py")],
         ),
-        edges=[KnowledgeEdge(source="P-02", target="Q-01", kind=EdgeKind.CITES)],
+        edges=[KnowledgeEdge(source="P-02", target="Q-01", kind=EdgeKind.REFUTES)],
         auto_propagate=False,
     )
     return eng
