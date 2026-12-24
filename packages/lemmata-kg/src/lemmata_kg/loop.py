@@ -591,25 +591,26 @@ def run_single_cycle(
                 verdict = "needs_revision"
                 missing_checks.append(f"Claim {claim_id} changed before independent review.")
                 continue
+            evidence = eng.review_evidence_snapshot(candidate)
             v_res = run_independent_verifier(root, candidate, config=config, verifier_runner=verifier_runner)
             eng.store.append_event(action="independent_review_result", actor="lemmata-verifier",
                 payload={"claim_id": candidate.id, "reviewed_sha256": expected_hash,
-                         "cycle_id": review_cycle_id, **v_res.model_dump(mode="json")})
-            reviewed.append((candidate.id, expected_hash, v_res))
+                         "cycle_id": review_cycle_id, "evidence_sha256": evidence, **v_res.model_dump(mode="json")})
+            reviewed.append((candidate.id, expected_hash, evidence, v_res))
             if candidate.id == target_id:
                 verdict = v_res.verdict
             missing_checks.extend(v_res.missing_checks)
         # Review the entire pending set before publishing any affirmative result.
-        for claim_id, expected_hash, v_res in reviewed:
+        for claim_id, expected_hash, evidence, v_res in reviewed:
             status = (EpistemicStatus.VERIFIED if v_res.verdict == "verified"
                       else EpistemicStatus.REFUTED if v_res.verdict == "refuted"
                       else EpistemicStatus.PROPOSED)
             if eng.publish_reviewed_claim(claim_id, expected_hash, review_cycle_id,
-                                          rationale=v_res.rationale, status=status):
+                                          rationale=v_res.rationale, status=status, evidence=evidence):
                 commit_action = "direct"
             else:
                 verdict = "needs_revision"
-                missing_checks.append(f"Claim {claim_id} changed during independent review.")
+                missing_checks.append(f"Claim {claim_id} or its evidence changed during independent review.")
         if not pending and post_node is not None and queue != "explore":
             verdict = "refuted" if post_node.status == EpistemicStatus.REFUTED else "proposed"
 

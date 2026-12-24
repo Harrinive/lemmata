@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import hmac
 import json
@@ -279,6 +280,9 @@ class PhysicsVerificationGate:
         bound_values: Mapping[str, float] | None = None,
     ) -> VerificationReceipt:
         """Verify a physics contract, enforce anti-tamper & conventions, and emit a signed receipt."""
+        contract = contract.model_copy(deep=True)
+        metrics = copy.deepcopy(metrics)
+        bound_values = copy.deepcopy(bound_values)
         live_sha = contract.contract_sha256()
         receipt_id = f"rcpt-{uuid.uuid4().hex[:12]}"
         results: list[InvariantResult] = []
@@ -330,6 +334,7 @@ class PhysicsVerificationGate:
         # 3. Scan source files for ASSERT_CONVENTION, forbidden_proxies, scqubits & LaTeX audits
         all_assertions = []
         source_texts: list[tuple[Path, str]] = []
+        source_hashes: dict[str, str] = {}
         missing_files: list[str] = []
         for raw_path in files:
             resolved_path = (
@@ -338,7 +343,9 @@ class PhysicsVerificationGate:
             if not resolved_path.exists():
                 missing_files.append(str(raw_path))
                 continue
-            text = resolved_path.read_text(encoding="utf-8")
+            source_bytes = resolved_path.read_bytes()
+            text = source_bytes.decode("utf-8")
+            source_hashes[str(resolved_path.relative_to(self.workspace_root))] = hashlib.sha256(source_bytes).hexdigest()
             source_texts.append((resolved_path, text))
             all_assertions.extend(parse_balanced_convention_assertions(text, file=str(raw_path)))
 
@@ -668,8 +675,7 @@ class PhysicsVerificationGate:
             contract_sha256=live_sha,
             conventions_sha256=conventions_sha256,
             run_id=run_id,
-            source_sha256={str(p.relative_to(self.workspace_root)): hashlib.sha256(p.read_bytes()).hexdigest()
-                           for p, _ in source_texts if p.is_relative_to(self.workspace_root)},
+            source_sha256=source_hashes,
             conventions_file=str(conv_path),
             passed=overall_passed,
             results=results,

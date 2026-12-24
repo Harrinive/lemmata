@@ -1054,7 +1054,26 @@ class KnowledgeGraphEngine:
             if path.exists() and json.loads(path.read_text())["cycle_id"] == cycle_id:
                 path.unlink()
 
-    def publish_reviewed_claim(self, claim_id: str, expected_hash: str, cycle_id: str, *, rationale: str = "", status: EpistemicStatus = EpistemicStatus.VERIFIED) -> bool:
+    def review_evidence_snapshot(self, node: ClaimNode) -> dict[str, str]:
+        from lemmata_core.config import load_lemmata_config
+        from lemmata_core.models import select_verification_receipt
+
+        root = self.project_root
+        paths = {root / a.file for a in node.artifacts if a.file}
+        receipt = select_verification_receipt(root,
+            receipt_id=next((Path(a.file).stem for a in node.artifacts
+                             if a.file and a.role == "verification_receipt"), None),
+            run_ids={a.run_id for a in node.artifacts if a.run_id})
+        if receipt:
+            paths.update(root / name for name in receipt.source_sha256)
+            paths.add(root / receipt.conventions_file)
+        else:
+            paths.add(root / load_lemmata_config(root / "lemmata.yaml").paths.conventions_file)
+        paths.update((root / ".research/receipts").glob("*.json"))
+        return {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
+                if path.is_file() else "absent" for path in paths}
+
+    def publish_reviewed_claim(self, claim_id: str, expected_hash: str, cycle_id: str, *, rationale: str = "", status: EpistemicStatus = EpistemicStatus.VERIFIED, evidence: dict[str, str] | None = None) -> bool:
         path = self.project_root / ".research" / "review_cycle.json"
         with file_lock(path):
             if not path.exists():
@@ -1065,6 +1084,8 @@ class KnowledgeGraphEngine:
                 return False
             if current.kind == ClaimKind.QUESTION:
                 return False
+            if status == EpistemicStatus.VERIFIED and evidence is not None and self.review_evidence_snapshot(current) != evidence:
+                return False
             if status == EpistemicStatus.VERIFIED and not rationale.strip():
                 return False
             saved = self._upsert_node(current.model_copy(update={"status": status}),
@@ -1072,7 +1093,7 @@ class KnowledgeGraphEngine:
             self.store.append_event(action="independent_review", actor="lemmata-verifier",
                 payload={"claim_id": claim_id, "reviewed_sha256": expected_hash,
                          "published_sha256": saved.semantic_sha256(), "cycle_id": cycle_id,
-                         "verdict": status.value, "rationale": rationale})
+                         "verdict": status.value, "rationale": rationale, "evidence_sha256": evidence})
             return True
 
     def upsert_node(self, node: ClaimNode, **kwargs: Any) -> ClaimNode:

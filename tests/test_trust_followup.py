@@ -125,3 +125,47 @@ def test_setup_failure_releases_review_owner(ws):
             ws, LoopConfig(target_id="A"), runner=lambda *a: answer(), system_context=""
         )
     assert not (ws / ".research/review_cycle.json").exists()
+
+
+@pytest.mark.parametrize("kind", ["analytic", "numeric"])
+def test_source_edit_inside_reviewer_blocks_publication(ws, kind):
+    eng = KnowledgeGraphEngine(ws)
+    if kind == "numeric":
+        receipt(ws, metrics={"x": 0.5}, source_files=[ws / "proof.md"])
+        eng.upsert_node(
+            ClaimNode(id="A", title="A", artifacts=[ArtifactRef(file="proof.md", run_id="r")])
+        )
+    else:
+        eng.upsert_node(node())
+
+    def worker(*args):
+        eng.upsert_node(eng.get_node("A").model_copy(update={"status": S.VERIFIED}))
+        return AgentInvocationResult(0, "Done", "", 0)
+
+    def reviewer(*args):
+        (ws / "proof.md").write_text("Corrected source contradicts old result\n")
+        return answer()
+
+    outcome = run_single_cycle(
+        ws, LoopConfig(target_id="A"), runner=worker, verifier_runner=reviewer, system_context=""
+    )
+    assert eng.get_node("A").status != S.VERIFIED
+    assert outcome.verifier_verdict == "needs_revision"
+
+
+def test_receipt_hashes_bytes_actually_checked(ws, monkeypatch):
+    import lemmata_verify.gate as gate
+
+    original = gate.parse_balanced_convention_assertions
+    before = (ws / "proof.md").read_bytes()
+
+    def mutate(text, **kwargs):
+        (ws / "proof.md").write_text("different source\n")
+        return original(text, **kwargs)
+
+    monkeypatch.setattr(gate, "parse_balanced_convention_assertions", mutate)
+    result = receipt(ws, metrics={"x": 0.5}, source_files=[ws / "proof.md"])
+    import hashlib
+
+    assert result.source_sha256["proof.md"] == hashlib.sha256(before).hexdigest()
+    assert not result.is_current(ws)
