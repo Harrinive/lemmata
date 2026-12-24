@@ -873,7 +873,9 @@ def test_doctor_warns_when_lemmata_pending_in_acpira_state_json(tmp_path: Path) 
     checks_no_state = {
         c.name: c for c in run_doctor(role="server", os_name="linux", acpira_home=acpira_home)
     }
-    assert checks_no_state["lemmata"].status == "ok"
+    assert checks_no_state["lemmata"].status == "warn"
+    assert "Installed cleanly" in checks_no_state["lemmata"].detail
+    assert "activation absent" in checks_no_state["lemmata"].detail
 
     state_path = acpira_home / "plugins" / "state.json"
     state_path.write_text(
@@ -920,3 +922,49 @@ def test_plugin_manifest_forwards_acpira_plugin_data_to_mcp() -> None:
     manifest = json.loads((PLUGIN_DIR / "plugin.json").read_text(encoding="utf-8"))
     mcp_env = manifest["contributes"]["mcp"]["lemmata"]["env"]
     assert mcp_env == {"ACPIRA_PLUGIN_DATA": "${ACPIRA_PLUGIN_DATA}"}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("activation", "contents", "expected_status", "expected_detail"),
+    [
+        ("absent", None, "warn", "activation absent"),
+        ("invalid", "{", "warn", "activation invalid"),
+        ("unreadable", "{}", "warn", "activation unreadable"),
+        ("disabled", '{"plugins":{"lemmata":{"enabled":false}}}', "warn", "not enabled"),
+        ("pending", '{"proposals":{"lemmata":{}}}', "warn", "pending approval"),
+        ("active", '{"plugins":{"lemmata":{"enabled":true}}}', "ok", "Installed cleanly"),
+    ],
+)
+def test_doctor_separates_installation_from_activation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, activation, contents, expected_status, expected_detail
+) -> None:
+    acpira_home = tmp_path / ".acpira"
+    install_acpira_plugins(acpira_home)
+    state_path = acpira_home / "plugins" / "state.json"
+    if contents is not None:
+        state_path.write_text(contents, encoding="utf-8")
+    original_read = Path.read_text
+
+    def read_text(path, *args, **kwargs):
+        if path == state_path and activation == "unreadable":
+            raise PermissionError("activation state is unreadable")
+        return original_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    check = next(
+        check
+        for check in run_doctor(
+            role="server", os_name="linux", acpira_home=acpira_home,
+            ssh_config_path=tmp_path / "no-ssh", which_fn=lambda _: None,
+        )
+        if check.name == "lemmata"
+    )
+    assert check.status == expected_status
+    assert expected_detail in check.detail
+    if activation in {"absent", "invalid", "unreadable"}:
+        assert "Installed cleanly" in check.detail
+    if contents is None:
+        assert not state_path.exists()
+    else:
+        assert original_read(state_path, encoding="utf-8") == contents

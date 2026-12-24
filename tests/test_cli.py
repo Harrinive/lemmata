@@ -269,7 +269,9 @@ def test_lemmata_doctor_offline_checks(tmp_path: Path) -> None:
     assert by_name["h5grove"].status == "ok"
     assert by_name["Zotero SQLite"].status == "ok"
     assert by_name["ssh:my-cluster"].status == "ok"
-    assert by_name["lemmata"].status == "ok"
+    assert by_name["lemmata"].status == "warn"
+    assert "Installed cleanly" in by_name["lemmata"].detail
+    assert "activation absent" in by_name["lemmata"].detail
     assert by_name["lemmata-mcp"].status == "ok"
     assert by_name["lemmata.yaml"].status == "ok"
     assert by_name["pyproject.toml"].status == "ok"
