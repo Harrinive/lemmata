@@ -140,3 +140,50 @@ def test_explicit_activity_completion_remains_done(tmp_path):
     record_activity(tmp_path, WorkActivity(id='done', kind='agent', source='loop', state='done'))
     assert list_active_work(tmp_path, now=now + timedelta(days=7), reconcile_acpira=False) == []
     assert list_active_work(tmp_path, include_inactive=True, reconcile_acpira=False)[0].state == 'done'
+
+
+def test_missing_pinned_extension_never_installs_unversioned(tmp_path):
+    import httpx
+    import subprocess
+    from lemmata_cli.lifecycle import install_lemmata_vscode_extension
+    root = Path(__file__).resolve().parents[1]
+    (tmp_path / 'stack.yaml').write_text((root / 'stack.yaml').read_text())
+    calls = []
+    with httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404, request=r))) as client:
+        result = install_lemmata_vscode_extension(version='9.8.7', lemmata_root=tmp_path,
+            which_fn=lambda name: '/fixture/code' if name == 'code' else None,
+            runner=lambda cmd, cwd: (calls.append(cmd) or subprocess.CompletedProcess(cmd, 0, '', '')), http_client=client)
+    assert not result.ok
+    assert not calls
+
+
+def test_upgrade_reloads_manifest_before_integrations(tmp_path, monkeypatch):
+    import json
+    import shutil
+    import subprocess
+    from lemmata_cli import lifecycle
+    root = Path(__file__).resolve().parents[1]
+    bundled = tmp_path / '_bundled'
+    shutil.copytree(root / 'plugins', bundled / 'plugins')
+    manifest_path = bundled / 'stack.yaml'
+    initial = (root / 'stack.yaml').read_text()
+    manifest_path.write_text(initial)
+    seen = []
+    def run(cmd, cwd):
+        if cmd == ['uv', 'tool', 'upgrade', 'lemmata']:
+            manifest_path.write_text(initial.replace('0.4.0', '0.4.1'))
+            plugin = bundled / 'plugins/lemmata/plugin.json'
+            data = json.loads(plugin.read_text()); data['version'] = '0.4.1'
+            plugin.write_text(json.dumps(data))
+        return subprocess.CompletedProcess(cmd, 0, '', '')
+    monkeypatch.setattr(lifecycle, '_default_runner', run)
+    def install(**kwargs):
+        seen.append(kwargs['version'])
+        return lifecycle.VsixInstallResult(ok=True, source='fixture')
+    monkeypatch.setattr(lifecycle, 'install_lemmata_vscode_extension', install)
+    plan = lifecycle.run_lifecycle(mode='update', role='laptop', profile='full', apply=True,
+        lemmata_root=bundled, home_dir=tmp_path / 'home', os_name='linux',
+        which_fn=lambda name: '/fixture/' + name)
+    assert all(a.ok for a in plan.actions)
+    assert seen == ['0.4.1']
+    assert any('0.4.1' in a.command for a in plan.actions if a.category == 'vscode')

@@ -260,7 +260,7 @@ def install_lemmata_vscode_extension(
     2. Local repo build `<lemmata_root>/vscode-extension/lemmata-<version>.vsix`
     3. Prebuilt GitHub Release asset `lemmata-<version>.vsix` (verified against `SHA256SUMS` when present)
     4. Local `npm` build when running inside a source checkout with `npm` on PATH
-    5. Marketplace ID fallback (`lemmata.lemmata`)
+    Missing pinned assets return an error; no unversioned Marketplace fallback.
     """
     root = (lemmata_root or find_lemmata_root()).resolve()
     manifest = load_stack_manifest(root / "stack.yaml")
@@ -382,20 +382,10 @@ def install_lemmata_vscode_extension(
         if build_err:
             release_error = f"{release_error}; local build failed: {build_err}"
 
-    # 5. Marketplace / Open VSX fallback
-    market_res = _run_code_install(LEMMATA_VSCODE_EXTENSION_ID, "marketplace")
-    if market_res.ok:
-        return market_res
-
+    # An unversioned Marketplace install cannot satisfy the pinned request.
     return VsixInstallResult(
-        ok=False,
-        source="unavailable",
-        target=vsix_filename,
-        code_cli=code_cli,
-        detail=(
-            f"Could not install {vsix_filename} (release: {release_error}; "
-            f"marketplace: {market_res.detail}). Build locally in vscode-extension/ or pass --vsix."
-        ),
+        ok=False, source="unavailable", target=vsix_filename, code_cli=code_cli,
+        detail=f"Could not install pinned {vsix_filename}: {release_error}. Build locally or pass --vsix.",
     )
 
 
@@ -620,6 +610,7 @@ def run_lifecycle(
     runner: CommandRunner | None = None,
     upstream_status_path: Path | None = None,
     upstream_registry_path: Path | None = None,
+    _workspace_updated: bool = False,
 ) -> LifecyclePlan:
     """Plan (and optionally apply) portable `lemmata setup` or `lemmata update` across repo and wheel installs."""
     root = (lemmata_root or find_lemmata_root()).resolve()
@@ -647,7 +638,7 @@ def run_lifecycle(
             human_next_steps.append(msg)
 
     # 1. Workspace sync (source checkout only) or tool upgrade (wheel install on `update`)
-    if not bundled_wheel:
+    if not bundled_wheel and not _workspace_updated:
         actions.append(
             PlannedAction(
                 step="Sync workspace Python packages",
@@ -656,7 +647,7 @@ def run_lifecycle(
                 detail=f"In {root}",
             )
         )
-    elif mode == "update" and which_fn("uv"):
+    elif mode == "update" and which_fn("uv") and not _workspace_updated:
         actions.append(
             PlannedAction(
                 step="Upgrade installed lemmata CLI tool",
@@ -875,6 +866,25 @@ def run_lifecycle(
             act.executed = True
             act.ok = proc.returncode == 0
             act.output = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()[:280]
+            if act.category == "workspace" and bundled_wheel:
+                if not act.ok:
+                    # Do not install host assets from an update that failed.
+                    plan.actions = [act]
+                    return plan
+                # Reload the on-disk manifest after package replacement and plan
+                # every integration again; the original plan is now obsolete.
+                fresh = run_lifecycle(
+                    mode=mode, role=role, profile=profile, client=client,
+                    client_scope=client_scope, project_dir=project_dir, apply=True,
+                    include_optional=include_optional, os_name=os_name,
+                    lemmata_root=root, acpira_home=acpira_home, home_dir=home_dir,
+                    local_bin=local_bin, which_fn=which_fn, runner=runner,
+                    upstream_status_path=upstream_status_path,
+                    upstream_registry_path=upstream_registry_path,
+                    _workspace_updated=True,
+                )
+                fresh.actions.insert(0, act)
+                return fresh
             if act.category == "workspace" and act.ok and not bundled_wheel:
                 ensure_venv_sitecustomize(root)
                 link_workspace_executables(
