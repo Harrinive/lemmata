@@ -1,0 +1,183 @@
+"""Cooperating writer ordering and raw-editor conflicts in temporary workspaces."""
+import contextlib
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+from lemmata_core import ClaimNode, KnowledgeEdge
+from lemmata_kg import KnowledgeGraphEngine
+from lemmata_kg.curator import ClaimProposalDelta, CurationDelta, apply_curation_delta
+from lemmata_kg.engine import update_curator_watermarks
+
+
+@pytest.fixture
+def graph(tmp_path):
+    assert tmp_path.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
+    kg = KnowledgeGraphEngine(tmp_path)
+    saved = kg.upsert_node(ClaimNode(id='A', title='A', statement='Original', curated_by='curator'))
+    kg.upsert_node(ClaimNode(id='B', title='B'))
+    update_curator_watermarks(tmp_path, updates={'A': saved.semantic_sha256()}, create_if_missing=True)
+    return kg
+
+
+@pytest.mark.parametrize('operation', ['edge', 'priority', 'visual', 'stale', 'refute', 'remove'])
+def test_writer_cannot_commit_between_mutation_read_and_write(graph, monkeypatch, operation):
+    kg = graph
+    if operation == 'remove':
+        kg.add_edge(KnowledgeEdge(source='A', target='B', kind='cites'))
+    other = KnowledgeGraphEngine(kg.project_root)
+    human = kg.get_node('A').model_copy(update={'statement': 'Human correction', 'user_locked': True})
+    original = kg._read_claim_for_mutation
+    futures = []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        def read(cid):
+            result = original(cid)
+            if not futures:
+                future = pool.submit(other.upsert_node, human, actor='human', auto_propagate=False)
+                futures.append(future)
+                with contextlib.suppress(TimeoutError):
+                    future.result(timeout=0.1)
+            return result
+        monkeypatch.setattr(kg, '_read_claim_for_mutation', read)
+        {'edge': lambda: kg.add_edge(KnowledgeEdge(source='A', target='B', kind='supports')),
+         'priority': lambda: kg.set_claim_priority('A', 'core'),
+         'visual': lambda: kg.update_visual_layout('A', cluster='New'),
+         'stale': lambda: kg.mark_claim_stale('A'),
+         'refute': lambda: kg.refute_claim('A', 'Reason'),
+         'remove': lambda: kg.remove_edge('A', 'B', 'cites')}[operation]()
+        futures[0].result(timeout=5)
+    assert other.get_node('A').statement == 'Human correction'
+    assert other.get_node('A').user_locked
+
+
+@pytest.mark.parametrize('late_edit', [False, True])
+def test_curator_retains_raw_editor_save_after_ownership_read(graph, monkeypatch, late_edit):
+    import lemmata_kg.curator as curator
+    original = curator.is_claim_protected
+    path = graph.store.claim_path('A')
+    def check(node, watermarks):
+        result = original(node, watermarks)
+        if late_edit:
+            path.write_text(path.read_text().replace('Original', 'Human correction'))
+        return result
+    monkeypatch.setattr(curator, 'is_claim_protected', check)
+    delta = CurationDelta(update_claims=[ClaimProposalDelta(id='A', title='A', statement='Replacement')])
+    if late_edit:
+        with pytest.raises(ValueError, match='changed|conflict'):
+            apply_curation_delta(graph.project_root, delta, engine=graph)
+        assert 'Human correction' in path.read_text()
+    else:
+        report = apply_curation_delta(graph.project_root, delta, engine=graph)
+        assert report.updated_claims == ['A']
+
+
+@pytest.mark.parametrize('phase', ['preview', 'simulation', 'write', 'none'])
+def test_proposal_preserves_raw_human_metadata(graph, monkeypatch, phase):
+    path = graph.store.claim_path('A')
+    def edit():
+        path.write_text(path.read_text().replace('title: A', 'title: A\nhuman_note: preserve'))
+    proposal = graph.propose_refactor('Update', 'Reviewed update',
+        [{'op': 'update_node', 'id': 'A', 'fields': {'statement': 'Approved'}}])
+    if phase == 'preview':
+        edit()
+    elif phase == 'simulation':
+        original = graph._simulate_operations
+        def simulate(*args, **kwargs):
+            result = original(*args, **kwargs)
+            edit()
+            return result
+        monkeypatch.setattr(graph, '_simulate_operations', simulate)
+    elif phase == 'write':
+        original = graph._snapshot_claim_before_write
+        def capture(cid):
+            original(cid)
+            edit()
+        monkeypatch.setattr(graph, '_snapshot_claim_before_write', capture)
+    if phase == 'none':
+        graph.apply_proposal(proposal.proposal_id)
+        assert graph.get_node('A').statement == 'Approved'
+    else:
+        with pytest.raises(ValueError, match='changed|stale|conflict'):
+            graph.apply_proposal(proposal.proposal_id)
+        assert 'human_note: preserve' in path.read_text()
+        assert graph.load_proposal(proposal.proposal_id) is not None
+        assert graph.get_node('A').statement == 'Original'
+
+
+@pytest.mark.parametrize('route', ['edge', 'create'])
+def test_curator_late_edit_is_guarded_on_all_write_routes(graph, monkeypatch, route):
+    import lemmata_kg.curator as curator
+    from lemmata_kg.markdown_store import render_claim_markdown
+    if route == 'edge':
+        original = curator.is_claim_protected
+        path = graph.store.claim_path('A')
+        def check(node, watermarks):
+            result = original(node, watermarks)
+            path.write_text(path.read_text().replace('Original', 'Human correction'))
+            return result
+        monkeypatch.setattr(curator, 'is_claim_protected', check)
+        delta = CurationDelta(new_edges=[{'source': 'A', 'target': 'B', 'kind': 'cites'}])
+    else:
+        original = curator._validate_artifacts_for_claim
+        path = graph.store.claim_path('C')
+        def artifacts(*args, **kwargs):
+            path.write_text(render_claim_markdown(ClaimNode(id='C', title='Human', statement='Human correction'), []))
+            return original(*args, **kwargs)
+        monkeypatch.setattr(curator, '_validate_artifacts_for_claim', artifacts)
+        delta = CurationDelta(new_claims=[ClaimProposalDelta(id='C', title='New', statement='Distinct new content')])
+    with pytest.raises(ValueError, match='changed|conflict'):
+        apply_curation_delta(graph.project_root, delta, engine=graph)
+    assert 'Human correction' in path.read_text()
+
+
+def test_structural_proposal_new_neighbor_during_simulation(graph, monkeypatch):
+    from lemmata_kg.markdown_store import render_claim_markdown
+    proposal = graph.propose_refactor('Delete', 'Reviewed deletion', [{'op': 'delete_node', 'id': 'A'}])
+    original = graph._simulate_operations
+    def simulate(*args, **kwargs):
+        result = original(*args, **kwargs)
+        graph.store.claim_path('C').write_text(render_claim_markdown(ClaimNode(id='C', title='New neighbor'), [
+            KnowledgeEdge(source='C', target='A', kind='cites')]))
+        return result
+    monkeypatch.setattr(graph, '_simulate_operations', simulate)
+    with pytest.raises(ValueError, match='changed|stale|conflict'):
+        graph.apply_proposal(proposal.proposal_id)
+    assert graph.store.read_claim('A') is not None
+    assert graph.load_proposal(proposal.proposal_id) is not None
+
+
+def test_curator_cooperating_writer_waits_for_ownership_operation(graph, monkeypatch):
+    import contextlib
+
+    import lemmata_kg.curator as curator
+    original = curator.is_claim_protected
+    human = graph.get_node('A').model_copy(update={'statement': 'Human correction', 'user_locked': True})
+    other = KnowledgeGraphEngine(graph.project_root)
+    futures = []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        def check(node, watermarks):
+            result = original(node, watermarks)
+            if not futures:
+                future = pool.submit(other.upsert_node, human, actor='human', auto_propagate=False)
+                futures.append(future)
+                with contextlib.suppress(TimeoutError):
+                    future.result(timeout=0.1)
+            return result
+        monkeypatch.setattr(curator, 'is_claim_protected', check)
+        apply_curation_delta(graph.project_root, CurationDelta(update_claims=[
+            ClaimProposalDelta(id='A', title='A', statement='Curator update')]), engine=graph)
+        futures[0].result(timeout=5)
+    assert other.get_node('A').statement == 'Human correction'
+    assert other.get_node('A').user_locked
+
+
+def test_curator_repeated_update_and_edges_keep_intended_basis(graph):
+    report = apply_curation_delta(graph.project_root, CurationDelta(update_claims=[
+        ClaimProposalDelta(id='A', statement='First update'),
+        ClaimProposalDelta(id='A', statement='Second update'),
+    ], new_edges=[{'source': 'A', 'target': 'B', 'kind': 'cites'},
+                  {'source': 'A', 'target': 'B', 'kind': 'supports'}]), engine=graph)
+    assert report.updated_claims == ['A', 'A']
+    assert report.created_edges == 2
+    assert graph.get_node('A').statement == 'Second update'

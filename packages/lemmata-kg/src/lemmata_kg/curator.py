@@ -53,7 +53,7 @@ from lemmata_core.runs import RunCard
 from pydantic import BaseModel, Field, PrivateAttr, ValidationError
 
 from lemmata_kg.engine import KnowledgeGraphEngine, is_claim_protected
-from lemmata_kg.markdown_store import _atomic_write_text, validate_claim_id
+from lemmata_kg.markdown_store import _atomic_write_text, render_claim_markdown, validate_claim_id
 
 AcpiraGenerateFn = Callable[[str, str, str | None], str]
 CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
@@ -1352,6 +1352,8 @@ def _apply_update_to_existing(
     state: CuratorState,
     conventions_sha256: str | None,
     report: CurationReport,
+    expected_hashes: dict[str, str | None],
+    edges_by_source: dict[str, list[KnowledgeEdge]],
 ) -> None:
     """Safely update an existing claim in-place OR emit a Knowledge PR if protected."""
     # Never accidentally downgrade an already VERIFIED claim back to PROPOSED
@@ -1383,6 +1385,7 @@ def _apply_update_to_existing(
     merged_conv = conventions_sha256 or existing.conventions_sha256
 
     protected, reason = is_claim_protected(existing, state.curator_last_semantic_sha256)
+    kg._check_claim_preimage(existing.id, expected_hashes.get(existing.id) or "absent")
     if protected:
         merged_statement, append_stmt = _merge_protected_statement(existing.statement, proposal)
         fields: dict[str, Any] = {}
@@ -1481,7 +1484,8 @@ def _apply_update_to_existing(
     ):
         return
 
-    saved = kg.upsert_node(updated_node, actor="curator")
+    saved = kg.upsert_node(updated_node, actor="curator", expected_markdown_sha256=expected_hashes.get(existing.id) or "absent")
+    expected_hashes[saved.id] = hashlib.sha256(render_claim_markdown(saved, edges_by_source.get(saved.id, [])).encode()).hexdigest()
     state.curator_last_semantic_sha256[saved.id] = saved.semantic_sha256()
     report.updated_claims.append(saved.id)
 
@@ -1502,66 +1506,345 @@ def apply_curation_delta(
     """Validate and safely apply a `CurationDelta` while enforcing all trust boundaries."""
     root = Path(project_root)
     kg = engine or KnowledgeGraphEngine(root)
-    resolved_state_path = state_path or (root / DEFAULT_STATE_REL)
+    with kg.mutation_lock():
+        resolved_state_path = state_path or (root / DEFAULT_STATE_REL)
 
-    # Refresh SQLite from canonical Markdown so human edits in VS Code are always detected.
-    kg.rebuild_index()
+        # Refresh SQLite from canonical Markdown so human edits in VS Code are always detected.
+        kg.rebuild_index()
 
-    all_warnings: list[str] = list(warnings or [])
-    if state is not None:
-        cur_state = state.model_copy(deep=True)
-    elif stage_a is not None:
-        cur_state = stage_a.state.model_copy(deep=True)
-    else:
-        cur_state, load_warns = load_curator_state(resolved_state_path)
-        all_warnings.extend(load_warns)
+        all_warnings: list[str] = list(warnings or [])
+        if state is not None:
+            cur_state = state.model_copy(deep=True)
+        elif stage_a is not None:
+            cur_state = stage_a.state.model_copy(deep=True)
+        else:
+            cur_state, load_warns = load_curator_state(resolved_state_path)
+            all_warnings.extend(load_warns)
 
-    latest_state, _ = load_curator_state(resolved_state_path)
-    cur_state.curator_last_semantic_sha256 = dict(latest_state.curator_last_semantic_sha256)
-    cur_state._loaded_watermarks = dict(latest_state.curator_last_semantic_sha256)
+        latest_state, _ = load_curator_state(resolved_state_path)
+        cur_state.curator_last_semantic_sha256 = dict(latest_state.curator_last_semantic_sha256)
+        cur_state._loaded_watermarks = dict(latest_state.curator_last_semantic_sha256)
 
-    eff_evidence = evidence or (stage_a.evidence if stage_a is not None else None)
-    eff_stale = list(
-        stale_flagged
-        if stale_flagged is not None
-        else (stage_a.stale_flagged if stage_a is not None else [])
-    )
+        eff_evidence = evidence or (stage_a.evidence if stage_a is not None else None)
+        eff_stale = list(
+            stale_flagged
+            if stale_flagged is not None
+            else (stage_a.stale_flagged if stage_a is not None else [])
+        )
 
-    for note in delta.staleness_notes:
-        if note.strip():
-            all_warnings.append(f"staleness_note: {note.strip()}")
+        for note in delta.staleness_notes:
+            if note.strip():
+                all_warnings.append(f"staleness_note: {note.strip()}")
 
-    # Gather known runs and valid passing receipts from disk + evidence bundle
-    workspace_runs = _discover_workspace_runs(root)
-    known_run_ids: set[str] = {r.run_id for r in workspace_runs}
-    if eff_evidence is not None:
-        known_run_ids.update(r.run_id for r in eff_evidence.new_runs)
+        # Gather known runs and valid passing receipts from disk + evidence bundle
+        workspace_runs = _discover_workspace_runs(root)
+        known_run_ids: set[str] = {r.run_id for r in workspace_runs}
+        if eff_evidence is not None:
+            known_run_ids.update(r.run_id for r in eff_evidence.new_runs)
 
-    passing_receipts, _ = _discover_passing_receipts(root, all_warnings)
-    if eff_evidence is not None:
-        for rcpt in eff_evidence.new_receipts:
-            if _is_valid_passing_receipt(rcpt, all_warnings):
-                passing_receipts.append(rcpt)
+        passing_receipts, _ = _discover_passing_receipts(root, all_warnings)
+        if eff_evidence is not None:
+            for rcpt in eff_evidence.new_receipts:
+                if _is_valid_passing_receipt(rcpt, all_warnings):
+                    passing_receipts.append(rcpt)
 
-    passing_run_ids = {r.run_id for r in passing_receipts if r.run_id}
-    known_run_ids.update(passing_run_ids)
+        passing_run_ids = {r.run_id for r in passing_receipts if r.run_id}
+        known_run_ids.update(passing_run_ids)
 
-    report = CurationReport(
-        skipped=False,
-        skip_reason="",
-        backend_used=backend_used,
-        stale_flagged=eff_stale,
-        warnings=all_warnings,
-    )
+        report = CurationReport(
+            skipped=False,
+            skip_reason="",
+            backend_used=backend_used,
+            stale_flagged=eff_stale,
+            warnings=all_warnings,
+        )
 
-    if (
-        delta.skip_reason
-        and not delta.new_claims
-        and not delta.update_claims
-        and not delta.new_edges
-    ):
-        report.skipped = True
-        report.skip_reason = delta.skip_reason
+        if (
+            delta.skip_reason
+            and not delta.new_claims
+            and not delta.update_claims
+            and not delta.new_edges
+        ):
+            report.skipped = True
+            report.skip_reason = delta.skip_reason
+            _update_and_save_state(
+                cur_state,
+                resolved_state_path,
+                root=root,
+                evidence=eff_evidence,
+                stage_a=stage_a,
+                workspace_runs=workspace_runs,
+                passing_receipts=passing_receipts,
+            )
+            return report
+
+        kg.reconcile_claims()
+        expected_hashes = kg._current_disk_hashes(path.stem for path in kg.store.claims_dir.glob("*.md"))
+        nodes_by_id, edges_by_source, _ = kg._load_graph_snapshot()
+        remapped_ids: dict[str, str] = {}
+        conv_sha = eff_evidence.conventions_sha256 if eff_evidence is not None else None
+
+        # 1. Process new_claims
+        for proposal in delta.new_claims:
+            safe_id = _sanitize_claim_id(proposal.id, proposal.title or proposal.statement)
+            remapped_ids[proposal.id] = safe_id
+
+            validated_arts, stripped = _validate_artifacts_for_claim(
+                root, safe_id, proposal.artifacts, known_run_ids, report.warnings
+            )
+            report.stripped_artifacts += stripped
+            from lemmata_core.models import select_claim_receipt
+            selected = select_claim_receipt(root, validated_arts, receipt_id=proposal.receipt_id)
+            if selected is not None:
+                validated_arts = _merge_artifacts(validated_arts, [ArtifactRef(
+                    file=f".research/receipts/{selected.receipt_id}.json",
+                    run_id=selected.run_id, role="verification_receipt")])
+
+            effective_status = proposal.status
+            if effective_status == EpistemicStatus.VERIFIED:
+                if proposal.kind == ClaimKind.QUESTION:
+                    effective_status = EpistemicStatus.PROPOSED
+                    report.warnings.append(
+                        f"Downgraded question '{safe_id}' from verified to proposed: questions cannot be verified"
+                    )
+                elif proposal.kind in ANALYTICAL_GROUNDED_VERIFIED_KINDS:
+                    if not any(a.file and a.role != "verification_receipt" for a in validated_arts):
+                        effective_status = EpistemicStatus.PROPOSED
+                        report.warnings.append(
+                            f"Downgraded claim '{safe_id}' from verified to proposed: no grounded artifact"
+                        )
+                elif not _has_passing_receipt_grounding(
+                    proposal,
+                    validated_arts,
+                    root=root,
+                ):
+                    effective_status = EpistemicStatus.PROPOSED
+                    report.warnings.append(
+                        f"Downgraded claim '{safe_id}' from verified to proposed: no passing VerificationReceipt"
+                    )
+
+            # If ID already exists in graph, route strictly through the protected-update path!
+            if safe_id in nodes_by_id:
+                _apply_update_to_existing(
+                    kg,
+                    nodes_by_id[safe_id],
+                    proposal,
+                    validated_arts,
+                    effective_status=effective_status,
+                    state=cur_state,
+                    conventions_sha256=conv_sha,
+                    report=report,
+                    expected_hashes=expected_hashes,
+                    edges_by_source=edges_by_source,
+                )
+                refreshed = kg.get_node(safe_id)
+                if refreshed is not None:
+                    nodes_by_id[safe_id] = refreshed
+                continue
+
+            # Jaccard deduplication against existing + newly created claims
+            dup = _find_jaccard_duplicate(proposal, list(nodes_by_id.values()))
+            if dup is not None:
+                remapped_ids[proposal.id] = dup.id
+                remapped_ids[safe_id] = dup.id
+                # Re-check receipt grounding against `dup`'s existing artifacts if proposal requested verified
+                dup_effective_status = effective_status
+                if (
+                    proposal.kind == ClaimKind.NUMERIC
+                    and dup.kind == ClaimKind.NUMERIC
+                    and proposal.status == EpistemicStatus.VERIFIED
+                    and dup_effective_status != EpistemicStatus.VERIFIED
+                    and _has_passing_receipt_grounding(
+                        proposal,
+                        validated_arts,
+                        root=root,
+                        existing_artifacts=dup.artifacts,
+                    )
+                ):
+                    dup_effective_status = EpistemicStatus.VERIFIED
+
+                if _proposal_has_new_evidence(dup, proposal, validated_arts, dup_effective_status):
+                    _apply_update_to_existing(
+                        kg,
+                        dup,
+                        proposal,
+                        validated_arts,
+                        effective_status=dup_effective_status,
+                        state=cur_state,
+                        conventions_sha256=conv_sha,
+                        report=report,
+                    expected_hashes=expected_hashes,
+                    edges_by_source=edges_by_source,
+                    )
+                    refreshed = kg.get_node(dup.id)
+                    if refreshed is not None:
+                        nodes_by_id[dup.id] = refreshed
+                    report.warnings.append(
+                        f"Deduplicated new claim '{safe_id}' into '{dup.id}' "
+                        f"(Jaccard >= {JACCARD_DEDUP_THRESHOLD:.2f}) and routed new evidence through update path"
+                    )
+                else:
+                    report.warnings.append(
+                        f"Deduplicated new claim '{safe_id}' (Jaccard >= {JACCARD_DEDUP_THRESHOLD:.2f} with '{dup.id}')"
+                    )
+                continue
+
+            title = proposal.title.strip() or (
+                proposal.statement.strip().splitlines()[0][:80]
+                if proposal.statement.strip()
+                else safe_id
+            )
+            new_node = ClaimNode(
+                id=safe_id,
+                kind=proposal.kind,
+                title=title,
+                summary=proposal.summary.strip(),
+                statement=proposal.statement.strip(),
+                status=effective_status,
+                priority=proposal.priority,
+                priority_rationale=proposal.priority_rationale.strip(),
+                spine_order=proposal.spine_order,
+                regime=dict(proposal.regime),
+                artifacts=validated_arts,
+                tags=_dedupe_ordered(proposal.tags),
+                conventions_sha256=conv_sha,
+                curated_by="curator",
+                user_locked=False,
+                cluster=proposal.cluster,
+            )
+            saved = kg.upsert_node(new_node, actor="curator", expected_markdown_sha256="absent")
+            expected_hashes[saved.id] = hashlib.sha256(render_claim_markdown(saved, []).encode()).hexdigest()
+            cur_state.curator_last_semantic_sha256[saved.id] = saved.semantic_sha256()
+            nodes_by_id[saved.id] = saved
+            report.created_claims.append(saved.id)
+
+        # 2. Process update_claims (enforcing Sacred Human-Edit & Trust Boundary!)
+        for proposal in delta.update_claims:
+            target_id = remapped_ids.get(proposal.id, proposal.id)
+            existing = nodes_by_id.get(target_id)
+            if existing is None:
+                report.warnings.append(
+                    f"Skipped update_claims entry for unknown claim '{proposal.id}'"
+                )
+                continue
+
+            validated_arts, stripped = _validate_artifacts_for_claim(
+                root, existing.id, proposal.artifacts, known_run_ids, report.warnings
+            )
+            report.stripped_artifacts += stripped
+            from lemmata_core.models import select_claim_receipt
+            selected = select_claim_receipt(root, validated_arts, receipt_id=proposal.receipt_id)
+            if selected is not None:
+                validated_arts = _merge_artifacts(validated_arts, [ArtifactRef(
+                    file=f".research/receipts/{selected.receipt_id}.json",
+                    run_id=selected.run_id, role="verification_receipt")])
+
+            effective_status = proposal.status
+            if effective_status == EpistemicStatus.VERIFIED:
+                if proposal.kind == ClaimKind.QUESTION:
+                    effective_status = EpistemicStatus.PROPOSED
+                    report.warnings.append(
+                        f"Downgraded update to question '{existing.id}' from verified to proposed: questions cannot be verified"
+                    )
+                elif proposal.kind in ANALYTICAL_GROUNDED_VERIFIED_KINDS:
+                    if (
+                        not any(a.file and a.role != "verification_receipt"
+                                for a in [*validated_arts, *existing.artifacts])
+                    ):
+                        effective_status = EpistemicStatus.PROPOSED
+                        report.warnings.append(
+                            f"Downgraded update to claim '{existing.id}' from verified to proposed: no grounded artifact"
+                        )
+                elif not _has_passing_receipt_grounding(
+                    proposal,
+                    validated_arts,
+                    root=root,
+                    existing_artifacts=existing.artifacts,
+                ):
+                    effective_status = EpistemicStatus.PROPOSED
+                    report.warnings.append(
+                        f"Downgraded update to claim '{existing.id}' from verified to proposed: no passing VerificationReceipt"
+                    )
+
+            _apply_update_to_existing(
+                kg,
+                existing,
+                proposal,
+                validated_arts,
+                effective_status=effective_status,
+                state=cur_state,
+                conventions_sha256=conv_sha,
+                report=report,
+                expected_hashes=expected_hashes,
+                edges_by_source=edges_by_source,
+            )
+            refreshed = kg.get_node(existing.id)
+            if refreshed is not None:
+                nodes_by_id[existing.id] = refreshed
+
+        # 3. Process validated edges (only between existing/newly created IDs, never duplicate)
+        existing_edge_keys: set[tuple[str, str, EdgeKind]] = {
+            (e.source, e.target, e.kind) for e in kg.list_edges()
+        }
+        created_or_updated = set(report.created_claims) | set(report.updated_claims)
+        protected_edge_ops: dict[str, list[dict[str, Any]]] = {}
+        for edge_prop in delta.new_edges:
+            src = remapped_ids.get(edge_prop.source, edge_prop.source)
+            tgt = remapped_ids.get(edge_prop.target, edge_prop.target)
+            if src == tgt:
+                report.warnings.append(f"Skipped self-loop edge on claim '{src}'")
+                continue
+            if src not in nodes_by_id or tgt not in nodes_by_id:
+                report.warnings.append(
+                    f"Skipped edge {src} -[{edge_prop.kind.value}]-> {tgt}: missing endpoint"
+                )
+                continue
+            edge_key = (src, tgt, edge_prop.kind)
+            if edge_key in existing_edge_keys:
+                continue
+            if src not in created_or_updated:
+                is_prot, _ = is_claim_protected(
+                    nodes_by_id[src], cur_state.curator_last_semantic_sha256
+                )
+                if is_prot:
+                    protected_edge_ops.setdefault(src, []).append(
+                        {
+                            "op": "add_edge",
+                            "source": src,
+                            "target": tgt,
+                            "kind": edge_prop.kind.value,
+                            "valence": float(edge_prop.valence),
+                            "note": edge_prop.note,
+                        }
+                    )
+                    existing_edge_keys.add(edge_key)
+                    continue
+            edge = KnowledgeEdge(
+                    source=src,
+                    target=tgt,
+                    kind=edge_prop.kind,
+                    valence=float(edge_prop.valence),
+                    note=edge_prop.note,
+                )
+            kg.add_edge(edge, actor="curator", expected_markdown_sha256=expected_hashes.get(src) or "absent")
+            source_edges = [e for e in edges_by_source.get(src, []) if (e.source, e.target, e.kind) != edge_key]
+            source_edges.append(edge)
+            edges_by_source[src] = source_edges
+            expected_hashes[src] = hashlib.sha256(render_claim_markdown(nodes_by_id[src], source_edges).encode()).hexdigest()
+            existing_edge_keys.add(edge_key)
+            report.created_edges += 1
+
+        for prot_src, ops in protected_edge_ops.items():
+            pr = kg.propose_refactor(
+                title=f"Curator proposed edges from protected claim {prot_src}",
+                rationale=(
+                    f"Background curator proposed new edges from protected claim '{prot_src}'."
+                ),
+                operations=ops,
+            )
+            report.proposals_created.append(pr.proposal_id)
+
+        # 4. Persist updated CuratorState atomically
         _update_and_save_state(
             cur_state,
             resolved_state_path,
@@ -1572,273 +1855,6 @@ def apply_curation_delta(
             passing_receipts=passing_receipts,
         )
         return report
-
-    nodes_by_id: dict[str, ClaimNode] = {n.id: n for n in kg.list_nodes()}
-    remapped_ids: dict[str, str] = {}
-    conv_sha = eff_evidence.conventions_sha256 if eff_evidence is not None else None
-
-    # 1. Process new_claims
-    for proposal in delta.new_claims:
-        safe_id = _sanitize_claim_id(proposal.id, proposal.title or proposal.statement)
-        remapped_ids[proposal.id] = safe_id
-
-        validated_arts, stripped = _validate_artifacts_for_claim(
-            root, safe_id, proposal.artifacts, known_run_ids, report.warnings
-        )
-        report.stripped_artifacts += stripped
-        from lemmata_core.models import select_claim_receipt
-        selected = select_claim_receipt(root, validated_arts, receipt_id=proposal.receipt_id)
-        if selected is not None:
-            validated_arts = _merge_artifacts(validated_arts, [ArtifactRef(
-                file=f".research/receipts/{selected.receipt_id}.json",
-                run_id=selected.run_id, role="verification_receipt")])
-
-        effective_status = proposal.status
-        if effective_status == EpistemicStatus.VERIFIED:
-            if proposal.kind == ClaimKind.QUESTION:
-                effective_status = EpistemicStatus.PROPOSED
-                report.warnings.append(
-                    f"Downgraded question '{safe_id}' from verified to proposed: questions cannot be verified"
-                )
-            elif proposal.kind in ANALYTICAL_GROUNDED_VERIFIED_KINDS:
-                if not any(a.file and a.role != "verification_receipt" for a in validated_arts):
-                    effective_status = EpistemicStatus.PROPOSED
-                    report.warnings.append(
-                        f"Downgraded claim '{safe_id}' from verified to proposed: no grounded artifact"
-                    )
-            elif not _has_passing_receipt_grounding(
-                proposal,
-                validated_arts,
-                root=root,
-            ):
-                effective_status = EpistemicStatus.PROPOSED
-                report.warnings.append(
-                    f"Downgraded claim '{safe_id}' from verified to proposed: no passing VerificationReceipt"
-                )
-
-        # If ID already exists in graph, route strictly through the protected-update path!
-        if safe_id in nodes_by_id:
-            _apply_update_to_existing(
-                kg,
-                nodes_by_id[safe_id],
-                proposal,
-                validated_arts,
-                effective_status=effective_status,
-                state=cur_state,
-                conventions_sha256=conv_sha,
-                report=report,
-            )
-            refreshed = kg.get_node(safe_id)
-            if refreshed is not None:
-                nodes_by_id[safe_id] = refreshed
-            continue
-
-        # Jaccard deduplication against existing + newly created claims
-        dup = _find_jaccard_duplicate(proposal, list(nodes_by_id.values()))
-        if dup is not None:
-            remapped_ids[proposal.id] = dup.id
-            remapped_ids[safe_id] = dup.id
-            # Re-check receipt grounding against `dup`'s existing artifacts if proposal requested verified
-            dup_effective_status = effective_status
-            if (
-                proposal.kind == ClaimKind.NUMERIC
-                and dup.kind == ClaimKind.NUMERIC
-                and proposal.status == EpistemicStatus.VERIFIED
-                and dup_effective_status != EpistemicStatus.VERIFIED
-                and _has_passing_receipt_grounding(
-                    proposal,
-                    validated_arts,
-                    root=root,
-                    existing_artifacts=dup.artifacts,
-                )
-            ):
-                dup_effective_status = EpistemicStatus.VERIFIED
-
-            if _proposal_has_new_evidence(dup, proposal, validated_arts, dup_effective_status):
-                _apply_update_to_existing(
-                    kg,
-                    dup,
-                    proposal,
-                    validated_arts,
-                    effective_status=dup_effective_status,
-                    state=cur_state,
-                    conventions_sha256=conv_sha,
-                    report=report,
-                )
-                refreshed = kg.get_node(dup.id)
-                if refreshed is not None:
-                    nodes_by_id[dup.id] = refreshed
-                report.warnings.append(
-                    f"Deduplicated new claim '{safe_id}' into '{dup.id}' "
-                    f"(Jaccard >= {JACCARD_DEDUP_THRESHOLD:.2f}) and routed new evidence through update path"
-                )
-            else:
-                report.warnings.append(
-                    f"Deduplicated new claim '{safe_id}' (Jaccard >= {JACCARD_DEDUP_THRESHOLD:.2f} with '{dup.id}')"
-                )
-            continue
-
-        title = proposal.title.strip() or (
-            proposal.statement.strip().splitlines()[0][:80]
-            if proposal.statement.strip()
-            else safe_id
-        )
-        new_node = ClaimNode(
-            id=safe_id,
-            kind=proposal.kind,
-            title=title,
-            summary=proposal.summary.strip(),
-            statement=proposal.statement.strip(),
-            status=effective_status,
-            priority=proposal.priority,
-            priority_rationale=proposal.priority_rationale.strip(),
-            spine_order=proposal.spine_order,
-            regime=dict(proposal.regime),
-            artifacts=validated_arts,
-            tags=_dedupe_ordered(proposal.tags),
-            conventions_sha256=conv_sha,
-            curated_by="curator",
-            user_locked=False,
-            cluster=proposal.cluster,
-        )
-        saved = kg.upsert_node(new_node, actor="curator")
-        cur_state.curator_last_semantic_sha256[saved.id] = saved.semantic_sha256()
-        nodes_by_id[saved.id] = saved
-        report.created_claims.append(saved.id)
-
-    # 2. Process update_claims (enforcing Sacred Human-Edit & Trust Boundary!)
-    for proposal in delta.update_claims:
-        target_id = remapped_ids.get(proposal.id, proposal.id)
-        existing = nodes_by_id.get(target_id)
-        if existing is None:
-            report.warnings.append(
-                f"Skipped update_claims entry for unknown claim '{proposal.id}'"
-            )
-            continue
-
-        validated_arts, stripped = _validate_artifacts_for_claim(
-            root, existing.id, proposal.artifacts, known_run_ids, report.warnings
-        )
-        report.stripped_artifacts += stripped
-        from lemmata_core.models import select_claim_receipt
-        selected = select_claim_receipt(root, validated_arts, receipt_id=proposal.receipt_id)
-        if selected is not None:
-            validated_arts = _merge_artifacts(validated_arts, [ArtifactRef(
-                file=f".research/receipts/{selected.receipt_id}.json",
-                run_id=selected.run_id, role="verification_receipt")])
-
-        effective_status = proposal.status
-        if effective_status == EpistemicStatus.VERIFIED:
-            if proposal.kind == ClaimKind.QUESTION:
-                effective_status = EpistemicStatus.PROPOSED
-                report.warnings.append(
-                    f"Downgraded update to question '{existing.id}' from verified to proposed: questions cannot be verified"
-                )
-            elif proposal.kind in ANALYTICAL_GROUNDED_VERIFIED_KINDS:
-                if (
-                    not any(a.file and a.role != "verification_receipt"
-                            for a in [*validated_arts, *existing.artifacts])
-                ):
-                    effective_status = EpistemicStatus.PROPOSED
-                    report.warnings.append(
-                        f"Downgraded update to claim '{existing.id}' from verified to proposed: no grounded artifact"
-                    )
-            elif not _has_passing_receipt_grounding(
-                proposal,
-                validated_arts,
-                root=root,
-                existing_artifacts=existing.artifacts,
-            ):
-                effective_status = EpistemicStatus.PROPOSED
-                report.warnings.append(
-                    f"Downgraded update to claim '{existing.id}' from verified to proposed: no passing VerificationReceipt"
-                )
-
-        _apply_update_to_existing(
-            kg,
-            existing,
-            proposal,
-            validated_arts,
-            effective_status=effective_status,
-            state=cur_state,
-            conventions_sha256=conv_sha,
-            report=report,
-        )
-        refreshed = kg.get_node(existing.id)
-        if refreshed is not None:
-            nodes_by_id[existing.id] = refreshed
-
-    # 3. Process validated edges (only between existing/newly created IDs, never duplicate)
-    existing_edge_keys: set[tuple[str, str, EdgeKind]] = {
-        (e.source, e.target, e.kind) for e in kg.list_edges()
-    }
-    created_or_updated = set(report.created_claims) | set(report.updated_claims)
-    protected_edge_ops: dict[str, list[dict[str, Any]]] = {}
-    for edge_prop in delta.new_edges:
-        src = remapped_ids.get(edge_prop.source, edge_prop.source)
-        tgt = remapped_ids.get(edge_prop.target, edge_prop.target)
-        if src == tgt:
-            report.warnings.append(f"Skipped self-loop edge on claim '{src}'")
-            continue
-        if src not in nodes_by_id or tgt not in nodes_by_id:
-            report.warnings.append(
-                f"Skipped edge {src} -[{edge_prop.kind.value}]-> {tgt}: missing endpoint"
-            )
-            continue
-        edge_key = (src, tgt, edge_prop.kind)
-        if edge_key in existing_edge_keys:
-            continue
-        if src not in created_or_updated:
-            is_prot, _ = is_claim_protected(
-                nodes_by_id[src], cur_state.curator_last_semantic_sha256
-            )
-            if is_prot:
-                protected_edge_ops.setdefault(src, []).append(
-                    {
-                        "op": "add_edge",
-                        "source": src,
-                        "target": tgt,
-                        "kind": edge_prop.kind.value,
-                        "valence": float(edge_prop.valence),
-                        "note": edge_prop.note,
-                    }
-                )
-                existing_edge_keys.add(edge_key)
-                continue
-        kg.add_edge(
-            KnowledgeEdge(
-                source=src,
-                target=tgt,
-                kind=edge_prop.kind,
-                valence=float(edge_prop.valence),
-                note=edge_prop.note,
-            ),
-            actor="curator",
-        )
-        existing_edge_keys.add(edge_key)
-        report.created_edges += 1
-
-    for prot_src, ops in protected_edge_ops.items():
-        pr = kg.propose_refactor(
-            title=f"Curator proposed edges from protected claim {prot_src}",
-            rationale=(
-                f"Background curator proposed new edges from protected claim '{prot_src}'."
-            ),
-            operations=ops,
-        )
-        report.proposals_created.append(pr.proposal_id)
-
-    # 4. Persist updated CuratorState atomically
-    _update_and_save_state(
-        cur_state,
-        resolved_state_path,
-        root=root,
-        evidence=eff_evidence,
-        stage_a=stage_a,
-        workspace_runs=workspace_runs,
-        passing_receipts=passing_receipts,
-    )
-    return report
 
 
 def _update_and_save_state(
