@@ -589,8 +589,13 @@ class _KnowledgeMixin(_ServiceBase):
         title_by_id = {n.id: n.title for n in nodes}
         conv_labels = self._load_convention_labels()
         proposals: list[dict[str, Any]] = []
+        engine = KnowledgeGraphEngine(self.workspace)
         for p in sorted(prop_dir.glob("*.json")):
             data = _read_json_safe(p, None)
+            if isinstance(data, dict):
+                proposal = engine.load_proposal(p.stem)
+                if proposal is not None:
+                    data["concurrency_conflict"] = proposal.concurrency_conflict
             if isinstance(data, dict):
                 proposals.append(
                     self.enrich_proposal(data, title_by_id=title_by_id, conv_labels=conv_labels)

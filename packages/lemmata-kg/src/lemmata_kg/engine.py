@@ -2781,12 +2781,14 @@ class KnowledgeGraphEngine:
                 diff_chunks.append(chunk)
 
         unified_diff = "\n".join(diff_chunks)
+        preview_hashes = self._proposal_hashes(operations, nodes_by_id, edges_by_source)
         digest_src = json.dumps(
             {
                 "title": title,
                 "rationale": rationale,
                 "operations": operations,
                 "affected_nodes": affected_nodes,
+                "preview_hashes": preview_hashes,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -2801,6 +2803,7 @@ class KnowledgeGraphEngine:
             affected_nodes=affected_nodes,
             unified_diff=unified_diff,
             concurrency_conflict=concurrency_conflict,
+            preview_hashes=preview_hashes,
         )
         self.proposals_dir.mkdir(parents=True, exist_ok=True)
         (self.proposals_dir / f"{proposal_id}.json").write_text(
@@ -2814,7 +2817,33 @@ class KnowledgeGraphEngine:
         path = self.proposals_dir / f"{proposal_id}.json"
         if not path.exists():
             return None
-        return KnowledgePRProposal.model_validate_json(path.read_text(encoding="utf-8"))
+        proposal = KnowledgePRProposal.model_validate_json(path.read_text(encoding="utf-8"))
+        proposal.concurrency_conflict = proposal.concurrency_conflict or self.proposal_is_stale(proposal)
+        return proposal
+
+    @staticmethod
+    def _proposal_hashes(
+        operations: list[dict[str, Any]],
+        nodes: dict[str, ClaimNode],
+        edges: dict[str, list[KnowledgeEdge]],
+    ) -> dict[str, str]:
+        # Node updates read only their targets. Structural rewrites can discover
+        # new incoming neighbors, so conservatively bind them to the full graph.
+        ids = set(nodes)
+        if all(op.get("op") == "update_node" for op in operations):
+            ids = {str(op.get("node_id") or op.get("claim_id") or op.get("id")) for op in operations}
+        return {
+            cid: hashlib.sha256(render_claim_markdown(nodes[cid], edges.get(cid, [])).encode()).hexdigest()
+            if cid in nodes else "absent"
+            for cid in ids
+        }
+
+    def proposal_is_stale(self, proposal: KnowledgePRProposal) -> bool:
+        if proposal.preview_hashes is None:
+            return True
+        nodes, edges, _ = self._load_graph_snapshot()
+        current = self._proposal_hashes(proposal.operations, nodes, edges)
+        return current != proposal.preview_hashes
 
     def apply_proposal(
         self,
@@ -2832,6 +2861,9 @@ class KnowledgeGraphEngine:
         else:
             proposal_obj = proposal
 
+        if self.proposal_is_stale(proposal_obj):
+            raise ValueError("Proposal is stale: graph changed since preview. Generate a new proposal for review.")
+
         nodes_by_id, edges_by_source, _ = self._load_graph_snapshot()
         sim_nodes, sim_edges, touched, deleted = self._simulate_operations(
             nodes_by_id, edges_by_source, copy.deepcopy(proposal_obj.operations)
@@ -2842,6 +2874,8 @@ class KnowledgeGraphEngine:
         applied: list[str] = []
 
         with self._change_scope() as (before_files, is_outer):
+            if self.proposal_is_stale(proposal_obj):
+                raise ValueError("Proposal is stale: graph changed before apply. Generate a new proposal for review.")
             for cid in sorted(touched):
                 self._snapshot_claim_before_write(cid)
                 if cid in deleted or cid not in sim_nodes:

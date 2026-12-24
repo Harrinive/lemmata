@@ -347,6 +347,7 @@ class KnowledgePRProposal(BaseModel):
     affected_nodes: list[str] = Field(default_factory=list)
     unified_diff: str = ""
     concurrency_conflict: bool = False
+    preview_hashes: dict[str, str] | None = None
 
 
 class WorkActivity(BaseModel):

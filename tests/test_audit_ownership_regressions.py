@@ -27,3 +27,37 @@ def test_delete_undo_preserves_prior_ownership(tmp_path: Path, human_edit: bool)
     assert engine.store.read_claim('C-A')[0].statement == (
         'Human correction.' if human_edit else 'Agent replacement.'
     )
+
+
+@pytest.mark.parametrize('change', ['none', 'text', 'edge', 'new_neighbor'])
+def test_proposal_approval_is_bound_to_preview(tmp_path: Path, change: str):
+    from lemmata_core import ClaimNode, KnowledgeEdge
+    engine = KnowledgeGraphEngine(tmp_path)
+    engine.upsert_node(ClaimNode(id='C-A', title='A', statement='Original.'))
+    proposal = engine.propose_refactor('Remove', 'Review removal', [{'op': 'delete_node', 'id': 'C-A'}])
+    if change == 'text':
+        path = engine.store.claim_path('C-A')
+        path.write_text(path.read_text().replace('Original.', 'Correction.'))
+    elif change in {'edge', 'new_neighbor'}:
+        engine.upsert_node(ClaimNode(id='C-B', title='B', statement='Neighbor.'))
+        engine.add_edge(KnowledgeEdge(source='C-B' if change == 'new_neighbor' else 'C-A', target='C-A' if change == 'new_neighbor' else 'C-B', kind='depends_on'))
+    if change == 'none':
+        engine.apply_proposal(proposal.proposal_id)
+        assert engine.store.read_claim('C-A') is None
+    else:
+        from lemmata_cli.workbench_service import WorkbenchService
+        assert WorkbenchService(tmp_path).list_knowledge_proposals()[0]['concurrency_conflict']
+        with pytest.raises(ValueError, match='changed|stale|conflict'):
+            engine.apply_proposal(proposal.proposal_id)
+        assert engine.store.read_claim('C-A') is not None
+        assert engine.load_proposal(proposal.proposal_id) is not None
+
+
+def test_unrelated_edit_does_not_invalidate_node_preview(tmp_path):
+    from lemmata_core import ClaimNode
+    engine = KnowledgeGraphEngine(tmp_path)
+    engine.upsert_node(ClaimNode(id='C-A', title='A', statement='Original.'))
+    proposal = engine.propose_refactor('Update', 'Review', [{'op': 'update_node', 'id': 'C-A', 'fields': {'statement': 'Approved.'}}])
+    engine.upsert_node(ClaimNode(id='C-B', title='Unrelated', statement='Independent.'))
+    engine.apply_proposal(proposal.proposal_id)
+    assert engine.get_node('C-A').statement == 'Approved.'
