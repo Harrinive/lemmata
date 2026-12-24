@@ -46,6 +46,7 @@ interface StudySummary {
   scientific_intent: string;
   run_count: number;
   converged_count: number;
+  unchecked_count?: number;
   failed_count: number;
   coverage_pct: number;
   overall_health: string;
@@ -712,7 +713,7 @@ export default function ComputePanel() {
                     }}
                   >
                     <span>
-                      {pluralize(st.run_count, 'run')} · {st.converged_count}/{st.run_count} converged
+                      {pluralize(st.run_count, 'run')} · {st.converged_count}/{st.run_count} converged · {st.unchecked_count ?? 0} unchecked
                     </span>
                     <span>{pct}%</span>
                   </div>

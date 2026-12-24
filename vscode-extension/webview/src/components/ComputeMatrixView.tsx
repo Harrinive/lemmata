@@ -314,7 +314,7 @@ export function ComputeMatrixView({
 
   const stepperDisplayObservables = useMemo(() => {
     if (!activeStep) return {} as Record<string, number>;
-    if (activeStepRuns.length === 0) return activeStep.observables;
+    if (activeStepRuns.length === 0) return studyDetail?.runs.length ? {} : activeStep.observables;
     const obsKeys = rankObservableKeys(
       Object.keys(activeStep.observables).length > 0
         ? Object.keys(activeStep.observables)
@@ -704,6 +704,7 @@ export function ComputeMatrixView({
                     </span>
                     <span className="wb-meta-tag wb-num">
                       {studyDetail.converged_count}/{studyDetail.run_count} converged
+                      {` · ${studyDetail.unchecked_count ?? 0} unchecked`}
                     </span>
                   </div>
                   <h2 className="wb-study-title">
@@ -1246,7 +1247,7 @@ export function ComputeMatrixView({
                                   </span>
                                   <span className="wb-muted wb-num">
                                     {formatRunCount(
-                                      activeStepRuns.length > 0
+                                      studyDetail.runs.length > 0
                                         ? activeStepRuns.length
                                         : activeStep.run_count,
                                     )}
@@ -1318,10 +1319,15 @@ export function ComputeMatrixView({
                           </div>
 
                           {(() => {
+                            if (studyDetail.runs.length > 0 && activeStepRuns.length === 0) {
+                              return <p role="status">No matching runs for the selected pins.</p>;
+                            }
                             const pinnedFig = activeStepRuns.find((r) => r.figures?.length)?.figures?.[0] ?? null;
-                            const chosenFig = pinnedFig ?? activeStep.figure;
+                            const chosenFig = studyDetail.runs.length > 0 ? pinnedFig : activeStep.figure;
                             const stepImgSrc =
-                              pinnedFig && pinnedFig !== activeStep.figure
+                              studyDetail.runs.length > 0
+                                ? transport.resolveImageUrl(pinnedFig, null, null)
+                                : pinnedFig && pinnedFig !== activeStep.figure
                                 ? transport.resolveImageUrl(pinnedFig, null, null)
                                 : transport.resolveImageUrl(
                                     activeStep.figure,

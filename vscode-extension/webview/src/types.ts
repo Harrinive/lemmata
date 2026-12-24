@@ -236,6 +236,7 @@ export interface StudySummary {
   scientific_intent: string;
   run_count: number;
   converged_count: number;
+  unchecked_count?: number;
   failed_count: number;
   coverage_pct: number;
   overall_health: string;
@@ -552,6 +553,7 @@ export interface StudyComparisonResult {
   match_key_labels?: Record<string, string>;
   observable_labels?: Record<string, string>;
   matched: StudyComparisonMatchRow[];
+  ambiguous?: { physical_point: Record<string, unknown>; run_a_ids: string[]; run_b_ids: string[] }[];
   only_in_a: string[];
   only_in_b: string[];
 }

@@ -97,6 +97,18 @@ export function formatAxisTick(val: number | string | boolean, decimals: number)
   return humanizeRegimeValue(val);
 }
 
+export function summarizeHeatmapCell(runs: StudyRunRow[], observable: string) {
+  const values = runs.map(r => getRunObservableValue(r, observable))
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+    .sort((a, b) => a - b);
+  const runIds = runs.map(r => r.run_id).sort();
+  const health = runs.reduce<string | null>((worst, r) =>
+    !worst || (HEALTH_SEVERITY[r.health || 'unverified'] ?? 0) > (HEALTH_SEVERITY[worst] ?? 0)
+      ? r.health || 'unverified' : worst, null);
+  return { value: values.length ? values.reduce((a, b) => a + b, 0) / values.length : null,
+    health, runIds, runId: runIds.length === 1 ? runIds[0] : null };
+}
+
 export interface StaticHeatmapGridProps {
   grid: Array<Array<number | null>>;
   xValues: Array<number | string | boolean>;
@@ -110,6 +122,7 @@ export interface StaticHeatmapGridProps {
   healthGrid?: Array<Array<string | null>>;
   overlapGrid?: number[][];
   runIdGrid?: Array<Array<string | null>>;
+  runIdsGrid?: string[][][];
   onSelectRunId?: (runId: string) => void;
   ariaLabel?: string;
 }
@@ -127,6 +140,7 @@ export function StaticHeatmapGrid({
   healthGrid,
   overlapGrid,
   runIdGrid,
+  runIdsGrid,
   onSelectRunId,
   ariaLabel = '2D parameter heatmap',
 }: StaticHeatmapGridProps) {
@@ -322,7 +336,7 @@ export function StaticHeatmapGrid({
                   </strong>
                 </span>
                 {hoverInfo.overlap > 1 && (
-                  <span className="wb-badge-warn">{hoverInfo.overlap} runs in cell</span>
+                  <span className="wb-badge-warn">Mean of {hoverInfo.overlap} runs: {(runIdsGrid?.[hoverInfo.yi]?.[hoverInfo.xi] ?? []).join(', ')}</span>
                 )}
               </>
             ) : (
@@ -445,7 +459,7 @@ export function StaticHeatmapGrid({
                           ? ' (warning — unconverged)'
                           : '';
                     const overlapNote =
-                      overlapCount > 1 ? ` · ${overlapCount} overlapping runs` : '';
+                      overlapCount > 1 ? ` · ${overlapCount} overlapping runs; mean; ${(runIdsGrid?.[yi]?.[xi] ?? []).join(", ")}` : '';
                     return (
                       <td
                         key={xi}
@@ -619,6 +633,7 @@ export function HeatmapExplorer({ studyDetail, onSelectRunId }: HeatmapExplorerP
     const healthGrid: Array<Array<string | null>> = [];
     const overlapGrid: number[][] = [];
     const runIdGrid: Array<Array<string | null>> = [];
+    const runIdsGrid: string[][][] = [];
 
     let overlappingCells = 0;
     let maxOverlap = 0;
@@ -642,30 +657,17 @@ export function HeatmapExplorer({ studyDetail, onSelectRunId }: HeatmapExplorerP
           rRow.push(null);
           continue;
         }
-        const nums = cellRuns
-          .map((r) => getRunObservableValue(r, selectedObs))
-          .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
-        const val =
-          nums.length === 0
-            ? null
-            : nums.reduce((acc, v) => acc + v, 0) / nums.length;
-        if (val !== null) populatedCells += 1;
-        gRow.push(val);
-
-        let worstHealth: string | null = null;
-        for (const r of cellRuns) {
-          const h = r.health || 'unverified';
-          if (!worstHealth || (HEALTH_SEVERITY[h] ?? 0) > (HEALTH_SEVERITY[worstHealth] ?? 0)) {
-            worstHealth = h;
-          }
-        }
-        hRow.push(worstHealth);
-        rRow.push(cellRuns[cellRuns.length - 1].run_id);
+        const cell = summarizeHeatmapCell(cellRuns, selectedObs);
+        if (cell.value !== null) populatedCells += 1;
+        gRow.push(cell.value);
+        hRow.push(cell.health);
+        rRow.push(cell.runId);
       }
       grid.push(gRow);
       healthGrid.push(hRow);
       overlapGrid.push(oRow);
       runIdGrid.push(rRow);
+      runIdsGrid.push(buckets[yi].map(runs => runs.map(r => r.run_id).sort()));
     }
 
     return {
@@ -673,6 +675,7 @@ export function HeatmapExplorer({ studyDetail, onSelectRunId }: HeatmapExplorerP
       healthGrid,
       overlapGrid,
       runIdGrid,
+      runIdsGrid,
       overlappingCells,
       maxOverlap,
       populatedCells,
@@ -680,15 +683,15 @@ export function HeatmapExplorer({ studyDetail, onSelectRunId }: HeatmapExplorerP
   }, [xAxis, yAxis, selectedObs, studyDetail.runs, extraAxes, effectivePins]);
 
   const fallbackHm: HeatmapSpec | null = useMemo(() => {
-    if (dynamicGrid && dynamicGrid.populatedCells > 0) return null;
+    if (studyDetail.runs.length > 0) return null;
     return (
       rankedLegacyHeatmaps.find((h) => h.metric === selectedObs) ??
       rankedLegacyHeatmaps[0] ??
       null
     );
-  }, [dynamicGrid, rankedLegacyHeatmaps, selectedObs]);
+  }, [studyDetail.runs.length, rankedLegacyHeatmaps, selectedObs]);
 
-  if ((!xAxis || !yAxis || !dynamicGrid || dynamicGrid.populatedCells === 0) && !fallbackHm) {
+  if ((!xAxis || !yAxis || !dynamicGrid) && !fallbackHm) {
     return (
       <div className="wb-empty wb-empty-compact">
         <p className="wb-empty-title">2D Heatmap requires at least two swept parameters</p>
@@ -823,6 +826,7 @@ export function HeatmapExplorer({ studyDetail, onSelectRunId }: HeatmapExplorerP
         </div>
       )}
 
+      {dynamicGrid?.populatedCells === 0 && <p role="status">No matching observations for the selected pins.</p>}
       {fallbackHm ? (
         <StaticHeatmapGrid
           grid={fallbackHm.grid}
@@ -854,6 +858,7 @@ export function HeatmapExplorer({ studyDetail, onSelectRunId }: HeatmapExplorerP
             healthGrid={dynamicGrid.healthGrid}
             overlapGrid={dynamicGrid.overlapGrid}
             runIdGrid={dynamicGrid.runIdGrid}
+          runIdsGrid={dynamicGrid.runIdsGrid}
             onSelectRunId={onSelectRunId}
           />
         )

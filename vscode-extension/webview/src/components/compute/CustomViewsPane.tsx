@@ -26,6 +26,7 @@ import {
   getRunAxisValue,
   getRunObservableValue,
   StaticHeatmapGrid,
+  summarizeHeatmapCell,
 } from './HeatmapExplorer';
 import { type ChartSeries, InteractiveChart } from './InteractiveChart';
 import { cleanRunDisplayName, healthLabel } from './RunInspectorDrawer';
@@ -197,18 +198,23 @@ function buildViewHeatmap(view: StudyViewSpec, studyDetail: StudyDetail) {
   const grid: Array<Array<number | null>> = yVals.map(() => xVals.map(() => null));
   const runIdGrid: Array<Array<string | null>> = yVals.map(() => xVals.map(() => null));
 
+  const buckets: StudyRunRow[][][] = yVals.map(() => xVals.map(() => []));
   for (const r of runs) {
     const xi = xIdx.get(axisValueKey(getRunAxisValue(r, xKey)));
     const yi = yIdx.get(axisValueKey(getRunAxisValue(r, yKey)));
-    const zv = getRunObservableValue(r, zKey);
     if (xi === undefined || yi === undefined) continue;
-    if (typeof zv === 'number' && Number.isFinite(zv)) {
-      grid[yi][xi] = zv;
-      runIdGrid[yi][xi] = r.run_id;
-    }
+    buckets[yi][xi].push(r);
   }
 
+  const cells = buckets.map(row => row.map(runs => summarizeHeatmapCell(runs, zKey)));
+  cells.forEach((row, yi) => row.forEach((cell, xi) => {
+    grid[yi][xi] = cell.value;
+    runIdGrid[yi][xi] = cell.runId;
+  }));
   return {
+    overlapGrid: cells.map(row => row.map(cell => cell.runIds.length)),
+    runIdsGrid: cells.map(row => row.map(cell => cell.runIds)),
+    healthGrid: cells.map(row => row.map(cell => cell.health)),
     grid,
     xValues: xVals,
     yValues: yVals,
@@ -770,6 +776,9 @@ export function CustomViewsPane({
                       zLabel={hmBuilt.zLabel}
                       zScale={view.z_scale ?? 'linear'}
                       runIdGrid={hmBuilt.runIdGrid}
+                      runIdsGrid={hmBuilt.runIdsGrid}
+                      overlapGrid={hmBuilt.overlapGrid}
+                      healthGrid={hmBuilt.healthGrid}
                       onSelectRunId={onSelectRunId}
                     />
                   )}

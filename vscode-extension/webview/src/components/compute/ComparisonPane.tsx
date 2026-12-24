@@ -578,11 +578,17 @@ export function ComparisonPane({
                   </span>
                 </div>
 
+                {(compareResult.ambiguous ?? []).map((bucket, i) => (
+                  <p role="status" key={i}>Ambiguous coordinate {JSON.stringify(bucket.physical_point)}.
+                    {' '}A: {bucket.run_a_ids.join(', ')}; B: {bucket.run_b_ids.join(', ')}.
+                    {' '}Specify numerical match keys to disambiguate.
+                  </p>
+                ))}
                 {matchedRows.length === 0 ? (
                   <div className="wb-empty wb-empty-compact">
-                    <p className="wb-empty-title">No shared physical coordinates matched</p>
+                    <p className="wb-empty-title">No unambiguous shared coordinates matched</p>
                     <p className="wb-empty-sub">
-                      Controlled comparison only diffs runs at identical physical parameters and never averages across regimes.
+                      Controlled comparison requires one run on each side at the selected coordinates. Duplicate coordinates remain ambiguous.
                     </p>
                   </div>
                 ) : (
