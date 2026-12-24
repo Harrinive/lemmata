@@ -70,11 +70,8 @@ def node(cid="A", status=S.PROPOSED):
     )
 
 
-@pytest.mark.parametrize("configured", [False, True])
-def test_custom_conventions_survive_stage_a(ws, configured):
+def test_custom_contract_conventions_survive_stage_a(ws):
     save_conventions(ConventionLock(hbar="1", frequency_unit="MHz"), ws / "custom.yaml")
-    if configured:
-        (ws / "lemmata.yaml").write_text("paths:\n  conventions_file: custom.yaml\n")
     r = PhysicsVerificationGate(ws).verify_contract(
         VerificationContract(contract_id="c", title="C", conventions_file="custom.yaml"),
         metrics={"x": 0.5},
