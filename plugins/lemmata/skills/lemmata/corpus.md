@@ -6,11 +6,11 @@ Load this reference when organizing a multi-file research corpus (`survey_resear
 
 1. Start with `survey_research_corpus` to inspect every workstream at equalized weight before reading canonical files deeply. Preserve all learned work (theorems, derivations, audits, exploratory branches, and dropped or superseded paths).
 2. Assign narrative `priority` from the big picture, orthogonal to epistemic `status`:
-   - `core`: 3-7 headline pillars with sequential `spine_order` (`1..K`), concise titles (`<= 68` chars), `core_share <= 0.35`, connected directly by core-to-core edges, and concrete `priority_rationale`.
+   - `core`: 3-7 headline pillars with unique sequential `spine_order` (`1..K`, no duplicates), concise titles (`<= 68` chars), `core_share <= 0.35`, connected directly by core-to-core edges, and concrete `priority_rationale`.
    - `supporting`: lemmas, proofs, methods, numerical verifications, and audit/caveat studies backing `core` or `supporting` claims.
    - `exploratory`: open extensions, downstream applications, and tentative directions.
    - `archived`: dropped, superseded, or falsified work (`status="superseded"` or `"refuted"`, never `"stale"`), linked by an explicit incoming `newer --supersedes--> archived` or `counterexample --refutes--> archived` edge and concrete `priority_rationale`.
-3. Group into 3-7 concise Title-Case clusters (zero singletons or raw kebab-case slugs; place shared foundations in the earliest cluster). Fold tiny empty stubs or style files into parent claims.
+3. Group into 3-7 concise Title-Case clusters (and always `>= 2` thematic clusters when the graph has `>= 6` claims; never collapse into a single monolithic cluster, singleton, or raw kebab-case slug; place shared foundations in the earliest cluster). Fold tiny empty stubs or style files into parent claims.
 4. Run `audit_knowledge_structure` after batch recording and resolve reported structural issues.
 
 ## Node Kinds and Epistemic Calibration

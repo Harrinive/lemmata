@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -30,6 +31,7 @@ from lemmata_core import (
     ToleranceCheck,
     VerificationContract,
     VerificationReceipt,
+    load_conventions,
     load_workspace_receipts,
     normalize_prose_escapes,
 )
@@ -327,7 +329,180 @@ def _run_inline_verification(
             "No numeric metrics, convergence ladder, or convention assertions were checked; "
             "this vacuous receipt will not satisfy verified claim gating."
         )
+    drift_warn = _diagnose_workspace_receipt_drift(
+        root, exclude_receipt_id=receipt.receipt_id
+    )
+    if drift_warn:
+        out["receipt_drift_warning"] = drift_warn
     return receipt, out
+
+
+_MAX_RETURNED_HDF5_DATASETS = 15
+
+
+def _find_receipt_source_drift(root: Path, receipt: VerificationReceipt) -> list[str]:
+    """Return sorted workspace-relative paths that caused `receipt.is_current(root)` to fail."""
+    drifted: list[str] = []
+    if receipt.conventions_sha256:
+        conv_path = root / receipt.conventions_file
+        try:
+            if (
+                not conv_path.is_file()
+                or load_conventions(conv_path).canonical_sha256() != receipt.conventions_sha256
+            ):
+                drifted.append(receipt.conventions_file)
+        except (OSError, ValueError, yaml.YAMLError):
+            drifted.append(receipt.conventions_file)
+
+    root_resolved = root.resolve()
+    for filename, digest in receipt.source_sha256.items():
+        try:
+            path = (root_resolved / filename).resolve()
+        except OSError:
+            drifted.append(filename)
+            continue
+        if not path.is_relative_to(root_resolved) or not path.is_file():
+            drifted.append(f"{filename} (missing)")
+            continue
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            drifted.append(filename)
+
+    return sorted(dict.fromkeys(drifted))
+
+
+def _diagnose_workspace_receipt_drift(
+    root: Path,
+    *,
+    exclude_receipt_id: str | None = None,
+) -> str | None:
+    """Detect prior passing receipts invalidated by `source_sha256`/convention drift."""
+    receipts = load_workspace_receipts(root)
+    if not receipts:
+        return None
+    passing = [r for r in receipts if r.has_non_vacuous_pass()]
+    if not passing:
+        return None
+
+    refreshed_runs = {
+        (r.run_id, r.contract_id)
+        for r in passing
+        if r.run_id and r.is_current(root)
+    }
+    refreshed_source_sets = {
+        frozenset(r.source_sha256.keys())
+        for r in passing
+        if r.source_sha256 and r.is_current(root)
+    }
+
+    drifted_files: list[str] = []
+    affected_ids: list[str] = []
+    for rcpt in passing:
+        if exclude_receipt_id and rcpt.receipt_id == exclude_receipt_id:
+            continue
+        if rcpt.is_current(root):
+            continue
+        if rcpt.run_id and (rcpt.run_id, rcpt.contract_id) in refreshed_runs:
+            continue
+        if rcpt.source_sha256 and frozenset(rcpt.source_sha256.keys()) in refreshed_source_sets:
+            continue
+        files = _find_receipt_source_drift(root, rcpt)
+        if not files:
+            continue
+        affected_ids.append(rcpt.receipt_id)
+        for f in files:
+            if f not in drifted_files:
+                drifted_files.append(f)
+
+    if not affected_ids:
+        return None
+    shown_ids = affected_ids[:5]
+    suffix = f" (+{len(affected_ids) - 5} more)" if len(affected_ids) > 5 else ""
+    return (
+        f"Prior receipt(s) invalidated by source_sha256 drift in: {', '.join(drifted_files)} "
+        f"(affected receipts: {', '.join(shown_ids)}{suffix}). "
+        "Editing shared helpers after verification invalidates earlier receipts; "
+        "re-verify affected scripts before finalizing claims."
+    )
+
+
+def _summarize_saved_view(raw_saved: Mapping[str, Any]) -> dict[str, Any]:
+    """Return a compact view summary without echoing raw inline array/grid data."""
+    raw_view = raw_saved.get("view")
+    view: Mapping[str, Any] = raw_view if isinstance(raw_view, Mapping) else {}
+    view_id = view.get("id")
+    title = view.get("title")
+    kind = view.get("kind")
+    study_match = view.get("study_match")
+    warning = raw_saved.get("warning") or view.get("warning")
+    summary: dict[str, Any] = {
+        "id": view_id,
+        "title": title,
+        "saved": bool(raw_saved.get("saved", True)),
+        "path": raw_saved.get("path"),
+        "view": {
+            "id": view_id,
+            "title": title,
+            "kind": kind,
+            "study_match": study_match,
+        },
+    }
+    if warning:
+        summary["warning"] = warning
+    return summary
+
+
+def _find_recent_track_run_wrapper(
+    store: LemmataRunStore,
+    root: Path,
+    source_files: list[str],
+    *,
+    max_age_seconds: float = 600.0,
+) -> RunCard | None:
+    """Adopt a recent bare `track_run.py` wrapper RunCard for the same source script(s)."""
+    if not source_files:
+        return None
+    norm_sources = {
+        _rel_workspace_path(Path(sf) if Path(sf).is_absolute() else root / sf, root)
+        for sf in source_files
+        if sf and sf.strip()
+    }
+    if not norm_sources:
+        return None
+
+    now = datetime.now(UTC)
+    candidates: list[tuple[datetime, RunCard]] = []
+    for card in store.list_runs():
+        is_wrapper_tag = "track_run_wrapper" in (card.tags or [])
+        if card.status not in {RunStatus.RUNNING, RunStatus.SUCCESS}:
+            continue
+        if not is_wrapper_tag:
+            if card.overall_health != HealthStatus.UNVERIFIED:
+                continue
+            if card.logic_hash is not None:
+                continue
+        if card.observables or card.health_checks or card.figures or card.data_files:
+            continue
+        card_sources = {
+            _rel_workspace_path(Path(sf) if Path(sf).is_absolute() else root / sf, root)
+            for sf in card.source_files
+            if sf and sf.strip()
+        }
+        if not (norm_sources & card_sources):
+            continue
+        if not card.started_at:
+            continue
+        try:
+            parsed = datetime.fromisoformat(card.started_at.replace("Z", "+00:00"))
+            dt = parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+        except ValueError:
+            continue
+        if abs((now - dt).total_seconds()) <= max_age_seconds:
+            candidates.append((dt, card))
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
 
 
 def _tolerance_checks_from_receipt(receipt: VerificationReceipt) -> list[ToleranceCheck]:
@@ -343,16 +518,16 @@ def _tolerance_checks_from_receipt(receipt: VerificationReceipt) -> list[Toleran
     ]
 
 
-def _find_matching_receipt_checks(
+def _find_matching_receipt(
     root: Path,
     *,
     run_id: str,
     source_files: list[str],
     started_at: str | None,
-) -> list[ToleranceCheck]:
+) -> tuple[VerificationReceipt | None, list[ToleranceCheck]]:
     receipts = load_workspace_receipts(root)
     if not receipts:
-        return []
+        return None, []
 
     def _stamp(r: VerificationReceipt) -> tuple[datetime, str, str]:
         try:
@@ -365,10 +540,10 @@ def _find_matching_receipt_checks(
     by_run = [r for r in receipts if r.run_id == run_id]
     if by_run:
         latest = max(by_run, key=_stamp)
-        return _tolerance_checks_from_receipt(latest)
+        return latest, _tolerance_checks_from_receipt(latest)
 
     if not source_files:
-        return []
+        return None, []
 
     norm_sources = {
         _rel_workspace_path(Path(sf) if Path(sf).is_absolute() else root / sf, root)
@@ -403,9 +578,26 @@ def _find_matching_receipt_checks(
         candidates.append((delta, key, rcpt))
 
     if not candidates:
-        return []
+        return None, []
     candidates.sort(key=lambda item: (item[0], -item[1][0].timestamp()))
-    return _tolerance_checks_from_receipt(candidates[0][2])
+    matched = candidates[0][2]
+    return matched, _tolerance_checks_from_receipt(matched)
+
+
+def _find_matching_receipt_checks(
+    root: Path,
+    *,
+    run_id: str,
+    source_files: list[str],
+    started_at: str | None,
+) -> list[ToleranceCheck]:
+    _, checks = _find_matching_receipt(
+        root,
+        run_id=run_id,
+        source_files=source_files,
+        started_at=started_at,
+    )
+    return checks
 
 
 def _discover_run_hdf5_datasets(
@@ -514,7 +706,12 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
             root = _resolve_workspace(workspace, default_root)
             svc = WorkbenchService(root)
             store = LemmataRunStore(root)
-            existing_card = store.get_run(run_id) if run_id else None
+            eff_run_id = (
+                run_id.strip()
+                if isinstance(run_id, str) and run_id.strip()
+                else (os.environ.get("LEMMATA_TRACKED_RUN_ID", "").strip() or None)
+            )
+            existing_card = store.get_run(eff_run_id) if eff_run_id else None
 
             # Validate any inline declarative views up front so invalid paths/specs fail atomically.
             validated_view_dicts: list[dict[str, Any]] = []
@@ -534,6 +731,17 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 if source_files is not None
                 else (list(existing_card.source_files) if existing_card is not None else [])
             )
+            if (
+                existing_card is None
+                and eff_run_id is None
+                and resolved_source_files
+                and status == "success"
+                and (observables is not None or verify is not None)
+            ):
+                wrapper_card = _find_recent_track_run_wrapper(store, root, resolved_source_files)
+                if wrapper_card is not None:
+                    existing_card = wrapper_card
+                    eff_run_id = wrapper_card.run_id
 
             logic_hash = existing_card.logic_hash if existing_card is not None else None
             ast_hash = existing_card.ast_hash if existing_card is not None else None
@@ -624,19 +832,29 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
             ):
                 runtime_seconds = _compute_elapsed_seconds(existing_card.started_at)
 
-            final_run_id = run_id or f"run-{uuid.uuid4().hex[:8]}"
+            final_run_id = eff_run_id or f"run-{uuid.uuid4().hex[:8]}"
 
             verification_out: dict[str, Any] | None = None
             resolved_health_checks: list[ToleranceCheck] = (
                 list(existing_card.health_checks) if existing_card is not None else []
             )
             verify_health: HealthStatus | None = None
+            receipt_id: str | None = None
+            verified = False
+            receipt_drift_warning: str | None = None
             if verify is not None:
                 receipt, verification_out = _run_inline_verification(
                     root,
                     verify,
                     default_source_files=resolved_source_files,
                     run_id=final_run_id,
+                )
+                receipt_id = receipt.receipt_id
+                verified = bool(receipt.has_non_vacuous_pass())
+                receipt_drift_warning = (
+                    str(verification_out["receipt_drift_warning"])
+                    if verification_out.get("receipt_drift_warning")
+                    else None
                 )
                 resolved_health_checks = _tolerance_checks_from_receipt(receipt)
                 if not receipt.passed:
@@ -649,12 +867,24 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 else:
                     verify_health = HealthStatus.UNVERIFIED
             elif not resolved_health_checks and status == "success":
-                resolved_health_checks = _find_matching_receipt_checks(
+                matched_rcpt, resolved_health_checks = _find_matching_receipt(
                     root,
                     run_id=final_run_id,
                     source_files=resolved_source_files,
                     started_at=started_at,
                 )
+                if matched_rcpt is not None:
+                    receipt_id = matched_rcpt.receipt_id
+                    is_curr = matched_rcpt.is_current(root)
+                    verified = bool(matched_rcpt.has_non_vacuous_pass() and is_curr)
+                    if not is_curr and matched_rcpt.has_non_vacuous_pass():
+                        drifted = _find_receipt_source_drift(root, matched_rcpt)
+                        if drifted:
+                            receipt_drift_warning = (
+                                f"Matched receipt {matched_rcpt.receipt_id} invalidated by "
+                                f"source_sha256 drift in: {', '.join(drifted)}. "
+                                "Re-verify affected scripts before finalizing claims."
+                            )
 
             if health is not None:
                 eff_health = HealthStatus(health)
@@ -800,12 +1030,52 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                     v_payload["study_match"] = study_id
                 saved_views.append(svc.save_custom_view(v_payload))
 
-            out = dict(saved.model_dump(mode="json"))
-            out["study_id"] = study_id
+            total_h5 = len(saved.hdf5_datasets)
+            sample_h5 = saved.hdf5_datasets[:_MAX_RETURNED_HDF5_DATASETS]
+            truncated_h5 = max(0, total_h5 - _MAX_RETURNED_HDF5_DATASETS)
+
+            out: dict[str, Any] = {
+                "run_id": saved.run_id,
+                "study_id": study_id,
+                "name": saved.name,
+                "status": saved.status.value,
+                "overall_health": saved.overall_health.value,
+                "receipt_id": receipt_id,
+                "verified": verified,
+                "hdf5_dataset_count": total_h5,
+                "hdf5_datasets": sample_h5,
+                "truncated_datasets": truncated_h5,
+            }
+            if saved.primary_observable is not None:
+                out["primary_observable"] = saved.primary_observable
+            if saved.observable_labels:
+                out["observable_labels"] = saved.observable_labels
+            if saved.parameter_labels:
+                out["parameter_labels"] = saved.parameter_labels
+            if saved.parameters.physical or saved.parameters.numerical:
+                out["parameters"] = saved.parameters.model_dump(mode="json")
+            if saved.observables:
+                out["observables"] = saved.observables
+            if saved.claim_ids:
+                out["claim_ids"] = saved.claim_ids
+            if saved.tags:
+                out["tags"] = saved.tags
+            if saved.figures:
+                out["figures"] = saved.figures
+            if saved.data_files:
+                out["data_files"] = saved.data_files
+            if saved.custom_views:
+                out["custom_views"] = saved.custom_views
+            if saved.inspectors:
+                out["inspectors"] = saved.inspectors
+            if saved.health_checks:
+                out["health_checks"] = [hc.model_dump(mode="json") for hc in saved.health_checks]
             if verification_out is not None:
                 out["verification"] = verification_out
+            if receipt_drift_warning:
+                out["receipt_drift_warning"] = receipt_drift_warning
             if saved_views:
-                out["saved_views"] = saved_views
+                out["saved_views"] = [_summarize_saved_view(v) for v in saved_views]
             if warnings:
                 out["warnings"] = warnings
             return out

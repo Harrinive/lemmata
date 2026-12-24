@@ -20,11 +20,13 @@ from lemmata_core import (
     EdgeKind,
     EpistemicStatus,
     KnowledgeEdge,
+    load_workspace_receipts,
     normalize_prose_escapes,
     normalize_regime_values,
     parse_card_template,
     resolve_workspace_file,
 )
+from lemmata_core.models import select_claim_receipt
 from lemmata_kg import (
     KnowledgeGraphEngine,
     analyze_knowledge_graph,
@@ -41,6 +43,7 @@ from lemmata_kg.engine import ClaimWriteConflict
 from lemmata_kg.organizer import check_edge_semantics, find_antiparallel_edge_pairs
 from pydantic import BaseModel, Field
 
+from lemmata_cli.mcp_compute import _find_receipt_source_drift
 from lemmata_cli.mcp_schemas import (
     _BOUNDARY_ERRORS,
     _CARD_TEMPLATE_DESCRIPTION,
@@ -55,6 +58,7 @@ from lemmata_cli.mcp_schemas import (
     InlineEdgeInput,
     RefactorOperationInput,
     _boundary_error,
+    _rel_workspace_path,
     _resolve_workspace,
 )
 from lemmata_cli.workbench_service import WorkbenchService
@@ -145,6 +149,151 @@ _ARXIV_DATACITE_DOI_RE = re.compile(
     r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)?10\.48550/arxiv\.(.+)$",
     re.IGNORECASE,
 )
+_ARXIV_VERSION_SUFFIX_RE = re.compile(r"v\d+$", re.IGNORECASE)
+_ARXIV_PREFIX_RE = re.compile(r"^(?:arxiv:\s*)", re.IGNORECASE)
+_DOI_PREFIX_RE = re.compile(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", re.IGNORECASE)
+
+
+def _normalize_arxiv_id(raw: str) -> str:
+    cleaned = _ARXIV_PREFIX_RE.sub("", raw.strip())
+    return _ARXIV_VERSION_SUFFIX_RE.sub("", cleaned).lower()
+
+
+def _normalize_doi(raw: str) -> str:
+    return _DOI_PREFIX_RE.sub("", raw.strip()).lower()
+
+
+def _artifact_canonical_key(art: ArtifactRef | Mapping[str, Any]) -> tuple[Any, ...]:
+    """Canonical identity key for artifact deduplication across version/label edits."""
+    data = art.model_dump(mode="python", exclude_none=True) if isinstance(art, ArtifactRef) else dict(art)
+
+    arxiv_val = data.get("arxiv_id")
+    if isinstance(arxiv_val, str) and arxiv_val.strip():
+        return ("arxiv", _normalize_arxiv_id(arxiv_val))
+
+    doi_val = data.get("doi")
+    if isinstance(doi_val, str) and doi_val.strip():
+        return ("doi", _normalize_doi(doi_val))
+
+    zotero_val = data.get("zotero_key")
+    if isinstance(zotero_val, str) and zotero_val.strip():
+        return ("zotero", zotero_val.strip().lower())
+
+    file_val = data.get("file")
+    if isinstance(file_val, str) and file_val.strip():
+        return (
+            "file",
+            file_val.strip(),
+            data.get("hdf5_path") or None,
+            data.get("line_start"),
+            data.get("role") or None,
+        )
+
+    run_val = data.get("run_id")
+    if isinstance(run_val, str) and run_val.strip():
+        return ("run", run_val.strip(), data.get("role") or None)
+
+    sha_val = data.get("sha256")
+    if isinstance(sha_val, str) and sha_val.strip():
+        return ("sha256", sha_val.strip().lower(), data.get("role") or None)
+
+    return ("raw", json.dumps(data, sort_keys=True, separators=(",", ":")))
+
+
+def _merge_artifact_ref(existing: ArtifactRef, incoming: ArtifactRef) -> ArtifactRef:
+    """Merge non-None fields from `incoming` onto `existing` in place (updating `label`, etc.)."""
+    merged = existing.model_dump(mode="python", exclude_none=True)
+    for k, v in incoming.model_dump(mode="python", exclude_none=True).items():
+        if isinstance(v, str) and not v.strip():
+            continue
+        merged[k] = v
+    return ArtifactRef.model_validate(merged)
+
+
+def _diagnose_claim_receipt_drift(
+    root: Path,
+    *,
+    receipt_id: str | None,
+    run_id: str | None,
+    artifacts: Sequence[ArtifactRef | Mapping[str, Any]],
+    require_receipt: bool = False,
+) -> str | None:
+    """Explain when a numeric claim has no current receipt due to `source_sha256` drift or missing receipt."""
+    art_refs = [
+        a if isinstance(a, ArtifactRef) else ArtifactRef.model_validate(a)
+        for a in artifacts
+    ]
+    run_ids = {a.run_id for a in art_refs if a.run_id}
+    if run_id:
+        run_ids.add(run_id)
+    selection_arts = list(art_refs)
+    for rid in run_ids:
+        if not any(a.run_id == rid for a in selection_arts):
+            selection_arts.append(ArtifactRef(run_id=rid))
+
+    if select_claim_receipt(root, selection_arts, receipt_id=receipt_id) is not None:
+        return None
+
+    explicit_rcpt_ids = {
+        Path(a.file).stem
+        for a in art_refs
+        if a.file
+        and (a.role == "verification_receipt" or Path(a.file).parent == Path(".research/receipts"))
+    }
+    if receipt_id:
+        explicit_rcpt_ids.add(receipt_id)
+
+    art_files = {
+        _rel_workspace_path(Path(a.file) if Path(a.file).is_absolute() else root / a.file, root)
+        for a in art_refs
+        if a.file and a.role != "verification_receipt" and Path(a.file).parent != Path(".research/receipts")
+    }
+
+    receipts = load_workspace_receipts(root)
+    candidates = [
+        r
+        for r in receipts
+        if (r.receipt_id in explicit_rcpt_ids)
+        or (bool(run_ids) and r.run_id in run_ids)
+        or (bool(art_files) and bool(art_files & set(r.source_sha256.keys())))
+    ]
+
+    drifted_files: list[str] = []
+    drifted_ids: list[str] = []
+    failed_ids: list[str] = []
+    for rcpt in candidates:
+        if rcpt.has_non_vacuous_pass():
+            if not rcpt.is_current(root):
+                files = _find_receipt_source_drift(root, rcpt)
+                if files:
+                    drifted_ids.append(rcpt.receipt_id)
+                    for f in files:
+                        if f not in drifted_files:
+                            drifted_files.append(f)
+        else:
+            failed_ids.append(rcpt.receipt_id)
+
+    if drifted_ids:
+        shown = drifted_ids[:5]
+        suffix = f" (+{len(drifted_ids) - 5} more)" if len(drifted_ids) > 5 else ""
+        return (
+            f"Receipt(s) {', '.join(shown)}{suffix} invalidated by source_sha256 drift in: "
+            f"{', '.join(drifted_files)}. Avoid editing shared helpers post-receipt, or re-run "
+            "verify_physics on affected scripts before finalizing this claim."
+        )
+
+    if require_receipt or explicit_rcpt_ids or run_ids:
+        if failed_ids:
+            shown_f = failed_ids[:5]
+            return (
+                f"Candidate receipt(s) {', '.join(shown_f)} did not pass non-vacuous checks; "
+                "run verify_physics with metrics/convergence_values and matching run_id."
+            )
+        return (
+            "No matching current verification receipt found for numeric claim; "
+            "run verify_physics or log_study_run(verify=...) with matching run_id."
+        )
+    return None
 
 
 def _normalize_raw_artifact_dict(
@@ -290,7 +439,7 @@ def _validate_claim_artifacts(
     """Validate claim artifacts against workspace disk, stripping non-existent or traversal files."""
     validated: list[dict[str, Any]] = []
     stripped: list[str] = []
-    seen_keys: set[str] = set()
+    idx_by_key: dict[tuple[Any, ...], int] = {}
 
     for raw in artifacts or []:
         raw_dict, _ = _normalize_raw_artifact_dict(raw)
@@ -327,11 +476,14 @@ def _validate_claim_artifacts(
             for fld in ("file", "run_id", "zotero_key", "arxiv_id", "sha256")
         )
         if has_grounding:
-            dumped = cleaned.model_dump(mode="json", exclude_none=True)
-            key = json.dumps(dumped, sort_keys=True, separators=(",", ":"))
-            if key not in seen_keys:
-                seen_keys.add(key)
-                validated.append(dumped)
+            key = _artifact_canonical_key(cleaned)
+            if key in idx_by_key:
+                prev = ArtifactRef.model_validate(validated[idx_by_key[key]])
+                merged = _merge_artifact_ref(prev, cleaned)
+                validated[idx_by_key[key]] = merged.model_dump(mode="json", exclude_none=True)
+            else:
+                idx_by_key[key] = len(validated)
+                validated.append(cleaned.model_dump(mode="json", exclude_none=True))
 
     return validated, stripped
 
@@ -572,19 +724,11 @@ def _record_or_propose_claim(
                 if merged_regime != existing_node.regime:
                     fields["regime"] = merged_regime
             if validated_arts:
-                existing_art_keys = {
-                    json.dumps(
-                        a.model_dump(mode="json", exclude_none=True),
-                        sort_keys=True,
-                        separators=(",", ":"),
-                    )
-                    for a in existing_node.artifacts
-                }
+                existing_art_keys = {_artifact_canonical_key(a) for a in existing_node.artifacts}
                 new_arts = [
                     a
                     for a in validated_arts
-                    if json.dumps(a, sort_keys=True, separators=(",", ":"))
-                    not in existing_art_keys
+                    if _artifact_canonical_key(a) not in existing_art_keys
                 ]
                 if new_arts:
                     fields["add_artifacts"] = new_arts
@@ -642,23 +786,56 @@ def _record_or_propose_claim(
             if downgrade_reason:
                 out_pr["status_downgraded"] = True
                 out_pr["downgrade_reason"] = downgrade_reason
+            if parsed_kind == ClaimKind.NUMERIC:
+                drift_warn = _diagnose_claim_receipt_drift(
+                    root,
+                    receipt_id=receipt_id,
+                    run_id=run_id,
+                    artifacts=[*existing_node.artifacts, *validated_arts],
+                    require_receipt=bool(downgrade_reason),
+                )
+                if drift_warn:
+                    out_pr["receipt_drift_warning"] = drift_warn
             return _attach_stripped_diagnostics(out_pr)
 
         # Unprotected existing claim: update in-place while preserving visual layout
-        existing_art_keys = {
-            json.dumps(
-                a.model_dump(mode="json", exclude_none=True),
-                sort_keys=True,
-                separators=(",", ":"),
-            )
-            for a in existing_node.artifacts
-        }
         merged_arts = list(existing_node.artifacts)
+        if receipt_id and parsed_kind == ClaimKind.NUMERIC:
+            from lemmata_core.models import select_verification_receipt
+
+            fresh_rcpt = select_verification_receipt(
+                root,
+                receipt_id=receipt_id,
+                run_ids={run_id} if run_id else None,
+            )
+            if fresh_rcpt is not None:
+                merged_arts = [
+                    a
+                    for a in merged_arts
+                    if not (
+                        a.role == "verification_receipt"
+                        or (a.file and Path(a.file).parent == Path(".research/receipts"))
+                    )
+                ]
+                merged_arts.append(
+                    ArtifactRef(
+                        file=f".research/receipts/{fresh_rcpt.receipt_id}.json",
+                        run_id=fresh_rcpt.run_id,
+                        role="verification_receipt",
+                    )
+                )
+        idx_by_art_key: dict[tuple[Any, ...], int] = {
+            _artifact_canonical_key(a): idx for idx, a in enumerate(merged_arts)
+        }
         for raw_a in validated_arts:
-            key = json.dumps(raw_a, sort_keys=True, separators=(",", ":"))
-            if key not in existing_art_keys:
-                existing_art_keys.add(key)
-                merged_arts.append(ArtifactRef.model_validate(raw_a))
+            inc_ref = ArtifactRef.model_validate(raw_a)
+            key = _artifact_canonical_key(inc_ref)
+            if key in idx_by_art_key:
+                pos = idx_by_art_key[key]
+                merged_arts[pos] = _merge_artifact_ref(merged_arts[pos], inc_ref)
+            else:
+                idx_by_art_key[key] = len(merged_arts)
+                merged_arts.append(inc_ref)
 
         merged_tags = list(dict.fromkeys([*existing_node.tags, *(tags or [])]))
         updated_node = existing_node.model_copy(
@@ -718,6 +895,16 @@ def _record_or_propose_claim(
         if downgrade_reason:
             res_upd["status_downgraded"] = True
             res_upd["downgrade_reason"] = downgrade_reason
+        if parsed_kind == ClaimKind.NUMERIC:
+            drift_warn = _diagnose_claim_receipt_drift(
+                root,
+                receipt_id=receipt_id,
+                run_id=run_id,
+                artifacts=merged_arts,
+                require_receipt=bool(downgrade_reason),
+            )
+            if drift_warn:
+                res_upd["receipt_drift_warning"] = drift_warn
         return _attach_stripped_diagnostics(res_upd)
 
     # Brand new claim
@@ -772,6 +959,16 @@ def _record_or_propose_claim(
     if downgrade_reason:
         res_new["status_downgraded"] = True
         res_new["downgrade_reason"] = downgrade_reason
+    if parsed_kind == ClaimKind.NUMERIC:
+        drift_warn = _diagnose_claim_receipt_drift(
+            root,
+            receipt_id=receipt_id,
+            run_id=run_id,
+            artifacts=art_objs,
+            require_receipt=bool(downgrade_reason),
+        )
+        if drift_warn:
+            res_new["receipt_drift_warning"] = drift_warn
     return _attach_stripped_diagnostics(res_new)
 
 
@@ -898,6 +1095,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                 stripped_artifacts: list[str] = []
                 stripped_artifact_details: list[dict[str, str]] = []
                 seen_stripped_detail_keys: set[tuple[str, str]] = set()
+                receipt_drift_warnings: list[str] = []
                 warnings: list[str] = []
                 pending_edges: list[KnowledgeEdge] = []
 
@@ -1050,6 +1248,10 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                             warnings.append(
                                 f"Claim '{eff_id}': downgraded verified -> proposed ({res.get('downgrade_reason', '')})."
                             )
+                        if res.get("receipt_drift_warning"):
+                            dw = f"Claim '{eff_id}': {res['receipt_drift_warning']}"
+                            warnings.append(dw)
+                            receipt_drift_warnings.append(dw)
 
                         action = res.get("action")
                         if action == "created":
@@ -1223,6 +1425,8 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                         batch_payload["stripped_artifacts_hint"] = batch_hint
                 if pending_warning:
                     batch_payload["pending_proposal_warning"] = pending_warning
+                if receipt_drift_warnings:
+                    batch_payload["receipt_drift_warning"] = " | ".join(receipt_drift_warnings)
                 committed = prepared.commit(batch_payload)
                 batch_touched = [
                     *created,
@@ -1234,7 +1438,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                     ],
                 ]
                 _attach_active_session_claims(root, batch_touched)
-                return committed
+                return dict(committed)
         except _BOUNDARY_ERRORS as exc:
             return _boundary_error(
                 exc,
@@ -1255,7 +1459,8 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
         """Resume or inspect an interrupted claim batch without clobbering later human edits."""
         try:
             eng = KnowledgeGraphEngine(_resolve_workspace(workspace, default_root))
-            return eng.pending_batch_status() if inspect_only else eng.recover_pending_batch()
+            res = eng.pending_batch_status() if inspect_only else eng.recover_pending_batch()
+            return dict(res)
         except _BOUNDARY_ERRORS as exc:
             return _boundary_error(
                 exc, tool="recover_pending_batch",
