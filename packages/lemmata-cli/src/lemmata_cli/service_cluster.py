@@ -12,7 +12,12 @@ from typing import Any
 
 import yaml
 from lemmata_core import file_lock
-from lemmata_hpc import AuthCircuitBreaker, is_auth_or_mfa_error, validate_ssh_target
+from lemmata_hpc import (
+    AuthCircuitBreaker,
+    SrunxHpcAdapter,
+    is_auth_or_mfa_error,
+    validate_ssh_target,
+)
 
 from lemmata_cli.service_base import _ServiceBase
 from lemmata_cli.service_formatting import (
@@ -246,12 +251,6 @@ class _ClusterMixin(_ServiceBase):
         jobs_path = self.workspace / ".research" / "cluster_jobs.json"
 
         pre_jobs = self._read_tracked_cluster_jobs()
-        pre_poll_keys: set[tuple[str, str]] = {
-            (str(j.get("cluster", "")).strip().lower(), str(j.get("job_id", "")).strip())
-            for j in pre_jobs
-            if j.get("job_id")
-        }
-
         polled_by_cluster: dict[str, list[dict[str, Any]]] = {}
         for c in targets:
             cname = str(c["name"])
@@ -305,6 +304,15 @@ class _ClusterMixin(_ServiceBase):
                                 "elapsed": parts[4],
                             }
                         )
+                # Queue disappearance is not a terminal result: accounting may lag.
+                live_ids = {row["job_id"] for row in cluster_rows}
+                missing = [str(row["job_id"]) for row in pre_jobs
+                           if str(row.get("cluster", "")).lower() == cname.lower()
+                           and str(row["job_id"]) not in live_ids
+                           and row.get("state") not in {"completed", "failed", "cancelled", "timeout", "out_of_memory"}]
+                if missing:
+                    for result in SrunxHpcAdapter(self.workspace).status(missing, cname):
+                        cluster_rows.append(result.model_dump(mode="json"))
                 polled_by_cluster[cname.lower()] = cluster_rows
             except (OSError, subprocess.SubprocessError) as exc:
                 err_txt = str(exc)
@@ -331,16 +339,10 @@ class _ClusterMixin(_ServiceBase):
                     polled_keys.add(job_key)
                     prev = fresh_by_key.get(job_key)
                     if prev is not None:
-                        for keep_key in (
-                            "claim_ids",
-                            "work_dir",
-                            "script_path",
-                            "remote_output_dir",
-                            "submitted_at",
-                        ):
-                            val = prev.get(keep_key)
-                            if val:
-                                row[keep_key] = val
+                        # Preserve all local provenance and transfer state, including
+                        # concurrent edits made while SSH was in flight.
+                        row = {**prev, **{k: v for k, v in row.items()
+                                        if k in {"job_id", "cluster", "name", "state", "partition", "elapsed", "ui_state"}}}
                     merged_jobs.append(row)
             for j in fresh_jobs:
                 job_id = str(j.get("job_id", "")).strip()
@@ -348,7 +350,6 @@ class _ClusterMixin(_ServiceBase):
                 if (
                     cname_key in succeeded_clusters
                     and job_id
-                    and (cname_key, job_id) not in pre_poll_keys
                     and (cname_key, job_id) not in polled_keys
                 ):
                     merged_jobs.append(j)
@@ -357,6 +358,36 @@ class _ClusterMixin(_ServiceBase):
                 {"updated_at": _utc_now(), "jobs": merged_jobs},
             )
         return self.get_cluster_status()
+
+    def pull_completed_cluster_jobs(self) -> dict[str, Any]:
+        """Retry job-associated transfers until accepted, serialized across scheduler ticks."""
+        from lemmata_core.runs import ArtifactManifest
+
+        jobs_path = self.workspace / ".research" / "cluster_jobs.json"
+        results = []
+        # Separate operation lock: don't hold the job ledger lock during network I/O.
+        with file_lock(self.workspace / ".research" / "cluster_pulls"):
+            for row in self._read_tracked_cluster_jobs():
+                if row.get("state") != "completed" or row.get("pull_state") == "completed":
+                    continue
+                data = row.get("artifact_manifest")
+                if not isinstance(data, dict) or str(data.get("job_id")) != str(row["job_id"]):
+                    continue
+                cluster = str(row["cluster"])
+                manifest = ArtifactManifest.model_validate(data)
+                try:
+                    result = SrunxHpcAdapter(self.workspace).execute_selective_pull(manifest, cluster=cluster)
+                except Exception as exc:
+                    result = {"ok": False, "error": str(exc)}
+                with file_lock(jobs_path):
+                    jobs = self._read_tracked_cluster_jobs()
+                    for current in jobs:
+                        if (current.get("cluster"), current.get("job_id")) == (cluster, row["job_id"]):
+                            current["pull_state"] = "completed" if result.get("ok") else "pending"
+                            current["pull_result"] = result
+                    _write_json_safe(jobs_path, {"jobs": jobs, "updated_at": _utc_now()})
+                results.append({"cluster": cluster, "job_id": row["job_id"], **result})
+        return {"results": results}
 
     def build_native_sidebar_groups(self) -> list[dict[str, Any]]:
         """Build Acpira `rows/set` payload (`groups`) showing only active/tripped cluster rows."""

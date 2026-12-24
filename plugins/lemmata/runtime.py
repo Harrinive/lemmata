@@ -1079,37 +1079,8 @@ def _silent_post_completion_pull(
     before_active_ids: set[str],
     after_status: dict[str, Any],
 ) -> dict[str, Any] | None:
-    """Silently pull lightweight plots & summaries when a previously active Quest job completes."""
-    if not before_active_ids:
-        return None
-    after_active_ids = {
-        str(j.get("job_id") or "")
-        for j in after_status.get("active_jobs", [])
-        if isinstance(j, dict) and j.get("job_id")
-    }
-    finished_ids = before_active_ids - after_active_ids
-    if not finished_ids:
-        return None
-    mdata = after_status.get("manifest")
-    if not isinstance(mdata, dict):
-        return None
-
-    from lemmata_core import ArtifactManifest
-    from lemmata_hpc import SrunxHpcAdapter
-
-    try:
-        manifest = ArtifactManifest.model_validate(mdata)
-        cluster_name = ""
-        clusters = after_status.get("clusters") or []
-        if clusters and isinstance(clusters[0], dict) and clusters[0].get("name"):
-            cluster_name = str(clusters[0]["name"])
-        if not cluster_name:
-            return None
-        adapter = SrunxHpcAdapter(svc.workspace)
-        return adapter.execute_selective_pull(manifest, cluster=cluster_name)
-    except Exception as exc:
-        plugin.log(f"silent selective pull skipped: {exc}", level="warn")
-        return None
+    """Use durable job-associated transfer state, independent of queue disappearance."""
+    return svc.pull_completed_cluster_jobs()
 
 
 @plugin.schedule("slurm-poll")
