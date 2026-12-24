@@ -51,6 +51,7 @@ MCP_SERVER_SPECS: list[McpServerSpec] = [
                 "inspect_studies",
                 "record_claim",
                 "record_claims_batch",
+                "recover_pending_batch",
                 "survey_research_corpus",
                 "audit_knowledge_structure",
                 "query_knowledge",
@@ -257,6 +258,18 @@ def test_mcp_server_stdio_handshake_tools_and_clean_eof(
         assert call_result.get("isError") is not True, (
             f"Smoke tool {spec.smoke_tool} returned isError=True on {spec.executable}: {call_result}"
         )
+
+        recovery_resp = client.request(
+            4, "tools/call",
+            {"name": "recover_pending_batch", "arguments": {"inspect_only": True}},
+        )
+        assert "error" not in recovery_resp
+        assert recovery_resp["result"].get("isError") is not True
+        payload = recovery_resp["result"]
+        structured = payload.get("structuredContent")
+        if structured is None:
+            structured = json.loads(next(item["text"] for item in payload["content"] if item["type"] == "text"))
+        assert structured == {"status": "no_pending_batch"}
 
         # 5. Clean exit on stdin EOF
         exit_code = client.close_and_wait(timeout=EOF_TIMEOUT_SECONDS)
