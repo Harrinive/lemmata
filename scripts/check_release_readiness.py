@@ -231,6 +231,28 @@ def _run(cmd: list[str], *, cwd: Path, env: dict[str, str] | None = None) -> sub
     return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, check=False)
 
 
+def _check_wheel_origins(py_bin: Path, wheels: list[Path], *, cwd: Path, env: dict[str, str]) -> list[str]:
+    expected = {p.name.split("-")[0]: {"version": p.name.split("-")[1], "url": p.resolve().as_uri()} for p in wheels}
+    script = """
+import importlib, json, sys
+from importlib.metadata import distribution
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+for name, expected in json.loads(sys.argv[1]).items():
+    dist = distribution(name)
+    assert dist.version == expected['version'], (name, dist.version, expected)
+    origin = json.loads(dist.read_text('direct_url.json') or '{}')
+    actual_url = urlparse(origin.get('url', ''))
+    expected_url = urlparse(expected['url'])
+    assert actual_url.scheme == 'file' and Path(unquote(actual_url.path)).resolve() == Path(unquote(expected_url.path)).resolve(), (name, origin, expected)
+for name in ('lemmata_cli', 'lemmata_core', 'lemmata_upstream', 'lemmata_kg'):
+    module = importlib.import_module(name)
+    assert Path(module.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()), module.__file__
+"""
+    result = _run([str(py_bin), "-c", script, json.dumps(expected)], cwd=cwd, env=env)
+    return [] if result.returncode == 0 else [f"Installed wheel provenance check failed: {result.stderr}"]
+
+
 def check_wheel_installs() -> list[str]:
     errors: list[str] = []
     with tempfile.TemporaryDirectory(prefix="lemmata_release_check_") as tmp:
@@ -258,8 +280,11 @@ def check_wheel_installs() -> list[str]:
         py_bin = venv_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         lemmata_bin = venv_dir / ("Scripts/lemmata.exe" if os.name == "nt" else "bin/lemmata")
 
+        modular_wheels = sorted(wheels.glob("lemmata_*.whl"))
+        if len(modular_wheels) != 8:
+            return [f"Expected eight locally built modular wheels, found {modular_wheels}"]
         inst = _run(
-            ["uv", "pip", "install", "--python", str(py_bin), "--find-links", str(wheels), "lemmata-cli"],
+            ["uv", "pip", "install", "--python", str(py_bin), *map(str, modular_wheels)],
             cwd=tmp_path,
         )
         if inst.returncode != 0:
@@ -267,6 +292,8 @@ def check_wheel_installs() -> list[str]:
 
         env = {**os.environ, "HOME": str(fake_home), "USERPROFILE": str(fake_home)}
         env.pop("LEMMATA_ROOT", None)
+        env.pop("PYTHONPATH", None)
+        errors.extend(_check_wheel_origins(py_bin, modular_wheels, cwd=tmp_path, env=env))
 
         r_init = _run([str(lemmata_bin), "init", str(proj_gen), "--with-hpc"], cwd=tmp_path, env=env)
         if r_init.returncode != 0:
@@ -383,13 +410,17 @@ def check_wheel_installs() -> list[str]:
         else:
             rpy_bin = root_venv_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
             rlemmata_bin = root_venv_dir / ("Scripts/lemmata.exe" if os.name == "nt" else "bin/lemmata")
+            exact_root_wheels = sorted(root_wheels.glob("lemmata-*.whl"))
+            if len(exact_root_wheels) != 1:
+                return [*errors, f"Expected one locally built unified wheel, found {exact_root_wheels}"]
             rinst = _run(
-                ["uv", "pip", "install", "--python", str(rpy_bin), "--find-links", str(root_wheels), "lemmata"],
+                ["uv", "pip", "install", "--python", str(rpy_bin), str(exact_root_wheels[0])],
                 cwd=tmp_path,
             )
             if rinst.returncode != 0:
                 errors.append(f"Root unified `lemmata` wheel install failed:\n{rinst.stderr}")
             else:
+                errors.extend(_check_wheel_origins(rpy_bin, exact_root_wheels, cwd=tmp_path, env=env))
                 rroot_proj = tmp_path / "proj_from_root_wheel"
                 rr_init = _run([str(rlemmata_bin), "init", str(rroot_proj)], cwd=tmp_path, env=env)
                 if rr_init.returncode != 0:
