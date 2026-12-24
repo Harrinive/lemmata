@@ -5,11 +5,14 @@ Wraps any local script or command, streams stdout/stderr live without buffering,
 parses standard progress lines (`[12/50]`, `12/50`, `step 12 of 50`, `42%`,
 `tqdm` bars, or `LEMMATA_PROGRESS: {...}`), and atomically writes
 `.research/progress/<run_id>.json` so the Lemmata Compute Matrix renders a live
-progress bar without requiring manual agent status reports.
+progress bar without manual agent status reports.
 
-Usage:
+Supports both auto-registration (eliminating pre-run `log_study_run`) and legacy
+pre-registered `run_id` mode:
+
+    uv run python hooks/track_run.py --study "Bare Spectrum" --claim C-01 -- scripts/sweep.py
+    uv run python hooks/track_run.py auto --study "Bare Spectrum" -- scripts/sweep.py
     uv run python hooks/track_run.py <run_id> -- scripts/sweep.py [args...]
-    uv run python hooks/track_run.py <run_id> -- uv run python scripts/sweep.py
 """
 
 from __future__ import annotations
@@ -20,11 +23,13 @@ import json
 import os
 import re
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -45,6 +50,46 @@ _WORD_FRAC_RE = re.compile(
 _PCT_RE = re.compile(
     r"(?:(?P<stage>[A-Za-z][A-Za-z0-9 _\-/]{1,48}?)\s*[:\-–—]\s*)?(?P<pct>\d{1,3}(?:\.\d+)?)\s*%"
 )
+
+_RUNS_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS runs (
+    run_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    logic_hash TEXT,
+    ast_hash TEXT,
+    source_hash TEXT,
+    conventions_sha256 TEXT,
+    overall_health TEXT NOT NULL,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    started_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    parameters_json TEXT NOT NULL,
+    observables_json TEXT NOT NULL,
+    tags_json TEXT NOT NULL,
+    figures_json TEXT NOT NULL,
+    hdf5_datasets_json TEXT NOT NULL,
+    card_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS ix_runs_pinned ON runs(pinned);
+CREATE INDEX IF NOT EXISTS ix_runs_logic_hash ON runs(logic_hash);
+CREATE INDEX IF NOT EXISTS ix_runs_status ON runs(status);
+
+CREATE TABLE IF NOT EXISTS figures (
+    figure_id TEXT PRIMARY KEY,
+    fig_path TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    run_ids_json TEXT NOT NULL,
+    used_datasets_json TEXT NOT NULL,
+    caption TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS ix_figures_sha256 ON figures(sha256);
+CREATE INDEX IF NOT EXISTS ix_figures_path ON figures(fig_path);
+"""
 
 
 def _utc_now_iso() -> str:
@@ -130,19 +175,23 @@ def parse_progress_line(line: str) -> dict[str, Any] | None:
     return None
 
 
-def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+def _atomic_write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, indent=2, ensure_ascii=False)
-            fh.write("\n")
+            fh.write(text)
             fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp_name, path)
     except Exception:
         with contextlib.suppress(OSError):
             os.unlink(tmp_name)
         raise
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    _atomic_write_text(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
 
 
 def _sanitize_run_id(run_id: str) -> str:
@@ -164,15 +213,329 @@ def _normalize_command(cmd: list[str]) -> list[str]:
     return cmd
 
 
-def run_tracked(
+def _parse_claim_args(raw_claims: list[str] | None) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw_claims or []:
+        for tok in item.split(","):
+            cid = tok.strip()
+            if cid and cid not in seen:
+                seen.add(cid)
+                out.append(cid)
+    return out
+
+
+def _parse_scalar(raw: str) -> Any:
+    text = raw.strip()
+    if not text:
+        return ""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+def _parse_params_args(raw_params: list[str] | None) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for entry in raw_params or []:
+        text = entry.strip()
+        if not text:
+            continue
+        if text.startswith("{"):
+            try:
+                parsed = json.loads(text)
+            except ValueError as exc:
+                raise ValueError(f"Invalid JSON for --params: {exc}") from exc
+            if not isinstance(parsed, dict):
+                raise ValueError("--params JSON value must be an object/dict.")
+            for k, v in parsed.items():
+                out[str(k)] = v
+            continue
+        for pair in text.split(","):
+            chunk = pair.strip()
+            if not chunk:
+                continue
+            if "=" not in chunk:
+                raise ValueError(f"Invalid --params item {chunk!r}; expected JSON object or key=value.")
+            k, v = chunk.split("=", 1)
+            key = k.strip()
+            if not key:
+                raise ValueError(f"Empty key in --params item {chunk!r}.")
+            out[key] = _parse_scalar(v)
+    return out
+
+
+def _extract_source_files(cmd: list[str], ws: Path) -> list[str]:
+    found: list[str] = []
+    seen: set[str] = set()
+    ws_res = ws.resolve()
+    for tok in cmd:
+        if not tok or tok.startswith("-"):
+            continue
+        if not tok.endswith(".py"):
+            continue
+        p = Path(tok)
+        full = p.expanduser().resolve() if p.is_absolute() else (ws_res / p).resolve()
+        try:
+            rel = full.relative_to(ws_res).as_posix()
+        except ValueError:
+            rel = tok
+        if rel not in seen:
+            seen.add(rel)
+            found.append(rel)
+    return found
+
+
+def _derive_run_name(
+    explicit_name: str | None,
+    study: str | None,
+    source_files: list[str],
     run_id: str,
+) -> str:
+    if explicit_name and explicit_name.strip():
+        return explicit_name.strip()
+    if source_files:
+        stem = Path(source_files[0]).stem
+        if stem:
+            return stem
+    if study and study.strip():
+        slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", study.strip().lower()).strip("-._")
+        if slug:
+            return slug[:60]
+    return run_id
+
+
+def _build_runcard_dict(
+    *,
+    run_id: str,
+    name: str,
+    status: str,
+    started_at: str,
+    study: str | None,
+    claim_ids: list[str],
+    physical_params: dict[str, Any],
+    source_files: list[str],
+    scientific_intent: str,
+    progress: dict[str, Any] | None,
+    overall_health: str = "unverified",
+    runtime_seconds: float | None = None,
+) -> dict[str, Any]:
+    tags: list[str] = []
+    if study and study.strip():
+        tags.append(f"study:{study.strip()}")
+    return {
+        "run_id": run_id,
+        "name": name,
+        "status": status,
+        "scientific_intent": scientific_intent.strip(),
+        "claim_ids": list(claim_ids),
+        "logic_hash": None,
+        "ast_hash": None,
+        "source_hash": None,
+        "conventions_sha256": None,
+        "parameters": {"physical": dict(physical_params), "numerical": {}},
+        "observables": {},
+        "primary_observable": None,
+        "observable_labels": {},
+        "parameter_labels": {},
+        "source_files": list(source_files),
+        "health_checks": [],
+        "overall_health": overall_health,
+        "coverage": None,
+        "progress": progress,
+        "figures": [],
+        "hdf5_datasets": [],
+        "data_files": [],
+        "custom_views": [],
+        "inspectors": [],
+        "pinned": False,
+        "tags": tags,
+        "host": None,
+        "started_at": started_at,
+        "runtime_seconds": runtime_seconds,
+    }
+
+
+def _upsert_runs_jsonl(jsonl_path: Path, card: dict[str, Any]) -> None:
+    run_id = str(card["run_id"])
+    serialized = json.dumps(card, separators=(",", ":"), ensure_ascii=False)
+    lines: list[str] = []
+    replaced = False
+    if jsonl_path.is_file():
+        for raw_line in jsonl_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            try:
+                parsed = json.loads(stripped)
+            except ValueError:
+                lines.append(stripped)
+                continue
+            if isinstance(parsed, dict) and parsed.get("run_id") == run_id:
+                if not replaced:
+                    lines.append(serialized)
+                    replaced = True
+                continue
+            lines.append(stripped)
+    if not replaced:
+        lines.append(serialized)
+    _atomic_write_text(jsonl_path, "\n".join(lines) + "\n")
+
+
+def _upsert_runs_sqlite(db_path: Path, card: dict[str, Any]) -> None:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    now = _utc_now_iso()
+    card_json = json.dumps(card, separators=(",", ":"), ensure_ascii=False)
+    params_json = json.dumps(card.get("parameters") or {"physical": {}, "numerical": {}}, separators=(",", ":"))
+    obs_json = json.dumps(card.get("observables") or {}, sort_keys=True, default=str)
+    tags_json = json.dumps(card.get("tags") or [])
+    figs_json = json.dumps(card.get("figures") or [])
+    h5_json = json.dumps(card.get("hdf5_datasets") or [])
+
+    conn = sqlite3.connect(str(db_path), timeout=10.0)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA busy_timeout=10000;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        conn.executescript(_RUNS_SCHEMA_SQL)
+
+        existing = conn.execute(
+            "SELECT created_at FROM runs WHERE run_id = ?",
+            (card["run_id"],),
+        ).fetchone()
+        created_at = str(existing["created_at"]) if existing is not None else now
+
+        conn.execute(
+            """
+            INSERT INTO runs (
+                run_id, name, status, logic_hash, ast_hash, source_hash,
+                conventions_sha256, overall_health, pinned, started_at,
+                created_at, updated_at, parameters_json, observables_json,
+                tags_json, figures_json, hdf5_datasets_json, card_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(run_id) DO UPDATE SET
+                name = excluded.name,
+                status = excluded.status,
+                logic_hash = excluded.logic_hash,
+                ast_hash = excluded.ast_hash,
+                source_hash = excluded.source_hash,
+                conventions_sha256 = excluded.conventions_sha256,
+                overall_health = excluded.overall_health,
+                pinned = excluded.pinned,
+                started_at = excluded.started_at,
+                updated_at = excluded.updated_at,
+                parameters_json = excluded.parameters_json,
+                observables_json = excluded.observables_json,
+                tags_json = excluded.tags_json,
+                figures_json = excluded.figures_json,
+                hdf5_datasets_json = excluded.hdf5_datasets_json,
+                card_json = excluded.card_json
+            """,
+            (
+                card["run_id"],
+                card["name"],
+                str(card["status"]),
+                card.get("logic_hash"),
+                card.get("ast_hash"),
+                card.get("source_hash"),
+                card.get("conventions_sha256"),
+                str(card.get("overall_health") or "unverified"),
+                1 if card.get("pinned") else 0,
+                card.get("started_at"),
+                created_at,
+                now,
+                params_json,
+                obs_json,
+                tags_json,
+                figs_json,
+                h5_json,
+                card_json,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _read_existing_runcard(ws: Path, run_id: str) -> dict[str, Any] | None:
+    db_path = ws / ".research" / "runs.sqlite"
+    if db_path.is_file():
+        with contextlib.suppress(sqlite3.Error, ValueError, OSError):
+            conn = sqlite3.connect(str(db_path), timeout=5.0)
+            try:
+                row = conn.execute(
+                    "SELECT card_json FROM runs WHERE run_id = ?",
+                    (run_id,),
+                ).fetchone()
+                if row is not None:
+                    parsed = json.loads(str(row[0]))
+                    if isinstance(parsed, dict):
+                        return parsed
+            finally:
+                conn.close()
+
+    jsonl_path = ws / "runs" / "runs.jsonl"
+    if jsonl_path.is_file():
+        found: dict[str, Any] | None = None
+        for raw_line in jsonl_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            with contextlib.suppress(ValueError):
+                parsed = json.loads(stripped)
+                if isinstance(parsed, dict) and parsed.get("run_id") == run_id:
+                    found = parsed
+        return found
+    return None
+
+
+def _persist_runcard(ws: Path, card: dict[str, Any]) -> None:
+    _upsert_runs_jsonl(ws / "runs" / "runs.jsonl", card)
+    _upsert_runs_sqlite(ws / ".research" / "runs.sqlite", card)
+
+
+def _progress_snapshot(state: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "state": state["state"],
+        "completed": state["completed"],
+        "total": state["total"],
+        "pct": state["pct"],
+        "stage": state["stage"],
+        "elapsed_seconds": state["elapsed_seconds"],
+        "pid": state["pid"],
+        "exit_code": state["exit_code"],
+        "started_at": state["started_at"],
+        "updated_at": state["updated_at"],
+    }
+
+
+def run_tracked(
+    run_id: str | None,
     cmd: list[str],
     *,
     workspace: Path | None = None,
     min_write_interval: float = 0.2,
+    study: str | None = None,
+    claim_ids: list[str] | None = None,
+    name: str | None = None,
+    params: dict[str, Any] | None = None,
+    scientific_intent: str = "",
+    auto_register: bool | None = None,
 ) -> int:
-    """Execute `cmd` while tracking live progress into `.research/progress/<run_id>.json`."""
-    safe_id = _sanitize_run_id(run_id)
+    """Execute `cmd` while tracking live progress into `.research/progress/<run_id>.json`.
+
+    When `run_id` is omitted or `"auto"`, or when registration metadata (`study`, `claim_ids`,
+    `name`, `params`, `scientific_intent`) is provided, automatically registers a `running`
+    RunCard in `runs/runs.jsonl` and `.research/runs.sqlite`, prints `LEMMATA_RUN_ID=<run_id>`,
+    and updates exit status on completion.
+    """
+    is_auto_id = run_id is None or not run_id.strip() or run_id.strip().lower() == "auto"
+    has_meta = bool(study or claim_ids or name or params or scientific_intent.strip())
+    should_register = auto_register if auto_register is not None else (is_auto_id or has_meta)
+
+    safe_id = f"run-{uuid.uuid4().hex[:8]}" if is_auto_id else _sanitize_run_id(run_id or "")
     ws = (workspace or Path.cwd()).expanduser().resolve()
     progress_path = ws / ".research" / "progress" / f"{safe_id}.json"
     exec_cmd = _normalize_command(cmd)
@@ -206,6 +569,25 @@ def run_tracked(
         with contextlib.suppress(OSError):
             _atomic_write_json(progress_path, dict(state))
         last_write_mono = now_m
+
+    initial_card: dict[str, Any] | None = None
+    if should_register:
+        source_files = _extract_source_files(cmd, ws)
+        run_name = _derive_run_name(name, study, source_files, safe_id)
+        initial_card = _build_runcard_dict(
+            run_id=safe_id,
+            name=run_name,
+            status="running",
+            started_at=started_iso,
+            study=study,
+            claim_ids=list(claim_ids or []),
+            physical_params=dict(params or {}),
+            source_files=source_files,
+            scientific_intent=scientific_intent,
+            progress=_progress_snapshot(state),
+        )
+        _persist_runcard(ws, initial_card)
+        print(f"LEMMATA_RUN_ID={safe_id}", flush=True)
 
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
@@ -310,15 +692,35 @@ def run_tracked(
         else:
             state["state"] = "failed"
         _flush(force=True)
+        final_progress = _progress_snapshot(state)
+        elapsed_s = float(state["elapsed_seconds"])
+
+    if should_register and initial_card is not None:
+        current = _read_existing_runcard(ws, safe_id) or dict(initial_card)
+        current["progress"] = final_progress
+        if current.get("runtime_seconds") is None:
+            current["runtime_seconds"] = elapsed_s
+        if rc == 0:
+            if current.get("status") in {"planned", "running", None}:
+                current["status"] = "success"
+        else:
+            current["status"] = "failed"
+            current["overall_health"] = "fail"
+        _persist_runcard(ws, current)
 
     return rc
 
 
-def main(argv: list[str] | None = None) -> int:
+def _build_arg_parser(*, include_command: bool) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Track live execution progress for a Lemmata study run."
     )
-    parser.add_argument("run_id", help="Run ID returned by log_study_run")
+    parser.add_argument(
+        "run_id",
+        nargs="?",
+        default=None,
+        help="Existing run_id, 'auto', or omit with --study to auto-register",
+    )
     parser.add_argument(
         "--workspace",
         "-w",
@@ -326,14 +728,72 @@ def main(argv: list[str] | None = None) -> int:
         help="Workspace root directory (defaults to current working directory)",
     )
     parser.add_argument(
-        "command",
-        nargs=argparse.REMAINDER,
-        help="Command to run (prefix with --, e.g. -- scripts/sweep.py)",
+        "--study",
+        default=None,
+        help="Study title (<= 60 chars) for auto-registering a running RunCard",
     )
-    args = parser.parse_args(argv)
+    parser.add_argument(
+        "--claim",
+        "--claims",
+        dest="claims",
+        action="append",
+        default=None,
+        help="Linked claim ID(s) (repeatable or comma-separated)",
+    )
+    parser.add_argument(
+        "--name",
+        default=None,
+        help="Optional run slug/name (defaults to script stem)",
+    )
+    parser.add_argument(
+        "--params",
+        action="append",
+        default=None,
+        help="Physical params as JSON object or comma-separated key=value pairs",
+    )
+    parser.add_argument(
+        "--intent",
+        "--scientific-intent",
+        dest="scientific_intent",
+        default="",
+        help="Optional short scientific intent for the auto-registered run",
+    )
+    if include_command:
+        parser.add_argument(
+            "command",
+            nargs=argparse.REMAINDER,
+            help="Command to run (prefix with --, e.g. -- scripts/sweep.py)",
+        )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if "--" in raw_argv:
+        sep = raw_argv.index("--")
+        head = raw_argv[:sep]
+        command = raw_argv[sep + 1 :]
+        parser = _build_arg_parser(include_command=False)
+        args = parser.parse_args(head)
+    else:
+        parser = _build_arg_parser(include_command=True)
+        args = parser.parse_args(raw_argv)
+        command = list(args.command)
+
     ws = Path(args.workspace) if args.workspace else None
     try:
-        return run_tracked(args.run_id, list(args.command), workspace=ws)
+        claim_ids = _parse_claim_args(args.claims)
+        params = _parse_params_args(args.params)
+        return run_tracked(
+            args.run_id,
+            command,
+            workspace=ws,
+            study=args.study,
+            claim_ids=claim_ids or None,
+            name=args.name,
+            params=params or None,
+            scientific_intent=args.scientific_intent or "",
+        )
     except ValueError as exc:
         print(f"track_run.py: {exc}", file=sys.stderr)
         return 2
