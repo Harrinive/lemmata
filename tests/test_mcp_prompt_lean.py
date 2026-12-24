@@ -194,3 +194,84 @@ def test_record_claim_and_batch_warn_when_mutating_claim_with_pending_proposal(
         workspace=str(tmp_path),
     )
     assert "pending_proposal_warning" not in clean_batch
+
+
+@pytest.mark.unit
+def test_record_claim_and_batch_emit_actionable_stripped_artifact_hints(
+    tmp_path: Path,
+) -> None:
+    script = tmp_path / "scripts" / "sweep.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("line1 = 1\nline2 = 2\nline3 = 3\n", encoding="utf-8")
+    bin_file = tmp_path / "runs" / "out.h5"
+    bin_file.parent.mkdir(parents=True, exist_ok=True)
+    bin_file.write_bytes(b"\x89HDF\r\n\x1a\n\xff\xfe")
+
+    mcp_srv = build_workbench_mcp_server(tmp_path, include_cluster_tool=False)
+    tools: dict[str, Any] = mcp_srv._tool_manager._tools
+
+    # 1. Valid script line range + arXiv DataCite DOI normalize cleanly without hints
+    ok = tools["record_claim"].fn(
+        claim_id="C-OK",
+        title="Valid artifact claim",
+        statement="Takeaway.\n\n- Metric converged.",
+        artifacts=[
+            {"file": "scripts/sweep.py", "line_start": 1, "line_end": 3, "role": "script"},
+            {"doi": "10.48550/arxiv.2402.06615", "label": "Dumas et al. (2024)"},
+        ],
+        workspace=str(tmp_path),
+    )
+    assert ok["stripped_artifacts"] == []
+    assert "stripped_artifact_details" not in ok
+    assert "stripped_artifacts_hint" not in ok
+    eng = KnowledgeGraphEngine(tmp_path)
+    saved_ok = eng.get_node("C-OK")
+    assert saved_ok is not None
+    assert any(a.arxiv_id == "2402.06615" for a in saved_ok.artifacts)
+
+    # 2. Stale line_end (exceeds file length), missing file, binary with line range, and non-arXiv DOI
+    bad = tools["record_claim"].fn(
+        claim_id="C-BAD",
+        title="Stale script range claim",
+        statement="Takeaway.",
+        artifacts=[
+            {"file": "scripts/sweep.py", "line_start": 1, "line_end": 12, "role": "script"},
+            {"file": "scripts/missing.py", "role": "script"},
+            {"file": "runs/out.h5", "line_start": 1, "line_end": 2, "role": "data"},
+            {"doi": "10.1103/PhysRevA.76.042319", "label": "Koch et al. (2007)"},
+        ],
+        workspace=str(tmp_path),
+    )
+    assert set(bad["stripped_artifacts"]) == {
+        "scripts/sweep.py",
+        "scripts/missing.py",
+        "runs/out.h5",
+    }
+    by_art = {d["artifact"]: d["reason"] for d in bad["stripped_artifact_details"]}
+    assert "exceeds file length (3 lines)" in by_art["scripts/sweep.py"]
+    assert "line_end <= 3" in by_art["scripts/sweep.py"]
+    assert "does not exist" in by_art["scripts/missing.py"]
+    assert "non-UTF-8" in by_art["runs/out.h5"]
+    assert "arxiv_id or zotero_key" in by_art["doi:10.1103/PhysRevA.76.042319"]
+    assert "3 lines" in bad["stripped_artifacts_hint"]
+
+    # 3. Batch path also surfaces actionable warnings and stripped_artifacts_hint
+    batch = tools["record_claims_batch"].fn(
+        claims=[
+            {
+                "id": "C-BATCH",
+                "title": "Batch stale line range",
+                "statement": "Takeaway.",
+                "artifacts": [
+                    {"file": "scripts/sweep.py", "line_start": 2, "line_end": 9},
+                    {"file": "../outside.py"},
+                ],
+            }
+        ],
+        workspace=str(tmp_path),
+    )
+    assert set(batch["stripped_artifacts"]) == {"scripts/sweep.py", "../outside.py"}
+    assert any("exceeds file length (3 lines)" in w for w in batch["warnings"])
+    assert any("path traversal" in w for w in batch["warnings"])
+    assert "stripped_artifacts_hint" in batch
+    assert "line_end <= 3" in batch["stripped_artifacts_hint"]

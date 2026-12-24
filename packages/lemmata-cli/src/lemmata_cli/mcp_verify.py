@@ -326,7 +326,13 @@ def register_verify_tools(mcp: Any, default_root: Path) -> None:
                 deduped = deduplicate_citations(records)
 
             results = [rec.model_dump(mode="json") for rec in deduped]
-            return {"count": len(results), "citations": results}
+            out: dict[str, Any] = {"count": len(results), "citations": results}
+            if results:
+                out["attach_hint"] = (
+                    "Attach cited papers to claims via record_claim(..., "
+                    "artifacts=[{'arxiv_id': ..., 'zotero_key': ..., 'label': ...}])."
+                )
+            return out
         except _BOUNDARY_ERRORS as exc:
             return _boundary_error(
                 exc,

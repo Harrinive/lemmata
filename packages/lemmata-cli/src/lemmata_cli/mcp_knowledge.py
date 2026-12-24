@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import uuid
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -140,6 +141,148 @@ def _format_pending_proposal_warning(overlaps: Mapping[str, Sequence[str]]) -> s
     )
 
 
+_ARXIV_DATACITE_DOI_RE = re.compile(
+    r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)?10\.48550/arxiv\.(.+)$",
+    re.IGNORECASE,
+)
+
+
+def _normalize_raw_artifact_dict(
+    raw: ArtifactInput | dict[str, Any] | str,
+) -> tuple[dict[str, Any], str | None]:
+    """Normalize an artifact input into a plain dict plus optional stripped DOI string."""
+    if isinstance(raw, BaseModel):
+        raw_dict: dict[str, Any] = raw.model_dump(mode="python", exclude_none=True)
+    elif isinstance(raw, str):
+        raw_dict = {"file": raw}
+    elif isinstance(raw, Mapping):
+        raw_dict = dict(raw)
+    else:
+        raise ValueError(
+            f"Invalid artifact entry {raw!r}: expected dict with 'file'/'run_id' or path string."
+        )
+    if "path" in raw_dict and "file" not in raw_dict:
+        raw_dict["file"] = raw_dict.pop("path")
+    if "dataset" in raw_dict and "hdf5_path" not in raw_dict:
+        raw_dict["hdf5_path"] = raw_dict.pop("dataset")
+
+    raw_doi_val = raw_dict.get("doi")
+    raw_doi = raw_doi_val.strip() if isinstance(raw_doi_val, str) and raw_doi_val.strip() else None
+    if raw_doi and not raw_dict.get("arxiv_id"):
+        arxiv_match = _ARXIV_DATACITE_DOI_RE.match(raw_doi)
+        if arxiv_match:
+            raw_dict["arxiv_id"] = arxiv_match.group(1).strip()
+    return raw_dict, raw_doi
+
+
+def _diagnose_stripped_file(
+    root: Path,
+    raw_path: str,
+    *,
+    line_start: int | None = None,
+    line_end: int | None = None,
+) -> str:
+    """Return a concise actionable reason why `resolve_workspace_file` rejected `raw_path`."""
+    cleaned = raw_path.strip()
+    if not cleaned:
+        return "empty file path"
+    root_resolved = Path(root).resolve()
+    candidate = Path(cleaned)
+    if not candidate.is_absolute() and ".." in candidate.parts:
+        return "path traversal ('..') outside workspace"
+    try:
+        resolved = (
+            candidate.resolve()
+            if candidate.is_absolute()
+            else (root_resolved / candidate).resolve()
+        )
+    except OSError:
+        return "unresolvable file path"
+    if not resolved.is_relative_to(root_resolved):
+        return "path escapes workspace root"
+    if not resolved.exists():
+        return "file does not exist on disk"
+    if line_start is not None or line_end is not None:
+        if resolved.is_dir():
+            return "path is a directory; pass a file path or omit line_start/line_end"
+        try:
+            count = len(resolved.read_text(encoding="utf-8").splitlines())
+        except UnicodeError:
+            return "binary or non-UTF-8 file; omit line_start/line_end"
+        except OSError:
+            return "file unreadable for line-range check"
+        first = line_start if line_start is not None else 1
+        last = line_end if line_end is not None else first
+        if count == 0:
+            return "file is empty (0 lines); omit line_start/line_end"
+        if first < 1:
+            return f"line_start={first} must be >= 1 (file has {count} lines)"
+        if last < first:
+            return f"line_end={last} < line_start={first} (file has {count} lines)"
+        if last > count:
+            return (
+                f"line range {first}-{last} exceeds file length ({count} lines); "
+                f"update line_end <= {count} or omit line_start/line_end"
+            )
+    return "failed workspace file validation"
+
+
+def _diagnose_stripped_artifacts(
+    root: Path,
+    artifacts: list[ArtifactInput | dict[str, Any] | str] | None,
+    *,
+    stripped_files: set[str],
+) -> list[dict[str, str]]:
+    """Build actionable `{artifact, reason}` diagnostics for stripped or ungrounded artifacts."""
+    if not artifacts:
+        return []
+    details: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for raw in artifacts:
+        raw_dict, raw_doi = _normalize_raw_artifact_dict(raw)
+        art = ArtifactRef.model_validate(raw_dict)
+        if art.file is not None:
+            if art.file in stripped_files:
+                reason = _diagnose_stripped_file(
+                    root, art.file, line_start=art.line_start, line_end=art.line_end
+                )
+                key = (art.file, reason)
+                if key not in seen:
+                    seen.add(key)
+                    details.append({"artifact": art.file, "reason": reason})
+            continue
+        has_grounding = any(
+            getattr(art, fld) is not None
+            for fld in ("run_id", "zotero_key", "arxiv_id", "sha256")
+        )
+        if not has_grounding:
+            if raw_doi:
+                label = f"doi:{raw_doi}"
+                reason = (
+                    "claim artifacts ground citations via arxiv_id or zotero_key (no doi field); "
+                    "pass arxiv_id/zotero_key from ground_citation with label, or cite DOI in statement"
+                )
+            else:
+                label = str(raw_dict.get("label") or "<ungrounded>")
+                reason = "missing grounding pointer (file, run_id, arxiv_id, zotero_key, or sha256)"
+            key = (label, reason)
+            if key not in seen:
+                seen.add(key)
+                details.append({"artifact": label, "reason": reason})
+    return details
+
+
+def _format_stripped_artifacts_hint(details: Sequence[Mapping[str, str]]) -> str | None:
+    """Format a concise repair hint summarizing why artifacts were stripped."""
+    if not details:
+        return None
+    parts = [f"{d['artifact']} ({d['reason']})" for d in details]
+    return (
+        f"Stripped artifact(s): {'; '.join(parts)}. "
+        "Re-record with corrected pointers so provenance stays attached."
+    )
+
+
 def _validate_claim_artifacts(
     root: Path,
     artifacts: list[ArtifactInput | dict[str, Any] | str] | None,
@@ -150,21 +293,7 @@ def _validate_claim_artifacts(
     seen_keys: set[str] = set()
 
     for raw in artifacts or []:
-        if isinstance(raw, BaseModel):
-            raw_dict: dict[str, Any] = raw.model_dump(mode="python", exclude_none=True)
-        elif isinstance(raw, str):
-            raw_dict = {"file": raw}
-        elif isinstance(raw, Mapping):
-            raw_dict = dict(raw)
-        else:
-            raise ValueError(
-                f"Invalid artifact entry {raw!r}: expected dict with 'file'/'run_id' or path string."
-            )
-        if "path" in raw_dict and "file" not in raw_dict:
-            raw_dict["file"] = raw_dict.pop("path")
-        if "dataset" in raw_dict and "hdf5_path" not in raw_dict:
-            raw_dict["hdf5_path"] = raw_dict.pop("dataset")
-
+        raw_dict, _ = _normalize_raw_artifact_dict(raw)
         art = ArtifactRef.model_validate(raw_dict)
         new_file = art.file
         new_line_start = art.line_start
@@ -342,6 +471,18 @@ def _record_or_propose_claim(
     parsed_edges = _parse_edge_specs(cid, edges)
 
     validated_arts, stripped_artifacts = _validate_claim_artifacts(root, artifacts)
+    stripped_details = _diagnose_stripped_artifacts(
+        root, artifacts, stripped_files=set(stripped_artifacts)
+    )
+    stripped_hint = _format_stripped_artifacts_hint(stripped_details)
+
+    def _attach_stripped_diagnostics(payload: dict[str, Any]) -> dict[str, Any]:
+        if stripped_details:
+            payload["stripped_artifact_details"] = stripped_details
+            if stripped_hint:
+                payload["stripped_artifacts_hint"] = stripped_hint
+        return payload
+
     if run_id and not any(a.get("run_id") == run_id for a in validated_arts):
         validated_arts.append({"run_id": run_id})
 
@@ -376,14 +517,14 @@ def _record_or_propose_claim(
     if existing_pair is None and (
         expected_event_seq is not None or expected_semantic_sha256 is not None
     ):
-        return {
+        return _attach_stripped_diagnostics({
             "action": "conflict_deferred",
             "commit_action": "conflict_deferred",
             "concurrency_conflict": True,
             "claim_id": cid,
             "reason": "Claim is missing; the expected revision cannot be updated. Read current state before creating a new claim.",
             "stripped_artifacts": stripped_artifacts,
-        }
+        })
     if existing_pair is not None:
         existing_node, existing_edges = existing_pair
         protected, protect_reason = is_claim_protected(
@@ -501,7 +642,7 @@ def _record_or_propose_claim(
             if downgrade_reason:
                 out_pr["status_downgraded"] = True
                 out_pr["downgrade_reason"] = downgrade_reason
-            return out_pr
+            return _attach_stripped_diagnostics(out_pr)
 
         # Unprotected existing claim: update in-place while preserving visual layout
         existing_art_keys = {
@@ -577,7 +718,7 @@ def _record_or_propose_claim(
         if downgrade_reason:
             res_upd["status_downgraded"] = True
             res_upd["downgrade_reason"] = downgrade_reason
-        return res_upd
+        return _attach_stripped_diagnostics(res_upd)
 
     # Brand new claim
     art_objs = [ArtifactRef.model_validate(a) for a in validated_arts]
@@ -631,7 +772,7 @@ def _record_or_propose_claim(
     if downgrade_reason:
         res_new["status_downgraded"] = True
         res_new["downgrade_reason"] = downgrade_reason
-    return res_new
+    return _attach_stripped_diagnostics(res_new)
 
 
 
@@ -755,6 +896,8 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                 updated: list[str] = []
                 routed_to_proposals: list[dict[str, Any]] = []
                 stripped_artifacts: list[str] = []
+                stripped_artifact_details: list[dict[str, str]] = []
+                seen_stripped_detail_keys: set[tuple[str, str]] = set()
                 warnings: list[str] = []
                 pending_edges: list[KnowledgeEdge] = []
 
@@ -870,12 +1013,39 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                         )
 
                         eff_id = str(res.get("id") or res.get("claim_id") or "")
+                        claim_details = res.get("stripped_artifact_details", [])
+                        reason_by_art = {
+                            str(d["artifact"]): str(d["reason"])
+                            for d in claim_details
+                            if isinstance(d, Mapping) and "artifact" in d and "reason" in d
+                        }
+                        claim_stripped_files = set(res.get("stripped_artifacts", []))
                         for stripped_path in res.get("stripped_artifacts", []):
                             if stripped_path not in stripped_artifacts:
                                 stripped_artifacts.append(stripped_path)
+                            reason = reason_by_art.get(stripped_path)
                             warnings.append(
-                                f"Claim '{eff_id}': stripped ungrounded artifact '{stripped_path}'."
+                                f"Claim '{eff_id}': stripped artifact '{stripped_path}' ({reason})."
+                                if reason
+                                else f"Claim '{eff_id}': stripped ungrounded artifact '{stripped_path}'."
                             )
+                        for detail in claim_details:
+                            if not isinstance(detail, Mapping):
+                                continue
+                            art_label = str(detail.get("artifact") or "")
+                            art_reason = str(detail.get("reason") or "")
+                            if not art_label or not art_reason:
+                                continue
+                            dkey = (art_label, art_reason)
+                            if dkey not in seen_stripped_detail_keys:
+                                seen_stripped_detail_keys.add(dkey)
+                                stripped_artifact_details.append(
+                                    {"artifact": art_label, "reason": art_reason}
+                                )
+                            if art_label not in claim_stripped_files:
+                                warnings.append(
+                                    f"Claim '{eff_id}': stripped artifact '{art_label}' ({art_reason})."
+                                )
                         if res.get("status_downgraded"):
                             warnings.append(
                                 f"Claim '{eff_id}': downgraded verified -> proposed ({res.get('downgrade_reason', '')})."
@@ -1046,6 +1216,11 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                     "stripped_artifacts": stripped_artifacts,
                     "warnings": warnings,
                 }
+                if stripped_artifact_details:
+                    batch_payload["stripped_artifact_details"] = stripped_artifact_details
+                    batch_hint = _format_stripped_artifacts_hint(stripped_artifact_details)
+                    if batch_hint:
+                        batch_payload["stripped_artifacts_hint"] = batch_hint
                 if pending_warning:
                     batch_payload["pending_proposal_warning"] = pending_warning
                 committed = prepared.commit(batch_payload)

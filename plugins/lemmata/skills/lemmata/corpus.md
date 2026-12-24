@@ -28,8 +28,8 @@ Load this reference when organizing a multi-file research corpus (`survey_resear
 ## Writing, Grounding, and Formatting
 
 - **`summary`:** 1-2 short complete sentences (target `<= 180` chars) stating the actual claim or result verbatim for compact cards; never setup or motivation.
-- **`statement`:** Front-load the physical punchline, split long prose into short readable paragraphs, state governing equations with inline symbol definitions, check dimensional homogeneity and asymptotic scaling exponents, reconcile cross-file convention conflicts, and use `$...$` LaTeX consistently across all tiers (no backtick-wrapped filenames in statements, no `snake_case` slugs or bare `{}` outside `$...$` in `regime`).
-- **`ArtifactRef` keys:** `file`, exact `line_start`/`line_end` (never lazy `line_start: 1` on long files), `role` (`canonical`, `draft_history`, `audit_log`, `dropped_note`, `figure`, `script`, `data`), concise `label`, and drift-resistant `anchor` (`\label{...}`, section heading, or `def ...`), plus optional `hdf5_path`, `run_id`, `logic_hash`, `zotero_key`, `arxiv_id`, `sha256`. Attach real `.png`/`.svg` figures directly via `role="figure"` instead of empty diagram-inventory nodes.
+- **`statement`:** Front-load the physical takeaway, then structure quantitative details with concise bullets or a compact table (avoid long single-paragraph walls). State governing equations with inline symbol definitions, check dimensional homogeneity and asymptotic scaling exponents, reconcile cross-file convention conflicts, and use `$...$` LaTeX consistently across all tiers (no backtick-wrapped filenames in statements, no `snake_case` slugs or bare `{}` outside `$...$` in `regime`).
+- **`ArtifactRef` keys:** `file`, exact current `line_start`/`line_end` (never lazy `line_start: 1` on long files; update ranges after script edits if `stripped_artifacts_hint` flags an out-of-bounds line range), `role` (`canonical`, `draft_history`, `audit_log`, `dropped_note`, `figure`, `script`, `data`), concise `label`, and drift-resistant `anchor` (`\label{...}`, section heading, or `def ...`), plus optional `hdf5_path`, `run_id`, `logic_hash`, `zotero_key`, `arxiv_id`, `sha256`. Attach real `.png`/`.svg` figures directly via `role="figure"` instead of empty diagram-inventory nodes, and attach grounded literature citations returned by `ground_citation` (`arxiv_id`/`zotero_key` with `label`, noting DOI) directly in `artifacts` rather than only in chat prose.
 
 ## Strict Edge Semantics
 
@@ -39,8 +39,8 @@ Allowed edge kinds: `supports`, `refutes`, `depends_on`, `assumes`, `derived_fro
 - `source --supports--> target`: staleness flows `source -> target`.
 - `figure --visualizes--> claim`: staleness flows `claim -> figure`.
 - `new_claim --supersedes--> old_claim`: never reverse or pair with reverse `cites`/`depends_on`.
-- `counterexample --refutes--> target(status="refuted")`.
-- Forbid redundant antiparallel loops (`A --depends_on/derived_from/assumes--> B` paired with `B --supports--> A`).
+- `counterexample --refutes--> target(status="refuted")`: use `refutes` (not `supports`) whenever results overturn an upstream premise or baseline model, and log ruled-out regimes in `knowledge/BACKTRACKS.md`.
+- Forbid redundant antiparallel loops (`A --depends_on/derived_from/assumes--> B` paired with `B --supports--> A`) and any `supports` edge that closes a directed cycle back into upstream `depends_on`/`assumes`/`derived_from` ancestors.
 - Never target a `question` node with `depends_on`, `derived_from`, or `assumes`, and never emit `supports` from a `question` node.
 - Point `synthesis --assumes/depends_on--> evaluation_criteria`, name concepts in edge notes rather than mutable `"Core N"` indices, and prefer layered `assumption -> analytic -> numeric/core` chains over flat stars.
 
