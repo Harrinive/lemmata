@@ -170,14 +170,24 @@ def test_upgrade_reloads_manifest_before_integrations(tmp_path, monkeypatch):
     manifest_path = bundled / 'stack.yaml'
     initial = (root / 'stack.yaml').read_text()
     manifest_path.write_text(initial)
+    monkeypatch.setattr(lifecycle, '_owned_uv_tool_python', lambda *a: tmp_path / 'python')
     seen = []
     def run(cmd, cwd):
-        if cmd == ['uv', 'tool', 'upgrade', 'lemmata']:
+        if cmd[1:] == ['tool', 'upgrade', 'lemmata']:
             manifest_path.write_text(initial.replace('0.4.0', '0.4.1'))
             plugin = bundled / 'plugins/lemmata/plugin.json'
             data = json.loads(plugin.read_text())
             data['version'] = '0.4.1'
             plugin.write_text(json.dumps(data))
+        if cmd[0] == str(tmp_path / 'python'):
+            arguments = json.loads(cmd[-1])
+            for key in ('project_dir', 'lemmata_root', 'acpira_home', 'home_dir', 'local_bin',
+                        'upstream_status_path', 'upstream_registry_path'):
+                if arguments[key] is not None:
+                    arguments[key] = Path(arguments[key])
+            arguments['which_fn'] = lambda name: '/fixture/' + name
+            refreshed = lifecycle.run_lifecycle(**arguments)
+            return subprocess.CompletedProcess(cmd, 0, refreshed.model_dump_json(), '')
         return subprocess.CompletedProcess(cmd, 0, '', '')
     monkeypatch.setattr(lifecycle, '_default_runner', run)
     def install(**kwargs):
@@ -293,6 +303,7 @@ def test_failed_upgrade_never_installs_host_assets(tmp_path, monkeypatch, launch
     bundled = tmp_path / '_bundled'
     bundled.mkdir()
     (bundled / 'stack.yaml').write_text((root / 'stack.yaml').read_text())
+    monkeypatch.setattr(lifecycle, '_owned_uv_tool_python', lambda *a: tmp_path / 'python')
     seen = []
     def run(cmd, cwd):
         if launch_error:

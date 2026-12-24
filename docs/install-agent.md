@@ -157,8 +157,13 @@ of those `paths` fields now fail before the MCP, browser, curator, or graph engi
 reads/writes research data; no automatic migration rewrites existing workspaces.
 `paper_dir`, `notebooks_dir`, and `contracts_dir` remain publication/layout metadata.
 
-Development updates reload the installed manifest after the CLI upgrade before
-planning host integrations. Missing versioned VSIX assets fail explicitly; the
+Development wheel updates require the active interpreter and bundled module to
+match the uv tool directory and its Lemmata receipt. Unknown ownership (including
+pip environments and unsupported receipt formats) stops before upgrades or host
+integrations; use the original installer, then rerun setup. Supported uv upgrades
+start the owned environment's Python in isolated mode to load the new implementation
+and manifest for integrations, retaining the selected profile, role, client, scope,
+and paths. A failed handoff is reported without running old integration code. Missing versioned VSIX assets fail explicitly; the
 installer does not substitute an unversioned Marketplace extension. Live client
 activation and host launch-directory routing still require host-specific checks.
 

@@ -13,10 +13,12 @@ import os
 import platform
 import shutil
 import subprocess
+import sys
 import tempfile
+import tomllib
 from collections.abc import Callable
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import httpx
 import yaml
@@ -194,6 +196,25 @@ def is_bundled_wheel_install(lemmata_root: Path) -> bool:
     if lemmata_root.name == "_bundled":
         return True
     return not (lemmata_root / "pyproject.toml").is_file() and not (lemmata_root / ".venv").is_dir()
+
+
+def _owned_uv_tool_python(root: Path, uv: str, runner: CommandRunner) -> Path | None:
+    prefix = Path(sys.prefix).resolve()
+    if root != Path(__file__).resolve().parent / "_bundled" or not root.is_relative_to(prefix):
+        return None
+    try:
+        receipt = tomllib.loads((prefix / "uv-receipt.toml").read_text())
+        requirements = receipt["tool"]["requirements"]
+        if not requirements or requirements[0].get("name") != "lemmata":
+            return None
+        result = runner([uv, "tool", "dir"], None)
+        tool_dir = Path(result.stdout.strip())
+        if result.returncode or not tool_dir.is_absolute() or (tool_dir / "lemmata").resolve() != prefix:
+            return None
+        python = prefix / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        return python if python.is_file() else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+        return None
 
 
 def resolve_setup_profile(profile: str) -> SetupProfile:
@@ -649,6 +670,23 @@ def run_lifecycle(
         if msg and msg not in human_next_steps:
             human_next_steps.append(msg)
 
+    owned_python = None
+    uv = which_fn("uv")
+    if bundled_wheel and mode == "update" and not _workspace_updated:
+        owned_python = _owned_uv_tool_python(root, uv, exec_cmd) if uv else None
+        if owned_python is None:
+            return LifecyclePlan(
+                mode=mode, role=resolved_role, profile=resolved_profile, os_name=resolved_os,
+                install_source="wheel", applied=apply,
+                actions=[PlannedAction(
+                    step="Verify active installation ownership", category="workspace",
+                    executed=apply, ok=False,
+                    output="Cannot establish uv tool ownership of the active Lemmata installation. "
+                           "Update it with its original installer, then rerun setup for integrations.",
+                )],
+                upstream_alerts=up_alerts,
+            )
+
     # 1. Workspace sync (source checkout only) or tool upgrade (wheel install on `update`)
     if not bundled_wheel and not _workspace_updated:
         actions.append(
@@ -659,13 +697,13 @@ def run_lifecycle(
                 detail=f"In {root}",
             )
         )
-    elif mode == "update" and which_fn("uv") and not _workspace_updated:
+    elif mode == "update" and uv and not _workspace_updated:
         actions.append(
             PlannedAction(
                 step="Upgrade installed lemmata CLI tool",
                 category="workspace",
-                command=["uv", "tool", "upgrade", "lemmata"],
-                detail="Wheel installation detected; skipping repo-local `uv sync`",
+                command=[uv, "tool", "upgrade", "lemmata"],
+                detail="Active interpreter and bundled code match the registered uv tool environment",
             )
         )
 
@@ -882,16 +920,42 @@ def run_lifecycle(
                 if not act.ok:
                     plan.actions = [act]
                     return plan
-                fresh = run_lifecycle(
+                assert owned_python is not None
+                arguments: dict[str, Any] = dict(
                     mode=mode, role=role, profile=profile, client=client,
                     client_scope=client_scope, project_dir=project_dir, apply=True,
                     include_optional=include_optional, os_name=os_name,
-                    lemmata_root=root, acpira_home=acpira_home, home_dir=home_dir,
-                    local_bin=local_bin, which_fn=which_fn, runner=runner,
-                    upstream_status_path=upstream_status_path,
-                    upstream_registry_path=upstream_registry_path,
-                    _workspace_updated=True,
+                    lemmata_root=root, acpira_home=resolved_acpira, home_dir=resolved_home,
+                    local_bin=local_bin, upstream_status_path=upstream_status_path,
+                    upstream_registry_path=upstream_registry_path, _workspace_updated=True,
                 )
+                path_fields = ["project_dir", "lemmata_root", "acpira_home", "home_dir",
+                               "local_bin", "upstream_status_path", "upstream_registry_path"]
+                for field in path_fields:
+                    if arguments[field] is not None:
+                        arguments[field] = str(Path(arguments[field]).expanduser().absolute())
+                code = (
+                    "import json,sys; from pathlib import Path; "
+                    "from lemmata_cli.lifecycle import run_lifecycle; "
+                    "args=json.loads(sys.argv[1]); "
+                    f"args.update({{k:Path(args[k]) for k in {path_fields!r} if args[k] is not None}}); "
+                    "print(run_lifecycle(**args).model_dump_json())"
+                )
+                handoff = PlannedAction(
+                    step="Apply integrations with upgraded implementation", category="integration_handoff",
+                    command=[str(owned_python), "-I", "-c", code, json.dumps(arguments)],
+                    executed=True,
+                )
+                try:
+                    result = exec_cmd(handoff.command, root)
+                    if result.returncode:
+                        raise ValueError((result.stderr or result.stdout or "Integration process failed").strip())
+                    fresh = LifecyclePlan.model_validate_json(result.stdout)
+                except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                    handoff.ok = False
+                    handoff.output = str(exc)[:280]
+                    plan.actions = [act, handoff]
+                    return plan
                 fresh.actions.insert(0, act)
                 return fresh
             if act.category == "workspace" and act.ok and not bundled_wheel:

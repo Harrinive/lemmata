@@ -282,7 +282,7 @@ def test_wheel_install_setup_skips_repo_uv_sync_and_supports_profiles(tmp_path: 
     assert core_plan.profile == "core"
     assert core_plan.actions == []
 
-    # Update on a wheel install plans `uv tool upgrade lemmata` instead of `uv sync`
+    # A wheel layout alone does not establish update ownership.
     upd_plan = run_lifecycle(
         mode="update",
         role="laptop",
@@ -293,7 +293,10 @@ def test_wheel_install_setup_skips_repo_uv_sync_and_supports_profiles(tmp_path: 
         home_dir=tmp_path / "home",
         which_fn=lambda name: f"/usr/bin/{name}" if name in {"uv"} else None,
     )
-    assert [a.command for a in upd_plan.actions] == [["uv", "tool", "upgrade", "lemmata"]]
+    assert len(upd_plan.actions) == 1
+    assert not upd_plan.actions[0].ok
+    assert not upd_plan.actions[0].command
+    assert "ownership" in upd_plan.actions[0].output
 
     # VS Code profile includes Lemmata VSIX + companion extensions and excludes npm/plugins
     vscode_plan = run_lifecycle(
