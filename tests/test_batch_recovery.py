@@ -4,8 +4,7 @@ import pytest
 from lemmata_cli import mcp_knowledge
 from lemmata_cli.workbench_mcp import build_workbench_mcp_server
 from lemmata_core import ClaimNode, ConventionLock, VerificationContract, save_conventions
-from lemmata_kg import KnowledgeGraphEngine
-from lemmata_kg import engine as engine_module
+from lemmata_kg import KnowledgeGraphEngine, batch_recovery
 from lemmata_kg.markdown_store import MarkdownClaimStore
 from lemmata_verify import PhysicsVerificationGate
 
@@ -46,7 +45,7 @@ def test_batch_fault_is_recoverable_or_leaves_no_effect(tmp_path, monkeypatch, b
         if boundary != 'none':
             owner, name = {
                 'claim': (MarkdownClaimStore, 'write_claim'),
-                'proposal': (engine_module, '_atomic_write_text'),
+                'proposal': (batch_recovery, '_atomic_write_text'),
                 'event': (MarkdownClaimStore, 'append_event'),
                 'history': (KnowledgeGraphEngine, '_save_history_state'),
                 'watermark': (mcp_knowledge, 'update_curator_watermarks'),
@@ -90,8 +89,6 @@ def test_batch_fault_is_recoverable_or_leaves_no_effect(tmp_path, monkeypatch, b
 def test_live_producers_recover_exact_scope(tmp_path, monkeypatch, boundary, when):
     import json
 
-    from lemmata_kg import batch_recovery
-
     engine = KnowledgeGraphEngine(tmp_path)
     engine.upsert_node(ClaimNode(id='C-P', title='Protected', statement='Human premise.', curated_by='human'))
     cycle_id, claims = reviewed_batch_fixture(tmp_path, engine, ('C-A', 'C-B', 'C-P'))
@@ -99,7 +96,7 @@ def test_live_producers_recover_exact_scope(tmp_path, monkeypatch, boundary, whe
     tool = build_workbench_mcp_server(tmp_path)._tool_manager._tools['record_claims_batch'].fn
     from lemmata_kg import observation
     owner, name = {'claim': (MarkdownClaimStore, 'write_claim'),
-                   'proposal': (engine_module, '_atomic_write_text'),
+                   'proposal': (batch_recovery, '_atomic_write_text'),
                    'event': (MarkdownClaimStore, 'append_event'),
                    'history': (KnowledgeGraphEngine, '_save_history_state'),
                    'watermark': (batch_recovery, '_atomic_write_text'),

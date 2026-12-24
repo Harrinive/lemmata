@@ -197,8 +197,7 @@ def apply(engine: KnowledgeGraphEngine, effect: dict, *, review_locked: bool = F
         elif effect['after'] is None:
             path.unlink(missing_ok=True)
         else:
-            from . import engine as engine_module
-            engine_module._atomic_write_text(path, effect['after'])
+            _atomic_write_text(path, effect['after'])
     elif kind == 'event':
         event = effect['event']
         if not any(e.payload.get('batch_effect_id') == effect['id'] for e in engine.store.read_events()):
