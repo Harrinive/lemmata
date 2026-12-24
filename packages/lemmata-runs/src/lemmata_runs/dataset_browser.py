@@ -78,16 +78,47 @@ _NON_COORD_TOKENS: frozenset[str] = frozenset(
     }
 )
 _COORD_SUFFIX_RE = re.compile(
-    r"(?:_grid|_axis|_axes|_coord|_coords|_sweep|_mesh|_ticks|_pts|_points|_all(?:_[a-z0-9]+)?)$",
+    r"(?:_grid|_axis|_axes|_coord|_coords|_sweep|_mesh|_ticks|_pts|_points|_ladder|_index|_idx|_all(?:_[a-z0-9]+)?)$",
     re.IGNORECASE,
 )
 _COORD_PREFIX_RE = re.compile(
-    r"^(?:ng|n_g|n_phot|n_bar|nbar|nphot|wr|w_r|omega_r|omega_d|omega_q|"
+    r"^(?:ng|n_g|n_mid|n_phot|n_bar|nbar|nphot|wr|w_r|omega_r|omega_d|omega_q|"
     r"f_r|f_d|fd|fr|freq|freqs|flux|phi_ext|phi|varphi|time|times|"
     r"detuning|delta|epsilon|amp|drive|power|temp|temperature|theta|kx|ky|kz)(?:$|_.*)",
     re.IGNORECASE,
 )
 _SHORT_COORD_EXACT: frozenset[str] = frozenset({"x", "y", "z", "t", "k", "q", "f"})
+_COORD_GROUP_NAMES: frozenset[str] = frozenset(
+    {"grids", "grid", "axes", "axis", "coords", "coordinates"}
+)
+_COORD_CORE_STRIP_TOKENS: frozenset[str] = frozenset(
+    {
+        "grid",
+        "axis",
+        "axes",
+        "coord",
+        "coords",
+        "sweep",
+        "mesh",
+        "ticks",
+        "pts",
+        "points",
+        "ladder",
+        "index",
+        "idx",
+        "all",
+        "eval",
+        "zoom",
+        "fine",
+        "int",
+        "ghz",
+        "mhz",
+        "khz",
+        "hz",
+    }
+)
+_VS_TOKEN_RE = re.compile(r"(?:^|_)vs_([a-z0-9]+(?:_[a-z0-9]+)?)$", re.IGNORECASE)
+_UNIT_TAIL_RE = re.compile(r"_(?:ghz|mhz|khz|hz|ns|us|ms|s|rad|deg)$", re.IGNORECASE)
 
 
 @dataclass
@@ -116,6 +147,131 @@ def _looks_like_coord_name(ds_path: str) -> bool:
     if _COORD_SUFFIX_RE.search(base):
         return True
     return bool(_COORD_PREFIX_RE.match(base))
+
+
+def _is_in_coord_group(ds_path: str) -> bool:
+    parent = _parent_group_path(ds_path)
+    if parent == "/":
+        return False
+    grp_name = parent.rsplit("/", 1)[-1].strip().lower()
+    return grp_name in _COORD_GROUP_NAMES
+
+
+def _coord_core_tokens(ds_path: str) -> tuple[str, set[str]]:
+    base = ds_path.rsplit("/", 1)[-1].strip().lower()
+    tokens = [tok for tok in base.split("_") if tok]
+    stripped = [tok for tok in tokens if tok not in _COORD_CORE_STRIP_TOKENS]
+    core_stem = "_".join(stripped) if stripped else base
+    return core_stem, set(tokens)
+
+
+def _coord_search_scopes(
+    parent: str,
+    coord_index: dict[str, list[tuple[str, int, h5py.Dataset]]],
+) -> list[str]:
+    """Build ordered candidate scopes: same group -> local coord sub-groups -> ancestor coord sub-groups -> ancestors."""
+    scopes: list[str] = []
+    seen: set[str] = set()
+
+    def _add(scope: str) -> None:
+        if scope not in seen and scope in coord_index:
+            seen.add(scope)
+            scopes.append(scope)
+
+    def _add_coord_children(group: str) -> None:
+        prefix = "" if group == "/" else group.rstrip("/")
+        for cname in sorted(_COORD_GROUP_NAMES):
+            _add(f"{prefix}/{cname}")
+
+    ancestors = _ancestor_groups(parent)
+    # 1. Same group and its direct coordinate sub-groups (e.g., `/above_qubit`, `/above_qubit/grids`)
+    _add(parent)
+    _add_coord_children(parent)
+    # 2. Each ancestor's coordinate sub-groups (e.g., sibling `/grids`) then the ancestor itself (e.g., `/`)
+    for anc in ancestors[1:]:
+        _add_coord_children(anc)
+        _add(anc)
+    return scopes
+
+
+def _disambiguate_coord_matches(
+    ds_path: str,
+    ndim: int,
+    axis_hint: str,
+    matches: list[tuple[str, h5py.Dataset]],
+) -> tuple[str, h5py.Dataset] | None:
+    """Resolve multiple same-length coordinate candidates ONLY when an unambiguous semantic hint matches."""
+    if len(matches) <= 1:
+        return matches[0] if matches else None
+
+    cand_info = [
+        (cand_path, cand_ds, *_coord_core_tokens(cand_path))
+        for cand_path, cand_ds in matches
+    ]
+
+    # Hint 1: Explicit axis name/label hint from dims/attrs on this axis
+    hint_clean = axis_hint.strip().lower()
+    if hint_clean:
+        hint_tokens = {tok for tok in re.split(r"[^a-z0-9]+", hint_clean) if tok}
+        hint_hits = [
+            (p, ds_obj)
+            for p, ds_obj, core, toks in cand_info
+            if core == hint_clean
+            or p.rsplit("/", 1)[-1].lower() == hint_clean
+            or (core and core in hint_tokens)
+            or any(
+                t in hint_tokens and len(t) >= 2 and t not in _COORD_CORE_STRIP_TOKENS
+                for t in toks
+            )
+        ]
+        if len(hint_hits) == 1:
+            return hint_hits[0]
+
+    # Hint 2: 1D dataset naming convention `*_vs_<coord>` (e.g. `n_ion_0_vs_dn`, `chi35_7p5_vs_nr`)
+    ds_base = ds_path.rsplit("/", 1)[-1].strip().lower()
+    if ndim == 1:
+        base_no_unit = _UNIT_TAIL_RE.sub("", ds_base)
+        m_vs = _VS_TOKEN_RE.search(base_no_unit)
+        if m_vs:
+            vs_var = m_vs.group(1).lower()
+            vs_compact = vs_var.replace("_", "")
+            vs_hits = [
+                (p, ds_obj)
+                for p, ds_obj, core, toks in cand_info
+                if core == vs_var
+                or core.replace("_", "") == vs_compact
+                or p.rsplit("/", 1)[-1].lower() == vs_var
+                or vs_var in toks
+            ]
+            if len(vs_hits) == 1:
+                return vs_hits[0]
+
+    # Hint 3: Distinguishing qualifier shared uniquely with dataset/parent group (len >= 2)
+    parent = _parent_group_path(ds_path)
+    context_tokens = {
+        tok
+        for tok in re.split(r"[^a-z0-9]+", f"{parent}/{ds_base}".lower())
+        if len(tok) >= 2 and tok not in _COORD_CORE_STRIP_TOKENS and tok not in _COORD_GROUP_NAMES
+    }
+    if context_tokens:
+        # Tokens appearing in ONLY ONE candidate's name
+        token_counts: dict[str, int] = {}
+        for _, _, _, toks in cand_info:
+            for t in toks:
+                if len(t) >= 2 and t not in _COORD_CORE_STRIP_TOKENS:
+                    token_counts[t] = token_counts.get(t, 0) + 1
+        qual_hits = [
+            (p, ds_obj)
+            for p, ds_obj, _, toks in cand_info
+            if any(
+                t in context_tokens and token_counts.get(t, 0) == 1
+                for t in toks
+            )
+        ]
+        if len(qual_hits) == 1:
+            return qual_hits[0]
+
+    return None
 
 
 def _is_h5_dim_scale(ds: h5py.Dataset) -> bool:
@@ -260,7 +416,7 @@ def _build_h5_coord_index(
         if obj.ndim != 1 or int(obj.shape[0]) < 2 or not _is_real_numeric_dtype(obj.dtype):
             return
         ds_path = "/" + name.lstrip("/")
-        if not (_is_h5_dim_scale(obj) or _looks_like_coord_name(ds_path)):
+        if not (_is_h5_dim_scale(obj) or _looks_like_coord_name(ds_path) or _is_in_coord_group(ds_path)):
             return
         arr = _read_1d_coord_values(obj, int(obj.shape[0]), require_monotonic=True)
         values_cache[ds_path] = arr
@@ -371,8 +527,13 @@ def _resolve_hdf5_axes(
         if attr_names[ax] and not axes_meta[ax].name:
             axes_meta[ax].name = attr_names[ax]
 
-    # Priority 3: Conservative unique-length sibling/ancestor coordinate dataset matching
-    scopes = _ancestor_groups(parent)
+    # Priority 3: Conservative unique-length same-group / `/grids/` / ancestor coordinate matching
+    # Never infer an unrelated sibling coordinate as the axis of a coordinate dataset itself.
+    is_self_coord = _is_h5_dim_scale(ds) or (coord_values.get(ds_path) is not None)
+    if is_self_coord:
+        return axes_meta
+
+    scopes = _coord_search_scopes(parent, coord_index)
     for ax in range(ndim):
         has_coord = axes_meta[ax].values is not None or (
             not load_values and axes_meta[ax].name.startswith("/")
@@ -380,28 +541,35 @@ def _resolve_hdf5_axes(
         dim_len = shape[ax]
         if has_coord or dim_len < 2:
             continue
+        axis_hint = axes_meta[ax].name or axes_meta[ax].label
         for scope in scopes:
             matches = [
                 (cand_path, cand_ds)
                 for cand_path, cand_len, cand_ds in coord_index.get(scope, ())
                 if cand_len == dim_len and cand_path != ds_path
             ]
-            if len(matches) == 1:
-                cand_path, cand_ds = matches[0]
-                vals = coord_values.get(cand_path) if load_values else None
-                if load_values and vals is None:
-                    vals = _read_1d_coord_values(cand_ds, dim_len, require_monotonic=True)
-                if load_values and vals is None:
-                    break
-                axes_meta[ax].name = cand_path
-                if not axes_meta[ax].label:
-                    axes_meta[ax].label = _label_for_coord_dataset(cand_ds)
-                axes_meta[ax].values = vals
-                axes_meta[ax].inferred = True
+            if not matches:
+                continue
+            chosen = (
+                matches[0]
+                if len(matches) == 1
+                else _disambiguate_coord_matches(ds_path, ndim, axis_hint, matches)
+            )
+            if chosen is None:
+                # Ambiguous candidate lengths in this scope with no semantic match: stay conservative.
                 break
-            if len(matches) > 1:
-                # Ambiguous candidate lengths in this scope: stay conservative and do not guess.
+            cand_path, cand_ds = chosen
+            vals = coord_values.get(cand_path) if load_values else None
+            if load_values and vals is None:
+                vals = _read_1d_coord_values(cand_ds, dim_len, require_monotonic=True)
+            if load_values and vals is None:
                 break
+            axes_meta[ax].name = cand_path
+            if not axes_meta[ax].label:
+                axes_meta[ax].label = _label_for_coord_dataset(cand_ds)
+            axes_meta[ax].values = vals
+            axes_meta[ax].inferred = True
+            break
 
     return axes_meta
 

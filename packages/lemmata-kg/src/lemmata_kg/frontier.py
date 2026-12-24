@@ -65,6 +65,9 @@ _RETIRED_STATUSES = frozenset({EpistemicStatus.SUPERSEDED, EpistemicStatus.REFUT
 _QUESTION_RESOLVING_EDGE_KINDS = frozenset(
     {EdgeKind.SUPPORTS, EdgeKind.REFUTES, EdgeKind.SUPERSEDES}
 )
+_HARD_DEPENDENCY_EDGE_KINDS = frozenset(
+    {EdgeKind.DEPENDS_ON, EdgeKind.DERIVED_FROM, EdgeKind.ASSUMES, EdgeKind.VALID_IN}
+)
 _EXPLORE_REASON_RANK = {
     "competing_pictures": 0,
     "open_question": 1,
@@ -294,6 +297,33 @@ def _question_hypotheses(
                   key=lambda edge: (edge.source, edge.kind.value))
 
 
+def _independent_hypotheses(
+    hypothesis_ids: set[str],
+    nodes_by_id: dict[str, ClaimNode],
+    all_edges: list[KnowledgeEdge],
+) -> list[str]:
+    """Return maximal independent hypotheses not subsumed by a downstream dependent in the same set."""
+    if len(hypothesis_ids) < 2:
+        return sorted(hypothesis_ids)
+    dep_upstream: dict[str, set[str]] = {cid: set() for cid in nodes_by_id}
+    for edge in all_edges:
+        if (
+            edge.kind in _HARD_DEPENDENCY_EDGE_KINDS
+            and edge.source in nodes_by_id
+            and edge.target in nodes_by_id
+            and edge.source != edge.target
+        ):
+            dep_upstream[edge.source].add(edge.target)
+    ancestors: dict[str, set[str]] = {
+        hid: _upstream_cone_ids(hid, dep_upstream) for hid in hypothesis_ids
+    }
+    return [
+        hid
+        for hid in sorted(hypothesis_ids)
+        if not any(hid in ancestors[other] for other in hypothesis_ids if other != hid)
+    ]
+
+
 def _build_explore_queue(
     nodes_by_id: dict[str, ClaimNode],
     all_edges: list[KnowledgeEdge],
@@ -318,6 +348,7 @@ def _build_explore_queue(
         }:
             continue
         linked_proposed = {edge.source for edge in _question_hypotheses(cid, nodes_by_id, all_edges)}
+        competing_independent = _independent_hypotheses(linked_proposed, nodes_by_id, all_edges)
         resolved_by_verified = False
         for edge in incident_edges.get(cid, ()):
             other_id = edge.target if edge.source == cid else edge.source
@@ -332,7 +363,7 @@ def _build_explore_queue(
             ):
                 resolved_by_verified = True
 
-        if len(linked_proposed) >= 2:
+        if len(competing_independent) >= 2:
             seen_explore.add(cid)
             explore_candidates.append(
                 FrontierItem(
@@ -343,11 +374,11 @@ def _build_explore_queue(
                     priority=node.priority,
                     queue="explore",
                     reason="competing_pictures",
-                    blast_radius=blast_by_id[cid] + len(linked_proposed),
+                    blast_radius=blast_by_id[cid] + len(competing_independent),
                     dependencies_verified=True,
                     suggested_action=(
                         f"Run the cheapest discriminating toy model or extreme limit separating "
-                        f"{len(linked_proposed)} competing proposed pictures for '{cid}'."
+                        f"{len(competing_independent)} competing proposed pictures for '{cid}'."
                     ),
                 )
             )

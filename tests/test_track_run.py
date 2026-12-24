@@ -215,3 +215,81 @@ def test_track_run_legacy_explicit_run_id_mode_remains_backwards_compatible(tmp_
     assert prog["state"] == "completed"
     assert prog["pct"] == 100.0
     assert prog["exit_code"] == 0
+
+
+@pytest.mark.unit
+def test_track_run_monotonic_multiphase_progress_and_word_boundary_truncation() -> None:
+    """Nested/sequential `[done/total]` counters never jump `pct` backwards and `stage` truncates at word boundaries."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_test_track_run_mod", TRACK_RUN_SCRIPT)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # 1. Sequential multi-phase script (Trial 4 Stage 3a: 60/68 -> 1/4 -> 2/4 -> 4/4)
+    tracker1 = mod._ProgressTracker()
+    state1: dict[str, Any] = {"completed": None, "total": None, "pct": None, "stage": ""}
+    pcts1: list[float] = []
+    for line in (
+        "[10/68] Sweeping f_r=4.80 GHz",
+        "[60/68] Sweeping f_r=8.20 GHz",
+        "[1/4] Convergence ladder N_ch=18",
+        "[2/4] Convergence ladder N_ch=24",
+        "[4/4] Convergence ladder N_ch=38",
+    ):
+        parsed = mod.parse_progress_line(line)
+        assert parsed is not None
+        tracker1.apply(parsed, state1)
+        pcts1.append(float(state1["pct"]))
+    assert pcts1 == sorted(pcts1)
+    assert pcts1[1] == pytest.approx(88.2, abs=0.1)
+    assert pcts1[2] > pcts1[1]
+    assert state1["completed"] == 4 and state1["total"] == 4
+
+    # 2. Nested outer + inner phases (Trial 4 Stage 3b: [1/4] -> [1/14]..[14/14] -> [2/4] -> [2/17]..[17/17] -> [4/4])
+    tracker2 = mod._ProgressTracker()
+    state2: dict[str, Any] = {"completed": None, "total": None, "pct": None, "stage": ""}
+    pcts2: list[float] = []
+    for line in (
+        "[1/4] Running fine verification zoom on Window A candidate [7.12, 7.38] GHz (df_r=0.02 GHz)",
+        "[1/14] f_r=7.12 GHz",
+        "[11/14] f_r=7.32 GHz",
+        "[14/14] f_r=7.38 GHz",
+        "[2/4] Window B zoom",
+        "[2/17] f_r=5.94 GHz",
+        "[11/17] f_r=6.12 GHz",
+        "[17/17] f_r=6.24 GHz",
+        "[3/4] Convergence check",
+        "[4/4] Figures saved",
+    ):
+        parsed = mod.parse_progress_line(line)
+        assert parsed is not None
+        tracker2.apply(parsed, state2)
+        pcts2.append(float(state2["pct"]))
+    assert pcts2 == sorted(pcts2)
+    assert pcts2[0] == 25.0
+    assert 25.0 < pcts2[2] < 50.0
+    assert pcts2[4] == 50.0
+    assert 50.0 < pcts2[6] < 75.0
+    assert pcts2[-1] == 100.0
+
+    # 3. Explicit `[phase 2/4]` syntax works cleanly
+    p_phase = mod.parse_progress_line("[phase 2/4] Diagonalizing quantized basis")
+    assert p_phase is not None
+    assert p_phase["completed"] == 2
+    assert p_phase["total"] == 4
+    assert p_phase["pct"] == 50.0
+    assert p_phase["stage"] == "Diagonalizing quantized basis"
+
+    # 4. Word-boundary stage truncation never chops mid-word at char 80
+    long_line = (
+        "[1/4] Computing dense Floquet quasienergy map across frequencies and Running fine zoom sweep"
+    )
+    p_long = mod.parse_progress_line(long_line)
+    assert p_long is not None
+    stage = p_long["stage"]
+    assert len(stage) <= 80
+    assert stage.endswith("…")
+    assert not stage.endswith(" f…")
+    assert "Running" not in stage or stage.endswith("Running…") or "Running fine" in stage

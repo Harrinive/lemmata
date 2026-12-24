@@ -460,9 +460,11 @@ class _StudiesMixin(_ServiceBase):
 
         converged = 0
         unchecked = 0
+        converged_run_ids: set[str] = set()
+        passing_run_ids: set[str] = set()
         for r in runs_sorted:
             eff_st = effective_status_by_run[r.run_id]
-            if eff_st in {RunStatus.PLANNED, RunStatus.RUNNING}:
+            if eff_st in {RunStatus.PLANNED, RunStatus.RUNNING, RunStatus.FAILED, RunStatus.CRASHED}:
                 continue
             if r.coverage is not None:
                 if (
@@ -474,6 +476,10 @@ class _StudiesMixin(_ServiceBase):
                     and r.coverage.oom_points == 0
                 ):
                     converged += 1
+                    converged_run_ids.add(r.run_id)
+                    passing_run_ids.add(r.run_id)
+                elif eff_st == RunStatus.SUCCESS and r.overall_health == HealthStatus.PASS:
+                    passing_run_ids.add(r.run_id)
             else:
                 receipt = receipts_map.get(r.run_id)
                 if not _receipt_is_verified_check(receipt):
@@ -484,15 +490,42 @@ class _StudiesMixin(_ServiceBase):
                     and _receipt_has_passing_convergence(receipt)
                 ):
                     converged += 1
-        failed = sum(
-            1
+                    converged_run_ids.add(r.run_id)
+                    passing_run_ids.add(r.run_id)
+                elif eff_st == RunStatus.SUCCESS and r.overall_health == HealthStatus.PASS:
+                    passing_run_ids.add(r.run_id)
+
+        failed_run_ids = {
+            r.run_id
             for r in runs_sorted
             if effective_status_by_run[r.run_id] in {RunStatus.FAILED, RunStatus.CRASHED}
             or r.overall_health == HealthStatus.FAIL
-        )
+        }
+        failed = len(failed_run_ids)
+
+        # A failed attempt is superseded when a later passing/converged run in the same
+        # study succeeds at the same physical parameters (or when the failed run had no
+        # recorded physical parameters, e.g. a crashed script rerun).
+        superseded_failed_ids: set[str] = set()
+        for idx, r in enumerate(runs_sorted):
+            if r.run_id not in failed_run_ids:
+                continue
+            r_phys = r.parameters.physical
+            for later in runs_sorted[idx + 1 :]:
+                if later.run_id not in passing_run_ids and later.run_id not in converged_run_ids:
+                    continue
+                if not r_phys or all(
+                    k in later.parameters.physical
+                    and _axis_value_matches(later.parameters.physical[k], v)
+                    for k, v in r_phys.items()
+                ):
+                    superseded_failed_ids.add(r.run_id)
+                    break
+
+        active_failed = failed - len(superseded_failed_ids)
         warned = sum(1 for r in runs_sorted if r.overall_health == HealthStatus.WARN)
 
-        if failed > 0:
+        if active_failed > 0:
             health = HealthStatus.FAIL if failed == run_count else HealthStatus.WARN
         elif warned > 0:
             health = HealthStatus.WARN
@@ -515,12 +548,22 @@ class _StudiesMixin(_ServiceBase):
         explicit_param_labels: dict[str, str] = {}
         primary_obs: str | None = None
         source_files: list[str] = []
+        phys_param_run_count = 0
+        num_param_run_count = 0
 
         for r in runs_sorted:
-            for k, v in r.parameters.physical.items():
-                all_phys[k].append(v)
-            for k, v in r.parameters.numerical.items():
-                all_num[k].append(v)
+            is_failed_run = effective_status_by_run[r.run_id] in {
+                RunStatus.FAILED,
+                RunStatus.CRASHED,
+            }
+            if not (is_failed_run and not r.parameters.physical):
+                phys_param_run_count += 1
+                for k, v in r.parameters.physical.items():
+                    all_phys[k].append(v)
+            if not (is_failed_run and not r.parameters.numerical):
+                num_param_run_count += 1
+                for k, v in r.parameters.numerical.items():
+                    all_num[k].append(v)
             for k, v in r.observables.items():
                 all_obs[k].append(v)
             for k, lbl in r.observable_labels.items():
@@ -541,22 +584,24 @@ class _StudiesMixin(_ServiceBase):
         constant_params: dict[str, Any] = {}
         varying_params: dict[str, list[Any]] = {}
 
-        def _partition(bucket: dict[str, list[Any]], prefix: str = "") -> None:
+        def _partition(
+            bucket: dict[str, list[Any]], expected_count: int, prefix: str = ""
+        ) -> None:
             for key, vals in sorted(bucket.items()):
                 uniq: list[Any] = []
                 for v in vals:
                     if v not in uniq:
                         uniq.append(v)
                 full_key = f"{prefix}{key}"
-                if len(uniq) == 1 and len(vals) == run_count:
+                if len(uniq) == 1 and expected_count > 0 and len(vals) == expected_count:
                     constant_params[full_key] = uniq[0]
                 elif len(uniq) > 1:
                     if all(_is_numeric(x) for x in uniq):
                         uniq = sorted(uniq, key=lambda x: float(x))
                     varying_params[full_key] = uniq
 
-        _partition(all_phys)
-        _partition(all_num, prefix="num.")
+        _partition(all_phys, phys_param_run_count)
+        _partition(all_num, num_param_run_count, prefix="num.")
 
         observable_labels: dict[str, str] = {
             k: format_physics_key(k, explicit_obs_labels, conv_labels)
@@ -729,8 +774,18 @@ class _StudiesMixin(_ServiceBase):
                             )
 
         logic_hashes = sorted({r.logic_hash for r in runs_sorted if r.logic_hash})
-        intents = [r.scientific_intent.strip() for r in runs_sorted if r.scientific_intent.strip()]
-        intent = intents[0] if intents else ""
+        non_failed_intents = [
+            r.scientific_intent.strip()
+            for r in runs_sorted
+            if effective_status_by_run[r.run_id] not in {RunStatus.FAILED, RunStatus.CRASHED}
+            and r.scientific_intent.strip()
+        ]
+        all_intents = [r.scientific_intent.strip() for r in runs_sorted if r.scientific_intent.strip()]
+        intent = (
+            non_failed_intents[-1]
+            if non_failed_intents
+            else (all_intents[-1] if all_intents else "")
+        )
         updated_at = max((r.started_at or "" for r in runs_sorted), default="") or None
 
         pinned = bool(state_entry.get("pinned", any(r.pinned for r in runs_sorted)))
@@ -772,12 +827,15 @@ class _StudiesMixin(_ServiceBase):
         record: dict[str, Any] = dict(group.model_dump(mode="json"))
         record["unchecked_count"] = unchecked
         record["warned_count"] = warned
+        record["superseded_failed_count"] = len(superseded_failed_ids)
         record["successful_count"] = sum(
             effective_status_by_run[r.run_id] == RunStatus.SUCCESS for r in runs_sorted
         )
-        completed_runs = max(0, run_count - planned_count - running_count)
+        completed_runs = max(
+            0, run_count - planned_count - running_count - len(superseded_failed_ids)
+        )
         record["coverage_pct"] = (
-            round(100.0 * converged / completed_runs, 1) if completed_runs else 0.0
+            min(100.0, round(100.0 * converged / completed_runs, 1)) if completed_runs else 0.0
         )
         record["thumbnail_data_uri"] = thumb_uri
         record["figure_items"] = figure_items

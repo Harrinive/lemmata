@@ -551,3 +551,78 @@ def test_hdf5_trial3_sibling_inference_conservatism_and_256_default(tmp_path: Pa
 
     with pytest.raises(ValueError, match="does not match"):
         slice_data_file(h5_path, "/ambiguous/obs", x_dataset="/wr_all_GHz")
+
+
+@pytest.mark.unit
+def test_hdf5_cross_group_grids_inference_and_semantic_disambiguation(tmp_path: Path) -> None:
+    """Datasets in sibling groups resolve coordinates from `/grids/` with safe semantic disambiguation."""
+    h5_path = tmp_path / "cross_group_grids.h5"
+    ng = np.linspace(0.0, 0.5, 51, dtype=np.float64)
+    levels = np.arange(15, dtype=np.int64)
+    transitions = np.arange(14, dtype=np.int64)
+    nbar_pois = np.arange(96, dtype=np.float64)
+    nbar_pois_eval = np.arange(111, dtype=np.float64)
+    dn_ladder = np.array([1.0, 0.5, 0.25], dtype=np.float64)
+    m_ladder = np.array([48, 80, 128], dtype=np.int64)
+    n_mid = np.arange(90, dtype=np.int64)
+
+    with h5py.File(h5_path, "w") as fh:
+        grids = fh.create_group("grids")
+        grids.create_dataset("ng_grid", data=ng)
+        grids.create_dataset("level_index", data=levels)
+        grids.create_dataset("transition_index", data=transitions)
+        grids.create_dataset("nbar_pois", data=nbar_pois)
+        grids.create_dataset("nbar_pois_eval", data=nbar_pois_eval)
+        grids.create_dataset("dn_ladder", data=dn_ladder)
+        grids.create_dataset("m_ladder", data=m_ladder)
+
+        spec = fh.create_group("spectrum")
+        spec.create_dataset("energies_rel_GHz", data=np.zeros((51, 15), dtype=np.float64))
+        spec.create_dataset("cosine_spacing_GHz", data=np.linspace(5.3, 3.0, 14))
+        spec.create_dataset("p3_pois_map", data=np.zeros((51, 111), dtype=np.float64))
+
+        conv = fh.create_group("convergence")
+        conv.create_dataset("n_ion_0_vs_dn", data=np.array([46.0, 46.0, 46.0]))
+        conv.create_dataset("f01_n30_vs_m", data=np.array([5.30, 5.30, 5.30]))
+        # Same length (3) with NO semantic hint -> MUST remain conservatively unresolved!
+        conv.create_dataset("mystery_metric", data=np.array([1.0, 2.0, 3.0]))
+
+        win = fh.create_group("window_mid")
+        win.create_dataset("n_mid", data=n_mid)
+        win.create_dataset("chi10_MHz", data=np.linspace(-2.05, -1.92, 90))
+
+    insp = inspect_data_file(h5_path)
+    by_path = {e.path: e for e in insp.entries}
+
+    # All `/grids/*` and `n_mid` recognized as coordinates and NOT cross-assigned to each other.
+    for coord_p in (
+        "/grids/ng_grid",
+        "/grids/level_index",
+        "/grids/transition_index",
+        "/grids/nbar_pois",
+        "/grids/nbar_pois_eval",
+        "/grids/dn_ladder",
+        "/grids/m_ladder",
+        "/window_mid/n_mid",
+    ):
+        assert by_path[coord_p].is_coordinate is True
+        assert by_path[coord_p].axis_names == [""]
+
+    assert by_path["/spectrum/energies_rel_GHz"].axis_names == ["/grids/ng_grid", "/grids/level_index"]
+    assert by_path["/spectrum/cosine_spacing_GHz"].axis_names == ["/grids/transition_index"]
+    assert by_path["/spectrum/p3_pois_map"].axis_names == ["/grids/ng_grid", "/grids/nbar_pois_eval"]
+    assert by_path["/convergence/n_ion_0_vs_dn"].axis_names == ["/grids/dn_ladder"]
+    assert by_path["/convergence/f01_n30_vs_m"].axis_names == ["/grids/m_ladder"]
+    assert by_path["/convergence/mystery_metric"].axis_names == [""]
+    assert by_path["/convergence/mystery_metric"].coords_inferred is False
+    assert by_path["/window_mid/chi10_MHz"].axis_names == ["/window_mid/n_mid"]
+
+    sl_2d = slice_data_file(h5_path, "/spectrum/energies_rel_GHz")
+    assert sl_2d.coords_inferred is True
+    assert sl_2d.y_coords_2d[0] == pytest.approx(0.0)
+    assert sl_2d.y_coords_2d[-1] == pytest.approx(0.5)
+    assert sl_2d.x_coords_2d[-1] == pytest.approx(14.0)
+
+    sl_dn = slice_data_file(h5_path, "/convergence/n_ion_0_vs_dn")
+    assert sl_dn.coords_1d == pytest.approx([1.0, 0.5, 0.25])
+    assert sl_dn.axis_labels == ["dn_ladder"]

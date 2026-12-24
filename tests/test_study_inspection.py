@@ -941,3 +941,178 @@ def test_mcp_typed_save_view_schema_and_fused_log_study_run_verify_views(tmp_pat
     )
     assert len(logged_sep["health_checks"]) >= 2
     assert any(hc["name"].startswith("convergence") for hc in logged_sep["health_checks"])
+
+
+@pytest.mark.unit
+def test_study_aggregation_isolates_superseded_failed_runs_and_slugifies_view_ids(
+    tmp_path: Path,
+) -> None:
+    """Superseded failed runs do not poison intent, constant_params, unchecked_count, coverage_pct, or health."""
+    from lemmata_core import InvariantResult, VerificationReceipt
+
+    store = LemmataRunStore(tmp_path)
+    # Study 1 (Trial 4 Floquet Benchmark pattern): 2 failed crashes with empty params + 1 later passing run
+    store.log_run(
+        RunCard(
+            run_id="run-fail-1",
+            name="stage2-err-1",
+            status=RunStatus.FAILED,
+            overall_health=HealthStatus.FAIL,
+            scientific_intent="Failed on matplotlib mathtext \\pmod typo in fig5.",
+            started_at="2026-12-24T18:28:13+00:00",
+            tags=["study:Floquet Benchmark"],
+        )
+    )
+    store.log_run(
+        RunCard(
+            run_id="run-fail-2",
+            name="stage2-err-2",
+            status=RunStatus.FAILED,
+            overall_health=HealthStatus.FAIL,
+            scientific_intent="Failed on matplotlib mathtext \\ge typo in fig4.",
+            started_at="2026-12-24T18:40:24+00:00",
+            tags=["study:Floquet Benchmark"],
+        )
+    )
+    store.log_run(
+        RunCard(
+            run_id="run-pass-3",
+            name="stage2-clean",
+            status=RunStatus.SUCCESS,
+            overall_health=HealthStatus.PASS,
+            scientific_intent="Clean semiclassical Floquet benchmark at f_d = 7.5 GHz.",
+            started_at="2026-12-24T18:42:15+00:00",
+            parameters=ParameterSplit(
+                physical={"EJ_GHz": 14.0, "EC_GHz": 0.28},
+                numerical={"N_ch": 30},
+            ),
+            observables={"n_ion_0": 46.0},
+            tags=["study:Floquet Benchmark"],
+        )
+    )
+    rcpt = VerificationReceipt(
+        receipt_id="rcpt-pass-3",
+        contract_id="default-physics-check",
+        contract_sha256="a" * 64,
+        run_id="run-pass-3",
+        passed=True,
+        created_at="2026-12-24T18:43:00+00:00",
+        results=[
+            InvariantResult(
+                name="convergence:n_ion_0",
+                passed=True,
+                status=HealthStatus.PASS,
+                measured=0.0,
+                tolerance=1e-4,
+                message="Converged.",
+                observations=3,
+            )
+        ],
+    )
+    rcpt = rcpt.model_copy(update={"receipt_sha256": rcpt.compute_digest()})
+    rcpt_dir = tmp_path / ".research" / "receipts"
+    rcpt_dir.mkdir(parents=True, exist_ok=True)
+    (rcpt_dir / "rcpt-pass-3.json").write_text(rcpt.model_dump_json(indent=2), encoding="utf-8")
+
+    # Study 2: all runs failed -> fallback to latest run's intent, health='fail', unchecked=0
+    store.log_run(
+        RunCard(
+            run_id="run-allfail-1",
+            name="broken-1",
+            status=RunStatus.FAILED,
+            overall_health=HealthStatus.FAIL,
+            scientific_intent="Old crash",
+            started_at="2026-12-24T18:00:00+00:00",
+            tags=["study:All Failed"],
+        )
+    )
+    store.log_run(
+        RunCard(
+            run_id="run-allfail-2",
+            name="broken-2",
+            status=RunStatus.CRASHED,
+            overall_health=HealthStatus.FAIL,
+            scientific_intent="Latest crash",
+            started_at="2026-12-24T18:05:00+00:00",
+            tags=["study:All Failed"],
+        )
+    )
+
+    # Study 3: unsuperseded failed sweep point (different parameter) -> stays 'warn' and reduces coverage_pct
+    store.log_run(
+        RunCard(
+            run_id="run-sw-1",
+            name="sw-1",
+            status=RunStatus.SUCCESS,
+            overall_health=HealthStatus.PASS,
+            started_at="2026-12-24T18:00:00+00:00",
+            parameters=ParameterSplit(physical={"phi": 0.0}),
+            coverage=RegimeCoverage(total_points=1, converged_points=1),
+            tags=["study:Partial Sweep"],
+        )
+    )
+    store.log_run(
+        RunCard(
+            run_id="run-sw-2",
+            name="sw-2",
+            status=RunStatus.FAILED,
+            overall_health=HealthStatus.FAIL,
+            started_at="2026-12-24T18:01:00+00:00",
+            parameters=ParameterSplit(physical={"phi": 0.25}),
+            tags=["study:Partial Sweep"],
+        )
+    )
+    store.log_run(
+        RunCard(
+            run_id="run-sw-3",
+            name="sw-3",
+            status=RunStatus.SUCCESS,
+            overall_health=HealthStatus.PASS,
+            started_at="2026-12-24T18:02:00+00:00",
+            parameters=ParameterSplit(physical={"phi": 0.5}),
+            coverage=RegimeCoverage(total_points=1, converged_points=1),
+            tags=["study:Partial Sweep"],
+        )
+    )
+
+    svc = WorkbenchService(tmp_path)
+    by_title = {
+        s["title"]: s
+        for s in svc.list_studies(include_thumbnails=False)["studies"]
+    }
+
+    floq = by_title["Floquet Benchmark"]
+    assert floq["scientific_intent"] == "Clean semiclassical Floquet benchmark at f_d = 7.5 GHz."
+    assert floq["failed_count"] == 2
+    assert floq["superseded_failed_count"] == 2
+    assert floq["unchecked_count"] == 0
+    assert floq["converged_count"] == 1
+    assert floq["coverage_pct"] == 100.0
+    assert floq["overall_health"] == "pass"
+    assert floq["constant_params"] == {"EJ_GHz": 14.0, "EC_GHz": 0.28, "num.N_ch": 30}
+
+    all_fail = by_title["All Failed"]
+    assert all_fail["scientific_intent"] == "Latest crash"
+    assert all_fail["failed_count"] == 2
+    assert all_fail["unchecked_count"] == 0
+    assert all_fail["overall_health"] == "fail"
+    assert all_fail["coverage_pct"] == 0.0
+
+    partial = by_title["Partial Sweep"]
+    assert partial["failed_count"] == 1
+    assert partial["superseded_failed_count"] == 0
+    assert partial["unchecked_count"] == 0
+    assert partial["overall_health"] == "warn"
+    assert partial["coverage_pct"] == pytest.approx(66.7, abs=0.1)
+
+    # View filename slugifier collapses consecutive hyphens from LaTeX/symbol sanitization.
+    saved = svc.save_custom_view(
+        {
+            "title": "Fine-grid zoom: high-$|\\chi|$ operating window B (5.92-6.24 GHz)",
+            "kind": "curve",
+            "x": "fr_GHz",
+            "y": ["n_safe"],
+        }
+    )
+    assert "--" not in saved["view"]["id"]
+    assert saved["view"]["id"] == "fine-grid-zoom-high-chi-operating-window-b-5.92-6.24-ghz"

@@ -307,11 +307,13 @@ def _is_manuscript_path(path_str: str) -> bool:
 def _downstream_targets_for_edge(
     edge: KnowledgeEdge,
     nodes_by_id: dict[str, ClaimNode],
+    *,
+    include_supports: bool = True,
 ) -> tuple[str, str] | None:
     """Return `(upstream, downstream)` propagation pair for an edge, or None if non-propagating."""
     if edge.kind in _REVERSE_PROPAGATION_EDGES:
         return (edge.target, edge.source)
-    if edge.kind == EdgeKind.SUPPORTS:
+    if include_supports and edge.kind == EdgeKind.SUPPORTS:
         return (edge.source, edge.target)
     if edge.kind == EdgeKind.VISUALIZES:
         return (edge.target, edge.source)
@@ -372,10 +374,22 @@ def _raw_md_sha256(raw: str | None) -> str | None:
 
 
 def is_claim_staleness_eligible(node: ClaimNode) -> bool:
-    """Retired claims keep their status; causal traversal remains independent."""
-    return node.priority != ClaimPriority.ARCHIVED and node.status not in {
-        EpistemicStatus.REFUTED, EpistemicStatus.SUPERSEDED, EpistemicStatus.QUARANTINED,
-    }
+    """Return True if automated staleness propagation may mark `node` stale.
+
+    Excludes archived/retired claims, uncomputed/unverified `PROPOSED` drafts,
+    and `QUESTION` nodes; causal traversal remains independent of eligibility.
+    """
+    return (
+        node.priority != ClaimPriority.ARCHIVED
+        and node.kind != ClaimKind.QUESTION
+        and node.status
+        not in {
+            EpistemicStatus.PROPOSED,
+            EpistemicStatus.REFUTED,
+            EpistemicStatus.SUPERSEDED,
+            EpistemicStatus.QUARANTINED,
+        }
+    )
 
 
 def is_claim_protected(
@@ -393,9 +407,19 @@ def is_claim_protected(
             f"claim is not owned by an automated curator/agent (curated_by={existing.curated_by!r})",
         )
     recorded_sha = (curator_watermarks or {}).get(existing.id)
-    if recorded_sha is None or existing.semantic_sha256() != recorded_sha:
+    if recorded_sha is None:
         return True, "human edit detected (semantic_sha256 drifted from curator watermark)"
-    return False, ""
+    if existing.semantic_sha256() == recorded_sha:
+        return False, ""
+    if existing.status == EpistemicStatus.STALE:
+        # Automated staleness transitions (or a researcher marking a claim stale for
+        # re-verification) mutate only `status` while leaving all scientific content and
+        # metadata intact. Recognize a pre-flip watermark so a stale in-memory snapshot
+        # never fabricates a false-positive human-edit Knowledge PR on an agent claim.
+        for prior_status in (EpistemicStatus.PROPOSED, EpistemicStatus.VERIFIED):
+            if existing.model_copy(update={"status": prior_status}).semantic_sha256() == recorded_sha:
+                return False, ""
+    return True, "human edit detected (semantic_sha256 drifted from curator watermark)"
 
 
 _mutation_locks = threading.local()
@@ -437,6 +461,9 @@ class KnowledgeGraphEngine:
         self.history_path = self.project_root / ".research" / "change_history.json"
         self._active_before_files: dict[str, str | None] | None = None
         self._active_before_watermarks: dict[str, str] = {}
+        self._defer_staleness_depth: int = 0
+        self._deferred_staleness_triggers: list[tuple[str, str, str]] = []
+        self._batch_written_ids: set[str] = set()
         self._last_change_id: str | None = None
         self._ensure_schema()
 
@@ -551,10 +578,41 @@ class KnowledgeGraphEngine:
         action: str = "batch_record",
         summary: str | None = None,
     ) -> Iterator[dict[str, Any]]:
-        """Group multiple mutations into a single reversible change-history entry."""
+        """Group multiple mutations into a single reversible change-history entry.
+
+        Defers staleness propagation until all node writes in the batch finish, and
+        excludes nodes written/updated in the same batch from being re-staled by
+        peers updated in that batch.
+        """
         ctx: dict[str, Any] = {"summary": summary}
         with self._change_scope() as (before_files, is_outer):
-            yield ctx
+            self._defer_staleness_depth += 1
+            succeeded = False
+            try:
+                yield ctx
+                succeeded = True
+            finally:
+                self._defer_staleness_depth -= 1
+                if self._defer_staleness_depth == 0:
+                    pending_triggers = list(self._deferred_staleness_triggers)
+                    written_in_batch = set(self._batch_written_ids)
+                    self._deferred_staleness_triggers.clear()
+                    self._batch_written_ids.clear()
+                else:
+                    pending_triggers = []
+                    written_in_batch = set()
+            if succeeded and pending_triggers:
+                dedup: dict[str, tuple[str, str]] = {}
+                for trig_id, trig_reason, trig_actor in pending_triggers:
+                    dedup[trig_id] = (trig_reason, trig_actor)
+                for trig_id, (trig_reason, trig_actor) in dedup.items():
+                    if self.store.read_claim(trig_id) is not None:
+                        self.propagate_staleness(
+                            trig_id,
+                            reason=trig_reason,
+                            actor=trig_actor,
+                            exclude_ids=written_in_batch,
+                        )
             if is_outer and before_files:
                 affected = sorted(before_files.keys())
                 node_actions: dict[str, Literal["added", "updated", "removed", "linked"]] = {}
@@ -1265,12 +1323,16 @@ class KnowledgeGraphEngine:
                     final_edges,
                 )
                 if before_md == comparable_after_md:
+                    if self._defer_staleness_depth > 0:
+                        self._batch_written_ids.add(old_node.id)
                     return old_node
 
                 self._snapshot_claim_before_write(saved_node.id)
 
                 self._check_claim_preimage(node.id, expected_markdown_sha256)
                 self._write_claim(saved_node, final_edges)
+                if self._defer_staleness_depth > 0:
+                    self._batch_written_ids.add(saved_node.id)
                 with self._connect() as conn:
                     self._index_claim(conn, saved_node, final_edges)
 
@@ -1330,7 +1392,10 @@ class KnowledgeGraphEngine:
                         if content_changed
                         else f"status_changed:{saved_node.status.value}"
                     )
-                    self.propagate_staleness(saved_node.id, reason=reason, actor=actor)
+                    if self._defer_staleness_depth > 0:
+                        self._deferred_staleness_triggers.append((saved_node.id, reason, actor))
+                    else:
+                        self.propagate_staleness(saved_node.id, reason=reason, actor=actor)
 
                 if is_outer and before_files:
                     affected = [saved_node.id] + [
@@ -1359,6 +1424,8 @@ class KnowledgeGraphEngine:
             self._snapshot_claim_before_write(saved_node.id)
             self._check_claim_preimage(node.id, expected_markdown_sha256)
             self._write_claim(saved_node, final_edges)
+            if self._defer_staleness_depth > 0:
+                self._batch_written_ids.add(saved_node.id)
             with self._connect() as conn:
                 self._index_claim(conn, saved_node, final_edges)
             self.store.append_event(
@@ -1458,13 +1525,18 @@ class KnowledgeGraphEngine:
             node, edges = existing
             if node.priority == ClaimPriority.ARCHIVED:
                 raise ValueError(f"Cannot mark archived claim '{claim_id}' stale")
-            if not is_claim_staleness_eligible(node):
+            if node.status in {
+                EpistemicStatus.REFUTED,
+                EpistemicStatus.SUPERSEDED,
+                EpistemicStatus.QUARANTINED,
+            }:
                 raise ValueError(f"Cannot mark {node.status.value} claim '{claim_id}' stale")
 
             previous_status = node.status
             with self._change_scope() as (before_files, is_outer):
                 if node.status != EpistemicStatus.STALE:
                     self._snapshot_claim_before_write(claim_id)
+                    pre_flip_sha = node.semantic_sha256()
                     now = datetime.now(UTC).isoformat(timespec="seconds")
                     stale_node = node.model_copy(
                         update={"status": EpistemicStatus.STALE, "updated_at": now}
@@ -1472,6 +1544,9 @@ class KnowledgeGraphEngine:
                     self._write_claim(stale_node, edges)
                     with self._connect() as conn:
                         self._index_claim(conn, stale_node, edges)
+                    self._preserve_curator_watermarks_for_status_flips(
+                        {claim_id: (pre_flip_sha, stale_node)}
+                    )
 
                 self.store.append_event(
                     action="mark_claim_stale",
@@ -2256,10 +2331,14 @@ class KnowledgeGraphEngine:
         self,
         nodes_by_id: dict[str, ClaimNode],
         all_edges: list[KnowledgeEdge],
+        *,
+        include_supports: bool = True,
     ) -> dict[str, set[str]]:
         adj: dict[str, set[str]] = {cid: set() for cid in nodes_by_id}
         for edge in all_edges:
-            pair = _downstream_targets_for_edge(edge, nodes_by_id)
+            pair = _downstream_targets_for_edge(
+                edge, nodes_by_id, include_supports=include_supports
+            )
             if pair is None:
                 continue
             upstream, downstream = pair
@@ -2292,12 +2371,23 @@ class KnowledgeGraphEngine:
         return sorted(direct), sorted(all_affected)
 
     def propagate_staleness(
-        self, trigger_id: str, reason: str, *, actor: str = "agent"
+        self,
+        trigger_id: str,
+        reason: str,
+        *,
+        actor: str = "agent",
+        exclude_ids: Iterable[str] | None = None,
     ) -> StalenessReport:
         """Transitively mark downstream dependent nodes `STALE` (cycle-safe BFS).
 
-        - `directly_affected`: immediate 1-hop downstream dependents.
-        - `transitively_affected`: full transitive downstream closure (including 1-hop and deeper).
+        Only hard dependency/visualization edges propagate staleness (excluding soft
+        `supports` corroboration edges so `C-04 -> C-05 --supports--> C-03 -> C-04`
+        cannot ping-pong). `PROPOSED` drafts and `QUESTION` nodes are skipped by
+        `is_claim_staleness_eligible`, and `exclude_ids` prevents peers written in the
+        same batch from re-staling one another.
+
+        - `directly_affected`: immediate 1-hop downstream dependents (excluding `exclude_ids`).
+        - `transitively_affected`: full transitive downstream closure (excluding `exclude_ids`).
         - `affected_manuscript_files`: sorted LaTeX/figure artifact paths touched by the blast radius.
         """
         with self.mutation_lock():
@@ -2305,8 +2395,13 @@ class KnowledgeGraphEngine:
             if trigger_id not in nodes_by_id:
                 raise KeyError(f"Trigger claim '{trigger_id}' does not exist")
 
-            adj = self._build_downstream_adjacency(nodes_by_id, all_edges)
-            direct, transitive = self._collect_downstream_bfs(trigger_id, adj)
+            excluded = {str(cid) for cid in (exclude_ids or ())}
+            adj = self._build_downstream_adjacency(
+                nodes_by_id, all_edges, include_supports=False
+            )
+            raw_direct, raw_transitive = self._collect_downstream_bfs(trigger_id, adj)
+            direct = [cid for cid in raw_direct if cid not in excluded]
+            transitive = [cid for cid in raw_transitive if cid not in excluded]
 
             now = datetime.now(UTC).isoformat(timespec="seconds")
             flipped_nodes: dict[str, tuple[str, ClaimNode]] = {}

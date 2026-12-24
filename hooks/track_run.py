@@ -39,12 +39,12 @@ _TQDM_RE = re.compile(
     r"(?:(?P<stage>[^:|]{1,48}):\s*)?(?P<pct>\d{1,3})%\|[^|]*\|\s*(?P<done>\d+)\s*/\s*(?P<total>\d+)"
 )
 _BRACKET_FRAC_RE = re.compile(
-    r"[\[(]\s*(?P<done>\d+)\s*/\s*(?P<total>\d+)\s*[\])](?:\s*[:\-–—]?\s*(?P<stage>[^\r\n]{0,80}))?"
+    r"[\[(]\s*(?P<done>\d+)\s*/\s*(?P<total>\d+)\s*[\])](?:\s*[:\-–—]?\s*(?P<stage>[^\r\n]*))?"
 )
 _WORD_FRAC_RE = re.compile(
-    r"\b(?:step|pt|point|iter|iteration|sweep|batch|stage|run|grid|task|progress)\b"
+    r"\b(?:phase|step|pt|point|iter|iteration|sweep|batch|stage|run|grid|task|progress)\b"
     r"[^\d\r\n]{0,12}(?P<done>\d+)\s*(?:/|of)\s*(?P<total>\d+)"
-    r"(?:\s*[:\-–—]?\s*(?P<stage>[^\r\n]{0,80}))?",
+    r"(?:\s*[\])]?\s*[:\-–—]?\s*(?P<stage>[^\r\n]*))?",
     re.IGNORECASE,
 )
 _PCT_RE = re.compile(
@@ -96,11 +96,132 @@ def _utc_now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def _clean_stage(raw: str | None) -> str:
+def _clean_stage(raw: str | None, max_chars: int = 80) -> str:
     if not raw:
         return ""
     cleaned = re.sub(r"\s+", " ", raw).strip(" \t\r\n:|-–—")
-    return cleaned[:80]
+    if len(cleaned) <= max_chars:
+        return cleaned
+    if max_chars <= 3:
+        return cleaned[:max_chars]
+    budget = max_chars - 1  # reserve room for ellipsis
+    cut = cleaned[:budget]
+    if budget < len(cleaned) and not cleaned[budget].isspace():
+        last_space = cut.rfind(" ")
+        if last_space >= max(1, budget // 2):
+            cut = cut[:last_space]
+    cut = cut.rstrip(" \t,;:(=-–—>[")
+    return f"{cut}…" if cut else cleaned[:budget] + "…"
+
+
+class _ProgressTracker:
+    """Monotonic multi-phase progress accumulator preventing nested `[i/N]` loops from regressing `pct`."""
+
+    def __init__(self) -> None:
+        self.max_pct: float = 0.0
+        self.active_total: int | None = None
+        self.active_completed: int | None = None
+        self.phase_base_pct: float = 0.0
+        self.phase_ceil_pct: float = 100.0
+        self.in_subphase: bool = False
+        self.outer_phase: tuple[int, int] | None = None  # (done, total)
+
+    def apply(self, parsed: dict[str, Any], state: dict[str, Any]) -> None:
+        done = parsed.get("completed")
+        total = parsed.get("total")
+        raw_pct = parsed.get("pct")
+        stage = parsed.get("stage") or ""
+
+        if isinstance(done, int) and isinstance(total, int) and total >= 1:
+            if self.active_total is None:
+                # First counter observed in this run.
+                self.active_total = total
+                self.active_completed = done
+                self.phase_base_pct = 0.0
+                self.phase_ceil_pct = 100.0
+                self.in_subphase = False
+                if done < total:
+                    self.outer_phase = (done, total)
+                eff_pct = round(
+                    max(self.max_pct, float(raw_pct) if raw_pct is not None else 100.0 * done / total),
+                    1,
+                )
+            elif total == self.active_total and (
+                self.active_completed is None or done >= self.active_completed
+            ):
+                # Forward progress within the current counter phase.
+                self.active_completed = done
+                if not self.in_subphase:
+                    if done <= total and self.outer_phase is not None and self.outer_phase[1] == total:
+                        self.outer_phase = (done, total)
+                    eff_pct = round(
+                        max(
+                            self.max_pct,
+                            float(raw_pct) if raw_pct is not None else 100.0 * done / total,
+                        ),
+                        1,
+                    )
+                else:
+                    span = max(0.0, self.phase_ceil_pct - self.phase_base_pct)
+                    interp = self.phase_base_pct + span * (done / total)
+                    eff_pct = round(max(self.max_pct, min(99.9, interp)), 1)
+            elif (
+                self.outer_phase is not None
+                and total == self.outer_phase[1]
+                and done >= self.outer_phase[0]
+            ):
+                # Returned from an inner loop back to the outer phase counter (e.g. `[2/4]`).
+                self.active_total = total
+                self.active_completed = done
+                self.outer_phase = (done, total)
+                self.in_subphase = False
+                self.phase_base_pct = 0.0
+                self.phase_ceil_pct = 100.0
+                eff_pct = round(
+                    max(
+                        self.max_pct,
+                        float(raw_pct) if raw_pct is not None else 100.0 * done / total,
+                    ),
+                    1,
+                )
+            else:
+                # Entered a new sequential or nested phase with a different total or restarted count.
+                if (
+                    not self.in_subphase
+                    and self.active_completed is not None
+                    and self.active_total is not None
+                    and self.active_completed < self.active_total
+                ):
+                    self.outer_phase = (self.active_completed, self.active_total)
+                self.active_total = total
+                self.active_completed = done
+                self.in_subphase = True
+                self.phase_base_pct = self.max_pct
+                if self.outer_phase is not None and self.outer_phase[0] < self.outer_phase[1]:
+                    next_outer_pct = 100.0 * (self.outer_phase[0] + 1) / self.outer_phase[1]
+                    if next_outer_pct > self.phase_base_pct:
+                        self.phase_ceil_pct = min(99.0, next_outer_pct)
+                    else:
+                        self.phase_ceil_pct = min(
+                            99.0, self.phase_base_pct + (100.0 - self.phase_base_pct) * 0.5
+                        )
+                else:
+                    self.phase_ceil_pct = 99.0
+                span = max(0.0, self.phase_ceil_pct - self.phase_base_pct)
+                interp = self.phase_base_pct + span * (done / total)
+                eff_pct = round(max(self.max_pct, min(99.9, interp)), 1)
+
+            self.max_pct = max(self.max_pct, eff_pct)
+            state["completed"] = done
+            state["total"] = total
+            state["pct"] = self.max_pct
+        elif raw_pct is not None:
+            eff_pct = round(max(self.max_pct, float(raw_pct)), 1)
+            self.max_pct = max(self.max_pct, eff_pct)
+            state["pct"] = self.max_pct
+
+        if stage:
+            state["stage"] = stage
 
 
 def parse_progress_line(line: str) -> dict[str, Any] | None:
@@ -617,6 +738,8 @@ def run_tracked(
         signal.signal(signal.SIGINT, _forward_signal)
         signal.signal(signal.SIGTERM, _forward_signal)
 
+    tracker = _ProgressTracker()
+
     def _pump(stream: Any, target: Any) -> None:
         buf = bytearray()
         while True:
@@ -644,27 +767,13 @@ def run_tracked(
                 parsed = parse_progress_line(line_str)
                 if parsed is not None:
                     with state_lock:
-                        if parsed["completed"] is not None:
-                            state["completed"] = parsed["completed"]
-                        if parsed["total"] is not None:
-                            state["total"] = parsed["total"]
-                        if parsed["pct"] is not None:
-                            state["pct"] = parsed["pct"]
-                        if parsed["stage"]:
-                            state["stage"] = parsed["stage"]
-                        _flush(force=(parsed.get("pct") == 100.0))
+                        tracker.apply(parsed, state)
+                        _flush(force=(state.get("pct") == 100.0))
         if buf:
             parsed = parse_progress_line(bytes(buf).decode("utf-8", errors="replace"))
             if parsed is not None:
                 with state_lock:
-                    if parsed["completed"] is not None:
-                        state["completed"] = parsed["completed"]
-                    if parsed["total"] is not None:
-                        state["total"] = parsed["total"]
-                    if parsed["pct"] is not None:
-                        state["pct"] = parsed["pct"]
-                    if parsed["stage"]:
-                        state["stage"] = parsed["stage"]
+                    tracker.apply(parsed, state)
                     _flush(force=True)
 
     t_out = threading.Thread(target=_pump, args=(proc.stdout, sys.stdout), daemon=True)

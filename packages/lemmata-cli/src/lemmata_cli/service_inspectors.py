@@ -154,10 +154,12 @@ def _resolve_confined_file(workspace: Path, raw_path: str) -> tuple[Path, str]:
 
 
 def _slugify_view_id(raw: str) -> str:
-    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", raw.strip().lower()).strip("._-")
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", raw.strip().lower())
+    slug = slug.replace("..", "-")
+    slug = re.sub(r"-{2,}", "-", slug).strip("._-")
     if not slug or not slug[0].isalnum():
         slug = f"view-{slug}" if slug else "view"
-    slug = slug.replace("..", "-")[:64].rstrip("._-")
+    slug = re.sub(r"-{2,}", "-", slug)[:64].rstrip("._-")
     return slug or "view"
 
 

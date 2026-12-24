@@ -1739,5 +1739,113 @@ def test_audit_exempts_receipt_backed_proposed_numeric_claims_from_epistemic_ten
     assert "C_CORE" in audit_drifted.epistemic_tension_ids
 
 
+@pytest.mark.unit
+def test_audit_excludes_boilerplate_scaffold_families_from_uncovered(tmp_path: Path) -> None:
+    """Scaffold boilerplate (`AGENTS.md`, `README.md`, `hooks/`, starter `notebooks/inspect_sweep.py`) is exempt."""
+    (tmp_path / "AGENTS.md").write_text("# Workspace instructions\n", encoding="utf-8")
+    (tmp_path / "README.md").write_text("# Demo project\n", encoding="utf-8")
+    (tmp_path / "hooks").mkdir()
+    (tmp_path / "hooks" / "track_run.py").write_text("print('tracker')\n", encoding="utf-8")
+    (tmp_path / "notebooks").mkdir()
+    (tmp_path / "notebooks" / "inspect_sweep.py").write_text(
+        "import marimo\napp = marimo.App()\n", encoding="utf-8"
+    )
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "sim_transmon.py").write_text("x = 1\n", encoding="utf-8")
+
+    eng = KnowledgeGraphEngine(tmp_path)
+    eng.upsert_node(
+        ClaimNode(
+            id="C-01",
+            kind=ClaimKind.NUMERIC,
+            title="Core transmon simulation",
+            statement="Verified transmon spectrum.",
+            priority=ClaimPriority.CORE,
+            priority_rationale="Primary simulation.",
+            artifacts=[ArtifactRef(file="scripts/sim_transmon.py")],
+        ),
+        actor="agent",
+    )
+
+    audit = analyze_knowledge_graph(tmp_path, include_corpus_coverage=True)
+    assert audit.uncovered_families == []
+    assert audit.family_coverage_rate == 1.0
+
+    # Adding a real user analysis notebook under notebooks/ MUST still be audited for coverage.
+    (tmp_path / "notebooks" / "floquet_sweep_analysis.py").write_text(
+        "def analyze():\n    return 42\n", encoding="utf-8"
+    )
+    audit2 = analyze_knowledge_graph(tmp_path, include_corpus_coverage=True)
+    assert "notebooks/simulation" in audit2.uncovered_families
+
+
+@pytest.mark.unit
+def test_frontier_competing_pictures_ignores_dependent_chain(tmp_path: Path) -> None:
+    """Sequential dependent claims targeting a question are one chain, not competing pictures."""
+    from lemmata_kg.frontier import compute_research_frontier
+
+    eng = KnowledgeGraphEngine(tmp_path)
+    eng.upsert_node(
+        ClaimNode(
+            id="Q-01",
+            kind=ClaimKind.QUESTION,
+            title="Readout stability limit",
+            statement="Where does dispersive readout break down?",
+            status=EpistemicStatus.PROPOSED,
+            priority=ClaimPriority.EXPLORATORY,
+        ),
+        actor="agent",
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="C-01",
+            kind=ClaimKind.ASSUMPTION,
+            title="Full cosine model",
+            statement="Hamiltonian definition.",
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.CORE,
+        ),
+        actor="human",
+    )
+    for cid in ("C-02", "C-03", "C-04"):
+        eng.upsert_node(
+            ClaimNode(
+                id=cid,
+                kind=ClaimKind.NUMERIC,
+                title=f"Sequential stage {cid}",
+                statement=f"Result {cid}.",
+                status=EpistemicStatus.PROPOSED,
+                priority=ClaimPriority.CORE,
+            ),
+            actor="agent",
+        )
+    eng.add_edge(KnowledgeEdge(source="C-02", target="C-01", kind=EdgeKind.DEPENDS_ON))
+    eng.add_edge(KnowledgeEdge(source="C-03", target="C-02", kind=EdgeKind.DEPENDS_ON))
+    eng.add_edge(KnowledgeEdge(source="C-04", target="C-03", kind=EdgeKind.DEPENDS_ON))
+    for cid in ("C-02", "C-03", "C-04"):
+        eng.add_edge(KnowledgeEdge(source=cid, target="Q-01", kind=EdgeKind.SUPPORTS))
+
+    front_chain = compute_research_frontier(tmp_path)
+    q1_item = next(item for item in front_chain.explore_queue if item.claim_id == "Q-01")
+    assert q1_item.reason == "open_question"
+
+    # Adding an independent alternative picture P-ALT targeting Q-01 DOES flag competing_pictures.
+    eng.upsert_node(
+        ClaimNode(
+            id="P-ALT",
+            kind=ClaimKind.NUMERIC,
+            title="Alternative parasitic-mode picture",
+            statement="Independent explanation.",
+            status=EpistemicStatus.PROPOSED,
+            priority=ClaimPriority.EXPLORATORY,
+        ),
+        edges=[KnowledgeEdge(source="P-ALT", target="Q-01", kind=EdgeKind.SUPPORTS)],
+        actor="agent",
+    )
+    front_competing = compute_research_frontier(tmp_path)
+    q1_comp = next(item for item in front_competing.explore_queue if item.claim_id == "Q-01")
+    assert q1_comp.reason == "competing_pictures"
+
+
 
 

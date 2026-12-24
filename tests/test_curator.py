@@ -194,12 +194,12 @@ def test_stage_a_conventions_and_logic_hash_staleness_sweeps_zero_tokens(tmp_pat
     engine.upsert_node(
         ClaimNode(
             id="C_DOWN_LOGIC",
-            title="Claim supported by C_LOGIC",
+            title="Claim derived from C_LOGIC",
             status=EpistemicStatus.VERIFIED,
         ),
         actor="human",
     )
-    engine.add_edge(KnowledgeEdge(source="C_LOGIC", target="C_DOWN_LOGIC", kind=EdgeKind.SUPPORTS))
+    engine.add_edge(KnowledgeEdge(source="C_DOWN_LOGIC", target="C_LOGIC", kind=EdgeKind.DERIVED_FROM))
 
     # Mutate both conventions.yaml AND solver equation (operator change -> AST logic_hash changes!)
     lock_v2 = ConventionLock(fourier_sign="exp(+i*omega*t)")

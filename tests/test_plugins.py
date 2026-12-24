@@ -2135,3 +2135,123 @@ def test_plugin_runtime_proposal_refresh_dismiss_apply_and_undo(tmp_path: Path) 
         for e in eng.list_edges(node_id="C-03")
     )
 
+
+@pytest.mark.unit
+def test_live_session_stays_active_during_running_compute_revives_on_permission_and_merges_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sessions stay running across turn boundaries during active runs, revive on tool permission, and merge progress."""
+    import importlib.util
+    import os
+    from datetime import UTC, datetime
+
+    from lemmata_cli.view_server import dispatch_canvas_rpc
+    from lemmata_core import ClaimKind, ClaimNode, RunCard, RunStatus
+    from lemmata_kg import KnowledgeGraphEngine, list_active_work
+    from lemmata_runs import LemmataRunStore
+
+    monkeypatch.setenv("LEMMATA_ACPIRA_SESSIONS_DB", "none")
+
+    eng = KnowledgeGraphEngine(tmp_path)
+    eng.upsert_node(
+        ClaimNode(id="C-03", kind=ClaimKind.NUMERIC, title="Floquet ionization benchmark"),
+        actor="agent",
+    )
+
+    spec = importlib.util.spec_from_file_location("_test_rt_live_session", WORKBENCH_DIR / "runtime.py")
+    assert spec is not None and spec.loader is not None
+    rt = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rt)
+
+    monkeypatch.setattr(rt.plugin, "engine_connected", False)
+    monkeypatch.setattr(rt.plugin, "ui_post", lambda *args, **kwargs: None)
+    monkeypatch.setattr(rt.curator_scheduler, "schedule", lambda *args, **kwargs: None)
+
+    # 1. Prompt starts session linked to C-03
+    rt.on_prompt({"cwd": str(tmp_path), "session": "sess-trial4", "text": "Investigate [C-03]."})
+    assert [a.id for a in list_active_work(tmp_path)] == ["sess-trial4"]
+
+    # 2. Launch a tracked local run with live progress JSON
+    store = LemmataRunStore(tmp_path)
+    now_iso = datetime.now(UTC).isoformat(timespec="seconds")
+    store.log_run(
+        RunCard(
+            run_id="run-live-99",
+            name="stage2-floquet",
+            status=RunStatus.RUNNING,
+            claim_ids=["C-03"],
+            started_at=now_iso,
+        )
+    )
+    prog_dir = tmp_path / ".research" / "progress"
+    prog_dir.mkdir(parents=True, exist_ok=True)
+    (prog_dir / "run-live-99.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "run_id": "run-live-99",
+                "state": "running",
+                "completed": 2,
+                "total": 5,
+                "pct": 40.0,
+                "stage": "Running fine zoom...",
+                "elapsed_seconds": 37.2,
+                "pid": os.getpid(),
+                "exit_code": None,
+                "started_at": now_iso,
+                "updated_at": now_iso,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 3. `activity.list` merges live progress dict onto the running run item and populates empty summary
+    rpc_out = dispatch_canvas_rpc(tmp_path, "activity.list", {})
+    by_id = {item["id"]: item for item in rpc_out["activities"]}
+    assert "run:run-live-99" in by_id
+    run_act = by_id["run:run-live-99"]
+    assert run_act["summary"] == "Running fine zoom..."
+    assert run_act["progress"]["pct"] == 40.0
+    assert run_act["progress"]["current"] == 2
+    assert run_act["progress"]["total"] == 5
+    assert run_act["progress"]["stage"] == "Running fine zoom..."
+    assert isinstance(run_act["progress"]["elapsed_s"], float)
+
+    # 4. `on_turn_ended` firing while local compute is still running keeps session active!
+    rt.on_turn_ended({"type": "turn.ended", "data": {"session": "sess-trial4", "cwd": str(tmp_path)}})
+    active_ids = {a.id for a in list_active_work(tmp_path)}
+    assert "sess-trial4" in active_ids
+    active_sessions = json.loads((tmp_path / ".research" / "active_sessions.json").read_text(encoding="utf-8"))
+    assert "sess-trial4" in active_sessions["sessions"]
+
+    # 5. Once the run completes, `on_turn_ended` marks the session done cleanly
+    store.log_run(
+        RunCard(
+            run_id="run-live-99",
+            name="stage2-floquet",
+            status=RunStatus.SUCCESS,
+            claim_ids=["C-03"],
+            started_at=now_iso,
+        )
+    )
+    (prog_dir / "run-live-99.json").unlink()
+    rt.on_turn_ended({"type": "turn.ended", "data": {"session": "sess-trial4", "cwd": str(tmp_path)}})
+    assert list_active_work(tmp_path) == []
+
+    # 6. Tool execution after reactive wakeup (`on_permission`) revives session immediately!
+    rt.on_permission(
+        {
+            "cwd": str(tmp_path),
+            "session": "sess-trial4",
+            "toolCall": {"name": "bash", "kind": "execute", "rawInput": {"command": "echo hi"}},
+        }
+    )
+    revived = list_active_work(tmp_path)
+    assert len(revived) == 1
+    assert revived[0].id == "sess-trial4"
+    assert revived[0].state == "running"
+    active_sessions_after = json.loads(
+        (tmp_path / ".research" / "active_sessions.json").read_text(encoding="utf-8")
+    )
+    assert "sess-trial4" in active_sessions_after["sessions"]
+

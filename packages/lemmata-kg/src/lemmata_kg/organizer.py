@@ -336,6 +336,40 @@ _TEX_WRAPPER_CMD_RE = re.compile(
 _TEX_SYMBOL_CMD_RE = re.compile(r"\\[A-Za-z]+")
 
 
+_SCAFFOLD_ROOT_FILES = frozenset(
+    {
+        "agents.md",
+        "claude.md",
+        "readme.md",
+        "contributing.md",
+        "license",
+        "license.md",
+        "license.txt",
+        "changelog.md",
+    }
+)
+_SCAFFOLD_STARTER_FILES = frozenset({"notebooks/inspect_sweep.py"})
+
+
+def _is_scaffold_boilerplate_file(rel_posix: str) -> bool:
+    norm = rel_posix.replace("\\", "/").lstrip("./")
+    parts = [p for p in norm.split("/") if p]
+    if not parts:
+        return False
+    low = norm.lower()
+    if len(parts) == 1 and parts[0].lower() in _SCAFFOLD_ROOT_FILES:
+        return True
+    if parts[0].lower() == "hooks":
+        return True
+    return low in _SCAFFOLD_STARTER_FILES
+
+
+def _is_scaffold_boilerplate_family(fam: CorpusFamily) -> bool:
+    """Return True when every file in `fam` is workspace scaffold/harness boilerplate."""
+    all_files = (*fam.canonical_files, *fam.supporting_files, *fam.superseded_files)
+    return bool(all_files) and all(_is_scaffold_boilerplate_file(f) for f in all_files)
+
+
 def _canonical_file_cap(lineage_hint: LineageHint) -> int:
     """Return canonical file listing cap: 10 for active/archive note families, 5 otherwise."""
     return 10 if lineage_hint in {"active_note", "archive_source"} else 5
@@ -2039,6 +2073,7 @@ def analyze_knowledge_graph(
             fam
             for fam in inventory.families
             if not (fam.lineage_hint == "figure_bundle" and fam.total_files <= 3)
+            and not _is_scaffold_boilerplate_family(fam)
         ]
 
         file_to_families: dict[str, set[str]] = defaultdict(set)

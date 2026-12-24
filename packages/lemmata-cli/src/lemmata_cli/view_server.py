@@ -26,6 +26,7 @@ from typing import Any
 from lemmata_core import ClaimPriority, EdgeKind
 from lemmata_hpc import AuthCircuitBreaker
 from lemmata_kg import KnowledgeGraphEngine, list_active_work, unlink_activity_claim
+from lemmata_kg.activity import serialize_activity_with_progress
 
 from lemmata_cli.acpira_bridge import (
     LOOPBACK_HOSTS,
@@ -430,7 +431,11 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
     if method == "activity.list":
         include_inactive = bool(params.get("include_inactive", False))
         items = list_active_work(workspace, include_inactive=include_inactive)
-        return {"activities": [item.model_dump(mode="json") for item in items]}
+        return {
+            "activities": [
+                serialize_activity_with_progress(workspace, item) for item in items
+            ]
+        }
     if method == "activity.unlink":
         activity_id = str(params.get("activity_id") or "").strip()
         claim_id = str(params.get("claim_id") or "").strip()

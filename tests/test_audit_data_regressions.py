@@ -135,13 +135,14 @@ def test_mixed_study_retains_process_and_assessment_counts(tmp_path):
         card("failed", status="failed"),
     ]
     result = WorkbenchService(tmp_path)._build_study_record("s", "S", runs, {})
+    # Failed runs are counted in failed_count and not double-counted in unchecked_count.
     assert (
         result["converged_count"],
         result["unchecked_count"],
         result["warned_count"],
         result["failed_count"],
         result["successful_count"],
-    ) == (1, 3, 1, 1, 3)
+    ) == (1, 2, 1, 1, 3)
 
 
 def test_npy_v3_metadata_control(tmp_path):

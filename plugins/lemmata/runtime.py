@@ -120,7 +120,7 @@ from lemmata_kg import (  # noqa: E402
     remove_activity,
     update_activity_state,
 )
-from lemmata_kg.activity import default_acpira_sessions_db_path  # noqa: E402
+from lemmata_kg.activity import default_acpira_sessions_db_path, has_active_local_runs  # noqa: E402
 
 plugin = Plugin("lemmata", version="0.4.0")
 _bridge_lock = threading.Lock()
@@ -1026,6 +1026,50 @@ def _auto_mark_planned_run_running(workspace: Path, raw_input: dict[str, Any]) -
         plugin.ui_post({"kind": "refresh", "source": "run.started"})
 
 
+def _touch_active_session_for_tool(workspace: Path, session_id: str) -> None:
+    """Keep or revive a live session as `running` while its tools execute."""
+    sid = session_id.strip()
+    if not sid or not workspace.is_dir():
+        return
+    if _session_status(sid, allow_engine_lookup=False) in {"archived", "trashed"}:
+        return
+    _remember_activity_workspace(workspace)
+    plugin.set_cached_session_cwd(sid, str(workspace))
+    existing = _read_tracked_activity(workspace, sid)
+    existing_claims = (
+        [
+            str(c).strip()
+            for c in existing.get("claim_ids", [])
+            if isinstance(c, str) and c.strip()
+        ]
+        if isinstance(existing, dict) and isinstance(existing.get("claim_ids"), list)
+        else []
+    )
+    existing_role = str(existing.get("role") or "discuss") if existing else "discuss"
+    role = _ACTIVITY_ROLES.get(existing_role, "discuss")
+    existing_title = str(existing.get("title") or "").strip() if existing else ""
+    mark_active_session(workspace, sid, role=role, title=existing_title)
+    if existing is not None and existing_claims:
+        cur_state = str(existing.get("state") or "").strip().lower()
+        if cur_state != "running":
+            update_activity_state(workspace, sid, "running")
+            plugin.ui_post({"kind": "refresh", "source": "permission"})
+        else:
+            # Refresh `updated_at` periodically so long-running sessions never hit TTL expiry.
+            from datetime import UTC, datetime
+
+            raw_ts = existing.get("updated_at")
+            should_heartbeat = True
+            if isinstance(raw_ts, str) and raw_ts.strip():
+                with contextlib.suppress(ValueError):
+                    parsed = datetime.fromisoformat(raw_ts.strip().replace("Z", "+00:00"))
+                    if parsed.tzinfo is None:
+                        parsed = parsed.replace(tzinfo=UTC)
+                    should_heartbeat = (datetime.now(UTC) - parsed).total_seconds() >= 60.0
+            if should_heartbeat:
+                update_activity_state(workspace, sid, "running")
+
+
 @plugin.hook("permission")
 def on_permission(params: dict[str, Any]) -> dict[str, Any] | None:
     svc = _svc(params)
@@ -1039,7 +1083,10 @@ def on_permission(params: dict[str, Any]) -> dict[str, Any] | None:
         alt_in = params.get("input")
         if isinstance(alt_in, dict):
             raw_input = alt_in
-    session_id = str(params.get("session") or "") or None
+    session_id = str(params.get("session") or "").strip() or None
+    if session_id and svc.workspace.is_dir():
+        with contextlib.suppress(Exception):
+            _touch_active_session_for_tool(svc.workspace, session_id)
     decision = svc.check_permission_guard(
         tool_name=tool_name,
         tool_kind=tool_kind,
@@ -1130,24 +1177,41 @@ def on_turn_ended(event: dict[str, Any]) -> None:
 
         _remember_activity_workspace(ws)
         if sid:
+            status: AcpiraSessionStatus = "unknown"
             with contextlib.suppress(Exception):
-                clear_active_session(ws, sid)
-            with contextlib.suppress(Exception):
-                tracked = _read_tracked_activity(ws, sid)
-                if tracked is not None:
-                    state = tracked.get("state")
-                    if state in ACTIVE_STATES:
-                        status = _session_status(sid)
-                        if status == "archived":
-                            update_activity_state(ws, sid, "done")
-                            with _pending_quotes_lock:
-                                _pending_quoted_claims.pop(sid, None)
-                        elif status == "trashed":
-                            remove_activity(ws, sid)
-                            with _pending_quotes_lock:
-                                _pending_quoted_claims.pop(sid, None)
-                        elif state in {"running", "queued"}:
-                            update_activity_state(ws, sid, "done")
+                status = _session_status(sid)
+            if status == "archived":
+                with contextlib.suppress(Exception):
+                    clear_active_session(ws, sid)
+                with contextlib.suppress(Exception):
+                    tracked = _read_tracked_activity(ws, sid)
+                    if tracked is not None and tracked.get("state") in ACTIVE_STATES:
+                        update_activity_state(ws, sid, "done")
+                with _pending_quotes_lock:
+                    _pending_quoted_claims.pop(sid, None)
+            elif status == "trashed":
+                with contextlib.suppress(Exception):
+                    clear_active_session(ws, sid)
+                with contextlib.suppress(Exception):
+                    remove_activity(ws, sid)
+                with _pending_quotes_lock:
+                    _pending_quoted_claims.pop(sid, None)
+            elif has_active_local_runs(ws):
+                # Background compute is still running (reactive wakeup pending); keep
+                # the session active rather than clearing it prematurely on turn boundary.
+                with contextlib.suppress(Exception):
+                    tracked = _read_tracked_activity(ws, sid)
+                    existing_role = str(tracked.get("role") or "discuss") if tracked else "discuss"
+                    role = _ACTIVITY_ROLES.get(existing_role, "discuss")
+                    existing_title = str(tracked.get("title") or "").strip() if tracked else ""
+                    mark_active_session(ws, sid, role=role, title=existing_title)
+            else:
+                with contextlib.suppress(Exception):
+                    clear_active_session(ws, sid)
+                with contextlib.suppress(Exception):
+                    tracked = _read_tracked_activity(ws, sid)
+                    if tracked is not None and tracked.get("state") in {"running", "queued"}:
+                        update_activity_state(ws, sid, "done")
         debounce = 12.0
         with contextlib.suppress(Exception):
             hpath = ws / "lemmata.yaml"

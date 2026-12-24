@@ -820,13 +820,160 @@ def _load_running_local_runs(root: Path) -> list[RunCard]:
     return list(by_id.values())
 
 
-def _load_active_local_run_activities(root: Path, now_iso: str) -> list[WorkActivity]:
+def _read_run_progress_raw(root: Path, run_id: str) -> dict[str, Any] | None:
+    """Read `.research/progress/<run_id>.json` if present and valid."""
+    cleaned = run_id.strip()
+    if not cleaned:
+        return None
+    prog_dir = root / ".research" / "progress"
+    if not prog_dir.is_dir():
+        return None
+    safe_id = re.sub(r"[^A-Za-z0-9._-]+", "_", cleaned)
+    candidates = [prog_dir / f"{safe_id}.json"]
+    if safe_id != cleaned:
+        candidates.append(prog_dir / f"{cleaned}.json")
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(raw, dict):
+            return raw
+    return None
+
+
+def _extract_activity_progress(
+    raw: dict[str, Any],
+    *,
+    now_dt: datetime,
+) -> tuple[dict[str, Any], str, int | None, str | None]:
+    """Normalize a progress JSON payload into `(progress_dict, state, pid, updated_at)`."""
+    state = str(raw.get("state") or "running").strip().lower()
+    pid_raw = raw.get("pid")
+    pid = int(pid_raw) if isinstance(pid_raw, int) and not isinstance(pid_raw, bool) else None
+    if state == "running" and pid is not None and not _is_pid_alive(pid):
+        state = "stale"
+
+    pct_raw = raw.get("pct")
+    pct_val = (
+        round(float(pct_raw), 1)
+        if isinstance(pct_raw, (int, float)) and not isinstance(pct_raw, bool)
+        else None
+    )
+    completed_raw = raw.get("completed")
+    current_val = (
+        int(completed_raw)
+        if isinstance(completed_raw, int) and not isinstance(completed_raw, bool)
+        else None
+    )
+    total_raw = raw.get("total")
+    total_val = (
+        int(total_raw)
+        if isinstance(total_raw, int) and not isinstance(total_raw, bool)
+        else None
+    )
+    stage_str = str(raw.get("stage") or "").strip()
+
+    elapsed_raw = raw.get("elapsed_seconds")
+    elapsed_val = (
+        round(float(elapsed_raw), 1)
+        if isinstance(elapsed_raw, (int, float)) and not isinstance(elapsed_raw, bool)
+        else None
+    )
+    if state == "running":
+        started_dt = _parse_iso_utc(raw.get("started_at"))
+        if started_dt is not None:
+            elapsed_val = round(max(0.0, (now_dt - started_dt).total_seconds()), 1)
+
+    updated_raw = raw.get("updated_at")
+    updated_at = str(updated_raw).strip() if isinstance(updated_raw, str) and updated_raw.strip() else None
+
+    progress_dict: dict[str, Any] = {
+        "pct": pct_val,
+        "current": current_val,
+        "total": total_val,
+        "stage": stage_str,
+        "elapsed_s": elapsed_val,
+    }
+    return progress_dict, state, pid, updated_at
+
+
+def load_run_progress_for_activity(
+    workspace: Path | str,
+    run_id: str,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any] | None:
+    """Return normalized live progress dict for a running `run_id`, or None if absent/inactive."""
+    root = Path(workspace).expanduser().resolve()
+    raw = _read_run_progress_raw(root, run_id)
+    if raw is None:
+        return None
+    progress_dict, state, _, _ = _extract_activity_progress(raw, now_dt=_normalize_utc(now))
+    if state in {"completed", "failed", "stale"}:
+        return None
+    return progress_dict
+
+
+def serialize_activity_with_progress(
+    workspace: Path | str,
+    item: WorkActivity,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Serialize `WorkActivity` and attach optional live `progress` for running local runs."""
+    payload = dict(item.model_dump(mode="json"))
+    if item.state == "running" and item.id.startswith("run:"):
+        run_id = item.id[len("run:") :].strip()
+        progress = load_run_progress_for_activity(workspace, run_id, now=now)
+        if progress is not None:
+            payload["progress"] = progress
+            if not str(payload.get("summary") or "").strip() and progress["stage"]:
+                payload["summary"] = str(progress["stage"])[:140]
+    return payload
+
+
+def has_active_local_runs(workspace: Path | str, *, now: datetime | None = None) -> bool:
+    """Return True if the workspace has at least one live local run currently executing."""
+    root = Path(workspace).expanduser().resolve()
+    now_dt = _normalize_utc(now)
+    for card in _load_running_local_runs(root):
+        raw = _read_run_progress_raw(root, card.run_id)
+        if raw is None:
+            return True
+        _, state, _, _ = _extract_activity_progress(raw, now_dt=now_dt)
+        if state == "running":
+            return True
+    return False
+
+
+def _load_active_local_run_activities(
+    root: Path, now_iso: str, *, now_dt: datetime | None = None
+) -> list[WorkActivity]:
+    ref_dt = _normalize_utc(now_dt)
     activities: list[WorkActivity] = []
     for card in _load_running_local_runs(root):
         claim_ids = _clean_claim_ids(card.claim_ids)
         if not claim_ids:
             continue
-        ts = card.started_at or now_iso
+        summary = card.scientific_intent.strip()[:140]
+        started_ts = card.started_at or now_iso
+        updated_ts = started_ts
+        live_pid: int | None = None
+        raw_prog = _read_run_progress_raw(root, card.run_id)
+        if raw_prog is not None:
+            prog_dict, prog_state, prog_pid, prog_updated = _extract_activity_progress(
+                raw_prog, now_dt=ref_dt
+            )
+            if prog_state in {"completed", "failed", "stale"}:
+                continue
+            if not summary and prog_dict["stage"]:
+                summary = str(prog_dict["stage"])[:140]
+            if prog_updated:
+                updated_ts = prog_updated
+            live_pid = prog_pid
         activities.append(
             WorkActivity(
                 id=f"run:{card.run_id}",
@@ -835,11 +982,12 @@ def _load_active_local_run_activities(root: Path, now_iso: str) -> list[WorkActi
                 state="running",
                 claim_ids=claim_ids,
                 title=card.name or card.run_id,
-                summary=card.scientific_intent.strip()[:140],
+                summary=summary,
                 source="local_run",
                 study_id=_study_id_for_run(card),
-                started_at=ts,
-                updated_at=ts,
+                pid=live_pid,
+                started_at=started_ts,
+                updated_at=updated_ts,
             )
         )
     return activities
@@ -1018,7 +1166,7 @@ def list_active_work(
     merged_by_id: dict[str, WorkActivity] = {item.id: item for item in pruned}
     for slurm_item in _load_active_slurm_activities(root, now_iso):
         merged_by_id.setdefault(slurm_item.id, slurm_item)
-    for run_item in _load_active_local_run_activities(root, now_iso):
+    for run_item in _load_active_local_run_activities(root, now_iso, now_dt=now_dt):
         merged_by_id.setdefault(run_item.id, run_item)
 
     result = list(merged_by_id.values())
@@ -1045,12 +1193,15 @@ __all__ = [
     "attach_claims_to_active_session",
     "clear_active_session",
     "default_acpira_sessions_db_path",
+    "has_active_local_runs",
     "list_active_work",
+    "load_run_progress_for_activity",
     "lookup_acpira_session_statuses",
     "mark_active_session",
     "reconcile_archived_acpira_activities",
     "record_activity",
     "remove_activity",
+    "serialize_activity_with_progress",
     "unlink_activity_claim",
     "update_activity_state",
 ]
