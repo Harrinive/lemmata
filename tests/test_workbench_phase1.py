@@ -64,6 +64,7 @@ from lemmata_kg import (
     record_activity,
     render_claim_markdown,
     unlink_activity_claim,
+    update_activity_state,
 )
 from lemmata_runs import LemmataRunStore
 from pydantic import ValidationError
@@ -1430,7 +1431,10 @@ def test_activity_ledger_merges_agents_slurm_local_runs_and_prunes_dead_pids(
 
     active = list_active_work(tmp_path)
     by_id = {a.id: a for a in active}
-    assert set(by_id) == {"sess-live", "sess-wait", "slurm:quest:77889", "run:run-live-01"}
+    assert set(by_id) == {"sess-live", "sess-wait", "sess-expired", "slurm:quest:77889", "run:run-live-01"}
+    assert by_id["sess-expired"].state == "running"
+    assert "Liveness unknown" in by_id["sess-expired"].summary
+    assert "loop-dead" not in by_id
     assert by_id["sess-live"].claim_ids == ["C-1", "C-2"]
     assert by_id["slurm:quest:77889"].kind == "compute"
     assert by_id["slurm:quest:77889"].state == "running"
@@ -1911,7 +1915,7 @@ def test_activity_readonly_prune_merged_slurm_unlink_sqlite_uri_and_poll_race(
     ws = tmp_path / "proj#1?v=2%20test"
     ws.mkdir()
 
-    # 1. Read-only list_active_work prunes in memory with naive now and updates updated_at
+    # 1. Read-only list_active_work labels expired observations without inventing completion
     # WITHOUT rewriting .research/activity.json on disk.
     old_iso = (datetime.now(UTC) - timedelta(hours=2)).isoformat(timespec="seconds")
     record_activity(
@@ -1931,11 +1935,15 @@ def test_activity_readonly_prune_merged_slurm_unlink_sqlite_uri_and_poll_race(
     raw_before = act_file.read_text(encoding="utf-8")
 
     naive_now = datetime.now(UTC).replace(tzinfo=None)
-    assert list_active_work(ws, now=naive_now) == []
+    assert [a.id for a in list_active_work(ws, now=naive_now)] == ["sess-old"]
     all_views = list_active_work(ws, include_inactive=True, now=naive_now)
-    assert all_views[0].state == "done"
-    assert all_views[0].updated_at != old_iso
+    assert all_views[0].state == "running"
+    assert "Liveness unknown" in all_views[0].summary
+    assert all_views[0].updated_at == old_iso
     assert act_file.read_text(encoding="utf-8") == raw_before
+    # Only an explicit finish removes the observation from the active view.
+    update_activity_state(ws, "sess-old", "done")
+    assert list_active_work(ws, now=naive_now) == []
 
     # 2. Unlinking a merged Slurm job removes claim_ids from BOTH activity.json and cluster_jobs.json
     # (whitespace-tolerant) so it never resurrects.

@@ -221,7 +221,7 @@ def _merge_codex_toml(
     servers = document.setdefault("mcp_servers", tomlkit.table())
     if not isinstance(servers, dict):
         raise ValueError("Expected a table for mcp_servers")
-    entry = {"command": command, "args": []}
+    entry: dict[str, Any] = {"command": command, "args": []}
     if project_dir is not None:
         entry["env"] = {"LEMMATA_PROJECT_ROOT": str(project_dir.resolve())}
     if servers.get("lemmata") == entry:
