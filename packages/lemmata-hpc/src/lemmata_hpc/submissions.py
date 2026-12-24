@@ -8,9 +8,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import yaml
 from lemmata_core.admission import write_state
 from lemmata_core.models import ClusterJobSpec
 from lemmata_core.paths import file_lock
+from lemmata_core.runs import ArtifactManifest
 
 TERMINAL = {'completed', 'failed', 'cancelled', 'timeout', 'out_of_memory', 'rejected'}
 
@@ -27,7 +29,7 @@ class SubmissionStore:
         payload = spec.model_dump(mode='json', exclude={'submission_id'})
         payload['explicit_fields'] = sorted(spec.model_fields_set - {'submission_id'})
         inputs = {}
-        for raw in [spec.script_path, *spec.stage_files, *([spec.artifact_manifest_path] if spec.artifact_manifest_path else [])]:
+        for raw in [spec.script_path, *spec.stage_files]:
             path = Path(raw).expanduser()
             path = path if path.is_absolute() else self.root / path
             if path.is_file():
@@ -44,6 +46,22 @@ class SubmissionStore:
                 if previous['fingerprint'] != fingerprint:
                     raise ValueError(f'Submission {identity} already has a different specification')
                 return identity, previous, False
+            if spec.submission_id is None and spec.artifact_manifest_path:
+                for old_identity, old in data['intents'].items():
+                    if 'artifact_manifest' not in old and old.get('spec') == spec.model_dump(mode='json'):
+                        raise ValueError(
+                            f"Existing legacy submission {old_identity} (job {old.get('job_id', 'unknown')}); "
+                            "reconcile that identity, or choose a new submission_id for a deliberate new experiment"
+                        )
+            manifest = None
+            if spec.artifact_manifest_path:
+                path = Path(spec.artifact_manifest_path).expanduser()
+                path = path if path.is_absolute() else self.root / path
+                contents = path.read_bytes()
+                try:
+                    manifest = ArtifactManifest.model_validate(yaml.safe_load(contents)).model_dump(mode='json')
+                except yaml.YAMLError as exc:
+                    raise ValueError(f'Invalid artifact manifest {path}: {exc}') from exc
             if scope:
                 policy_path = self.root / '.research/cluster_admission.json'
                 policy = json.loads(policy_path.read_text()) if policy_path.exists() else {}
@@ -66,7 +84,7 @@ class SubmissionStore:
                 if count >= limit:
                     raise ValueError(f'Managed cluster job limit {limit} reached ({count} active or uncertain submissions)')
             record = {'fingerprint': fingerprint, 'spec': spec.model_dump(mode='json'),
-                      'scope': scope, 'state': 'submitting', 'created_at': datetime.now(UTC).isoformat()}
+                      'scope': scope, 'artifact_manifest': manifest, 'state': 'submitting', 'created_at': datetime.now(UTC).isoformat()}
             data['intents'][identity] = record
             write_state(self.path, data)
             return identity, record, True

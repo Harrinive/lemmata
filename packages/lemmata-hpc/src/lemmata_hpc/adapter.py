@@ -765,7 +765,7 @@ class SrunxHpcAdapter:
         if not fresh:
             if record.get("status"):
                 status = ClusterJobStatus.model_validate(record["status"]).model_copy(update={"state": JobState(record["state"])})
-                self._record_submission(status, spec)
+                self._record_submission(status, spec, record.get("artifact_manifest"))
                 return status.model_copy(update={"state": JobState(record["state"])})
             if record["state"] == "rejected":
                 raise SbatchRejectedError(f"Submission {identity} was rejected; use a new identity for a new attempt")
@@ -790,26 +790,25 @@ class SrunxHpcAdapter:
             self._submissions.update(identity, state="unknown", error=str(exc))
             raise SbatchIndeterminateError(f"Submission {identity} outcome unknown; reconcile_submission: {exc}") from exc
         self._submissions.update(identity, state=result.state.value, job_id=result.job_id, status=result.model_dump(mode="json"))
-        self._record_submission(result, spec)
+        self._record_submission(result, spec, record.get("artifact_manifest"))
         return result
 
-    def _record_submission(self, status: ClusterJobStatus, spec: ClusterJobSpec) -> None:
+    def _record_submission(
+        self, status: ClusterJobStatus, spec: ClusterJobSpec,
+        artifact_manifest: dict[str, Any] | None,
+    ) -> None:
         self._leases.record_lease(status.job_id, status.cluster, spec.work_dir, spec.script_path)
         if status.state.value in TERMINAL:
             self._leases.mark_inactive(status.job_id, status.cluster)
         self._jobs.upsert_job(status, work_dir=spec.work_dir, script_path=spec.script_path,
                               remote_output_dir=spec.remote_output_dir, claim_ids=spec.claim_ids)
-        if spec.artifact_manifest_path:
-            import yaml
-            path = Path(spec.artifact_manifest_path)
-            path = path if path.is_absolute() else self.workspace_root / path
-            manifest = ArtifactManifest.model_validate(yaml.safe_load(path.read_text()))
-            manifest = manifest.model_copy(update={"job_id": status.job_id})
+        if artifact_manifest is not None:
+            manifest = {**artifact_manifest, "job_id": status.job_id}
             with file_lock(self._jobs.path):
                 jobs = self._jobs._load()
                 for row in jobs:
                     if (row["cluster"], row["job_id"]) == (status.cluster, status.job_id):
-                        row["artifact_manifest"] = manifest.model_dump(mode="json")
+                        row["artifact_manifest"] = manifest
                 self._jobs._save(jobs)
 
     def reconcile_submission(self, submission_id: str) -> ClusterJobStatus | None:
@@ -839,7 +838,7 @@ class SrunxHpcAdapter:
         status = ClusterJobStatus(job_id=job_id, cluster=spec.cluster, state=state,
                                   submission_id=submission_id, name=spec.name, claim_ids=spec.claim_ids)
         self._submissions.update(submission_id, job_id=job_id, state=state.value, status=status.model_dump(mode='json'))
-        self._record_submission(status, spec)
+        self._record_submission(status, spec, record.get("artifact_manifest"))
         if state.value in TERMINAL:
             self._leases.mark_inactive(job_id, spec.cluster)
         return status
