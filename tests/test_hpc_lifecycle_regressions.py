@@ -1,6 +1,7 @@
 """Offline scheduler lifecycle regressions; every state file lives in tmp_path."""
 import json
 import subprocess
+from pathlib import Path
 
 import pytest
 from lemmata_cli.workbench_service import WorkbenchService
@@ -81,3 +82,29 @@ def test_malformed_manifest_does_not_block_valid_sibling(tmp_path, monkeypatch):
     assert calls == ['valid']
     rows = json.loads((tmp_path / '.research/cluster_jobs.json').read_text())['jobs']
     assert rows[0]['pull_state'] == 'pending' and rows[0]['pull_result']['error']
+
+
+def test_actual_scheduler_callback_uses_cwd_and_never_repeats_accepted_pull(tmp_path, monkeypatch):
+    import tempfile
+
+    from test_workbench_phase1 import _load_runtime_module
+    runtime = _load_runtime_module()
+    ledger(tmp_path, [job('alpha', 'completed')])
+    monkeypatch.setattr(runtime.plugin.rows, 'set', lambda *a, **k: None)
+    monkeypatch.setattr(runtime.plugin, 'ui_post', lambda *a, **k: None)
+    def poll(self, **kw):
+        assert self.workspace.resolve() == tmp_path.resolve()
+        return self.get_cluster_status()
+    monkeypatch.setattr(WorkbenchService, 'poll_cluster_live', poll)
+    calls = []
+    def pull(self, manifest, *, cluster, transfer_id):
+        assert self.workspace_root.resolve() == tmp_path.resolve()
+        calls.append((cluster, manifest.job_id))
+        return {'ok': True}
+    monkeypatch.setattr(SrunxHpcAdapter, 'execute_selective_pull', pull)
+    for _ in range(2):
+        params = {'cwd': str(tmp_path)}
+        assert tmp_path.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
+        assert runtime._resolve_workspace(params).resolve() == tmp_path.resolve()
+        runtime.on_slurm_poll(params)
+    assert calls == [('alpha', '21')]

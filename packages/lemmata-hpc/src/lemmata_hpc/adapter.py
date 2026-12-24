@@ -1363,10 +1363,6 @@ class SlurmMcpFallbackAdapter(SrunxHpcAdapter):
             self._leases.mark_inactive(clean_id, cluster)
         return cancelled
 
-    def plan_selective_pull(self, manifest: ArtifactManifest) -> dict[str, Any]:
-        plan = build_pull_plan(manifest, synced_mounts=self.synced_mounts)
-        return plan.model_dump(mode="json")
-
     def execute_selective_pull(
         self,
         manifest: ArtifactManifest,

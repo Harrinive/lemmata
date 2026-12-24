@@ -3,6 +3,7 @@ import json
 import re
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 from lemmata_core.models import ClusterJobSpec
@@ -184,3 +185,25 @@ def test_srunx_cli_transport_nonzero_is_unknown(tmp_path):
     with pytest.raises(SbatchIndeterminateError):
         adapter.submit(spec())
     assert json.loads((tmp_path / '.research/cluster_submissions.json').read_text())['intents']['trial-1']['state'] == 'unknown'
+
+
+def test_registered_mcp_timeout_replay_and_local_status_expose_intent(tmp_path, monkeypatch):
+    import tempfile
+
+    from lemmata_cli.workbench_mcp import build_workbench_mcp_server
+    assert tmp_path.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
+    (tmp_path / 'srunx.toml').write_text('[cluster]\nname="alpha"\nssh_alias="alpha"\n')
+    (tmp_path / 'run.sbatch').write_text('#!/bin/bash\n#SBATCH --job-name=test\n#SBATCH --mem=1G\n#SBATCH --time=1:00\necho test\n')
+    calls = []
+    def run(argv, timeout, **kw):
+        calls.append(argv)
+        raise subprocess.TimeoutExpired(argv, timeout)
+    monkeypatch.setattr('lemmata_hpc.adapter.default_subprocess_runner', run)
+    tool = build_workbench_mcp_server(tmp_path)._tool_manager._tools['cluster_jobs'].fn
+    for _ in range(2):
+        result = tool(action='submit', cluster='alpha', script_path='run.sbatch', remote_work_dir='/scratch/test', submission_id='mcp-trial', workspace=str(tmp_path))
+        assert result['error_type'] == 'SbatchIndeterminateError'
+        assert 'mcp-trial' in result['error']
+    assert len(calls) == 1
+    result = tool(action='status', workspace=str(tmp_path))
+    assert result['submissions']['mcp-trial']['state'] == 'unknown'

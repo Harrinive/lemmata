@@ -12,6 +12,7 @@ import re
 import shutil
 import tempfile
 from pathlib import Path
+from typing import Any
 
 from lemmata_core.admission import write_state
 
@@ -51,7 +52,7 @@ def sync_dir(path: Path):
         os.close(fd)
 
 
-def recover(target: Path):
+def recover(target: Path) -> dict[str, Any] | None:
     """Rollback an interrupted batch, or return its already-committed receipt."""
     journal = journal_path(target)
     if not journal.exists():
@@ -88,7 +89,7 @@ def recover(target: Path):
             sync_dir(destination.parent)
         receipt = None
     else:
-        receipt = plan['receipt']
+        receipt = dict(plan['receipt'])
         if plan.get('transfer_id'):
             write_state(receipt_path(target, plan['transfer_id']), receipt)
     # The journal remains until all restoring writes are durable.
@@ -101,7 +102,7 @@ def recover(target: Path):
     return receipt
 
 
-def publish(stage: Path, target: Path, receipt: dict, transfer_id: str | None = None):
+def publish(stage: Path, target: Path, receipt: dict[str, Any], transfer_id: str | None = None) -> dict[str, Any]:
     target.mkdir(parents=True, exist_ok=True)
     backup = Path(tempfile.mkdtemp(prefix='.lemmata-backup-', dir=target.parent))
     journal = journal_path(target)
@@ -140,4 +141,6 @@ def publish(stage: Path, target: Path, receipt: dict, transfer_id: str | None = 
     except BaseException:
         recover(target)
         raise
-    return recover(target)
+    result = recover(target)
+    assert result is not None
+    return result
