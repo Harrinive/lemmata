@@ -53,18 +53,25 @@ jobs:
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
+      - name: Install, typecheck, and build frontend bundles
+        working-directory: vscode-extension
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+
+      - name: Verify tracked bundles are up to date
+        run: git diff --exit-code vscode-extension/media packages/lemmata-cli/src/lemmata_cli/assets
+
       - name: Run release readiness and isolated wheel checks
         run: uv run python scripts/check_release_readiness.py --verify-wheels
 
       - name: Build unified Python wheel and sdist
         run: uv build --out-dir dist/python
 
-      - name: Build and package VS Code VSIX
+      - name: Package VS Code VSIX from verified bundles
         working-directory: vscode-extension
         run: |
-          npm ci
-          npm run typecheck
-          npm run build
           npm run package
           mkdir -p ../dist/vscode
           cp "lemmata-${{ steps.meta.outputs.version }}.vsix" ../dist/vscode/

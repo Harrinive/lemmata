@@ -34,15 +34,22 @@ jobs:
         run: uv run python scripts/check_release_readiness.py --verify-wheels
 
   vscode-extension:
-    name: VS Code extension build & typecheck
+    name: Frontend build, typecheck & browser regressions
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
           cache: npm
           cache-dependency-path: vscode-extension/package-lock.json
+      - name: Sync workspace for browser checks
+        run: uv sync --group dev
+      - name: Install Playwright Chromium and system dependencies
+        run: uv run playwright install --with-deps chromium
       - name: Install dependencies
         working-directory: vscode-extension
         run: npm ci
@@ -54,3 +61,18 @@ jobs:
         run: npm run build
       - name: Verify tracked bundles are up to date
         run: git diff --exit-code vscode-extension/media packages/lemmata-cli/src/lemmata_cli/assets
+      - name: Data browser regressions
+        run: uv run python tests/browser_data_regressions.py
+      - name: Data browser missing-value and compatibility regressions
+        run: uv run python tests/browser_data_followup.py
+      - name: UI invariants (fluxonium, dark and light)
+        run: uv run python -m evals.ui_hillclimb --fixture fluxonium --out evals/runs/ci-fluxonium
+      - name: UI invariants (transmon, dark and light)
+        run: uv run python -m evals.ui_hillclimb --fixture transmon --out evals/runs/ci-transmon
+      - name: Upload browser evaluation reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-ui-evaluations
+          path: evals/runs/ci-*/
+          if-no-files-found: ignore

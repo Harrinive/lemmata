@@ -250,7 +250,6 @@ def test_h2_execute_selective_pull_safety_breaker_mount_and_checksums(tmp_path: 
     def mock_runner(argv: Any, timeout: int = 30, *, stdin_text: str | None = None) -> CommandResult:
         cmd = list(argv)
         rsync_invocations.append(cmd)
-        # Emulate rsync's actual receiver destination, before atomic publication.
         receiver = Path(cmd[-1]).resolve()
         assert cmd[0] == "rsync"
         assert receiver.is_dir() and receiver.is_relative_to(tmp_path.resolve())

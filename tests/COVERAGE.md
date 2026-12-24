@@ -47,6 +47,8 @@ Run the Python and offline suites with `uv run python -m pytest tests evals/test
 
 Build with `npm --prefix vscode-extension ci`, then `npm --prefix vscode-extension run typecheck` and `npm --prefix vscode-extension run build`. Compare tracked bundles with `git diff --exit-code -- vscode-extension/media packages/lemmata-cli/src/lemmata_cli/assets`. Run `uv run python scripts/check_release_readiness.py --verify-wheels` for local wheel installation checks.
 
+The frontend CI job installs the Python dev environment and Playwright Chromium with system dependencies, then runs both data browser scripts after the frontend build and tracked-bundle comparison. It also runs `evals.ui_hillclimb` on the fixed fluxonium and transmon fixtures in both themes and retains its reports and screenshots as CI artifacts. These evaluations use the real loopback browser service and a simulated Acpira host bridge; they do not launch native VS Code or Acpira or call live models. Assertion failures and missing browser dependencies fail the job. The release workflow builds and compares tracked frontend bundles before isolated wheel checks, then packages the Python wheel/sdist and VSIX from those outputs without rebuilding the frontend between packages.
+
 Native VS Code and Acpira activation, real agent hooks and sandbox behavior, live remote jobs, and external literature services need separate evidence. Optional absent corpus fixtures remain skipped. Concurrent HPC admission work needs its own tests and integration evidence before being reported complete.
 
 ## Historical coverage inventory
