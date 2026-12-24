@@ -1,0 +1,50 @@
+id: fine-grid-zoom-high--chi-operating-window-b-5.92-6.24-ghz
+title: 'Fine-Grid Zoom: High-|chi| Operating Window B (5.92-6.24 GHz)'
+description: 20 MHz / 25-n_g zoom profile of Window B [5.92, 6.24] GHz showing MIST-free
+  ceiling set by dispersive dressing.
+study_match: study-42bfde6f74
+kind: comparison
+series_sources:
+- path: runs/stage3b_window_zoom.h5
+  dataset: /window_b_zoom/n_safe
+  x_dataset: /window_b_zoom/fr_GHz
+  selection: ':'
+  slice_axes: []
+  slice_axis_labels: {}
+  label: All-n_g 1%-safe ceiling n_safe
+  complex_mode: magnitude
+  mode: line
+  reference_lines: []
+- path: runs/stage3b_window_zoom.h5
+  dataset: /window_b_zoom/n_ion_worst
+  x_dataset: /window_b_zoom/fr_GHz
+  selection: ':'
+  slice_axes: []
+  slice_axis_labels: {}
+  label: Worst-case branch ionization n_ion_worst
+  complex_mode: magnitude
+  mode: line
+  reference_lines: []
+- path: runs/stage3b_window_zoom.h5
+  dataset: /window_b_zoom/n_dress
+  x_dataset: /window_b_zoom/fr_GHz
+  selection: ':'
+  slice_axes: []
+  slice_axis_labels: {}
+  label: Dispersive dressing limit (N_t^(0)=0.15)
+  complex_mode: magnitude
+  mode: line
+  reference_lines: []
+y: []
+slice_fixed: {}
+x_scale: linear
+y_scale: linear
+z_scale: linear
+reference_lines: []
+columns: []
+series: []
+grid: []
+x_values: []
+y_values: []
+x_label: Resonator frequency f_r (GHz)
+y_label: Photon number n_bar

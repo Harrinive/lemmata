@@ -1,0 +1,60 @@
+id: fine-grid-zoom-high-n_bar-operating-window-a-7.12-7.38-ghz
+title: 'Fine-Grid Zoom: High-n_bar Operating Window A (7.12-7.38 GHz)'
+description: 20 MHz / 25-n_g zoom profile of Window A [7.12, 7.38] GHz showing n_safe,
+  5% MIST limit, worst-case ionization, and dressing limit.
+study_match: study-42bfde6f74
+kind: comparison
+series_sources:
+- path: runs/stage3b_window_zoom.h5
+  dataset: /window_a_zoom/n_safe
+  x_dataset: /window_a_zoom/fr_GHz
+  selection: ':'
+  slice_axes: []
+  slice_axis_labels: {}
+  label: All-n_g 1%-safe ceiling n_safe
+  complex_mode: magnitude
+  mode: line
+  reference_lines: []
+- path: runs/stage3b_window_zoom.h5
+  dataset: /window_a_zoom/n_leak5_worst
+  x_dataset: /window_a_zoom/fr_GHz
+  selection: ':'
+  slice_axes: []
+  slice_axis_labels: {}
+  label: Worst-case 5% MIST limit
+  complex_mode: magnitude
+  mode: line
+  reference_lines: []
+- path: runs/stage3b_window_zoom.h5
+  dataset: /window_a_zoom/n_ion_worst
+  x_dataset: /window_a_zoom/fr_GHz
+  selection: ':'
+  slice_axes: []
+  slice_axis_labels: {}
+  label: Worst-case branch ionization n_ion_worst
+  complex_mode: magnitude
+  mode: line
+  reference_lines: []
+- path: runs/stage3b_window_zoom.h5
+  dataset: /window_a_zoom/n_dress
+  x_dataset: /window_a_zoom/fr_GHz
+  selection: ':'
+  slice_axes: []
+  slice_axis_labels: {}
+  label: Dispersive dressing limit (N_t^(0)=0.15)
+  complex_mode: magnitude
+  mode: line
+  reference_lines: []
+y: []
+slice_fixed: {}
+x_scale: linear
+y_scale: linear
+z_scale: linear
+reference_lines: []
+columns: []
+series: []
+grid: []
+x_values: []
+y_values: []
+x_label: Resonator frequency f_r (GHz)
+y_label: Photon number n_bar

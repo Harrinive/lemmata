@@ -1,0 +1,54 @@
+id: offset-charge-sensitivity-of-ionization-at-7.5-ghz
+title: Offset-Charge Sensitivity of Ionization at 7.5 GHz
+description: Ionization thresholds n_ion^(0,1) and 1% coherent-state MIST leakage
+  limit vs offset charge n_g in [0, 0.5] at f_d=7.5 GHz.
+study_match: study-54880a0689
+kind: comparison
+series_sources:
+- path: runs/stage2_floquet_benchmark.h5
+  dataset: /ng_sweep_7p5GHz/n_ion_0
+  x_dataset: /grids/ng_sweep
+  selection: ':'
+  slice_axes: []
+  slice_axis_labels: {}
+  label: '|0> branch ionization n_ion^(0)'
+  complex_mode: magnitude
+  mode: line
+  reference_lines: []
+- path: runs/stage2_floquet_benchmark.h5
+  dataset: /ng_sweep_7p5GHz/n_ion_1
+  x_dataset: /grids/ng_sweep
+  selection: ':'
+  slice_axes: []
+  slice_axis_labels: {}
+  label: '|1> branch ionization n_ion^(1)'
+  complex_mode: magnitude
+  mode: line
+  reference_lines: []
+- path: runs/stage2_floquet_benchmark.h5
+  dataset: /ng_sweep_7p5GHz/n_leak1_min
+  x_dataset: /grids/ng_sweep
+  selection: ':'
+  slice_axes: []
+  slice_axis_labels: {}
+  label: 1% coherent-state MIST limit
+  complex_mode: magnitude
+  mode: line
+  reference_lines: []
+y: []
+slice_fixed: {}
+x_scale: linear
+y_scale: linear
+z_scale: linear
+reference_lines:
+- axis: y
+  value: 120.589
+  label: Textbook n_crit = 120.6
+  style: dashed
+columns: []
+series: []
+grid: []
+x_values: []
+y_values: []
+x_label: Offset charge n_g (Cooper pairs)
+y_label: Photon number threshold n_bar

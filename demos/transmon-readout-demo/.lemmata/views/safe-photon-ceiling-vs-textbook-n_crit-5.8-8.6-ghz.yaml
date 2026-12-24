@@ -1,0 +1,60 @@
+id: safe-photon-ceiling-vs-textbook-n_crit-5.8-8.6-ghz
+title: Safe Photon Ceiling vs Textbook n_crit (5.8-8.6 GHz)
+description: All-n_g safe photon ceiling n_safe(f_r) vs worst-case ionization n_ion_worst,
+  dressing limit n_dress, and textbook n_crit across 5.8-8.6 GHz.
+study_match: study-42bfde6f74
+kind: comparison
+series_sources:
+- path: runs/stage3_operating_window_map.h5
+  dataset: /above_qubit/n_crit
+  x_dataset: /above_qubit/fr_GHz
+  selection: ':'
+  slice_axes: []
+  slice_axis_labels: {}
+  label: Textbook n_crit = Delta^2/(4 g^2)
+  complex_mode: magnitude
+  mode: line
+  reference_lines: []
+- path: runs/stage3_operating_window_map.h5
+  dataset: /above_qubit/n_dress
+  x_dataset: /above_qubit/fr_GHz
+  selection: ':'
+  slice_axes: []
+  slice_axis_labels: {}
+  label: Dispersive dressing limit (N_t^(0)=0.15)
+  complex_mode: magnitude
+  mode: line
+  reference_lines: []
+- path: runs/stage3_operating_window_map.h5
+  dataset: /above_qubit/n_ion_worst
+  x_dataset: /above_qubit/fr_GHz
+  selection: ':'
+  slice_axes: []
+  slice_axis_labels: {}
+  label: Worst-case branch ionization n_ion_worst
+  complex_mode: magnitude
+  mode: line
+  reference_lines: []
+- path: runs/stage3_operating_window_map.h5
+  dataset: /above_qubit/n_safe
+  x_dataset: /above_qubit/fr_GHz
+  selection: ':'
+  slice_axes: []
+  slice_axis_labels: {}
+  label: All-n_g reliable ceiling n_safe(f_r)
+  complex_mode: magnitude
+  mode: line
+  reference_lines: []
+y: []
+slice_fixed: {}
+x_scale: linear
+y_scale: linear
+z_scale: linear
+reference_lines: []
+columns: []
+series: []
+grid: []
+x_values: []
+y_values: []
+x_label: Resonator frequency f_r (GHz)
+y_label: Photon number n_bar

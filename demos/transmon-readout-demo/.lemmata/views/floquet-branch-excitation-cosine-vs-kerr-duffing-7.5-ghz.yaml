@@ -1,0 +1,74 @@
+id: floquet-branch-excitation-cosine-vs-kerr-duffing-7.5-ghz
+title: 'Floquet Branch Excitation: Cosine vs Kerr/Duffing (7.5 GHz)'
+description: Cycle-averaged transmon excitation N_t vs photon number n_bar at f_d=7.5
+  GHz for full cosine (n_g=0 and n_g=0.30) vs normal-ordered Kerr/Duffing.
+study_match: study-54880a0689
+kind: comparison
+series_sources:
+- path: runs/stage2_floquet_benchmark.h5
+  dataset: /benchmark_7p5GHz/cosine_ng030_nt0
+  x_dataset: /grids/nbar_fine
+  selection: ':'
+  slice_axes: []
+  slice_axis_labels: {}
+  label: Full cosine |0> (n_g=0.30)
+  complex_mode: magnitude
+  mode: line
+  reference_lines: []
+- path: runs/stage2_floquet_benchmark.h5
+  dataset: /benchmark_7p5GHz/cosine_ng030_nt1
+  x_dataset: /grids/nbar_fine
+  selection: ':'
+  slice_axes: []
+  slice_axis_labels: {}
+  label: Full cosine |1> (n_g=0.30)
+  complex_mode: magnitude
+  mode: line
+  reference_lines: []
+- path: runs/stage2_floquet_benchmark.h5
+  dataset: /benchmark_7p5GHz/cosine_ng0_nt0
+  x_dataset: /grids/nbar_fine
+  selection: ':'
+  slice_axes: []
+  slice_axis_labels: {}
+  label: Full cosine |0> (n_g=0)
+  complex_mode: magnitude
+  mode: line
+  reference_lines: []
+- path: runs/stage2_floquet_benchmark.h5
+  dataset: /benchmark_7p5GHz/duffing14_nt0
+  x_dataset: /grids/nbar_fine
+  selection: ':'
+  slice_axes: []
+  slice_axis_labels: {}
+  label: Kerr/Duffing |0>
+  complex_mode: magnitude
+  mode: line
+  reference_lines: []
+- path: runs/stage2_floquet_benchmark.h5
+  dataset: /benchmark_7p5GHz/duffing14_nt1
+  x_dataset: /grids/nbar_fine
+  selection: ':'
+  slice_axes: []
+  slice_axis_labels: {}
+  label: Kerr/Duffing |1>
+  complex_mode: magnitude
+  mode: line
+  reference_lines: []
+y: []
+slice_fixed: {}
+x_scale: linear
+y_scale: linear
+z_scale: linear
+reference_lines:
+- axis: x
+  value: 120.589
+  label: Textbook n_crit = 120.6
+  style: dashed
+columns: []
+series: []
+grid: []
+x_values: []
+y_values: []
+x_label: Readout photon number n_bar
+y_label: Cycle-averaged transmon level N_t

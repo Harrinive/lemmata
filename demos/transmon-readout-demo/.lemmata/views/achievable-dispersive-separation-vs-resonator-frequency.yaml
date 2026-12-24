@@ -1,0 +1,30 @@
+id: achievable-dispersive-separation-vs-resonator-frequency
+title: Achievable Dispersive Separation vs Resonator Frequency
+description: Matched-kappa readout separation |Delta f_01(n_safe)| = n_safe * |chi_bar|
+  across 5.8-8.6 GHz.
+study_match: study-42bfde6f74
+kind: curve
+series_sources:
+- path: runs/stage3_operating_window_map.h5
+  dataset: /above_qubit/delta_f01_safe_MHz
+  x_dataset: /above_qubit/fr_GHz
+  selection: ':'
+  slice_axes: []
+  slice_axis_labels: {}
+  label: Safe AC-Stark separation |Delta f_01(n_safe)| (MHz)
+  complex_mode: magnitude
+  mode: line
+  reference_lines: []
+y: []
+slice_fixed: {}
+x_scale: linear
+y_scale: linear
+z_scale: linear
+reference_lines: []
+columns: []
+series: []
+grid: []
+x_values: []
+y_values: []
+x_label: Resonator frequency f_r (GHz)
+y_label: '|Delta f_01(n_safe)| (MHz)'

@@ -1,0 +1,40 @@
+id: bare-transition-spacing-cosine-vs-kerr-duffing
+title: 'Bare Transition Spacing: Cosine vs Kerr/Duffing'
+description: Transition frequencies (E_{m+1}-E_m)/h for full cosine transmon at n_g=0
+  vs normal-ordered Kerr/Duffing oscillator.
+study_match: study-5673beb9e4
+kind: comparison
+series_sources:
+- path: runs/stage1_bare_transmon.h5
+  dataset: /spectrum/cosine_spacing_ng0_GHz
+  x_dataset: /grids/transition_index
+  selection: ':'
+  slice_axes: []
+  slice_axis_labels: {}
+  label: Full cosine (n_g=0)
+  complex_mode: magnitude
+  mode: line
+  reference_lines: []
+- path: runs/stage1_bare_transmon.h5
+  dataset: /spectrum/duffing_spacing_GHz
+  x_dataset: /grids/transition_index
+  selection: ':'
+  slice_axes: []
+  slice_axis_labels: {}
+  label: Normal-ordered Kerr/Duffing
+  complex_mode: magnitude
+  mode: line
+  reference_lines: []
+y: []
+slice_fixed: {}
+x_scale: linear
+y_scale: linear
+z_scale: linear
+reference_lines: []
+columns: []
+series: []
+grid: []
+x_values: []
+y_values: []
+x_label: Transition index m
+y_label: Transition frequency (GHz)
