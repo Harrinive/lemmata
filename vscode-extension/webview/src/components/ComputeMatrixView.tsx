@@ -330,8 +330,8 @@ export function ComputeMatrixView({
         out[ok] = nums.reduce((a, b) => a + b, 0) / nums.length;
       }
     }
-    return Object.keys(out).length > 0 ? out : activeStep.observables;
-  }, [activeStep, activeStepRuns, rankedObservables, studyDetail?.headline_observable]);
+    return out;
+  }, [activeStep, activeStepRuns, rankedObservables, studyDetail?.headline_observable, studyDetail?.runs.length]);
 
   const stepperAxisDecimals = useMemo(() => {
     if (!activeAxis) return 2;

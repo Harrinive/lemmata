@@ -98,7 +98,12 @@ export function formatAxisTick(val: number | string | boolean, decimals: number)
 }
 
 export function summarizeHeatmapCell(runs: StudyRunRow[], observable: string) {
-  const values = runs.map(r => getRunObservableValue(r, observable))
+  const contributors = runs.filter(r => {
+    const value = getRunObservableValue(r, observable);
+    return typeof value === 'number' && Number.isFinite(value);
+  });
+  const contributorIds = contributors.map(r => r.run_id).sort();
+  const values = contributors.map(r => getRunObservableValue(r, observable))
     .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
     .sort((a, b) => a - b);
   const runIds = runs.map(r => r.run_id).sort();
@@ -106,7 +111,7 @@ export function summarizeHeatmapCell(runs: StudyRunRow[], observable: string) {
     !worst || (HEALTH_SEVERITY[r.health || 'unverified'] ?? 0) > (HEALTH_SEVERITY[worst] ?? 0)
       ? r.health || 'unverified' : worst, null);
   return { value: values.length ? values.reduce((a, b) => a + b, 0) / values.length : null,
-    health, runIds, runId: runIds.length === 1 ? runIds[0] : null };
+    health, runIds, contributorIds, runId: runIds.length === 1 ? runIds[0] : null };
 }
 
 export interface StaticHeatmapGridProps {
@@ -123,6 +128,7 @@ export interface StaticHeatmapGridProps {
   overlapGrid?: number[][];
   runIdGrid?: Array<Array<string | null>>;
   runIdsGrid?: string[][][];
+  contributorIdsGrid?: string[][][];
   onSelectRunId?: (runId: string) => void;
   ariaLabel?: string;
 }
@@ -141,6 +147,7 @@ export function StaticHeatmapGrid({
   overlapGrid,
   runIdGrid,
   runIdsGrid,
+  contributorIdsGrid,
   onSelectRunId,
   ariaLabel = '2D parameter heatmap',
 }: StaticHeatmapGridProps) {
@@ -159,6 +166,16 @@ export function StaticHeatmapGrid({
     health: string | null;
     overlap: number;
   } | null>(null);
+
+  const membershipNote = (yi: number, xi: number) => {
+    const members = runIdsGrid?.[yi]?.[xi] ?? [];
+    const contributors = contributorIdsGrid?.[yi]?.[xi] ?? [];
+    if (!members.length) return '';
+    const valueNote = contributors.length > 1 ? 'Mean of' : 'Value from';
+    return `${members.length} overlapping runs: ${members.join(', ')}; ${contributors.length
+      ? `${valueNote} ${contributors.length} finite contributor${contributors.length === 1 ? '' : 's'}: ${contributors.join(', ')}`
+      : 'No finite contributors'}`;
+  };
 
   const isDense = xValues.length > 24 || yValues.length > 24;
 
@@ -336,7 +353,7 @@ export function StaticHeatmapGrid({
                   </strong>
                 </span>
                 {hoverInfo.overlap > 1 && (
-                  <span className="wb-badge-warn">Mean of {hoverInfo.overlap} runs: {(runIdsGrid?.[hoverInfo.yi]?.[hoverInfo.xi] ?? []).join(', ')}</span>
+                  <span className="wb-badge-warn">{membershipNote(hoverInfo.yi, hoverInfo.xi)}</span>
                 )}
               </>
             ) : (
@@ -459,7 +476,7 @@ export function StaticHeatmapGrid({
                           ? ' (warning — unconverged)'
                           : '';
                     const overlapNote =
-                      overlapCount > 1 ? ` · ${overlapCount} overlapping runs; mean; ${(runIdsGrid?.[yi]?.[xi] ?? []).join(", ")}` : '';
+                      overlapCount > 0 ? ` · ${membershipNote(yi, xi)}` : '';
                     return (
                       <td
                         key={xi}
@@ -634,6 +651,7 @@ export function HeatmapExplorer({ studyDetail, onSelectRunId }: HeatmapExplorerP
     const overlapGrid: number[][] = [];
     const runIdGrid: Array<Array<string | null>> = [];
     const runIdsGrid: string[][][] = [];
+    const contributorIdsGrid: string[][][] = [];
 
     let overlappingCells = 0;
     let maxOverlap = 0;
@@ -644,6 +662,7 @@ export function HeatmapExplorer({ studyDetail, onSelectRunId }: HeatmapExplorerP
       const hRow: Array<string | null> = [];
       const oRow: number[] = [];
       const rRow: Array<string | null> = [];
+      const cRow: string[][] = [];
       for (let xi = 0; xi < xAxis.values.length; xi++) {
         const cellRuns = buckets[yi][xi];
         oRow.push(cellRuns.length);
@@ -655,6 +674,7 @@ export function HeatmapExplorer({ studyDetail, onSelectRunId }: HeatmapExplorerP
           gRow.push(null);
           hRow.push(null);
           rRow.push(null);
+          cRow.push([]);
           continue;
         }
         const cell = summarizeHeatmapCell(cellRuns, selectedObs);
@@ -662,12 +682,14 @@ export function HeatmapExplorer({ studyDetail, onSelectRunId }: HeatmapExplorerP
         gRow.push(cell.value);
         hRow.push(cell.health);
         rRow.push(cell.runId);
+        cRow.push(cell.contributorIds);
       }
       grid.push(gRow);
       healthGrid.push(hRow);
       overlapGrid.push(oRow);
       runIdGrid.push(rRow);
       runIdsGrid.push(buckets[yi].map(runs => runs.map(r => r.run_id).sort()));
+      contributorIdsGrid.push(cRow);
     }
 
     return {
@@ -676,6 +698,7 @@ export function HeatmapExplorer({ studyDetail, onSelectRunId }: HeatmapExplorerP
       overlapGrid,
       runIdGrid,
       runIdsGrid,
+      contributorIdsGrid,
       overlappingCells,
       maxOverlap,
       populatedCells,
@@ -820,7 +843,7 @@ export function HeatmapExplorer({ studyDetail, onSelectRunId }: HeatmapExplorerP
         <div className="wb-overlap-warning" role="status">
           <span>
             {dynamicGrid.maxOverlap} overlapping runs in {dynamicGrid.overlappingCells}{' '}
-            {dynamicGrid.overlappingCells === 1 ? 'cell' : 'cells'} — cell shows mean; pin remaining
+            {dynamicGrid.overlappingCells === 1 ? 'cell' : 'cells'} — cell shows mean of finite observations when available; pin remaining
             axes to isolate individual runs.
           </span>
         </div>
@@ -858,7 +881,8 @@ export function HeatmapExplorer({ studyDetail, onSelectRunId }: HeatmapExplorerP
             healthGrid={dynamicGrid.healthGrid}
             overlapGrid={dynamicGrid.overlapGrid}
             runIdGrid={dynamicGrid.runIdGrid}
-          runIdsGrid={dynamicGrid.runIdsGrid}
+            runIdsGrid={dynamicGrid.runIdsGrid}
+            contributorIdsGrid={dynamicGrid.contributorIdsGrid}
             onSelectRunId={onSelectRunId}
           />
         )

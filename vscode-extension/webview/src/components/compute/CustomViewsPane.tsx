@@ -213,6 +213,7 @@ function buildViewHeatmap(view: StudyViewSpec, studyDetail: StudyDetail) {
   }));
   return {
     overlapGrid: cells.map(row => row.map(cell => cell.runIds.length)),
+    contributorIdsGrid: cells.map(row => row.map(cell => cell.contributorIds)),
     runIdsGrid: cells.map(row => row.map(cell => cell.runIds)),
     healthGrid: cells.map(row => row.map(cell => cell.health)),
     grid,
@@ -777,6 +778,7 @@ export function CustomViewsPane({
                       zScale={view.z_scale ?? 'linear'}
                       runIdGrid={hmBuilt.runIdGrid}
                       runIdsGrid={hmBuilt.runIdsGrid}
+                      contributorIdsGrid={hmBuilt.contributorIdsGrid}
                       overlapGrid={hmBuilt.overlapGrid}
                       healthGrid={hmBuilt.healthGrid}
                       onSelectRunId={onSelectRunId}
