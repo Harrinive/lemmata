@@ -1,0 +1,30 @@
+id: stage3_rescan_wr7p0
+title: Local cQED Re-Scan of |1><->|6> Resonance Around 7.00 GHz
+description: Local frequency re-scan comparing full quantized cQED resonance photon
+  number vs bare Floquet around 7.00 GHz.
+study_match: study-04f53bdb3e
+kind: curve
+data_source:
+  path: runs/stage3_cqed_validation.h5
+  dataset: /rescan_wr/cqed_n_ion_1
+  x_dataset: /rescan_wr/wr_ghz
+  selection: ':'
+  slice_axes: []
+  slice_axis_labels: {}
+  complex_mode: magnitude
+  mode: line
+  reference_lines: []
+series_sources: []
+y: []
+slice_fixed: {}
+x_scale: linear
+y_scale: linear
+z_scale: linear
+reference_lines: []
+columns: []
+series: []
+grid: []
+x_values: []
+y_values: []
+x_label: Resonator frequency omega_r/2pi (GHz)
+y_label: Resonance photon number n_res^(1)

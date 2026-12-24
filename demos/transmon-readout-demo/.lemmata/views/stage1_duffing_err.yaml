@@ -1,0 +1,30 @@
+id: stage1_duffing_err
+title: Matched Kerr/Duffing Energy Error vs Level k
+description: Energy discrepancy E_k^Kerr - E_k^cos (GHz) at n_g = 0 showing breakdown
+  of the Duffing model near k >= 5.
+study_match: study-dfff365121
+kind: curve
+data_source:
+  path: runs/stage1_bare_spectrum.h5
+  dataset: /duffing_err_ghz
+  x_dataset: /level_idx
+  selection: ':'
+  slice_axes: []
+  slice_axis_labels: {}
+  complex_mode: magnitude
+  mode: line
+  reference_lines: []
+series_sources: []
+y: []
+slice_fixed: {}
+x_scale: linear
+y_scale: linear
+z_scale: linear
+reference_lines: []
+columns: []
+series: []
+grid: []
+x_values: []
+y_values: []
+x_label: Transmon level k
+y_label: Energy error (GHz)

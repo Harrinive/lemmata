@@ -1,0 +1,30 @@
+id: stage1_charge_disp
+title: Charge Dispersion Across Transmon Levels (MHz)
+description: Peak-to-peak charge dispersion (MHz) vs transmon level k showing exponential
+  blow-up near the cosine barrier.
+study_match: study-dfff365121
+kind: curve
+data_source:
+  path: runs/stage1_bare_spectrum.h5
+  dataset: /disp_ek_mhz
+  x_dataset: /level_idx
+  selection: ':'
+  slice_axes: []
+  slice_axis_labels: {}
+  complex_mode: magnitude
+  mode: line
+  reference_lines: []
+series_sources: []
+y: []
+slice_fixed: {}
+x_scale: linear
+y_scale: log
+z_scale: linear
+reference_lines: []
+columns: []
+series: []
+grid: []
+x_values: []
+y_values: []
+x_label: Transmon level k
+y_label: Peak-to-peak charge dispersion (MHz)
