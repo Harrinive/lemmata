@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -374,9 +376,14 @@ class _ClusterMixin(_ServiceBase):
                 if not isinstance(data, dict) or str(data.get("job_id")) != str(row["job_id"]):
                     continue
                 cluster = str(row["cluster"])
-                manifest = ArtifactManifest.model_validate(data)
                 try:
-                    result = SrunxHpcAdapter(self.workspace).execute_selective_pull(manifest, cluster=cluster)
+                    manifest = ArtifactManifest.model_validate(data)
+                    transfer_id = hashlib.sha256(json.dumps(
+                        [cluster, row["job_id"], manifest.model_dump(mode="json")], sort_keys=True,
+                    ).encode()).hexdigest()
+                    result = SrunxHpcAdapter(self.workspace).execute_selective_pull(
+                        manifest, cluster=cluster, transfer_id=transfer_id,
+                    )
                 except Exception as exc:
                     result = {"ok": False, "error": str(exc)}
                 with file_lock(jobs_path):

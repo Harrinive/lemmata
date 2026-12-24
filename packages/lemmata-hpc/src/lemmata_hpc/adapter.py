@@ -41,6 +41,7 @@ from lemmata_hpc.manifest import (
     record_pulled_checksums,
 )
 from lemmata_hpc.manifest import plan_selective_pull as build_pull_plan
+from lemmata_hpc.publication import journal_path, publish, receipt_path, recover
 from lemmata_hpc.safety import (
     format_remote_rsync_path,
     quote_remote_shell_path,
@@ -1119,18 +1120,34 @@ class SrunxHpcAdapter:
         candidate = p if p.is_absolute() else (self.workspace_root / p)
         return ensure_outside_synced_mounts(candidate, synced_mounts=self.synced_mounts)
 
-    def execute_selective_pull(
+    def recover_selective_pull(self, target: Path) -> dict[str, Any] | None:
+        target = self._resolve_pull_target(str(target))
+        with file_lock(journal_path(target)):
+            return recover(target)
+
+    def execute_selective_pull(self, manifest: ArtifactManifest, *, cluster: str = "quest", transfer_id: str | None = None) -> dict[str, Any]:
+        target = self._resolve_pull_target(manifest.local_target_dir)
+        with file_lock(journal_path(target)):
+            recover(target)
+            if transfer_id:
+                saved = receipt_path(target, transfer_id)
+                if saved.exists():
+                    return {**json.loads(saved.read_text()), "reused": True}
+            return self._execute_selective_pull(manifest, cluster=cluster, transfer_id=transfer_id)
+
+    def _execute_selective_pull(
         self,
         manifest: ArtifactManifest,
         *,
         cluster: str = "quest",
+        transfer_id: str | None = None,
     ) -> dict[str, Any]:
         """Stage a selective pull; publish only after a successful receiver exit.
 
         Receipt files, byte counts and checksums describe this transfer's staged
         files, including any re-received unchanged bytes, never resident files.
-        Publication exceptions roll back replaced files. Abrupt process death
-        during multi-file publication is not yet a crash-atomic transaction.
+        Publication has a durable rollback journal and all-member recovery
+        preflight. A detected human edit blocks recovery without changing files.
         """
         self.circuit_breaker.assert_allowed(cluster)
 
@@ -1189,40 +1206,17 @@ class SrunxHpcAdapter:
             )
             pulled_files = [p.relative_to(stage).as_posix() for p in disk_files]
             bytes_pulled = sum(p.stat().st_size for p in disk_files)
-            target_resolved.mkdir(parents=True, exist_ok=True)
-            published: list[tuple[Path, Path | None]] = []
-            with tempfile.TemporaryDirectory(prefix=".lemmata-backup-", dir=stage.parent) as backup_name:
-                backup = Path(backup_name)
-                try:
-                    for path in disk_files:
-                        rel = path.relative_to(stage)
-                        destination = target_resolved / rel
-                        destination.parent.mkdir(parents=True, exist_ok=True)
-                        previous = None
-                        if destination.exists():
-                            previous = backup / rel
-                            previous.parent.mkdir(parents=True, exist_ok=True)
-                            shutil.copy2(destination, previous)
-                        os.replace(path, destination)
-                        published.append((destination, previous))
-                except BaseException:
-                    for destination, previous in reversed(published):
-                        if previous is None:
-                            destination.unlink()
-                        else:
-                            os.replace(previous, destination)
-                    raise
-
-        return {
-            "ok": True,
-            "job_id": manifest.job_id,
-            "cluster": cluster,
-            "pulled_files": pulled_files,
-            "bytes_pulled": bytes_pulled,
-            "checksums": dict(updated.recorded_checksums),
-            "local_target_dir": str(target_resolved),
-            "skipped_reason": None,
-        }
+            receipt = {
+                "ok": True,
+                "job_id": manifest.job_id,
+                "cluster": cluster,
+                "pulled_files": pulled_files,
+                "bytes_pulled": bytes_pulled,
+                "checksums": dict(updated.recorded_checksums),
+                "local_target_dir": str(target_resolved),
+                "skipped_reason": None,
+            }
+            return publish(stage, target_resolved, receipt, transfer_id)
 
 
 class SlurmMcpFallbackAdapter(SrunxHpcAdapter):
@@ -1378,6 +1372,7 @@ class SlurmMcpFallbackAdapter(SrunxHpcAdapter):
         manifest: ArtifactManifest,
         *,
         cluster: str = "quest",
+        transfer_id: str | None = None,
     ) -> dict[str, Any]:
         """Forward selective pull execution to the guarded `SrunxHpcAdapter` rsync pipeline."""
         delegate = SrunxHpcAdapter(
@@ -1387,4 +1382,4 @@ class SlurmMcpFallbackAdapter(SrunxHpcAdapter):
             profiles=self._custom_profiles if self._custom_profiles else None,
             synced_mounts=self.synced_mounts,
         )
-        return delegate.execute_selective_pull(manifest, cluster=cluster)
+        return delegate.execute_selective_pull(manifest, cluster=cluster, transfer_id=transfer_id)

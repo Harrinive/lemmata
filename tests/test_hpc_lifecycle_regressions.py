@@ -47,7 +47,7 @@ def test_missing_queue_retained_until_accounting(tmp_path, monkeypatch, terminal
 def test_completed_pull_retry_is_durable_and_job_specific(tmp_path, monkeypatch):
     ledger(tmp_path, [job('alpha'), job('beta', 'completed'), job('gamma', 'failed'), job('delta', 'cancelled')])
     calls = []
-    def pull(self, manifest, *, cluster):
+    def pull(self, manifest, *, cluster, transfer_id):
         assert self.workspace_root.resolve() == tmp_path.resolve()
         calls.append((cluster, manifest.job_id, manifest.remote_dir))
         return {'ok': len(calls) > 1, 'pulled_files': ['summary.json']}
@@ -66,3 +66,18 @@ def test_queue_control_preserves_metadata(tmp_path, monkeypatch):
     result = WorkbenchService(tmp_path).poll_cluster_live()
     assert result['jobs'][0]['state'] == 'running'
     assert result['jobs'][0]['claim_ids'] == ['C-1']
+
+
+def test_malformed_manifest_does_not_block_valid_sibling(tmp_path, monkeypatch):
+    malformed = job('broken', 'completed')
+    malformed['artifact_manifest'].pop('remote_dir')
+    ledger(tmp_path, [malformed, job('valid', 'completed')])
+    calls = []
+    def pull(self, manifest, *, cluster, **kwargs):
+        calls.append(cluster)
+        return {'ok': True}
+    monkeypatch.setattr(SrunxHpcAdapter, 'execute_selective_pull', pull)
+    WorkbenchService(tmp_path).pull_completed_cluster_jobs()
+    assert calls == ['valid']
+    rows = json.loads((tmp_path / '.research/cluster_jobs.json').read_text())['jobs']
+    assert rows[0]['pull_state'] == 'pending' and rows[0]['pull_result']['error']
