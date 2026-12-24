@@ -221,6 +221,7 @@ def run_agent_subprocess(
     try:
         with selectors.DefaultSelector() as selector:
             for stream, name in ((proc.stdout, "stdout"), (proc.stderr, "stderr")):
+                assert stream is not None
                 os.set_blocking(stream.fileno(), False)
                 selector.register(stream, selectors.EVENT_READ, name)
             if proc.stdin is not None:
@@ -243,7 +244,8 @@ def run_agent_subprocess(
                             pending_input = memoryview(b"")
                         if not pending_input:
                             selector.unregister(key.fileobj)
-                            key.fileobj.close()
+                            assert proc.stdin is not None
+                            proc.stdin.close()
                         continue
                     chunk = os.read(key.fd, 65536)
                     if not chunk:
