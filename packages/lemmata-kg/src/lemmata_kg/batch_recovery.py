@@ -43,8 +43,6 @@ def json_delta(before: dict, after: dict, keys: tuple = ()) -> list[dict]:
         if isinstance(old, dict) and isinstance(new, dict):
             changes += json_delta(old, new, (*keys, key))
         elif old != new or (key in before) != (key in after):
-            # Missing mapping parents are represented by individual leaves, so
-            # an unrelated later member is never overwritten on recovery.
             if isinstance(new, dict) and key not in before:
                 changes += json_delta({}, new, (*keys, key))
             else:
@@ -116,7 +114,6 @@ class PreparedBatch:
                         or (e['kind'] == 'json' and e['path'].endswith('review_cycle.json'))]
         history_effects = [e for e in effects if e['kind'] == 'history' and e['entry']['action'] == 'batch_record']
         if undo_effects and not history_effects:
-            # Protected-only batches still have a single undoable proposal change.
             self.engine._record_change(
                 actor='lemmata', action='batch_record', summary='Batch record: proposed updates',
                 affected_nodes=[], affected_titles=[], node_actions={}, before_files={},
@@ -134,8 +131,6 @@ class PreparedBatch:
             effect['id'] = f'{operation}:{index}'
         plan = {'schema_version': 1, 'operation_id': operation, 'effects': effects,
                 'result': result, 'completed': []}
-        # Every canonical input used to make the plan must still match, including
-        # protected claims which produced only proposals.
         for rel, raw in self.before.items():
             if (root / rel).parent == self.live.store.claims_dir and read(root / rel) != raw:
                 raise ValueError(f'Batch preparation conflict: modified {rel}')
@@ -150,7 +145,6 @@ def prepare(engine: KnowledgeGraphEngine):
 
     with engine.mutation_lock():
         engine._check_pending_revert()
-        # Migration is a separately idempotent local maintenance operation.
         engine.store._ensure_events_migrated()
         before = snapshot(engine)
         with tempfile.TemporaryDirectory(prefix='lemmata-batch-') as directory:
@@ -199,13 +193,10 @@ def apply(engine: KnowledgeGraphEngine, effect: dict, *, review_locked: bool = F
                 if render_claim_markdown(node, edges) == effect['after']:
                     engine._write_claim(node, edges)
                 else:
-                    # Reconciliation may intentionally preserve human frontmatter.
-                    # Its intended observation is already another prepared effect.
                     _atomic_write_text(path, effect['after'])
         elif effect['after'] is None:
             path.unlink(missing_ok=True)
         else:
-            # Keep the established engine atomic-write producer hook.
             from . import engine as engine_module
             engine_module._atomic_write_text(path, effect['after'])
     elif kind == 'event':
@@ -249,8 +240,6 @@ def recover(engine: KnowledgeGraphEngine) -> dict:
             if effect['id'] not in plan['completed']:
                 plan['completed'].append(effect['id'])
                 _atomic_write_text(engine._pending_batch_path, json.dumps(plan, indent=2) + '\n')
-        # Do not rebuild a partial graph. Every canonical and sidecar effect has
-        # finished before removing the guard; SQLite is disposable and lazy.
         engine._pending_batch_path.unlink()
         # A failed worker may have closed its owner while leaving these effects
         # prepared. Every effect, including the pending-review delta, is durable
@@ -310,8 +299,6 @@ def reverse_effects(engine: KnowledgeGraphEngine, effects: list[dict]) -> list[d
         elif effect['kind'] == 'json':
             current = json.loads(read(engine.project_root / effect['path']) or '{}')
             if 'cycle' in effect and any(current.get(k) != v for k, v in effect['cycle'].items()):
-                # A finished/replaced review cycle already retired this pending
-                # work. Undo must not resurrect or modify another cycle.
                 continue
             for change in effect['changes']:
                 change['before'], change['after'] = change['after'], change['before']

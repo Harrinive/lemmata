@@ -1,4 +1,3 @@
-"""Offline scheduler lifecycle regressions; every state file lives in tmp_path."""
 import json
 import subprocess
 from pathlib import Path

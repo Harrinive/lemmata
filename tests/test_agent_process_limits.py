@@ -1,4 +1,3 @@
-"""Frozen AG02/05/07 behavior, exclusively disposable local workspaces/processes."""
 from __future__ import annotations
 
 import json

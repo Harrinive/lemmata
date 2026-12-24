@@ -1,4 +1,3 @@
-"""Actual process-death publication probes, using only synthetic temporary text files."""
 import json
 import subprocess
 import sys

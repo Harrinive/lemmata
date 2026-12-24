@@ -284,11 +284,6 @@ def _build_verify_queue(
 def _question_hypotheses(
     question_id: str, nodes: dict[str, ClaimNode], edges: list[KnowledgeEdge],
 ) -> list[KnowledgeEdge]:
-    """Proposed affirmative/counterexample evidence directed at a question.
-
-    Citation and prerequisite links alone do not assert competing explanations.
-    Use this same predicate for ranking and worker selection provenance.
-    """
     return sorted((edge for edge in edges
                    if edge.target == question_id
                    and edge.kind in {EdgeKind.SUPPORTS, EdgeKind.REFUTES}
@@ -574,7 +569,6 @@ def match_relevant_claims(
 
 
 def _bounded_packet(packet: ContextPacket, max_bytes: int = 32768) -> ContextPacket:
-    """Keep target and selection witnesses first, disclosing every omitted section."""
     if len(packet.model_dump_json().encode()) <= max_bytes:
         return packet
     data = packet.model_dump(mode="json")
@@ -619,8 +613,6 @@ def _bounded_packet(packet: ContextPacket, max_bytes: int = 32768) -> ContextPac
             if not add("cone_nodes", row):
                 raise ValueError("Context target cannot fit with exact artifact pointers; narrow the task.")
         elif row["id"] in selected:
-            # The witness and its node are admitted together, so no decision
-            # pointer is left without its statement and artifact references.
             before = result.model_copy(deep=True)
             witnesses = [w for w in packet.selection_witnesses if w["claim_id"] == row["id"]]
             if not add("cone_nodes", row) or not all(add("selection_witnesses", w) for w in witnesses):

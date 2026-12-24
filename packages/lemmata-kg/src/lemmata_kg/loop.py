@@ -699,7 +699,6 @@ def run_single_cycle(
             if candidate.id == target_id:
                 verdict = v_res.verdict
             missing_checks.extend(v_res.missing_checks)
-        # Review the entire pending set before publishing any affirmative result.
         for claim_id, expected_hash, raw_preimage, evidence, v_res in reviewed:
             if deadline_reason():
                 v_res = VerifierResult(rationale="Review publication deadline exhausted.",

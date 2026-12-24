@@ -383,7 +383,6 @@ def install_lemmata_vscode_extension(
         if build_err:
             release_error = f"{release_error}; local build failed: {build_err}"
 
-    # An unversioned Marketplace install cannot satisfy the pinned request.
     return VsixInstallResult(
         ok=False, source="unavailable", target=vsix_filename, code_cli=code_cli,
         detail=f"Could not install pinned {vsix_filename}: {release_error}. Build locally or pass --vsix.",
@@ -881,11 +880,8 @@ def run_lifecycle(
             act.output = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()[:280]
             if act.category == "workspace" and bundled_wheel:
                 if not act.ok:
-                    # Do not install host assets from an update that failed.
                     plan.actions = [act]
                     return plan
-                # Reload the on-disk manifest after package replacement and plan
-                # every integration again; the original plan is now obsolete.
                 fresh = run_lifecycle(
                     mode=mode, role=role, profile=profile, client=client,
                     client_scope=client_scope, project_dir=project_dir, apply=True,

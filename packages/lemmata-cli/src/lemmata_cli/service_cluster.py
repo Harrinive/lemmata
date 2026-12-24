@@ -341,8 +341,6 @@ class _ClusterMixin(_ServiceBase):
                     polled_keys.add(job_key)
                     prev = fresh_by_key.get(job_key)
                     if prev is not None:
-                        # Preserve all local provenance and transfer state, including
-                        # concurrent edits made while SSH was in flight.
                         row = {**prev, **{k: v for k, v in row.items()
                                         if k in {"job_id", "cluster", "name", "state", "partition", "elapsed", "ui_state"}}}
                     merged_jobs.append(row)
@@ -367,7 +365,6 @@ class _ClusterMixin(_ServiceBase):
 
         jobs_path = self.workspace / ".research" / "cluster_jobs.json"
         results = []
-        # Separate operation lock: don't hold the job ledger lock during network I/O.
         with file_lock(self.workspace / ".research" / "cluster_pulls"):
             for row in self._read_tracked_cluster_jobs():
                 if row.get("state") != "completed" or row.get("pull_state") == "completed":

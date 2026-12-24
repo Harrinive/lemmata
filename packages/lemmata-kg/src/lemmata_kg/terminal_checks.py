@@ -16,7 +16,6 @@ _CHECKED_SUFFIXES = {'.py', '.tex', '.md', '.json', '.csv'}
 
 @lru_cache(maxsize=1)
 def _checks() -> ModuleType:
-    # Reuse the packaged host hook's parsers, even when no host installed hooks.
     assets = _find_repo_root()
     path = assets / 'hooks/check_nan_and_conventions.py' if assets else None
     if path is None or not path.is_file():

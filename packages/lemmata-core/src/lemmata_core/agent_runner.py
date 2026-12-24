@@ -178,8 +178,6 @@ def build_structured_json_command(
     raise ValueError(f"Unsupported backend: {backend!r}")
 
 
-# Transport caps, not scientific computation budgets. Retain the tail so final
-# stream-JSON responses survive noisy tools without unbounded memory or disk use.
 _CAPTURE_BYTES = 256 * 1024
 _CLEANUP_SECONDS = 1.0
 

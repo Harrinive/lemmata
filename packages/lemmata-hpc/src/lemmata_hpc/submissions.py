@@ -26,7 +26,6 @@ class SubmissionStore:
     def reserve(self, spec: ClusterJobSpec, scope: str | None) -> tuple[str, dict[str, Any], bool]:
         payload = spec.model_dump(mode='json', exclude={'submission_id'})
         payload['explicit_fields'] = sorted(spec.model_fields_set - {'submission_id'})
-        # Bind local input bytes, so editing a script cannot silently reuse its identity.
         inputs = {}
         for raw in [spec.script_path, *spec.stage_files, *([spec.artifact_manifest_path] if spec.artifact_manifest_path else [])]:
             path = Path(raw).expanduser()
@@ -56,8 +55,6 @@ class SubmissionStore:
                 known_jobs = {(row['spec']['cluster'].lower(), str(row['job_id']))
                               for row in active if row.get('job_id')}
                 unresolved = sum(not row.get('job_id') for row in active)
-                # Include pre-migration jobs and externally discovered local rows,
-                # without counting a submitted intent and its projection twice.
                 jobs_path = self.root / '.research/cluster_jobs.json'
                 with file_lock(jobs_path):
                     jobs_data = json.loads(jobs_path.read_text()) if jobs_path.exists() else []

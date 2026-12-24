@@ -901,7 +901,6 @@ def test_workbench_mcp_round1_regressions(tmp_path: Path) -> None:
     assert c_downgraded["status_downgraded"] is True
     assert "downgrade_reason" in c_downgraded
 
-    # Real passing receipt retains checks; scoped independent review promotes the claim.
     real_ver = tools["verify_physics"].fn(
         workspace=str(isolated_ws),
         convergence_values=[0.4875, 0.48701],

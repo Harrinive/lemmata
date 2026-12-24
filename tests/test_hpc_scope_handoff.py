@@ -1,4 +1,3 @@
-"""Supervisor-to-worker admission scope; no real agents, SSH or scheduler calls."""
 import json
 from pathlib import Path
 from unittest.mock import patch

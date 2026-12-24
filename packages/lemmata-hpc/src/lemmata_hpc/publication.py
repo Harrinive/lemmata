@@ -66,7 +66,6 @@ def recover(target: Path) -> dict[str, Any] | None:
             raise ValueError('Publication journal directory conflict')
     if plan['state'] == 'publishing':
         restore = []
-        # Preflight the complete batch before touching ANY member.
         for member in plan['members']:
             rel = Path(member['path'])
             destination = target / rel
@@ -92,7 +91,6 @@ def recover(target: Path) -> dict[str, Any] | None:
         receipt = dict(plan['receipt'])
         if plan.get('transfer_id'):
             write_state(receipt_path(target, plan['transfer_id']), receipt)
-    # The journal remains until all restoring writes are durable.
     if stage.exists():
         shutil.rmtree(stage)
     if backup.exists():

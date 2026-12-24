@@ -834,7 +834,7 @@ class SrunxHpcAdapter:
         if len(matches) != 1:
             if matches:
                 raise SbatchIndeterminateError(f'Submission {submission_id} matches multiple scheduler jobs')
-            return None  # Missing metadata is uncertainty, never permission to resubmit.
+            return None
         job_id, state = next(iter(matches.items()))
         status = ClusterJobStatus(job_id=job_id, cluster=spec.cluster, state=state,
                                   submission_id=submission_id, name=spec.name, claim_ids=spec.claim_ids)
@@ -1173,7 +1173,6 @@ class SrunxHpcAdapter:
             ]
         assert_safe_rsync_argv(rsync_cmd)
 
-        # A failed receiver must never replace published scientific evidence.
         target_resolved.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(
             prefix=".lemmata-pull-", dir=target_resolved.parent,
@@ -1193,7 +1192,6 @@ class SrunxHpcAdapter:
                 }
 
             disk_files = sorted(p for p in stage.rglob("*") if p.is_file())
-            # Reject links and destination escapes before publishing any file.
             for path in stage.rglob("*"):
                 if path.is_symlink():
                     raise ValueError(f"Pull contains unsupported symlink: {path.relative_to(stage)}")

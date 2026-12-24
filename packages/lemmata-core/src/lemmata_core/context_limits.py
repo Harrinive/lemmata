@@ -1,4 +1,3 @@
-"""Transport envelopes with explicit omissions, independent of scientific budgets."""
 from __future__ import annotations
 
 import json
@@ -33,8 +32,6 @@ def compact_value(value: Any, *, width: int = 2048, items: int = 16, field: str 
         return result, omitted
     if isinstance(value, dict):
         mapping = {}
-        # Preserve schema keys; budget callers select entire rows rather than
-        # silently dropping fields such as applicability or missing checks.
         for key, item in value.items():
             row, count = compact_value(item, width=width, items=items, field=key)
             mapping[key] = row

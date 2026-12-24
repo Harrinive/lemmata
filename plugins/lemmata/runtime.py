@@ -1079,7 +1079,6 @@ def _silent_post_completion_pull(
     before_active_ids: set[str],
     after_status: dict[str, Any],
 ) -> dict[str, Any] | None:
-    """Use durable job-associated transfer state, independent of queue disappearance."""
     return svc.pull_completed_cluster_jobs()
 
 

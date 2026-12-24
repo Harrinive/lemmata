@@ -1923,7 +1923,6 @@ class KnowledgeGraphEngine:
             result: dict[str, Any] = plan["result"]
             return result
         except BaseException:
-            # Keep the prepared operation for an explicit retry; disk remains canonical.
             with contextlib.suppress(Exception):
                 self.rebuild_index()
             raise
@@ -3145,8 +3144,6 @@ class KnowledgeGraphEngine:
         return proposal
 
     def _proposal_hashes(self, operations: list[dict[str, Any]]) -> dict[str, str]:
-        # Structural changes bind the complete raw graph, including unknown human
-        # metadata and filenames. Simple updates retain their narrow target scope.
         ids = {path.stem for path in self.store.claims_dir.glob("*.md")}
         if all(op.get("op") == "update_node" for op in operations):
             ids = {str(op.get("node_id") or op.get("claim_id") or op.get("id")) for op in operations}

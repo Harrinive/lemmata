@@ -784,7 +784,6 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                     raw_title = raw_item.get("title")
                     if not isinstance(raw_title, str) or not raw_title.strip():
                         raise ValueError(f"claims[{idx}] requires a non-empty string 'title'.")
-                    # Preserve the public enum parser and its actionable ValueError.
                     if "card_template" in raw_item:
                         parse_card_template(raw_item["card_template"])
                     validated = BatchClaimInput.model_validate(raw_item)

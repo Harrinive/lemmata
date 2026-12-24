@@ -1,4 +1,3 @@
-"""Exploration selection witnesses use semantic links, not incidental citations."""
 import tempfile
 from pathlib import Path
 

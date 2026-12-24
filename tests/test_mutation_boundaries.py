@@ -1,4 +1,3 @@
-"""Cooperating writer ordering and raw-editor conflicts in temporary workspaces."""
 import contextlib
 import tempfile
 from concurrent.futures import ThreadPoolExecutor

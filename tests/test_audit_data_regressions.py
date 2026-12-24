@@ -1,5 +1,3 @@
-"""Scientific selection and bounded-read regressions from the December audit."""
-
 import zipfile
 
 import numpy as np

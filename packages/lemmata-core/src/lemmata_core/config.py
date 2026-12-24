@@ -69,8 +69,6 @@ class LayoutPaths(BaseModel):
 
     @model_validator(mode="after")
     def supported_runtime_paths(self) -> LayoutPaths:
-        # Storage, verification, and UI share the canonical layout. Moving it needs
-        # an explicit migration; never silently choose old data at another path.
         for name in (
             "conventions_file", "knowledge_dir", "claims_dir", "events_log",
             "backtracks_file", "runs_dir", "research_state_dir", "trash_dir",

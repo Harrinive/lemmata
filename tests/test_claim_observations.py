@@ -125,7 +125,6 @@ def test_retry_observation_failure_keeps_old_basis(tmp_path, monkeypatch):
         kg.reconcile_claims()
     monkeypatch.setattr(observation, '_save', save)
     result = KnowledgeGraphEngine(tmp_path).reconcile_claims()
-    # A failed basis save conservatively re-observes the completed status patches.
     assert result['changed_claim_ids'] == ['C-A', 'C-B', 'C-C']
     assert kg.store.read_claim('C-B')[0].status.value == 'stale'
 

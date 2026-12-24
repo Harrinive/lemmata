@@ -1,4 +1,3 @@
-"""Temporary-home regressions for audit A1–A6; never invoke live installers."""
 import tomllib
 from pathlib import Path
 

@@ -72,7 +72,6 @@ def _streaming_sha256(path: Path) -> str | None:
 
 
 def _file_identity(path: Path) -> str:
-    """Snapshot identities and metadata, including every directory descendant."""
     entries = [path]
     if path.is_dir() and not path.is_symlink():
         entries.extend(sorted(path.rglob("*")))
@@ -466,7 +465,6 @@ class ReferenceAwareSweeper:
                 f"'{self.workspace_root}'."
             )
 
-        # Validate the entire batch before moving even the first candidate.
         if list(self.binary_globs) != plan.binary_globs:
             raise ValueError("Cleanup protection settings changed; generate a fresh plan.")
         fresh = self.plan_cleanup(

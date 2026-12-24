@@ -154,8 +154,6 @@ def _prune_ledger_items(
                     age_s = (ref_dt - ts_dt).total_seconds()
                     ttl_s = running_ttl_s if cur.state == "running" else waiting_ttl_s
                     if age_s > ttl_s and cur.pid is None:
-                        # A stale observation is not evidence of completion. Keep
-                        # the last observed state visible until its source reconciles.
                         note = "Liveness unknown: activity observation expired."
                         if note not in cur.summary:
                             cur = cur.model_copy(update={"summary": f"{note} {cur.summary}".strip()})

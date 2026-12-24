@@ -1,5 +1,3 @@
-"""Trust regressions using genuine receipts in disposable workspaces."""
-
 import tempfile
 from pathlib import Path
 

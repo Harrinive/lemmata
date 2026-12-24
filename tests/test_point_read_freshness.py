@@ -28,7 +28,6 @@ def test_point_reads_refresh_canonical_changes_without_semantic_drift(tmp_path, 
         else:
             node = node.model_copy(update={'statement': 'Revised'})
         engine.store.write_claim(node, edges)
-    # Neither an explicit list/rebuild nor semantic invalidation is required.
     current = engine.get_node('A')
     if change == 'delete':
         assert current is None and engine.get_claim('A') is None

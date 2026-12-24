@@ -71,7 +71,6 @@ def test_batch_fault_is_recoverable_or_leaves_no_effect(tmp_path, monkeypatch, b
             result = tool(**request)
         else:
             restarted = KnowledgeGraphEngine(tmp_path)
-            # Freeze recovery behavior: partial effects require durable explicit recovery.
             assert (tmp_path / '.research/pending_batch.json').is_file()
             result = restarted.recover_pending_batch()
     assert result is not None
@@ -137,7 +136,6 @@ def test_live_producers_recover_exact_scope(tmp_path, monkeypatch, boundary, whe
     for reader in (restarted.list_nodes, restarted.rebuild_index, restarted.list_change_history):
         with pytest.raises(ValueError, match='Interrupted batch'):
             reader()
-    # Independent sidecar/event/history work is merged, never truncated.
     restarted.store.append_event('human_note', 'human', {'note': 'preserve'})
     cycle_data = json.loads(cycle.read_text())
     cycle_data['pending']['C-human'] = 'human'
@@ -209,7 +207,6 @@ build_workbench_mcp_server(root)._tool_manager._tools['record_claims_batch'].fn(
     assert 'Human correction.' in human.read_text()
     assert not engine.store.claim_path('C-B').exists()
     assert engine._pending_batch_path.exists()
-    # Explicitly resolving the conflict restores the prepared postimage.
     human.write_text(old)
     engine.recover_pending_batch()
     assert engine.get_node('C-B').statement == 'Batch content.'

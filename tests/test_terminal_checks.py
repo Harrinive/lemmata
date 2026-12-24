@@ -1,4 +1,3 @@
-"""Terminal supervisor checks without native host hook installation."""
 import tempfile
 from pathlib import Path
 

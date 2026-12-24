@@ -1,4 +1,3 @@
-"""Overall context envelopes disclose omissions and retain decision witnesses."""
 import json
 import tempfile
 from pathlib import Path

@@ -1,21 +1,3 @@
-"""Automatic Background Knowledge Curator (`lemmata-kg`).
-
-Implements the two-stage token-disciplined curation pipeline with strict
-grounding, receipt-gated verification, visual-layout preservation, and the
-sacred human-edit trust boundary (HARNESS_CANON Section 2.H3):
-
-- **Stage A (`run_stage_a`)**: Zero-token deterministic pre-gate + `conventions.yaml`
-  and AST `logic_hash` staleness sweeps + incremental evidence collection since
-  `.research/kg_curator_state.json`.
-- **Stage B (`extract_curation_delta`)**: Multi-backend structured `CurationDelta`
-  extraction (`acpira` `model/generate` -> headless `claude -p --model haiku ...`
-  -> `codex exec --ephemeral -s read-only ...`).
-- **Stage C (`apply_curation_delta`)**: Deterministic path/run grounding validation,
-  receipt selection and pending numerical review, Jaccard deduplication (`>= 0.72`),
-  visual-layout preservation, and `semantic_sha256` human-edit drift protection
-  (emitting reviewable Knowledge PRs via `propose_refactor` instead of clobbering).
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -458,7 +440,6 @@ def _discover_workspace_runs(project_root: Path) -> list[RunCard]:
 def _is_valid_passing_receipt(
     receipt: VerificationReceipt, warnings: list[str]
 ) -> bool:
-    """Require integrity and observed checks, including for curator discovery."""
     return receipt.has_non_vacuous_pass()
 
 
@@ -608,7 +589,6 @@ def run_stage_a(
                     stale_flagged.extend(rep.transitively_affected)
                 existing_nodes = kg.list_nodes()
 
-        # Revalidate the exact evidence selected by automated numerical promotion.
         from lemmata_core.models import select_verification_receipt
         for node in existing_nodes:
             if node.status != EpistemicStatus.VERIFIED:

@@ -1,4 +1,3 @@
-"""Audit regressions using disposable workspaces and genuine cleanup approvals."""
 import json
 import sqlite3
 

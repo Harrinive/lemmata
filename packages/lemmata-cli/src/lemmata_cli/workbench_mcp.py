@@ -1,9 +1,3 @@
-"""Unified lean high-level intent MCP server (`lemmata-mcp`).
-
-Assembles the 14 local physics workflow tools plus auto-gated `cluster_jobs` from
-focused domain modules (`mcp_verify`, `mcp_compute`, `mcp_knowledge`).
-"""
-
 from __future__ import annotations
 
 import functools

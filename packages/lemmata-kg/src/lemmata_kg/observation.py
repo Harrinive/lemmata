@@ -48,8 +48,6 @@ def record_intended(engine: KnowledgeGraphEngine, claim_id: str,
     """Acknowledge supplied postimage only, never the potentially newer disk contents."""
     claims = _load(engine)
     if claims is None:
-        # Legacy undo may be the first operation. Do not manufacture a partial
-        # baseline that would misclassify unobserved edges on the next pass.
         return
     if node is None:
         claims.pop(claim_id, None)
@@ -76,7 +74,6 @@ def reconcile(engine: KnowledgeGraphEngine) -> dict:
                if cid not in current or old['content'] != current[cid]['content']
                or (old.get('status') != current[cid]['status']
                    and current[cid]['status'] in {'refuted', 'stale', 'superseded', 'quarantined'})}
-    # Union old/current causality retains removed prerequisites and old dependents.
     adj = engine._build_downstream_adjacency(nodes, all_edges)
     old_pairs = {tuple(pair) for rev in previous.values() for pair in rev['causal']}
     new_pairs = {pair for edge in all_edges if (pair := _downstream_targets_for_edge(edge, nodes))}
@@ -93,10 +90,8 @@ def reconcile(engine: KnowledgeGraphEngine) -> dict:
         raw = raws[cid]
         if path.read_text(encoding='utf-8') != raw:
             raise ValueError(f'Claim changed during observation: {cid}; retry reconciliation')
-        # Patch just the frontmatter field, preserving comments, unknown metadata,
-        # formatting, and prose. Do not render the parsed model over human text.
         closing = re.search(r'(?m)^---(?:\n|$)', raw[4:])
-        assert closing is not None  # Already validated by the Markdown parser.
+        assert closing is not None
         end = 4 + closing.start()
         front = raw[4:end]
         mapping = yaml.compose(front)
@@ -121,7 +116,5 @@ def reconcile(engine: KnowledgeGraphEngine) -> dict:
         current[cid]['status'] = 'stale'
         result['stale_claim_ids'].append(cid)
     result['changed_claim_ids'] = sorted(changed)
-    # Persist the exact sampled revisions; a concurrent editor save remains a
-    # difference on the next pass. Status is excluded from the semantic digest.
     _save(engine, current)
     return result

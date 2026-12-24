@@ -1,5 +1,3 @@
-"""Shared temporary fixtures for the standalone scientific display checks."""
-
 import json
 import os
 import threading

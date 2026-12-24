@@ -799,7 +799,6 @@ def test_propose_and_apply_rebuild_sqlite_index_and_support_non_destructive_alia
     # Canonical file must remain untouched until apply_proposal
     assert "Confirmed at $N_{\\mathrm{cut}} = 100$" not in md_path.read_text(encoding="utf-8")
 
-    # An intervening human note requires a fresh preview before approval.
     second_note = "\nFollow-up human note: keep for Fig. 1b.\n"
     md_path.write_text(md_path.read_text(encoding="utf-8") + second_note, encoding="utf-8")
 

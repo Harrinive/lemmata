@@ -34,7 +34,6 @@ SUPPORTED_CLIENTS: tuple[ClientName, ...] = (
     "acpira",
 )
 
-# Host config locations implemented by this installer; user scope is global.
 SUPPORTED_SCOPES = {
     name: (("user",) if name in {"antigravity", "acpira"} else ("user", "project"))
     for name in SUPPORTED_CLIENTS

@@ -1915,8 +1915,6 @@ def test_activity_readonly_prune_merged_slurm_unlink_sqlite_uri_and_poll_race(
     ws = tmp_path / "proj#1?v=2%20test"
     ws.mkdir()
 
-    # 1. Read-only list_active_work labels expired observations without inventing completion
-    # WITHOUT rewriting .research/activity.json on disk.
     old_iso = (datetime.now(UTC) - timedelta(hours=2)).isoformat(timespec="seconds")
     record_activity(
         ws,
@@ -1941,7 +1939,6 @@ def test_activity_readonly_prune_merged_slurm_unlink_sqlite_uri_and_poll_race(
     assert "Liveness unknown" in all_views[0].summary
     assert all_views[0].updated_at == old_iso
     assert act_file.read_text(encoding="utf-8") == raw_before
-    # Only an explicit finish removes the observation from the active view.
     update_activity_state(ws, "sess-old", "done")
     assert list_active_work(ws, now=naive_now) == []
 

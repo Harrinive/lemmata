@@ -1,4 +1,3 @@
-"""Offline submission intent/admission behavior; all external runners are stubs."""
 import json
 import re
 import subprocess
