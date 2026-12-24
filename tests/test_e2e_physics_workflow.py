@@ -682,7 +682,7 @@ def test_fluxonium_e2e_research_workflow(tmp_path: Path) -> None:
             status=EpistemicStatus.VERIFIED,
             artifacts=[ArtifactRef(file="paper/main.tex", line_start=36, line_end=48)],
             conventions_sha256=conv_sha,
-        )
+        ), actor="human"
     )
     kg.upsert_node(
         ClaimNode(
@@ -695,7 +695,7 @@ def test_fluxonium_e2e_research_workflow(tmp_path: Path) -> None:
                 ArtifactRef(file="paper/figs/fluxonium_convergence.pdf", sha256=fig_prov.sha256),
                 ArtifactRef(file="paper/main.tex", line_start=45, line_end=50),
             ],
-        )
+        ), actor="human"
     )
 
     kg.add_edge(KnowledgeEdge(source="L-dispersive-chi", target="A-rwa-weak-drive", kind=EdgeKind.ASSUMES))
@@ -903,7 +903,7 @@ def test_kg_to_gc_hdf5_protection_integration(tmp_path: Path) -> None:
             statement="Verified against runs/floquet_scan.h5#/quasienergies.",
             status=EpistemicStatus.VERIFIED,
             artifacts=[ArtifactRef(file="runs/floquet_scan.h5", hdf5_path="/quasienergies")],
-        )
+        ), actor="human"
     )
     assert kg.get_node("C-floquet-dispersive") is not None
 

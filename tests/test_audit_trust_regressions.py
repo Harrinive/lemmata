@@ -220,7 +220,29 @@ def test_persisted_numeric_evidence_becomes_stale(workspace, drift):
             artifacts=[ArtifactRef(run_id="osc")],
         )
     )
-    assert saved.status == EpistemicStatus.VERIFIED
+    assert saved.status == EpistemicStatus.PROPOSED
+    import json
+    from lemmata_kg import run_single_cycle
+
+    run_single_cycle(
+        workspace,
+        LoopConfig(target_id="N"),
+        runner=lambda *args: AgentInvocationResult(0, "No changes", "", 0),
+        verifier_runner=lambda *args: AgentInvocationResult(
+            0,
+            json.dumps(
+                dict(
+                    verdict="verified",
+                    rationale="Reviewed scoped numerical evidence",
+                    missing_checks=[],
+                )
+            ),
+            "",
+            0,
+        ),
+        system_context="",
+    )
+    assert eng.get_node("N").status == EpistemicStatus.VERIFIED
     assert any(a.file and receipt.receipt_id in a.file for a in saved.artifacts)
     if drift == "source":
         source.write_text("value = 0.9\n")

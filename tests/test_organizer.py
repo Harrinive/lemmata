@@ -60,7 +60,7 @@ def test_artifact_role_round_trip_and_priority_staleness_isolation(tmp_path: Pat
             title="Downstream consequence",
             statement="Follows from foundational bound.",
             status=EpistemicStatus.VERIFIED,
-        )
+        ), actor="human"
     )
     engine.add_edge(KnowledgeEdge(source="C_DOWN", target="C_UP", kind=EdgeKind.DEPENDS_ON))
 
@@ -316,7 +316,7 @@ def test_audit_detects_priority_inflation_disconnected_core_cycles_and_grounding
             priority_rationale="Pillar 1",
             spine_order=1,
             artifacts=[ArtifactRef(file="real_note.tex")],
-        )
+        ), actor="human"
     )
     eng.upsert_node(
         ClaimNode(
@@ -327,7 +327,7 @@ def test_audit_detects_priority_inflation_disconnected_core_cycles_and_grounding
             priority_rationale="",  # missing rationale!
             spine_order=2,
             artifacts=[ArtifactRef(file="real_note.tex")],
-        )
+        ), actor="human"
     )
     eng.upsert_node(
         ClaimNode(
@@ -338,7 +338,7 @@ def test_audit_detects_priority_inflation_disconnected_core_cycles_and_grounding
             priority_rationale="Isolated pillar",
             spine_order=3,
             artifacts=[ArtifactRef(file="does_not_exist.tex")],  # broken path!
-        )
+        ), actor="human"
     )
     eng.upsert_node(
         ClaimNode(
@@ -358,7 +358,7 @@ def test_audit_detects_priority_inflation_disconnected_core_cycles_and_grounding
             status=EpistemicStatus.VERIFIED,
             priority=ClaimPriority.SUPPORTING,
             artifacts=[ArtifactRef(file="real_note.tex")],
-        )
+        ), actor="human"
     )
     eng.upsert_node(
         ClaimNode(
@@ -420,7 +420,7 @@ def test_audit_epistemic_tension_and_corpus_family_coverage(tmp_path: Path) -> N
             priority_rationale="Main theorem",
             spine_order=1,
             artifacts=[ArtifactRef(file="alpha.tex")],
-        )
+        ), actor="human"
     )
     eng.upsert_node(
         ClaimNode(
@@ -429,7 +429,7 @@ def test_audit_epistemic_tension_and_corpus_family_coverage(tmp_path: Path) -> N
             status=EpistemicStatus.VERIFIED,
             priority=ClaimPriority.SUPPORTING,
             artifacts=[ArtifactRef(file="alpha.tex")],
-        )
+        ), actor="human"
     )
     eng.upsert_node(
         ClaimNode(

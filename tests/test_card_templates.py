@@ -137,7 +137,7 @@ def test_card_template_is_visual_only_and_triggers_zero_staleness(tmp_path: Path
             title="Chi scaling",
             statement="Dispersive shift scales quadratically with $g$.",
             status=EpistemicStatus.VERIFIED,
-        )
+        ), actor="human"
     )
     eng.add_edge(KnowledgeEdge(source="C01", target="A01", kind=EdgeKind.ASSUMES))
 

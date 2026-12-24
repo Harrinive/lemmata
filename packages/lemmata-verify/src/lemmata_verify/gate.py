@@ -283,6 +283,17 @@ class PhysicsVerificationGate:
         contract = contract.model_copy(deep=True)
         metrics = copy.deepcopy(metrics)
         bound_values = copy.deepcopy(bound_values)
+        def metric_json(value: Any) -> Any:
+            if isinstance(value, np.ndarray):
+                return value.tolist()
+            if isinstance(value, np.generic):
+                return value.item()
+            if isinstance(value, complex):
+                return {"real": value.real, "imag": value.imag}
+            raise TypeError(f"Unsupported verification metric type: {type(value).__name__}")
+        metrics_sha256 = hashlib.sha256(json.dumps(
+            {"metrics": metrics, "bound_values": bound_values}, sort_keys=True,
+            separators=(",", ":"), default=metric_json).encode()).hexdigest()
         live_sha = contract.contract_sha256()
         receipt_id = f"rcpt-{uuid.uuid4().hex[:12]}"
         results: list[InvariantResult] = []
@@ -676,6 +687,7 @@ class PhysicsVerificationGate:
             conventions_sha256=conventions_sha256,
             run_id=run_id,
             source_sha256=source_hashes,
+            metrics_sha256=metrics_sha256,
             conventions_file=str(conv_path),
             passed=overall_passed,
             results=results,

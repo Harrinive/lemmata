@@ -62,6 +62,7 @@ class VerificationReceipt(BaseModel):
     receipt_sha256: str = ""
     source_sha256: dict[str, str] = Field(default_factory=dict)
     conventions_file: str = "conventions.yaml"
+    metrics_sha256: str | None = None
 
     def compute_digest(self) -> str:
         data = self.model_dump(mode="json", exclude={"receipt_sha256"})
@@ -133,8 +134,16 @@ def select_verification_receipt(
     """Select explicit current evidence; unresolved failures in its run and contract block it."""
     runs = run_ids or set()
     receipts = load_workspace_receipts(root)
+    def timestamp(receipt: VerificationReceipt) -> datetime | None:
+        try:
+            value = datetime.fromisoformat(receipt.created_at.replace("Z", "+00:00"))
+            return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+        except ValueError:
+            return None
+
     candidates = [r for r in receipts if (r.receipt_id == receipt_id if receipt_id else bool(runs) and r.run_id in runs)]
-    for receipt in sorted(candidates, key=lambda r: (r.created_at, r.receipt_id), reverse=True):
+    candidates = [r for r in candidates if timestamp(r) is not None]
+    for receipt in sorted(candidates, key=lambda r: (timestamp(r), r.receipt_id), reverse=True):
         if runs and (receipt.run_id not in runs or len(runs) != 1):
             continue
         if not any(r.observations > 0 and (r.name == "no_nan_inf" or r.name.startswith(("convergence", "hermiticity", "unitarity", "density_matrix", "tolerance:"))) for r in receipt.results):
@@ -143,10 +152,22 @@ def select_verification_receipt(
             continue
         if any(not other.passed and other.run_id == receipt.run_id
                and other.contract_id == receipt.contract_id
-               and other.created_at >= receipt.created_at for other in receipts):
+               and (timestamp(other) is None or timestamp(other) >= timestamp(receipt)) for other in receipts):
             continue
         return receipt
     return None
+
+
+def select_claim_receipt(root: Path, artifacts: list[ArtifactRef], *,
+                         receipt_id: str | None = None) -> VerificationReceipt | None:
+    ids = {Path(a.file).stem for a in artifacts if a.file and
+           (a.role == "verification_receipt" or Path(a.file).parent == Path(".research/receipts"))}
+    if receipt_id:
+        ids.add(receipt_id)
+    if len(ids) > 1:
+        return None
+    return select_verification_receipt(root, receipt_id=next(iter(ids), None),
+                                      run_ids={a.run_id for a in artifacts if a.run_id})
 
 
 class CitationRecord(BaseModel):

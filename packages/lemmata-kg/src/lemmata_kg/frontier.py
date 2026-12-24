@@ -299,7 +299,6 @@ def _build_explore_queue(
         if node.kind != ClaimKind.QUESTION or cid in seen_explore:
             continue
         if node.priority == ClaimPriority.ARCHIVED or node.status in {
-            EpistemicStatus.VERIFIED,
             EpistemicStatus.SUPERSEDED,
             EpistemicStatus.REFUTED,
         }:

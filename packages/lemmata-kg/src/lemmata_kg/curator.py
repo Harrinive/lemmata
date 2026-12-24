@@ -1152,7 +1152,7 @@ def _validate_artifacts_for_claim(
         new_anchor = art.anchor
 
         if new_file is not None:
-            checked_rel = resolve_workspace_file(project_root, new_file)
+            checked_rel = resolve_workspace_file(project_root, new_file, line_start=art.line_start, line_end=art.line_end)
             if checked_rel is None:
                 warnings.append(
                     f"Stripped ungrounded artifact file '{new_file}' from claim '{claim_id}'"
@@ -1204,10 +1204,9 @@ def _has_passing_receipt_grounding(
     root: Path,
     existing_artifacts: Sequence[ArtifactRef] = (),
 ) -> bool:
-    from lemmata_core.models import select_verification_receipt
-    artifacts = (*validated_artifacts, *existing_artifacts)
-    runs = {a.run_id for a in artifacts if a.run_id}
-    return select_verification_receipt(root, receipt_id=proposal.receipt_id, run_ids=runs) is not None
+    from lemmata_core.models import select_claim_receipt
+    artifacts = [*validated_artifacts, *existing_artifacts]
+    return select_claim_receipt(root, artifacts, receipt_id=proposal.receipt_id) is not None
 
 
 def _find_jaccard_duplicate(
@@ -1587,6 +1586,12 @@ def apply_curation_delta(
             root, safe_id, proposal.artifacts, known_run_ids, report.warnings
         )
         report.stripped_artifacts += stripped
+        from lemmata_core.models import select_claim_receipt
+        selected = select_claim_receipt(root, validated_arts, receipt_id=proposal.receipt_id)
+        if selected is not None:
+            validated_arts = _merge_artifacts(validated_arts, [ArtifactRef(
+                file=f".research/receipts/{selected.receipt_id}.json",
+                run_id=selected.run_id, role="verification_receipt")])
 
         effective_status = proposal.status
         if effective_status == EpistemicStatus.VERIFIED:
@@ -1596,11 +1601,7 @@ def apply_curation_delta(
                     f"Downgraded question '{safe_id}' from verified to proposed: questions cannot be verified"
                 )
             elif proposal.kind in ANALYTICAL_GROUNDED_VERIFIED_KINDS:
-                if not validated_arts and not _has_passing_receipt_grounding(
-                    proposal,
-                    validated_arts,
-                    root=root,
-                ):
+                if not any(a.file and a.role != "verification_receipt" for a in validated_arts):
                     effective_status = EpistemicStatus.PROPOSED
                     report.warnings.append(
                         f"Downgraded claim '{safe_id}' from verified to proposed: no grounded artifact"
@@ -1640,8 +1641,8 @@ def apply_curation_delta(
             # Re-check receipt grounding against `dup`'s existing artifacts if proposal requested verified
             dup_effective_status = effective_status
             if (
-                proposal.kind != ClaimKind.QUESTION
-                and dup.kind != ClaimKind.QUESTION
+                proposal.kind == ClaimKind.NUMERIC
+                and dup.kind == ClaimKind.NUMERIC
                 and proposal.status == EpistemicStatus.VERIFIED
                 and dup_effective_status != EpistemicStatus.VERIFIED
                 and _has_passing_receipt_grounding(
@@ -1719,6 +1720,12 @@ def apply_curation_delta(
             root, existing.id, proposal.artifacts, known_run_ids, report.warnings
         )
         report.stripped_artifacts += stripped
+        from lemmata_core.models import select_claim_receipt
+        selected = select_claim_receipt(root, validated_arts, receipt_id=proposal.receipt_id)
+        if selected is not None:
+            validated_arts = _merge_artifacts(validated_arts, [ArtifactRef(
+                file=f".research/receipts/{selected.receipt_id}.json",
+                run_id=selected.run_id, role="verification_receipt")])
 
         effective_status = proposal.status
         if effective_status == EpistemicStatus.VERIFIED:
@@ -1729,14 +1736,8 @@ def apply_curation_delta(
                 )
             elif proposal.kind in ANALYTICAL_GROUNDED_VERIFIED_KINDS:
                 if (
-                    not validated_arts
-                    and not existing.artifacts
-                    and not _has_passing_receipt_grounding(
-                        proposal,
-                        validated_arts,
-                        root=root,
-                        existing_artifacts=existing.artifacts,
-                    )
+                    not any(a.file and a.role != "verification_receipt"
+                            for a in [*validated_arts, *existing.artifacts])
                 ):
                     effective_status = EpistemicStatus.PROPOSED
                     report.warnings.append(

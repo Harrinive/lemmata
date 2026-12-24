@@ -37,22 +37,31 @@ from lemmata_kg.curator import compute_python_logic_hash
 
 
 def _make_signed_receipt(
-    root: Path, *, receipt_id: str = "rcpt-001", contract_id: str = "conv-check",
-    run_id: str | None = "run-001", passed: bool = True,
+    root: Path,
+    *,
+    receipt_id: str = "rcpt-001",
+    contract_id: str = "conv-check",
+    run_id: str | None = "run-001",
+    passed: bool = True,
 ) -> VerificationReceipt:
     import tempfile
 
     from lemmata_core import VerificationContract
     from lemmata_verify import PhysicsVerificationGate
+
     assert root.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
     if not (root / "conventions.yaml").exists():
         save_conventions(ConventionLock(), root / "conventions.yaml")
     return PhysicsVerificationGate(root).verify_contract(
-        VerificationContract(contract_id=contract_id,title="Check"),
-        metrics={"gap": .421 if passed else float("nan")},run_id=run_id)
+        VerificationContract(contract_id=contract_id, title="Check"),
+        metrics={"gap": 0.421 if passed else float("nan")},
+        run_id=run_id,
+    )
 
 
-def _write_receipt(root: Path, rcpt: VerificationReceipt, *, subdir: str = ".research/receipts") -> Path:
+def _write_receipt(
+    root: Path, rcpt: VerificationReceipt, *, subdir: str = ".research/receipts"
+) -> Path:
     target = root / subdir / f"{rcpt.receipt_id}.json"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(rcpt.model_dump_json(indent=2), encoding="utf-8")
@@ -160,14 +169,16 @@ def test_stage_a_conventions_and_logic_hash_staleness_sweeps_zero_tokens(tmp_pat
             statement="Derived with exp(-i*omega*t).",
             status=EpistemicStatus.VERIFIED,
             conventions_sha256=sha_v1,
-        )
+        ),
+        actor="human",
     )
     engine.upsert_node(
         ClaimNode(
             id="C_DOWN_CONV",
             title="Downstream claim depending on C_CONV",
             status=EpistemicStatus.VERIFIED,
-        )
+        ),
+        actor="human",
     )
     engine.add_edge(KnowledgeEdge(source="C_DOWN_CONV", target="C_CONV", kind=EdgeKind.DEPENDS_ON))
 
@@ -177,14 +188,16 @@ def test_stage_a_conventions_and_logic_hash_staleness_sweeps_zero_tokens(tmp_pat
             title="Solver-backed numerical evidence",
             status=EpistemicStatus.VERIFIED,
             artifacts=[ArtifactRef(file="scripts/solver.py", logic_hash=lh_v1)],
-        )
+        ),
+        actor="human",
     )
     engine.upsert_node(
         ClaimNode(
             id="C_DOWN_LOGIC",
             title="Claim supported by C_LOGIC",
             status=EpistemicStatus.VERIFIED,
-        )
+        ),
+        actor="human",
     )
     engine.add_edge(KnowledgeEdge(source="C_LOGIC", target="C_DOWN_LOGIC", kind=EdgeKind.SUPPORTS))
 
@@ -256,7 +269,9 @@ def test_stage_b_acpira_claude_codex_and_auto_fallback(tmp_path: Path) -> None:
         config=CuratorConfig(backend="acpira", model="fast-model"),
         acpira_generate=lambda s, u, m: f"```json\n{json.dumps(sample_delta_dict)}\n```",
     )
-    r_acpira = acpira_curator.curate(session_turns=["Converged at $N_{\\mathrm{cut}} = 100$ with error 0.05 MHz."])
+    r_acpira = acpira_curator.curate(
+        session_turns=["Converged at $N_{\\mathrm{cut}} = 100$ with error 0.05 MHz."]
+    )
     assert r_acpira.skipped is False
     assert r_acpira.backend_used == "acpira"
     assert r_acpira.created_claims == ["C_CONVERGENCE"]
@@ -328,7 +343,9 @@ def test_stage_b_acpira_claude_codex_and_auto_fallback(tmp_path: Path) -> None:
         captured_codex_cmd.extend(cmd)
         spath = Path(cmd[cmd.index("--output-schema") + 1])
         schema_path_seen.append(spath)
-        schema_existed_during_call = spath.is_file() and "new_claims" in spath.read_text(encoding="utf-8")
+        schema_existed_during_call = spath.is_file() and "new_claims" in spath.read_text(
+            encoding="utf-8"
+        )
         jsonl_out = "\n".join(
             [
                 json.dumps({"type": "thread.started", "thread_id": "t-1"}),
@@ -430,9 +447,17 @@ def test_stage_c_hallucinated_artifact_stripping_and_receipt_gated_verified(tmp_
     _write_run(tmp_path, RunCard(run_id="run-fail", name="failed-sweep"))
     _write_run(tmp_path, RunCard(run_id="run-tamper", name="tampered-sweep"))
 
-    _write_receipt(tmp_path, _make_signed_receipt(tmp_path, receipt_id="rcpt-pass", run_id="run-good", passed=True))
-    _write_receipt(tmp_path, _make_signed_receipt(tmp_path, receipt_id="rcpt-fail", run_id="run-fail", passed=False))
-    tampered = _make_signed_receipt(tmp_path, receipt_id="rcpt-tamper", run_id="run-tamper", passed=True)
+    _write_receipt(
+        tmp_path,
+        _make_signed_receipt(tmp_path, receipt_id="rcpt-pass", run_id="run-good", passed=True),
+    )
+    _write_receipt(
+        tmp_path,
+        _make_signed_receipt(tmp_path, receipt_id="rcpt-fail", run_id="run-fail", passed=False),
+    )
+    tampered = _make_signed_receipt(
+        tmp_path, receipt_id="rcpt-tamper", run_id="run-tamper", passed=True
+    )
     tampered.receipt_sha256 = "0" * 64
     _write_receipt(tmp_path, tampered)
 
@@ -503,7 +528,9 @@ def test_stage_c_hallucinated_artifact_stripping_and_receipt_gated_verified(tmp_
         config=CuratorConfig(backend="acpira"),
         acpira_generate=lambda s, u, m: delta.model_dump_json(),
     )
-    report = curator.curate(session_turns=["Ran verification for run-good and generated figs/spectrum.png."])
+    report = curator.curate(
+        session_turns=["Ran verification for run-good and generated figs/spectrum.png."]
+    )
 
     assert report.skipped is False
     assert report.stripped_artifacts == 3
@@ -511,7 +538,7 @@ def test_stage_c_hallucinated_artifact_stripping_and_receipt_gated_verified(tmp_
 
     ok_node = curator.engine.get_node("C_VERIFIED_OK")
     assert ok_node is not None
-    assert ok_node.status == EpistemicStatus.VERIFIED
+    assert ok_node.status == EpistemicStatus.PROPOSED
     assert ok_node.curated_by == "curator"
     assert len(ok_node.artifacts) == 2
     assert ok_node.artifacts[1].role == "verification_receipt"
@@ -568,7 +595,9 @@ def test_stage_c_jaccard_dedup_prevents_duplicate_spam_and_remaps_edges(tmp_path
         engine=engine,
         acpira_generate=lambda s, u, m: delta.model_dump_json(),
     )
-    report = curator.curate(session_turns=["Checked Purcell decay $(g/\\Delta)^2 \\kappa$ and half-flux noise."])
+    report = curator.curate(
+        session_turns=["Checked Purcell decay $(g/\\Delta)^2 \\kappa$ and half-flux noise."]
+    )
 
     assert report.created_claims == ["C_DISTINCT"]
     assert engine.get_node("C_DUP_SPAM") is None
@@ -665,7 +694,8 @@ def test_human_edit_semantic_drift_and_protected_claims_emit_knowledge_pr(tmp_pa
             statement="Verified $f_{01} = 0.420$ GHz.",
             status=EpistemicStatus.VERIFIED,
             curated_by="curator",
-        )
+        ),
+        actor="human",
     )
     # (b) user_locked claim
     engine.upsert_node(
@@ -751,7 +781,9 @@ def test_human_edit_semantic_drift_and_protected_claims_emit_knowledge_pr(tmp_pa
         for cid in ("C_EDITED_IN_VSCODE", "C_VERIFIED", "C_LOCKED", "C_HUMAN")
     }
 
-    r2 = curator.curate(session_turns=["New run gave $\\chi_{01}/2\\pi = -1.5$ MHz and $f_{01} = 0.430$ GHz."])
+    r2 = curator.curate(
+        session_turns=["New run gave $\\chi_{01}/2\\pi = -1.5$ MHz and $f_{01} = 0.430$ GHz."]
+    )
 
     # ZERO protected claims overwritten! All 4 emitted as reviewable Knowledge PRs!
     assert r2.updated_claims == []
@@ -763,7 +795,9 @@ def test_human_edit_semantic_drift_and_protected_claims_emit_knowledge_pr(tmp_pa
     # Verify the Knowledge PR for C_EDITED_IN_VSCODE diffs against the human's VS Code edit
     proposals = [engine.load_proposal(pid) for pid in r2.proposals_created]
     assert all(p is not None for p in proposals)
-    vscode_pr = next(p for p in proposals if p is not None and "C_EDITED_IN_VSCODE" in p.affected_nodes)
+    vscode_pr = next(
+        p for p in proposals if p is not None and "C_EDITED_IN_VSCODE" in p.affected_nodes
+    )
     assert "-Human refined text in VS Code" in vscode_pr.unified_diff
     assert "+Curator wants to overwrite" in vscode_pr.unified_diff
 
@@ -814,7 +848,9 @@ def test_stage_a_collects_runs_receipts_figures_backtracks_and_acpira_blocks(
     )
     runs_jsonl.write_text(run_card.model_dump_json() + "\n", encoding="utf-8")
 
-    rcpt = _make_signed_receipt(tmp_path, receipt_id="rcpt-contracts-1", run_id="run-jsonl-1", passed=True)
+    rcpt = _make_signed_receipt(
+        tmp_path, receipt_id="rcpt-contracts-1", run_id="run-jsonl-1", passed=True
+    )
     _write_receipt(tmp_path, rcpt, subdir="contracts")
 
     fig = tmp_path / "figs" / "sweep.png"
@@ -839,14 +875,17 @@ def test_stage_a_collects_runs_receipts_figures_backtracks_and_acpira_blocks(
             title="Old solver spectrum",
             status=EpistemicStatus.VERIFIED,
             artifacts=[ArtifactRef(file="scripts/flux.py", logic_hash="logic-v1")],
-        )
+        ),
+        actor="human",
     )
 
     acpira_turn = {
         "role": "agent",
         "blocks": [{"type": "text", "markdown": "Finished sweep with $f_{01} = 0.42$ GHz."}],
     }
-    stage_a = run_stage_a(tmp_path, engine=engine, session_turns=[acpira_turn], session_id="s-acpira")
+    stage_a = run_stage_a(
+        tmp_path, engine=engine, session_turns=[acpira_turn], session_id="s-acpira"
+    )
     assert stage_a.should_run_stage_b is True
     assert [r.run_id for r in stage_a.evidence.new_runs] == ["run-jsonl-1"]
     assert [r.receipt_id for r in stage_a.evidence.new_receipts] == [rcpt.receipt_id]
@@ -869,19 +908,26 @@ def test_stage_a_collects_runs_receipts_figures_backtracks_and_acpira_blocks(
             )
         ]
     )
-    rep = apply_curation_delta(tmp_path, delta, engine=engine, stage_a=stage_a, backend_used="acpira")
+    rep = apply_curation_delta(
+        tmp_path, delta, engine=engine, stage_a=stage_a, backend_used="acpira"
+    )
     assert rep.created_claims == ["C_VIA_RECEIPT_ID"]
     created = engine.get_node("C_VIA_RECEIPT_ID")
     assert created is not None
-    assert created.status == EpistemicStatus.VERIFIED
+    assert created.status == EpistemicStatus.PROPOSED
+    assert any(a.role == "verification_receipt" for a in created.artifacts)
 
     # Second Stage A with no new changes skips; touching figure mtime triggers again
-    stage_a2 = run_stage_a(tmp_path, engine=engine, session_turns=[acpira_turn], session_id="s-acpira")
+    stage_a2 = run_stage_a(
+        tmp_path, engine=engine, session_turns=[acpira_turn], session_id="s-acpira"
+    )
     assert stage_a2.should_run_stage_b is False
 
     stat = fig.stat()
     os.utime(fig, (stat.st_atime + 10, stat.st_mtime + 10))
-    stage_a3 = run_stage_a(tmp_path, engine=engine, session_turns=[acpira_turn], session_id="s-acpira")
+    stage_a3 = run_stage_a(
+        tmp_path, engine=engine, session_turns=[acpira_turn], session_id="s-acpira"
+    )
     assert stage_a3.should_run_stage_b is True
     assert stage_a3.evidence.modified_figures == ["figs/sweep.png"]
 
@@ -979,15 +1025,20 @@ def test_curator_digest_and_protected_pr_preserve_human_notes_beyond_240_chars(
             statement=f"{long_base}\n\n{human_tail}",
             status=EpistemicStatus.VERIFIED,
             curated_by="human",
-        )
+        ),
+        actor="human",
     )
 
     stage_a = run_stage_a(
         tmp_path,
         engine=engine,
-        session_turns=["Confirmed convergence at $N_{\\mathrm{cut}} = 100$ giving $f_{01} = 0.48731$ GHz."],
+        session_turns=[
+            "Confirmed convergence at $N_{\\mathrm{cut}} = 100$ giving $f_{01} = 0.48731$ GHz."
+        ],
     )
-    digest_entry = next(d for d in stage_a.evidence.existing_claims_digest if d["id"] == "C_LONG_HUMAN")
+    digest_entry = next(
+        d for d in stage_a.evidence.existing_claims_digest if d["id"] == "C_LONG_HUMAN"
+    )
     assert human_tail in digest_entry["statement_excerpt"]
 
     # Even if Stage-B emits a replacement statement omitting the human note, the PR preserves it!
@@ -1000,7 +1051,9 @@ def test_curator_digest_and_protected_pr_preserve_human_notes_beyond_240_chars(
             )
         ]
     )
-    rep = apply_curation_delta(tmp_path, delta, engine=engine, stage_a=stage_a, backend_used="acpira")
+    rep = apply_curation_delta(
+        tmp_path, delta, engine=engine, stage_a=stage_a, backend_used="acpira"
+    )
     assert rep.updated_claims == []
     assert len(rep.proposals_created) == 1
     pr = engine.load_proposal(rep.proposals_created[0])
@@ -1029,7 +1082,8 @@ def test_curator_jaccard_dedup_routes_new_evidence_to_existing_claim(tmp_path: P
             statement="At half-flux $\\Phi_{\\mathrm{ext}} = 0.5\\,\\Phi_0$, $f_{01} = 0.487$ GHz.",
             status=EpistemicStatus.VERIFIED,
             curated_by="human",
-        )
+        ),
+        actor="human",
     )
     before_prot = engine.store.read_raw_markdown("C_PROT_DUP")
 

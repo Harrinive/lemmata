@@ -82,16 +82,18 @@ def _count_active_cluster_jobs(root: Path) -> int:
 def _claim_passes_artifact_and_receipt_gate(root: Path, node: ClaimNode) -> tuple[bool, str]:
     if node.kind == ClaimKind.QUESTION:
         return False, f"Open question '{node.id}' cannot be marked verified."
+    from lemmata_core.paths import resolve_workspace_file
     existing_artifacts = [
         a
         for a in node.artifacts
-        if (a.file and (root / a.file).exists()) or a.run_id or a.arxiv_id or a.zotero_key or a.sha256
+        if a.file and (root / a.file).is_file() and resolve_workspace_file(
+            root, a.file, line_start=a.line_start, line_end=a.line_end) is not None
     ]
-    from lemmata_core.models import select_verification_receipt
-    receipt = select_verification_receipt(root, run_ids={a.run_id for a in node.artifacts if a.run_id})
+    from lemmata_core.models import select_claim_receipt
+    receipt = select_claim_receipt(root, node.artifacts)
     passing_receipts = [receipt] if receipt else []
     if node.kind in ANALYTICAL_GROUNDED_VERIFIED_KINDS:
-        if existing_artifacts or passing_receipts:
+        if existing_artifacts:
             return True, "Grounded analytical claim artifacts found."
         return False, f"Analytical {node.kind.value} '{node.id}' has no grounded workspace artifact."
     if passing_receipts:
@@ -240,8 +242,10 @@ def run_independent_verifier(
             missing_checks=[gate_reason],
         )
 
-    runs = {a.run_id for a in target_node.artifacts if a.run_id}
-    receipts = [r for r in load_workspace_receipts(root) if r.run_id in runs]
+    from lemmata_core.models import select_claim_receipt
+    selected_receipt = select_claim_receipt(root, target_node.artifacts)
+    receipts = [r for r in load_workspace_receipts(root) if selected_receipt and
+                r.run_id == selected_receipt.run_id and r.contract_id == selected_receipt.contract_id]
     receipt_summaries = [
         {
             "receipt_id": r.receipt_id,
@@ -254,7 +258,7 @@ def run_independent_verifier(
         }
         for r in receipts
     ]
-    conventions_path = root / "conventions.yaml"
+    conventions_path = root / (selected_receipt.conventions_file if selected_receipt else "conventions.yaml")
     conventions_text = (
         conventions_path.read_text(encoding="utf-8")[:1500]
         if conventions_path.is_file()
@@ -270,12 +274,16 @@ def run_independent_verifier(
         "statement": target_node.statement,
         "regime": target_node.regime,
         "artifacts": [a.model_dump(mode="json", exclude_none=True) for a in target_node.artifacts],
-        "passing_receipts": receipt_summaries,
+        "selected_receipt_id": selected_receipt.receipt_id if selected_receipt else None,
+        "verification_checks": receipt_summaries,
     }
     verifier_prompt = (
         "You are an independent read-only physics verifier. You have NO prior conversation context.\n"
         "Inspect ONLY the claim below, conventions.yaml, and the listed artifact files on disk.\n"
-        "Verify whether the claim is mathematically/physically supported by its artifacts and receipts.\n"
+        "Assess support for this exact statement, observable and regime in the listed evidence. "
+        "Finite numbers and citation identity alone do not establish applicability. "
+        "Return needs_revision for missing source passages or unsupported scope. "
+        "Your assessment is an attributable review, not software proof of a theorem.\n"
         "Reply with ONLY a single JSON object matching:\n"
         '{"verdict": "verified" | "proposed" | "refuted" | "needs_revision", '
         '"rationale": "<concise physical assessment>", "missing_checks": ["..."]}\n\n'
@@ -586,6 +594,7 @@ def run_single_cycle(
         if pending:
             update_activity_state(root, activity_id, "running", summary="Running independent verifier")
         for claim_id, expected_hash in pending.items():
+            raw_preimage = eng._current_disk_hashes([claim_id])[claim_id] or "absent"
             candidate = eng.get_node(claim_id)
             if candidate is None or candidate.semantic_sha256() != expected_hash:
                 verdict = "needs_revision"
@@ -596,17 +605,18 @@ def run_single_cycle(
             eng.store.append_event(action="independent_review_result", actor="lemmata-verifier",
                 payload={"claim_id": candidate.id, "reviewed_sha256": expected_hash,
                          "cycle_id": review_cycle_id, "evidence_sha256": evidence, **v_res.model_dump(mode="json")})
-            reviewed.append((candidate.id, expected_hash, evidence, v_res))
+            reviewed.append((candidate.id, expected_hash, raw_preimage, evidence, v_res))
             if candidate.id == target_id:
                 verdict = v_res.verdict
             missing_checks.extend(v_res.missing_checks)
         # Review the entire pending set before publishing any affirmative result.
-        for claim_id, expected_hash, evidence, v_res in reviewed:
+        for claim_id, expected_hash, raw_preimage, evidence, v_res in reviewed:
             status = (EpistemicStatus.VERIFIED if v_res.verdict == "verified"
                       else EpistemicStatus.REFUTED if v_res.verdict == "refuted"
                       else EpistemicStatus.PROPOSED)
             if eng.publish_reviewed_claim(claim_id, expected_hash, review_cycle_id,
-                                          rationale=v_res.rationale, status=status, evidence=evidence):
+                                          rationale=v_res.rationale, status=status, evidence=evidence,
+                                          expected_markdown_sha256=raw_preimage):
                 commit_action = "direct"
             else:
                 verdict = "needs_revision"

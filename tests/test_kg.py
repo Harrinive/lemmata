@@ -128,10 +128,14 @@ def test_sqlite_disposable_index_rebuilds_from_markdown(tmp_path: Path) -> None:
     assert isinstance(engine, KnowledgeGraphAdapter)
 
     engine.upsert_node(
-        ClaimNode(id="A01", kind=ClaimKind.ASSUMPTION, title="RWA", statement="Rotating-wave approx")
+        ClaimNode(
+            id="A01", kind=ClaimKind.ASSUMPTION, title="RWA", statement="Rotating-wave approx"
+        )
     )
     engine.upsert_node(
-        ClaimNode(id="C01", kind=ClaimKind.NUMERIC, title="Chi formula", statement="Dispersive shift")
+        ClaimNode(
+            id="C01", kind=ClaimKind.NUMERIC, title="Chi formula", statement="Dispersive shift"
+        )
     )
     engine.add_edge(KnowledgeEdge(source="C01", target="A01", kind=EdgeKind.ASSUMES))
 
@@ -173,7 +177,8 @@ def test_visual_edit_isolation_triggers_zero_staleness(tmp_path: Path) -> None:
             title="Transition frequency",
             statement="f_01 = 4.2 GHz.",
             status=EpistemicStatus.VERIFIED,
-        )
+        ),
+        actor="human",
     )
     engine.add_edge(KnowledgeEdge(source="C01", target="A01", kind=EdgeKind.ASSUMES))
 
@@ -235,7 +240,8 @@ def test_cycle_safe_staleness_refutation_blast_radius_and_manuscript_files(
             title="Sweep run 01",
             status=EpistemicStatus.VERIFIED,
             artifacts=[ArtifactRef(run_id="run-1", logic_hash="logic-v1")],
-        )
+        ),
+        actor="human",
     )
     engine.upsert_node(
         ClaimNode(
@@ -260,7 +266,8 @@ def test_cycle_safe_staleness_refutation_blast_radius_and_manuscript_files(
             title="Main chi shift claim",
             status=EpistemicStatus.VERIFIED,
             artifacts=[ArtifactRef(file="paper/main.tex", line_start=88)],
-        )
+        ),
+        actor="human",
     )
     engine.upsert_node(
         ClaimNode(
@@ -269,7 +276,8 @@ def test_cycle_safe_staleness_refutation_blast_radius_and_manuscript_files(
             title="Figure 1 spectrum",
             status=EpistemicStatus.VERIFIED,
             artifacts=[ArtifactRef(file="paper/figs/spectrum.pdf")],
-        )
+        ),
+        actor="human",
     )
     engine.upsert_node(
         ClaimNode(
@@ -277,7 +285,8 @@ def test_cycle_safe_staleness_refutation_blast_radius_and_manuscript_files(
             kind=ClaimKind.NUMERIC,
             title="Unrelated readout claim",
             status=EpistemicStatus.VERIFIED,
-        )
+        ),
+        actor="human",
     )
     engine.upsert_node(
         ClaimNode(
@@ -285,7 +294,8 @@ def test_cycle_safe_staleness_refutation_blast_radius_and_manuscript_files(
             kind=ClaimKind.NUMERIC,
             title="N=100 convergence test failed N=40",
             status=EpistemicStatus.VERIFIED,
-        )
+        ),
+        actor="human",
     )
 
     engine.add_edge(KnowledgeEdge(source="L01", target="A01", kind=EdgeKind.ASSUMES))
@@ -297,9 +307,7 @@ def test_cycle_safe_staleness_refutation_blast_radius_and_manuscript_files(
     engine.add_edge(KnowledgeEdge(source="F01", target="C01", kind=EdgeKind.VISUALIZES))
 
     # Refute A01 -> cycle-safe BFS should reach L01 -> L02 -> C01 -> F01, leaving X01 verified
-    report = engine.refute_claim(
-        "A01", reason="Fails convergence at N=100", evidence_id="E_REF"
-    )
+    report = engine.refute_claim("A01", reason="Fails convergence at N=100", evidence_id="E_REF")
     assert report.refuted_id == "A01"
     assert report.directly_affected == ["L01"]
     assert report.transitively_affected == ["C01", "F01", "L01", "L02"]
@@ -334,7 +342,8 @@ def test_cycle_safe_staleness_refutation_blast_radius_and_manuscript_files(
             title="Conventions-pinned claim",
             status=EpistemicStatus.VERIFIED,
             conventions_sha256="conv-old",
-        )
+        ),
+        actor="human",
     )
     conv_reports = engine.flag_conventions_change("conv-new")
     assert any(r.trigger_id == "C_CONV" for r in conv_reports)
@@ -359,9 +368,7 @@ def test_slice_cone_excludes_clutter_and_respects_include_evidence(tmp_path: Pat
     engine.add_edge(KnowledgeEdge(source="E01", target="L01", kind=EdgeKind.SUPPORTS))
     engine.add_edge(KnowledgeEdge(source="C01", target="L01", kind=EdgeKind.DERIVED_FROM))
     engine.add_edge(KnowledgeEdge(source="F01", target="C01", kind=EdgeKind.VISUALIZES))
-    engine.add_edge(
-        KnowledgeEdge(source="CLUTTER_1", target="CLUTTER_2", kind=EdgeKind.DEPENDS_ON)
-    )
+    engine.add_edge(KnowledgeEdge(source="CLUTTER_1", target="CLUTTER_2", kind=EdgeKind.DEPENDS_ON))
 
     cone_with_ev = engine.slice_cone("F01", include_evidence=True)
     assert {n.id for n in cone_with_ev.nodes} == {"A01", "L01", "E01", "C01", "F01"}
@@ -383,7 +390,8 @@ def test_knowledge_pr_propose_diff_non_mutating_then_apply(tmp_path: Path) -> No
             statement="Statement A.",
             status=EpistemicStatus.VERIFIED,
             cluster="old",
-        )
+        ),
+        actor="human",
     )
     engine.upsert_node(
         ClaimNode(
@@ -393,7 +401,8 @@ def test_knowledge_pr_propose_diff_non_mutating_then_apply(tmp_path: Path) -> No
             statement="Statement B.",
             status=EpistemicStatus.VERIFIED,
             cluster="old",
-        )
+        ),
+        actor="human",
     )
     engine.upsert_node(
         ClaimNode(
@@ -402,7 +411,8 @@ def test_knowledge_pr_propose_diff_non_mutating_then_apply(tmp_path: Path) -> No
             title="Downstream claim",
             statement="Uses C01.",
             status=EpistemicStatus.VERIFIED,
-        )
+        ),
+        actor="human",
     )
     engine.add_edge(KnowledgeEdge(source="C03", target="C01", kind=EdgeKind.DEPENDS_ON))
 
@@ -457,6 +467,7 @@ def test_knowledge_pr_propose_diff_non_mutating_then_apply(tmp_path: Path) -> No
     # Pure recluster PR triggers ZERO staleness on verified claims
     engine.upsert_node(
         merged.model_copy(update={"status": EpistemicStatus.VERIFIED}),
+        actor="human",
         auto_propagate=False,
     )
     recluster_pr = engine.propose_refactor(
@@ -488,7 +499,8 @@ def test_knowledge_pr_split_and_supersede(tmp_path: Path) -> None:
             title="Broad claim covering two regimes",
             statement="Applies to both low-flux and half-flux.",
             status=EpistemicStatus.VERIFIED,
-        )
+        ),
+        actor="human",
     )
     engine.add_edge(KnowledgeEdge(source="C10", target="A01", kind=EdgeKind.ASSUMES))
 
@@ -600,7 +612,8 @@ def test_curated_by_and_user_locked_round_trip_and_backward_compat(tmp_path: Pat
             id="C_DOWN",
             title="Downstream claim",
             status=EpistemicStatus.VERIFIED,
-        )
+        ),
+        actor="human",
     )
     engine.add_edge(KnowledgeEdge(source="C_DOWN", target="C_CURATED", kind=EdgeKind.DEPENDS_ON))
     toggled = rebuilt.model_copy(update={"user_locked": False, "curated_by": "human"})
@@ -752,7 +765,8 @@ def test_propose_and_apply_rebuild_sqlite_index_and_support_non_destructive_alia
             status=EpistemicStatus.VERIFIED,
             artifacts=[ArtifactRef(file="runs/old.h5", run_id="run-0")],
             tags=["fluxonium"],
-        )
+        ),
+        actor="human",
     )
 
     # Simulate direct human edit in VS Code (without touching `.research/kg.sqlite`!)
@@ -807,7 +821,9 @@ def test_propose_and_apply_rebuild_sqlite_index_and_support_non_destructive_alia
 def test_claim_priority_round_trip_sqlite_rebuild_and_pr_update(tmp_path: Path) -> None:
     from lemmata_core import ClaimPriority
 
-    legacy_md = "---\nid: C_LEG\nkind: numeric\ntitle: Legacy claim\nstatus: verified\n---\n\nBody.\n"
+    legacy_md = (
+        "---\nid: C_LEG\nkind: numeric\ntitle: Legacy claim\nstatus: verified\n---\n\nBody.\n"
+    )
     parsed_leg, _ = parse_claim_markdown(legacy_md)
     assert parsed_leg.priority == ClaimPriority.SUPPORTING
     assert parsed_leg.priority_rationale == ""
@@ -875,7 +891,8 @@ def test_dismiss_proposal_and_canvas_rpc_leave_claims_untouched(tmp_path: Path) 
             title="Original verified claim",
             statement="Canonical claim text stays untouched on proposal dismissal.",
             status=EpistemicStatus.VERIFIED,
-        )
+        ),
+        actor="human",
     )
     before_md = engine.store.read_raw_markdown("C-DISMISS")
 

@@ -121,7 +121,9 @@ def _seed_physics_graph(root: Path) -> KnowledgeGraphEngine:
             spine_order=2,
             artifacts=[ArtifactRef(file="solver.py")],
         ),
-        edges=[KnowledgeEdge(source="C-STALE-CHILD", target="L-STALE-ROOT", kind=EdgeKind.DEPENDS_ON)],
+        edges=[
+            KnowledgeEdge(source="C-STALE-CHILD", target="L-STALE-ROOT", kind=EdgeKind.DEPENDS_ON)
+        ],
         auto_propagate=False,
     )
     eng.upsert_node(
@@ -287,7 +289,9 @@ def test_mcp_and_cli_expose_frontier_context_packet_and_preflight_claims(tmp_pat
 
 
 @pytest.mark.unit
-def test_optimistic_concurrency_defers_modified_claim_and_allows_disjoint_claim(tmp_path: Path) -> None:
+def test_optimistic_concurrency_defers_modified_claim_and_allows_disjoint_claim(
+    tmp_path: Path,
+) -> None:
     eng = _seed_physics_graph(tmp_path)
     watermarks: dict[str, str] = {}
     for cid in ("L-01", "P-01"):
@@ -307,7 +311,9 @@ def test_optimistic_concurrency_defers_modified_claim_and_allows_disjoint_claim(
 
     existing = eng.get_node("L-01")
     assert existing is not None
-    conc = existing.model_copy(update={"statement": "Concurrent edit: includes fourth-order correction."})
+    conc = existing.model_copy(
+        update={"statement": "Concurrent edit: includes fourth-order correction."}
+    )
     eng.upsert_node(conc, actor="concurrent_worker")
     watermarks["L-01"] = conc.semantic_sha256()
     save_curator_state(
@@ -365,7 +371,11 @@ def test_optimistic_concurrency_defers_modified_claim_and_allows_disjoint_claim(
             "title": "Refine L-01 derivation",
             "rationale": "Add limiting-case check.",
             "operations": [
-                {"op": "update_node", "node_id": "L-01", "fields": {"append_statement": "Checked $g \\to 0$."}}
+                {
+                    "op": "update_node",
+                    "node_id": "L-01",
+                    "fields": {"append_statement": "Checked $g \\to 0$."},
+                }
             ],
             "expected_event_seq": snap_seq,
         },
@@ -405,6 +415,7 @@ def test_frontier_explore_flags_only_proposed_bottleneck_assumptions(tmp_path: P
             statement="Built on A-VER.",
             status=EpistemicStatus.VERIFIED,
         ),
+        actor="human",
         edges=[KnowledgeEdge(source="C-V1", target="A-VER", kind=EdgeKind.ASSUMES)],
         auto_propagate=False,
     )
@@ -416,6 +427,7 @@ def test_frontier_explore_flags_only_proposed_bottleneck_assumptions(tmp_path: P
             statement="Also built on A-VER.",
             status=EpistemicStatus.VERIFIED,
         ),
+        actor="human",
         edges=[KnowledgeEdge(source="C-V2", target="C-V1", kind=EdgeKind.DEPENDS_ON)],
         auto_propagate=False,
     )
@@ -490,6 +502,7 @@ def test_frontier_open_question_requires_directed_resolving_edge(tmp_path: Path)
             status=EpistemicStatus.VERIFIED,
             priority=ClaimPriority.CORE,
         ),
+        actor="human",
         auto_propagate=False,
     )
     eng.upsert_node(

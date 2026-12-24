@@ -1,0 +1,11 @@
+# Numerical checks and claim review
+
+A passing numerical receipt records the configured checks on the supplied inputs. It does not establish that a claim uses the same observable or regime. Automated numeric writes through MCP, curator, or engine remain proposed, retaining the selected receipt and convention pin. Proposed numeric claims remain verification obligations in the frontier. The existing independent review loop can publish verified after a complete affirmative assessment of that statement and regime.
+
+Review results record the reviewer actor, rationale, claim revision, evidence revisions, and cycle. Publication compares those revisions again. A changed source, receipt, convention, or canonical claim prevents publication. A rejecting or incomplete re-review downgrades an unchanged verified target while preserving concurrent edits. Review is an attributable assessment, not a machine proof of a theorem.
+
+The four claim kinds are unchanged. Canonical human decisions remain readable. Local analytical and assumption recording retains the established artifact-grounding contract; this is not a guarantee that the software assessed the proposition. MCP rejects bare citation pointers as automatic verification evidence, and supplied line ranges must exist. The independent reviewer needs readable local evidence. External citation resolution and attributable source-passage assessment are not yet uniformly enforced across all write paths.
+
+Receipt-producing checks copy inputs before evaluation and bind consumed source bytes and metric values. Receipt selection rejects conflicting run/receipt identities and later failures. ISO timestamp offsets are normalized; naive historical ISO timestamps are interpreted as UTC, and malformed chronology fails closed. Older receipts with unsupported integrity/coverage metadata require a fresh check.
+
+Cooperating graph writers use the mutation lock before the review-cycle lock. Guarded publication additionally compares exact raw Markdown. Arbitrary external file edits are not a filesystem transaction; an editor saving after the final check remains outside this boundary. The review owner uses PID liveness; PID reuse and malformed-marker recovery remain limitations.

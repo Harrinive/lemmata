@@ -860,7 +860,7 @@ def test_workbench_mcp_round1_regressions(tmp_path: Path) -> None:
     assert c_downgraded["status_downgraded"] is True
     assert "downgrade_reason" in c_downgraded
 
-    # Real passing receipt unlocks status="verified"
+    # Real passing receipt retains checks; scoped independent review promotes the claim.
     real_ver = tools["verify_physics"].fn(
         workspace=str(isolated_ws),
         convergence_values=[0.4875, 0.48701],
@@ -878,7 +878,16 @@ def test_workbench_mcp_round1_regressions(tmp_path: Path) -> None:
         run_id="run-v1",
         workspace=str(isolated_ws),
     )
-    assert c_verified["status"] == "verified"
+    assert c_verified["status"] == "proposed"
+    from lemmata_core import AgentInvocationResult, LoopConfig
+    from lemmata_kg import KnowledgeGraphEngine, run_single_cycle
+    review = run_single_cycle(isolated_ws, LoopConfig(target_id="C-VER-01"),
+        runner=lambda *args: AgentInvocationResult(0, "No changes", "", 0),
+        verifier_runner=lambda *args: AgentInvocationResult(0, json.dumps(dict(
+            verdict="verified", rationale="Reviewed converged frequency in the stated regime",
+            missing_checks=[])), "", 0), system_context="")
+    assert review.verifier_verdict == "verified"
+    assert KnowledgeGraphEngine(isolated_ws).get_node("C-VER-01").status.value == "verified"
 
     # Direct human edit + subsequent record_claim on existing ID routes to Knowledge PR (NEVER overwrites!)
     md_path = isolated_ws / "knowledge" / "claims" / "C-VER-01.md"

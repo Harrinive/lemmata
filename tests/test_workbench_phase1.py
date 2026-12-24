@@ -77,31 +77,48 @@ def _write_passing_receipt(root: Path, run_id: str) -> VerificationReceipt:
 
     from lemmata_core import VerificationContract
     from lemmata_verify import PhysicsVerificationGate
+
     assert root.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
     if not (root / "conventions.yaml").exists():
         save_conventions(ConventionLock(), root / "conventions.yaml")
     receipt = PhysicsVerificationGate(root).verify_contract(
         VerificationContract(contract_id="test-check", title="Convergence"),
-        metrics={"convergence": {40: .487, 80: .487}}, run_id=run_id)
+        metrics={"convergence": {40: 0.487, 80: 0.487}},
+        run_id=run_id,
+    )
     return receipt
-
 
 
 @pytest.mark.unit
 def test_four_value_claim_kind_validation_and_fail_closed_verified_gate(tmp_path: Path) -> None:
     assert tuple(k.value for k in ClaimKind) == ("assumption", "analytic", "numeric", "question")
-    assert frozenset({ClaimKind.ASSUMPTION, ClaimKind.ANALYTIC}) == ANALYTICAL_GROUNDED_VERIFIED_KINDS
+    assert (
+        frozenset({ClaimKind.ASSUMPTION, ClaimKind.ANALYTIC}) == ANALYTICAL_GROUNDED_VERIFIED_KINDS
+    )
     assert ClaimNode(id="C-DEF", title="Default kind").kind is ClaimKind.NUMERIC
 
-    for legacy_kind in ("claim", "lemma", "derivation", "evidence", "negative_result", "regime", "source", "figure"):
+    for legacy_kind in (
+        "claim",
+        "lemma",
+        "derivation",
+        "evidence",
+        "negative_result",
+        "regime",
+        "source",
+        "figure",
+    ):
         with pytest.raises(ValidationError):
             ClaimNode.model_validate({"id": "C-BAD", "title": "Legacy", "kind": legacy_kind})
         with pytest.raises(ValueError):
-            parse_claim_markdown(f"---\nid: C-BAD\nkind: {legacy_kind}\ntitle: Legacy\nstatus: proposed\n---\n\nBody.\n")
+            parse_claim_markdown(
+                f"---\nid: C-BAD\nkind: {legacy_kind}\ntitle: Legacy\nstatus: proposed\n---\n\nBody.\n"
+            )
 
     save_conventions(ConventionLock(), tmp_path / "conventions.yaml")
     (tmp_path / "notes").mkdir()
-    (tmp_path / "notes" / "proofs.tex").write_text("\\section{Proof}\nClosed form.\n", encoding="utf-8")
+    (tmp_path / "notes" / "proofs.tex").write_text(
+        "\\section{Proof}\nClosed form.\n", encoding="utf-8"
+    )
 
     mcp_srv = build_workbench_mcp_server(tmp_path)
     tools: dict[str, Any] = mcp_srv._tool_manager._tools  # type: ignore[attr-defined]
@@ -164,8 +181,8 @@ def test_four_value_claim_kind_validation_and_fail_closed_verified_gate(tmp_path
         artifacts=[{"file": "notes/proofs.tex", "run_id": "run-pass-1"}],
         workspace=str(tmp_path),
     )
-    assert num_with_rcpt["status"] == "verified"
-    assert "status_downgraded" not in num_with_rcpt
+    assert num_with_rcpt["status"] == "proposed"
+    assert num_with_rcpt["status_downgraded"]
 
     q_even_with_rcpt = tools["record_claim"].fn(
         claim_id="Q-NEVER-VER",
@@ -199,7 +216,9 @@ def test_summary_roundtrip_staleness_migration_and_verbatim_takeaway(tmp_path: P
     assert parsed.summary == node.summary
     assert parsed.semantic_sha256() == node.semantic_sha256()
 
-    empty_node = ClaimNode(id="C-NOSUM", title="No summary", statement="First sentence. Second sentence.")
+    empty_node = ClaimNode(
+        id="C-NOSUM", title="No summary", statement="First sentence. Second sentence."
+    )
     assert "summary:" not in render_claim_markdown(empty_node)
     parsed_empty, _ = parse_claim_markdown(render_claim_markdown(empty_node))
     assert parsed_empty.summary == ""
@@ -215,11 +234,14 @@ def test_summary_roundtrip_staleness_migration_and_verbatim_takeaway(tmp_path: P
             summary="Numerical check matches $L^{-2}$.",
             statement="Matches analytic scaling.",
             status=EpistemicStatus.VERIFIED,
-        )
+        ),
+        actor="human",
     )
     eng.add_edge(KnowledgeEdge(source="C-CHILD", target="C-SUM", kind=EdgeKind.DEPENDS_ON))
 
-    changed = node.model_copy(update={"summary": "Curvature scales as $L^{-3}$ under pinned rails."})
+    changed = node.model_copy(
+        update={"summary": "Curvature scales as $L^{-3}$ under pinned rails."}
+    )
     assert changed.semantic_sha256() != node.semantic_sha256()
     eng.upsert_node(changed)
     child = eng.get_node("C-CHILD")
@@ -281,9 +303,13 @@ def test_summary_roundtrip_staleness_migration_and_verbatim_takeaway(tmp_path: P
 @pytest.mark.unit
 def test_artifact_ref_label_anchor_role_and_line_end_preservation(tmp_path: Path) -> None:
     (tmp_path / "theory").mkdir()
-    (tmp_path / "theory" / "proofs.tex").write_text("\\label{prop:soft}\nProof text.\n", encoding="utf-8")
+    (tmp_path / "theory" / "proofs.tex").write_text(
+        "\\label{prop:soft}\nProof text.\n", encoding="utf-8"
+    )
     (tmp_path / "scripts").mkdir()
-    (tmp_path / "scripts" / "gap.py").write_text("def compute_gap():\n    return 0.42\n", encoding="utf-8")
+    (tmp_path / "scripts" / "gap.py").write_text(
+        "def compute_gap():\n    return 0.42\n", encoding="utf-8"
+    )
 
     eng = KnowledgeGraphEngine(tmp_path)
     node = ClaimNode(
@@ -446,7 +472,8 @@ def test_curation_rpcs_via_dispatch_and_http_status_mapping(tmp_path: Path) -> N
             status=EpistemicStatus.VERIFIED,
             priority=ClaimPriority.SUPPORTING,
             cluster="Old Section",
-        )
+        ),
+        actor="human",
     )
     eng.upsert_node(
         ClaimNode(
@@ -516,7 +543,11 @@ def test_curation_rpcs_via_dispatch_and_http_status_mapping(tmp_path: Path) -> N
         dispatch_canvas_rpc(tmp_path, "kg.mark_claim_stale", {"claim_id": "C-ARCH"})
 
     with pytest.raises(RpcMethodNotFoundError):
-        dispatch_canvas_rpc(tmp_path, "kg.propose_remove_edge", {"source": "C-2", "target": "C-1", "kind": "depends_on"})
+        dispatch_canvas_rpc(
+            tmp_path,
+            "kg.propose_remove_edge",
+            {"source": "C-2", "target": "C-1", "kind": "depends_on"},
+        )
     with pytest.raises(RpcMethodNotFoundError):
         dispatch_canvas_rpc(tmp_path, "kg.propose_delete_claim", {"claim_id": "C-ARCH"})
 
@@ -609,9 +640,7 @@ def test_acpira_local_bridge_loopback_auth_and_clipboard_fallback(
     received_verifies: list[tuple[str, str, str | None]] = []
     received_focuses: list[str] = []
 
-    def on_quote(
-        text: str, cwd: str | None, claim_ids: list[str] | None = None
-    ) -> dict[str, Any]:
+    def on_quote(text: str, cwd: str | None, claim_ids: list[str] | None = None) -> dict[str, Any]:
         received_quotes.append((text, cwd, claim_ids))
         return {"session_id": "sess-quote"}
 
@@ -654,7 +683,9 @@ def test_acpira_local_bridge_loopback_auth_and_clipboard_fallback(
         assert v_res["delivered"] is True
         assert v_res["via"] == "acpira"
         assert v_res["session_id"] == "sess-verify"
-        assert received_verifies == [("Verify convergence of C-01", str(tmp_path.resolve()), "C-01")]
+        assert received_verifies == [
+            ("Verify convergence of C-01", str(tmp_path.resolve()), "C-01")
+        ]
 
         f_res = dispatch_canvas_rpc(tmp_path, "acpira.focus", {"session_id": "sess-verify"})
         assert f_res["delivered"] is True
@@ -798,7 +829,9 @@ def test_runtime_wires_acpira_local_bridge_to_composer_and_verify_session(
         assert verify_res["session"] == "sess-verify-99"
         assert verify_res["claim_id"] == "C-01"
     finally:
-        proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": {}}) + "\n")
+        proc.stdin.write(
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": {}}) + "\n"
+        )
         proc.stdin.flush()
         proc.stdin.close()
         reader_thread.join(timeout=8)
@@ -862,7 +895,8 @@ def test_rename_cluster_matches_general_tag_derived_mixed_case_and_slug(tmp_path
             status=EpistemicStatus.VERIFIED,
             cluster=None,
             tags=["Spectroscopy", "extra"],
-        )
+        ),
+        actor="human",
     )
     eng.upsert_node(
         ClaimNode(
@@ -941,7 +975,7 @@ def test_acpira_bridge_double_stop_preserves_second_bridge_and_failed_composer_f
     assert not state_file.exists()
 
     b2 = AcpiraLocalBridge(
-        on_quote=lambda text, cwd, claim_ids=None: (b2_quotes.append((text, cwd)) or {"bridge": 2}),
+        on_quote=lambda text, cwd, claim_ids=None: b2_quotes.append((text, cwd)) or {"bridge": 2},
         on_verify=lambda prompt, cwd, cid: {"bridge": 2},
         state_path=state_file,
     )
@@ -982,7 +1016,9 @@ def test_acpira_bridge_double_stop_preserves_second_bridge_and_failed_composer_f
     )
     rt_bridge.start()
     try:
-        quote_fb = send_quote_to_acpira("Quote when disconnected", cwd=tmp_path, state_path=rt_state)
+        quote_fb = send_quote_to_acpira(
+            "Quote when disconnected", cwd=tmp_path, state_path=rt_state
+        )
         assert quote_fb["delivered"] is False
         assert quote_fb["via"] == "clipboard_fallback"
 
@@ -1147,17 +1183,23 @@ def test_reversible_change_history_delete_remove_edge_seen_and_revert(tmp_path: 
     )
     eng.upsert_node(c_base, actor="agent")
     eng.upsert_node(c_mid, actor="agent")
-    eng.upsert_node(c_leaf, actor="agent")
-    eng.add_edge(KnowledgeEdge(source="C-MID", target="C-BASE", kind=EdgeKind.DEPENDS_ON), actor="agent")
-    eng.add_edge(KnowledgeEdge(source="C-LEAF", target="C-MID", kind=EdgeKind.DEPENDS_ON), actor="agent")
+    eng.upsert_node(c_leaf, actor="human")
+    eng.add_edge(
+        KnowledgeEdge(source="C-MID", target="C-BASE", kind=EdgeKind.DEPENDS_ON), actor="agent"
+    )
+    eng.add_edge(
+        KnowledgeEdge(source="C-LEAF", target="C-MID", kind=EdgeKind.DEPENDS_ON), actor="agent"
+    )
 
     # Pure no-op upsert and identical add_edge must NOT add duplicate history entries
     hist_before_noop = eng.list_change_history()
     eng.upsert_node(eng.get_node("C-BASE"), actor="agent")  # type: ignore[arg-type]
-    eng.add_edge(KnowledgeEdge(source="C-MID", target="C-BASE", kind=EdgeKind.DEPENDS_ON), actor="agent")
+    eng.add_edge(
+        KnowledgeEdge(source="C-MID", target="C-BASE", kind=EdgeKind.DEPENDS_ON), actor="agent"
+    )
     hist_after_noop = eng.list_change_history()
     assert len(hist_after_noop["changes"]) == len(hist_before_noop["changes"])
-    assert hist_after_noop["unseen_agent_changes"] == 5
+    assert hist_after_noop["unseen_agent_changes"] == 4
 
     # Mark seen monotonically; researcher edits never increase unseen_agent_changes
     seen_res = dispatch_canvas_rpc(tmp_path, "kg.mark_changes_seen", {})
@@ -1211,7 +1253,9 @@ def test_reversible_change_history_delete_remove_edge_seen_and_revert(tmp_path: 
     )
 
     # Mark stale cascades to C-MID and C-LEAF; reverting restores all three to VERIFIED
-    dispatch_canvas_rpc(tmp_path, "kg.mark_claim_stale", {"claim_id": "C-BASE", "reason": "Check sign"})
+    dispatch_canvas_rpc(
+        tmp_path, "kg.mark_claim_stale", {"claim_id": "C-BASE", "reason": "Check sign"}
+    )
     assert eng.get_node("C-BASE").status is EpistemicStatus.STALE  # type: ignore[union-attr]
     assert eng.get_node("C-MID").status is EpistemicStatus.STALE  # type: ignore[union-attr]
     assert eng.get_node("C-LEAF").status is EpistemicStatus.STALE  # type: ignore[union-attr]
@@ -1392,7 +1436,9 @@ def test_activity_ledger_merges_agents_slurm_local_runs_and_prunes_dead_pids(
     assert by_id["slurm:quest:77889"].state == "running"
     assert by_id["slurm:quest:77889"].claim_ids == ["C-1", "C-5"]
     assert by_id["run:run-live-01"].source == "local_run"
-    assert by_id["run:run-live-01"].study_id and by_id["run:run-live-01"].study_id.startswith("study-")
+    assert by_id["run:run-live-01"].study_id and by_id["run:run-live-01"].study_id.startswith(
+        "study-"
+    )
     # Running entries sort before waiting_input
     states = [a.state for a in active]
     assert states.index("waiting_input") > max(i for i, s in enumerate(states) if s == "running")
@@ -1487,7 +1533,9 @@ def test_prompt_hooks_inject_researcher_edits_once_per_session_watermark(tmp_pat
 
     svc = WorkbenchService(tmp_path)
     # First turn of sess-A sees the recent researcher deletion once
-    first = svc.check_prompt_hooks(prompt_text="Continue analyzing the spectrum", session_id="sess-A")
+    first = svc.check_prompt_hooks(
+        prompt_text="Continue analyzing the spectrum", session_id="sess-A"
+    )
     assert first is not None
     assert "Recent researcher updates on the Knowledge Map" in first["context"]
     assert "Deleted 'Threshold sweep'" in first["context"]
@@ -1638,7 +1686,7 @@ def test_revert_change_atomicity_dangling_edge_cleanup_and_neighbor_edit_preserv
             summary="Weak coupling.",
             status=EpistemicStatus.VERIFIED,
         ),
-        actor="agent",
+        actor="human",
     )
     eng.upsert_node(
         ClaimNode(
@@ -1648,7 +1696,7 @@ def test_revert_change_atomicity_dangling_edge_cleanup_and_neighbor_edit_preserv
             summary="Depends on base.",
             status=EpistemicStatus.VERIFIED,
         ),
-        actor="agent",
+        actor="human",
     )
     eng.upsert_node(
         ClaimNode(
@@ -1659,10 +1707,14 @@ def test_revert_change_atomicity_dangling_edge_cleanup_and_neighbor_edit_preserv
             statement="Original child statement.",
             status=EpistemicStatus.VERIFIED,
         ),
-        actor="agent",
+        actor="human",
     )
-    eng.add_edge(KnowledgeEdge(source="C-MID", target="C-BASE", kind=EdgeKind.DEPENDS_ON), actor="agent")
-    eng.add_edge(KnowledgeEdge(source="C-CHILD", target="C-MID", kind=EdgeKind.DEPENDS_ON), actor="agent")
+    eng.add_edge(
+        KnowledgeEdge(source="C-MID", target="C-BASE", kind=EdgeKind.DEPENDS_ON), actor="agent"
+    )
+    eng.add_edge(
+        KnowledgeEdge(source="C-CHILD", target="C-MID", kind=EdgeKind.DEPENDS_ON), actor="agent"
+    )
 
     # 1. Deleting C-MID strips C-CHILD->C-MID; editing C-CHILD afterward and reverting delete_claim
     # must restore C-MID ("added") AND re-add the edge WITHOUT overwriting C-CHILD's newer edits.
@@ -1704,7 +1756,9 @@ def test_revert_change_atomicity_dangling_edge_cleanup_and_neighbor_edit_preserv
         actor="agent",
     )
     create_chg_id = eng.list_change_history(limit=1)["changes"][0]["change_id"]
-    eng.add_edge(KnowledgeEdge(source="C-CHILD", target="C-NEW", kind=EdgeKind.CITES), actor="agent")
+    eng.add_edge(
+        KnowledgeEdge(source="C-CHILD", target="C-NEW", kind=EdgeKind.CITES), actor="agent"
+    )
 
     rev_create = eng.revert_change(create_chg_id, actor="researcher")
     assert rev_create["deleted_nodes"] == ["C-NEW"]
@@ -1771,7 +1825,7 @@ def test_scoped_conventions_and_logic_hash_revert_stale_accuracy_and_malformed_h
             conventions_sha256="conv-old",
             artifacts=[ArtifactRef(file="sim.py", logic_hash="hash-v1")],
         ),
-        actor="agent",
+        actor="human",
     )
     eng.upsert_node(
         ClaimNode(
@@ -1780,9 +1834,11 @@ def test_scoped_conventions_and_logic_hash_revert_stale_accuracy_and_malformed_h
             title="Downstream derived claim",
             status=EpistemicStatus.VERIFIED,
         ),
-        actor="agent",
+        actor="human",
     )
-    eng.add_edge(KnowledgeEdge(source="C-DOWN", target="C-TRIG", kind=EdgeKind.DEPENDS_ON), actor="agent")
+    eng.add_edge(
+        KnowledgeEdge(source="C-DOWN", target="C-TRIG", kind=EdgeKind.DEPENDS_ON), actor="agent"
+    )
 
     # Conventions change flags BOTH C-TRIG and C-DOWN under ONE atomic change entry.
     before_len = len(eng.list_change_history(limit=50)["changes"])
@@ -1921,7 +1977,9 @@ def test_activity_readonly_prune_merged_slurm_unlink_sqlite_uri_and_poll_race(
     assert active_after_first[0].claim_ids == ["C-2"]
 
     # 3. poll_cluster_live re-reads cluster_jobs.json after SSH so concurrent unlinks aren't lost.
-    def fake_squeue_with_concurrent_unlink(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+    def fake_squeue_with_concurrent_unlink(
+        *args: Any, **kwargs: Any
+    ) -> subprocess.CompletedProcess[str]:
         unlink_activity_claim(ws, "slurm:quest:55555", "C-2")
         return subprocess.CompletedProcess(
             args=args[0],
@@ -2106,15 +2164,15 @@ def test_plugin_ui_open_os_uri_launch_and_rpc_fallbacks(
     rpc_calls: list[tuple[str, dict[str, Any]]] = []
     next_returncode = 0
 
-    def fake_run(
-        cmd: list[str], *_args: Any, **_kwargs: Any
-    ) -> subprocess.CompletedProcess[str]:
+    def fake_run(cmd: list[str], *_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         launched_cmds.append(list(cmd))
         return subprocess.CompletedProcess(args=cmd, returncode=next_returncode)
 
     monkeypatch.delenv("LEMMATA_NO_LAUNCH_ACPIRA", raising=False)
     monkeypatch.setattr(mod.sys, "platform", "darwin")
-    monkeypatch.setattr(mod.shutil, "which", lambda name: "/usr/bin/open" if name == "open" else None)
+    monkeypatch.setattr(
+        mod.shutil, "which", lambda name: "/usr/bin/open" if name == "open" else None
+    )
     monkeypatch.setattr(mod.subprocess, "run", fake_run)
 
     plugin = mod.Plugin("lemmata")
@@ -2191,7 +2249,7 @@ def test_prompt_hooks_inject_quoted_claim_context_and_dedupe_stale(
                 ArtifactRef(run_id="run-007"),
             ],
         ),
-        actor="agent",
+        actor="human",
     )
     eng.upsert_node(
         ClaimNode(
@@ -2211,7 +2269,7 @@ def test_prompt_hooks_inject_quoted_claim_context_and_dedupe_stale(
     monkeypatch.setattr(
         rt.plugin,
         "ui_composer",
-        lambda text, **kwargs: (composer_inserts.append({"text": text, **kwargs}) or True),
+        lambda text, **kwargs: composer_inserts.append({"text": text, **kwargs}) or True,
     )
     monkeypatch.setattr(rt.plugin, "ui_toast", lambda *args, **kwargs: None)
     monkeypatch.setattr(rt.plugin, "ui_post", lambda *args, **kwargs: None)
@@ -2243,7 +2301,9 @@ def test_prompt_hooks_inject_quoted_claim_context_and_dedupe_stale(
     assert hook_out is not None
     ctx = hook_out["context"]
     assert "Referenced Knowledge Map claims (quoted in this prompt):" in ctx
-    assert "[C-01] Fluxonium parity splitting (analytic, verified) — knowledge/claims/C-01.md" in ctx
+    assert (
+        "[C-01] Fluxonium parity splitting (analytic, verified) — knowledge/claims/C-01.md" in ctx
+    )
     assert "Parity splitting vanishes at half-flux sweet spot" in ctx
     assert "Sources: notes/parity.tex:42-58 (Eq. 3), run:run-007" in ctx
     assert "[C-02] Purcell decay bound (numeric, stale) — knowledge/claims/C-02.md" in ctx
@@ -2280,4 +2340,3 @@ def test_prompt_hooks_inject_quoted_claim_context_and_dedupe_stale(
     assert "(+3 more quoted claims in knowledge/claims/)" in capped["context"]
     assert "[C-08]" in capped["context"]
     assert "[C-09]" not in capped["context"]
-

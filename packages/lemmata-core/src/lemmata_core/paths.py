@@ -32,7 +32,8 @@ def file_lock(target_path: Path) -> Iterator[None]:
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
-def resolve_workspace_file(workspace_root: Path, raw_path: str) -> str | None:
+def resolve_workspace_file(workspace_root: Path, raw_path: str, *,
+                           line_start: int | None = None, line_end: int | None = None) -> str | None:
     """Return workspace-relative POSIX path iff `raw_path` exists strictly inside `workspace_root`."""
     cleaned = raw_path.strip()
     if not cleaned:
@@ -51,4 +52,13 @@ def resolve_workspace_file(workspace_root: Path, raw_path: str) -> str | None:
         return None
     if not resolved.is_relative_to(root_resolved) or not resolved.exists():
         return None
+    if line_start is not None or line_end is not None:
+        try:
+            count = len(resolved.read_text(encoding="utf-8").splitlines())
+        except (OSError, UnicodeError):
+            return None
+        first = line_start if line_start is not None else 1
+        last = line_end if line_end is not None else first
+        if not 1 <= first <= last <= count:
+            return None
     return resolved.relative_to(root_resolved).as_posix()

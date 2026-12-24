@@ -255,7 +255,8 @@ def test_curator_stage_c_new_edges_routes_protected_sources_to_proposals(tmp_pat
             statement="Verified frequency.",
             status=EpistemicStatus.VERIFIED,
             curated_by="curator",
-        )
+        ),
+        actor="human",
     )
     c_lock = eng.upsert_node(
         ClaimNode(
@@ -426,7 +427,9 @@ def test_revert_change_conflict_detection_force_override_and_watermark_sync(tmp_
     with pytest.raises(ValueError):
         eng.revert_change(chg2, actor="researcher")
     assert eng.store.read_raw_markdown("C-SEQ") == raw_v3
-    chg2_entry = next(e for e in eng.list_change_history(limit=20)["changes"] if e["change_id"] == chg2)
+    chg2_entry = next(
+        e for e in eng.list_change_history(limit=20)["changes"] if e["change_id"] == chg2
+    )
     assert chg2_entry["reverted"] is False
 
     eng.revert_change(chg3, actor="researcher")
@@ -464,9 +467,13 @@ def test_revert_change_conflict_detection_force_override_and_watermark_sync(tmp_
     restored_node = eng.get_node("C-SEQ")
     assert restored_node is not None and restored_node.statement == "Version 2."
     state_after_force, _ = load_curator_state(tmp_path / DEFAULT_STATE_REL)
-    assert state_after_force.curator_last_semantic_sha256["C-SEQ"] == restored_node.semantic_sha256()
+    assert (
+        state_after_force.curator_last_semantic_sha256["C-SEQ"] == restored_node.semantic_sha256()
+    )
 
-    raw_hist = json.loads((tmp_path / ".research" / "change_history.json").read_text(encoding="utf-8"))
+    raw_hist = json.loads(
+        (tmp_path / ".research" / "change_history.json").read_text(encoding="utf-8")
+    )
     assert all("after_hashes" in e for e in raw_hist["entries"])
     res_changes, _ = eng.list_researcher_changes_since(0)
     assert all("after_hashes" not in e and "before_files" not in e for e in res_changes)
@@ -484,9 +491,23 @@ def test_check_claim_concurrency_catches_revert_delete_neighbors_and_noop_stalen
     tmp_path: Path,
 ) -> None:
     eng = KnowledgeGraphEngine(tmp_path)
-    eng.upsert_node(ClaimNode(id="C-A", kind=ClaimKind.ASSUMPTION, title="Root A", status=EpistemicStatus.VERIFIED))
-    eng.upsert_node(ClaimNode(id="C-B", kind=ClaimKind.NUMERIC, title="Child B", status=EpistemicStatus.VERIFIED))
-    eng.upsert_node(ClaimNode(id="C-ISO", kind=ClaimKind.NUMERIC, title="Isolated", status=EpistemicStatus.VERIFIED))
+    eng.upsert_node(
+        ClaimNode(
+            id="C-A", kind=ClaimKind.ASSUMPTION, title="Root A", status=EpistemicStatus.VERIFIED
+        )
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="C-B", kind=ClaimKind.NUMERIC, title="Child B", status=EpistemicStatus.VERIFIED
+        ),
+        actor="human",
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="C-ISO", kind=ClaimKind.NUMERIC, title="Isolated", status=EpistemicStatus.VERIFIED
+        ),
+        actor="human",
+    )
     eng.add_edge(KnowledgeEdge(source="C-B", target="C-A", kind=EdgeKind.DEPENDS_ON))
 
     seq_before_noop = eng.latest_event_seq()
@@ -502,8 +523,12 @@ def test_check_claim_concurrency_catches_revert_delete_neighbors_and_noop_stalen
 
     seq_before_rev_del = eng.latest_event_seq()
     eng.revert_change(del_res["change_id"], actor="researcher")
-    conflict_restored_a, _ = eng.check_claim_concurrency("C-A", expected_event_seq=seq_before_rev_del)
-    conflict_restored_b, _ = eng.check_claim_concurrency("C-B", expected_event_seq=seq_before_rev_del)
+    conflict_restored_a, _ = eng.check_claim_concurrency(
+        "C-A", expected_event_seq=seq_before_rev_del
+    )
+    conflict_restored_b, _ = eng.check_claim_concurrency(
+        "C-B", expected_event_seq=seq_before_rev_del
+    )
     assert conflict_restored_a is True
     assert conflict_restored_b is True
 

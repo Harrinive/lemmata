@@ -146,6 +146,7 @@ def check_hermiticity(
         passed=passed,
         status=HealthStatus.PASS if passed else HealthStatus.FAIL,
         measured=diff,
+        observations=int(arr.size),
         tolerance=atol,
         message=(
             f"max|H - H†| = {diff:.3e} <= {atol:.3e}"
@@ -182,6 +183,7 @@ def check_unitarity(
         passed=passed,
         status=HealthStatus.PASS if passed else HealthStatus.FAIL,
         measured=max_err,
+        observations=int(arr.size),
         tolerance=atol,
         message=(
             f"max(|U†U - I|, |UU† - I|) = {max_err:.3e} <= {atol:.3e}"
@@ -241,6 +243,7 @@ def check_density_matrix(
         passed=passed,
         status=HealthStatus.PASS if passed else HealthStatus.FAIL,
         measured=worst,
+        observations=int(arr.size),
         tolerance=atol,
         message=msg,
     )
