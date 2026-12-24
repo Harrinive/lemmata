@@ -821,6 +821,16 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                 else:
                     warnings.append(f"Skipped invalid edge entry {raw_e!r}: expected dict.")
 
+            for raw_claim in normalized_claims:
+                source = str(raw_claim.get("claim_id") or raw_claim.get("id") or "C-pending")
+                for edge in _parse_edge_specs(source, raw_claim.get("edges")):
+                    validate_claim_id(edge.source)
+                    validate_claim_id(edge.target)
+            for raw_edge in normalized_top_edges:
+                for edge in _parse_edge_specs("", [raw_edge]):
+                    validate_claim_id(edge.source)
+                    validate_claim_id(edge.target)
+
             # Attach top-level edges whose source is an existing protected claim inside this batch
             # so each protected claim emits a single consolidated Knowledge PR.
             batch_claim_ids: set[str] = set()

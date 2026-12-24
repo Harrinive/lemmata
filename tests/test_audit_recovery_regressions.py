@@ -136,3 +136,19 @@ def test_mutation_lock_serializes_cooperating_engines(tmp_path):
     thread.join()
     assert not failures
     assert first.store.read_claim('C-A')[0].statement == 'Draft.'
+
+
+@pytest.mark.parametrize('edge', [
+    {'source': 'C-A', 'target': 'C-B', 'kind': 'invalid'},
+    {'source': 'bad id', 'target': 'C-B', 'kind': 'cites'},
+    {'source': 'C-A', 'target': 'C-B', 'valence': 'bad'},
+])
+def test_batch_preflights_top_level_edges(tmp_path, edge):
+    from lemmata_cli.workbench_mcp import build_workbench_mcp_server
+    tools = build_workbench_mcp_server(tmp_path)._tool_manager._tools
+    result = tools['record_claims_batch'].fn(claims=[
+        {'id': 'C-A', 'title': 'A', 'statement': 'A.'},
+        {'id': 'C-B', 'title': 'B', 'statement': 'B.'},
+    ], edges=[edge], workspace=str(tmp_path))
+    assert result.get('error_type')
+    assert not KnowledgeGraphEngine(tmp_path).store.list_claims()
