@@ -101,3 +101,20 @@ def test_undo_of_undo_and_legacy_ownership(tmp_path, legacy):
         assert engine.get_node('C-A').statement == 'Updated draft.'
     result = record(tmp_path, 'Final draft.')
     assert bool(result.get('routed_to_proposal')) is legacy
+
+
+@pytest.mark.parametrize('absence', ['delete', 'undo_create', 'new'])
+def test_expected_revision_cannot_recreate_missing_claim(tmp_path, absence):
+    server = build_workbench_mcp_server(tmp_path)
+    engine = KnowledgeGraphEngine(tmp_path)
+    kwargs = {}
+    if absence != 'new':
+        record(tmp_path, 'Original draft.')
+        kwargs = {'expected_event_seq': engine.latest_event_seq(), 'expected_semantic_sha256': engine.get_node('C-A').semantic_sha256()}
+        if absence == 'delete':
+            engine.delete_claim('C-A')
+        else:
+            engine.revert_change(engine.list_change_history(limit=1)['changes'][0]['change_id'])
+    result = server._tool_manager._tools['record_claim'].fn(claim_id='C-A', title='Draft', statement='Replacement.', workspace=str(tmp_path), **kwargs)
+    assert bool(result.get('concurrency_conflict')) is (absence != 'new')
+    assert (engine.store.read_claim('C-A') is None) is (absence != 'new')

@@ -308,6 +308,17 @@ def _record_or_propose_claim(
     clean_rationale = priority_rationale.strip()
 
     existing_pair = eng.store.read_claim(cid)
+    if existing_pair is None and (
+        expected_event_seq is not None or expected_semantic_sha256 is not None
+    ):
+        return {
+            "action": "conflict_deferred",
+            "commit_action": "conflict_deferred",
+            "concurrency_conflict": True,
+            "claim_id": cid,
+            "reason": "Claim is missing; the expected revision cannot be updated. Read current state before creating a new claim.",
+            "stripped_artifacts": stripped_artifacts,
+        }
     if existing_pair is not None:
         existing_node, existing_edges = existing_pair
         protected, protect_reason = is_claim_protected(
