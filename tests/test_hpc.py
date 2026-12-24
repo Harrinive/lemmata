@@ -389,7 +389,7 @@ def test_srunx_adapter_mocked_submit_status_cancel_and_auth_trip(tmp_path: Path)
         runner=lambda argv, timeout: CommandResult(returncode=255, stderr="Connection reset by peer"),
     )
     with pytest.raises(SbatchIndeterminateError):
-        lost_adapter.submit(spec)
+        lost_adapter.submit(spec.model_copy(update={"submission_id": "lost-reply-trial"}))
 
     # 6. Auth/MFA failure trips circuit breaker immediately so subsequent calls never hit SSH
     auth_calls = 0
@@ -554,7 +554,7 @@ def test_submit_1rtt_openssh_stdin_piping_and_2arg_compat(tmp_path: Path) -> Non
         tmp_path,
         runner=lambda argv, timeout: _extract_bracket_reply(argv[-1], "654321;quest"),
     )
-    parsed = parsable_adapter.submit(spec)
+    parsed = parsable_adapter.submit(spec.model_copy(update={"submission_id": "parsable-trial"}))
     assert parsed.job_id == "654321"
 
     # Legacy 2-arg mock runner still works cleanly without TypeError
@@ -565,7 +565,7 @@ def test_submit_1rtt_openssh_stdin_piping_and_2arg_compat(tmp_path: Path) -> Non
         return _extract_bracket_reply(argv[-1], "Submitted batch job 271828")
 
     legacy_adapter = SrunxHpcAdapter(tmp_path, runner=_legacy_runner)
-    legacy_res = legacy_adapter.submit(spec)
+    legacy_res = legacy_adapter.submit(spec.model_copy(update={"submission_id": "legacy-trial"}))
     assert legacy_res.job_id == "271828"
     assert len(legacy_calls) == 1
 

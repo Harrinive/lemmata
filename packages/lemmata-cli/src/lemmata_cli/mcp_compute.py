@@ -336,10 +336,12 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
     if cluster_configured:
         @mcp.tool()
         def cluster_jobs(
-            action: Literal["status", "lint_sbatch", "submit", "plan_pull", "pull"],
+            action: Literal["status", "lint_sbatch", "submit", "reconcile", "plan_pull", "pull"],
             cluster: str = "",
             script_path: str | None = None,
             job_name: str = "lemmata-job",
+            submission_id: str | None = None,
+            artifact_manifest_path: str | None = None,
             remote_dir: str = "",
             remote_work_dir: str | None = None,
             local_target_dir: str = "runs/cluster_outputs",
@@ -359,7 +361,10 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 root = _resolve_workspace(workspace, default_root)
                 svc = WorkbenchService(root)
                 if action == "status":
-                    return svc.get_cluster_status()
+                    result = svc.get_cluster_status()
+                    from lemmata_hpc.submissions import SubmissionStore
+                    result["submissions"] = SubmissionStore(root).load()["intents"]
+                    return result
                 if action == "lint_sbatch" and script_path:
                     fp = Path(script_path)
                     abs_fp = fp if fp.is_absolute() else root / fp
@@ -378,6 +383,10 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                     resolved_cluster = str(detected[0]["name"]) if detected else "slurm"
                 profile = adapter.get_profile(resolved_cluster)
 
+                if action == "reconcile" and submission_id:
+                    status = adapter.reconcile_submission(submission_id)
+                    return status.model_dump(mode="json") if status else {"submission_id": submission_id, "state": "unknown"}
+
                 if action == "submit" and script_path:
                     fp = Path(script_path)
                     abs_fp = fp if fp.is_absolute() else root / fp
@@ -388,6 +397,8 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                         }
                     work_dir = remote_work_dir or profile.work_root or "$HOME/projects"
                     spec_kwargs: dict[str, Any] = {
+                        "submission_id": submission_id,
+                        "artifact_manifest_path": artifact_manifest_path,
                         "cluster": resolved_cluster,
                         "name": job_name,
                         "script_path": str(abs_fp),

@@ -49,6 +49,7 @@ from lemmata_hpc.safety import (
     validate_sbatch_script,
     validate_ssh_target,
 )
+from lemmata_hpc.submissions import TERMINAL, SubmissionStore
 
 _JOB_ID_RE = re.compile(r"^[0-9]+(?:_[0-9\[\]\-,:%]+)?$")
 _SUBMITTED_JOB_RE = re.compile(r"Submitted batch job\s+([0-9]+(?:_[0-9\[\]\-,:%]+)?)")
@@ -346,34 +347,36 @@ class _ClusterLeaseStore:
             raise
 
     def record_lease(self, job_id: str, cluster: str, work_dir: str, script_path: str) -> None:
-        leases = [
-            entry
-            for entry in self._load()
-            if not (entry.get("job_id") == job_id and entry.get("cluster") == cluster)
-        ]
-        leases.append(
-            {
-                "job_id": job_id,
-                "cluster": cluster,
-                "work_dir": work_dir,
-                "script_path": script_path,
-                "paths": [work_dir, script_path],
-                "active": True,
-                "created_at": _utc_now_iso(),
-            }
-        )
-        self._save(leases)
+        with file_lock(self.path):
+            leases = [
+                entry
+                for entry in self._load()
+                if not (entry.get("job_id") == job_id and entry.get("cluster") == cluster)
+            ]
+            leases.append(
+                {
+                    "job_id": job_id,
+                    "cluster": cluster,
+                    "work_dir": work_dir,
+                    "script_path": script_path,
+                    "paths": [work_dir, script_path],
+                    "active": True,
+                    "created_at": _utc_now_iso(),
+                }
+            )
+            self._save(leases)
 
     def mark_inactive(self, job_id: str, cluster: str) -> None:
-        leases = self._load()
-        changed = False
-        for entry in leases:
-            if entry.get("job_id") == job_id and entry.get("cluster") == cluster and entry.get("active", True):
-                entry["active"] = False
-                entry["updated_at"] = _utc_now_iso()
-                changed = True
-        if changed:
-            self._save(leases)
+        with file_lock(self.path):
+            leases = self._load()
+            changed = False
+            for entry in leases:
+                if entry.get("job_id") == job_id and entry.get("cluster") == cluster and entry.get("active", True):
+                    entry["active"] = False
+                    entry["updated_at"] = _utc_now_iso()
+                    changed = True
+            if changed:
+                self._save(leases)
 
 
 class _ClusterJobsStore:
@@ -437,7 +440,9 @@ class _ClusterJobsStore:
                     and str(entry.get("cluster", "")).strip().lower() == cluster_key
                 )
             ]
+            previous = next((row for row in self._load() if str(row.get("job_id")) == status.job_id and str(row.get("cluster", "")).lower() == cluster_key), {})
             record: dict[str, Any] = {
+                **previous,
                 "job_id": status.job_id,
                 "cluster": status.cluster,
                 "name": status.name,
@@ -500,8 +505,11 @@ class SrunxHpcAdapter:
         synced_mounts: Sequence[Path | str] | None = None,
         enforce_sbatch_lint: bool = True,
         ssh_timeout: int = 30,
+        managed_scope: str | None = None,
     ) -> None:
         self.project_root = Path(project_root)
+        self.managed_scope = managed_scope or os.environ.get("LEMMATA_MANAGED_ADMISSION_SCOPE")
+        self._submissions = SubmissionStore(self.project_root)
         self.circuit_breaker = circuit_breaker or AuthCircuitBreaker(self.project_root)
         self._runner: CommandRunner = runner or default_subprocess_runner
         if profiles is not None:
@@ -743,11 +751,99 @@ class SrunxHpcAdapter:
             export_pairs = ",".join(f"{k}={v}" for k, v in spec.env.items())
             args.append(f"--export=ALL,{export_pairs}")
 
+        if spec.submission_id:
+            args.append(f"--comment=lemmata:{spec.submission_id}")
         if include_script_path:
             args.append(spec.script_path)
         return args, effective_name, effective_partition
 
     def submit(self, spec: ClusterJobSpec) -> ClusterJobStatus:
+        """Persist identity and reservation before any external request; never replay uncertainty."""
+        self.circuit_breaker.assert_allowed(spec.cluster)
+        identity, record, fresh = self._submissions.reserve(spec, self.managed_scope)
+        if not fresh:
+            if record.get("status"):
+                status = ClusterJobStatus.model_validate(record["status"]).model_copy(update={"state": JobState(record["state"])})
+                self._record_submission(status, spec)
+                return status.model_copy(update={"state": JobState(record["state"])})
+            if record["state"] == "rejected":
+                raise SbatchRejectedError(f"Submission {identity} was rejected; use a new identity for a new attempt")
+            raise SbatchIndeterminateError(f"Submission {identity} is unresolved; reconcile_submission before any new attempt")
+        bound = spec.model_copy(update={"submission_id": identity})
+        self._submission_dispatched = False
+        try:
+            result = self._submit_once(bound).model_copy(update={"submission_id": identity})
+        except SbatchRejectedError as exc:
+            self._submissions.update(identity, state="rejected", error=str(exc))
+            raise SbatchRejectedError(f"Submission {identity}: {exc}") from exc
+        except (ValueError, FileNotFoundError) as exc:
+            if self._submission_dispatched:
+                self._submissions.update(identity, state="unknown", error=str(exc))
+                raise SbatchIndeterminateError(f"Submission {identity} outcome unknown: {exc}") from exc
+            self._submissions.update(identity, state="rejected", error=str(exc))
+            raise
+        except ClusterAuthError as exc:
+            self._submissions.update(identity, state="unknown", error=str(exc))
+            raise
+        except Exception as exc:
+            self._submissions.update(identity, state="unknown", error=str(exc))
+            raise SbatchIndeterminateError(f"Submission {identity} outcome unknown; reconcile_submission: {exc}") from exc
+        self._submissions.update(identity, state=result.state.value, job_id=result.job_id, status=result.model_dump(mode="json"))
+        self._record_submission(result, spec)
+        return result
+
+    def _record_submission(self, status: ClusterJobStatus, spec: ClusterJobSpec) -> None:
+        self._leases.record_lease(status.job_id, status.cluster, spec.work_dir, spec.script_path)
+        if status.state.value in TERMINAL:
+            self._leases.mark_inactive(status.job_id, status.cluster)
+        self._jobs.upsert_job(status, work_dir=spec.work_dir, script_path=spec.script_path,
+                              remote_output_dir=spec.remote_output_dir, claim_ids=spec.claim_ids)
+        if spec.artifact_manifest_path:
+            import yaml
+            path = Path(spec.artifact_manifest_path)
+            path = path if path.is_absolute() else self.workspace_root / path
+            manifest = ArtifactManifest.model_validate(yaml.safe_load(path.read_text()))
+            manifest = manifest.model_copy(update={"job_id": status.job_id})
+            with file_lock(self._jobs.path):
+                jobs = self._jobs._load()
+                for row in jobs:
+                    if (row["cluster"], row["job_id"]) == (status.cluster, status.job_id):
+                        row["artifact_manifest"] = manifest.model_dump(mode="json")
+                self._jobs._save(jobs)
+
+    def reconcile_submission(self, submission_id: str) -> ClusterJobStatus | None:
+        """Resolve identity using exact Slurm Comment metadata in queue and accounting."""
+        record = self._submissions.load()['intents'][submission_id]
+        spec = ClusterJobSpec.model_validate(record['spec'])
+        if record.get('job_id'):
+            statuses = self.status([record['job_id']], spec.cluster)
+            return statuses[0] if statuses else None
+        comment = 'lemmata:' + submission_id
+        commands = ["squeue --noheader -u $USER -o '%100i|%T|%200k'",
+                    "sacct -n -P -u $USER -S " + shlex.quote(record['created_at'][:10]) + " -o JobIDRaw,State,Comment"]
+        matches = {}
+        for command in commands:
+            response = self._run_remote(spec.cluster, command)
+            if response.returncode:
+                continue
+            for line in response.stdout.splitlines():
+                fields = [field.strip() for field in line.strip().split('|')]
+                if len(fields) >= 3 and fields[2] == comment and _JOB_ID_RE.fullmatch(fields[0]):
+                    matches[fields[0]] = _parse_slurm_state(fields[1])
+        if len(matches) != 1:
+            if matches:
+                raise SbatchIndeterminateError(f'Submission {submission_id} matches multiple scheduler jobs')
+            return None  # Missing metadata is uncertainty, never permission to resubmit.
+        job_id, state = next(iter(matches.items()))
+        status = ClusterJobStatus(job_id=job_id, cluster=spec.cluster, state=state,
+                                  submission_id=submission_id, name=spec.name, claim_ids=spec.claim_ids)
+        self._submissions.update(submission_id, job_id=job_id, state=state.value, status=status.model_dump(mode='json'))
+        self._record_submission(status, spec)
+        if state.value in TERMINAL:
+            self._leases.mark_inactive(job_id, spec.cluster)
+        return status
+
+    def _submit_once(self, spec: ClusterJobSpec) -> ClusterJobStatus:
         """Validate script/paths/container, pipe local script via 1-RTT SSH stdin, and record job+lease."""
         self.circuit_breaker.assert_allowed(spec.cluster)
 
@@ -804,12 +900,15 @@ class SrunxHpcAdapter:
                 )
 
         if use_srunx:
+            self._submission_dispatched = True
             res = self._run_srunx_cli(
                 spec.cluster,
                 ["sbatch", "--cluster", profile.ssh_alias or spec.cluster, *sbatch_args[1:]],
             )
             if res.returncode != 0:
-                raise SbatchRejectedError(f"srunx sbatch rejected: {res.stderr.strip()}")
+                if "sbatch: error:" in res.stderr.lower():
+                    raise SbatchRejectedError(f"srunx sbatch rejected: {res.stderr.strip()}")
+                raise SbatchIndeterminateError(f"srunx transport failed: {res.stderr.strip()}")
             parsed_id = _parse_submitted_job_id(res.stdout)
             if not parsed_id:
                 raise SbatchIndeterminateError(
@@ -835,6 +934,7 @@ class SrunxHpcAdapter:
                 f"mkdir -p {mkdir_expr} && cd {safe_work_dir} && {quoted_cmd}; rc=$?; "
                 f"printf '\\n{end_marker}:%d\\n' \"$rc\"; exit \"$rc\""
             )
+            self._submission_dispatched = True
             res = self._run_remote(spec.cluster, bracketed, stdin_text=script_text)
             stdout = res.stdout
 
@@ -849,10 +949,12 @@ class SrunxHpcAdapter:
                 )
 
             inner = stdout.split(begin_marker, 1)[1].split(f"{end_marker}:", 1)[0]
-            if res.returncode != 0:
-                raise SbatchRejectedError(
-                    f"Slurm rejected submission (rc={res.returncode}): {(res.stderr or inner).strip()}"
-                )
+            rc_match = re.match(r"([0-9]+)", stdout.split(f"{end_marker}:", 1)[1])
+            if not rc_match:
+                raise SbatchIndeterminateError("Truncated sbatch terminal status")
+            remote_rc = int(rc_match.group(1))
+            if remote_rc != 0:
+                raise SbatchRejectedError(f"Slurm rejected submission (rc={remote_rc}): {(res.stderr or inner).strip()}")
             parsed_id = _parse_submitted_job_id(inner)
             if not parsed_id:
                 raise SbatchIndeterminateError(
@@ -869,20 +971,6 @@ class SrunxHpcAdapter:
             name=effective_name,
             state=JobState.PENDING,
             partition=effective_partition,
-            claim_ids=cleaned_claims,
-        )
-
-        self._leases.record_lease(
-            job_id=job_id,
-            cluster=spec.cluster,
-            work_dir=spec.work_dir,
-            script_path=spec.script_path,
-        )
-        self._jobs.upsert_job(
-            status,
-            work_dir=spec.work_dir,
-            script_path=spec.script_path,
-            remote_output_dir=spec.remote_output_dir,
             claim_ids=cleaned_claims,
         )
 
@@ -979,6 +1067,9 @@ class SrunxHpcAdapter:
                 found.get(jid)
                 or ClusterJobStatus(job_id=jid, cluster=cluster, state=JobState.UNKNOWN)
             )
+        for result in ordered:
+            self._submissions.update_job(cluster, result.job_id, result.state.value)
+            self._jobs.update_state(result.job_id, cluster, result.state)
         return ordered
 
     def cancel(self, job_id: str, cluster: str) -> bool:
@@ -994,6 +1085,7 @@ class SrunxHpcAdapter:
         if res.returncode == 0:
             self._leases.mark_inactive(clean_id, cluster)
             self._jobs.update_state(clean_id, cluster, JobState.CANCELLED)
+            self._submissions.update_job(cluster, clean_id, "cancelled")
             return True
         return False
 
@@ -1133,8 +1225,13 @@ class SrunxHpcAdapter:
         }
 
 
-class SlurmMcpFallbackAdapter:
+class SlurmMcpFallbackAdapter(SrunxHpcAdapter):
     """Drop-in fallback `HpcRunnerAdapter` skeleton for `Charlie-Z-work/slurm-mcp-server` (MIT).
+
+    The wired invoker must persist the supplied comment in Slurm Comment metadata.
+    Reconciliation uses SSH queue/accounting queries; if metadata is unavailable,
+    uncertainty remains reserved. Only name/script/work_dir/mem/time are supported
+    by this skeleton; other requested resource/staging options fail explicitly.
 
     Demonstrates the swappable adapter seam: if `ksterx/srunx` ever needs replacement (e.g. on a
     strict Duo/MFA university cluster), swap `lemmata.yaml` `adapters.hpc_runner: slurm-mcp-server`.
@@ -1154,12 +1251,9 @@ class SlurmMcpFallbackAdapter:
         profiles: Mapping[str, HostProfile] | None = None,
         synced_mounts: Sequence[Path | str] | None = None,
     ) -> None:
-        self.project_root = Path(project_root)
-        self.circuit_breaker = circuit_breaker or AuthCircuitBreaker(self.project_root)
-        self._runner: CommandRunner = runner or default_subprocess_runner
+        super().__init__(project_root, circuit_breaker=circuit_breaker, runner=runner,
+                         profiles=profiles, synced_mounts=synced_mounts)
         self._mcp_invoker = mcp_invoker
-        self._custom_profiles: dict[str, HostProfile] = dict(profiles or {})
-        self.synced_mounts: list[Path] = [Path(p) for p in (synced_mounts or ())]
 
     @property
     def workspace_root(self) -> Path:
@@ -1204,15 +1298,22 @@ class SlurmMcpFallbackAdapter:
             )
         return self._mcp_invoker(tool_name, payload)
 
-    def submit(self, spec: ClusterJobSpec) -> ClusterJobStatus:
+    def _submit_once(self, spec: ClusterJobSpec) -> ClusterJobStatus:
+        unsupported = (spec.stage_files or spec.container_image or spec.env or spec.gpus
+                       or spec.nodes != 1 or spec.ntasks != 1 or spec.cpus_per_task != 1
+                       or spec.account or spec.partition or spec.remote_output_dir)
+        if unsupported:
+            raise ValueError("MCP fallback supports name/script/work_dir/mem/time_limit only; use Srunx for other resource or staging options")
         if spec.container_image:
             validate_and_quote_container(
                 spec.container_image, mounts=spec.container_mounts, env=spec.env, runtime="pyxis"
             )
+        self._submission_dispatched = True
         resp = self._invoke_mcp(
             spec.cluster,
             "submit_job",
             {
+                "comment": f"lemmata:{spec.submission_id}",
                 "cluster": spec.cluster,
                 "name": spec.name,
                 "script_path": spec.script_path,
@@ -1221,6 +1322,8 @@ class SlurmMcpFallbackAdapter:
                 "time_limit": spec.time_limit,
             },
         )
+        if resp.get("rejected") is True:
+            raise SbatchRejectedError(str(resp.get("error", "MCP scheduler rejected submission")))
         job_id = validate_job_id(str(resp["job_id"]))
         return ClusterJobStatus(
             job_id=job_id,
@@ -1237,7 +1340,7 @@ class SlurmMcpFallbackAdapter:
             return []
         resp = self._invoke_mcp(cluster, "get_job_status", {"job_ids": validated})
         rows = resp.get("jobs", [])
-        return [
+        statuses = [
             ClusterJobStatus(
                 job_id=str(item["job_id"]),
                 cluster=cluster,
@@ -1249,10 +1352,22 @@ class SlurmMcpFallbackAdapter:
             for item in rows
         ]
 
+        for status in statuses:
+            self._submissions.update_job(cluster, status.job_id, status.state.value)
+            self._jobs.update_state(status.job_id, cluster, status.state)
+            if status.state.value in TERMINAL:
+                self._leases.mark_inactive(status.job_id, cluster)
+        return statuses
+
     def cancel(self, job_id: str, cluster: str) -> bool:
         clean_id = validate_job_id(job_id)
         resp = self._invoke_mcp(cluster, "cancel_job", {"job_id": clean_id})
-        return bool(resp.get("cancelled", False))
+        cancelled = bool(resp.get("cancelled", False))
+        if cancelled:
+            self._submissions.update_job(cluster, clean_id, "cancelled")
+            self._jobs.update_state(clean_id, cluster, JobState.CANCELLED)
+            self._leases.mark_inactive(clean_id, cluster)
+        return cancelled
 
     def plan_selective_pull(self, manifest: ArtifactManifest) -> dict[str, Any]:
         plan = build_pull_plan(manifest, synced_mounts=self.synced_mounts)

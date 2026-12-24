@@ -624,6 +624,7 @@ class JobState(StrEnum):
 
 
 class ClusterJobSpec(BaseModel):
+    submission_id: str | None = None
     cluster: str = "slurm"
     name: str
     script_path: str
@@ -646,6 +647,7 @@ class ClusterJobSpec(BaseModel):
 
 
 class ClusterJobStatus(BaseModel):
+    submission_id: str | None = None
     job_id: str
     cluster: str
     name: str = ""
