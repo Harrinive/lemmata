@@ -24,6 +24,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -241,13 +242,21 @@ def test_h2_execute_selective_pull_safety_breaker_mount_and_checksums(tmp_path: 
 
     pull_dest = tmp_path / "pulled_outputs"
     pull_dest.mkdir()
+    resident_summary = pull_dest / "local_summary.json"
+    resident_summary.write_text('{"note": "existing local result"}\n', encoding="utf-8")
+    summary_bytes = b'{"f01_GHz": 0.4873}\n'
     rsync_invocations: list[list[str]] = []
 
     def mock_runner(argv: Any, timeout: int = 30, *, stdin_text: str | None = None) -> CommandResult:
         cmd = list(argv)
         rsync_invocations.append(cmd)
-        # Simulate rsync pulling a lightweight JSON summary + plot into local_target_dir
-        (pull_dest / "summary.json").write_text('{"f01_GHz": 0.4873}\n', encoding="utf-8")
+        # Emulate rsync's actual receiver destination, before atomic publication.
+        receiver = Path(cmd[-1]).resolve()
+        assert cmd[0] == "rsync"
+        assert receiver.is_dir() and receiver.is_relative_to(tmp_path.resolve())
+        assert receiver != pull_dest.resolve() and not receiver.is_relative_to(pull_dest.resolve())
+        assert not (pull_dest / "summary.json").exists()
+        (receiver / "summary.json").write_bytes(summary_bytes)
         return CommandResult(returncode=0, stdout="summary.json\n", stderr="")
 
     breaker = AuthCircuitBreaker(tmp_path)
@@ -282,15 +291,24 @@ def test_h2_execute_selective_pull_safety_breaker_mount_and_checksums(tmp_path: 
     res = adapter.execute_selective_pull(good_manifest, cluster="quest")
     assert res.get("ok") is True
     assert "summary.json" in res.get("checksums", {})
+    assert res["checksums"]["summary.json"] == sha256(summary_bytes).hexdigest()
+    assert res["pulled_files"] == ["summary.json"]
+    assert res["bytes_pulled"] == len(summary_bytes)
+    assert (pull_dest / "summary.json").read_bytes() == summary_bytes
+    assert resident_summary.name not in res["checksums"]
+    assert resident_summary.read_text(encoding="utf-8") == '{"note": "existing local result"}\n'
     assert len(rsync_invocations) >= 1
     rsync_cmd = rsync_invocations[-1]
+    assert not Path(rsync_cmd[-1]).exists(), "Temporary receiver must be cleaned after publication"
     assert "--max-size=15360K" in rsync_cmd
     assert not any(t.startswith("--delete") or t == "--remove-source-files" for t in rsync_cmd)
 
     # 3. Tripped AuthCircuitBreaker MUST block pull
     breaker.record_auth_failure("quest", "Permission denied (publickey,keyboard-interactive)")
+    before_blocked = len(rsync_invocations)
     with pytest.raises(RuntimeError):
         adapter.execute_selective_pull(good_manifest, cluster="quest")
+    assert len(rsync_invocations) == before_blocked
 
 
 # ---------------------------------------------------------------------------
