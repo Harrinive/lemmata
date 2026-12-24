@@ -124,20 +124,34 @@ function cleanActivityTitle(
   return stripped;
 }
 
+interface StatementListItem {
+  text: string;
+  children?: StatementListBlock[];
+}
+
+interface StatementListBlock {
+  kind: 'ul' | 'ol';
+  items: StatementListItem[];
+}
+
 type StatementBlock =
   | { kind: 'paragraph'; text: string }
-  | { kind: 'ul'; items: string[] }
-  | { kind: 'ol'; items: string[] };
+  | StatementListBlock;
 
-const BULLET_LINE_RE = /^\s*[-*•]\s+(.+)$/;
-const ORDERED_LINE_RE = /^\s*\d+[.)]\s+(.+)$/;
+const BULLET_LINE_RE = /^([ \t]*)[-*•]\s+(.+)$/;
+const ORDERED_LINE_RE = /^([ \t]*)\d+[.)]\s+(.+)$/;
+
+function indentWidth(ws: string): number {
+  let w = 0;
+  for (const ch of ws) w += ch === '\t' ? 2 : 1;
+  return w;
+}
 
 function parseStatementBlocks(rawStatement: string): StatementBlock[] {
   const normalized = normalizeProseEscapes(rawStatement);
   const blocks: StatementBlock[] = [];
   let paraLines: string[] = [];
-  let listKind: 'ul' | 'ol' | null = null;
-  let listItems: string[] = [];
+  const listStack: Array<{ indent: number; block: StatementListBlock }> = [];
 
   const flushPara = () => {
     if (paraLines.length > 0) {
@@ -145,43 +159,101 @@ function parseStatementBlocks(rawStatement: string): StatementBlock[] {
       paraLines = [];
     }
   };
-  const flushList = () => {
-    if (listKind && listItems.length > 0) {
-      blocks.push({ kind: listKind, items: listItems });
-      listKind = null;
-      listItems = [];
+  const flushLists = () => {
+    listStack.length = 0;
+  };
+
+  const pushListItem = (kind: 'ul' | 'ol', indent: number, text: string) => {
+    flushPara();
+    while (listStack.length > 0 && indent < listStack[listStack.length - 1].indent) {
+      listStack.pop();
     }
+    const top = listStack[listStack.length - 1];
+    if (!top) {
+      const block: StatementListBlock = { kind, items: [{ text }] };
+      blocks.push(block);
+      listStack.push({ indent, block });
+      return;
+    }
+    if (indent > top.indent) {
+      const parentItem = top.block.items[top.block.items.length - 1];
+      const subBlock: StatementListBlock = { kind, items: [{ text }] };
+      if (!parentItem.children) parentItem.children = [];
+      parentItem.children.push(subBlock);
+      listStack.push({ indent, block: subBlock });
+      return;
+    }
+    if (top.block.kind === kind) {
+      top.block.items.push({ text });
+      return;
+    }
+    listStack.pop();
+    const parentFrame = listStack[listStack.length - 1];
+    const newBlock: StatementListBlock = { kind, items: [{ text }] };
+    if (!parentFrame) {
+      blocks.push(newBlock);
+    } else {
+      const parentItem = parentFrame.block.items[parentFrame.block.items.length - 1];
+      if (!parentItem.children) parentItem.children = [];
+      parentItem.children.push(newBlock);
+    }
+    listStack.push({ indent, block: newBlock });
   };
 
   for (const rawLine of normalized.split('\n')) {
     const trimmed = rawLine.trim();
     if (!trimmed) {
       flushPara();
-      flushList();
+      flushLists();
       continue;
     }
     const ulMatch = BULLET_LINE_RE.exec(rawLine);
     if (ulMatch) {
-      flushPara();
-      if (listKind && listKind !== 'ul') flushList();
-      listKind = 'ul';
-      listItems.push(ulMatch[1].trim());
+      pushListItem('ul', indentWidth(ulMatch[1]), ulMatch[2].trim());
       continue;
     }
     const olMatch = ORDERED_LINE_RE.exec(rawLine);
     if (olMatch) {
-      flushPara();
-      if (listKind && listKind !== 'ol') flushList();
-      listKind = 'ol';
-      listItems.push(olMatch[1].trim());
+      pushListItem('ol', indentWidth(olMatch[1]), olMatch[2].trim());
       continue;
     }
-    flushList();
+    const leadingWs = /^([ \t]*)/.exec(rawLine)?.[1] ?? '';
+    const lineIndent = indentWidth(leadingWs);
+    if (listStack.length > 0 && lineIndent > listStack[listStack.length - 1].indent) {
+      const top = listStack[listStack.length - 1];
+      const lastItem = top.block.items[top.block.items.length - 1];
+      if (lastItem) {
+        lastItem.text = `${lastItem.text} ${trimmed}`;
+        continue;
+      }
+    }
+    flushLists();
     paraLines.push(trimmed);
   }
   flushPara();
-  flushList();
+  flushLists();
   return blocks;
+}
+
+function renderStatementList(
+  block: StatementListBlock,
+  key: number | string,
+  nested = false,
+) {
+  const Tag = block.kind;
+  const cls = nested ? 'wb-statement-list wb-statement-sublist' : 'wb-statement-list';
+  return (
+    <Tag key={key} className={cls}>
+      {block.items.map((item, itemIdx) => (
+        <li key={itemIdx}>
+          <MathText text={item.text} />
+          {item.children?.map((child, childIdx) =>
+            renderStatementList(child, `${key}-${itemIdx}-${childIdx}`, true),
+          )}
+        </li>
+      ))}
+    </Tag>
+  );
 }
 
 export function ClaimInspector({
@@ -613,27 +685,8 @@ export function ClaimInspector({
             <h3 className="wb-section-title">Statement</h3>
             <div className="wb-statement">
               {parseStatementBlocks(node.statement).map((block, idx) => {
-                if (block.kind === 'ul') {
-                  return (
-                    <ul key={idx} className="wb-statement-list">
-                      {block.items.map((item, itemIdx) => (
-                        <li key={itemIdx}>
-                          <MathText text={item} />
-                        </li>
-                      ))}
-                    </ul>
-                  );
-                }
-                if (block.kind === 'ol') {
-                  return (
-                    <ol key={idx} className="wb-statement-list">
-                      {block.items.map((item, itemIdx) => (
-                        <li key={itemIdx}>
-                          <MathText text={item} />
-                        </li>
-                      ))}
-                    </ol>
-                  );
+                if (block.kind !== 'paragraph') {
+                  return renderStatementList(block, idx, false);
                 }
                 return (
                   <p key={idx} className="wb-statement-para">

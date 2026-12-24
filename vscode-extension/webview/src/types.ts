@@ -256,6 +256,18 @@ export interface RunProgress {
   updated_at?: string | null;
 }
 
+export interface StudyProgressEntry {
+  run_count: number;
+  planned_count: number;
+  running_count: number;
+  live_progress: RunProgress | null;
+}
+
+export interface StudiesProgressPayload {
+  studies: Record<string, StudyProgressEntry>;
+  has_active_runs: boolean;
+}
+
 export interface StudySummary {
   study_id: string;
   title: string;
@@ -264,10 +276,12 @@ export interface StudySummary {
   planned_count?: number;
   running_count?: number;
   converged_count: number;
+  passed_count?: number;
   unchecked_count?: number;
   warned_count?: number;
   successful_count?: number;
   failed_count: number;
+  superseded_failed_count?: number;
   coverage_pct: number;
   overall_health: string;
   live_progress?: RunProgress | null;
@@ -464,6 +478,7 @@ export interface DatasetSlicePayload {
   grid_2d: Array<Array<number | null>>;
   x_coords_2d: number[];
   y_coords_2d: number[];
+  transposed?: boolean;
   axis_labels?: string[];
   axis_names?: string[];
   full_axis_labels?: string[];

@@ -34,6 +34,7 @@ const BACKGROUND_READ_METHODS = new Set([
   'workbench.overview',
   'cluster.status',
   'studies.list',
+  'studies.progress',
   'kg.graph',
   'activity.list',
 ]);

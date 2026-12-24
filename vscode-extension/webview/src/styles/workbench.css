@@ -3755,6 +3755,11 @@ body,
 .wb-statement-list:last-child {
   margin-bottom: 0;
 }
+.wb-statement-sublist {
+  margin-top: 4px;
+  margin-bottom: 0;
+  padding-left: 16px;
+}
 
 .wb-statement-actions {
   display: flex;
@@ -4898,6 +4903,18 @@ button.wb-source-row:hover {
   align-items: center;
   gap: 10px;
   min-width: 0;
+  flex: 1 1 auto;
+}
+
+.wb-gallery-cap-meta > .wb-gallery-name {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.wb-gallery-cap-meta > .wb-num,
+.wb-gallery-run-count {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .wb-gallery-name {

@@ -48,6 +48,73 @@ const UNIT_SUFFIXES: ReadonlyArray<readonly [string, string]> = [
   ['_pct', '(%)'],
 ];
 
+const CANONICAL_SI_UNITS: Record<string, string> = {
+  thz: 'THz',
+  ghz: 'GHz',
+  mhz: 'MHz',
+  khz: 'kHz',
+  hz: 'Hz',
+  tev: 'TeV',
+  gev: 'GeV',
+  kev: 'keV',
+  uev: 'µeV',
+  ev: 'eV',
+  fs: 'fs',
+  ps: 'ps',
+  ns: 'ns',
+  us: 'µs',
+  ms: 'ms',
+  mk: 'mK',
+  mt: 'mT',
+  pa: 'Pa',
+  mv: 'mV',
+  ma: 'mA',
+  dbm: 'dBm',
+  db: 'dB',
+};
+
+const UNAMBIGUOUS_SI_WORD_RE = /\b(thz|ghz|mhz|khz|tev|gev|kev|uev|dbm)\b/gi;
+const PAREN_SI_UNIT_RE = /\((thz|ghz|mhz|khz|hz|tev|gev|kev|uev|ev|fs|ps|ns|us|ms|mk|mt|pa|mv|ma|dbm|db)\)/gi;
+const TRAILING_SI_UNIT_RE = /(\s+)(hz|db|mk|ns|ms)$/i;
+
+/**
+ * Normalize mis-cased SI unit tokens (e.g. `mhz`/`MHZ` -> `MHz`, `ghz`/`GHZ` -> `GHz`,
+ * `(us)` -> `(µs)`) outside math spans so backend-supplied or auto-humanized labels
+ * always render with canonical SI capitalization.
+ */
+export function normalizeSiUnitTokens(label: string): string {
+  if (!label) return label;
+  const rewriteChunk = (chunk: string): string =>
+    chunk
+      .replace(PAREN_SI_UNIT_RE, (_m, u: string) => `(${CANONICAL_SI_UNITS[u.toLowerCase()] ?? u})`)
+      .replace(UNAMBIGUOUS_SI_WORD_RE, (u: string) => CANONICAL_SI_UNITS[u.toLowerCase()] ?? u)
+      .replace(
+        TRAILING_SI_UNIT_RE,
+        (_m, ws: string, u: string) => `${ws}${CANONICAL_SI_UNITS[u.toLowerCase()] ?? u}`,
+      );
+
+  if (!label.includes('$')) {
+    return rewriteChunk(label);
+  }
+  const { spans } = scanMathSpans(label);
+  if (spans.length === 0) {
+    return rewriteChunk(label);
+  }
+  let out = '';
+  let cursor = 0;
+  for (const sp of spans) {
+    if (sp.start > cursor) {
+      out += rewriteChunk(label.slice(cursor, sp.start));
+    }
+    out += label.slice(sp.start, sp.end);
+    cursor = sp.end;
+  }
+  if (cursor < label.length) {
+    out += rewriteChunk(label.slice(cursor));
+  }
+  return out;
+}
+
 const EXACT_PHYSICS_MAP: Record<string, string> = {
   f01: '$f_{01}$',
   f_01: '$f_{01}$',
@@ -252,9 +319,9 @@ export function humanizePhysicsKey(
   if (!key) return '';
 
   if (explicitLabels) {
-    if (explicitLabels[key]) return explicitLabels[key];
+    if (explicitLabels[key]) return normalizeSiUnitTokens(explicitLabels[key]);
     const withoutNum = key.startsWith('num.') ? key.slice(4) : key;
-    if (explicitLabels[withoutNum]) return explicitLabels[withoutNum];
+    if (explicitLabels[withoutNum]) return normalizeSiUnitTokens(explicitLabels[withoutNum]);
   }
 
   if (key.includes('$') && !key.startsWith('num.')) {
@@ -268,6 +335,18 @@ export function humanizePhysicsKey(
       unit = label;
       stem = stem.slice(0, -suffix.length);
       break;
+    }
+  }
+  if (!unit) {
+    const lowerStem = stem.toLowerCase();
+    for (const [suffix, label] of UNIT_SUFFIXES) {
+      // Match multi-letter SI unit suffixes case-insensitively (e.g. `_mhz`, `_ghz`, `_us`, `_mk`, `_db`)
+      // while avoiding 1-letter suffixes like `_j`/`_k`/`_t` that collide with physics subscripts (`e_j`, `e_k`, `n_t`).
+      if (suffix.length >= 3 && lowerStem.endsWith(suffix.toLowerCase()) && stem.length > suffix.length) {
+        unit = label;
+        stem = stem.slice(0, -suffix.length);
+        break;
+      }
     }
   }
 
@@ -347,7 +426,11 @@ export function humanizePhysicsKey(
     if (mixedCaseUnits.has(w)) {
       return w;
     }
-    if (/^(ghz|mhz|khz|hz|ns|ms|mk|db|snr|qed|rf|h5|hdf5|dc|ac)$/i.test(w)) {
+    const canonicalUnit = CANONICAL_SI_UNITS[w.toLowerCase()];
+    if (canonicalUnit) {
+      return canonicalUnit;
+    }
+    if (/^(snr|qed|rf|h5|hdf5|dc|ac)$/i.test(w)) {
       return w.toUpperCase();
     }
     if (isAllCapsAcronym(w)) {
@@ -1300,7 +1383,7 @@ export function formatStudyHeadline(study: StudySummary): { label: string; value
   const rawKey = study.headline_observable ?? '';
   const explicit = study.headline_observable_label;
   const label = explicit
-    ? explicit
+    ? normalizeSiUnitTokens(explicit)
     : rawKey
       ? humanizePhysicsKey(rawKey, study.observable_labels)
       : '';

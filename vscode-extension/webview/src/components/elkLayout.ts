@@ -41,6 +41,125 @@ export const BACKWARD_DEPENDENCY_KINDS = new Set([
   'supersedes',
 ]);
 
+const CORE_STRUCTURAL_KINDS = new Set([
+  'assumes',
+  'depends_on',
+  'derived_from',
+  'supersedes',
+]);
+
+/**
+ * Select a cycle-free subset of edges to feed into the left-to-right layered rank solver.
+ *
+ * 1. Build the structural DAG first from dependency edges (`assumes`, `depends_on`,
+ *    `derived_from`, `supersedes`, then `valid_in`, `cites`), orienting prerequisites
+ *    left of dependents and respecting `spine_order` tie-breaking.
+ * 2. Add evidential edges (`supports`, `refutes`, `visualizes`) ONLY when doing so
+ *    does NOT introduce a cycle in the directed layout graph and does NOT invert explicit
+ *    `spine_order` (e.g., `C-05 --supports--> Q-01` back to an ancestor question).
+ *
+ * Excluded edges are still rendered visually in React Flow; omitting them from the
+ * rank solver prevents cycle-breaking from inverting the causal flow backwards.
+ */
+export function selectAcyclicLayoutEdges(
+  edges: readonly GraphEdge[],
+  nodeById: ReadonlyMap<string, GraphNode>,
+): { layoutEdges: GraphEdge[]; excludedEdges: GraphEdge[] } {
+  const structural: GraphEdge[] = [];
+  const evidential: GraphEdge[] = [];
+
+  for (const e of edges) {
+    if (e.source === e.target) continue;
+    if (BACKWARD_DEPENDENCY_KINDS.has(e.kind)) {
+      structural.push(e);
+    } else {
+      evidential.push(e);
+    }
+  }
+
+  const spineViolation = (e: GraphEdge): number => {
+    const { flowSource, flowTarget } = orientEdgeForFlow(e);
+    const srcNode = nodeById.get(flowSource);
+    const tgtNode = nodeById.get(flowTarget);
+    if (!srcNode || !tgtNode) return 0;
+    const sr = spineRankOf(srcNode);
+    const tr = spineRankOf(tgtNode);
+    if (Number.isFinite(sr) && Number.isFinite(tr) && sr > tr) return 1;
+    return 0;
+  };
+
+  structural.sort((a, b) => {
+    const ca = CORE_STRUCTURAL_KINDS.has(a.kind) ? 0 : 1;
+    const cb = CORE_STRUCTURAL_KINDS.has(b.kind) ? 0 : 1;
+    if (ca !== cb) return ca - cb;
+    const va = spineViolation(a);
+    const vb = spineViolation(b);
+    if (va !== vb) return va - vb;
+    return a.id.localeCompare(b.id);
+  });
+
+  evidential.sort((a, b) => {
+    const va = spineViolation(a);
+    const vb = spineViolation(b);
+    if (va !== vb) return va - vb;
+    return a.id.localeCompare(b.id);
+  });
+
+  const adj = new Map<string, Set<string>>();
+  const canReach = (start: string, target: string): boolean => {
+    if (start === target) return true;
+    const seen = new Set<string>([start]);
+    const stack = [start];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      const nexts = adj.get(cur);
+      if (!nexts) continue;
+      for (const nxt of nexts) {
+        if (nxt === target) return true;
+        if (!seen.has(nxt)) {
+          seen.add(nxt);
+          stack.push(nxt);
+        }
+      }
+    }
+    return false;
+  };
+
+  const addDirected = (u: string, v: string) => {
+    let bucket = adj.get(u);
+    if (!bucket) {
+      bucket = new Set<string>();
+      adj.set(u, bucket);
+    }
+    bucket.add(v);
+  };
+
+  const layoutEdges: GraphEdge[] = [];
+  const excludedEdges: GraphEdge[] = [];
+
+  for (const e of structural) {
+    const { flowSource, flowTarget } = orientEdgeForFlow(e);
+    if (canReach(flowTarget, flowSource)) {
+      excludedEdges.push(e);
+      continue;
+    }
+    addDirected(flowSource, flowTarget);
+    layoutEdges.push(e);
+  }
+
+  for (const e of evidential) {
+    const { flowSource, flowTarget } = orientEdgeForFlow(e);
+    if (canReach(flowTarget, flowSource) || spineViolation(e) > 0) {
+      excludedEdges.push(e);
+      continue;
+    }
+    addDirected(flowSource, flowTarget);
+    layoutEdges.push(e);
+  }
+
+  return { layoutEdges, excludedEdges };
+}
+
 export function orientEdgeForFlow(
   edge: Pick<GraphEdge, 'source' | 'target' | 'kind'>,
 ): { flowSource: string; flowTarget: string; reversed: boolean } {
@@ -1388,6 +1507,7 @@ async function buildClaimTierLayout(
       centerDy: number;
       claims: Array<{ id: string; x: number; y: number }>;
       intraEdgeSections: Map<string, ElkEdgeSection>;
+      excludedIntraEdges: GraphEdge[];
     }
   >();
 
@@ -1400,6 +1520,8 @@ async function buildClaimTierLayout(
         memberSet.has(e.source) &&
         memberSet.has(e.target),
     );
+    const { layoutEdges: acyclicIntraEdges, excludedEdges: excludedIntraEdges } =
+      selectAcyclicLayoutEdges(intraEdges, nodeById);
     const maxClaimWidth = Math.max(
       defaultCardW,
       ...summary.nodeIds.map((nid) => nodeSizeById.get(nid)?.width ?? defaultCardW),
@@ -1410,7 +1532,7 @@ async function buildClaimTierLayout(
     );
     const minHeaderW = minContainerWidthForHeader(summary, maxClaimWidth, tier);
 
-    if (intraEdges.length === 0 && summary.nodeIds.length >= 3) {
+    if (acyclicIntraEdges.length === 0 && summary.nodeIds.length >= 3) {
       const cols = summary.nodeIds.length >= 7 ? 3 : 2;
       const gapX = isMap ? 18 : 24;
       const gapY = isMap ? 6 : 10;
@@ -1481,11 +1603,12 @@ async function buildClaimTierLayout(
         centerDy,
         claims: childPositions,
         intraEdgeSections: new Map(),
+        excludedIntraEdges,
       });
       continue;
     }
 
-    const componentCount = countConnectedComponents(summary.nodeIds, intraEdges);
+    const componentCount = countConnectedComponents(summary.nodeIds, acyclicIntraEdges);
     const layoutOptions: Record<string, string> = {
       'elk.algorithm': 'layered',
       'elk.direction': 'RIGHT',
@@ -1499,6 +1622,7 @@ async function buildClaimTierLayout(
       'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
       'elk.layered.crossingMinimization.strategy': 'LAYER_SWEEP',
       'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX',
+      'elk.layered.cycleBreaking.strategy': 'DEPTH_FIRST',
     };
     if (componentCount > 1) {
       layoutOptions['elk.aspectRatio'] = isMap ? '1.35' : '1.65';
@@ -1516,7 +1640,7 @@ async function buildClaimTierLayout(
           height: sz?.slotHeight ?? defaultSlotH,
         };
       }),
-      edges: intraEdges.map((e) => {
+      edges: acyclicIntraEdges.map((e) => {
         const { flowSource, flowTarget } = orientEdgeForFlow(e);
         return {
           id: e.id,
@@ -1564,6 +1688,7 @@ async function buildClaimTierLayout(
       centerDy,
       claims: childPositions,
       intraEdgeSections: sectionMap,
+      excludedIntraEdges,
     });
   }
 
@@ -1676,6 +1801,35 @@ async function buildClaimTierLayout(
         claimEdgeRoutes.set(edgeId, route);
       }
     }
+    // Route backward evidential/cycle edges excluded from ELK cleanly along the bottom gutter
+    // of the cluster so they remain visible without crossing through intermediate claim cards.
+    const clusterBottomY = clusterCards.reduce(
+      (maxY, b) => Math.max(maxY, b.y + b.height),
+      c.y + c.height,
+    );
+    intra.excludedIntraEdges.forEach((e, backIdx) => {
+      const { flowSource, flowTarget } = orientEdgeForFlow(e);
+      const srcBox = absClaimBoxById.get(flowSource);
+      const tgtBox = absClaimBoxById.get(flowTarget);
+      if (!srcBox || !tgtBox) return;
+      const sx = srcBox.x + srcBox.width;
+      const sy = srcBox.y + srcBox.height / 2;
+      const tx = tgtBox.x;
+      const ty = tgtBox.y + tgtBox.height / 2;
+      const gutterY = clusterBottomY + 18 + backIdx * 14;
+      const outX = sx + 16;
+      const inX = tx - 16;
+      const points = simplifyPolyline([
+        { x: sx, y: sy },
+        { x: outX, y: sy },
+        { x: outX, y: gutterY },
+        { x: inX, y: gutterY },
+        { x: inX, y: ty },
+        { x: tx, y: ty },
+      ]);
+      const { labelX, labelY } = pickClearLabelPosition(points, clusterObstacles, claimLabelSize);
+      claimEdgeRoutes.set(e.id, { points, labelX, labelY });
+    });
   }
 
   let crossLaneIdx = 0;

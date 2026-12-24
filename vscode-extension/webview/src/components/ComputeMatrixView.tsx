@@ -56,11 +56,16 @@ interface StudyBadgeInfo {
 function resolveStudyBadge(study: StudySummary): StudyBadgeInfo {
   const running = study.running_count ?? 0;
   const planned = study.planned_count ?? 0;
-  const failed = study.failed_count ?? 0;
+  const rawFailed = study.failed_count ?? 0;
+  const supersededFailed = study.superseded_failed_count ?? 0;
+  const activeFailed = Math.max(0, rawFailed - supersededFailed);
   const warned = study.warned_count ?? 0;
   const converged = study.converged_count ?? 0;
   const unchecked = study.unchecked_count ?? 0;
   const total = study.run_count ?? 0;
+  const activeTotal = Math.max(0, total - supersededFailed);
+  const activeCompleted = Math.max(0, total - planned - running - supersededFailed);
+  const passedCount = study.passed_count;
 
   if (running > 0) {
     return { label: 'Running', tone: 'running', spinning: true };
@@ -68,14 +73,21 @@ function resolveStudyBadge(study: StudySummary): StudyBadgeInfo {
   if (planned > 0 && planned === total) {
     return { label: 'Planned', tone: 'planned', spinning: false };
   }
-  if (failed > 0 && failed === total) {
+  if (activeFailed > 0 && activeFailed === activeTotal) {
     return { label: 'Failed', tone: 'fail', spinning: false };
   }
-  if (failed > 0 || warned > 0 || study.overall_health === 'warn') {
+  if (activeFailed > 0 || warned > 0 || study.overall_health === 'warn') {
     return { label: 'Warning', tone: 'warn', spinning: false };
   }
-  if (converged > 0 && converged === Math.max(1, total - planned)) {
+  if (converged > 0 && (converged >= Math.max(1, activeCompleted) || study.coverage_pct >= 100)) {
     return { label: 'Converged', tone: 'pass', spinning: false };
+  }
+  if (
+    activeCompleted > 0 &&
+    ((typeof passedCount === 'number' && passedCount >= activeCompleted) ||
+      (study.overall_health === 'pass' && unchecked === 0))
+  ) {
+    return { label: 'Passed', tone: 'pass', spinning: false };
   }
   if (converged > 0) {
     return { label: 'Partially converged', tone: 'warn', spinning: false };
@@ -651,12 +663,73 @@ export function ComputeMatrixView({
     [studyAxes],
   );
 
+  const hasRichRunHeatmap = useMemo(() => {
+    if (!studyDetail || !hasRunHeatmap) return false;
+    const axisSourceByKey = new Map<string, 'physical' | 'numerical'>();
+    for (const ax of studyAxes) {
+      axisSourceByKey.set(ax.key, ax.source);
+      if (!axisSourceByKey.has(ax.clean_key)) {
+        axisSourceByKey.set(ax.clean_key, ax.source);
+      }
+    }
+    const isPhysicalKey = (k: string) => {
+      if (k.startsWith('num.')) return false;
+      const src = axisSourceByKey.get(k);
+      return src ? src === 'physical' : true;
+    };
+
+    const specs = studyDetail.heatmaps ?? [];
+    if (specs.length > 0) {
+      return specs.some((hm) => {
+        const hasPhys = isPhysicalKey(hm.x_label) || isPhysicalKey(hm.y_label);
+        const xLen = hm.x_values?.length ?? 0;
+        const yLen = hm.y_values?.length ?? 0;
+        if (!hasPhys || xLen <= 2 || yLen <= 2) return false;
+        const totalCells = xLen * yLen;
+        if (totalCells === 0) return false;
+        let populated = 0;
+        for (const row of hm.grid ?? []) {
+          for (const cell of row ?? []) {
+            if (typeof cell === 'number' && Number.isFinite(cell)) populated += 1;
+          }
+        }
+        return populated / totalCells >= 0.5;
+      });
+    }
+
+    if (!hasPhysicalRunAxis || studyAxes.length < 2) return false;
+    const wideAxes = studyAxes.filter((a) => a.values.length > 2);
+    if (wideAxes.length < 2) return false;
+    for (let i = 0; i < wideAxes.length; i++) {
+      for (let j = i + 1; j < wideAxes.length; j++) {
+        const axA = wideAxes[i];
+        const axB = wideAxes[j];
+        if (axA.source !== 'physical' && axB.source !== 'physical') continue;
+        const totalCells = axA.values.length * axB.values.length;
+        if (totalCells === 0) continue;
+        const cells = new Set<string>();
+        for (const r of studyDetail.runs ?? []) {
+          const va = getRunAxisValue(r, axA.key);
+          const vb = getRunAxisValue(r, axB.key);
+          if (va === undefined || va === null || vb === undefined || vb === null) continue;
+          const hasFiniteObs = Object.values(r.all_observables ?? r.observables ?? {}).some(
+            (v) => typeof v === 'number' && Number.isFinite(v),
+          );
+          if (!hasFiniteObs) continue;
+          cells.add(`${axisValueKey(va)}\0${axisValueKey(vb)}`);
+        }
+        if (cells.size / totalCells >= 0.5) return true;
+      }
+    }
+    return false;
+  }, [studyDetail, hasRunHeatmap, studyAxes, hasPhysicalRunAxis]);
+
   const preferH5Explore =
     hasH5Explore &&
     (!hasRunExplore ||
       (!hasPhysicalRunAxis && hdf5Capabilities.count1D > 0) ||
       (maxRunAxisLen <= 2 && hdf5Capabilities.count1D >= 3));
-  const preferH5Heatmap = hasH5Heatmap && !hasRunHeatmap;
+  const preferH5Heatmap = hasH5Heatmap && (!hasRunHeatmap || !hasRichRunHeatmap);
   const preferH5Stepper =
     hasH5Stepper &&
     (!hasRunStepper || (!hasPhysicalRunAxis && hdf5Capabilities.countND > 0));
@@ -860,6 +933,8 @@ export function ComputeMatrixView({
                 const badge = resolveStudyBadge(s);
                 const isRunning = (s.running_count ?? 0) > 0;
                 const isPlannedOnly = (s.planned_count ?? 0) > 0 && (s.planned_count ?? 0) === s.run_count;
+                const activeRunCount = Math.max(0, s.run_count - (s.superseded_failed_count ?? 0));
+                const displayRunCount = activeRunCount > 0 ? activeRunCount : s.run_count;
                 const liveProg = isRunning ? formatLiveProgressLabel(s.live_progress) : null;
                 const thumbSrc = transport.resolveImageUrl(
                   s.representative_figure ?? s.figure_items?.[0]?.path ?? null,
@@ -898,14 +973,14 @@ export function ComputeMatrixView({
                           ? 'Planned'
                           : isRunning
                             ? (liveProg?.primary ?? 'Running')
-                            : formatRunCount(s.run_count)}
+                            : formatRunCount(displayRunCount)}
                       </span>
                       <span className="wb-muted wb-num">
                         {isRunning
-                          ? formatRunCount(s.run_count)
+                          ? formatRunCount(displayRunCount)
                           : isPlannedOnly
                             ? formatRunCount(s.run_count)
-                            : s.converged_count > 0
+                            : s.converged_count > 0 && badge.label !== 'Passed'
                               ? `${Math.round(s.coverage_pct)}% converged`
                               : badge.label}
                       </span>
@@ -941,7 +1016,10 @@ export function ComputeMatrixView({
                         <div
                           className={`wb-progress-fill wb-progress-${badge.tone}`}
                           style={{
-                            width: `${Math.max(0, Math.min(100, s.coverage_pct))}%`,
+                            width: `${Math.max(
+                              0,
+                              Math.min(100, badge.tone === 'pass' ? 100 : s.coverage_pct),
+                            )}%`,
                           }}
                         />
                       </div>
@@ -1007,7 +1085,13 @@ export function ComputeMatrixView({
                     const detailBadge = resolveStudyBadge(studyDetail);
                     const runningN = studyDetail.running_count ?? 0;
                     const plannedN = studyDetail.planned_count ?? 0;
-                    const finishedN = Math.max(0, studyDetail.run_count - runningN - plannedN);
+                    const supersededFailedN = studyDetail.superseded_failed_count ?? 0;
+                    const activeRunN = Math.max(0, studyDetail.run_count - supersededFailedN);
+                    const displayRunN = activeRunN > 0 ? activeRunN : studyDetail.run_count;
+                    const finishedN = Math.max(
+                      0,
+                      studyDetail.run_count - runningN - plannedN - supersededFailedN,
+                    );
                     return (
                       <div className="wb-study-header-badges">
                         <span className={`wb-status-pill wb-health-${detailBadge.tone}`}>
@@ -1025,7 +1109,7 @@ export function ComputeMatrixView({
                           {detailBadge.label}
                         </span>
                         <span className="wb-meta-tag wb-num">
-                          {formatRunCount(studyDetail.run_count)}
+                          {formatRunCount(displayRunN)}
                         </span>
                         {runningN > 0 && (
                           <span className="wb-meta-tag wb-num">{runningN} running</span>
@@ -1035,7 +1119,11 @@ export function ComputeMatrixView({
                         )}
                         {finishedN > 0 && (
                           <span className="wb-meta-tag wb-num">
-                            {studyDetail.converged_count}/{finishedN} converged
+                            {detailBadge.label === 'Passed' && studyDetail.converged_count < finishedN
+                              ? studyDetail.converged_count > 0
+                                ? `${studyDetail.converged_count}/${finishedN} converged · ${finishedN}/${finishedN} passed`
+                                : `${finishedN}/${finishedN} passed`
+                              : `${studyDetail.converged_count}/${finishedN} converged`}
                             {(studyDetail.unchecked_count ?? 0) > 0
                               ? ` · ${studyDetail.unchecked_count} unchecked`
                               : ''}
@@ -1433,7 +1521,7 @@ export function ComputeMatrixView({
                                 <figcaption className="wb-gallery-cap">
                                   <div className="wb-gallery-cap-meta">
                                     <span className="wb-gallery-name wb-truncate">{fig.name}</span>
-                                    <span className="wb-muted wb-num">
+                                    <span className="wb-muted wb-num wb-gallery-run-count">
                                       {formatRunCount(fig.runCount)}
                                     </span>
                                   </div>

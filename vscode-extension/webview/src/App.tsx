@@ -7,7 +7,9 @@ import type {
   GraphData,
   OverviewData,
   RefreshScope,
+  StudiesProgressPayload,
   StudyDetail,
+  StudyProgressEntry,
   StudySummary,
   ThemeMode,
   WorkActivityItem,
@@ -59,6 +61,12 @@ export function WorkbenchApp({
     all: 0,
     total_runs: 0,
   });
+  const studiesRef = useRef<StudySummary[]>(studies);
+  studiesRef.current = studies;
+  const studyCountsRef = useRef(studyCounts);
+  studyCountsRef.current = studyCounts;
+  const prevProgressMapRef = useRef<Record<string, StudyProgressEntry> | null>(null);
+  const prevHasActiveRunsRef = useRef<boolean>(false);
   const [selectedStudyId, setSelectedStudyId] = useState<string | null>(
     () => initialStudyId?.trim() || null,
   );
@@ -163,8 +171,14 @@ export function WorkbenchApp({
       }>('studies.list', { filter: studyFilter });
       if (seq !== studiesSeq.current) return;
       const list = res.studies ?? [];
+      studiesRef.current = list;
       setStudies(list);
-      if (res.counts) setStudyCounts(res.counts);
+      prevProgressMapRef.current = null;
+      prevHasActiveRunsRef.current = list.some((s) => (s.running_count ?? 0) > 0);
+      if (res.counts) {
+        studyCountsRef.current = res.counts;
+        setStudyCounts(res.counts);
+      }
       const pinnedId = pinnedStudyIdRef.current;
       if (pinnedId) {
         if (list.some((s) => s.study_id === pinnedId)) {
@@ -245,14 +259,182 @@ export function WorkbenchApp({
     if (studyPollInFlightRef.current) return;
     studyPollInFlightRef.current = true;
     try {
-      await loadStudies();
-      if (!userDetailInFlightRef.current && selectedStudyIdRef.current) {
+      let progressPayload: StudiesProgressPayload | null = null;
+      try {
+        progressPayload = await transport.call<StudiesProgressPayload>('studies.progress');
+      } catch {
+        progressPayload = null;
+      }
+
+      if (!progressPayload || typeof progressPayload.studies !== 'object' || progressPayload.studies === null) {
+        // Graceful fallback when backend does not support lightweight `studies.progress`.
+        const prevSelectedId = selectedStudyIdRef.current;
+        const prevSelected = prevSelectedId
+          ? studiesRef.current.find((s) => s.study_id === prevSelectedId)
+          : undefined;
+        await loadStudies();
+        const nextSelectedId = selectedStudyIdRef.current;
+        const nextSelected = nextSelectedId
+          ? studiesRef.current.find((s) => s.study_id === nextSelectedId)
+          : undefined;
+        const selectedChanged =
+          Boolean(nextSelectedId) &&
+          (nextSelectedId !== prevSelectedId ||
+            (prevSelected?.run_count ?? 0) !== (nextSelected?.run_count ?? 0) ||
+            (prevSelected?.running_count ?? 0) !== (nextSelected?.running_count ?? 0));
+        if (!userDetailInFlightRef.current && selectedChanged) {
+          await loadStudyDetail({ background: true });
+        }
+        return;
+      }
+
+      const progressMap = progressPayload.studies;
+      const currentStudies = studiesRef.current;
+      const currentById = new Map(currentStudies.map((s) => [s.study_id, s]));
+      const prevMap = prevProgressMapRef.current;
+      const prevHasActive =
+        prevHasActiveRunsRef.current || currentStudies.some((s) => (s.running_count ?? 0) > 0);
+
+      let studyAppearedOrDisappeared = false;
+      for (const s of currentStudies) {
+        if (!(s.study_id in progressMap)) {
+          studyAppearedOrDisappeared = true;
+          break;
+        }
+      }
+      if (!studyAppearedOrDisappeared) {
+        if (prevMap !== null) {
+          const prevKeys = Object.keys(prevMap);
+          const nextKeys = Object.keys(progressMap);
+          if (
+            prevKeys.length !== nextKeys.length ||
+            nextKeys.some((k) => !(k in prevMap)) ||
+            prevKeys.some((k) => !(k in progressMap))
+          ) {
+            studyAppearedOrDisappeared = true;
+          }
+        } else {
+          const nextKeys = Object.keys(progressMap);
+          const hasUnknownKey = nextKeys.some((id) => !currentById.has(id));
+          if (
+            hasUnknownKey &&
+            ((studyCountsRef.current.all > 0 &&
+              nextKeys.length > Math.max(studyCountsRef.current.all, currentStudies.length)) ||
+              (studyFilterRef.current === 'active' && studyCountsRef.current.archived === 0))
+          ) {
+            studyAppearedOrDisappeared = true;
+          }
+        }
+      }
+
+      let runCountChanged = false;
+      let runningDecreased = false;
+      for (const [sid, nextEntry] of Object.entries(progressMap)) {
+        const prevEntry = prevMap?.[sid];
+        const curStudy = currentById.get(sid);
+        if (!prevEntry && !curStudy) continue;
+        const prevRunCount = prevEntry ? prevEntry.run_count : (curStudy?.run_count ?? 0);
+        const prevRunningCount = prevEntry ? prevEntry.running_count : (curStudy?.running_count ?? 0);
+        if (nextEntry.run_count !== prevRunCount) {
+          runCountChanged = true;
+        }
+        if (nextEntry.running_count < prevRunningCount) {
+          runningDecreased = true;
+        }
+      }
+
+      const activeEnded = prevHasActive && !progressPayload.has_active_runs;
+
+      const selectedId = selectedStudyIdRef.current;
+      let selectedTransitioned = false;
+      if (selectedId) {
+        const prevSel = prevMap?.[selectedId];
+        const curSel = currentById.get(selectedId);
+        const nextSel = progressMap[selectedId];
+        if ((prevSel || curSel) && !nextSel) {
+          selectedTransitioned = true;
+        } else if (!prevSel && !curSel && nextSel) {
+          selectedTransitioned = true;
+        } else if (nextSel && (prevSel || curSel)) {
+          const prevRunCount = prevSel ? prevSel.run_count : (curSel?.run_count ?? 0);
+          const prevRunningCount = prevSel ? prevSel.running_count : (curSel?.running_count ?? 0);
+          if (
+            nextSel.run_count !== prevRunCount ||
+            nextSel.running_count !== prevRunningCount
+          ) {
+            selectedTransitioned = true;
+          }
+        }
+      }
+
+      prevProgressMapRef.current = progressMap;
+      prevHasActiveRunsRef.current = Boolean(progressPayload.has_active_runs);
+
+      // Patch live progress counters in place so steady polling does not trigger full reloads.
+      setStudies((prev) => {
+        let changed = false;
+        const next = prev.map((s) => {
+          const patch = progressMap[s.study_id];
+          if (!patch) return s;
+          const liveChanged =
+            JSON.stringify(s.live_progress ?? null) !== JSON.stringify(patch.live_progress ?? null);
+          if (
+            (s.running_count ?? 0) === patch.running_count &&
+            (s.planned_count ?? 0) === patch.planned_count &&
+            !liveChanged
+          ) {
+            return s;
+          }
+          changed = true;
+          return {
+            ...s,
+            running_count: patch.running_count,
+            planned_count: patch.planned_count,
+            live_progress: patch.live_progress,
+          };
+        });
+        if (changed) {
+          studiesRef.current = next;
+          return next;
+        }
+        return prev;
+      });
+
+      if (selectedId && progressMap[selectedId]) {
+        const patch = progressMap[selectedId];
+        setStudyDetail((prev) => {
+          if (!prev || prev.study_id !== selectedId) return prev;
+          const liveChanged =
+            JSON.stringify(prev.live_progress ?? null) !==
+            JSON.stringify(patch.live_progress ?? null);
+          if (
+            (prev.running_count ?? 0) === patch.running_count &&
+            (prev.planned_count ?? 0) === patch.planned_count &&
+            !liveChanged
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            running_count: patch.running_count,
+            planned_count: patch.planned_count,
+            live_progress: patch.live_progress,
+          };
+        });
+      }
+
+      const needsFullList =
+        studyAppearedOrDisappeared || runCountChanged || runningDecreased || activeEnded;
+      if (needsFullList) {
+        await loadStudies();
+      }
+      if (!userDetailInFlightRef.current && selectedTransitioned) {
         await loadStudyDetail({ background: true });
       }
     } finally {
       studyPollInFlightRef.current = false;
     }
-  }, [loadStudies, loadStudyDetail]);
+  }, [transport, loadStudies, loadStudyDetail]);
 
   const refreshAll = useCallback(async () => {
     if (tabRef.current === 'knowledge') {

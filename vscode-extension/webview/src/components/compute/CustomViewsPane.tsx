@@ -535,6 +535,8 @@ async function fetchHdf5SourceSlice(
     complex_mode: complexMode,
     max_points_1d: 1024,
     max_grid_2d: 256,
+    ...(src.x_dataset ? { x_dataset: src.x_dataset } : {}),
+    ...(src.y_dataset ? { y_dataset: src.y_dataset } : {}),
   });
 
   const normDs = (p?: string | null) => (p ? '/' + p.trim().replace(/^\/+/, '') : '');
@@ -631,20 +633,23 @@ async function fetchHdf5SourceSlice(
     ((Boolean(reqXName) && reqXName === resolvedYName) ||
       (Boolean(reqYName) && reqYName === resolvedXName));
 
+  const backendTransposed = Boolean(payload.transposed);
   let shouldTranspose = false;
-  if (src.x_dataset && src.y_dataset) {
-    const directOk = xDirect !== null && yDirect !== null;
-    const transOk = xTrans !== null && yTrans !== null;
-    if (transOk && (!directOk || explicitSquareSwap)) {
-      shouldTranspose = true;
-    }
-  } else if (src.x_dataset && !src.y_dataset) {
-    if (xTrans !== null && (xDirect === null || explicitSquareSwap)) {
-      shouldTranspose = true;
-    }
-  } else if (!src.x_dataset && src.y_dataset) {
-    if (yTrans !== null && (yDirect === null || explicitSquareSwap)) {
-      shouldTranspose = true;
+  if (!backendTransposed) {
+    if (src.x_dataset && src.y_dataset) {
+      const directOk = xDirect !== null && yDirect !== null;
+      const transOk = xTrans !== null && yTrans !== null;
+      if (transOk && (!directOk || explicitSquareSwap)) {
+        shouldTranspose = true;
+      }
+    } else if (src.x_dataset && !src.y_dataset) {
+      if (xTrans !== null && (xDirect === null || explicitSquareSwap)) {
+        shouldTranspose = true;
+      }
+    } else if (!src.x_dataset && src.y_dataset) {
+      if (yTrans !== null && (yDirect === null || explicitSquareSwap)) {
+        shouldTranspose = true;
+      }
     }
   }
 

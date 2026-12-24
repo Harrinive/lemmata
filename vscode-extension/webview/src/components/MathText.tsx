@@ -69,9 +69,9 @@ const BARE_SUB_SEG_EXTRA =
   `(?:>=|<=|!=|[<>])\\d{1,3}|[0-9]{1,2}|(?:${BARE_SUB_WORDS})|[wxyz01]`;
 const BARE_SUB_PATTERN = `(?:${BARE_SUB_SEG_FIRST})(?:_(?:${BARE_SUB_SEG_EXTRA})){0,2}`;
 const BARE_SUP_PATTERN =
-  '\\{[A-Za-z0-9\\\\,+\\-*]+\\}|\\([A-Za-z0-9,+\\-*]+\\)|[+-]?\\d{1,2}|[A-Za-z](?![A-Za-z0-9_])|\\*';
+  '\\{[A-Za-z0-9\\\\,+\\-*]+\\}|\\([A-Za-z0-9,+\\-*]+\\)|[+-]?\\d{1,2}|[A-Za-z]{1,8}(?![A-Za-z0-9_])|\\*';
 
-const BARE_MATH_FAST_RE = /[_>^|]|\bDelta\b|\blog10\(/;
+const BARE_MATH_FAST_RE = /[_>^|]|\bDelta\b|\blog10\(|\/\s*2pi(?![A-Za-z0-9_])/;
 
 const BARE_MATH_PROTECTED_RE =
   /```[\s\S]*?```|``[^`\n]+``|`[^`\n]+`|\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|(?<!\\)\$(?!\$)(?:\\.|[^$\\\n])+(?<!\\)\$|https?:\/\/\S+|\b[\w./-]+\.(?:py|md|h5|hdf5|png|svg|jpe?g|webp|pdf|json|jsonl|ya?ml|csv|tsv|npz|npy|tex|bib|toml|sh|txt)\b/gi;
@@ -82,11 +82,15 @@ const BARE_ATOM_RE = new RegExp(
     `(\\|[0-9A-Za-z]{1,3}>)`,
     // 2. Absolute-value Greek symbols (with optional sub/sup/arg): |chi|, |chi_10|, |chi_10(0)|, |Delta|
     `(?<![A-Za-z0-9_\\\\$\`|])\\|((?:${BARE_GREEK_HEAD_PATTERN})(?:_${BARE_SUB_PATTERN})?(?:\\^${BARE_SUP_PATTERN})?(?:\\([0-9A-Za-z_.,+-]+\\))?)\\|(?![A-Za-z0-9_|])`,
-    // 3. Scientific power of 10: 10^-5, 10^{-5}
+    // 3. Expectation value brackets around a physics math atom: <N_t>, <N_t^(0)>, <n_bar>, <chi>
+    `(?<![A-Za-z0-9_\\\\$\`<])<((?:(?:${BARE_GREEK_HEAD_PATTERN})(?:_${BARE_SUB_PATTERN})?(?:\\^${BARE_SUP_PATTERN})?)|(?:[A-Za-z](?:_${BARE_SUB_PATTERN}(?:\\^${BARE_SUP_PATTERN})?|\\^${BARE_SUP_PATTERN})))>(?![A-Za-z0-9_>])`,
+    // 4. Scientific power of 10: 10^-5, 10^{-5}
     `(?<![A-Za-z0-9_\\\\$\`])(10)\\^(\\{[+-]?\\d+\\}|[+-]?\\d+)(?![A-Za-z0-9_])`,
-    // 4. Subscripted and/or superscripted physics atom: n_ion^(0), n_ion_worst, P_>=3, N_t^(0), Delta^2, g^2
+    // 5. Subscripted and/or superscripted physics atom: n_ion^(0), n_ion_worst, P_>=3, N_t^(0), E_k^Kerr, E_k^cos, Delta^2, g^2
     `(?<![A-Za-z0-9_\\\\$\`])((?:${BARE_GREEK_HEAD_PATTERN})|[A-Za-z])(?:_(${BARE_SUB_PATTERN})(?:\\^(${BARE_SUP_PATTERN}))?|\\^(${BARE_SUP_PATTERN}))(?![A-Za-z0-9_]|\\.[A-Za-z])`,
-    // 5. Standalone Delta symbol in physics prose
+    // 6. Bare Greek or single-letter symbol divided by 2pi: chi/2pi, omega/2pi, g/2pi
+    `(?<![A-Za-z0-9_\\\\$\`/])((?:${BARE_GREEK_HEAD_PATTERN})|[A-Za-z])\\s*\\/\\s*2pi(?![A-Za-z0-9_])`,
+    // 7. Standalone Delta symbol in physics prose
     `(?<![A-Za-z0-9_\\\\$\`/.-])(Delta)(?![A-Za-z0-9_\\^/.-])`,
   ].join('|'),
   'g',
@@ -126,6 +130,9 @@ function formatBareSuperscript(rawSup: string): string {
   }
   if (rawSup === '*') {
     return '^{*}';
+  }
+  if (/^[A-Za-z]{2,8}$/.test(rawSup)) {
+    return `^{\\text{${rawSup}}}`;
   }
   return rawSup.length === 1 ? `^${rawSup}` : `^{${rawSup}}`;
 }
@@ -176,6 +183,17 @@ function formatBareAbsAtom(inner: string): string {
   return `|${core}${arg}|`;
 }
 
+function formatBareExpectAtom(inner: string): string {
+  const m = new RegExp(
+    `^((?:${BARE_GREEK_HEAD_PATTERN})|[A-Za-z])(?:_(${BARE_SUB_PATTERN})(?:\\^(${BARE_SUP_PATTERN}))?|\\^(${BARE_SUP_PATTERN}))?$`,
+  ).exec(inner);
+  if (!m) {
+    return `\\langle ${BARE_GREEK_LATEX[inner] ?? inner} \\rangle`;
+  }
+  const core = formatBareAtom(m[1], m[2], m[3] ?? m[4]);
+  return `\\langle ${core} \\rangle`;
+}
+
 function toTexOp(op: string): string {
   switch (op) {
     case '<->':
@@ -202,12 +220,14 @@ function promoteBareMathChunk(chunk: string): string {
       _m,
       ket: string | undefined,
       absInner: string | undefined,
+      expectInner: string | undefined,
       tenBase: string | undefined,
       tenExp: string | undefined,
       head: string | undefined,
       sub: string | undefined,
       subSup: string | undefined,
       directSup: string | undefined,
+      div2piHead: string | undefined,
       standaloneDelta: string | undefined,
     ) => {
       promoted = true;
@@ -217,8 +237,15 @@ function promoteBareMathChunk(chunk: string): string {
       if (absInner) {
         return `${MATH_SENTINEL_OPEN}${formatBareAbsAtom(absInner)}${MATH_SENTINEL_CLOSE}`;
       }
+      if (expectInner) {
+        return `${MATH_SENTINEL_OPEN}${formatBareExpectAtom(expectInner)}${MATH_SENTINEL_CLOSE}`;
+      }
       if (tenBase && tenExp) {
         return `${MATH_SENTINEL_OPEN}10${formatBareSuperscript(tenExp)}${MATH_SENTINEL_CLOSE}`;
+      }
+      if (div2piHead) {
+        const macro = BARE_GREEK_LATEX[div2piHead] ?? div2piHead;
+        return `${MATH_SENTINEL_OPEN}${macro} / 2\\pi${MATH_SENTINEL_CLOSE}`;
       }
       if (standaloneDelta) {
         return `${MATH_SENTINEL_OPEN}\\Delta${MATH_SENTINEL_CLOSE}`;
@@ -226,6 +253,23 @@ function promoteBareMathChunk(chunk: string): string {
       return `${MATH_SENTINEL_OPEN}${formatBareAtom(head ?? '', sub, subSup ?? directSup)}${MATH_SENTINEL_CLOSE}`;
     },
   );
+
+  // Fold trailing `/2pi` onto any promoted math sentinel (e.g. `omega_r/2pi`, `E_k^Kerr/2pi`, `|chi|/2pi`)
+  if (promoted) {
+    out = out.replace(
+      /\uE000([^\uE001]+)\uE001\s*\/\s*2pi(?![A-Za-z0-9_])/g,
+      `${MATH_SENTINEL_OPEN}$1 / 2\\pi${MATH_SENTINEL_CLOSE}`,
+    );
+  }
+  // Convert any remaining standalone `/2pi` (e.g. after `$...$` or closing paren)
+  out = out.replace(
+    /(?<![A-Za-z0-9_\uE001])\/\s*2pi(?![A-Za-z0-9_])/g,
+    () => {
+      promoted = true;
+      return `${MATH_SENTINEL_OPEN}/ 2\\pi${MATH_SENTINEL_CLOSE}`;
+    },
+  );
+
   if (!promoted) return chunk;
 
   // Fold log10(max P_>=3) / log10(X) into clean LaTeX
@@ -653,48 +697,245 @@ export interface MathTextProps {
 const TRAILING_PUNCT_RE = /^([),.;:!?\]}\u201d\u2019]+)/;
 const LEADING_OPEN_RE = /([(\[{\u201c\u2018]+)$/;
 
-type BoundMathItem =
-  | { key: number; kind: 'text'; content: string }
-  | { key: number; kind: 'code'; content: string }
-  | { key: number; kind: 'display'; html: string }
-  | { key: number; kind: 'inline'; html: string; lead: string; trail: string };
+const INLINE_TOKEN_OPEN = '\uE100';
+const INLINE_TOKEN_CLOSE = '\uE101';
+const INLINE_TOKEN_RE = /\uE100(\d+)\uE101/g;
 
-const INLINE_BOLD_RE = /(^|[^\w])(\*\*(?!\s)([^\n*](?:[^\n]*?[^\n\s*])?)\*\*)(?=[^\w]|$)/g;
+const INLINE_BOLD_ITALIC_RE =
+  /(^|[^\w*])(\*\*\*(?!\s|\*)([^\n*]+?)(?<!\s)\*\*\*)(?!\*)(?=[^\w]|$)/g;
+const INLINE_BOLD_RE =
+  /(^|[^\w*])(\*\*(?!\s)([^\n]+?)(?<!\s)\*\*)(?!\*)(?=[^\w]|$)/g;
+const INLINE_ITALIC_RE =
+  /(^|[^\w*])(\*(?!\s|\*)([^\n*]+?)(?<!\s)\*)(?!\*)(?=[^\w]|$)/g;
 
-function renderProseWithBold(content: string, keyPrefix: number) {
-  if (!content.includes('**')) {
-    return <span key={keyPrefix}>{content}</span>;
-  }
-  const parts: Array<string | { bold: string }> = [];
+type InlineLeafItem =
+  | { kind: 'text'; content: string }
+  | { kind: 'code'; content: string }
+  | { kind: 'inline'; html: string; lead: string; trail: string };
+
+type RenderNode =
+  | InlineLeafItem
+  | { kind: 'display'; html: string }
+  | { kind: 'strong'; children: RenderNode[] }
+  | { kind: 'em'; children: RenderNode[] };
+
+type InlineTokenEntry =
+  | { kind: 'code'; content: string }
+  | { kind: 'inline'; html: string };
+
+function expandTokenStringToLeaves(
+  raw: string,
+  tokens: ReadonlyArray<InlineTokenEntry>,
+): InlineLeafItem[] {
+  const rawLeaves: Array<
+    | { kind: 'text'; content: string }
+    | { kind: 'code'; content: string }
+    | { kind: 'inline'; html: string }
+  > = [];
   let last = 0;
-  INLINE_BOLD_RE.lastIndex = 0;
+  INLINE_TOKEN_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
-  while ((m = INLINE_BOLD_RE.exec(content)) !== null) {
-    const lead = m[1] ?? '';
-    const boldStart = m.index + lead.length;
-    if (boldStart > last) {
-      parts.push(content.slice(last, boldStart));
+  while ((m = INLINE_TOKEN_RE.exec(raw)) !== null) {
+    if (m.index > last) {
+      rawLeaves.push({ kind: 'text', content: raw.slice(last, m.index) });
     }
-    parts.push({ bold: m[3] });
-    last = boldStart + m[2].length;
+    const tok = tokens[Number(m[1])];
+    if (tok) {
+      rawLeaves.push(tok);
+    }
+    last = m.index + m[0].length;
   }
-  if (parts.length === 0) {
-    return <span key={keyPrefix}>{content}</span>;
+  if (last < raw.length) {
+    rawLeaves.push({ kind: 'text', content: raw.slice(last) });
   }
-  if (last < content.length) {
-    parts.push(content.slice(last));
+
+  // Bind immediate leading openers `(` / `[` and trailing punctuation `)`, `,`, `.`, `;`, `:`
+  // onto adjacent inline KaTeX spans so punctuation never orphans onto its own line.
+  const leads = new Array<string>(rawLeaves.length).fill('');
+  const trails = new Array<string>(rawLeaves.length).fill('');
+  for (let idx = 0; idx < rawLeaves.length; idx++) {
+    if (rawLeaves[idx].kind !== 'inline') continue;
+    const next = rawLeaves[idx + 1];
+    if (next && next.kind === 'text') {
+      const mTrail = TRAILING_PUNCT_RE.exec(next.content);
+      if (mTrail) {
+        trails[idx] = mTrail[1];
+        next.content = next.content.slice(mTrail[1].length);
+      }
+    }
+    const prev = rawLeaves[idx - 1];
+    if (prev && prev.kind === 'text') {
+      const mLead = LEADING_OPEN_RE.exec(prev.content);
+      if (mLead) {
+        leads[idx] = mLead[1];
+        prev.content = prev.content.slice(0, prev.content.length - mLead[1].length);
+      }
+    }
   }
-  return (
-    <span key={keyPrefix}>
-      {parts.map((part, idx) =>
-        typeof part === 'string' ? (
-          <span key={idx}>{part}</span>
-        ) : (
-          <strong key={idx}>{part.bold}</strong>
-        ),
-      )}
-    </span>
-  );
+
+  const out: InlineLeafItem[] = [];
+  for (let idx = 0; idx < rawLeaves.length; idx++) {
+    const leaf = rawLeaves[idx];
+    if (leaf.kind === 'text') {
+      if (leaf.content) out.push(leaf);
+    } else if (leaf.kind === 'code') {
+      out.push(leaf);
+    } else {
+      out.push({ kind: 'inline', html: leaf.html, lead: leads[idx], trail: trails[idx] });
+    }
+  }
+  return out;
+}
+
+function parseItalicNodes(
+  raw: string,
+  tokens: ReadonlyArray<InlineTokenEntry>,
+): RenderNode[] {
+  if (!raw.includes('*')) {
+    return expandTokenStringToLeaves(raw, tokens);
+  }
+  const out: RenderNode[] = [];
+  let last = 0;
+  INLINE_ITALIC_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = INLINE_ITALIC_RE.exec(raw)) !== null) {
+    const lead = m[1] ?? '';
+    const start = m.index + lead.length;
+    if (start > last) {
+      out.push(...expandTokenStringToLeaves(raw.slice(last, start), tokens));
+    }
+    out.push({
+      kind: 'em',
+      children: expandTokenStringToLeaves(m[3], tokens),
+    });
+    last = start + m[2].length;
+  }
+  if (last === 0) {
+    return expandTokenStringToLeaves(raw, tokens);
+  }
+  if (last < raw.length) {
+    out.push(...expandTokenStringToLeaves(raw.slice(last), tokens));
+  }
+  return out;
+}
+
+function parseBoldAndItalicNodes(
+  raw: string,
+  tokens: ReadonlyArray<InlineTokenEntry>,
+): RenderNode[] {
+  if (!raw.includes('*')) {
+    return expandTokenStringToLeaves(raw, tokens);
+  }
+
+  // Handle ***bold italic*** spans first, then **bold** (allowing nested *italic*), then *italic*.
+  const parseBoldPass = (chunk: string): RenderNode[] => {
+    if (!chunk.includes('**')) {
+      return parseItalicNodes(chunk, tokens);
+    }
+    const out: RenderNode[] = [];
+    let last = 0;
+    INLINE_BOLD_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = INLINE_BOLD_RE.exec(chunk)) !== null) {
+      const lead = m[1] ?? '';
+      const start = m.index + lead.length;
+      if (start > last) {
+        out.push(...parseItalicNodes(chunk.slice(last, start), tokens));
+      }
+      out.push({
+        kind: 'strong',
+        children: parseItalicNodes(m[3], tokens),
+      });
+      last = start + m[2].length;
+    }
+    if (last === 0) {
+      return parseItalicNodes(chunk, tokens);
+    }
+    if (last < chunk.length) {
+      out.push(...parseItalicNodes(chunk.slice(last), tokens));
+    }
+    return out;
+  };
+
+  if (!raw.includes('***')) {
+    return parseBoldPass(raw);
+  }
+  const out: RenderNode[] = [];
+  let last = 0;
+  INLINE_BOLD_ITALIC_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = INLINE_BOLD_ITALIC_RE.exec(raw)) !== null) {
+    const lead = m[1] ?? '';
+    const start = m.index + lead.length;
+    if (start > last) {
+      out.push(...parseBoldPass(raw.slice(last, start)));
+    }
+    out.push({
+      kind: 'strong',
+      children: [{ kind: 'em', children: expandTokenStringToLeaves(m[3], tokens) }],
+    });
+    last = start + m[2].length;
+  }
+  if (last === 0) {
+    return parseBoldPass(raw);
+  }
+  if (last < raw.length) {
+    out.push(...parseBoldPass(raw.slice(last)));
+  }
+  return out;
+}
+
+function renderInlineNodes(nodes: ReadonlyArray<RenderNode>, keyPrefix: string) {
+  return nodes.map((item, idx) => {
+    const k = `${keyPrefix}-${idx}`;
+    if (item.kind === 'text') {
+      return <span key={k}>{item.content}</span>;
+    }
+    if (item.kind === 'code') {
+      return (
+        <code key={k} className="wb-inline-code">
+          {item.content}
+        </code>
+      );
+    }
+    if (item.kind === 'strong') {
+      return <strong key={k}>{renderInlineNodes(item.children, k)}</strong>;
+    }
+    if (item.kind === 'em') {
+      return <em key={k}>{renderInlineNodes(item.children, k)}</em>;
+    }
+    if (item.kind === 'display') {
+      return (
+        <span
+          key={k}
+          className="phys-math-display"
+          data-math-rendered="true"
+          dangerouslySetInnerHTML={{ __html: item.html }}
+        />
+      );
+    }
+    if (item.lead || item.trail) {
+      return (
+        <span key={k} className="phys-math-nowrap">
+          {item.lead}
+          <span
+            className="phys-math-inline"
+            data-math-rendered="true"
+            dangerouslySetInnerHTML={{ __html: item.html }}
+          />
+          {item.trail}
+        </span>
+      );
+    }
+    return (
+      <span
+        key={k}
+        className="phys-math-inline"
+        data-math-rendered="true"
+        dangerouslySetInnerHTML={{ __html: item.html }}
+      />
+    );
+  });
 }
 
 export const MathText = memo(function MathText({
@@ -703,50 +944,33 @@ export const MathText = memo(function MathText({
   inlineOnly = false,
   htmlOnly = false,
 }: MathTextProps) {
-  const rendered = useMemo<BoundMathItem[]>(() => {
+  const { nodes, hasMath } = useMemo<{ nodes: RenderNode[]; hasMath: boolean }>(() => {
     const rawSegs = parseMathSegments(text ?? '');
-    const items: BoundMathItem[] = [];
+    const out: RenderNode[] = [];
+    let anyMath = false;
 
-    // Bind immediate leading openers `(` / `[` and trailing punctuation `)`, `,`, `.`, `;`, `:`
-    // onto adjacent inline KaTeX spans so punctuation never orphans onto its own line.
-    const leads = new Array<string>(rawSegs.length).fill('');
-    const trails = new Array<string>(rawSegs.length).fill('');
+    let runBuf = '';
+    let runTokens: InlineTokenEntry[] = [];
 
-    for (let idx = 0; idx < rawSegs.length; idx++) {
-      const seg = rawSegs[idx];
-      const isInline = seg.kind === 'inline' || (inlineOnly && seg.kind === 'display');
-      if (!isInline) continue;
+    const flushInlineRun = () => {
+      if (!runBuf) return;
+      out.push(...parseBoldAndItalicNodes(runBuf, runTokens));
+      runBuf = '';
+      runTokens = [];
+    };
 
-      if (idx + 1 < rawSegs.length && rawSegs[idx + 1].kind === 'text') {
-        const mTrail = TRAILING_PUNCT_RE.exec(rawSegs[idx + 1].content);
-        if (mTrail) {
-          trails[idx] = mTrail[1];
-          rawSegs[idx + 1].content = rawSegs[idx + 1].content.slice(mTrail[1].length);
-        }
-      }
-      if (idx - 1 >= 0 && rawSegs[idx - 1].kind === 'text') {
-        const mLead = LEADING_OPEN_RE.exec(rawSegs[idx - 1].content);
-        if (mLead) {
-          leads[idx] = mLead[1];
-          rawSegs[idx - 1].content = rawSegs[idx - 1].content.slice(
-            0,
-            rawSegs[idx - 1].content.length - mLead[1].length,
-          );
-        }
-      }
-    }
-
-    for (let idx = 0; idx < rawSegs.length; idx++) {
-      const seg = rawSegs[idx];
+    for (const seg of rawSegs) {
       if (seg.kind === 'text') {
-        if (!seg.content) continue;
-        items.push({ key: idx, kind: 'text', content: seg.content });
+        runBuf += seg.content;
         continue;
       }
       if (seg.kind === 'code') {
-        items.push({ key: idx, kind: 'code', content: seg.content });
+        const tokIdx = runTokens.length;
+        runTokens.push({ kind: 'code', content: seg.content });
+        runBuf += `${INLINE_TOKEN_OPEN}${tokIdx}${INLINE_TOKEN_CLOSE}`;
         continue;
       }
+      anyMath = true;
       const displayMode = !inlineOnly && seg.kind === 'display';
       const html = katex.renderToString(seg.content, {
         displayMode,
@@ -756,15 +980,19 @@ export const MathText = memo(function MathText({
         output: htmlOnly ? 'html' : 'htmlAndMathml',
       });
       if (displayMode) {
-        items.push({ key: idx, kind: 'display', html });
+        flushInlineRun();
+        out.push({ kind: 'display', html });
       } else {
-        items.push({ key: idx, kind: 'inline', html, lead: leads[idx], trail: trails[idx] });
+        const tokIdx = runTokens.length;
+        runTokens.push({ kind: 'inline', html });
+        runBuf += `${INLINE_TOKEN_OPEN}${tokIdx}${INLINE_TOKEN_CLOSE}`;
       }
     }
-    return items;
+    flushInlineRun();
+
+    return { nodes: out, hasMath: anyMath };
   }, [text, inlineOnly, htmlOnly]);
 
-  const hasMath = rendered.some((r) => r.kind === 'inline' || r.kind === 'display');
   const accessibleLabel = useMemo(
     () => (htmlOnly && hasMath ? stripLatexToAccessibleText(text) : undefined),
     [htmlOnly, hasMath, text],
@@ -776,49 +1004,7 @@ export const MathText = memo(function MathText({
       aria-label={accessibleLabel}
       data-math-rendered={hasMath ? 'true' : undefined}
     >
-      {rendered.map((item) => {
-        if (item.kind === 'text') {
-          return renderProseWithBold(item.content, item.key);
-        }
-        if (item.kind === 'code') {
-          return (
-            <code key={item.key} className="wb-inline-code">
-              {item.content}
-            </code>
-          );
-        }
-        if (item.kind === 'display') {
-          return (
-            <span
-              key={item.key}
-              className="phys-math-display"
-              data-math-rendered="true"
-              dangerouslySetInnerHTML={{ __html: item.html }}
-            />
-          );
-        }
-        if (item.lead || item.trail) {
-          return (
-            <span key={item.key} className="phys-math-nowrap">
-              {item.lead}
-              <span
-                className="phys-math-inline"
-                data-math-rendered="true"
-                dangerouslySetInnerHTML={{ __html: item.html }}
-              />
-              {item.trail}
-            </span>
-          );
-        }
-        return (
-          <span
-            key={item.key}
-            className="phys-math-inline"
-            data-math-rendered="true"
-            dangerouslySetInnerHTML={{ __html: item.html }}
-          />
-        );
-      })}
+      {renderInlineNodes(nodes, 'm')}
     </span>
   );
 });
