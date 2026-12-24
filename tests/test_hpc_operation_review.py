@@ -117,3 +117,67 @@ def test_legacy_manifest_intent_cannot_silently_duplicate(workspace):
     with pytest.raises(ValueError, match='auto-legacy.*21'):
         adapter.submit(job_spec())
     assert not calls
+
+
+@pytest.mark.parametrize('observation', ['same-job', 'different-jobs', 'accounting-only'])
+def test_queue_precedence_controls_capacity_leases_and_scheduled_pull(workspace, monkeypatch, observation):
+    from lemmata_cli.workbench_service import WorkbenchService
+    from lemmata_core.admission import configure_admission
+    from test_workbench_phase1 import _load_runtime_module
+    (workspace / 'manifest.json').write_text(json.dumps({'remote_dir': '/scratch/test', 'local_target_dir': 'outputs'}))
+    configure_admission(workspace, 'managed', 1)
+    adapter = SrunxHpcAdapter(workspace, profiles={}, managed_scope='managed',
+        runner=lambda *a, **kw: CommandResult(returncode=255))
+    with pytest.raises(SbatchIndeterminateError):
+        adapter.submit(job_spec(submission_id='trial'))
+    def query(argv, timeout, **kw):
+        if 'squeue' in argv[-1]:
+            output = '' if observation == 'accounting-only' else '21|RUNNING|lemmata:trial\n'
+        else:
+            job_id = '22' if observation == 'different-jobs' else '21'
+            output = f'{job_id}|COMPLETED|lemmata:trial\n'
+        return CommandResult(returncode=0, stdout=output)
+    adapter.runner = query
+    if observation == 'different-jobs':
+        with pytest.raises(SbatchIndeterminateError, match='multiple'):
+            adapter.reconcile_submission('trial')
+        assert not (workspace / '.research/cluster_jobs.json').exists()
+    else:
+        status = adapter.reconcile_submission('trial')
+        expected = 'completed' if observation == 'accounting-only' else 'running'
+        assert status.state.value == expected
+        intent = adapter._submissions.load()['intents']['trial']
+        assert intent['state'] == expected
+        assert adapter._leases._load()[0]['active'] == (expected == 'running')
+    calls = []
+    monkeypatch.setattr('lemmata_cli.service_cluster.detect_configured_clusters', lambda root: [])
+    runtime = _load_runtime_module()
+    monkeypatch.setattr(runtime.plugin.rows, 'set', lambda *a, **kw: None)
+    monkeypatch.setattr(runtime.plugin, 'ui_post', lambda *a, **kw: None)
+    def poll(self, **kwargs):
+        assert self.workspace.resolve() == workspace.resolve()
+        return self.get_cluster_status()
+    def pull(self, manifest, *, cluster, transfer_id):
+        assert self.workspace_root.resolve() == workspace.resolve()
+        calls.append((cluster, manifest.job_id))
+        return {'ok': True}
+    monkeypatch.setattr(WorkbenchService, 'poll_cluster_live', poll)
+    monkeypatch.setattr(SrunxHpcAdapter, 'execute_selective_pull', pull)
+    for _ in range(2):
+        params = {'cwd': str(workspace)}
+        assert workspace.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
+        assert runtime._resolve_workspace(params).resolve() == workspace.resolve()
+        runtime.on_slurm_poll(params)
+    assert calls == ([('slurm', '21')] if observation == 'accounting-only' else [])
+    submissions = []
+    def submit(*args, **kwargs):
+        submissions.append(args)
+        return accepted(*args, **kwargs)
+    adapter.runner = submit
+    if observation == 'accounting-only':
+        assert adapter.submit(job_spec(submission_id='next')).job_id == '21'
+        assert len(submissions) == 1
+    else:
+        with pytest.raises(ValueError, match='limit'):
+            adapter.submit(job_spec(submission_id='next'))
+        assert not submissions

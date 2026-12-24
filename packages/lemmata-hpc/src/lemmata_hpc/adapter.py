@@ -829,7 +829,7 @@ class SrunxHpcAdapter:
             for line in response.stdout.splitlines():
                 fields = [field.strip() for field in line.strip().split('|')]
                 if len(fields) >= 3 and fields[2] == comment and _JOB_ID_RE.fullmatch(fields[0]):
-                    matches[fields[0]] = _parse_slurm_state(fields[1])
+                    matches.setdefault(fields[0], _parse_slurm_state(fields[1]))
         if len(matches) != 1:
             if matches:
                 raise SbatchIndeterminateError(f'Submission {submission_id} matches multiple scheduler jobs')
