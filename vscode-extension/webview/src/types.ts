@@ -78,6 +78,7 @@ export interface GraphNode {
   spine_order?: number | null;
   topic: string;
   cluster?: string | null;
+  file?: string | null;
   summary?: string;
   takeaway: string;
   statement: string;

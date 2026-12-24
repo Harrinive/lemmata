@@ -3578,6 +3578,17 @@ body,
   margin-bottom: 0;
 }
 
+.wb-statement-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  margin-top: -2px;
+}
+
+.wb-statement-edit-btn {
+  margin-left: -6px;
+}
+
 .wb-figure-stack {
   display: flex;
   flex-direction: column;

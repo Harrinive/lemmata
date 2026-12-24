@@ -313,6 +313,11 @@ export function ClaimInspector({
     void openSourceArtifact(transport, art).catch(() => undefined);
   };
 
+  const claimFilePath = (node.file ?? '').trim() || `knowledge/claims/${node.id}.md`;
+  const openClaimFile = () => {
+    void transport.openFile(claimFilePath).catch(() => undefined);
+  };
+
   const primaryRoleLabel = primarySource
     ? formatSourceRoleLabel(primarySource.role, primarySource.path ?? primarySource.target, primarySource.kind)
     : '';
@@ -572,6 +577,17 @@ export function ClaimInspector({
                   </p>
                 );
               })}
+            </div>
+            <div className="wb-statement-actions">
+              <button
+                type="button"
+                className="wb-link-btn wb-statement-edit-btn"
+                title={`Open ${claimFilePath}`}
+                aria-label={`Edit claim ${node.id} (${claimFilePath})`}
+                onClick={openClaimFile}
+              >
+                Edit claim
+              </button>
             </div>
           </section>
         )}
