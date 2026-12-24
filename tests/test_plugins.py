@@ -28,6 +28,7 @@ from lemmata_core import (
     HealthStatus,
     KnowledgeEdge,
     ParameterSplit,
+    RegimeCoverage,
     RunCard,
     RunStatus,
 )
@@ -324,7 +325,9 @@ def test_studies_grouping_2d_heatmap_and_silent_binary_guard(tmp_path: Path) -> 
     assert listed["counts"]["active"] == 1
     assert listed["counts"]["total_runs"] == 6
     study_id = listed["studies"][0]["study_id"]
-    assert listed["studies"][0]["coverage_pct"] == 100.0
+    assert listed["studies"][0]["coverage_pct"] == 0.0
+    assert listed["studies"][0]["converged_count"] == 0
+    assert listed["studies"][0]["unchecked_count"] == 6
 
     detail = svc.get_study_detail(study_id)
     assert detail is not None
@@ -340,6 +343,44 @@ def test_studies_grouping_2d_heatmap_and_silent_binary_guard(tmp_path: Path) -> 
     assert svc.check_permission_guard(tool_name="bash", raw_input={"command": "ls -la"}) is None
     blocked = svc.check_permission_guard(tool_name="bash", raw_input={"command": "rm -rf runs"})
     assert blocked is not None and blocked["decision"] == "deny"
+
+
+@pytest.mark.unit
+def test_study_coverage_uses_explicit_point_assessments(tmp_path: Path) -> None:
+    store = LemmataRunStore(tmp_path)
+    for run_id, bias, coverage in (
+        ("unchecked", 0.0, None),
+        ("partial", 0.25, RegimeCoverage(total_points=3, converged_points=2)),
+        ("complete", 0.5, RegimeCoverage(total_points=3, converged_points=3)),
+    ):
+        store.log_run(
+            RunCard(
+                run_id=run_id,
+                name=run_id,
+                tags=["study:Scoped coverage"],
+                parameters=ParameterSplit(
+                    physical={"bias": bias}, numerical={"n_cut": 60}
+                ),
+                overall_health=HealthStatus.PASS,
+                coverage=coverage,
+            )
+        )
+    service = WorkbenchService(tmp_path)
+    studies = service.list_studies(filter_mode="active")["studies"]
+    assert len(studies) == 1
+    assert studies[0]["run_count"] == 3
+    assert studies[0]["converged_count"] == 1
+    assert studies[0]["unchecked_count"] == 1
+    assert studies[0]["coverage_pct"] == 33.3
+
+    for card in store.list_runs():
+        card.coverage = RegimeCoverage(total_points=3, converged_points=3)
+        store.log_run(card)
+    covered = service.list_studies(filter_mode="active")["studies"][0]
+    assert covered["study_id"] == studies[0]["study_id"]
+    assert covered["converged_count"] == 3
+    assert covered["unchecked_count"] == 0
+    assert covered["coverage_pct"] == 100.0
 
 
 @pytest.mark.unit
