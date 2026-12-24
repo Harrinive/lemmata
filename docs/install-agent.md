@@ -150,3 +150,9 @@ accept `user` and `project`. Antigravity and Acpira accept only `user`; requesti
 `project` returns an error before writing. `--scope user --project PATH` binds the
 MCP server globally to that workspace and is reported as a global binding.
 Acpira does not accept this binding; select its workspace in the host instead.
+
+Development workspace layouts use canonical runtime paths for conventions,
+knowledge/claims, backtracks, events, runs, research state, and trash. Overrides
+of those `paths` fields now fail before the MCP, browser, curator, or graph engine
+reads/writes research data; no automatic migration rewrites existing workspaces.
+`paper_dir`, `notebooks_dir`, and `contracts_dir` remain publication/layout metadata.

@@ -6,7 +6,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
-from lemmata_core import RunCard, load_conventions
+from lemmata_core import RunCard, load_conventions, load_lemmata_config
 from lemmata_runs import LemmataRunStore
 
 from lemmata_cli.service_formatting import (
@@ -22,6 +22,7 @@ class _ServiceBase:
 
     def __init__(self, workspace: Path) -> None:
         self.workspace = workspace.expanduser().resolve()
+        load_lemmata_config(self.workspace / "lemmata.yaml")
 
     @property
     def _study_state_path(self) -> Path:

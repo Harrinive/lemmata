@@ -59,3 +59,35 @@ def test_explicit_global_binding(tmp_path):
         antigravity_config_env='')
     assert result.status == 'configured'
     assert 'global' in result.detail.lower()
+
+
+@pytest.mark.parametrize('field', ['conventions_file', 'knowledge_dir', 'claims_dir', 'events_log', 'backtracks_file', 'runs_dir', 'research_state_dir', 'trash_dir'])
+@pytest.mark.parametrize('consumer', ['config', 'engine', 'browser', 'mcp', 'curator'])
+def test_unsupported_runtime_layout_fails_before_writes(tmp_path, field, consumer):
+    from lemmata_core.config import load_lemmata_config
+    from lemmata_kg import KnowledgeGraphEngine
+    from lemmata_kg.curator import run_stage_a
+    from lemmata_cli.workbench_service import WorkbenchService
+    from lemmata_cli.mcp_schemas import _resolve_workspace
+    path = tmp_path / 'lemmata.yaml'
+    original = f'paths:\n  {field}: alternate\n'
+    path.write_text(original)
+    calls = {'config': lambda: load_lemmata_config(path),
+        'engine': lambda: KnowledgeGraphEngine(tmp_path),
+        'browser': lambda: WorkbenchService(tmp_path),
+        'mcp': lambda: _resolve_workspace(None, tmp_path),
+        'curator': lambda: run_stage_a(tmp_path)}
+    with pytest.raises(ValueError, match=field):
+        calls[consumer]()
+    assert path.read_text() == original
+    assert sorted(p.name for p in tmp_path.iterdir()) == ['lemmata.yaml']
+
+
+def test_publication_layout_metadata_remains_supported(tmp_path):
+    from lemmata_core.config import load_lemmata_config
+    path = tmp_path / 'lemmata.yaml'
+    path.write_text('paths:\n  paper_dir: manuscript\n  notebooks_dir: analysis\n  contracts_dir: checks\n')
+    cfg = load_lemmata_config(path)
+    assert cfg.paths.paper_dir == 'manuscript'
+    from lemmata_cli.workbench_service import WorkbenchService
+    WorkbenchService(tmp_path)

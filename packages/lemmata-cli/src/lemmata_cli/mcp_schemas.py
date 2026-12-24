@@ -362,9 +362,11 @@ def _boundary_error(exc: Exception, *, tool: str, hint: str) -> dict[str, Any]:
 
 
 def _resolve_workspace(workspace: str | None, default_root: Path) -> Path:
-    if workspace and workspace.strip():
-        return Path(workspace).expanduser().resolve()
-    return default_root
+    from lemmata_core.config import load_lemmata_config
+
+    root = Path(workspace).expanduser().resolve() if workspace and workspace.strip() else default_root
+    load_lemmata_config(root / "lemmata.yaml")
+    return root
 
 
 def _rel_workspace_path(path: Path, root: Path) -> str:

@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 DEFAULT_EVENTS_REL = ".research/events.jsonl"
 LEGACY_EVENTS_REL = "knowledge/events.jsonl"
@@ -53,7 +53,7 @@ class AdapterSelection(BaseModel):
 
 
 class LayoutPaths(BaseModel):
-    """Non-dogmatic project directory defaults configurable per physics repo."""
+    """Canonical runtime paths plus configurable publication layout metadata."""
 
     conventions_file: str = "conventions.yaml"
     knowledge_dir: str = "knowledge"
@@ -66,6 +66,20 @@ class LayoutPaths(BaseModel):
     paper_dir: str = "paper"
     notebooks_dir: str = "notebooks"
     contracts_dir: str = "contracts"
+
+    @model_validator(mode="after")
+    def supported_runtime_paths(self) -> "LayoutPaths":
+        # Storage, verification, and UI share the canonical layout. Moving it needs
+        # an explicit migration; never silently choose old data at another path.
+        for name in (
+            "conventions_file", "knowledge_dir", "claims_dir", "events_log",
+            "backtracks_file", "runs_dir", "research_state_dir", "trash_dir",
+        ):
+            expected = type(self).model_fields[name].default
+            if getattr(self, name) != expected:
+                raise ValueError(f"Unsupported paths.{name} override; expected {expected!r}. "
+                                 "Existing files have not been migrated or rewritten.")
+        return self
 
 
 class CuratorConfig(BaseModel):

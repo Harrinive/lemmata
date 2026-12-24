@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from lemmata_core.config import DEFAULT_CURATOR_STATE_REL, DEFAULT_EVENTS_REL
+from lemmata_core.config import DEFAULT_CURATOR_STATE_REL, DEFAULT_EVENTS_REL, load_lemmata_config
 from lemmata_core.models import (
     VISUAL_LAYOUT_FIELDS,
     ArtifactRef,
@@ -417,6 +417,7 @@ class KnowledgeGraphEngine:
     ) -> None:
         self.project_root = Path(project_root)
         self.evidence_root = self.project_root
+        load_lemmata_config(self.project_root / "lemmata.yaml")
         self.store = MarkdownClaimStore(
             self.project_root, claims_rel=claims_rel, events_rel=events_rel
         )
