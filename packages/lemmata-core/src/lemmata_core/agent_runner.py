@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import selectors
+import signal
 import subprocess
 import time
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -23,6 +26,8 @@ class AgentInvocationResult:
     stdout: str
     stderr: str
     wall_seconds: float
+    stdout_truncated: bool = False
+    stderr_truncated: bool = False
 
 
 class AgentRunner(Protocol):
@@ -31,7 +36,7 @@ class AgentRunner(Protocol):
         argv: list[str],
         cwd: Path,
         env: dict[str, str],
-        timeout_s: int,
+        timeout_s: float,
     ) -> AgentInvocationResult: ...
 
 
@@ -173,52 +178,101 @@ def build_structured_json_command(
     raise ValueError(f"Unsupported backend: {backend!r}")
 
 
+# Transport caps, not scientific computation budgets. Retain the tail so final
+# stream-JSON responses survive noisy tools without unbounded memory or disk use.
+_CAPTURE_BYTES = 256 * 1024
+_CLEANUP_SECONDS = 1.0
+
+
 def run_agent_subprocess(
     argv: Sequence[str],
     cwd: Path,
     env: Mapping[str, str] | None = None,
-    timeout_s: int = 300,
+    timeout_s: float | None = None,
     *,
     input_text: str | None = None,
 ) -> AgentInvocationResult:
-    """Invoke a headless CLI agent in `cwd` and capture stdout, stderr, and wall time."""
-    t0 = time.perf_counter()
+    """Run a POSIX-owned process group with bounded stream tails and cancellation.
+
+    Descendants that deliberately create a new session and independently submitted
+    scheduler jobs are outside this local process-group lifetime. Cleanup allows
+    up to one additional second after the selected subprocess deadline.
+    """
+    t0 = time.monotonic()
+    if timeout_s is None:
+        raise ValueError("Choose an explicit timeout_s from the task estimate.")
+    if timeout_s <= 0:
+        return AgentInvocationResult(124, "", "No subprocess budget remaining", 0)
+    if os.name != "posix":
+        raise RuntimeError("Local agent process-group supervision requires a POSIX host.")
     try:
-        proc = subprocess.run(
-            list(argv),
-            input=input_text,
-            cwd=cwd,
-            env=dict(env) if env is not None else None,
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            check=False,
-        )
-        return AgentInvocationResult(
-            exit_code=proc.returncode,
-            stdout=proc.stdout,
-            stderr=proc.stderr,
-            wall_seconds=time.perf_counter() - t0,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raw_out = (
-            exc.stdout.decode("utf-8", errors="ignore")
-            if isinstance(exc.stdout, bytes)
-            else (exc.stdout or "")
-        )
-        return AgentInvocationResult(
-            exit_code=124,
-            stdout=raw_out,
-            stderr=f"Timeout after {timeout_s}s",
-            wall_seconds=time.perf_counter() - t0,
+        proc = subprocess.Popen(
+            list(argv), cwd=cwd, env=dict(env) if env is not None else None,
+            stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
         )
     except FileNotFoundError as exc:
-        return AgentInvocationResult(
-            exit_code=127,
-            stdout="",
-            stderr=f"CLI binary not found: {exc}",
-            wall_seconds=time.perf_counter() - t0,
-        )
+        return AgentInvocationResult(127, "", f"CLI binary not found: {exc}", time.monotonic() - t0)
+
+    tails = {"stdout": bytearray(), "stderr": bytearray()}
+    truncated = {"stdout": False, "stderr": False}
+    timed_out = False
+    pending_input = memoryview(input_text.encode() if input_text is not None else b"")
+    try:
+        with selectors.DefaultSelector() as selector:
+            for stream, name in ((proc.stdout, "stdout"), (proc.stderr, "stderr")):
+                os.set_blocking(stream.fileno(), False)
+                selector.register(stream, selectors.EVENT_READ, name)
+            if proc.stdin is not None:
+                os.set_blocking(proc.stdin.fileno(), False)
+                if pending_input:
+                    selector.register(proc.stdin, selectors.EVENT_WRITE, "stdin")
+                else:
+                    proc.stdin.close()
+            while selector.get_map() or proc.poll() is None:
+                remaining = t0 + timeout_s - time.monotonic()
+                if remaining <= 0:
+                    timed_out = True
+                    break
+                for key, _ in selector.select(min(remaining, .05)):
+                    if key.data == "stdin":
+                        try:
+                            sent = os.write(key.fd, pending_input[:65536])
+                            pending_input = pending_input[sent:]
+                        except BrokenPipeError:
+                            pending_input = memoryview(b"")
+                        if not pending_input:
+                            selector.unregister(key.fileobj)
+                            key.fileobj.close()
+                        continue
+                    chunk = os.read(key.fd, 65536)
+                    if not chunk:
+                        selector.unregister(key.fileobj)
+                        continue
+                    tail = tails[key.data]
+                    tail.extend(chunk)
+                    if len(tail) > _CAPTURE_BYTES:
+                        truncated[key.data] = True
+                        del tail[:-_CAPTURE_BYTES]
+    finally:
+        # Own the whole ordinary descendant group, including children surviving a
+        # successful direct parent's exit. Never signal the supervisor's group.
+        with suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        try:
+            proc.wait(timeout=_CLEANUP_SECONDS)
+        finally:
+            for stream in (proc.stdout, proc.stderr, proc.stdin):
+                if stream is not None:
+                    stream.close()
+    stdout = tails["stdout"].decode("utf-8", errors="ignore")
+    stderr = tails["stderr"].decode("utf-8", errors="ignore")
+    if timed_out:
+        stderr = (f"Timeout after {timeout_s:g}s\n" + stderr)[-_CAPTURE_BYTES:]
+    return AgentInvocationResult(
+        124 if timed_out else proc.returncode, stdout, stderr, time.monotonic() - t0,
+        stdout_truncated=truncated["stdout"], stderr_truncated=truncated["stderr"],
+    )
 
 
 def _extract_tool_result_text(content: Any) -> str:
