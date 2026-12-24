@@ -12,7 +12,8 @@ See [ROADMAP.md](ROADMAP.md) for validation scope, maturity gates, and planned m
 - Compute Matrix coverage requires explicit complete point assessments. Empty selections stay empty, duplicate coordinates remain visible, and heatmap means identify finite contributors. Malformed array headers return bounded inspection errors.
 - Plugin diagnostics separate clean installation from absent, invalid, unreadable, disabled, pending, and active states. Upstream endpoint failures remain visible. Local wheel checks verify exact built artifacts and bundled resources.
 - Terminal research loops use task-selected budgets, shared worker/reviewer deadlines, explicit failed-attempt outcomes, and bounded output. Local POSIX supervision does not own independently submitted remote jobs.
-- Reference validation descriptions distinguish deterministic fixtures and browser evidence from unobserved native clients, live models, and remote services. Final integrated counts belong to the validation report. HPC admission and recovery changes require separate integration evidence.
+- Managed cluster submissions persist intent and selected admission policy before dispatch. Uncertain submissions retain their capacity reservation; per-job completion and transfer state preserve cluster identity. Staged transfer publication supports explicit conflict-aware recovery.
+- Reference validation descriptions distinguish deterministic fixtures and browser evidence from unobserved native clients, live models, and remote services. Final integrated counts belong to the validation report. CI runs both data browser suites and the two synthetic UI fixtures; release packaging follows frontend build and bundle comparison.
 
 ### Added
 - **Three-tier physics data inspection (`lemmata-core`, `lemmata-runs`, `lemmata-cli`, `vscode-extension`).**

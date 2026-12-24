@@ -27,7 +27,7 @@ The table records maintained checks and their boundaries. It is not a pass repor
 | Research frontier and loop | Selected witnesses, task-selected deadlines, failed attempts, context bounds, and local subprocess cleanup | Supervisor limits are distinct from independently submitted calculations. See [terminal loop boundaries](docs/research-loop.md). |
 | Simulation runs and Compute Matrix | Explicit point coverage, duplicate coordinates, finite contributors, empty selections, and bounded array reads | Real Chrome checks use synthetic temporary studies and the local built bundle. |
 | Verification, literature, and cleanup | Numerical receipts, revision-bound review, local citation fixtures, and reversible cleanup | A passing check is not proposition support. Live citation services require separate observation. |
-| Slurm SSH bridge | Injected scheduler and transfer responses, reconciliation, and pull failures | Live Slurm is unobserved. Submission admission and recovery work is tracked separately and is not declared complete by this table. |
+| Slurm SSH bridge | Managed admission, durable submission identity, injected scheduler responses, reconciliation, and interrupted transfer recovery | Local stand-ins and abrupt-process tests. Live Slurm and power-loss durability remain unobserved. |
 | Release checks and evaluations | Offline evaluations, tracked-bundle equality, and exact local wheel installation | Deterministic checks do not establish live readiness. Missing external corpus fixtures are skips. |
 
 The current test map and reproducible commands are in [tests/COVERAGE.md](tests/COVERAGE.md). The retired side-chat package and per-package MCP servers remain historical entries only.
