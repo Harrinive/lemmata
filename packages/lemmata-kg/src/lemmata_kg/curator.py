@@ -583,10 +583,11 @@ def run_stage_a(
     bt_file = root / (backtracks_rel or harness_cfg.paths.backtracks_file)
 
     # Always refresh SQLite cache from canonical Markdown so direct VS Code edits are visible.
+    observation = kg.reconcile_claims()
     kg.rebuild_index()
 
     state, warnings = load_curator_state(resolved_state_path)
-    stale_flagged: list[str] = []
+    stale_flagged: list[str] = list(observation["stale_claim_ids"])
 
     # 1. Conventions staleness sweep
     current_conv_sha: str | None = None

@@ -420,6 +420,34 @@ class KnowledgeGraphEngine:
         self._active_before_watermarks: dict[str, str] = {}
         self._ensure_schema()
 
+    def reconcile_claims(self) -> dict[str, Any]:
+        """Observe external semantic revisions before curation or a new mutation."""
+        from .observation import reconcile
+        with self.mutation_lock():
+            self._check_pending_revert()
+            result = reconcile(self)
+            if result["changed_claim_ids"] or result["stale_claim_ids"]:
+                self.rebuild_index()
+            return result
+
+    def _read_claim_for_mutation(self, claim_id: str) -> tuple[ClaimNode, list[KnowledgeEdge]] | None:
+        with self.mutation_lock():
+            if self._active_before_files is None:
+                self.reconcile_claims()
+            return self.store.read_claim(claim_id)
+
+    def _write_claim(self, node: ClaimNode, edges: list[KnowledgeEdge]) -> Path:
+        from .observation import record_intended
+        path = self.store.write_claim(node, edges)
+        record_intended(self, node.id, node, edges)
+        return path
+
+    def _delete_claim(self, claim_id: str) -> bool:
+        from .observation import record_intended
+        deleted = self.store.delete_claim(claim_id)
+        record_intended(self, claim_id, None)
+        return deleted
+
     @contextlib.contextmanager
     def mutation_lock(self) -> Iterator[None]:
         """Serialize cooperating writers; reentrant across instances on the same thread.
@@ -450,6 +478,7 @@ class KnowledgeGraphEngine:
                 return
             if self._pending_revert_path.exists():
                 raise ValueError("Interrupted undo pending; retry its revert_change before further mutations")
+            self.reconcile_claims()
             captured: dict[str, str | None] = {}
             self._active_before_files = captured
             self._active_before_watermarks = self._read_ownership_watermarks()
@@ -860,6 +889,8 @@ class KnowledgeGraphEngine:
     def _load_graph_snapshot(self) -> tuple[dict[str, ClaimNode], dict[str, list[KnowledgeEdge]], list[KnowledgeEdge]]:
         with self.mutation_lock():
             self._check_pending_revert()
+            if self._active_before_files is None:
+                self.reconcile_claims()
             return self._load_graph_snapshot_unlocked()
 
     def _load_graph_snapshot_unlocked(
@@ -911,6 +942,8 @@ class KnowledgeGraphEngine:
     def get_node(self, claim_id: str) -> ClaimNode | None:
         with self.mutation_lock():
             self._check_pending_revert()
+            if self._active_before_files is None:
+                self.reconcile_claims()
             return self._get_node_unlocked(claim_id)
 
     def _get_node_unlocked(self, claim_id: str) -> ClaimNode | None:
@@ -933,6 +966,8 @@ class KnowledgeGraphEngine:
     def get_claim(self, claim_id: str) -> tuple[ClaimNode, list[KnowledgeEdge]] | None:
         with self.mutation_lock():
             self._check_pending_revert()
+            if self._active_before_files is None:
+                self.reconcile_claims()
             return self._get_claim_unlocked(claim_id)
 
     def _get_claim_unlocked(self, claim_id: str) -> tuple[ClaimNode, list[KnowledgeEdge]] | None:
@@ -1010,7 +1045,7 @@ class KnowledgeGraphEngine:
                         raise ClaimWriteConflict(f"Claim '{node.id}' changed before write; read current state and retry.")
 
             check_preimage()
-            existing = self.store.read_claim(node.id)
+            existing = self._read_claim_for_mutation(node.id)
             if existing is not None:
                 old_node, old_edges = existing
                 final_edges = old_edges if edges is None else list(edges)
@@ -1051,7 +1086,7 @@ class KnowledgeGraphEngine:
                 self._snapshot_claim_before_write(saved_node.id)
 
                 check_preimage()
-                self.store.write_claim(saved_node, final_edges)
+                self._write_claim(saved_node, final_edges)
                 with self._connect() as conn:
                     self._index_claim(conn, saved_node, final_edges)
 
@@ -1139,7 +1174,7 @@ class KnowledgeGraphEngine:
             saved_node = node.model_copy(update={"updated_at": now})
             self._snapshot_claim_before_write(saved_node.id)
             check_preimage()
-            self.store.write_claim(saved_node, final_edges)
+            self._write_claim(saved_node, final_edges)
             with self._connect() as conn:
                 self._index_claim(conn, saved_node, final_edges)
             self.store.append_event(
@@ -1177,7 +1212,7 @@ class KnowledgeGraphEngine:
         actor: str = "ui",
     ) -> ClaimNode:
         """Modify ONLY visual fields (`forest` isolation): guarantees unchanged semantic hash & zero staleness."""
-        existing = self.store.read_claim(claim_id)
+        existing = self._read_claim_for_mutation(claim_id)
         if existing is None:
             raise KeyError(f"Claim '{claim_id}' does not exist")
         node, _ = existing
@@ -1231,7 +1266,7 @@ class KnowledgeGraphEngine:
     ) -> StalenessReport:
         """Mark an active claim `STALE` and propagate staleness to all downstream dependents."""
         validate_claim_id(claim_id)
-        existing = self.store.read_claim(claim_id)
+        existing = self._read_claim_for_mutation(claim_id)
         if existing is None:
             raise KeyError(f"Claim '{claim_id}' does not exist")
         node, edges = existing
@@ -1252,7 +1287,7 @@ class KnowledgeGraphEngine:
                 stale_node = node.model_copy(
                     update={"status": EpistemicStatus.STALE, "updated_at": now}
                 )
-                self.store.write_claim(stale_node, edges)
+                self._write_claim(stale_node, edges)
                 with self._connect() as conn:
                     self._index_claim(conn, stale_node, edges)
 
@@ -1304,7 +1339,7 @@ class KnowledgeGraphEngine:
         """Update a claim's narrative priority and spine_order without triggering staleness."""
         validate_claim_id(claim_id)
         parsed_priority = ClaimPriority(priority.strip().lower())
-        existing = self.store.read_claim(claim_id)
+        existing = self._read_claim_for_mutation(claim_id)
         if existing is None:
             raise KeyError(f"Claim '{claim_id}' does not exist")
         node, edges = existing
@@ -1337,7 +1372,7 @@ class KnowledgeGraphEngine:
                     "updated_at": now,
                 }
             )
-            self.store.write_claim(updated, edges)
+            self._write_claim(updated, edges)
             with self._connect() as conn:
                 self._index_claim(conn, updated, edges)
             self.store.append_event(
@@ -1420,7 +1455,7 @@ class KnowledgeGraphEngine:
         """Add or update a directed typed edge on `edge.source`'s canonical Markdown file."""
         validate_claim_id(edge.source)
         validate_claim_id(edge.target)
-        existing = self.store.read_claim(edge.source)
+        existing = self._read_claim_for_mutation(edge.source)
         if existing is None:
             raise KeyError(f"Source claim '{edge.source}' does not exist")
         node, edges = existing
@@ -1447,7 +1482,7 @@ class KnowledgeGraphEngine:
         filtered.append(edge)
         with self._change_scope() as (before_files, is_outer):
             self._snapshot_claim_before_write(edge.source)
-            self.store.write_claim(node, filtered)
+            self._write_claim(node, filtered)
             with self._connect() as conn:
                 self._index_claim(conn, node, filtered)
             self.store.append_event(
@@ -1480,7 +1515,7 @@ class KnowledgeGraphEngine:
         validate_claim_id(source)
         validate_claim_id(target)
         ekind = kind if isinstance(kind, EdgeKind) else EdgeKind(str(kind).strip())
-        existing = self.store.read_claim(source)
+        existing = self._read_claim_for_mutation(source)
         if existing is None:
             raise KeyError(f"Source claim '{source}' does not exist")
         node, edges = existing
@@ -1495,7 +1530,7 @@ class KnowledgeGraphEngine:
         change_id = ""
         with self._change_scope() as (before_files, is_outer):
             self._snapshot_claim_before_write(source)
-            self.store.write_claim(node, remaining)
+            self._write_claim(node, remaining)
             self.store.append_event(
                 action="remove_edge",
                 actor=actor,
@@ -1550,12 +1585,12 @@ class KnowledgeGraphEngine:
                 if len(remaining) != len(other_edges):
                     removed_incoming += len(other_edges) - len(remaining)
                     self._snapshot_claim_before_write(other_id)
-                    self.store.write_claim(nodes_by_id[other_id], remaining)
+                    self._write_claim(nodes_by_id[other_id], remaining)
                     modified_neighbors.append(other_id)
 
             removed_outgoing = len(edges_by_source.get(claim_id, []))
             removed_edges = removed_incoming + removed_outgoing
-            self.store.delete_claim(claim_id)
+            self._delete_claim(claim_id)
             self.store.append_event(
                 action="delete_claim",
                 actor=actor,
@@ -1696,10 +1731,10 @@ class KnowledgeGraphEngine:
                 if live != current[cid]:
                     raise ValueError(f"Interrupted undo conflict: modified claim {cid}")
                 if raw is None:
-                    self.store.delete_claim(cid)
+                    self._delete_claim(cid)
                 else:
                     node, edges = parse_claim_markdown(raw, default_id=cid)
-                    self.store.write_claim(node, edges)
+                    self._write_claim(node, edges)
             self._sync_curator_state_after_revert(
                 restored_nodes=plan["result"]["restored_nodes"],
                 deleted_nodes=plan["result"]["deleted_nodes"],
@@ -1722,6 +1757,10 @@ class KnowledgeGraphEngine:
                     payload={**plan["result"], "operation_id": plan["operation_id"]},
                 )
             self.rebuild_index()
+            from .observation import record_intended
+            for cid, raw in after.items():
+                node, edges = parse_claim_markdown(raw, default_id=cid) if raw is not None else (None, [])
+                record_intended(self, cid, node, edges)
             self._pending_revert_path.unlink()
             return plan["result"]
         except BaseException:
@@ -2078,7 +2117,7 @@ class KnowledgeGraphEngine:
                         )
                         nodes_by_id[cid] = updated
                         edges = edges_by_source.get(cid, [])
-                        self.store.write_claim(updated, edges)
+                        self._write_claim(updated, edges)
                         self._index_claim(conn, updated, edges)
 
             if is_outer and before_files:
@@ -2164,7 +2203,7 @@ class KnowledgeGraphEngine:
         actor: str = "agent",
     ) -> RefutationReport:
         """Mark a claim/assumption `REFUTED`, link optional refuting evidence, and compute blast radius."""
-        existing = self.store.read_claim(claim_id)
+        existing = self._read_claim_for_mutation(claim_id)
         if existing is None:
             raise KeyError(f"Claim '{claim_id}' does not exist")
         node, edges = existing
@@ -2174,7 +2213,7 @@ class KnowledgeGraphEngine:
             refuted_node = node.model_copy(
                 update={"status": EpistemicStatus.REFUTED, "updated_at": now}
             )
-            self.store.write_claim(refuted_node, edges)
+            self._write_claim(refuted_node, edges)
             with self._connect() as conn:
                 self._index_claim(conn, refuted_node, edges)
 
@@ -2253,7 +2292,7 @@ class KnowledgeGraphEngine:
                                 update={"status": EpistemicStatus.STALE, "updated_at": now}
                             )
                             nodes_by_id[cid] = updated
-                            self.store.write_claim(updated, edges_by_source.get(cid, []))
+                            self._write_claim(updated, edges_by_source.get(cid, []))
                             self._index_claim(conn, updated, edges_by_source.get(cid, []))
                         triggers.append(cid)
 
@@ -2305,7 +2344,7 @@ class KnowledgeGraphEngine:
                                 update={"status": EpistemicStatus.STALE, "updated_at": now}
                             )
                             nodes_by_id[cid] = updated
-                            self.store.write_claim(updated, edges_by_source.get(cid, []))
+                            self._write_claim(updated, edges_by_source.get(cid, []))
                             self._index_claim(conn, updated, edges_by_source.get(cid, []))
                         triggers.append(cid)
 
@@ -2999,14 +3038,14 @@ class KnowledgeGraphEngine:
             for cid in sorted(touched):
                 self._snapshot_claim_before_write(cid)
                 if cid in deleted or cid not in sim_nodes:
-                    self.store.delete_claim(cid)
+                    self._delete_claim(cid)
                     applied.append(cid)
                     continue
 
                 old_node = nodes_by_id.get(cid)
                 new_node = sim_nodes[cid].model_copy(update={"updated_at": now})
                 new_edges = sim_edges.get(cid, [])
-                self.store.write_claim(new_node, new_edges)
+                self._write_claim(new_node, new_edges)
                 applied.append(cid)
 
                 if old_node is not None:
