@@ -26,6 +26,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import uuid
 from collections import deque
 from collections.abc import Iterable, Iterator, Mapping
@@ -387,6 +388,9 @@ def is_claim_protected(
     return False, ""
 
 
+_mutation_locks = threading.local()
+
+
 class ClaimWriteConflict(ValueError):
     """The canonical preimage changed before a guarded write."""
 
@@ -417,12 +421,33 @@ class KnowledgeGraphEngine:
         self._ensure_schema()
 
     @contextlib.contextmanager
+    def mutation_lock(self) -> Iterator[None]:
+        """Serialize cooperating writers; reentrant across instances on the same thread.
+
+        Acquire this before review-cycle or history locks. External editors do not
+        participate; guarded writes must additionally compare their raw preimage.
+        """
+        key = str(self.project_root.resolve())
+        held = getattr(_mutation_locks, "held", None)
+        if held is None:
+            held = _mutation_locks.held = set()
+        if key in held:
+            yield
+            return
+        with file_lock(self.project_root / ".research" / "claim_mutations"):
+            held.add(key)
+            try:
+                yield
+            finally:
+                held.remove(key)
+
+    @contextlib.contextmanager
     def _change_scope(self) -> Iterator[tuple[dict[str, str | None], bool]]:
         """Capture pre-mutation markdown files once across nested mutations for clean undo."""
         if self._active_before_files is not None:
             yield self._active_before_files, False
             return
-        with file_lock(self.project_root / ".research" / "claim_mutations"):
+        with self.mutation_lock():
             captured: dict[str, str | None] = {}
             self._active_before_files = captured
             self._active_before_watermarks = self._read_ownership_watermarks()

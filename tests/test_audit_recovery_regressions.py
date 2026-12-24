@@ -99,3 +99,40 @@ def test_editor_save_after_mcp_checks_survives(tmp_path, monkeypatch):
     live = engine.store.read_claim('C-A')[0]
     assert live.statement == 'Human.' and live.user_locked
     assert result.get('concurrency_conflict')
+
+
+def test_mutation_lock_nests_across_engine_instances(tmp_path):
+    first = KnowledgeGraphEngine(tmp_path)
+    second = KnowledgeGraphEngine(tmp_path)
+    with first.mutation_lock(), second.mutation_lock():
+        second.upsert_node(ClaimNode(id='C-A', title='A', statement='Draft.'))
+    assert first.store.read_claim('C-A')[0].statement == 'Draft.'
+
+
+def test_mutation_lock_serializes_cooperating_engines(tmp_path):
+    import threading
+    first = KnowledgeGraphEngine(tmp_path)
+    second = KnowledgeGraphEngine(tmp_path)
+    started = threading.Event()
+    finished = threading.Event()
+    failures = []
+
+    def writer():
+        started.set()
+        try:
+            second.upsert_node(ClaimNode(id='C-A', title='A', statement='Draft.'))
+        except Exception as exc:
+            failures.append(exc)
+        finally:
+            finished.set()
+
+    with first.mutation_lock():
+        thread = threading.Thread(target=writer, daemon=True)
+        thread.start()
+        assert started.wait(5)
+        assert not finished.wait(0.1)
+        assert first.store.read_claim('C-A') is None
+    assert finished.wait(5)
+    thread.join()
+    assert not failures
+    assert first.store.read_claim('C-A')[0].statement == 'Draft.'
