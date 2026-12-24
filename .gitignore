@@ -45,3 +45,10 @@ node_modules/
 *.dmg
 *.vsix
 evals/runs/
+
+# Raw audit evidence dumps (keep markdown/TSV reports tracked)
+docs/audits/*/evidence/
+docs/audits/*/probes/
+docs/audits/*/hillclimb/evidence/
+docs/audits/*/hillclimb/probes/
+docs/audits/*/hillclimb/archive-manifest.json

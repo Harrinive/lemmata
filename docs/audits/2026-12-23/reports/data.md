@@ -1,0 +1,56 @@
+# Scientific data, compute, and inspectors
+
+This audit checks whether Compute preserves run coordinates, convergence evidence, and data meaning through storage, comparison, and display. Baseline `001cd0d0bab511c0eea595f4ef8fe72e0560c6dc`. The probe creates disposable Run Cards and scientific files, drives the standalone Chrome workbench against the real local HTTP server, and checks outputs against fixture values. [Reproducer](../probes/data_probe.py) · [Observed outputs](../evidence/data-probe.jsonl)
+
+```sh
+uv run python docs/audits/2026-12-23/probes/data_probe.py
+```
+
+The probe's assertions identify baseline symptoms and passing controls. Use the expected values in this report when checking a repair. Add `--rpc-only` to skip Chrome. Set `LEMMATA_CHROME_BIN` to use a specific Chromium executable.
+
+## Findings
+
+### DATA-1. Empty pinned slices show observations from other runs
+
+**High scientific impact, high confidence.** In a four-axis sparse study, `method=perturb` and `num.cutoff=64` have zero matching runs. With those pins selected, **2D Heatmap** shows cells containing 14, 40, and 80. Those observations came from either another method or another cutoff. **Slicer / Stepper** at `bias=0` with `gain=1` and the same pins shows 34.67 and “3 runs” despite having zero matching runs. The 34.67 is the rounded unfiltered mean of 10, 14, and 80 at that bias. Changing the heatmap cutoff to 32 correctly shows the lone matching measurement, 80.
+
+The browser computes the empty slice correctly. The heatmap replaces it with a legacy grid whenever zero cells contain data. The stepper replaces an empty selection with the unfiltered step's average, count, and representative figure. A valid pin therefore changes the scientific question on screen while leaving the previous selection visible. Only use the legacy fallback for legacy records that lack run rows. Use a distinct empty state and omit the fallback figure when the selected run set is empty. Verify that empty, partially populated, and fully populated slices preserve the same pins for values, counts, and figures. [HeatmapExplorer.tsx](../../../../vscode-extension/webview/src/components/compute/HeatmapExplorer.tsx#L682) · [ComputeMatrixView.tsx](../../../../vscode-extension/webview/src/components/ComputeMatrixView.tsx#L298) · [Stepper rendering](../../../../vscode-extension/webview/src/components/ComputeMatrixView.tsx#L1247)
+
+### DATA-2. Compute counts unchecked runs as converged
+
+**High scientific impact, high confidence.** An isolated successful run with `overall_health=unverified` and zero health checks produces `converged_count=1` and `coverage_pct=100.0`. Chrome shows “100% converged” on the study card and “1/1 converged” in its detail. Four runs with an explicit passing tolerance check produce the same 100% rate as a passing control.
+
+Study aggregation treats both passing and unverified successful runs as converged. A researcher can read an absent assessment as a positive scientific finding. Require an explicit convergence-specific assessment for the word converged and surface unchecked counts separately; a generic caller-supplied `overall_health=pass` is insufficient. If the available field describes general run health, label it accordingly. Independently check how process success and the stored health classification should appear together. Confirm that a mixed study with one convergence pass, one unchecked success, one warning, and one failed run reports those distinctions. The same service count feeds the Acpira panel. [service_studies.py](../../../../packages/lemmata-cli/src/lemmata_cli/service_studies.py#L113) · [Caller-supplied health](../../../../packages/lemmata-cli/src/lemmata_cli/mcp_compute.py#L237) · [ComputeMatrixView.tsx](../../../../vscode-extension/webview/src/components/ComputeMatrixView.tsx#L643) · [Acpira compute panel](../../../../plugins/lemmata/ui/compute_panel.tsx#L715)
+
+### DATA-3. Controlled comparison discards runs at matched physical coordinates
+
+**High scientific impact, high confidence.** At shared `bias=0`, Solver A and Solver B give 10 and 20 at cutoff 32, and both give 100 at cutoff 64. The scientifically interpretable same-cutoff deltas are 10 and 0. The response reports only a cutoff-64 pair with delta 0. It omits both cutoff-32 runs from matched and unmatched results. A caller can see both IDs in input bookkeeping, but the normal comparison table presents one matched coordinate and no ambiguity. Asking the RPC to include `num.cutoff` in the match keys produces `cutoff: null` from the physical namespace. A cutoff slice comparison within Solver A correctly matches on bias, reports delta 90, and retains the cutoff change. Two nonoverlapping biases remain unmatched as expected.
+
+The store indexes each physical coordinate to one run, so each later run in iteration order replaces its predecessor. The study service strips the `num.` prefix before invoking the physical-only matcher. Return explicit ambiguous buckets as the smallest safe repair and refuse unsupported match keys. Support numerical disambiguation through typed match keys if comparisons should allow it. Verify that every input run is represented as matched, unmatched, or ambiguous. Repeat with input order reversed and include a physical and numerical parameter with the same name. [store.py](../../../../packages/lemmata-runs/src/lemmata_runs/store.py#L112) · [service_studies.py](../../../../packages/lemmata-cli/src/lemmata_cli/service_studies.py#L692) · [ComparisonPane.tsx](../../../../vscode-extension/webview/src/components/compute/ComparisonPane.tsx#L548)
+
+### DATA-4. Saved heatmaps silently discard duplicate observations
+
+**Medium scientific impact, high confidence.** Two retained runs at the same complete coordinate measure 10 and 14. The built-in heatmap at `method=diag` and cutoff 32 displays 12 and labels the mean and the two-run overlap. A saved declarative heatmap with the same axes, observable, and pins displays 14 without an overlap indication. Saving and rediscovering the view preserves both pin values, so the mismatch happens during rendering.
+
+The declarative view writes each run directly into the same cell, replacing the previous value and run ID. Reuse the built-in bucketing and overlap display for both views. Preserve both run IDs so that drilling into an aggregate cell does not imply that one run produced the mean. Check that reordering the two stored runs leaves the plotted aggregate and constituent runs unchanged. [CustomViewsPane.tsx](../../../../vscode-extension/webview/src/components/compute/CustomViewsPane.tsx#L164) · [HeatmapExplorer.tsx](../../../../vscode-extension/webview/src/components/compute/HeatmapExplorer.tsx#L587)
+
+### DATA-5. Small NPY and NPZ previews materialize full arrays
+
+**Medium resource impact, high confidence about read behavior.** The probe's real compressed NPZ contains one 262,144-element float64 array. Both metadata listing and a request for elements 2 and 3 return correct results. Each request reads the full 2,097,152-byte member payload plus its NPY header before returning. The probe counts bytes delivered by the actual ZIP member stream. It does not measure peak memory or time. NPY metadata and slice paths also load eagerly in source. The CSV column and JSON paths parse data eagerly, with behavior dependent on format and view.
+
+The HDF5 control creates an 8 GiB logical vector in a 1,400-byte fill-only file. A full-range request reads a bounded 1,048,576-element portion and returns eight sampled sevens with truncation and downsampling flags. A two-element selection at the far end returns two sevens at the correct indices without truncation. The HDF5 selection cap precedes the read. The NumPy cap follows materialization, so the bounded response cannot protect a browser action from running out of memory on a large array.
+
+Read NPY headers for metadata and use memory mapping for numeric slices. Read NPZ member headers for metadata and give oversized members a clear size limit or a bounded on-disk decode path. Retain pickle rejection. Verify both the number of returned values and the resources required to obtain them. [dataset_browser.py](../../../../packages/lemmata-runs/src/lemmata_runs/dataset_browser.py#L434) · [HDF5 read order](../../../../packages/lemmata-runs/src/lemmata_runs/dataset_browser.py#L725) · [NPZ and NPY read order](../../../../packages/lemmata-runs/src/lemmata_runs/dataset_browser.py#L790)
+
+## Coverage and limits
+
+| Area | Evidence |
+| --- | --- |
+| Contracts and persistence | `lemmata_core.runs` defines physical and numerical parameter maps, tolerance statuses, artifact metadata, and result envelopes. `LemmataRunStore` persists cards to SQLite and mirrors them to JSONL. `service_base._load_run_cards` feeds the study service. The probe uses SQLite. Existing comparison tests cover JSONL with unique coordinates. |
+| Study selection and presentation | RPC and Chrome exercise singleton unchecked and four-dimensional sparse studies, categorical and numerical pins, duplicate complete coordinates, a missing slice, persistence of declarative pins, and same-coordinate solver comparison. The comparison and pin results are observed directly in Chrome. |
+| Datasets | Real files exercise every advertised extension. The probe checks complex magnitude, phase in radians, real and imaginary projections, recorded units, explicit tensor selection with strided indices, and bounded HDF5 output. Existing tests cover NaN, infinity, pickle rejection, missing entries, and table truncation. Coordinates here are array indices. The probe does not establish independent physical coordinate metadata mapping or cover all log-scale cases. |
+| Inspector discovery and execution | A top-level marker stays absent during discovery and appears during explicit execution. The real subprocess receives the run list and requested parameter. It uses `MPLBACKEND=Agg` and omits a synthetic caller variable. A real PNG resolves through the file endpoint. The probe checks a user exception, schema rejection, direct-child timeout, and a Marimo launch instruction. Native Marimo launch and child-process-tree cancellation remain unverified. The current UI exposes a running state and no cancel action. |
+| Host boundaries | Chrome serves the checked-in standalone React assets. The VS Code extension maps inspector result paths to webview URLs and uses the shared React panes. Native VS Code and Acpira interactions were traced in source. Their behavior on these fixtures remains unverified. |
+| Measurement | The ZIP byte count describes decoded bytes handed to the loader for the specified fixture. The sparse HDF5 workload measures the capped returned slice shape and on-disk fixture size. Neither result establishes throughput, peak memory, nor behavior of remote datasets. Slurm and cleanup are assigned to the ownership and operations audit. |
+
+Build the Lever produced a rerunnable probe with disposable data. Test Behavior, Not Implementation tied the assertions to HTTP payloads and visible browser states. Prove It Works verified those states through the standalone workbench. Fix Root Causes traced fallback and overwrite behavior to the first decision that discards the selected coordinate or run.
