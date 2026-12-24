@@ -152,3 +152,34 @@ def test_restore_retry_keeps_ownership_and_full_undo(tmp_path, monkeypatch):
     undo = restarted.list_change_history()['changes'][0]['change_id']
     restarted.revert_change(undo)
     assert all(restarted.get_node(cid).statement == 'Replacement.' for cid in marks)
+
+
+def test_batch_serializes_late_watermark_effect(tmp_path, monkeypatch):
+    from lemmata_cli import mcp_knowledge
+    from lemmata_cli.workbench_mcp import build_workbench_mcp_server
+
+    tools = build_workbench_mcp_server(tmp_path)._tool_manager._tools
+    entered, release, attempted, finished = (threading.Event() for _ in range(4))
+    original = mcp_knowledge.update_curator_watermarks
+    def paused(*a, **kw):
+        entered.set()
+        assert release.wait(3)
+        return original(*a, **kw)
+    monkeypatch.setattr(mcp_knowledge, 'update_curator_watermarks', paused)
+    def batch():
+        return tools['record_claims_batch'].fn(claims=[{'id': 'C-A', 'title': 'A', 'statement': 'Original.'}], workspace=str(tmp_path))
+    def competing():
+        assert entered.wait(3)
+        attempted.set()
+        KnowledgeGraphEngine(tmp_path).upsert_node(ClaimNode(id='C-B', title='B'))
+        finished.set()
+    with ThreadPoolExecutor(2) as pool:
+        a, b = pool.submit(batch), pool.submit(competing)
+        try:
+            assert attempted.wait(3)
+            assert not finished.wait(.1)
+        finally:
+            release.set()
+        assert a.result()['created'] == ['C-A']
+        b.result()
+    assert finished.is_set()
