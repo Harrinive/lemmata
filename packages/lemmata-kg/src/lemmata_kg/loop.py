@@ -46,6 +46,8 @@ from lemmata_kg.synthesizer import (
     resolve_workbench_mcp_spec,
 )
 
+from lemmata_kg.terminal_checks import (artifact_sources, check_sources, load_terminal_conventions, source_snapshot)
+
 ApprovalCallback = Callable[[str, str, ContextPacket], bool]
 
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -184,7 +186,7 @@ def _build_worker_prompt(
         "repo-wide scans and archive/obsolete directories. If a needed definition or contradiction is missing, "
         "do a targeted read of that specific file and add a dependency edge only if it is a real mathematical "
         "or physical prerequisite.\n"
-        "- Hard write fence: never edit files under contracts/, never delete gitignored scientific binaries "
+        "- Workspace write rules (native host enforcement varies): never edit files under contracts/, never delete gitignored scientific binaries "
         "(*.h5, *.hdf5, *.npz, *.zarr, *.ckpt, *.jld2), and never overwrite verified, user_locked, or "
         "human-edited claims directly (use propose_knowledge_refactor for protected claims).\n"
         f"{cluster_rule}\n"
@@ -551,6 +553,14 @@ def run_single_cycle(
         suggested_action=suggested_action,
         cluster_budget_exhausted=cluster_exhausted,
     )
+    before_sources = source_snapshot(root)
+    checked_artifacts = artifact_sources(root, packet)
+    locked_conventions = load_terminal_conventions(root)
+    preflight = {"conventions": locked_conventions,
+                 "matched_backtracks": packet.matching_backtracks,
+                 "findings": check_sources(root, checked_artifacts, locked_conventions),
+                 "scope": "Warnings before execution; changed supported text and target artifacts checked afterward. Not a filesystem sandbox."}
+    prompt += "\n\nTerminal preflight:\n" + json.dumps(preflight, indent=2)
     sys_ctx = load_workbench_system_context() if system_context is None else system_context
     env = dict(os.environ)
     env["LEMMATA_PROJECT_ROOT"] = str(root)
@@ -611,6 +621,15 @@ def run_single_cycle(
             return failed_outcome(reason,
                 f"Worker exit {worker_res.exit_code}. Diagnostics (not completed findings):\n{worker_summary}",
                 exit_code=worker_res.exit_code, admitted=True, truncated=truncated)
+
+        after_sources = source_snapshot(root)
+        changed_sources = {rel for rel, metadata in after_sources.items() if before_sources.get(rel) != metadata}
+        post_errors = check_sources(root, checked_artifacts | changed_sources, locked_conventions)
+        if post_errors:
+            final_activity_summary = "postcheck_failed"
+            return failed_outcome("postcheck_failed", "Terminal post-run checks failed; edits remain on disk:\n" +
+                                  "\n".join(post_errors), exit_code=worker_res.exit_code, admitted=True,
+                                  truncated=truncated)
 
         post_node = eng.get_node(target_id)
         post_sha = post_node.semantic_sha256() if post_node is not None else pre_sha
