@@ -52,7 +52,20 @@ class SubmissionStore:
                 if selected is None or selected.get('max_cluster_jobs') is None:
                     raise ValueError('Managed cluster submission requires a task job estimate in supervisor policy')
                 limit = selected['max_cluster_jobs']
-                count = sum(row['state'] not in TERMINAL for row in data['intents'].values())
+                active = [row for row in data['intents'].values() if row['state'] not in TERMINAL]
+                known_jobs = {(row['spec']['cluster'].lower(), str(row['job_id']))
+                              for row in active if row.get('job_id')}
+                unresolved = sum(not row.get('job_id') for row in active)
+                # Include pre-migration jobs and externally discovered local rows,
+                # without counting a submitted intent and its projection twice.
+                jobs_path = self.root / '.research/cluster_jobs.json'
+                with file_lock(jobs_path):
+                    jobs_data = json.loads(jobs_path.read_text()) if jobs_path.exists() else []
+                    jobs = jobs_data if isinstance(jobs_data, list) else jobs_data['jobs']
+                    for row in jobs:
+                        if row.get('state', 'unknown').lower() not in TERMINAL and row.get('job_id'):
+                            known_jobs.add((str(row['cluster']).lower(), str(row['job_id'])))
+                count = unresolved + len(known_jobs)
                 if count >= limit:
                     raise ValueError(f'Managed cluster job limit {limit} reached ({count} active or uncertain submissions)')
             record = {'fingerprint': fingerprint, 'spec': spec.model_dump(mode='json'),

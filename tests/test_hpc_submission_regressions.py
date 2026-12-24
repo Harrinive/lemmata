@@ -207,3 +207,23 @@ def test_registered_mcp_timeout_replay_and_local_status_expose_intent(tmp_path, 
     assert len(calls) == 1
     result = tool(action='status', workspace=str(tmp_path))
     assert result['submissions']['mcp-trial']['state'] == 'unknown'
+
+
+def test_legacy_tracked_job_occupies_admission_capacity(tmp_path, monkeypatch):
+    from lemmata_core.admission import configure_admission
+    configure_admission(tmp_path, 'managed', 1)
+    monkeypatch.setenv('LEMMATA_MANAGED_ADMISSION_SCOPE', 'managed')
+    (tmp_path / '.research/cluster_jobs.json').write_text(json.dumps({'jobs': [{'cluster': 'alpha', 'job_id': '9', 'state': 'unknown'}]}))
+    calls = []
+    with pytest.raises(ValueError, match='limit'):
+        SrunxHpcAdapter(tmp_path, runner=lambda *a, **k: calls.append(a)).submit(spec())
+    assert not calls
+
+
+def test_matching_intent_and_job_projection_count_once(tmp_path, monkeypatch):
+    from lemmata_core.admission import configure_admission
+    configure_admission(tmp_path, 'managed', 2)
+    monkeypatch.setenv('LEMMATA_MANAGED_ADMISSION_SCOPE', 'managed')
+    adapter = SrunxHpcAdapter(tmp_path, runner=accepted)
+    adapter.submit(spec())
+    assert adapter.submit(spec('second-trial')).job_id == '21'
