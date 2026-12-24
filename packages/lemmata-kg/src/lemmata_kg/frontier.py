@@ -8,8 +8,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from lemmata_core.context_limits import compact_value
 from lemmata_core.backtracks import load_backtracks, regime_value_matches
+from lemmata_core.context_limits import compact_value
 from lemmata_core.models import (
     ClaimKind,
     ClaimNode,
