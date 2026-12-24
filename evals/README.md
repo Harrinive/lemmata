@@ -21,6 +21,8 @@ Automated offline and live evaluation suite for [Lemmata](../README.md) (see [AR
 | `evals/ui_hillclimb.py` | Playwright, Chrome, and offline `axe-core` runner checking UI and UX invariants across 320x820 Acpira panels (under iframe CSP) and 1440x900 Visual Workbench views in dark and light themes. |
 | `evals/run_live_evals.py` | Live scenario runner (`S1` through `S6`, `pass^k`) executing headless `claude` or `codex` runs in fresh `lemmata init` workspaces. |
 | `evals/kg_org_benchmark.py` | Spoiler-free multi-folder corpus isolation, deterministic knowledge graph structural gates, and Dual-Lens benchmark runner. |
+| `evals/e2e_hillclimb.md` | Self-contained end-to-end interactive hill-climb playbook (monitor → independent multi-dimensional audit → parallel fixes → CI/install → reset) for single rounds or continuous semi-autonomous loops. |
+| `evals/e2e_history.jsonl` | Append-only per-trial scorecard and telemetry ledger backing `evals/e2e_hillclimb.md` (detailed reports archived under `docs/audits/trials/`). |
 | `evals/vendor/axe.min.js` | Unmodified `axe-core` 4.14.1 (`MPL-2.0`, see `evals/vendor/AXE_LICENSE.txt`) for offline accessibility auditing. |
 
 ## Usage
@@ -49,6 +51,14 @@ uv run python -m evals.ui_hillclimb --fixture transmon --out evals/runs/ui-check
 
 ```bash
 uv run python -m evals.run_live_evals --dry-run --out /tmp/live-dry-run
+```
+
+### Run an interactive end-to-end hill-climb round
+
+Point a coordinator agent at [evals/e2e_hillclimb.md](e2e_hillclimb.md) (tracks trial telemetry in [evals/e2e_history.jsonl](e2e_history.jsonl) and archives full reports under `docs/audits/trials/`). To reset a demo workspace cleanly between trials:
+
+```bash
+uv run python scripts/reset_demo_seed.py --demo demos/transmon-readout-demo --verify
 ```
 
 Inspect runtime, MCP, guard, and curator traces emitted during live runs with `lemmata logs --since 1h`.

@@ -64,7 +64,15 @@ Confirm that numeric claims with passing receipts appear in `verify_queue` await
 
 ## Resetting for another test run
 
-To replay the demo from a clean 1-node slate:
+From the repository root, run the deterministic seed reset helper:
 
-1. Delete generated scripts, figures, run outputs, `.research/` runtime logs or receipts, and newly created claim files inside `demos/transmon-readout-demo/`. Keep `knowledge/claims/Q-01.md`, `conventions.yaml`, `knowledge/BACKTRACKS.md`, `lemmata.yaml`, `pyproject.toml`, `AGENTS.md`, `README.md`, `hooks/`, `.agents/`, and `notebooks/`.
+```bash
+uv run python scripts/reset_demo_seed.py --demo demos/transmon-readout-demo --verify
+```
+
+Or manually replay from a clean 1-node slate:
+
+1. Delete generated scripts, figures, run outputs, `.lemmata/`, `.research/` runtime logs or receipts, and newly created claim files inside `demos/transmon-readout-demo/`. Keep `knowledge/claims/Q-01.md`, `conventions.yaml`, `knowledge/BACKTRACKS.md`, `lemmata.yaml`, `pyproject.toml`, `AGENTS.md`, `README.md`, `hooks/`, `.agents/`, and `notebooks/`.
 2. Restore `knowledge/claims/Q-01.md` (removing any edges added during the run) and `knowledge/BACKTRACKS.md` (returning it to the empty template), or re-initialize a fresh directory with `lemmata init` and copy those seed files over.
+
+For the full semi-autonomous **monitor → audit → fix → verify → reset** improvement loop across trials, see [evals/e2e_hillclimb.md](../evals/e2e_hillclimb.md) and [evals/e2e_history.jsonl](../evals/e2e_history.jsonl).
