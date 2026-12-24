@@ -177,13 +177,13 @@ def _axis_coords_from_selection(
 
 def _project_complex(arr: np.ndarray[Any, Any], complex_mode: ComplexMode) -> np.ndarray[Any, Any]:
     if complex_mode in ("magnitude", "both"):
-        return np.abs(arr)
+        return np.asarray(np.abs(arr))
     if complex_mode == "phase":
-        return np.angle(arr)
+        return np.asarray(np.angle(arr))
     if complex_mode == "real":
-        return arr.real
+        return np.asarray(arr.real)
     if complex_mode == "imag":
-        return arr.imag
+        return np.asarray(arr.imag)
     raise ValueError(f"Unsupported complex_mode: {complex_mode!r}")
 
 
