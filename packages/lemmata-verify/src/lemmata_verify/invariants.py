@@ -546,6 +546,7 @@ def check_branch_overlap(
             passed=False,
             status=HealthStatus.FAIL,
             measured=min_diag,
+            observations=len(info["diag_overlaps"]),
             tolerance=min_overlap,
             message=(
                 f"Avoided-crossing branch swap detected under naive energy ordering: "
@@ -560,6 +561,7 @@ def check_branch_overlap(
             passed=False,
             status=HealthStatus.FAIL,
             measured=min_diag,
+            observations=len(info["diag_overlaps"]),
             tolerance=min_overlap,
             message=(
                 f"Low eigenstate overlap without swap: min_diag_overlap={min_diag:.4f} "
@@ -572,6 +574,7 @@ def check_branch_overlap(
         passed=True,
         status=HealthStatus.PASS,
         measured=min_diag,
+        observations=len(info["diag_overlaps"]),
         tolerance=min_overlap,
         message=f"Branch ordering consistent: min_diag_overlap={min_diag:.4f} >= {min_overlap:.4f}.",
     )

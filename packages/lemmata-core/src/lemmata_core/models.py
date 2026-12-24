@@ -146,7 +146,7 @@ def select_verification_receipt(
     for receipt in sorted(candidates, key=lambda r: (timestamp(r), r.receipt_id), reverse=True):
         if runs and (receipt.run_id not in runs or len(runs) != 1):
             continue
-        if not any(r.observations > 0 and (r.name == "no_nan_inf" or r.name.startswith(("convergence", "hermiticity", "unitarity", "density_matrix", "tolerance:"))) for r in receipt.results):
+        if not any(r.observations > 0 and (r.name == "no_nan_inf" or r.name.startswith(("convergence", "hermiticity", "unitarity", "density_matrix", "branch_overlap", "tolerance:"))) for r in receipt.results):
             continue
         if not receipt.has_non_vacuous_pass() or not receipt.is_current(root):
             continue

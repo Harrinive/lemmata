@@ -363,3 +363,10 @@ def test_curator_bare_citation_stays_proposed(ws):
         engine=eng,
     )
     assert eng.get_node("C").status == S.PROPOSED
+
+
+def test_branch_overlap_records_observed_states():
+    from lemmata_verify import check_branch_overlap
+    result = check_branch_overlap([[1, 0], [0, 1]], [[1, 0], [0, 1]])
+    assert result.passed
+    assert result.observations == 2
