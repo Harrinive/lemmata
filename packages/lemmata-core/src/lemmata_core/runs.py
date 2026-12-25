@@ -5,7 +5,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class HealthStatus(StrEnum):
@@ -68,6 +68,8 @@ class RegimeCoverage(BaseModel):
 
 class RunCard(BaseModel):
     """Physics-native Run Card decoupled from Git commit ancestry and ML leaderboards."""
+
+    model_config = ConfigDict(extra="ignore")
 
     run_id: str
     name: str
@@ -145,9 +147,6 @@ class StudyGroup(BaseModel):
     archived: bool = False
     constant_params: dict[str, Any] = Field(default_factory=dict)
     varying_params: dict[str, list[Any]] = Field(default_factory=dict)
-    headline_observable: str | None = None
-    headline_observable_label: str | None = None
-    headline_range: str | None = None
     observable_labels: dict[str, str] = Field(default_factory=dict)
     parameter_labels: dict[str, str] = Field(default_factory=dict)
     source_files: list[str] = Field(default_factory=list)
@@ -212,6 +211,7 @@ class DataEntryInfo(BaseModel):
     ndim: int = 0
     kind: Literal["array", "table", "scalar", "json"] = "array"
     columns: list[str] = Field(default_factory=list)
+    label: str = ""
     attrs: dict[str, Any] = Field(default_factory=dict)
     axis_labels: list[str] = Field(default_factory=list)
     axis_names: list[str] = Field(default_factory=list)
@@ -264,6 +264,7 @@ class DatasetSlicePayload(BaseModel):
     table_columns: list[str] = Field(default_factory=list)
     table_rows: list[dict[str, Any]] = Field(default_factory=list)
     scalar_value: Any = None
+    label: str = ""
     attrs: dict[str, Any] = Field(default_factory=dict)
     root_attrs: dict[str, Any] = Field(default_factory=dict)
 

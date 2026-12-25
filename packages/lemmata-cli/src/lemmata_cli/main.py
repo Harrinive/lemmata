@@ -50,6 +50,12 @@ publish_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(publish_app, name="publish")
+kg_app = typer.Typer(
+    name="kg",
+    help="Knowledge graph maintenance and interrupted-batch recovery.",
+    no_args_is_help=True,
+)
+app.add_typer(kg_app, name="kg")
 app.add_typer(
     upstream_app,
     name="upstream",
@@ -204,6 +210,68 @@ def publish_init_cmd(
         console.print(f"    [green]+[/green] {rel}")
     for rel in res.skipped:
         console.print(f"    [dim]=[/dim] {rel} (kept existing)")
+
+
+@kg_app.command("recover")
+def kg_recover_cmd(
+    workspace: Annotated[
+        Path,
+        typer.Option("--workspace", "-w", help="Physics project directory"),
+    ] = Path("."),
+    inspect_only: Annotated[
+        bool,
+        typer.Option("--inspect", help="Inspect pending batch status and conflicts without modifying files"),
+    ] = False,
+    json_out: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON"),
+    ] = False,
+) -> None:
+    """Inspect or recover an interrupted Knowledge Graph batch write (fail-closed on human conflicts)."""
+    from lemmata_kg import KnowledgeGraphEngine
+
+    resolved_ws = workspace.expanduser().resolve()
+    eng = KnowledgeGraphEngine(resolved_ws)
+    if inspect_only:
+        st = eng.pending_batch_status()
+        if json_out:
+            typer.echo(json.dumps(st, indent=2, ensure_ascii=False))
+            return
+        if st.get("status") == "no_pending_batch":
+            console.print("[green]No pending interrupted batch.[/green]")
+            return
+        conflicts = st.get("conflicts") or []
+        console.print(
+            f"[bold cyan]Pending batch:[/bold cyan] {rich_escape(str(st.get('operation_id') or ''))} · "
+            f"completed={len(st.get('completed') or [])} · "
+            f"remaining={len(st.get('remaining') or [])} · "
+            f"conflicts={len(conflicts)}"
+        )
+        for c in conflicts:
+            console.print(f"  [red]conflict[/red] {rich_escape(str(c.get('path') or c.get('kind')))}")
+        return
+
+    try:
+        res = eng.recover_pending_batch()
+    except ValueError as exc:
+        st = eng.pending_batch_status()
+        if json_out:
+            typer.echo(json.dumps({"error": str(exc), "status": st}, indent=2, ensure_ascii=False))
+        else:
+            console.print(f"[bold red]Recovery blocked:[/bold red] {rich_escape(str(exc))}")
+            for c in st.get("conflicts") or []:
+                console.print(
+                    f"  [red]conflict[/red] {rich_escape(str(c.get('path') or c.get('kind')))}"
+                )
+        raise typer.Exit(code=1) from exc
+
+    if json_out:
+        typer.echo(json.dumps(res, indent=2, ensure_ascii=False))
+        return
+    if res.get("status") == "no_pending_batch":
+        console.print("[green]No pending interrupted batch.[/green]")
+    else:
+        console.print("[bold green]Recovered interrupted Knowledge Graph batch cleanly.[/bold green]")
 
 
 @app.command("doctor")

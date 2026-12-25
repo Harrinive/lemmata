@@ -10,7 +10,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from lemmata_core.runs import HealthStatus
 
@@ -229,8 +229,26 @@ class ClaimPriority(StrEnum):
 
     CORE = "core"
     SUPPORTING = "supporting"
-    EXPLORATORY = "exploratory"
     ARCHIVED = "archived"
+
+
+def parse_claim_priority(value: Any, *, field_name: str = "priority") -> ClaimPriority:
+    """Parse a `ClaimPriority`, silently normalizing legacy `'exploratory'` to `'supporting'`."""
+    if value is None:
+        return ClaimPriority.SUPPORTING
+    if isinstance(value, ClaimPriority):
+        return value
+    if not isinstance(value, str):
+        valid = ", ".join(p.value for p in ClaimPriority)
+        raise ValueError(f"Invalid {field_name}={value!r}. Valid options: {valid}")
+    cleaned = value.strip().lower()
+    if not cleaned or cleaned == "exploratory":
+        return ClaimPriority.SUPPORTING
+    try:
+        return ClaimPriority(cleaned)
+    except ValueError as exc:
+        valid = ", ".join(p.value for p in ClaimPriority)
+        raise ValueError(f"Invalid {field_name}={value!r}. Valid options: {valid}") from exc
 
 
 class CardTemplate(StrEnum):
@@ -351,12 +369,20 @@ class ClaimNode(BaseModel):
         default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds")
     )
 
+    @field_validator("priority", mode="before")
+    @classmethod
+    def _normalize_priority(cls, value: Any) -> ClaimPriority:
+        return parse_claim_priority(value)
+
     def semantic_sha256(self) -> str:
-        """Hash ONLY scientific content (excludes layout, curation ownership, and timestamps)."""
+        """Hash ONLY scientific content (excludes layout, stripped legacy metadata, ownership, and timestamps)."""
         semantic = self.model_dump(
             mode="json",
             exclude={
                 *VISUAL_LAYOUT_FIELDS,
+                "summary",
+                "spine_order",
+                "tags",
                 "curated_by",
                 "user_locked",
                 "created_at",
@@ -473,6 +499,11 @@ class FrontierItem(BaseModel):
     blast_radius: int = 0
     dependencies_verified: bool = True
     suggested_action: str = ""
+
+    @field_validator("priority", mode="before")
+    @classmethod
+    def _normalize_priority(cls, value: Any) -> ClaimPriority:
+        return parse_claim_priority(value)
 
 
 class ResearchFrontier(BaseModel):

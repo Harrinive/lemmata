@@ -16,12 +16,12 @@ Knowledge Graph under `knowledge/claims/`:
 3. **Stage 3 — Chief-Editor Spine Synthesis (`claude -p --model <editor_model>`):**
    Equipped with full `lemmata-mcp` + upgraded organizer context, reads
    all dossiers + the `CorpusInventory` centrality table and builds the graph via
-   `record_claims_batch` (3–7 `core` spine claims, `supporting`, `exploratory`,
-   `archived`, `knowledge/BACKTRACKS.md`, and `audit_knowledge_structure`).
+   `record_claims` (3–7 `core` spine claims, `supporting`, `archived`,
+   `knowledge/BACKTRACKS.md`, and inline `structural_warnings`).
 4. **Stage 4 — Cold Devil's Advocate Pruner (`claude -p --model <pruner_model>`):**
    Adversarially challenges every `core` claim against central-thesis criteria,
    audits epistemic honesty against validation files, fixes every structural
-   issue flagged by `audit_knowledge_structure`, and ensures a clean
+   issue flagged by `analyze_knowledge_graph`, and ensures a clean
    `knowledge/lenses/main-paper.yaml` lens is persisted via `save_lens`.
 """
 
@@ -51,7 +51,7 @@ from lemmata_core.agent_runner import (
 from lemmata_core.agent_runner import (
     build_agent_command as _core_build_agent_command,
 )
-from lemmata_core.models import CARD_TEMPLATE_GUIDANCE, ClaimPriority
+from lemmata_core.models import ClaimPriority
 from pydantic import BaseModel, Field
 
 from lemmata_kg.engine import KnowledgeGraphEngine
@@ -63,6 +63,7 @@ from lemmata_kg.organizer import (
     LensSpec,
     _canonical_file_cap,
     analyze_knowledge_graph,
+    derive_core_order,
     save_lens,
     scan_research_corpus,
 )
@@ -728,24 +729,24 @@ def _build_stage3_editor_prompt(
         "## Workstream Dossiers (Stage-2 Parallel Map)\n"
         f"```json\n{dossiers_json}\n```\n\n"
         "## Chief-Editor Synthesis Mandate\n"
-        "Use `record_claims_batch` to build a clean, grounded, non-circular Living Knowledge Graph "
-        "covering ALL significant workstream families (active, exploratory, script, archive, obsolete) "
-        "without discarding dropped or exploratory ideas.\n\n"
+        "Use `record_claims` to build a clean, grounded, non-circular Living Knowledge Graph "
+        "covering ALL significant workstream families (active, side studies, script, archive, obsolete) "
+        "without discarding dropped or side-branch ideas.\n\n"
         "Follow these strict rules:\n"
         "1. **Hard Scarcity & Card-First Focus on `core`:** Designate ONLY 3–7 foundational physical "
-        "claims/theorems/no-go results as `priority=\"core\"` with sequential `spine_order` (`1..K`) "
-        "answering the project's central physical question (`core_share <= 0.35`), focused on primary "
-        "thesis results without over-bundling auxiliary/ruled-out appendix constructions. Keep every "
-        "`core` title concise (`<= 68` chars, ~6–10 words) so cards never truncate, and link `core` "
+        "claims/theorems/no-go results as `priority=\"core\"` (core order is auto-derived topologically "
+        "along causal edges) answering the project's central physical question (`core_share <= 0.35`), "
+        "focused on primary thesis results without over-bundling auxiliary/ruled-out appendix constructions. "
+        "Keep every `core` title concise (`<= 68` chars, ~6–10 words) so cards never truncate, and link `core` "
         "nodes directly by core-to-core edges into one connected spine.\n"
         "2. **Priority Tiers (Orthogonal to Epistemic Status):**\n"
-        "   - `core`: 3–7 headline pillars with `spine_order` (`1..K`) and concrete `priority_rationale`.\n"
-        "   - `supporting`: formal proofs, lemmas, methods, numerical verifications, and audit/caveat studies.\n"
-        "   - `exploratory`: side applications, downstream extensions, and unfinished directions.\n"
+        "   - `core`: 3–7 headline pillars.\n"
+        "   - `supporting` (default, omit on write): formal proofs, lemmas, methods, numerical verifications, "
+        "side branches, open questions, and audit/caveat studies.\n"
         "   - `archived`: obsolete drafts, abandoned approaches, and superseded/falsified framings "
         "(`status=\"superseded\"` or `\"refuted\"`, never `\"stale\"`), each linked by an explicit "
         "incoming `newer --supersedes--> archived` or `counterexample --refutes--> archived` edge "
-        "(not merely `cites`) and concrete `priority_rationale`.\n"
+        "(not merely `cites`), with an optional concise `archive_reason`.\n"
         "3. **Institutional Memory (`knowledge/BACKTRACKS.md`):** Append any major ruled-out physical regimes, "
         "abandoned approaches, or falsified directions to `knowledge/BACKTRACKS.md`.\n"
         "4. **Uniform Epistemic Honesty Across Derivation Cones:** Use strictly the 4 orthogonal "
@@ -771,21 +772,18 @@ def _build_stage3_editor_prompt(
         "(`A --depends_on/derived_from/assumes--> B` with `B --supports--> A`), never hardcode "
         "mutable `\"Core N\"` indices in edge notes (use concepts/titles instead), and point "
         "`synthesis --assumes/depends_on--> evaluation_criteria` (not criteria citing synthesis).\n"
-        "6. **First-Class `summary`, Scaling Rigor, Universal `$...$` KaTeX & Clean `regime` Pills:** "
-        "Populate `summary` on every claim with 1–2 short complete sentences stating the actual claim "
-        "or result (target `<= 180` chars, never setup/motivation) and break long statements into short "
-        "readable paragraphs (no walls of text). Audit every scaling law (e.g., "
+        "6. **Sharp Lead Paragraph, Scaling Rigor, Universal `$...$` KaTeX & Clean `regime`:** "
+        "Begin every claim `statement` with 1–2 short complete sentences stating the actual claim "
+        "or result (paragraph 1 serves as the card takeaway; never setup/motivation) and break long "
+        "statements into short readable paragraphs (no walls of text). Audit every scaling law (e.g., "
         "inertia vs stiffness vs frequency $\\omega \\sim \\sqrt{K/M}$, bulk vs average scaling) and "
         "parallel energy/coupling terms from first principles for dimensional homogeneity and asymptotic "
         "exponents. Use proper `$...$` LaTeX consistently across ALL tiers (`core`, `supporting`, "
-        "`exploratory`, and `archived` — never raw ASCII-TeX outside `$...$`), avoid literal Markdown "
+        "and `archived` — never raw ASCII-TeX outside `$...$`), avoid literal Markdown "
         "backticks around filenames in statements, and keep `regime` keys/values concise human-readable "
-        "text or valid `$...$` math (no `snake_case` slugs or bare `{}` outside `$...$`). "
-        "Choose `card_template` strictly from the 5 closed semantic options based on backing evidence: "
-        + "; ".join(f"`{t.value}` ({desc})" for t, desc in CARD_TEMPLATE_GUIDANCE.items())
-        + "\n"
-        "7. **Mandatory Self-Audit:** Call `audit_knowledge_structure` at the end of Stage 3 and report the "
-        "resulting structure concisely.\n"
+        "text or valid `$...$` math (no `snake_case` slugs or bare `{}` outside `$...$`).\n"
+        "7. **Mandatory Self-Audit:** Inspect the inline `structural_warnings` returned by `record_claims` "
+        "at the end of Stage 3 and resolve any reported structural issues before finishing.\n"
         "8. **Black-Box Rule:** Never read `~/.acpira/plugins`, `workspace_bin.json`, or workbench source files."
     )
 
@@ -816,20 +814,21 @@ def _summarize_current_claims(workspace_root: Path) -> list[dict[str, Any]]:
     eng = KnowledgeGraphEngine(workspace_root)
     eng.rebuild_index()
     nodes = eng.list_nodes()
+    all_edges = eng.list_edges()
     edges_by_src: dict[str, list[dict[str, str]]] = defaultdict(list)
-    for edge in eng.list_edges():
+    for edge in all_edges:
         edges_by_src[edge.source].append({"target": edge.target, "kind": edge.kind.value})
 
+    core_order = {cid: idx + 1 for idx, cid in enumerate(derive_core_order(nodes, all_edges))}
     priority_rank = {
         ClaimPriority.CORE: 0,
         ClaimPriority.SUPPORTING: 1,
-        ClaimPriority.EXPLORATORY: 2,
-        ClaimPriority.ARCHIVED: 3,
+        ClaimPriority.ARCHIVED: 2,
     }
     nodes.sort(
         key=lambda n: (
             priority_rank.get(n.priority, 9),
-            n.spine_order if n.spine_order is not None else 9999,
+            core_order.get(n.id, 9999),
             n.id,
         )
     )
@@ -846,12 +845,10 @@ def _summarize_current_claims(workspace_root: Path) -> list[dict[str, Any]]:
                 "id": n.id,
                 "kind": n.kind.value,
                 "priority": n.priority.value,
-                "spine_order": n.spine_order,
+                "core_order": core_order.get(n.id),
                 "status": n.status.value,
                 "cluster": n.cluster,
-                "card_template": n.card_template.value if n.card_template is not None else None,
                 "title": n.title,
-                "summary": n.summary,
                 "regime": dict(n.regime),
                 "priority_rationale": n.priority_rationale,
                 "artifacts": art_list,
@@ -889,8 +886,7 @@ def _build_cold_referee_prompt(
         "   - `caveat_as_supports_edges`: `question` nodes must use `refutes`, "
         "`assumes`, or `cites`, never `supports`.\n"
         "   - `priority_inversion_edges`: align each `supporting` node's priority with the tier it backs "
-        "(demote to `exploratory`/`archived` if it only serves exploratory/archived nodes; promote "
-        "`exploratory` nodes that directly `supports` a `core` claim to `supporting`).\n"
+        "(demote to `archived` if it only serves archived nodes).\n"
         "   - `antiparallel_edge_pairs`: remove redundant bidirectional `A --depends_on/derived_from/assumes--> B` "
         "plus `B --supports--> A` loops (keep one direction).\n"
         "   - `archived_stale_ids`: switch archived remediated items from `stale` to `superseded` or `refuted` "
@@ -906,13 +902,12 @@ def _build_cold_referee_prompt(
         "`knowledge/claims/<stub_id>.md`.\n"
         "   - `core_subgraph_disconnected_ids` & `disconnected_core_ids`: ensure direct core-to-core "
         "causal/logical edges form one connected `core`-only spine (`3-7` core claims, `core_share <= 0.35`, "
-        "sequential `spine_order: 1..K`, concise `priority_rationale`, focused on primary thesis results "
-        "without over-bundling auxiliary/ruled-out appendix constructions).\n"
-        "   - `has_dependency_cycle`, `misprioritized_archived_ids`, `missing_rationale_ids`, "
+        "focused on primary thesis results without over-bundling auxiliary/ruled-out appendix constructions).\n"
+        "   - `has_dependency_cycle`, `misprioritized_archived_ids`, "
         "`ungrounded_claim_ids`, `orphan_claim_ids`, `uncovered_families`.\n"
-        "2. **First-Principles Rigor, Concise `summary` & Universal Formatting:** Inspect backing source files "
-        "for every `core` and `analytic` claim. Verify each has a sharp 1–2 sentence `summary` (target `<= 180` "
-        "chars, stating the actual claim/result, never setup/motivation), breaks long statements into short "
+        "2. **First-Principles Rigor, Concise Lead Paragraph & Universal Formatting:** Inspect backing source files "
+        "for every `core` and `analytic` claim. Verify each starts its `statement` with a sharp 1–2 sentence lead "
+        "paragraph (stating the actual claim/result, never setup/motivation), breaks long statements into short "
         "readable paragraphs (never walls of text), states its explicit governing equation or bound, defines "
         "every symbol inline, states exact signs/units/hypotheses "
         "(replace opaque internal label shorthand with the explicit mathematical condition), verifies dimensional "
@@ -931,9 +926,6 @@ def _build_cold_referee_prompt(
         "attachments from the `.png`/`.svg` list above directly on the claims they illustrate, and ensure "
         "non-figure source artifacts carry accurate `line_start`, `line_end`, `label`, and `anchor`.\n"
         "   - Populate concise human-readable or `$...$` `regime` dicts on `core` and key `supporting` claims.\n"
-        "   - Set `card_template` strictly from the 5 closed semantic templates based on backing evidence: "
-        + "; ".join(f"`{t.value}` ({desc})" for t, desc in CARD_TEMPLATE_GUIDANCE.items())
-        + "\n"
         "   - Apply ONE uniform epistemic rubric across derivation cones: never leave constituent lemmas `verified` "
         "while marking the theorem built from them `proposed` for the same pending-review caveat (nor mark an "
         "exploratory ansatz `verified` while its parent numerical study is `proposed`). Use `verified` for genuinely "
@@ -943,15 +935,15 @@ def _build_cold_referee_prompt(
         "and current evidence; `question` nodes can never be `verified`; reserve `proposed` for genuinely unverified, "
         "conditional, by-inspection, or unaudited numerical claims; reserve `stale` strictly for *active* claims "
         "needing re-verification (never `archived` claims, which take `superseded` or `refuted`).\n"
-        "4. **Editing Mechanics:** Use `record_claims_batch` to add new claims (validates disk paths and "
-        "checks edge semantics). For editing existing draft claims under `knowledge/claims/<id>.md` "
+        "4. **Editing Mechanics:** Use `record_claims` to add or update claims (validates disk paths, "
+        "checks edge semantics, and returns inline `structural_warnings`). For editing existing draft claims under `knowledge/claims/<id>.md` "
         "(removing bad edges in YAML `edges:`, updating fields/statements/artifacts, or deleting empty "
         "stub files after folding artifacts), edit those Markdown files directly while keeping valid YAML "
         "frontmatter and clean `$...$` LaTeX (use `propose_knowledge_refactor` only for `user_locked` claims).\n"
         "5. **Surgical Budget & Re-Verify:** You ALREADY have the full claim roster and structural audit "
         "above. Do NOT crawl the whole workspace — inspect at most 4–6 specific cited files to verify "
         "equations, counterexamples, or convention conflicts, apply your fixes promptly in 1–2 targeted "
-        "edits/batches, call `audit_knowledge_structure` once to confirm zero blocking issues, and ensure "
+        "edits/batches, verify inline `structural_warnings` on `record_claims` is clean, and ensure "
         "`knowledge/lenses/main-paper.yaml` matches the final `core` spine.\n"
         "6. **Black-Box Rule:** Never read `~/.acpira/plugins`, `workspace_bin.json`, or workbench source files."
     )
@@ -975,9 +967,8 @@ def _build_stage4_pruner_prompt(
         "1. **Challenge Every `core` Claim:** Scrutinize each `core` node. Is it truly an indispensable "
         "pillar of the central thesis, or a bulky side application, tangential exploration, technical lemma, "
         "auxiliary appendix construction, or unverified draft? Demote inflated or tangential nodes to "
-        "`supporting`, `exploratory`, or `archived` via `record_claims_batch` (clearing `spine_order: null` "
-        "when demoting out of `core`), tighten `core` titles (`<= 68` chars, ~6–10 words), and tighten "
-        "`spine_order` (`1..K`, strictly 3–7 `core` claims, `core_share <= 0.35`) and `priority_rationale`.\n"
+        "`supporting` or `archived` via `record_claims`, tighten `core` titles (`<= 68` chars, ~6–10 words), "
+        "and keep strictly 3–7 `core` claims (`core_share <= 0.35`).\n"
         "2. **Uniform Epistemic Honesty & First-Principles Audit:** Inspect key validation/audit files listed "
         "above. Apply ONE verification rubric across derivation cones (never leave constituent lemmas `verified` "
         "while their parent theorem is `proposed` for the same review caveat, nor an exploratory ansatz "
@@ -995,20 +986,19 @@ def _build_stage4_pruner_prompt(
         "   - `has_dependency_cycle` (if a cycle edge must be removed, edit the outgoing edge in "
         "`knowledge/claims/<source_id>.md` cleanly and re-audit)\n"
         "   - `misprioritized_archived_ids` (never leave `superseded`/`refuted`/`quarantined` at `core`)\n"
-        "   - `missing_rationale_ids` (add concise `priority_rationale` to every `core` and `archived` claim)\n"
         "   - `ungrounded_claim_ids` (attach valid existing workspace-relative file paths)\n"
         "   - `orphan_claim_ids` (wire missing physical edges)\n"
         "   - `uncovered_families` (ensure `family_coverage_rate >= 0.90`)\n"
-        "   - Clean formatting & cross-references: concise 1–2 sentence `summary` (target `<= 180` chars) with "
+        "   - Clean formatting & cross-references: concise 1–2 sentence lead paragraph in `statement` with "
         "short readable paragraphs, exact `ArtifactRef` line ranges/anchors/labels, universal `$...$` LaTeX "
         "across all tiers including `archived` (no raw ASCII-TeX outside "
-        "`$...$`, no backtick filenames in prose), clean human-readable/`$...$` `regime` pills (no `snake_case` "
+        "`$...$`, no backtick filenames in prose), clean human-readable/`$...$` `regime` values (no `snake_case` "
         "slugs or bare `{}`), no mutable `\"Core N\"` indices in edge notes, and `synthesis --assumes/depends_on--> criteria`.\n"
         "4. **Narrative Lens:** Ensure a clean narrative lens `knowledge/lenses/main-paper.yaml` reflects "
-        "the final `core` spine, `supporting` appendix, and deferred `exploratory`/`archived` clusters "
+        "the final `core` spine, `supporting` appendix, and deferred `archived` clusters "
         "(you may write `knowledge/lenses/main-paper.yaml` with `id`, `title`, `spine`, `appendix`, "
         "`deferred_clusters`, or leave it for the post-stage lens writer).\n"
-        "5. **Re-Verify:** Call `audit_knowledge_structure` after all edits to confirm zero blocking issues.\n"
+        "5. **Re-Verify:** Confirm inline `structural_warnings` from `record_claims` reports zero blocking issues.\n"
         "6. **Black-Box Rule:** Never read `~/.acpira/plugins`, `workspace_bin.json`, or workbench source files."
     )
 
@@ -1021,10 +1011,9 @@ def ensure_main_paper_lens(workspace_root: Path, *, overwrite: bool = False) -> 
     eng = KnowledgeGraphEngine(root)
     eng.rebuild_index()
     nodes = eng.list_nodes()
+    all_edges = eng.list_edges()
 
-    core_nodes = [n for n in nodes if n.priority == ClaimPriority.CORE]
-    core_nodes.sort(key=lambda n: (n.spine_order if n.spine_order is not None else 9999, n.id))
-    spine_ids = [n.id for n in core_nodes]
+    spine_ids = derive_core_order(nodes, all_edges)
 
     if not overwrite and target.is_file() and target.stat().st_size > 20:
         try:
@@ -1038,7 +1027,7 @@ def ensure_main_paper_lens(workspace_root: Path, *, overwrite: bool = False) -> 
 
     deferred_map: dict[str, str] = {}
     for n in nodes:
-        if n.priority in {ClaimPriority.EXPLORATORY, ClaimPriority.ARCHIVED} and n.cluster:
+        if n.priority == ClaimPriority.ARCHIVED and n.cluster:
             deferred_map.setdefault(
                 n.cluster,
                 f"Deferred {n.priority.value} workstream preserved outside the main core spine.",

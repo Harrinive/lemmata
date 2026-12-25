@@ -20,7 +20,6 @@ import yaml
 from lemmata_core.config import DEFAULT_EVENTS_REL, LEGACY_EVENTS_REL
 from lemmata_core.models import (
     ArtifactRef,
-    CardTemplate,
     ClaimKind,
     ClaimNode,
     ClaimPriority,
@@ -29,6 +28,7 @@ from lemmata_core.models import (
     KnowledgeEdge,
     KnowledgeEvent,
     parse_card_template,
+    parse_claim_priority,
 )
 from lemmata_core.paths import file_lock
 from pydantic import BaseModel, Field
@@ -75,7 +75,6 @@ def _serialize_edge(edge: KnowledgeEdge) -> dict[str, Any]:
     out: dict[str, Any] = {
         "target": edge.target,
         "kind": edge.kind.value if isinstance(edge.kind, EdgeKind) else str(edge.kind),
-        "valence": float(edge.valence),
     }
     if edge.note:
         out["note"] = edge.note
@@ -92,37 +91,30 @@ def render_claim_markdown(
         key=lambda e: (e.target, str(e.kind), e.note),
     )
 
+    priority_val = parse_claim_priority(node.priority)
     frontmatter: dict[str, Any] = {
         "id": node.id,
         "kind": node.kind.value if isinstance(node.kind, ClaimKind) else str(node.kind),
         "title": node.title,
+        "status": (
+            node.status.value
+            if isinstance(node.status, EpistemicStatus)
+            else str(node.status)
+        ),
     }
-    if node.summary:
-        frontmatter["summary"] = node.summary
+    if priority_val != ClaimPriority.SUPPORTING:
+        frontmatter["priority"] = priority_val.value
+    if node.priority_rationale:
+        frontmatter["priority_rationale"] = node.priority_rationale
     frontmatter.update(
         {
-            "status": (
-                node.status.value
-                if isinstance(node.status, EpistemicStatus)
-                else str(node.status)
-            ),
-            "priority": (
-                node.priority.value
-                if isinstance(node.priority, ClaimPriority)
-                else str(node.priority)
-            ),
             "regime": node.regime,
             "artifacts": [
                 art.model_dump(mode="json", exclude_none=True) for art in node.artifacts
             ],
-            "tags": list(node.tags),
             "conventions_sha256": node.conventions_sha256,
         }
     )
-    if node.priority_rationale:
-        frontmatter["priority_rationale"] = node.priority_rationale
-    if node.spine_order is not None:
-        frontmatter["spine_order"] = int(node.spine_order)
     if node.curated_by is not None:
         frontmatter["curated_by"] = node.curated_by
     if node.user_locked:
@@ -137,12 +129,6 @@ def render_claim_markdown(
         frontmatter["color"] = node.color
     if node.pinned_layout:
         frontmatter["pinned_layout"] = True
-    if node.card_template is not None:
-        frontmatter["card_template"] = (
-            node.card_template.value
-            if isinstance(node.card_template, CardTemplate)
-            else str(node.card_template)
-        )
     frontmatter.update(
         {
             "created_at": node.created_at,
@@ -239,9 +225,7 @@ def parse_claim_markdown(
         "status": EpistemicStatus(
             str(meta.get("status", EpistemicStatus.PROPOSED.value))
         ),
-        "priority": ClaimPriority(
-            str(meta.get("priority") or ClaimPriority.SUPPORTING.value)
-        ),
+        "priority": parse_claim_priority(meta.get("priority")),
         "priority_rationale": str(meta.get("priority_rationale") or ""),
         "spine_order": (
             int(meta["spine_order"])

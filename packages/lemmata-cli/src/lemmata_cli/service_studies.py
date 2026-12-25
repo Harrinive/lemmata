@@ -22,12 +22,15 @@ from lemmata_core import (
     load_workspace_receipts,
 )
 from lemmata_kg import parse_claim_markdown
-from lemmata_runs import compare_runcards_intersection, inspect_data_file
+from lemmata_runs import (
+    compare_runcards_intersection,
+    extract_hdf5_dataset_labels,
+    extract_hdf5_dataset_units,
+    inspect_data_file,
+)
 
 from lemmata_cli.service_base import _ServiceBase
 from lemmata_cli.service_formatting import (
-    _HEALTH_SEVERITY,
-    _format_headline_range,
     _format_number,
     _is_numeric,
     _pluralize,
@@ -189,6 +192,25 @@ def _receipt_health_checks(receipt: VerificationReceipt) -> list[dict[str, Any]]
         ).model_dump(mode="json")
         for inv in receipt.results
     ]
+
+
+def _inline_health_checks_passing(run: RunCard) -> bool:
+    """Return True iff the run carries inline health_checks that all passed."""
+    if not run.health_checks:
+        return False
+    if run.overall_health in {HealthStatus.FAIL, HealthStatus.WARN}:
+        return False
+    return all(hc.status == HealthStatus.PASS for hc in run.health_checks)
+
+
+def _inline_has_passing_convergence(run: RunCard) -> bool:
+    """Return True iff inline passing health_checks include at least one convergence check."""
+    if not _inline_health_checks_passing(run):
+        return False
+    return any(
+        hc.name.startswith("convergence") and hc.status == HealthStatus.PASS
+        for hc in run.health_checks
+    )
 
 
 def _extract_axis_value(run: RunCard, axis: str) -> Any:
@@ -529,15 +551,28 @@ class _StudiesMixin(_ServiceBase):
 
         converged = 0
         unchecked = 0
+        receipt_verified = 0
+        inline_checked = 0
         converged_run_ids: set[str] = set()
         passing_run_ids: set[str] = set()
+        verification_source_by_run: dict[str, str] = {}
         for r in runs_sorted:
             if r.run_id in superseded_wrapper_ids:
                 continue
             eff_st = effective_status_by_run[r.run_id]
+            receipt = receipts_map.get(r.run_id)
+            has_receipt_pass = _receipt_is_verified_check(receipt)
+            has_inline_pass = _inline_health_checks_passing(r)
+            verification_source_by_run[r.run_id] = (
+                "receipt" if has_receipt_pass else ("inline_checks" if has_inline_pass else "none")
+            )
             if eff_st in {RunStatus.PLANNED, RunStatus.RUNNING, RunStatus.FAILED, RunStatus.CRASHED}:
                 continue
             if r.coverage is not None:
+                if has_receipt_pass:
+                    receipt_verified += 1
+                elif has_inline_pass:
+                    inline_checked += 1
                 if (
                     eff_st == RunStatus.SUCCESS
                     and r.overall_health not in {HealthStatus.FAIL, HealthStatus.WARN}
@@ -551,11 +586,9 @@ class _StudiesMixin(_ServiceBase):
                     passing_run_ids.add(r.run_id)
                 elif eff_st == RunStatus.SUCCESS and r.overall_health == HealthStatus.PASS:
                     passing_run_ids.add(r.run_id)
-            else:
-                receipt = receipts_map.get(r.run_id)
-                if not _receipt_is_verified_check(receipt):
-                    unchecked += 1
-                elif (
+            elif has_receipt_pass:
+                receipt_verified += 1
+                if (
                     eff_st == RunStatus.SUCCESS
                     and r.overall_health not in {HealthStatus.FAIL, HealthStatus.WARN}
                     and _receipt_has_passing_convergence(receipt)
@@ -565,6 +598,18 @@ class _StudiesMixin(_ServiceBase):
                     passing_run_ids.add(r.run_id)
                 elif eff_st == RunStatus.SUCCESS and r.overall_health == HealthStatus.PASS:
                     passing_run_ids.add(r.run_id)
+            elif has_inline_pass:
+                inline_checked += 1
+                if eff_st == RunStatus.SUCCESS and _inline_has_passing_convergence(r):
+                    converged += 1
+                    converged_run_ids.add(r.run_id)
+                    passing_run_ids.add(r.run_id)
+                elif eff_st == RunStatus.SUCCESS:
+                    passing_run_ids.add(r.run_id)
+            elif r.health_checks and any(hc.status == HealthStatus.WARN for hc in r.health_checks):
+                inline_checked += 1
+            else:
+                unchecked += 1
 
         failed_run_ids = {
             r.run_id
@@ -602,12 +647,7 @@ class _StudiesMixin(_ServiceBase):
             health = HealthStatus.WARN
         elif running_count > 0 or (planned_count == run_count and run_count > 0):
             health = HealthStatus.UNVERIFIED
-        elif converged > 0 or any(
-            effective_status_by_run[r.run_id] == RunStatus.SUCCESS
-            and r.overall_health == HealthStatus.PASS
-            and unchecked == 0
-            for r in runs_sorted
-        ):
+        elif converged > 0 or (bool(passing_run_ids) and unchecked == 0):
             health = HealthStatus.PASS
         else:
             health = HealthStatus.UNVERIFIED
@@ -617,7 +657,6 @@ class _StudiesMixin(_ServiceBase):
         all_obs: dict[str, list[Any]] = defaultdict(list)
         explicit_obs_labels: dict[str, str] = {}
         explicit_param_labels: dict[str, str] = {}
-        primary_obs: str | None = None
         source_files: list[str] = []
         phys_param_run_count = 0
         num_param_run_count = 0
@@ -644,14 +683,34 @@ class _StudiesMixin(_ServiceBase):
             for k, lbl in r.parameter_labels.items():
                 if lbl and lbl.strip():
                     explicit_param_labels[k] = lbl.strip()
-            if r.primary_observable and r.primary_observable.strip():
-                primary_obs = r.primary_observable.strip()
             for sf in r.source_files:
                 norm_sf = self._normalize_rel_path(sf) or sf
                 if norm_sf and norm_sf not in source_files:
                     source_files.append(norm_sf)
 
         conv_labels = self._load_convention_labels()
+        hdf5_labels: dict[str, str] = {}
+        hdf5_units: dict[str, str] = {}
+        root_resolved = self.workspace.expanduser().resolve()
+        seen_h5_paths: set[str] = set()
+        for r in runs_sorted:
+            for raw_ref in (*r.data_files, *r.hdf5_datasets):
+                fpath = raw_ref.partition("#")[0].strip()
+                if not fpath:
+                    continue
+                norm_p = self._normalize_rel_path(fpath) or fpath
+                if norm_p in seen_h5_paths or Path(norm_p).suffix.lower() not in {".h5", ".hdf5"}:
+                    continue
+                seen_h5_paths.add(norm_p)
+                try:
+                    cand = (root_resolved / norm_p).resolve()
+                except OSError:
+                    continue
+                if cand.is_relative_to(root_resolved) and cand.is_file():
+                    for lk, lv in extract_hdf5_dataset_labels(cand).items():
+                        hdf5_labels.setdefault(lk, lv)
+                    for uk, uv in extract_hdf5_dataset_units(cand).items():
+                        hdf5_units.setdefault(uk, uv)
 
         constant_params: dict[str, Any] = {}
         varying_params: dict[str, list[Any]] = {}
@@ -676,27 +735,19 @@ class _StudiesMixin(_ServiceBase):
         _partition(all_num, num_param_run_count, prefix="num.")
 
         observable_labels: dict[str, str] = {
-            k: format_physics_key(k, explicit_obs_labels, conv_labels)
+            k: format_physics_key(k, explicit_obs_labels, conv_labels, hdf5_labels, hdf5_units)
             for k in sorted(all_obs)
         }
         parameter_labels: dict[str, str] = {}
         for full_k in sorted(set(constant_params) | set(varying_params)):
-            lbl = format_physics_key(full_k, explicit_param_labels, conv_labels)
+            lbl = format_physics_key(
+                full_k, explicit_param_labels, conv_labels, hdf5_labels, hdf5_units
+            )
             parameter_labels[full_k] = lbl
             if full_k.startswith("num."):
                 parameter_labels.setdefault(full_k[4:], lbl)
 
-        headline_obs: str | None = None
-        headline_obs_label: str | None = None
-        headline_range: str | None = None
-        ranked_obs = sorted(all_obs.items(), key=lambda kv: rank_observable_key(kv[0], primary_obs))
-        for obs_key, vals in ranked_obs:
-            nums = [float(v) for v in vals if _is_numeric(v)]
-            if nums:
-                headline_obs = obs_key
-                headline_obs_label = observable_labels[obs_key]
-                headline_range = _format_headline_range(headline_obs_label, nums)
-                break
+        ranked_obs = sorted(all_obs.items(), key=lambda kv: rank_observable_key(kv[0]))
 
         figures: list[str] = []
         figure_run_counts: dict[str, int] = defaultdict(int)
@@ -889,9 +940,6 @@ class _StudiesMixin(_ServiceBase):
             archived=archived,
             constant_params=constant_params,
             varying_params=varying_params,
-            headline_observable=headline_obs,
-            headline_observable_label=headline_obs_label,
-            headline_range=headline_range,
             observable_labels=observable_labels,
             parameter_labels=parameter_labels,
             source_files=source_files,
@@ -904,6 +952,8 @@ class _StudiesMixin(_ServiceBase):
 
         record: dict[str, Any] = dict(group.model_dump(mode="json"))
         record["unchecked_count"] = unchecked
+        record["receipt_verified_count"] = receipt_verified
+        record["inline_checked_count"] = inline_checked
         record["warned_count"] = warned
         record["superseded_failed_count"] = len(superseded_failed_ids)
         record["superseded_wrapper_count"] = len(superseded_wrapper_ids)
@@ -962,6 +1012,12 @@ class _StudiesMixin(_ServiceBase):
                 )
                 eff_st = effective_status_by_run[r.run_id]
                 eff_prog = effective_progress_by_run[r.run_id]
+                v_src = verification_source_by_run.get(
+                    r.run_id,
+                    "receipt"
+                    if _receipt_is_verified_check(receipt)
+                    else ("inline_checks" if _inline_health_checks_passing(r) else "none"),
+                )
                 row: dict[str, Any] = {
                     "run_id": r.run_id,
                     "name": r.name,
@@ -971,6 +1027,9 @@ class _StudiesMixin(_ServiceBase):
                         if eff_st in {RunStatus.FAILED, RunStatus.CRASHED}
                         else r.overall_health.value
                     ),
+                    "verification_source": v_src,
+                    "receipt_verified": v_src == "receipt",
+                    "inline_checks_passed": _inline_health_checks_passing(r),
                     "pinned": r.pinned,
                     "progress": eff_prog.model_dump(mode="json") if eff_prog is not None else None,
                     "figures": r.figures,
@@ -1010,98 +1069,6 @@ class _StudiesMixin(_ServiceBase):
                     }
                 )
 
-            numeric_axes: list[tuple[str, str, str, list[float]]] = []
-            for k, vals in varying_params.items():
-                if len(vals) >= 2 and all(_is_numeric(v) for v in vals):
-                    source = "numerical" if k.startswith("num.") else "params"
-                    clean_k = k[4:] if k.startswith("num.") else k
-                    axis_lbl = parameter_labels.get(k) or format_physics_key(k, explicit_param_labels, conv_labels)
-                    numeric_axes.append((clean_k, source, axis_lbl, [float(v) for v in vals]))
-
-            heatmaps: list[dict[str, Any]] = []
-            if len(numeric_axes) >= 2:
-                (x_name, x_src, x_disp, x_vals), (y_name, y_src, y_disp, y_vals) = (
-                    numeric_axes[0],
-                    numeric_axes[1],
-                )
-                for obs_key in varying_obs_keys:
-                    grid: list[list[float | None]] = [
-                        [None for _ in x_vals] for _ in y_vals
-                    ]
-                    health_grid: list[list[str | None]] = [
-                        [None for _ in x_vals] for _ in y_vals
-                    ]
-                    valid_vals: list[float] = []
-                    for r in runs_sorted:
-                        xv = (r.parameters.numerical if x_src == "numerical" else r.parameters.physical).get(x_name)
-                        yv = (r.parameters.numerical if y_src == "numerical" else r.parameters.physical).get(y_name)
-                        zv = r.observables.get(obs_key)
-                        if _is_numeric(xv) and _is_numeric(yv) and _is_numeric(zv):
-                            assert xv is not None and yv is not None and zv is not None
-                            xi = x_vals.index(float(xv))
-                            yi = y_vals.index(float(yv))
-                            z_float = float(zv)
-                            grid[yi][xi] = z_float
-                            r_health = r.overall_health.value
-                            prev_h = health_grid[yi][xi]
-                            if prev_h is None or _HEALTH_SEVERITY.get(r_health, 0) > _HEALTH_SEVERITY.get(prev_h, 0):
-                                health_grid[yi][xi] = r_health
-                            valid_vals.append(z_float)
-                    if valid_vals:
-                        heatmaps.append(
-                            {
-                                "metric": obs_key,
-                                "metric_label": observable_labels.get(obs_key, obs_key),
-                                "x_label": x_name,
-                                "x_display_label": x_disp,
-                                "y_label": y_name,
-                                "y_display_label": y_disp,
-                                "x_values": x_vals,
-                                "y_values": y_vals,
-                                "grid": grid,
-                                "health_grid": health_grid,
-                                "z_min": min(valid_vals),
-                                "z_max": max(valid_vals),
-                            }
-                        )
-
-            stepper_axes: list[dict[str, Any]] = []
-            for axis_name, axis_src, axis_disp, axis_vals in numeric_axes:
-                steps: list[dict[str, Any]] = []
-                for v in axis_vals:
-                    matching: list[RunCard] = []
-                    for m in runs_sorted:
-                        raw_v = (
-                            m.parameters.numerical if axis_src == "numerical" else m.parameters.physical
-                        ).get(axis_name)
-                        if _is_numeric(raw_v) and raw_v is not None and float(raw_v) == v:
-                            matching.append(m)
-                    first_fig = next((f for m in matching for f in m.figures), None)
-                    rel_first = self._normalize_rel_path(first_fig) if first_fig else None
-                    fig_uri = (
-                        self._cached_thumbnail_data_uri(first_fig)
-                        if (include_thumbnails and first_fig)
-                        else None
-                    )
-                    obs_summary = {}
-                    for ok in varying_obs_keys[:4]:
-                        nums = [float(m.observables[ok]) for m in matching if _is_numeric(m.observables.get(ok))]
-                        if nums:
-                            obs_summary[ok] = round(sum(nums) / len(nums), 6)
-                    steps.append(
-                        {
-                            "value": v,
-                            "label": _format_number(v),
-                            "run_count": len(matching),
-                            "run_ids": [m.run_id for m in matching],
-                            "figure": rel_first or first_fig,
-                            "figure_data_uri": fig_uri,
-                            "figure_full_url": self._api_file_url(rel_first) if rel_first else None,
-                            "observables": obs_summary,
-                        }
-                    )
-                stepper_axes.append({"axis": axis_name, "axis_label": axis_disp, "steps": steps})
-
             h5_targets: list[dict[str, Any]] = [
                 {
                     "spec": f"{entry['path']}#{entry['datasets'][0]}" if entry["datasets"] else entry["path"],
@@ -1139,8 +1106,6 @@ class _StudiesMixin(_ServiceBase):
             }
             record["all_axes"] = all_axes
             record["runs"] = table_rows
-            record["heatmaps"] = heatmaps
-            record["stepper_axes"] = stepper_axes
             record["gallery"] = figure_items
             record["h5web_targets"] = h5_targets
             record["custom_views"] = custom_views
@@ -1419,6 +1384,10 @@ class _StudiesMixin(_ServiceBase):
 
         explicit_param_labels: dict[str, str] = {}
         explicit_obs_labels: dict[str, str] = {}
+        hdf5_labels: dict[str, str] = {}
+        hdf5_units: dict[str, str] = {}
+        root_resolved = self.workspace.expanduser().resolve()
+        seen_h5: set[str] = set()
         for c in (*cards_a, *cards_b):
             for k, lbl in c.parameter_labels.items():
                 if lbl and lbl.strip():
@@ -1426,23 +1395,42 @@ class _StudiesMixin(_ServiceBase):
             for k, lbl in c.observable_labels.items():
                 if lbl and lbl.strip():
                     explicit_obs_labels[k] = lbl.strip()
+            for raw_ref in (*c.data_files, *c.hdf5_datasets):
+                fpath = raw_ref.partition("#")[0].strip()
+                if not fpath:
+                    continue
+                norm_p = self._normalize_rel_path(fpath) or fpath
+                if norm_p in seen_h5 or Path(norm_p).suffix.lower() not in {".h5", ".hdf5"}:
+                    continue
+                seen_h5.add(norm_p)
+                try:
+                    cand = (root_resolved / norm_p).resolve()
+                except OSError:
+                    continue
+                if cand.is_relative_to(root_resolved) and cand.is_file():
+                    for lk, lv in extract_hdf5_dataset_labels(cand).items():
+                        hdf5_labels.setdefault(lk, lv)
+                    for uk, uv in extract_hdf5_dataset_units(cand).items():
+                        hdf5_units.setdefault(uk, uv)
         conv_labels = self._load_convention_labels()
 
         if mode_clean == "slice" and axis:
-            axis_label = format_physics_key(axis.strip(), explicit_param_labels, conv_labels)
+            axis_label = format_physics_key(
+                axis.strip(), explicit_param_labels, conv_labels, hdf5_labels, hdf5_units
+            )
             meta["axis_label"] = axis_label
             meta["label_a"] = f"{axis_label} = {_format_number(value_a)}"
             meta["label_b"] = f"{axis_label} = {_format_number(value_b)}"
 
         match_key_labels = {
-            k: format_physics_key(k, explicit_param_labels, conv_labels)
+            k: format_physics_key(k, explicit_param_labels, conv_labels, hdf5_labels, hdf5_units)
             for k in comp.match_keys
         }
         all_obs_keys = sorted(
             {ok for pt in comp.matched for ok in pt.observable_deltas}
         )
         observable_labels = {
-            ok: format_physics_key(ok, explicit_obs_labels, conv_labels)
+            ok: format_physics_key(ok, explicit_obs_labels, conv_labels, hdf5_labels, hdf5_units)
             for ok in all_obs_keys
         }
 

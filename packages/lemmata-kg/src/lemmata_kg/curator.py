@@ -29,10 +29,11 @@ from lemmata_core.models import (
     EpistemicStatus,
     KnowledgeEdge,
     VerificationReceipt,
+    parse_claim_priority,
 )
 from lemmata_core.paths import file_lock, resolve_workspace_file
 from lemmata_core.runs import RunCard
-from pydantic import BaseModel, Field, PrivateAttr, ValidationError
+from pydantic import BaseModel, Field, PrivateAttr, ValidationError, field_validator
 
 from lemmata_kg.engine import KnowledgeGraphEngine, is_claim_protected, is_claim_staleness_eligible
 from lemmata_kg.markdown_store import _atomic_write_text, render_claim_markdown, validate_claim_id
@@ -110,10 +111,9 @@ Rules:
    existing human researcher notes.
 4. Narrative priority (orthogonal to epistemic status): Assign `priority` from the big
    picture (default `"supporting"`): use `"core"` sparingly (only 3-7 headline claims
-   answering the central question, with `spine_order`), `"supporting"` for lemmas, methods,
-   and audits backing core claims, `"exploratory"` for side branches or open extensions,
-   and `"archived"` for dropped, obsolete, or superseded ideas. Provide a concise
-   `priority_rationale` for `"core"` and `"archived"` claims.
+   answering the central question), `"supporting"` for lemmas, methods, side branches,
+   and audits, and `"archived"` for dropped, obsolete, or superseded ideas (with optional
+   `priority_rationale` as archive reason).
 5. Physics clarity: Use clean LaTeX ($...$) for physical symbols, units, and equations.
    Keep claim IDs short and filename-safe ([A-Za-z0-9][A-Za-z0-9._-]*).
 6. Output ONLY valid JSON conforming to the CurationDelta schema (no surrounding prose).
@@ -170,6 +170,11 @@ class ClaimProposalDelta(BaseModel):
     cluster: str | None = None
     receipt_id: str | None = None
     rationale: str = ""
+
+    @field_validator("priority", mode="before")
+    @classmethod
+    def _normalize_priority(cls, value: Any) -> ClaimPriority:
+        return parse_claim_priority(value)
 
 
 class EdgeProposalDelta(BaseModel):

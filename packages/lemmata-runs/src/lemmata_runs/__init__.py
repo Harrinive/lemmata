@@ -8,6 +8,8 @@ from lemmata_runs.codehash import (
     hash_python_source,
 )
 from lemmata_runs.dataset_browser import (
+    extract_hdf5_dataset_labels,
+    extract_hdf5_dataset_units,
     inspect_data_file,
     slice_data_file,
 )
@@ -61,6 +63,8 @@ __all__ = [
     "compare_runcards_intersection",
     "connect_wal_sqlite",
     "enforce_sqlite_wal",
+    "extract_hdf5_dataset_labels",
+    "extract_hdf5_dataset_units",
     "format_hdf5_selection",
     "hash_python_file",
     "hash_python_files",

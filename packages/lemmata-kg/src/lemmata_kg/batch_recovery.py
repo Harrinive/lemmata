@@ -144,6 +144,7 @@ def prepare(engine: KnowledgeGraphEngine):
     from .engine import KnowledgeGraphEngine
 
     with engine.mutation_lock():
+        auto_recover(engine)
         engine._check_pending_revert()
         engine.store._ensure_events_migrated()
         before = snapshot(engine)
@@ -214,7 +215,11 @@ def apply(engine: KnowledgeGraphEngine, effect: dict, *, review_locked: bool = F
                 engine._save_history_state(state)
     elif kind == 'json':
         path = engine.project_root / effect['path']
-        lock = nullcontext() if review_locked and path.name == 'review_cycle.json' else file_lock(path)
+        lock = (
+            nullcontext()
+            if review_locked and path.name == 'review_cycle.json'
+            else (engine.review_cycle_lock() if path.name == 'review_cycle.json' else file_lock(path))
+        )
         with lock:
             current = json.loads(read(path) or '{}')
             if 'cycle' in effect and any(current.get(k) != v for k, v in effect['cycle'].items()):
@@ -226,32 +231,71 @@ def apply(engine: KnowledgeGraphEngine, effect: dict, *, review_locked: bool = F
         raise ValueError(f'Unknown prepared batch effect: {kind}')
 
 
+def _recover_locked(engine: KnowledgeGraphEngine, plan: dict[str, Any]) -> dict[str, Any]:
+    """Execute validated batch recovery while caller holds `mutation_lock` and `review_cycle` lock."""
+    validate(engine, plan)
+    for effect in plan['effects']:
+        apply(engine, effect, review_locked=True)
+        if effect['id'] not in plan['completed']:
+            plan['completed'].append(effect['id'])
+            _atomic_write_text(engine._pending_batch_path, json.dumps(plan, indent=2) + '\n')
+    engine._pending_batch_path.unlink()
+    # A failed worker may have closed its owner while leaving these effects
+    # prepared. Every effect, including the pending-review delta, is durable
+    # before retiring that owner. Never publish a review during recovery.
+    # Journal removal precedes owner removal so a crash cannot strand a plan.
+    from .engine import ReviewCycleState
+    review_path = engine.project_root / '.research/review_cycle.json'
+    if review_path.exists():
+        owner = ReviewCycleState.model_validate_json(review_path.read_text())
+        if owner.state == 'closing':
+            review_path.unlink()
+    result: dict[str, Any] = plan['result']
+    return result
+
+
+def auto_recover(engine: KnowledgeGraphEngine) -> dict[str, Any]:
+    """Fail-closed auto-recovery for clean interrupted batches before new writes.
+
+    If a pending batch has ZERO external/human file conflicts, automatically reconciles
+    and finishes it. If any file or sidecar has conflicting external/human edits, leaves
+    the journal untouched and raises `ValueError` pointing to CLI `lemmata kg recover`.
+    """
+    with engine.mutation_lock():
+        if engine._pending_revert_path.exists():
+            raise ValueError(
+                "Interrupted undo pending; finish undo before new writes or run 'lemmata kg recover'"
+            )
+        if not engine._pending_batch_path.exists():
+            return {'status': 'no_pending_batch', 'recovered': False}
+        with engine.review_cycle_lock():
+            if not engine._pending_batch_path.exists():
+                return {'status': 'no_pending_batch', 'recovered': False}
+            plan = json.loads(engine._pending_batch_path.read_text(encoding='utf-8'))
+            try:
+                validate(engine, plan)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Interrupted batch {plan['operation_id']} has conflicting external/human edits "
+                    f"({exc}); resolve conflicts and run 'lemmata kg recover' before retrying."
+                ) from exc
+            result = _recover_locked(engine, plan)
+            return {
+                'status': 'recovered',
+                'recovered': True,
+                'operation_id': plan['operation_id'],
+                'result': result,
+            }
+
+
 def recover(engine: KnowledgeGraphEngine) -> dict:
-    with engine.mutation_lock(), file_lock(engine.project_root / '.research/review_cycle.json'):
+    with engine.mutation_lock(), engine.review_cycle_lock():
         if engine._pending_revert_path.exists():
             raise ValueError('Interrupted undo pending; finish undo before batch recovery')
         if not engine._pending_batch_path.exists():
             return {'status': 'no_pending_batch'}
         plan = json.loads(engine._pending_batch_path.read_text(encoding='utf-8'))
-        validate(engine, plan)
-        for effect in plan['effects']:
-            apply(engine, effect, review_locked=True)
-            if effect['id'] not in plan['completed']:
-                plan['completed'].append(effect['id'])
-                _atomic_write_text(engine._pending_batch_path, json.dumps(plan, indent=2) + '\n')
-        engine._pending_batch_path.unlink()
-        # A failed worker may have closed its owner while leaving these effects
-        # prepared. Every effect, including the pending-review delta, is durable
-        # before retiring that owner. Never publish a review during recovery.
-        # Journal removal precedes owner removal so a crash cannot strand a plan.
-        from .engine import ReviewCycleState
-        review_path = engine.project_root / '.research/review_cycle.json'
-        if review_path.exists():
-            owner = ReviewCycleState.model_validate_json(review_path.read_text())
-            if owner.state == 'closing':
-                review_path.unlink()
-        result: dict[str, Any] = plan['result']
-        return result
+        return _recover_locked(engine, plan)
 
 
 def status(engine: KnowledgeGraphEngine) -> dict:

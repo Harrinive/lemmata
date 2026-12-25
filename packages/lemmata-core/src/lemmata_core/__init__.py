@@ -89,6 +89,7 @@ from lemmata_core.models import (
     format_card_template_guidance,
     load_workspace_receipts,
     parse_card_template,
+    parse_claim_priority,
 )
 from lemmata_core.paths import file_lock, resolve_workspace_file
 from lemmata_core.protocols import (
@@ -271,6 +272,7 @@ __all__ = [
     "normalize_regime_values",
     "parse_agent_stream_json",
     "parse_card_template",
+    "parse_claim_priority",
     "parse_convention_assertions",
     "read_traces",
     "regime_value_matches",

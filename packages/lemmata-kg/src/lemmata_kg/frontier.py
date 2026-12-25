@@ -29,7 +29,7 @@ from lemmata_kg.engine import (
     _downstream_targets_for_edge,
     is_claim_protected,
 )
-from lemmata_kg.organizer import LensSpec, _find_cycle_nodes, load_lenses
+from lemmata_kg.organizer import LensSpec, _find_cycle_nodes, derive_core_order, load_lenses
 
 _TOKEN_RE = re.compile(r"[a-z0-9_]{3,}")
 _STOPWORDS = frozenset(
@@ -79,13 +79,14 @@ def _extract_tokens(text: str) -> set[str]:
     return {t for t in _TOKEN_RE.findall(text.lower()) if t not in _STOPWORDS}
 
 
-def _sorted_core_spine_ids(nodes_by_id: dict[str, ClaimNode]) -> list[str]:
+def _sorted_core_spine_ids(
+    nodes_by_id: dict[str, ClaimNode],
+    all_edges: list[KnowledgeEdge] | None = None,
+) -> list[str]:
+    if all_edges is not None:
+        return derive_core_order(list(nodes_by_id.values()), all_edges)
     return sorted(
         [cid for cid, n in nodes_by_id.items() if n.priority == ClaimPriority.CORE],
-        key=lambda c: (
-            nodes_by_id[c].spine_order if nodes_by_id[c].spine_order is not None else 10**6,
-            c,
-        ),
     )
 
 
@@ -93,12 +94,13 @@ def _select_active_lens(
     workspace_root: Path,
     lens_id: str | None,
     nodes_by_id: dict[str, ClaimNode],
+    all_edges: list[KnowledgeEdge] | None = None,
 ) -> LensSpec:
     lenses = load_lenses(workspace_root, include_auto=False)
     auto_lens = LensSpec(
         id="auto",
         title="All Core Claims",
-        spine=_sorted_core_spine_ids(nodes_by_id),
+        spine=_sorted_core_spine_ids(nodes_by_id, all_edges),
         appendix=[],
     )
     if lens_id:
@@ -112,9 +114,13 @@ def _select_active_lens(
     return explicit[0] if explicit else auto_lens
 
 
-def _resolve_spine_ids(lens: LensSpec, nodes_by_id: dict[str, ClaimNode]) -> list[str]:
+def _resolve_spine_ids(
+    lens: LensSpec,
+    nodes_by_id: dict[str, ClaimNode],
+    all_edges: list[KnowledgeEdge] | None = None,
+) -> list[str]:
     spine_ids = [cid for cid in lens.spine if cid in nodes_by_id]
-    return spine_ids if spine_ids else _sorted_core_spine_ids(nodes_by_id)
+    return spine_ids if spine_ids else _sorted_core_spine_ids(nodes_by_id, all_edges)
 
 
 def _build_dependency_maps(
@@ -498,9 +504,9 @@ def compute_research_frontier(
     nodes_by_id, _, all_edges = eng._load_graph_snapshot()
     event_seq = eng.latest_event_seq()
 
-    lens = _select_active_lens(root, lens_id, nodes_by_id)
+    lens = _select_active_lens(root, lens_id, nodes_by_id, all_edges)
     upstream_of, downstream_of = _build_dependency_maps(nodes_by_id, all_edges)
-    spine_ids = _resolve_spine_ids(lens, nodes_by_id)
+    spine_ids = _resolve_spine_ids(lens, nodes_by_id, all_edges)
 
     lens_cone_ids: set[str] = set()
     for cid in spine_ids:
@@ -685,8 +691,8 @@ def build_context_packet(
     event_seq = eng.latest_event_seq()
     curator_state, _ = load_curator_state(root / DEFAULT_STATE_REL)
 
-    lens = _select_active_lens(root, lens_id, nodes_by_id)
-    spine_ids = _resolve_spine_ids(lens, nodes_by_id)
+    lens = _select_active_lens(root, lens_id, nodes_by_id, all_edges)
+    spine_ids = _resolve_spine_ids(lens, nodes_by_id, all_edges)
     core_spine = [
         {
             "id": nodes_by_id[cid].id,
@@ -694,10 +700,10 @@ def build_context_packet(
             "kind": nodes_by_id[cid].kind.value,
             "status": nodes_by_id[cid].status.value,
             "priority": nodes_by_id[cid].priority.value,
-            "spine_order": nodes_by_id[cid].spine_order,
+            "core_order": idx + 1,
             "cluster": nodes_by_id[cid].cluster,
         }
-        for cid in spine_ids
+        for idx, cid in enumerate(spine_ids)
     ]
 
     cone_nodes_out: list[dict[str, Any]] = []

@@ -23,7 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from lemmata_core import ClaimPriority, EdgeKind, load_lemmata_config
+from lemmata_core import EdgeKind, load_lemmata_config, parse_claim_priority
 from lemmata_hpc import AuthCircuitBreaker
 from lemmata_kg import KnowledgeGraphEngine, list_active_work, unlink_activity_claim
 from lemmata_kg.activity import serialize_activity_with_progress
@@ -397,11 +397,7 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
         if not cid:
             raise ValueError("Missing claim_id")
         raw_prio = str(params.get("priority") or "").strip().lower()
-        try:
-            prio = ClaimPriority(raw_prio)
-        except ValueError as exc:
-            valid = ", ".join(p.value for p in ClaimPriority)
-            raise ValueError(f"Invalid priority {raw_prio!r}; expected one of: {valid}") from exc
+        prio = parse_claim_priority(raw_prio)
         updated = KnowledgeGraphEngine(workspace).set_claim_priority(cid, prio, actor="researcher")
         return {
             "claim_id": updated.id,

@@ -50,6 +50,7 @@ from lemmata_core.models import (
     KnowledgePRProposal,
     StalenessReport,
     parse_card_template,
+    parse_claim_priority,
 )
 from lemmata_core.paths import file_lock
 from lemmata_core.text_sanitize import normalize_prose_escapes, normalize_regime_values
@@ -206,6 +207,7 @@ _UPDATE_NODE_FIELD_KEYS = (
     "status",
     "priority",
     "priority_rationale",
+    "archive_reason",
     "spine_order",
     "kind",
     "regime",
@@ -224,11 +226,13 @@ _UPDATE_NODE_FIELD_KEYS = (
 
 
 def _content_sha256(node: ClaimNode) -> str:
-    """Hash scientific content excluding visual layout, narrative priority, ownership, timestamps, and status."""
+    """Hash scientific content excluding visual layout, stripped legacy metadata, priority, ownership, timestamps, and status."""
     data = node.model_dump(
         mode="json",
         exclude={
             *VISUAL_LAYOUT_FIELDS,
+            "summary",
+            "tags",
             "status",
             "priority",
             "priority_rationale",
@@ -423,6 +427,7 @@ def is_claim_protected(
 
 
 _mutation_locks = threading.local()
+_review_cycle_locks = threading.local()
 
 
 class ReviewCycleState(BaseModel):
@@ -485,6 +490,7 @@ class KnowledgeGraphEngine:
     def _read_claim_for_mutation(self, claim_id: str) -> tuple[ClaimNode, list[KnowledgeEdge]] | None:
         with self.mutation_lock():
             if self._active_before_files is None:
+                self.auto_recover_pending_batch()
                 self.reconcile_claims()
             return self.store.read_claim(claim_id)
 
@@ -514,6 +520,11 @@ class KnowledgeGraphEngine:
         from .batch_recovery import recover
         return recover(self)
 
+    def auto_recover_pending_batch(self) -> dict[str, Any]:
+        """Fail-closed auto-recovery for clean interrupted batches before new writes."""
+        from .batch_recovery import auto_recover
+        return auto_recover(self)
+
     def pending_batch_status(self) -> dict[str, Any]:
         """Report exact completed, remaining and conflicting prepared effects."""
         from .batch_recovery import status
@@ -528,7 +539,7 @@ class KnowledgeGraphEngine:
             plan = json.loads(self._pending_batch_path.read_text(encoding="utf-8"))
             raise ValueError(
                 f"Interrupted batch {plan['operation_id']} pending; "
-                "call recover_pending_batch() before graph reads or mutations"
+                "run 'lemmata kg recover' or call recover_pending_batch() before graph reads or mutations"
             )
 
     @contextlib.contextmanager
@@ -553,12 +564,30 @@ class KnowledgeGraphEngine:
                 held.remove(key)
 
     @contextlib.contextmanager
+    def review_cycle_lock(self) -> Iterator[None]:
+        """Serialize review-cycle mutations; reentrant across instances on the same thread."""
+        key = str(self.project_root.resolve())
+        held = getattr(_review_cycle_locks, "held", None)
+        if held is None:
+            held = _review_cycle_locks.held = set()
+        if key in held:
+            yield
+            return
+        with file_lock(self.project_root / ".research" / "review_cycle.json"):
+            held.add(key)
+            try:
+                yield
+            finally:
+                held.remove(key)
+
+    @contextlib.contextmanager
     def _change_scope(self) -> Iterator[tuple[dict[str, str | None], bool]]:
         """Capture pre-mutation markdown files once across nested mutations for clean undo."""
         with self.mutation_lock():
             if self._active_before_files is not None:
                 yield self._active_before_files, False
                 return
+            self.auto_recover_pending_batch()
             self._check_pending_revert()
             self.reconcile_claims()
             captured: dict[str, str | None] = {}
@@ -966,7 +995,7 @@ class KnowledgeGraphEngine:
             summary=str(row["summary"] or ""),
             statement=row["statement"],
             status=EpistemicStatus(row["status"]),
-            priority=ClaimPriority(str(row["priority"] or ClaimPriority.SUPPORTING.value)),
+            priority=parse_claim_priority(row["priority"]),
             priority_rationale=str(row["priority_rationale"] or ""),
             spine_order=row["spine_order"],
             regime=json.loads(row["regime_json"]),
@@ -1145,7 +1174,7 @@ class KnowledgeGraphEngine:
         import os
         import uuid
         path = self.project_root / ".research" / "review_cycle.json"
-        with self.mutation_lock(), file_lock(path):
+        with self.mutation_lock(), self.review_cycle_lock():
             # Replacement must never erase a prepared predecessor's ownership.
             self._check_pending_revert()
             if path.exists():
@@ -1163,7 +1192,7 @@ class KnowledgeGraphEngine:
 
     def pending_review_claims(self, cycle_id: str) -> dict[str, str]:
         path = self.project_root / ".research" / "review_cycle.json"
-        with file_lock(path):
+        with self.review_cycle_lock():
             data = ReviewCycleState.model_validate_json(path.read_text())
             if data.cycle_id != cycle_id:
                 raise RuntimeError("Independent review cycle changed.")
@@ -1174,7 +1203,7 @@ class KnowledgeGraphEngine:
     def finish_review_cycle(self, cycle_id: str) -> None:
         """Close review, retaining its identity until prepared effects are recovered."""
         path = self.project_root / ".research" / "review_cycle.json"
-        with self.mutation_lock(), file_lock(path):
+        with self.mutation_lock(), self.review_cycle_lock():
             if not path.exists():
                 return
             data = ReviewCycleState.model_validate_json(path.read_text())
@@ -1205,7 +1234,7 @@ class KnowledgeGraphEngine:
 
     def publish_reviewed_claim(self, claim_id: str, expected_hash: str, cycle_id: str, *, rationale: str = "", status: EpistemicStatus = EpistemicStatus.VERIFIED, evidence: dict[str, str] | None = None, expected_markdown_sha256: str | None = None) -> bool:
         path = self.project_root / ".research" / "review_cycle.json"
-        with self.mutation_lock(), file_lock(path):
+        with self.mutation_lock(), self.review_cycle_lock():
             if not path.exists():
                 return False
             data = ReviewCycleState.model_validate_json(path.read_text())
@@ -1242,7 +1271,7 @@ class KnowledgeGraphEngine:
         edits remain human-owned input, not a sandboxed write interface.
         """
         path = self.project_root / ".research" / "review_cycle.json"
-        with self.mutation_lock(), file_lock(path):
+        with self.mutation_lock(), self.review_cycle_lock():
             pending = (path.exists() and node.status == EpistemicStatus.VERIFIED
                        and actor not in {"human", "researcher", "user"})
             if node.kind == ClaimKind.QUESTION and node.status == EpistemicStatus.VERIFIED:
@@ -1593,29 +1622,16 @@ class KnowledgeGraphEngine:
         *,
         actor: str = "human",
     ) -> ClaimNode:
-        """Update a claim's narrative priority and spine_order without triggering staleness."""
+        """Update a claim's narrative priority without triggering staleness."""
         with self.mutation_lock():
             validate_claim_id(claim_id)
-            parsed_priority = ClaimPriority(priority.strip().lower())
+            parsed_priority = parse_claim_priority(priority)
             existing = self._read_claim_for_mutation(claim_id)
             if existing is None:
                 raise KeyError(f"Claim '{claim_id}' does not exist")
             node, edges = existing
 
-            if parsed_priority != ClaimPriority.CORE:
-                new_spine_order: int | None = None
-            elif node.spine_order is not None:
-                new_spine_order = node.spine_order
-            else:
-                existing_orders = [
-                    n.spine_order
-                    for n in self.list_nodes()
-                    if n.id != claim_id
-                    and n.priority == ClaimPriority.CORE
-                    and n.spine_order is not None
-                ]
-                new_spine_order = max(existing_orders, default=0) + 1
-
+            new_spine_order: int | None = None if parsed_priority != ClaimPriority.CORE else node.spine_order
             changed = node.priority != parsed_priority or node.spine_order != new_spine_order
             if not changed:
                 return node
@@ -2052,7 +2068,7 @@ class KnowledgeGraphEngine:
         if not cid_clean:
             raise ValueError("Missing change_id")
 
-        with self.mutation_lock(), file_lock(self.project_root / ".research/review_cycle.json"), file_lock(self.history_path):
+        with self.mutation_lock(), self.review_cycle_lock(), file_lock(self.history_path):
             self._check_pending_batch()
             if self._pending_revert_path.exists():
                 plan = json.loads(self._pending_revert_path.read_text(encoding="utf-8"))
@@ -2840,8 +2856,8 @@ class KnowledgeGraphEngine:
                     status=EpistemicStatus(
                         str(op_spec.get("status", EpistemicStatus.PROPOSED.value))
                     ),
-                    priority=ClaimPriority(
-                        str(op_spec.get("priority", first.priority.value))
+                    priority=parse_claim_priority(
+                        op_spec.get("priority", first.priority.value)
                     ),
                     priority_rationale=normalize_prose_escapes(
                         str(op_spec.get("priority_rationale", first.priority_rationale)),
@@ -2943,8 +2959,8 @@ class KnowledgeGraphEngine:
                         status=EpistemicStatus(
                             str(spec.get("status", EpistemicStatus.PROPOSED.value))
                         ),
-                        priority=ClaimPriority(
-                            str(spec.get("priority", src_node.priority.value))
+                        priority=parse_claim_priority(
+                            spec.get("priority", src_node.priority.value)
                         ),
                         priority_rationale=normalize_prose_escapes(
                             str(spec.get("priority_rationale", src_node.priority_rationale)),
@@ -3136,6 +3152,9 @@ class KnowledgeGraphEngine:
 
                 if "card_template" in fields:
                     fields["card_template"] = parse_card_template(fields["card_template"])
+                archive_reason_raw = fields.pop("archive_reason", None)
+                if archive_reason_raw is not None and "priority_rationale" not in fields:
+                    fields["priority_rationale"] = archive_reason_raw
                 if "title" in fields and fields["title"] is not None:
                     fields["title"] = normalize_prose_escapes(str(fields["title"]), single_line=True)
                 if "summary" in fields and fields["summary"] is not None:

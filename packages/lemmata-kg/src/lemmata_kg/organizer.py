@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import heapq
 import json
 import math
 import os
@@ -1594,71 +1595,107 @@ def _find_causal_cycle_nodes(
     return _tarjan_cycle_nodes(node_ids, adj, self_loops)
 
 
-def _check_core_spine_order(
-    core_nodes: list[ClaimNode],
-    nodes_by_id: dict[str, ClaimNode],
-    edges: list[KnowledgeEdge],
+_CORE_KIND_ORDER: dict[ClaimKind, int] = {
+    ClaimKind.ASSUMPTION: 0,
+    ClaimKind.ANALYTIC: 1,
+    ClaimKind.NUMERIC: 2,
+    ClaimKind.QUESTION: 3,
+}
+
+
+def derive_core_order(
+    nodes: Sequence[ClaimNode],
+    edges: Sequence[KnowledgeEdge],
 ) -> list[str]:
-    """Detect duplicate or non-topological `spine_order` values on `core` claims."""
-    issues: list[str] = []
-    ordered_cores = [n for n in core_nodes if n.spine_order is not None]
-    if len(ordered_cores) < 2:
-        return issues
+    """Deterministically order `priority == core` claims by topological sort along causal edges.
 
-    by_order: dict[int, list[str]] = defaultdict(list)
-    for node in ordered_cores:
-        assert node.spine_order is not None
-        by_order[node.spine_order].append(node.id)
-    for order_val, cids in sorted(by_order.items()):
-        if len(cids) > 1:
-            issues.append(
-                f"Duplicate spine_order={order_val} on core claims: {', '.join(sorted(cids))}"
-            )
+    Causal flow directs prerequisite edges (`depends_on`, `derived_from`, `assumes`, `valid_in`)
+    from prerequisite to dependent (`target -> source`) and forward causal edges
+    (`supports`, `refutes`, `supersedes`) from `source -> target`. Paths through non-core,
+    non-question nodes induce precedence between core claims, and any cycles among core nodes
+    are broken deterministically by `(in_degree, kind_rank, id)`.
+    """
+    nodes_by_id = {n.id: n for n in nodes}
+    core_ids = [n.id for n in nodes if n.priority == ClaimPriority.CORE]
+    if len(core_ids) <= 1:
+        return core_ids
+    core_set = set(core_ids)
 
-    # Build prerequisite reachability (target -> source for depends_on/derived_from/assumes)
-    prereq_adj: dict[str, set[str]] = defaultdict(set)
-    direct_supports: set[tuple[str, str]] = set()
+    causal_adj: dict[str, set[str]] = defaultdict(set)
+    causal_prereq_kinds = _DEPENDENCY_CYCLE_EDGE_KINDS | {EdgeKind.VALID_IN}
     for edge in edges:
         if edge.source not in nodes_by_id or edge.target not in nodes_by_id:
             continue
         if edge.source == edge.target:
             continue
-        if edge.kind in _DEPENDENCY_CYCLE_EDGE_KINDS:
-            prereq_adj[edge.target].add(edge.source)
-        elif edge.kind == EdgeKind.SUPPORTS:
-            direct_supports.add((edge.source, edge.target))
+        if edge.kind in causal_prereq_kinds:
+            causal_adj[edge.target].add(edge.source)
+        elif edge.kind in _FORWARD_CAUSAL_EDGE_KINDS:
+            causal_adj[edge.source].add(edge.target)
 
-    def _reachable_from(start: str) -> set[str]:
-        seen: set[str] = set()
-        q: deque[str] = deque([start])
-        while q:
-            cur = q.popleft()
-            for nxt in prereq_adj.get(cur, ()):
-                if nxt not in seen:
-                    seen.add(nxt)
-                    q.append(nxt)
-        return seen
+    # Induce directed precedence between core claims (direct or via non-core, non-question bridges).
+    raw_prec: dict[str, set[str]] = {cid: set() for cid in core_ids}
+    for src in core_ids:
+        visited: set[str] = {src}
+        queue: deque[str] = deque([src])
+        while queue:
+            curr = queue.popleft()
+            for nxt in causal_adj.get(curr, ()):
+                if nxt in visited:
+                    continue
+                visited.add(nxt)
+                if nxt in core_set:
+                    raw_prec[src].add(nxt)
+                    continue
+                if nodes_by_id[nxt].kind == ClaimKind.QUESTION:
+                    continue
+                queue.append(nxt)
 
-    ordered_ids = sorted(n.id for n in ordered_cores)
-    reach_map: dict[str, set[str]] = {cid: _reachable_from(cid) for cid in ordered_ids}
-    order_by_id: dict[str, int] = {
-        n.id: n.spine_order for n in ordered_cores if n.spine_order is not None
-    }
+    # Drop mutual 2-cycles so only strict asymmetric precedence constrains the topological order.
+    prec: dict[str, set[str]] = {cid: set() for cid in core_ids}
+    indeg: dict[str, int] = {cid: 0 for cid in core_ids}
+    for u in core_ids:
+        for v in raw_prec[u]:
+            if u not in raw_prec[v]:
+                prec[u].add(v)
+                indeg[v] += 1
 
-    inversions: list[str] = []
-    for u in ordered_ids:
-        for v in ordered_ids:
-            if u == v:
+    def _tie_key(cid: str) -> tuple[int, str]:
+        return (_CORE_KIND_ORDER.get(nodes_by_id[cid].kind, 9), cid)
+
+    heap: list[tuple[int, str]] = [
+        _tie_key(cid) for cid in core_ids if indeg[cid] == 0
+    ]
+    heapq.heapify(heap)
+    ordered: list[str] = []
+    emitted: set[str] = set()
+
+    while len(ordered) < len(core_ids):
+        if heap:
+            _, u = heapq.heappop(heap)
+            if u in emitted:
                 continue
-            u_precedes_v = v in reach_map[u] or (u, v) in direct_supports
-            v_precedes_u = u in reach_map[v] or (v, u) in direct_supports
-            if u_precedes_v and not v_precedes_u and order_by_id[u] > order_by_id[v]:
-                inversions.append(
-                    f"Non-topological spine_order: {u} (spine_order={order_by_id[u]}) "
-                    f"precedes {v} (spine_order={order_by_id[v]}) causally"
-                )
-    issues.extend(sorted(inversions))
-    return issues
+        else:
+            remaining = [cid for cid in core_ids if cid not in emitted]
+            u = min(remaining, key=lambda c: (indeg[c], *_tie_key(c)))
+        emitted.add(u)
+        ordered.append(u)
+        for v in sorted(prec[u]):
+            if v in emitted:
+                continue
+            indeg[v] = max(0, indeg[v] - 1)
+            if indeg[v] == 0:
+                heapq.heappush(heap, _tie_key(v))
+
+    return ordered
+
+
+def derive_core_order_map(
+    nodes: Sequence[ClaimNode],
+    edges: Sequence[KnowledgeEdge],
+) -> dict[str, int]:
+    """Return 1-indexed deterministic DAG core order `{claim_id: 1..K}` for `core` claims."""
+    return {cid: idx + 1 for idx, cid in enumerate(derive_core_order(nodes, edges))}
 
 
 def _check_core_spine_connectivity(
@@ -2018,9 +2055,8 @@ def analyze_knowledge_graph(
 
     cluster_counts = dict(sorted(cluster_counts_raw.items()))
 
-    core_nodes = [n for n in nodes if n.priority == ClaimPriority.CORE]
-    core_nodes.sort(key=lambda n: (n.spine_order if n.spine_order is not None else 9999, n.id))
-    core_spine_ids = [n.id for n in core_nodes]
+    core_spine_ids = derive_core_order(nodes, edges)
+    core_nodes = [nodes_by_id[cid] for cid in core_spine_ids]
     core_count = len(core_spine_ids)
     core_share = round(core_count / total_claims, 4) if total_claims > 0 else 0.0
     priority_inflation = total_claims >= 6 and (core_count > 8 or core_share > 0.35)
@@ -2036,7 +2072,7 @@ def analyze_knowledge_graph(
     cycle_nodes = _find_cycle_nodes(set(nodes_by_id.keys()), edges)
     causal_cycle_ids = _find_causal_cycle_nodes(set(nodes_by_id.keys()), edges)
     has_dependency_cycle = bool(cycle_nodes or causal_cycle_ids)
-    spine_order_issues = _check_core_spine_order(core_nodes, nodes_by_id, edges)
+    spine_order_issues: list[str] = []
 
     (
         reversed_supersedes_edges,
@@ -2070,8 +2106,7 @@ def analyze_knowledge_graph(
                 if e.kind in _PRIORITY_INVERSION_OUT_KINDS
             ]
             if rel_edges and all(
-                nodes_by_id[e.target].priority
-                in {ClaimPriority.EXPLORATORY, ClaimPriority.ARCHIVED}
+                nodes_by_id[e.target].priority == ClaimPriority.ARCHIVED
                 for e in rel_edges
             ):
                 targets_desc = ", ".join(
@@ -2079,17 +2114,6 @@ def analyze_knowledge_graph(
                     for e in sorted(rel_edges, key=lambda x: (x.target, x.kind.value))
                 )
                 priority_inversions.add(f"{node.id} (supporting) -> [{targets_desc}]")
-    for edge in edges:
-        if (
-            edge.kind == EdgeKind.SUPPORTS
-            and edge.source in nodes_by_id
-            and edge.target in nodes_by_id
-            and nodes_by_id[edge.source].priority == ClaimPriority.EXPLORATORY
-            and nodes_by_id[edge.target].priority == ClaimPriority.CORE
-        ):
-            priority_inversions.add(
-                f"{edge.source} (exploratory) --supports--> {edge.target} (core)"
-            )
     priority_inversion_edges = sorted(priority_inversions)
 
     cluster_hygiene_issues: list[str] = []
@@ -2158,12 +2182,7 @@ def analyze_knowledge_graph(
         if n.priority == ClaimPriority.ARCHIVED
         and n.id not in archived_with_lineage
     )
-    missing_rationale_ids = sorted(
-        n.id
-        for n in nodes
-        if n.priority in {ClaimPriority.CORE, ClaimPriority.ARCHIVED}
-        and not n.priority_rationale.strip()
-    )
+    missing_rationale_ids: list[str] = []
     ungrounded_claim_ids = sorted(n.id for n in nodes if not _is_claim_grounded(root, n))
     grounded_claims = total_claims - len(ungrounded_claim_ids)
     grounding_rate = round(grounded_claims / max(1, total_claims), 4)
@@ -2244,7 +2263,7 @@ def analyze_knowledge_graph(
     if priority_inflation:
         issues.append(
             f"Priority inflation: {core_count}/{total_claims} claims ({core_share:.0%}) are marked 'core' "
-            "(target <= 8 and <= 35%). Demote supporting lemmas to 'supporting' and side branches to 'exploratory'."
+            "(target <= 8 and <= 35%). Demote supporting lemmas and side branches to 'supporting'."
         )
     if core_count >= 2 and not core_spine_connected:
         issues.append(
@@ -2260,10 +2279,6 @@ def analyze_knowledge_graph(
         issues.append(
             "Mixed causal cycle detected across dependency/support/refutation flow among: "
             f"{', '.join(causal_cycle_ids)}."
-        )
-    if spine_order_issues:
-        issues.append(
-            f"Core spine_order issues ({len(spine_order_issues)}): {'; '.join(spine_order_issues)}."
         )
     if reversed_supersedes_edges:
         issues.append(
@@ -2330,10 +2345,6 @@ def analyze_knowledge_graph(
             f"{', '.join(archived_without_lineage_ids)}. Link each archived node via newer --supersedes--> archived "
             "or falsifying evidence --refutes--> archived."
         )
-    if missing_rationale_ids:
-        issues.append(
-            f"Core or archived claims missing priority_rationale: {', '.join(missing_rationale_ids)}."
-        )
     if ungrounded_claim_ids:
         issues.append(
             f"Ungrounded claims (no valid ArtifactRef or broken file paths): {', '.join(ungrounded_claim_ids)}."
@@ -2389,6 +2400,96 @@ def analyze_knowledge_graph(
     )
 
 
+def compact_structure_warnings(
+    audit: GraphStructureAudit,
+    *,
+    max_warnings: int = 8,
+) -> list[str]:
+    """Extract concise, high-signal structural warnings suitable for inline `record_claims` replies."""
+    warnings: list[str] = []
+    if audit.cycle_nodes:
+        warnings.append(f"Dependency cycle among: {', '.join(audit.cycle_nodes)}.")
+    if audit.causal_cycle_ids and (set(audit.causal_cycle_ids) - set(audit.cycle_nodes)):
+        warnings.append(
+            f"Mixed causal cycle among: {', '.join(audit.causal_cycle_ids)}."
+        )
+    for hygiene in audit.cluster_hygiene_issues:
+        warnings.append(hygiene)
+    if audit.priority_inflation:
+        core_count = audit.priority_counts.get(ClaimPriority.CORE.value, 0)
+        warnings.append(
+            f"Priority inflation: {core_count}/{audit.total_claims} claims ({audit.core_share:.0%}) "
+            "are 'core' (target <= 8 and <= 35%)."
+        )
+    if audit.misprioritized_archived_ids:
+        warnings.append(
+            f"Superseded/refuted/quarantined claims left at 'core': "
+            f"{', '.join(audit.misprioritized_archived_ids)}."
+        )
+    if audit.archived_stale_ids:
+        warnings.append(
+            f"Archived claims with status='stale' (use 'superseded'/'refuted'): "
+            f"{', '.join(audit.archived_stale_ids)}."
+        )
+    if audit.ungrounded_claim_ids:
+        warnings.append(
+            f"Ungrounded claims (missing valid artifact): {', '.join(audit.ungrounded_claim_ids)}."
+        )
+    if audit.reversed_supersedes_edges:
+        warnings.append(
+            f"Reversed supersedes edges: {'; '.join(audit.reversed_supersedes_edges)}."
+        )
+    if audit.unmarked_refuted_ids:
+        warnings.append(
+            f"Refuted targets without status='refuted': {', '.join(audit.unmarked_refuted_ids)}."
+        )
+    if audit.question_as_prerequisite_edges:
+        warnings.append(
+            f"Question nodes used as prerequisites: {'; '.join(audit.question_as_prerequisite_edges)}."
+        )
+    if audit.caveat_as_supports_edges:
+        warnings.append(
+            f"Question nodes emitting 'supports': {'; '.join(audit.caveat_as_supports_edges)}."
+        )
+    if audit.antiparallel_edge_pairs:
+        warnings.append(
+            f"Antiparallel dependency/support pairs: {'; '.join(audit.antiparallel_edge_pairs)}."
+        )
+    if len(audit.core_spine_ids) >= 2 and not audit.core_spine_connected:
+        warnings.append(
+            f"Disconnected core spine: {', '.join(audit.disconnected_core_ids)}."
+        )
+    if audit.orphan_claim_ids:
+        warnings.append(f"Orphan claims with zero edges: {', '.join(audit.orphan_claim_ids)}.")
+    if audit.missing_core_spine and audit.total_claims >= 3:
+        warnings.append(
+            "No 'core' claims designated yet; mark 3-7 central thesis claims as priority='core'."
+        )
+    return warnings[: max(0, int(max_warnings))]
+
+
+def audit_graph_compact(
+    workspace_root: Path | str,
+    *,
+    max_warnings: int = 8,
+    include_corpus_coverage: bool = False,
+) -> dict[str, object]:
+    """Run deterministic structure audit and return a compact inline summary for `record_claims`."""
+    audit = analyze_knowledge_graph(
+        workspace_root,
+        include_corpus_coverage=include_corpus_coverage,
+    )
+    return {
+        "total_claims": audit.total_claims,
+        "total_edges": audit.total_edges,
+        "priority_counts": dict(audit.priority_counts),
+        "cluster_count": len(audit.cluster_counts),
+        "core_spine_ids": list(audit.core_spine_ids),
+        "has_cycles": audit.has_dependency_cycle,
+        "warnings": compact_structure_warnings(audit, max_warnings=max_warnings),
+    }
+
+
 # ---------------------------------------------------------------------------
 # 3. Lightweight Narrative Lenses
 # ---------------------------------------------------------------------------
@@ -2397,9 +2498,8 @@ def analyze_knowledge_graph(
 def _build_auto_lens(engine: KnowledgeGraphEngine) -> LensSpec:
     """Derive a zero-config `'auto'` lens from `priority == core` claims + `slice_cone()`."""
     nodes = engine.list_nodes()
-    core_nodes = [n for n in nodes if n.priority == ClaimPriority.CORE]
-    core_nodes.sort(key=lambda n: (n.spine_order if n.spine_order is not None else 9999, n.id))
-    spine_ids = [n.id for n in core_nodes]
+    edges = engine.list_edges()
+    spine_ids = derive_core_order(nodes, edges)
     spine_set = set(spine_ids)
 
     cone_ids: set[str] = set()
@@ -2421,7 +2521,7 @@ def _build_auto_lens(engine: KnowledgeGraphEngine) -> LensSpec:
     for node in nodes:
         if node.id in in_auto or not node.cluster:
             continue
-        if node.priority in {ClaimPriority.EXPLORATORY, ClaimPriority.ARCHIVED}:
+        if node.priority == ClaimPriority.ARCHIVED:
             deferred_map.setdefault(
                 node.cluster,
                 f"Contains {node.priority.value} work outside auto core spine",
@@ -2576,8 +2676,6 @@ def project_lens(engine: KnowledgeGraphEngine, lens: LensSpec) -> LensProjection
                 supporting_out.append(cid)
         elif is_archived:
             archived_out.append(cid)
-        elif node.priority == ClaimPriority.EXPLORATORY:
-            exploratory_out.append(cid)
         elif node.cluster and node.cluster in deferred_clusters:
             out_of_lens_out.append(cid)
         else:

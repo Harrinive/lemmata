@@ -246,8 +246,7 @@ _UNCLOSED_MATH_OPEN_RE = re.compile(r"^\s*(?:\\[A-Za-z]+|[{(\[]|[A-Za-z][_^=])")
 _PRIORITY_SORT_ORDER: dict[str, int] = {
     "core": 0,
     "supporting": 1,
-    "exploratory": 2,
-    "archived": 3,
+    "archived": 2,
 }
 _STATUS_SORT_ORDER: dict[str, int] = {
     "stale": 0,
@@ -624,6 +623,8 @@ def format_physics_key(
     key: str,
     explicit_labels: dict[str, str] | None = None,
     convention_labels: dict[str, str] | None = None,
+    hdf5_labels: dict[str, str] | None = None,
+    hdf5_units: dict[str, str] | None = None,
 ) -> str:
     """Humanize a physics parameter/observable identifier into crisp LaTeX/prose with zero raw snake_case."""
     raw = key.strip()
@@ -634,23 +635,40 @@ def format_physics_key(
         return ""
     stripped = unquoted[4:] if unquoted.startswith("num.") else unquoted
 
-    for label_map in (explicit_labels, convention_labels):
+    for label_map in (explicit_labels, convention_labels, hdf5_labels):
         if not label_map:
             continue
         for candidate in (raw, unquoted, stripped):
             if candidate in label_map and label_map[candidate].strip():
                 return label_map[candidate].strip()
 
+    def _attach_hdf5_unit(rendered: str) -> str:
+        if not hdf5_units:
+            return rendered
+        for candidate in (raw, unquoted, stripped):
+            unit = hdf5_units.get(candidate, "").strip()
+            if unit and unit.lower() not in rendered.lower():
+                return f"{rendered} ({unit})"
+        return rendered
+
     if _PROSE_KEY_HINT_RE.search(stripped):
-        return _format_prose_physics_key(stripped)
+        return _attach_hdf5_unit(_format_prose_physics_key(stripped))
 
     if "$" in stripped:
-        return stripped
+        return _attach_hdf5_unit(stripped)
 
     work = stripped
     unit_suffix = ""
+    low_work_orig = work.lower()
     for suf, display_unit in _UNIT_SUFFIXES:
-        if work.endswith(suf) and len(work) > len(suf):
+        # Multi-character units (_ghz, _mhz, _khz, _ns, _mev, ...) match case-insensitively;
+        # single-letter units (_K, _T) stay case-sensitive to avoid clobbering indices.
+        matched = (
+            low_work_orig.endswith(suf.lower())
+            if len(suf) >= 3
+            else work.endswith(suf)
+        )
+        if matched and len(work) > len(suf):
             work = work[: -len(suf)]
             unit_suffix = display_unit
             break
@@ -778,7 +796,8 @@ def format_physics_key(
         parts_out.extend(qualifiers)
     if unit_suffix:
         parts_out.append(unit_suffix)
-    return " ".join(p for p in parts_out if p).strip()
+    rendered = " ".join(p for p in parts_out if p).strip()
+    return rendered if unit_suffix else _attach_hdf5_unit(rendered)
 
 
 def _humanize_snake_token(match: re.Match[str]) -> str:

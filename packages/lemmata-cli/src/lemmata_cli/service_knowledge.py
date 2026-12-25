@@ -17,13 +17,16 @@ from lemmata_core import (
     EdgeKind,
     EpistemicStatus,
     KnowledgeEdge,
+    RunCard,
     normalize_prose_escapes,
     normalize_regime_values,
     parse_card_template,
+    parse_claim_priority,
 )
 from lemmata_kg import (
     KnowledgeGraphEngine,
     compute_research_frontier,
+    derive_core_order_map,
     list_active_work,
     parse_claim_markdown,
 )
@@ -37,13 +40,65 @@ from lemmata_cli.service_formatting import (
     IMAGE_EXTENSIONS,
     RASTER_PREVIEW_EXTENSIONS,
     _clean_proposal_text,
-    _pluralize,
+    _is_numeric,
     _read_json_safe,
     _summarize_proposal_changes,
     _vscode_file_uri,
     format_physics_key,
     format_regime_value,
 )
+
+
+def _derive_takeaway(statement: str, legacy_summary: str = "") -> str:
+    """Auto-derive a single-line takeaway excerpt from paragraph 1 of `statement`.
+
+    Falls back to legacy frontmatter `summary` only when `statement` is empty.
+    """
+    raw_stmt = (statement or "").strip()
+    if raw_stmt:
+        paragraphs = [p.strip() for p in re.split(r"\n\s*\n", raw_stmt) if p.strip()]
+        if paragraphs:
+            first = re.sub(r"^(?:#{1,6}\s+|[-*+]\s+)", "", paragraphs[0]).strip()
+            first = re.sub(r"\s+", " ", first).strip()
+            if first:
+                return normalize_prose_escapes(first, single_line=True)
+    return normalize_prose_escapes((legacy_summary or "").strip(), single_line=True)
+
+
+def _summarize_run_param_values(values: list[Any]) -> Any:
+    """Collapse a parameter's values across linked runs into a scalar or `[min, max]` bound."""
+    flat_nums: list[float] = []
+    all_numeric = True
+    all_int = True
+    for v in values:
+        if isinstance(v, list):
+            if not v:
+                continue
+            for item in v:
+                if _is_numeric(item):
+                    flat_nums.append(float(item))
+                    if not isinstance(item, int):
+                        all_int = False
+                else:
+                    all_numeric = False
+        elif _is_numeric(v):
+            flat_nums.append(float(v))
+            if not isinstance(v, int):
+                all_int = False
+        else:
+            all_numeric = False
+
+    if all_numeric and flat_nums:
+        lo, hi = min(flat_nums), max(flat_nums)
+        if lo == hi:
+            return int(lo) if all_int else lo
+        return [int(lo) if all_int else lo, int(hi) if all_int else hi]
+
+    uniq: list[Any] = []
+    for v in values:
+        if v not in uniq:
+            uniq.append(v)
+    return uniq[0] if len(uniq) == 1 else uniq[:6]
 
 
 class _KnowledgeMixin(_ServiceBase):
@@ -234,76 +289,54 @@ class _KnowledgeMixin(_ServiceBase):
                 chips.append(f"{label} = {format_regime_value(v)}")
         return chips
 
-    def _compute_dag_positions(
-        self, nodes: list[ClaimNode], edges: list[KnowledgeEdge]
-    ) -> dict[str, tuple[float, float]]:
-        """Compute clean left-to-right topological DAG coordinates preserving user-pinned positions."""
-        node_ids = [n.id for n in nodes]
-        id_set = set(node_ids)
-        indeg: dict[str, int] = {nid: 0 for nid in node_ids}
-        adj: dict[str, list[str]] = {nid: [] for nid in node_ids}
+    @staticmethod
+    def _merge_linked_run_regime(
+        node: ClaimNode,
+        runs_by_id: dict[str, RunCard],
+        conv_labels: dict[str, str],
+    ) -> tuple[dict[str, Any], dict[str, str]]:
+        """Auto-populate missing structured physical parameter bounds from linked run(s)."""
+        clean_regime = normalize_regime_values(node.regime)
+        existing_lower = {str(k).strip().lower() for k in clean_regime}
 
-        backward_dep_kinds = {
-            EdgeKind.DEPENDS_ON,
-            EdgeKind.ASSUMES,
-            EdgeKind.DERIVED_FROM,
-            EdgeKind.VALID_IN,
-            EdgeKind.CITES,
-            EdgeKind.SUPERSEDES,
+        linked_runs: list[RunCard] = []
+        seen_rids: set[str] = set()
+        for art in node.artifacts:
+            rid = (art.run_id or "").strip()
+            if rid and rid not in seen_rids and rid in runs_by_id:
+                seen_rids.add(rid)
+                linked_runs.append(runs_by_id[rid])
+
+        run_param_labels: dict[str, str] = {}
+        if linked_runs:
+            phys_vals: dict[str, list[Any]] = defaultdict(list)
+            for run in linked_runs:
+                for pk, pv in run.parameters.physical.items():
+                    if pv is not None:
+                        phys_vals[pk].append(pv)
+                for pk, plbl in run.parameter_labels.items():
+                    if plbl and plbl.strip():
+                        run_param_labels[pk] = plbl.strip()
+            for pk in sorted(phys_vals):
+                if pk.strip().lower() in existing_lower:
+                    continue
+                clean_regime[pk] = _summarize_run_param_values(phys_vals[pk])
+
+        regime_labels = {
+            k: format_physics_key(k, run_param_labels, conv_labels)
+            for k in clean_regime
         }
-        for e in edges:
-            if e.source in id_set and e.target in id_set and e.source != e.target:
-                flow_src, flow_tgt = (e.target, e.source) if e.kind in backward_dep_kinds else (e.source, e.target)
-                adj[flow_src].append(flow_tgt)
-                indeg[flow_tgt] += 1
-
-        layer: dict[str, int] = {nid: 0 for nid in node_ids}
-        q = deque(sorted(nid for nid, deg in indeg.items() if deg == 0))
-        visited: set[str] = set()
-        while q:
-            u = q.popleft()
-            visited.add(u)
-            for v in adj[u]:
-                layer[v] = max(layer[v], layer[u] + 1)
-                indeg[v] -= 1
-                if indeg[v] == 0:
-                    q.append(v)
-
-        max_layer = max(layer.values(), default=0)
-        for nid in node_ids:
-            if nid not in visited:
-                layer[nid] = max_layer + 1
-
-        columns: dict[int, list[ClaimNode]] = defaultdict(list)
-        for n in nodes:
-            columns[layer[n.id]].append(n)
-
-        positions: dict[str, tuple[float, float]] = {}
-        col_gap = 290.0
-        row_gap = 128.0
-        for col_idx in sorted(columns):
-            col_nodes = sorted(
-                columns[col_idx],
-                key=lambda n: (
-                    n.cluster or "",
-                    _PRIORITY_SORT_ORDER.get(n.priority.value, 1),
-                    n.spine_order if n.spine_order is not None else 10**9,
-                    n.kind.value,
-                    n.title.lower(),
-                ),
-            )
-            for row_idx, n in enumerate(col_nodes):
-                if n.pinned_layout and n.layout_x is not None and n.layout_y is not None:
-                    positions[n.id] = (float(n.layout_x), float(n.layout_y))
-                else:
-                    positions[n.id] = (60.0 + col_idx * col_gap, 56.0 + row_idx * row_gap)
-        return positions
+        return clean_regime, regime_labels
 
     @staticmethod
-    def _claim_sort_key(node: ClaimNode) -> tuple[int, int, int, str, str]:
+    def _claim_sort_key(
+        node: ClaimNode,
+        core_order_map: dict[str, int] | None = None,
+    ) -> tuple[int, int, int, str, str]:
+        derived_order = (core_order_map or {}).get(node.id)
         return (
             _PRIORITY_SORT_ORDER.get(node.priority.value, 1),
-            node.spine_order if node.spine_order is not None else 10**9,
+            derived_order if derived_order is not None else 10**9,
             _STATUS_SORT_ORDER.get(node.status.value, 9),
             node.title.lower(),
             node.id,
@@ -324,7 +357,6 @@ class _KnowledgeMixin(_ServiceBase):
             "priority_counts": {
                 "core": sum(1 for n in nodes if n.priority == ClaimPriority.CORE),
                 "supporting": sum(1 for n in nodes if n.priority == ClaimPriority.SUPPORTING),
-                "exploratory": sum(1 for n in nodes if n.priority == ClaimPriority.EXPLORATORY),
                 "archived": sum(1 for n in nodes if n.priority == ClaimPriority.ARCHIVED),
             },
             "edges": len(edges),
@@ -351,6 +383,8 @@ class _KnowledgeMixin(_ServiceBase):
         """Return scannable physics-first Knowledge Feed for the slim 320 px Acpira Knowledge tab."""
         nodes, edges = self._load_kg_nodes_and_edges()
         conv_labels = self._load_convention_labels()
+        runs_by_id = {r.run_id: r for r in self._load_run_cards()}
+        core_order_map = derive_core_order_map(nodes, edges)
         outgoing_map: dict[str, list[KnowledgeEdge]] = defaultdict(list)
         incoming_map: dict[str, list[KnowledgeEdge]] = defaultdict(list)
         for e in edges:
@@ -359,8 +393,10 @@ class _KnowledgeMixin(_ServiceBase):
 
         q_lower = (query or "").strip().lower()
         p_filter = (priority_filter or "").strip().lower()
+        if p_filter == "exploratory":
+            p_filter = "supporting"
         items: list[dict[str, Any]] = []
-        for n in sorted(nodes, key=self._claim_sort_key):
+        for n in sorted(nodes, key=lambda node: self._claim_sort_key(node, core_order_map)):
             if status_filter and status_filter != "all" and n.status.value != status_filter:
                 continue
             if p_filter and p_filter != "all":
@@ -384,31 +420,41 @@ class _KnowledgeMixin(_ServiceBase):
                 if figure_previews
                 else next((c["thumbnail_data_uri"] for c in chips if c.get("thumbnail_data_uri")), None)
             )
+            takeaway = _derive_takeaway(n.statement, n.summary)
+            clean_regime, regime_labels = self._merge_linked_run_regime(
+                n, runs_by_id, conv_labels
+            )
+            derived_order = core_order_map.get(n.id)
             items.append(
                 {
                     "id": n.id,
-                    "title": n.title,
+                    "title": normalize_prose_escapes(n.title, single_line=True),
                     "kind": n.kind.value,
                     "status": n.status.value,
                     "priority": n.priority.value,
-                    "priority_rationale": n.priority_rationale,
-                    "spine_order": n.spine_order,
+                    "priority_rationale": normalize_prose_escapes(
+                        n.priority_rationale, single_line=True
+                    ),
+                    "core_order": derived_order,
+                    "spine_order": derived_order,
                     "is_stale": n.status == EpistemicStatus.STALE,
                     "is_refuted": n.status == EpistemicStatus.REFUTED,
                     "cluster": n.cluster,
                     "topic": n.cluster or (n.tags[0] if n.tags else "General"),
-                    "card_template": n.card_template.value if n.card_template is not None else None,
                     "curated_by": n.curated_by,
                     "user_locked": n.user_locked,
                     "file": f"knowledge/claims/{n.id}.md",
-                    "summary": n.summary,
-                    "takeaway": n.summary,
-                    "statement": n.statement,
-                    "regime_chips": self._format_regime_chips(n.regime, convention_labels=conv_labels),
+                    "summary": takeaway,
+                    "takeaway": takeaway,
+                    "statement": normalize_prose_escapes(n.statement),
+                    "regime": clean_regime,
+                    "regime_labels": regime_labels,
+                    "regime_chips": self._format_regime_chips(
+                        clean_regime, convention_labels=regime_labels
+                    ),
                     "artifacts": chips,
                     "figure_previews": figure_previews,
                     "plot_thumbnail": plot_thumb,
-                    "tags": n.tags,
                     "incoming_count": len(incoming_map[n.id]),
                     "outgoing_count": len(outgoing_map[n.id]),
                     "updated_at": n.updated_at,
@@ -416,7 +462,7 @@ class _KnowledgeMixin(_ServiceBase):
             )
 
         def _item_sort_key(item: dict[str, Any]) -> tuple[int, int, int, str, str]:
-            spine = item.get("spine_order")
+            spine = item.get("core_order")
             return (
                 _PRIORITY_SORT_ORDER.get(str(item.get("priority") or "supporting"), 1),
                 int(spine) if isinstance(spine, int) else 10**9,
@@ -436,9 +482,9 @@ class _KnowledgeMixin(_ServiceBase):
             if group_by == "status":
                 return (0, 0, 0, _STATUS_SORT_ORDER.get(gname.lower(), 10), gname.lower())
             core_spines = [
-                int(x["spine_order"])
+                int(x["core_order"])
                 for x in gitems
-                if x.get("priority") == "core" and isinstance(x.get("spine_order"), int)
+                if x.get("priority") == "core" and isinstance(x.get("core_order"), int)
             ]
             has_core = any(x.get("priority") == "core" for x in gitems)
             min_spine = min(core_spines) if core_spines else 10**9
@@ -473,7 +519,8 @@ class _KnowledgeMixin(_ServiceBase):
         """Return full interactive DAG nodes, typed edges, figure previews, curator fields, counts, and proposals."""
         nodes, edges = self._load_kg_nodes_and_edges()
         conv_labels = self._load_convention_labels()
-        positions = self._compute_dag_positions(nodes, edges)
+        runs_by_id = {r.run_id: r for r in self._load_run_cards()}
+        core_order_map = derive_core_order_map(nodes, edges)
 
         visible_ids: set[str] | None = None
         if focus_id:
@@ -494,14 +541,13 @@ class _KnowledgeMixin(_ServiceBase):
 
         filtered_nodes = sorted(
             (n for n in nodes if visible_ids is None or n.id in visible_ids),
-            key=self._claim_sort_key,
+            key=lambda node: self._claim_sort_key(node, core_order_map),
         )
         filtered_id_set = {n.id for n in filtered_nodes}
         filtered_edges = [e for e in edges if e.source in filtered_id_set and e.target in filtered_id_set]
 
         graph_nodes: list[dict[str, Any]] = []
         for n in filtered_nodes:
-            x, y = positions.get(n.id, (60.0, 60.0))
             figure_previews = self._build_figure_previews(n.artifacts)
             preview_paths = {fp["path"] for fp in figure_previews if fp.get("path")}
             chips = [
@@ -513,8 +559,11 @@ class _KnowledgeMixin(_ServiceBase):
                 if figure_previews
                 else next((c["thumbnail_data_uri"] for c in chips if c.get("thumbnail_data_uri")), None)
             )
-            clean_regime = normalize_regime_values(n.regime)
-            clean_summary = normalize_prose_escapes(n.summary, single_line=True)
+            clean_regime, regime_labels = self._merge_linked_run_regime(
+                n, runs_by_id, conv_labels
+            )
+            takeaway = _derive_takeaway(n.statement, n.summary)
+            derived_order = core_order_map.get(n.id)
             graph_nodes.append(
                 {
                     "id": n.id,
@@ -525,31 +574,24 @@ class _KnowledgeMixin(_ServiceBase):
                     "priority_rationale": normalize_prose_escapes(
                         n.priority_rationale, single_line=True
                     ),
-                    "spine_order": n.spine_order,
+                    "core_order": derived_order,
+                    "spine_order": derived_order,
                     "cluster": n.cluster,
                     "topic": n.cluster or (n.tags[0] if n.tags else "General"),
-                    "card_template": n.card_template.value if n.card_template is not None else None,
                     "curated_by": n.curated_by,
                     "user_locked": n.user_locked,
-                    "pinned_layout": n.pinned_layout,
                     "file": f"knowledge/claims/{n.id}.md",
-                    "summary": clean_summary,
-                    "takeaway": clean_summary,
+                    "summary": takeaway,
+                    "takeaway": takeaway,
                     "statement": normalize_prose_escapes(n.statement),
                     "regime": clean_regime,
-                    "regime_labels": {
-                        k: format_physics_key(k, convention_labels=conv_labels)
-                        for k in clean_regime
-                    },
+                    "regime_labels": regime_labels,
                     "regime_chips": self._format_regime_chips(
-                        clean_regime, convention_labels=conv_labels
+                        clean_regime, convention_labels=regime_labels
                     ),
                     "artifacts": chips,
                     "figure_previews": figure_previews,
                     "plot_thumbnail": plot_thumb,
-                    "tags": n.tags,
-                    "x": round(x, 1),
-                    "y": round(y, 1),
                     "updated_at": n.updated_at,
                 }
             )
@@ -560,7 +602,6 @@ class _KnowledgeMixin(_ServiceBase):
                 "source": e.source,
                 "target": e.target,
                 "kind": e.kind.value,
-                "valence": e.valence,
                 "note": normalize_prose_escapes(e.note, single_line=True),
             }
             for e in filtered_edges
@@ -672,11 +713,7 @@ class _KnowledgeMixin(_ServiceBase):
         except ValueError as exc:
             valid = ", ".join(s.value for s in EpistemicStatus)
             raise ValueError(f"Invalid claim status {status!r}; expected one of: {valid}") from exc
-        try:
-            parsed_priority = ClaimPriority(priority)
-        except ValueError as exc:
-            valid = ", ".join(p.value for p in ClaimPriority)
-            raise ValueError(f"Invalid claim priority {priority!r}; expected one of: {valid}") from exc
+        parsed_priority = parse_claim_priority(priority)
         parsed_card_template = parse_card_template(card_template)
 
         parsed_edges: list[tuple[str, EdgeKind, float, str]] = []
@@ -753,40 +790,4 @@ class _KnowledgeMixin(_ServiceBase):
             max_explore=max_explore,
         )
         return dict(frontier.model_dump(mode="json"))
-
-    def check_message_provenance(self, text: str) -> dict[str, Any]:
-        """Check claims & numerical quantities mentioned in an assistant reply."""
-        nodes, _ = self._load_kg_nodes_and_edges()
-        nodes_by_id = {n.id: n for n in nodes}
-        mentioned_ids = sorted(
-            {m for m in re.findall(r"\b([A-Za-z][A-Za-z0-9_-]{1,24})\b", text) if m in nodes_by_id}
-        )
-        ungrounded_nums = re.findall(
-            r"(?<!\\ckvalue\{)\b\d+\.\d+\s*(?:THz|GHz|MHz|kHz|Hz|TeV|GeV|MeV|keV|meV|ueV|eV|fs|ps|ns|us|ms|s|mK|K|mT|T|Pa|J|W|mV|V|mA|A|dBm|dB|rad|deg)\b",
-            text,
-        )
-
-        lines: list[str] = []
-        if mentioned_ids:
-            lines.append("**Linked claims:**")
-            for cid in mentioned_ids:
-                n = nodes_by_id[cid]
-                lines.append(f"- **{n.title}** ({n.status.value})")
-        if ungrounded_nums:
-            lines.append("")
-            lines.append(
-                f"**Numeric check:** Found {_pluralize(len(ungrounded_nums), 'numerical value')} "
-                f"({', '.join(ungrounded_nums[:4])}). Verify against the latest study sweep before citing in a manuscript."
-            )
-        if not lines:
-            lines.append("No stale claims or ungrounded physics figures flagged in this reply.")
-
-        return {
-            "note": {
-                "title": "Provenance",
-                "markdown": "\n".join(lines),
-            },
-            "mentioned_claims": mentioned_ids,
-            "numeric_values": ungrounded_nums[:10],
-        }
 

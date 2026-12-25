@@ -357,6 +357,83 @@ def _label_for_coord_dataset(scale_ds: h5py.Dataset, explicit_label: str = "") -
     return label
 
 
+def _explicit_label_from_attrs(attrs: Any) -> str:
+    """Build a display label from HDF5 `attrs['label']` / `attrs['long_name']` and `attrs['units']`."""
+    label = _attr_to_str(attrs.get("label")) or _attr_to_str(attrs.get("long_name"))
+    units = _attr_to_str(attrs.get("units"))
+    if label and units and units.lower() not in label.lower():
+        return f"{label} ({units})"
+    return label
+
+
+def extract_hdf5_dataset_labels(file_path: Path | str) -> dict[str, str]:
+    """Extract explicit human labels from HDF5 dataset `attrs['label']`/`attrs['long_name']` + `attrs['units']`.
+
+    Maps both full dataset paths (`/group/name`) and unambiguous basenames (`name`) to
+    formatted display labels. Silently returns `{}` on unreadable or non-HDF5 files.
+    """
+    target = Path(file_path)
+    if not target.is_file() or target.suffix.lower() not in {".h5", ".hdf5"}:
+        return {}
+    by_path: dict[str, str] = {}
+    by_stem_candidates: dict[str, set[str]] = {}
+    try:
+        with _open_h5_readonly(target) as fh:
+            def _visitor(name: str, obj: Any) -> None:
+                if not isinstance(obj, h5py.Dataset):
+                    return
+                ds_path = "/" + name.lstrip("/")
+                lbl = _explicit_label_from_attrs(obj.attrs)
+                if not lbl:
+                    return
+                by_path[ds_path] = lbl
+                stem = ds_path.rsplit("/", 1)[-1].strip()
+                if stem:
+                    by_stem_candidates.setdefault(stem, set()).add(lbl)
+
+            fh.visititems(_visitor)
+    except (OSError, ValueError):
+        return {}
+
+    labels = dict(by_path)
+    for stem, vals in by_stem_candidates.items():
+        if len(vals) == 1:
+            labels.setdefault(stem, next(iter(vals)))
+    return labels
+
+
+def extract_hdf5_dataset_units(file_path: Path | str) -> dict[str, str]:
+    """Extract dataset `attrs['units']` from an HDF5 file (by full path and unambiguous basename)."""
+    target = Path(file_path)
+    if not target.is_file() or target.suffix.lower() not in {".h5", ".hdf5"}:
+        return {}
+    by_path: dict[str, str] = {}
+    by_stem_candidates: dict[str, set[str]] = {}
+    try:
+        with _open_h5_readonly(target) as fh:
+            def _visitor(name: str, obj: Any) -> None:
+                if not isinstance(obj, h5py.Dataset):
+                    return
+                units = _attr_to_str(obj.attrs.get("units"))
+                if not units:
+                    return
+                ds_path = "/" + name.lstrip("/")
+                by_path[ds_path] = units
+                stem = ds_path.rsplit("/", 1)[-1].strip()
+                if stem:
+                    by_stem_candidates.setdefault(stem, set()).add(units)
+
+            fh.visititems(_visitor)
+    except (OSError, ValueError):
+        return {}
+
+    out = dict(by_path)
+    for stem, vals in by_stem_candidates.items():
+        if len(vals) == 1:
+            out.setdefault(stem, next(iter(vals)))
+    return out
+
+
 def _read_1d_coord_values(
     ds: h5py.Dataset,
     expected_len: int,
@@ -673,6 +750,7 @@ def _entry_from_array_meta(
     shape: tuple[int, ...],
     dtype: np.dtype[Any],
     *,
+    label: str = "",
     attrs: dict[str, Any] | None = None,
     axis_labels: list[str] | None = None,
     axis_names: list[str] | None = None,
@@ -699,6 +777,7 @@ def _entry_from_array_meta(
         ndim=len(shape_list),
         kind=kind,
         columns=columns,
+        label=label,
         attrs=attrs or {},
         axis_labels=list(axis_labels or []),
         axis_names=list(axis_names or []),
@@ -785,6 +864,7 @@ def _build_array_slice_payload(
     max_grid_2d: int,
     max_table_rows: int,
     truncated: bool = False,
+    label: str = "",
     attrs: dict[str, Any] | None = None,
     axis_labels: list[str] | None = None,
     axis_names: list[str] | None = None,
@@ -821,6 +901,7 @@ def _build_array_slice_payload(
             view_kind="table",
             table_columns=columns,
             table_rows=rows,
+            label=label,
             attrs=attrs or {},
             root_attrs=root_attrs or {},
         )
@@ -844,6 +925,7 @@ def _build_array_slice_payload(
                 truncated=truncated,
                 view_kind="scalar",
                 scalar_value=_json_safe_value(arr.item()),
+                label=label,
                 attrs=attrs or {},
             )
         bounded, json_trunc = _bound_json_value(arr.tolist(), max_table_rows)
@@ -859,6 +941,7 @@ def _build_array_slice_payload(
             truncated=truncated or json_trunc,
             view_kind="json",
             scalar_value=bounded,
+            label=label,
             attrs=attrs or {},
         )
 
@@ -907,6 +990,7 @@ def _build_array_slice_payload(
             scalar_value=scalar_value,
             full_axis_labels=list(full_axis_labels or []),
             full_axis_names=list(full_axis_names or []),
+            label=label,
             attrs=attrs or {},
             root_attrs=root_attrs or {},
         )
@@ -949,6 +1033,7 @@ def _build_array_slice_payload(
             full_axis_labels=list(full_axis_labels or []),
             full_axis_names=list(full_axis_names or []),
             coords_inferred=coords_inferred,
+            label=label,
             attrs=attrs or {},
             root_attrs=root_attrs or {},
         )
@@ -1001,6 +1086,7 @@ def _build_array_slice_payload(
         "full_axis_labels": list(full_axis_labels or []),
         "full_axis_names": list(full_axis_names or []),
         "coords_inferred": coords_inferred,
+        "label": label,
         "attrs": attrs or {},
         "root_attrs": root_attrs or {},
     }
@@ -1022,6 +1108,7 @@ def _inspect_hdf5(target: Path, display: str, size_bytes: int) -> DataFileInspec
                 if isinstance(obj, h5py.Dataset):
                     ds_path = "/" + name.lstrip("/")
                     attrs = {str(k): _json_safe_value(v) for k, v in obj.attrs.items()}
+                    ds_label = _explicit_label_from_attrs(obj.attrs)
                     axes_meta = _resolve_hdf5_axes(
                         fh,
                         obj,
@@ -1035,6 +1122,7 @@ def _inspect_hdf5(target: Path, display: str, size_bytes: int) -> DataFileInspec
                             ds_path,
                             tuple(int(d) for d in obj.shape),
                             obj.dtype,
+                            label=ds_label,
                             attrs=attrs,
                             axis_labels=[m.label for m in axes_meta],
                             axis_names=[m.name for m in axes_meta],
@@ -1531,6 +1619,7 @@ def _slice_hdf5(
             sliced_axis_labels = [sliced_axis_labels[1], sliced_axis_labels[0]]
             sliced_axis_names = [sliced_axis_names[1], sliced_axis_names[0]]
         attrs = {str(k): _json_safe_value(v) for k, v in ds.attrs.items()}
+        ds_label = _explicit_label_from_attrs(ds.attrs)
 
     return _build_array_slice_payload(
         data,
@@ -1545,6 +1634,7 @@ def _slice_hdf5(
         max_grid_2d=max_grid_2d,
         max_table_rows=max_table_rows,
         truncated=truncated,
+        label=ds_label,
         attrs=attrs,
         axis_labels=sliced_axis_labels,
         axis_names=sliced_axis_names,
