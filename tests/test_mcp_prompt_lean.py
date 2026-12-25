@@ -303,3 +303,38 @@ def test_record_claim_and_batch_emit_actionable_stripped_artifact_hints(
     assert any("path traversal" in w for w in batch["warnings"])
     assert "stripped_artifacts_hint" in batch
     assert "line_end <= 3" in batch["stripped_artifacts_hint"]
+
+
+@pytest.mark.unit
+def test_prompts_and_mcp_enforce_slide_prose_canon_and_parent_study_plotting(
+    tmp_path: Path,
+) -> None:
+    agents = (REPO_ROOT / "templates" / "AGENTS.md").read_text(encoding="utf-8")
+    ctx = (REPO_ROOT / "plugins" / "lemmata" / "prompts" / "physics_context.md").read_text(
+        encoding="utf-8"
+    )
+    skill = (REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+
+    for text in (agents, ctx, skill):
+        lowered = text.lower()
+        assert "stage-by-stage" in lowered
+        assert "summary" in lowered
+        assert "statement" in lowered
+        assert "standard physics" in lowered
+        assert "1-2 panel" in lowered
+        assert "--plot-only" in lowered
+        assert "make figures" in lowered
+
+    srv_local = build_workbench_mcp_server(tmp_path, include_cluster_tool=False)
+    tools_by_name = {t.name: t.description or "" for t in asyncio.run(srv_local.list_tools())}
+    assert "stage-by-stage" in tools_by_name["record_claims"].lower()
+    assert "slide summary" in tools_by_name["record_claims"].lower()
+    assert "1-2 panel" in tools_by_name["log_study_run"].lower()
+    assert "--plot-only" in tools_by_name["log_study_run"].lower()
+
+    all_surface = "\n".join([agents, ctx, skill, *tools_by_name.values()])
+    for bad_path in ("/Users/", "/home/"):
+        assert bad_path not in all_surface
+
