@@ -5,9 +5,11 @@ import {
   dedupeH5Files,
   formatComplexProjectionLabel,
   formatDatasetCount,
+  formatFixedNumber,
   formatNumber,
   humanizePhysicsKey,
   humanizeRegimeValue,
+  inferUniformDecimals,
   sanitizeDisplayText,
 } from '../../physicsFormat';
 import type {
@@ -43,32 +45,114 @@ interface OverlayEntry {
   payload: DatasetSlicePayload;
 }
 
-function defaultSelectionForEntry(entry: DataEntryInfo, modeFilter: DatasetModeFilter = 'all'): string {
+/**
+ * Pick pinned axes for an array entry.
+ * For 3D+ arrays, mirrors backend smart slicing: keeps the 2 largest (preferring non-small >4
+ * and coordinate-resolved) axes as `:` in original axis order, pinning remaining axes to 0.
+ */
+function defaultPinnedAxesForEntry(
+  entry: DataEntryInfo,
+  modeFilter: DatasetModeFilter = 'all',
+): Record<number, number> {
   if (modeFilter === '1d' && entry.ndim === 2 && (entry.shape[0] ?? 0) <= 8) {
-    return '0, :';
+    return { 0: 0 };
   }
-  if (entry.ndim <= 2) return ':';
-  const leading = entry.shape.slice(0, -2).map(() => '0');
-  return [...leading, ':', ':'].join(', ');
+  if (entry.ndim <= 2) return {};
+
+  const ranked = entry.shape.map((dimLen, idx) => {
+    const size = Number.isFinite(dimLen) ? dimLen : 0;
+    const hasCoord = Boolean(
+      entry.axis_names?.[idx]?.trim() || entry.axis_labels?.[idx]?.trim(),
+    );
+    return {
+      idx,
+      size,
+      nonSmall: size > 4 ? 1 : 0,
+      hasCoord: hasCoord ? 1 : 0,
+    };
+  });
+
+  ranked.sort((a, b) => {
+    if (b.nonSmall !== a.nonSmall) return b.nonSmall - a.nonSmall;
+    if (b.hasCoord !== a.hasCoord) return b.hasCoord - a.hasCoord;
+    if (b.size !== a.size) return b.size - a.size;
+    return a.idx - b.idx;
+  });
+
+  const keepAxes = new Set(ranked.slice(0, 2).map((r) => r.idx));
+  const pinned: Record<number, number> = {};
+  for (let idx = 0; idx < entry.ndim; idx++) {
+    if (!keepAxes.has(idx) && (entry.shape[idx] ?? 0) > 0) {
+      pinned[idx] = 0;
+    }
+  }
+  return pinned;
 }
 
-function defaultLeadingIndices(entry: DataEntryInfo, modeFilter: DatasetModeFilter): number[] {
-  if (modeFilter === '1d' && entry.ndim === 2 && (entry.shape[0] ?? 0) <= 8) {
-    return [0];
+function buildSelectionExpr(ndim: number, pinnedAxes: Record<number, number>): string {
+  if (ndim <= 0 || Object.keys(pinnedAxes).length === 0) return ':';
+  return Array.from({ length: ndim }, (_, idx) =>
+    idx in pinnedAxes ? String(pinnedAxes[idx]) : ':',
+  ).join(', ');
+}
+
+function defaultSelectionForEntry(entry: DataEntryInfo, modeFilter: DatasetModeFilter = 'all'): string {
+  return buildSelectionExpr(entry.ndim, defaultPinnedAxesForEntry(entry, modeFilter));
+}
+
+function parsePinnedAxesFromExpr(expr: string, shape: number[]): Record<number, number> | null {
+  const trimmed = expr.trim();
+  if (!trimmed || trimmed === ':' || trimmed === '...') return null;
+  const parts = trimmed.split(',').map((p) => p.trim());
+  if (parts.length !== shape.length) return null;
+  const pinned: Record<number, number> = {};
+  for (let i = 0; i < parts.length; i++) {
+    const tok = parts[i];
+    if (tok === ':') continue;
+    if (!/^-?\d+$/.test(tok)) return null;
+    const dimLen = shape[i] ?? 0;
+    if (dimLen <= 0) return null;
+    let idx = Number(tok);
+    if (idx < 0) idx = dimLen + idx;
+    if (idx < 0 || idx >= dimLen) return null;
+    pinned[i] = idx;
   }
-  return entry.ndim > 2 ? entry.shape.slice(0, -2).map(() => 0) : [];
+  return pinned;
+}
+
+function formatCoordValueAt(coords: ReadonlyArray<number> | undefined, idx: number): string | null {
+  if (!coords || idx < 0 || idx >= coords.length) return null;
+  const val = coords[idx];
+  if (typeof val !== 'number' || !Number.isFinite(val)) return null;
+  const samples = [coords[0], val, coords[coords.length - 1]];
+  const baseDec = inferUniformDecimals(samples, 3);
+  if (baseDec < 0) {
+    return formatFixedNumber(val, -1);
+  }
+  const step =
+    idx + 1 < coords.length
+      ? Math.abs(coords[idx + 1] - val)
+      : idx > 0
+        ? Math.abs(val - coords[idx - 1])
+        : 0;
+  let dec = baseDec;
+  if (step > 0 && Number.isFinite(step)) {
+    const stepDec = Math.max(0, Math.ceil(-Math.log10(step) - 1e-9));
+    dec = Math.min(6, Math.max(dec, stepDec));
+  }
+  return formatFixedNumber(val, dec);
 }
 
 function entryMatchesMode(entry: DataEntryInfo, modeFilter: DatasetModeFilter): boolean {
   if (modeFilter === 'all') return true;
   if (entry.kind !== 'array') return false;
   if (modeFilter === '1d') {
-    return (entry.ndim === 1 && !entry.is_coordinate) || (entry.ndim === 2 && (entry.shape[0] ?? 0) <= 8);
+    return entry.ndim === 1 && !entry.is_coordinate;
   }
   if (modeFilter === '2d') {
-    return entry.ndim >= 2;
+    return entry.ndim === 2;
   }
-  return entry.ndim >= 3 || (entry.ndim === 2 && (entry.shape[0] ?? 0) <= 8);
+  return entry.ndim >= 3;
 }
 
 function formatDatasetValueLabel(
@@ -130,7 +214,10 @@ export function DatasetBrowserPane({
 
   const [selectedEntryPath, setSelectedEntryPath] = useState<string>('');
   const [selectionExpr, setSelectionExpr] = useState<string>(':');
-  const [axisIndices, setAxisIndices] = useState<number[]>([]);
+  const [pinnedAxes, setPinnedAxes] = useState<Record<number, number>>({});
+  const [coordCache, setCoordCache] = useState<Record<string, number[]>>({});
+  const coordRequestedRef = useRef<Set<string>>(new Set());
+  const activeFilePathRef = useRef<string>('');
   const [complexMode, setComplexMode] = useState<ComplexMode>('magnitude');
   const [lineYScale, setLineYScale] = useState<AxisScale>('linear');
   const [heatmapZScale, setHeatmapZScale] = useState<AxisScale>('linear');
@@ -159,20 +246,18 @@ export function DatasetBrowserPane({
   }, [studyDetail.study_id, initialFilePath, dataFiles, selectedFilePath]);
 
   const activeFile = dataFiles.find((f) => f.path === selectedFilePath) ?? dataFiles[0] ?? null;
+  activeFilePathRef.current = activeFile?.path ?? '';
 
   const pickDefaultEntry = useCallback(
     (entries: DataEntryInfo[], mode: DatasetModeFilter): DataEntryInfo | null => {
       if (entries.length === 0) return null;
+      if (mode === 'all') {
+        return entries.find((e) => !e.is_coordinate) ?? entries[0];
+      }
       const modeMatches = entries.filter((e) => entryMatchesMode(e, mode));
       if (mode === '2d') {
-        const dense2d = modeMatches.find(
-          (e) => e.ndim >= 3 || (e.ndim === 2 && (e.shape[0] ?? 0) > 4),
-        );
+        const dense2d = modeMatches.find((e) => (e.shape[0] ?? 0) > 4);
         if (dense2d) return dense2d;
-      }
-      if (mode === 'nd') {
-        const trueNd = modeMatches.find((e) => e.ndim >= 3);
-        if (trueNd) return trueNd;
       }
       if (modeMatches.length > 0) return modeMatches[0];
       return entries.find((e) => !e.is_coordinate) ?? entries[0];
@@ -195,6 +280,8 @@ export function DatasetBrowserPane({
     setSlicePayload(null);
     setOverlays([]);
     setDimFilter('all');
+    setCoordCache({});
+    coordRequestedRef.current = new Set();
 
     transport
       .call<DataFileInspection>('data.inspect_file', { path: activeFile.path })
@@ -207,11 +294,12 @@ export function DatasetBrowserPane({
         const firstEntry = pickDefaultEntry(res.entries ?? [], 'all');
         if (firstEntry) {
           setSelectedEntryPath(firstEntry.path);
-          const defSel = defaultSelectionForEntry(firstEntry, 'all');
-          setSelectionExpr(defSel);
-          setAxisIndices(defaultLeadingIndices(firstEntry, 'all'));
+          const defPins = defaultPinnedAxesForEntry(firstEntry, 'all');
+          setPinnedAxes(defPins);
+          setSelectionExpr(buildSelectionExpr(firstEntry.ndim, defPins));
         } else {
           setSelectedEntryPath('');
+          setPinnedAxes({});
         }
       })
       .catch((err) => {
@@ -288,6 +376,52 @@ export function DatasetBrowserPane({
     if (!activeFile || !activeEntry) return;
     void loadSlice(activeFile.path, activeEntry.path, selectionExpr, complexMode);
   }, [activeFile?.path, activeEntry?.path, complexMode, loadSlice]);
+
+  // Lazily fetch 1D coordinate arrays for pinned axes so sliders display physical coordinate values.
+  useEffect(() => {
+    if (!activeFile || !activeEntry) return;
+    const pinnedAxisIndices = Object.keys(pinnedAxes).map(Number);
+    if (pinnedAxisIndices.length === 0) return;
+
+    const targetFilePath = activeFile.path;
+    for (const axIdx of pinnedAxisIndices) {
+      if (slicePayload?.full_axis_coords?.[axIdx]?.length === activeEntry.shape[axIdx]) {
+        continue;
+      }
+      const coordPath = (
+        activeEntry.axis_names?.[axIdx] ||
+        slicePayload?.full_axis_names?.[axIdx] ||
+        ''
+      ).trim();
+      if (!coordPath.startsWith('/')) continue;
+      const cacheKey = `${targetFilePath}::${coordPath}`;
+      if (coordRequestedRef.current.has(cacheKey)) continue;
+      coordRequestedRef.current.add(cacheKey);
+      const dimLen = Math.max(1, activeEntry.shape[axIdx] ?? 1);
+      transport
+        .call<DatasetSlicePayload>('data.slice', {
+          path: targetFilePath,
+          dataset: coordPath,
+          selection: ':',
+          complex_mode: 'magnitude',
+          max_points_1d: Math.max(1024, dimLen),
+          max_grid_2d: 16,
+        })
+        .then((res) => {
+          if (activeFilePathRef.current !== targetFilePath) return;
+          if (res.view_kind !== '1d' || !Array.isArray(res.values_1d) || res.values_1d.length !== dimLen) {
+            return;
+          }
+          const nums = res.values_1d.map((v) => (typeof v === 'number' && Number.isFinite(v) ? v : NaN));
+          if (nums.some((v) => Number.isFinite(v))) {
+            setCoordCache((prev) => ({ ...prev, [cacheKey]: nums }));
+          }
+        })
+        .catch(() => {
+          coordRequestedRef.current.delete(cacheKey);
+        });
+    }
+  }, [activeFile?.path, activeEntry, pinnedAxes, slicePayload?.full_axis_names, slicePayload?.full_axis_coords, transport]);
 
   const overlayCandidates = useMemo(() => {
     if (!inspection || !activeEntry || slicePayload?.view_kind !== '1d') return [];
@@ -400,8 +534,10 @@ export function DatasetBrowserPane({
       const xRaw = slicePayload.axis_labels?.[1] ?? '';
       const yFmt = formatHdf5AxisLabel(yRaw, studyDetail.parameter_labels) || 'Row';
       const xFmt = formatHdf5AxisLabel(xRaw, studyDetail.parameter_labels) || 'Column';
-      const sliceAxes =
-        activeEntry.ndim > 2 ? activeEntry.shape.slice(0, -2).map((_, idx) => idx) : [];
+      const sliceAxes = Object.keys(pinnedAxes)
+        .map(Number)
+        .filter((n) => Number.isInteger(n) && n >= 0)
+        .sort((a, b) => a - b);
       view = {
         id: `h5-${slugBase || 'map'}-${Date.now().toString(36).slice(-4)}`,
         title: `${stripLatexToAccessibleText(varLabel)} (${stripLatexToAccessibleText(yFmt)} × ${stripLatexToAccessibleText(xFmt)})`,
@@ -451,9 +587,10 @@ export function DatasetBrowserPane({
     if (target) {
       setSelectedEntryPath(target.path);
       setOverlays([]);
-      const defSel = defaultSelectionForEntry(target, nextMode);
+      const defPins = defaultPinnedAxesForEntry(target, nextMode);
+      const defSel = buildSelectionExpr(target.ndim, defPins);
+      setPinnedAxes(defPins);
       setSelectionExpr(defSel);
-      setAxisIndices(defaultLeadingIndices(target, nextMode));
       if (activeFile) {
         void loadSlice(activeFile.path, target.path, defSel, complexMode);
       }
@@ -485,8 +622,10 @@ export function DatasetBrowserPane({
             >
               <span className="wb-data-fmt-tag">{df.format.toUpperCase()}</span>
               <span>{df.name || basenameOf(df.path)}</span>
-              {df.datasets.length > 0 && (
-                <span className="wb-muted wb-num">({formatDatasetCount(df.datasets.length)})</span>
+              {(df.datasets?.length ?? df.dataset_count ?? 0) > 0 && (
+                <span className="wb-muted wb-num">
+                  ({formatDatasetCount(df.datasets?.length ?? df.dataset_count ?? 0)})
+                </span>
               )}
             </button>
           ))}
@@ -527,21 +666,22 @@ export function DatasetBrowserPane({
                   ['all', 'All', dimCounts.all],
                   ['1d', '1D', dimCounts['1d']],
                   ['2d', '2D', dimCounts['2d']],
-                  ['nd', 'N-D', dimCounts.nd],
+                  ['nd', '3D+', dimCounts.nd],
                 ] as const
-              ).map(([fk, lbl, cnt]) => (
-                <button
-                  key={fk}
-                  type="button"
-                  className={`wb-pill ${dimFilter === fk ? 'is-active' : ''}`}
-                  aria-pressed={dimFilter === fk}
-                  disabled={fk !== 'all' && cnt === 0}
-                  onClick={() => handleSelectDimFilter(fk)}
-                >
-                  <span>{lbl}</span>
-                  {cnt > 0 && fk !== 'all' && <span className="wb-pill-count wb-num">{cnt}</span>}
-                </button>
-              ))}
+              )
+                .filter(([fk, , cnt]) => fk === 'all' || cnt > 0)
+                .map(([fk, lbl, cnt]) => (
+                  <button
+                    key={fk}
+                    type="button"
+                    className={`wb-pill ${dimFilter === fk ? 'is-active' : ''}`}
+                    aria-pressed={dimFilter === fk}
+                    onClick={() => handleSelectDimFilter(fk)}
+                  >
+                    <span>{lbl}</span>
+                    {cnt > 0 && fk !== 'all' && <span className="wb-pill-count wb-num">{cnt}</span>}
+                  </button>
+                ))}
             </div>
           )}
           {inspectLoading ? (
@@ -562,9 +702,10 @@ export function DatasetBrowserPane({
                     onClick={() => {
                       setSelectedEntryPath(entry.path);
                       setOverlays([]);
-                      const defSel = defaultSelectionForEntry(entry, dimFilter);
+                      const defPins = defaultPinnedAxesForEntry(entry, dimFilter);
+                      const defSel = buildSelectionExpr(entry.ndim, defPins);
+                      setPinnedAxes(defPins);
                       setSelectionExpr(defSel);
-                      setAxisIndices(defaultLeadingIndices(entry, dimFilter));
                       if (activeFile) {
                         void loadSlice(activeFile.path, entry.path, defSel, complexMode);
                       }
@@ -619,6 +760,10 @@ export function DatasetBrowserPane({
                       className="wb-slice-form"
                       onSubmit={(ev) => {
                         ev.preventDefault();
+                        const parsedPins = parsePinnedAxesFromExpr(selectionExpr, activeEntry.shape);
+                        if (parsedPins) {
+                          setPinnedAxes(parsedPins);
+                        }
                         if (activeFile) {
                           void loadSlice(activeFile.path, activeEntry.path, selectionExpr, complexMode);
                         }
@@ -670,73 +815,100 @@ export function DatasetBrowserPane({
                 </div>
               )}
 
-              {axisIndices.length > 0 && (
+              {Object.keys(pinnedAxes).length > 0 && (
                 <div className="wb-data-nd-sliders">
-                  {axisIndices.map((val, axIdx) => {
-                    const dimLen = Math.max(1, activeEntry.shape[axIdx] ?? 1);
-                    const rawAxLabel =
-                      activeEntry.axis_labels?.[axIdx] ||
-                      slicePayload?.full_axis_labels?.[axIdx] ||
-                      '';
-                    const axTitle =
-                      formatHdf5AxisLabel(rawAxLabel, studyDetail.parameter_labels) ||
-                      (dimLen <= 4 && axIdx === 0 ? 'Branch' : `Axis ${axIdx}`);
-                    const trailingCount = activeEntry.ndim - axisIndices.length;
-                    const trailingTokens = Array.from({ length: Math.max(1, trailingCount) }, () => ':');
+                  {Object.keys(pinnedAxes)
+                    .map(Number)
+                    .sort((a, b) => a - b)
+                    .map((axIdx) => {
+                      const val = pinnedAxes[axIdx] ?? 0;
+                      const dimLen = Math.max(1, activeEntry.shape[axIdx] ?? 1);
+                      const rawAxLabel =
+                        activeEntry.axis_labels?.[axIdx] ||
+                        slicePayload?.full_axis_labels?.[axIdx] ||
+                        '';
+                      const axTitle =
+                        formatHdf5AxisLabel(rawAxLabel, studyDetail.parameter_labels) ||
+                        (dimLen <= 4 ? 'Branch' : `Axis ${axIdx}`);
+                      const coordPath = (
+                        activeEntry.axis_names?.[axIdx] ||
+                        slicePayload?.full_axis_names?.[axIdx] ||
+                        ''
+                      ).trim();
+                      const coordValues =
+                        slicePayload?.full_axis_coords?.[axIdx] ??
+                        (activeFile && coordPath.startsWith('/')
+                          ? coordCache[`${activeFile.path}::${coordPath}`]
+                          : undefined);
+                      const physValStr = formatCoordValueAt(coordValues, val);
 
-                    const applyLeading = (nextVal: number) => {
-                      const nextIndices = axisIndices.map((old, i) =>
-                        i === axIdx ? nextVal : old,
-                      );
-                      setAxisIndices(nextIndices);
-                      const expr = [...nextIndices.map(String), ...trailingTokens].join(', ');
-                      setSelectionExpr(expr);
-                      if (activeFile) {
-                        void loadSlice(activeFile.path, activeEntry.path, expr, complexMode);
-                      }
-                    };
+                      const applyPin = (nextVal: number) => {
+                        const nextPins = { ...pinnedAxes, [axIdx]: nextVal };
+                        setPinnedAxes(nextPins);
+                        const expr = buildSelectionExpr(activeEntry.ndim, nextPins);
+                        setSelectionExpr(expr);
+                        if (activeFile) {
+                          void loadSlice(activeFile.path, activeEntry.path, expr, complexMode);
+                        }
+                      };
 
-                    if (dimLen <= 6) {
-                      return (
-                        <div key={axIdx} className="wb-hdf5-slice-group">
-                          <span className="wb-nd-pins-label">
-                            <MathText text={axTitle} inlineOnly />
-                          </span>
-                          <div className="wb-chip-row" role="group" aria-label={`Leading axis ${axIdx}`}>
-                            {Array.from({ length: dimLen }, (_, idx) => (
-                              <button
-                                key={idx}
-                                type="button"
-                                className={`wb-pill wb-pill-brand ${val === idx ? 'is-active' : ''}`}
-                                aria-pressed={val === idx}
-                                onClick={() => applyLeading(idx)}
-                              >
-                                {idx}
-                              </button>
-                            ))}
+                      if (dimLen <= 6) {
+                        return (
+                          <div key={axIdx} className="wb-hdf5-slice-group">
+                            <span className="wb-nd-pins-label">
+                              <MathText text={axTitle} inlineOnly />
+                            </span>
+                            <div className="wb-chip-row" role="group" aria-label={`Pinned axis ${axIdx}`}>
+                              {Array.from({ length: dimLen }, (_, idx) => {
+                                const pillVal = formatCoordValueAt(coordValues, idx);
+                                return (
+                                  <button
+                                    key={idx}
+                                    type="button"
+                                    className={`wb-pill wb-pill-brand ${val === idx ? 'is-active' : ''}`}
+                                    aria-pressed={val === idx}
+                                    title={pillVal !== null ? `${pillVal} (index ${idx})` : `Index ${idx}`}
+                                    onClick={() => applyPin(idx)}
+                                  >
+                                    {pillVal ?? idx}
+                                  </button>
+                                );
+                              })}
+                            </div>
                           </div>
-                        </div>
-                      );
-                    }
+                        );
+                      }
 
-                    return (
-                      <label key={axIdx} className="wb-data-nd-slider">
-                        <span className="wb-num">
-                          <MathText text={axTitle} inlineOnly />: <strong>{val}</strong> / {dimLen - 1}
-                        </span>
-                        <input
-                          type="range"
-                          className="wb-range"
-                          aria-label={`Leading axis ${axIdx} index`}
-                          min={0}
-                          max={Math.max(0, dimLen - 1)}
-                          step={1}
-                          value={val}
-                          onChange={(e) => applyLeading(Number(e.target.value))}
-                        />
-                      </label>
-                    );
-                  })}
+                      return (
+                        <label key={axIdx} className="wb-data-nd-slider">
+                          <span className="wb-num">
+                            <MathText text={axTitle} inlineOnly />:{' '}
+                            {physValStr !== null ? (
+                              <>
+                                <strong>{physValStr}</strong>{' '}
+                                <span className="wb-muted">
+                                  ({val} / {dimLen - 1})
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <strong>{val}</strong> / {dimLen - 1}
+                              </>
+                            )}
+                          </span>
+                          <input
+                            type="range"
+                            className="wb-range"
+                            aria-label={`Pinned axis ${axIdx} index`}
+                            min={0}
+                            max={Math.max(0, dimLen - 1)}
+                            step={1}
+                            value={val}
+                            onChange={(e) => applyPin(Number(e.target.value))}
+                          />
+                        </label>
+                      );
+                    })}
                 </div>
               )}
 

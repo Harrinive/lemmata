@@ -273,7 +273,7 @@ export interface StudySummary {
   successful_count?: number;
   failed_count: number;
   superseded_failed_count?: number;
-  coverage_pct: number;
+  coverage_pct?: number | null;
   overall_health: string;
   live_progress?: RunProgress | null;
   pinned: boolean;
@@ -314,7 +314,8 @@ export interface H5Target {
 export interface H5FileEntry {
   path: string;
   name?: string;
-  datasets: string[];
+  datasets?: string[];
+  dataset_count?: number;
   vscode_uri?: string | null;
 }
 
@@ -379,7 +380,8 @@ export interface DataFileRef {
   path: string;
   name: string;
   format: DataFileFormat;
-  datasets: string[];
+  datasets?: string[];
+  dataset_count?: number;
   vscode_uri?: string | null;
   entries?: DataEntryInfo[];
   root_attrs?: Record<string, unknown>;
@@ -440,6 +442,7 @@ export interface DatasetSlicePayload {
   axis_names?: string[];
   full_axis_labels?: string[];
   full_axis_names?: string[];
+  full_axis_coords?: Array<number[] | null>;
   label?: string;
   coords_inferred?: boolean;
   table_columns: string[];
@@ -601,7 +604,7 @@ export interface StudyDetail extends StudySummary {
     observables: string[];
   };
   runs: StudyRunRow[];
-  gallery: GalleryItem[];
+  gallery?: GalleryItem[];
   h5web_targets?: H5Target[];
   hdf5_files?: H5FileEntry[];
   all_axes?: StudyAxisInfo[];

@@ -335,13 +335,18 @@ export function ClaimInspector({
     }> = [];
 
     for (const fp of node.figure_previews ?? []) {
-      if (!fp.path || seen.has(fp.path)) continue;
-      const src = transport.resolveImageUrl(fp.path, fp.full_url, fp.data_uri);
+      const key = fp.path || fp.full_url || fp.preview_url || fp.data_uri || '';
+      if (!key || seen.has(key)) continue;
+      const src = transport.resolveImageUrl(
+        fp.path || null,
+        fp.full_url ?? fp.preview_url ?? null,
+        fp.data_uri ?? null,
+      );
       if (!src) continue;
-      seen.add(fp.path);
+      seen.add(key);
       items.push({
-        path: fp.path,
-        name: fp.name || basenameOf(fp.path),
+        path: fp.path || '',
+        name: fp.name || (fp.path ? basenameOf(fp.path) : 'Attached plot'),
         src,
         width: fp.width,
         height: fp.height,

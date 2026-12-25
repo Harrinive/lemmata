@@ -5,9 +5,11 @@ Run with: uv run python tests/browser_trial5_regressions.py (Chrome or Playwrigh
 
 from __future__ import annotations
 
+import io
 import json
-import shutil
+import subprocess
 import sys
+import tarfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -660,12 +662,26 @@ with TemporaryDirectory(prefix="lemmata-trial5-ui-") as tmp:
             emit("browser", version=browser.version)
             browser.close()
 
-# ---- Part 3: End-to-End Simplified UI Verification on a Temp Copy of Trial 5 Demo ----
-DEMO_SRC = Path(__file__).resolve().parent.parent / "demos" / "transmon-readout-demo"
-if DEMO_SRC.is_dir():
+# ---- Part 3: End-to-End Simplified UI Verification on Pinned Trial 5 Snapshot (bf3c3f9) ----
+REPO_ROOT = Path(__file__).resolve().parent.parent
+TRIAL5_SHA = "bf3c3f9"
+_trial5_check = subprocess.run(
+    ["git", "cat-file", "-e", f"{TRIAL5_SHA}:demos/transmon-readout-demo/lemmata.yaml"],
+    cwd=REPO_ROOT,
+    capture_output=True,
+    check=False,
+)
+if _trial5_check.returncode == 0:
     with TemporaryDirectory(prefix="lemmata-trial5-demo-copy-") as demo_tmp:
-        demo_ws = Path(demo_tmp) / "transmon-readout-demo"
-        shutil.copytree(DEMO_SRC, demo_ws, ignore=shutil.ignore_patterns(".venv"))
+        archive = subprocess.run(
+            ["git", "archive", TRIAL5_SHA, "demos/transmon-readout-demo"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            check=True,
+        )
+        with tarfile.open(fileobj=io.BytesIO(archive.stdout), mode="r:") as tf:
+            tf.extractall(demo_tmp, filter="data")
+        demo_ws = Path(demo_tmp) / "demos" / "transmon-readout-demo"
         with serve(demo_ws) as demo_base, sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=CHROME, headless=True)
             page = browser.new_page(viewport={"width": 1440, "height": 900})

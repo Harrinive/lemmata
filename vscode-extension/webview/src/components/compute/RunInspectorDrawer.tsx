@@ -302,7 +302,9 @@ export function RunInspectorDrawer({
             <h4 className="wb-drawer-heading">Attached Figures</h4>
             <div className="wb-drawer-figs">
               {figures.map((figPath) => {
-                const match = studyDetail.gallery?.find((g) => g.path === figPath);
+                const match = (studyDetail.figure_items ?? studyDetail.gallery)?.find(
+                  (g) => g.path === figPath,
+                );
                 const src = transport.resolveImageUrl(
                   figPath,
                   match?.full_url ?? null,

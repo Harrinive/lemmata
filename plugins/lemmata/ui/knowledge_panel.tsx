@@ -313,8 +313,10 @@ export default function KnowledgePanel() {
 
   const allItems = useMemo(() => {
     if (!feed) return [] as ClaimItem[];
-    if (Array.isArray(feed.items)) return feed.items;
-    return feed.groups.flatMap((g) => g.items);
+    if (Array.isArray(feed.groups) && feed.groups.length > 0) {
+      return feed.groups.flatMap((g) => g.items ?? []);
+    }
+    return Array.isArray(feed.items) ? feed.items : [];
   }, [feed]);
 
   const staleClaims = useMemo(
@@ -330,9 +332,9 @@ export default function KnowledgePanel() {
     if (!feed) return { activeGroups: [] as FeedGroup[], archivedItems: [] as ClaimItem[] };
     const groups: FeedGroup[] = [];
     const archived: ClaimItem[] = [];
-    for (const grp of feed.groups) {
+    for (const grp of feed.groups ?? []) {
       const kept: ClaimItem[] = [];
-      for (const item of grp.items) {
+      for (const item of grp.items ?? []) {
         if (normalizePriority(item.priority) === 'archived') {
           archived.push(item);
         } else {

@@ -30,10 +30,10 @@ const TAKEAWAY_MAX_CHARS = 220;
 
 export function hasClaimFigure(node: GraphNode): boolean {
   return Boolean(
-    node.plot_thumbnail ||
-      node.figure_previews?.some((p) =>
-        Boolean(p.path || p.preview_url || p.full_url || p.data_uri),
-      ) ||
+    node.figure_previews?.some((p) =>
+      Boolean(p.path || p.preview_url || p.full_url || p.data_uri),
+    ) ||
+      node.plot_thumbnail ||
       (node.artifacts ?? []).some(
         (a) => a.kind === 'plot' && Boolean(a.target || a.full_url || a.thumbnail_data_uri),
       ),

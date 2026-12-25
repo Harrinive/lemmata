@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   basenameOf,
@@ -61,6 +61,11 @@ function resolveStudyBadge(study: StudySummary): StudyBadgeInfo {
   const activeCompleted = Math.max(0, total - planned - running - supersededFailed);
   const passedCount = study.passed_count;
 
+  const covPct =
+    typeof study.coverage_pct === 'number' && Number.isFinite(study.coverage_pct)
+      ? study.coverage_pct
+      : null;
+
   if (running > 0) {
     return { label: 'Running', tone: 'running', spinning: true };
   }
@@ -73,7 +78,7 @@ function resolveStudyBadge(study: StudySummary): StudyBadgeInfo {
   if (activeFailed > 0 || warned > 0 || study.overall_health === 'warn') {
     return { label: 'Warning', tone: 'warn', spinning: false };
   }
-  if (converged > 0 && (converged >= Math.max(1, activeCompleted) || study.coverage_pct >= 100)) {
+  if (converged > 0 && (converged >= Math.max(1, activeCompleted) || (covPct !== null && covPct >= 100))) {
     return { label: 'Converged', tone: 'pass', spinning: false };
   }
   if (
@@ -192,6 +197,7 @@ export function ComputeMatrixView({
   onToggleArchive,
 }: ComputeMatrixViewProps) {
   const [subTab, setSubTab] = useState<StudySubTab>('overview');
+  const lastDefaultedStudyIdRef = useRef<string | null>(null);
   const [sweepMode, setSweepMode] = useState<SweepMode>('curve');
   const [mutatingStudy, setMutatingStudy] = useState(false);
 
@@ -289,13 +295,16 @@ export function ComputeMatrixView({
 
   const galleryItems = useMemo(() => {
     if (!studyDetail) return [];
-    const raw = studyDetail.gallery ?? [];
+    const raw = studyDetail.figure_items ?? studyDetail.gallery ?? [];
     if (raw.length > 0) {
       return raw
         .map((g) => ({
           path: g.path,
           name: g.name || basenameOf(g.path),
-          runCount: g.run_count,
+          runCount:
+            'run_count' in g && typeof g.run_count === 'number'
+              ? g.run_count
+              : studyDetail.run_count,
           src: transport.resolveImageUrl(g.path, g.full_url, g.data_uri),
         }))
         .filter((g): g is { path: string; name: string; runCount: number; src: string } =>
@@ -551,6 +560,32 @@ export function ComputeMatrixView({
     [studies, selectedStudyId],
   );
 
+  // Default data-only studies (0 plots, 0 pinned views, >=1 data files) to the Data tab
+  // on first load of each study_id; preserve explicit user clicks (including Overview) afterwards.
+  useEffect(() => {
+    if (!studyDetail) {
+      if (!selectedStudyId) {
+        lastDefaultedStudyIdRef.current = null;
+      }
+      return;
+    }
+    if (lastDefaultedStudyIdRef.current === studyDetail.study_id) return;
+    lastDefaultedStudyIdRef.current = studyDetail.study_id;
+    const isDataOnly =
+      galleryItems.length === 0 &&
+      customViews.length === 0 &&
+      inspectors.length === 0 &&
+      allDataFiles.length > 0;
+    setSubTab(isDataOnly ? 'data' : 'overview');
+  }, [
+    studyDetail,
+    selectedStudyId,
+    galleryItems.length,
+    customViews.length,
+    inspectors.length,
+    allDataFiles.length,
+  ]);
+
   useEffect(() => {
     if (!visibleSubTabs.some((t) => t.key === subTab)) {
       setSubTab('overview');
@@ -687,6 +722,11 @@ export function ComputeMatrixView({
                   s.thumbnail_data_uri ?? s.figure_items?.[0]?.data_uri ?? null,
                 );
 
+                const covPct =
+                  typeof s.coverage_pct === 'number' && Number.isFinite(s.coverage_pct)
+                    ? s.coverage_pct
+                    : null;
+
                 // Item 2.3: Omit `% converged` text when 100% passed; only show status text when non-pass or partial.
                 const rightMetaText = isRunning
                   ? formatRunCount(displayRunCount)
@@ -694,8 +734,8 @@ export function ComputeMatrixView({
                     ? formatRunCount(s.run_count)
                     : badge.tone === 'pass'
                       ? null
-                      : s.converged_count > 0 && s.coverage_pct < 100
-                        ? `${Math.round(s.coverage_pct)}% converged`
+                      : s.converged_count > 0 && covPct !== null && covPct < 100
+                        ? `${Math.round(covPct)}% converged`
                         : badge.label;
 
                 return (

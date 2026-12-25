@@ -1935,6 +1935,8 @@ function KnowledgeMapInner({
   const activeLayout = modeLayouts ? modeLayouts[effectiveMode] : null;
 
   const didInitialFitRef = useRef(false);
+  const userMovedViewportRef = useRef(false);
+  const lastFittedNodeCountRef = useRef(0);
   const prevFilterKeyRef = useRef<string>('all|all');
   const pendingFitClusterRef = useRef<string | null>(null);
   const pendingCenterClaimIdRef = useRef<string | null>(null);
@@ -2454,6 +2456,7 @@ function KnowledgeMapInner({
   useEffect(() => {
     if (filteredNodes.length === 0) {
       didInitialFitRef.current = false;
+      lastFittedNodeCountRef.current = 0;
       prevFilterKeyRef.current = '';
       return;
     }
@@ -2462,6 +2465,7 @@ function KnowledgeMapInner({
     if (!layout || (layout.containers.length === 0 && layout.claims.length === 0)) return;
     if (layout.filterKey !== activeFilterKey) return;
 
+    const layoutNodeCount = modeLayouts.compact.claims.length;
     const filterChanged = prevFilterKeyRef.current !== layout.filterKey;
     prevFilterKeyRef.current = layout.filterKey;
 
@@ -2489,6 +2493,7 @@ function KnowledgeMapInner({
         raf2 = requestAnimationFrame(() => {
           const isInitial = !didInitialFitRef.current;
           didInitialFitRef.current = true;
+          lastFittedNodeCountRef.current = layoutNodeCount;
           const cam = computeClaimCenterCamera(claimLayout, focusRequest.id, {
             inspectorOpen: true,
             zoomOverride: claimLayout.mode === 'detailed' ? DETAILED_FOCUS_ZOOM : 0.86,
@@ -2505,11 +2510,31 @@ function KnowledgeMapInner({
 
     if (!didInitialFitRef.current) {
       didInitialFitRef.current = true;
+      lastFittedNodeCountRef.current = layoutNodeCount;
       const raf = requestAnimationFrame(() => {
         const cam = computeFullFitForMode(effectiveMode, modeLayouts, Boolean(selectedNodeId));
         if (cam) commitCamera(cam, 0);
       });
       return () => cancelAnimationFrame(raf);
+    }
+
+    // Live expansion auto-fit: when a seed graph (<= 2 nodes) grows to a multi-node graph (>= 3)
+    // and the user has not manually panned/zoomed since mount, re-fit the full expanded graph.
+    const grewFromSeed =
+      !userMovedViewportRef.current &&
+      lastFittedNodeCountRef.current > 0 &&
+      lastFittedNodeCountRef.current <= 2 &&
+      layoutNodeCount >= 3;
+    if (grewFromSeed) {
+      lastFittedNodeCountRef.current = layoutNodeCount;
+      const raf = requestAnimationFrame(() => {
+        const cam = computeFullFitForMode(effectiveMode, modeLayouts, Boolean(selectedNodeId));
+        if (cam) commitCamera(cam, 220);
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+    if (layoutNodeCount !== lastFittedNodeCountRef.current) {
+      lastFittedNodeCountRef.current = layoutNodeCount;
     }
 
     if (pendingCenterClaimIdRef.current) {
@@ -3598,6 +3623,7 @@ function KnowledgeMapInner({
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       e.stopPropagation();
+      userMovedViewportRef.current = true;
 
       const wheelDeltaY = (e as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY;
       const gesture = classifyWheelGesture(
@@ -4838,8 +4864,11 @@ function KnowledgeMapInner({
                   nodesConnectable={false}
                   elementsSelectable
                   proOptions={{ hideAttribution: true }}
-                  onMoveStart={() => {
+                  onMoveStart={(event) => {
                     setEdgeTooltip(null);
+                    if (event !== null) {
+                      userMovedViewportRef.current = true;
+                    }
                   }}
                   onPaneClick={() => {
                     cancelPendingFocus();
@@ -5552,9 +5581,10 @@ function KnowledgeMapInner({
                 className="wb-dock-btn"
                 aria-label="Zoom out"
                 title="Zoom out"
-                onClick={() =>
-                  void zoomTo(Math.max(MAP_MIN_ZOOM, getZoom() / 1.25), { duration: 180 })
-                }
+                onClick={() => {
+                  userMovedViewportRef.current = true;
+                  void zoomTo(Math.max(MAP_MIN_ZOOM, getZoom() / 1.25), { duration: 180 });
+                }}
               >
                 −
               </button>
@@ -5563,9 +5593,10 @@ function KnowledgeMapInner({
                 className="wb-dock-btn"
                 aria-label="Zoom in"
                 title="Zoom in"
-                onClick={() =>
-                  void zoomTo(Math.min(MAP_MAX_ZOOM, getZoom() * 1.25), { duration: 180 })
-                }
+                onClick={() => {
+                  userMovedViewportRef.current = true;
+                  void zoomTo(Math.min(MAP_MAX_ZOOM, getZoom() * 1.25), { duration: 180 });
+                }}
               >
                 +
               </button>

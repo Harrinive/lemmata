@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 
-import { formatNumber, inferUniformDecimals, formatFixedNumber } from '../../physicsFormat';
+import { formatAxisTickLabels, formatFixedNumber, formatNumber } from '../../physicsFormat';
 import type { AxisScale, InlineSeriesSpec, ReferenceLineSpec } from '../../types';
 import { MathText, stripLatexToAccessibleText } from '../MathText';
 
@@ -68,7 +68,7 @@ function niceTicks(minVal: number, maxVal: number, count = 5, isLog = false): nu
     return ticks;
   }
 
-  if (Math.abs(maxVal - minVal) < 1e-12) {
+  if (Math.abs(maxVal - minVal) <= Math.max(1e-15, Math.max(Math.abs(minVal), Math.abs(maxVal)) * 1e-12)) {
     return [minVal];
   }
   const rawStep = (maxVal - minVal) / Math.max(1, count - 1);
@@ -98,9 +98,7 @@ export function InteractiveChart({
   const [hovered, setHovered] = useState<PlottedPoint | null>(null);
 
   const width = 720;
-  const pad = { top: 18, right: 24, bottom: 30, left: 68 };
-  const plotW = width - pad.left - pad.right;
-  const plotH = height - pad.top - pad.bottom;
+  const basePad = { top: 18, right: 24, bottom: 30, left: 68 };
 
   const layout = useMemo(() => {
     const allXRaw: Array<number | string> = [];
@@ -216,6 +214,18 @@ export function InteractiveChart({
         yMax += span * 0.08;
       }
     }
+
+    const xTicksNum = isNumericX ? niceTicks(xMin, xMax, 6, effXScale === 'log') : [];
+    const yTicksNum = validNumsY.length > 0 ? niceTicks(yMin, yMax, 5, yScale === 'log') : [];
+    const xFmt = formatAxisTickLabels(xTicksNum, 3);
+    const yFmt = formatAxisTickLabels(yTicksNum, 3);
+    const maxYTickChars = yFmt.labels.reduce((m, s) => Math.max(m, s.length), 5);
+    const pad = {
+      ...basePad,
+      left: Math.max(basePad.left, Math.min(116, Math.ceil(16 + maxYTickChars * 7.4))),
+    };
+    const plotW = width - pad.left - pad.right;
+    const plotH = height - pad.top - pad.bottom;
 
     const mapX = (xv: number | string, seriesIdx = 0): number | null => {
       if (!isNumericX) {
@@ -346,12 +356,10 @@ export function InteractiveChart({
       });
     });
 
-    const xTicksNum = isNumericX ? niceTicks(xMin, xMax, 6, effXScale === 'log') : [];
-    const yTicksNum = validNumsY.length > 0 ? niceTicks(yMin, yMax, 5, yScale === 'log') : [];
-    const xDec = inferUniformDecimals(xTicksNum, 3);
-    const yDec = inferUniformDecimals(yTicksNum, 3);
-
     return {
+      pad,
+      plotW,
+      plotH,
       isNumericX,
       effXScale,
       categories,
@@ -359,14 +367,16 @@ export function InteractiveChart({
       seriesPaths,
       xTicksNum,
       yTicksNum,
-      xDec,
-      yDec,
+      xTickLabels: xFmt.labels,
+      yTickLabels: yFmt.labels,
+      xDec: xFmt.decimals,
+      yDec: yFmt.decimals,
       mapX,
       mapY,
       skippedLogCount,
       hasData: points.length > 0,
     };
-  }, [series, xScale, yScale, referenceLines, plotW, plotH, pad.left, pad.top]);
+  }, [series, xScale, yScale, referenceLines, height]);
 
   const showLegend = series.length > 1 || (series.length === 1 && series[0].label.trim().length > 0);
 
@@ -431,19 +441,19 @@ export function InteractiveChart({
                 return (
                   <g key={`yt:${idx}`}>
                     <line
-                      x1={pad.left}
-                      x2={width - pad.right}
+                      x1={layout.pad.left}
+                      x2={width - layout.pad.right}
                       y1={py}
                       y2={py}
                       className="wb-chart-gridline"
                     />
                     <text
-                      x={pad.left - 8}
+                      x={layout.pad.left - 8}
                       y={py + 4}
                       textAnchor="end"
                       className="wb-chart-tick wb-num"
                     >
-                      {formatFixedNumber(tv, layout.yDec)}
+                      {layout.yTickLabels[idx] ?? formatFixedNumber(tv, layout.yDec)}
                     </text>
                   </g>
                 );
@@ -458,17 +468,17 @@ export function InteractiveChart({
                         <line
                           x1={px}
                           x2={px}
-                          y1={pad.top}
-                          y2={height - pad.bottom}
+                          y1={layout.pad.top}
+                          y2={height - layout.pad.bottom}
                           className="wb-chart-gridline wb-chart-gridline-v"
                         />
                         <text
                           x={px}
-                          y={height - pad.bottom + 17}
+                          y={height - layout.pad.bottom + 17}
                           textAnchor="middle"
                           className="wb-chart-tick wb-num"
                         >
-                          {formatFixedNumber(tv, layout.xDec)}
+                          {layout.xTickLabels[idx] ?? formatFixedNumber(tv, layout.xDec)}
                         </text>
                       </g>
                     );
@@ -482,13 +492,13 @@ export function InteractiveChart({
                         <line
                           x1={px}
                           x2={px}
-                          y1={pad.top}
-                          y2={height - pad.bottom}
+                          y1={layout.pad.top}
+                          y2={height - layout.pad.bottom}
                           className="wb-chart-gridline wb-chart-gridline-v"
                         />
                         <text
                           x={px}
-                          y={height - pad.bottom + 17}
+                          y={height - layout.pad.bottom + 17}
                           textAnchor="middle"
                           className="wb-chart-tick"
                         >
@@ -499,17 +509,17 @@ export function InteractiveChart({
                   })}
 
               <line
-                x1={pad.left}
-                x2={width - pad.right}
-                y1={height - pad.bottom}
-                y2={height - pad.bottom}
+                x1={layout.pad.left}
+                x2={width - layout.pad.right}
+                y1={height - layout.pad.bottom}
+                y2={height - layout.pad.bottom}
                 className="wb-chart-axis"
               />
               <line
-                x1={pad.left}
-                x2={pad.left}
-                y1={pad.top}
-                y2={height - pad.bottom}
+                x1={layout.pad.left}
+                x2={layout.pad.left}
+                y1={layout.pad.top}
+                y2={height - layout.pad.bottom}
                 className="wb-chart-axis"
               />
 
@@ -517,12 +527,12 @@ export function InteractiveChart({
                 const dash = ref.style === 'solid' ? undefined : '5 4';
                 if (ref.axis === 'y') {
                   const py = layout.mapY(ref.value);
-                  if (py === null || py < pad.top - 2 || py > height - pad.bottom + 2) return null;
+                  if (py === null || py < layout.pad.top - 2 || py > height - layout.pad.bottom + 2) return null;
                   return (
                     <g key={`ref:${ri}`}>
                       <line
-                        x1={pad.left}
-                        x2={width - pad.right}
+                        x1={layout.pad.left}
+                        x2={width - layout.pad.right}
                         y1={py}
                         y2={py}
                         stroke="var(--ep-stale)"
@@ -531,7 +541,7 @@ export function InteractiveChart({
                       />
                       {ref.label && (
                         <text
-                          x={width - pad.right - 4}
+                          x={width - layout.pad.right - 4}
                           y={py - 5}
                           textAnchor="end"
                           className="wb-chart-reflabel"
@@ -544,8 +554,8 @@ export function InteractiveChart({
                 }
                 if (!layout.isNumericX) return null;
                 const px = layout.mapX(ref.value);
-                if (px === null || px < pad.left - 2 || px > width - pad.right + 2) return null;
-                const nearRightEdge = px - pad.left > plotW * 0.68 || px > plotW * 0.72;
+                if (px === null || px < layout.pad.left - 2 || px > width - layout.pad.right + 2) return null;
+                const nearRightEdge = px - layout.pad.left > layout.plotW * 0.68 || px > layout.plotW * 0.72;
                 const xRefIndex = referenceLines
                   .slice(0, ri)
                   .filter((prev) => prev.axis === 'x').length;
@@ -554,8 +564,8 @@ export function InteractiveChart({
                     <line
                       x1={px}
                       x2={px}
-                      y1={pad.top}
-                      y2={height - pad.bottom}
+                      y1={layout.pad.top}
+                      y2={height - layout.pad.bottom}
                       stroke="var(--ep-stale)"
                       strokeWidth={1.3}
                       strokeDasharray={dash}
@@ -563,7 +573,7 @@ export function InteractiveChart({
                     {ref.label && (
                       <text
                         x={nearRightEdge ? px - 5 : px + 4}
-                        y={pad.top + 12 + (xRefIndex % 3) * 14}
+                        y={layout.pad.top + 12 + (xRefIndex % 3) * 14}
                         textAnchor={nearRightEdge ? 'end' : 'start'}
                         className="wb-chart-reflabel"
                       >
@@ -678,14 +688,20 @@ export function InteractiveChart({
                   <span className="wb-muted">
                     {xLabel ? <MathText text={xLabel} inlineOnly /> : 'x'}:
                   </span>
-                  <strong>{formatNumber(hovered.rawX)}</strong>
+                  <strong>
+                    {typeof hovered.rawX === 'number' && layout.xDec > 3
+                      ? formatFixedNumber(hovered.rawX, layout.xDec)
+                      : formatNumber(hovered.rawX)}
+                  </strong>
                 </div>
                 <div className="wb-chart-tooltip-row">
                   <span className="wb-muted">
                     {yLabel ? <MathText text={yLabel} inlineOnly /> : 'y'}:
                   </span>
                   <strong>
-                    {formatNumber(hovered.rawY)}
+                    {layout.yDec > 3
+                      ? formatFixedNumber(hovered.rawY, layout.yDec)
+                      : formatNumber(hovered.rawY)}
                     {hovered.yErr !== null ? ` ± ${formatNumber(hovered.yErr)}` : ''}
                   </strong>
                 </div>

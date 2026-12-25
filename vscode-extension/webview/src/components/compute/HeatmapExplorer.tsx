@@ -98,9 +98,12 @@ export function formatAxisTick(val: number | string | boolean, decimals: number)
   return humanizeRegimeValue(val);
 }
 
+const AXIS_STRUCTURAL_TOKEN_RE =
+  /(?:^|_)(?:grid|sweep|ladder|axis|axes|coord|coords|mesh|ticks|pts|points|all)(?=_|$)/gi;
+
 /**
  * Format an HDF5 coordinate axis label (dimension scale label, dataset attr, or sibling coord
- * dataset basename such as `wr_all_GHz`, `ng_sweep_grid`, `n_phot_grid`, `n_bar_floquet`).
+ * dataset basename such as `wr_grid_ghz`, `wr_all_GHz`, `ng_sweep_grid`, `n_phot_grid`, `nbar_grid`).
  */
 export function formatHdf5AxisLabel(
   rawLabel?: string | null,
@@ -110,13 +113,42 @@ export function formatHdf5AxisLabel(
   if (!cleaned) return '';
   if (cleaned.includes('$')) return cleaned;
   if (explicitLabels && explicitLabels[cleaned]) return explicitLabels[cleaned];
-  if (/^wr(?:_all)?_GHz$/i.test(cleaned)) return '$\\omega_r / 2\\pi$ (GHz)';
-  if (/^wr(?:_all)?_MHz$/i.test(cleaned)) return '$\\omega_r / 2\\pi$ (MHz)';
-  if (/^ng(?:_(?:grid|sweep_grid|q_grid|fl_grid))?$/i.test(cleaned)) return '$n_g$';
-  if (/^n_phot(?:_(?:grid|red|blue))?$/i.test(cleaned)) return '$n_{\\text{phot}}$';
-  if (/^n_bar(?:_(?:grid|floquet))?$/i.test(cleaned)) return '$\\bar{n}$';
-  const withoutGrid = cleaned.replace(/_(?:grid|axis|axes|sweep|coord|coords)$/i, '');
-  return humanizePhysicsKey(withoutGrid || cleaned, explicitLabels);
+
+  // Separate optional trailing parenthetical unit like "wr_grid (GHz)"
+  const parenMatch = /^(.*?)\s*(\([^()]+\))$/.exec(cleaned);
+  const rawCore = parenMatch ? parenMatch[1].trim() : cleaned;
+  const parenUnit = parenMatch ? parenMatch[2] : '';
+
+  // Strip structural tokens (`_grid`, `_sweep`, `_ladder`, `_axis`, etc.) anywhere before unit suffixes
+  const strippedCore = rawCore
+    .replace(AXIS_STRUCTURAL_TOKEN_RE, '_')
+    .replace(/^_+|_+$/g, '')
+    .replace(/_+/g, '_');
+  const candidate = strippedCore || rawCore;
+
+  if (explicitLabels && explicitLabels[candidate]) {
+    const lbl = explicitLabels[candidate];
+    return parenUnit && !lbl.toLowerCase().includes(parenUnit.toLowerCase())
+      ? `${lbl} ${parenUnit}`
+      : lbl;
+  }
+
+  const lowerCand = candidate.toLowerCase();
+  if (lowerCand === 'ng' || /^ng_(?:q|fl)$/.test(lowerCand)) {
+    return parenUnit ? `$n_g$ ${parenUnit}` : '$n_g$';
+  }
+  if (/^n_?phot(?:_(?:red|blue))?$/.test(lowerCand)) {
+    return parenUnit ? `$n_{\\text{phot}}$ ${parenUnit}` : '$n_{\\text{phot}}$';
+  }
+  if (/^n_?bar(?:_(?:floquet|pois|fine|eval))?$/.test(lowerCand)) {
+    return parenUnit ? `$\\bar{n}$ ${parenUnit}` : '$\\bar{n}$';
+  }
+
+  const humanized = humanizePhysicsKey(candidate, explicitLabels);
+  if (parenUnit && !humanized.toLowerCase().includes(parenUnit.toLowerCase())) {
+    return `${humanized} ${parenUnit}`;
+  }
+  return humanized;
 }
 
 export function summarizeHeatmapCell(runs: StudyRunRow[], observable: string) {

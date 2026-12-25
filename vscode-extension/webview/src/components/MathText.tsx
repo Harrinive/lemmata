@@ -61,6 +61,16 @@ const BARE_TEXT_SUBS = new Set([
 ]);
 
 const BARE_GREEK_HEAD_PATTERN = Object.keys(BARE_GREEK_LATEX).join('|');
+const HYPHEN_GREEK_ALLOWLIST = [
+  'omega', 'Omega', 'chi', 'phi', 'Phi', 'varphi',
+  'Delta', 'delta', 'alpha', 'beta', 'gamma', 'Gamma',
+  'kappa', 'lambda', 'Lambda', 'sigma', 'Sigma',
+  'tau', 'theta', 'Theta', 'eta', 'zeta', 'xi', 'Xi',
+  'epsilon', 'varepsilon', 'mu', 'nu', 'rho', 'psi', 'Psi',
+];
+const HYPHEN_GREEK_PATTERN = HYPHEN_GREEK_ALLOWLIST.join('|');
+const HYPHEN_GREEK_SUFFIX_WORDS =
+  'matched|limited|dominated|dependent|independent|biased|tuned|resolved|enhanced|suppressed|induced|driven|coupled|shifted|broadened|protected|insensitive|sensitive|squared|like|type|only|free|rich|poor|scale|scales|regime|band|window|sweep|scan|branch|mode|point|points|axis|grid|rate|shift|gap|split|splitting|ray|rays|function|functions';
 const BARE_SUB_WORDS =
   'crit|eff|ext|osc|res|cav|phot|rot|tot|int|rms|avg|sat|ref|lab|min|max|ion|safe|leak\\d?|lk\\d?|cut|bar|th|dc|ac|rf|qr|qd|qb|ph|tr|eq|in|out|worst|dress|mist|pois|bare|full|rwa|ch|lim|peak|lo|hi|rel|abs|opt|best|nom|win|band|phi|varphi';
 const BARE_SUB_SEG_FIRST =
@@ -71,7 +81,9 @@ const BARE_SUB_PATTERN = `(?:${BARE_SUB_SEG_FIRST})(?:_(?:${BARE_SUB_SEG_EXTRA})
 const BARE_SUP_PATTERN =
   '\\{[A-Za-z0-9\\\\,+\\-*]+\\}|\\([A-Za-z0-9,+\\-*]+\\)|[+-]?\\d{1,2}|[A-Za-z]{1,8}(?![A-Za-z0-9_])|\\*';
 
-const BARE_MATH_FAST_RE = /[_>^|]|\bDelta\b|\blog10\(|\/\s*2pi(?![A-Za-z0-9_])/;
+const BARE_MATH_FAST_RE = new RegExp(
+  `[_>^|]|\\bDelta\\b|\\blog10\\(|\\/\\s*2pi(?![A-Za-z0-9_])|(?:[A-Za-z]{2,}-(?:${HYPHEN_GREEK_PATTERN})|(?:${HYPHEN_GREEK_PATTERN})-(?:${HYPHEN_GREEK_SUFFIX_WORDS}))(?![A-Za-z0-9_])`,
+);
 
 const BARE_MATH_PROTECTED_RE =
   /```[\s\S]*?```|``[^`\n]+``|`[^`\n]+`|\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|(?<!\\)\$(?!\$)(?:\\.|[^$\\\n])+(?<!\\)\$|https?:\/\/\S+|\b[\w./-]+\.(?:py|md|h5|hdf5|png|svg|jpe?g|webp|pdf|json|jsonl|ya?ml|csv|tsv|npz|npy|tex|bib|toml|sh|txt)\b/gi;
@@ -90,7 +102,11 @@ const BARE_ATOM_RE = new RegExp(
     `(?<![A-Za-z0-9_\\\\$\`])((?:${BARE_GREEK_HEAD_PATTERN})|[A-Za-z])(?:_(${BARE_SUB_PATTERN})(?:\\^(${BARE_SUP_PATTERN}))?|\\^(${BARE_SUP_PATTERN}))(?![A-Za-z0-9_]|\\.[A-Za-z])`,
     // 6. Bare Greek or single-letter symbol divided by 2pi: chi/2pi, omega/2pi, g/2pi
     `(?<![A-Za-z0-9_\\\\$\`/])((?:${BARE_GREEK_HEAD_PATTERN})|[A-Za-z])\\s*\\/\\s*2pi(?![A-Za-z0-9_])`,
-    // 7. Standalone Delta symbol in physics prose
+    // 7. Hyphenated modifier + bare Greek physics token: Large-chi, zero-phi, high-kappa, half-Phi
+    `(?<![A-Za-z0-9_\\\\$\`/-])([A-Za-z]{2,})-(${HYPHEN_GREEK_PATTERN})(?![A-Za-z0-9_])`,
+    // 8. Hyphenated bare Greek + physics adjective/noun: chi-matched, phi-biased, kappa-limited
+    `(?<![A-Za-z0-9_\\\\$\`/-])(${HYPHEN_GREEK_PATTERN})-(?=(?:${HYPHEN_GREEK_SUFFIX_WORDS})(?![A-Za-z0-9_]))`,
+    // 9. Standalone Delta symbol in physics prose
     `(?<![A-Za-z0-9_\\\\$\`/.-])(Delta)(?![A-Za-z0-9_\\^/.-])`,
   ].join('|'),
   'g',
@@ -217,7 +233,7 @@ function promoteBareMathChunk(chunk: string): string {
   let out = chunk.replace(
     BARE_ATOM_RE,
     (
-      _m,
+      match,
       ket: string | undefined,
       absInner: string | undefined,
       expectInner: string | undefined,
@@ -228,8 +244,30 @@ function promoteBareMathChunk(chunk: string): string {
       subSup: string | undefined,
       directSup: string | undefined,
       div2piHead: string | undefined,
+      hyphenPrefix: string | undefined,
+      hyphenGreek: string | undefined,
+      leadingHyphenGreek: string | undefined,
       standaloneDelta: string | undefined,
     ) => {
+      if (hyphenPrefix && hyphenGreek) {
+        // Avoid software release terms like pre-alpha / pre-beta
+        if (
+          hyphenPrefix.toLowerCase() === 'pre' &&
+          (hyphenGreek === 'alpha' || hyphenGreek === 'beta')
+        ) {
+          return match;
+        }
+        const macro = BARE_GREEK_LATEX[hyphenGreek];
+        if (!macro) return match;
+        promoted = true;
+        return `${hyphenPrefix}-${MATH_SENTINEL_OPEN}${macro}${MATH_SENTINEL_CLOSE}`;
+      }
+      if (leadingHyphenGreek) {
+        const macro = BARE_GREEK_LATEX[leadingHyphenGreek];
+        if (!macro) return match;
+        promoted = true;
+        return `${MATH_SENTINEL_OPEN}${macro}${MATH_SENTINEL_CLOSE}-`;
+      }
       promoted = true;
       if (ket) {
         return `${MATH_SENTINEL_OPEN}|${ket.slice(1, -1)}\\rangle${MATH_SENTINEL_CLOSE}`;

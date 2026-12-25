@@ -127,11 +127,24 @@ const EXACT_PHYSICS_MAP: Record<string, string> = {
   f_res: '$f_r$',
   f_q: '$f_q$',
   fq: '$f_q$',
+  f_d: '$f_d$',
+  fd: '$f_d$',
   omega_01: '$\\omega_{01}$',
   w01: '$\\omega_{01}$',
   omega_r: '$\\omega_r$',
+  wr: '$\\omega_r$',
+  w_r: '$\\omega_r$',
   omega_q: '$\\omega_q$',
+  wq: '$\\omega_q$',
+  w_q: '$\\omega_q$',
+  omega_d: '$\\omega_d$',
+  wd: '$\\omega_d$',
+  w_d: '$\\omega_d$',
   omega: '$\\omega$',
+  nbar: '$\\bar{n}$',
+  n_bar: '$\\bar{n}$',
+  nphot: '$n_{\\text{phot}}$',
+  n_phot: '$n_{\\text{phot}}$',
   chi: '$\\chi$',
   chi_01: '$\\chi_{01}$',
   chi01: '$\\chi_{01}$',
@@ -360,6 +373,15 @@ export function humanizePhysicsKey(
   }
 
   const lower = stem.toLowerCase();
+  if (explicitLabels) {
+    const explicitStem = explicitLabels[stem] ?? explicitLabels[lower];
+    if (explicitStem) {
+      const normalized = normalizeSiUnitTokens(explicitStem);
+      return unit && !normalized.toLowerCase().includes(unit.toLowerCase())
+        ? [normalized, qualifier, unit].filter(Boolean).join(' ')
+        : [normalized, qualifier].filter(Boolean).join(' ');
+    }
+  }
   const firstPart = stem.split('_', 1)[0] ?? '';
   const mapped =
     isAllCapsGreek(stem) || isAllCapsGreek(firstPart) ? undefined : EXACT_PHYSICS_MAP[lower];
@@ -657,6 +679,71 @@ export function formatFixedNumber(val: unknown, decimals: number): string {
   const fixed = val.toFixed(decimals);
   if (/^-(?:0\.0+|0)$/.test(fixed)) return fixed.slice(1);
   return withUnicodeMinus(fixed);
+}
+
+/**
+ * Format numeric axis tick values with enough precision that distinct adjacent ticks
+ * never collapse to duplicate labels (e.g. near-constant 1D plots like [3.39500, 3.39508]).
+ */
+export function formatAxisTickLabels(
+  ticks: ReadonlyArray<number>,
+  baseMaxDecimals = 3,
+): { labels: string[]; decimals: number } {
+  if (ticks.length === 0) return { labels: [], decimals: 0 };
+
+  const uniqueNumericCount = new Set(
+    ticks.filter((v) => Number.isFinite(v)).map((v) => Number(v.toPrecision(12))),
+  ).size;
+
+  const baseDec = inferUniformDecimals(ticks, baseMaxDecimals);
+
+  const formatExpWith = (sigDigits: number): string[] =>
+    ticks.map((v) => {
+      if (!Number.isFinite(v)) return '—';
+      if (v === 0) return `0.${'0'.repeat(Math.max(1, sigDigits))}e+0`;
+      return withUnicodeMinus(v.toExponential(sigDigits));
+    });
+
+  if (baseDec < 0) {
+    for (let sig = 2; sig <= 8; sig++) {
+      const candidate = formatExpWith(sig);
+      if (uniqueNumericCount <= 1 || new Set(candidate).size >= uniqueNumericCount) {
+        return { labels: candidate, decimals: -sig };
+      }
+    }
+    return { labels: formatExpWith(8), decimals: -8 };
+  }
+
+  let minStep = Infinity;
+  const sorted = [...ticks].filter(Number.isFinite).sort((a, b) => a - b);
+  for (let i = 1; i < sorted.length; i++) {
+    const diff = sorted[i] - sorted[i - 1];
+    if (diff > 0 && diff < minStep) minStep = diff;
+  }
+
+  let dec = baseDec;
+  if (Number.isFinite(minStep) && minStep > 0) {
+    const stepDec = Math.max(0, Math.ceil(-Math.log10(minStep) - 1e-9));
+    if (stepDec > dec) dec = stepDec;
+  }
+
+  if (dec > 7) {
+    for (let sig = 3; sig <= 9; sig++) {
+      const candidate = formatExpWith(sig);
+      if (uniqueNumericCount <= 1 || new Set(candidate).size >= uniqueNumericCount) {
+        return { labels: candidate, decimals: -sig };
+      }
+    }
+    return { labels: formatExpWith(9), decimals: -9 };
+  }
+
+  for (let d = dec; d <= 8; d++) {
+    const candidate = ticks.map((v) => formatFixedNumber(v, d));
+    if (uniqueNumericCount <= 1 || new Set(candidate).size >= uniqueNumericCount) {
+      return { labels: candidate, decimals: d };
+    }
+  }
+  return { labels: ticks.map((v) => formatFixedNumber(v, 8)), decimals: 8 };
 }
 
 export function isZeroElapsed(elapsed?: string | null): boolean {
