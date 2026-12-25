@@ -11,6 +11,8 @@ Decisions are **append-only**: once accepted, a record is not rewritten to refle
 | [0001](0001-keep-four-claim-kinds-no-citation-node.md) | Keep four `ClaimKind` values and omit a dedicated citation or literature node kind | Accepted | 2026-12-23 |
 | [0002](0002-keep-claims-in-git-move-events-to-research.md) | Keep per-claim Markdown in outer Git, move event log to `.research/events.jsonl`, and model automated claim ownership | Accepted | 2026-12-23 |
 | [0003](0003-three-tier-data-inspection.md) | Adopt a three-tier physics data inspection architecture (nD built-ins, declarative views, and explicit-run Python or Marimo inspectors) | Accepted | 2026-12-23 |
+| [0004](0004-knowledge-map-slide-model-and-semantic-zoom.md) | Lock Knowledge Map slide model, auto-switching semantic zoom, causal section ordering, `Working`/`Accepted` labels + 1-click Accept, and toolbar filters | Accepted | 2026-12-25 |
+| [0005](0005-compute-matrix-unified-ui-and-acpira-launchers.md) | Lock Compute Matrix figure provenance cross-linking, unified compact UI, collapsible sidebars, single-run popovers, programmatic data ranking, and three Acpira launchers | Accepted | 2026-12-25 |
 
 ## Lightweight template
 
