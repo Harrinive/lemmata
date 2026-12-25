@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import {
   Button,
   Card,
@@ -11,16 +11,23 @@ import {
 import { MathText, stripLatexToAccessibleText } from './shared/math_text';
 import { extractSessionContext } from './shared/statusbar_launcher';
 import {
-  BADGE_PILL_STYLE,
+  CARD_SHADOW_CORE,
   ELEVATED_CARD_STYLE,
+  GROUP_COUNT_PILL_STYLE,
+  GROUP_HEADER_ROW_STYLE,
+  GROUP_HEADER_RULE_STYLE,
   OPEN_WORKBENCH_BTN_STYLE,
   PANEL_H1_STYLE,
   PANEL_STYLE,
   SECTION_HEADING_STYLE,
+  SHARED_PANEL_CSS,
   SUBTLE_META_STYLE,
   TABULAR_NUMS,
+  type TonalPillKind,
+  attentionCardStyle,
   isZeroElapsed,
   pluralize,
+  statusPillStyle,
 } from './shared/panel_style';
 
 interface RunProgress {
@@ -40,6 +47,12 @@ interface StudySummary {
   running_count?: number;
   converged_count?: number;
   failed_count?: number;
+  superseded_failed_count?: number;
+  superseded_wrapper_count?: number;
+  warned_count?: number;
+  unchecked_count?: number;
+  passed_count?: number;
+  coverage_pct?: number | null;
   overall_health: string;
   pinned?: boolean;
   live_progress?: RunProgress | null;
@@ -102,43 +115,10 @@ interface ClusterResponse {
 
 type UiJobState = 'waiting' | 'working' | 'done' | 'error';
 
-const ACTIVE_BAR_CSS = `
-@keyframes lemmataPulseSlide {
-  0% { transform: translateX(-100%); }
-  100% { transform: translateX(300%); }
-}
-.lemmata-study-row:hover,
-.lemmata-study-row:focus-visible,
-.lemmata-open-wb-btn:hover,
-.lemmata-open-wb-btn:focus-visible {
-  background: var(--hover, var(--bg-2)) !important;
-}
-.lemmata-study-row:focus-visible,
-.lemmata-open-wb-btn:focus-visible {
-  outline: 1.5px solid var(--brand);
-  outline-offset: -1.5px;
-}
-.lemmata-progress-indeterminate {
-  width: 34%;
-  height: 100%;
-  border-radius: 99px;
-  background: var(--brand);
-  animation: lemmataPulseSlide 1.5s ease-in-out infinite;
-}
-@media (prefers-reduced-motion: reduce) {
-  .lemmata-progress-indeterminate {
-    width: 100%;
-    animation: none;
-    opacity: 0.7;
-  }
-}
-`;
-
-function healthTone(health: string): 'ok' | 'warn' | 'danger' | undefined {
-  if (health === 'pass') return 'ok';
-  if (health === 'warn') return 'warn';
-  if (health === 'fail') return 'danger';
-  return undefined;
+interface StudyBadgeInfo {
+  label: string;
+  tone: TonalPillKind;
+  dotTone: 'ok' | 'warn' | 'danger' | 'brand' | undefined;
 }
 
 function normalizeJobUiState(job: JobItem): UiJobState {
@@ -165,8 +145,82 @@ function jobTone(state: UiJobState): 'ok' | 'warn' | 'danger' | 'brand' | undefi
   return undefined;
 }
 
+function jobPillKind(state: UiJobState): TonalPillKind {
+  if (state === 'working') return 'brand';
+  if (state === 'done') return 'ok';
+  if (state === 'waiting') return 'warn';
+  if (state === 'error') return 'danger';
+  return 'neutral';
+}
+
+function formatJobStateLabel(state: UiJobState): string {
+  if (state === 'waiting') return 'Queued';
+  if (state === 'working') return 'Working';
+  if (state === 'done') return 'Done';
+  return 'Error';
+}
+
 function isStudyRunning(st: StudySummary): boolean {
   return (st.running_count ?? 0) > 0 || st.live_progress?.state === 'running';
+}
+
+function resolveStudyBadge(study: StudySummary): StudyBadgeInfo {
+  const running = isStudyRunning(study);
+  const planned = study.planned_count ?? 0;
+  const rawFailed = study.failed_count ?? 0;
+  const supersededFailed = study.superseded_failed_count ?? 0;
+  const supersededWrappers = study.superseded_wrapper_count ?? 0;
+  const activeFailed = Math.max(0, rawFailed - supersededFailed);
+  const warned = study.warned_count ?? 0;
+  const converged = study.converged_count ?? 0;
+  const unchecked = study.unchecked_count ?? 0;
+  const total = study.run_count ?? 0;
+  const activeTotal = Math.max(0, total - supersededFailed - supersededWrappers);
+  const activeCompleted = Math.max(
+    0,
+    total - planned - (study.running_count ?? 0) - supersededFailed - supersededWrappers,
+  );
+  const passedCount = study.passed_count;
+  const covPct =
+    typeof study.coverage_pct === 'number' && Number.isFinite(study.coverage_pct)
+      ? study.coverage_pct
+      : null;
+
+  if (running) {
+    return { label: 'Working', tone: 'brand', dotTone: 'brand' };
+  }
+  if (planned > 0 && planned === total) {
+    return { label: 'Planned', tone: 'neutral', dotTone: undefined };
+  }
+  if (activeFailed > 0 && activeFailed === activeTotal) {
+    return { label: 'Failed', tone: 'danger', dotTone: 'danger' };
+  }
+  if (activeFailed > 0 || warned > 0 || study.overall_health === 'warn') {
+    return { label: 'Warning', tone: 'warn', dotTone: 'warn' };
+  }
+  if (
+    converged > 0 &&
+    (converged >= Math.max(1, activeCompleted) || (covPct !== null && covPct >= 100))
+  ) {
+    return { label: 'Converged', tone: 'ok', dotTone: 'ok' };
+  }
+  if (
+    activeCompleted > 0 &&
+    ((typeof passedCount === 'number' && passedCount >= activeCompleted) ||
+      (study.overall_health === 'pass' && unchecked === 0))
+  ) {
+    return { label: 'Passed', tone: 'ok', dotTone: 'ok' };
+  }
+  if (converged > 0) {
+    return { label: 'Partially converged', tone: 'warn', dotTone: 'warn' };
+  }
+  if (study.overall_health === 'pass' && unchecked === 0) {
+    return { label: 'Passed', tone: 'ok', dotTone: 'ok' };
+  }
+  if (study.overall_health === 'fail') {
+    return { label: 'Failed', tone: 'danger', dotTone: 'danger' };
+  }
+  return { label: 'Unchecked', tone: 'neutral', dotTone: undefined };
 }
 
 function resolveProgressPct(progress?: RunProgress | null): number | null {
@@ -197,6 +251,42 @@ function formatElapsedSeconds(seconds?: number | null): string | null {
   }
   if (mins > 0) return `${mins}m ${secs}s`;
   return `${secs}s`;
+}
+
+function RefreshIcon({ spinning }: { spinning: boolean }) {
+  return (
+    <svg
+      width="13"
+      height="13"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={spinning ? 'lemmata-spin' : undefined}
+      style={{ display: 'block', flexShrink: 0 }}
+    >
+      <path d="M13.25 8a5.25 5.25 0 1 1-1.3-3.46" />
+      <path d="M13.25 2.75v2.75H10.5" />
+    </svg>
+  );
+}
+
+function PinStarIcon() {
+  return (
+    <svg
+      width="11"
+      height="11"
+      viewBox="0 0 16 16"
+      fill="currentColor"
+      aria-hidden="true"
+      style={{ display: 'block', flexShrink: 0 }}
+    >
+      <path d="M8 1.6l1.94 3.93 4.34.63-3.14 3.06.74 4.32L8 11.5l-3.88 2.04.74-4.32-3.14-3.06 4.34-.63L8 1.6z" />
+    </svg>
+  );
 }
 
 export default function ComputePanel() {
@@ -355,9 +445,16 @@ export default function ComputePanel() {
   if (waitingCount > 0) questSummaryParts.push(`${waitingCount} waiting`);
   if (errorCount > 0) questSummaryParts.push(`${errorCount} error`);
 
+  const clusterDisplayName =
+    clusterData?.clusters?.[0]?.display_name ||
+    (clusterData?.clusters?.[0]?.name
+      ? clusterData.clusters[0].name.charAt(0).toUpperCase() +
+        clusterData.clusters[0].name.slice(1)
+      : 'Cluster');
+
   return (
     <main aria-label="Compute Research Manager" style={PANEL_STYLE}>
-      <style>{ACTIVE_BAR_CSS}</style>
+      <style>{SHARED_PANEL_CSS}</style>
 
       {/* Compact Header */}
       <header
@@ -380,13 +477,14 @@ export default function ComputePanel() {
         </div>
         <Button
           variant="icon"
+          className="lemmata-icon-btn"
           title="Refresh studies and cluster status"
           aria-label="Refresh compute status"
           disabled={polling}
-          style={{ height: 24, width: 24, flex: 'none', color: 'var(--fg-1)' }}
+          style={{ height: 26, width: 26, flex: 'none', color: 'var(--fg-2)' }}
           onClick={() => void handleRefreshAll()}
         >
-          {polling ? '…' : '↻'}
+          <RefreshIcon spinning={polling} />
         </Button>
       </header>
 
@@ -399,7 +497,7 @@ export default function ComputePanel() {
         aria-label="Open Compute Matrix"
         onClick={() => void handleOpenComputeMatrix()}
       >
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
           <svg
             width="13"
             height="13"
@@ -410,7 +508,8 @@ export default function ComputePanel() {
             strokeLinecap="round"
             strokeLinejoin="round"
             aria-hidden="true"
-            style={{ flexShrink: 0 }}
+            className="lemmata-open-wb-icon"
+            style={{ display: 'block', flexShrink: 0 }}
           >
             <rect x="2.25" y="2.25" width="4.5" height="4.5" rx="1" />
             <rect x="9.25" y="2.25" width="4.5" height="4.5" rx="1" />
@@ -419,14 +518,27 @@ export default function ComputePanel() {
           </svg>
           <span>Open Compute Matrix</span>
         </span>
-        <span aria-hidden="true" style={{ color: 'var(--fg-2)', fontSize: 12 }}>
-          ↗
+        <span aria-hidden="true" className="lemmata-open-wb-arrow">
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            style={{ display: 'block' }}
+          >
+            <path d="M4.5 11.5L11.5 4.5" />
+            <path d="M6 4.5h5.5V10" />
+          </svg>
         </span>
       </button>
 
       {error && (
-        <div role="alert">
-          <Card style={{ borderColor: 'var(--danger)', padding: '6px 8px' }}>
+        <div role="alert" className="lemmata-attention-card">
+          <Card style={attentionCardStyle('danger', { padding: '7px 9px' })}>
             <Text style={{ color: 'var(--fg-1)', fontSize: 12 }}>{error}</Text>
           </Card>
         </div>
@@ -446,16 +558,19 @@ export default function ComputePanel() {
             return (
               <Card
                 key={`breaker-${c.name}`}
-                style={{
-                  borderColor: 'var(--warn)',
+                className="lemmata-attention-card"
+                style={attentionCardStyle('warn', {
                   padding: '7px 9px',
                   display: 'flex',
                   flexDirection: 'column',
                   gap: 6,
-                }}
+                })}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <span aria-hidden="true">
+                  <span
+                    aria-hidden="true"
+                    style={{ display: 'inline-flex', alignItems: 'center', flex: 'none' }}
+                  >
                     <Dot tone="warn" size={7} />
                   </span>
                   <span
@@ -471,6 +586,7 @@ export default function ComputePanel() {
                 </div>
                 <div>
                   <Button
+                    className="lemmata-action-btn"
                     disabled={busyCluster}
                     style={{
                       height: 24,
@@ -489,13 +605,16 @@ export default function ComputePanel() {
 
           {rawActiveJobs.length > 0 && (
             <Card
-              style={{
-                ...ELEVATED_CARD_STYLE,
-                padding: '7px 9px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 5,
-              }}
+              className="lemmata-attention-card"
+              style={attentionCardStyle(
+                runningCount > 0 ? 'brand' : errorCount > 0 ? 'danger' : 'warn',
+                {
+                  padding: '8px 10px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                },
+              )}
             >
               <div
                 style={{
@@ -506,15 +625,9 @@ export default function ComputePanel() {
                   minWidth: 0,
                 }}
               >
-                <h2 style={SECTION_HEADING_STYLE}>
-                  {clusterData?.clusters?.[0]?.display_name ||
-                    (clusterData?.clusters?.[0]?.name
-                      ? clusterData.clusters[0].name.charAt(0).toUpperCase() +
-                        clusterData.clusters[0].name.slice(1)
-                      : 'Cluster')}
-                </h2>
+                <h2 style={SECTION_HEADING_STYLE}>{clusterDisplayName}</h2>
                 {questSummaryParts.length > 0 && (
-                  <span style={{ ...SUBTLE_META_STYLE, fontSize: 11 }}>
+                  <span style={{ ...SUBTLE_META_STYLE, fontSize: 10.5 }}>
                     {questSummaryParts.join(' · ')}
                   </span>
                 )}
@@ -524,7 +637,7 @@ export default function ComputePanel() {
                 {rawActiveJobs.map((job) => {
                   const uiState = normalizeJobUiState(job);
                   const showElapsed = uiState !== 'waiting' && !isZeroElapsed(job.elapsed);
-                  const stateLabel = uiState === 'waiting' ? 'Queued' : uiState;
+                  const stateLabel = formatJobStateLabel(uiState);
                   return (
                     <div
                       key={`${job.cluster}-${job.job_id}`}
@@ -535,7 +648,7 @@ export default function ComputePanel() {
                         alignItems: 'center',
                         justifyContent: 'space-between',
                         gap: 6,
-                        paddingTop: 5,
+                        paddingTop: 6,
                         borderTop: '1px solid var(--line)',
                         minWidth: 0,
                       }}
@@ -549,7 +662,11 @@ export default function ComputePanel() {
                           flex: 1,
                         }}
                       >
-                        <span aria-hidden="true" style={{ flex: 'none' }}>
+                        <span
+                          aria-hidden="true"
+                          className={uiState === 'working' ? 'lemmata-dot-pulse' : undefined}
+                          style={{ display: 'inline-flex', alignItems: 'center', flex: 'none' }}
+                        >
                           <Dot tone={jobTone(uiState)} size={7} />
                         </span>
                         <span
@@ -573,18 +690,15 @@ export default function ComputePanel() {
                           ...TABULAR_NUMS,
                         }}
                       >
-                        <span
-                          style={{
-                            ...BADGE_PILL_STYLE,
-                            borderColor: uiState === 'waiting' ? 'var(--warn)' : 'var(--line)',
-                          }}
-                        >
-                          {stateLabel}
-                        </span>
+                        <span style={statusPillStyle(jobPillKind(uiState))}>{stateLabel}</span>
                         {showElapsed ? (
-                          <span style={{ ...SUBTLE_META_STYLE, fontSize: 11 }}>{job.elapsed}</span>
+                          <span style={{ ...SUBTLE_META_STYLE, fontSize: 10.5 }}>
+                            {job.elapsed}
+                          </span>
                         ) : uiState === 'waiting' && job.partition ? (
-                          <span style={{ ...SUBTLE_META_STYLE, fontSize: 11 }}>{job.partition}</span>
+                          <span style={{ ...SUBTLE_META_STYLE, fontSize: 10.5 }}>
+                            {job.partition}
+                          </span>
                         ) : null}
                       </div>
                     </div>
@@ -598,13 +712,41 @@ export default function ComputePanel() {
 
       {/* Concise Clickable Study List */}
       {loading ? (
-        <Text style={{ color: 'var(--fg-2)', fontSize: 12 }}>Loading simulation studies…</Text>
+        <div aria-busy="true" style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+          <Text style={{ color: 'var(--fg-2)', fontSize: 11.5 }}>
+            Loading simulation studies…
+          </Text>
+          {[0, 1, 2].map((n) => (
+            <div
+              key={n}
+              aria-hidden="true"
+              style={{
+                ...ELEVATED_CARD_STYLE,
+                padding: '9px 10px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 7,
+              }}
+            >
+              <div className="lemmata-skeleton-bar" style={{ width: '74%', height: 11 }} />
+              <div className="lemmata-skeleton-bar" style={{ width: '46%', height: 9 }} />
+            </div>
+          ))}
+        </div>
       ) : studies.length === 0 ? (
-        <Card style={{ display: 'flex', flexDirection: 'column', gap: 5, padding: '8px 10px' }}>
-          <Text style={{ fontWeight: 500, color: 'var(--fg-1)', fontSize: 12.5 }}>
+        <Card
+          style={{
+            ...ELEVATED_CARD_STYLE,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 5,
+            padding: '10px 11px',
+          }}
+        >
+          <Text style={{ fontWeight: 600, color: 'var(--fg-1)', fontSize: 12.5 }}>
             No simulation studies yet
           </Text>
-          <Text style={{ color: 'var(--fg-2)', fontSize: 11.5, lineHeight: 1.45 }}>
+          <Text style={{ color: 'var(--fg-2)', fontSize: 11.5, lineHeight: 1.48 }}>
             Local sweeps and cluster runs appear here automatically. Open Compute Matrix in VS Code
             for full plots, data slicing, and run comparisons.
           </Text>
@@ -614,8 +756,15 @@ export default function ComputePanel() {
           aria-label="Simulation Studies"
           style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
         >
-          {studies.map((st) => {
+          <div style={GROUP_HEADER_ROW_STYLE}>
+            <h2 style={SECTION_HEADING_STYLE}>Studies</h2>
+            <span aria-hidden="true" style={GROUP_HEADER_RULE_STYLE} />
+            <span style={GROUP_COUNT_PILL_STYLE}>{studies.length}</span>
+          </div>
+
+          {studies.map((st, idx) => {
             const running = isStudyRunning(st);
+            const badge = resolveStudyBadge(st);
             const pct = running ? resolveProgressPct(st.live_progress) : null;
             const elapsedStr = running
               ? formatElapsedSeconds(st.live_progress?.elapsed_seconds)
@@ -634,49 +783,70 @@ export default function ComputePanel() {
             if (running) {
               if (countRatio) metaParts.push(countRatio);
               else if (pct !== null) metaParts.push(`${pct}%`);
-              else metaParts.push('running');
               if (elapsedStr) metaParts.push(elapsedStr);
             } else if ((st.failed_count ?? 0) > 0 && st.overall_health === 'fail') {
               metaParts.push(`${st.failed_count} failed`);
-            } else if ((st.planned_count ?? 0) > 0 && st.planned_count === st.run_count) {
-              metaParts.push('planned');
             }
 
+            const rowStyle: CSSProperties = running
+              ? {
+                  ...ELEVATED_CARD_STYLE,
+                  background: 'color-mix(in srgb, var(--brand) 7%, var(--bg-1))',
+                  borderColor: 'color-mix(in srgb, var(--brand) 42%, var(--line))',
+                  borderLeft: '3px solid var(--brand)',
+                  boxShadow: CARD_SHADOW_CORE,
+                  width: '100%',
+                  padding: '8px 10px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                  textAlign: 'left',
+                  font: 'inherit',
+                  cursor: 'pointer',
+                }
+              : {
+                  ...ELEVATED_CARD_STYLE,
+                  width: '100%',
+                  padding: '8px 10px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                  textAlign: 'left',
+                  font: 'inherit',
+                  cursor: 'pointer',
+                };
+
             return (
-              <article key={st.study_id} data-study-card={st.study_id}>
+              <article
+                key={st.study_id}
+                className="lemmata-list-item"
+                data-study-card={st.study_id}
+                style={{ '--item-idx': idx } as CSSProperties}
+              >
                 <button
                   type="button"
                   className="lemmata-study-row"
+                  data-running={running ? 'true' : 'false'}
                   aria-label={`Open ${stripLatexToAccessibleText(cleanTitle)} in Compute Matrix`}
-                  title="Open in VS Code Compute Matrix"
+                  title={`${badge.label} · Open in VS Code Compute Matrix`}
                   onClick={() => void handleOpenComputeMatrix()}
-                  style={{
-                    ...ELEVATED_CARD_STYLE,
-                    borderColor: running ? 'var(--brand)' : 'var(--line)',
-                    width: '100%',
-                    padding: '7px 9px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 5,
-                    textAlign: 'left',
-                    font: 'inherit',
-                    cursor: 'pointer',
-                  }}
+                  style={rowStyle}
                 >
                   <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, minWidth: 0 }}>
                     <span
                       aria-hidden="true"
+                      className={running ? 'lemmata-dot-pulse' : undefined}
                       style={{ marginTop: 5, display: 'inline-flex', flex: 'none' }}
                     >
-                      <Dot tone={running ? 'brand' : healthTone(st.overall_health)} size={7} />
+                      <Dot tone={badge.dotTone} size={7} />
                     </span>
                     <span
                       style={{
                         flex: 1,
                         minWidth: 0,
                         fontSize: 12.5,
-                        fontWeight: 500,
-                        lineHeight: 1.35,
+                        fontWeight: running ? 600 : 500,
+                        lineHeight: 1.38,
                         color: 'var(--fg-1)',
                         overflowWrap: 'break-word',
                       }}
@@ -689,12 +859,13 @@ export default function ComputePanel() {
                         title="Pinned"
                         style={{
                           flex: 'none',
-                          fontSize: 11,
-                          lineHeight: 1.35,
+                          marginTop: 2,
+                          display: 'inline-flex',
+                          alignItems: 'center',
                           color: 'var(--brand)',
                         }}
                       >
-                        ★
+                        <PinStarIcon />
                       </span>
                     )}
                   </div>
@@ -705,27 +876,34 @@ export default function ComputePanel() {
                       alignItems: 'center',
                       justifyContent: 'space-between',
                       gap: 6,
+                      flexWrap: 'wrap',
                       paddingLeft: 13,
-                      ...SUBTLE_META_STYLE,
-                      fontSize: 11,
+                      minWidth: 0,
                     }}
                   >
-                    <span
+                    <div
                       style={{
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        flexWrap: 'wrap',
+                        minWidth: 0,
                       }}
                     >
-                      {metaParts.join(' · ')}
-                    </span>
+                      <span style={statusPillStyle(badge.tone)}>{badge.label}</span>
+                      <span style={{ ...SUBTLE_META_STYLE, fontSize: 11 }}>
+                        {metaParts.join(' · ')}
+                      </span>
+                    </div>
                     {running && stageStr && (
                       <span
                         style={{
+                          ...SUBTLE_META_STYLE,
+                          fontSize: 10.5,
                           overflow: 'hidden',
                           textOverflow: 'ellipsis',
                           whiteSpace: 'nowrap',
-                          maxWidth: '52%',
+                          maxWidth: '100%',
                           color: 'var(--fg-2)',
                         }}
                       >
@@ -746,19 +924,12 @@ export default function ComputePanel() {
                         marginLeft: 13,
                         height: 4,
                         borderRadius: 99,
-                        background: 'var(--bg-2)',
+                        background: 'color-mix(in srgb, var(--brand) 14%, var(--bg-2))',
                         overflow: 'hidden',
                       }}
                     >
                       {pct !== null ? (
-                        <div
-                          style={{
-                            height: '100%',
-                            width: `${pct}%`,
-                            background: 'var(--brand)',
-                            borderRadius: 99,
-                          }}
-                        />
+                        <div className="lemmata-progress-fill" style={{ width: `${pct}%` }} />
                       ) : (
                         <div className="lemmata-progress-indeterminate" />
                       )}

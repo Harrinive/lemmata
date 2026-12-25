@@ -38,12 +38,12 @@ export default function ComputeLauncher() {
           strokeLinecap="round"
           strokeLinejoin="round"
           aria-hidden="true"
-          style={{ flexShrink: 0 }}
+          style={{ display: 'block', flexShrink: 0 }}
         >
-          <rect x="2.25" y="2.25" width="4.5" height="4.5" rx="1" />
-          <rect x="9.25" y="2.25" width="4.5" height="4.5" rx="1" />
-          <rect x="2.25" y="9.25" width="4.5" height="4.5" rx="1" />
-          <rect x="9.25" y="9.25" width="4.5" height="4.5" rx="1" />
+          <rect x="2.25" y="2.25" width="4.5" height="4.5" rx="1.1" />
+          <rect x="9.25" y="2.25" width="4.5" height="4.5" rx="1.1" />
+          <rect x="2.25" y="9.25" width="4.5" height="4.5" rx="1.1" />
+          <rect x="9.25" y="9.25" width="4.5" height="4.5" rx="1.1" />
         </svg>
       }
     />

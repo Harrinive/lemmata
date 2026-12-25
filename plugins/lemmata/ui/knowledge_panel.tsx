@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   Button,
   Card,
@@ -12,20 +12,26 @@ import {
 import { MathText, stripLatexToAccessibleText } from './shared/math_text';
 import { extractSessionContext } from './shared/statusbar_launcher';
 import {
-  BADGE_PILL_STYLE,
   ELEVATED_CARD_STYLE,
+  GROUP_COUNT_PILL_STYLE,
+  GROUP_HEADER_ROW_STYLE,
+  GROUP_HEADER_RULE_STYLE,
   OPEN_WORKBENCH_BTN_STYLE,
   PANEL_H1_STYLE,
   PANEL_STYLE,
   SECTION_HEADING_STYLE,
+  SHARED_PANEL_CSS,
   SUBTLE_META_STYLE,
   TABULAR_NUMS,
   type ClaimPriority,
+  type TonalPillKind,
+  attentionCardStyle,
   filterChipStyle,
   normalizePriority,
   pluralize,
   priorityChipStyle,
   priorityRowStyle,
+  statusPillStyle,
 } from './shared/panel_style';
 
 interface ClaimItem {
@@ -98,25 +104,18 @@ const PRIORITY_RANK: Record<ClaimPriority, number> = {
   archived: 2,
 };
 
-const ROW_INTERACTION_CSS = `
-.lemmata-claim-row:hover,
-.lemmata-claim-row:focus-visible,
-.lemmata-open-wb-btn:hover,
-.lemmata-open-wb-btn:focus-visible {
-  background: var(--hover, var(--bg-2)) !important;
-}
-.lemmata-claim-row:focus-visible,
-.lemmata-open-wb-btn:focus-visible {
-  outline: 1.5px solid var(--brand);
-  outline-offset: -1.5px;
-}
-`;
-
 function statusTone(status: string): 'ok' | 'warn' | 'danger' | undefined {
   if (status === 'verified') return 'ok';
   if (status === 'stale') return 'warn';
   if (status === 'refuted') return 'danger';
   return undefined;
+}
+
+function claimPillTone(item: ClaimItem): TonalPillKind {
+  if (item.is_refuted || item.status === 'refuted') return 'danger';
+  if (item.is_stale || item.status === 'stale') return 'warn';
+  if (item.status === 'verified') return 'ok';
+  return 'neutral';
 }
 
 export function formatStatusLabel(status?: string | null): string {
@@ -153,6 +152,47 @@ function fallbackProposalSummaries(p: ProposalItem): ProposalChangeRow[] {
   return [];
 }
 
+function RefreshIcon({ spinning }: { spinning: boolean }) {
+  return (
+    <svg
+      width="13"
+      height="13"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={spinning ? 'lemmata-spin' : undefined}
+      style={{ display: 'block', flexShrink: 0 }}
+    >
+      <path d="M13.25 8a5.25 5.25 0 1 1-1.3-3.46" />
+      <path d="M13.25 2.75v2.75H10.5" />
+    </svg>
+  );
+}
+
+function ChevronIcon({ open }: { open: boolean }) {
+  return (
+    <span className="lemmata-chevron" data-open={open ? 'true' : 'false'} aria-hidden="true">
+      <svg
+        width="11"
+        height="11"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        style={{ display: 'block' }}
+      >
+        <path d="M6 3.75L10.25 8 6 12.25" />
+      </svg>
+    </span>
+  );
+}
+
 export default function KnowledgePanel() {
   const session = useSession();
   const lastMsg = useMessage<{ kind?: string }>();
@@ -161,6 +201,7 @@ export default function KnowledgePanel() {
   const [feed, setFeed] = useState<FeedResponse | null>(null);
   const [proposals, setProposals] = useState<ProposalItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showProposals, setShowProposals] = useState(false);
   const [showStaleList, setShowStaleList] = useState(false);
@@ -174,33 +215,40 @@ export default function KnowledgePanel() {
   const [refreshNotices, setRefreshNotices] = useState<Record<string, ProposalRefreshNotice>>({});
   const reqSeq = useRef(0);
 
-  const loadFeed = useCallback(async () => {
-    const seq = ++reqSeq.current;
-    try {
-      setError(null);
-      const res = await call<FeedResponse>('kg.feed', {
-        session: sessionId,
-        group_by: 'topic',
-      });
-      if (seq !== reqSeq.current) return;
-      setFeed(res);
-
-      if (res.counts.pending_proposals > 0) {
-        const pr = await call<{ proposals: ProposalItem[] }>('kg.proposals', {
+  const loadFeed = useCallback(
+    async (opts?: { manual?: boolean }) => {
+      const seq = ++reqSeq.current;
+      if (opts?.manual) setRefreshing(true);
+      try {
+        setError(null);
+        const res = await call<FeedResponse>('kg.feed', {
           session: sessionId,
+          group_by: 'topic',
         });
         if (seq !== reqSeq.current) return;
-        setProposals(pr.proposals ?? []);
-      } else {
-        setProposals([]);
+        setFeed(res);
+
+        if (res.counts.pending_proposals > 0) {
+          const pr = await call<{ proposals: ProposalItem[] }>('kg.proposals', {
+            session: sessionId,
+          });
+          if (seq !== reqSeq.current) return;
+          setProposals(pr.proposals ?? []);
+        } else {
+          setProposals([]);
+        }
+      } catch (err) {
+        if (seq !== reqSeq.current) return;
+        setError(err instanceof Error ? err.message : 'Unable to load knowledge feed');
+      } finally {
+        if (seq === reqSeq.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
-    } catch (err) {
-      if (seq !== reqSeq.current) return;
-      setError(err instanceof Error ? err.message : 'Unable to load knowledge feed');
-    } finally {
-      if (seq === reqSeq.current) setLoading(false);
-    }
-  }, [sessionId]);
+    },
+    [sessionId],
+  );
 
   useEffect(() => {
     void loadFeed();
@@ -367,14 +415,22 @@ export default function KnowledgePanel() {
     lastRuling !== null;
   const showGroupHeadings = activeGroups.length > 1;
 
-  const renderClaimRow = (item: ClaimItem) => {
+  const renderClaimRow = (item: ClaimItem, itemIndex: number) => {
     const priority = normalizePriority(item.priority);
     const isCore = priority === 'core';
     const isArchived = priority === 'archived';
     const accessibleTitle = stripLatexToAccessibleText(item.title);
     const statusLabel = formatStatusLabel(item.status);
+    const pillTone = claimPillTone(item);
     return (
-      <article key={item.id} data-claim-card={item.id} data-priority={priority} data-status={item.status}>
+      <article
+        key={item.id}
+        className="lemmata-list-item"
+        data-claim-card={item.id}
+        data-priority={priority}
+        data-status={item.status}
+        style={{ '--item-idx': itemIndex } as CSSProperties}
+      >
         <button
           type="button"
           className="lemmata-claim-row"
@@ -387,54 +443,52 @@ export default function KnowledgePanel() {
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: 5,
+              justifyContent: 'space-between',
+              gap: 6,
               flexWrap: 'wrap',
               minWidth: 0,
+              width: '100%',
             }}
           >
-            <span
-              aria-hidden="true"
-              style={{ display: 'inline-flex', alignItems: 'center', flex: 'none' }}
-            >
-              <Dot tone={statusTone(item.status)} size={7} />
-            </span>
-            <span
+            <div
               style={{
-                fontFamily: 'var(--font-mono, ui-monospace, Menlo, monospace)',
-                fontSize: 10.5,
-                color: 'var(--fg-2)',
-                ...TABULAR_NUMS,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                flexWrap: 'wrap',
+                minWidth: 0,
               }}
             >
-              {item.id}
-            </span>
-            {isCore && <span style={priorityChipStyle('core')}>Core</span>}
-            {isArchived && <span style={priorityChipStyle('archived')}>Archived</span>}
-            <span
-              style={{
-                ...BADGE_PILL_STYLE,
-                borderColor:
-                  item.status === 'verified'
-                    ? 'var(--ok)'
-                    : item.is_stale || item.status === 'stale'
-                      ? 'var(--warn)'
-                      : item.is_refuted || item.status === 'refuted'
-                        ? 'var(--danger)'
-                        : 'var(--line)',
-                color: 'var(--fg-1)',
-              }}
-            >
-              {statusLabel}
-            </span>
+              <span
+                aria-hidden="true"
+                style={{ display: 'inline-flex', alignItems: 'center', flex: 'none' }}
+              >
+                <Dot tone={statusTone(item.status)} size={7} />
+              </span>
+              <span
+                style={{
+                  fontFamily: 'var(--font-mono, ui-monospace, Menlo, monospace)',
+                  fontSize: 10.5,
+                  fontWeight: 500,
+                  color: 'var(--fg-2)',
+                  ...TABULAR_NUMS,
+                }}
+              >
+                {item.id}
+              </span>
+              {isCore && <span style={priorityChipStyle('core')}>Core</span>}
+              {isArchived && <span style={priorityChipStyle('archived')}>Archived</span>}
+            </div>
+            <span style={statusPillStyle(pillTone)}>{statusLabel}</span>
           </div>
           <div
             style={{
               fontSize: 12.5,
               fontWeight: isCore ? 600 : isArchived ? 400 : 500,
-              lineHeight: 1.35,
-              color: isArchived ? 'var(--fg-3, var(--fg-2))' : 'var(--fg-1)',
+              lineHeight: 1.38,
+              color: isArchived ? 'var(--fg-2)' : 'var(--fg-1)',
               textDecoration: isArchived ? 'line-through' : 'none',
-              textDecorationColor: 'var(--fg-3, var(--fg-2))',
+              textDecorationColor: 'color-mix(in srgb, var(--fg-2) 60%, transparent)',
               overflowWrap: 'break-word',
             }}
           >
@@ -445,9 +499,11 @@ export default function KnowledgePanel() {
     );
   };
 
+  let runningRowIdx = 0;
+
   return (
     <main aria-label="Knowledge Research Manager" style={PANEL_STYLE}>
-      <style>{ROW_INTERACTION_CSS}</style>
+      <style>{SHARED_PANEL_CSS}</style>
 
       {/* Compact Header */}
       <header
@@ -469,12 +525,14 @@ export default function KnowledgePanel() {
         </div>
         <Button
           variant="icon"
+          className="lemmata-icon-btn"
           title="Refresh knowledge feed"
           aria-label="Refresh knowledge feed"
-          style={{ height: 24, width: 24, flex: 'none', color: 'var(--fg-1)' }}
-          onClick={() => void loadFeed()}
+          disabled={refreshing}
+          style={{ height: 26, width: 26, flex: 'none', color: 'var(--fg-2)' }}
+          onClick={() => void loadFeed({ manual: true })}
         >
-          ↻
+          <RefreshIcon spinning={refreshing} />
         </Button>
       </header>
 
@@ -487,7 +545,7 @@ export default function KnowledgePanel() {
         aria-label="Open Knowledge Map"
         onClick={() => void handleOpenKnowledgeMap()}
       >
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
           <svg
             width="13"
             height="13"
@@ -498,7 +556,8 @@ export default function KnowledgePanel() {
             strokeLinecap="round"
             strokeLinejoin="round"
             aria-hidden="true"
-            style={{ flexShrink: 0 }}
+            className="lemmata-open-wb-icon"
+            style={{ display: 'block', flexShrink: 0 }}
           >
             <circle cx="8" cy="3.25" r="2" />
             <circle cx="3.5" cy="12.5" r="2" />
@@ -508,14 +567,27 @@ export default function KnowledgePanel() {
           </svg>
           <span>Open Knowledge Map</span>
         </span>
-        <span aria-hidden="true" style={{ color: 'var(--fg-2)', fontSize: 12 }}>
-          ↗
+        <span aria-hidden="true" className="lemmata-open-wb-arrow">
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            style={{ display: 'block' }}
+          >
+            <path d="M4.5 11.5L11.5 4.5" />
+            <path d="M6 4.5h5.5V10" />
+          </svg>
         </span>
       </button>
 
       {error && (
-        <div role="alert">
-          <Card style={{ borderColor: 'var(--danger)', padding: '6px 8px' }}>
+        <div role="alert" className="lemmata-attention-card">
+          <Card style={attentionCardStyle('danger', { padding: '7px 9px' })}>
             <Text style={{ color: 'var(--fg-1)', fontSize: 12 }}>{error}</Text>
           </Card>
         </div>
@@ -531,14 +603,14 @@ export default function KnowledgePanel() {
           {lastRuling && (
             <div data-last-ruling-undo="true">
               <Card
-                style={{
-                  ...ELEVATED_CARD_STYLE,
-                  padding: '4px 8px',
+                className="lemmata-attention-card"
+                style={attentionCardStyle('neutral', {
+                  padding: '5px 8px',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
                   gap: 6,
-                }}
+                })}
               >
                 <span
                   style={{
@@ -553,16 +625,18 @@ export default function KnowledgePanel() {
                 </span>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 'none' }}>
                   <Button
+                    className="lemmata-action-btn"
                     disabled={revertingRuling}
-                    style={{ height: 20, padding: '0 7px', fontSize: 10.5 }}
+                    style={{ height: 22, padding: '0 8px', fontSize: 10.5 }}
                     onClick={() => void handleUndoLastRuling()}
                   >
                     {revertingRuling ? 'Undoing…' : 'Undo'}
                   </Button>
                   <Button
                     variant="icon"
+                    className="lemmata-icon-btn"
                     aria-label="Hide undo banner"
-                    style={{ height: 20, width: 20, fontSize: 11, color: 'var(--fg-3)' }}
+                    style={{ height: 22, width: 22, fontSize: 11, color: 'var(--fg-2)' }}
                     onClick={() => setLastRuling(null)}
                   >
                     ×
@@ -575,14 +649,13 @@ export default function KnowledgePanel() {
           {proposals.length > 0 && (
             <div data-attention-proposals="true">
               <Card
-                style={{
-                  ...ELEVATED_CARD_STYLE,
-                  borderColor: 'var(--brand)',
-                  padding: '6px 8px',
+                className="lemmata-attention-card"
+                style={attentionCardStyle('brand', {
+                  padding: '7px 9px',
                   display: 'flex',
                   flexDirection: 'column',
                   gap: 6,
-                }}
+                })}
               >
                 <div
                   style={{
@@ -595,13 +668,14 @@ export default function KnowledgePanel() {
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                     <span
                       aria-hidden="true"
+                      className="lemmata-dot-pulse"
                       style={{ display: 'inline-flex', alignItems: 'center', flex: 'none' }}
                     >
                       <Dot tone="brand" size={7} />
                     </span>
                     <span
                       style={{
-                        fontWeight: 500,
+                        fontWeight: 600,
                         fontSize: 11.5,
                         color: 'var(--fg-1)',
                         overflow: 'hidden',
@@ -616,249 +690,277 @@ export default function KnowledgePanel() {
                   <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 'none' }}>
                     <Chip
                       on={showProposals}
-                      style={filterChipStyle(showProposals, { padding: '1px 6px', fontSize: 10.5 })}
+                      className="lemmata-chip"
+                      style={filterChipStyle(showProposals, { padding: '2px 8px', fontSize: 10.5 })}
                       onClick={() => setShowProposals((v) => !v)}
                     >
                       {showProposals ? 'Hide' : 'Review'}
                     </Chip>
-                    {!showProposals &&
-                      proposals.length === 1 &&
-                      !refreshNotices[proposals[0].proposal_id] && (
-                        <>
-                          {proposals[0].concurrency_conflict ? (
-                            <Button
-                              variant="primary"
-                              disabled={
-                                refreshingId === proposals[0].proposal_id ||
-                                dismissingId === proposals[0].proposal_id
-                              }
-                              style={{ height: 20, padding: '0 7px', fontSize: 10.5 }}
-                              onClick={() => void handleRefreshProposal(proposals[0].proposal_id)}
-                            >
-                              {refreshingId === proposals[0].proposal_id ? 'Refreshing…' : 'Refresh'}
-                            </Button>
-                          ) : (
-                            <Button
-                              variant="primary"
-                              disabled={
-                                applyingId === proposals[0].proposal_id ||
-                                dismissingId === proposals[0].proposal_id
-                              }
-                              style={{ height: 20, padding: '0 7px', fontSize: 10.5 }}
-                              onClick={() => void handleApproveProposal(proposals[0].proposal_id)}
-                            >
-                              {applyingId === proposals[0].proposal_id ? 'Approving…' : 'Approve'}
-                            </Button>
-                          )}
-                          <Button
-                            disabled={
-                              applyingId === proposals[0].proposal_id ||
-                              dismissingId === proposals[0].proposal_id ||
-                              refreshingId === proposals[0].proposal_id
-                            }
-                            style={{ height: 20, padding: '0 6px', fontSize: 10.5 }}
-                            onClick={() => void handleDismissProposal(proposals[0].proposal_id)}
-                          >
-                            {dismissingId === proposals[0].proposal_id ? '…' : 'Dismiss'}
-                          </Button>
-                        </>
-                      )}
                   </div>
                 </div>
 
-                {showProposals &&
-                  proposals.map((p) => {
-                    const changeRows = fallbackProposalSummaries(p);
-                    const affectedCount =
-                      typeof p.affected_count === 'number'
-                        ? p.affected_count
-                        : (p.affected_nodes?.length ?? changeRows.length);
-                    const displayRationale = p.clean_rationale || p.rationale;
-                    const notice = refreshNotices[p.proposal_id];
-                    const isStale = Boolean(p.concurrency_conflict);
-                    const busy =
-                      applyingId === p.proposal_id ||
-                      dismissingId === p.proposal_id ||
-                      refreshingId === p.proposal_id;
-                    return (
-                      <div
-                        key={p.proposal_id}
-                        style={{
-                          borderTop: '1px solid var(--line)',
-                          paddingTop: 7,
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 6,
-                          minWidth: 0,
-                        }}
+                {!showProposals &&
+                  proposals.length === 1 &&
+                  !refreshNotices[proposals[0].proposal_id] && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        paddingLeft: 13,
+                      }}
+                    >
+                      {proposals[0].concurrency_conflict ? (
+                        <Button
+                          variant="primary"
+                          className="lemmata-action-btn"
+                          disabled={
+                            refreshingId === proposals[0].proposal_id ||
+                            dismissingId === proposals[0].proposal_id
+                          }
+                          style={{ height: 22, padding: '0 9px', fontSize: 10.5 }}
+                          onClick={() => void handleRefreshProposal(proposals[0].proposal_id)}
+                        >
+                          {refreshingId === proposals[0].proposal_id ? 'Refreshing…' : 'Refresh'}
+                        </Button>
+                      ) : (
+                        <Button
+                          variant="primary"
+                          className="lemmata-action-btn"
+                          disabled={
+                            applyingId === proposals[0].proposal_id ||
+                            dismissingId === proposals[0].proposal_id
+                          }
+                          style={{ height: 22, padding: '0 9px', fontSize: 10.5 }}
+                          onClick={() => void handleApproveProposal(proposals[0].proposal_id)}
+                        >
+                          {applyingId === proposals[0].proposal_id ? 'Approving…' : 'Approve'}
+                        </Button>
+                      )}
+                      <Button
+                        className="lemmata-action-btn"
+                        disabled={
+                          applyingId === proposals[0].proposal_id ||
+                          dismissingId === proposals[0].proposal_id ||
+                          refreshingId === proposals[0].proposal_id
+                        }
+                        style={{ height: 22, padding: '0 8px', fontSize: 10.5 }}
+                        onClick={() => void handleDismissProposal(proposals[0].proposal_id)}
                       >
+                        {dismissingId === proposals[0].proposal_id ? '…' : 'Dismiss'}
+                      </Button>
+                    </div>
+                  )}
+
+                {showProposals && (
+                  <div
+                    className="lemmata-disclosure-body"
+                    style={{ display: 'flex', flexDirection: 'column', gap: 7, minWidth: 0 }}
+                  >
+                    {proposals.map((p) => {
+                      const changeRows = fallbackProposalSummaries(p);
+                      const affectedCount =
+                        typeof p.affected_count === 'number'
+                          ? p.affected_count
+                          : (p.affected_nodes?.length ?? changeRows.length);
+                      const displayRationale = p.clean_rationale || p.rationale;
+                      const notice = refreshNotices[p.proposal_id];
+                      const isStale = Boolean(p.concurrency_conflict);
+                      const busy =
+                        applyingId === p.proposal_id ||
+                        dismissingId === p.proposal_id ||
+                        refreshingId === p.proposal_id;
+                      return (
                         <div
+                          key={p.proposal_id}
                           style={{
-                            fontWeight: 500,
-                            fontSize: 12,
-                            color: 'var(--fg-1)',
-                            overflowWrap: 'break-word',
-                            lineHeight: 1.35,
+                            borderTop: '1px solid var(--line)',
+                            paddingTop: 7,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 6,
+                            minWidth: 0,
                           }}
                         >
-                          <MathText text={p.title} />
-                        </div>
-                        {notice ? (
                           <div
-                            role="status"
                             style={{
-                              fontSize: 11,
-                              color: 'var(--warn)',
-                              padding: '4px 6px',
-                              borderRadius: 'var(--r-sm, 4px)',
-                              background: 'var(--bg-2)',
-                              border: '1px solid var(--warn)',
+                              fontWeight: 600,
+                              fontSize: 12,
+                              color: 'var(--fg-1)',
+                              overflowWrap: 'break-word',
                               lineHeight: 1.35,
                             }}
                           >
-                            {notice.reason}
+                            <MathText text={p.title} />
                           </div>
-                        ) : (
-                          isStale && (
+                          {notice ? (
                             <div
                               role="status"
                               style={{
                                 fontSize: 11,
-                                color: 'var(--warn)',
-                                padding: '4px 6px',
-                                borderRadius: 'var(--r-sm, 4px)',
-                                background: 'var(--bg-2)',
-                                border: '1px solid var(--warn)',
-                                lineHeight: 1.35,
+                                color: 'color-mix(in srgb, var(--warn) 56%, var(--fg-1))',
+                                padding: '5px 7px',
+                                borderRadius: 'var(--r-sm, 6px)',
+                                background: 'color-mix(in srgb, var(--warn) 12%, var(--bg-1))',
+                                border: '1px solid color-mix(in srgb, var(--warn) 36%, transparent)',
+                                lineHeight: 1.38,
                               }}
                             >
-                              {p.stale_reason ||
-                                'Modified since draft. Refresh preview before approving.'}
+                              {notice.reason}
                             </div>
-                          )
-                        )}
-                        {displayRationale && (
-                          <div
-                            style={{
-                              fontSize: 11.5,
-                              color: 'var(--fg-2)',
-                              lineHeight: 1.4,
-                              overflowWrap: 'break-word',
-                            }}
-                          >
-                            <MathText text={displayRationale} />
-                          </div>
-                        )}
-                        {changeRows.length > 0 && (
-                          <div
-                            style={{
-                              display: 'flex',
-                              flexDirection: 'column',
-                              gap: 4,
-                              padding: '5px 7px',
-                              borderRadius: 'var(--r-sm, 5px)',
-                              background: 'var(--bg-2)',
-                              border: '1px solid var(--line)',
-                            }}
-                          >
-                            {changeRows.slice(0, 5).map((row, rIdx) => (
+                          ) : (
+                            isStale && (
                               <div
-                                key={`${row.op}-${row.target}-${rIdx}`}
+                                role="status"
                                 style={{
-                                  display: 'flex',
-                                  flexDirection: 'column',
-                                  gap: 2,
-                                  paddingTop: rIdx > 0 ? 4 : 0,
-                                  borderTop: rIdx > 0 ? '1px solid var(--line)' : 'none',
                                   fontSize: 11,
-                                  lineHeight: 1.35,
+                                  color: 'color-mix(in srgb, var(--warn) 56%, var(--fg-1))',
+                                  padding: '5px 7px',
+                                  borderRadius: 'var(--r-sm, 6px)',
+                                  background: 'color-mix(in srgb, var(--warn) 12%, var(--bg-1))',
+                                  border:
+                                    '1px solid color-mix(in srgb, var(--warn) 36%, transparent)',
+                                  lineHeight: 1.38,
                                 }}
                               >
+                                {p.stale_reason ||
+                                  'Modified since draft. Refresh preview before approving.'}
+                              </div>
+                            )
+                          )}
+                          {displayRationale && (
+                            <div
+                              style={{
+                                fontSize: 11.5,
+                                color: 'var(--fg-2)',
+                                lineHeight: 1.42,
+                                overflowWrap: 'break-word',
+                              }}
+                            >
+                              <MathText text={displayRationale} />
+                            </div>
+                          )}
+                          {changeRows.length > 0 && (
+                            <div
+                              style={{
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: 4,
+                                padding: '6px 8px',
+                                borderRadius: 'var(--r-sm, 6px)',
+                                background: 'color-mix(in srgb, var(--bg-2) 70%, var(--bg-1))',
+                                border: '1px solid var(--line)',
+                              }}
+                            >
+                              {changeRows.slice(0, 5).map((row, rIdx) => (
                                 <div
+                                  key={`${row.op}-${row.target}-${rIdx}`}
                                   style={{
                                     display: 'flex',
-                                    alignItems: 'center',
-                                    gap: 5,
-                                    minWidth: 0,
+                                    flexDirection: 'column',
+                                    gap: 2,
+                                    paddingTop: rIdx > 0 ? 5 : 0,
+                                    borderTop: rIdx > 0 ? '1px solid var(--line)' : 'none',
+                                    fontSize: 11,
+                                    lineHeight: 1.35,
                                   }}
                                 >
-                                  <span style={{ ...BADGE_PILL_STYLE, fontSize: 10 }}>
-                                    {row.op}
-                                  </span>
-                                  <span
+                                  <div
                                     style={{
-                                      fontWeight: 500,
-                                      color: 'var(--fg-1)',
-                                      overflowWrap: 'break-word',
+                                      display: 'flex',
+                                      alignItems: 'flex-start',
+                                      gap: 6,
                                       minWidth: 0,
                                     }}
                                   >
-                                    <MathText text={row.target} />
-                                  </span>
+                                    <span
+                                      style={statusPillStyle('brand', {
+                                        fontSize: 9.5,
+                                        padding: '1px 6px',
+                                        marginTop: 1,
+                                      })}
+                                    >
+                                      {row.op}
+                                    </span>
+                                    <span
+                                      style={{
+                                        fontWeight: 500,
+                                        color: 'var(--fg-1)',
+                                        overflowWrap: 'break-word',
+                                        minWidth: 0,
+                                      }}
+                                    >
+                                      <MathText text={row.target} />
+                                    </span>
+                                  </div>
+                                  <div
+                                    style={{
+                                      color: 'var(--fg-2)',
+                                      paddingLeft: 2,
+                                      overflowWrap: 'break-word',
+                                    }}
+                                  >
+                                    {row.field ? `${row.field}: ` : ''}
+                                    <MathText text={row.summary} />
+                                  </div>
                                 </div>
-                                <div
-                                  style={{
-                                    color: 'var(--fg-2)',
-                                    paddingLeft: 2,
-                                    overflowWrap: 'break-word',
-                                  }}
-                                >
-                                  {row.field ? `${row.field}: ` : ''}
-                                  <MathText text={row.summary} />
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                        <div
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: 6,
-                          }}
-                        >
-                          {affectedCount > 0 ? (
-                            <span style={{ ...SUBTLE_META_STYLE, fontSize: 11 }}>
-                              {pluralize(affectedCount, 'claim')} affected
-                            </span>
-                          ) : (
-                            <span />
-                          )}
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, flex: 'none' }}>
-                            <Button
-                              variant={notice ? 'primary' : undefined}
-                              disabled={busy}
-                              style={{ height: 24, padding: '0 8px', fontSize: 11 }}
-                              onClick={() => void handleDismissProposal(p.proposal_id)}
-                            >
-                              {dismissingId === p.proposal_id ? 'Dismissing…' : 'Dismiss'}
-                            </Button>
-                            {!notice &&
-                              (isStale ? (
-                                <Button
-                                  variant="primary"
-                                  disabled={busy}
-                                  style={{ height: 24, padding: '0 9px', fontSize: 11 }}
-                                  onClick={() => void handleRefreshProposal(p.proposal_id)}
-                                >
-                                  {refreshingId === p.proposal_id ? 'Refreshing…' : 'Refresh'}
-                                </Button>
-                              ) : (
-                                <Button
-                                  variant="primary"
-                                  disabled={busy}
-                                  style={{ height: 24, padding: '0 9px', fontSize: 11 }}
-                                  onClick={() => void handleApproveProposal(p.proposal_id)}
-                                >
-                                  {applyingId === p.proposal_id ? 'Approving…' : 'Approve'}
-                                </Button>
                               ))}
+                            </div>
+                          )}
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 6,
+                            }}
+                          >
+                            {affectedCount > 0 ? (
+                              <span style={{ ...SUBTLE_META_STYLE, fontSize: 11 }}>
+                                {pluralize(affectedCount, 'claim')} affected
+                              </span>
+                            ) : (
+                              <span />
+                            )}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 5, flex: 'none' }}>
+                              <Button
+                                variant={notice ? 'primary' : undefined}
+                                className="lemmata-action-btn"
+                                disabled={busy}
+                                style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                                onClick={() => void handleDismissProposal(p.proposal_id)}
+                              >
+                                {dismissingId === p.proposal_id ? 'Dismissing…' : 'Dismiss'}
+                              </Button>
+                              {!notice &&
+                                (isStale ? (
+                                  <Button
+                                    variant="primary"
+                                    className="lemmata-action-btn"
+                                    disabled={busy}
+                                    style={{ height: 24, padding: '0 9px', fontSize: 11 }}
+                                    onClick={() => void handleRefreshProposal(p.proposal_id)}
+                                  >
+                                    {refreshingId === p.proposal_id ? 'Refreshing…' : 'Refresh'}
+                                  </Button>
+                                ) : (
+                                  <Button
+                                    variant="primary"
+                                    className="lemmata-action-btn"
+                                    disabled={busy}
+                                    style={{ height: 24, padding: '0 9px', fontSize: 11 }}
+                                    onClick={() => void handleApproveProposal(p.proposal_id)}
+                                  >
+                                    {applyingId === p.proposal_id ? 'Approving…' : 'Approve'}
+                                  </Button>
+                                ))}
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
+                )}
               </Card>
             </div>
           )}
@@ -866,17 +968,17 @@ export default function KnowledgePanel() {
           {staleClaims.length > 0 && (
             <div data-attention-stale="true">
               <Card
-                style={{
-                  ...ELEVATED_CARD_STYLE,
-                  borderColor: 'var(--warn)',
+                className="lemmata-attention-card"
+                style={attentionCardStyle('warn', {
                   padding: '6px 8px',
                   display: 'flex',
                   flexDirection: 'column',
                   gap: 5,
-                }}
+                })}
               >
                 <button
                   type="button"
+                  className="lemmata-disclosure-btn"
                   aria-expanded={showStaleList}
                   aria-label={`${pluralize(staleClaims.length, 'stale claim')} to re-verify`}
                   onClick={() => setShowStaleList((v) => !v)}
@@ -887,7 +989,7 @@ export default function KnowledgePanel() {
                     gap: 6,
                     width: '100%',
                     border: 0,
-                    padding: 0,
+                    padding: '2px 3px',
                     background: 'transparent',
                     textAlign: 'left',
                     cursor: 'pointer',
@@ -909,23 +1011,25 @@ export default function KnowledgePanel() {
                       {pluralize(staleClaims.length, 'stale claim')} to re-verify
                     </span>
                   </span>
-                  <span aria-hidden="true" style={{ fontSize: 10.5, color: 'var(--fg-2)' }}>
-                    {showStaleList ? '▾' : '▸'}
-                  </span>
+                  <ChevronIcon open={showStaleList} />
                 </button>
                 {showStaleList && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <div
+                    className="lemmata-disclosure-body"
+                    style={{ display: 'flex', flexDirection: 'column', gap: 3 }}
+                  >
                     {staleClaims.map((sc) => (
                       <button
                         key={sc.id}
                         type="button"
+                        className="lemmata-sub-row"
                         aria-label={`${sc.id}: ${stripLatexToAccessibleText(sc.title)} — Open in Knowledge Map`}
                         onClick={() => void handleOpenKnowledgeMap()}
                         style={{
                           border: 0,
                           borderTop: '1px solid var(--line)',
                           background: 'transparent',
-                          padding: '5px 0 0 0',
+                          padding: '5px 4px',
                           textAlign: 'left',
                           cursor: 'pointer',
                           font: 'inherit',
@@ -957,17 +1061,17 @@ export default function KnowledgePanel() {
           {refutedClaims.length > 0 && (
             <div data-attention-refuted="true">
               <Card
-                style={{
-                  ...ELEVATED_CARD_STYLE,
-                  borderColor: 'var(--danger)',
+                className="lemmata-attention-card"
+                style={attentionCardStyle('danger', {
                   padding: '6px 8px',
                   display: 'flex',
                   flexDirection: 'column',
                   gap: 5,
-                }}
+                })}
               >
                 <button
                   type="button"
+                  className="lemmata-disclosure-btn"
                   aria-expanded={showRefutedList}
                   aria-label={`${pluralize(refutedClaims.length, 'refuted claim')}`}
                   onClick={() => setShowRefutedList((v) => !v)}
@@ -978,7 +1082,7 @@ export default function KnowledgePanel() {
                     gap: 6,
                     width: '100%',
                     border: 0,
-                    padding: 0,
+                    padding: '2px 3px',
                     background: 'transparent',
                     textAlign: 'left',
                     cursor: 'pointer',
@@ -1000,23 +1104,25 @@ export default function KnowledgePanel() {
                       {pluralize(refutedClaims.length, 'refuted claim')}
                     </span>
                   </span>
-                  <span aria-hidden="true" style={{ fontSize: 10.5, color: 'var(--fg-2)' }}>
-                    {showRefutedList ? '▾' : '▸'}
-                  </span>
+                  <ChevronIcon open={showRefutedList} />
                 </button>
                 {showRefutedList && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <div
+                    className="lemmata-disclosure-body"
+                    style={{ display: 'flex', flexDirection: 'column', gap: 3 }}
+                  >
                     {refutedClaims.map((rc) => (
                       <button
                         key={rc.id}
                         type="button"
+                        className="lemmata-sub-row"
                         aria-label={`${rc.id}: ${stripLatexToAccessibleText(rc.title)} — Open in Knowledge Map`}
                         onClick={() => void handleOpenKnowledgeMap()}
                         style={{
                           border: 0,
                           borderTop: '1px solid var(--line)',
                           background: 'transparent',
-                          padding: '5px 0 0 0',
+                          padding: '5px 4px',
                           textAlign: 'left',
                           cursor: 'pointer',
                           font: 'inherit',
@@ -1049,55 +1155,107 @@ export default function KnowledgePanel() {
 
       {/* Compact Clickable Claim List */}
       {loading ? (
-        <Text style={{ color: 'var(--fg-2)', fontSize: 12 }}>Reading physics knowledge base…</Text>
+        <div
+          aria-busy="true"
+          style={{ display: 'flex', flexDirection: 'column', gap: 7 }}
+        >
+          <Text style={{ color: 'var(--fg-2)', fontSize: 11.5 }}>
+            Reading physics knowledge base…
+          </Text>
+          {[0, 1, 2].map((n) => (
+            <div
+              key={n}
+              aria-hidden="true"
+              style={{
+                ...ELEVATED_CARD_STYLE,
+                padding: '9px 10px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 7,
+              }}
+            >
+              <div className="lemmata-skeleton-bar" style={{ width: '42%', height: 9 }} />
+              <div className="lemmata-skeleton-bar" style={{ width: '88%', height: 11 }} />
+            </div>
+          ))}
+        </div>
       ) : !feed || (activeGroups.length === 0 && archivedItems.length === 0) ? (
-        <Card style={{ display: 'flex', flexDirection: 'column', gap: 5, padding: '8px 10px' }}>
-          <Text style={{ fontWeight: 500, color: 'var(--fg-1)', fontSize: 12.5 }}>
+        <Card
+          style={{
+            ...ELEVATED_CARD_STYLE,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 5,
+            padding: '10px 11px',
+          }}
+        >
+          <Text style={{ fontWeight: 600, color: 'var(--fg-1)', fontSize: 12.5 }}>
             No claims recorded yet
           </Text>
-          <Text style={{ color: 'var(--fg-2)', fontSize: 11.5, lineHeight: 1.45 }}>
+          <Text style={{ color: 'var(--fg-2)', fontSize: 11.5, lineHeight: 1.48 }}>
             Verified derivations and numerical findings appear here automatically. Open Knowledge
             Map in VS Code to inspect full statements, figures, and causal links.
           </Text>
         </Card>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
           {activeGroups.map((group) => (
             <section
               key={group.label}
               aria-label={group.label}
-              style={{ display: 'flex', flexDirection: 'column', gap: 5 }}
+              style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
             >
               {showGroupHeadings && (
-                <h2 style={{ ...SECTION_HEADING_STYLE, ...TABULAR_NUMS }}>
-                  {group.label} · {group.count}
-                </h2>
+                <div style={GROUP_HEADER_ROW_STYLE}>
+                  <h2 style={SECTION_HEADING_STYLE}>{group.label}</h2>
+                  <span aria-hidden="true" style={GROUP_HEADER_RULE_STYLE} />
+                  <span style={GROUP_COUNT_PILL_STYLE}>{group.count}</span>
+                </div>
               )}
-              {group.items.map(renderClaimRow)}
+              {group.items.map((item) => renderClaimRow(item, runningRowIdx++))}
             </section>
           ))}
 
           {archivedItems.length > 0 && (
-            <section aria-label="Archived Claims" style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+            <section
+              aria-label="Archived Claims"
+              style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
+            >
               <button
                 type="button"
+                className="lemmata-disclosure-btn"
                 aria-expanded={showArchived}
                 onClick={() => setShowArchived((v) => !v)}
                 style={{
                   alignSelf: 'flex-start',
-                  border: 0,
-                  background: 'transparent',
-                  padding: '2px 2px',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  border: '1px solid var(--line)',
+                  background: 'var(--bg-1)',
+                  padding: '3px 8px',
+                  borderRadius: 99,
                   font: 'inherit',
                   fontSize: 11,
+                  fontWeight: 500,
                   color: 'var(--fg-2)',
                   cursor: 'pointer',
                   ...TABULAR_NUMS,
                 }}
               >
-                {showArchived ? 'Hide' : 'Show'} archived ({archivedItems.length})
+                <ChevronIcon open={showArchived} />
+                <span>
+                  {showArchived ? 'Hide' : 'Show'} archived ({archivedItems.length})
+                </span>
               </button>
-              {showArchived && archivedItems.map(renderClaimRow)}
+              {showArchived && (
+                <div
+                  className="lemmata-disclosure-body"
+                  style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
+                >
+                  {archivedItems.map((item, aIdx) => renderClaimRow(item, aIdx))}
+                </div>
+              )}
             </section>
           )}
         </div>

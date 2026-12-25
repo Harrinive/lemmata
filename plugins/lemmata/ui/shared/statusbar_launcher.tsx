@@ -27,6 +27,16 @@ export const EMPTY_LAUNCHER_OVERVIEW: LauncherOverview = {
 };
 
 const STATUSBAR_LAUNCHER_CSS = `
+@keyframes lemmataSbPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--brand) 52%, transparent);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow: 0 0 0 3.5px color-mix(in srgb, var(--brand) 0%, transparent);
+    transform: scale(1.1);
+  }
+}
 html,
 body,
 #root,
@@ -41,24 +51,26 @@ body > div:first-of-type {
 }
 .lemmata-sb-launcher {
   box-sizing: border-box;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 3px;
   width: 100%;
   height: 100%;
   min-width: 0;
   min-height: 0;
   margin: 0;
-  padding: 0 7px;
+  padding: 0 3px;
   border: 0;
   border-radius: var(--r-sm, 6px);
+  box-shadow: inset 0 0 0 1px transparent;
   background: transparent;
   color: var(--fg-1);
   opacity: 1;
   font-family: var(--font, inherit);
-  font-size: 12px;
+  font-size: 10.75px;
   font-weight: 500;
+  letter-spacing: -0.015em;
   line-height: 1;
   white-space: nowrap;
   overflow: hidden;
@@ -66,23 +78,60 @@ body > div:first-of-type {
   -webkit-appearance: none;
   user-select: none;
   cursor: pointer;
-  transition: background 120ms ease, opacity 120ms ease, color 120ms ease;
+  transform-origin: center;
+  transition:
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 160ms ease;
 }
-.lemmata-sb-launcher:hover,
+.lemmata-sb-launcher:hover:not(:disabled),
 .lemmata-sb-launcher:focus-visible {
-  background: color-mix(in srgb, var(--fg-1) 9%, transparent);
-  color: var(--fg-1);
+  background: color-mix(in srgb, var(--fg-1) 8%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg-1) 10%, transparent);
+  color: var(--fg-strong, var(--fg-1));
   opacity: 1;
 }
 .lemmata-sb-launcher:focus-visible {
   outline: 1.5px solid var(--brand);
   outline-offset: -1.5px;
 }
-.lemmata-sb-launcher:active {
+.lemmata-sb-launcher:active:not(:disabled) {
   background: color-mix(in srgb, var(--fg-1) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg-1) 14%, transparent);
+  transform: scale(0.98);
+  transition-duration: 80ms;
+}
+.lemmata-sb-launcher[aria-busy="true"] {
+  background: color-mix(in srgb, var(--brand) 10%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 24%, transparent);
+  opacity: 0.82;
+  cursor: default;
 }
 .lemmata-sb-launcher:disabled {
   cursor: default;
+}
+.lemmata-sb-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  color: var(--fg-2);
+  transition: color 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.lemmata-sb-launcher:hover:not(:disabled) .lemmata-sb-icon,
+.lemmata-sb-launcher:focus-visible .lemmata-sb-icon,
+.lemmata-sb-launcher[aria-busy="true"] .lemmata-sb-icon {
+  color: var(--brand);
+}
+.lemmata-sb-label {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  line-height: 1;
 }
 .lemmata-sb-dot {
   width: 5px;
@@ -91,10 +140,14 @@ body > div:first-of-type {
   flex-shrink: 0;
   background: var(--fg-3, var(--fg-2));
   opacity: 0.55;
+  transition:
+    background-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 180ms ease;
 }
 .lemmata-sb-dot[data-tone="active"] {
   background: var(--brand);
   opacity: 1;
+  animation: lemmataSbPulse 1.8s ease-in-out infinite;
 }
 .lemmata-sb-dot[data-tone="warn"] {
   background: var(--warn);
@@ -102,7 +155,20 @@ body > div:first-of-type {
 }
 .lemmata-sb-dot[data-tone="ready"] {
   background: var(--ok);
-  opacity: 0.9;
+  opacity: 0.92;
+}
+@media (prefers-reduced-motion: reduce) {
+  .lemmata-sb-launcher,
+  .lemmata-sb-icon,
+  .lemmata-sb-dot {
+    transition: none !important;
+  }
+  .lemmata-sb-launcher:active:not(:disabled) {
+    transform: none !important;
+  }
+  .lemmata-sb-dot[data-tone="active"] {
+    animation: none !important;
+  }
 }
 `;
 
@@ -245,8 +311,10 @@ export function StatusbarLauncher({
         disabled={opening}
         onClick={handleOpen}
       >
-        {icon}
-        <span>{label}</span>
+        <span className="lemmata-sb-icon" aria-hidden="true">
+          {icon}
+        </span>
+        <span className="lemmata-sb-label">{label}</span>
         {tone && tone !== 'idle' && (
           <span className="lemmata-sb-dot" data-tone={tone} aria-hidden="true" />
         )}

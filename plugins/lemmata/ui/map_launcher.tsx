@@ -39,7 +39,7 @@ export default function MapLauncher() {
           strokeLinecap="round"
           strokeLinejoin="round"
           aria-hidden="true"
-          style={{ flexShrink: 0 }}
+          style={{ display: 'block', flexShrink: 0 }}
         >
           <circle cx="8" cy="3.25" r="2" />
           <circle cx="3.5" cy="12.5" r="2" />
