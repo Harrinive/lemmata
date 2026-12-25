@@ -4,7 +4,16 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from browser_data_helpers import CHROME, assert_worktree_source, emit, populate, rpc, serve
+from browser_data_helpers import (
+    CHROME,
+    assert_worktree_source,
+    emit,
+    open_studies_flyout,
+    populate,
+    rpc,
+    select_study,
+    serve,
+)
 from playwright.sync_api import sync_playwright
 
 assert_worktree_source()
@@ -44,8 +53,7 @@ with TemporaryDirectory(prefix="lemmata-data-ui-") as tmp:
             page.set_default_timeout(5000)
             page.goto(base, wait_until="domcontentloaded")
             page.get_by_role("tab", name="Compute Matrix").click()
-            page.locator(f'[data-study-id="{sid}"]').click()
-            page.wait_for_selector(".wb-subtabs")
+            open_studies_flyout(page)
 
             # Simplified Compute Matrix rail & subtab contracts
             check(
@@ -53,6 +61,9 @@ with TemporaryDirectory(prefix="lemmata-data-ui-") as tmp:
                 page.locator(".wb-rail-filters").count() == 0,
                 page.locator(".wb-rail-filters").count(),
             )
+            page.locator(f'[data-study-id="{sid}"]').click()
+            page.locator('[data-testid="studies-sidebar"]').wait_for(state="detached", timeout=4000)
+            page.wait_for_selector(".wb-subtabs")
             subtab_labels = [
                 " ".join(t.split()).split()[0]
                 for t in page.locator(".wb-subtabs [role='tab']").all_inner_texts()
@@ -132,9 +143,11 @@ with TemporaryDirectory(prefix="lemmata-data-ui-") as tmp:
             check("pinned view exposes Unpin button", unpin_btn.is_visible(), unpin_btn.count())
 
             unchecked_id = groups["Unchecked"]["study_id"]
-            page.locator(f'[data-study-id="{unchecked_id}"]').click()
-            page.wait_for_timeout(100)
+            open_studies_flyout(page)
             unchecked_card_text = page.locator(f'[data-study-id="{unchecked_id}"]').inner_text()
+            page.locator(f'[data-study-id="{unchecked_id}"]').click()
+            page.locator('[data-testid="studies-sidebar"]').wait_for(state="detached", timeout=4000)
+            page.wait_for_timeout(120)
             unchecked_header_text = page.locator(".wb-study-header-badges").inner_text()
             check(
                 "unchecked is not converged",
@@ -163,7 +176,7 @@ with TemporaryDirectory(prefix="lemmata-data-ui-") as tmp:
             page.keyboard.press("Escape")
 
             aid = groups["Solver A"]["study_id"]
-            page.locator(f'[data-study-id="{aid}"]').click()
+            select_study(page, aid)
             page.get_by_role("tab", name="Runs").click()
             page.get_by_role("button", name="Compare", exact=True).click()
             page.get_by_role("button", name="Study vs. Study").click()

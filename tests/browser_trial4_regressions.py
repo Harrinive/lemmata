@@ -12,7 +12,16 @@ from tempfile import TemporaryDirectory
 
 import h5py
 import numpy as np
-from browser_data_helpers import CHROME, assert_worktree_source, emit, rpc, serve
+from browser_data_helpers import (
+    CHROME,
+    assert_worktree_source,
+    emit,
+    open_datasets_flyout,
+    open_studies_flyout,
+    rpc,
+    select_study,
+    serve,
+)
 from lemmata_core import (
     ClaimKind,
     ClaimNode,
@@ -429,6 +438,7 @@ with TemporaryDirectory(prefix="lemmata-trial4-ui-") as tmp:
             page.set_default_timeout(5000)
             page.goto(base, wait_until="domcontentloaded")
             page.get_by_role("tab", name="Compute Matrix").click()
+            open_studies_flyout(page)
             page.wait_for_selector(f'[data-study-id="{win_sid}"]')
 
             # Item 2.3: Running study card shows live ring + progress bar + pct WITHOUT redundant Running pill;
@@ -449,6 +459,7 @@ with TemporaryDirectory(prefix="lemmata-trial4-ui-") as tmp:
 
             # Click 2D Operating Window study
             win_card.click()
+            page.locator('[data-testid="studies-sidebar"]').wait_for(state="detached", timeout=4000)
             page.wait_for_selector(".wb-subtabs")
 
             # Fix #5c: .wb-subtabs stays on a single row & exposes strictly Overview / Data / Runs (<3 runs -> no Sweep)
@@ -504,19 +515,24 @@ with TemporaryDirectory(prefix="lemmata-trial4-ui-") as tmp:
                 mismatch_alert,
             )
 
-            # Item 2.1 & 2.7: Data tab has All|1D|2D|N-D filter pills, Open in H5Web, Pin to Overview,
-            # single-line health strip, and hides Slice input on 1D arrays.
+            # Item 2.1 & 2.7: Data tab has All|1D|2D|N-D filter pills (in floating Datasets flyout),
+            # Open in H5Web, Pin to Overview, single-line health strip, and hides Slice input on 1D arrays.
             page.get_by_role("tab", name="Data").click()
+            open_datasets_flyout(page)
             dim_group = page.get_by_role("group", name="Filter datasets by dimensionality")
             dim_group.wait_for()
             h5_btn = page.get_by_role("button", name="Open in H5Web")
             pin_btn = page.get_by_role("button", name="Pin to Overview")
             dim_group.get_by_role("button", name="1D", exact=False).click()
             page.locator(".wb-data-entry-btn", has_text="/above_qubit/n_safe").click()
+            page.locator('[data-testid="datasets-sidebar"]').wait_for(state="detached", timeout=4000)
             page.wait_for_selector(".wb-data-health-strip")
             slice_1d_count = page.get_by_label("Array slice expression").count()
+            open_datasets_flyout(page)
+            dim_group = page.get_by_role("group", name="Filter datasets by dimensionality")
             dim_group.get_by_role("button", name="2D", exact=False).click()
             page.locator(".wb-data-entry-btn", has_text="/above_qubit/log10_p3_worst_2d").click()
+            page.locator('[data-testid="datasets-sidebar"]').wait_for(state="detached", timeout=4000)
             page.locator(".wb-data-stage .wb-hm-canvas").wait_for()
             slice_2d_visible = page.get_by_label("Array slice expression").is_visible()
             check(
@@ -534,7 +550,7 @@ with TemporaryDirectory(prefix="lemmata-trial4-ui-") as tmp:
             )
 
             # Switch to Floquet Benchmark study
-            page.locator(f'[data-study-id="{fl_sid}"]').click()
+            select_study(page, fl_sid)
             page.get_by_role("tab", name="Runs").click()
             page.wait_for_selector(".wb-diff-table")
 

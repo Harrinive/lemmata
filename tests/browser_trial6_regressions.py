@@ -30,7 +30,17 @@ from tempfile import TemporaryDirectory
 
 import h5py
 import numpy as np
-from browser_data_helpers import CHROME, assert_worktree_source, emit, rpc, serve
+from browser_data_helpers import (
+    CHROME,
+    assert_worktree_source,
+    close_studies_flyout,
+    emit,
+    open_datasets_flyout,
+    open_studies_flyout,
+    rpc,
+    select_study,
+    serve,
+)
 from lemmata_core import (
     ArtifactRef,
     ClaimKind,
@@ -425,7 +435,9 @@ def run() -> int:
                 data_tab_selected = (
                     cpage.get_by_role("tab", name="Data").get_attribute("aria-selected") == "true"
                 )
+                open_studies_flyout(cpage)
                 rail_text = cpage.locator(".wb-study-rail").inner_text()
+                close_studies_flyout(cpage)
                 check(
                     "data-only study defaults to Data tab and handles coverage_pct=null cleanly",
                     data_tab_selected and "0% converged" not in rail_text and "NaN" not in rail_text,
@@ -445,8 +457,9 @@ def run() -> int:
                     {"overview_selected": overview_selected},
                 )
 
-                # Return to Data tab to inspect HDF5 datasets
+                # Return to Data tab to inspect HDF5 datasets via floating Datasets flyout
                 cpage.get_by_role("tab", name="Data").click()
+                open_datasets_flyout(cpage)
                 cpage.locator(".wb-data-entry-btn").first.wait_for(timeout=10000)
 
                 # 2b. Disjoint filter pills: file has 1 non-coord 1D, 0 2D, 2 3D arrays -> `2D` hidden!
@@ -466,6 +479,7 @@ def run() -> int:
                 # 2c. Smart 3D default slicing on `/branch_map_3d` (83 x 26 x 2) -> opens on 83 x 26 (`:, :, 0`)
                 #     with formatted axis labels `ω_r (GHz)` (from `wr_grid_ghz`) and `n_g` (from `ng_grid`)
                 cpage.locator(".wb-data-entry-btn", has_text="/branch_map_3d").click()
+                cpage.locator('[data-testid="datasets-sidebar"]').wait_for(state="detached", timeout=4000)
                 cpage.locator(".wb-data-stage .wb-hm-canvas").wait_for(timeout=10000)
                 cpage.wait_for_timeout(250)
                 slice_val = cpage.get_by_label("Array slice expression").input_value()
@@ -503,7 +517,9 @@ def run() -> int:
                 )
 
                 # Also check `/nbar_cube_3d` (83 x 41 x 26) default slider immediately shows physical ng value
+                open_datasets_flyout(cpage)
                 cpage.locator(".wb-data-entry-btn", has_text="/nbar_cube_3d").click()
+                cpage.locator('[data-testid="datasets-sidebar"]').wait_for(state="detached", timeout=4000)
                 cpage.locator(".wb-data-nd-slider").wait_for(timeout=10000)
                 cpage.wait_for_timeout(350)
                 cube_slice = cpage.get_by_label("Array slice expression").input_value()
@@ -519,7 +535,9 @@ def run() -> int:
                 # 2e. Near-constant 1D curve `/near_const_1d` ([3.39500, 3.39508] vs `nbar_grid`):
                 #     - y-axis ticks widen precision so ticks are NEVER duplicated `3.395`
                 #     - x-axis label formats `nbar_grid` cleanly (no raw `Nbar grid` / `nbar_grid`)
+                open_datasets_flyout(cpage)
                 cpage.locator(".wb-data-entry-btn", has_text="/near_const_1d").click()
+                cpage.locator('[data-testid="datasets-sidebar"]').wait_for(state="detached", timeout=4000)
                 cpage.locator(".wb-data-stage svg.wb-chart-svg").wait_for(timeout=10000)
                 cpage.wait_for_timeout(250)
                 y_ticks = [
@@ -547,7 +565,7 @@ def run() -> int:
 
                 # 2f. Switch to Figure Study -> defaults to Overview, renders deduplicated `figure_items`
                 #     (without `gallery`), and Data tab shows exact disjoint `1D 1 | 2D 1 | 3D+ 1`
-                cpage.locator(f'[data-study-id="{fig_sid}"]').click()
+                select_study(cpage, fig_sid)
                 cpage.locator(".wb-gallery-grid img").wait_for(timeout=10000)
                 fig_overview_selected = (
                     cpage.get_by_role("tab", name="Overview").get_attribute("aria-selected")
@@ -566,6 +584,7 @@ def run() -> int:
                 )
 
                 cpage.get_by_role("tab", name="Data").click()
+                open_datasets_flyout(cpage)
                 mixed_dim_group = cpage.get_by_role("group", name="Filter datasets by dimensionality")
                 mixed_dim_group.wait_for(timeout=10000)
                 mixed_dims = [

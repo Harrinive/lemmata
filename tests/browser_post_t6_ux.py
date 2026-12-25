@@ -8,12 +8,12 @@ Covers:
   4. Compact unclipped inter-section edge pills & grouped edge hover popover with ID badges and relation pills.
   5. Working / Accepted epistemic display labels + 1-click Accept button (absent on question claims).
   6. Absence of Core only toolbar filter; presence of Show archived (N).
-  7. Wide, fully lit side-by-side Expanded Slide / Expanded Figure view (both Knowledge Map & Compute Matrix).
+  7. Floating elevated, fully lit side-by-side Expanded Slide / Expanded Figure view (both Knowledge Map & Compute Matrix) with blurred scrim, rounded corners, shadow, and smooth enter/exit transitions.
   8. Snug Compute Matrix figure cards with humanized titles and compact pill buttons.
-  9. Collapsible Studies & Datasets sidebars (docked on wide, auto-collapsed floating overlay on narrow).
+  9. Floating flyout Studies & Datasets drawers (default-closed on wide & narrow viewports, zero stage layout shift, smooth enter/exit data-state transitions, scrim & Escape dismiss).
  10. +N more / +N numerical floating popovers anchored under chip (never opening Run Inspector).
- 11. Hidden Runs (1) tab on healthy single-run study + interactive Passed/Converged header badge popover;
-     visible Runs (N) on multi-run study with floating right-edge Run Inspector drawer.
+ 11. Hidden Runs (1) tab on healthy single-run study + border-clean interactive Passed/Converged header badge popover;
+     visible Runs (N) on multi-run study with floating elevated right-edge Run Inspector drawer.
  12. Plain-physics Quote buttons on Study header and Figure cards.
  13. Swap X/Y (Transpose) button on 2D heatmap toolbar (swaps matrix dims & axis labels).
 
@@ -29,7 +29,14 @@ from tempfile import TemporaryDirectory
 
 import h5py
 import numpy as np
-from browser_data_helpers import CHROME, assert_worktree_source, emit, rpc, serve
+from browser_data_helpers import (
+    CHROME,
+    assert_worktree_source,
+    emit,
+    rpc,
+    select_study,
+    serve,
+)
 from lemmata_core import (
     ArtifactRef,
     ClaimKind,
@@ -502,9 +509,21 @@ def run() -> int:
                     slide_audit,
                 )
 
-                # 1f. Side Panel = Speaker Notes + 1-click Accept (present on Working numeric, absent on question)
+                # 1f. Side Panel = Speaker Notes + 1-click Accept + floating elevated geometry
                 page.locator('[data-claim-id="Q-01"]').click()
                 page.locator('[data-testid="claim-inspector"]').wait_for(timeout=5000)
+                page.wait_for_timeout(180)
+                inspector_geom = page.locator('[data-testid="claim-inspector"]').evaluate(
+                    """(el) => {
+                        const cs = getComputedStyle(el);
+                        return {
+                            radius: parseFloat(cs.borderTopLeftRadius) || 0,
+                            shadow: cs.boxShadow,
+                            state: el.getAttribute('data-state'),
+                            position: cs.position,
+                        };
+                    }"""
+                )
                 q01_has_accept = page.locator('[data-testid="inspector-accept-btn"]').count() > 0
 
                 page.locator('[data-claim-id="C-02"]').click()
@@ -516,33 +535,50 @@ def run() -> int:
                     c02_accept_btn.click()
                     page.wait_for_timeout(350)
                 check(
-                    "Side Panel shows Speaker Notes, hides Accept on question, and invokes kg.accept_claim on Working claim",
+                    "Side Panel is floating elevated, shows Speaker Notes, hides Accept on question, and invokes kg.accept_claim on Working claim",
                     (not q01_has_accept)
                     and c02_has_accept
+                    and inspector_geom["radius"] >= 10
+                    and inspector_geom["shadow"] != "none"
+                    and inspector_geom["state"] == "open"
                     and "SPEAKER NOTES" in inspector_text.upper()
                     and "Working" in inspector_text
                     and any(c.get("claim_id") == "C-02" for c in accept_calls),
                     {
+                        "inspector_geom": inspector_geom,
                         "q01_has_accept": q01_has_accept,
                         "c02_has_accept": c02_has_accept,
                         "accept_calls": accept_calls,
                     },
                 )
 
-                # 1g. Knowledge Map wide, fully lit side-by-side Expanded Slide view
+                # 1g. Knowledge Map floating elevated side-by-side Expanded Slide view (Esc + scrim dismiss <= 200ms)
                 page.keyboard.press("Escape")
-                page.wait_for_timeout(250)
+                page.wait_for_timeout(200)
+                inspector_closed_esc = page.locator('[data-testid="claim-inspector"]').count() == 0
                 page.locator('[data-claim-id="C-03"] .wb-micro-fig-btn').click()
                 expanded_km = page.locator('[data-testid="expanded-slide-view"]')
                 expanded_km.wait_for(timeout=5000)
+                page.wait_for_timeout(200)
                 km_slide_layout = expanded_km.evaluate(
                     """(el) => {
+                        const rect = el.getBoundingClientRect();
+                        const cs = getComputedStyle(el);
+                        const backdrop = el.closest('.wb-expanded-slide-backdrop');
+                        const bcs = backdrop ? getComputedStyle(backdrop) : null;
                         const fig = el.querySelector('.wb-expanded-slide-figure-pane')?.getBoundingClientRect();
                         const notes = el.querySelector('.wb-expanded-slide-notes-pane')?.getBoundingClientRect();
-                        const bg = getComputedStyle(el).backgroundColor;
                         return {
                             sideBySide: Boolean(fig && notes && fig.right <= notes.left + 2 && fig.width > notes.width),
-                            bg,
+                            bg: cs.backgroundColor,
+                            radius: parseFloat(cs.borderTopLeftRadius) || 0,
+                            shadow: cs.boxShadow,
+                            state: el.getAttribute('data-state'),
+                            backdropFilter: bcs ? (bcs.backdropFilter || bcs.webkitBackdropFilter || '') : '',
+                            marginLeft: Math.round(rect.left),
+                            marginTop: Math.round(rect.top),
+                            marginRight: Math.round(window.innerWidth - rect.right),
+                            marginBottom: Math.round(window.innerHeight - rect.bottom),
                             hasSpeakerNotes: (el.textContent || '').includes('Speaker Notes'),
                         };
                     }"""
@@ -550,12 +586,33 @@ def run() -> int:
                 page.keyboard.press("Escape")
                 page.wait_for_timeout(200)
                 km_slide_closed = expanded_km.count() == 0
+
+                # Re-open and verify translucent backdrop scrim click also dismisses smoothly within 200ms
+                page.locator('[data-claim-id="C-03"] .wb-micro-fig-btn').click()
+                expanded_km.wait_for(timeout=5000)
+                page.wait_for_timeout(180)
+                page.locator(".wb-expanded-slide-backdrop").click(position={"x": 8, "y": 8})
+                page.wait_for_timeout(200)
+                km_slide_closed_scrim = expanded_km.count() == 0
                 check(
-                    "Knowledge Map Expanded Slide view is wide, lit, side-by-side and closes on Escape",
-                    km_slide_layout["sideBySide"]
+                    "Knowledge Map Expanded Slide view is floating elevated side-by-side and closes cleanly on Escape and scrim click",
+                    inspector_closed_esc
+                    and km_slide_layout["sideBySide"]
                     and km_slide_layout["hasSpeakerNotes"]
-                    and km_slide_closed,
-                    {"layout": km_slide_layout, "closed": km_slide_closed},
+                    and km_slide_layout["radius"] >= 12
+                    and km_slide_layout["shadow"] != "none"
+                    and km_slide_layout["state"] == "open"
+                    and km_slide_layout["marginLeft"] >= 12
+                    and km_slide_layout["marginRight"] >= 12
+                    and km_slide_layout["marginBottom"] >= 12
+                    and km_slide_closed
+                    and km_slide_closed_scrim,
+                    {
+                        "inspector_closed_esc": inspector_closed_esc,
+                        "layout": km_slide_layout,
+                        "closed_esc": km_slide_closed,
+                        "closed_scrim": km_slide_closed_scrim,
+                    },
                 )
 
                 page.close()
@@ -579,36 +636,72 @@ def run() -> int:
                 cpage.route("**/api/rpc/acpira.quote", intercept_quote)
 
                 cpage.goto(f"{base_url}/?tab=compute", wait_until="networkidle")
-                cpage.locator(f'.wb-study-card[data-study-id="{single_sid}"]').wait_for(
-                    timeout=15000
-                )
-                cpage.locator(f'.wb-study-card[data-study-id="{single_sid}"]').click()
+                cpage.locator('[data-testid="toggle-studies-sidebar-btn"]').wait_for(timeout=15000)
+                select_study(cpage, single_sid)
                 cpage.locator(".wb-study-title", has_text="Bare Spectrum Baseline").wait_for(
                     timeout=10000
                 )
                 cpage.wait_for_timeout(450)
 
-                # 2a. Healthy single-run study hides Runs (1) tab & opens provenance popover on badge click
+                # 2a. Healthy single-run study hides Runs (1) tab, removes browser-default black button borders,
+                #     and opens smooth floating provenance popover on badge click
                 tab_labels = [
                     t.strip() for t in cpage.locator('[role="tab"]').all_inner_texts()
                 ]
                 has_runs_tab_single = any("Runs" in t for t in tab_labels)
                 prov_btn = cpage.locator('[data-testid="single-run-provenance-btn"]')
                 prov_btn_visible = prov_btn.is_visible()
+                prov_btn_style = prov_btn.evaluate(
+                    """(el) => {
+                        const cs = getComputedStyle(el);
+                        return {
+                            borderTopStyle: cs.borderTopStyle,
+                            borderTopWidth: cs.borderTopWidth,
+                            borderTopColor: cs.borderTopColor,
+                            hasSvgChevron: Boolean(el.querySelector('svg.wb-cm-chevron')),
+                        };
+                    }"""
+                )
                 prov_btn.click()
                 prov_pop = cpage.locator('[data-testid="single-run-provenance-popover"]')
                 prov_pop.wait_for(timeout=4000)
+                cpage.wait_for_timeout(180)
+                prov_pop_style = prov_pop.evaluate(
+                    """(el) => {
+                        const cs = getComputedStyle(el);
+                        return {
+                            radius: parseFloat(cs.borderTopLeftRadius) || 0,
+                            shadow: cs.boxShadow,
+                            state: el.getAttribute('data-state'),
+                        };
+                    }"""
+                )
                 prov_text = prov_pop.inner_text()
                 cpage.keyboard.press("Escape")
-                cpage.wait_for_timeout(150)
+                cpage.wait_for_timeout(180)
+                prov_closed = prov_pop.count() == 0
                 check(
-                    "healthy single-run study hides Runs (1) tab and exposes single-run provenance popover",
+                    "healthy single-run study hides Runs (1) tab, has border-clean Converged pill with SVG chevron, and opens smooth provenance popover",
                     (not has_runs_tab_single)
                     and prov_btn_visible
+                    and prov_btn_style["borderTopStyle"] == "solid"
+                    and prov_btn_style["borderTopWidth"] == "1px"
+                    and prov_btn_style["borderTopColor"] not in ("rgb(0, 0, 0)", "rgb(118, 118, 118)")
+                    and prov_btn_style["hasSvgChevron"]
+                    and prov_pop_style["radius"] >= 10
+                    and prov_pop_style["shadow"] != "none"
+                    and prov_pop_style["state"] == "open"
+                    and prov_closed
                     and "run_spectrum.py" in prov_text
                     and "abcdef1234" in prov_text
                     and "NUMERICAL CHECKS" in prov_text.upper(),
-                    {"tab_labels": tab_labels, "prov_text": prov_text},
+                    {
+                        "tab_labels": tab_labels,
+                        "prov_btn_style": prov_btn_style,
+                        "prov_pop_style": prov_pop_style,
+                        "prov_closed": prov_closed,
+                        "prov_text": prov_text,
+                    },
                 )
 
                 # 2b. +N more & +N numerical open inline floating popovers (NEVER opening Run Inspector)
@@ -654,35 +747,53 @@ def run() -> int:
                 cpage.locator('[data-testid="quote-figure-btn"]').first.click()
                 cpage.wait_for_timeout(150)
 
-                # Open Expanded Figure view from Compute Matrix
+                # Open floating elevated Expanded Figure view from Compute Matrix
                 cpage.locator(".wb-gallery-card .wb-figure-zoom-trigger").first.click()
                 expanded_cm = cpage.locator('[data-testid="expanded-slide-view"]')
                 expanded_cm.wait_for(timeout=4000)
-                cm_expanded_side = expanded_cm.evaluate(
+                cpage.wait_for_timeout(200)
+                cm_expanded_info = expanded_cm.evaluate(
                     """(el) => {
+                        const rect = el.getBoundingClientRect();
+                        const cs = getComputedStyle(el);
                         const fig = el.querySelector('.wb-expanded-slide-figure-pane')?.getBoundingClientRect();
                         const notes = el.querySelector('.wb-expanded-slide-notes-pane')?.getBoundingClientRect();
-                        return Boolean(fig && notes && fig.right <= notes.left + 2 && fig.width > notes.width);
+                        return {
+                            sideBySide: Boolean(fig && notes && fig.right <= notes.left + 2 && fig.width > notes.width),
+                            radius: parseFloat(cs.borderTopLeftRadius) || 0,
+                            shadow: cs.boxShadow,
+                            state: el.getAttribute('data-state'),
+                            marginLeft: Math.round(rect.left),
+                            marginRight: Math.round(window.innerWidth - rect.right),
+                        };
                     }"""
                 )
                 cpage.keyboard.press("Escape")
-                cpage.wait_for_timeout(150)
+                cpage.wait_for_timeout(200)
+                cm_expanded_closed = expanded_cm.count() == 0
 
                 quoted_texts = [q.get("text", "") for q in quote_calls]
                 check(
-                    "Compute Matrix figure cards are snug with humanized title, plain-physics Quote, and lit Expanded Figure view",
+                    "Compute Matrix figure cards are snug with humanized title, plain-physics Quote, and floating elevated Expanded Figure view",
                     fig_card_info is not None
                     and not fig_card_info["hasRawExt"]
                     and "Bare spectrum summary" in fig_card_info["name"]
                     and fig_card_info["snugGap"] <= 6
-                    and cm_expanded_side
+                    and cm_expanded_info["sideBySide"]
+                    and cm_expanded_info["radius"] >= 12
+                    and cm_expanded_info["shadow"] != "none"
+                    and cm_expanded_info["state"] == "open"
+                    and cm_expanded_info["marginLeft"] >= 12
+                    and cm_expanded_info["marginRight"] >= 12
+                    and cm_expanded_closed
                     and len(quoted_texts) == 2
                     and any("Bare Spectrum Baseline" in t for t in quoted_texts)
                     and any("Bare spectrum summary" in t for t in quoted_texts)
                     and all("/transmission_map" not in t for t in quoted_texts),
                     {
                         "fig_card_info": fig_card_info,
-                        "cm_expanded_side": cm_expanded_side,
+                        "cm_expanded_info": cm_expanded_info,
+                        "cm_expanded_closed": cm_expanded_closed,
                         "quoted_texts": quoted_texts,
                     },
                 )
@@ -722,69 +833,183 @@ def run() -> int:
                     {"before": before_swap, "after": after_swap},
                 )
 
-                # Collapsible sidebars: wide docked vs narrow floating overlay
-                wide_studies_overlay = cpage.locator('[data-testid="studies-sidebar"]').get_attribute(
-                    "data-overlay"
-                )
-                wide_datasets_overlay = cpage.locator('[data-testid="datasets-sidebar"]').get_attribute(
-                    "data-overlay"
-                )
-                cpage.locator('[data-testid="toggle-datasets-sidebar-btn"]').click()
-                cpage.wait_for_timeout(150)
-                datasets_collapsed_wide = cpage.locator('[data-testid="datasets-sidebar"]').count() == 0
+                # Floating flyout drawers: default-closed on wide & narrow viewports, rounded elevated floating
+                # panels with zero stage layout shift, smooth data-state transitions, and Escape/scrim dismissal.
+                studies_default_closed_wide = cpage.locator('[data-testid="studies-sidebar"]').count() == 0
+                datasets_default_closed_wide = cpage.locator('[data-testid="datasets-sidebar"]').count() == 0
+                stage_before_studies = cpage.locator(".wb-data-stage").bounding_box()
 
-                cpage.set_viewport_size({"width": 800, "height": 800})
-                cpage.wait_for_timeout(350)
-                narrow_studies_autocollapsed = cpage.locator('[data-testid="studies-sidebar"]').count() == 0
                 cpage.locator('[data-testid="toggle-studies-sidebar-btn"]').click()
+                cpage.locator('[data-testid="studies-sidebar"]').wait_for(timeout=4000)
                 cpage.wait_for_timeout(200)
+                stage_during_studies = cpage.locator(".wb-data-stage").bounding_box()
+                studies_flyout_info = cpage.locator('[data-testid="studies-sidebar"]').evaluate(
+                    """(el) => {
+                        const cs = getComputedStyle(el);
+                        const rect = el.getBoundingClientRect();
+                        return {
+                            overlay: el.getAttribute('data-overlay'),
+                            state: el.getAttribute('data-state'),
+                            position: cs.position,
+                            radius: parseFloat(cs.borderTopLeftRadius) || 0,
+                            shadow: cs.boxShadow,
+                            left: Math.round(rect.left),
+                        };
+                    }"""
+                )
+                cpage.locator(".wb-sidebar-scrim").first.click()
+                cpage.wait_for_timeout(180)
+                studies_closed_scrim = cpage.locator('[data-testid="studies-sidebar"]').count() == 0
+
+                # Open Datasets flyout on wide viewport, verify zero layout shift & floating geometry, close via Escape
+                stage_before_datasets = cpage.locator(".wb-data-stage").bounding_box()
+                cpage.locator('[data-testid="toggle-datasets-sidebar-btn"]').click()
+                cpage.locator('[data-testid="datasets-sidebar"]').wait_for(timeout=4000)
+                cpage.wait_for_timeout(200)
+                stage_during_datasets = cpage.locator(".wb-data-stage").bounding_box()
+                datasets_flyout_info = cpage.locator('[data-testid="datasets-sidebar"]').evaluate(
+                    """(el) => {
+                        const cs = getComputedStyle(el);
+                        const rect = el.getBoundingClientRect();
+                        return {
+                            overlay: el.getAttribute('data-overlay'),
+                            state: el.getAttribute('data-state'),
+                            position: cs.position,
+                            radius: parseFloat(cs.borderTopLeftRadius) || 0,
+                            shadow: cs.boxShadow,
+                            left: Math.round(rect.left),
+                        };
+                    }"""
+                )
+                cpage.keyboard.press("Escape")
+                cpage.wait_for_timeout(180)
+                datasets_closed_esc = cpage.locator('[data-testid="datasets-sidebar"]').count() == 0
+
+                # Narrow viewport: stays default-closed, opens cleanly as floating overlays and dismisses via scrim
+                cpage.set_viewport_size({"width": 800, "height": 800})
+                cpage.wait_for_timeout(300)
+                narrow_studies_closed = cpage.locator('[data-testid="studies-sidebar"]').count() == 0
+                cpage.locator('[data-testid="toggle-studies-sidebar-btn"]').click()
+                cpage.locator('[data-testid="studies-sidebar"]').wait_for(timeout=4000)
+                cpage.wait_for_timeout(180)
                 narrow_studies_overlay = cpage.locator('[data-testid="studies-sidebar"]').get_attribute(
                     "data-overlay"
                 )
                 cpage.locator(".wb-sidebar-scrim").first.click()
-                cpage.wait_for_timeout(150)
+                cpage.wait_for_timeout(180)
 
                 cpage.locator('[data-testid="toggle-datasets-sidebar-btn"]').click()
-                cpage.wait_for_timeout(200)
+                cpage.locator('[data-testid="datasets-sidebar"]').wait_for(timeout=4000)
+                cpage.wait_for_timeout(180)
                 narrow_datasets_overlay = cpage.locator('[data-testid="datasets-sidebar"]').get_attribute(
                     "data-overlay"
                 )
+                cpage.locator(".wb-sidebar-scrim").first.click()
+                cpage.wait_for_timeout(180)
+                narrow_datasets_closed = cpage.locator('[data-testid="datasets-sidebar"]').count() == 0
+
+                studies_zero_shift = (
+                    stage_before_studies is not None
+                    and stage_during_studies is not None
+                    and abs(stage_during_studies["width"] - stage_before_studies["width"]) <= 1.5
+                    and abs(stage_during_studies["x"] - stage_before_studies["x"]) <= 1.5
+                )
+                datasets_zero_shift = (
+                    stage_before_datasets is not None
+                    and stage_during_datasets is not None
+                    and abs(stage_during_datasets["width"] - stage_before_datasets["width"]) <= 1.5
+                    and abs(stage_during_datasets["x"] - stage_before_datasets["x"]) <= 1.5
+                )
                 check(
-                    "Studies and Datasets sidebars dock on wide windows, toggle cleanly, and float as overlays on narrow windows",
-                    wide_studies_overlay == "false"
-                    and wide_datasets_overlay == "false"
-                    and datasets_collapsed_wide
-                    and narrow_studies_autocollapsed
+                    "Studies and Datasets flyouts default closed, float with rounded shadow and zero stage shift, and dismiss cleanly via scrim/Escape",
+                    studies_default_closed_wide
+                    and datasets_default_closed_wide
+                    and studies_zero_shift
+                    and datasets_zero_shift
+                    and studies_flyout_info["overlay"] == "true"
+                    and studies_flyout_info["state"] == "open"
+                    and studies_flyout_info["position"] == "absolute"
+                    and studies_flyout_info["radius"] >= 12
+                    and studies_flyout_info["shadow"] != "none"
+                    and studies_flyout_info["left"] >= 8
+                    and studies_closed_scrim
+                    and datasets_flyout_info["overlay"] == "true"
+                    and datasets_flyout_info["state"] == "open"
+                    and datasets_flyout_info["position"] == "absolute"
+                    and datasets_flyout_info["radius"] >= 12
+                    and datasets_flyout_info["shadow"] != "none"
+                    and datasets_closed_esc
+                    and narrow_studies_closed
                     and narrow_studies_overlay == "true"
-                    and narrow_datasets_overlay == "true",
+                    and narrow_datasets_overlay == "true"
+                    and narrow_datasets_closed,
                     {
-                        "wide_studies_overlay": wide_studies_overlay,
-                        "wide_datasets_overlay": wide_datasets_overlay,
-                        "datasets_collapsed_wide": datasets_collapsed_wide,
-                        "narrow_studies_autocollapsed": narrow_studies_autocollapsed,
+                        "studies_default_closed_wide": studies_default_closed_wide,
+                        "datasets_default_closed_wide": datasets_default_closed_wide,
+                        "studies_zero_shift": studies_zero_shift,
+                        "datasets_zero_shift": datasets_zero_shift,
+                        "studies_flyout_info": studies_flyout_info,
+                        "datasets_flyout_info": datasets_flyout_info,
+                        "studies_closed_scrim": studies_closed_scrim,
+                        "datasets_closed_esc": datasets_closed_esc,
                         "narrow_studies_overlay": narrow_studies_overlay,
                         "narrow_datasets_overlay": narrow_datasets_overlay,
+                        "narrow_datasets_closed": narrow_datasets_closed,
                     },
                 )
 
-                # 2e. Multi-run study shows Runs (3) tab and floats Run Inspector on right edge on row click
+                # 2e. Multi-run study shows Runs (3) tab and floats elevated Run Inspector over right edge with zero table shift
                 cpage.set_viewport_size({"width": 1440, "height": 900})
                 cpage.wait_for_timeout(250)
-                cpage.locator(f'.wb-study-card[data-study-id="{sweep_sid}"]').click()
+                select_study(cpage, sweep_sid)
                 cpage.wait_for_timeout(350)
                 sweep_tabs = [t.strip() for t in cpage.locator('[role="tab"]').all_inner_texts()]
                 has_runs_3 = any("Runs" in t and "3" in t for t in sweep_tabs)
                 cpage.locator('[role="tab"][data-subview="runs"]').click()
                 cpage.wait_for_timeout(250)
+                table_before_drawer = cpage.locator(".wb-diff-table").bounding_box()
                 cpage.locator(".wb-diff-table tbody tr").first.click()
                 cpage.locator(".wb-run-drawer").wait_for(timeout=4000)
-                drawer_pos = cpage.locator(".wb-run-drawer").evaluate(
-                    "(el) => getComputedStyle(el).position"
+                cpage.wait_for_timeout(200)
+                table_during_drawer = cpage.locator(".wb-diff-table").bounding_box()
+                drawer_info = cpage.locator(".wb-run-drawer").evaluate(
+                    """(el) => {
+                        const cs = getComputedStyle(el);
+                        const rect = el.getBoundingClientRect();
+                        return {
+                            position: cs.position,
+                            radius: parseFloat(cs.borderTopLeftRadius) || 0,
+                            shadow: cs.boxShadow,
+                            state: el.getAttribute('data-state'),
+                            rightInset: Math.round(window.innerWidth - rect.right),
+                        };
+                    }"""
+                )
+                cpage.keyboard.press("Escape")
+                cpage.wait_for_timeout(180)
+                drawer_closed_esc = cpage.locator(".wb-run-drawer").count() == 0
+                table_zero_shift = (
+                    table_before_drawer is not None
+                    and table_during_drawer is not None
+                    and abs(table_during_drawer["width"] - table_before_drawer["width"]) <= 1.5
+                    and abs(table_during_drawer["x"] - table_before_drawer["x"]) <= 1.5
                 )
                 check(
-                    "multi-run study shows Runs (3) tab and floats Run Inspector over right edge on row click",
-                    has_runs_3 and drawer_pos == "absolute",
-                    {"sweep_tabs": sweep_tabs, "drawer_pos": drawer_pos},
+                    "multi-run study shows Runs (3) tab and floats elevated Run Inspector over right edge with zero shift and Esc close",
+                    has_runs_3
+                    and drawer_info["position"] == "absolute"
+                    and drawer_info["radius"] >= 12
+                    and drawer_info["shadow"] != "none"
+                    and drawer_info["state"] == "open"
+                    and drawer_info["rightInset"] >= 8
+                    and table_zero_shift
+                    and drawer_closed_esc,
+                    {
+                        "sweep_tabs": sweep_tabs,
+                        "drawer_info": drawer_info,
+                        "table_zero_shift": table_zero_shift,
+                        "drawer_closed_esc": drawer_closed_esc,
+                    },
                 )
 
                 browser.close()

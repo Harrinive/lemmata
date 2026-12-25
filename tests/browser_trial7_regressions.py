@@ -37,7 +37,15 @@ from tempfile import TemporaryDirectory
 
 import h5py
 import numpy as np
-from browser_data_helpers import CHROME, assert_worktree_source, emit, rpc, serve
+from browser_data_helpers import (
+    CHROME,
+    assert_worktree_source,
+    close_studies_flyout,
+    emit,
+    open_studies_flyout,
+    rpc,
+    serve,
+)
 from lemmata_core import (
     ArtifactRef,
     ClaimKind,
@@ -734,7 +742,9 @@ def run() -> int:
                     subtabs = cpage.locator(".wb-subtab").all_inner_texts()
                     has_runs_tab = any(t.strip().startswith("Runs") for t in subtabs)
                     has_sweep_tab = any(t.strip().startswith("Sweep") for t in subtabs)
+                    open_studies_flyout(cpage)
                     sidebar_card_text = cpage.locator(f'[data-study-id="{wrapped_sid}"]').inner_text()
+                    close_studies_flyout(cpage)
                     prov_btn = cpage.locator('[data-testid="single-run-provenance-btn"]')
                     prov_btn_text = prov_btn.inner_text().strip()
                     prov_btn.click()

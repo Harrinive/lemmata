@@ -15,7 +15,18 @@ from tempfile import TemporaryDirectory
 
 import h5py
 import numpy as np
-from browser_data_helpers import CHROME, assert_worktree_source, emit, rpc, serve
+from browser_data_helpers import (
+    CHROME,
+    assert_worktree_source,
+    close_datasets_flyout,
+    close_studies_flyout,
+    emit,
+    open_datasets_flyout,
+    open_studies_flyout,
+    rpc,
+    select_study,
+    serve,
+)
 from lemmata_core import (
     ClaimKind,
     ClaimNode,
@@ -523,9 +534,8 @@ with TemporaryDirectory(prefix="lemmata-trial5-ui-") as tmp:
 
             page.goto(base, wait_until="domcontentloaded")
             page.get_by_role("tab", name="Compute Matrix").click()
-            page.wait_for_selector(f'[data-study-id="{deg_sid}"]')
-            # Explicitly select the idle Degenerate Grid Study
-            page.locator(f'[data-study-id="{deg_sid}"]').click()
+            # Explicitly select the idle Degenerate Grid Study via floating Studies flyout
+            select_study(page, deg_sid)
             page.wait_for_selector(".wb-study-header")
 
             # Wait for 2 steady progress polls (~3.4s)
@@ -534,7 +544,9 @@ with TemporaryDirectory(prefix="lemmata-trial5-ui-") as tmp:
             page.wait_for_timeout(3400)
 
             mid_counts = dict(rpc_counts)
+            open_studies_flyout(page)
             live_card_mid = page.locator(f'[data-study-id="{live_sid}"]').inner_text()
+            close_studies_flyout(page)
             check(
                 "studies.progress polls live progress in place without calling studies.list or studies.detail",
                 mid_counts["studies.progress"] >= 2
@@ -556,10 +568,13 @@ with TemporaryDirectory(prefix="lemmata-trial5-ui-") as tmp:
             )
 
             # Fix 2a: Superseded failed runs -> green Converged badge + concise 1 run (no Warning, no 3x repetition)
+            open_studies_flyout(page)
             sup_card = page.locator(f'[data-study-id="{sup_sid}"]')
             sup_dot_pass = sup_card.locator(".wb-dot-health-pass").count()
             sup_card_text = sup_card.inner_text()
+            sup_card_pbar = sup_card.locator('[role="progressbar"]').count()
             sup_card.click()
+            page.locator('[data-testid="studies-sidebar"]').wait_for(state="detached", timeout=4000)
             page.wait_for_selector(".wb-study-header-badges")
             sup_header_text = page.locator(".wb-study-header-badges").inner_text()
             sup_pill_pass = page.locator(".wb-study-header-badges .wb-health-pass").count()
@@ -571,11 +586,12 @@ with TemporaryDirectory(prefix="lemmata-trial5-ui-") as tmp:
                 and "Warning" not in sup_header_text
                 and "1 run" in sup_header_text
                 and "1 run" in sup_card_text
-                and sup_card.locator('[role="progressbar"]').count() == 0,
+                and sup_card_pbar == 0,
                 {"card": sup_card_text, "header": sup_header_text},
             )
 
             # Fix 2b: Sanity-passed mix study -> green Passed dot on rail & Passed pill in header (NOT Partially converged)
+            open_studies_flyout(page)
             mix_card = page.locator('[data-study-id="study-sanity-mix"]')
             mix_dot_pass = mix_card.locator(".wb-dot-health-pass").count()
             mix_card_text = mix_card.inner_text()
@@ -589,6 +605,7 @@ with TemporaryDirectory(prefix="lemmata-trial5-ui-") as tmp:
 
             # Switch back to Degenerate Grid Study
             page.locator(f'[data-study-id="{deg_sid}"]').click()
+            page.locator('[data-testid="studies-sidebar"]').wait_for(state="detached", timeout=4000)
             page.wait_for_selector(".wb-gallery-grid")
 
             # Fix 6a: SI unit capitalization (`f_q_ghz` -> GHz in FIXED bar, `disp_ek_mhz` -> MHz in Runs table)
@@ -630,9 +647,11 @@ with TemporaryDirectory(prefix="lemmata-trial5-ui-") as tmp:
                 page.locator(".wb-subtabs [role='tab']").all_inner_texts(),
             )
             page.get_by_role("tab", name="Data").click()
+            open_datasets_flyout(page)
             page.get_by_role("group", name="Filter datasets by dimensionality").get_by_role(
                 "button", name="2D", exact=False
             ).click()
+            close_datasets_flyout(page)
             page.locator(".wb-data-stage .wb-hm-canvas").wait_for()
             check(
                 "Data tab 2D filter renders HDF5 canvas with Open in H5Web and Pin to Overview",
@@ -783,8 +802,9 @@ if _trial5_check.returncode == 0:
 
             # 3b. Trial 5 Compute Matrix (5 studies, all passing, 0 unchecked, max 5 FIXED + +N numerical)
             page.get_by_role("tab", name="Compute Matrix").click()
+            open_studies_flyout(page)
             page.wait_for_selector(".wb-study-card")
-            page.wait_for_timeout(300)
+            page.wait_for_timeout(200)
             study_cards = page.locator(".wb-study-card")
             pass_dots = page.locator(".wb-study-card .wb-dot-health-pass").count()
             rail_text = page.locator(".wb-study-rail").inner_text()
@@ -801,6 +821,7 @@ if _trial5_check.returncode == 0:
 
             # Select a 1-run study and verify FIXED bar (<=5 physical chips + +N numerical -> opens floating popover, NOT RunInspectorDrawer)
             page.locator(".wb-study-card", has_text="Bare Spectrum").click()
+            page.locator('[data-testid="studies-sidebar"]').wait_for(state="detached", timeout=4000)
             page.wait_for_selector(".wb-const-bar")
             phys_chips = page.locator(".wb-const-bar .wb-const-chip:not(.wb-const-more-btn)").count()
             num_btn = page.locator(".wb-const-bar button", has_text="numerical")

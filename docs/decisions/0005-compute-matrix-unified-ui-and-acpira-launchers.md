@@ -21,13 +21,13 @@ Lock the following permanent Compute Matrix and Acpira launcher rulings (extendi
    - Instruct agents to generate and polish figures inside each parent simulation's `--study` (re-running with `--plot-only` when refining plots) rather than creating a separate `"Make Figures"` study.
    - In the backend (`service_studies.py`), cross-link figures via HDF5/run provenance back to their source `.h5` study's `Overview` tab so plots always appear alongside the simulation data that generated them.
 
-2. **Unified Compact Visual Language & Lit Side-by-Side Expanded Figure View:**
-   - Share card borders, radii, padding, subbars, pills, buttons, and typography identically between Knowledge Map and Compute Matrix.
-   - Render snug, content-fitted figure cards with zero dead vertical voids, clean physics figure titles, subtle compact actions, and the **same wide, fully lit side-by-side Expanded Figure view** (large figure on the left, caption and study takeaway on the right) on click.
+2. **Unified Compact Visual Language & Floating Elevated Side-by-Side Expanded Figure Panel:**
+   - Share design tokens, motion curves, card borders, radii, padding, single-row `.wb-compute-subbar`, pills, buttons, and typography identically between Knowledge Map and Compute Matrix (eliminating stacked horizontal chrome bands and box-in-box gallery frames).
+   - Render snug, content-fitted figure cards with zero dead vertical voids, clean physics figure titles, subtle compact single-row actions, and the **same floating elevated side-by-side Expanded Figure panel** (centered rounded elevated panel over a softly blurred translucent scrim with smooth enter/exit transitions; large figure on the left, caption and study takeaway on the right) on click.
 
-3. **Collapsible Sidebars (Docked on Wide Windows, Floating Overlays on Narrow Windows):**
-   - Keep both `Studies` and `Datasets` sidebars open by default alongside main content on normal/wide windows so workspace structure remains visible without obscuring plots.
-   - Provide an explicit collapse/expand toggle on each sidebar for full-width plotting anytime, and automatically collapse them into floating overlays on narrow windows.
+3. **Floating Flyout Drawers (Default-Closed Full-Width Stage, Zero Layout Shift):**
+   - Replace layout-shifting docked sidebars with **floating elevated rounded flyout drawers** (`Studies`, `Datasets`, and right-edge `RunInspectorDrawer`) that default to closed so figures and interactive data plots always breathe at full width on every window size.
+   - Open `Studies` (from the unified subbar pill, alongside prev/next study steppers) and `Datasets` (from the Data bar pill, alongside the active dataset indicator) smoothly over a soft translucent scrim with zero layout shift on the underlying stage; selecting an item, pressing `Escape`, or clicking the scrim dismisses smoothly.
 
 4. **Inline Parameter Popovers & Clean Single-Run Provenance:**
    - Wire `+N more` and `+N numerical` chips in the fixed-parameter bar to a compact floating popover anchored directly under the chip—never hijacking the Run Inspector drawer.

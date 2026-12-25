@@ -20,6 +20,48 @@ def emit(case, **record):
     print(json.dumps({"case": case, **record}), flush=True)
 
 
+def open_studies_flyout(page, timeout: int = 10000) -> None:
+    panel = page.locator('[data-testid="studies-sidebar"]')
+    if panel.count() == 0:
+        btn = page.locator('[data-testid="toggle-studies-sidebar-btn"]')
+        btn.wait_for(timeout=timeout)
+        btn.click()
+        panel.wait_for(timeout=timeout)
+        page.wait_for_timeout(180)
+
+
+def close_studies_flyout(page, timeout: int = 4000) -> None:
+    panel = page.locator('[data-testid="studies-sidebar"]')
+    if panel.count() > 0:
+        page.keyboard.press("Escape")
+        panel.wait_for(state="detached", timeout=timeout)
+
+
+def select_study(page, study_id: str, timeout: int = 10000) -> None:
+    open_studies_flyout(page, timeout=timeout)
+    card = page.locator(f'[data-study-id="{study_id}"]')
+    card.wait_for(timeout=timeout)
+    card.click()
+    page.locator('[data-testid="studies-sidebar"]').wait_for(state="detached", timeout=4000)
+
+
+def open_datasets_flyout(page, timeout: int = 10000) -> None:
+    panel = page.locator('[data-testid="datasets-sidebar"]')
+    if panel.count() == 0:
+        btn = page.locator('[data-testid="toggle-datasets-sidebar-btn"]')
+        btn.wait_for(timeout=timeout)
+        btn.click()
+        panel.wait_for(timeout=timeout)
+        page.wait_for_timeout(180)
+
+
+def close_datasets_flyout(page, timeout: int = 4000) -> None:
+    panel = page.locator('[data-testid="datasets-sidebar"]')
+    if panel.count() > 0:
+        page.keyboard.press("Escape")
+        panel.wait_for(state="detached", timeout=timeout)
+
+
 def assert_worktree_source() -> None:
     root = Path(__file__).resolve().parent.parent
     module = Path(view_server.__file__).resolve()

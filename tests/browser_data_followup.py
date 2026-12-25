@@ -4,7 +4,15 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from browser_data_helpers import CHROME, assert_worktree_source, emit, populate, rpc, serve
+from browser_data_helpers import (
+    CHROME,
+    assert_worktree_source,
+    emit,
+    populate,
+    rpc,
+    select_study,
+    serve,
+)
 from lemmata_runs import LemmataRunStore
 from playwright.sync_api import sync_playwright
 
@@ -75,7 +83,7 @@ with TemporaryDirectory(prefix="lemmata-followup-") as tmp:
                 page.route("**/api/rpc/studies.detail", modify_study_response(mode))
                 page.goto(base, wait_until="domcontentloaded")
                 page.get_by_role("tab", name="Compute Matrix").click()
-                page.locator(f'[data-study-id="{sid}"]').click()
+                select_study(page, sid)
                 page.wait_for_selector(".wb-subtabs")
 
                 if mode == "empty_runs":

@@ -25,7 +25,8 @@ Lock the following permanent Knowledge Map design rules across backend, webview 
      4. **Statement / Question slide:** crisp focal box for assumptions and open questions.
    - Render the complete short slide punchline with **zero mid-sentence `"..."` truncation** and **snug content-fitted card height** (no fixed dead blank space at the bottom of cards).
    - Structure the Side Panel as **Speaker Notes** (physical mechanism, story, scope) clearly separated from structured **Regime / Numerical Checks / Provenance** metadata below.
-   - Replace the dimmed modal lightbox with a **wide, fully lit side-by-side Expanded Slide view**: large crisp figure on the left beside the full un-dimmed title, slide punchline, speaker notes, and actions on the right.
+   - Replace the dimmed modal lightbox with a **floating elevated side-by-side Expanded Slide panel** (`16px` radius, elevated shadow, breathing viewport margins over a softly blurred translucent scrim with GPU-accelerated enter/exit transitions, shared identically with Compute Matrix): large crisp figure on the left beside the full un-dimmed title, slide punchline, speaker notes, and actions on the right.
+   - Render all Knowledge Map overlays (`ClaimInspector`, `Changes`, `Search`, `ContextMenu`, `EdgeTooltip`, `Legend`, dialogs) with the unified frosted-glass floating panel aesthetic and smooth enter/exit transitions (`prefers-reduced-motion` respected).
    - Teach agents the Slide + Speaker Notes prose contract (`summary` = 1–2 plain story-first sentences with at most 1–2 headline numbers; `statement` = mechanism and scope without dumping convergence-ladder bookkeeping; standard physics terminology without one-off shorthand or code identifiers; clean 1–2 panel figures; stage-by-stage claim recording) strictly inside existing `tests/test_mcp_prompt_lean.py` byte caps.
 
 2. **Auto-Switching Semantic Zoom (`Auto | Macro | Meso | Micro`):**

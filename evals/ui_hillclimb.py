@@ -2049,20 +2049,29 @@ def run_ui_hillclimb(
                             page.goto(f"{view_url}/?tab=compute&theme={theme}", wait_until="networkidle")
                         page.wait_for_timeout(700)
 
-                        # Select the 50-run (or 24-run) 2D sweep study so Overview, Data, Sweep, and Runs are populated
-                        _click_first_matching(
+                        # Select the 50-run (or 24-run) 2D sweep study via floating Studies flyout so Overview, Data, Sweep, and Runs are populated
+                        if page.locator('[data-testid="toggle-studies-sidebar-btn"]').count() > 0:
+                            page.locator('[data-testid="toggle-studies-sidebar-btn"]').first.click()
+                            page.wait_for_timeout(220)
+                        picked_sweep = _click_first_matching(
                             page,
                             [
-                                "button:has-text('50 runs')",
-                                "button:has-text('24 runs')",
+                                "[data-testid='studies-sidebar'] button:has-text('50 runs')",
+                                "[data-testid='studies-sidebar'] button:has-text('24 runs')",
                                 "[data-study-card]:has-text('50 runs')",
                                 "[data-study-card]:has-text('24 runs')",
+                                "[data-testid='studies-sidebar'] button:has-text('2D Sweep')",
+                                "[data-testid='studies-sidebar'] button:has-text('Readout Sweep')",
+                                "button:has-text('50 runs')",
+                                "button:has-text('24 runs')",
                                 "button:has-text('2D Sweep')",
                                 "button:has-text('Readout Sweep')",
                             ],
                             timeout_ms=1800,
                         )
-                        page.wait_for_timeout(500)
+                        if not picked_sweep and page.locator('[data-testid="studies-sidebar"]').count() > 0:
+                            page.keyboard.press("Escape")
+                        page.wait_for_timeout(700)
 
                         # Audit Overview tab on dark theme (curated figures + zero dropped plots + simplified chrome)
                         if theme == "dark":
@@ -2212,10 +2221,16 @@ def run_ui_hillclimb(
                                         expect_images=False,
                                     )
                                 )
+                                h5_ok = page.get_by_role("button", name="Open in H5Web").is_visible()
+                                if page.locator('[data-testid="toggle-datasets-sidebar-btn"]').count() > 0:
+                                    page.locator('[data-testid="toggle-datasets-sidebar-btn"]').first.click()
+                                    page.wait_for_timeout(220)
                                 dim_filters_ok = page.get_by_role(
                                     "group", name="Filter datasets by dimensionality"
                                 ).is_visible()
-                                h5_ok = page.get_by_role("button", name="Open in H5Web").is_visible()
+                                if page.locator('[data-testid="datasets-sidebar"]').count() > 0:
+                                    page.keyboard.press("Escape")
+                                    page.wait_for_timeout(180)
                                 if dim_filters_ok and h5_ok:
                                     invariants["I7"].ok()
                                 else:
