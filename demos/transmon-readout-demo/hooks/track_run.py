@@ -136,6 +136,10 @@ def _clean_stage(raw: str | None, max_chars: int = 80) -> str:
     return f"{cut}…" if cut else cleaned[:budget] + "…"
 
 
+_RUNNING_MAX_PCT = 99.0
+_DEFAULT_HEARTBEAT_INTERVAL = 10.0
+
+
 class _ProgressTracker:
     """Monotonic multi-phase progress accumulator preventing nested `[i/N]` loops from regressing `pct`."""
 
@@ -144,7 +148,7 @@ class _ProgressTracker:
         self.active_total: int | None = None
         self.active_completed: int | None = None
         self.phase_base_pct: float = 0.0
-        self.phase_ceil_pct: float = 100.0
+        self.phase_ceil_pct: float = _RUNNING_MAX_PCT
         self.in_subphase: bool = False
         self.outer_phase: tuple[int, int] | None = None  # (done, total)
 
@@ -159,12 +163,15 @@ class _ProgressTracker:
                 self.active_total = total
                 self.active_completed = done
                 self.phase_base_pct = 0.0
-                self.phase_ceil_pct = 100.0
+                self.phase_ceil_pct = _RUNNING_MAX_PCT
                 self.in_subphase = False
                 if done < total:
                     self.outer_phase = (done, total)
                 eff_pct = round(
-                    max(self.max_pct, float(raw_pct) if raw_pct is not None else 100.0 * done / total),
+                    min(
+                        _RUNNING_MAX_PCT,
+                        max(self.max_pct, float(raw_pct) if raw_pct is not None else 100.0 * done / total),
+                    ),
                     1,
                 )
             elif total == self.active_total and (
@@ -175,16 +182,19 @@ class _ProgressTracker:
                     if done <= total and self.outer_phase is not None and self.outer_phase[1] == total:
                         self.outer_phase = (done, total)
                     eff_pct = round(
-                        max(
-                            self.max_pct,
-                            float(raw_pct) if raw_pct is not None else 100.0 * done / total,
+                        min(
+                            _RUNNING_MAX_PCT,
+                            max(
+                                self.max_pct,
+                                float(raw_pct) if raw_pct is not None else 100.0 * done / total,
+                            ),
                         ),
                         1,
                     )
                 else:
                     span = max(0.0, self.phase_ceil_pct - self.phase_base_pct)
                     interp = self.phase_base_pct + span * (done / total)
-                    eff_pct = round(max(self.max_pct, min(99.9, interp)), 1)
+                    eff_pct = round(max(self.max_pct, min(_RUNNING_MAX_PCT, interp)), 1)
             elif (
                 self.outer_phase is not None
                 and total == self.outer_phase[1]
@@ -195,11 +205,14 @@ class _ProgressTracker:
                 self.outer_phase = (done, total)
                 self.in_subphase = False
                 self.phase_base_pct = 0.0
-                self.phase_ceil_pct = 100.0
+                self.phase_ceil_pct = _RUNNING_MAX_PCT
                 eff_pct = round(
-                    max(
-                        self.max_pct,
-                        float(raw_pct) if raw_pct is not None else 100.0 * done / total,
+                    min(
+                        _RUNNING_MAX_PCT,
+                        max(
+                            self.max_pct,
+                            float(raw_pct) if raw_pct is not None else 100.0 * done / total,
+                        ),
                     ),
                     1,
                 )
@@ -218,23 +231,23 @@ class _ProgressTracker:
                 if self.outer_phase is not None and self.outer_phase[0] < self.outer_phase[1]:
                     next_outer_pct = 100.0 * (self.outer_phase[0] + 1) / self.outer_phase[1]
                     if next_outer_pct > self.phase_base_pct:
-                        self.phase_ceil_pct = min(99.0, next_outer_pct)
+                        self.phase_ceil_pct = min(_RUNNING_MAX_PCT, next_outer_pct)
                     else:
                         self.phase_ceil_pct = min(
-                            99.0, self.phase_base_pct + (100.0 - self.phase_base_pct) * 0.5
+                            _RUNNING_MAX_PCT, self.phase_base_pct + (100.0 - self.phase_base_pct) * 0.5
                         )
                 else:
-                    self.phase_ceil_pct = 99.0
+                    self.phase_ceil_pct = _RUNNING_MAX_PCT
                 span = max(0.0, self.phase_ceil_pct - self.phase_base_pct)
                 interp = self.phase_base_pct + span * (done / total)
-                eff_pct = round(max(self.max_pct, min(99.9, interp)), 1)
+                eff_pct = round(max(self.max_pct, min(_RUNNING_MAX_PCT, interp)), 1)
 
             self.max_pct = max(self.max_pct, eff_pct)
             state["completed"] = done
             state["total"] = total
             state["pct"] = self.max_pct
         elif raw_pct is not None:
-            eff_pct = round(max(self.max_pct, float(raw_pct)), 1)
+            eff_pct = round(min(_RUNNING_MAX_PCT, max(self.max_pct, float(raw_pct))), 1)
             self.max_pct = max(self.max_pct, eff_pct)
             state["pct"] = self.max_pct
 
@@ -737,6 +750,7 @@ def run_tracked(
     *,
     workspace: Path | None = None,
     min_write_interval: float = 0.2,
+    heartbeat_interval: float = _DEFAULT_HEARTBEAT_INTERVAL,
     study: str | None = None,
     claim_ids: list[str] | None = None,
     name: str | None = None,
@@ -875,7 +889,7 @@ def run_tracked(
                 if parsed is not None:
                     with state_lock:
                         tracker.apply(parsed, state)
-                        _flush(force=(state.get("pct") == 100.0))
+                        _flush(force=(state.get("pct") == _RUNNING_MAX_PCT))
         if buf:
             parsed = parse_progress_line(bytes(buf).decode("utf-8", errors="replace"))
             if parsed is not None:
@@ -883,16 +897,30 @@ def run_tracked(
                     tracker.apply(parsed, state)
                     _flush(force=True)
 
+    stop_heartbeat = threading.Event()
+
+    def _heartbeat() -> None:
+        interval = max(0.05, float(heartbeat_interval))
+        while not stop_heartbeat.wait(interval):
+            with state_lock:
+                if state["state"] == "running":
+                    _flush(force=True)
+
     t_out = threading.Thread(target=_pump, args=(proc.stdout, sys.stdout), daemon=True)
     t_err = threading.Thread(target=_pump, args=(proc.stderr, sys.stderr), daemon=True)
+    t_hb = threading.Thread(target=_heartbeat, daemon=True)
     t_out.start()
     t_err.start()
+    t_hb.start()
 
     try:
         rc = proc.wait()
+        stop_heartbeat.set()
         t_out.join(timeout=2.0)
         t_err.join(timeout=2.0)
+        t_hb.join(timeout=1.0)
     finally:
+        stop_heartbeat.set()
         with contextlib.suppress(ValueError):
             signal.signal(signal.SIGINT, prev_int)
             signal.signal(signal.SIGTERM, prev_term)
