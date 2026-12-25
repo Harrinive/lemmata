@@ -676,10 +676,31 @@ export function WorkbenchApp({
           {standalone && (
             <button
               type="button"
-              className="wb-btn wb-btn-subtle"
+              className="wb-btn wb-btn-subtle wb-theme-toggle-btn"
               onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
             >
-              {theme === 'dark' ? 'Light theme' : 'Dark theme'}
+              {theme === 'dark' ? (
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <circle cx="8" cy="8" r="3" stroke="currentColor" strokeWidth="1.4" />
+                  <path
+                    d="M8 1.75V3.25M8 12.75V14.25M1.75 8H3.25M12.75 8H14.25M3.6 3.6L4.65 4.65M11.35 11.35L12.4 12.4M12.4 3.6L11.35 4.65M4.65 11.35L3.6 12.4"
+                    stroke="currentColor"
+                    strokeWidth="1.35"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              ) : (
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path
+                    d="M13.2 9.65A5.5 5.5 0 0 1 6.35 2.8a5.5 5.5 0 1 0 6.85 6.85Z"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              )}
+              <span>{theme === 'dark' ? 'Light theme' : 'Dark theme'}</span>
             </button>
           )}
           <div ref={setHeaderActionSlot} className="wb-topbar-slot" />
@@ -740,40 +761,42 @@ export function WorkbenchApp({
 
       <main className="wb-main">
         {isRefreshing && <div className="wb-refresh-bar" aria-hidden="true" />}
-        {tab === 'knowledge' ? (
-          <KnowledgeMapView
-            graph={graph}
-            loading={initialLoading}
-            loadError={error}
-            onRetry={handleRetryLoad}
-            refreshing={isRefreshing}
-            headerActionSlot={headerActionSlot}
-            transport={transport}
-            theme={theme}
-            focusRequest={focusRequest}
-            onConsumeFocusRequest={handleConsumeFocusRequest}
-            onRefreshGraph={loadGraphAndOverview}
-            onOpenComputeView={handleOpenComputeView}
-          />
-        ) : (
-          <ComputeMatrixView
-            studies={studies}
-            studyCounts={studyCounts}
-            studyFilter={studyFilter}
-            onChangeFilter={handleChangeStudyFilter}
-            selectedStudyId={selectedStudyId}
-            onSelectStudy={handleSelectStudy}
-            studyDetail={studyDetail}
-            studyDetailLoading={studyDetailLoading}
-            clusterStatus={clusterStatus}
-            transport={transport}
-            onRefreshAll={refreshAll}
-            onPollCluster={handlePollCluster}
-            onResetBreaker={handleResetBreaker}
-            onTogglePin={handleTogglePin}
-            onToggleArchive={handleToggleArchive}
-          />
-        )}
+        <div key={tab} className="wb-view-stage">
+          {tab === 'knowledge' ? (
+            <KnowledgeMapView
+              graph={graph}
+              loading={initialLoading}
+              loadError={error}
+              onRetry={handleRetryLoad}
+              refreshing={isRefreshing}
+              headerActionSlot={headerActionSlot}
+              transport={transport}
+              theme={theme}
+              focusRequest={focusRequest}
+              onConsumeFocusRequest={handleConsumeFocusRequest}
+              onRefreshGraph={loadGraphAndOverview}
+              onOpenComputeView={handleOpenComputeView}
+            />
+          ) : (
+            <ComputeMatrixView
+              studies={studies}
+              studyCounts={studyCounts}
+              studyFilter={studyFilter}
+              onChangeFilter={handleChangeStudyFilter}
+              selectedStudyId={selectedStudyId}
+              onSelectStudy={handleSelectStudy}
+              studyDetail={studyDetail}
+              studyDetailLoading={studyDetailLoading}
+              clusterStatus={clusterStatus}
+              transport={transport}
+              onRefreshAll={refreshAll}
+              onPollCluster={handlePollCluster}
+              onResetBreaker={handleResetBreaker}
+              onTogglePin={handleTogglePin}
+              onToggleArchive={handleToggleArchive}
+            />
+          )}
+        </div>
       </main>
     </div>
   );

@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
+import { usePresenceTransition, type PresencePhase } from '../hooks/usePresenceTransition';
+
 import {
   formatClaimCount,
   formatSourcePathLine,
@@ -91,6 +93,7 @@ export interface ContextMenuActions {
 
 interface ContextMenuProps {
   menu: ContextMenuState;
+  state?: Exclude<PresencePhase, 'hidden'>;
   bounds: { width: number; height: number };
   sections: ReadonlyArray<ContextMenuSectionOption>;
   actions: ContextMenuActions;
@@ -137,6 +140,7 @@ function ContextSubmenu({
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const subRef = useRef<HTMLDivElement | null>(null);
   const [flipUp, setFlipUp] = useState(defaultFlipUp);
+  const subPhase = usePresenceTransition(isOpen, 110);
 
   useLayoutEffect(() => {
     if (!isOpen) {
@@ -155,7 +159,7 @@ function ContextSubmenu({
     const spaceBelow = boundsHeight - EDGE_PAD_PX - triggerTop;
     const spaceAbove = triggerBottom - EDGE_PAD_PX;
     setFlipUp(subHeight > spaceBelow && spaceAbove > spaceBelow);
-  }, [isOpen, defaultFlipUp, menuTop, boundsHeight]);
+  }, [isOpen, subPhase, defaultFlipUp, menuTop, boundsHeight]);
 
   return (
     <div
@@ -179,16 +183,31 @@ function ContextSubmenu({
         }}
       >
         <span className="wb-context-label">{label}</span>
-        <span className="wb-context-chevron" aria-hidden="true">
-          ▸
-        </span>
+        <svg
+          width="10"
+          height="10"
+          viewBox="0 0 12 12"
+          fill="none"
+          className="wb-context-chevron"
+          aria-hidden="true"
+        >
+          <path
+            d="M4.5 2.75L7.75 6L4.5 9.25"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
       </button>
-      {isOpen && (
+      {subPhase !== 'hidden' && (
         <div
           ref={subRef}
           className="wb-context-submenu"
           role="menu"
           aria-label={ariaLabel}
+          data-state={subPhase}
+          aria-hidden={subPhase === 'closing' ? true : undefined}
           data-side={flipLeft ? 'left' : 'right'}
           data-vside={flipUp ? 'up' : 'down'}
         >
@@ -201,6 +220,7 @@ function ContextSubmenu({
 
 export function ContextMenu({
   menu,
+  state = 'open',
   bounds,
   sections,
   actions,
@@ -234,6 +254,7 @@ export function ContextMenu({
   }, [menu, bounds.width, bounds.height]);
 
   useEffect(() => {
+    if (state === 'closing') return;
     const onPointerDown = (e: PointerEvent) => {
       if (e.button === 2) return;
       const target = e.target as globalThis.Node | null;
@@ -263,7 +284,7 @@ export function ContextMenu({
       document.removeEventListener('contextmenu', onContextMenu);
       window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [onClose, openSubmenu]);
+  }, [onClose, openSubmenu, state]);
 
   const runAndClose = (fn: () => void) => {
     onClose();
@@ -620,6 +641,8 @@ export function ContextMenu({
       className="wb-context-menu"
       role="menu"
       data-testid="map-context-menu"
+      data-state={state}
+      aria-hidden={state === 'closing' ? true : undefined}
       style={{ left: pos.left, top: pos.top }}
       onContextMenu={(e) => {
         e.preventDefault();

@@ -32,6 +32,11 @@ import {
 
 import { createPortal } from 'react-dom';
 import {
+  usePresenceTransition,
+  useRetainedPresence,
+  type PresencePhase,
+} from '../hooks/usePresenceTransition';
+import {
   basenameOf,
   formatClaimCount,
   formatClaimKindLabel,
@@ -448,46 +453,6 @@ interface ClaimCardData extends Record<string, unknown> {
 type EdgeRole = 'meso-bundle' | 'intra-claim' | 'cross-claim' | 'preview-add';
 
 type HeaderPopover = 'none' | 'changes';
-type PresencePhase = 'hidden' | 'entering' | 'open' | 'closing';
-
-function usePresenceTransition(
-  isOpen: boolean,
-  durationMs: number,
-  onExited?: () => void,
-): PresencePhase {
-  const [phase, setPhase] = useState<PresencePhase>(isOpen ? 'open' : 'hidden');
-  const phaseRef = useRef<PresencePhase>(phase);
-  phaseRef.current = phase;
-  const onExitedRef = useRef(onExited);
-  onExitedRef.current = onExited;
-
-  useEffect(() => {
-    if (isOpen) {
-      if (phaseRef.current === 'open') return;
-      setPhase('entering');
-      let raf2 = 0;
-      const raf1 = requestAnimationFrame(() => {
-        raf2 = requestAnimationFrame(() => {
-          setPhase('open');
-        });
-      });
-      return () => {
-        cancelAnimationFrame(raf1);
-        cancelAnimationFrame(raf2);
-      };
-    }
-
-    if (phaseRef.current === 'hidden') return;
-    setPhase('closing');
-    const timer = window.setTimeout(() => {
-      setPhase('hidden');
-      onExitedRef.current?.();
-    }, durationMs);
-    return () => window.clearTimeout(timer);
-  }, [isOpen, durationMs]);
-
-  return phase;
-}
 
 const PREVIEW_ACTION_LABELS: Record<PreviewNodeAction, string> = {
   updated: 'Edited',
@@ -546,8 +511,13 @@ interface EdgeTooltipState {
 }
 
 const INSPECTOR_WIDTH_PX = 402;
-const INSPECTOR_TRANSITION_MS = 190;
-const LEGEND_TRANSITION_MS = 170;
+const INSPECTOR_TRANSITION_MS = 170;
+const LEGEND_TRANSITION_MS = 150;
+const CHANGES_TRANSITION_MS = 160;
+const SEARCH_TRANSITION_MS = 150;
+const MODAL_TRANSITION_MS = 150;
+const CONTEXT_MENU_TRANSITION_MS = 120;
+const EDGE_TOOLTIP_TRANSITION_MS = 110;
 const SNAP_COOLDOWN_MS = 380;
 
 const TIER_BUTTONS: ReadonlyArray<{ tier: ZoomTier; label: string }> = [
@@ -1738,10 +1708,12 @@ const EDGE_TOOLTIP_OFFSET_PX = 14;
 
 const EdgeTooltip = memo(function EdgeTooltip({
   tooltip,
+  state = 'open',
   bounds,
   onClose,
 }: {
   tooltip: EdgeTooltipState;
+  state?: Exclude<PresencePhase, 'hidden'>;
   bounds: { width: number; height: number };
   onClose: () => void;
 }) {
@@ -1838,6 +1810,8 @@ const EdgeTooltip = memo(function EdgeTooltip({
       role={tooltip.pinned ? 'region' : 'tooltip'}
       aria-label={tooltip.pinned ? 'Link details' : undefined}
       data-testid="edge-tooltip"
+      data-state={state}
+      aria-hidden={state === 'closing' ? true : undefined}
       data-pinned={tooltip.pinned ? 'true' : undefined}
       style={{ left: `${pos.left}px`, top: `${pos.top}px` }}
       onClick={(e) => e.stopPropagation()}
@@ -1868,7 +1842,14 @@ const EdgeTooltip = memo(function EdgeTooltip({
             title="Close"
             onClick={onClose}
           >
-            ✕
+            <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+              <path
+                d="M3 3L9 9M9 3L3 9"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+              />
+            </svg>
           </button>
         )}
       </div>
@@ -2009,6 +1990,7 @@ function KnowledgeMapInner({
   const [revertingChangeId, setRevertingChangeId] = useState<string | null>(null);
   const [prError, setPrError] = useState<string | null>(null);
   const [lightboxFigure, setLightboxFigure] = useState<LightboxFigure | null>(null);
+  const [presentedLightbox, setPresentedLightbox] = useState<LightboxFigure | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchActiveIdx, setSearchActiveIdx] = useState(0);
@@ -2945,17 +2927,6 @@ function KnowledgeMapInner({
   }, [contextMenu]);
 
   useEffect(() => {
-    if (!sectionDialog) return;
-    const raf = requestAnimationFrame(() => {
-      sectionDialogInputRef.current?.focus();
-      if (sectionDialog.kind === 'rename-section') {
-        sectionDialogInputRef.current?.select();
-      }
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [sectionDialog]);
-
-  useEffect(() => {
     const timers = pulsingTimersRef.current;
     return () => {
       if (toastTimerRef.current !== null) {
@@ -2970,15 +2941,6 @@ function KnowledgeMapInner({
       timers.clear();
     };
   }, []);
-
-  useEffect(() => {
-    if (searchOpen) {
-      requestAnimationFrame(() => searchInputRef.current?.focus());
-    } else {
-      setSearchQuery('');
-      setSearchActiveIdx(0);
-    }
-  }, [searchOpen]);
 
   useEffect(() => {
     if (!edgeTooltip) return;
@@ -3934,12 +3896,55 @@ function KnowledgeMapInner({
     setPresentedNode(null);
   }, []);
 
+  useEffect(() => {
+    if (lightboxFigure) {
+      setPresentedLightbox(lightboxFigure);
+    }
+  }, [lightboxFigure]);
+
+  const activeLightbox = lightboxFigure ?? presentedLightbox;
+
   const inspectorPhase = usePresenceTransition(
     Boolean(selectedNode),
     INSPECTOR_TRANSITION_MS,
     handleInspectorExited,
   );
   const legendPhase = usePresenceTransition(showLegend && hasVisibleGraph, LEGEND_TRANSITION_MS);
+  const changesPhase = usePresenceTransition(
+    activePopover === 'changes' && hasAnyChanges,
+    CHANGES_TRANSITION_MS,
+  );
+  const searchPhase = usePresenceTransition(searchOpen, SEARCH_TRANSITION_MS);
+  const contextMenuPresence = useRetainedPresence(contextMenu, CONTEXT_MENU_TRANSITION_MS);
+  const edgeTooltipPresence = useRetainedPresence(
+    contextMenu ? null : edgeTooltip,
+    EDGE_TOOLTIP_TRANSITION_MS,
+  );
+  const confirmDeletePresence = useRetainedPresence(confirmDelete, MODAL_TRANSITION_MS);
+  const sectionDialogPresence = useRetainedPresence(sectionDialog, MODAL_TRANSITION_MS);
+
+  useEffect(() => {
+    if (!sectionDialog || !sectionDialogPresence.mounted) return;
+    const raf = requestAnimationFrame(() => {
+      sectionDialogInputRef.current?.focus();
+      if (sectionDialog.kind === 'rename-section') {
+        sectionDialogInputRef.current?.select();
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [sectionDialog, sectionDialogPresence.mounted]);
+
+  useEffect(() => {
+    if (searchOpen && searchPhase !== 'hidden') {
+      const raf = requestAnimationFrame(() => searchInputRef.current?.focus());
+      return () => cancelAnimationFrame(raf);
+    }
+    if (!searchOpen && searchPhase === 'hidden') {
+      setSearchQuery('');
+      setSearchActiveIdx(0);
+    }
+    return undefined;
+  }, [searchOpen, searchPhase]);
 
   const proposalOverlaysById = useMemo(() => {
     const map = new Map<string, ProposalPreviewOverlay>();
@@ -4779,7 +4784,7 @@ function KnowledgeMapInner({
   }, [cancelPendingFocus, commitCamera, computeFullFitForMode]);
 
   const searchResults = useMemo(() => {
-    if (!searchOpen) return [];
+    if (!searchOpen && searchPhase === 'hidden') return [];
     const allNodes = graph?.nodes ?? [];
     const q = searchQuery.trim().toLowerCase();
     if (!q) {
@@ -4810,7 +4815,7 @@ function KnowledgeMapInner({
     }
     scored.sort((a, b) => b.score - a.score || a.node.id.localeCompare(b.node.id));
     return scored.slice(0, 12).map((s) => s.node);
-  }, [searchOpen, graph?.nodes, searchQuery, coreOrderById]);
+  }, [searchOpen, searchPhase, graph?.nodes, searchQuery, coreOrderById]);
 
   const handleJumpSearchResult = useCallback(
     (claimId: string) => {
@@ -5248,13 +5253,15 @@ function KnowledgeMapInner({
             </div>
           )}
 
-          {activePopover === 'changes' && hasAnyChanges && (
+          {changesPhase !== 'hidden' && (
             <div
               ref={popoverRef}
               className="wb-popover wb-popover-changes"
               role="dialog"
               aria-label="Map changes and review queue"
               data-testid="changes-dropdown"
+              data-state={changesPhase}
+              aria-hidden={changesPhase === 'closing' ? true : undefined}
             >
               <div className="wb-popover-head">
                 <div className="wb-popover-head-title">
@@ -5267,9 +5274,17 @@ function KnowledgeMapInner({
                   type="button"
                   className="wb-icon-btn"
                   aria-label="Close changes menu"
+                  title="Close (Esc)"
                   onClick={closePopover}
                 >
-                  ✕
+                  <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+                    <path
+                      d="M3.5 3.5L10.5 10.5M10.5 3.5L3.5 10.5"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                    />
+                  </svg>
                 </button>
               </div>
               {prError && <div className="wb-inline-error wb-popover-error">{prError}</div>}
@@ -5338,32 +5353,12 @@ function KnowledgeMapInner({
                             </div>
 
                             {refreshNotice ? (
-                              <div
-                                role="status"
-                                style={{
-                                  padding: '6px 9px',
-                                  borderRadius: 6,
-                                  background: 'var(--ep-stale-bg)',
-                                  color: 'var(--ep-stale-fg)',
-                                  fontSize: 11.5,
-                                  lineHeight: 1.4,
-                                }}
-                              >
+                              <div role="status" className="wb-change-notice">
                                 {refreshNotice.reason}
                               </div>
                             ) : (
                               isStaleDraft && (
-                                <div
-                                  role="status"
-                                  style={{
-                                    padding: '6px 9px',
-                                    borderRadius: 6,
-                                    background: 'var(--ep-stale-bg)',
-                                    color: 'var(--ep-stale-fg)',
-                                    fontSize: 11.5,
-                                    lineHeight: 1.4,
-                                  }}
-                                >
+                                <div role="status" className="wb-change-notice">
                                   {pr.stale_reason ||
                                     'Modified since draft. Refresh preview before approving.'}
                                 </div>
@@ -5786,7 +5781,14 @@ function KnowledgeMapInner({
                 title="Hide legend"
                 onClick={handleToggleLegend}
               >
-                ✕
+                <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                  <path
+                    d="M3 3L9 9M9 3L3 9"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                  />
+                </svg>
               </button>
             </aside>
           )}
@@ -5945,17 +5947,19 @@ function KnowledgeMapInner({
             />
           )}
 
-          {edgeTooltip && !contextMenu && (
+          {edgeTooltipPresence.mounted && edgeTooltipPresence.presented && (
             <EdgeTooltip
-              tooltip={edgeTooltip}
+              tooltip={edgeTooltipPresence.presented}
+              state={edgeTooltipPresence.phase as Exclude<PresencePhase, 'hidden'>}
               bounds={canvasSize}
               onClose={() => setEdgeTooltip(null)}
             />
           )}
 
-          {contextMenu && (
+          {contextMenuPresence.mounted && contextMenuPresence.presented && (
             <ContextMenu
-              menu={contextMenu}
+              menu={contextMenuPresence.presented}
+              state={contextMenuPresence.phase as Exclude<PresencePhase, 'hidden'>}
               bounds={canvasSize}
               sections={allSections}
               actions={contextMenuActions}
@@ -5963,187 +5967,215 @@ function KnowledgeMapInner({
             />
           )}
 
-          {confirmDelete && (
-            <div
-              className="wb-modal-backdrop"
-              onClick={() => {
-                if (!confirmDeleteBusy) setConfirmDelete(null);
-              }}
-            >
+          {confirmDeletePresence.mounted && confirmDeletePresence.presented && (() => {
+            const activeConfirmDelete = confirmDeletePresence.presented;
+            const confirmPhase = confirmDeletePresence.phase;
+            return (
               <div
-                className="wb-modal wb-modal-dialog"
-                role="dialog"
-                aria-modal="true"
-                aria-label={confirmDelete.kind === 'claim' ? 'Delete claim' : 'Remove link'}
-                data-testid="confirm-delete-modal"
-                onClick={(e) => e.stopPropagation()}
+                className="wb-modal-backdrop"
+                data-state={confirmPhase}
+                aria-hidden={confirmPhase === 'closing' ? true : undefined}
+                onClick={() => {
+                  if (!confirmDeleteBusy) setConfirmDelete(null);
+                }}
               >
-                <div className="wb-modal-head">
-                  <strong className="wb-modal-title">
-                    {confirmDelete.kind === 'claim' ? 'Delete claim' : 'Remove link'}
-                  </strong>
-                  <button
-                    type="button"
-                    className="wb-icon-btn"
-                    aria-label="Close dialog"
-                    disabled={confirmDeleteBusy}
-                    onClick={() => setConfirmDelete(null)}
-                  >
-                    ✕
-                  </button>
-                </div>
-                <p className="wb-modal-sub">
-                  {confirmDelete.kind === 'claim' ? (
-                    confirmDelete.connectedEdgeCount > 0 ? (
+                <div
+                  className="wb-modal wb-modal-dialog"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label={activeConfirmDelete.kind === 'claim' ? 'Delete claim' : 'Remove link'}
+                  data-testid="confirm-delete-modal"
+                  data-state={confirmPhase}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="wb-modal-head">
+                    <strong className="wb-modal-title">
+                      {activeConfirmDelete.kind === 'claim' ? 'Delete claim' : 'Remove link'}
+                    </strong>
+                    <button
+                      type="button"
+                      className="wb-icon-btn"
+                      aria-label="Close dialog"
+                      disabled={confirmDeleteBusy}
+                      onClick={() => setConfirmDelete(null)}
+                    >
+                      <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+                        <path
+                          d="M3.5 3.5L10.5 10.5M10.5 3.5L3.5 10.5"
+                          stroke="currentColor"
+                          strokeWidth="1.5"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    </button>
+                  </div>
+                  <p className="wb-modal-sub">
+                    {activeConfirmDelete.kind === 'claim' ? (
+                      activeConfirmDelete.connectedEdgeCount > 0 ? (
+                        <>
+                          Delete claim <span className="wb-num">{activeConfirmDelete.claim.id}</span> and
+                          remove{' '}
+                          <span className="wb-num">
+                            {formatLinkCount(activeConfirmDelete.connectedEdgeCount)}
+                          </span>
+                          ? You can undo this later in Changes.
+                        </>
+                      ) : (
+                        <>
+                          Delete claim <span className="wb-num">{activeConfirmDelete.claim.id}</span>? You
+                          can undo this later in Changes.
+                        </>
+                      )
+                    ) : (
                       <>
-                        Delete claim <span className="wb-num">{confirmDelete.claim.id}</span> and
-                        remove{' '}
-                        <span className="wb-num">
-                          {formatLinkCount(confirmDelete.connectedEdgeCount)}
-                        </span>
+                        Remove <strong>{activeConfirmDelete.relationLabel}</strong> link between{' '}
+                        <strong>
+                          {stripLatexToAccessibleText(
+                            activeConfirmDelete.sourceTitle || activeConfirmDelete.edge.source,
+                          )}
+                        </strong>{' '}
+                        and{' '}
+                        <strong>
+                          {stripLatexToAccessibleText(
+                            activeConfirmDelete.targetTitle || activeConfirmDelete.edge.target,
+                          )}
+                        </strong>
                         ? You can undo this later in Changes.
+                      </>
+                    )}
+                  </p>
+                  {confirmDeleteError && (
+                    <div className="wb-inline-error">{confirmDeleteError}</div>
+                  )}
+                  <div className="wb-modal-actions">
+                    <button
+                      type="button"
+                      className="wb-btn wb-btn-subtle wb-btn-compact"
+                      disabled={confirmDeleteBusy}
+                      onClick={() => setConfirmDelete(null)}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="wb-btn wb-btn-danger wb-btn-compact"
+                      disabled={confirmDeleteBusy}
+                      onClick={() => void handleSubmitConfirmDelete()}
+                    >
+                      {confirmDeleteBusy
+                        ? activeConfirmDelete.kind === 'claim'
+                          ? 'Deleting…'
+                          : 'Removing…'
+                        : activeConfirmDelete.kind === 'claim'
+                          ? 'Delete'
+                          : 'Remove'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
+          {sectionDialogPresence.mounted && sectionDialogPresence.presented && (() => {
+            const activeSectionDialog = sectionDialogPresence.presented;
+            const sectionPhase = sectionDialogPresence.phase;
+            return (
+              <div
+                className="wb-modal-backdrop"
+                data-state={sectionPhase}
+                aria-hidden={sectionPhase === 'closing' ? true : undefined}
+                onClick={() => {
+                  if (!sectionDialogBusy) setSectionDialog(null);
+                }}
+              >
+                <form
+                  className="wb-modal-dialog"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label={
+                    activeSectionDialog.kind === 'new-section' ? 'Move claim to new section' : 'Rename section'
+                  }
+                  data-testid="section-modal-dialog"
+                  data-state={sectionPhase}
+                  onClick={(e) => e.stopPropagation()}
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleSubmitSectionDialog();
+                  }}
+                >
+                  <div className="wb-modal-head">
+                    <strong className="wb-modal-title">
+                      {activeSectionDialog.kind === 'new-section' ? 'Move to new section' : 'Rename section'}
+                    </strong>
+                    <button
+                      type="button"
+                      className="wb-icon-btn"
+                      aria-label="Close dialog"
+                      disabled={sectionDialogBusy}
+                      onClick={() => setSectionDialog(null)}
+                    >
+                      <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+                        <path
+                          d="M3.5 3.5L10.5 10.5M10.5 3.5L3.5 10.5"
+                          stroke="currentColor"
+                          strokeWidth="1.5"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    </button>
+                  </div>
+                  <p className="wb-modal-sub">
+                    {activeSectionDialog.kind === 'new-section' ? (
+                      <>
+                        Assign <span className="wb-num">{activeSectionDialog.claim.id}</span> to a new map
+                        section.
                       </>
                     ) : (
                       <>
-                        Delete claim <span className="wb-num">{confirmDelete.claim.id}</span>? You
-                        can undo this later in Changes.
+                        Rename section <span className="wb-num">§{activeSectionDialog.sectionIndex}</span>{' '}
+                        across all claims currently in &ldquo;{activeSectionDialog.oldCluster}&rdquo;.
                       </>
-                    )
-                  ) : (
-                    <>
-                      Remove <strong>{confirmDelete.relationLabel}</strong> link between{' '}
-                      <strong>
-                        {stripLatexToAccessibleText(
-                          confirmDelete.sourceTitle || confirmDelete.edge.source,
-                        )}
-                      </strong>{' '}
-                      and{' '}
-                      <strong>
-                        {stripLatexToAccessibleText(
-                          confirmDelete.targetTitle || confirmDelete.edge.target,
-                        )}
-                      </strong>
-                      ? You can undo this later in Changes.
-                    </>
-                  )}
-                </p>
-                {confirmDeleteError && (
-                  <div className="wb-inline-error">{confirmDeleteError}</div>
-                )}
-                <div className="wb-modal-actions">
-                  <button
-                    type="button"
-                    className="wb-btn wb-btn-subtle wb-btn-compact"
-                    disabled={confirmDeleteBusy}
-                    onClick={() => setConfirmDelete(null)}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    className="wb-btn wb-btn-danger wb-btn-compact"
-                    disabled={confirmDeleteBusy}
-                    onClick={() => void handleSubmitConfirmDelete()}
-                  >
-                    {confirmDeleteBusy
-                      ? confirmDelete.kind === 'claim'
-                        ? 'Deleting…'
-                        : 'Removing…'
-                      : confirmDelete.kind === 'claim'
-                        ? 'Delete'
-                        : 'Remove'}
-                  </button>
-                </div>
+                    )}
+                  </p>
+                  <input
+                    ref={sectionDialogInputRef}
+                    type="text"
+                    className="wb-modal-input"
+                    aria-label="Section name"
+                    placeholder="Section name…"
+                    value={sectionDialogInput}
+                    disabled={sectionDialogBusy}
+                    onChange={(e) => {
+                      setSectionDialogInput(e.target.value);
+                      setSectionDialogError(null);
+                    }}
+                  />
+                  {sectionDialogError && <div className="wb-inline-error">{sectionDialogError}</div>}
+                  <div className="wb-modal-actions">
+                    <button
+                      type="button"
+                      className="wb-btn wb-btn-subtle wb-btn-compact"
+                      disabled={sectionDialogBusy}
+                      onClick={() => setSectionDialog(null)}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="wb-btn wb-btn-accent wb-btn-compact"
+                      disabled={sectionDialogBusy || !sectionDialogInput.trim()}
+                    >
+                      {sectionDialogBusy
+                        ? 'Saving…'
+                        : activeSectionDialog.kind === 'new-section'
+                          ? 'Move'
+                          : 'Rename'}
+                    </button>
+                  </div>
+                </form>
               </div>
-            </div>
-          )}
-
-          {sectionDialog && (
-            <div
-              className="wb-modal-backdrop"
-              onClick={() => {
-                if (!sectionDialogBusy) setSectionDialog(null);
-              }}
-            >
-              <form
-                className="wb-modal-dialog"
-                role="dialog"
-                aria-modal="true"
-                aria-label={
-                  sectionDialog.kind === 'new-section' ? 'Move claim to new section' : 'Rename section'
-                }
-                data-testid="section-modal-dialog"
-                onClick={(e) => e.stopPropagation()}
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void handleSubmitSectionDialog();
-                }}
-              >
-                <div className="wb-modal-head">
-                  <strong className="wb-modal-title">
-                    {sectionDialog.kind === 'new-section' ? 'Move to new section' : 'Rename section'}
-                  </strong>
-                  <button
-                    type="button"
-                    className="wb-icon-btn"
-                    aria-label="Close dialog"
-                    disabled={sectionDialogBusy}
-                    onClick={() => setSectionDialog(null)}
-                  >
-                    ✕
-                  </button>
-                </div>
-                <p className="wb-modal-sub">
-                  {sectionDialog.kind === 'new-section' ? (
-                    <>
-                      Assign <span className="wb-num">{sectionDialog.claim.id}</span> to a new map
-                      section.
-                    </>
-                  ) : (
-                    <>
-                      Rename section <span className="wb-num">§{sectionDialog.sectionIndex}</span>{' '}
-                      across all claims currently in &ldquo;{sectionDialog.oldCluster}&rdquo;.
-                    </>
-                  )}
-                </p>
-                <input
-                  ref={sectionDialogInputRef}
-                  type="text"
-                  className="wb-modal-input"
-                  aria-label="Section name"
-                  placeholder="Section name…"
-                  value={sectionDialogInput}
-                  disabled={sectionDialogBusy}
-                  onChange={(e) => {
-                    setSectionDialogInput(e.target.value);
-                    setSectionDialogError(null);
-                  }}
-                />
-                {sectionDialogError && <div className="wb-inline-error">{sectionDialogError}</div>}
-                <div className="wb-modal-actions">
-                  <button
-                    type="button"
-                    className="wb-btn wb-btn-subtle wb-btn-compact"
-                    disabled={sectionDialogBusy}
-                    onClick={() => setSectionDialog(null)}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="wb-btn wb-btn-accent wb-btn-compact"
-                    disabled={sectionDialogBusy || !sectionDialogInput.trim()}
-                  >
-                    {sectionDialogBusy
-                      ? 'Saving…'
-                      : sectionDialog.kind === 'new-section'
-                        ? 'Move'
-                        : 'Rename'}
-                  </button>
-                </div>
-              </form>
-            </div>
-          )}
+            );
+          })()}
 
           {toast && (
             <div
@@ -6176,9 +6208,11 @@ function KnowledgeMapInner({
             </div>
           )}
 
-          {searchOpen && (
+          {searchPhase !== 'hidden' && (
             <div
               className="wb-search-backdrop"
+              data-state={searchPhase}
+              aria-hidden={searchPhase === 'closing' ? true : undefined}
               onClick={() => setSearchOpen(false)}
             >
               <div
@@ -6186,9 +6220,26 @@ function KnowledgeMapInner({
                 role="dialog"
                 aria-modal="true"
                 aria-label="Jump to claim"
+                data-state={searchPhase}
                 onClick={(e) => e.stopPropagation()}
               >
                 <div className="wb-search-input-row">
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    className="wb-search-icon"
+                    aria-hidden="true"
+                  >
+                    <circle cx="7.25" cy="7.25" r="4.75" stroke="currentColor" strokeWidth="1.45" />
+                    <path
+                      d="M11 11L14 14"
+                      stroke="currentColor"
+                      strokeWidth="1.45"
+                      strokeLinecap="round"
+                    />
+                  </svg>
                   <input
                     ref={searchInputRef}
                     type="text"
@@ -6227,9 +6278,17 @@ function KnowledgeMapInner({
                     type="button"
                     className="wb-icon-btn"
                     aria-label="Close search"
+                    title="Close (Esc)"
                     onClick={() => setSearchOpen(false)}
                   >
-                    ✕
+                    <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+                      <path
+                        d="M3.5 3.5L10.5 10.5M10.5 3.5L3.5 10.5"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                      />
+                    </svg>
                   </button>
                 </div>
                 <div className="wb-search-results" role="listbox" aria-label="Matching claims">
@@ -6270,9 +6329,11 @@ function KnowledgeMapInner({
             </div>
           )}
 
-          {lightboxFigure && (() => {
+        </div>
+
+        {activeLightbox && (() => {
             const slideNode =
-              lightboxFigure.node ??
+              activeLightbox.node ??
               (selectedNodeId ? graph?.nodes.find((n) => n.id === selectedNodeId) : undefined);
             const liveSlideNode = slideNode
               ? (graph?.nodes.find((n) => n.id === slideNode.id) ?? slideNode)
@@ -6297,16 +6358,17 @@ function KnowledgeMapInner({
 
             return (
               <ExpandedSlideView
-                src={lightboxFigure.src}
-                alt={stripLatexToAccessibleText(lightboxFigure.name || lightboxFigure.title)}
-                figurePath={lightboxFigure.path}
-                figureFilename={lightboxFigure.name}
+                open={Boolean(lightboxFigure)}
+                src={activeLightbox.src}
+                alt={stripLatexToAccessibleText(activeLightbox.name || activeLightbox.title)}
+                figurePath={activeLightbox.path}
+                figureFilename={activeLightbox.name}
                 eyebrow={
                   liveSlideNode
                     ? `${liveSlideNode.cluster || liveSlideNode.topic || 'General'} · ${liveSlideNode.id}`
                     : undefined
                 }
-                title={liveSlideNode?.title ?? lightboxFigure.title}
+                title={liveSlideNode?.title ?? activeLightbox.title}
                 badges={
                   liveSlideNode ? (
                     <>
@@ -6381,10 +6443,10 @@ function KnowledgeMapInner({
                 }
                 transport={transport}
                 onClose={() => setLightboxFigure(null)}
+                onExited={() => setPresentedLightbox(null)}
               />
             );
           })()}
-        </div>
       </div>
     </div>
   );
