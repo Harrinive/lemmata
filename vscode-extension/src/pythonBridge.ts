@@ -575,7 +575,7 @@ export class PythonWorkbenchBridge {
 
       const startupTimer = setTimeout(() => {
         fail(new Error('startup timed out'));
-      }, 8_000);
+      }, 20_000);
 
       const onError = (err: Error) => fail(err);
       const onExit = (code: number | null) => {
