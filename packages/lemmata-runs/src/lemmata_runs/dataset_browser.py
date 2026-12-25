@@ -109,6 +109,19 @@ _COORD_PREFIX_RE = re.compile(
 _CONVERGENCE_GROUP_TOKENS: frozenset[str] = frozenset(
     {"convergence", "conv", "refinement", "ladder"}
 )
+_DIAGNOSTIC_GROUP_TOKENS: frozenset[str] = frozenset(
+    {
+        "convergence",
+        "conv",
+        "refinement",
+        "verification",
+        "diagnostic",
+        "diagnostics",
+        "benchmark",
+        "benchmarks",
+    }
+)
+_DIAGNOSTIC_NAME_RE = re.compile(r"(?:^|_)conv(?:$|_|ergence)", re.IGNORECASE)
 _COUPLED_LADDER_SUFFIX_RE = re.compile(r"(?:_ladder|_cut)$", re.IGNORECASE)
 _SHORT_COORD_EXACT: frozenset[str] = frozenset({"x", "y", "z", "t", "k", "q", "f"})
 _COORD_GROUP_NAMES: frozenset[str] = frozenset(
@@ -1156,6 +1169,50 @@ def _build_array_slice_payload(
     return payload_cls(**payload_kwargs)
 
 
+def _is_diagnostic_dataset_path(ds_path: str) -> bool:
+    norm = ds_path.strip("/")
+    if not norm:
+        return False
+    parts = [p.lower() for p in norm.split("/") if p]
+    for seg in parts[:-1]:
+        tokens = {tok for tok in re.split(r"[^a-z0-9]+", seg) if tok}
+        if tokens & _DIAGNOSTIC_GROUP_TOKENS:
+            return True
+    base = parts[-1]
+    return bool(_DIAGNOSTIC_NAME_RE.search(base))
+
+
+def _dataset_rank_key(entry: DataEntryInfo) -> tuple[int, int, int, int, str]:
+    """Rank datasets so rich 2D/3D+ physical observables precede 1D observables, diagnostics, and coords."""
+    size = math.prod(entry.shape) if entry.shape else 0
+    dtype_low = entry.dtype.lower()
+    is_numeric = entry.is_complex or any(
+        tok in dtype_low for tok in ("float", "int", "uint", "complex")
+    )
+    is_float_or_complex = entry.is_complex or "float" in dtype_low or "complex" in dtype_low
+
+    # Tier 3: Scalars, 0D/empty/non-numeric metadata, or 1D coordinate/grid/axis vectors
+    if entry.kind == "scalar" or entry.ndim == 0 or size <= 1 or not is_numeric:
+        return (3, 1, 0, -size, entry.path)
+    if entry.ndim == 1 and (
+        entry.is_coordinate
+        or _looks_like_coord_name(entry.path)
+        or _is_in_coord_group(entry.path)
+    ):
+        return (3, 0, 0, -size, entry.path)
+
+    # Tier 2: Convergence / verification / diagnostic arrays
+    if _is_diagnostic_dataset_path(entry.path):
+        return (2, 0 if entry.ndim >= 2 else 1, 0 if is_float_or_complex else 1, -size, entry.path)
+
+    # Tier 0: Non-convergence, non-coordinate 2D/3D+ physical observable arrays
+    if entry.ndim >= 2 and (size > 4 or entry.ndim == 2):
+        return (0, 0 if is_float_or_complex else 1, 0, -size, entry.path)
+
+    # Tier 1: Non-convergence, non-coordinate 1D physical observable arrays (size > 4 first)
+    return (1, 0 if size > 4 else 1, 0 if is_float_or_complex else 1, -size, entry.path)
+
+
 def _inspect_hdf5(target: Path, display: str, size_bytes: int) -> DataFileInspection:
     entries: list[DataEntryInfo] = []
     root_attrs: dict[str, Any] = {}
@@ -1202,7 +1259,7 @@ def _inspect_hdf5(target: Path, display: str, size_bytes: int) -> DataFileInspec
             error=str(exc),
         )
 
-    entries.sort(key=lambda item: item.path)
+    entries.sort(key=_dataset_rank_key)
     return DataFileInspection(
         file_path=display,
         name=target.name,
@@ -1271,6 +1328,7 @@ def _inspect_npz(target: Path, display: str, size_bytes: int) -> DataFileInspect
             error=str(exc),
         )
 
+    entries.sort(key=_dataset_rank_key)
     return DataFileInspection(
         file_path=display,
         name=target.name,

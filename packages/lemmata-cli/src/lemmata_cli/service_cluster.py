@@ -35,6 +35,7 @@ from lemmata_cli.service_formatting import (
 from lemmata_cli.vscode_workspace import (
     find_vscode_cli,
     launch_vscode_target,
+    launch_vscode_uri,
     normalize_vscode_view,
     normalize_window_placement,
     pending_vscode_view_path,
@@ -106,25 +107,33 @@ class _ClusterMixin(_ServiceBase):
             }
 
         target = resolve_vscode_workspace_target(self.workspace)
+        pending_path: Path | None = None
+        pending_token: str | None = None
+        launched = False
+
         if view_norm == "workspace":
             uri = target.path.as_uri()
-        else:
-            qs = urllib.parse.urlencode(
-                {"workspace": str(self.workspace), "view": view_norm, "window": window_norm}
-            )
-            uri = f"vscode://lemmata.lemmata/open?{qs}"
-
-        pending_path: Path | None = None
-        launched = False
-        if launch:
-            if view_norm == "knowledge":
-                write_pending_vscode_view(self.workspace, "knowledge", window=window_norm)
-                pending_path = pending_vscode_view_path(self.workspace)
-            elif view_norm == "compute":
-                write_pending_vscode_view(self.workspace, "compute", window=window_norm)
-                pending_path = pending_vscode_view_path(self.workspace)
-            if os.environ.get("LEMMATA_NO_LAUNCH_VSCODE") != "1":
+            if launch and os.environ.get("LEMMATA_NO_LAUNCH_VSCODE") != "1":
                 launched = launch_vscode_target(target)
+        else:
+            qs_params: dict[str, str] = {
+                "workspace": str(self.workspace),
+                "view": view_norm,
+                "window": window_norm,
+            }
+            if launch:
+                pending = write_pending_vscode_view(
+                    self.workspace, view_norm, window=window_norm
+                )
+                pending_path = pending_vscode_view_path(self.workspace)
+                pending_token = pending.token
+                qs_params["token"] = pending_token
+            qs = urllib.parse.urlencode(qs_params)
+            uri = f"vscode://lemmata.lemmata/open?{qs}"
+            if launch and os.environ.get("LEMMATA_NO_LAUNCH_VSCODE") != "1":
+                target_launched = launch_vscode_target(target)
+                uri_launched = launch_vscode_uri(uri)
+                launched = target_launched or uri_launched
 
         result: dict[str, Any] = {
             "ok": True,
@@ -139,6 +148,8 @@ class _ClusterMixin(_ServiceBase):
         }
         if pending_path is not None:
             result["pending_view_path"] = str(pending_path)
+        if pending_token is not None:
+            result["token"] = pending_token
         return result
 
     def _read_tracked_cluster_jobs(self) -> list[dict[str, Any]]:

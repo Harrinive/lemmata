@@ -75,6 +75,7 @@ _RESEARCHER_DELTA_ACTIONS: frozenset[str] = frozenset(
         "delete_claim",
         "remove_edge",
         "mark_stale",
+        "accept_claim",
         "set_role",
         "move_section",
         "rename_section",
@@ -1620,6 +1621,64 @@ class KnowledgeGraphEngine:
                         before_files=before_files,
                     )
                 return report
+
+    def accept_claim(
+        self,
+        claim_id: str,
+        *,
+        actor: str = "researcher",
+    ) -> dict[str, Any]:
+        """Accept a reviewed non-question claim as `VERIFIED` with reversible change history."""
+        with self.mutation_lock():
+            validate_claim_id(claim_id)
+            existing = self._read_claim_for_mutation(claim_id)
+            if existing is None:
+                raise ValueError(f"Claim '{claim_id}' does not exist")
+            node, edges = existing
+            if node.kind == ClaimKind.QUESTION:
+                raise ValueError("Question claims cannot be accepted as verified")
+
+            if node.status == EpistemicStatus.VERIFIED:
+                return {
+                    "claim_id": node.id,
+                    "status": node.status.value,
+                    "change_id": self.last_change_id,
+                }
+
+            previous_status = node.status
+            with self._change_scope() as (before_files, is_outer):
+                self._snapshot_claim_before_write(claim_id)
+                now = datetime.now(UTC).isoformat(timespec="seconds")
+                updated = node.model_copy(
+                    update={"status": EpistemicStatus.VERIFIED, "updated_at": now}
+                )
+                self._write_claim(updated, edges)
+                with self._connect() as conn:
+                    self._index_claim(conn, updated, edges)
+                self.store.append_event(
+                    action="accept_claim",
+                    actor=actor,
+                    payload={
+                        "claim_id": claim_id,
+                        "previous_status": previous_status.value,
+                        "status": updated.status.value,
+                    },
+                )
+                if is_outer and before_files:
+                    self._record_change(
+                        actor=actor,
+                        action="accept_claim",
+                        summary=f"Accepted '{updated.title}'",
+                        affected_nodes=[claim_id],
+                        affected_titles=[updated.title],
+                        node_actions={claim_id: "updated"},
+                        before_files=before_files,
+                    )
+                return {
+                    "claim_id": updated.id,
+                    "status": updated.status.value,
+                    "change_id": self.last_change_id,
+                }
 
     def set_claim_priority(
         self,

@@ -49,6 +49,7 @@ from lemmata_cli.service_formatting import (
 )
 
 _TAKEAWAY_MAX_CHARS = 240
+_EXPLICIT_SUMMARY_MAX_CHARS = 320
 _ABBREV_END_RE = re.compile(
     r"(?:^|\s)(?:fig|figs|eq|eqs|ref|refs|sec|secs|app|al|e\.g|i\.e|vs|approx|no|vol)\.$",
     re.IGNORECASE,
@@ -99,7 +100,7 @@ def _cap_takeaway_latex_safe(text: str, max_chars: int = _TAKEAWAY_MAX_CHARS) ->
     fitting_sentences = [end for end in sentence_ends if end <= max_chars]
     if fitting_sentences:
         chosen = fitting_sentences[min(1, len(fitting_sentences) - 1)]
-        if chosen >= 40:
+        if chosen >= 15:
             return text[:chosen].strip()
 
     for sp in reversed(safe_spaces):
@@ -116,10 +117,22 @@ def _cap_takeaway_latex_safe(text: str, max_chars: int = _TAKEAWAY_MAX_CHARS) ->
 
 
 def _derive_takeaway(statement: str, legacy_summary: str = "") -> str:
-    """Auto-derive a concise 1–2 sentence takeaway (`<= 240` chars) from paragraph 1 of `statement`.
+    """Return a concise slide takeaway without mid-sentence truncation on short explicit summaries.
 
-    Falls back to legacy frontmatter `summary` only when `statement` is empty.
+    Preserves a concise explicit `summary` (`<= 320` chars) in full; longer explicit summaries
+    prefer clean sentence-boundary truncation. When `summary` is empty, derives a clean 1–2
+    sentence takeaway from paragraph 1 of `statement`.
     """
+    raw_summary = (legacy_summary or "").strip()
+    if raw_summary:
+        clean_summary = re.sub(
+            r"\s+", " ", normalize_prose_escapes(raw_summary, single_line=True)
+        ).strip()
+        if clean_summary:
+            if len(clean_summary) <= _EXPLICIT_SUMMARY_MAX_CHARS:
+                return clean_summary
+            return _cap_takeaway_latex_safe(clean_summary, max_chars=_EXPLICIT_SUMMARY_MAX_CHARS)
+
     raw_stmt = (statement or "").strip()
     if raw_stmt:
         paragraphs = [p.strip() for p in re.split(r"\n\s*\n", raw_stmt) if p.strip()]
@@ -128,9 +141,7 @@ def _derive_takeaway(statement: str, legacy_summary: str = "") -> str:
             first = re.sub(r"\s+", " ", first).strip()
             if first:
                 return _cap_takeaway_latex_safe(normalize_prose_escapes(first, single_line=True))
-    return _cap_takeaway_latex_safe(
-        normalize_prose_escapes((legacy_summary or "").strip(), single_line=True)
-    )
+    return ""
 
 
 def _is_scalar_regime_constant(value: Any) -> bool:

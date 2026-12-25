@@ -10,6 +10,7 @@ import json
 import math
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -107,6 +108,56 @@ def _runtime_event_name(method: str, params: dict[str, Any]) -> str:
         ).strip()
         return f"event.{ev_type}" if ev_type else "event.unknown"
     return method.replace("/", ".")
+
+
+def _default_acpira_sessions_db_path() -> Path | None:
+    """Return the Acpira SQLite sessions DB path, or `None` when disabled via env var."""
+    raw = os.environ.get("LEMMATA_ACPIRA_SESSIONS_DB")
+    if raw is not None:
+        cleaned = raw.strip()
+        if not cleaned or cleaned.lower() in {"none", "off"}:
+            return None
+        return Path(cleaned).expanduser()
+    raw_home = os.environ.get("ACPIRA_HOME", "").strip()
+    if raw_home:
+        return Path(raw_home).expanduser() / "sessions" / "sessions.db"
+    return Path.home() / ".acpira" / "sessions" / "sessions.db"
+
+
+def _lookup_session_cwd_in_db(session_id: str) -> str | None:
+    """Read-only lookup of a session's exact `cwd` from Acpira's local SQLite sessions DB."""
+    sid = session_id.strip()
+    if not sid:
+        return None
+    db_path = _default_acpira_sessions_db_path()
+    if db_path is None or not db_path.is_file():
+        return None
+
+    conn: sqlite3.Connection | None = None
+    try:
+        uri = f"{db_path.resolve().as_uri()}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=1.0)
+        with contextlib.suppress(sqlite3.Error):
+            row = conn.execute("SELECT summary FROM session WHERE id = ?", (sid,)).fetchone()
+            if row and isinstance(row[0], str):
+                with contextlib.suppress(json.JSONDecodeError, ValueError, TypeError):
+                    parsed = json.loads(row[0])
+                    if isinstance(parsed, dict):
+                        cwd_val = parsed.get("cwd")
+                        if isinstance(cwd_val, str) and cwd_val.strip():
+                            return cwd_val.strip()
+        for table in ("sessions", "session"):
+            with contextlib.suppress(sqlite3.Error):
+                row = conn.execute(f"SELECT cwd FROM {table} WHERE id = ?", (sid,)).fetchone()
+                if row and isinstance(row[0], str) and row[0].strip():
+                    return row[0].strip()
+    except (sqlite3.Error, OSError):
+        return None
+    finally:
+        if conn is not None:
+            with contextlib.suppress(Exception):
+                conn.close()
+    return None
 
 
 def _first_nonempty_str(*values: Any) -> str | None:
@@ -527,16 +578,31 @@ class Plugin:
         keys = resp.get("keys") if isinstance(resp, dict) else None
         return [str(k) for k in keys] if isinstance(keys, list) else []
 
-    def resolve_cwd_raw(self, params: dict[str, Any]) -> str:
-        """Resolve active workspace string (local path or `ssh://...` URI) without `Path` mangling."""
+    def resolve_cwd_raw(
+        self, params: dict[str, Any], *, strict_session: bool = False
+    ) -> str:
+        """Resolve active workspace string (local path or `ssh://...` URI) without `Path` mangling.
+
+        When `strict_session=True` and an explicit `session` ID is provided that cannot be
+        resolved via cache, `session/get`, `session/list`, or Acpira's SQLite sessions DB,
+        returns `""` instead of falling back to an unrelated cached `last_active_cwd`.
+        """
         explicit_cwd = params.get("cwd")
+        raw_session = params.get("session") or params.get("sessionId")
+        session_id = (
+            raw_session.strip()
+            if isinstance(raw_session, str) and raw_session.strip()
+            else None
+        )
+
         if isinstance(explicit_cwd, str) and explicit_cwd.strip():
             resolved_explicit = explicit_cwd.strip()
+            if session_id:
+                self.set_cached_session_cwd(session_id, resolved_explicit)
             self.set_last_active_cwd(resolved_explicit)
             return resolved_explicit
 
-        session_id = params.get("session")
-        if isinstance(session_id, str) and session_id.strip():
+        if session_id:
             cached = self.get_cached_session_cwd(session_id)
             if cached:
                 self.set_last_active_cwd(cached)
@@ -550,6 +616,27 @@ class Plugin:
                         self.set_cached_session_cwd(session_id, cwd_val)
                         self.set_last_active_cwd(cwd_val)
                         return cwd_val
+            if self.engine_connected:
+                sessions = self.session_list()
+                if sessions:
+                    for s in sessions:
+                        s_id = _first_nonempty_str(
+                            s.get("id"), s.get("session"), s.get("sessionId")
+                        )
+                        if s_id == session_id:
+                            scwd = s.get("cwd")
+                            if isinstance(scwd, str) and scwd.strip():
+                                cwd_val = scwd.strip()
+                                self.set_cached_session_cwd(session_id, cwd_val)
+                                self.set_last_active_cwd(cwd_val)
+                                return cwd_val
+            db_cwd = _lookup_session_cwd_in_db(session_id)
+            if db_cwd:
+                self.set_cached_session_cwd(session_id, db_cwd)
+                self.set_last_active_cwd(db_cwd)
+                return db_cwd
+            if strict_session:
+                return ""
 
         last_cwd = self.get_last_active_cwd()
         if last_cwd:

@@ -753,3 +753,43 @@ def launch_vscode_target(target: VSCodeWorkspaceTarget) -> bool:
             except OSError:
                 return False
     return False
+
+
+def launch_vscode_uri(uri: str) -> bool:
+    """Dispatch a `vscode://` URI directly to VS Code without blocking."""
+    cleaned = uri.strip()
+    if not cleaned or os.environ.get("LEMMATA_NO_LAUNCH_VSCODE") == "1":
+        return False
+    try:
+        if sys.platform == "darwin":
+            open_bin = shutil.which("open")
+            if open_bin:
+                subprocess.Popen(
+                    [open_bin, cleaned],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                return True
+        cli = find_vscode_cli()
+        if cli:
+            subprocess.Popen(
+                [cli, "--open-url", cleaned],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True
+        if sys.platform == "win32":
+            startfile = getattr(os, "startfile", None)
+            if callable(startfile):
+                startfile(cleaned)
+                return True
+        elif shutil.which("xdg-open"):
+            subprocess.Popen(
+                ["xdg-open", cleaned],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True
+    except OSError:
+        return False
+    return False

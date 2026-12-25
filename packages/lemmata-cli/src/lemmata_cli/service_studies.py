@@ -31,6 +31,9 @@ from lemmata_runs import (
 
 from lemmata_cli.service_base import _ServiceBase
 from lemmata_cli.service_formatting import (
+    CARD_PREVIEW_WIDTH,
+    IMAGE_EXTENSIONS,
+    RASTER_PREVIEW_EXTENSIONS,
     _format_number,
     _is_numeric,
     _pluralize,
@@ -78,7 +81,50 @@ _GENERIC_RUN_NAME_RE = re.compile(
     re.IGNORECASE,
 )
 _SLUG_STAGE_PREFIX_RE = re.compile(r"^stage[_\s-]*(\d+)[\s_-]+(.+)$", re.IGNORECASE)
+_FIG_PREFIX_RE = re.compile(r"^fig(?:ure)?[_\s-]*(\d+[a-z]?)[_\s-]+(.+)$", re.IGNORECASE)
 _SLUG_TOKEN_RE = re.compile(r"^[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)+$")
+
+
+def _humanize_figure_title(path_str: str) -> str:
+    stem = Path(path_str).stem.strip()
+    if not stem:
+        return Path(path_str).name
+    prefix = ""
+    rest = stem
+    m_fig = _FIG_PREFIX_RE.match(stem)
+    if m_fig:
+        prefix = f"Fig. {m_fig.group(1)}: "
+        rest = m_fig.group(2)
+    words: list[str] = []
+    minor_words = {"vs", "of", "and", "in", "for", "to", "by", "on", "at", "with", "from"}
+    for idx, tok in enumerate(t for t in re.split(r"[_-]+", rest) if t):
+        low = tok.lower()
+        if tok.isupper() and 2 <= len(tok) <= 5:
+            words.append(tok)
+        elif low in {"ghz", "mhz", "khz", "hz", "cqed", "qed", "rwa", "mist", "zz", "ac", "dc", "ed"}:
+            words.append(
+                {"ghz": "GHz", "mhz": "MHz", "khz": "kHz", "hz": "Hz", "cqed": "cQED"}.get(
+                    low, tok.upper()
+                )
+            )
+        elif idx > 0 and low in minor_words:
+            words.append(low)
+        else:
+            words.append(tok.capitalize())
+    return f"{prefix}{' '.join(words)}".strip() or Path(path_str).name
+
+
+def _read_image_dimensions(path: Path) -> tuple[int | None, int | None]:
+    if not path.is_file() or path.suffix.lower() == ".svg":
+        return None, None
+    try:
+        from PIL import Image
+
+        with Image.open(path) as img:
+            w, h = img.size
+            return int(w), int(h)
+    except Exception:
+        return None, None
 
 
 def _is_descriptive_run_name(name: str) -> bool:
@@ -624,6 +670,316 @@ class _StudiesMixin(_ServiceBase):
                     mapping[art.run_id].append(node.id)
         return dict(mapping)
 
+    def _load_figure_registry(self) -> dict[str, dict[str, Any]]:
+        """Read `runs/figures.jsonl` into a normalized metadata & provenance map keyed by figure path."""
+        fig_log = self.workspace / "runs" / "figures.jsonl"
+        if not fig_log.is_file():
+            return {}
+        registry: dict[str, dict[str, Any]] = {}
+        try:
+            lines = fig_log.read_text(encoding="utf-8", errors="ignore").splitlines()
+        except OSError:
+            return {}
+        for raw_line in lines:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            raw_path = str(row.get("fig_path") or row.get("path") or "").strip()
+            if not raw_path:
+                continue
+            rel_fig = self._normalize_rel_path(raw_path) or raw_path
+            if not rel_fig:
+                continue
+
+            source_files: set[str] = set()
+            for field_name in ("used_datasets", "source_h5", "data_files"):
+                raw_val = row.get(field_name)
+                refs: list[Any] = (
+                    [raw_val]
+                    if isinstance(raw_val, str)
+                    else (list(raw_val) if isinstance(raw_val, list) else [])
+                )
+                for ref in refs:
+                    if not isinstance(ref, str) or not ref.strip():
+                        continue
+                    file_part = ref.partition("#")[0].strip()
+                    if not file_part:
+                        continue
+                    norm_df = self._normalize_rel_path(file_part) or file_part
+                    if norm_df:
+                        source_files.add(norm_df)
+
+            run_ids: list[str] = []
+            raw_rids = row.get("run_ids")
+            if isinstance(raw_rids, list):
+                for rid in raw_rids:
+                    if isinstance(rid, str) and rid.strip():
+                        run_ids.append(rid.strip())
+            elif isinstance(row.get("run_id"), str) and str(row["run_id"]).strip():
+                run_ids.append(str(row["run_id"]).strip())
+
+            title = str(row.get("title") or "").strip()
+            caption = str(row.get("caption") or "").strip()
+            prev = registry.get(rel_fig)
+            if prev is not None:
+                title = title or str(prev.get("title") or "")
+                caption = caption or str(prev.get("caption") or "")
+                if not source_files:
+                    source_files = set(prev.get("source_files") or ())
+                if not run_ids:
+                    run_ids = list(prev.get("run_ids") or ())
+            registry[rel_fig] = {
+                "path": rel_fig,
+                "title": title,
+                "caption": caption,
+                "source_files": sorted(source_files),
+                "run_ids": list(dict.fromkeys(run_ids)),
+            }
+        return registry
+
+    def _load_claim_figure_provenance(
+        self,
+    ) -> dict[str, tuple[set[str], set[str], set[str]]]:
+        """Extract figure -> (run_ids, data_files, script_files) co-occurrence from claims."""
+        claims_dir = self.workspace / "knowledge" / "claims"
+        if not claims_dir.is_dir():
+            return {}
+        prov: dict[str, tuple[set[str], set[str], set[str]]] = {}
+        for path in sorted(claims_dir.glob("*.md")):
+            if not path.is_file():
+                continue
+            try:
+                node, _ = parse_claim_markdown(
+                    path.read_text(encoding="utf-8"), default_id=path.stem
+                )
+            except Exception:
+                continue
+            fig_paths: list[str] = []
+            run_ids: set[str] = set()
+            data_paths: set[str] = set()
+            script_paths: set[str] = set()
+            for art in node.artifacts:
+                if art.run_id and art.run_id.strip():
+                    run_ids.add(art.run_id.strip())
+                if art.hdf5_path and "#" in art.hdf5_path:
+                    fpart = art.hdf5_path.partition("#")[0].strip()
+                    if fpart:
+                        norm_dp = self._normalize_rel_path(fpart) or fpart
+                        data_paths.add(norm_dp)
+                if art.file and art.file.strip():
+                    norm_f = self._normalize_rel_path(art.file.strip()) or art.file.strip()
+                    suffix = Path(norm_f).suffix.lower()
+                    if suffix in IMAGE_EXTENSIONS or art.role == "figure":
+                        fig_paths.append(norm_f)
+                    elif suffix in _DATA_FORMAT_BY_SUFFIX or art.role == "data":
+                        data_paths.add(norm_f)
+                    elif suffix in {".py", ".jl", ".m", ".cpp", ".rs"} or art.role == "script":
+                        script_paths.add(norm_f)
+            if not fig_paths:
+                continue
+            for fp in fig_paths:
+                r_set, d_set, s_set = prov.setdefault(fp, (set(), set(), set()))
+                r_set.update(run_ids)
+                d_set.update(data_paths)
+                s_set.update(script_paths)
+        return prov
+
+    def _compute_study_figure_provenance(
+        self,
+        grouped: dict[str, tuple[str, list[RunCard]]],
+    ) -> tuple[
+        dict[str, dict[str, Any]],
+        dict[str, list[dict[str, Any]]],
+        dict[str, set[str]],
+        dict[str, list[str]],
+        set[str],
+    ]:
+        """Compute owned data files, provenance cross-linked figures per study, and linked figure paths."""
+        run_to_study: dict[str, str] = {}
+        study_data_files: dict[str, set[str]] = {}
+        study_own_figures: dict[str, list[str]] = {}
+        data_file_refs: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        primary_script_studies: dict[str, set[str]] = defaultdict(set)
+
+        for sid, (_, grp_runs) in grouped.items():
+            s_data: set[str] = set()
+            s_figs: list[str] = []
+            earliest_by_file: dict[str, str] = {}
+            for r in sorted(grp_runs, key=lambda run: (run.started_at or "", run.run_id)):
+                run_to_study[r.run_id] = sid
+                prim = self._primary_script_for_run(r)
+                if prim:
+                    primary_script_studies[prim].add(sid)
+                for fig in r.figures:
+                    rel_fig = self._normalize_rel_path(fig) or fig
+                    if rel_fig and rel_fig not in s_figs:
+                        s_figs.append(rel_fig)
+                ts = r.started_at or "9999"
+                for raw_ref in (*r.data_files, *r.hdf5_datasets):
+                    fpart = raw_ref.partition("#")[0].strip()
+                    if not fpart:
+                        continue
+                    norm_df = self._normalize_rel_path(fpart) or fpart
+                    if norm_df:
+                        s_data.add(norm_df)
+                        prev_ts = earliest_by_file.get(norm_df)
+                        if prev_ts is None or ts < prev_ts:
+                            earliest_by_file[norm_df] = ts
+            study_data_files[sid] = s_data
+            study_own_figures[sid] = s_figs
+            for dp, earliest_ts in earliest_by_file.items():
+                data_file_refs[dp].append((earliest_ts, sid))
+
+        # Assign each data/HDF5 file to its producer study (earliest run referencing it,
+        # breaking ties by fewest total data files so producer studies beat multi-file plotters).
+        data_file_owner: dict[str, str] = {}
+        for dp, refs in data_file_refs.items():
+            refs.sort(key=lambda pair: (pair[0], len(study_data_files.get(pair[1], ())), pair[1]))
+            data_file_owner[dp] = refs[0][1]
+
+        owned_data_files_by_study: dict[str, set[str]] = {
+            sid: {dp for dp in s_data if data_file_owner.get(dp) == sid}
+            for sid, s_data in study_data_files.items()
+        }
+        sim_study_ids: set[str] = {
+            sid for sid, owned in owned_data_files_by_study.items() if owned
+        }
+        # Any multi-point parameter sweep (multiple runs with distinct physical or numerical
+        # parameters) is also a first-class simulation study, never a plotting-only wrapper.
+        for sid, (_, grp_runs) in grouped.items():
+            if sid in sim_study_ids:
+                continue
+            distinct_param_sets = {
+                json.dumps(
+                    {
+                        "p": r.parameters.physical,
+                        "n": r.parameters.numerical,
+                    },
+                    sort_keys=True,
+                    default=str,
+                )
+                for r in grp_runs
+                if r.parameters.physical or r.parameters.numerical
+            }
+            if len(distinct_param_sets) > 1:
+                sim_study_ids.add(sid)
+        script_owner: dict[str, str] = {}
+        for sp, sids in primary_script_studies.items():
+            sim_matches = sorted(s for s in sids if s in sim_study_ids)
+            if len(sim_matches) == 1:
+                script_owner[sp] = sim_matches[0]
+
+        figure_registry = self._load_figure_registry()
+        claim_prov = self._load_claim_figure_provenance()
+
+        # Map each figure path to its originating study (preferring a plotting-only study when present).
+        fig_source_study: dict[str, str | None] = {}
+        for sid, own_figs in study_own_figures.items():
+            is_plotter = sid not in sim_study_ids
+            for fp in own_figs:
+                if fp not in fig_source_study or is_plotter:
+                    fig_source_study[fp] = sid
+
+        candidate_figs: list[str] = list(
+            dict.fromkeys(
+                [
+                    *figure_registry.keys(),
+                    *(
+                        fp
+                        for sid, own_figs in study_own_figures.items()
+                        if sid not in sim_study_ids
+                        for fp in own_figs
+                    ),
+                ]
+            )
+        )
+
+        cross_linked_by_study: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        seen_by_study: dict[str, set[str]] = defaultdict(set)
+        cross_linked_fig_paths: set[str] = set()
+
+        for fp in sorted(candidate_figs):
+            reg = figure_registry.get(fp) or {}
+            src_sid = fig_source_study.get(fp)
+            if src_sid is None:
+                for rid in reg.get("run_ids") or ():
+                    cand_sid = run_to_study.get(rid)
+                    if cand_sid is not None:
+                        src_sid = cand_sid
+                        break
+
+            h5_sources: set[str] = set(reg.get("source_files") or ())
+            if not h5_sources and src_sid is not None and src_sid not in sim_study_ids:
+                h5_sources = set(study_data_files.get(src_sid, ()))
+
+            h5_targets: set[str] = {
+                owner
+                for dp in h5_sources
+                if (owner := data_file_owner.get(dp)) is not None
+                and owner in sim_study_ids
+                and owner != src_sid
+            }
+            run_targets: set[str] = {
+                target_sid
+                for rid in (reg.get("run_ids") or ())
+                if (target_sid := run_to_study.get(rid)) is not None
+                and target_sid in sim_study_ids
+                and target_sid != src_sid
+            }
+
+            claim_targets: set[str] = set()
+            c_runs, c_data, c_scripts = claim_prov.get(fp, (set(), set(), set()))
+            for rid in c_runs:
+                t = run_to_study.get(rid)
+                if t is not None and t in sim_study_ids and t != src_sid:
+                    claim_targets.add(t)
+            for dp in c_data:
+                t = data_file_owner.get(dp)
+                if t is not None and t in sim_study_ids and t != src_sid:
+                    claim_targets.add(t)
+            for sp in c_scripts:
+                t = script_owner.get(sp)
+                if t is not None and t in sim_study_ids and t != src_sid:
+                    claim_targets.add(t)
+
+            if h5_targets:
+                narrowed = h5_targets & claim_targets
+                if len(h5_targets) > 1 and narrowed:
+                    target_sids = narrowed
+                else:
+                    target_sids = h5_targets | run_targets
+            else:
+                target_sids = run_targets | claim_targets
+
+            for target_sid in sorted(target_sids):
+                if fp in seen_by_study[target_sid]:
+                    continue
+                seen_by_study[target_sid].add(fp)
+                cross_linked_fig_paths.add(fp)
+                cross_linked_by_study[target_sid].append(
+                    {
+                        "path": fp,
+                        "title": str(reg.get("title") or "").strip(),
+                        "caption": str(reg.get("caption") or "").strip(),
+                        "source_study_id": src_sid,
+                        "cross_linked": True,
+                    }
+                )
+
+        return (
+            figure_registry,
+            dict(cross_linked_by_study),
+            owned_data_files_by_study,
+            study_own_figures,
+            cross_linked_fig_paths,
+        )
+
     def _build_study_record(
         self,
         study_id: str,
@@ -636,6 +992,8 @@ class _StudiesMixin(_ServiceBase):
         receipts_by_run: dict[str, VerificationReceipt] | None = None,
         claim_ids_by_run: dict[str, list[str]] | None = None,
         progress_by_run: dict[str, RunProgress] | None = None,
+        cross_linked_figures: list[dict[str, Any]] | None = None,
+        figure_registry: dict[str, dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         runs_sorted = sorted(runs, key=lambda r: (r.started_at or "", r.run_id))
         run_count = len(runs_sorted)
@@ -888,6 +1246,7 @@ class _StudiesMixin(_ServiceBase):
 
         figures: list[str] = []
         figure_run_counts: dict[str, int] = defaultdict(int)
+        cross_linked_meta: dict[str, dict[str, Any]] = {}
         hdf5_datasets: list[str] = []
         claim_ids: list[str] = []
         merged_claim_ids_by_run: dict[str, list[str]] = {}
@@ -906,23 +1265,64 @@ class _StudiesMixin(_ServiceBase):
                 if cid not in claim_ids:
                     claim_ids.append(cid)
 
+        for cl in cross_linked_figures or ():
+            rel_fig = self._normalize_rel_path(str(cl.get("path") or "")) or str(
+                cl.get("path") or ""
+            ).strip()
+            if not rel_fig:
+                continue
+            if rel_fig not in figures:
+                figures.append(rel_fig)
+                cross_linked_meta[rel_fig] = cl
+
         rep_fig = figures[0] if figures else None
         thumb_uri = (
-            self._cached_thumbnail_data_uri(rep_fig)
+            self._cached_thumbnail_data_uri(
+                rep_fig, max_width=420 if include_runs else 200
+            )
             if (include_thumbnails and rep_fig)
             else None
         )
 
+        fig_reg = figure_registry or {}
         figure_items: list[dict[str, Any]] = []
         for fig in figures[:24]:
             rel_fig = self._normalize_rel_path(fig) or fig
+            reg_meta = fig_reg.get(rel_fig) or {}
+            cl_info = cross_linked_meta.get(rel_fig)
+            full_url = self._api_file_url(rel_fig)
+            suffix = Path(rel_fig).suffix.lower()
+            preview_url = (
+                self._api_file_url(rel_fig, width=CARD_PREVIEW_WIDTH)
+                if suffix in RASTER_PREVIEW_EXTENSIONS
+                else full_url
+            )
+            width, height = _read_image_dimensions(self.workspace / rel_fig)
+            fig_title = (
+                str((cl_info or {}).get("title") or "").strip()
+                or str(reg_meta.get("title") or "").strip()
+                or _humanize_figure_title(rel_fig)
+            )
+            fig_caption = (
+                str((cl_info or {}).get("caption") or "").strip()
+                or str(reg_meta.get("caption") or "").strip()
+            )
             item: dict[str, Any] = {
                 "path": rel_fig,
                 "name": Path(rel_fig).name,
-                "run_count": figure_run_counts[rel_fig],
-                "full_url": self._api_file_url(rel_fig),
+                "title": fig_title,
+                "caption": fig_caption,
+                "run_count": figure_run_counts.get(rel_fig, 0),
+                "preview_url": preview_url,
+                "full_url": full_url,
+                "width": width,
+                "height": height,
                 "vscode_uri": _vscode_file_uri(self.workspace, rel_fig),
             }
+            if cl_info is not None:
+                item["cross_linked"] = True
+                if cl_info.get("source_study_id"):
+                    item["source_study_id"] = str(cl_info["source_study_id"])
             if include_runs:
                 item["data_uri"] = (
                     self._cached_thumbnail_data_uri(fig, max_width=640)
@@ -1128,6 +1528,7 @@ class _StudiesMixin(_ServiceBase):
                 min(100.0, round(100.0 * converged / completed_runs, 1)) if completed_runs else 0.0
             )
         record["thumbnail_data_uri"] = thumb_uri
+        record["figure_count"] = len(figures)
         record["figure_items"] = figure_items
         record["hdf5_dataset_count"] = len(hdf5_datasets)
         if include_runs:
@@ -1290,7 +1691,15 @@ class _StudiesMixin(_ServiceBase):
     def get_studies_progress(self) -> dict[str, Any]:
         """Lightweight poll of active run counts and live progress (no thumbnails, HDF5, or galleries)."""
         runs = self._load_run_cards()
+        study_state = self._load_study_state()
         grouped = self._group_runs_by_study(runs)
+        (
+            _,
+            _,
+            owned_data_files_by_study,
+            study_own_figures,
+            cross_linked_fig_paths,
+        ) = self._compute_study_figure_provenance(grouped)
         progress_map = self._load_run_progress_map()
         now_dt = datetime.now(UTC)
 
@@ -1298,9 +1707,26 @@ class _StudiesMixin(_ServiceBase):
         has_active_runs = False
         for sid, (_, group_runs) in grouped.items():
             runs_sorted = sorted(group_runs, key=lambda r: (r.started_at or "", r.run_id))
-            _, _, planned_count, running_count, live_progress = _resolve_runs_live_status(
+            eff_status, _, planned_count, running_count, live_progress = _resolve_runs_live_status(
                 runs_sorted, progress_map, now_dt
             )
+            st_entry = study_state.get(sid, {})
+            pinned = bool(st_entry.get("pinned", any(r.pinned for r in runs_sorted)))
+            own_figs = study_own_figures.get(sid, [])
+            if (
+                not owned_data_files_by_study.get(sid)
+                and own_figs
+                and all(fp in cross_linked_fig_paths for fp in own_figs)
+                and not pinned
+                and planned_count == 0
+                and running_count == 0
+                and any(
+                    eff_status[r.run_id] == RunStatus.SUCCESS
+                    and r.overall_health != HealthStatus.FAIL
+                    for r in runs_sorted
+                )
+            ):
+                continue
             if running_count > 0:
                 has_active_runs = True
             studies_out[sid] = {
@@ -1322,11 +1748,41 @@ class _StudiesMixin(_ServiceBase):
         runs = self._load_run_cards()
         study_state = self._load_study_state()
         grouped = self._group_runs_by_study(runs)
-        active = sum(
-            1
-            for sid in grouped
-            if not bool(study_state.get(sid, {}).get("archived", False))
-        )
+        (
+            _,
+            _,
+            owned_data_files_by_study,
+            study_own_figures,
+            cross_linked_fig_paths,
+        ) = self._compute_study_figure_provenance(grouped)
+        progress_map = self._load_run_progress_map()
+        now_dt = datetime.now(UTC)
+
+        active = 0
+        for sid, (_, grp_runs) in grouped.items():
+            st_entry = study_state.get(sid, {})
+            if bool(st_entry.get("archived", False)):
+                continue
+            pinned = bool(st_entry.get("pinned", any(r.pinned for r in grp_runs)))
+            own_figs = study_own_figures.get(sid, [])
+            if (
+                not owned_data_files_by_study.get(sid)
+                and own_figs
+                and all(fp in cross_linked_fig_paths for fp in own_figs)
+                and not pinned
+            ):
+                runs_sorted = sorted(grp_runs, key=lambda r: (r.started_at or "", r.run_id))
+                eff_status, _, planned_cnt, running_cnt, _ = _resolve_runs_live_status(
+                    runs_sorted, progress_map, now_dt
+                )
+                has_success = any(
+                    eff_status[r.run_id] == RunStatus.SUCCESS
+                    and r.overall_health != HealthStatus.FAIL
+                    for r in runs_sorted
+                )
+                if planned_cnt == 0 and running_cnt == 0 and has_success:
+                    continue
+            active += 1
         return {
             "active": active,
             "total_runs": len(runs),
@@ -1345,8 +1801,16 @@ class _StudiesMixin(_ServiceBase):
         claim_ids_by_run = self._load_claim_ids_by_run()
         progress_by_run = self._load_run_progress_map()
         grouped = self._group_runs_by_study(runs)
+        (
+            figure_registry,
+            cross_linked_by_study,
+            owned_data_files_by_study,
+            study_own_figures,
+            cross_linked_fig_paths,
+        ) = self._compute_study_figure_provenance(grouped)
 
         studies: list[dict[str, Any]] = []
+        suppressed_ids: set[str] = set()
         for sid, (title, group_runs) in grouped.items():
             rec = self._build_study_record(
                 sid,
@@ -1358,7 +1822,22 @@ class _StudiesMixin(_ServiceBase):
                 receipts_by_run=receipts_by_run,
                 claim_ids_by_run=claim_ids_by_run,
                 progress_by_run=progress_by_run,
+                cross_linked_figures=cross_linked_by_study.get(sid),
+                figure_registry=figure_registry,
             )
+            own_figs = study_own_figures.get(sid, [])
+            is_suppressed_plotting = (
+                not owned_data_files_by_study.get(sid)
+                and bool(own_figs)
+                and all(fp in cross_linked_fig_paths for fp in own_figs)
+                and not rec["pinned"]
+                and not rec["archived"]
+                and rec["running_count"] == 0
+                and rec["planned_count"] == 0
+                and rec["overall_health"] != HealthStatus.FAIL.value
+            )
+            if is_suppressed_plotting:
+                suppressed_ids.add(sid)
             studies.append(rec)
 
         studies.sort(
@@ -1374,7 +1853,9 @@ class _StudiesMixin(_ServiceBase):
         )
 
         counts = {
-            "active": sum(1 for s in studies if not s["archived"]),
+            "active": sum(
+                1 for s in studies if not s["archived"] and s["study_id"] not in suppressed_ids
+            ),
             "pinned": sum(1 for s in studies if s["pinned"] and not s["archived"]),
             "archived": sum(1 for s in studies if s["archived"]),
             "all": len(studies),
@@ -1389,7 +1870,9 @@ class _StudiesMixin(_ServiceBase):
         elif mode == "all":
             filtered = studies
         else:
-            filtered = [s for s in studies if not s["archived"]]
+            filtered = [
+                s for s in studies if not s["archived"] and s["study_id"] not in suppressed_ids
+            ]
 
         return {
             "studies": filtered,
@@ -1409,6 +1892,9 @@ class _StudiesMixin(_ServiceBase):
         grouped = self._group_runs_by_study(runs)
         if study_id not in grouped:
             return None
+        figure_registry, cross_linked_by_study, _, _, _ = (
+            self._compute_study_figure_provenance(grouped)
+        )
         title, group_runs = grouped[study_id]
         return self._build_study_record(
             study_id,
@@ -1420,6 +1906,8 @@ class _StudiesMixin(_ServiceBase):
             receipts_by_run=self._load_latest_receipts_by_run(group_runs),
             claim_ids_by_run=self._load_claim_ids_by_run(),
             progress_by_run=self._load_run_progress_map(),
+            cross_linked_figures=cross_linked_by_study.get(study_id),
+            figure_registry=figure_registry,
         )
 
     def toggle_study_pin(self, study_id: str) -> dict[str, Any]:

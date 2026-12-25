@@ -297,7 +297,7 @@ def test_data_inspect_and_slice_rpc_and_workspace_confinement(tmp_path: Path) ->
     assert insp_h5["format"] == "hdf5"
     assert insp_h5["file_path"] == "runs/sweep.h5"
     entry_paths = [e["path"] for e in insp_h5["entries"]]
-    assert entry_paths == ["/spectrum", "/wavefunction"]
+    assert entry_paths == ["/wavefunction", "/spectrum"]
 
     sl_complex = dispatch_canvas_rpc(
         ws,

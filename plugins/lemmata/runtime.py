@@ -468,10 +468,16 @@ def _handle_bridge_quote(
     text: str,
     cwd: str | None,
     claim_ids: list[str] | None = None,
+    *,
+    session_id: str | None = None,
 ) -> dict[str, Any]:
     if cwd and cwd.strip():
         _remember_activity_workspace(Path(cwd.strip()))
-    sid = _find_matching_session_id(cwd)
+    sid = (
+        session_id.strip()
+        if isinstance(session_id, str) and session_id.strip()
+        else _find_matching_session_id(cwd)
+    )
     if not plugin.ui_composer(text, session=sid, replace=False):
         raise RuntimeError("Acpira engine is not connected")
     if sid and claim_ids:
@@ -1280,7 +1286,11 @@ def rpc_overview(params: dict[str, Any]) -> dict[str, Any]:
 
 @plugin.rpc("workbench.open_vscode")
 def rpc_open_vscode(params: dict[str, Any]) -> dict[str, Any]:
-    workspace = _resolve_workspace(params)
+    raw_cwd = plugin.resolve_cwd_raw(params, strict_session=True)
+    if not raw_cwd:
+        return {"ok": False, "error": "Could not resolve workspace for active session"}
+    remote = parse_remote_ssh_workspace(raw_cwd)
+    workspace: RemoteSSHWorkspace | Path = remote if remote is not None else Path(raw_cwd)
     path_arg = str(params.get("path") or "").strip() or None
     view_arg = str(params.get("view") or "knowledge").strip() or "knowledge"
     window_arg = str(params.get("window") or "").strip() or None
@@ -1383,6 +1393,11 @@ def rpc_kg_mark_claim_stale(params: dict[str, Any]) -> dict[str, Any]:
     return _dispatch_and_refresh("kg.mark_claim_stale", params, toast="Marked claim stale")
 
 
+@plugin.rpc("kg.accept_claim")
+def rpc_kg_accept_claim(params: dict[str, Any]) -> dict[str, Any]:
+    return _dispatch_and_refresh("kg.accept_claim", params, toast="Accepted claim")
+
+
 @plugin.rpc("kg.delete_claim")
 def rpc_kg_delete_claim(params: dict[str, Any]) -> dict[str, Any]:
     return _dispatch_and_refresh("kg.delete_claim", params, toast="Deleted claim")
@@ -1443,7 +1458,11 @@ def rpc_acpira_quote(params: dict[str, Any]) -> dict[str, Any]:
         if isinstance(raw_cids, list)
         else None
     )
-    extra = _handle_bridge_quote(text, str(svc.workspace), claim_ids=claim_ids)
+    raw_sess = params.get("session") or params.get("sessionId")
+    explicit_sid = raw_sess.strip() if isinstance(raw_sess, str) and raw_sess.strip() else None
+    extra = _handle_bridge_quote(
+        text, str(svc.workspace), claim_ids=claim_ids or None, session_id=explicit_sid
+    )
     return {"delivered": True, "via": "acpira", **extra}
 
 

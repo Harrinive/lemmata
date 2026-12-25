@@ -250,12 +250,18 @@ def test_open_vscode_workspace_knowledge_compute_and_dry_run(
     monkeypatch.delenv("LEMMATA_NO_LAUNCH_VSCODE", raising=False)
 
     launched_targets: list[VSCodeWorkspaceTarget] = []
+    launched_uris: list[str] = []
 
     def _fake_launch(target: VSCodeWorkspaceTarget) -> bool:
         launched_targets.append(target)
         return True
 
+    def _fake_launch_uri(uri: str) -> bool:
+        launched_uris.append(uri)
+        return True
+
     monkeypatch.setattr("lemmata_cli.service_cluster.launch_vscode_target", _fake_launch)
+    monkeypatch.setattr("lemmata_cli.service_cluster.launch_vscode_uri", _fake_launch_uri)
 
     svc = WorkbenchService(ws)
     pending_file = pending_vscode_view_path(ws)
@@ -288,7 +294,7 @@ def test_open_vscode_workspace_knowledge_compute_and_dry_run(
     assert len(launched_targets) == 1
     assert launched_targets[0].path == ws_file.resolve()
 
-    # 3. view="knowledge" with launch=True: writes pending file (default window="main") + launches.
+    # 3. view="knowledge" with launch=True: writes pending file (default window="main") + launches target and URI with shared token.
     open_kg = svc.open_vscode(view="knowledge", launch=True)
     assert open_kg["ok"] is True
     assert open_kg["view"] == "knowledge"
@@ -302,8 +308,11 @@ def test_open_vscode_workspace_knowledge_compute_and_dry_run(
     assert kg_payload["window"] == "main"
     assert kg_payload["workspace"] == str(ws)
     assert isinstance(kg_payload["token"], str) and len(kg_payload["token"]) >= 16
+    assert open_kg["token"] == kg_payload["token"]
+    assert f"token={kg_payload['token']}" in open_kg["uri"]
     assert kg_payload["expires_at"] > kg_payload["created_at"]
     assert len(launched_targets) == 2
+    assert launched_uris == [open_kg["uri"]]
 
     # 4. view="compute" (via alias "sweep") with window="new_window": overwrites pending file with fresh token.
     open_comp = svc.open_vscode(view="sweep", window="new_window", launch=True)
@@ -315,7 +324,10 @@ def test_open_vscode_workspace_knowledge_compute_and_dry_run(
     assert comp_payload["view"] == "compute"
     assert comp_payload["window"] == "new_window"
     assert comp_payload["token"] != kg_payload["token"]
+    assert open_comp["token"] == comp_payload["token"]
+    assert f"token={comp_payload['token']}" in open_comp["uri"]
     assert len(launched_targets) == 3
+    assert launched_uris == [open_kg["uri"], open_comp["uri"]]
 
     # 5. Alias normalization ("detach" -> "new_window", "dock" -> "main").
     open_alias = svc.open_vscode(view="knowledge", window="detach", launch=False)

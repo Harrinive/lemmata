@@ -413,6 +413,11 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
             cid, reason=reason, actor="researcher"
         )
         return dict(report.model_dump(mode="json"))
+    if method == "kg.accept_claim":
+        cid = str(params.get("claim_id") or "").strip()
+        if not cid:
+            raise ValueError("Missing claim_id")
+        return KnowledgeGraphEngine(workspace).accept_claim(cid, actor="researcher")
     if method == "kg.delete_claim":
         cid = str(params.get("claim_id") or "").strip()
         if not cid:
