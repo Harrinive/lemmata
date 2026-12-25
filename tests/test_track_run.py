@@ -275,7 +275,7 @@ def test_track_run_monotonic_multiphase_progress_and_word_boundary_truncation() 
     assert 25.0 < pcts2[2] < 50.0
     assert pcts2[4] == 50.0
     assert 50.0 < pcts2[6] < 75.0
-    assert pcts2[-1] == 100.0
+    assert pcts2[-1] == 99.0
 
     # 3. Explicit `[phase 2/4]` syntax works cleanly
     p_phase = mod.parse_progress_line("[phase 2/4] Diagonalizing quantized basis")

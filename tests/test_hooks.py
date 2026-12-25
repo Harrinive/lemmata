@@ -465,7 +465,7 @@ def test_service_prompt_hooks_inject_compact_first_turn_header_and_omit_turn_two
         is_first_turn=True,
     )
     assert turn1_large is not None
-    assert len(turn1_large["context"]) <= 2400
+    assert len(turn1_large["context"]) <= 3200
     assert "18 claims" in turn1_large["context"]
     assert "stage1_sweep.py" in turn1_large["context"]
     assert "spectrum.h5" in turn1_large["context"]

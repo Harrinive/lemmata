@@ -41,11 +41,11 @@ _MAX_SESSION_WATERMARKS = 200
 _MAX_QUOTED_CLAIMS_IN_CONTEXT = 8
 _MAX_QUOTED_SUMMARY_CHARS = 320
 _MAX_QUOTED_SOURCES_PER_CLAIM = 3
-_MAX_FIRST_TURN_HEADER_CHARS = 2400
-_MAX_FIRST_TURN_CONV_CHARS = 340
-_MAX_FIRST_TURN_QUESTION_EXCERPT_CHARS = 120
+_MAX_FIRST_TURN_HEADER_CHARS = 3200
+_MAX_FIRST_TURN_CONV_CHARS = 900
+_MAX_FIRST_TURN_QUESTION_BODY_CHARS = 900
 _MAX_FIRST_TURN_CLAIM_EXCERPT_CHARS = 65
-_MAX_FIRST_TURN_BACKTRACK_REASON_CHARS = 75
+_MAX_FIRST_TURN_BACKTRACK_REASON_CHARS = 100
 _MAX_FIRST_TURN_SCRIPTS = 10
 _MAX_FIRST_TURN_DATA_FILES = 5
 _MAX_FIRST_TURN_FIGURES = 3
@@ -287,7 +287,7 @@ class _HooksMixin(_ServiceBase):
         )
 
     def _format_first_turn_header(self) -> str | None:
-        """Build an enriched (~2,400-char max) Turn-1 manifest of conventions, claims, files, and backtracks."""
+        """Build an enriched (~3,200-char max) Turn-1 manifest of conventions, open seed questions, claims, files, backtracks, and run tracker syntax."""
         conv_path = self.workspace / "conventions.yaml"
         lemmata_cfg_path = self.workspace / "lemmata.yaml"
         claims_dir = self.workspace / "knowledge" / "claims"
@@ -310,10 +310,11 @@ class _HooksMixin(_ServiceBase):
                 ]
                 for ck, cv in conv.custom.items():
                     if cv is not None and str(cv).strip():
-                        pairs.append(f"{ck}={truncate_word_boundary(str(cv).strip(), 90)}")
+                        clean_cv = re.sub(r"\s+", " ", str(cv).strip())
+                        pairs.append(f"{ck}={truncate_word_boundary(clean_cv, 160)}")
                 if pairs:
                     conv_text = truncate_word_boundary(", ".join(pairs), _MAX_FIRST_TURN_CONV_CHARS)
-                    lines.append(f"- Conventions: {conv_text}")
+                    lines.append(f"- Conventions (conventions.yaml): {conv_text}")
 
         if has_claims_dir:
             with contextlib.suppress(Exception):
@@ -367,14 +368,28 @@ class _HooksMixin(_ServiceBase):
                         lines.append("- Active open questions:")
                         for qnode in open_questions[:2]:
                             qtitle = re.sub(r"\s+", " ", qnode.title).strip() or qnode.id
-                            qex = _first_paragraph_excerpt(qnode.statement, qnode.summary)
-                            if qex:
-                                qex_short = truncate_word_boundary(
-                                    qex, _MAX_FIRST_TURN_QUESTION_EXCERPT_CHARS
+                            qbody = re.sub(
+                                r"\s+",
+                                " ",
+                                (qnode.statement or qnode.summary or "").strip(),
+                            )
+                            qreg_parts = [
+                                f"{rk}={' '.join(str(rv).split())}"
+                                for rk, rv in qnode.regime.items()
+                                if rv is not None and str(rv).strip()
+                            ]
+                            reg_prefix = (
+                                f" [{'; '.join(qreg_parts[:4])}]" if qreg_parts else ""
+                            )
+                            if qbody:
+                                qbody_bounded = truncate_word_boundary(
+                                    qbody, _MAX_FIRST_TURN_QUESTION_BODY_CHARS
                                 )
-                                lines.append(f"  * [{qnode.id}] {qtitle}: {qex_short}")
+                                lines.append(
+                                    f"  * [{qnode.id}] {qtitle}{reg_prefix}: {qbody_bounded}"
+                                )
                             else:
-                                lines.append(f"  * [{qnode.id}] {qtitle}")
+                                lines.append(f"  * [{qnode.id}] {qtitle}{reg_prefix}")
 
                     nodes_by_id = {n.id: n for n in parsed_nodes}
                     core_ids = derive_core_order(parsed_nodes, parsed_edges)
@@ -476,6 +491,11 @@ class _HooksMixin(_ServiceBase):
                             lines.append(f"  * {entry.id}: {entry.title}")
                     if len(bt_entries) > 5:
                         lines.append(f"  * (+{len(bt_entries) - 5} more in knowledge/BACKTRACKS.md)")
+
+        if (self.workspace / "hooks" / "track_run.py").is_file() or has_conv or lemmata_cfg_path.is_file():
+            lines.append(
+                '- Run tracker: `uv run python hooks/track_run.py --study "<Title>" --claim <ID> -- scripts/<script>.py`'
+            )
 
         if not lines:
             return None

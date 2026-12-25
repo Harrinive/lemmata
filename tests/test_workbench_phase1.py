@@ -300,7 +300,8 @@ def test_summary_roundtrip_staleness_migration_and_verbatim_takeaway(tmp_path: P
     assert nodes_by_id["C-NOSUM"]["takeaway"] == ""
 
     feed = svc.get_knowledge_feed()
-    feed_by_id = {it["id"]: it for it in feed["items"]}
+    assert "items" not in feed
+    feed_by_id = {it["id"]: it for grp in feed["groups"] for it in grp["items"]}
     assert feed_by_id["C-SUM"]["takeaway"] == "Curvature scales as $L^{-3}$ under pinned rails."
     assert feed_by_id["C-LEGSUM"]["takeaway"] == "Legacy explicit summary."
     assert feed_by_id["C-NOSUM"]["summary"] == ""

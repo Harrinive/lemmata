@@ -2459,6 +2459,20 @@ def compact_structure_warnings(
         warnings.append(
             f"Disconnected core spine: {', '.join(audit.disconnected_core_ids)}."
         )
+    if (
+        len(audit.core_spine_ids) >= 2
+        and not audit.core_subgraph_connected
+        and audit.core_subgraph_disconnected_ids
+    ):
+        warnings.append(
+            f"Disconnected core-only subgraph (no direct core-to-core edges): "
+            f"{', '.join(audit.core_subgraph_disconnected_ids)}."
+        )
+    if audit.long_core_title_ids:
+        warnings.append(
+            f"Core claim titles exceeding {_MAX_CORE_TITLE_CHARS} plain-text chars "
+            f"(tighten to <= 68 chars): {', '.join(audit.long_core_title_ids)}."
+        )
     if audit.orphan_claim_ids:
         warnings.append(f"Orphan claims with zero edges: {', '.join(audit.orphan_claim_ids)}.")
     if audit.missing_core_spine and audit.total_claims >= 3:
@@ -2485,6 +2499,9 @@ def audit_graph_compact(
         "priority_counts": dict(audit.priority_counts),
         "cluster_count": len(audit.cluster_counts),
         "core_spine_ids": list(audit.core_spine_ids),
+        "core_subgraph_connected": audit.core_subgraph_connected,
+        "core_subgraph_disconnected_ids": list(audit.core_subgraph_disconnected_ids),
+        "long_core_title_ids": list(audit.long_core_title_ids),
         "has_cycles": audit.has_dependency_cycle,
         "warnings": compact_structure_warnings(audit, max_warnings=max_warnings),
     }

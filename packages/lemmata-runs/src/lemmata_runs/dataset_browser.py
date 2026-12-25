@@ -97,15 +97,19 @@ _STRICT_NON_COORD_TOKENS: frozenset[str] = frozenset(
     }
 )
 _COORD_SUFFIX_RE = re.compile(
-    r"(?:_grid|_axis|_axes|_coord|_coords|_sweep|_mesh|_ticks|_pts|_points|_ladder|_zoom|_index|_idx|_all(?:_[a-z0-9]+)?)$",
+    r"(?:_grid|_axis|_axes|_coord|_coords|_sweep|_mesh|_ticks|_pts|_points|_ladder|_zoom|_index|_idx|_cut|_ints|_nbars|_all(?:_[a-z0-9]+)?)$",
     re.IGNORECASE,
 )
 _COORD_PREFIX_RE = re.compile(
-    r"^(?:ng|n_g|n_mid|n_phot|n_bar|nbar|nphot|wr|w_r|omega_r|omega_d|omega_q|"
+    r"^(?:ng|n_g|n_mid|n_phot|n_bar|nbar|nphot|snap_|wr|w_r|omega_r|omega_d|omega_q|"
     r"f_r|f_d|fd|fr|freq|freqs|flux|phi_ext|phi|varphi|time|times|"
     r"detuning|delta|epsilon|amp|drive|power|temp|temperature|theta|kx|ky|kz)(?:$|_.*)",
     re.IGNORECASE,
 )
+_CONVERGENCE_GROUP_TOKENS: frozenset[str] = frozenset(
+    {"convergence", "conv", "refinement", "ladder"}
+)
+_COUPLED_LADDER_SUFFIX_RE = re.compile(r"(?:_ladder|_cut)$", re.IGNORECASE)
 _SHORT_COORD_EXACT: frozenset[str] = frozenset({"x", "y", "z", "t", "k", "q", "f"})
 _COORD_GROUP_NAMES: frozenset[str] = frozenset(
     {"grids", "grid", "axes", "axis", "coords", "coordinates"}
@@ -269,11 +273,16 @@ def _disambiguate_coord_matches(
 
     # Hint 3: Distinguishing qualifier shared uniquely with dataset/parent group (len >= 2)
     parent = _parent_group_path(ds_path)
-    context_tokens = {
+    raw_context_tokens = [
         tok
         for tok in re.split(r"[^a-z0-9]+", f"{parent}/{ds_base}".lower())
         if len(tok) >= 2 and tok not in _COORD_CORE_STRIP_TOKENS and tok not in _COORD_GROUP_NAMES
-    }
+    ]
+    context_tokens = set(raw_context_tokens)
+    for tok in raw_context_tokens:
+        stem = re.sub(r"\d+$", "", tok)
+        if len(stem) >= 2 and stem not in _COORD_CORE_STRIP_TOKENS and stem not in _COORD_GROUP_NAMES:
+            context_tokens.add(stem)
     if context_tokens:
         # Tokens appearing in ONLY ONE candidate's name
         token_counts: dict[str, int] = {}
@@ -653,6 +662,21 @@ def _resolve_hdf5_axes(
                 if len(matches) == 1
                 else _disambiguate_coord_matches(ds_path, ndim, axis_hint, matches)
             )
+            composite_label = ""
+            if chosen is None and scope == parent and len(matches) >= 2:
+                grp_tokens = {
+                    tok
+                    for tok in re.split(r"[^a-z0-9]+", parent.rsplit("/", 1)[-1].lower())
+                    if tok
+                }
+                if (grp_tokens & _CONVERGENCE_GROUP_TOKENS) and all(
+                    _COUPLED_LADDER_SUFFIX_RE.search(p.rsplit("/", 1)[-1])
+                    for p, _ in matches
+                ):
+                    chosen = matches[0]
+                    composite_label = ", ".join(
+                        _label_for_coord_dataset(cds) for _, cds in matches
+                    )
             if chosen is None:
                 # Ambiguous candidate lengths in this scope with no semantic match: stay conservative.
                 break
@@ -664,7 +688,7 @@ def _resolve_hdf5_axes(
                 break
             axes_meta[ax].name = cand_path
             if not axes_meta[ax].label:
-                axes_meta[ax].label = _label_for_coord_dataset(cand_ds)
+                axes_meta[ax].label = composite_label or _label_for_coord_dataset(cand_ds)
             axes_meta[ax].values = vals
             axes_meta[ax].inferred = True
             break
@@ -786,22 +810,59 @@ def _entry_from_array_meta(
     )
 
 
+def _pick_default_display_axes(
+    shape: tuple[int, ...],
+    candidate_axes: list[int],
+    axes_meta: list[_AxisMeta] | None = None,
+) -> set[int]:
+    """Pick the two most informative axes to display (`:`) while pinning small branch/categorical axes."""
+
+    def _axis_priority(ax: int) -> tuple[int, int, int, int, int]:
+        dim = shape[ax]
+        has_coord = bool(
+            axes_meta
+            and ax < len(axes_meta)
+            and (
+                axes_meta[ax].values is not None
+                or bool(axes_meta[ax].name)
+                or bool(axes_meta[ax].label)
+            )
+        )
+        return (
+            1 if dim > 4 else 0,
+            1 if has_coord else 0,
+            1 if dim > 1 else 0,
+            dim,
+            ax,
+        )
+
+    ranked = sorted(candidate_axes, key=_axis_priority, reverse=True)
+    return set(ranked[:2])
+
+
 def _resolve_array_selection(
     selection: str,
     shape: tuple[int, ...],
+    *,
+    axes_meta: list[_AxisMeta] | None = None,
 ) -> tuple[tuple[int | slice, ...], str]:
     expr = selection.strip()
     if len(shape) > 2 and expr in ("", ":", "..."):
+        display_axes = _pick_default_display_axes(shape, list(range(len(shape))), axes_meta)
         indices: tuple[int | slice, ...] = tuple(
-            0 if dim > 0 else slice(None) for dim in shape[:-2]
-        ) + (slice(None), slice(None))
+            slice(None) if (ax in display_axes or dim == 0) else 0
+            for ax, dim in enumerate(shape)
+        )
         return indices, format_hdf5_selection(indices)
 
     indices = parse_hdf5_selection(selection, shape)
     slice_axes = [i for i, idx in enumerate(indices) if isinstance(idx, slice)]
     if len(slice_axes) > 2:
+        display_axes = _pick_default_display_axes(shape, slice_axes, axes_meta)
         mutable = list(indices)
-        for ax in slice_axes[:-2]:
+        for ax in slice_axes:
+            if ax in display_axes:
+                continue
             sl = mutable[ax]
             assert isinstance(sl, slice)
             start, stop, step = sl.indices(shape[ax])
@@ -1479,13 +1540,6 @@ def _slice_hdf5(
             raise TypeError(f"HDF5 object {ds_path!r} is not a dataset")
 
         shape = tuple(int(d) for d in ds.shape)
-        indices, effective_selection = _resolve_array_selection(selection, shape)
-        bounded_indices, truncated = _bound_selection_to_max_bytes(
-            indices, shape, ds.dtype.itemsize, _DEFAULT_MAX_BYTES
-        )
-        if truncated:
-            effective_selection = format_hdf5_selection(bounded_indices) or ":"
-
         coord_index, coord_values = _build_h5_coord_index(fh)
         axes_meta = _resolve_hdf5_axes(
             fh,
@@ -1495,6 +1549,14 @@ def _slice_hdf5(
             coord_values=coord_values,
             load_values=True,
         )
+        indices, effective_selection = _resolve_array_selection(
+            selection, shape, axes_meta=axes_meta
+        )
+        bounded_indices, truncated = _bound_selection_to_max_bytes(
+            indices, shape, ds.dtype.itemsize, _DEFAULT_MAX_BYTES
+        )
+        if truncated:
+            effective_selection = format_hdf5_selection(bounded_indices) or ":"
         sliced_axis_indices = [i for i, idx in enumerate(bounded_indices) if isinstance(idx, slice)]
         parent = _parent_group_path(ds_path)
 

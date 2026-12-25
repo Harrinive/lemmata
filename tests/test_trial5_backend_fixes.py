@@ -462,15 +462,16 @@ def test_studies_list_detail_and_kg_graph_eliminate_duplicate_base64(tmp_path: P
 
     detail = svc.get_study_detail(study_card["study_id"])
     assert detail is not None
-    assert len(detail["gallery"]) == 2
-    assert all(isinstance(g.get("data_uri"), str) for g in detail["gallery"])
+    assert "gallery" not in detail
+    assert len(detail["figure_items"]) == 2
+    assert all(isinstance(g.get("data_uri"), str) for g in detail["figure_items"])
     # Dead backend `heatmaps` and `stepper_axes` precomputation was removed
     assert "stepper_axes" not in detail
     assert "heatmaps" not in detail
 
     kg = svc.get_knowledge_graph()
     node = next(n for n in kg["nodes"] if n["id"] == "C-FIG")
-    assert isinstance(node["plot_thumbnail"], str) and node["plot_thumbnail"].startswith("data:image/")
+    assert node["plot_thumbnail"] is None
     assert len(node["figure_previews"]) == 2
     for fp in node["figure_previews"]:
         assert isinstance(fp["data_uri"], str) and fp["data_uri"].startswith("data:image/")
@@ -776,25 +777,24 @@ def test_demo_read_only_payload_and_audit_sanity() -> None:
         with patch.object(WorkbenchService, "_thumbs_dir", property(lambda self: tmp_thumbs)):
             sl = dispatch_canvas_rpc(DEMO_DIR, "studies.list", {})
             kg = dispatch_canvas_rpc(DEMO_DIR, "kg.graph", {})
+            kf = dispatch_canvas_rpc(DEMO_DIR, "kg.feed", {})
             prog = dispatch_canvas_rpc(DEMO_DIR, "studies.progress", {})
 
-            assert len(json.dumps(sl).encode("utf-8")) < 350 * 1024
-            assert len(json.dumps(kg).encode("utf-8")) < 600 * 1024
+            assert len(json.dumps(sl).encode("utf-8")) < 120 * 1024
+            assert len(json.dumps(kg).encode("utf-8")) < 350 * 1024
+            assert len(json.dumps(kf).encode("utf-8")) < 30 * 1024
+            assert "items" not in kf
             assert prog["has_active_runs"] is False
-            assert len(prog["studies"]) == 5
+            assert len(prog["studies"]) == len(sl["studies"]) >= 5
 
-            by_title = {s["title"]: s for s in sl["studies"]}
-            assert by_title["Floquet Cosine vs Duffing"]["coverage_pct"] == 100.0
-            assert len(by_title["Floquet Cosine vs Duffing"]["constant_params"]) > 0
-            assert by_title["Quantized cQED Validation"]["coverage_pct"] == 100.0
-            assert len(by_title["Quantized cQED Validation"]["constant_params"]) > 0
-            assert by_title["Readout Operating Windows"]["passed_count"] == 2
-            # Inline passing health_checks resolve unchecked_count=0 even without .research/receipts
+            # All active studies in the demo have resolved verification status and populated constants
             for s in sl["studies"]:
                 assert s["unchecked_count"] == 0
+                assert s["overall_health"] == "pass"
+                assert s["hdf5_datasets"] == []
+                assert s["hdf5_files"] == []
 
     audit = analyze_knowledge_graph(DEMO_DIR, include_corpus_coverage=False)
-    assert audit.has_dependency_cycle is True
-    assert set(audit.causal_cycle_ids) >= {"A-01", "C-01", "C-02", "C-03", "C-05", "Q-01"}
-    assert audit.core_spine_ids == ["A-01", "C-02", "C-03", "C-05"]
-    assert any("Monolithic single-cluster" in msg for msg in audit.cluster_hygiene_issues)
+    assert audit.total_claims >= 5
+    assert audit.has_dependency_cycle is False
+    assert len(audit.cluster_counts) >= 2

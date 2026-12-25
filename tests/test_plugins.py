@@ -241,8 +241,11 @@ def test_kg_parser_handles_column0_pyyaml_lists_and_edges(tmp_path: Path) -> Non
     by_id = {r["id"]: r["result"] for r in responses}
     assert by_id[2]["counts"]["total"] == 2
     assert by_id[2]["counts"]["edges"] == 1
-    base_item = next(i for i in by_id[2]["items"] if i["id"] == "C-BASE")
-    assert len(base_item["artifacts"]) == 2
+    assert "items" not in by_id[2]
+    feed_items = [it for grp in by_id[2]["groups"] for it in grp["items"]]
+    assert any(it["id"] == "C-BASE" for it in feed_items)
+    base_graph_node = next(n for n in by_id[3]["nodes"] if n["id"] == "C-BASE")
+    assert len(base_graph_node["artifacts"]) == 2
     assert len(by_id[3]["edges"]) == 1
     assert by_id[3]["edges"][0]["source"] == "C-BASE"
     assert by_id[3]["edges"][0]["target"] == "C-DERIVED"
@@ -462,7 +465,7 @@ def test_bidirectional_session_get_and_install_prune(tmp_path: Path) -> None:
 
     by_id = {r["id"]: r["result"] for r in replies if "id" in r}
     assert by_id[2]["counts"]["total"] == 1
-    assert by_id[2]["items"][0]["title"] == "Live Bidirectional Claim"
+    assert by_id[2]["groups"][0]["items"][0]["title"] == "Live Bidirectional Claim"
 
     # Also verify `install_acpira_plugins(..., prune=True)` removes legacy 5 v1 plugin dirs cleanly
     acpira_home = tmp_path / ".acpira"
@@ -1131,21 +1134,23 @@ def test_claim_priority_capture_feed_and_graph_ordering(tmp_path: Path) -> None:
 
     feed = svc.get_knowledge_feed()
     assert feed["counts"]["priority_counts"] == expected_prio_counts
-    feed_ids = [it["id"] for it in feed["items"]]
+    assert "items" not in feed
+    feed_items = [it for grp in feed["groups"] for it in grp["items"]]
+    feed_ids = [it["id"] for it in feed_items]
     assert feed_ids[:2] == ["C-CORE-1", "C-CORE-2"]
     assert set(feed_ids[2:4]) == {"C-EXPL", "C-SUPP"}
     assert feed_ids[4] == "C-ARCH"
     assert [g["label"] for g in feed["groups"][:2]] == ["Model", "Protection"]
 
-    core1_feed = feed["items"][0]
+    core1_feed = feed_items[0]
     assert core1_feed["priority"] == "core"
     assert core1_feed["priority_rationale"] == "Foundational model anchoring the paper spine."
     assert core1_feed["core_order"] == 1
 
-    supp_feed = next(it for it in feed["items"] if it["id"] == "C-SUPP")
+    supp_feed = next(it for it in feed_items if it["id"] == "C-SUPP")
     assert "$\\Phi_{\\mathrm{ext}} = 0.5\\Phi_0$" in supp_feed["takeaway"]
     assert supp_feed["takeaway"].count("$") % 2 == 0
-    assert supp_feed["takeaway"] == long_stmt
+    assert len(supp_feed["takeaway"]) <= 240
 
     graph = svc.get_knowledge_graph()
     assert graph["counts"]["priority_counts"] == expected_prio_counts
@@ -1160,7 +1165,7 @@ def test_claim_priority_capture_feed_and_graph_ordering(tmp_path: Path) -> None:
     assert core2_graph["priority_rationale"] == "Main paper result for Fig. 2."
     assert "$\\Phi_{\\mathrm{ext}} = 0.5\\Phi_0$" in core2_graph["takeaway"]
     assert core2_graph["takeaway"].count("$") % 2 == 0
-    assert core2_graph["takeaway"] == long_stmt
+    assert len(core2_graph["takeaway"]) <= 240
 
 
 @pytest.mark.unit

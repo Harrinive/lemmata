@@ -48,9 +48,75 @@ from lemmata_cli.service_formatting import (
     format_regime_value,
 )
 
+_TAKEAWAY_MAX_CHARS = 240
+_ABBREV_END_RE = re.compile(
+    r"(?:^|\s)(?:fig|figs|eq|eqs|ref|refs|sec|secs|app|al|e\.g|i\.e|vs|approx|no|vol)\.$",
+    re.IGNORECASE,
+)
+
+
+def _cap_takeaway_latex_safe(text: str, max_chars: int = _TAKEAWAY_MAX_CHARS) -> str:
+    """Cap takeaway prose to ~1–2 concise sentences (`<= max_chars`) without breaking `$...$` or `` `...` ``."""
+    if len(text) <= max_chars:
+        return text
+
+    in_math = False
+    in_code = False
+    sentence_ends: list[int] = []
+    safe_spaces: list[int] = []
+    first_math_open: int | None = None
+
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and in_math and i + 1 < n:
+            i += 2
+            continue
+        if ch == "`" and not in_math:
+            in_code = not in_code
+            i += 1
+            continue
+        if ch == "$" and not in_code:
+            if not in_math and first_math_open is None:
+                first_math_open = i
+            in_math = not in_math
+            i += 1
+            continue
+        if not in_math and not in_code:
+            if ch.isspace() and i <= max_chars - 1:
+                safe_spaces.append(i)
+            if ch in ".!?" and i + 1 <= max_chars:
+                nxt = text[i + 1] if i + 1 < n else " "
+                prev = text[i - 1] if i > 0 else ""
+                is_decimal = ch == "." and prev.isdigit() and nxt.isdigit()
+                if (nxt.isspace() or i + 1 == n) and not is_decimal:
+                    prefix = text[: i + 1]
+                    if not _ABBREV_END_RE.search(prefix):
+                        sentence_ends.append(i + 1)
+        i += 1
+
+    fitting_sentences = [end for end in sentence_ends if end <= max_chars]
+    if fitting_sentences:
+        chosen = fitting_sentences[min(1, len(fitting_sentences) - 1)]
+        if chosen >= 40:
+            return text[:chosen].strip()
+
+    for sp in reversed(safe_spaces):
+        head = text[:sp].rstrip(" ,;:-(")
+        if head and len(head) + 1 <= max_chars and head.count("$") % 2 == 0 and head.count("`") % 2 == 0:
+            return f"{head}…"
+
+    if first_math_open is not None and 0 < first_math_open < max_chars:
+        head = text[:first_math_open].rstrip(" ,;:-(")
+        if head:
+            return f"{head}…"
+
+    return text[: max_chars - 1].rstrip(" ,;:-(") + "…"
+
 
 def _derive_takeaway(statement: str, legacy_summary: str = "") -> str:
-    """Auto-derive a single-line takeaway excerpt from paragraph 1 of `statement`.
+    """Auto-derive a concise 1–2 sentence takeaway (`<= 240` chars) from paragraph 1 of `statement`.
 
     Falls back to legacy frontmatter `summary` only when `statement` is empty.
     """
@@ -61,44 +127,27 @@ def _derive_takeaway(statement: str, legacy_summary: str = "") -> str:
             first = re.sub(r"^(?:#{1,6}\s+|[-*+]\s+)", "", paragraphs[0]).strip()
             first = re.sub(r"\s+", " ", first).strip()
             if first:
-                return normalize_prose_escapes(first, single_line=True)
-    return normalize_prose_escapes((legacy_summary or "").strip(), single_line=True)
+                return _cap_takeaway_latex_safe(normalize_prose_escapes(first, single_line=True))
+    return _cap_takeaway_latex_safe(
+        normalize_prose_escapes((legacy_summary or "").strip(), single_line=True)
+    )
 
 
-def _summarize_run_param_values(values: list[Any]) -> Any:
-    """Collapse a parameter's values across linked runs into a scalar or `[min, max]` bound."""
-    flat_nums: list[float] = []
-    all_numeric = True
-    all_int = True
-    for v in values:
-        if isinstance(v, list):
-            if not v:
-                continue
-            for item in v:
-                if _is_numeric(item):
-                    flat_nums.append(float(item))
-                    if not isinstance(item, int):
-                        all_int = False
-                else:
-                    all_numeric = False
-        elif _is_numeric(v):
-            flat_nums.append(float(v))
-            if not isinstance(v, int):
-                all_int = False
-        else:
-            all_numeric = False
-
-    if all_numeric and flat_nums:
-        lo, hi = min(flat_nums), max(flat_nums)
-        if lo == hi:
-            return int(lo) if all_int else lo
-        return [int(lo) if all_int else lo, int(hi) if all_int else hi]
-
-    uniq: list[Any] = []
-    for v in values:
-        if v not in uniq:
-            uniq.append(v)
-    return uniq[0] if len(uniq) == 1 else uniq[:6]
+def _is_scalar_regime_constant(value: Any) -> bool:
+    """Return True iff `value` is a scalar physical constant (not a sweep list, range, or dict)."""
+    if isinstance(value, bool):
+        return True
+    if isinstance(value, (int, float)):
+        return True
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return False
+        return not (
+            (stripped.startswith("[") and stripped.endswith("]"))
+            or (stripped.startswith("{") and stripped.endswith("}"))
+        )
+    return False
 
 
 class _KnowledgeMixin(_ServiceBase):
@@ -286,7 +335,13 @@ class _KnowledgeMixin(_ServiceBase):
                 else:
                     chips.append(f"{label} ≤ {format_regime_value(v['max'])}")
             else:
-                chips.append(f"{label} = {format_regime_value(v)}")
+                formatted = format_regime_value(v)
+                if isinstance(formatted, str) and (
+                    "=" in formatted or "≥" in formatted or "≤" in formatted
+                ):
+                    chips.append(f"{label}: {formatted}")
+                else:
+                    chips.append(f"{label} = {formatted}")
         return chips
 
     @staticmethod
@@ -295,7 +350,11 @@ class _KnowledgeMixin(_ServiceBase):
         runs_by_id: dict[str, RunCard],
         conv_labels: dict[str, str],
     ) -> tuple[dict[str, Any], dict[str, str]]:
-        """Auto-populate missing structured physical parameter bounds from linked run(s)."""
+        """Auto-populate missing scalar physical constants from linked run(s).
+
+        Skips list/sweep-grid/range parameters and parameters that vary across linked runs
+        so multi-window sweep grids never leak into single-window claims.
+        """
         clean_regime = normalize_regime_values(node.regime)
         existing_lower = {str(k).strip().lower() for k in clean_regime}
 
@@ -310,17 +369,39 @@ class _KnowledgeMixin(_ServiceBase):
         run_param_labels: dict[str, str] = {}
         if linked_runs:
             phys_vals: dict[str, list[Any]] = defaultdict(list)
+            non_scalar_keys: set[str] = set()
             for run in linked_runs:
                 for pk, pv in run.parameters.physical.items():
-                    if pv is not None:
-                        phys_vals[pk].append(pv)
+                    if pv is None:
+                        continue
+                    if not _is_scalar_regime_constant(pv):
+                        non_scalar_keys.add(pk)
+                        continue
+                    phys_vals[pk].append(pv)
                 for pk, plbl in run.parameter_labels.items():
                     if plbl and plbl.strip():
                         run_param_labels[pk] = plbl.strip()
             for pk in sorted(phys_vals):
-                if pk.strip().lower() in existing_lower:
+                if pk in non_scalar_keys or pk.strip().lower() in existing_lower:
                     continue
-                clean_regime[pk] = _summarize_run_param_values(phys_vals[pk])
+                vals = phys_vals[pk]
+                if not vals:
+                    continue
+                if all(_is_numeric(v) for v in vals):
+                    floats = [float(v) for v in vals]
+                    if min(floats) == max(floats):
+                        clean_regime[pk] = (
+                            int(floats[0])
+                            if all(isinstance(v, int) and not isinstance(v, bool) for v in vals)
+                            else floats[0]
+                        )
+                else:
+                    uniq: list[Any] = []
+                    for v in vals:
+                        if v not in uniq:
+                            uniq.append(v)
+                    if len(uniq) == 1:
+                        clean_regime[pk] = uniq[0]
 
         regime_labels = {
             k: format_physics_key(k, run_param_labels, conv_labels)
@@ -380,10 +461,8 @@ class _KnowledgeMixin(_ServiceBase):
         group_by: str = "topic",
         query: str | None = None,
     ) -> dict[str, Any]:
-        """Return scannable physics-first Knowledge Feed for the slim 320 px Acpira Knowledge tab."""
+        """Return scannable, lightweight Knowledge Feed for the slim 320 px Acpira Knowledge tab."""
         nodes, edges = self._load_kg_nodes_and_edges()
-        conv_labels = self._load_convention_labels()
-        runs_by_id = {r.run_id: r for r in self._load_run_cards()}
         core_order_map = derive_core_order_map(nodes, edges)
         outgoing_map: dict[str, list[KnowledgeEdge]] = defaultdict(list)
         incoming_map: dict[str, list[KnowledgeEdge]] = defaultdict(list)
@@ -409,21 +488,7 @@ class _KnowledgeMixin(_ServiceBase):
                 hay = f"{n.title} {n.summary} {n.statement} {' '.join(n.tags)} {n.cluster or ''} {n.priority_rationale}".lower()
                 if q_lower not in hay:
                     continue
-            figure_previews = self._build_figure_previews(n.artifacts)
-            preview_paths = {fp["path"] for fp in figure_previews if fp.get("path")}
-            chips = [
-                self._format_artifact_chip(a, skip_thumbnail_paths=preview_paths)
-                for a in n.artifacts
-            ]
-            plot_thumb = (
-                figure_previews[0]["data_uri"]
-                if figure_previews
-                else next((c["thumbnail_data_uri"] for c in chips if c.get("thumbnail_data_uri")), None)
-            )
             takeaway = _derive_takeaway(n.statement, n.summary)
-            clean_regime, regime_labels = self._merge_linked_run_regime(
-                n, runs_by_id, conv_labels
-            )
             derived_order = core_order_map.get(n.id)
             items.append(
                 {
@@ -446,15 +511,6 @@ class _KnowledgeMixin(_ServiceBase):
                     "file": f"knowledge/claims/{n.id}.md",
                     "summary": takeaway,
                     "takeaway": takeaway,
-                    "statement": normalize_prose_escapes(n.statement),
-                    "regime": clean_regime,
-                    "regime_labels": regime_labels,
-                    "regime_chips": self._format_regime_chips(
-                        clean_regime, convention_labels=regime_labels
-                    ),
-                    "artifacts": chips,
-                    "figure_previews": figure_previews,
-                    "plot_thumbnail": plot_thumb,
                     "incoming_count": len(incoming_map[n.id]),
                     "outgoing_count": len(outgoing_map[n.id]),
                     "updated_at": n.updated_at,
@@ -487,8 +543,9 @@ class _KnowledgeMixin(_ServiceBase):
                 if x.get("priority") == "core" and isinstance(x.get("core_order"), int)
             ]
             has_core = any(x.get("priority") == "core" for x in gitems)
+            has_supporting = any(x.get("priority") == "supporting" for x in gitems)
             min_spine = min(core_spines) if core_spines else 10**9
-            spine_tier = 0 if core_spines else (1 if has_core else 2)
+            spine_tier = 0 if core_spines else (1 if has_core else (2 if has_supporting else 3))
             return (
                 spine_tier,
                 min_spine,
@@ -505,7 +562,6 @@ class _KnowledgeMixin(_ServiceBase):
         counts = self._knowledge_counts(nodes, edges, len(self.list_knowledge_proposals()))
         return {
             "groups": groups,
-            "items": items,
             "counts": counts,
             "group_by": group_by,
         }
@@ -555,7 +611,7 @@ class _KnowledgeMixin(_ServiceBase):
                 for a in n.artifacts
             ]
             plot_thumb = (
-                figure_previews[0]["data_uri"]
+                None
                 if figure_previews
                 else next((c["thumbnail_data_uri"] for c in chips if c.get("thumbnail_data_uri")), None)
             )

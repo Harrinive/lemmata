@@ -1140,8 +1140,8 @@ def test_inline_health_checks_and_linked_run_regime_inheritance(tmp_path: Path) 
 
     graph = svc.get_knowledge_graph()
     c_node = next(n for n in graph["nodes"] if n["id"] == "C-INHERIT")
-    # Explicit key preserved; linked-run physical params inherited as scalar & [min, max] range; numerical excluded
+    # Explicit key preserved; linked-run scalar physical constants inherited; varying sweep params and numerical excluded
     assert c_node["regime"]["custom_note"] == "explicit"
     assert c_node["regime"]["E_J_GHz"] == 14.0
-    assert c_node["regime"]["n_g"] == [0.0, 0.5]
+    assert "n_g" not in c_node["regime"]
     assert "N_cut" not in c_node["regime"]

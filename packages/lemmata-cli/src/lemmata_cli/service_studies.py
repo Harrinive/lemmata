@@ -227,11 +227,53 @@ def _is_empty_wrapper_run(run: RunCard, eff_status: RunStatus) -> bool:
         return False
     if run.overall_health != HealthStatus.UNVERIFIED:
         return False
-    if run.observables or run.figures:
+    if run.observables or run.health_checks:
         return False
     if "track_run_wrapper" in run.tags:
         return True
-    return not run.parameters.physical and not run.parameters.numerical
+    return not run.figures and not run.parameters.physical and not run.parameters.numerical
+
+
+def _is_verified_or_rich_run(run: RunCard) -> bool:
+    """Return True if a run carries verified health or substantive physical parameters and observables."""
+    if run.status != RunStatus.SUCCESS:
+        return False
+    if _is_empty_wrapper_run(run, run.status):
+        return False
+    return run.overall_health in {HealthStatus.PASS, HealthStatus.WARN} or (
+        bool(run.parameters.physical) and bool(run.observables)
+    )
+
+
+def _is_collapsible_retry_run(run: RunCard) -> bool:
+    """Return True if a run is an empty wrapper stub or an unverified failed retry with no results."""
+    if run.status in {RunStatus.PLANNED, RunStatus.RUNNING}:
+        return False
+    if _is_empty_wrapper_run(run, run.status):
+        return True
+    if run.status in {RunStatus.FAILED, RunStatus.CRASHED} or run.overall_health == HealthStatus.FAIL:
+        return not run.observables and not run.health_checks
+    return False
+
+
+def _study_health_rank(study: dict[str, Any]) -> int:
+    """Rank studies so verified/passing physics studies outrank broken or unverified wrapper studies."""
+    health = str(study.get("overall_health") or "unverified")
+    is_verified = (
+        health == HealthStatus.PASS.value
+        or int(study.get("converged_count") or 0) > 0
+        or int(study.get("receipt_verified_count") or 0) > 0
+        or int(study.get("passed_count") or 0) > 0
+    )
+    if is_verified and health == HealthStatus.PASS.value:
+        return 0
+    if is_verified:
+        return 1
+    if health == HealthStatus.UNVERIFIED.value and int(study.get("successful_count") or 0) > 0:
+        return 2
+    if health == HealthStatus.WARN.value:
+        return 3
+    return 4
 
 
 def _resolve_runs_live_status(
@@ -348,6 +390,23 @@ class _StudiesMixin(_ServiceBase):
         sid = f"study-{hashlib.sha256(label.lower().encode()).hexdigest()[:10]}"
         return sid, truncate_word_boundary(label, max_chars=_STUDY_TITLE_MAX_CHARS)
 
+    def _primary_script_for_run(self, run: RunCard) -> str | None:
+        norm_sources = [
+            self._normalize_rel_path(sf) or sf.strip()
+            for sf in run.source_files
+            if sf and sf.strip()
+        ]
+        if not norm_sources:
+            return None
+        if len(norm_sources) == 1:
+            return norm_sources[0]
+        run_stem = run.name.strip().lower()
+        if run_stem:
+            for sf in norm_sources:
+                if Path(sf).stem.lower() == run_stem:
+                    return sf
+        return norm_sources[-1]
+
     def _group_runs_by_study(
         self, runs: list[RunCard]
     ) -> dict[str, tuple[str, list[RunCard]]]:
@@ -379,6 +438,77 @@ class _StudiesMixin(_ServiceBase):
             if not has_explicit_study_tag and norm_name and norm_sources:
                 for sf in norm_sources:
                     by_name_and_source.setdefault((norm_name, sf), sid)
+
+        # Collapse unverified wrapper / failed-only retry studies whose `--study` title changed
+        # across retries into the verified study sharing the exact same primary script.
+        target_by_primary: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        target_by_any_source: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        target_sids: set[str] = set()
+        for sid, (_, grp_runs) in grouped.items():
+            verified_runs = [r for r in grp_runs if _is_verified_or_rich_run(r)]
+            if not verified_runs:
+                continue
+            target_sids.add(sid)
+            latest_verified_ts = max((r.started_at or "" for r in verified_runs), default="")
+            seen_primary: set[str] = set()
+            seen_any: set[str] = set()
+            for r in verified_runs:
+                prim = self._primary_script_for_run(r)
+                if prim and prim not in seen_primary:
+                    seen_primary.add(prim)
+                    target_by_primary[prim].append((sid, latest_verified_ts))
+                for sf in r.source_files:
+                    norm_sf = self._normalize_rel_path(sf) or sf.strip()
+                    if norm_sf and norm_sf not in seen_any:
+                        seen_any.add(norm_sf)
+                        target_by_any_source[norm_sf].append((sid, latest_verified_ts))
+
+        if target_sids:
+            merges: list[tuple[str, str]] = []
+            for sid, (_, grp_runs) in list(grouped.items()):
+                if sid in target_sids or not grp_runs:
+                    continue
+                if not all(_is_collapsible_retry_run(r) for r in grp_runs):
+                    continue
+                prim_scripts = {
+                    p for p in (self._primary_script_for_run(r) for r in grp_runs) if p
+                }
+                if len(prim_scripts) != 1:
+                    continue
+                src_script = next(iter(prim_scripts))
+                candidates = list(target_by_primary.get(src_script, ()))
+                if not candidates:
+                    any_cands = target_by_any_source.get(src_script, ())
+                    if len(any_cands) == 1:
+                        candidates = list(any_cands)
+                if not candidates:
+                    continue
+
+                failed_ts = [
+                    r.started_at or ""
+                    for r in grp_runs
+                    if r.status in {RunStatus.FAILED, RunStatus.CRASHED}
+                    or r.overall_health == HealthStatus.FAIL
+                ]
+                if failed_ts:
+                    latest_fail_ts = max(failed_ts)
+                    if latest_fail_ts:
+                        candidates = [
+                            (tsid, vts)
+                            for tsid, vts in candidates
+                            if not vts or vts >= latest_fail_ts
+                        ]
+                if not candidates:
+                    continue
+                candidates.sort(key=lambda pair: (pair[1], pair[0]))
+                merges.append((sid, candidates[-1][0]))
+
+            for src_sid, dst_sid in merges:
+                if src_sid in grouped and dst_sid in grouped and src_sid != dst_sid:
+                    grouped[dst_sid][1].extend(grouped[src_sid][1])
+                    grouped[dst_sid][1].sort(key=lambda run: (run.started_at or "", run.run_id))
+                    del grouped[src_sid]
+
         return grouped
 
     def _load_latest_receipts_by_run(
@@ -553,6 +683,7 @@ class _StudiesMixin(_ServiceBase):
         unchecked = 0
         receipt_verified = 0
         inline_checked = 0
+        has_any_convergence_assessment = False
         converged_run_ids: set[str] = set()
         passing_run_ids: set[str] = set()
         verification_source_by_run: dict[str, str] = {}
@@ -561,6 +692,12 @@ class _StudiesMixin(_ServiceBase):
                 continue
             eff_st = effective_status_by_run[r.run_id]
             receipt = receipts_map.get(r.run_id)
+            if (
+                r.coverage is not None
+                or (receipt is not None and any(inv.name.startswith("convergence") for inv in receipt.results))
+                or any(hc.name.startswith("convergence") for hc in r.health_checks)
+            ):
+                has_any_convergence_assessment = True
             has_receipt_pass = _receipt_is_verified_check(receipt)
             has_inline_pass = _inline_health_checks_passing(r)
             verification_source_by_run[r.run_id] = (
@@ -979,13 +1116,47 @@ class _StudiesMixin(_ServiceBase):
             - len(superseded_failed_ids)
             - len(superseded_wrapper_ids),
         )
-        record["coverage_pct"] = (
-            min(100.0, round(100.0 * converged / completed_runs, 1)) if completed_runs else 0.0
-        )
+        if (
+            health == HealthStatus.PASS
+            and receipt_verified > 0
+            and converged == 0
+            and not has_any_convergence_assessment
+        ):
+            record["coverage_pct"] = None
+        else:
+            record["coverage_pct"] = (
+                min(100.0, round(100.0 * converged / completed_runs, 1)) if completed_runs else 0.0
+            )
         record["thumbnail_data_uri"] = thumb_uri
         record["figure_items"] = figure_items
-        record["hdf5_files"] = hdf5_files
-        record["data_files"] = data_files
+        record["hdf5_dataset_count"] = len(hdf5_datasets)
+        if include_runs:
+            record["hdf5_datasets"] = []
+            record["hdf5_files"] = [
+                {
+                    "path": h5["path"],
+                    "name": h5["name"],
+                    "dataset_count": len(h5["datasets"]),
+                    "vscode_uri": h5["vscode_uri"],
+                }
+                for h5 in hdf5_files
+            ]
+            for df_entry in data_files:
+                df_entry["dataset_count"] = len(df_entry.get("datasets", []))
+            record["data_files"] = data_files
+        else:
+            record["hdf5_datasets"] = []
+            record["hdf5_files"] = []
+            record["data_files"] = [
+                {
+                    "path": df_entry["path"],
+                    "name": df_entry["name"],
+                    "format": df_entry["format"],
+                    "dataset_count": len(df_entry.get("datasets", [])),
+                    "vscode_uri": df_entry["vscode_uri"],
+                }
+                for df_entry in data_files
+            ]
         record["varying_summary"] = [
             f"{parameter_labels.get(k, k)} ({len(vals)} pts: {_format_number(vals[0])}–{_format_number(vals[-1])})"
             if len(vals) > 1 and _is_numeric(vals[0]) and _is_numeric(vals[-1])
@@ -1033,7 +1204,8 @@ class _StudiesMixin(_ServiceBase):
                     "pinned": r.pinned,
                     "progress": eff_prog.model_dump(mode="json") if eff_prog is not None else None,
                     "figures": r.figures,
-                    "hdf5_datasets": r.hdf5_datasets,
+                    "hdf5_datasets": [] if data_files else list(r.hdf5_datasets),
+                    "hdf5_dataset_count": len(r.hdf5_datasets),
                     "params": {k: r.parameters.physical.get(k) for k in varying_phys_keys},
                     "numerical": {k: r.parameters.numerical.get(k) for k in varying_num_keys},
                     "observables": {k: r.observables.get(k) for k in varying_obs_keys},
@@ -1075,7 +1247,7 @@ class _StudiesMixin(_ServiceBase):
                     "file": entry["path"],
                     "path": entry["path"],
                     "dataset": entry["datasets"][0] if entry["datasets"] else "/",
-                    "datasets": entry["datasets"],
+                    "dataset_count": len(entry["datasets"]),
                     "name": entry["name"],
                     "vscode_uri": entry["vscode_uri"],
                 }
@@ -1106,7 +1278,8 @@ class _StudiesMixin(_ServiceBase):
             }
             record["all_axes"] = all_axes
             record["runs"] = table_rows
-            record["gallery"] = figure_items
+            if not figure_items:
+                record["gallery"] = []
             record["h5web_targets"] = h5_targets
             record["custom_views"] = custom_views
             record["custom_view_warnings"] = custom_view_warnings
@@ -1194,7 +1367,8 @@ class _StudiesMixin(_ServiceBase):
                 s["archived"],
                 s.get("running_count", 0) == 0,
                 s.get("planned_count", 0) == 0,
-                -(s["run_count"]),
+                _study_health_rank(s),
+                -int(s.get("successful_count") or 0),
                 s["title"].lower(),
             )
         )

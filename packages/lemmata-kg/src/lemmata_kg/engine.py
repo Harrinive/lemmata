@@ -226,7 +226,7 @@ _UPDATE_NODE_FIELD_KEYS = (
 
 
 def _content_sha256(node: ClaimNode) -> str:
-    """Hash scientific content excluding visual layout, stripped legacy metadata, priority, ownership, timestamps, and status."""
+    """Hash scientific content excluding visual layout, bibliographic citations, stripped legacy metadata, priority, ownership, timestamps, and status."""
     data = node.model_dump(
         mode="json",
         exclude={
@@ -243,6 +243,12 @@ def _content_sha256(node: ClaimNode) -> str:
             "updated_at",
         },
     )
+    if isinstance(data.get("artifacts"), list):
+        data["artifacts"] = [
+            art
+            for art in data["artifacts"]
+            if not (isinstance(art, dict) and art.get("role") == "citation")
+        ]
     encoded = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
