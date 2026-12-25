@@ -326,6 +326,12 @@ def test_prompts_and_mcp_enforce_slide_prose_canon_and_parent_study_plotting(
         assert "1-2 panel" in lowered
         assert "--plot-only" in lowered
         assert "make figures" in lowered
+        assert "ruled-out models/regimes" in lowered
+        assert "stdout/json" in lowered
+        assert "headline numbers" in lowered
+
+    assert "inspect_studies" in ctx and "polling" in ctx
+    assert "inspect_studies" in skill and "polling" in skill
 
     srv_local = build_workbench_mcp_server(tmp_path, include_cluster_tool=False)
     tools_by_name = {t.name: t.description or "" for t in asyncio.run(srv_local.list_tools())}
