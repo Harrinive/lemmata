@@ -5,18 +5,15 @@ import {
   cleanStudyTitle,
   dedupeH5Files,
   formatClusterTitle,
-  formatDatasetCount,
-  formatFixedNumber,
   formatJobState,
   formatLatexForSelectOption,
   formatNumber,
   formatRunCount,
-  formatStudyHeadline,
   humanizePhysicsKey,
   humanizeRegimeValue,
-  inferUniformDecimals,
   isZeroElapsed,
   rankObservableKeys,
+  sanitizeDisplayText,
 } from '../physicsFormat';
 import type {
   AxisScale,
@@ -32,7 +29,7 @@ import type {
 import { MathText, stripLatexToAccessibleText } from './MathText';
 import { openFigureFile } from '../transport';
 import { ComparisonPane } from './compute/ComparisonPane';
-import { CustomViewsPane, StudyViewCard } from './compute/CustomViewsPane';
+import { StudyInspectorsSection, StudyViewCard } from './compute/CustomViewsPane';
 import { DatasetBrowserPane } from './compute/DatasetBrowserPane';
 import {
   axisValueKey,
@@ -42,10 +39,7 @@ import {
   HeatmapExplorer,
 } from './compute/HeatmapExplorer';
 import { type ChartSeries, InteractiveChart } from './compute/InteractiveChart';
-import {
-  cleanRunDisplayName,
-  RunInspectorDrawer,
-} from './compute/RunInspectorDrawer';
+import { RunInspectorDrawer } from './compute/RunInspectorDrawer';
 
 interface StudyBadgeInfo {
   label: string;
@@ -122,7 +116,10 @@ function formatLiveProgressLabel(progress?: RunProgress | null): {
     typeof progress.pct === 'number' && Number.isFinite(progress.pct)
       ? Math.max(0, Math.min(100, progress.pct))
       : hasCounts
-        ? Math.max(0, Math.min(100, (100 * (progress.completed as number)) / (progress.total as number)))
+        ? Math.max(
+            0,
+            Math.min(100, (100 * (progress.completed as number)) / (progress.total as number)),
+          )
         : null;
 
   const parts: string[] = [];
@@ -163,7 +160,10 @@ interface ComputeMatrixViewProps {
   onToggleArchive: (studyId: string) => Promise<void>;
 }
 
-type StudySubTab = 'overview' | 'explore' | 'heatmap' | 'stepper' | 'diff' | 'data' | 'custom';
+type StudySubTab = 'overview' | 'data' | 'runs' | 'sweep';
+type SweepMode = 'curve' | 'heatmap';
+
+const MAX_FIXED_PHYSICAL_CHIPS = 5;
 
 const ACTIVE_JOB_STATES = new Set([
   'running',
@@ -192,13 +192,7 @@ export function ComputeMatrixView({
   onToggleArchive,
 }: ComputeMatrixViewProps) {
   const [subTab, setSubTab] = useState<StudySubTab>('overview');
-  const [overviewSection, setOverviewSection] = useState<'figures' | 'views'>('figures');
-  const [exploreSource, setExploreSource] = useState<'auto' | 'hdf5' | 'runs'>('auto');
-  const [heatmapSource, setHeatmapSource] = useState<'auto' | 'hdf5' | 'runs'>('auto');
-  const [stepperSource, setStepperSource] = useState<'auto' | 'hdf5' | 'runs'>('auto');
-  const [stepperAxisIdx, setStepperAxisIdx] = useState(0);
-  const [stepIdx, setStepIdx] = useState(0);
-  const [stepperPins, setStepperPins] = useState<Record<string, string>>({});
+  const [sweepMode, setSweepMode] = useState<SweepMode>('curve');
   const [mutatingStudy, setMutatingStudy] = useState(false);
 
   const [compareFigPaths, setCompareFigPaths] = useState<string[]>([]);
@@ -227,17 +221,11 @@ export function ComputeMatrixView({
         if (typeof v === 'number' && Number.isFinite(v)) keys.add(k);
       }
     }
-    return rankObservableKeys(Array.from(keys), studyDetail.headline_observable);
+    return rankObservableKeys(Array.from(keys));
   }, [studyDetail]);
 
   useEffect(() => {
-    setOverviewSection('figures');
-    setExploreSource('auto');
-    setHeatmapSource('auto');
-    setStepperSource('auto');
-    setStepperAxisIdx(0);
-    setStepIdx(0);
-    setStepperPins({});
+    setSweepMode('curve');
     setCompareFigPaths([]);
     setLightboxFig(null);
     setInspectedRunId(null);
@@ -263,36 +251,6 @@ export function ComputeMatrixView({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [lightboxFig]);
-
-  const stepperAxes = studyDetail?.stepper_axes ?? [];
-  const activeAxis = stepperAxes[stepperAxisIdx] ?? stepperAxes[0] ?? null;
-  const activeStep = activeAxis?.steps[stepIdx] ?? activeAxis?.steps[0] ?? null;
-
-  useEffect(() => {
-    if (subTab !== 'stepper' || !activeAxis || activeAxis.steps.length <= 1) return;
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
-      const target = ev.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (ev.key === 'ArrowRight') {
-        ev.preventDefault();
-        setStepIdx((i) => Math.min(activeAxis.steps.length - 1, i + 1));
-      } else if (ev.key === 'ArrowLeft') {
-        ev.preventDefault();
-        setStepIdx((i) => Math.max(0, i - 1));
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [subTab, activeAxis]);
 
   const activeJobs = useMemo(
     () =>
@@ -328,11 +286,6 @@ export function ComputeMatrixView({
       vscode_uri: h5.vscode_uri,
     }));
   }, [studyDetail, h5Files]);
-
-  const nonH5DataFiles = useMemo(
-    () => allDataFiles.filter((f) => f.format !== 'hdf5'),
-    [allDataFiles],
-  );
 
   const galleryItems = useMemo(() => {
     if (!studyDetail) return [];
@@ -371,117 +324,53 @@ export function ComputeMatrixView({
     [compareFigPaths, galleryItems],
   );
 
-  const constantEntries = useMemo(
-    () => Object.entries(studyDetail?.constant_params ?? {}),
-    [studyDetail],
-  );
+  // Item 1.5: Strictly physical-only FIXED chip bar (max 5 scalar physical constants);
+  // fold all numerical discretization params into a single compact `+N numerical` button.
+  const { visiblePhysicalConstants, extraPhysicalConstants, numericalConstants } = useMemo(() => {
+    const scalarPhys: Array<[string, unknown]> = [];
+    const complexPhys: Array<[string, unknown]> = [];
+    const numerical: Array<[string, unknown]> = [];
 
-  const { scalarConstantEntries, nestedConstantEntries } = useMemo(() => {
-    const scalars: Array<[string, unknown]> = [];
-    const nested: Array<[string, unknown]> = [];
-    for (const entry of constantEntries) {
-      const [, val] = entry;
+    for (const [k, val] of Object.entries(studyDetail?.constant_params ?? {})) {
+      if (k.startsWith('num.')) {
+        numerical.push([k, val]);
+        continue;
+      }
       const isComplexVal =
         Array.isArray(val) ||
         (val !== null && typeof val === 'object') ||
         (typeof val === 'string' && val.length > 36);
       if (isComplexVal) {
-        nested.push(entry);
+        complexPhys.push([k, val]);
       } else {
-        scalars.push(entry);
+        scalarPhys.push([k, val]);
       }
     }
-    return { scalarConstantEntries: scalars, nestedConstantEntries: nested };
-  }, [constantEntries]);
+
+    if (numerical.length === 0 && (studyDetail?.runs?.length ?? 0) === 1) {
+      const varyingKeys = new Set(Object.keys(studyDetail?.varying_params ?? {}));
+      const firstNum = studyDetail?.runs[0]?.all_numerical ?? studyDetail?.runs[0]?.numerical ?? {};
+      for (const [nk, nv] of Object.entries(firstNum)) {
+        const fullKey = nk.startsWith('num.') ? nk : `num.${nk}`;
+        if (!varyingKeys.has(fullKey) && !varyingKeys.has(nk)) {
+          numerical.push([fullKey, nv]);
+        }
+      }
+    }
+
+    const visiblePhys = scalarPhys.slice(0, MAX_FIXED_PHYSICAL_CHIPS);
+    const overflowPhys = [...scalarPhys.slice(MAX_FIXED_PHYSICAL_CHIPS), ...complexPhys];
+    return {
+      visiblePhysicalConstants: visiblePhys,
+      extraPhysicalConstants: overflowPhys,
+      numericalConstants: numerical,
+    };
+  }, [studyDetail]);
 
   const varyingEntries = useMemo(
     () => Object.entries(studyDetail?.varying_params ?? {}),
     [studyDetail],
   );
-
-  const stepperExtraAxes = useMemo(() => {
-    if (!activeAxis) return [];
-    const cleanActive = activeAxis.axis.startsWith('num.')
-      ? activeAxis.axis.slice(4)
-      : activeAxis.axis;
-    return studyAxes.filter(
-      (a) => a.key !== activeAxis.axis && a.clean_key !== cleanActive,
-    );
-  }, [activeAxis, studyAxes]);
-
-  const effectiveStepperPins = useMemo(() => {
-    const out: Record<string, string> = {};
-    for (const ax of stepperExtraAxes) {
-      if (ax.key in stepperPins) {
-        out[ax.key] = stepperPins[ax.key];
-      } else {
-        out[ax.key] = ax.values.length > 0 ? axisValueKey(ax.values[0]) : '__all__';
-      }
-    }
-    return out;
-  }, [stepperExtraAxes, stepperPins]);
-
-  const activeStepRuns = useMemo<StudyRunRow[]>(() => {
-    if (!studyDetail || !activeAxis || !activeStep) return [];
-    const stepKey = axisValueKey(activeStep.value);
-    const matchingStep = studyDetail.runs.filter(
-      (r) => axisValueKey(getRunAxisValue(r, activeAxis.axis)) === stepKey,
-    );
-    if (stepperExtraAxes.length === 0) return matchingStep;
-
-    const pinned = matchingStep.filter((r) =>
-      stepperExtraAxes.every((ax) => {
-        const pin = effectiveStepperPins[ax.key];
-        if (!pin || pin === '__all__') return true;
-        return axisValueKey(getRunAxisValue(r, ax.key)) === pin;
-      }),
-    );
-    return pinned;
-  }, [studyDetail, activeAxis, activeStep, stepperExtraAxes, effectiveStepperPins]);
-
-  const stepperDisplayObservables = useMemo(() => {
-    if (!activeStep) return {} as Record<string, number>;
-    if (activeStepRuns.length === 0) return studyDetail?.runs.length ? {} : activeStep.observables;
-    const obsKeys = rankObservableKeys(
-      Object.keys(activeStep.observables).length > 0
-        ? Object.keys(activeStep.observables)
-        : rankedObservables,
-      studyDetail?.headline_observable,
-    );
-    const out: Record<string, number> = {};
-    for (const ok of obsKeys) {
-      const nums = activeStepRuns
-        .map((r) => getRunObservableValue(r, ok))
-        .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
-      if (nums.length > 0) {
-        out[ok] = nums.reduce((a, b) => a + b, 0) / nums.length;
-      }
-    }
-    return out;
-  }, [activeStep, activeStepRuns, rankedObservables, studyDetail?.headline_observable, studyDetail?.runs.length]);
-
-  const stepperAxisDecimals = useMemo(() => {
-    if (!activeAxis) return 2;
-    return inferUniformDecimals(
-      activeAxis.steps.map((s) => s.value),
-      4,
-    );
-  }, [activeAxis]);
-
-  const stepperObsDecimals = useMemo(() => {
-    const map = new Map<string, number>();
-    if (!activeAxis) return map;
-    for (const ok of Object.keys(stepperDisplayObservables)) {
-      map.set(
-        ok,
-        inferUniformDecimals(
-          activeAxis.steps.map((s) => s.observables[ok]),
-          4,
-        ),
-      );
-    }
-    return map;
-  }, [activeAxis, stepperDisplayObservables]);
 
   const exploreExtraAxes = useMemo(
     () => studyAxes.filter((a) => a.key !== exploreXKey && a.key !== exploreColorBy),
@@ -592,7 +481,7 @@ export function ComputeMatrixView({
     return { run: studyDetail.runs[idx], idx };
   }, [studyDetail, inspectedRunId]);
 
-  const handleSaveExploreAsView = async () => {
+  const handlePinCurveToOverview = async () => {
     if (!studyDetail || !exploreXKey || exploreYKeys.length === 0) return;
     const sliceFixed: Record<string, unknown> = {};
     for (const ax of exploreExtraAxes) {
@@ -604,7 +493,7 @@ export function ComputeMatrixView({
     const yLabel = humanizePhysicsKey(exploreYKeys[0], obsLabels);
     const xLabel = humanizePhysicsKey(exploreXKey, paramLabels);
     const view: StudyViewSpec = {
-      id: `explore-${Date.now().toString(36)}`,
+      id: `sweep-${Date.now().toString(36)}`,
       title: `${stripLatexToAccessibleText(yLabel)} vs ${stripLatexToAccessibleText(xLabel)}`,
       kind: 'curve',
       study_match: studyDetail.study_id,
@@ -617,192 +506,43 @@ export function ComputeMatrixView({
     };
     try {
       await transport.call('studies.save_view', { view });
-      setExploreSaveNotice('Saved to Custom Views');
+      setExploreSaveNotice('Pinned to Overview');
       await onRefreshAll();
       window.setTimeout(() => setExploreSaveNotice(null), 2400);
     } catch {
-      setExploreSaveNotice('Unable to save view');
+      setExploreSaveNotice('Unable to pin view');
       window.setTimeout(() => setExploreSaveNotice(null), 2400);
     }
   };
 
   const customViews = studyDetail?.custom_views ?? [];
-  const customCount = customViews.length + (studyDetail?.inspectors?.length ?? 0);
+  const viewWarnings = studyDetail?.custom_view_warnings ?? [];
+  const inspectors = studyDetail?.inspectors ?? [];
 
-  const hasRunExplore = studyAxes.length > 0 && rankedObservables.length > 0;
-  const hasRunHeatmap = studyAxes.length >= 2 || (studyDetail?.heatmaps?.length ?? 0) > 0;
-  const hasRunStepper = stepperAxes.length > 0;
-  const hasH5Data =
-    h5Files.length > 0 ||
-    allDataFiles.some((f) => f.format === 'hdf5' || f.format === 'npz');
-
-  const hdf5Capabilities = useMemo(() => {
-    const entries = allDataFiles
-      .filter((f) => f.format === 'hdf5' || f.format === 'npz')
-      .flatMap((f) => f.entries ?? []);
-    const count1D = entries.filter(
-      (e) =>
-        e.kind === 'array' &&
-        ((e.ndim === 1 && !e.is_coordinate) || (e.ndim === 2 && (e.shape[0] ?? 0) <= 8)),
-    ).length;
-    const count2D = entries.filter((e) => e.kind === 'array' && e.ndim >= 2).length;
-    const countND = entries.filter((e) => e.kind === 'array' && e.ndim >= 3).length;
-    return { total: entries.length, count1D, count2D, countND };
-  }, [allDataFiles]);
-
-  const hasH5Explore = hasH5Data && (hdf5Capabilities.count1D > 0 || hdf5Capabilities.total === 0);
-  const hasH5Heatmap = hasH5Data && hdf5Capabilities.count2D > 0;
-  const hasH5Stepper = hasH5Data && hdf5Capabilities.countND > 0;
-
-  const hasPhysicalRunAxis = useMemo(
-    () => studyAxes.some((a) => a.source === 'physical' && a.values.length >= 2),
-    [studyAxes],
-  );
-  const maxRunAxisLen = useMemo(
-    () => studyAxes.reduce((mx, a) => Math.max(mx, a.values.length), 0),
-    [studyAxes],
-  );
-
-  const hasRichRunHeatmap = useMemo(() => {
-    if (!studyDetail || !hasRunHeatmap) return false;
-    const axisSourceByKey = new Map<string, 'physical' | 'numerical'>();
-    for (const ax of studyAxes) {
-      axisSourceByKey.set(ax.key, ax.source);
-      if (!axisSourceByKey.has(ax.clean_key)) {
-        axisSourceByKey.set(ax.clean_key, ax.source);
-      }
-    }
-    const isPhysicalKey = (k: string) => {
-      if (k.startsWith('num.')) return false;
-      const src = axisSourceByKey.get(k);
-      return src ? src === 'physical' : true;
-    };
-
-    const specs = studyDetail.heatmaps ?? [];
-    if (specs.length > 0) {
-      return specs.some((hm) => {
-        const hasPhys = isPhysicalKey(hm.x_label) || isPhysicalKey(hm.y_label);
-        const xLen = hm.x_values?.length ?? 0;
-        const yLen = hm.y_values?.length ?? 0;
-        if (!hasPhys || xLen <= 2 || yLen <= 2) return false;
-        const totalCells = xLen * yLen;
-        if (totalCells === 0) return false;
-        let populated = 0;
-        for (const row of hm.grid ?? []) {
-          for (const cell of row ?? []) {
-            if (typeof cell === 'number' && Number.isFinite(cell)) populated += 1;
-          }
-        }
-        return populated / totalCells >= 0.5;
-      });
-    }
-
-    if (!hasPhysicalRunAxis || studyAxes.length < 2) return false;
-    const wideAxes = studyAxes.filter((a) => a.values.length > 2);
-    if (wideAxes.length < 2) return false;
-    for (let i = 0; i < wideAxes.length; i++) {
-      for (let j = i + 1; j < wideAxes.length; j++) {
-        const axA = wideAxes[i];
-        const axB = wideAxes[j];
-        if (axA.source !== 'physical' && axB.source !== 'physical') continue;
-        const totalCells = axA.values.length * axB.values.length;
-        if (totalCells === 0) continue;
-        const cells = new Set<string>();
-        for (const r of studyDetail.runs ?? []) {
-          const va = getRunAxisValue(r, axA.key);
-          const vb = getRunAxisValue(r, axB.key);
-          if (va === undefined || va === null || vb === undefined || vb === null) continue;
-          const hasFiniteObs = Object.values(r.all_observables ?? r.observables ?? {}).some(
-            (v) => typeof v === 'number' && Number.isFinite(v),
-          );
-          if (!hasFiniteObs) continue;
-          cells.add(`${axisValueKey(va)}\0${axisValueKey(vb)}`);
-        }
-        if (cells.size / totalCells >= 0.5) return true;
-      }
-    }
-    return false;
-  }, [studyDetail, hasRunHeatmap, studyAxes, hasPhysicalRunAxis]);
-
-  const preferH5Explore =
-    hasH5Explore &&
-    (!hasRunExplore ||
-      (!hasPhysicalRunAxis && hdf5Capabilities.count1D > 0) ||
-      (maxRunAxisLen <= 2 && hdf5Capabilities.count1D >= 3));
-  const preferH5Heatmap = hasH5Heatmap && (!hasRunHeatmap || !hasRichRunHeatmap);
-  const preferH5Stepper =
-    hasH5Stepper &&
-    (!hasRunStepper || (!hasPhysicalRunAxis && hdf5Capabilities.countND > 0));
-
-  const useH5Explore =
-    hasH5Explore &&
-    (exploreSource === 'hdf5' ||
-      (exploreSource === 'auto' && preferH5Explore) ||
-      !hasRunExplore);
-  const useH5Heatmap =
-    hasH5Heatmap &&
-    (heatmapSource === 'hdf5' ||
-      (heatmapSource === 'auto' && preferH5Heatmap) ||
-      !hasRunHeatmap);
-  const useH5Stepper =
-    hasH5Stepper &&
-    (stepperSource === 'hdf5' ||
-      (stepperSource === 'auto' && preferH5Stepper) ||
-      !hasRunStepper);
+  // Item 2.1: Strictly 3 tabs (`Overview`, `Data`, `Runs`) + 1 conditional (`Sweep`)
+  const isMultiRunSweep =
+    (studyDetail?.runs.length ?? 0) >= 3 &&
+    studyAxes.length >= 1 &&
+    rankedObservables.length >= 1;
+  const canSweepHeatmap = studyAxes.length >= 2;
+  const effectiveSweepMode: SweepMode = canSweepHeatmap ? sweepMode : 'curve';
 
   const visibleSubTabs = useMemo(() => {
     const tabs: Array<{ key: StudySubTab; label: string; count: number }> = [
-      { key: 'overview', label: 'Overview & Plots', count: galleryItems.length + customViews.length },
+      { key: 'overview', label: 'Overview', count: galleryItems.length + customViews.length },
+      { key: 'data', label: 'Data', count: allDataFiles.length },
+      { key: 'runs', label: 'Runs', count: studyDetail?.runs.length ?? 0 },
     ];
-    if (hasRunExplore || hasH5Explore) {
-      tabs.push({
-        key: 'explore',
-        label: 'Explore',
-        count: useH5Explore ? hdf5Capabilities.count1D : (studyDetail?.runs.length ?? 0),
-      });
-    }
-    if (hasRunHeatmap || hasH5Heatmap) {
-      tabs.push({
-        key: 'heatmap',
-        label: '2D Heatmap',
-        count: useH5Heatmap ? hdf5Capabilities.count2D : (studyDetail?.heatmaps?.length ?? 0),
-      });
-    }
-    if (hasRunStepper || hasH5Stepper) {
-      tabs.push({
-        key: 'stepper',
-        label: 'Slicer / Stepper',
-        count: useH5Stepper ? hdf5Capabilities.countND : stepperAxes.length,
-      });
-    }
-    if ((studyDetail?.runs.length ?? 0) > 1 || studies.length > 1) {
-      tabs.push({ key: 'diff', label: 'Compare & Diff', count: studyDetail?.runs.length ?? 0 });
-    }
-    if (allDataFiles.length > 0) {
-      tabs.push({ key: 'data', label: 'Data', count: allDataFiles.length });
-    }
-    if (customCount > 0 || studyAxes.length > 0 || allDataFiles.length > 0) {
-      tabs.push({ key: 'custom', label: 'Custom Views', count: customCount });
+    if (isMultiRunSweep) {
+      tabs.push({ key: 'sweep', label: 'Sweep', count: studyAxes.length });
     }
     return tabs;
   }, [
     galleryItems.length,
     customViews.length,
-    hasRunExplore,
-    hasRunHeatmap,
-    hasRunStepper,
-    hasH5Explore,
-    hasH5Heatmap,
-    hasH5Stepper,
-    useH5Explore,
-    useH5Heatmap,
-    useH5Stepper,
-    hdf5Capabilities,
-    studyDetail,
-    stepperAxes.length,
-    studies.length,
     allDataFiles.length,
-    customCount,
+    studyDetail?.runs.length,
+    isMultiRunSweep,
     studyAxes.length,
   ]);
 
@@ -810,12 +550,6 @@ export function ComputeMatrixView({
     () => studies.find((s) => s.study_id === selectedStudyId) ?? null,
     [studies, selectedStudyId],
   );
-  const effectiveOverviewSection: 'figures' | 'views' =
-    galleryItems.length > 0 && customViews.length > 0
-      ? overviewSection
-      : galleryItems.length > 0
-        ? 'figures'
-        : 'views';
 
   useEffect(() => {
     if (!visibleSubTabs.some((t) => t.key === subTab)) {
@@ -823,13 +557,22 @@ export function ComputeMatrixView({
     }
   }, [visibleSubTabs, subTab]);
 
-  const handleDeleteOverviewView = async (viewId: string) => {
+  const handleUnpinOverviewView = async (viewId: string) => {
     try {
       await transport.call('studies.delete_view', { view_id: viewId });
       await onRefreshAll();
     } catch {
-      // Ignore delete error here; full error banner lives in Custom Views tab.
+      // Ignore transient delete errors.
     }
+  };
+
+  const showRailFilters =
+    studyCounts.pinned > 0 || studyCounts.archived > 0 || studyFilter !== 'active';
+
+  const openFirstRunInspector = () => {
+    const firstRunId = studyDetail?.runs[0]?.run_id;
+    if (!firstRunId) return;
+    setInspectedRunId((prev) => (prev === firstRunId ? null : firstRunId));
   };
 
   return (
@@ -898,26 +641,28 @@ export function ComputeMatrixView({
 
       <div className="wb-compute-body">
         <aside className="wb-study-rail" aria-label="Studies list">
-          <div className="wb-rail-filters" role="group" aria-label="Filter studies">
-            {(
-              [
-                ['active', 'Active', studyCounts.active],
-                ['pinned', 'Pinned', studyCounts.pinned],
-                ['archived', 'Archived', studyCounts.archived],
-              ] as const
-            ).map(([key, label, count]) => (
-              <button
-                key={key}
-                type="button"
-                className={`wb-pill ${studyFilter === key ? 'is-active' : ''}`}
-                aria-pressed={studyFilter === key}
-                onClick={() => onChangeFilter(key)}
-              >
-                <span>{label}</span>
-                <span className="wb-pill-count wb-num">{count}</span>
-              </button>
-            ))}
-          </div>
+          {showRailFilters && (
+            <div className="wb-rail-filters" role="group" aria-label="Filter studies">
+              {(
+                [
+                  ['active', 'Active', studyCounts.active],
+                  ['pinned', 'Pinned', studyCounts.pinned],
+                  ['archived', 'Archived', studyCounts.archived],
+                ] as const
+              ).map(([key, label, count]) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={`wb-pill ${studyFilter === key ? 'is-active' : ''}`}
+                  aria-pressed={studyFilter === key}
+                  onClick={() => onChangeFilter(key)}
+                >
+                  <span>{label}</span>
+                  <span className="wb-pill-count wb-num">{count}</span>
+                </button>
+              ))}
+            </div>
+          )}
 
           <div className="wb-study-list">
             {studies.length === 0 ? (
@@ -929,10 +674,10 @@ export function ComputeMatrixView({
               studies.map((s) => {
                 const isSelected = s.study_id === selectedStudyId;
                 const displayTitle = cleanStudyTitle(s);
-                const headline = formatStudyHeadline(s);
                 const badge = resolveStudyBadge(s);
                 const isRunning = (s.running_count ?? 0) > 0;
-                const isPlannedOnly = (s.planned_count ?? 0) > 0 && (s.planned_count ?? 0) === s.run_count;
+                const isPlannedOnly =
+                  (s.planned_count ?? 0) > 0 && (s.planned_count ?? 0) === s.run_count;
                 const activeRunCount = Math.max(0, s.run_count - (s.superseded_failed_count ?? 0));
                 const displayRunCount = activeRunCount > 0 ? activeRunCount : s.run_count;
                 const liveProg = isRunning ? formatLiveProgressLabel(s.live_progress) : null;
@@ -941,6 +686,17 @@ export function ComputeMatrixView({
                   s.representative_figure_url ?? s.figure_items?.[0]?.full_url ?? null,
                   s.thumbnail_data_uri ?? s.figure_items?.[0]?.data_uri ?? null,
                 );
+
+                // Item 2.3: Omit `% converged` text when 100% passed; only show status text when non-pass or partial.
+                const rightMetaText = isRunning
+                  ? formatRunCount(displayRunCount)
+                  : isPlannedOnly
+                    ? formatRunCount(s.run_count)
+                    : badge.tone === 'pass'
+                      ? null
+                      : s.converged_count > 0 && s.coverage_pct < 100
+                        ? `${Math.round(s.coverage_pct)}% converged`
+                        : badge.label;
 
                 return (
                   <button
@@ -962,9 +718,6 @@ export function ComputeMatrixView({
                       <span className="wb-study-card-title">
                         <MathText text={displayTitle} inlineOnly />
                       </span>
-                      {isRunning && (
-                        <span className="wb-study-running-pill">Running</span>
-                      )}
                     </div>
 
                     <div className="wb-study-card-meta">
@@ -975,18 +728,12 @@ export function ComputeMatrixView({
                             ? (liveProg?.primary ?? 'Running')
                             : formatRunCount(displayRunCount)}
                       </span>
-                      <span className="wb-muted wb-num">
-                        {isRunning
-                          ? formatRunCount(displayRunCount)
-                          : isPlannedOnly
-                            ? formatRunCount(s.run_count)
-                            : s.converged_count > 0 && badge.label !== 'Passed'
-                              ? `${Math.round(s.coverage_pct)}% converged`
-                              : badge.label}
-                      </span>
+                      {rightMetaText && (
+                        <span className="wb-muted wb-num">{rightMetaText}</span>
+                      )}
                     </div>
 
-                    {isRunning ? (
+                    {isRunning && (
                       <>
                         <div
                           className="wb-progress-track wb-progress-track-live"
@@ -994,7 +741,11 @@ export function ComputeMatrixView({
                           aria-label={`Progress for ${stripLatexToAccessibleText(displayTitle)}`}
                           aria-valuemin={0}
                           aria-valuemax={100}
-                          aria-valuenow={liveProg?.pct !== null && liveProg?.pct !== undefined ? Math.round(liveProg.pct) : undefined}
+                          aria-valuenow={
+                            liveProg?.pct !== null && liveProg?.pct !== undefined
+                              ? Math.round(liveProg.pct)
+                              : undefined
+                          }
                         >
                           {liveProg && liveProg.pct !== null ? (
                             <div
@@ -1011,27 +762,6 @@ export function ComputeMatrixView({
                           </div>
                         )}
                       </>
-                    ) : !isPlannedOnly ? (
-                      <div className="wb-progress-track" aria-hidden="true">
-                        <div
-                          className={`wb-progress-fill wb-progress-${badge.tone}`}
-                          style={{
-                            width: `${Math.max(
-                              0,
-                              Math.min(100, badge.tone === 'pass' ? 100 : s.coverage_pct),
-                            )}%`,
-                          }}
-                        />
-                      </div>
-                    ) : null}
-
-                    {headline && (
-                      <div className="wb-study-headline wb-num">
-                        <MathText text={headline.label} inlineOnly />
-                        {headline.valueText && (
-                          <span className="wb-study-headline-val"> = {headline.valueText}</span>
-                        )}
-                      </div>
                     )}
 
                     {thumbSrc && (
@@ -1073,7 +803,7 @@ export function ComputeMatrixView({
               <div className="wb-empty">
                 <p className="wb-empty-title">Select a study to explore</p>
                 <p className="wb-empty-sub">
-                  Inspect full-DPI plots, interactive 1D/2D slices, controlled comparisons, raw datasets, and custom views.
+                  Inspect plots, raw datasets, runs, and sweep slices.
                 </p>
               </div>
             )
@@ -1086,12 +816,32 @@ export function ComputeMatrixView({
                     const runningN = studyDetail.running_count ?? 0;
                     const plannedN = studyDetail.planned_count ?? 0;
                     const supersededFailedN = studyDetail.superseded_failed_count ?? 0;
+                    const activeFailedN = Math.max(0, (studyDetail.failed_count ?? 0) - supersededFailedN);
                     const activeRunN = Math.max(0, studyDetail.run_count - supersededFailedN);
                     const displayRunN = activeRunN > 0 ? activeRunN : studyDetail.run_count;
                     const finishedN = Math.max(
                       0,
                       studyDetail.run_count - runningN - plannedN - supersededFailedN,
                     );
+
+                    // Item 2.3: 1 status pill + 1 concise count string (no 3x repetition).
+                    const countParts: string[] = [formatRunCount(displayRunN)];
+                    if (runningN > 0) countParts.push(`${runningN} running`);
+                    if (plannedN > 0 && plannedN < studyDetail.run_count) {
+                      countParts.push(`${plannedN} planned`);
+                    }
+                    if (finishedN > 0 && detailBadge.tone !== 'pass') {
+                      if (studyDetail.converged_count > 0 && studyDetail.converged_count < finishedN) {
+                        countParts.push(`${studyDetail.converged_count}/${finishedN} converged`);
+                      }
+                      if (activeFailedN > 0 && activeFailedN < displayRunN) {
+                        countParts.push(`${activeFailedN} failed`);
+                      }
+                      if ((studyDetail.unchecked_count ?? 0) > 0 && detailBadge.label !== 'Unchecked') {
+                        countParts.push(`${studyDetail.unchecked_count} unchecked`);
+                      }
+                    }
+
                     return (
                       <div className="wb-study-header-badges">
                         <span className={`wb-status-pill wb-health-${detailBadge.tone}`}>
@@ -1108,27 +858,9 @@ export function ComputeMatrixView({
                           )}
                           {detailBadge.label}
                         </span>
-                        <span className="wb-meta-tag wb-num">
-                          {formatRunCount(displayRunN)}
+                        <span className="wb-study-count-summary wb-muted wb-num">
+                          {countParts.join(' · ')}
                         </span>
-                        {runningN > 0 && (
-                          <span className="wb-meta-tag wb-num">{runningN} running</span>
-                        )}
-                        {plannedN > 0 && (
-                          <span className="wb-meta-tag wb-num">{plannedN} planned</span>
-                        )}
-                        {finishedN > 0 && (
-                          <span className="wb-meta-tag wb-num">
-                            {detailBadge.label === 'Passed' && studyDetail.converged_count < finishedN
-                              ? studyDetail.converged_count > 0
-                                ? `${studyDetail.converged_count}/${finishedN} converged · ${finishedN}/${finishedN} passed`
-                                : `${finishedN}/${finishedN} passed`
-                              : `${studyDetail.converged_count}/${finishedN} converged`}
-                            {(studyDetail.unchecked_count ?? 0) > 0
-                              ? ` · ${studyDetail.unchecked_count} unchecked`
-                              : ''}
-                          </span>
-                        )}
                       </div>
                     );
                   })()}
@@ -1146,8 +878,11 @@ export function ComputeMatrixView({
                 <div className="wb-study-header-actions">
                   <button
                     type="button"
-                    className={`wb-btn ${studyDetail.pinned ? 'wb-btn-accent' : 'wb-btn-subtle'}`}
+                    className={`wb-icon-btn ${studyDetail.pinned ? 'is-pinned-action' : ''}`}
                     disabled={mutatingStudy}
+                    aria-pressed={studyDetail.pinned}
+                    aria-label={studyDetail.pinned ? 'Unpin study' : 'Pin study'}
+                    title={studyDetail.pinned ? 'Pinned (click to unpin)' : 'Pin study'}
                     onClick={async () => {
                       setMutatingStudy(true);
                       try {
@@ -1157,12 +892,22 @@ export function ComputeMatrixView({
                       }
                     }}
                   >
-                    {studyDetail.pinned ? 'Pinned' : 'Pin'}
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <path
+                        d="M9.8 2.4L13.6 6.2L12.2 7.6L11.2 6.8L8.4 9.6L9.1 11.4L7.9 12.6L5.5 10.2L2.6 13.4L2.6 13.4L5.8 10.5L3.4 8.1L4.6 6.9L6.4 7.6L9.2 4.8L8.4 3.8L9.8 2.4Z"
+                        stroke="currentColor"
+                        strokeWidth="1.35"
+                        strokeLinejoin="round"
+                        fill={studyDetail.pinned ? 'currentColor' : 'none'}
+                      />
+                    </svg>
                   </button>
                   <button
                     type="button"
-                    className="wb-btn wb-btn-subtle"
+                    className="wb-icon-btn"
                     disabled={mutatingStudy}
+                    aria-label={studyDetail.archived ? 'Restore study' : 'Archive study'}
+                    title={studyDetail.archived ? 'Restore study' : 'Archive study'}
                     onClick={async () => {
                       setMutatingStudy(true);
                       try {
@@ -1172,7 +917,35 @@ export function ComputeMatrixView({
                       }
                     }}
                   >
-                    {studyDetail.archived ? 'Restore' : 'Archive'}
+                    {studyDetail.archived ? (
+                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <path
+                          d="M3.5 7.5A4.5 4.5 0 1 1 5 11.5M3.5 4.5v3h3"
+                          stroke="currentColor"
+                          strokeWidth="1.4"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    ) : (
+                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <rect
+                          x="2.2"
+                          y="2.5"
+                          width="11.6"
+                          height="3"
+                          rx="0.8"
+                          stroke="currentColor"
+                          strokeWidth="1.3"
+                        />
+                        <path
+                          d="M3.2 5.5V12.5C3.2 13.05 3.65 13.5 4.2 13.5H11.8C12.35 13.5 12.8 13.05 12.8 12.5V5.5M6.4 8.5H9.6"
+                          stroke="currentColor"
+                          strokeWidth="1.3"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    )}
                   </button>
                 </div>
               </div>
@@ -1216,90 +989,53 @@ export function ComputeMatrixView({
                 );
               })()}
 
-              {(scalarConstantEntries.length > 0 ||
-                nestedConstantEntries.length > 0 ||
-                (subTab !== 'data' && allDataFiles.length > 0)) && (
+              {(visiblePhysicalConstants.length > 0 ||
+                extraPhysicalConstants.length > 0 ||
+                numericalConstants.length > 0) && (
                 <div className="wb-const-bar">
-                  {(scalarConstantEntries.length > 0 || nestedConstantEntries.length > 0) && (
-                    <div className="wb-const-group" aria-label="Constant parameters">
-                      <span className="wb-const-label">Fixed</span>
-                      <div className="wb-const-chips">
-                        {scalarConstantEntries.map(([k, v]) => (
-                          <span key={k} className="wb-const-chip wb-num">
-                            <MathText text={humanizePhysicsKey(k, paramLabels)} inlineOnly />
-                            <span className="wb-const-eq">=</span>
-                            <span>{formatNumber(v)}</span>
-                          </span>
-                        ))}
-                        {nestedConstantEntries.length > 0 && (
-                          <button
-                            type="button"
-                            className="wb-const-chip wb-const-more-btn wb-num"
-                            title={nestedConstantEntries
-                              .map(([k]) => stripLatexToAccessibleText(humanizePhysicsKey(k, paramLabels)))
-                              .join(', ')}
-                            onClick={() => {
-                              const firstRunId = studyDetail.runs[0]?.run_id;
-                              if (firstRunId) setInspectedRunId(firstRunId);
-                            }}
-                          >
-                            +{nestedConstantEntries.length} grid{' '}
-                            {nestedConstantEntries.length === 1 ? 'param' : 'params'}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {subTab !== 'data' && allDataFiles.length > 0 && (
-                    <div className="wb-h5-group" aria-label="Attached data files">
-                      {h5Files.map((h5) => (
-                        <button
-                          key={h5.path}
-                          type="button"
-                          className="wb-btn wb-btn-h5"
-                          data-h5-file={h5.path}
-                          onClick={() => void transport.openFile(h5.path)}
-                        >
-                          <span>H5Web</span>
-                          <span className="wb-h5-name">{h5.name || basenameOf(h5.path)}</span>
-                          {h5.datasets.length > 0 && (
-                            <span className="wb-muted wb-num">
-                              ({formatDatasetCount(h5.datasets.length)})
-                            </span>
-                          )}
-                        </button>
+                  <div className="wb-const-group" aria-label="Fixed physical parameters">
+                    <span className="wb-const-label">Fixed</span>
+                    <div className="wb-const-chips">
+                      {visiblePhysicalConstants.map(([k, v]) => (
+                        <span key={k} className="wb-const-chip wb-num">
+                          <MathText text={humanizePhysicsKey(k, paramLabels)} inlineOnly />
+                          <span className="wb-const-eq">=</span>
+                          <span>{formatNumber(v)}</span>
+                        </span>
                       ))}
-                      {nonH5DataFiles.slice(0, 3).map((df) => (
+                      {extraPhysicalConstants.length > 0 && (
                         <button
-                          key={df.path}
                           type="button"
-                          className="wb-btn wb-btn-subtle wb-btn-sm"
-                          onClick={() => {
-                            setBrowseDataPath(df.path);
-                            setSubTab('data');
-                          }}
+                          className="wb-const-chip wb-const-more-btn wb-num"
+                          title={extraPhysicalConstants
+                            .map(([k]) => stripLatexToAccessibleText(humanizePhysicsKey(k, paramLabels)))
+                            .join(', ')}
+                          onClick={openFirstRunInspector}
                         >
-                          <span className="wb-data-fmt-tag">{df.format.toUpperCase()}</span>
-                          <span>{df.name || basenameOf(df.path)}</span>
+                          +{extraPhysicalConstants.length} more
                         </button>
-                      ))}
-                      <button
-                        type="button"
-                        className="wb-link-btn"
-                        onClick={() => {
-                          setBrowseDataPath(allDataFiles[0]?.path ?? null);
-                          setSubTab('data');
-                        }}
-                      >
-                        Browse Data
-                      </button>
+                      )}
+                      {numericalConstants.length > 0 && (
+                        <button
+                          type="button"
+                          className="wb-const-chip wb-const-more-btn wb-num"
+                          title={numericalConstants
+                            .map(
+                              ([k, v]) =>
+                                `${stripLatexToAccessibleText(humanizePhysicsKey(k, paramLabels))} = ${formatNumber(v)}`,
+                            )
+                            .join(', ')}
+                          onClick={openFirstRunInspector}
+                        >
+                          +{numericalConstants.length} numerical
+                        </button>
+                      )}
                     </div>
-                  )}
+                  </div>
                 </div>
               )}
 
-              <div className="wb-subtabs" role="tablist" aria-label="Study visualizations">
+              <div className="wb-subtabs" role="tablist" aria-label="Study views">
                 {visibleSubTabs.map(({ key, label, count }) => (
                   <button
                     key={key}
@@ -1399,77 +1135,9 @@ export function ComputeMatrixView({
                         </section>
                       )}
 
-                      {galleryItems.length > 0 && customViews.length > 0 && (
-                        <div className="wb-overview-switcher">
-                          <div className="wb-segmented" role="group" aria-label="Overview display">
-                            <button
-                              type="button"
-                              className={`wb-segmented-btn ${effectiveOverviewSection === 'figures' ? 'is-active' : ''}`}
-                              aria-pressed={effectiveOverviewSection === 'figures'}
-                              onClick={() => setOverviewSection('figures')}
-                            >
-                              Figures ({galleryItems.length})
-                            </button>
-                            <button
-                              type="button"
-                              className={`wb-segmented-btn ${effectiveOverviewSection === 'views' ? 'is-active' : ''}`}
-                              aria-pressed={effectiveOverviewSection === 'views'}
-                              onClick={() => setOverviewSection('views')}
-                            >
-                              Interactive Views ({customViews.length})
-                            </button>
-                          </div>
-                          {effectiveOverviewSection === 'views' && (
-                            <button
-                              type="button"
-                              className="wb-link-btn"
-                              onClick={() => setSubTab('custom')}
-                            >
-                              Manage Views ({customViews.length})
-                            </button>
-                          )}
-                        </div>
-                      )}
-
-                      {hasH5Data && !hasPhysicalRunAxis && customViews.length === 0 && (
-                        <div className="wb-overview-hdf5-hint" role="region" aria-label="Interactive HDF5 sweep data">
-                          <span className="wb-muted">
-                            Sweep arrays live in attached HDF5 outputs ({hdf5Capabilities.total}{' '}
-                            {hdf5Capabilities.total === 1 ? 'dataset' : 'datasets'}) — explore physical axes or pin interactive views directly to Overview.
-                          </span>
-                          <div className="wb-chip-row">
-                            {visibleSubTabs.some((t) => t.key === 'explore') && (
-                              <button
-                                type="button"
-                                className="wb-btn wb-btn-subtle wb-btn-sm"
-                                onClick={() => setSubTab('explore')}
-                              >
-                                Explore 1D Curves
-                              </button>
-                            )}
-                            {visibleSubTabs.some((t) => t.key === 'heatmap') && (
-                              <button
-                                type="button"
-                                className="wb-btn wb-btn-subtle wb-btn-sm"
-                                onClick={() => setSubTab('heatmap')}
-                              >
-                                Open 2D Heatmap
-                              </button>
-                            )}
-                            {visibleSubTabs.some((t) => t.key === 'stepper') && (
-                              <button
-                                type="button"
-                                className="wb-btn wb-btn-subtle wb-btn-sm"
-                                onClick={() => setSubTab('stepper')}
-                              >
-                                Slice N-D Array
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      )}
-
-                      {galleryItems.length === 0 && customViews.length === 0 ? (
+                      {galleryItems.length === 0 &&
+                      customViews.length === 0 &&
+                      inspectors.length === 0 ? (
                         <div className="wb-empty wb-empty-compact">
                           {(studyDetail.running_count ?? 0) > 0 ? (
                             <>
@@ -1490,162 +1158,184 @@ export function ComputeMatrixView({
                             <>
                               <p className="wb-empty-title">No plots attached to this study yet</p>
                               <p className="wb-empty-sub">
-                                Switch to Explore, 2D Heatmap, Data, or Compare &amp; Diff to inspect numerical observables.
+                                Switch to Data, Runs{isMultiRunSweep ? ', or Sweep' : ''} to inspect datasets and observables.
                               </p>
                             </>
                           )}
                         </div>
-                      ) : effectiveOverviewSection === 'figures' && galleryItems.length > 0 ? (
-                        <div className="wb-gallery-grid">
-                          {galleryItems.map((fig) => {
-                            const isCompared = compareFigPaths.includes(fig.path);
-                            return (
-                              <figure key={fig.path} className="wb-gallery-card">
-                                <div className="wb-gallery-img-wrap">
-                                  <button
-                                    type="button"
-                                    className="wb-figure-zoom-trigger"
-                                    aria-label={`Zoom ${fig.name}`}
-                                    onClick={() => setLightboxFig(fig)}
-                                  >
-                                    <div className="wb-figure-mat">
-                                      <img
-                                        src={fig.src}
-                                        alt={fig.name}
-                                        className="wb-gallery-img"
-                                        loading="eager"
-                                      />
-                                    </div>
-                                  </button>
-                                </div>
-                                <figcaption className="wb-gallery-cap">
-                                  <div className="wb-gallery-cap-meta">
-                                    <span className="wb-gallery-name wb-truncate">{fig.name}</span>
-                                    <span className="wb-muted wb-num wb-gallery-run-count">
-                                      {formatRunCount(fig.runCount)}
-                                    </span>
-                                  </div>
-                                  <div className="wb-gallery-cap-actions">
-                                    {galleryItems.length >= 2 && (
+                      ) : (
+                        <>
+                          {galleryItems.length > 0 && (
+                            <div className="wb-gallery-grid">
+                              {galleryItems.map((fig) => {
+                                const isCompared = compareFigPaths.includes(fig.path);
+                                return (
+                                  <figure key={fig.path} className="wb-gallery-card">
+                                    <div className="wb-gallery-img-wrap">
                                       <button
                                         type="button"
-                                        className={`wb-pill ${isCompared ? 'is-active' : ''}`}
-                                        aria-pressed={isCompared}
-                                        onClick={() =>
-                                          setCompareFigPaths((prev) => {
-                                            if (prev.includes(fig.path)) {
-                                              return prev.filter((p) => p !== fig.path);
+                                        className="wb-figure-zoom-trigger"
+                                        aria-label={`Zoom ${fig.name}`}
+                                        onClick={() => setLightboxFig(fig)}
+                                      >
+                                        <div className="wb-figure-mat">
+                                          <img
+                                            src={fig.src}
+                                            alt={fig.name}
+                                            className="wb-gallery-img"
+                                            loading="eager"
+                                          />
+                                        </div>
+                                      </button>
+                                    </div>
+                                    <figcaption className="wb-gallery-cap">
+                                      <div className="wb-gallery-cap-meta">
+                                        <span className="wb-gallery-name wb-truncate">{fig.name}</span>
+                                      </div>
+                                      <div className="wb-gallery-cap-actions">
+                                        {galleryItems.length >= 2 && (
+                                          <button
+                                            type="button"
+                                            className={`wb-pill ${isCompared ? 'is-active' : ''}`}
+                                            aria-pressed={isCompared}
+                                            onClick={() =>
+                                              setCompareFigPaths((prev) => {
+                                                if (prev.includes(fig.path)) {
+                                                  return prev.filter((p) => p !== fig.path);
+                                                }
+                                                return prev.length >= 2
+                                                  ? [prev[1], fig.path]
+                                                  : [...prev, fig.path];
+                                              })
                                             }
-                                            return prev.length >= 2
-                                              ? [prev[1], fig.path]
-                                              : [...prev, fig.path];
-                                          })
-                                        }
-                                      >
-                                        {isCompared ? 'Comparing' : 'Compare'}
-                                      </button>
-                                    )}
-                                    <div className="wb-figure-actions">
-                                      <button
-                                        type="button"
-                                        className="wb-link-btn"
-                                        onClick={(ev) =>
-                                          openFigureFile(transport, fig.path, 'split', ev.currentTarget)
-                                        }
-                                      >
-                                        Split
-                                      </button>
-                                      <span className="wb-figure-action-sep" aria-hidden="true">
-                                        ·
-                                      </span>
-                                      <button
-                                        type="button"
-                                        className="wb-link-btn"
-                                        onClick={(ev) =>
-                                          openFigureFile(transport, fig.path, 'window', ev.currentTarget)
-                                        }
-                                      >
-                                        New window
-                                      </button>
-                                    </div>
-                                  </div>
-                                </figcaption>
-                              </figure>
-                            );
-                          })}
-                        </div>
-                      ) : customViews.length > 0 ? (
-                        <section
-                          className="wb-overview-views"
-                          aria-label="Interactive study views"
-                        >
-                          {galleryItems.length === 0 && (
-                            <div className="wb-overview-section-head">
-                              <h3 className="wb-section-heading">Interactive Views</h3>
-                              <button
-                                type="button"
-                                className="wb-link-btn"
-                                onClick={() => setSubTab('custom')}
-                              >
-                                Manage Views ({customViews.length})
-                              </button>
+                                          >
+                                            {isCompared ? 'Comparing' : 'Compare'}
+                                          </button>
+                                        )}
+                                        <div className="wb-figure-actions">
+                                          <button
+                                            type="button"
+                                            className="wb-link-btn"
+                                            onClick={(ev) =>
+                                              openFigureFile(transport, fig.path, 'split', ev.currentTarget)
+                                            }
+                                          >
+                                            Split
+                                          </button>
+                                          <span className="wb-figure-action-sep" aria-hidden="true">
+                                            ·
+                                          </span>
+                                          <button
+                                            type="button"
+                                            className="wb-link-btn"
+                                            onClick={(ev) =>
+                                              openFigureFile(transport, fig.path, 'window', ev.currentTarget)
+                                            }
+                                          >
+                                            New window
+                                          </button>
+                                        </div>
+                                      </div>
+                                    </figcaption>
+                                  </figure>
+                                );
+                              })}
                             </div>
                           )}
-                          <div className="wb-custom-views-list">
-                            {customViews.map((view) => (
-                              <StudyViewCard
-                                key={view.id}
-                                view={view}
-                                studyDetail={studyDetail}
-                                transport={transport}
-                                onSelectRunId={setInspectedRunId}
-                                onDelete={(id) => void handleDeleteOverviewView(id)}
-                              />
-                            ))}
-                          </div>
-                        </section>
-                      ) : null}
+
+                          {viewWarnings.length > 0 && (
+                            <div className="wb-overlap-warning" role="status">
+                              <strong>Pinned view warnings:</strong>{' '}
+                              {viewWarnings
+                                .map((w) => `${basenameOf(w.path)}: ${sanitizeDisplayText(w.error)}`)
+                                .join(' · ')}
+                            </div>
+                          )}
+
+                          {customViews.length > 0 && (
+                            <section
+                              className="wb-overview-views"
+                              aria-label="Pinned interactive views"
+                            >
+                              <div className="wb-overview-section-head">
+                                <h3 className="wb-section-heading">Pinned Views</h3>
+                              </div>
+                              <div className="wb-custom-views-list">
+                                {customViews.map((view) => (
+                                  <StudyViewCard
+                                    key={view.id}
+                                    view={view}
+                                    studyDetail={studyDetail}
+                                    transport={transport}
+                                    onSelectRunId={setInspectedRunId}
+                                    onDelete={(id) => void handleUnpinOverviewView(id)}
+                                  />
+                                ))}
+                              </div>
+                            </section>
+                          )}
+
+                          {inspectors.length > 0 && (
+                            <StudyInspectorsSection
+                              studyDetail={studyDetail}
+                              transport={transport}
+                            />
+                          )}
+                        </>
+                      )}
                     </div>
                   )}
 
-                  {subTab === 'explore' && (
+                  {subTab === 'data' && (
+                    <DatasetBrowserPane
+                      studyDetail={studyDetail}
+                      transport={transport}
+                      initialFilePath={browseDataPath}
+                      onRefreshStudy={onRefreshAll}
+                    />
+                  )}
+
+                  {subTab === 'runs' && (
+                    <ComparisonPane
+                      studyDetail={studyDetail}
+                      studies={studies}
+                      transport={transport}
+                      onSelectRunId={setInspectedRunId}
+                    />
+                  )}
+
+                  {subTab === 'sweep' && isMultiRunSweep && (
                     <div className="wb-explore-pane">
-                      {hasH5Explore && hasRunExplore && (
+                      {canSweepHeatmap && (
                         <div className="wb-source-switch-bar">
-                          <div className="wb-segmented" role="group" aria-label="Explore data source">
+                          <div className="wb-segmented" role="group" aria-label="Sweep visualization mode">
                             <button
                               type="button"
-                              className={`wb-segmented-btn ${useH5Explore ? 'is-active' : ''}`}
-                              aria-pressed={useH5Explore}
-                              onClick={() => setExploreSource('hdf5')}
+                              className={`wb-segmented-btn ${effectiveSweepMode === 'curve' ? 'is-active' : ''}`}
+                              aria-pressed={effectiveSweepMode === 'curve'}
+                              onClick={() => setSweepMode('curve')}
                             >
-                              HDF5 Arrays{hdf5Capabilities.count1D > 0 ? ` (${hdf5Capabilities.count1D})` : ''}
+                              1D Curve
                             </button>
                             <button
                               type="button"
-                              className={`wb-segmented-btn ${!useH5Explore ? 'is-active' : ''}`}
-                              aria-pressed={!useH5Explore}
-                              onClick={() => setExploreSource('runs')}
+                              className={`wb-segmented-btn ${effectiveSweepMode === 'heatmap' ? 'is-active' : ''}`}
+                              aria-pressed={effectiveSweepMode === 'heatmap'}
+                              onClick={() => setSweepMode('heatmap')}
                             >
-                              Run Sweep ({studyDetail.runs.length})
+                              2D Heatmap
                             </button>
                           </div>
                         </div>
                       )}
-                      {useH5Explore ? (
-                        <DatasetBrowserPane
+
+                      {effectiveSweepMode === 'heatmap' ? (
+                        <HeatmapExplorer
                           studyDetail={studyDetail}
                           transport={transport}
-                          modeFilter="1d"
                           onRefreshStudy={onRefreshAll}
+                          onSelectRunId={setInspectedRunId}
                         />
-                      ) : studyAxes.length === 0 || rankedObservables.length === 0 ? (
-                        <div className="wb-empty wb-empty-compact">
-                          <p className="wb-empty-title">Explore requires at least one varying parameter and observable</p>
-                          <p className="wb-empty-sub">
-                            Inspect runs directly in Compare &amp; Diff or attach sweep parameters to plot curves.
-                          </p>
-                        </div>
                       ) : (
                         <>
                           <div className="wb-pane-toolbar">
@@ -1654,7 +1344,7 @@ export function ComputeMatrixView({
                                 <span className="wb-inline-select-lbl">X</span>
                                 <select
                                   className="wb-select"
-                                  aria-label="Explore X axis"
+                                  aria-label="Sweep X axis"
                                   value={exploreXKey}
                                   onChange={(e) => {
                                     const nextX = e.target.value;
@@ -1722,9 +1412,9 @@ export function ComputeMatrixView({
                               <button
                                 type="button"
                                 className="wb-btn wb-btn-subtle wb-btn-sm"
-                                onClick={() => void handleSaveExploreAsView()}
+                                onClick={() => void handlePinCurveToOverview()}
                               >
-                                Save as Custom View
+                                Pin to Overview
                               </button>
                             </div>
                           </div>
@@ -1801,343 +1491,6 @@ export function ComputeMatrixView({
                         </>
                       )}
                     </div>
-                  )}
-
-                  {subTab === 'heatmap' && (
-                    <>
-                      {hasH5Heatmap && hasRunHeatmap && (
-                        <div className="wb-source-switch-bar">
-                          <div className="wb-segmented" role="group" aria-label="Heatmap data source">
-                            <button
-                              type="button"
-                              className={`wb-segmented-btn ${useH5Heatmap ? 'is-active' : ''}`}
-                              aria-pressed={useH5Heatmap}
-                              onClick={() => setHeatmapSource('hdf5')}
-                            >
-                              HDF5 Arrays ({hdf5Capabilities.count2D})
-                            </button>
-                            <button
-                              type="button"
-                              className={`wb-segmented-btn ${!useH5Heatmap ? 'is-active' : ''}`}
-                              aria-pressed={!useH5Heatmap}
-                              onClick={() => setHeatmapSource('runs')}
-                            >
-                              Run Sweep
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                      {useH5Heatmap ? (
-                        <DatasetBrowserPane
-                          studyDetail={studyDetail}
-                          transport={transport}
-                          modeFilter="2d"
-                          onRefreshStudy={onRefreshAll}
-                        />
-                      ) : (
-                        <HeatmapExplorer
-                          studyDetail={studyDetail}
-                          onSelectRunId={setInspectedRunId}
-                        />
-                      )}
-                    </>
-                  )}
-
-                  {subTab === 'stepper' && (
-                    <div className="wb-stepper-pane">
-                      {hasH5Stepper && hasRunStepper && (
-                        <div className="wb-source-switch-bar">
-                          <div className="wb-segmented" role="group" aria-label="Slicer data source">
-                            <button
-                              type="button"
-                              className={`wb-segmented-btn ${useH5Stepper ? 'is-active' : ''}`}
-                              aria-pressed={useH5Stepper}
-                              onClick={() => setStepperSource('hdf5')}
-                            >
-                              HDF5 Arrays ({hdf5Capabilities.countND})
-                            </button>
-                            <button
-                              type="button"
-                              className={`wb-segmented-btn ${!useH5Stepper ? 'is-active' : ''}`}
-                              aria-pressed={!useH5Stepper}
-                              onClick={() => setStepperSource('runs')}
-                            >
-                              Run Sweep ({stepperAxes.length})
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                      {useH5Stepper ? (
-                        <DatasetBrowserPane
-                          studyDetail={studyDetail}
-                          transport={transport}
-                          modeFilter="nd"
-                          onRefreshStudy={onRefreshAll}
-                        />
-                      ) : !activeAxis || !activeStep ? (
-                        <div className="wb-empty wb-empty-compact">
-                          <p className="wb-empty-title">No numeric sweep axis available</p>
-                          <p className="wb-empty-sub">
-                            Slicer / Stepper activates when a study sweeps at least one numeric parameter across multiple values.
-                          </p>
-                        </div>
-                      ) : (
-                        <>
-                          <div className="wb-pane-toolbar">
-                            <div className="wb-chip-row" role="group" aria-label="Stepper axis">
-                              {stepperAxes.map((ax, idx) => {
-                                const axisText =
-                                  ax.axis_label || humanizePhysicsKey(ax.axis, paramLabels);
-                                return (
-                                  <button
-                                    key={ax.axis}
-                                    type="button"
-                                    className={`wb-pill ${idx === stepperAxisIdx ? 'is-active' : ''}`}
-                                    aria-pressed={idx === stepperAxisIdx}
-                                    aria-label={stripLatexToAccessibleText(axisText) || ax.axis}
-                                    onClick={() => {
-                                      setStepperAxisIdx(idx);
-                                      setStepIdx(0);
-                                    }}
-                                  >
-                                    <MathText text={axisText} inlineOnly />
-                                  </button>
-                                );
-                              })}
-                            </div>
-                            <span className="wb-muted wb-num">
-                              Step {Math.min(stepIdx + 1, activeAxis.steps.length)} / {activeAxis.steps.length}
-                            </span>
-                          </div>
-
-                          {stepperExtraAxes.length > 0 && (
-                            <div className="wb-nd-pins" role="group" aria-label="Pinned extra dimensions">
-                              <span className="wb-nd-pins-label">Slice pins</span>
-                              {stepperExtraAxes.map((ax) => (
-                                <label key={ax.key} className="wb-nd-pin-item">
-                                  <span className="wb-nd-pin-name">
-                                    <MathText text={ax.label} inlineOnly />
-                                  </span>
-                                  <select
-                                    className="wb-select wb-select-sm"
-                                    aria-label={`Pin ${stripLatexToAccessibleText(ax.label) || ax.clean_key}`}
-                                    value={effectiveStepperPins[ax.key] ?? '__all__'}
-                                    onChange={(e) =>
-                                      setStepperPins((prev) => ({
-                                        ...prev,
-                                        [ax.key]: e.target.value,
-                                      }))
-                                    }
-                                  >
-                                    {ax.values.map((v) => {
-                                      const k = axisValueKey(v);
-                                      return (
-                                        <option key={k} value={k}>
-                                          {humanizeRegimeValue(v)}
-                                        </option>
-                                      );
-                                    })}
-                                    <option value="__all__">All (mean across slice)</option>
-                                  </select>
-                                </label>
-                              ))}
-                            </div>
-                          )}
-
-                          <div className="wb-stepper-control-card">
-                            <div className="wb-stepper-slider-row">
-                              <button
-                                type="button"
-                                className="wb-btn wb-btn-subtle"
-                                disabled={stepIdx <= 0}
-                                onClick={() => setStepIdx((i) => Math.max(0, i - 1))}
-                              >
-                                Prev
-                              </button>
-                              <div className="wb-stepper-slider-center">
-                                <div className="wb-stepper-readout">
-                                  <span className="wb-stepper-axis-label">
-                                    <MathText
-                                      text={
-                                        activeAxis.axis_label ||
-                                        humanizePhysicsKey(activeAxis.axis, paramLabels)
-                                      }
-                                      inlineOnly
-                                    />
-                                    {' = '}
-                                    <strong className="wb-num">
-                                      {formatFixedNumber(activeStep.value, stepperAxisDecimals)}
-                                    </strong>
-                                  </span>
-                                  <span className="wb-muted wb-num">
-                                    {formatRunCount(
-                                      studyDetail.runs.length > 0
-                                        ? activeStepRuns.length
-                                        : activeStep.run_count,
-                                    )}
-                                  </span>
-                                </div>
-                                <input
-                                  type="range"
-                                  className="wb-range"
-                                  aria-label="Step parameter value"
-                                  min={0}
-                                  max={Math.max(0, activeAxis.steps.length - 1)}
-                                  step={1}
-                                  value={Math.min(stepIdx, Math.max(0, activeAxis.steps.length - 1))}
-                                  onChange={(e) => setStepIdx(Number(e.target.value))}
-                                />
-                              </div>
-                              <button
-                                type="button"
-                                className="wb-btn wb-btn-subtle"
-                                disabled={stepIdx >= activeAxis.steps.length - 1}
-                                onClick={() =>
-                                  setStepIdx((i) => Math.min(activeAxis.steps.length - 1, i + 1))
-                                }
-                              >
-                                Next
-                              </button>
-                            </div>
-
-                            {Object.keys(stepperDisplayObservables).length > 0 && (
-                              <div className="wb-stepper-obs-row">
-                                {rankObservableKeys(
-                                  Object.keys(stepperDisplayObservables),
-                                  studyDetail.headline_observable,
-                                ).map((ok) => (
-                                  <div key={ok} className="wb-obs-chip">
-                                    <span className="wb-obs-chip-key">
-                                      <MathText text={humanizePhysicsKey(ok, obsLabels)} inlineOnly />
-                                    </span>
-                                    <span className="wb-obs-chip-val wb-num">
-                                      {formatFixedNumber(
-                                        stepperDisplayObservables[ok],
-                                        stepperObsDecimals.get(ok) ?? 4,
-                                      )}
-                                    </span>
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-
-                            {activeStepRuns.length > 0 && (
-                              <div className="wb-stepper-run-chips">
-                                <span className="wb-muted">Runs:</span>
-                                {activeStepRuns.slice(0, 6).map((r, rIdx) => (
-                                  <button
-                                    key={r.run_id}
-                                    type="button"
-                                    className={`wb-pill ${inspectedRunId === r.run_id ? 'is-active' : ''}`}
-                                    onClick={() => setInspectedRunId(r.run_id)}
-                                  >
-                                    <span
-                                      className={`wb-dot wb-dot-health-${r.health}`}
-                                      aria-hidden="true"
-                                    />
-                                    <MathText text={cleanRunDisplayName(r.name, rIdx)} inlineOnly />
-                                  </button>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-
-                          {(() => {
-                            if (studyDetail.runs.length > 0 && activeStepRuns.length === 0) {
-                              return <p role="status">No matching runs for the selected pins.</p>;
-                            }
-                            const pinnedFig = activeStepRuns.find((r) => r.figures?.length)?.figures?.[0] ?? null;
-                            const chosenFig = studyDetail.runs.length > 0 ? pinnedFig : activeStep.figure;
-                            const stepImgSrc =
-                              studyDetail.runs.length > 0
-                                ? transport.resolveImageUrl(pinnedFig, null, null)
-                                : pinnedFig && pinnedFig !== activeStep.figure
-                                ? transport.resolveImageUrl(pinnedFig, null, null)
-                                : transport.resolveImageUrl(
-                                    activeStep.figure,
-                                    activeStep.figure_full_url,
-                                    activeStep.figure_data_uri,
-                                  );
-                            if (!stepImgSrc) {
-                              return (
-                                <div className="wb-empty wb-empty-compact">
-                                  <p className="wb-empty-sub">No plot recorded at this parameter step.</p>
-                                </div>
-                              );
-                            }
-                            return (
-                              <figure className="wb-stepper-figure">
-                                <div className="wb-stepper-stage">
-                                  <div className="wb-figure-mat">
-                                    <img
-                                      src={stepImgSrc}
-                                      alt={chosenFig ? basenameOf(chosenFig) : 'Step plot'}
-                                      className="wb-stepper-img"
-                                      loading="eager"
-                                    />
-                                  </div>
-                                </div>
-                                {chosenFig && (
-                                  <figcaption className="wb-gallery-cap">
-                                    <span className="wb-truncate">{basenameOf(chosenFig)}</span>
-                                    <div className="wb-figure-actions">
-                                      <button
-                                        type="button"
-                                        className="wb-link-btn"
-                                        onClick={(ev) =>
-                                          openFigureFile(transport, chosenFig, 'split', ev.currentTarget)
-                                        }
-                                      >
-                                        Split
-                                      </button>
-                                      <span className="wb-figure-action-sep" aria-hidden="true">
-                                        ·
-                                      </span>
-                                      <button
-                                        type="button"
-                                        className="wb-link-btn"
-                                        onClick={(ev) =>
-                                          openFigureFile(transport, chosenFig, 'window', ev.currentTarget)
-                                        }
-                                      >
-                                        New window
-                                      </button>
-                                    </div>
-                                  </figcaption>
-                                )}
-                              </figure>
-                            );
-                          })()}
-                        </>
-                      )}
-                    </div>
-                  )}
-
-                  {subTab === 'diff' && (
-                    <ComparisonPane
-                      studyDetail={studyDetail}
-                      studies={studies}
-                      transport={transport}
-                      onSelectRunId={setInspectedRunId}
-                    />
-                  )}
-
-                  {subTab === 'data' && (
-                    <DatasetBrowserPane
-                      studyDetail={studyDetail}
-                      transport={transport}
-                      initialFilePath={browseDataPath}
-                      onRefreshStudy={onRefreshAll}
-                    />
-                  )}
-
-                  {subTab === 'custom' && (
-                    <CustomViewsPane
-                      studyDetail={studyDetail}
-                      transport={transport}
-                      onRefreshStudy={onRefreshAll}
-                      onSelectRunId={setInspectedRunId}
-                    />
                   )}
                 </div>
 

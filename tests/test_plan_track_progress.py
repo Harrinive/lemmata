@@ -218,13 +218,16 @@ def test_planned_and_running_study_lifecycle_updates_in_place_with_live_progress
         run_id=run_id,
         name="floquet-ng-sweep",
         status="running",
-        progress_completed=12,
-        progress_total=51,
-        progress_stage="Sweeping n_g",
         workspace=str(tmp_path),
     )
     assert running["status"] == "running"
     assert running["overall_health"] == "unverified"
+
+    # Programmatic progress file (as written by hooks/track_run.py) populates live_progress
+    prog_path = tmp_path / ".research" / "progress" / f"{run_id}.json"
+    prog_data = json.loads(prog_path.read_text(encoding="utf-8"))
+    prog_data.update({"completed": 12, "total": 51, "pct": 23.5, "stage": "Sweeping n_g"})
+    prog_path.write_text(json.dumps(prog_data), encoding="utf-8")
 
     studies_run = svc.list_studies(include_thumbnails=False)["studies"]
     assert len(studies_run) == 1
@@ -238,7 +241,6 @@ def test_planned_and_running_study_lifecycle_updates_in_place_with_live_progress
         name="floquet-ng-sweep",
         status="success",
         observables={"n_ion_min": 7.75},
-        primary_observable="n_ion_min",
         workspace=str(tmp_path),
     )
     assert finished["status"] == "success"

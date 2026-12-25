@@ -23,21 +23,21 @@ def test_prompts_and_mcp_schemas_stay_within_lean_byte_budgets(tmp_path: Path) -
     corpus_path = REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "corpus.md"
 
     assert corpus_path.is_file()
-    assert agents_b <= 1_600
-    assert ctx_b <= 2_300
-    assert skill_b <= 2_600
-    assert (agents_b + ctx_b + skill_b) <= 6_500
+    corpus_b = corpus_path.stat().st_size
+    assert agents_b <= 1_400
+    assert ctx_b <= 2_100
+    assert skill_b <= 2_300
+    assert (agents_b + ctx_b + skill_b) <= 5_800
+    assert (agents_b + ctx_b + skill_b + corpus_b) <= 8_000
 
     srv_local = build_workbench_mcp_server(tmp_path, include_cluster_tool=False)
     tools_local = asyncio.run(srv_local.list_tools())
+    assert len(tools_local) == 9
     knowledge_tool_names = {
-        "record_claim",
-        "record_claims_batch",
+        "record_claims",
         "propose_knowledge_refactor",
         "query_knowledge",
-        "recover_pending_batch",
         "survey_research_corpus",
-        "audit_knowledge_structure",
     }
     instr_bytes = len((srv_local.instructions or "").encode("utf-8"))
     knowledge_bytes = instr_bytes + sum(
@@ -49,8 +49,8 @@ def test_prompts_and_mcp_schemas_stay_within_lean_byte_budgets(tmp_path: Path) -
         for t in tools_local
         if t.name in knowledge_tool_names
     )
-    assert instr_bytes <= 500
-    assert knowledge_bytes <= 18_500
+    assert instr_bytes <= 400
+    assert knowledge_bytes <= 10_000
 
     local_bytes = instr_bytes + sum(
         len(
@@ -60,14 +60,12 @@ def test_prompts_and_mcp_schemas_stay_within_lean_byte_budgets(tmp_path: Path) -
         )
         for t in tools_local
     )
-    assert local_bytes <= 30_000
+    assert local_bytes <= 16_000
 
     # Invalid calls still return actionable boundary hints
     tools_map: dict[str, Any] = srv_local._tool_manager._tools
-    bad_claim = tools_map["record_claim"].fn(
-        title="Bad kind",
-        statement="Statement.",
-        kind="not_a_kind",
+    bad_claim = tools_map["record_claims"].fn(
+        claims=[{"title": "Bad kind", "statement": "Statement.", "kind": "not_a_kind"}],
         workspace=str(tmp_path),
     )
     assert "error" in bad_claim
@@ -91,17 +89,25 @@ def test_record_claim_and_batch_warn_when_mutating_claim_with_pending_proposal(
     mcp_srv = build_workbench_mcp_server(tmp_path, include_cluster_tool=False)
     tools: dict[str, Any] = mcp_srv._tool_manager._tools
 
-    # Create two unprotected draft claims via record_claim
-    c1 = tools["record_claim"].fn(
-        claim_id="C-01",
-        title="Initial ionization threshold",
-        statement="Initial threshold at 7.2 GHz.",
+    # Create two unprotected draft claims via record_claims
+    c1 = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "C-01",
+                "title": "Initial ionization threshold",
+                "statement": "Initial threshold at 7.2 GHz.",
+            }
+        ],
         workspace=str(tmp_path),
     )
-    c2 = tools["record_claim"].fn(
-        claim_id="C-02",
-        title="Unrelated dispersive shift",
-        statement="Low-power shift.",
+    c2 = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "C-02",
+                "title": "Unrelated dispersive shift",
+                "statement": "Low-power shift.",
+            }
+        ],
         workspace=str(tmp_path),
     )
     assert "pending_proposal_warning" not in c1
@@ -123,11 +129,15 @@ def test_record_claim_and_batch_warn_when_mutating_claim_with_pending_proposal(
     proposal_id = pr["proposal_id"]
     assert proposal_id
 
-    # Direct mutation to C-01 via record_claim surfaces concise pending_proposal_warning
-    upd_c1 = tools["record_claim"].fn(
-        claim_id="C-01",
-        title="Initial ionization threshold",
-        statement="Updated threshold directly while PR pending.",
+    # Direct single-claim mutation to C-01 via record_claims surfaces concise pending_proposal_warning
+    upd_c1 = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "C-01",
+                "title": "Initial ionization threshold",
+                "statement": "Updated threshold directly while PR pending.",
+            }
+        ],
         workspace=str(tmp_path),
     )
     assert "error" not in upd_c1
@@ -136,15 +146,19 @@ def test_record_claim_and_batch_warn_when_mutating_claim_with_pending_proposal(
     assert proposal_id in upd_c1["pending_proposal_warning"]
 
     # Direct mutation to unrelated C-02 does NOT warn
-    upd_c2 = tools["record_claim"].fn(
-        claim_id="C-02",
-        title="Unrelated dispersive shift",
-        statement="Refined low-power shift.",
+    upd_c2 = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "C-02",
+                "title": "Unrelated dispersive shift",
+                "statement": "Refined low-power shift.",
+            }
+        ],
         workspace=str(tmp_path),
     )
     assert "pending_proposal_warning" not in upd_c2
 
-    # Direct batch mutation to C-01 surfaces pending_proposal_warning; routing a protected
+    # Direct multi-claim mutation to C-01 surfaces pending_proposal_warning; routing a protected
     # claim to a brand-new proposal does not self-warn on that new proposal.
     eng = KnowledgeGraphEngine(tmp_path)
     eng.upsert_node(
@@ -158,7 +172,7 @@ def test_record_claim_and_batch_warn_when_mutating_claim_with_pending_proposal(
         ),
         actor="human",
     )
-    batch_res = tools["record_claims_batch"].fn(
+    batch_res = tools["record_claims"].fn(
         claims=[
             {
                 "id": "C-01",
@@ -183,7 +197,7 @@ def test_record_claim_and_batch_warn_when_mutating_claim_with_pending_proposal(
     assert any(proposal_id in w for w in batch_res["warnings"])
 
     # Batch touching ONLY an unrelated claim emits no pending_proposal_warning
-    clean_batch = tools["record_claims_batch"].fn(
+    clean_batch = tools["record_claims"].fn(
         claims=[
             {
                 "id": "C-02",
@@ -199,7 +213,13 @@ def test_record_claim_and_batch_warn_when_mutating_claim_with_pending_proposal(
 @pytest.mark.unit
 def test_record_claim_and_batch_emit_actionable_stripped_artifact_hints(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from lemmata_cli import mcp_schemas
+
+    # Isolate from earlier tests in the same process that may have called `ground_citation`
+    monkeypatch.setattr(mcp_schemas, "_CITATION_CACHE", {})
+
     script = tmp_path / "scripts" / "sweep.py"
     script.parent.mkdir(parents=True, exist_ok=True)
     script.write_text("line1 = 1\nline2 = 2\nline3 = 3\n", encoding="utf-8")
@@ -211,13 +231,17 @@ def test_record_claim_and_batch_emit_actionable_stripped_artifact_hints(
     tools: dict[str, Any] = mcp_srv._tool_manager._tools
 
     # 1. Valid script line range + arXiv DataCite DOI normalize cleanly without hints
-    ok = tools["record_claim"].fn(
-        claim_id="C-OK",
-        title="Valid artifact claim",
-        statement="Takeaway.\n\n- Metric converged.",
-        artifacts=[
-            {"file": "scripts/sweep.py", "line_start": 1, "line_end": 3, "role": "script"},
-            {"doi": "10.48550/arxiv.2402.06615", "label": "Dumas et al. (2024)"},
+    ok = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "C-OK",
+                "title": "Valid artifact claim",
+                "statement": "Takeaway.\n\n- Metric converged.",
+                "artifacts": [
+                    {"file": "scripts/sweep.py", "line_start": 1, "line_end": 3, "role": "script"},
+                    {"doi": "10.48550/arxiv.2402.06615", "label": "Dumas et al. (2024)"},
+                ],
+            }
         ],
         workspace=str(tmp_path),
     )
@@ -230,15 +254,19 @@ def test_record_claim_and_batch_emit_actionable_stripped_artifact_hints(
     assert any(a.arxiv_id == "2402.06615" for a in saved_ok.artifacts)
 
     # 2. Stale line_end (exceeds file length), missing file, binary with line range, and non-arXiv DOI
-    bad = tools["record_claim"].fn(
-        claim_id="C-BAD",
-        title="Stale script range claim",
-        statement="Takeaway.",
-        artifacts=[
-            {"file": "scripts/sweep.py", "line_start": 1, "line_end": 12, "role": "script"},
-            {"file": "scripts/missing.py", "role": "script"},
-            {"file": "runs/out.h5", "line_start": 1, "line_end": 2, "role": "data"},
-            {"doi": "10.1103/PhysRevA.76.042319", "label": "Koch et al. (2007)"},
+    bad = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "C-BAD",
+                "title": "Stale script range claim",
+                "statement": "Takeaway.",
+                "artifacts": [
+                    {"file": "scripts/sweep.py", "line_start": 1, "line_end": 12, "role": "script"},
+                    {"file": "scripts/missing.py", "role": "script"},
+                    {"file": "runs/out.h5", "line_start": 1, "line_end": 2, "role": "data"},
+                    {"doi": "10.1103/PhysRevA.76.042319", "label": "Koch et al. (2007)"},
+                ],
+            }
         ],
         workspace=str(tmp_path),
     )
@@ -255,8 +283,8 @@ def test_record_claim_and_batch_emit_actionable_stripped_artifact_hints(
     assert "arxiv_id or zotero_key" in by_art["doi:10.1103/PhysRevA.76.042319"]
     assert "3 lines" in bad["stripped_artifacts_hint"]
 
-    # 3. Batch path also surfaces actionable warnings and stripped_artifacts_hint
-    batch = tools["record_claims_batch"].fn(
+    # 3. Multi-claim path also surfaces actionable warnings and stripped_artifacts_hint
+    batch = tools["record_claims"].fn(
         claims=[
             {
                 "id": "C-BATCH",

@@ -635,7 +635,7 @@ def test_editorial_board_synthesis_pipeline_mocked_runner_and_bundle_export(tmp_
                     title="Exploratory tree fan-out protocol",
                     statement="Tentative fan-out application on tree connectivity.",
                     status=EpistemicStatus.PROPOSED,
-                    priority=ClaimPriority.EXPLORATORY,
+                    priority=ClaimPriority.SUPPORTING,
                     cluster="Applications",
                     artifacts=[ArtifactRef(file="Exploration/tree_app.md", role="canonical")],
                 ),
@@ -645,7 +645,7 @@ def test_editorial_board_synthesis_pipeline_mocked_runner_and_bundle_export(tmp_
                     title="Candidate GHZ routing extension",
                     statement="Open application extension under evaluation.",
                     status=EpistemicStatus.PROPOSED,
-                    priority=ClaimPriority.EXPLORATORY,
+                    priority=ClaimPriority.SUPPORTING,
                     cluster="Applications",
                     artifacts=[ArtifactRef(file="Exploration/tree_app.md", role="canonical")],
                 ),
@@ -1208,7 +1208,7 @@ def test_contender_x_two_stage_aggregation_and_no_referee_ablation(tmp_path: Pat
                 kind=ClaimKind.NUMERIC,
                 title="Exploratory extension",
                 statement="Extension.",
-                priority=ClaimPriority.EXPLORATORY,
+                priority=ClaimPriority.SUPPORTING,
                 cluster="Extensions",
                 artifacts=[ArtifactRef(file="Exploration/extension.md")],
             ),
@@ -1322,11 +1322,7 @@ def test_render_generated_kg_screenshots_opens_side_inspector_on_large_graph(
         )
     clusters = ("Proofs", "Numerical Audits", "Extensions", "Retired Approaches")
     for idx in range(1, 61):
-        pri = (
-            ClaimPriority.SUPPORTING
-            if idx <= 30
-            else (ClaimPriority.EXPLORATORY if idx <= 50 else ClaimPriority.ARCHIVED)
-        )
+        pri = ClaimPriority.SUPPORTING if idx <= 30 else ClaimPriority.ARCHIVED
         cid = f"C-NODE-{idx:02d}"
         eng.upsert_node(
             ClaimNode(
@@ -1365,30 +1361,31 @@ def test_render_generated_kg_screenshots_opens_side_inspector_on_large_graph(
 @pytest.mark.integration
 @pytest.mark.skipif(not CHROME_BINARY.is_file(), reason="Local Google Chrome binary not present")
 def test_render_generated_kg_screenshots_handles_zero_main_claims(tmp_path: Path) -> None:
-    ws = tmp_path / "exploratory_only_ws"
+    ws = tmp_path / "archived_only_ws"
     (ws / "Notes").mkdir(parents=True)
-    (ws / "Notes" / "notes.tex").write_text("Exploratory notes. " * 12, encoding="utf-8")
+    (ws / "Notes" / "notes.tex").write_text("Archived notes. " * 12, encoding="utf-8")
 
     eng = KnowledgeGraphEngine(ws)
     for i in range(1, 5):
         eng.upsert_node(
             ClaimNode(
-                id=f"C-EXPL-{i:02d}",
+                id=f"C-ARCH-{i:02d}",
                 kind=ClaimKind.NUMERIC,
-                title=f"Exploratory branch {i}",
-                statement=f"Exploratory check {i} at $\\phi = {i}$.",
-                status=EpistemicStatus.PROPOSED,
-                priority=ClaimPriority.EXPLORATORY,
-                cluster="Open Ideas",
+                title=f"Archived branch {i}",
+                statement=f"Archived check {i} at $\\phi = {i}$.",
+                status=EpistemicStatus.SUPERSEDED,
+                priority=ClaimPriority.ARCHIVED,
+                priority_rationale="Superseded exploration.",
+                cluster="Retired Ideas",
                 artifacts=[ArtifactRef(file="Notes/notes.tex")],
             )
         )
-    eng.add_edge(KnowledgeEdge(source="C-EXPL-02", target="C-EXPL-01", kind=EdgeKind.DEPENDS_ON))
+    eng.add_edge(KnowledgeEdge(source="C-ARCH-02", target="C-ARCH-01", kind=EdgeKind.DEPENDS_ON))
 
-    shots_dir = tmp_path / "shots_expl"
+    shots_dir = tmp_path / "shots_arch"
     ui_check = render_generated_kg_screenshots(ws, shots_dir)
     assert ui_check["inspector_opened"] is True
-    assert ui_check["selected_inspector_claim"] == "C-EXPL-01"
+    assert ui_check["selected_inspector_claim"] == "C-ARCH-01"
     assert ui_check["passed"] is True
     assert ui_check["tier_metrics"]["main_scope"]["cardCount"] == 0
 

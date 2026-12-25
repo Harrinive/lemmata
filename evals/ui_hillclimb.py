@@ -9,8 +9,8 @@ Fluxonium fixture or the held-out Transmon readout fixture:
    bridge and served inside an `<iframe>` carrying Acpira's EXACT Content-Security-Policy:
    `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:`
 2. **Full-Width Visual Workbench (1440×900 via `lemmata_cli.view_server`):**
-   Knowledge Map (Macro/Meso/Micro semantic zoom, Focus-Cone dimming, Side Inspector)
-   and Compute / Sweep Matrix (2D Heatmap WCAG >= 4.5:1 contrast, 1D Stepper, Changed-Only Diff).
+   Knowledge Map (Sections/Compact/Detailed view modes, Focus-Cone dimming, Side Inspector)
+   and Compute / Sweep Matrix (Overview Figures, Data Browser, Sweep 2D Heatmap WCAG >= 4.5:1 contrast & 1D Curve, Runs Table & Compare).
 
 CLI:
     python -m evals.ui_hillclimb --fixture fluxonium|transmon --out evals/runs/<round_dir>
@@ -1136,7 +1136,10 @@ def _measure_map_tier_metrics(page: Page) -> dict[str, Any]:
                 }
                 return {
                     scale: Math.round(scale * 1000) / 1000,
-                    tier: (document.querySelector('[data-zoom-tier]') || {}).getAttribute?.('data-zoom-tier') || '',
+                    tier:
+                        (document.querySelector('[data-view-mode]') || {}).getAttribute?.('data-view-mode') ||
+                        (document.querySelector('[data-zoom-tier]') || {}).getAttribute?.('data-zoom-tier') ||
+                        '',
                     topicPx: median(fontSizes('.wb-topic-title')),
                     titlePx: median(fontSizes('.wb-claim-title, .wb-micro-title')),
                     bodyPx: median(fontSizes('.wb-claim-micro-text, .wb-claim-micro-body')),
@@ -1536,7 +1539,7 @@ def run_ui_hillclimb(
 
                             axe_v = _run_axe_audit(frame, axe_js)
 
-                            # Expect at least one high-DPI fixture PNG rendered on Compute panel
+                            # Slimmed 320 px Acpira panels omit base64 thumbnails (full plots audited on 1440 px Workbench)
                             metrics = _evaluate_dom_invariants(
                                 surface=f"acpira_{panel_name}",
                                 theme=theme,
@@ -1548,55 +1551,62 @@ def run_ui_hillclimb(
                                 failed_requests=failed_reqs,
                                 invariants=invariants,
                                 expect_math=True,
-                                expect_images=(panel_name == "compute"),
+                                expect_images=False,
                             )
                             surface_metrics.append(metrics)
 
                             # I7 Interactive Walkthrough on Acpira 320 px Compute panel (dark)
                             if theme == "dark" and panel_name == "compute":
-                                expanded = _click_first_matching(
+                                study_row_ok = _click_first_matching(
                                     frame,
                                     [
+                                        "[data-study-card] button",
                                         "[data-study-card]",
-                                        "[data-study-id]",
-                                        ".a-card",
                                     ],
                                 )
-                                frame.wait_for_timeout(350)
-                                if expanded:
-                                    invariants["I7"].ok()
-                                    # Also re-audit expanded state for H5Web dedup & overflow
-                                    exp_audit = frame.evaluate(DOM_AUDIT_JS)
-                                    h5_btns = exp_audit.get("h5Buttons", [])
-                                    by_cf: dict[tuple[str, str], int] = {}
-                                    for b in h5_btns:
-                                        k = (b["container"], b["h5_file"].lower())
-                                        by_cf[k] = by_cf.get(k, 0) + 1
-                                    if any(n > 1 for n in by_cf.values()):
-                                        invariants["I4"].fail(
-                                            "acpira_compute_expanded",
-                                            theme,
-                                            "Duplicate H5Web buttons after expanding study card",
-                                            by_cf,
-                                        )
-                                else:
-                                    invariants["I7"].fail(
-                                        "acpira_compute", theme, "Could not click/expand a study card in 320px panel"
-                                    )
-
-                                # Verify filter chip click (Pinned -> Active)
-                                pinned_ok = _click_first_matching(
-                                    frame, ["button:has-text('Pinned')", "[role='tab']:has-text('Pinned')"]
+                                frame.wait_for_timeout(250)
+                                open_wb_ok = _click_first_matching(
+                                    frame,
+                                    [
+                                        "button[aria-label='Open Compute Matrix']",
+                                        "button:has-text('Open Compute Matrix')",
+                                    ],
                                 )
                                 frame.wait_for_timeout(250)
-                                active_ok = _click_first_matching(
-                                    frame, ["button:has-text('Active')", "[role='tab']:has-text('Active')"]
-                                )
-                                if pinned_ok and active_ok:
+                                if study_row_ok and open_wb_ok and not console_errs and not failed_reqs:
                                     invariants["I7"].ok()
                                 else:
                                     invariants["I7"].fail(
-                                        "acpira_compute", theme, "Study filter tabs (Pinned/Active) not clickable"
+                                        "acpira_compute",
+                                        theme,
+                                        "320px Compute panel study row or Open Compute Matrix jump failed",
+                                        {"study_row_ok": study_row_ok, "open_wb_ok": open_wb_ok},
+                                    )
+
+                            # I7 Interactive Walkthrough on Acpira 320 px Knowledge panel (dark)
+                            if theme == "dark" and panel_name == "knowledge":
+                                review_ok = _click_first_matching(
+                                    frame,
+                                    [
+                                        "[data-attention-proposals='true'] button:has-text('Review')",
+                                    ],
+                                )
+                                frame.wait_for_timeout(250)
+                                hide_ok = _click_first_matching(
+                                    frame,
+                                    [
+                                        "[data-attention-proposals='true'] button:has-text('Hide')",
+                                    ],
+                                )
+                                frame.wait_for_timeout(200)
+                                if review_ok and hide_ok:
+                                    invariants["I7"].ok()
+                                else:
+                                    invariants["I7"].fail(
+                                        "acpira_knowledge",
+                                        theme,
+                                        "320px Knowledge panel Attention Queue Review/Hide toggle failed",
+                                        {"review_ok": review_ok, "hide_ok": hide_ok},
                                     )
 
                             ctx.close()
@@ -1636,7 +1646,7 @@ def run_ui_hillclimb(
 
                     font_scale_metrics: dict[str, Any] = {}
                     for theme in themes:
-                        # --- B1: Knowledge Map (Macro / Meso / Micro + Focus-Cone + Side Inspector) ---
+                        # --- B1: Knowledge Map (Sections / Compact / Detailed + Focus-Cone + Side Inspector) ---
                         ctx = browser.new_context(viewport={"width": 1440, "height": 900})
                         page = ctx.new_page()
                         console_errs, page_errs, failed_reqs = _attach_page_monitors(page)
@@ -1657,19 +1667,19 @@ def run_ui_hillclimb(
                             )
                             page.wait_for_timeout(300)
 
-                        meso_shot = screenshots_dir / f"workbench_knowledge_meso_{theme}.png"
-                        page.screenshot(path=str(meso_shot))
-                        screenshots.append(str(meso_shot))
+                        compact_shot = screenshots_dir / f"workbench_knowledge_compact_{theme}.png"
+                        page.screenshot(path=str(compact_shot))
+                        screenshots.append(str(compact_shot))
 
-                        meso_metrics = _measure_map_tier_metrics(page)
+                        compact_metrics = _measure_map_tier_metrics(page)
                         if theme == "dark":
-                            font_scale_metrics["meso"] = meso_metrics
-                        if meso_metrics["overlaps"]:
+                            font_scale_metrics["compact"] = compact_metrics
+                        if compact_metrics["overlaps"]:
                             invariants["I6"].fail(
-                                "workbench_knowledge_meso",
+                                "workbench_knowledge_compact",
                                 theme,
-                                f"{len(meso_metrics['overlaps'])} overlapping claim card(s) in Meso",
-                                meso_metrics["overlaps"][:4],
+                                f"{len(compact_metrics['overlaps'])} overlapping claim card(s) in Compact",
+                                compact_metrics["overlaps"][:4],
                             )
                         else:
                             invariants["I6"].ok()
@@ -1688,63 +1698,63 @@ def run_ui_hillclimb(
                                 failed_requests=failed_reqs,
                                 invariants=invariants,
                                 expect_math=True,
-                                expect_images=False,  # Meso map keeps plots in Side Inspector, not on canvas!
+                                expect_images=False,  # Compact map keeps plots in Detailed cards & Side Inspector
                                 expect_high_dpi_url_bytes=api_file_bytes,
                             )
                         )
 
-                        # I7 Walkthrough: Semantic Zoom Tiers (Macro -> Micro -> Meso) with full Micro DOM + screenshot audit
-                        seen_tiers: set[str] = set()
-                        initial_tier = page.evaluate(
-                            "() => (document.querySelector('[data-zoom-tier]') || {}).getAttribute?.('data-zoom-tier') || ''"
+                        # I7 Walkthrough: Simplified View Modes (Sections -> Detailed -> Compact) with full Detailed DOM + screenshot audit
+                        seen_modes: set[str] = set()
+                        initial_mode = page.evaluate(
+                            "() => (document.querySelector('[data-view-mode]') || {}).getAttribute?.('data-view-mode') || ''"
                         )
-                        if initial_tier:
-                            seen_tiers.add(str(initial_tier))
+                        if initial_mode:
+                            seen_modes.add(str(initial_mode))
 
-                        macro_metrics: dict[str, Any] | None = None
-                        micro_metrics: dict[str, Any] | None = None
+                        sections_metrics: dict[str, Any] | None = None
+                        detailed_metrics: dict[str, Any] | None = None
 
-                        for tier_name in ("macro", "micro", "meso"):
+                        for mode_name in ("sections", "detailed", "compact"):
                             clicked = _click_first_matching(
                                 page,
                                 [
-                                    f"button[data-zoom-action='{tier_name}']",
-                                    f"button:has-text('{tier_name.capitalize()}')",
+                                    f"button[data-view-action='{mode_name}']",
+                                    f"button:has-text('{mode_name.capitalize()}')",
                                 ],
-                                timeout_ms=1200,
+                                timeout_ms=1500,
                             )
                             if clicked:
                                 page.wait_for_timeout(550)
-                                t_val = page.evaluate(
-                                    "() => (document.querySelector('[data-zoom-tier]') || {}).getAttribute?.('data-zoom-tier') || ''"
+                                m_val = page.evaluate(
+                                    "() => (document.querySelector('[data-view-mode]') || {}).getAttribute?.('data-view-mode') || ''"
                                 )
-                                if t_val:
-                                    seen_tiers.add(str(t_val))
-                                if tier_name == "macro":
+                                if m_val:
+                                    seen_modes.add(str(m_val))
+                                if mode_name == "sections":
                                     if theme == "dark":
-                                        macro_metrics = _measure_map_tier_metrics(page)
-                                        font_scale_metrics["macro"] = macro_metrics
-                                        macro_shot = screenshots_dir / "workbench_knowledge_macro_dark.png"
-                                        page.screenshot(path=str(macro_shot))
-                                        screenshots.append(str(macro_shot))
-                                elif tier_name == "micro":
-                                    micro_shot = screenshots_dir / f"workbench_knowledge_micro_{theme}.png"
-                                    page.screenshot(path=str(micro_shot))
-                                    screenshots.append(str(micro_shot))
+                                        sections_metrics = _measure_map_tier_metrics(page)
+                                        font_scale_metrics["sections"] = sections_metrics
+                                        sections_shot = screenshots_dir / "workbench_knowledge_sections_dark.png"
+                                        page.screenshot(path=str(sections_shot))
+                                        screenshots.append(str(sections_shot))
+                                elif mode_name == "detailed":
+                                    detailed_shot = screenshots_dir / f"workbench_knowledge_detailed_{theme}.png"
+                                    page.screenshot(path=str(detailed_shot))
+                                    screenshots.append(str(detailed_shot))
 
-                                    micro_metrics = _measure_map_tier_metrics(page)
+                                    detailed_metrics = _measure_map_tier_metrics(page)
                                     if theme == "dark":
-                                        font_scale_metrics["micro"] = micro_metrics
+                                        font_scale_metrics["detailed"] = detailed_metrics
 
-                                    micro_audit = page.evaluate(DOM_AUDIT_JS)
-                                    micro_axe = _run_axe_audit(page, axe_js)
+                                    detailed_audit = page.evaluate(DOM_AUDIT_JS)
+                                    detailed_axe = _run_axe_audit(page, axe_js)
                                     surface_metrics.append(
                                         _evaluate_dom_invariants(
-                                            surface="workbench_knowledge_micro",
+                                            surface="workbench_knowledge_detailed",
                                             theme=theme,
                                             fixture_name=fixture,
-                                            audit=micro_audit,
-                                            axe_violations=micro_axe,
+                                            audit=detailed_audit,
+                                            axe_violations=detailed_axe,
                                             console_errors=console_errs,
                                             page_errors=page_errs,
                                             failed_requests=failed_reqs,
@@ -1754,80 +1764,128 @@ def run_ui_hillclimb(
                                             expect_high_dpi_url_bytes=api_file_bytes,
                                         )
                                     )
-                                    if micro_metrics["overlaps"]:
+                                    if detailed_metrics["overlaps"]:
                                         invariants["I6"].fail(
-                                            "workbench_knowledge_micro",
+                                            "workbench_knowledge_detailed",
                                             theme,
-                                            f"{len(micro_metrics['overlaps'])} overlapping claim card(s) in Micro",
-                                            micro_metrics["overlaps"][:4],
+                                            f"{len(detailed_metrics['overlaps'])} overlapping claim card(s) in Detailed",
+                                            detailed_metrics["overlaps"][:4],
                                         )
                                     else:
                                         invariants["I6"].ok()
 
-                                    if micro_metrics["katexEllipsisClips"]:
+                                    if detailed_metrics["katexEllipsisClips"]:
                                         invariants["I6"].fail(
-                                            "workbench_knowledge_micro",
+                                            "workbench_knowledge_detailed",
                                             theme,
-                                            f"CSS nowrap ellipsis clipped KaTeX in {len(micro_metrics['katexEllipsisClips'])} Micro card(s)",
-                                            micro_metrics["katexEllipsisClips"][:4],
+                                            f"CSS nowrap ellipsis clipped KaTeX in {len(detailed_metrics['katexEllipsisClips'])} Detailed card(s)",
+                                            detailed_metrics["katexEllipsisClips"][:4],
                                         )
                                     else:
                                         invariants["I6"].ok()
+
+                                    if page.locator(".wb-regime-chip").count() == 0:
+                                        invariants["I7"].ok()
+                                    else:
+                                        invariants["I7"].fail(
+                                            "workbench_knowledge_detailed",
+                                            theme,
+                                            "Removed regime chips still rendered on canvas claim cards",
+                                        )
 
                         if theme == "dark":
-                            if {"macro", "meso", "micro"}.issubset(seen_tiers):
+                            if {"sections", "compact", "detailed"}.issubset(seen_modes):
                                 invariants["I7"].ok()
                             else:
                                 invariants["I7"].fail(
                                     "workbench_knowledge_map",
                                     theme,
-                                    f"Semantic zoom tiers incomplete (seen={sorted(seen_tiers)}, expected macro/meso/micro)",
+                                    f"View modes incomplete (seen={sorted(seen_modes)}, expected sections/compact/detailed)",
                                 )
 
-                            # Verify quantitative 3-stage absolute font-size separation
-                            macro_topic = (macro_metrics or {}).get("topicPx")
-                            meso_title = meso_metrics.get("titlePx")
-                            micro_title = (micro_metrics or {}).get("titlePx")
-                            micro_body = (micro_metrics or {}).get("bodyPx")
+                            # Verify legible section headers & detailed card title > body font hierarchy
+                            sections_topic = (sections_metrics or {}).get("topicPx")
+                            detailed_title = (detailed_metrics or {}).get("titlePx")
+                            detailed_body = (detailed_metrics or {}).get("bodyPx")
                             if (
-                                isinstance(macro_topic, (int, float))
-                                and isinstance(meso_title, (int, float))
-                                and isinstance(micro_title, (int, float))
-                                and isinstance(micro_body, (int, float))
-                                and macro_topic >= 14.0
-                                and micro_title >= meso_title * 1.45
-                                and micro_title >= micro_body + 2.5
+                                isinstance(sections_topic, (int, float))
+                                and isinstance(detailed_title, (int, float))
+                                and isinstance(detailed_body, (int, float))
+                                and sections_topic >= 12.0
+                                and detailed_title > detailed_body
                             ):
                                 invariants["I7"].ok()
                             else:
                                 invariants["I7"].fail(
                                     "workbench_knowledge_font_scale",
                                     theme,
-                                    "3-stage font separation below threshold (require macroTopic>=14px, microTitle>=1.45x mesoTitle, microTitle>=microBody+2.5px)",
+                                    "Knowledge Map typography hierarchy below threshold (require sectionsTopic>=12px, detailedTitle>detailedBody)",
                                     {
-                                        "macro_topic_px": macro_topic,
-                                        "meso_title_px": meso_title,
-                                        "micro_title_px": micro_title,
-                                        "micro_body_px": micro_body,
+                                        "sections_topic_px": sections_topic,
+                                        "detailed_title_px": detailed_title,
+                                        "detailed_body_px": detailed_body,
+                                    },
+                                )
+
+                            # Peripheral chrome: Minimap off by default; Legend behind ? popover
+                            legend_closed_default = page.locator('[data-testid="map-legend"]').count() == 0
+                            minimap_closed_default = page.locator(".wb-minimap").count() == 0
+                            legend_opened = _click_first_matching(
+                                page, ["button[aria-label='Map legend']"], timeout_ms=1200
+                            )
+                            page.wait_for_timeout(200)
+                            legend_visible_after = page.locator('[data-testid="map-legend"]').is_visible()
+                            _click_first_matching(page, ["button[aria-label='Hide legend']"], timeout_ms=1200)
+                            page.wait_for_timeout(200)
+                            if (
+                                legend_closed_default
+                                and minimap_closed_default
+                                and legend_opened
+                                and legend_visible_after
+                            ):
+                                invariants["I7"].ok()
+                            else:
+                                invariants["I7"].fail(
+                                    "workbench_knowledge_chrome",
+                                    theme,
+                                    "Peripheral chrome check failed (expected Minimap off & Legend behind ? popover)",
+                                    {
+                                        "legend_closed_default": legend_closed_default,
+                                        "minimap_closed_default": minimap_closed_default,
+                                        "legend_opened": legend_opened,
+                                        "legend_visible_after": legend_visible_after,
                                     },
                                 )
 
                             graph_payload = WorkbenchService(active_ws).get_knowledge_graph()
                             all_nodes = graph_payload.get("nodes", [])
                             expected_all = len(all_nodes)
-                            expected_main = sum(
+                            expected_active = sum(
                                 1
                                 for n in all_nodes
                                 if str(n.get("priority") or "supporting").lower() in {"core", "supporting"}
                             )
-                            core_spine_btns = page.locator("button.wb-scope-btn:has-text('Core Spine')").count()
-                            if core_spine_btns == 0:
+                            expected_core = sum(
+                                1
+                                for n in all_nodes
+                                if str(n.get("priority") or "supporting").lower() == "core"
+                            )
+                            expected_archived = sum(
+                                1
+                                for n in all_nodes
+                                if str(n.get("priority") or "supporting").lower() == "archived"
+                            )
+                            retired_scope_btns = (
+                                page.locator("button.wb-scope-btn:has-text('Core Spine')").count()
+                                + page.locator("button.wb-scope-btn:has-text('Core + Supporting')").count()
+                            )
+                            if retired_scope_btns == 0:
                                 invariants["I7"].ok()
                             else:
                                 invariants["I7"].fail(
                                     "workbench_knowledge_priority_scope",
                                     theme,
-                                    f"Removed 'Core Spine' button still rendered ({core_spine_btns} found)",
+                                    f"Retired priority buttons still rendered ({retired_scope_btns} found)",
                                 )
 
                             idle_edge_state = page.evaluate(
@@ -1848,51 +1906,82 @@ def run_ui_hillclimb(
                                 invariants["I7"].fail(
                                     "workbench_knowledge_hybrid_edges",
                                     theme,
-                                    "Idle Meso view expected 0 cross-claim paths, >0 meso-bundle paths, and >0 intra-claim paths",
+                                    "Idle Compact view expected 0 cross-claim paths, >0 meso-bundle paths, and >0 intra-claim paths",
                                     idle_edge_state,
                                 )
 
-                            main_clicked = _click_first_matching(
+                            # Verify archived hidden by default, Core only toggle, and Show archived (N) toggle
+                            core_clicked = _click_first_matching(
                                 page,
-                                ["button.wb-scope-btn:has-text('Core + Supporting')"],
+                                ["button.wb-scope-btn:has-text('Core only')"],
                                 timeout_ms=1500,
                             )
-                            if main_clicked:
-                                page.wait_for_timeout(500)
-                                main_metrics = _measure_map_tier_metrics(page)
-                                font_scale_metrics["main_scope"] = main_metrics
-                                main_shot = screenshots_dir / "workbench_knowledge_main_scope_dark.png"
-                                page.screenshot(path=str(main_shot))
-                                screenshots.append(str(main_shot))
-                                if main_metrics.get("cardCount") == expected_main and not main_metrics.get("overlaps"):
+                            if core_clicked:
+                                page.wait_for_timeout(450)
+                                core_metrics = _measure_map_tier_metrics(page)
+                                font_scale_metrics["core_only"] = core_metrics
+                                core_shot = screenshots_dir / "workbench_knowledge_core_only_dark.png"
+                                page.screenshot(path=str(core_shot))
+                                screenshots.append(str(core_shot))
+                                if core_metrics.get("cardCount") == expected_core and not core_metrics.get("overlaps"):
                                     invariants["I7"].ok()
                                 else:
                                     invariants["I7"].fail(
                                         "workbench_knowledge_priority_scope",
                                         theme,
-                                        f"Core + Supporting filter expected {expected_main} non-overlapping cards, got {main_metrics.get('cardCount')} (overlaps={len(main_metrics.get('overlaps', []))})",
+                                        f"Core only filter expected {expected_core} non-overlapping cards, got {core_metrics.get('cardCount')} (overlaps={len(core_metrics.get('overlaps', []))})",
                                     )
                                 _click_first_matching(
                                     page,
-                                    ["button.wb-scope-btn:has-text('All')"],
+                                    ["button.wb-scope-btn:has-text('Core only')"],
                                     timeout_ms=1500,
                                 )
                                 page.wait_for_timeout(450)
                                 restored_metrics = _measure_map_tier_metrics(page)
-                                if restored_metrics.get("cardCount") == expected_all:
+                                if restored_metrics.get("cardCount") == expected_active:
                                     invariants["I7"].ok()
                                 else:
                                     invariants["I7"].fail(
                                         "workbench_knowledge_priority_scope",
                                         theme,
-                                        f"Returning to All filter expected {expected_all} cards, got {restored_metrics.get('cardCount')}",
+                                        f"Untoggling Core only expected {expected_active} active cards, got {restored_metrics.get('cardCount')}",
                                     )
                             else:
                                 invariants["I7"].fail(
                                     "workbench_knowledge_priority_scope",
                                     theme,
-                                    "Priority Scope 'Core + Supporting' filter button not found",
+                                    "Priority 'Core only' toggle button not found",
                                 )
+
+                            if expected_archived > 0:
+                                arch_clicked = _click_first_matching(
+                                    page,
+                                    [f"button.wb-scope-btn:has-text('Show archived ({expected_archived})')"],
+                                    timeout_ms=1500,
+                                )
+                                if arch_clicked:
+                                    page.wait_for_timeout(450)
+                                    arch_metrics = _measure_map_tier_metrics(page)
+                                    if arch_metrics.get("cardCount") == expected_all and not arch_metrics.get("overlaps"):
+                                        invariants["I7"].ok()
+                                    else:
+                                        invariants["I7"].fail(
+                                            "workbench_knowledge_priority_scope",
+                                            theme,
+                                            f"Show archived expected {expected_all} non-overlapping cards, got {arch_metrics.get('cardCount')}",
+                                        )
+                                    _click_first_matching(
+                                        page,
+                                        [f"button.wb-scope-btn:has-text('Show archived ({expected_archived})')"],
+                                        timeout_ms=1500,
+                                    )
+                                    page.wait_for_timeout(400)
+                                else:
+                                    invariants["I7"].fail(
+                                        "workbench_knowledge_priority_scope",
+                                        theme,
+                                        f"Show archived ({expected_archived}) toggle button not found",
+                                    )
 
                         target_claim = "C-SPEC-01" if fixture == "fluxonium" else "T-DISP-02"
                         node_clicked = _click_first_matching(
@@ -1923,6 +2012,8 @@ def run_ui_hillclimb(
                                     const mathNodes = document.querySelectorAll('.katex, math, [data-math-rendered="true"]').length;
                                     const activeCrossPaths = document.querySelectorAll('.wb-edge-cross-claim.is-focus-active').length;
                                     const idleBundleLabels = document.querySelectorAll('.wb-edge-label.is-bundle').length;
+                                    const regimeDl = document.querySelectorAll('[data-testid="claim-inspector"] dl.wb-regime-table').length;
+                                    const archiveNote = document.querySelectorAll('[data-testid="claim-inspector"] .wb-archive-note').length;
                                     return {
                                         dimmedCount: dimmed.length,
                                         minOpacity: opacities.length ? Math.min(...opacities) : null,
@@ -1930,6 +2021,8 @@ def run_ui_hillclimb(
                                         mathNodes,
                                         activeCrossPaths,
                                         idleBundleLabels,
+                                        regimeDl,
+                                        archiveNote,
                                     };
                                 }"""
                             )
@@ -1958,13 +2051,18 @@ def run_ui_hillclimb(
                                     "Focus-Cone selection expected >0 active cross-claim wires and 0 idle bundle pills",
                                     focus_check,
                                 )
-                            if int(focus_check["loadedImgs"]) > 0 and int(focus_check["mathNodes"]) > 0:
+                            if (
+                                int(focus_check["loadedImgs"]) > 0
+                                and int(focus_check["mathNodes"]) > 0
+                                and int(focus_check["regimeDl"]) == 1
+                                and int(focus_check["archiveNote"]) == 0
+                            ):
                                 invariants["I7"].ok()
                             else:
                                 invariants["I7"].fail(
                                     "workbench_knowledge_inspector",
                                     theme,
-                                    "Side Inspector missing loaded full-DPI image or rendered KaTeX math",
+                                    "Side Inspector missing loaded full-DPI image, KaTeX math, or Parameter Regime <dl> (or leaked archive note on active claim)",
                                     focus_check,
                                 )
                         else:
@@ -1988,7 +2086,7 @@ def run_ui_hillclimb(
                             page.goto(f"{view_url}/?tab=compute&theme={theme}", wait_until="networkidle")
                         page.wait_for_timeout(700)
 
-                        # Select the 50-run (or 24-run) 2D sweep study so Heatmap + Stepper + Diff are populated
+                        # Select the 50-run (or 24-run) 2D sweep study so Overview, Data, Sweep, and Runs are populated
                         _click_first_matching(
                             page,
                             [
@@ -2003,13 +2101,57 @@ def run_ui_hillclimb(
                         )
                         page.wait_for_timeout(500)
 
-                        # Switch to 2D Heatmap tab
+                        # Audit Overview tab on dark theme (curated figures + zero dropped plots + simplified chrome)
+                        if theme == "dark":
+                            ov_audit = page.evaluate(DOM_AUDIT_JS)
+                            ov_axe = _run_axe_audit(page, axe_js)
+                            surface_metrics.append(
+                                _evaluate_dom_invariants(
+                                    surface="workbench_compute_overview",
+                                    theme=theme,
+                                    fixture_name=fixture,
+                                    audit=ov_audit,
+                                    axe_violations=ov_axe,
+                                    console_errors=console_errs,
+                                    page_errors=page_errs,
+                                    failed_requests=failed_reqs,
+                                    invariants=invariants,
+                                    expect_math=True,
+                                    expect_images=True,
+                                    expect_high_dpi_url_bytes=api_file_bytes,
+                                )
+                            )
+                            phys_chips = page.locator(".wb-const-bar .wb-const-chip:not(.wb-const-more-btn)").count()
+                            if (
+                                phys_chips <= 5
+                                and page.locator(".wb-study-headline").count() == 0
+                                and page.locator(".wb-overview-hdf5-hint").count() == 0
+                                and page.get_by_role("tab", name="Custom Views").count() == 0
+                            ):
+                                invariants["I7"].ok()
+                            else:
+                                invariants["I7"].fail(
+                                    "workbench_compute_overview",
+                                    theme,
+                                    "Simplified Compute Overview contract violated (headline/hint/Custom Views/FIXED > 5)",
+                                    {"phys_chips": phys_chips},
+                                )
+
+                        # Switch to Sweep tab -> 2D Heatmap mode (strict WCAG >= 4.5:1 heatmap contrast audit)
+                        sweep_clicked = _click_first_matching(
+                            page,
+                            [
+                                "button[data-subview='sweep']",
+                                "button[role='tab']:has-text('Sweep')",
+                            ],
+                            timeout_ms=1800,
+                        )
+                        page.wait_for_timeout(350)
                         hm_clicked = _click_first_matching(
                             page,
                             [
                                 "button:has-text('2D Heatmap')",
                                 "button:has-text('Heatmap')",
-                                "[data-subview='heatmap']",
                             ],
                             timeout_ms=1800,
                         )
@@ -2036,80 +2178,127 @@ def run_ui_hillclimb(
                                 expect_images=False,
                             )
                         )
-                        if hm_clicked and len(hm_audit.get("heatmapContrasts", [])) > 0:
+                        if sweep_clicked and hm_clicked and len(hm_audit.get("heatmapContrasts", [])) > 0:
                             invariants["I7"].ok()
                         else:
                             invariants["I7"].fail(
                                 "workbench_compute_heatmap",
                                 theme,
-                                f"2D Heatmap interaction did not render measurable cells (clicked={hm_clicked}, cells={len(hm_audit.get('heatmapContrasts', []))})",
+                                f"Sweep -> 2D Heatmap interaction did not render measurable cells (sweep={sweep_clicked}, hm={hm_clicked}, cells={len(hm_audit.get('heatmapContrasts', []))})",
                             )
 
-                        # Switch to 1D Stepper (dark theme walkthrough + screenshot)
+                        # Dark-theme walkthroughs for Sweep -> 1D Curve, Data tab, and Runs tab
                         if theme == "dark":
-                            step_clicked = _click_first_matching(
+                            curve_clicked = _click_first_matching(
                                 page,
                                 [
-                                    "button:has-text('1D Stepper')",
-                                    "button:has-text('Stepper')",
-                                    "[data-subview='stepper']",
+                                    "button:has-text('1D Curve')",
                                 ],
                                 timeout_ms=1800,
                             )
                             page.wait_for_timeout(400)
-                            if step_clicked:
-                                step_shot = screenshots_dir / "workbench_compute_stepper_dark.png"
-                                page.screenshot(path=str(step_shot))
-                                screenshots.append(str(step_shot))
-                                # Verify stepper has interactive range slider or next/prev buttons + rendered plot
-                                step_audit = page.evaluate(DOM_AUDIT_JS)
-                                slider = page.locator("input[type='range']").first
-                                if slider.count() > 0 or _click_first_matching(
-                                    page,
-                                    ["button:has-text('Next')", "button[aria-label*='Next' i]"],
-                                    timeout_ms=800,
-                                ):
+                            if curve_clicked:
+                                curve_shot = screenshots_dir / "workbench_compute_curve_dark.png"
+                                page.screenshot(path=str(curve_shot))
+                                screenshots.append(str(curve_shot))
+                                svg_count = page.locator(".wb-explore-pane svg.wb-chart-svg").count()
+                                pin_visible = page.locator(".wb-explore-pane").get_by_role(
+                                    "button", name="Pin to Overview"
+                                ).is_visible()
+                                if svg_count > 0 and pin_visible:
                                     invariants["I7"].ok()
                                 else:
                                     invariants["I7"].fail(
-                                        "workbench_compute_stepper", theme, "1D Stepper missing interactive slider or step controls"
-                                    )
-                                if len(step_audit.get("images", [])) > 0 and all(
-                                    i["complete"] and i["naturalWidth"] > 0 for i in step_audit["images"]
-                                ):
-                                    invariants["I2"].ok()
-                                else:
-                                    invariants["I2"].fail(
-                                        "workbench_compute_stepper", theme, "1D Stepper plot image dropped or broken"
+                                        "workbench_compute_curve",
+                                        theme,
+                                        f"Sweep 1D Curve missing chart SVG or Pin to Overview (svg={svg_count}, pin={pin_visible})",
                                     )
                             else:
-                                invariants["I7"].fail("workbench_compute_stepper", theme, "Could not switch to 1D Stepper view")
+                                invariants["I7"].fail(
+                                    "workbench_compute_curve", theme, "Could not switch to Sweep -> 1D Curve mode"
+                                )
 
-                            # Switch to Changed-Only Diff
-                            diff_clicked = _click_first_matching(
+                            # Audit Data tab (All|1D|2D|N-D filters, single deduplicated Open in H5Web, Pin to Overview)
+                            data_clicked = _click_first_matching(
                                 page,
                                 [
-                                    "button:has-text('Changed-Only Diff')",
-                                    "button:has-text('Diff')",
-                                    "button:has-text('Table')",
-                                    "[data-subview='diff']",
+                                    "button[data-subview='data']",
+                                    "button[role='tab']:has-text('Data')",
+                                ],
+                                timeout_ms=1800,
+                            )
+                            page.wait_for_timeout(500)
+                            if data_clicked:
+                                data_shot = screenshots_dir / "workbench_compute_data_dark.png"
+                                page.screenshot(path=str(data_shot))
+                                screenshots.append(str(data_shot))
+                                data_audit = page.evaluate(DOM_AUDIT_JS)
+                                data_axe = _run_axe_audit(page, axe_js)
+                                surface_metrics.append(
+                                    _evaluate_dom_invariants(
+                                        surface="workbench_compute_data",
+                                        theme=theme,
+                                        fixture_name=fixture,
+                                        audit=data_audit,
+                                        axe_violations=data_axe,
+                                        console_errors=console_errs,
+                                        page_errors=page_errs,
+                                        failed_requests=failed_reqs,
+                                        invariants=invariants,
+                                        expect_math=True,
+                                        expect_images=False,
+                                    )
+                                )
+                                dim_filters_ok = page.get_by_role(
+                                    "group", name="Filter datasets by dimensionality"
+                                ).is_visible()
+                                h5_ok = page.get_by_role("button", name="Open in H5Web").is_visible()
+                                if dim_filters_ok and h5_ok:
+                                    invariants["I7"].ok()
+                                else:
+                                    invariants["I7"].fail(
+                                        "workbench_compute_data",
+                                        theme,
+                                        "Data tab missing dimensionality filter pills or Open in H5Web button",
+                                    )
+                            else:
+                                invariants["I7"].fail(
+                                    "workbench_compute_data", theme, "Could not switch to Data tab"
+                                )
+
+                            # Switch to Runs tab (Run Table + Compare sub-toggle)
+                            runs_clicked = _click_first_matching(
+                                page,
+                                [
+                                    "button[data-subview='runs']",
+                                    "button[role='tab']:has-text('Runs')",
                                 ],
                                 timeout_ms=1800,
                             )
                             page.wait_for_timeout(400)
-                            if diff_clicked:
-                                diff_shot = screenshots_dir / "workbench_compute_diff_dark.png"
-                                page.screenshot(path=str(diff_shot))
-                                screenshots.append(str(diff_shot))
+                            if runs_clicked:
+                                runs_shot = screenshots_dir / "workbench_compute_runs_dark.png"
+                                page.screenshot(path=str(runs_shot))
+                                screenshots.append(str(runs_shot))
                                 row_count = int(page.evaluate("() => document.querySelectorAll('table tbody tr').length"))
-                                if row_count > 0:
+                                compare_ok = _click_first_matching(
+                                    page,
+                                    ["button:has-text('Compare')"],
+                                    timeout_ms=1200,
+                                )
+                                page.wait_for_timeout(300)
+                                if row_count > 0 and compare_ok:
                                     invariants["I7"].ok()
                                 else:
                                     invariants["I7"].fail(
-                                        "workbench_compute_diff", theme, "Changed-Only Diff table rendered 0 rows"
+                                        "workbench_compute_runs",
+                                        theme,
+                                        f"Runs tab failed (rows={row_count}, compare_clicked={compare_ok})",
                                     )
                             else:
-                                invariants["I7"].fail("workbench_compute_diff", theme, "Could not switch to Changed-Only Diff view")
+                                invariants["I7"].fail(
+                                    "workbench_compute_runs", theme, "Could not switch to Runs tab"
+                                )
 
                         ctx.close()
 

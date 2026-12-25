@@ -6,6 +6,7 @@ Run with: uv run python tests/browser_trial5_regressions.py (Chrome or Playwrigh
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -552,7 +553,7 @@ with TemporaryDirectory(prefix="lemmata-trial5-ui-") as tmp:
                 {"baseline": (baseline_list, baseline_detail), "end": end_counts},
             )
 
-            # Fix 2a: Superseded failed runs -> green Converged badge, 1 run, 1/1 converged (no Warning)
+            # Fix 2a: Superseded failed runs -> green Converged badge + concise 1 run (no Warning, no 3x repetition)
             sup_card = page.locator(f'[data-study-id="{sup_sid}"]')
             sup_dot_pass = sup_card.locator(".wb-dot-health-pass").count()
             sup_card_text = sup_card.inner_text()
@@ -561,24 +562,25 @@ with TemporaryDirectory(prefix="lemmata-trial5-ui-") as tmp:
             sup_header_text = page.locator(".wb-study-header-badges").inner_text()
             sup_pill_pass = page.locator(".wb-study-header-badges .wb-health-pass").count()
             check(
-                "superseded failed runs show green Converged badge and 1/1 converged counter",
+                "superseded failed runs show green Converged badge and concise 1 run count",
                 sup_dot_pass == 1
                 and sup_pill_pass == 1
                 and "Converged" in sup_header_text
                 and "Warning" not in sup_header_text
-                and "1/1 converged" in sup_header_text
-                and "1 run" in sup_card_text,
+                and "1 run" in sup_header_text
+                and "1 run" in sup_card_text
+                and sup_card.locator('[role="progressbar"]').count() == 0,
                 {"card": sup_card_text, "header": sup_header_text},
             )
 
-            # Fix 2b: Sanity-passed mix study -> green Passed badge, NOT amber Partially converged
+            # Fix 2b: Sanity-passed mix study -> green Passed dot on rail & Passed pill in header (NOT Partially converged)
             mix_card = page.locator('[data-study-id="study-sanity-mix"]')
             mix_dot_pass = mix_card.locator(".wb-dot-health-pass").count()
             mix_card_text = mix_card.inner_text()
             check(
-                "sanity-passed study shows green Passed badge instead of Partially converged",
+                "sanity-passed study shows green pass indicator instead of Partially converged",
                 mix_dot_pass == 1
-                and "Passed" in mix_card_text
+                and "2 runs" in mix_card_text
                 and "Partially converged" not in mix_card_text,
                 {"dot_pass": mix_dot_pass, "text": mix_card_text},
             )
@@ -587,57 +589,236 @@ with TemporaryDirectory(prefix="lemmata-trial5-ui-") as tmp:
             page.locator(f'[data-study-id="{deg_sid}"]').click()
             page.wait_for_selector(".wb-gallery-grid")
 
-            # Fix 6a: SI unit capitalization (`disp_ek_mhz` -> MHz, NOT MHZ; `f_q_ghz` -> GHz, NOT GHZ)
+            # Fix 6a: SI unit capitalization (`f_q_ghz` -> GHz in FIXED bar, `disp_ek_mhz` -> MHz in Runs table)
             const_text = page.locator(".wb-const-bar").inner_text()
-            deg_card_text = page.locator(f'[data-study-id="{deg_sid}"]').inner_text()
+            page.get_by_role("tab", name="Runs").click()
+            page.wait_for_selector(".wb-diff-table thead")
+            runs_head_text = page.locator(".wb-diff-table thead").inner_text()
             check(
                 "physicsFormat formats disp_ek_mhz as MHz (not MHZ) and f_q_ghz as GHz",
-                "MHz" in deg_card_text
-                and "MHZ" not in deg_card_text
+                "MHz" in runs_head_text
+                and "MHZ" not in runs_head_text
                 and "GHz" in const_text
                 and "GHZ" not in const_text,
-                {"card": deg_card_text, "const": const_text},
+                {"runs_head": runs_head_text, "const": const_text},
             )
 
-            # Fix 6b: Long figure filename `1 run` badge stays on a single line (nowrap)
-            run_badge = page.locator(".wb-gallery-run-count").first
-            rb_box = run_badge.bounding_box()
-            rb_ws = run_badge.evaluate("el => getComputedStyle(el).whiteSpace")
+            # Item 2.2: Overview omits per-figure `1 run` badges & truncates long figure filename cleanly
+            page.get_by_role("tab", name="Overview").click()
+            page.wait_for_selector(".wb-gallery-grid")
+            fig_name = page.locator(".wb-gallery-name").first
+            fig_card = page.locator(".wb-gallery-card").first
+            fn_box = fig_name.bounding_box()
+            fc_box = fig_card.bounding_box()
             check(
-                "long figure filename 1 run badge does not wrap onto 2 lines",
-                rb_box is not None and rb_box["height"] <= 24 and rb_ws == "nowrap",
-                {"box": rb_box, "whiteSpace": rb_ws, "text": run_badge.inner_text()},
+                "long figure filename stays single-line without removed per-figure run-count badge",
+                page.locator(".wb-gallery-run-count").count() == 0
+                and fn_box is not None
+                and fc_box is not None
+                and fn_box["height"] <= 24
+                and fn_box["x"] + fn_box["width"] <= fc_box["x"] + fc_box["width"] + 2,
+                {"name_box": fn_box, "card_box": fc_box},
             )
 
-            # Fix 3: 2D Heatmap prefers HDF5 over degenerate 2x2 numerical-param run grid + toggle works
-            page.get_by_role("tab", name="2D Heatmap").click()
-            hm_src_group = page.get_by_role("group", name="Heatmap data source")
-            hm_src_group.wait_for()
-            h5_hm_btn = hm_src_group.get_by_role("button", name="HDF5 Arrays", exact=False)
-            run_hm_btn = hm_src_group.get_by_role("button", name="Run Sweep", exact=False)
-            h5_default_pressed = h5_hm_btn.get_attribute("aria-pressed")
-            run_hm_btn.click()
-            run_switched_pressed = run_hm_btn.get_attribute("aria-pressed")
+            # Item 2.1: 2-run degenerate grid study hides Sweep tab and exposes HDF5 2D array in Data tab
             check(
-                "2D Heatmap defaults to HDF5 Arrays over degenerate 2x2 run grid and toggle works",
-                h5_default_pressed == "true" and run_switched_pressed == "true",
-                {"h5_default": h5_default_pressed, "run_after_toggle": run_switched_pressed},
+                "2-run degenerate study hides Sweep tab and puts HDF5 2D explorer in Data tab",
+                page.get_by_role("tab", name="Sweep").count() == 0
+                and page.get_by_role("tab", name="Data").is_visible(),
+                page.locator(".wb-subtabs [role='tab']").all_inner_texts(),
+            )
+            page.get_by_role("tab", name="Data").click()
+            page.get_by_role("group", name="Filter datasets by dimensionality").get_by_role(
+                "button", name="2D", exact=False
+            ).click()
+            page.locator(".wb-data-stage .wb-hm-canvas").wait_for()
+            check(
+                "Data tab 2D filter renders HDF5 canvas with Open in H5Web and Pin to Overview",
+                page.locator(".wb-data-stage .wb-hm-canvas").is_visible()
+                and page.get_by_role("button", name="Open in H5Web").is_visible()
+                and page.get_by_role("button", name="Pin to Overview").is_visible(),
+                {
+                    "canvas": page.locator(".wb-data-stage .wb-hm-canvas").is_visible(),
+                    "h5web": page.get_by_role("button", name="Open in H5Web").is_visible(),
+                },
             )
 
-            # Fix 7: CustomViewsPane checks `slice.transposed` and does NOT double-transpose
-            page.get_by_role("tab", name="Custom Views").click()
-            bt_card = page.locator('[data-view-id="backend-transposed-hm"]')
+            # Fix 7: Overview Pinned Views checks `slice.transposed` and does NOT double-transpose
+            page.get_by_role("tab", name="Overview").click()
+            bt_card = page.locator('.wb-overview-views [data-view-id="backend-transposed-hm"]')
             bt_card.locator(".wb-hm-canvas").wait_for()
             bt_x = bt_card.locator(".wb-hm-canvas-ticks").inner_text()
             bt_y = bt_card.locator(".wb-hm-canvas-yticks").inner_text()
             bt_readout = bt_card.locator(".wb-hm-canvas-readout").inner_text()
             check(
-                "CustomViewsPane respects backend slice.transposed=true without double-transposing",
+                "Overview pinned view respects backend slice.transposed=true without double-transposing",
                 "5.80" in bt_x and "8.60" in bt_x and "95" in bt_y and "96 × 57" in bt_readout,
                 {"x": bt_x, "y": bt_y, "readout": bt_readout},
             )
 
+            page.close()
             emit("browser", version=browser.version)
+            browser.close()
+
+# ---- Part 3: End-to-End Simplified UI Verification on a Temp Copy of Trial 5 Demo ----
+DEMO_SRC = Path(__file__).resolve().parent.parent / "demos" / "transmon-readout-demo"
+if DEMO_SRC.is_dir():
+    with TemporaryDirectory(prefix="lemmata-trial5-demo-copy-") as demo_tmp:
+        demo_ws = Path(demo_tmp) / "transmon-readout-demo"
+        shutil.copytree(DEMO_SRC, demo_ws, ignore=shutil.ignore_patterns(".venv"))
+        with serve(demo_ws) as demo_base, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=CHROME, headless=True)
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            page.set_default_timeout(6000)
+            console_errs: list[str] = []
+            page_errs: list[str] = []
+            unexpected_http_errs: list[str] = []
+            page.on(
+                "console",
+                lambda m: console_errs.append(m.text)
+                if m.type == "error" and "404 (Not Found)" not in m.text
+                else None,
+            )
+            page.on("pageerror", lambda e: page_errs.append(str(e)))
+            page.on(
+                "response",
+                lambda r: unexpected_http_errs.append(f"{r.status} {r.url}")
+                if r.status >= 400
+                and not (r.status == 404 and "/api/rpc/data.slice" in r.url)
+                and "/favicon.ico" not in r.url
+                else None,
+            )
+
+            # 3a. Trial 5 single-cluster Knowledge Map
+            page.goto(f"{demo_base}/?tab=knowledge", wait_until="networkidle")
+            page.wait_for_selector(".wb-claim-card")
+            page.wait_for_timeout(400)
+
+            active_cards = page.locator(".wb-claim-card").count()
+            check(
+                "trial5 single-cluster KM hides TopicContainerNode, Sections mode, Minimap, and Legend by default",
+                active_cards == 8
+                and page.locator(".wb-topic-container").count() == 0
+                and page.locator('[data-view-action="sections"]').count() == 0
+                and page.locator('[data-view-action="compact"]').is_visible()
+                and page.locator('[data-view-action="detailed"]').is_visible()
+                and page.locator(".wb-minimap").count() == 0
+                and page.locator('[data-testid="map-legend"]').count() == 0
+                and page.locator(".wb-regime-chip").count() == 0,
+                {
+                    "active_cards": active_cards,
+                    "containers": page.locator(".wb-topic-container").count(),
+                    "sections": page.locator('[data-view-action="sections"]').count(),
+                },
+            )
+
+            # Core only & Show archived (1) toggles
+            core_btn = page.get_by_role("button", name="Core only", exact=False)
+            arch_btn = page.get_by_role("button", name="Show archived (1)", exact=True)
+            core_btn.click()
+            page.wait_for_timeout(300)
+            core_cards = page.locator(".wb-claim-card").count()
+            core_btn.click()
+            page.wait_for_timeout(300)
+            arch_btn.click()
+            page.wait_for_timeout(300)
+            with_arch_cards = page.locator(".wb-claim-card").count()
+            check(
+                "trial5 KM Core only (4) and Show archived (1 -> 9) toggles work",
+                core_cards == 4 and with_arch_cards == 9,
+                {"core_cards": core_cards, "with_arch_cards": with_arch_cards},
+            )
+
+            # Detailed mode: unified cards with zero overlaps and zero regime chips on canvas
+            page.locator('[data-view-action="detailed"]').click()
+            page.wait_for_timeout(450)
+            detailed_overlap_count = page.evaluate(
+                """() => {
+                    const cards = Array.from(document.querySelectorAll('.wb-claim-card')).map(el => {
+                        const r = el.getBoundingClientRect();
+                        return { x1: r.left, y1: r.top, x2: r.right, y2: r.bottom };
+                    });
+                    let n = 0;
+                    for (let i = 0; i < cards.length; i++) {
+                        for (let j = i + 1; j < cards.length; j++) {
+                            const ox = Math.min(cards[i].x2, cards[j].x2) - Math.max(cards[i].x1, cards[j].x1);
+                            const oy = Math.min(cards[i].y2, cards[j].y2) - Math.max(cards[i].y1, cards[j].y1);
+                            if (ox > 3 && oy > 3) n++;
+                        }
+                    }
+                    return n;
+                }"""
+            )
+            check(
+                "trial5 KM Detailed mode renders 9 non-overlapping unified cards with no canvas regime chips",
+                detailed_overlap_count == 0 and page.locator(".wb-regime-chip").count() == 0,
+                {"overlaps": detailed_overlap_count},
+            )
+
+            # ClaimInspector keeps Parameter Regime <dl> and omits active priority_rationale callout
+            page.locator('[data-claim-id="C-05"] .wb-micro-title').click()
+            insp = page.locator('[data-testid="claim-inspector"]')
+            insp.wait_for()
+            check(
+                "trial5 ClaimInspector shows Parameter Regime <dl> and omits active priority_rationale callout",
+                insp.locator("dl.wb-regime-table").count() == 1
+                and insp.locator(".wb-archive-note").count() == 0,
+                {
+                    "regime_dl": insp.locator("dl.wb-regime-table").count(),
+                    "archive_note": insp.locator(".wb-archive-note").count(),
+                },
+            )
+
+            # 3b. Trial 5 Compute Matrix (5 studies, all passing, 0 unchecked, max 5 FIXED + +N numerical)
+            page.get_by_role("tab", name="Compute Matrix").click()
+            page.wait_for_selector(".wb-study-card")
+            page.wait_for_timeout(300)
+            study_cards = page.locator(".wb-study-card")
+            pass_dots = page.locator(".wb-study-card .wb-dot-health-pass").count()
+            rail_text = page.locator(".wb-study-rail").inner_text()
+            check(
+                "trial5 Compute Matrix renders all 5 studies passing with 0 Unchecked, 0 headlines, 0 idle progress bars",
+                study_cards.count() == 5
+                and pass_dots == 5
+                and "Unchecked" not in rail_text
+                and page.locator(".wb-study-headline").count() == 0
+                and page.locator('.wb-study-card [role="progressbar"]').count() == 0
+                and page.locator(".wb-rail-filters").count() == 0,
+                {"cards": study_cards.count(), "pass_dots": pass_dots},
+            )
+
+            # Select a 1-run study and verify FIXED bar (<=5 physical chips + +N numerical -> opens RunInspectorDrawer)
+            page.locator(".wb-study-card", has_text="Bare Spectrum").click()
+            page.wait_for_selector(".wb-const-bar")
+            phys_chips = page.locator(".wb-const-bar .wb-const-chip:not(.wb-const-more-btn)").count()
+            num_btn = page.locator(".wb-const-bar button", has_text="numerical")
+            num_btn_visible = num_btn.is_visible()
+            if num_btn_visible:
+                num_btn.click()
+                page.wait_for_selector(".wb-run-drawer")
+            drawer_visible = page.locator(".wb-run-drawer").is_visible()
+            check(
+                "trial5 FIXED bar caps physical chips <= 5 and +N numerical opens RunInspectorDrawer",
+                phys_chips <= 5 and num_btn_visible and drawer_visible,
+                {
+                    "phys_chips": phys_chips,
+                    "num_btn_visible": num_btn_visible,
+                    "drawer_visible": drawer_visible,
+                },
+            )
+
+            check(
+                "trial5 temp-copy walkthrough has zero page/console/unexpected HTTP errors",
+                len(console_errs) == 0
+                and len(page_errs) == 0
+                and len(unexpected_http_errs) == 0,
+                {
+                    "console_errs": console_errs,
+                    "page_errs": page_errs,
+                    "unexpected_http_errs": unexpected_http_errs,
+                },
+            )
+            page.close()
             browser.close()
 
 emit("summary", failed=checks.count(False), total=len(checks))

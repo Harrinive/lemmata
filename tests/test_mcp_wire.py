@@ -45,20 +45,15 @@ MCP_SERVER_SPECS: list[McpServerSpec] = [
         executable="lemmata-mcp",
         expected_tools=frozenset(
             {
-                "check_conventions_and_backtracks",
                 "verify_physics",
                 "log_study_run",
                 "inspect_studies",
-                "record_claim",
-                "record_claims_batch",
-                "recover_pending_batch",
-                "survey_research_corpus",
-                "audit_knowledge_structure",
+                "record_claims",
                 "query_knowledge",
                 "propose_knowledge_refactor",
+                "survey_research_corpus",
                 "ground_citation",
-                "plan_safe_cleanup",
-                "execute_safe_cleanup",
+                "safe_cleanup",
             }
         ),
         smoke_tool="inspect_studies",
@@ -259,17 +254,21 @@ def test_mcp_server_stdio_handshake_tools_and_clean_eof(
             f"Smoke tool {spec.smoke_tool} returned isError=True on {spec.executable}: {call_result}"
         )
 
-        recovery_resp = client.request(
-            4, "tools/call",
-            {"name": "recover_pending_batch", "arguments": {"inspect_only": True}},
+        query_resp = client.request(
+            4,
+            "tools/call",
+            {"name": "query_knowledge", "arguments": {"include_conventions": True}},
         )
-        assert "error" not in recovery_resp
-        assert recovery_resp["result"].get("isError") is not True
-        payload = recovery_resp["result"]
+        assert "error" not in query_resp
+        assert query_resp["result"].get("isError") is not True
+        payload = query_resp["result"]
         structured = payload.get("structuredContent")
         if structured is None:
-            structured = json.loads(next(item["text"] for item in payload["content"] if item["type"] == "text"))
-        assert structured == {"status": "no_pending_batch"}
+            structured = json.loads(
+                next(item["text"] for item in payload["content"] if item["type"] == "text")
+            )
+        assert "convention_drifts" in structured
+        assert "backtracks" in structured
 
         # 5. Clean exit on stdin EOF
         exit_code = client.close_and_wait(timeout=EOF_TIMEOUT_SECONDS)

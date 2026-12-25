@@ -30,7 +30,7 @@ def test_worker_batch_remains_recoverable_after_cycle_finalizer(tmp_path,monkeyp
     assert r.passed and r.has_non_vacuous_pass()
     kg=KnowledgeGraphEngine(root)
     kg.upsert_node(ClaimNode(id='A',title='Target',kind='analytic',status='proposed',statement='Temporary premise',artifacts=[ArtifactRef(file='proof.md')]))
-    batch=build_workbench_mcp_server(root)._tool_manager._tools['record_claims_batch'].fn
+    batch=build_workbench_mcp_server(root)._tool_manager._tools['record_claims'].fn
     original=br.apply
     fired=False
     def fault(engine,effect,**kw):
@@ -66,7 +66,7 @@ def interrupted_batch(root, monkeypatch):
     r = PhysicsVerificationGate(root).verify_contract(VerificationContract(contract_id='c', title='Check'), metrics={'x': 0.5}, run_id='r')
     assert r.has_non_vacuous_pass()
     cycle = kg.begin_review_cycle()
-    tool = build_workbench_mcp_server(root)._tool_manager._tools['record_claims_batch'].fn
+    tool = build_workbench_mcp_server(root)._tool_manager._tools['record_claims'].fn
     original = br.apply
     def fault(engine, effect, **kw):
         original(engine, effect, **kw)
@@ -164,7 +164,7 @@ r = PhysicsVerificationGate(root).verify_contract(VerificationContract(contract_
 assert r.has_non_vacuous_pass()
 kg = KnowledgeGraphEngine(root)
 kg.upsert_node(ClaimNode(id='A', title='Target', kind='analytic', artifacts=[ArtifactRef(file='proof.md')]))
-tool = build_workbench_mcp_server(root)._tool_manager._tools['record_claims_batch'].fn
+tool = build_workbench_mcp_server(root)._tool_manager._tools['record_claims'].fn
 original = br.apply
 def crash(engine, effect, **kw):
     original(engine, effect, **kw)

@@ -81,26 +81,17 @@ function summarizeFields(fields: Record<string, unknown> | undefined): string {
 
 const UPDATE_NODE_FIELD_KEYS = [
   'title',
-  'summary',
   'statement',
   'append_statement',
   'status',
   'priority',
   'priority_rationale',
-  'spine_order',
+  'archive_reason',
   'kind',
   'regime',
-  'add_regime',
-  'merge_regime',
   'artifacts',
   'add_artifacts',
-  'tags',
-  'add_tags',
   'cluster',
-  'color',
-  'card_template',
-  'user_locked',
-  'conventions_sha256',
 ] as const;
 
 function asPlainRecord(value: unknown): Record<string, unknown> | null {

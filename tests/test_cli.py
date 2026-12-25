@@ -91,7 +91,8 @@ def test_lemmata_init_scaffolding_and_no_overwrite_without_force(tmp_path: Path)
 
     assert (target / "AGENTS.md").is_file()
     agents_md = (target / "AGENTS.md").read_text(encoding="utf-8")
-    assert "Speak physics, not plumbing" in agents_md
+    assert "Speak physics" in agents_md
+    assert "omit tools, hooks" in agents_md
     assert (target / "lemmata.yaml").is_file()
     assert (target / "conventions.yaml").is_file()
     assert not (target / "calkit.yaml").exists()

@@ -111,16 +111,15 @@ def test_unified_workbench_conforms_to_acpira_v222_schema_and_zero_symlinks() ->
     ui_entries = contributes["ui"]
     slots = [u["slot"] for u in ui_entries]
     assert slots.count("panel.tab") == 2
-    assert slots.count("statusbar") == 3
+    assert slots.count("statusbar") == 1
     assert slots.count("page") == 0
     assert slots.count("selection.actions") == 0
-    assert slots.count("message.actions") == 1
+    assert slots.count("message.actions") == 0
+    assert "kg.check_provenance" not in runtime["methods"]
 
     statusbar_entries = {u["id"]: u for u in ui_entries if u["slot"] == "statusbar"}
-    assert set(statusbar_entries) == {"vscode-launcher", "map-launcher", "compute-launcher"}
-    assert statusbar_entries["vscode-launcher"]["entry"] == "ui/vscode_launcher.tsx"
-    assert statusbar_entries["map-launcher"]["entry"] == "ui/map_launcher.tsx"
-    assert statusbar_entries["compute-launcher"]["entry"] == "ui/compute_launcher.tsx"
+    assert set(statusbar_entries) == {"workbench-launcher"}
+    assert statusbar_entries["workbench-launcher"]["entry"] == "ui/workbench_launcher.tsx"
     for statusbar_entry in statusbar_entries.values():
         for dim in ("width", "height"):
             val = statusbar_entry[dim]
@@ -223,10 +222,10 @@ def test_kg_parser_handles_column0_pyyaml_lists_and_edges(tmp_path: Path) -> Non
     )
     eng.add_edge(KnowledgeEdge(source="C-BASE", target="C-DERIVED", kind=EdgeKind.SUPPORTS), actor="test")
 
-    # Confirm the saved Markdown genuinely uses column-0 `- ` items under `edges:` / `tags:`
+    # Confirm the saved Markdown genuinely uses column-0 `- ` items under `edges:` / `artifacts:`
     raw_md = (tmp_path / "knowledge" / "claims" / "C-BASE.md").read_text(encoding="utf-8")
     assert "\nedges:\n- target: C-DERIVED" in raw_md
-    assert "\ntags:\n- fluxonium" in raw_md
+    assert "\nartifacts:\n- file: runs/conv.png" in raw_md
 
     # Query via real plugin runtime subprocess
     responses = _run_rpc_session(
@@ -243,7 +242,6 @@ def test_kg_parser_handles_column0_pyyaml_lists_and_edges(tmp_path: Path) -> Non
     assert by_id[2]["counts"]["total"] == 2
     assert by_id[2]["counts"]["edges"] == 1
     base_item = next(i for i in by_id[2]["items"] if i["id"] == "C-BASE")
-    assert base_item["tags"] == ["fluxonium", "convergence"]
     assert len(base_item["artifacts"]) == 2
     assert len(by_id[3]["edges"]) == 1
     assert by_id[3]["edges"][0]["source"] == "C-BASE"
@@ -333,8 +331,9 @@ def test_studies_grouping_2d_heatmap_and_silent_binary_guard(tmp_path: Path) -> 
     assert detail is not None
     assert detail["constant_params"]["E_L"] == 0.5
     assert set(detail["changed_columns"]["physical"]) == {"phi_ext", "E_J"}
-    assert len(detail["heatmaps"]) == 1
-    assert detail["heatmaps"][0]["metric"] == "f01_GHz"
+    assert "heatmaps" not in detail
+    assert len(detail["runs"]) == 6
+    assert {ax["key"] for ax in detail["all_axes"]} == {"phi_ext", "E_J"}
     assert len(detail["h5web_targets"]) == 1
 
     # Silent binary guard: returns None on benign commands, denies rm -rf over gitignored .h5
@@ -616,21 +615,21 @@ def test_audit_regressions_guard_proposals_breaker_distill_and_cleanup(tmp_path:
     eng.apply_proposal(pr.proposal_id)
     assert svc.list_knowledge_proposals() == []
 
-    # 5. execute_safe_cleanup rejects path-traversal and replayed plan tokens
+    # 5. safe_cleanup rejects path-traversal and replayed plan tokens
     mcp_srv = build_workbench_mcp_server(tmp_path)
     tools = mcp_srv._tool_manager._tools  # type: ignore[attr-defined]
-    bad_tok = tools["execute_safe_cleanup"].fn(plan_token="../escape", workspace=str(tmp_path))
+    bad_tok = tools["safe_cleanup"].fn(action="execute", plan_token="../escape", workspace=str(tmp_path))
     assert "error" in bad_tok
     # Plan and execute once, then confirm replaying the same token fails
     orphan = tmp_path / "runs" / "orphan.tmp"
     orphan.write_text("temp", encoding="utf-8")
-    plan_res = tools["plan_safe_cleanup"].fn(
-        target_paths=["runs/orphan.tmp"], workspace=str(tmp_path)
+    plan_res = tools["safe_cleanup"].fn(
+        action="plan", target_paths=["runs/orphan.tmp"], workspace=str(tmp_path)
     )
     tok = plan_res["plan_token"]
-    exec1 = tools["execute_safe_cleanup"].fn(plan_token=tok, workspace=str(tmp_path))
+    exec1 = tools["safe_cleanup"].fn(action="execute", plan_token=tok, workspace=str(tmp_path))
     assert "error" not in exec1
-    exec2 = tools["execute_safe_cleanup"].fn(plan_token=tok, workspace=str(tmp_path))
+    exec2 = tools["safe_cleanup"].fn(action="execute", plan_token=tok, workspace=str(tmp_path))
     assert "error" in exec2
 
     # 6. Live runtime bidirectional wire check: workbench.open_vscode + turn.ended non-blocking curator
@@ -845,61 +844,62 @@ def test_workbench_mcp_round1_regressions(tmp_path: Path) -> None:
     )
     assert "error" in res_mismatch and "hint" in res_mismatch
 
-    # 2. log_study_run validates primary_observable (prefix match + fallback)
-    run_prefix = tools["log_study_run"].fn(
-        name="prefix_test",
-        scientific_intent="Test primary_observable prefix matching",
+    # 2. log_study_run records observables cleanly without removed primary_observable field
+    run_logged = tools["log_study_run"].fn(
+        name="obs_test",
+        scientific_intent="Test lean log_study_run without primary_observable",
         observables={"f01_GHz_sweet_spot": 0.487, "abs_n_01_half": 0.04},
-        primary_observable="f01",
         workspace=str(tmp_path),
     )
-    assert run_prefix["primary_observable"] == "f01_GHz_sweet_spot"
-    assert run_prefix.get("warnings")
+    assert "error" not in run_logged
+    assert run_logged["observables"]["f01_GHz_sweet_spot"] == 0.487
 
-    run_fallback = tools["log_study_run"].fn(
-        name="fallback_test",
-        scientific_intent="Test primary_observable fallback",
-        observables={"f01_GHz": 0.487, "abs_n_01_half": 0.04},
-        primary_observable="nonexistent_metric",
-        workspace=str(tmp_path),
-    )
-    assert run_fallback["primary_observable"] == "f01_GHz"
-    assert run_fallback.get("warnings")
-
-    # 3. record_claim: default proposed, artifact validation, receipt gating, & human-edit PR routing
+    # 3. record_claims: default proposed, artifact validation, receipt gating, & human-edit PR routing
     isolated_ws = tmp_path / "fresh_ws"
     isolated_ws.mkdir()
     save_conventions(ConventionLock(), isolated_ws / "conventions.yaml")
     real_f = isolated_ws / "runs" / "fig.png"
     real_f.parent.mkdir(parents=True)
     real_f.write_bytes(b"PNG")
+    from lemmata_kg import KnowledgeGraphEngine
+
+    iso_eng = KnowledgeGraphEngine(isolated_ws)
 
     # Default status is proposed; ungrounded & traversal artifacts stripped
-    c_default = tools["record_claim"].fn(
-        title="Preliminary sweep",
-        statement="Single-cutoff value $f_{01} = 0.49$ GHz.",
-        artifacts=[
-            {"file": "runs/fig.png"},
-            {"file": "runs/missing.png"},
-            {"file": "../../etc/passwd"},
+    c_default = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "C-DEF",
+                "title": "Preliminary sweep",
+                "statement": "Single-cutoff value $f_{01} = 0.49$ GHz.",
+                "artifacts": [
+                    {"file": "runs/fig.png"},
+                    {"file": "runs/missing.png"},
+                    {"file": "../../etc/passwd"},
+                ],
+            }
         ],
         workspace=str(isolated_ws),
     )
-    assert c_default["status"] == "proposed"
+    assert iso_eng.get_node("C-DEF").status == EpistemicStatus.PROPOSED
     assert set(c_default["stripped_artifacts"]) == {"runs/missing.png", "../../etc/passwd"}
 
     # Vacuous verify_physics() receipt does NOT unlock verified status
     vac = tools["verify_physics"].fn(workspace=str(isolated_ws))
     assert "warning" in vac
-    c_downgraded = tools["record_claim"].fn(
-        title="Unverified claim",
-        statement="Attempted verified without real checks.",
-        status="verified",
+    c_downgraded = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "C-UNVER",
+                "title": "Unverified claim",
+                "statement": "Attempted verified without real checks.",
+                "status": "verified",
+            }
+        ],
         workspace=str(isolated_ws),
     )
-    assert c_downgraded["status"] == "proposed"
-    assert c_downgraded["status_downgraded"] is True
-    assert "downgrade_reason" in c_downgraded
+    assert iso_eng.get_node("C-UNVER").status == EpistemicStatus.PROPOSED
+    assert any("downgraded" in w for w in c_downgraded["warnings"])
 
     real_ver = tools["verify_physics"].fn(
         workspace=str(isolated_ws),
@@ -908,19 +908,24 @@ def test_workbench_mcp_round1_regressions(tmp_path: Path) -> None:
         run_id="run-v1",
     )
     assert real_ver["receipt"]["passed"] is True
-    c_verified = tools["record_claim"].fn(
-        claim_id="C-VER-01",
-        title="Verified half-flux frequency",
-        statement="Converged $f_{01} = 0.48701$ GHz.",
-        status="verified",
-        artifacts=[{"file": "runs/fig.png"}],
-        receipt_id=real_ver["receipt"]["receipt_id"],
-        run_id="run-v1",
+    c_verified = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "C-VER-01",
+                "title": "Verified half-flux frequency",
+                "statement": "Converged $f_{01} = 0.48701$ GHz.",
+                "status": "verified",
+                "artifacts": [{"file": "runs/fig.png"}],
+                "receipt_id": real_ver["receipt"]["receipt_id"],
+                "run_id": "run-v1",
+            }
+        ],
         workspace=str(isolated_ws),
     )
-    assert c_verified["status"] == "proposed"
+    assert c_verified["created"] == ["C-VER-01"]
+    assert iso_eng.get_node("C-VER-01").status == EpistemicStatus.PROPOSED
     from lemmata_core import AgentInvocationResult, LoopConfig
-    from lemmata_kg import KnowledgeGraphEngine, run_single_cycle
+    from lemmata_kg import run_single_cycle
     review = run_single_cycle(isolated_ws, LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, target_id="C-VER-01"),
         runner=lambda *args: AgentInvocationResult(0, "No changes", "", 0),
         verifier_runner=lambda *args: AgentInvocationResult(0, json.dumps(dict(
@@ -929,7 +934,7 @@ def test_workbench_mcp_round1_regressions(tmp_path: Path) -> None:
     assert review.verifier_verdict == "verified"
     assert KnowledgeGraphEngine(isolated_ws).get_node("C-VER-01").status.value == "verified"
 
-    # Direct human edit + subsequent record_claim on existing ID routes to Knowledge PR (NEVER overwrites!)
+    # Direct human edit + subsequent record_claims on existing ID routes to Knowledge PR (NEVER overwrites!)
     md_path = isolated_ws / "knowledge" / "claims" / "C-VER-01.md"
     md_path.write_text(
         md_path.read_text(encoding="utf-8") + "\nHuman researcher note: keep for Fig 2.\n",
@@ -937,17 +942,24 @@ def test_workbench_mcp_round1_regressions(tmp_path: Path) -> None:
     )
     before_text = md_path.read_text(encoding="utf-8")
 
-    routed = tools["record_claim"].fn(
-        claim_id="C-VER-01",
-        title="Verified half-flux frequency",
-        statement="Additional sweep at $N_{\\mathrm{cut}} = 120$ confirms stability.",
-        status="verified",
+    routed = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "C-VER-01",
+                "title": "Verified half-flux frequency",
+                "statement": "Additional sweep at $N_{\\mathrm{cut}} = 120$ confirms stability.",
+                "status": "verified",
+            }
+        ],
         workspace=str(isolated_ws),
     )
-    assert routed["routed_to_proposal"] is True
-    assert routed["proposal"]["proposal_id"].startswith("kpr-")
-    assert "Human researcher note: keep for Fig 2." in routed["proposal"]["unified_diff"]
-    assert "-Human researcher note" not in routed["proposal"]["unified_diff"]
+    assert len(routed["routed_to_proposals"]) == 1
+    pid = routed["routed_to_proposals"][0]["proposal_id"]
+    assert pid.startswith("kpr-")
+    prop_obj = KnowledgeGraphEngine(isolated_ws).load_proposal(pid)
+    assert prop_obj is not None
+    assert "Human researcher note: keep for Fig 2." in prop_obj.unified_diff
+    assert "-Human researcher note" not in prop_obj.unified_diff
     assert md_path.read_text(encoding="utf-8") == before_text
 
     # 4. Actionable boundary errors (never raw crashes)
@@ -959,10 +971,8 @@ def test_workbench_mcp_round1_regressions(tmp_path: Path) -> None:
     )
     assert "error" in bad_pr and "hint" in bad_pr and "update_node" in bad_pr["hint"]
 
-    bad_claim = tools["record_claim"].fn(
-        title="Bad kind",
-        statement="Test",
-        kind="not_a_kind",
+    bad_claim = tools["record_claims"].fn(
+        claims=[{"title": "Bad kind", "statement": "Test", "kind": "not_a_kind"}],
         workspace=str(isolated_ws),
     )
     assert "error" in bad_claim and "hint" in bad_claim
@@ -973,7 +983,7 @@ def test_workbench_mcp_round1_regressions(tmp_path: Path) -> None:
     )
     assert "error" in bad_refute and "hint" in bad_refute
 
-    # 5. Theme 5: Directory-partitioning plan_safe_cleanup
+    # 5. Theme 5: Directory-partitioning safe_cleanup(action="plan"|"execute")
     clean_ws = tmp_path / "clean_ws"
     (clean_ws / "paper").mkdir(parents=True)
     (clean_ws / "outputs" / "sub").mkdir(parents=True)
@@ -990,7 +1000,8 @@ def test_workbench_mcp_round1_regressions(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    dir_plan = tools["plan_safe_cleanup"].fn(
+    dir_plan = tools["safe_cleanup"].fn(
+        action="plan",
         target_paths=["outputs"],
         workspace=str(clean_ws),
     )
@@ -999,7 +1010,8 @@ def test_workbench_mcp_round1_regressions(tmp_path: Path) -> None:
     assert "outputs/spectrum_fig1.h5" in blocked_paths
     assert eligible_paths == {"outputs/old_debug.log", "outputs/sub/scratch.tmp"}
 
-    exec_res = tools["execute_safe_cleanup"].fn(
+    exec_res = tools["safe_cleanup"].fn(
+        action="execute",
         plan_token=dir_plan["plan_token"],
         workspace=str(clean_ws),
     )
@@ -1054,10 +1066,10 @@ def test_balanced_math_truncation_preserves_delimiters_and_currency() -> None:
 
 @pytest.mark.unit
 def test_claim_priority_capture_feed_and_graph_ordering(tmp_path: Path) -> None:
-    """Verify ClaimPriority, rationale, spine_order, priority_counts, and core-first ordering across feed & graph."""
+    """Verify 3-tier ClaimPriority, legacy exploratory normalization, auto-derived core_order, and core-first ordering."""
     svc = WorkbenchService(tmp_path)
 
-    with pytest.raises(ValueError, match="Invalid claim priority"):
+    with pytest.raises(ValueError, match="Invalid priority"):
         svc.capture_claim(title="Invalid", statement="Test", priority="critical")
 
     long_stmt = (
@@ -1066,61 +1078,48 @@ def test_claim_priority_capture_feed_and_graph_ordering(tmp_path: Path) -> None:
         "to grow linearly across the detuning window with residual error below $10^{-5}$ GHz."
     )
 
-    short_summary = (
-        "Away from $\\Phi_{\\mathrm{ext}} = 0.5\\Phi_0$, parity lifts and "
-        "$\\langle 0|\\hat{n}|1\\rangle$ grows linearly with error $< 10^{-5}$ GHz."
-    )
-
     svc.capture_claim(
         claim_id="C-ARCH",
         title="Archived initial ansatz",
-        summary="Superseded by exact diagonalization.",
         statement="Superseded by exact diagonalization.",
         status="superseded",
         priority="archived",
         priority_rationale="Replaced by converged harmonic basis.",
         cluster="Archive",
     )
+    # Legacy "exploratory" normalizes silently to "supporting"
     svc.capture_claim(
         claim_id="C-EXPL",
         title="Exploratory multi-mode coupling",
-        summary="Preliminary check of spurious array modes.",
         statement="Preliminary check of spurious array modes.",
         status="proposed",
         priority="exploratory",
-        priority_rationale="Side investigation for follow-up.",
         cluster="Spectrum",
     )
     svc.capture_claim(
         claim_id="C-SUPP",
         title="Supporting cutoff convergence check",
-        summary=short_summary,
         statement=long_stmt,
         status="verified",
         priority="supporting",
-        priority_rationale="Grounds numerical accuracy for main theorem.",
         cluster="Spectrum",
     )
     svc.capture_claim(
         claim_id="C-CORE-2",
         title="Core sweet-spot parity protection",
-        summary=short_summary,
         statement=long_stmt,
         status="verified",
         priority="core",
         priority_rationale="Main paper result for Fig. 2.",
-        spine_order=2,
         cluster="Protection",
     )
     svc.capture_claim(
         claim_id="C-CORE-1",
         title="Core fluxonium Hamiltonian model",
-        summary="Exact circuit quantization at $\\Phi_{\\mathrm{ext}} = 0.5\\Phi_0$.",
         statement="Exact circuit quantization at $\\Phi_{\\mathrm{ext}} = 0.5\\Phi_0$.",
         status="verified",
         priority="core",
         priority_rationale="Foundational model anchoring the paper spine.",
-        spine_order=1,
         cluster="Model",
     )
     KnowledgeGraphEngine(tmp_path).add_edge(
@@ -1128,36 +1127,40 @@ def test_claim_priority_capture_feed_and_graph_ordering(tmp_path: Path) -> None:
         actor="test",
     )
 
-    expected_prio_counts = {"core": 2, "supporting": 1, "exploratory": 1, "archived": 1}
-    expected_id_order = ["C-CORE-1", "C-CORE-2", "C-SUPP", "C-EXPL", "C-ARCH"]
+    expected_prio_counts = {"core": 2, "supporting": 2, "archived": 1}
 
     feed = svc.get_knowledge_feed()
     assert feed["counts"]["priority_counts"] == expected_prio_counts
-    assert [it["id"] for it in feed["items"]] == expected_id_order
+    feed_ids = [it["id"] for it in feed["items"]]
+    assert feed_ids[:2] == ["C-CORE-1", "C-CORE-2"]
+    assert set(feed_ids[2:4]) == {"C-EXPL", "C-SUPP"}
+    assert feed_ids[4] == "C-ARCH"
     assert [g["label"] for g in feed["groups"][:2]] == ["Model", "Protection"]
 
     core1_feed = feed["items"][0]
     assert core1_feed["priority"] == "core"
     assert core1_feed["priority_rationale"] == "Foundational model anchoring the paper spine."
-    assert core1_feed["spine_order"] == 1
+    assert core1_feed["core_order"] == 1
 
     supp_feed = next(it for it in feed["items"] if it["id"] == "C-SUPP")
     assert "$\\Phi_{\\mathrm{ext}} = 0.5\\Phi_0$" in supp_feed["takeaway"]
     assert supp_feed["takeaway"].count("$") % 2 == 0
-    assert len(supp_feed["takeaway"]) <= 180
+    assert supp_feed["takeaway"] == long_stmt
 
     graph = svc.get_knowledge_graph()
     assert graph["counts"]["priority_counts"] == expected_prio_counts
-    assert [n["id"] for n in graph["nodes"]] == expected_id_order
+    graph_ids = [n["id"] for n in graph["nodes"]]
+    assert graph_ids[:2] == ["C-CORE-1", "C-CORE-2"]
+    assert graph_ids[-1] == "C-ARCH"
     core1_graph = next(n for n in graph["nodes"] if n["id"] == "C-CORE-1")
     core2_graph = next(n for n in graph["nodes"] if n["id"] == "C-CORE-2")
-    assert core1_graph["x"] < core2_graph["x"]
+    assert core1_graph["core_order"] == 1
+    assert core2_graph["core_order"] == 2
     assert core2_graph["priority"] == "core"
     assert core2_graph["priority_rationale"] == "Main paper result for Fig. 2."
-    assert core2_graph["spine_order"] == 2
     assert "$\\Phi_{\\mathrm{ext}} = 0.5\\Phi_0$" in core2_graph["takeaway"]
     assert core2_graph["takeaway"].count("$") % 2 == 0
-    assert len(core2_graph["takeaway"]) <= 180
+    assert core2_graph["takeaway"] == long_stmt
 
 
 @pytest.mark.unit
@@ -1260,9 +1263,7 @@ def test_frontend_physics_format_and_mathtext_inline_code_rendering(tmp_path: Pa
     for panel_rel in (
         "ui/compute_panel.tsx",
         "ui/knowledge_panel.tsx",
-        "ui/vscode_launcher.tsx",
-        "ui/map_launcher.tsx",
-        "ui/compute_launcher.tsx",
+        "ui/workbench_launcher.tsx",
     ):
         panel_out = tmp_path / f"{Path(panel_rel).stem}.mjs"
         comp = subprocess.run(
@@ -1433,11 +1434,11 @@ def test_frontend_physics_format_and_mathtext_inline_code_rendering(tmp_path: Pa
 
 
 @pytest.mark.unit
-def test_acpira_map_launcher_renders_and_formats_tooltips(tmp_path: Path) -> None:
+def test_acpira_workbench_launcher_renders_and_formats_tooltips(tmp_path: Path) -> None:
     node_bin = shutil.which("node")
     esbuild_bin = REPO_ROOT / "vscode-extension" / "node_modules" / ".bin" / "esbuild"
     if not node_bin or not esbuild_bin.is_file():
-        pytest.skip("node and vscode-extension esbuild are required for map_launcher behavior check")
+        pytest.skip("node and vscode-extension esbuild are required for workbench_launcher behavior check")
 
     stub_pkg = tmp_path / "node_modules" / "@acpira" / "plugin-ui"
     stub_pkg.mkdir(parents=True)
@@ -1454,18 +1455,23 @@ def test_acpira_map_launcher_renders_and_formats_tooltips(tmp_path: Path) -> Non
         encoding="utf-8",
     )
 
-    runner_tsx = tmp_path / "verify_map_launcher.tsx"
+    runner_tsx = tmp_path / "verify_workbench_launcher.tsx"
     runner_tsx.write_text(
         "\n".join(
             [
                 "import React from 'react';",
                 "import { renderToStaticMarkup } from 'react-dom/server';",
-                f"import MapLauncher, {{ parseClaimsCount, formatMapTooltip, formatMapNewWindowTooltip }} from {json.dumps(str(WORKBENCH_DIR / 'ui' / 'map_launcher.tsx'))};",
-                "const html = renderToStaticMarkup(React.createElement(MapLauncher));",
+                f"import WorkbenchLauncher, {{ parseWorkbenchOverview, getWorkbenchStatusTone, resolveWorkbenchView, formatWorkbenchTooltip }} from {json.dumps(str(WORKBENCH_DIR / 'ui' / 'workbench_launcher.tsx'))};",
+                "const html = renderToStaticMarkup(React.createElement(WorkbenchLauncher));",
+                "const empty = parseWorkbenchOverview(null);",
+                "const ready = parseWorkbenchOverview({ project_name: '  fluxonium-2026  ', claims_count: 5, stale_claims: 0, studies_count: 2, runs_count: 14, active_jobs_count: 0 });",
+                "const warn = parseWorkbenchOverview({ claims_count: 5, stale_claims: 2, studies_count: 1, runs_count: 3, active_jobs_count: 0 });",
+                "const active = parseWorkbenchOverview({ claims_count: 0, stale_claims: 0, studies_count: 2, runs_count: 6, active_jobs_count: 1 });",
                 "console.log(JSON.stringify({",
-                "  counts: [parseClaimsCount(null), parseClaimsCount({ claims_count: -3 }), parseClaimsCount({ claims_count: 1 }), parseClaimsCount({ claims_count: 12.9 })],",
-                "  tooltips: [formatMapTooltip(0), formatMapTooltip(1), formatMapTooltip(51)],",
-                "  newWindowTooltips: [formatMapNewWindowTooltip(0), formatMapNewWindowTooltip(1), formatMapNewWindowTooltip(51)],",
+                "  parsed: [empty, ready],",
+                "  tones: [getWorkbenchStatusTone(empty), getWorkbenchStatusTone(ready), getWorkbenchStatusTone(warn), getWorkbenchStatusTone(active)],",
+                "  views: [resolveWorkbenchView(empty), resolveWorkbenchView(ready), resolveWorkbenchView(active)],",
+                "  tooltips: [formatWorkbenchTooltip(empty), formatWorkbenchTooltip(ready), formatWorkbenchTooltip(warn), formatWorkbenchTooltip(active)],",
                 "  html,",
                 "}));",
             ]
@@ -1473,7 +1479,7 @@ def test_acpira_map_launcher_renders_and_formats_tooltips(tmp_path: Path) -> Non
         encoding="utf-8",
     )
 
-    bundle_cjs = tmp_path / "verify_map_launcher.cjs"
+    bundle_cjs = tmp_path / "verify_workbench_launcher.cjs"
     node_path = os.pathsep.join(
         [str(tmp_path / "node_modules"), str(REPO_ROOT / "vscode-extension" / "node_modules")]
     )
@@ -1496,7 +1502,7 @@ def test_acpira_map_launcher_renders_and_formats_tooltips(tmp_path: Path) -> Non
         timeout=20,
         check=False,
     )
-    assert build.returncode == 0, f"map_launcher test bundle failed:\n{build.stderr}"
+    assert build.returncode == 0, f"workbench_launcher test bundle failed:\n{build.stderr}"
 
     run = subprocess.run(
         [node_bin, str(bundle_cjs)],
@@ -1506,30 +1512,34 @@ def test_acpira_map_launcher_renders_and_formats_tooltips(tmp_path: Path) -> Non
         timeout=20,
         check=False,
     )
-    assert run.returncode == 0, f"map_launcher test run failed:\n{run.stderr}"
+    assert run.returncode == 0, f"workbench_launcher test run failed:\n{run.stderr}"
     payload = json.loads(run.stdout.strip())
 
-    assert payload["counts"] == [0, 0, 1, 12]
+    assert payload["parsed"][0] == {
+        "projectName": None,
+        "claimsCount": 0,
+        "staleClaims": 0,
+        "studiesCount": 0,
+        "runsCount": 0,
+        "activeJobsCount": 0,
+    }
+    assert payload["parsed"][1]["projectName"] == "fluxonium-2026"
+    assert payload["tones"] == ["idle", "ready", "warn", "active"]
+    assert payload["views"] == ["knowledge", "knowledge", "compute"]
     assert payload["tooltips"] == [
-        "Open Knowledge Map",
-        "Open Knowledge Map (1 claim)",
-        "Open Knowledge Map (51 claims)",
+        "Open Lemmata Workbench",
+        "Open fluxonium-2026 Workbench (5 claims, 2 studies)",
+        "Open Lemmata Workbench (5 claims, 2 stale, 1 study)",
+        "Open Lemmata Workbench (2 studies, 1 active job)",
     ]
-    assert payload["newWindowTooltips"] == [
-        "Open Knowledge Map in new window",
-        "Open Knowledge Map in new window (1 claim)",
-        "Open Knowledge Map in new window (51 claims)",
-    ]
-    assert 'class="lemmata-map-launcher"' in payload["html"]
-    assert payload["html"].count("<button") == 2
-    assert 'data-placement="new_window"' in payload["html"]
-    assert 'title="Open Knowledge Map in new window"' in payload["html"]
-    assert ">Map</span>" in payload["html"]
+    assert 'class="lemmata-workbench-launcher"' in payload["html"]
+    assert payload["html"].count("<button") == 1
+    assert ">Workbench</span>" in payload["html"]
     assert "overflow: hidden" in payload["html"]
     assert re.search(r"#[0-9a-fA-F]{3,8}\b", payload["html"]) is None
 
-    # Exercise both split-button click handlers against stubbed @acpira/plugin-ui call()
-    click_dir = tmp_path / "click_map"
+    # Exercise click handler against stubbed @acpira/plugin-ui call()
+    click_dir = tmp_path / "click_workbench"
     react_stub = click_dir / "node_modules" / "react"
     react_stub.mkdir(parents=True)
     (react_stub / "package.json").write_text(
@@ -1550,12 +1560,12 @@ def test_acpira_map_launcher_renders_and_formats_tooltips(tmp_path: Path) -> Non
         "exports.jsxs = (type, props) => ({ type, props: props || {} });\n",
         encoding="utf-8",
     )
-    click_runner = click_dir / "click_map.tsx"
+    click_runner = click_dir / "click_workbench.tsx"
     click_runner.write_text(
         "\n".join(
             [
                 "import * as pluginUi from '@acpira/plugin-ui';",
-                f"import MapLauncher from {json.dumps(str(WORKBENCH_DIR / 'ui' / 'map_launcher.tsx'))};",
+                f"import WorkbenchLauncher from {json.dumps(str(WORKBENCH_DIR / 'ui' / 'workbench_launcher.tsx'))};",
                 "function collectButtons(node: any, out: any[] = []): any[] {",
                 "  if (!node || typeof node !== 'object') return out;",
                 "  if (Array.isArray(node)) { for (const n of node) collectButtons(n, out); return out; }",
@@ -1564,12 +1574,9 @@ def test_acpira_map_launcher_renders_and_formats_tooltips(tmp_path: Path) -> Non
                 "  return out;",
                 "}",
                 "(async () => {",
-                "  const tree = MapLauncher();",
+                "  const tree = WorkbenchLauncher();",
                 "  const buttons = collectButtons(tree);",
                 "  buttons[0].props.onClick();",
-                "  await Promise.resolve();",
-                "  await Promise.resolve();",
-                "  buttons[1].props.onClick();",
                 "  await Promise.resolve();",
                 "  await Promise.resolve();",
                 "  console.log(JSON.stringify({ buttonCount: buttons.length, calls: (pluginUi as any).__calls }));",
@@ -1578,7 +1585,7 @@ def test_acpira_map_launcher_renders_and_formats_tooltips(tmp_path: Path) -> Non
         ),
         encoding="utf-8",
     )
-    click_bundle = click_dir / "click_map.cjs"
+    click_bundle = click_dir / "click_workbench.cjs"
     click_node_path = os.pathsep.join(
         [str(click_dir / "node_modules"), str(tmp_path / "node_modules")]
     )
@@ -1601,7 +1608,7 @@ def test_acpira_map_launcher_renders_and_formats_tooltips(tmp_path: Path) -> Non
         timeout=20,
         check=False,
     )
-    assert click_build.returncode == 0, f"map_launcher click bundle failed:\n{click_build.stderr}"
+    assert click_build.returncode == 0, f"workbench_launcher click bundle failed:\n{click_build.stderr}"
     click_run = subprocess.run(
         [node_bin, str(click_bundle)],
         env=click_env,
@@ -1610,226 +1617,14 @@ def test_acpira_map_launcher_renders_and_formats_tooltips(tmp_path: Path) -> Non
         timeout=20,
         check=False,
     )
-    assert click_run.returncode == 0, f"map_launcher click run failed:\n{click_run.stderr}"
+    assert click_run.returncode == 0, f"workbench_launcher click run failed:\n{click_run.stderr}"
     click_payload = json.loads(click_run.stdout.strip())
-    assert click_payload["buttonCount"] == 2
+    assert click_payload["buttonCount"] == 1
     assert click_payload["calls"] == [
         {
             "method": "workbench.open_vscode",
             "params": {"session": "s-1", "view": "knowledge", "window": "main"},
-        },
-        {
-            "method": "workbench.open_vscode",
-            "params": {"session": "s-1", "view": "knowledge", "window": "new_window"},
-        },
-    ]
-
-
-@pytest.mark.unit
-def test_acpira_compute_launcher_renders_and_formats_tooltips(tmp_path: Path) -> None:
-    node_bin = shutil.which("node")
-    esbuild_bin = REPO_ROOT / "vscode-extension" / "node_modules" / ".bin" / "esbuild"
-    if not node_bin or not esbuild_bin.is_file():
-        pytest.skip("node and vscode-extension esbuild are required for compute_launcher behavior check")
-
-    stub_pkg = tmp_path / "node_modules" / "@acpira" / "plugin-ui"
-    stub_pkg.mkdir(parents=True)
-    (stub_pkg / "package.json").write_text(
-        json.dumps({"name": "@acpira/plugin-ui", "main": "index.js"}),
-        encoding="utf-8",
-    )
-    (stub_pkg / "index.js").write_text(
-        "const calls = [];\n"
-        "exports.__calls = calls;\n"
-        "exports.call = (method, params) => { calls.push({ method, params }); return Promise.resolve({}); };\n"
-        "exports.useSession = () => ({ session: 's-1' });\n"
-        "exports.useMessage = () => null;\n",
-        encoding="utf-8",
-    )
-
-    runner_tsx = tmp_path / "verify_compute_launcher.tsx"
-    runner_tsx.write_text(
-        "\n".join(
-            [
-                "import React from 'react';",
-                "import { renderToStaticMarkup } from 'react-dom/server';",
-                f"import ComputeLauncher, {{ parseComputeOverview, formatComputeTooltip, formatComputeNewWindowTooltip }} from {json.dumps(str(WORKBENCH_DIR / 'ui' / 'compute_launcher.tsx'))};",
-                "const html = renderToStaticMarkup(React.createElement(ComputeLauncher));",
-                "console.log(JSON.stringify({",
-                "  parsed: [",
-                "    parseComputeOverview(null),",
-                "    parseComputeOverview({ studies_count: 2, runs_count: 14, active_jobs_count: 1 }),",
-                "  ],",
-                "  tooltips: [",
-                "    formatComputeTooltip({ studiesCount: 0, runsCount: 0, activeJobsCount: 0 }),",
-                "    formatComputeTooltip({ studiesCount: 1, runsCount: 3, activeJobsCount: 0 }),",
-                "    formatComputeTooltip({ studiesCount: 2, runsCount: 14, activeJobsCount: 2 }),",
-                "    formatComputeTooltip({ studiesCount: 0, runsCount: 0, activeJobsCount: 1 }),",
-                "  ],",
-                "  newWindowTooltips: [",
-                "    formatComputeNewWindowTooltip({ studiesCount: 0, runsCount: 0, activeJobsCount: 0 }),",
-                "    formatComputeNewWindowTooltip({ studiesCount: 1, runsCount: 3, activeJobsCount: 0 }),",
-                "  ],",
-                "  html,",
-                "}));",
-            ]
-        ),
-        encoding="utf-8",
-    )
-
-    bundle_cjs = tmp_path / "verify_compute_launcher.cjs"
-    node_path = os.pathsep.join(
-        [str(tmp_path / "node_modules"), str(REPO_ROOT / "vscode-extension" / "node_modules")]
-    )
-    node_env = {**os.environ, "NODE_PATH": node_path}
-    build = subprocess.run(
-        [
-            str(esbuild_bin),
-            str(runner_tsx),
-            "--bundle",
-            "--platform=node",
-            "--format=cjs",
-            "--jsx=automatic",
-            "--target=node18",
-            f"--outfile={bundle_cjs}",
-        ],
-        cwd=REPO_ROOT / "vscode-extension",
-        env=node_env,
-        capture_output=True,
-        text=True,
-        timeout=20,
-        check=False,
-    )
-    assert build.returncode == 0, f"compute_launcher test bundle failed:\n{build.stderr}"
-
-    run = subprocess.run(
-        [node_bin, str(bundle_cjs)],
-        env=node_env,
-        capture_output=True,
-        text=True,
-        timeout=20,
-        check=False,
-    )
-    assert run.returncode == 0, f"compute_launcher test run failed:\n{run.stderr}"
-    payload = json.loads(run.stdout.strip())
-
-    assert payload["parsed"] == [
-        {"studiesCount": 0, "runsCount": 0, "activeJobsCount": 0},
-        {"studiesCount": 2, "runsCount": 14, "activeJobsCount": 1},
-    ]
-    assert payload["tooltips"] == [
-        "Open Compute Matrix",
-        "Open Compute Matrix (1 study, 3 runs)",
-        "Open Compute Matrix (2 studies, 14 runs, 2 active jobs)",
-        "Open Compute Matrix (1 active job)",
-    ]
-    assert payload["newWindowTooltips"] == [
-        "Open Compute Matrix in new window",
-        "Open Compute Matrix in new window (1 study, 3 runs)",
-    ]
-    assert 'class="lemmata-compute-launcher"' in payload["html"]
-    assert 'data-has-compute="false"' in payload["html"]
-    assert payload["html"].count("<button") == 2
-    assert 'data-placement="new_window"' in payload["html"]
-    assert 'title="Open Compute Matrix in new window"' in payload["html"]
-    assert ">Compute</span>" in payload["html"]
-    assert "overflow: hidden" in payload["html"]
-    assert re.search(r"#[0-9a-fA-F]{3,8}\b", payload["html"]) is None
-
-    # Exercise both split-button click handlers against stubbed @acpira/plugin-ui call()
-    click_dir = tmp_path / "click_compute"
-    react_stub = click_dir / "node_modules" / "react"
-    react_stub.mkdir(parents=True)
-    (react_stub / "package.json").write_text(
-        json.dumps({"name": "react", "main": "index.js"}),
-        encoding="utf-8",
-    )
-    (react_stub / "index.js").write_text(
-        "exports.Fragment = Symbol.for('react.fragment');\n"
-        "exports.useState = (init) => [typeof init === 'function' ? init() : init, () => {}];\n"
-        "exports.useRef = (init) => ({ current: init });\n"
-        "exports.useEffect = () => {};\n"
-        "exports.useCallback = (fn) => fn;\n",
-        encoding="utf-8",
-    )
-    (react_stub / "jsx-runtime.js").write_text(
-        "exports.Fragment = Symbol.for('react.fragment');\n"
-        "exports.jsx = (type, props) => ({ type, props: props || {} });\n"
-        "exports.jsxs = (type, props) => ({ type, props: props || {} });\n",
-        encoding="utf-8",
-    )
-    click_runner = click_dir / "click_compute.tsx"
-    click_runner.write_text(
-        "\n".join(
-            [
-                "import * as pluginUi from '@acpira/plugin-ui';",
-                f"import ComputeLauncher from {json.dumps(str(WORKBENCH_DIR / 'ui' / 'compute_launcher.tsx'))};",
-                "function collectButtons(node: any, out: any[] = []): any[] {",
-                "  if (!node || typeof node !== 'object') return out;",
-                "  if (Array.isArray(node)) { for (const n of node) collectButtons(n, out); return out; }",
-                "  if (node.type === 'button') out.push(node);",
-                "  if (node.props && node.props.children) collectButtons(node.props.children, out);",
-                "  return out;",
-                "}",
-                "(async () => {",
-                "  const tree = ComputeLauncher();",
-                "  const buttons = collectButtons(tree);",
-                "  buttons[0].props.onClick();",
-                "  await Promise.resolve();",
-                "  await Promise.resolve();",
-                "  buttons[1].props.onClick();",
-                "  await Promise.resolve();",
-                "  await Promise.resolve();",
-                "  console.log(JSON.stringify({ buttonCount: buttons.length, calls: (pluginUi as any).__calls }));",
-                "})();",
-            ]
-        ),
-        encoding="utf-8",
-    )
-    click_bundle = click_dir / "click_compute.cjs"
-    click_node_path = os.pathsep.join(
-        [str(click_dir / "node_modules"), str(tmp_path / "node_modules")]
-    )
-    click_env = {**os.environ, "NODE_PATH": click_node_path}
-    click_build = subprocess.run(
-        [
-            str(esbuild_bin),
-            str(click_runner),
-            "--bundle",
-            "--platform=node",
-            "--format=cjs",
-            "--jsx=automatic",
-            "--target=node18",
-            f"--outfile={click_bundle}",
-        ],
-        cwd=click_dir,
-        env=click_env,
-        capture_output=True,
-        text=True,
-        timeout=20,
-        check=False,
-    )
-    assert click_build.returncode == 0, f"compute_launcher click bundle failed:\n{click_build.stderr}"
-    click_run = subprocess.run(
-        [node_bin, str(click_bundle)],
-        env=click_env,
-        capture_output=True,
-        text=True,
-        timeout=20,
-        check=False,
-    )
-    assert click_run.returncode == 0, f"compute_launcher click run failed:\n{click_run.stderr}"
-    click_payload = json.loads(click_run.stdout.strip())
-    assert click_payload["buttonCount"] == 2
-    assert click_payload["calls"] == [
-        {
-            "method": "workbench.open_vscode",
-            "params": {"session": "s-1", "view": "compute", "window": "main"},
-        },
-        {
-            "method": "workbench.open_vscode",
-            "params": {"session": "s-1", "view": "compute", "window": "new_window"},
-        },
+        }
     ]
 
 
@@ -1972,101 +1767,6 @@ def test_rpc_open_vscode_and_overview_handle_remote_ssh_sessions() -> None:
     assert by_id[6] is None
     assert not (WORKBENCH_DIR / "ssh:").exists()
     assert by_id[7] == {"skipped": True, "reason": "remote_workspace"}
-
-
-@pytest.mark.unit
-def test_acpira_vscode_launcher_renders_and_formats_tooltips(tmp_path: Path) -> None:
-    node_bin = shutil.which("node")
-    esbuild_bin = REPO_ROOT / "vscode-extension" / "node_modules" / ".bin" / "esbuild"
-    if not node_bin or not esbuild_bin.is_file():
-        pytest.skip("node and vscode-extension esbuild are required for vscode_launcher behavior check")
-
-    stub_pkg = tmp_path / "node_modules" / "@acpira" / "plugin-ui"
-    stub_pkg.mkdir(parents=True)
-    (stub_pkg / "package.json").write_text(
-        json.dumps({"name": "@acpira/plugin-ui", "main": "index.js"}),
-        encoding="utf-8",
-    )
-    (stub_pkg / "index.js").write_text(
-        "exports.call = () => Promise.resolve({});\n"
-        "exports.useSession = () => ({ session: 's-1' });\n"
-        "exports.useMessage = () => null;\n",
-        encoding="utf-8",
-    )
-
-    runner_tsx = tmp_path / "verify_vscode_launcher.tsx"
-    runner_tsx.write_text(
-        "\n".join(
-            [
-                "import React from 'react';",
-                "import { renderToStaticMarkup } from 'react-dom/server';",
-                f"import VSCodeLauncher, {{ parseProjectName, formatVSCodeTooltip }} from {json.dumps(str(WORKBENCH_DIR / 'ui' / 'vscode_launcher.tsx'))};",
-                "const html = renderToStaticMarkup(React.createElement(VSCodeLauncher));",
-                "console.log(JSON.stringify({",
-                "  parsed: [",
-                "    parseProjectName(null),",
-                "    parseProjectName({ project_name: '   ' }),",
-                "    parseProjectName({ project_name: 42 }),",
-                "    parseProjectName({ project_name: '  fluxonium-2026  ' }),",
-                "  ],",
-                "  tooltips: [",
-                "    formatVSCodeTooltip(null),",
-                "    formatVSCodeTooltip('   '),",
-                "    formatVSCodeTooltip('fluxonium-2026'),",
-                "  ],",
-                "  html,",
-                "}));",
-            ]
-        ),
-        encoding="utf-8",
-    )
-
-    bundle_cjs = tmp_path / "verify_vscode_launcher.cjs"
-    node_path = os.pathsep.join(
-        [str(tmp_path / "node_modules"), str(REPO_ROOT / "vscode-extension" / "node_modules")]
-    )
-    node_env = {**os.environ, "NODE_PATH": node_path}
-    build = subprocess.run(
-        [
-            str(esbuild_bin),
-            str(runner_tsx),
-            "--bundle",
-            "--platform=node",
-            "--format=cjs",
-            "--jsx=automatic",
-            "--target=node18",
-            f"--outfile={bundle_cjs}",
-        ],
-        cwd=REPO_ROOT / "vscode-extension",
-        env=node_env,
-        capture_output=True,
-        text=True,
-        timeout=20,
-        check=False,
-    )
-    assert build.returncode == 0, f"vscode_launcher test bundle failed:\n{build.stderr}"
-
-    run = subprocess.run(
-        [node_bin, str(bundle_cjs)],
-        env=node_env,
-        capture_output=True,
-        text=True,
-        timeout=20,
-        check=False,
-    )
-    assert run.returncode == 0, f"vscode_launcher test run failed:\n{run.stderr}"
-    payload = json.loads(run.stdout.strip())
-
-    assert payload["parsed"] == [None, None, None, "fluxonium-2026"]
-    assert payload["tooltips"] == [
-        "Open workspace in VS Code",
-        "Open workspace in VS Code",
-        "Open fluxonium-2026 in VS Code",
-    ]
-    assert 'class="lemmata-vscode-launcher"' in payload["html"]
-    assert ">VS Code</span>" in payload["html"]
-    assert "overflow: hidden" in payload["html"]
-    assert re.search(r"#[0-9a-fA-F]{3,8}\b", payload["html"]) is None
 
 
 @pytest.mark.unit

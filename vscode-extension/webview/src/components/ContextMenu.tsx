@@ -74,7 +74,7 @@ export interface ContextMenuActions {
     claimIds: string[],
   ) => void;
   onCopySectionIds: (label: string, claimIds: string[]) => void;
-  onOpenSectionInMicro: (clusterId: string) => void;
+  onOpenSectionInDetailed: (clusterId: string) => void;
   onToggleCollapseSection: (clusterId: string) => void;
   onPromptRenameSection: (oldCluster: string, sectionIndex: number) => void;
   onQuoteEdge: (
@@ -100,7 +100,6 @@ interface ContextMenuProps {
 const ROLE_OPTIONS: ReadonlyArray<{ value: ClaimPriority; label: string }> = [
   { value: 'core', label: 'Core' },
   { value: 'supporting', label: 'Supporting' },
-  { value: 'exploratory', label: 'Side Branch' },
   { value: 'archived', label: 'Archived' },
 ];
 
@@ -539,9 +538,9 @@ export function ContextMenu({
               type="button"
               role="menuitem"
               className="wb-context-item"
-              onClick={() => runAndClose(() => actions.onOpenSectionInMicro(target.clusterId))}
+              onClick={() => runAndClose(() => actions.onOpenSectionInDetailed(target.clusterId))}
             >
-              <span className="wb-context-label">Open in Micro</span>
+              <span className="wb-context-label">Open in Detailed</span>
             </button>
           )}
 

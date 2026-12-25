@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react';
 
 import {
   basenameOf,
-  dedupeH5Files,
   formatComplexProjectionLabel,
   formatNumber,
   humanizePhysicsKey,
@@ -13,7 +12,6 @@ import {
 import type {
   AxisScale,
   ComplexMode,
-  DataFileRef,
   DatasetSlicePayload,
   Hdf5SeriesSource,
   InspectorCard,
@@ -30,7 +28,6 @@ import { MathText, normalizeProseEscapes, stripLatexToAccessibleText } from '../
 import { openFigureFile } from '../../transport';
 import {
   axisValueKey,
-  deriveStudyAxes,
   formatHdf5AxisLabel,
   getRunAxisValue,
   getRunObservableValue,
@@ -40,11 +37,9 @@ import {
 import { type ChartSeries, InteractiveChart } from './InteractiveChart';
 import { cleanRunDisplayName, healthLabel } from './RunInspectorDrawer';
 
-export interface CustomViewsPaneProps {
+export interface StudyInspectorsSectionProps {
   studyDetail: StudyDetail;
   transport: WorkbenchTransport;
-  onRefreshStudy: () => Promise<void>;
-  onSelectRunId?: (runId: string) => void;
 }
 
 function filterRunsByFixed(runs: StudyRunRow[], sliceFixed?: Record<string, unknown>): StudyRunRow[] {
@@ -908,10 +903,13 @@ function Hdf5BackedViewBody({
         );
 
         const dsFallback = humanizePhysicsKey(basenameOf(src.dataset), obsLabels);
+        const payloadLabel =
+          typeof payload.label === 'string' && payload.label.trim() ? payload.label.trim() : '';
         const attrLabel =
-          typeof payload.attrs?.label === 'string' && payload.attrs.label.trim()
+          payloadLabel ||
+          (typeof payload.attrs?.label === 'string' && payload.attrs.label.trim()
             ? payload.attrs.label.trim()
-            : '';
+            : '');
         const baseVarLabel = src.label || attrLabel || dsFallback;
         const varLabel = payload.is_complex
           ? formatComplexProjectionLabel(baseVarLabel, payload.complex_mode)
@@ -1024,7 +1022,6 @@ function Hdf5BackedViewBody({
   }, [view]);
 
   const isComplex = Boolean(resolved1D?.isComplex || resolved2D?.isComplex);
-  const coordsInferred = Boolean(resolved1D?.coordsInferred || resolved2D?.coordsInferred);
 
   return (
     <div className="wb-hdf5-view-body">
@@ -1131,14 +1128,6 @@ function Hdf5BackedViewBody({
                 </button>
               </>
             )}
-            {coordsInferred && (
-              <span
-                className="wb-meta-tag"
-                title="Physical coordinates inferred from matching HDF5 grid dataset"
-              >
-                Physical axis
-              </span>
-            )}
           </div>
         </div>
       )}
@@ -1213,7 +1202,7 @@ export function StudyViewCard({
     for (const r of studyDetail.runs) {
       for (const k of Object.keys(r.all_observables ?? r.observables)) keys.add(k);
     }
-    return rankObservableKeys(Array.from(keys), studyDetail.headline_observable);
+    return rankObservableKeys(Array.from(keys));
   }, [studyDetail]);
 
   const hdf5Backed = isHdf5BackedView(view);
@@ -1249,9 +1238,6 @@ export function StudyViewCard({
           )}
         </div>
         <div className="wb-custom-view-actions">
-          <span className="wb-meta-tag">
-            {hdf5Backed ? `HDF5 · ${view.kind.replace('_', ' ')}` : view.kind.replace('_', ' ')}
-          </span>
           {view.source_path && (
             <button
               type="button"
@@ -1265,9 +1251,11 @@ export function StudyViewCard({
             <button
               type="button"
               className="wb-btn wb-btn-subtle wb-btn-sm"
+              title="Unpin from Overview"
+              aria-label={`Unpin ${stripLatexToAccessibleText(view.title) || 'view'} from Overview`}
               onClick={() => onDelete(view.id)}
             >
-              Delete
+              Unpin
             </button>
           )}
         </div>
@@ -1359,169 +1347,24 @@ export function StudyViewCard({
   );
 }
 
-export function CustomViewsPane({
+export function StudyInspectorsSection({
   studyDetail,
   transport,
-  onRefreshStudy,
-  onSelectRunId,
-}: CustomViewsPaneProps) {
-  const axes = useMemo(() => deriveStudyAxes(studyDetail), [studyDetail]);
-  const observables = useMemo(() => {
-    const keys = new Set<string>(studyDetail.changed_columns?.observables ?? []);
-    for (const r of studyDetail.runs) {
-      for (const k of Object.keys(r.all_observables ?? r.observables)) keys.add(k);
-    }
-    return rankObservableKeys(Array.from(keys), studyDetail.headline_observable);
-  }, [studyDetail]);
-
-  const customViews = studyDetail.custom_views ?? [];
-  const viewWarnings = studyDetail.custom_view_warnings ?? [];
+}: StudyInspectorsSectionProps) {
   const inspectors = studyDetail.inspectors ?? [];
   const paramLabels = studyDetail.parameter_labels;
-  const obsLabels = studyDetail.observable_labels;
-
-  const hdf5Files = useMemo<DataFileRef[]>(() => {
-    if (Array.isArray(studyDetail.data_files) && studyDetail.data_files.length > 0) {
-      return studyDetail.data_files.filter((f) => f.format === 'hdf5' || f.format === 'npz');
-    }
-    return dedupeH5Files(studyDetail).map((h5) => ({
-      path: h5.path,
-      name: h5.name || basenameOf(h5.path),
-      format: 'hdf5',
-      datasets: h5.datasets,
-      vscode_uri: h5.vscode_uri,
-    }));
-  }, [studyDetail]);
-
-  const [showBuilder, setShowBuilder] = useState(false);
-  const [sourceMode, setSourceMode] = useState<'runs' | 'hdf5'>(() =>
-    axes.length === 0 && hdf5Files.length > 0 ? 'hdf5' : 'runs',
-  );
-  const [newTitle, setNewTitle] = useState('');
-  const [newKind, setNewKind] = useState<'curve' | 'scatter' | 'heatmap' | 'table'>('curve');
-  const [newX, setNewX] = useState<string>(axes[0]?.key ?? '');
-  const [newY, setNewY] = useState<string>(observables[0] ?? '');
-  const [newZ, setNewZ] = useState<string>(observables[0] ?? '');
-  const [newColorBy, setNewColorBy] = useState<string>('');
-  const [newXScale, setNewXScale] = useState<AxisScale>('linear');
-  const [newYScale, setNewYScale] = useState<AxisScale>('linear');
-  const [newH5Path, setNewH5Path] = useState<string>(hdf5Files[0]?.path ?? '');
-  const [newH5Dataset, setNewH5Dataset] = useState<string>(
-    hdf5Files[0]?.entries?.find((e) => !e.is_coordinate)?.path ?? hdf5Files[0]?.datasets?.[0] ?? '',
-  );
-  const [newH5Selection, setNewH5Selection] = useState<string>(':');
-  const [scopeToStudy, setScopeToStudy] = useState(true);
-  const [savingView, setSavingView] = useState(false);
-  const [viewError, setViewError] = useState<string | null>(null);
-
-  useEffect(() => {
-    setSourceMode(axes.length === 0 && hdf5Files.length > 0 ? 'hdf5' : 'runs');
-    const firstFile = hdf5Files[0];
-    setNewH5Path(firstFile?.path ?? '');
-    const firstEntry =
-      firstFile?.entries?.find((e) => !e.is_coordinate) ?? firstFile?.entries?.[0];
-    setNewH5Dataset(firstEntry?.path ?? firstFile?.datasets?.[0] ?? '');
-    setNewH5Selection(
-      firstEntry && firstEntry.ndim > 2
-        ? [...firstEntry.shape.slice(0, -2).map(() => '0'), ':', ':'].join(', ')
-        : ':',
-    );
-  }, [studyDetail.study_id, axes.length, hdf5Files]);
-
-  const activeH5File = hdf5Files.find((f) => f.path === newH5Path) ?? hdf5Files[0] ?? null;
-  const activeH5Datasets = useMemo(() => {
-    if (!activeH5File) return [] as Array<{ path: string; ndim: number; shape: number[] }>;
-    if (activeH5File.entries && activeH5File.entries.length > 0) {
-      return activeH5File.entries
-        .filter((e) => e.kind === 'array' && !e.is_coordinate)
-        .map((e) => ({ path: e.path, ndim: e.ndim, shape: e.shape }));
-    }
-    return (activeH5File.datasets ?? []).map((d) => ({ path: d, ndim: 1, shape: [] }));
-  }, [activeH5File]);
 
   const [paramStateById, setParamStateById] = useState<Record<string, Record<string, unknown>>>({});
   const [runningById, setRunningById] = useState<Record<string, boolean>>({});
   const [resultsById, setResultsById] = useState<Record<string, InspectorRunResult>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  if (inspectors.length === 0) {
+    return null;
+  }
+
   const getInspectorParams = (spec: StudyInspectorSpec): Record<string, unknown> => {
     return paramStateById[spec.id] ?? defaultInspectorParamValues(spec.params);
-  };
-
-  const handleSaveView = async (ev: React.FormEvent) => {
-    ev.preventDefault();
-    const title = newTitle.trim();
-    if (!title) {
-      setViewError('Enter a view title before saving.');
-      return;
-    }
-    setSavingView(true);
-    setViewError(null);
-    const slug = title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 40);
-    let spec: StudyViewSpec;
-    if (sourceMode === 'hdf5' && activeH5File && newH5Dataset) {
-      const dsMeta = activeH5Datasets.find((d) => d.path === newH5Dataset);
-      const inferredKind =
-        newKind === 'heatmap' || (dsMeta && dsMeta.ndim >= 2 && newH5Selection.includes(':'))
-          ? newKind
-          : 'curve';
-      const sliceAxes =
-        dsMeta && dsMeta.ndim > 2 ? dsMeta.shape.slice(0, -2).map((_, idx) => idx) : [];
-      spec = {
-        id: `${slug || 'view'}-${Date.now().toString(36).slice(-4)}`,
-        title,
-        kind: inferredKind === 'table' ? 'curve' : inferredKind,
-        study_match: scopeToStudy ? studyDetail.study_id : null,
-        data_source: {
-          path: activeH5File.path,
-          dataset: newH5Dataset,
-          selection: newH5Selection.trim() || ':',
-          slice_axes: sliceAxes,
-        },
-        x_scale: newXScale,
-        y_scale: newYScale,
-        z_scale: 'linear',
-      };
-    } else {
-      spec = {
-        id: `${slug || 'view'}-${Date.now().toString(36).slice(-4)}`,
-        title,
-        kind: newKind,
-        study_match: scopeToStudy ? studyDetail.study_id : null,
-        x: newX || axes[0]?.key || null,
-        y: newKind === 'heatmap' ? [axes.find((a) => a.key !== newX)?.key || axes[1]?.key || ''] : newY ? [newY] : [],
-        z: newKind === 'heatmap' ? newZ || observables[0] || null : null,
-        color_by: newColorBy || null,
-        x_scale: newXScale,
-        y_scale: newYScale,
-        z_scale: 'linear',
-      };
-    }
-    try {
-      await transport.call('studies.save_view', { view: spec });
-      setNewTitle('');
-      setShowBuilder(false);
-      await onRefreshStudy();
-    } catch (err) {
-      setViewError(sanitizeDisplayText(err instanceof Error ? err.message : 'Unable to save view'));
-    } finally {
-      setSavingView(false);
-    }
-  };
-
-  const handleDeleteView = async (viewId: string) => {
-    try {
-      await transport.call('studies.delete_view', { view_id: viewId });
-      await onRefreshStudy();
-    } catch (err) {
-      setViewError(
-        sanitizeDisplayText(err instanceof Error ? err.message : 'Unable to delete view'),
-      );
-    }
   };
 
   const handleRunInspector = async (spec: StudyInspectorSpec) => {
@@ -1550,514 +1393,210 @@ export function CustomViewsPane({
   };
 
   return (
-    <div className="wb-custom-pane">
-      <section className="wb-custom-section" aria-label="Saved declarative views">
-        <div className="wb-pane-toolbar">
-          <div>
-            <h3 className="wb-section-heading">Declarative Views</h3>
-            <p className="wb-muted">
-              Saved YAML specs in <code className="wb-inline-code">.lemmata/views/</code> rendered live over study runs.
-            </p>
-          </div>
-          <button
-            type="button"
-            className="wb-btn wb-btn-accent"
-            onClick={() => setShowBuilder((v) => !v)}
-          >
-            {showBuilder ? 'Cancel' : '+ Create View'}
-          </button>
-        </div>
+    <section className="wb-custom-section" aria-label="Study inspectors">
+      <div className="wb-overview-section-head">
+        <h3 className="wb-section-heading">Inspectors</h3>
+      </div>
 
-        {viewError && (
-          <div className="wb-overlap-warning" role="alert">
-            {viewError}
-          </div>
-        )}
+      <div className="wb-inspector-list">
+        {inspectors.map((spec) => {
+          const pVals = getInspectorParams(spec);
+          const isRunning = Boolean(runningById[spec.id]);
+          const result = resultsById[spec.id];
 
-        {viewWarnings.length > 0 && (
-          <div className="wb-overlap-warning" role="status">
-            <strong>View spec warnings:</strong>{' '}
-            {viewWarnings
-              .map((w) => `${basenameOf(w.path)}: ${sanitizeDisplayText(w.error)}`)
-              .join(' · ')}
-          </div>
-        )}
-
-        {showBuilder && (
-          <form className="wb-view-builder" onSubmit={(ev) => void handleSaveView(ev)}>
-            {axes.length > 0 && hdf5Files.length > 0 && (
-              <div className="wb-chip-row" role="group" aria-label="View data backing">
-                <button
-                  type="button"
-                  className={`wb-pill ${sourceMode === 'runs' ? 'is-active' : ''}`}
-                  aria-pressed={sourceMode === 'runs'}
-                  onClick={() => setSourceMode('runs')}
-                >
-                  Run Parameters
-                </button>
-                <button
-                  type="button"
-                  className={`wb-pill ${sourceMode === 'hdf5' ? 'is-active' : ''}`}
-                  aria-pressed={sourceMode === 'hdf5'}
-                  onClick={() => setSourceMode('hdf5')}
-                >
-                  HDF5 Dataset
-                </button>
-              </div>
-            )}
-
-            <div className="wb-builder-grid">
-              <label className="wb-field">
-                <span>View title</span>
-                <input
-                  type="text"
-                  className="wb-input"
-                  value={newTitle}
-                  onChange={(e) => setNewTitle(e.target.value)}
-                  placeholder="e.g. Qubit frequency convergence"
-                  required
-                />
-              </label>
-
-              <label className="wb-field">
-                <span>Kind</span>
-                <select
-                  className="wb-select"
-                  value={newKind}
-                  onChange={(e) =>
-                    setNewKind(e.target.value as 'curve' | 'scatter' | 'heatmap' | 'table')
-                  }
-                >
-                  <option value="curve">Line + Scatter Curve</option>
-                  <option value="scatter">Scatter</option>
-                  <option value="heatmap">2D Heatmap</option>
-                  {sourceMode === 'runs' && <option value="table">Table</option>}
-                </select>
-              </label>
-
-              {sourceMode === 'hdf5' && hdf5Files.length > 0 ? (
-                <>
-                  <label className="wb-field">
-                    <span>Data file</span>
-                    <select
-                      className="wb-select"
-                      value={activeH5File?.path ?? ''}
-                      onChange={(e) => {
-                        const nextPath = e.target.value;
-                        setNewH5Path(nextPath);
-                        const nextFile = hdf5Files.find((f) => f.path === nextPath);
-                        const first =
-                          nextFile?.entries?.find((en) => !en.is_coordinate) ??
-                          nextFile?.entries?.[0];
-                        setNewH5Dataset(first?.path ?? nextFile?.datasets?.[0] ?? '');
-                      }}
+          return (
+            <article key={spec.id} className="wb-inspector-panel">
+              <div className="wb-inspector-head">
+                <div>
+                  <div className="wb-inspector-title-row">
+                    <h4 className="wb-custom-view-title">
+                      <MathText text={sanitizeDisplayText(spec.name)} />
+                    </h4>
+                    <span
+                      className={`wb-meta-tag ${spec.kind === 'marimo' ? 'wb-tag-marimo' : ''}`}
                     >
-                      {hdf5Files.map((f) => (
-                        <option key={f.path} value={f.path}>
-                          {f.name || basenameOf(f.path)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                      {spec.kind === 'marimo' ? 'Marimo' : 'Python'}
+                    </span>
+                  </div>
+                  {spec.description && (
+                    <p className="wb-muted">
+                      <MathText text={sanitizeDisplayText(spec.description)} />
+                    </p>
+                  )}
+                </div>
 
-                  <label className="wb-field">
-                    <span>Dataset</span>
-                    <select
-                      className="wb-select"
-                      value={newH5Dataset}
-                      onChange={(e) => {
-                        const nextDs = e.target.value;
-                        setNewH5Dataset(nextDs);
-                        const meta = activeH5Datasets.find((d) => d.path === nextDs);
-                        if (meta && meta.ndim > 2) {
-                          setNewH5Selection(
-                            [...meta.shape.slice(0, -2).map(() => '0'), ':', ':'].join(', '),
-                          );
-                          setNewKind('heatmap');
-                        } else if (meta && meta.ndim === 2) {
-                          setNewH5Selection(':');
-                          setNewKind('heatmap');
-                        } else {
-                          setNewH5Selection(':');
-                          setNewKind('curve');
+                <div className="wb-custom-view-actions">
+                  <button
+                    type="button"
+                    className="wb-btn wb-btn-subtle wb-btn-sm"
+                    onClick={() => void transport.openFile(spec.path)}
+                  >
+                    Open Script
+                  </button>
+                  {spec.kind === 'marimo' && (
+                    <button
+                      type="button"
+                      className="wb-btn wb-btn-subtle wb-btn-sm"
+                      onClick={async () => {
+                        const ok = await transport.copyText(`uv run marimo edit ${spec.path}`);
+                        if (ok) {
+                          setCopiedId(spec.id);
+                          window.setTimeout(() => setCopiedId((c) => (c === spec.id ? null : c)), 1800);
                         }
                       }}
                     >
-                      {activeH5Datasets.map((d) => (
-                        <option key={d.path} value={d.path}>
-                          {d.path} {d.shape.length > 0 ? `(${d.shape.join('×')})` : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className="wb-field">
-                    <span>Slice selection</span>
-                    <input
-                      type="text"
-                      className="wb-input wb-num"
-                      value={newH5Selection}
-                      onChange={(e) => setNewH5Selection(e.target.value)}
-                      placeholder=": or 0, :, :"
-                    />
-                  </label>
-                </>
-              ) : (
-                <>
-                  {axes.length > 0 && (
-                    <label className="wb-field">
-                      <span>X axis</span>
-                      <select
-                        className="wb-select"
-                        value={newX || axes[0]?.key || ''}
-                        onChange={(e) => setNewX(e.target.value)}
-                      >
-                        {axes.map((ax) => (
-                          <option key={ax.key} value={ax.key}>
-                            {stripLatexToAccessibleText(ax.label) || ax.clean_key}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                      {copiedId === spec.id ? 'Copied command' : 'Copy marimo edit'}
+                    </button>
                   )}
+                  <button
+                    type="button"
+                    className="wb-btn wb-btn-accent"
+                    disabled={isRunning}
+                    onClick={() => void handleRunInspector(spec)}
+                  >
+                    {isRunning ? 'Running…' : 'Run Inspector'}
+                  </button>
+                </div>
+              </div>
 
-                  {newKind !== 'heatmap' && observables.length > 0 && (
-                    <label className="wb-field">
-                      <span>Y observable</span>
-                      <select
-                        className="wb-select"
-                        value={newY || observables[0] || ''}
-                        onChange={(e) => setNewY(e.target.value)}
-                      >
-                        {observables.map((ok) => (
-                          <option key={ok} value={ok}>
-                            {stripLatexToAccessibleText(humanizePhysicsKey(ok, obsLabels)) || ok}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  )}
+              {spec.params.length > 0 && (
+                <div className="wb-inspector-params">
+                  {spec.params.map((p) => {
+                    const labelText = p.label || humanizePhysicsKey(p.name, paramLabels);
+                    const val = pVals[p.name];
+                    const updateVal = (next: unknown) =>
+                      setParamStateById((prev) => ({
+                        ...prev,
+                        [spec.id]: { ...pVals, [p.name]: next },
+                      }));
 
-                  {newKind === 'heatmap' && observables.length > 0 && (
-                    <label className="wb-field">
-                      <span>Z observable</span>
-                      <select
-                        className="wb-select"
-                        value={newZ || observables[0] || ''}
-                        onChange={(e) => setNewZ(e.target.value)}
-                      >
-                        {observables.map((ok) => (
-                          <option key={ok} value={ok}>
-                            {stripLatexToAccessibleText(humanizePhysicsKey(ok, obsLabels)) || ok}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  )}
+                    if (p.kind === 'boolean') {
+                      return (
+                        <label key={p.name} className="wb-checkbox-label">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(val)}
+                            onChange={(e) => updateVal(e.target.checked)}
+                          />
+                          <MathText text={labelText} inlineOnly />
+                        </label>
+                      );
+                    }
 
-                  {newKind !== 'heatmap' && axes.length > 1 && (
-                    <label className="wb-field">
-                      <span>Color / group by</span>
-                      <select
-                        className="wb-select"
-                        value={newColorBy}
-                        onChange={(e) => setNewColorBy(e.target.value)}
-                      >
-                        <option value="">None</option>
-                        {axes.map((ax) => (
-                          <option key={ax.key} value={ax.key}>
-                            {stripLatexToAccessibleText(ax.label) || ax.clean_key}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  )}
-                </>
+                    if (p.kind === 'select') {
+                      return (
+                        <label key={p.name} className="wb-field">
+                          <span>
+                            <MathText text={labelText} inlineOnly />
+                          </span>
+                          <select
+                            className="wb-select"
+                            value={String(val ?? '')}
+                            onChange={(e) => updateVal(e.target.value)}
+                          >
+                            {(p.options ?? []).map((opt, oi) => (
+                              <option key={oi} value={String(opt)}>
+                                {humanizeRegimeValue(opt)}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      );
+                    }
+
+                    if (p.kind === 'slider') {
+                      const numVal = typeof val === 'number' ? val : Number(val ?? p.min ?? 0);
+                      return (
+                        <label key={p.name} className="wb-field">
+                          <span className="wb-num">
+                            <MathText text={labelText} inlineOnly />: <strong>{formatNumber(numVal)}</strong>
+                          </span>
+                          <input
+                            type="range"
+                            className="wb-range"
+                            min={p.min ?? 0}
+                            max={p.max ?? 100}
+                            step={p.step ?? 1}
+                            value={numVal}
+                            onChange={(e) => updateVal(Number(e.target.value))}
+                          />
+                        </label>
+                      );
+                    }
+
+                    if (p.kind === 'number') {
+                      return (
+                        <label key={p.name} className="wb-field">
+                          <span>
+                            <MathText text={labelText} inlineOnly />
+                          </span>
+                          <input
+                            type="number"
+                            className="wb-input wb-num"
+                            min={p.min ?? undefined}
+                            max={p.max ?? undefined}
+                            step={p.step ?? 'any'}
+                            value={val !== undefined && val !== null ? String(val) : ''}
+                            onChange={(e) => updateVal(Number(e.target.value))}
+                          />
+                        </label>
+                      );
+                    }
+
+                    return (
+                      <label key={p.name} className="wb-field">
+                        <span>
+                          <MathText text={labelText} inlineOnly />
+                        </span>
+                        <input
+                          type="text"
+                          className="wb-input"
+                          value={String(val ?? '')}
+                          onChange={(e) => updateVal(e.target.value)}
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
               )}
 
-              <label className="wb-field">
-                <span>X scale</span>
-                <select
-                  className="wb-select"
-                  value={newXScale}
-                  onChange={(e) => setNewXScale(e.target.value as AxisScale)}
-                >
-                  <option value="linear">Linear</option>
-                  <option value="log">Log</option>
-                </select>
-              </label>
-
-              <label className="wb-field">
-                <span>Y scale</span>
-                <select
-                  className="wb-select"
-                  value={newYScale}
-                  onChange={(e) => setNewYScale(e.target.value as AxisScale)}
-                >
-                  <option value="linear">Linear</option>
-                  <option value="log">Log</option>
-                </select>
-              </label>
-            </div>
-
-            <div className="wb-builder-footer">
-              <label className="wb-checkbox-label">
-                <input
-                  type="checkbox"
-                  checked={scopeToStudy}
-                  onChange={(e) => setScopeToStudy(e.target.checked)}
-                />
-                <span>Scope to this study only</span>
-              </label>
-              <button type="submit" className="wb-btn wb-btn-accent" disabled={savingView}>
-                {savingView ? 'Saving…' : 'Save View'}
-              </button>
-            </div>
-          </form>
-        )}
-
-        {customViews.length === 0 ? (
-          <div className="wb-empty wb-empty-compact">
-            <p className="wb-empty-title">No custom declarative views saved yet</p>
-            <p className="wb-empty-sub">
-              Click “Create View” above or pin any plot from Explore, 2D Heatmap, or Data to persist interactive views right in Overview.
-            </p>
-          </div>
-        ) : (
-          <div className="wb-custom-views-list">
-            {customViews.map((view) => (
-              <StudyViewCard
-                key={view.id}
-                view={view}
-                studyDetail={studyDetail}
-                transport={transport}
-                onSelectRunId={onSelectRunId}
-                onDelete={(id) => void handleDeleteView(id)}
-              />
-            ))}
-          </div>
-        )}
-      </section>
-
-      <section className="wb-custom-section" aria-label="Custom Python and Marimo inspectors">
-        <div className="wb-pane-toolbar">
-          <div>
-            <h3 className="wb-section-heading">Custom Python &amp; Marimo Inspectors</h3>
-            <p className="wb-muted">
-              Workspace scripts in <code className="wb-inline-code">inspectors/</code> execute only when you click Run Inspector.
-            </p>
-          </div>
-        </div>
-
-        {inspectors.length === 0 ? (
-          <div className="wb-empty wb-empty-compact">
-            <p className="wb-empty-title">No custom inspectors discovered</p>
-            <p className="wb-empty-sub">
-              Add a Python or Marimo inspector under <code className="wb-inline-code">inspectors/</code> to run bespoke domain diagnostics on demand.
-            </p>
-          </div>
-        ) : (
-          <div className="wb-inspector-list">
-            {inspectors.map((spec) => {
-              const pVals = getInspectorParams(spec);
-              const isRunning = Boolean(runningById[spec.id]);
-              const result = resultsById[spec.id];
-
-              return (
-                <article key={spec.id} className="wb-inspector-panel">
-                  <div className="wb-inspector-head">
-                    <div>
-                      <div className="wb-inspector-title-row">
-                        <h4 className="wb-custom-view-title">
-                          <MathText text={sanitizeDisplayText(spec.name)} />
-                        </h4>
-                        <span
-                          className={`wb-meta-tag ${spec.kind === 'marimo' ? 'wb-tag-marimo' : ''}`}
-                        >
-                          {spec.kind === 'marimo' ? 'Marimo' : 'Python'}
-                        </span>
-                      </div>
-                      {spec.description && (
-                        <p className="wb-muted">
-                          <MathText text={sanitizeDisplayText(spec.description)} />
-                        </p>
-                      )}
-                    </div>
-
-                    <div className="wb-custom-view-actions">
-                      <button
-                        type="button"
-                        className="wb-btn wb-btn-subtle wb-btn-sm"
-                        onClick={() => void transport.openFile(spec.path)}
-                      >
-                        Open Script
-                      </button>
-                      {spec.kind === 'marimo' && (
-                        <button
-                          type="button"
-                          className="wb-btn wb-btn-subtle wb-btn-sm"
-                          onClick={async () => {
-                            const ok = await transport.copyText(`uv run marimo edit ${spec.path}`);
-                            if (ok) {
-                              setCopiedId(spec.id);
-                              window.setTimeout(() => setCopiedId((c) => (c === spec.id ? null : c)), 1800);
-                            }
-                          }}
-                        >
-                          {copiedId === spec.id ? 'Copied command' : 'Copy marimo edit'}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="wb-btn wb-btn-accent"
-                        disabled={isRunning}
-                        onClick={() => void handleRunInspector(spec)}
-                      >
-                        {isRunning ? 'Running…' : 'Run Inspector'}
-                      </button>
-                    </div>
+              {result && (
+                <div className="wb-inspector-output">
+                  <div className="wb-inspector-out-meta wb-num">
+                    <span
+                      className={`wb-status-pill ${result.ok ? 'wb-health-pass' : 'wb-health-fail'}`}
+                    >
+                      {result.ok ? 'Completed' : 'Error'}
+                    </span>
+                    {typeof result.duration_ms === 'number' && result.duration_ms > 0 && (
+                      <span className="wb-muted">{Math.round(result.duration_ms)} ms</span>
+                    )}
                   </div>
 
-                  {spec.params.length > 0 && (
-                    <div className="wb-inspector-params">
-                      {spec.params.map((p) => {
-                        const labelText = p.label || humanizePhysicsKey(p.name, paramLabels);
-                        const val = pVals[p.name];
-                        const updateVal = (next: unknown) =>
-                          setParamStateById((prev) => ({
-                            ...prev,
-                            [spec.id]: { ...pVals, [p.name]: next },
-                          }));
-
-                        if (p.kind === 'boolean') {
-                          return (
-                            <label key={p.name} className="wb-checkbox-label">
-                              <input
-                                type="checkbox"
-                                checked={Boolean(val)}
-                                onChange={(e) => updateVal(e.target.checked)}
-                              />
-                              <MathText text={labelText} inlineOnly />
-                            </label>
-                          );
-                        }
-
-                        if (p.kind === 'select') {
-                          return (
-                            <label key={p.name} className="wb-field">
-                              <span>
-                                <MathText text={labelText} inlineOnly />
-                              </span>
-                              <select
-                                className="wb-select"
-                                value={String(val ?? '')}
-                                onChange={(e) => updateVal(e.target.value)}
-                              >
-                                {(p.options ?? []).map((opt, oi) => (
-                                  <option key={oi} value={String(opt)}>
-                                    {humanizeRegimeValue(opt)}
-                                  </option>
-                                ))}
-                              </select>
-                            </label>
-                          );
-                        }
-
-                        if (p.kind === 'slider') {
-                          const numVal = typeof val === 'number' ? val : Number(val ?? p.min ?? 0);
-                          return (
-                            <label key={p.name} className="wb-field">
-                              <span className="wb-num">
-                                <MathText text={labelText} inlineOnly />: <strong>{formatNumber(numVal)}</strong>
-                              </span>
-                              <input
-                                type="range"
-                                className="wb-range"
-                                min={p.min ?? 0}
-                                max={p.max ?? 100}
-                                step={p.step ?? 1}
-                                value={numVal}
-                                onChange={(e) => updateVal(Number(e.target.value))}
-                              />
-                            </label>
-                          );
-                        }
-
-                        if (p.kind === 'number') {
-                          return (
-                            <label key={p.name} className="wb-field">
-                              <span>
-                                <MathText text={labelText} inlineOnly />
-                              </span>
-                              <input
-                                type="number"
-                                className="wb-input wb-num"
-                                min={p.min ?? undefined}
-                                max={p.max ?? undefined}
-                                step={p.step ?? 'any'}
-                                value={val !== undefined && val !== null ? String(val) : ''}
-                                onChange={(e) => updateVal(Number(e.target.value))}
-                              />
-                            </label>
-                          );
-                        }
-
-                        return (
-                          <label key={p.name} className="wb-field">
-                            <span>
-                              <MathText text={labelText} inlineOnly />
-                            </span>
-                            <input
-                              type="text"
-                              className="wb-input"
-                              value={String(val ?? '')}
-                              onChange={(e) => updateVal(e.target.value)}
-                            />
-                          </label>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {result && (
-                    <div className="wb-inspector-output">
-                      <div className="wb-inspector-out-meta wb-num">
-                        <span
-                          className={`wb-status-pill ${result.ok ? 'wb-health-pass' : 'wb-health-fail'}`}
-                        >
-                          {result.ok ? 'Completed' : 'Error'}
-                        </span>
-                        {typeof result.duration_ms === 'number' && result.duration_ms > 0 && (
-                          <span className="wb-muted">{Math.round(result.duration_ms)} ms</span>
-                        )}
-                      </div>
-
-                      {!result.ok && result.error && (
-                        <div className="wb-overlap-warning" role="alert">
-                          <div>{sanitizeDisplayText(result.error)}</div>
-                          {result.stderr_excerpt && (
-                            <pre className="wb-data-pre wb-num">
-                              {sanitizeDisplayText(result.stderr_excerpt)}
-                            </pre>
-                          )}
-                        </div>
-                      )}
-
-                      {result.cards.length > 0 && (
-                        <div className="wb-inspector-cards">
-                          {result.cards.map((card, cIdx) =>
-                            renderInspectorCard(card, cIdx, studyDetail, transport),
-                          )}
-                        </div>
+                  {!result.ok && result.error && (
+                    <div className="wb-overlap-warning" role="alert">
+                      <div>{sanitizeDisplayText(result.error)}</div>
+                      {result.stderr_excerpt && (
+                        <pre className="wb-data-pre wb-num">
+                          {sanitizeDisplayText(result.stderr_excerpt)}
+                        </pre>
                       )}
                     </div>
                   )}
-                </article>
-              );
-            })}
-          </div>
-        )}
-      </section>
-    </div>
+
+                  {result.cards.length > 0 && (
+                    <div className="wb-inspector-cards">
+                      {result.cards.map((card, cIdx) =>
+                        renderInspectorCard(card, cIdx, studyDetail, transport),
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </article>
+          );
+        })}
+      </div>
+    </section>
   );
 }

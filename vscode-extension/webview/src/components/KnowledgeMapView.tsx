@@ -11,7 +11,6 @@ import {
   ReactFlowProvider,
   getSmoothStepPath,
   useReactFlow,
-  useStore,
   useUpdateNodeInternals,
   type Edge,
   type EdgeProps,
@@ -47,7 +46,6 @@ import {
   formatSourcePathLine,
   formatSourceRoleLabel,
   formatStatusLabel,
-  isCodeArtifact,
   isSoftReferenceEdgeKind,
   normalizeClaimKind,
   normalizeClaimPriority,
@@ -58,27 +56,23 @@ import {
 } from '../physicsFormat';
 import type {
   ArtifactChip,
-  CardTemplate,
   ChangeHistoryEntry,
   ClaimPriority,
-  DetailMode,
   FocusRequest,
   GraphData,
   GraphEdge,
   GraphNode,
-  PriorityScope,
+  MapViewMode,
   ProposalItem,
   ThemeMode,
   WorkActivityItem,
   WorkbenchTransport,
-  ZoomTier,
 } from '../types';
 import {
-  CARD_TEMPLATE_SPECS,
+  MAX_CARD_SOURCES,
   extractCardSourceArtifacts,
   hasClaimFigure,
-  resolveCardTemplate,
-  selectCardBodyText,
+  selectCardTakeawayText,
 } from './cardTemplates';
 import { ClaimInspector } from './ClaimInspector';
 import { openFigureFile } from '../transport';
@@ -93,7 +87,8 @@ import {
   BACKWARD_DEPENDENCY_KINDS,
   buildClusterSummaries,
   clusterIdForLabel,
-  computeAllTierLayouts,
+  computeAllModeLayouts,
+  computeDerivedCoreOrder,
   getNodeClusterLabel,
   orientEdgeForFlow,
   type ClusterEdgePair,
@@ -109,22 +104,16 @@ import {
   type ProposalPreviewOverlay,
 } from './proposalPreview';
 import {
-  AUTO_ZOOM_THRESHOLDS,
+  DETAILED_FOCUS_ZOOM,
+  MAP_MAX_ZOOM,
+  MAP_MIN_ZOOM,
   availableCanvasSize,
-  captureViewportAnchor,
   clamp,
   classifyWheelGesture,
-  computeAnchoredCamera,
   computeClusterFitCamera,
   computeFitBoundsCamera,
   computeInspectorSafePan,
-  computeMapFitCamera,
-  computeMicroFocusCamera,
-  computeOverviewFitCamera,
-  computeSizeMatchedTransitionZoom,
-  computeTierZoomLimits,
-  findClusterAtViewportCenter,
-  resolveNextAutoTier,
+  computeModeFitCamera,
   type ViewportMetrics,
   type ViewportTransform,
   type WheelGestureSession,
@@ -356,7 +345,7 @@ type FilterHighlightKind =
   | 'proposed'
   | 'refuted'
   | 'superseded'
-  | 'main';
+  | 'core';
 
 interface FilterHighlightState {
   kind: FilterHighlightKind;
@@ -364,7 +353,7 @@ interface FilterHighlightState {
 }
 
 interface FocusConeState {
-  activeTier: ZoomTier;
+  activeMode: MapViewMode;
   activeFocusId: string | null;
   selectedNodeId: string | null;
   focusedClusterId: string | null;
@@ -381,7 +370,7 @@ interface FocusConeState {
 }
 
 const FocusConeContext = createContext<FocusConeState>({
-  activeTier: 'meso',
+  activeMode: 'compact',
   activeFocusId: null,
   selectedNodeId: null,
   focusedClusterId: null,
@@ -428,14 +417,12 @@ interface TopicContainerData extends Record<string, unknown> {
 
 interface ClaimCardData extends Record<string, unknown> {
   claim: GraphNode;
-  mode: 'meso' | 'micro';
+  coreOrder: number | null;
+  mode: 'compact' | 'detailed';
   clusterId: string | null;
   width: number;
   minHeight: number;
-  template: CardTemplate;
-  hasPlot: boolean;
-  hasHdf5: boolean;
-  hasCode: boolean;
+  figureHeight: number;
   previewSrc: string | null;
   fullSrc: string | null;
   figureName: string;
@@ -547,32 +534,14 @@ interface EdgeTooltipState {
   isPreviewRemove?: boolean;
 }
 
-const LEGEND_STORAGE_KEY = 'lemmata-map-show-legend';
 const INSPECTOR_WIDTH_PX = 402;
 const INSPECTOR_TRANSITION_MS = 190;
 const LEGEND_TRANSITION_MS = 170;
-const SNAP_COOLDOWN_MS = 380;
 
 function detectMacPlatform(): boolean {
   if (typeof navigator === 'undefined') return true;
   const plat = `${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`;
   return /Mac|iPhone|iPad|iPod/i.test(plat);
-}
-
-function accessBoolStorage(key: string, action: 'get' | 'set', value?: boolean): boolean | null {
-  try {
-    if (action === 'set' && typeof value === 'boolean') {
-      localStorage.setItem(key, value ? '1' : '0');
-      return value;
-    }
-    const raw = localStorage.getItem(key);
-    if (raw === '1') return true;
-    if (raw === '0') return false;
-    return null;
-  } catch {
-    // Sandboxed VS Code webviews throw SecurityError on localStorage access.
-    return null;
-  }
 }
 
 type SemanticEdgeCategory = 'dependency' | 'supports' | 'refutes' | 'supersedes';
@@ -981,8 +950,8 @@ const OverviewCardNode = memo(function OverviewCardNode({
             <li key={h.id} className="wb-overview-highlight">
               <span className={`wb-dot wb-dot-${h.status}`} aria-hidden="true" />
               <span className="wb-overview-highlight-text">
-                {h.priority === 'core' && h.spineOrder !== null && (
-                  <span className="wb-overview-spine wb-num">#{h.spineOrder} </span>
+                {h.priority === 'core' && h.coreOrder !== null && (
+                  <span className="wb-overview-spine wb-num">#{h.coreOrder} </span>
                 )}
                 <MathText text={h.title} inlineOnly htmlOnly />
               </span>
@@ -1126,14 +1095,12 @@ const ClaimCardNode = memo(function ClaimCardNode({
 }: NodeProps<Node<ClaimCardData, 'claimCard'>>) {
   const {
     claim,
+    coreOrder,
     mode,
     clusterId,
     width,
     minHeight,
-    template,
-    hasPlot,
-    hasHdf5,
-    hasCode,
+    figureHeight,
     previewSrc,
     fullSrc,
     figureName,
@@ -1176,49 +1143,20 @@ const ClaimCardNode = memo(function ClaimCardNode({
   const liveTooltip = liveState && claimActiveWork ? formatLiveWorkTooltip(claimActiveWork) : '';
   const isJustChanged = focus.pulsingNodeIds.has(claim.id);
   const priority = normalizeClaimPriority(claim.priority);
-  const priorityLabel = formatClaimPriorityLabel(priority, claim.spine_order);
+  const priorityLabel = formatClaimPriorityLabel(priority, coreOrder);
   const claimKind = normalizeClaimKind(claim.kind);
   const kindLabel = formatClaimKindLabel(claimKind);
   const statusText = formatStatusLabel(claim.status);
-  const spec = CARD_TEMPLATE_SPECS[template];
 
-  const mesoTitle = claim.title.trim();
-  const microTitle = mode === 'micro' ? claim.title.trim() : '';
-  const microBody = useMemo(
-    () => (mode === 'micro' ? selectCardBodyText(claim) : ''),
+  const cardTitle = claim.title.trim();
+  const detailedTakeaway = useMemo(
+    () => (mode === 'detailed' ? selectCardTakeawayText(claim) : ''),
     [mode, claim],
   );
-  const microRegimeChips = useMemo(
-    () => (mode === 'micro' ? (claim.regime_chips ?? []).slice(0, spec.maxRegimeChips) : []),
-    [mode, claim.regime_chips, spec.maxRegimeChips],
+  const detailedSourceChips = useMemo(
+    () => (mode === 'detailed' ? extractCardSourceArtifacts(claim, MAX_CARD_SOURCES) : []),
+    [mode, claim],
   );
-  const microSourceChips = useMemo(
-    () => (mode === 'micro' ? extractCardSourceArtifacts(claim, spec.maxArtifacts) : []),
-    [mode, claim, spec.maxArtifacts],
-  );
-
-  const attachIcons =
-    hasPlot || hasHdf5 || hasCode ? (
-      <div className="wb-claim-icons" aria-hidden="true">
-        {hasPlot && (
-          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" className="wb-attach-icon">
-            <rect x="2" y="2.5" width="12" height="11" rx="1.8" stroke="currentColor" strokeWidth="1.4" />
-            <path d="M4.2 10.8L6.8 8.1L8.9 10L11.8 6.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        )}
-        {hasHdf5 && (
-          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" className="wb-attach-icon">
-            <ellipse cx="8" cy="4.2" rx="5" ry="2" stroke="currentColor" strokeWidth="1.3" />
-            <path d="M3 4.2V11.8C3 12.9 5.24 13.8 8 13.8C10.76 13.8 13 12.9 13 11.8V4.2" stroke="currentColor" strokeWidth="1.3" />
-          </svg>
-        )}
-        {hasCode && (
-          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" className="wb-attach-icon">
-            <path d="M5.5 4.8L2.5 8L5.5 11.2M10.5 4.8L13.5 8L10.5 11.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        )}
-      </div>
-    ) : null;
 
   const statusIndicator = liveState ? (
     <span
@@ -1279,7 +1217,7 @@ const ClaimCardNode = memo(function ClaimCardNode({
       </div>
     ) : null;
 
-  const renderMesoFace = () => (
+  const renderCompactFace = () => (
     <div className="wb-claim-meso-face">
       <div className="wb-claim-meta-row">
         {statusIndicator}
@@ -1287,58 +1225,71 @@ const ClaimCardNode = memo(function ClaimCardNode({
         {priority === 'core' && (
           <span className="wb-prio-pill wb-prio-core wb-num">{priorityLabel}</span>
         )}
-        {attachIcons}
+        {priority === 'archived' && (
+          <span className="wb-prio-pill wb-prio-archived wb-num">Archived</span>
+        )}
       </div>
       <div className="wb-claim-title">
-        <MathText text={mesoTitle} inlineOnly htmlOnly />
+        <MathText text={cardTitle} inlineOnly htmlOnly />
       </div>
       {liveProgressStrip}
     </div>
   );
 
-  const renderMicroContent = () => {
-    const microHeadEl = (
-      <>
-        <div className="wb-micro-head">
-          {statusIndicator}
-          <span className={`wb-kind-pill wb-kind-${claimKind}`}>{kindLabel}</span>
-          <span className="wb-micro-status wb-num">
-            <span className={`wb-prio-text-${priority}`}>{priorityLabel}</span>
-            <span className="wb-micro-status-ep"> · {statusText}</span>
-          </span>
-          {attachIcons}
-        </div>
-        {liveProgressStrip}
-      </>
-    );
-
-    const microTitleEl = (
+  // Item 1.3 & 1.6: 1 unified detailed card — fits figure thumbnail cleanly when present,
+  // displays paragraph-1 takeaway excerpt, clickable source chips, and zero regime/tag bloat.
+  const renderDetailedFace = () => (
+    <div className="wb-micro-stack wb-unified-card">
+      <div className="wb-micro-head">
+        {statusIndicator}
+        <span className={`wb-kind-pill wb-kind-${claimKind}`}>{kindLabel}</span>
+        {priority === 'core' && (
+          <span className="wb-prio-pill wb-prio-core wb-num">{priorityLabel}</span>
+        )}
+        {priority === 'archived' && (
+          <span className="wb-prio-pill wb-prio-archived wb-num">Archived</span>
+        )}
+        <span className="wb-micro-status wb-num">
+          <span className="wb-micro-status-ep">{statusText}</span>
+        </span>
+      </div>
+      {liveProgressStrip}
       <div className="wb-micro-title">
-        <MathText text={microTitle} inlineOnly htmlOnly />
+        <MathText text={cardTitle} inlineOnly htmlOnly />
       </div>
-    );
-
-    const microBodyEl = microBody ? (
-      <div className="wb-claim-micro-text">
-        <MathText text={microBody} inlineOnly htmlOnly />
-      </div>
-    ) : null;
-
-    const microChipsEl =
-      microRegimeChips.length > 0 ? (
-        <div className="wb-micro-chips">
-          {microRegimeChips.map((chip, idx) => (
-            <span key={`r-${idx}`} className="wb-micro-chip wb-num">
-              <MathText text={chip} inlineOnly htmlOnly />
-            </span>
-          ))}
+      {previewSrc && (
+        <button
+          type="button"
+          className="wb-micro-fig-mat wb-micro-fig-btn wb-micro-fig-unified nodrag"
+          style={figureHeight > 0 ? { height: figureHeight } : undefined}
+          aria-label={`Inspect full-resolution figure: ${figureName || stripLatexToAccessibleText(claim.title)}`}
+          title="Click to inspect full-resolution figure"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenLightbox({
+              src: fullSrc || previewSrc,
+              title: claim.title,
+              name: figureName,
+              path: figurePath,
+            });
+          }}
+        >
+          <img
+            src={previewSrc}
+            alt={stripLatexToAccessibleText(`Figure for ${claim.title}`)}
+            className="wb-micro-fig-img"
+            decoding="async"
+          />
+        </button>
+      )}
+      {detailedTakeaway && (
+        <div className="wb-claim-micro-text">
+          <MathText text={detailedTakeaway} inlineOnly htmlOnly />
         </div>
-      ) : null;
-
-    const microArtifactsEl =
-      microSourceChips.length > 0 ? (
+      )}
+      {detailedSourceChips.length > 0 && (
         <div className="wb-micro-artifacts">
-          {microSourceChips.map((art, idx) => {
+          {detailedSourceChips.map((art, idx) => {
             const chipText = formatSourceLocation(art);
             const roleLabel = formatSourceRoleLabel(art.role, art.path ?? art.target, art.kind);
             const locHint = formatSourcePathLine(art);
@@ -1374,119 +1325,15 @@ const ClaimCardNode = memo(function ClaimCardNode({
             );
           })}
         </div>
-      ) : null;
-
-    const renderFigureMat = (variantClass: string) =>
-      previewSrc ? (
-        <button
-          type="button"
-          className={`wb-micro-fig-mat wb-micro-fig-btn nodrag ${variantClass}`}
-          aria-label={`Inspect full-resolution figure: ${figureName || stripLatexToAccessibleText(claim.title)}`}
-          title="Click to inspect full-resolution figure"
-          onClick={(e) => {
-            e.stopPropagation();
-            onOpenLightbox({
-              src: fullSrc || previewSrc,
-              title: claim.title,
-              name: figureName,
-              path: figurePath,
-            });
-          }}
-        >
-          <img
-            src={previewSrc}
-            alt={stripLatexToAccessibleText(`Figure for ${claim.title}`)}
-            className="wb-micro-fig-img"
-            decoding="async"
-          />
-        </button>
-      ) : null;
-
-    switch (template) {
-      case 'statement_only':
-        return (
-          <div className="wb-micro-stack wb-micro-statement">
-            {microHeadEl}
-            {microTitleEl}
-            {microBodyEl}
-            {microArtifactsEl}
-          </div>
-        );
-      case 'regime_summary':
-        return (
-          <div className="wb-micro-stack wb-micro-regime">
-            <div className="wb-micro-regime-top">
-              {microHeadEl}
-              {microTitleEl}
-              {microBodyEl}
-            </div>
-            {(microChipsEl || microArtifactsEl) && (
-              <div className="wb-micro-regime-band">
-                {microChipsEl}
-                {microArtifactsEl}
-              </div>
-            )}
-          </div>
-        );
-      case 'figure_split':
-        return (
-          <div className="wb-micro-split">
-            <div className="wb-micro-split-left">
-              {microHeadEl}
-              {microTitleEl}
-              {microBodyEl}
-              {microChipsEl}
-              {microArtifactsEl}
-            </div>
-            {previewSrc && (
-              <div className="wb-micro-split-right">
-                {renderFigureMat('wb-micro-fig-split')}
-              </div>
-            )}
-          </div>
-        );
-      case 'figure_wide':
-        return (
-          <div className="wb-micro-stack wb-micro-wide">
-            <div className="wb-micro-top-bar">
-              {microHeadEl}
-              {microTitleEl}
-            </div>
-            {renderFigureMat('wb-micro-fig-wide')}
-            {(microBodyEl || microChipsEl || microArtifactsEl) && (
-              <div className="wb-micro-bottom-strip">
-                {microBodyEl}
-                {microChipsEl}
-                {microArtifactsEl}
-              </div>
-            )}
-          </div>
-        );
-      case 'figure_focus':
-        return (
-          <div className="wb-micro-stack wb-micro-focus">
-            <div className="wb-micro-top-bar">
-              {microHeadEl}
-              {microTitleEl}
-            </div>
-            {renderFigureMat('wb-micro-fig-focus')}
-            {(microBodyEl || microChipsEl || microArtifactsEl) && (
-              <div className="wb-micro-caption-strip">
-                {microBodyEl}
-                {microChipsEl}
-                {microArtifactsEl}
-              </div>
-            )}
-          </div>
-        );
-    }
-  };
+      )}
+    </div>
+  );
 
   return (
     <div
-      className={`wb-claim-card nodrag wb-claim-mode-${mode} ${selected ? 'is-selected' : ''} ${previewSrc && mode === 'micro' ? 'has-thumb' : 'no-thumb'}`}
+      className={`wb-claim-card nodrag wb-claim-mode-${mode === 'detailed' ? 'micro' : 'meso'} ${selected ? 'is-selected' : ''} ${previewSrc && mode === 'detailed' ? 'has-thumb' : 'no-thumb'}`}
       data-claim-id={claim.id}
-      data-card-template={mode === 'micro' ? template : 'map_compact'}
+      data-card-mode={mode}
       data-status={claim.status}
       data-priority={priority}
       data-kind={claimKind}
@@ -1523,7 +1370,7 @@ const ClaimCardNode = memo(function ClaimCardNode({
           {PREVIEW_ACTION_LABELS[previewAction]}
         </span>
       )}
-      {mode === 'meso' ? renderMesoFace() : renderMicroContent()}
+      {mode === 'compact' ? renderCompactFace() : renderDetailedFace()}
     </div>
   );
 });
@@ -1543,7 +1390,7 @@ const CausalEdge = memo(function CausalEdge({
   const role: EdgeRole = data?.role ?? 'intra-claim';
   const isMesoBundle = role === 'meso-bundle';
   const isPreviewAdd = role === 'preview-add';
-  const isMacro = focus.activeTier === 'macro';
+  const isSections = focus.activeMode === 'sections';
   const rawEdgeId = data?.rawEdgeId ?? id;
   const hasPreview = focus.previewOverlay !== null;
   const isPreviewRemove =
@@ -1585,7 +1432,7 @@ const CausalEdge = memo(function CausalEdge({
   const sectionDimmed =
     !hasPreview &&
     !hasClaimFocus &&
-    !isMacro &&
+    !isSections &&
     focus.focusedClusterId !== null &&
     (isMesoBundle
       ? data?.sourceClusterId !== focus.focusedClusterId &&
@@ -1987,15 +1834,6 @@ const EdgeTooltip = memo(function EdgeTooltip({
   );
 });
 
-const ZoomPctReadout = memo(function ZoomPctReadout() {
-  const pct = useStore((s) => Math.round(s.transform[2] * 100));
-  return (
-    <span className="wb-dock-pct wb-num" aria-live="polite">
-      {pct}%
-    </span>
-  );
-});
-
 const NODE_TYPES = {
   overviewCard: OverviewCardNode,
   topicContainer: TopicContainerNode,
@@ -2007,12 +1845,7 @@ const EDGE_TYPES = {
 };
 
 const MINIMAP_STYLE = { width: 136, height: 84 } as const;
-
-const TIER_BUTTONS: ReadonlyArray<{ tier: ZoomTier; label: string }> = [
-  { tier: 'macro', label: 'Macro' },
-  { tier: 'meso', label: 'Meso' },
-  { tier: 'micro', label: 'Micro' },
-];
+const MINIMAP_NODE_THRESHOLD = 15;
 
 function KnowledgeMapInner({
   graph,
@@ -2044,10 +1877,8 @@ function KnowledgeMapInner({
   const pulsingTimersRef = useRef<Map<string, number>>(new Map());
   const isMac = useMemo(() => detectMacPlatform(), []);
 
-  const [detailMode, setDetailMode] = useState<DetailMode>('auto');
-  const [autoTier, setAutoTier] = useState<ZoomTier>('meso');
-  const activeTier: ZoomTier = detailMode === 'auto' ? autoTier : detailMode;
-  const prevAnimatedTierRef = useRef<ZoomTier>(activeTier);
+  const [viewMode, setViewMode] = useState<MapViewMode>('compact');
+  const prevAnimatedModeRef = useRef<MapViewMode>(viewMode);
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
@@ -2058,25 +1889,20 @@ function KnowledgeMapInner({
     endpoints: readonly [string, string];
   } | null>(null);
   const [edgeTooltip, setEdgeTooltip] = useState<EdgeTooltipState | null>(null);
-  const [viewportClusterId, setViewportClusterId] = useState<string | null>(null);
-  const [priorityScope, setPriorityScope] = useState<PriorityScope>('all');
+  const [coreOnly, setCoreOnly] = useState<boolean>(false);
+  const [showArchived, setShowArchived] = useState<boolean>(false);
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [hoveredFilter, setHoveredFilter] = useState<FilterHighlightKind | null>(null);
   const [collapsedClusters, setCollapsedClusters] = useState<Set<string>>(() => new Set());
-  const [showMinimap, setShowMinimap] = useState(true);
-  const [showLegend, setShowLegend] = useState<boolean>(
-    () => accessBoolStorage(LEGEND_STORAGE_KEY, 'get') ?? true,
-  );
+  const [showMinimap, setShowMinimap] = useState(false);
+  const [showLegend, setShowLegend] = useState(false);
   const [activePopover, setActivePopover] = useState<HeaderPopover>('none');
   const [changesPreview, setChangesPreview] = useState<ChangesPreviewTarget>(null);
-  const [showResearcherEdits, setShowResearcherEdits] = useState(false);
-  const [expandedRawDiffs, setExpandedRawDiffs] = useState<Set<string>>(() => new Set());
   const [applyingPrId, setApplyingPrId] = useState<string | null>(null);
   const [dismissingPrId, setDismissingPrId] = useState<string | null>(null);
   const [refreshingPrId, setRefreshingPrId] = useState<string | null>(null);
   const [prRefreshNotices, setPrRefreshNotices] = useState<Record<string, ProposalRefreshNotice>>({});
   const [revertingChangeId, setRevertingChangeId] = useState<string | null>(null);
-  const [markingSeen, setMarkingSeen] = useState(false);
   const [prError, setPrError] = useState<string | null>(null);
   const [lightboxFigure, setLightboxFigure] = useState<LightboxFigure | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -2095,7 +1921,7 @@ function KnowledgeMapInner({
 
   const [presentedNode, setPresentedNode] = useState<GraphNode | null>(null);
 
-  const [tierLayouts, setTierLayouts] = useState<Record<ZoomTier, ComputedMapLayout> | null>(null);
+  const [modeLayouts, setModeLayouts] = useState<Record<MapViewMode, ComputedMapLayout> | null>(null);
   const [layoutError, setLayoutError] = useState<string | null>(null);
   const [layoutAttempt, setLayoutAttempt] = useState(0);
   const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({
@@ -2103,35 +1929,41 @@ function KnowledgeMapInner({
     height: 760,
   });
 
-  const activeLayout = tierLayouts ? tierLayouts[activeTier] : null;
+  const clusterCount = modeLayouts?.compact.clusterCount ?? 0;
+  const effectiveMode: MapViewMode =
+    viewMode === 'sections' && clusterCount < 2 ? 'compact' : viewMode;
+  const activeLayout = modeLayouts ? modeLayouts[effectiveMode] : null;
 
   const didInitialFitRef = useRef(false);
   const prevFilterKeyRef = useRef<string>('all|all');
   const pendingFitClusterRef = useRef<string | null>(null);
   const pendingCenterClaimIdRef = useRef<string | null>(null);
-  const pendingMicroFocusClusterRef = useRef<string | null>(null);
+  const pendingDetailedFocusClusterRef = useRef<string | null>(null);
   const pendingFrameProposalIdRef = useRef<string | null>(null);
   const lastFramedProposalIdRef = useRef<string | null>(null);
   const pendingCameraRef = useRef<{ cam: ViewportTransform; duration: number } | null>(null);
   const preparedFocusSeqRef = useRef(0);
+  const legendBtnRef = useRef<HTMLButtonElement | null>(null);
+  const legendPopoverRef = useRef<HTMLElement | null>(null);
 
   const canvasSizeRef = useRef(canvasSize);
   const stageOriginRef = useRef<{ left: number; top: number }>({ left: 0, top: 0 });
-  const detailModeRef = useRef<DetailMode>(detailMode);
-  const activeTierRef = useRef<ZoomTier>(activeTier);
+  const effectiveModeRef = useRef<MapViewMode>(effectiveMode);
   const focusedClusterIdRef = useRef<string | null>(focusedClusterId);
-  const viewportClusterIdRef = useRef<string | null>(viewportClusterId);
-  const tierLayoutsRef = useRef<Record<ZoomTier, ComputedMapLayout> | null>(tierLayouts);
+  const modeLayoutsRef = useRef<Record<MapViewMode, ComputedMapLayout> | null>(modeLayouts);
   const inspectorOpenRef = useRef<boolean>(false);
-  const snapCooldownUntilRef = useRef<number>(0);
-  const lastPointerClientRef = useRef<{ clientX: number; clientY: number } | null>(null);
 
   canvasSizeRef.current = canvasSize;
-  detailModeRef.current = detailMode;
-  activeTierRef.current = activeTier;
+  effectiveModeRef.current = effectiveMode;
   focusedClusterIdRef.current = focusedClusterId;
-  tierLayoutsRef.current = tierLayouts;
+  modeLayoutsRef.current = modeLayouts;
   inspectorOpenRef.current = Boolean(selectedNodeId);
+
+  useEffect(() => {
+    if (viewMode === 'sections' && modeLayouts && modeLayouts.compact.clusterCount < 2) {
+      setViewMode('compact');
+    }
+  }, [viewMode, modeLayouts]);
 
   useEffect(() => {
     const shellEl = shellRef.current;
@@ -2169,72 +2001,20 @@ function KnowledgeMapInner({
     };
   }, []);
 
-  const zoomLimits = useMemo(
-    () =>
-      computeTierZoomLimits(
-        activeTier,
-        activeLayout?.bounds ?? null,
-        {
-          shellWidth: canvasSize.width,
-          height: canvasSize.height,
-          inspectorWidth: 0,
-        },
-        detailMode !== 'auto',
-      ),
-    [activeTier, activeLayout?.bounds, canvasSize.width, canvasSize.height, detailMode],
-  );
-
-  const zoomLimitsRef = useRef(zoomLimits);
-  zoomLimitsRef.current = zoomLimits;
-
-  const mapFitAllZoom = useMemo(
-    () =>
-      computeTierZoomLimits('meso', tierLayouts?.meso.bounds ?? null, {
-        shellWidth: canvasSize.width,
-        height: canvasSize.height,
-        inspectorWidth: 0,
-      }).fitAllZoom,
-    [tierLayouts?.meso.bounds, canvasSize.width, canvasSize.height],
-  );
-
-  const overviewFitAllZoom = useMemo(
-    () =>
-      computeTierZoomLimits('macro', tierLayouts?.macro.bounds ?? null, {
-        shellWidth: canvasSize.width,
-        height: canvasSize.height,
-        inspectorWidth: 0,
-      }).fitAllZoom,
-    [tierLayouts?.macro.bounds, canvasSize.width, canvasSize.height],
-  );
-
-  const mapFitAllZoomRef = useRef(mapFitAllZoom);
-  mapFitAllZoomRef.current = mapFitAllZoom;
-  const overviewFitAllZoomRef = useRef(overviewFitAllZoom);
-  overviewFitAllZoomRef.current = overviewFitAllZoom;
-
   const commitCamera = useCallback(
-    (cam: ViewportTransform, duration: number, cooldownMs = SNAP_COOLDOWN_MS) => {
-      snapCooldownUntilRef.current = Date.now() + Math.max(cooldownMs, duration + 100);
+    (cam: ViewportTransform, duration: number) => {
       void setViewport(cam, { duration });
     },
     [setViewport],
   );
 
-  const scheduleTierTransition = useCallback(
-    (nextTier: ZoomTier, nextCam: ViewportTransform | null, nextDetailMode?: DetailMode) => {
-      const tierChanged = nextTier !== activeTierRef.current;
-      snapCooldownUntilRef.current = Date.now() + SNAP_COOLDOWN_MS;
+  const scheduleModeTransition = useCallback(
+    (nextMode: MapViewMode, nextCam: ViewportTransform | null) => {
+      const modeChanged = nextMode !== effectiveModeRef.current;
+      effectiveModeRef.current = nextMode;
+      setViewMode(nextMode);
 
-      if (nextDetailMode !== undefined) {
-        detailModeRef.current = nextDetailMode;
-        setDetailMode(nextDetailMode);
-      }
-      if (nextDetailMode === 'auto' || (nextDetailMode === undefined && detailModeRef.current === 'auto')) {
-        setAutoTier(nextTier);
-      }
-      activeTierRef.current = nextTier;
-
-      if (tierChanged) {
+      if (modeChanged) {
         if (hoverClearTimerRef.current !== null) {
           window.clearTimeout(hoverClearTimerRef.current);
           hoverClearTimerRef.current = null;
@@ -2254,89 +2034,24 @@ function KnowledgeMapInner({
   );
 
   useLayoutEffect(() => {
-    const tierChanged = prevAnimatedTierRef.current !== activeTier;
-    if (tierChanged) {
-      prevAnimatedTierRef.current = activeTier;
-      flowStageRef.current?.animate?.([{ opacity: 0.22 }, { opacity: 1 }], {
-        duration: 150,
+    const modeChanged = prevAnimatedModeRef.current !== effectiveMode;
+    if (modeChanged) {
+      prevAnimatedModeRef.current = effectiveMode;
+      flowStageRef.current?.animate?.([{ opacity: 0.28 }, { opacity: 1 }], {
+        duration: 140,
         easing: 'ease-out',
       });
     }
     const pending = pendingCameraRef.current;
     if (!pending) return;
     pendingCameraRef.current = null;
-    snapCooldownUntilRef.current = Date.now() + SNAP_COOLDOWN_MS;
     void setViewport(pending.cam, { duration: pending.duration });
-  }, [activeTier, tierLayouts, setViewport]);
-
-  const handleViewportChange = useCallback(
-    (vp: ViewportTransform) => {
-      const layouts = tierLayoutsRef.current;
-      if (!layouts) return;
-
-      const curTier = activeTierRef.current;
-      const metrics = getViewportMetrics(inspectorOpenRef.current);
-
-      if (detailModeRef.current === 'auto' && Date.now() >= snapCooldownUntilRef.current) {
-        const nextTier = resolveNextAutoTier(vp.zoom, curTier, mapFitAllZoomRef.current);
-        if (nextTier !== curTier) {
-          const nextLayout = layouts[nextTier];
-          let pointerLocal: { x: number; y: number } | null = null;
-          const lastPtr = lastPointerClientRef.current;
-          const canvasEl = canvasRef.current;
-          if (lastPtr && canvasEl) {
-            const rect = canvasEl.getBoundingClientRect();
-            pointerLocal = {
-              x: lastPtr.clientX - rect.left,
-              y: lastPtr.clientY - rect.top,
-            };
-          }
-          const anchor = captureViewportAnchor(vp, metrics, layouts[curTier], pointerLocal);
-          const nextZoom = computeSizeMatchedTransitionZoom({
-            fromTier: curTier,
-            toTier: nextTier,
-            currentZoom: vp.zoom,
-            fromLayout: layouts[curTier],
-            toLayout: nextLayout,
-            anchor,
-            mapFitAllZoom: mapFitAllZoomRef.current,
-            overviewFitZoom: overviewFitAllZoomRef.current,
-          });
-
-          let nextCam: ViewportTransform | null;
-          if (nextTier === 'macro') {
-            focusedClusterIdRef.current = null;
-            setFocusedClusterId(null);
-            nextCam =
-              nextZoom >= overviewFitAllZoomRef.current * 0.94
-                ? computeOverviewFitCamera(nextLayout, metrics)
-                : computeAnchoredCamera(nextLayout, anchor, metrics, nextZoom);
-          } else {
-            nextCam = computeAnchoredCamera(nextLayout, anchor, metrics, nextZoom);
-          }
-
-          scheduleTierTransition(nextTier, nextCam, 'auto');
-          return;
-        }
-      }
-
-      const curLayout = layouts[curTier];
-      if (curTier !== 'macro' && curLayout.containers.length > 0) {
-        const centerCluster = findClusterAtViewportCenter(vp, metrics, curLayout.containers);
-        const nextClusterId = centerCluster?.id ?? null;
-        if (nextClusterId !== viewportClusterIdRef.current) {
-          viewportClusterIdRef.current = nextClusterId;
-          setViewportClusterId(nextClusterId);
-        }
-      }
-    },
-    [getViewportMetrics, scheduleTierTransition],
-  );
+  }, [effectiveMode, modeLayouts, setViewport]);
 
   const cancelPendingFocus = useCallback(() => {
     pendingFitClusterRef.current = null;
     pendingCenterClaimIdRef.current = null;
-    pendingMicroFocusClusterRef.current = null;
+    pendingDetailedFocusClusterRef.current = null;
     if (focusRequest) {
       onConsumeFocusRequest?.(focusRequest.seq);
     }
@@ -2387,7 +2102,7 @@ function KnowledgeMapInner({
       }
       pulsingTimersRef.current.clear();
       setPulsingNodeIds((prev) => (prev.size > 0 ? new Set() : prev));
-      setTierLayouts(null);
+      setModeLayouts(null);
       setLayoutError(null);
       focusedClusterIdRef.current = null;
       setFocusedClusterId(null);
@@ -2478,26 +2193,59 @@ function KnowledgeMapInner({
     [cancelHoverClear],
   );
 
-  const priorityScopeCounts = useMemo(() => {
-    const raw = graph?.nodes ?? [];
-    let main = 0;
-    for (const n of raw) {
-      const p = normalizeClaimPriority(n.priority);
-      if (p === 'core' || p === 'supporting') {
-        main += 1;
+  const coreOrderById = useMemo(() => {
+    const derived = computeDerivedCoreOrder(graph?.nodes ?? [], graph?.edges ?? []);
+    const merged = new Map<string, number>(derived);
+    for (const n of graph?.nodes ?? []) {
+      if (
+        normalizeClaimPriority(n.priority) === 'core' &&
+        typeof n.core_order === 'number' &&
+        Number.isFinite(n.core_order) &&
+        n.core_order > 0
+      ) {
+        merged.set(n.id, Math.round(n.core_order));
       }
     }
-    return { all: raw.length, main };
+    return merged;
+  }, [graph?.nodes, graph?.edges]);
+
+  const priorityStats = useMemo(() => {
+    const raw = graph?.nodes ?? [];
+    let core = 0;
+    let supporting = 0;
+    let archived = 0;
+    for (const n of raw) {
+      const p = normalizeClaimPriority(n.priority);
+      if (p === 'core') core += 1;
+      else if (p === 'archived') archived += 1;
+      else supporting += 1;
+    }
+    return { core, supporting, archived, total: raw.length };
   }, [graph]);
+
+  const effectiveCoreOnly = coreOnly && priorityStats.core > 0 && priorityStats.supporting > 0;
+
+  useEffect(() => {
+    if (coreOnly && !effectiveCoreOnly) {
+      setCoreOnly(false);
+    }
+  }, [coreOnly, effectiveCoreOnly]);
+
+  useEffect(() => {
+    if (showArchived && priorityStats.archived === 0) {
+      setShowArchived(false);
+    }
+  }, [showArchived, priorityStats.archived]);
 
   const priorityScopedNodes = useMemo(() => {
     const raw = graph?.nodes ?? [];
-    if (priorityScope === 'all') return raw;
     return raw.filter((n) => {
       const p = normalizeClaimPriority(n.priority);
-      return p === 'core' || p === 'supporting';
+      if (p === 'archived' && !showArchived) return false;
+      if (effectiveCoreOnly && p !== 'core') return false;
+      return true;
     });
-  }, [graph, priorityScope]);
+  }, [graph, showArchived, effectiveCoreOnly]);
 
   const activeWorkSummary = useMemo(
     () =>
@@ -2512,7 +2260,6 @@ function KnowledgeMapInner({
 
   const statusCounts = useMemo(
     () => ({
-      all: priorityScopedNodes.length,
       active: activeClaimCount,
       verified: priorityScopedNodes.filter((n) => n.status === 'verified').length,
       stale: priorityScopedNodes.filter((n) => n.status === 'stale').length,
@@ -2545,8 +2292,11 @@ function KnowledgeMapInner({
       const target = graph?.nodes.find((n) => n.id === nodeId);
       if (!target) return;
       const prio = normalizeClaimPriority(target.priority);
-      if (priorityScope === 'main' && prio !== 'core' && prio !== 'supporting') {
-        setPriorityScope('all');
+      if (prio === 'archived' && !showArchived) {
+        setShowArchived(true);
+      }
+      if (coreOnly && prio !== 'core') {
+        setCoreOnly(false);
       }
       if (
         effectiveStatusFilter !== 'all' &&
@@ -2557,7 +2307,7 @@ function KnowledgeMapInner({
         setStatusFilter('all');
       }
     },
-    [graph, priorityScope, effectiveStatusFilter, activeWorkByClaim],
+    [graph, showArchived, coreOnly, effectiveStatusFilter, activeWorkByClaim],
   );
 
   useEffect(() => {
@@ -2581,11 +2331,10 @@ function KnowledgeMapInner({
     });
     setFocusedClusterId(clusterId);
     setSelectedNodeId(focusRequest.id);
-    if (activeTierRef.current === 'macro') {
-      const nextMode: DetailMode = detailModeRef.current === 'macro' ? 'meso' : detailModeRef.current;
-      scheduleTierTransition('meso', null, nextMode);
+    if (effectiveModeRef.current === 'sections') {
+      scheduleModeTransition('compact', null);
     }
-  }, [focusRequest, graph, ensureNodeVisibleInFilters, onConsumeFocusRequest, scheduleTierTransition]);
+  }, [focusRequest, graph, ensureNodeVisibleInFilters, onConsumeFocusRequest, scheduleModeTransition]);
 
   const filteredNodes = useMemo(() => {
     if (effectiveStatusFilter === 'all') return priorityScopedNodes;
@@ -2621,26 +2370,27 @@ function KnowledgeMapInner({
     [graph, filteredNodeIdSet],
   );
 
-  const activeFilterKey = `${priorityScope}|${effectiveStatusFilter}`;
+  const activeFilterKey = `${effectiveCoreOnly ? 'core' : 'all'}|${showArchived ? 'arch' : 'noarch'}|${effectiveStatusFilter}`;
 
   useEffect(() => {
     if (!graph) return;
     let cancelled = false;
     setLayoutError(null);
-    computeAllTierLayouts(filteredNodes, filteredEdges, {
+    computeAllModeLayouts(filteredNodes, filteredEdges, {
       collapsedClusters,
       filterKey: activeFilterKey,
       activeClaimIds,
+      coreOrderById,
     })
       .then((res) => {
         if (!cancelled) {
-          setTierLayouts(res);
+          setModeLayouts(res);
           setLayoutError(null);
         }
       })
       .catch((err) => {
         if (!cancelled) {
-          setTierLayouts(null);
+          setModeLayouts(null);
           setLayoutError(
             err instanceof Error ? err.message : 'Unable to arrange Knowledge Map',
           );
@@ -2649,7 +2399,16 @@ function KnowledgeMapInner({
     return () => {
       cancelled = true;
     };
-  }, [graph, filteredNodes, filteredEdges, collapsedClusters, activeFilterKey, activeClaimIds, layoutAttempt]);
+  }, [
+    graph,
+    filteredNodes,
+    filteredEdges,
+    collapsedClusters,
+    activeFilterKey,
+    activeClaimIds,
+    coreOrderById,
+    layoutAttempt,
+  ]);
 
   const computeClaimCenterCamera = useCallback(
     (
@@ -2667,8 +2426,8 @@ function KnowledgeMapInner({
       const cx = (parent?.x ?? 0) + claim.x + claim.width / 2;
       const cy = (parent?.y ?? 0) + claim.y + claim.height / 2;
       const defaultZoom =
-        targetLayout.tier === 'micro'
-          ? AUTO_ZOOM_THRESHOLDS.microTargetZoom
+        targetLayout.mode === 'detailed'
+          ? DETAILED_FOCUS_ZOOM
           : clamp(getZoom(), 0.62, 1.05);
       const zoom = opts.zoomOverride ?? defaultZoom;
       return {
@@ -2680,22 +2439,16 @@ function KnowledgeMapInner({
     [getViewportMetrics, getZoom],
   );
 
-  const computeFullFitForTier = useCallback(
-    (tier: ZoomTier, layouts: Record<ZoomTier, ComputedMapLayout>, inspectorOpen: boolean) => {
+  const canShowMinimap =
+    filteredNodes.length >= MINIMAP_NODE_THRESHOLD && effectiveMode !== 'sections';
+  const minimapVisible = showMinimap && canShowMinimap;
+
+  const computeFullFitForMode = useCallback(
+    (mode: MapViewMode, layouts: Record<MapViewMode, ComputedMapLayout>, inspectorOpen: boolean) => {
       const metrics = getViewportMetrics(inspectorOpen);
-      if (tier === 'macro') {
-        return computeOverviewFitCamera(layouts.macro, metrics);
-      }
-      if (tier === 'meso') {
-        return computeMapFitCamera(layouts.meso, metrics, { showMinimap });
-      }
-      return computeMicroFocusCamera(layouts.micro, getViewport(), metrics, {
-        selectedNodeId,
-        focusedClusterId: focusedClusterIdRef.current,
-        targetZoom: AUTO_ZOOM_THRESHOLDS.microTargetZoom,
-      });
+      return computeModeFitCamera(mode, layouts[mode], metrics, { showMinimap: minimapVisible });
     },
-    [getViewport, getViewportMetrics, selectedNodeId, showMinimap],
+    [getViewportMetrics, minimapVisible],
   );
 
   useEffect(() => {
@@ -2704,9 +2457,9 @@ function KnowledgeMapInner({
       prevFilterKeyRef.current = '';
       return;
     }
-    if (!tierLayouts) return;
-    const layout = tierLayouts[activeTier];
-    if (!layout || layout.containers.length === 0) return;
+    if (!modeLayouts) return;
+    const layout = modeLayouts[effectiveMode];
+    if (!layout || (layout.containers.length === 0 && layout.claims.length === 0)) return;
     if (layout.filterKey !== activeFilterKey) return;
 
     const filterChanged = prevFilterKeyRef.current !== layout.filterKey;
@@ -2721,7 +2474,7 @@ function KnowledgeMapInner({
     }
 
     if (focusRequest) {
-      const claimLayout = activeTier === 'micro' ? tierLayouts.micro : tierLayouts.meso;
+      const claimLayout = effectiveMode === 'detailed' ? modeLayouts.detailed : modeLayouts.compact;
       if (
         selectedNodeId !== focusRequest.id ||
         !claimLayout.claims.some((c) => c.id === focusRequest.id)
@@ -2730,7 +2483,7 @@ function KnowledgeMapInner({
       }
       pendingFitClusterRef.current = null;
       pendingCenterClaimIdRef.current = null;
-      pendingMicroFocusClusterRef.current = null;
+      pendingDetailedFocusClusterRef.current = null;
       let raf2 = 0;
       const raf1 = requestAnimationFrame(() => {
         raf2 = requestAnimationFrame(() => {
@@ -2738,8 +2491,7 @@ function KnowledgeMapInner({
           didInitialFitRef.current = true;
           const cam = computeClaimCenterCamera(claimLayout, focusRequest.id, {
             inspectorOpen: true,
-            zoomOverride:
-              claimLayout.tier === 'micro' ? AUTO_ZOOM_THRESHOLDS.microTargetZoom : 0.86,
+            zoomOverride: claimLayout.mode === 'detailed' ? DETAILED_FOCUS_ZOOM : 0.86,
           });
           if (cam) commitCamera(cam, isInitial ? 0 : 240);
           onConsumeFocusRequest?.(focusRequest.seq);
@@ -2754,8 +2506,8 @@ function KnowledgeMapInner({
     if (!didInitialFitRef.current) {
       didInitialFitRef.current = true;
       const raf = requestAnimationFrame(() => {
-        const cam = computeFullFitForTier(activeTier, tierLayouts, Boolean(selectedNodeId));
-        if (cam) commitCamera(cam, 0, 320);
+        const cam = computeFullFitForMode(effectiveMode, modeLayouts, Boolean(selectedNodeId));
+        if (cam) commitCamera(cam, 0);
       });
       return () => cancelAnimationFrame(raf);
     }
@@ -2768,9 +2520,7 @@ function KnowledgeMapInner({
           const cam = computeClaimCenterCamera(layout, targetId, {
             inspectorOpen: true,
             zoomOverride:
-              layout.tier === 'micro'
-                ? AUTO_ZOOM_THRESHOLDS.microTargetZoom
-                : clamp(getZoom(), 0.72, 1.0),
+              layout.mode === 'detailed' ? DETAILED_FOCUS_ZOOM : clamp(getZoom(), 0.72, 1.0),
           });
           if (cam) commitCamera(cam, 240);
         });
@@ -2778,25 +2528,21 @@ function KnowledgeMapInner({
       }
     }
 
-    if (pendingMicroFocusClusterRef.current) {
-      const targetClusterId = pendingMicroFocusClusterRef.current;
-      const microLayout = tierLayouts.micro;
-      const targetContainer = microLayout.containers.find((c) => c.id === targetClusterId);
+    if (pendingDetailedFocusClusterRef.current) {
+      const targetClusterId = pendingDetailedFocusClusterRef.current;
+      const detailedLayout = modeLayouts.detailed;
+      const targetContainer = detailedLayout.containers.find((c) => c.id === targetClusterId);
       if (!targetContainer) {
-        pendingMicroFocusClusterRef.current = null;
+        pendingDetailedFocusClusterRef.current = null;
       } else if (
         !targetContainer.collapsed &&
-        microLayout.claims.some((c) => c.parentId === targetClusterId)
+        detailedLayout.claims.some((c) => c.parentId === targetClusterId)
       ) {
-        pendingMicroFocusClusterRef.current = null;
+        pendingDetailedFocusClusterRef.current = null;
         const raf = requestAnimationFrame(() => {
           const metrics = getViewportMetrics(Boolean(selectedNodeId));
-          const cam = computeMicroFocusCamera(microLayout, getViewport(), metrics, {
-            selectedNodeId,
-            focusedClusterId: targetClusterId,
-            targetZoom: AUTO_ZOOM_THRESHOLDS.microTargetZoom,
-          });
-          if (cam) commitCamera(cam, 240);
+          const cam = computeClusterFitCamera(targetContainer, metrics);
+          commitCamera(cam, 240);
         });
         return () => cancelAnimationFrame(raf);
       }
@@ -2820,23 +2566,22 @@ function KnowledgeMapInner({
 
     if (filterChanged) {
       const raf = requestAnimationFrame(() => {
-        const cam = computeFullFitForTier(activeTier, tierLayouts, Boolean(selectedNodeId));
-        if (cam) commitCamera(cam, 220, 320);
+        const cam = computeFullFitForMode(effectiveMode, modeLayouts, Boolean(selectedNodeId));
+        if (cam) commitCamera(cam, 220);
       });
       return () => cancelAnimationFrame(raf);
     }
   }, [
     filteredNodes.length,
-    tierLayouts,
-    activeTier,
+    modeLayouts,
+    effectiveMode,
     activeFilterKey,
     selectedNodeId,
     focusRequest,
     onConsumeFocusRequest,
     computeClaimCenterCamera,
-    computeFullFitForTier,
+    computeFullFitForMode,
     commitCamera,
-    getViewport,
     getViewportMetrics,
     getZoom,
   ]);
@@ -2901,6 +2646,11 @@ function KnowledgeMapInner({
           closePopover();
           return;
         }
+        if (showLegend) {
+          e.preventDefault();
+          setShowLegend(false);
+          return;
+        }
         if (edgeTooltip !== null) {
           e.preventDefault();
           setEdgeTooltip(null);
@@ -2926,11 +2676,27 @@ function KnowledgeMapInner({
     lightboxFigure,
     searchOpen,
     activePopover,
+    showLegend,
     edgeTooltip,
     selectedNodeId,
     cancelPendingFocus,
     closePopover,
   ]);
+
+  useEffect(() => {
+    if (!showLegend) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as globalThis.Node | null;
+      if (!target) return;
+      if (legendPopoverRef.current?.contains(target)) return;
+      if (legendBtnRef.current?.contains(target)) return;
+      setShowLegend(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }, [showLegend]);
 
   useEffect(() => {
     if (activePopover === 'none') return;
@@ -3008,9 +2774,9 @@ function KnowledgeMapInner({
 
   useEffect(() => {
     setEdgeTooltip(null);
-  }, [activeTier, activeFilterKey]);
+  }, [effectiveMode, activeFilterKey]);
 
-  const activeFocusId = activeTier === 'macro' ? null : (selectedNodeId ?? hoveredNodeId);
+  const activeFocusId = effectiveMode === 'sections' ? null : (selectedNodeId ?? hoveredNodeId);
   const contextMenuEdge = contextMenu?.target.kind === 'edge' ? contextMenu.target.edge : null;
   const pinnedTooltipEdge =
     edgeTooltip?.pinned && edgeTooltip.role !== 'meso-bundle' ? (edgeTooltip.edge ?? null) : null;
@@ -3057,11 +2823,12 @@ function KnowledgeMapInner({
   const handleFocusContainer = useCallback(
     (clusterId: string) => {
       cancelPendingFocus();
-      const layouts = tierLayoutsRef.current;
+      const layouts = modeLayoutsRef.current;
       if (!layouts) return;
 
-      const targetTier: ZoomTier = activeTierRef.current === 'macro' ? 'meso' : activeTierRef.current;
-      const targetLayout = layouts[targetTier];
+      const targetMode: MapViewMode =
+        effectiveModeRef.current === 'sections' ? 'compact' : effectiveModeRef.current;
+      const targetLayout = layouts[targetMode];
       const container = targetLayout.containers.find((c) => c.id === clusterId);
       if (!container) return;
 
@@ -3069,17 +2836,10 @@ function KnowledgeMapInner({
       setFocusedClusterId(clusterId);
       setHoveredClusterId(null);
 
-      const nextDetailMode: DetailMode | undefined =
-        activeTierRef.current === 'macro'
-          ? detailModeRef.current === 'macro'
-            ? 'meso'
-            : 'auto'
-          : undefined;
-
       if (container.collapsed) {
         pendingFitClusterRef.current = clusterId;
-        if (activeTierRef.current === 'macro') {
-          scheduleTierTransition('meso', null, nextDetailMode);
+        if (effectiveModeRef.current === 'sections') {
+          scheduleModeTransition('compact', null);
         }
         setCollapsedClusters((prev) => {
           const next = new Set(prev);
@@ -3090,34 +2850,16 @@ function KnowledgeMapInner({
       }
 
       const metrics = getViewportMetrics(inspectorOpenRef.current);
-      const cam =
-        targetTier === 'micro'
-          ? computeMicroFocusCamera(targetLayout, getViewport(), metrics, {
-              selectedNodeId: null,
-              focusedClusterId: clusterId,
-              targetZoom: AUTO_ZOOM_THRESHOLDS.microTargetZoom,
-            })
-          : computeClusterFitCamera(container, metrics);
+      const cam = computeClusterFitCamera(container, metrics);
 
-      if (activeTierRef.current === 'macro') {
-        scheduleTierTransition('meso', cam, nextDetailMode);
-      } else if (cam) {
+      if (effectiveModeRef.current === 'sections') {
+        scheduleModeTransition('compact', cam);
+      } else {
         commitCamera(cam, 260);
       }
     },
-    [cancelPendingFocus, commitCamera, getViewport, getViewportMetrics, scheduleTierTransition],
+    [cancelPendingFocus, commitCamera, getViewportMetrics, scheduleModeTransition],
   );
-
-  const handleGoOverview = useCallback(() => {
-    cancelPendingFocus();
-    focusedClusterIdRef.current = null;
-    setFocusedClusterId(null);
-    setHoveredClusterId(null);
-    const layouts = tierLayoutsRef.current;
-    if (!layouts) return;
-    const cam = computeOverviewFitCamera(layouts.macro, getViewportMetrics(inspectorOpenRef.current));
-    scheduleTierTransition('macro', cam, 'macro');
-  }, [cancelPendingFocus, getViewportMetrics, scheduleTierTransition]);
 
   const handleClickClaimCard = useCallback(
     (claimId: string) => {
@@ -3126,8 +2868,8 @@ function KnowledgeMapInner({
       setEdgeTooltip(null);
       setSelectedNodeId(claimId);
 
-      const layouts = tierLayoutsRef.current;
-      const curLayout = layouts ? layouts[activeTierRef.current] : null;
+      const layouts = modeLayoutsRef.current;
+      const curLayout = layouts ? layouts[effectiveModeRef.current] : null;
       if (!curLayout) return;
 
       const cid = curLayout.nodeToCluster.get(claimId) ?? null;
@@ -3410,7 +3152,7 @@ function KnowledgeMapInner({
         `Verify claim [${claim.id}]: ${claim.title}`,
         `Kind: ${formatClaimKindLabel(claim.kind)} | Status: ${formatStatusLabel(claim.status)} | Section: ${getNodeClusterLabel(claim)}`,
       ];
-      const summary = selectCardBodyText(claim);
+      const summary = selectCardTakeawayText(claim);
       if (summary) {
         lines.push(`Summary: ${summary}`);
       }
@@ -3544,11 +3286,11 @@ function KnowledgeMapInner({
     [transport, showToast],
   );
 
-  const handleOpenSectionInMicro = useCallback(
+  const handleOpenSectionInDetailed = useCallback(
     (clusterId: string) => {
       cancelPendingFocus();
       setContextMenu(null);
-      const layouts = tierLayoutsRef.current;
+      const layouts = modeLayoutsRef.current;
       if (!layouts) return;
 
       focusedClusterIdRef.current = clusterId;
@@ -3557,8 +3299,8 @@ function KnowledgeMapInner({
       setHoveredEdgeState(null);
 
       if (collapsedClusters.has(clusterId)) {
-        pendingMicroFocusClusterRef.current = clusterId;
-        scheduleTierTransition('micro', null, 'micro');
+        pendingDetailedFocusClusterRef.current = clusterId;
+        scheduleModeTransition('detailed', null);
         setCollapsedClusters((prev) => {
           const next = new Set(prev);
           next.delete(clusterId);
@@ -3567,15 +3309,14 @@ function KnowledgeMapInner({
         return;
       }
 
+      const container = layouts.detailed.containers.find((c) => c.id === clusterId);
       const metrics = getViewportMetrics(inspectorOpenRef.current);
-      const cam = computeMicroFocusCamera(layouts.micro, getViewport(), metrics, {
-        selectedNodeId: null,
-        focusedClusterId: clusterId,
-        targetZoom: AUTO_ZOOM_THRESHOLDS.microTargetZoom,
-      });
-      scheduleTierTransition('micro', cam, 'micro');
+      const cam = container
+        ? computeClusterFitCamera(container, metrics)
+        : computeModeFitCamera('detailed', layouts.detailed, metrics, { showMinimap: minimapVisible });
+      scheduleModeTransition('detailed', cam);
     },
-    [cancelPendingFocus, collapsedClusters, getViewport, getViewportMetrics, scheduleTierTransition],
+    [cancelPendingFocus, collapsedClusters, getViewportMetrics, minimapVisible, scheduleModeTransition],
   );
 
   const handleQuoteEdge = useCallback(
@@ -3612,7 +3353,6 @@ function KnowledgeMapInner({
           setSelectedNodeId(null);
         }
         await onRefreshGraph();
-        setShowResearcherEdits(true);
         setConfirmDelete(null);
         showToast(`Deleted ${confirmDelete.claim.id} · Undo in Changes`, 'ok');
       } else {
@@ -3622,7 +3362,6 @@ function KnowledgeMapInner({
           kind: confirmDelete.edge.kind,
         });
         await onRefreshGraph();
-        setShowResearcherEdits(true);
         setConfirmDelete(null);
         showToast(`Removed ${confirmDelete.relationLabel} link · Undo in Changes`, 'ok');
       }
@@ -3771,13 +3510,13 @@ function KnowledgeMapInner({
   );
 
   const allSections = useMemo<ContextMenuSectionOption[]>(() => {
-    const { summaries } = buildClusterSummaries(graph?.nodes ?? []);
+    const { summaries } = buildClusterSummaries(graph?.nodes ?? [], coreOrderById);
     return summaries.map((s) => ({
       clusterId: s.id,
       label: s.label,
       sectionIndex: s.sectionIndex,
     }));
-  }, [graph?.nodes]);
+  }, [graph?.nodes, coreOrderById]);
 
   const contextMenuActions = useMemo<ContextMenuActions>(
     () => ({
@@ -3794,7 +3533,7 @@ function KnowledgeMapInner({
       onDeleteClaim: handleRequestDeleteClaim,
       onQuoteSection: handleQuoteSection,
       onCopySectionIds: (label, claimIds) => void handleCopySectionIds(label, claimIds),
-      onOpenSectionInMicro: handleOpenSectionInMicro,
+      onOpenSectionInDetailed: handleOpenSectionInDetailed,
       onToggleCollapseSection: handleToggleCollapse,
       onPromptRenameSection: handleOpenRenameSectionDialog,
       onQuoteEdge: handleQuoteEdge,
@@ -3814,7 +3553,7 @@ function KnowledgeMapInner({
       handleRequestDeleteClaim,
       handleQuoteSection,
       handleCopySectionIds,
-      handleOpenSectionInMicro,
+      handleOpenSectionInDetailed,
       handleToggleCollapse,
       handleOpenRenameSectionDialog,
       handleQuoteEdge,
@@ -3834,11 +3573,7 @@ function KnowledgeMapInner({
   );
 
   const handleToggleLegend = useCallback(() => {
-    setShowLegend((prev) => {
-      const next = !prev;
-      accessBoolStorage(LEGEND_STORAGE_KEY, 'set', next);
-      return next;
-    });
+    setShowLegend((prev) => !prev);
   }, []);
 
   const hasVisibleGraph = Boolean(
@@ -3863,7 +3598,6 @@ function KnowledgeMapInner({
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       e.stopPropagation();
-      lastPointerClientRef.current = { clientX: e.clientX, clientY: e.clientY };
 
       const wheelDeltaY = (e as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY;
       const gesture = classifyWheelGesture(
@@ -3902,8 +3636,7 @@ function KnowledgeMapInner({
                 240,
               ) / 380,
             );
-      const limits = zoomLimitsRef.current;
-      const nextZoom = clamp(vp.zoom * factor, limits.minZoom, limits.maxZoom);
+      const nextZoom = clamp(vp.zoom * factor, MAP_MIN_ZOOM, MAP_MAX_ZOOM);
       if (Math.abs(nextZoom - vp.zoom) < 1e-6) return;
 
       const wx = (mx - vp.x) / vp.zoom;
@@ -3924,46 +3657,8 @@ function KnowledgeMapInner({
 
   const proposals = graph?.proposals ?? [];
   const changeHistory = graph?.change_history ?? [];
-  const unseenAgentChanges = useMemo(() => {
-    if (typeof graph?.unseen_agent_changes === 'number') {
-      return Math.max(0, graph.unseen_agent_changes);
-    }
-    return changeHistory.filter((entry) => entry.actor_kind === 'agent' && !entry.seen).length;
-  }, [graph?.unseen_agent_changes, changeHistory]);
   const hasAnyChanges = proposals.length > 0 || changeHistory.length > 0;
-  const changesBadgeCount = proposals.length + unseenAgentChanges;
-  const agentChangeCount = useMemo(
-    () => changeHistory.filter((entry) => entry.actor_kind === 'agent').length,
-    [changeHistory],
-  );
-  const researcherChangeCount = useMemo(
-    () => changeHistory.filter((entry) => entry.actor_kind === 'researcher').length,
-    [changeHistory],
-  );
-  const hiddenResearcherChangeCount = useMemo(
-    () =>
-      changeHistory.filter(
-        (entry) =>
-          entry.actor_kind === 'researcher' &&
-          entry.action !== 'apply_proposal' &&
-          entry.action !== 'dismiss_proposal',
-      ).length,
-    [changeHistory],
-  );
-  const effectiveShowResearcherEdits =
-    showResearcherEdits || (agentChangeCount === 0 && researcherChangeCount > 0);
-  const visibleChangeHistory = useMemo(
-    () =>
-      effectiveShowResearcherEdits
-        ? changeHistory
-        : changeHistory.filter(
-            (entry) =>
-              entry.actor_kind === 'agent' ||
-              entry.action === 'apply_proposal' ||
-              entry.action === 'dismiss_proposal',
-          ),
-    [changeHistory, effectiveShowResearcherEdits],
-  );
+  const pendingReviewCount = proposals.length;
 
   const selectedNode = useMemo(
     () => (selectedNodeId ? (graph?.nodes.find((n) => n.id === selectedNodeId) ?? null) : null),
@@ -4054,20 +3749,6 @@ function KnowledgeMapInner({
     [hasAnyChanges, proposals, cancelPendingFocus],
   );
 
-  const handleMarkAllChangesSeen = useCallback(async () => {
-    if (markingSeen) return;
-    setMarkingSeen(true);
-    setPrError(null);
-    try {
-      await transport.call('kg.mark_changes_seen', {});
-      await onRefreshGraph();
-    } catch (err) {
-      setPrError(err instanceof Error ? err.message : 'Unable to mark changes as seen');
-    } finally {
-      setMarkingSeen(false);
-    }
-  }, [markingSeen, transport, onRefreshGraph]);
-
   const handleRevertChangeById = useCallback(
     async (changeId: string, successMessage: string) => {
       if (revertingChangeId !== null) return;
@@ -4146,14 +3827,14 @@ function KnowledgeMapInner({
   }, [activePopover, closePopover, openChangesPopover]);
 
   const frameProposalOnMap = useCallback(
-    (overlay: ProposalPreviewOverlay, opts?: { switchToMesoIfMacro?: boolean }) => {
-      const layouts = tierLayoutsRef.current;
+    (overlay: ProposalPreviewOverlay, opts?: { switchToCompactIfSections?: boolean }) => {
+      const layouts = modeLayoutsRef.current;
       if (!layouts || overlay.affectedNodeIds.size === 0) return;
 
-      const curTier = activeTierRef.current;
-      const switchToMeso = curTier === 'macro' && Boolean(opts?.switchToMesoIfMacro);
-      const targetTier: ZoomTier = switchToMeso ? 'meso' : curTier;
-      if (targetTier === 'macro') return;
+      const curMode = effectiveModeRef.current;
+      const switchToCompact = curMode === 'sections' && Boolean(opts?.switchToCompactIfSections);
+      const targetMode: MapViewMode = switchToCompact ? 'compact' : curMode;
+      if (targetMode === 'sections') return;
 
       let needsRecompute = false;
       const affectedClusters = new Set<string>();
@@ -4161,7 +3842,10 @@ function KnowledgeMapInner({
         const targetNode = graph?.nodes.find((n) => n.id === nid);
         if (!targetNode) continue;
         const prio = normalizeClaimPriority(targetNode.priority);
-        if (priorityScope === 'main' && prio !== 'core' && prio !== 'supporting') {
+        if (prio === 'archived' && !showArchived) {
+          needsRecompute = true;
+        }
+        if (effectiveCoreOnly && prio !== 'core') {
           needsRecompute = true;
         }
         if (
@@ -4196,15 +3880,13 @@ function KnowledgeMapInner({
 
       if (needsRecompute) {
         pendingFrameProposalIdRef.current = overlay.proposalId;
-        if (switchToMeso) {
-          const nextMode: DetailMode =
-            detailModeRef.current === 'macro' ? 'meso' : detailModeRef.current;
-          scheduleTierTransition('meso', null, nextMode);
+        if (switchToCompact) {
+          scheduleModeTransition('compact', null);
         }
         return;
       }
 
-      const targetLayout = layouts[targetTier];
+      const targetLayout = layouts[targetMode];
       const containerById = new Map(targetLayout.containers.map((c) => [c.id, c]));
       let minX = Infinity;
       let minY = Infinity;
@@ -4248,17 +3930,15 @@ function KnowledgeMapInner({
         metrics,
         {
           padX: 52,
-          padTop: 64,
+          padTop: 48,
           padBottom: 68,
           minZoom: 0.28,
           maxZoom: 0.92,
         },
       );
 
-      if (switchToMeso) {
-        const nextMode: DetailMode =
-          detailModeRef.current === 'macro' ? 'meso' : detailModeRef.current;
-        scheduleTierTransition('meso', cam, nextMode);
+      if (switchToCompact) {
+        scheduleModeTransition('compact', cam);
       } else {
         commitCamera(cam, 260);
       }
@@ -4269,8 +3949,9 @@ function KnowledgeMapInner({
       commitCamera,
       ensureNodeVisibleInFilters,
       graph,
-      priorityScope,
-      scheduleTierTransition,
+      showArchived,
+      effectiveCoreOnly,
+      scheduleModeTransition,
       effectiveStatusFilter,
     ],
   );
@@ -4281,11 +3962,11 @@ function KnowledgeMapInner({
       pendingFrameProposalIdRef.current = null;
       return;
     }
-    if (activeTier === 'macro') return;
+    if (effectiveMode === 'sections') return;
     if (
       pendingFrameProposalIdRef.current === activeProposalPreview.proposalId &&
-      tierLayouts &&
-      tierLayouts[activeTier].filterKey === activeFilterKey
+      modeLayouts &&
+      modeLayouts[effectiveMode].filterKey === activeFilterKey
     ) {
       pendingFrameProposalIdRef.current = null;
       lastFramedProposalIdRef.current = activeProposalPreview.proposalId;
@@ -4295,7 +3976,7 @@ function KnowledgeMapInner({
     if (lastFramedProposalIdRef.current === activeProposalPreview.proposalId) return;
     lastFramedProposalIdRef.current = activeProposalPreview.proposalId;
     frameProposalOnMap(activeProposalPreview);
-  }, [activeProposalPreview, activeTier, activeFilterKey, tierLayouts, frameProposalOnMap]);
+  }, [activeProposalPreview, effectiveMode, activeFilterKey, modeLayouts, frameProposalOnMap]);
 
   const allNodeIdSet = useMemo(
     () => new Set((graph?.nodes ?? []).map((n) => n.id)),
@@ -4312,13 +3993,12 @@ function KnowledgeMapInner({
 
   const filterHighlight = useMemo<FilterHighlightState | null>(() => {
     if (!hoveredFilter) return null;
-    if (hoveredFilter === 'main' && priorityScope === 'main') return null;
-    if (hoveredFilter !== 'main' && effectiveStatusFilter === hoveredFilter) return null;
+    if (hoveredFilter === 'core' && effectiveCoreOnly) return null;
+    if (hoveredFilter !== 'core' && effectiveStatusFilter === hoveredFilter) return null;
     const nodeIds = new Set<string>();
     for (const n of filteredNodes) {
-      if (hoveredFilter === 'main') {
-        const p = normalizeClaimPriority(n.priority);
-        if (p === 'core' || p === 'supporting') nodeIds.add(n.id);
+      if (hoveredFilter === 'core') {
+        if (normalizeClaimPriority(n.priority) === 'core') nodeIds.add(n.id);
       } else if (hoveredFilter === 'active') {
         if (activeWorkByClaim.has(n.id)) nodeIds.add(n.id);
       } else if (n.status === hoveredFilter) {
@@ -4326,11 +4006,11 @@ function KnowledgeMapInner({
       }
     }
     return nodeIds.size > 0 ? { kind: hoveredFilter, nodeIds } : null;
-  }, [hoveredFilter, priorityScope, effectiveStatusFilter, filteredNodes, activeWorkByClaim]);
+  }, [hoveredFilter, effectiveCoreOnly, effectiveStatusFilter, filteredNodes, activeWorkByClaim]);
 
   const focusContextValue = useMemo<FocusConeState>(
     () => ({
-      activeTier,
+      activeMode: effectiveMode,
       activeFocusId,
       selectedNodeId,
       focusedClusterId,
@@ -4346,7 +4026,7 @@ function KnowledgeMapInner({
       pulsingNodeIds,
     }),
     [
-      activeTier,
+      effectiveMode,
       activeFocusId,
       selectedNodeId,
       focusedClusterId,
@@ -4365,7 +4045,7 @@ function KnowledgeMapInner({
     if (!activeLayout) return [];
     const items: Node[] = [];
 
-    if (activeTier === 'macro') {
+    if (effectiveMode === 'sections') {
       for (const c of activeLayout.containers) {
         items.push({
           id: c.id,
@@ -4391,46 +4071,45 @@ function KnowledgeMapInner({
       return items;
     }
 
-    for (const c of activeLayout.containers) {
-      items.push({
-        id: c.id,
-        type: 'topicContainer',
-        position: { x: c.x, y: c.y },
-        width: c.width,
-        height: c.height,
-        initialWidth: c.width,
-        initialHeight: c.height,
-        style: { width: c.width, height: c.height },
-        draggable: false,
-        selectable: false,
-        zIndex: -1,
-        data: {
-          label: c.label,
-          summary: c.summary,
-          collapsed: c.collapsed,
-          onToggleCollapse: handleToggleCollapse,
-          onFocusContainer: handleFocusContainer,
-          onHoverCluster: setHoveredClusterId,
-          onContextMenuSectionHeader: handleContextMenuSectionHeader,
-        } satisfies TopicContainerData,
-      });
+    if (activeLayout.showContainers) {
+      for (const c of activeLayout.containers) {
+        items.push({
+          id: c.id,
+          type: 'topicContainer',
+          position: { x: c.x, y: c.y },
+          width: c.width,
+          height: c.height,
+          initialWidth: c.width,
+          initialHeight: c.height,
+          style: { width: c.width, height: c.height },
+          draggable: false,
+          selectable: false,
+          zIndex: -1,
+          data: {
+            label: c.label,
+            summary: c.summary,
+            collapsed: c.collapsed,
+            onToggleCollapse: handleToggleCollapse,
+            onFocusContainer: handleFocusContainer,
+            onHoverCluster: setHoveredClusterId,
+            onContextMenuSectionHeader: handleContextMenuSectionHeader,
+          } satisfies TopicContainerData,
+        });
+      }
     }
 
-    const isMicro = activeTier === 'micro';
+    const isDetailed = effectiveMode === 'detailed';
     for (const pos of activeLayout.claims) {
       const claim = nodeById.get(pos.id);
       if (!claim) continue;
 
       const hasPlot = hasClaimFigure(claim);
-      const hasHdf5 = claim.artifacts.some((a) => a.kind === 'hdf5');
-      const hasCode = claim.artifacts.some((a) => isCodeArtifact(a));
-
       let previewSrc: string | null = null;
       let fullSrc: string | null = null;
       let figureName = '';
       let figurePath = '';
 
-      if (isMicro && hasPlot) {
+      if (isDetailed && hasPlot) {
         const preview = claim.figure_previews?.find(
           (p) => p.path || p.preview_url || p.full_url || p.data_uri,
         );
@@ -4453,38 +4132,26 @@ function KnowledgeMapInner({
         figureName = preview?.name || (relPath ? basenameOf(relPath) : 'Claim figure');
       }
 
-      const effectiveTemplate =
-        isMicro && !previewSrc && CARD_TEMPLATE_SPECS[pos.template].requiresFigure
-          ? resolveCardTemplate(claim, false)
-          : pos.template;
-      const effectiveWidth =
-        !isMicro || effectiveTemplate === pos.template
-          ? pos.width
-          : CARD_TEMPLATE_SPECS[effectiveTemplate].width;
-      const minHeight = isMicro ? CARD_TEMPLATE_SPECS[effectiveTemplate].minHeight : pos.height;
-
       items.push({
         id: claim.id,
         type: 'claimCard',
         parentId: pos.parentId ?? undefined,
         extent: pos.parentId ? 'parent' : undefined,
         position: { x: pos.x, y: pos.y },
-        width: effectiveWidth,
-        initialWidth: effectiveWidth,
+        width: pos.width,
+        initialWidth: pos.width,
         initialHeight: pos.height,
         draggable: false,
         selectable: true,
         zIndex: 2,
         data: {
           claim,
-          mode: isMicro ? 'micro' : 'meso',
+          coreOrder: coreOrderById.get(claim.id) ?? null,
+          mode: isDetailed ? 'detailed' : 'compact',
           clusterId: pos.parentId,
-          width: effectiveWidth,
-          minHeight,
-          template: effectiveTemplate,
-          hasPlot,
-          hasHdf5,
-          hasCode,
+          width: pos.width,
+          minHeight: pos.height,
+          figureHeight: previewSrc ? pos.figureHeight : 0,
           previewSrc,
           fullSrc,
           figureName,
@@ -4502,8 +4169,9 @@ function KnowledgeMapInner({
     return items;
   }, [
     activeLayout,
-    activeTier,
+    effectiveMode,
     nodeById,
+    coreOrderById,
     transport,
     handleToggleCollapse,
     handleFocusContainer,
@@ -4519,7 +4187,7 @@ function KnowledgeMapInner({
 
   const nodeInternalsSync = useMemo(() => {
     const ids: string[] = [];
-    const parts: string[] = [activeTier];
+    const parts: string[] = [effectiveMode];
     for (const n of rfNodes) {
       ids.push(n.id);
       parts.push(
@@ -4527,7 +4195,7 @@ function KnowledgeMapInner({
       );
     }
     return { ids, sig: parts.join('|') };
-  }, [activeTier, rfNodes]);
+  }, [effectiveMode, rfNodes]);
 
   // React Flow v12 requires updating node internals after dynamic layout/tier/parent changes
   // so parented claimCard handle bounds stay registered and intra-cluster edges never vanish.
@@ -4591,7 +4259,7 @@ function KnowledgeMapInner({
       } satisfies CausalEdgeData,
     }));
 
-    if (activeTier === 'macro') {
+    if (effectiveMode === 'sections') {
       return items;
     }
 
@@ -4600,8 +4268,10 @@ function KnowledgeMapInner({
       const { flowSource, flowTarget, reversed } = orientEdgeForFlow(e);
       const sc = activeLayout.nodeToCluster.get(flowSource);
       const tc = activeLayout.nodeToCluster.get(flowTarget);
-      const sourceId = sc && collapsedClusters.has(sc) ? sc : flowSource;
-      const targetId = tc && collapsedClusters.has(tc) ? tc : flowTarget;
+      const sourceId =
+        activeLayout.showContainers && sc && collapsedClusters.has(sc) ? sc : flowSource;
+      const targetId =
+        activeLayout.showContainers && tc && collapsedClusters.has(tc) ? tc : flowTarget;
       if (sourceId === targetId) continue;
 
       const key = `${sourceId}->${targetId}:${e.kind}`;
@@ -4609,9 +4279,10 @@ function KnowledgeMapInner({
       seen.add(key);
 
       const isCrossCluster =
-        sc !== tc ||
-        Boolean(sc && collapsedClusters.has(sc)) ||
-        Boolean(tc && collapsedClusters.has(tc));
+        activeLayout.showContainers &&
+        (sc !== tc ||
+          Boolean(sc && collapsedClusters.has(sc)) ||
+          Boolean(tc && collapsedClusters.has(tc)));
       const role: EdgeRole = isCrossCluster ? 'cross-claim' : 'intra-claim';
       const isPreviewRemove = Boolean(activeProposalPreview?.removedEdgeIds.has(e.id));
 
@@ -4655,8 +4326,10 @@ function KnowledgeMapInner({
         if (isSoftReferenceEdgeKind(ae.kind)) continue;
         const sc = activeLayout.nodeToCluster.get(ae.flowSource);
         const tc = activeLayout.nodeToCluster.get(ae.flowTarget);
-        const sourceId = sc && collapsedClusters.has(sc) ? sc : ae.flowSource;
-        const targetId = tc && collapsedClusters.has(tc) ? tc : ae.flowTarget;
+        const sourceId =
+          activeLayout.showContainers && sc && collapsedClusters.has(sc) ? sc : ae.flowSource;
+        const targetId =
+          activeLayout.showContainers && tc && collapsedClusters.has(tc) ? tc : ae.flowTarget;
         if (sourceId === targetId) continue;
         if (!renderedNodeIds.has(sourceId) || !renderedNodeIds.has(targetId)) continue;
 
@@ -4691,7 +4364,7 @@ function KnowledgeMapInner({
     return items;
   }, [
     activeLayout,
-    activeTier,
+    effectiveMode,
     filteredEdges,
     collapsedClusters,
     handleHoverEdge,
@@ -4705,36 +4378,6 @@ function KnowledgeMapInner({
     activeProposalPreview,
   ]);
 
-  const selectedCrossTargets = useMemo(() => {
-    if (!selectedNodeId || !activeLayout || activeTier === 'macro') return [];
-    const ownCluster = activeLayout.nodeToCluster.get(selectedNodeId);
-    if (!ownCluster) return [];
-    const counts = new Map<string, number>();
-    for (const e of filteredEdges) {
-      if (e.source !== selectedNodeId && e.target !== selectedNodeId) continue;
-      const other = e.source === selectedNodeId ? e.target : e.source;
-      const otherCluster = activeLayout.nodeToCluster.get(other);
-      if (!otherCluster || otherCluster === ownCluster) continue;
-      counts.set(otherCluster, (counts.get(otherCluster) ?? 0) + 1);
-    }
-    if (counts.size === 0) return [];
-    const containerById = new Map(activeLayout.containers.map((c) => [c.id, c]));
-    return Array.from(counts.entries())
-      .map(([clusterId, count]) => {
-        const container = containerById.get(clusterId);
-        return container
-          ? {
-              clusterId,
-              sectionIndex: container.summary.sectionIndex,
-              label: container.label,
-              count,
-            }
-          : null;
-      })
-      .filter((x): x is NonNullable<typeof x> => x !== null)
-      .sort((a, b) => a.sectionIndex - b.sectionIndex);
-  }, [selectedNodeId, activeLayout, activeTier, filteredEdges]);
-
   const handleSelectNode = useCallback(
     (nodeId: string) => {
       cancelPendingFocus();
@@ -4743,9 +4386,10 @@ function KnowledgeMapInner({
       ensureNodeVisibleInFilters(nodeId);
       setSelectedNodeId(nodeId);
 
-      const layouts = tierLayoutsRef.current;
-      const targetTier: ZoomTier = activeTierRef.current === 'macro' ? 'meso' : activeTierRef.current;
-      const targetLayout = layouts ? layouts[targetTier] : null;
+      const layouts = modeLayoutsRef.current;
+      const targetMode: MapViewMode =
+        effectiveModeRef.current === 'sections' ? 'compact' : effectiveModeRef.current;
+      const targetLayout = layouts ? layouts[targetMode] : null;
       const targetNode = graph?.nodes.find((n) => n.id === nodeId);
       const cid =
         targetLayout?.nodeToCluster.get(nodeId) ??
@@ -4756,17 +4400,10 @@ function KnowledgeMapInner({
         setFocusedClusterId(cid);
       }
 
-      const nextMode: DetailMode | undefined =
-        activeTierRef.current === 'macro'
-          ? detailModeRef.current === 'macro'
-            ? 'meso'
-            : 'auto'
-          : undefined;
-
-      if (cid && collapsedClusters.has(cid)) {
+      if (targetLayout?.showContainers && cid && collapsedClusters.has(cid)) {
         pendingCenterClaimIdRef.current = nodeId;
-        if (activeTierRef.current === 'macro') {
-          scheduleTierTransition('meso', null, nextMode);
+        if (effectiveModeRef.current === 'sections') {
+          scheduleModeTransition('compact', null);
         }
         setCollapsedClusters((prev) => {
           const next = new Set(prev);
@@ -4780,19 +4417,19 @@ function KnowledgeMapInner({
         const cam = computeClaimCenterCamera(targetLayout, nodeId, {
           inspectorOpen: true,
           zoomOverride:
-            targetLayout.tier === 'micro'
-              ? AUTO_ZOOM_THRESHOLDS.microTargetZoom
+            targetLayout.mode === 'detailed'
+              ? DETAILED_FOCUS_ZOOM
               : clamp(getZoom(), 0.72, 1.0),
         });
-        if (activeTierRef.current === 'macro') {
-          scheduleTierTransition('meso', cam, nextMode);
+        if (effectiveModeRef.current === 'sections') {
+          scheduleModeTransition('compact', cam);
         } else if (cam) {
           commitCamera(cam, 240);
         }
       } else {
         pendingCenterClaimIdRef.current = nodeId;
-        if (activeTierRef.current === 'macro') {
-          scheduleTierTransition('meso', null, nextMode);
+        if (effectiveModeRef.current === 'sections') {
+          scheduleModeTransition('compact', null);
         }
       }
     },
@@ -4805,90 +4442,45 @@ function KnowledgeMapInner({
       collapsedClusters,
       getZoom,
       computeClaimCenterCamera,
-      scheduleTierTransition,
+      scheduleModeTransition,
     ],
   );
 
-  const handleToggleAutoMode = useCallback(() => {
-    cancelPendingFocus();
-    detailModeRef.current = 'auto';
-    setDetailMode('auto');
-    setAutoTier(activeTierRef.current);
-  }, [cancelPendingFocus]);
-
-  const handleSetTier = useCallback(
-    (tier: ZoomTier) => {
+  const handleSetViewMode = useCallback(
+    (nextMode: MapViewMode) => {
       cancelPendingFocus();
-      const layouts = tierLayoutsRef.current;
-      if (!layouts) return;
-
-      if (detailModeRef.current === tier) {
-        detailModeRef.current = 'auto';
-        setDetailMode('auto');
-        setAutoTier(tier);
+      const layouts = modeLayoutsRef.current;
+      if (!layouts) {
+        setViewMode(nextMode);
         return;
       }
-
-      const metrics = getViewportMetrics(inspectorOpenRef.current);
-
-      if (tier === 'macro') {
+      if (nextMode === 'sections' && layouts.compact.clusterCount < 2) {
+        return;
+      }
+      if (nextMode === 'sections') {
         focusedClusterIdRef.current = null;
         setFocusedClusterId(null);
-        const cam = computeOverviewFitCamera(layouts.macro, metrics);
-        scheduleTierTransition('macro', cam, 'macro');
-        return;
       }
-
-      if (tier === 'meso') {
-        const mesoLayout = layouts.meso;
-        if (focusedClusterIdRef.current) {
-          const container = mesoLayout.containers.find((c) => c.id === focusedClusterIdRef.current);
-          if (container) {
-            const cam = computeClusterFitCamera(container, metrics);
-            scheduleTierTransition('meso', cam, 'meso');
-            return;
-          }
-        }
-        const cam = computeMapFitCamera(mesoLayout, metrics, { showMinimap });
-        scheduleTierTransition('meso', cam, 'meso');
-        return;
-      }
-
-      const microLayout = layouts.micro;
-      const selectedClusterId = selectedNodeId
-        ? (microLayout.nodeToCluster.get(selectedNodeId) ?? null)
-        : null;
-      const targetClusterId =
-        selectedClusterId ??
-        focusedClusterIdRef.current ??
-        viewportClusterIdRef.current ??
-        microLayout.containers[0]?.id ??
-        null;
-
-      if (targetClusterId && collapsedClusters.has(targetClusterId)) {
-        pendingMicroFocusClusterRef.current = targetClusterId;
-        scheduleTierTransition('micro', null, 'micro');
-        setCollapsedClusters((prev) => {
-          const next = new Set(prev);
-          next.delete(targetClusterId);
-          return next;
+      const metrics = getViewportMetrics(inspectorOpenRef.current);
+      if (nextMode === 'detailed' && selectedNodeId && layouts.detailed.claims.some((c) => c.id === selectedNodeId)) {
+        const cam = computeClaimCenterCamera(layouts.detailed, selectedNodeId, {
+          inspectorOpen: true,
+          zoomOverride: DETAILED_FOCUS_ZOOM,
         });
+        scheduleModeTransition('detailed', cam);
         return;
       }
-
-      const cam = computeMicroFocusCamera(microLayout, getViewport(), metrics, {
-        selectedNodeId,
-        focusedClusterId: focusedClusterIdRef.current,
-        targetZoom: AUTO_ZOOM_THRESHOLDS.microTargetZoom,
+      const cam = computeModeFitCamera(nextMode, layouts[nextMode], metrics, {
+        showMinimap: showMinimap && filteredNodes.length >= MINIMAP_NODE_THRESHOLD && nextMode !== 'sections',
       });
-      scheduleTierTransition('micro', cam, 'micro');
+      scheduleModeTransition(nextMode, cam);
     },
     [
       cancelPendingFocus,
-      collapsedClusters,
-      getViewport,
+      computeClaimCenterCamera,
+      filteredNodes.length,
       getViewportMetrics,
-      scheduleTierTransition,
+      scheduleModeTransition,
       selectedNodeId,
       showMinimap,
     ],
@@ -4898,20 +4490,11 @@ function KnowledgeMapInner({
     cancelPendingFocus();
     focusedClusterIdRef.current = null;
     setFocusedClusterId(null);
-    const layouts = tierLayoutsRef.current;
+    const layouts = modeLayoutsRef.current;
     if (!layouts) return;
-    const cam = computeFullFitForTier(activeTierRef.current, layouts, inspectorOpenRef.current);
-    if (cam) commitCamera(cam, 240, 320);
-  }, [cancelPendingFocus, commitCamera, computeFullFitForTier]);
-
-  const activeSectionContainer = useMemo(() => {
-    if (!activeLayout || activeTier === 'macro' || activeLayout.containers.length === 0) {
-      return null;
-    }
-    const activeId = focusedClusterId ?? viewportClusterId ?? activeLayout.containers[0]?.id ?? null;
-    if (!activeId) return null;
-    return activeLayout.containers.find((c) => c.id === activeId) ?? null;
-  }, [activeLayout, activeTier, focusedClusterId, viewportClusterId]);
+    const cam = computeFullFitForMode(effectiveModeRef.current, layouts, inspectorOpenRef.current);
+    if (cam) commitCamera(cam, 240);
+  }, [cancelPendingFocus, commitCamera, computeFullFitForMode]);
 
   const searchResults = useMemo(() => {
     if (!searchOpen) return [];
@@ -4923,7 +4506,7 @@ function KnowledgeMapInner({
           const pa = normalizeClaimPriority(a.priority) === 'core' ? 0 : 1;
           const pb = normalizeClaimPriority(b.priority) === 'core' ? 0 : 1;
           if (pa !== pb) return pa - pb;
-          return (a.spine_order ?? 9999) - (b.spine_order ?? 9999);
+          return (coreOrderById.get(a.id) ?? 9999) - (coreOrderById.get(b.id) ?? 9999);
         })
         .slice(0, 12);
     }
@@ -4933,21 +4516,19 @@ function KnowledgeMapInner({
       const idLow = n.id.toLowerCase();
       const titleClean = stripLatexToAccessibleText(n.title).toLowerCase();
       const clusterLow = getNodeClusterLabel(n).toLowerCase();
-      const tagsLow = (n.tags ?? []).join(' ').toLowerCase();
       const stmtLow = (n.statement ?? '').toLowerCase();
-      const hay = `${idLow} ${titleClean} ${n.title.toLowerCase()} ${clusterLow} ${tagsLow} ${stmtLow}`;
+      const hay = `${idLow} ${titleClean} ${n.title.toLowerCase()} ${clusterLow} ${stmtLow}`;
       if (!tokens.every((tok) => hay.includes(tok))) continue;
       let score = 0;
       if (idLow.includes(q)) score += 60;
       if (titleClean.includes(q)) score += 40;
       if (clusterLow.includes(q)) score += 20;
-      if (tagsLow.includes(q)) score += 15;
       if (normalizeClaimPriority(n.priority) === 'core') score += 5;
       scored.push({ node: n, score });
     }
     scored.sort((a, b) => b.score - a.score || a.node.id.localeCompare(b.node.id));
     return scored.slice(0, 12).map((s) => s.node);
-  }, [searchOpen, graph?.nodes, searchQuery]);
+  }, [searchOpen, graph?.nodes, searchQuery, coreOrderById]);
 
   const handleJumpSearchResult = useCallback(
     (claimId: string) => {
@@ -4980,10 +4561,19 @@ function KnowledgeMapInner({
   const minimapMaskColor =
     theme === 'light' ? 'rgba(247, 247, 245, 0.56)' : 'rgba(14, 16, 20, 0.56)';
 
-  const footerHint =
-    activeTier === 'macro'
-      ? 'Hover a section or arrow to trace links · Click a section to explore · Right-click for actions'
-      : 'Scroll or drag to pan · Pinch or wheel to zoom · Right-click any card, section, or arrow';
+  const showCoreOnlyToggle = priorityStats.core > 0 && priorityStats.supporting > 0;
+  const showArchivedToggle = priorityStats.archived > 0;
+  const activeStatusPills = (
+    [
+      ['active', 'Active', statusCounts.active],
+      ['verified', 'Verified', statusCounts.verified],
+      ['stale', 'Stale', statusCounts.stale],
+      ['proposed', 'Proposed', statusCounts.proposed],
+      ['refuted', 'Refuted', statusCounts.refuted],
+      ['superseded', 'Superseded', statusCounts.superseded],
+    ] as const
+  ).filter(([, , count]) => count > 0);
+  const showPrioritySection = showCoreOnlyToggle || showArchivedToggle;
 
   const headerChangesButton =
     headerActionSlot && hasAnyChanges
@@ -4994,7 +4584,7 @@ function KnowledgeMapInner({
             className={`wb-btn wb-changes-header-btn ${
               activePopover === 'changes'
                 ? 'wb-btn-accent'
-                : changesBadgeCount > 0
+                : pendingReviewCount > 0
                   ? 'wb-btn-changes-unread'
                   : 'wb-btn-subtle'
             }`}
@@ -5003,10 +4593,9 @@ function KnowledgeMapInner({
             data-testid="changes-menu-btn"
             onClick={toggleChangesPopover}
           >
-            {changesBadgeCount > 0 && <span className="wb-unread-dot" aria-hidden="true" />}
             <span>Changes</span>
-            {changesBadgeCount > 0 && (
-              <span className="wb-changes-badge wb-num">{changesBadgeCount}</span>
+            {pendingReviewCount > 0 && (
+              <span className="wb-changes-badge wb-num">{pendingReviewCount}</span>
             )}
             <svg
               width="10"
@@ -5035,78 +4624,54 @@ function KnowledgeMapInner({
       <div className="wb-map-main">
         <div className="wb-subbar">
           <div className="wb-subbar-left">
-            <div className="wb-scope-group" role="group" aria-label="Filter claims by narrative priority">
-              {(
-                [
-                  ['all', 'All', priorityScopeCounts.all],
-                  ['main', 'Core + Supporting', priorityScopeCounts.main],
-                ] as const
-              ).map(([scopeKey, label, count]) => (
-                <button
-                  key={scopeKey}
-                  type="button"
-                  className={`wb-scope-btn ${priorityScope === scopeKey ? 'is-active' : ''}`}
-                  aria-pressed={priorityScope === scopeKey}
-                  onMouseEnter={
-                    scopeKey === 'main' ? () => setHoveredFilter('main') : undefined
-                  }
-                  onMouseLeave={
-                    scopeKey === 'main'
-                      ? () => setHoveredFilter((cur) => (cur === 'main' ? null : cur))
-                      : undefined
-                  }
-                  onFocus={scopeKey === 'main' ? () => setHoveredFilter('main') : undefined}
-                  onBlur={
-                    scopeKey === 'main'
-                      ? () => setHoveredFilter((cur) => (cur === 'main' ? null : cur))
-                      : undefined
-                  }
-                  onClick={() => {
-                    cancelPendingFocus();
-                    setHoveredFilter(null);
-                    const nextScope =
-                      scopeKey === 'all' || priorityScope === scopeKey ? 'all' : scopeKey;
-                    setPriorityScope(nextScope);
-                    if (statusFilter !== 'all') {
-                      const nextScoped =
-                        nextScope === 'all'
-                          ? (graph?.nodes ?? [])
-                          : (graph?.nodes ?? []).filter((n) => {
-                              const p = normalizeClaimPriority(n.priority);
-                              return p === 'core' || p === 'supporting';
-                            });
-                      const hasMatch =
-                        statusFilter === 'active'
-                          ? nextScoped.some((n) => activeWorkByClaim.has(n.id))
-                          : nextScoped.some((n) => n.status === statusFilter);
-                      if (!hasMatch) {
-                        setStatusFilter('all');
-                      }
+            {showPrioritySection && (
+              <div className="wb-scope-group" role="group" aria-label="Filter claims by priority">
+                {showCoreOnlyToggle && (
+                  <button
+                    type="button"
+                    className={`wb-scope-btn ${effectiveCoreOnly ? 'is-active' : ''}`}
+                    aria-pressed={effectiveCoreOnly}
+                    onMouseEnter={() => setHoveredFilter('core')}
+                    onMouseLeave={() =>
+                      setHoveredFilter((cur) => (cur === 'core' ? null : cur))
                     }
-                  }}
-                >
-                  <span>{label}</span>
-                  <span className="wb-pill-count wb-num">{count}</span>
-                </button>
-              ))}
-            </div>
+                    onFocus={() => setHoveredFilter('core')}
+                    onBlur={() =>
+                      setHoveredFilter((cur) => (cur === 'core' ? null : cur))
+                    }
+                    onClick={() => {
+                      cancelPendingFocus();
+                      setHoveredFilter(null);
+                      setCoreOnly((v) => !v);
+                    }}
+                  >
+                    <span>Core only</span>
+                    <span className="wb-pill-count wb-num">{priorityStats.core}</span>
+                  </button>
+                )}
+                {showArchivedToggle && (
+                  <button
+                    type="button"
+                    className={`wb-scope-btn ${showArchived ? 'is-active' : ''}`}
+                    aria-pressed={showArchived}
+                    onClick={() => {
+                      cancelPendingFocus();
+                      setShowArchived((v) => !v);
+                    }}
+                  >
+                    <span>Show archived ({priorityStats.archived})</span>
+                  </button>
+                )}
+              </div>
+            )}
 
-            <span className="wb-subbar-sep" aria-hidden="true" />
+            {showPrioritySection && activeStatusPills.length > 0 && (
+              <span className="wb-subbar-sep" aria-hidden="true" />
+            )}
 
-            <div className="wb-status-group" role="group" aria-label="Filter claims by status">
-              {(
-                [
-                  ['all', 'All', statusCounts.all],
-                  ['active', 'Active', statusCounts.active],
-                  ['verified', 'Verified', statusCounts.verified],
-                  ['stale', 'Stale', statusCounts.stale],
-                  ['proposed', 'Proposed', statusCounts.proposed],
-                  ['refuted', 'Refuted', statusCounts.refuted],
-                  ['superseded', 'Superseded', statusCounts.superseded],
-                ] as const
-              )
-                .filter(([key, , count]) => key === 'all' || count > 0)
-                .map(([key, label, count]) => (
+            {activeStatusPills.length > 0 && (
+              <div className="wb-status-group" role="group" aria-label="Filter claims by status">
+                {activeStatusPills.map(([key, label, count]) => (
                   <button
                     key={key}
                     type="button"
@@ -5114,22 +4679,18 @@ function KnowledgeMapInner({
                       effectiveStatusFilter === key ? 'is-active' : ''
                     }`.trim()}
                     aria-pressed={effectiveStatusFilter === key}
-                    onMouseEnter={key !== 'all' ? () => setHoveredFilter(key) : undefined}
-                    onMouseLeave={
-                      key !== 'all'
-                        ? () => setHoveredFilter((cur) => (cur === key ? null : cur))
-                        : undefined
+                    onMouseEnter={() => setHoveredFilter(key)}
+                    onMouseLeave={() =>
+                      setHoveredFilter((cur) => (cur === key ? null : cur))
                     }
-                    onFocus={key !== 'all' ? () => setHoveredFilter(key) : undefined}
-                    onBlur={
-                      key !== 'all'
-                        ? () => setHoveredFilter((cur) => (cur === key ? null : cur))
-                        : undefined
+                    onFocus={() => setHoveredFilter(key)}
+                    onBlur={() =>
+                      setHoveredFilter((cur) => (cur === key ? null : cur))
                     }
                     onClick={() => {
                       cancelPendingFocus();
                       setHoveredFilter(null);
-                      setStatusFilter(key === 'all' || effectiveStatusFilter === key ? 'all' : key);
+                      setStatusFilter(effectiveStatusFilter === key ? 'all' : key);
                     }}
                   >
                     {key === 'active' ? (
@@ -5142,21 +4703,17 @@ function KnowledgeMapInner({
                         aria-hidden="true"
                       />
                     ) : (
-                      key !== 'all' && (
-                        <span className={`wb-dot wb-dot-${key}`} aria-hidden="true" />
-                      )
+                      <span className={`wb-dot wb-dot-${key}`} aria-hidden="true" />
                     )}
                     <span>{label}</span>
                     <span className="wb-pill-count wb-num">{count}</span>
                   </button>
                 ))}
-            </div>
+              </div>
+            )}
           </div>
 
           <div className="wb-subbar-right">
-            <span className="wb-subbar-summary wb-muted wb-num">
-              {formatClaimCount(filteredNodes.length)} · {formatLinkCount(filteredEdges.length)}
-            </span>
             <button
               type="button"
               className={`wb-btn wb-btn-compact ${searchOpen ? 'wb-btn-accent' : 'wb-btn-subtle'}`}
@@ -5177,16 +4734,12 @@ function KnowledgeMapInner({
         <div
           ref={canvasRef}
           className="wb-map-canvas"
-          data-zoom-tier={activeTier}
-          data-detail-mode={detailMode}
+          data-view-mode={effectiveMode}
           data-inspector-open={selectedNode ? 'true' : undefined}
-          data-minimap-open={showMinimap && activeTier !== 'macro' ? 'true' : undefined}
+          data-minimap-open={minimapVisible ? 'true' : undefined}
           data-legend-open={legendPhase !== 'hidden' ? 'true' : undefined}
           data-popover-open={activePopover !== 'none' ? activePopover : undefined}
           data-testid="knowledge-map-canvas"
-          onPointerMove={(e) => {
-            lastPointerClientRef.current = { clientX: e.clientX, clientY: e.clientY };
-          }}
         >
           {loading && graph === null ? (
             <div
@@ -5224,20 +4777,23 @@ function KnowledgeMapInner({
             </div>
           ) : filteredNodes.length === 0 ? (
             <div className="wb-empty">
-              <p className="wb-empty-title">No claims match the active scope</p>
+              <p className="wb-empty-title">No claims match the active filters</p>
               <p className="wb-empty-sub">
-                Switch back to All claims or clear the status filter to see the full knowledge map.
+                Clear the active filter{priorityStats.archived > 0 && !showArchived ? ' or show archived claims' : ''} to inspect the map.
               </p>
               <button
                 type="button"
                 className="wb-btn wb-btn-subtle"
                 onClick={() => {
                   cancelPendingFocus();
-                  setPriorityScope('all');
+                  setCoreOnly(false);
                   setStatusFilter('all');
+                  if (priorityStats.archived > 0 && priorityStats.core === 0 && priorityStats.supporting === 0) {
+                    setShowArchived(true);
+                  }
                 }}
               >
-                Show all claims
+                Reset filters
               </button>
             </div>
           ) : layoutError ? (
@@ -5263,223 +4819,168 @@ function KnowledgeMapInner({
               <p className="wb-empty-title">Arranging Knowledge Map…</p>
             </div>
           ) : (
-            <>
-              {activeSectionContainer && (
-                <nav
-                  className="wb-section-context"
-                  aria-label="Active map section"
-                  data-testid="section-context-bar"
-                >
-                  <button type="button" className="wb-ctx-btn" onClick={handleGoOverview}>
-                    Macro
-                  </button>
-                  <span className="wb-ctx-sep" aria-hidden="true">
-                    /
-                  </span>
-                  <span className="wb-ctx-section">
-                    <span className="wb-ctx-badge wb-num">
-                      §{activeSectionContainer.summary.sectionIndex}
-                    </span>
-                    <span className="wb-ctx-title">
-                      <MathText text={activeSectionContainer.label} inlineOnly htmlOnly />
-                    </span>
-                    <span className="wb-ctx-count wb-num">
-                      {formatClaimCount(activeSectionContainer.summary.total)}
-                    </span>
-                  </span>
-                  <span className="wb-ctx-divider" aria-hidden="true" />
-                  <button
-                    type="button"
-                    className="wb-ctx-btn"
-                    onClick={() => handleFocusContainer(activeSectionContainer.id)}
-                  >
-                    Fit section
-                  </button>
-                  {selectedCrossTargets.length > 0 && (
-                    <>
-                      <span className="wb-ctx-divider" aria-hidden="true" />
-                      <span className="wb-ctx-links" role="group" aria-label="Linked sections">
-                        <span className="wb-ctx-links-label">Links</span>
-                        {selectedCrossTargets.map((tgt) => (
-                          <button
-                            key={tgt.clusterId}
-                            type="button"
-                            className="wb-ctx-link-chip wb-num"
-                            title={`Jump to §${tgt.sectionIndex} ${stripLatexToAccessibleText(tgt.label)}`}
-                            onClick={() => handleFocusContainer(tgt.clusterId)}
-                          >
-                            §{tgt.sectionIndex} ({tgt.count})
-                          </button>
-                        ))}
-                      </span>
-                    </>
-                  )}
-                </nav>
-              )}
-
-              <div ref={flowStageRef} className="wb-tier-stage">
-                <FocusConeContext.Provider value={focusContextValue}>
-                  <ReactFlow
-                    nodes={rfNodes}
-                    edges={rfEdges}
-                    nodeTypes={NODE_TYPES}
-                    edgeTypes={EDGE_TYPES}
-                    minZoom={zoomLimits.minZoom}
-                    maxZoom={zoomLimits.maxZoom}
-                    panOnScroll={false}
-                    zoomOnScroll={false}
-                    zoomOnPinch={false}
-                    panOnDrag
-                    paneClickDistance={6}
-                    zoomOnDoubleClick={false}
-                    nodesDraggable={false}
-                    nodesConnectable={false}
-                    elementsSelectable
-                    proOptions={{ hideAttribution: true }}
-                    onViewportChange={handleViewportChange}
-                    onMoveStart={() => {
-                      setEdgeTooltip(null);
-                    }}
-                    onPaneClick={() => {
-                      cancelPendingFocus();
-                      closePopover();
-                      setContextMenu(null);
-                      setEdgeTooltip(null);
-                      setSelectedNodeId(null);
-                      setHoveredClusterId(null);
-                      setHoveredEdgeState(null);
-                      focusedClusterIdRef.current = null;
-                      setFocusedClusterId(null);
-                    }}
-                    onPaneContextMenu={(e) => {
+            <div ref={flowStageRef} className="wb-tier-stage">
+              <FocusConeContext.Provider value={focusContextValue}>
+                <ReactFlow
+                  nodes={rfNodes}
+                  edges={rfEdges}
+                  nodeTypes={NODE_TYPES}
+                  edgeTypes={EDGE_TYPES}
+                  minZoom={MAP_MIN_ZOOM}
+                  maxZoom={MAP_MAX_ZOOM}
+                  panOnScroll={false}
+                  zoomOnScroll={false}
+                  zoomOnPinch={false}
+                  panOnDrag
+                  paneClickDistance={6}
+                  zoomOnDoubleClick={false}
+                  nodesDraggable={false}
+                  nodesConnectable={false}
+                  elementsSelectable
+                  proOptions={{ hideAttribution: true }}
+                  onMoveStart={() => {
+                    setEdgeTooltip(null);
+                  }}
+                  onPaneClick={() => {
+                    cancelPendingFocus();
+                    closePopover();
+                    setShowLegend(false);
+                    setContextMenu(null);
+                    setEdgeTooltip(null);
+                    setSelectedNodeId(null);
+                    setHoveredClusterId(null);
+                    setHoveredEdgeState(null);
+                    focusedClusterIdRef.current = null;
+                    setFocusedClusterId(null);
+                  }}
+                  onPaneContextMenu={(e) => {
+                    e.preventDefault();
+                    setContextMenu(null);
+                    setEdgeTooltip(null);
+                  }}
+                  onEdgeClick={(e, edge) => {
+                    const edgeData = edge.data as CausalEdgeData | undefined;
+                    if (!edgeData) return;
+                    e.stopPropagation();
+                    handleEdgeTooltipClick(e, edgeData);
+                  }}
+                  onEdgeContextMenu={(e, edge) => {
+                    const edgeData = edge.data as CausalEdgeData | undefined;
+                    if (
+                      edgeData &&
+                      (edgeData.role === 'intra-claim' || edgeData.role === 'cross-claim') &&
+                      edgeData.edge
+                    ) {
                       e.preventDefault();
+                      e.stopPropagation();
+                      handleContextMenuEdge(
+                        e,
+                        edgeData.edge,
+                        edgeData.sourceTitle ?? '',
+                        edgeData.targetTitle ?? '',
+                        edgeData.labelText ?? '',
+                      );
+                      return;
+                    }
+                    if (edgeData?.role === 'meso-bundle') {
+                      e.preventDefault();
+                      e.stopPropagation();
                       setContextMenu(null);
                       setEdgeTooltip(null);
-                    }}
-                    onEdgeClick={(e, edge) => {
-                      const edgeData = edge.data as CausalEdgeData | undefined;
-                      if (!edgeData) return;
-                      e.stopPropagation();
-                      handleEdgeTooltipClick(e, edgeData);
-                    }}
-                    onEdgeContextMenu={(e, edge) => {
-                      const edgeData = edge.data as CausalEdgeData | undefined;
-                      if (
-                        edgeData &&
-                        (edgeData.role === 'intra-claim' || edgeData.role === 'cross-claim') &&
-                        edgeData.edge
-                      ) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        handleContextMenuEdge(
-                          e,
-                          edgeData.edge,
-                          edgeData.sourceTitle ?? '',
-                          edgeData.targetTitle ?? '',
-                          edgeData.labelText ?? '',
-                        );
-                        return;
-                      }
-                      if (edgeData?.role === 'meso-bundle') {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setContextMenu(null);
-                        setEdgeTooltip(null);
-                      }
-                    }}
-                    onEdgeMouseEnter={(e, edge) => {
-                      const edgeData = edge.data as CausalEdgeData | undefined;
-                      if (!edgeData) return;
-                      if (edgeData.role === 'intra-claim' || edgeData.role === 'cross-claim') {
-                        handleHoverClaimEdge(true);
-                      } else if (
-                        edgeData.role === 'meso-bundle' &&
-                        edgeData.sourceClusterId &&
-                        edgeData.targetClusterId
-                      ) {
-                        handleHoverEdge(edgeData.rawEdgeId, [
-                          edgeData.sourceClusterId,
-                          edgeData.targetClusterId,
-                        ]);
-                      }
-                      handleEdgeTooltipEnter(e, edgeData);
-                    }}
-                    onEdgeMouseMove={(e, edge) => {
-                      const edgeData = edge.data as CausalEdgeData | undefined;
-                      if (!edgeData) return;
-                      handleEdgeTooltipMove(e, edgeData);
-                    }}
-                    onEdgeMouseLeave={(_e, edge) => {
-                      const edgeData = edge.data as CausalEdgeData | undefined;
-                      if (!edgeData) return;
-                      if (edgeData.role === 'intra-claim' || edgeData.role === 'cross-claim') {
-                        handleHoverClaimEdge(false);
-                      } else if (edgeData.role === 'meso-bundle') {
-                        handleHoverEdge(null, null);
-                      }
-                      handleEdgeTooltipLeave(edgeData);
-                    }}
-                  >
-                    <svg className="wb-arrow-defs" aria-hidden="true">
-                      <defs>
-                        {(
-                          [
-                            ['wb-arrow-macro', 'var(--edge-macro)'],
-                            ['wb-arrow-brand', 'var(--brand)'],
-                            ['wb-arrow-incoming', 'var(--edge-incoming)'],
-                            ['wb-arrow-active', 'var(--edge-active)'],
-                            ['wb-arrow-supports', 'var(--edge-supports)'],
-                            ['wb-arrow-verified', 'var(--ep-verified)'],
-                            ['wb-arrow-refuted', 'var(--ep-refuted)'],
-                            ['wb-arrow-supersedes', 'var(--edge-supersedes)'],
-                          ] as const
-                        ).map(([mid, fill]) => (
-                          <marker
-                            key={mid}
-                            id={mid}
-                            viewBox="-10 -10 20 20"
-                            markerWidth={12}
-                            markerHeight={12}
-                            refX={0}
-                            refY={0}
-                            orient="auto-start-reverse"
-                          >
-                            <polyline
-                              points="-5,-4 0,0 -5,4 -5,-4"
-                              fill={fill}
-                              stroke={fill}
-                              strokeWidth={1}
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            />
-                          </marker>
-                        ))}
-                      </defs>
-                    </svg>
-                    <Background
-                      variant={BackgroundVariant.Dots}
-                      gap={24}
-                      size={1.1}
-                      color={theme === 'light' ? 'rgba(20, 24, 34, 0.14)' : 'rgba(255, 255, 255, 0.10)'}
-                    />
+                    }
+                  }}
+                  onEdgeMouseEnter={(e, edge) => {
+                    const edgeData = edge.data as CausalEdgeData | undefined;
+                    if (!edgeData) return;
+                    if (edgeData.role === 'intra-claim' || edgeData.role === 'cross-claim') {
+                      handleHoverClaimEdge(true);
+                    } else if (
+                      edgeData.role === 'meso-bundle' &&
+                      edgeData.sourceClusterId &&
+                      edgeData.targetClusterId
+                    ) {
+                      handleHoverEdge(edgeData.rawEdgeId, [
+                        edgeData.sourceClusterId,
+                        edgeData.targetClusterId,
+                      ]);
+                    }
+                    handleEdgeTooltipEnter(e, edgeData);
+                  }}
+                  onEdgeMouseMove={(e, edge) => {
+                    const edgeData = edge.data as CausalEdgeData | undefined;
+                    if (!edgeData) return;
+                    handleEdgeTooltipMove(e, edgeData);
+                  }}
+                  onEdgeMouseLeave={(_e, edge) => {
+                    const edgeData = edge.data as CausalEdgeData | undefined;
+                    if (!edgeData) return;
+                    if (edgeData.role === 'intra-claim' || edgeData.role === 'cross-claim') {
+                      handleHoverClaimEdge(false);
+                    } else if (edgeData.role === 'meso-bundle') {
+                      handleHoverEdge(null, null);
+                    }
+                    handleEdgeTooltipLeave(edgeData);
+                  }}
+                >
+                  <svg className="wb-arrow-defs" aria-hidden="true">
+                    <defs>
+                      {(
+                        [
+                          ['wb-arrow-macro', 'var(--edge-macro)'],
+                          ['wb-arrow-brand', 'var(--brand)'],
+                          ['wb-arrow-incoming', 'var(--edge-incoming)'],
+                          ['wb-arrow-active', 'var(--edge-active)'],
+                          ['wb-arrow-supports', 'var(--edge-supports)'],
+                          ['wb-arrow-verified', 'var(--ep-verified)'],
+                          ['wb-arrow-refuted', 'var(--ep-refuted)'],
+                          ['wb-arrow-supersedes', 'var(--edge-supersedes)'],
+                        ] as const
+                      ).map(([mid, fill]) => (
+                        <marker
+                          key={mid}
+                          id={mid}
+                          viewBox="-10 -10 20 20"
+                          markerWidth={12}
+                          markerHeight={12}
+                          refX={0}
+                          refY={0}
+                          orient="auto-start-reverse"
+                        >
+                          <polyline
+                            points="-5,-4 0,0 -5,4 -5,-4"
+                            fill={fill}
+                            stroke={fill}
+                            strokeWidth={1}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </marker>
+                      ))}
+                    </defs>
+                  </svg>
+                  <Background
+                    variant={BackgroundVariant.Dots}
+                    gap={24}
+                    size={1.1}
+                    color={theme === 'light' ? 'rgba(20, 24, 34, 0.14)' : 'rgba(255, 255, 255, 0.10)'}
+                  />
 
-                    {showMinimap && activeTier !== 'macro' && (
-                      <MiniMap
-                        position="bottom-right"
-                        pannable
-                        zoomable
-                        className="wb-minimap"
-                        style={MINIMAP_STYLE}
-                        nodeColor={minimapNodeColor}
-                        nodeStrokeColor={minimapNodeStrokeColor}
-                        nodeStrokeWidth={2}
-                        maskColor={minimapMaskColor}
-                      />
-                    )}
-                  </ReactFlow>
-                </FocusConeContext.Provider>
-              </div>
-            </>
+                  {minimapVisible && (
+                    <MiniMap
+                      position="bottom-right"
+                      pannable
+                      zoomable
+                      className="wb-minimap"
+                      style={MINIMAP_STYLE}
+                      nodeColor={minimapNodeColor}
+                      nodeStrokeColor={minimapNodeStrokeColor}
+                      nodeStrokeWidth={2}
+                      maskColor={minimapMaskColor}
+                    />
+                  )}
+                </ReactFlow>
+              </FocusConeContext.Provider>
+            </div>
           )}
 
           {activePopover === 'changes' && hasAnyChanges && (
@@ -5493,8 +4994,8 @@ function KnowledgeMapInner({
               <div className="wb-popover-head">
                 <div className="wb-popover-head-title">
                   <strong className="wb-popover-heading">Changes</strong>
-                  {changesBadgeCount > 0 && (
-                    <span className="wb-changes-badge wb-num">{changesBadgeCount}</span>
+                  {pendingReviewCount > 0 && (
+                    <span className="wb-changes-badge wb-num">{pendingReviewCount}</span>
                   )}
                 </div>
                 <button
@@ -5523,7 +5024,6 @@ function KnowledgeMapInner({
                         const isPreviewing =
                           changesPreview?.kind === 'proposal' &&
                           changesPreview.proposalId === pr.proposal_id;
-                        const showRaw = expandedRawDiffs.has(pr.proposal_id);
                         const affectedCount =
                           typeof pr.affected_count === 'number'
                             ? pr.affected_count
@@ -5641,29 +5141,11 @@ function KnowledgeMapInner({
                                   e.stopPropagation();
                                   setChangesPreview({ kind: 'proposal', proposalId: pr.proposal_id });
                                   lastFramedProposalIdRef.current = pr.proposal_id;
-                                  frameProposalOnMap(overlay, { switchToMesoIfMacro: true });
+                                  frameProposalOnMap(overlay, { switchToCompactIfSections: true });
                                 }}
                               >
                                 Focus on map
                               </button>
-                              {pr.unified_diff && (
-                                <button
-                                  type="button"
-                                  className="wb-btn wb-btn-subtle wb-btn-compact"
-                                  aria-expanded={showRaw}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setExpandedRawDiffs((prev) => {
-                                      const next = new Set(prev);
-                                      if (next.has(pr.proposal_id)) next.delete(pr.proposal_id);
-                                      else next.add(pr.proposal_id);
-                                      return next;
-                                    });
-                                  }}
-                                >
-                                  {showRaw ? 'Hide diff' : 'Raw diff'}
-                                </button>
-                              )}
                               <span className="wb-change-actions-spacer" />
                               <button
                                 type="button"
@@ -5785,18 +5267,6 @@ function KnowledgeMapInner({
                                   </button>
                                 ))}
                             </div>
-
-                            {showRaw && pr.unified_diff && (
-                              <pre
-                                className="wb-diff-pre"
-                                tabIndex={0}
-                                role="region"
-                                aria-label="Unified change preview"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                {pr.unified_diff}
-                              </pre>
-                            )}
                           </article>
                         );
                       })}
@@ -5808,172 +5278,133 @@ function KnowledgeMapInner({
                   <section className="wb-popover-section" aria-label="Recent changes timeline">
                     <div className="wb-popover-section-bar">
                       <span className="wb-popover-section-head">Recent changes</span>
-                      <div className="wb-popover-section-tools">
-                        {hiddenResearcherChangeCount > 0 && agentChangeCount > 0 && (
-                          <button
-                            type="button"
-                            className={`wb-history-toggle ${showResearcherEdits ? 'is-active' : ''}`}
-                            aria-pressed={showResearcherEdits}
-                            onClick={() => setShowResearcherEdits((v) => !v)}
-                          >
-                            My edits
-                          </button>
-                        )}
-                        {unseenAgentChanges > 0 && (
-                          <button
-                            type="button"
-                            className="wb-link-btn wb-history-seen-btn"
-                            disabled={markingSeen}
-                            onClick={() => void handleMarkAllChangesSeen()}
-                          >
-                            {markingSeen ? 'Marking…' : 'Mark all seen'}
-                          </button>
-                        )}
-                      </div>
                     </div>
 
-                    {visibleChangeHistory.length === 0 ? (
-                      <div className="wb-history-empty">
-                        <span>No recent agent changes.</span>
-                        {hiddenResearcherChangeCount > 0 && (
-                          <button
-                            type="button"
-                            className="wb-link-btn"
-                            onClick={() => setShowResearcherEdits(true)}
+                    <div className="wb-history-list">
+                      {changeHistory.map((entry) => {
+                        const overlay =
+                          historyOverlaysById.get(entry.change_id) ??
+                          buildHistoryPreviewOverlay(entry);
+                        const isPreviewing =
+                          changesPreview?.kind === 'history' &&
+                          changesPreview.changeId === entry.change_id;
+                        const relTime = formatRelativeTimestamp(entry.timestamp);
+                        const actorLabel =
+                          entry.actor_kind === 'researcher'
+                            ? 'You'
+                            : entry.actor?.trim() || 'Agent';
+                        const titleChips =
+                          entry.affected_titles && entry.affected_titles.length > 0
+                            ? entry.affected_titles
+                            : entry.affected_nodes;
+                        const hasLiveNodes = (entry.affected_nodes ?? []).some((nid) =>
+                          allNodeIdSet.has(nid),
+                        );
+
+                        return (
+                          <article
+                            key={entry.change_id}
+                            className={`wb-history-card ${isPreviewing ? 'is-previewing' : ''} ${
+                              entry.reverted ? 'is-reverted' : ''
+                            }`}
+                            onMouseEnter={() => {
+                              if (hasLiveNodes) {
+                                setChangesPreview({ kind: 'history', changeId: entry.change_id });
+                              } else {
+                                setChangesPreview(null);
+                              }
+                            }}
+                            onClick={() => {
+                              if (hasLiveNodes) {
+                                setChangesPreview({ kind: 'history', changeId: entry.change_id });
+                                lastFramedProposalIdRef.current = overlay.proposalId;
+                                frameProposalOnMap(overlay, { switchToCompactIfSections: true });
+                              }
+                            }}
                           >
-                            Show my edits ({hiddenResearcherChangeCount})
-                          </button>
-                        )}
-                      </div>
-                    ) : (
-                      <div className="wb-history-list">
-                        {visibleChangeHistory.map((entry) => {
-                          const overlay =
-                            historyOverlaysById.get(entry.change_id) ??
-                            buildHistoryPreviewOverlay(entry);
-                          const isPreviewing =
-                            changesPreview?.kind === 'history' &&
-                            changesPreview.changeId === entry.change_id;
-                          const isUnread = entry.actor_kind === 'agent' && !entry.seen;
-                          const relTime = formatRelativeTimestamp(entry.timestamp);
-                          const actorLabel =
-                            entry.actor_kind === 'researcher'
-                              ? 'You'
-                              : entry.actor?.trim() || 'Agent';
-                          const titleChips =
-                            entry.affected_titles && entry.affected_titles.length > 0
-                              ? entry.affected_titles
-                              : entry.affected_nodes;
-                          const hasLiveNodes = (entry.affected_nodes ?? []).some((nid) =>
-                            allNodeIdSet.has(nid),
-                          );
+                            <div className="wb-history-meta">
+                              <span
+                                className={`wb-history-actor ${
+                                  entry.actor_kind === 'researcher' ? 'is-researcher' : 'is-agent'
+                                }`}
+                              >
+                                {actorLabel}
+                              </span>
+                              <span className="wb-history-action">
+                                {formatHistoryActionLabel(entry.action)}
+                              </span>
+                              {entry.reverted && (
+                                <span className="wb-history-reverted-pill">Reverted</span>
+                              )}
+                              {relTime && (
+                                <span className="wb-history-time wb-num">{relTime}</span>
+                              )}
+                            </div>
 
-                          return (
-                            <article
-                              key={entry.change_id}
-                              className={`wb-history-card ${isPreviewing ? 'is-previewing' : ''} ${
-                                isUnread ? 'is-unread' : ''
-                              } ${entry.reverted ? 'is-reverted' : ''}`}
-                              onMouseEnter={() => {
-                                if (hasLiveNodes) {
-                                  setChangesPreview({ kind: 'history', changeId: entry.change_id });
-                                } else {
-                                  setChangesPreview(null);
-                                }
-                              }}
-                              onClick={() => {
-                                if (hasLiveNodes) {
-                                  setChangesPreview({ kind: 'history', changeId: entry.change_id });
-                                  lastFramedProposalIdRef.current = overlay.proposalId;
-                                  frameProposalOnMap(overlay, { switchToMesoIfMacro: true });
-                                }
-                              }}
-                            >
-                              <div className="wb-history-meta">
-                                <span
-                                  className={`wb-history-actor ${
-                                    entry.actor_kind === 'researcher' ? 'is-researcher' : 'is-agent'
-                                  }`}
-                                >
-                                  {isUnread && <span className="wb-unread-dot" aria-hidden="true" />}
-                                  {actorLabel}
-                                </span>
-                                <span className="wb-history-action">
-                                  {formatHistoryActionLabel(entry.action)}
-                                </span>
-                                {entry.reverted && (
-                                  <span className="wb-history-reverted-pill">Reverted</span>
-                                )}
-                                {relTime && (
-                                  <span className="wb-history-time wb-num">{relTime}</span>
+                            <div className="wb-history-summary">
+                              <MathText text={entry.summary} inlineOnly htmlOnly />
+                            </div>
+
+                            {titleChips.length > 0 && (
+                              <div className="wb-history-nodes">
+                                {titleChips.slice(0, 3).map((labelText, idx) => (
+                                  <span key={`${entry.change_id}-n-${idx}`} className="wb-history-node-chip">
+                                    <MathText text={labelText} inlineOnly htmlOnly />
+                                  </span>
+                                ))}
+                                {titleChips.length > 3 && (
+                                  <span className="wb-history-node-more wb-num">
+                                    +{titleChips.length - 3}
+                                  </span>
                                 )}
                               </div>
+                            )}
 
-                              <div className="wb-history-summary">
-                                <MathText text={entry.summary} inlineOnly htmlOnly />
+                            {(hasLiveNodes || (entry.reversible && !entry.reverted)) && (
+                              <div className="wb-history-actions">
+                                {hasLiveNodes && (
+                                  <button
+                                    type="button"
+                                    className="wb-btn wb-btn-subtle wb-btn-compact"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setChangesPreview({
+                                        kind: 'history',
+                                        changeId: entry.change_id,
+                                      });
+                                      lastFramedProposalIdRef.current = overlay.proposalId;
+                                      frameProposalOnMap(overlay, { switchToCompactIfSections: true });
+                                    }}
+                                  >
+                                    Focus on map
+                                  </button>
+                                )}
+                                <span className="wb-change-actions-spacer" />
+                                {entry.reversible && !entry.reverted && (
+                                  <button
+                                    type="button"
+                                    className="wb-btn wb-btn-subtle wb-btn-compact"
+                                    disabled={revertingChangeId !== null}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void handleRevertChange(entry);
+                                    }}
+                                  >
+                                    {revertingChangeId === entry.change_id
+                                      ? entry.action === 'dismiss_proposal'
+                                        ? 'Restoring…'
+                                        : 'Reverting…'
+                                      : entry.action === 'dismiss_proposal'
+                                        ? 'Restore'
+                                        : 'Revert'}
+                                  </button>
+                                )}
                               </div>
-
-                              {titleChips.length > 0 && (
-                                <div className="wb-history-nodes">
-                                  {titleChips.slice(0, 3).map((labelText, idx) => (
-                                    <span key={`${entry.change_id}-n-${idx}`} className="wb-history-node-chip">
-                                      <MathText text={labelText} inlineOnly htmlOnly />
-                                    </span>
-                                  ))}
-                                  {titleChips.length > 3 && (
-                                    <span className="wb-history-node-more wb-num">
-                                      +{titleChips.length - 3}
-                                    </span>
-                                  )}
-                                </div>
-                              )}
-
-                              {(hasLiveNodes || (entry.reversible && !entry.reverted)) && (
-                                <div className="wb-history-actions">
-                                  {hasLiveNodes && (
-                                    <button
-                                      type="button"
-                                      className="wb-btn wb-btn-subtle wb-btn-compact"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setChangesPreview({
-                                          kind: 'history',
-                                          changeId: entry.change_id,
-                                        });
-                                        lastFramedProposalIdRef.current = overlay.proposalId;
-                                        frameProposalOnMap(overlay, { switchToMesoIfMacro: true });
-                                      }}
-                                    >
-                                      Focus on map
-                                    </button>
-                                  )}
-                                  <span className="wb-change-actions-spacer" />
-                                  {entry.reversible && !entry.reverted && (
-                                    <button
-                                      type="button"
-                                      className="wb-btn wb-btn-subtle wb-btn-compact"
-                                      disabled={revertingChangeId !== null}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        void handleRevertChange(entry);
-                                      }}
-                                    >
-                                      {revertingChangeId === entry.change_id
-                                        ? entry.action === 'dismiss_proposal'
-                                          ? 'Restoring…'
-                                          : 'Reverting…'
-                                        : entry.action === 'dismiss_proposal'
-                                          ? 'Restore'
-                                          : 'Revert'}
-                                    </button>
-                                  )}
-                                </div>
-                              )}
-                            </article>
-                          );
-                        })}
-                      </div>
-                    )}
+                            )}
+                          </article>
+                        );
+                      })}
+                    </div>
                   </section>
                 )}
               </div>
@@ -5982,7 +5413,8 @@ function KnowledgeMapInner({
 
           {legendPhase !== 'hidden' && (
             <aside
-              className="wb-map-legend"
+              ref={legendPopoverRef}
+              className="wb-map-legend wb-map-legend-popover"
               data-state={legendPhase}
               aria-hidden={legendPhase === 'closing' ? true : undefined}
               aria-label="Knowledge map legend"
@@ -5998,18 +5430,16 @@ function KnowledgeMapInner({
                     <span className="wb-map-legend-swatch wb-map-legend-swatch-supporting" aria-hidden="true" />
                     Supporting
                   </span>
-                  <span className="wb-map-legend-item">
-                    <span className="wb-map-legend-swatch wb-map-legend-swatch-exploratory" aria-hidden="true" />
-                    Side Branch
-                  </span>
-                  <span className="wb-map-legend-item">
-                    <span className="wb-map-legend-swatch wb-map-legend-swatch-archived" aria-hidden="true" />
-                    Archived
-                  </span>
+                  {showArchived && (
+                    <span className="wb-map-legend-item">
+                      <span className="wb-map-legend-swatch wb-map-legend-swatch-archived" aria-hidden="true" />
+                      Archived
+                    </span>
+                  )}
                 </span>
                 <span className="wb-map-legend-sep" aria-hidden="true" />
                 <span className="wb-map-legend-group">
-                  {activeTier === 'macro' ? (
+                  {effectiveMode === 'sections' ? (
                     <>
                       <span className="wb-map-legend-item">
                         <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true">
@@ -6081,9 +5511,100 @@ function KnowledgeMapInner({
             </aside>
           )}
 
+          {hasVisibleGraph && (
+            <div className="wb-zoom-dock wb-zoom-dock-floating" role="toolbar" aria-label="Map view and zoom controls">
+              <div className="wb-tier-group" role="group" aria-label="View detail mode">
+                {clusterCount >= 2 && (
+                  <button
+                    type="button"
+                    data-view-action="sections"
+                    className={`wb-dock-btn ${effectiveMode === 'sections' ? 'is-active' : ''}`}
+                    aria-pressed={effectiveMode === 'sections'}
+                    onClick={() => handleSetViewMode('sections')}
+                  >
+                    Sections
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-view-action="compact"
+                  className={`wb-dock-btn ${effectiveMode === 'compact' ? 'is-active' : ''}`}
+                  aria-pressed={effectiveMode === 'compact'}
+                  onClick={() => handleSetViewMode('compact')}
+                >
+                  Compact
+                </button>
+                <button
+                  type="button"
+                  data-view-action="detailed"
+                  className={`wb-dock-btn ${effectiveMode === 'detailed' ? 'is-active' : ''}`}
+                  aria-pressed={effectiveMode === 'detailed'}
+                  onClick={() => handleSetViewMode('detailed')}
+                >
+                  Detailed
+                </button>
+              </div>
+
+              <span className="wb-dock-sep" aria-hidden="true" />
+
+              <button
+                type="button"
+                className="wb-dock-btn"
+                aria-label="Zoom out"
+                title="Zoom out"
+                onClick={() =>
+                  void zoomTo(Math.max(MAP_MIN_ZOOM, getZoom() / 1.25), { duration: 180 })
+                }
+              >
+                −
+              </button>
+              <button
+                type="button"
+                className="wb-dock-btn"
+                aria-label="Zoom in"
+                title="Zoom in"
+                onClick={() =>
+                  void zoomTo(Math.min(MAP_MAX_ZOOM, getZoom() * 1.25), { duration: 180 })
+                }
+              >
+                +
+              </button>
+              <button
+                type="button"
+                className="wb-dock-btn"
+                title="Fit map to view"
+                onClick={handleFitFullGraph}
+              >
+                Fit
+              </button>
+              {canShowMinimap && (
+                <button
+                  type="button"
+                  className={`wb-dock-btn ${showMinimap ? 'is-active' : ''}`}
+                  aria-pressed={showMinimap}
+                  onClick={() => setShowMinimap((v) => !v)}
+                >
+                  Minimap
+                </button>
+              )}
+              <button
+                ref={legendBtnRef}
+                type="button"
+                className={`wb-dock-btn wb-dock-help-btn ${showLegend ? 'is-active' : ''}`}
+                aria-label="Map legend"
+                aria-expanded={showLegend}
+                title="Legend"
+                onClick={handleToggleLegend}
+              >
+                ?
+              </button>
+            </div>
+          )}
+
           {presentedNode && inspectorPhase !== 'hidden' && (
             <ClaimInspector
               node={presentedNode}
+              coreOrder={coreOrderById.get(presentedNode.id) ?? null}
               state={inspectorPhase}
               allNodes={graph?.nodes ?? []}
               edges={graph?.edges ?? []}
@@ -6356,7 +5877,7 @@ function KnowledgeMapInner({
                     type="text"
                     className="wb-search-input"
                     aria-label="Search claims"
-                    placeholder="Jump to claim by ID, title, section, or tag…"
+                    placeholder="Jump to claim by ID, title, or section…"
                     value={searchQuery}
                     onChange={(e) => {
                       setSearchQuery(e.target.value);
@@ -6420,7 +5941,7 @@ function KnowledgeMapInner({
                               <span aria-hidden="true">·</span>
                               <span>{getNodeClusterLabel(item)}</span>
                               <span aria-hidden="true">·</span>
-                              <span>{formatClaimPriorityLabel(prio, item.spine_order)}</span>
+                              <span>{formatClaimPriorityLabel(prio, coreOrderById.get(item.id) ?? null)}</span>
                             </span>
                           </span>
                         </button>
@@ -6495,89 +6016,6 @@ function KnowledgeMapInner({
               </div>
             </div>
           )}
-        </div>
-
-        <div className="wb-map-footer">
-          <div className="wb-zoom-dock" role="toolbar" aria-label="Map view and zoom controls">
-            <div className="wb-tier-group" role="group" aria-label="View detail mode">
-              <button
-                type="button"
-                data-detail-mode="auto"
-                className={`wb-dock-btn wb-dock-auto ${detailMode === 'auto' ? 'is-active' : ''}`}
-                aria-pressed={detailMode === 'auto'}
-                title="Automatically switch between Macro, Meso, and Micro when zooming"
-                onClick={handleToggleAutoMode}
-              >
-                <span className="wb-auto-dot" aria-hidden="true" />
-                Auto
-              </button>
-              {TIER_BUTTONS.map(({ tier, label }) => {
-                const isPinned = detailMode === tier;
-                const isCurrent = activeTier === tier;
-                return (
-                  <button
-                    key={tier}
-                    type="button"
-                    data-zoom-action={tier}
-                    className={`wb-dock-btn ${isCurrent ? 'is-active' : ''} ${isPinned ? 'is-pinned' : ''}`}
-                    aria-pressed={isCurrent}
-                    title={
-                      isPinned
-                        ? `Pinned to ${label} (click again to return to Auto)`
-                        : `Switch to ${label} view`
-                    }
-                    onClick={() => handleSetTier(tier)}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <span className="wb-dock-sep" aria-hidden="true" />
-
-            <button
-              type="button"
-              className="wb-dock-btn"
-              aria-label="Zoom out"
-              onClick={() =>
-                void zoomTo(Math.max(zoomLimits.minZoom, getZoom() / 1.25), { duration: 180 })
-              }
-            >
-              −
-            </button>
-            <ZoomPctReadout />
-            <button
-              type="button"
-              className="wb-dock-btn"
-              aria-label="Zoom in"
-              onClick={() =>
-                void zoomTo(Math.min(zoomLimits.maxZoom, getZoom() * 1.25), { duration: 180 })
-              }
-            >
-              +
-            </button>
-            <button type="button" className="wb-dock-btn" onClick={handleFitFullGraph}>
-              Fit
-            </button>
-            <button
-              type="button"
-              className={`wb-dock-btn ${showMinimap ? 'is-active' : ''}`}
-              aria-pressed={showMinimap}
-              onClick={() => setShowMinimap((v) => !v)}
-            >
-              Minimap
-            </button>
-            <button
-              type="button"
-              className={`wb-dock-btn ${showLegend ? 'is-active' : ''}`}
-              aria-pressed={showLegend}
-              onClick={handleToggleLegend}
-            >
-              Legend
-            </button>
-          </div>
-          <span className="wb-map-hint wb-muted">{footerHint}</span>
         </div>
       </div>
     </div>

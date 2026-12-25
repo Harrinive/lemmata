@@ -168,21 +168,29 @@ def test_mcp_agent_owned_draft_allows_direct_updates_until_human_disk_edit(tmp_p
     tools = srv._tool_manager._tools
     eng = KnowledgeGraphEngine(tmp_path)
 
-    r1 = tools["record_claim"].fn(
-        claim_id="C-DRAFT",
-        title="Draft flux sweep",
-        summary="Initial draft estimate.",
-        statement="Initial estimate $f_{01} = 0.48$ GHz.",
+    r1 = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "C-DRAFT",
+                "title": "Draft flux sweep",
+                "statement": "Initial estimate $f_{01} = 0.48$ GHz.",
+            }
+        ],
         workspace=str(tmp_path),
     )
-    assert r1.get("routed_to_proposal") is not True
-    assert r1["status"] == "proposed"
+    assert r1["routed_to_proposals"] == []
+    assert r1["created"] == ["C-DRAFT"]
+    assert eng.get_node("C-DRAFT").status == EpistemicStatus.PROPOSED
 
-    tools["record_claim"].fn(
-        claim_id="A-BASE",
-        kind="assumption",
-        title="Half-flux bias",
-        statement="Flux bias fixed at $\\Phi_{\\mathrm{ext}} = 0.5\\,\\Phi_0$.",
+    tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "A-BASE",
+                "kind": "assumption",
+                "title": "Half-flux bias",
+                "statement": "Flux bias fixed at $\\Phi_{\\mathrm{ext}} = 0.5\\,\\Phi_0$.",
+            }
+        ],
         workspace=str(tmp_path),
     )
 
@@ -193,21 +201,25 @@ def test_mcp_agent_owned_draft_allows_direct_updates_until_human_disk_edit(tmp_p
     state1, _ = load_curator_state(tmp_path / DEFAULT_STATE_REL)
     assert state1.curator_last_semantic_sha256["C-DRAFT"] == node1.semantic_sha256()
 
-    r2 = tools["record_claim"].fn(
-        claim_id="C-DRAFT",
-        title="Draft flux sweep",
-        summary="Refined draft estimate.",
-        statement="Refined estimate $f_{01} = 0.487$ GHz.",
+    r2 = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "C-DRAFT",
+                "title": "Draft flux sweep",
+                "statement": "Refined estimate $f_{01} = 0.487$ GHz.",
+            }
+        ],
         workspace=str(tmp_path),
     )
-    assert r2.get("routed_to_proposal") is not True
+    assert r2["routed_to_proposals"] == []
+    assert r2["updated"] == ["C-DRAFT"]
     assert not list((tmp_path / ".research" / "proposals").glob("*.json"))
     node2 = eng.get_node("C-DRAFT")
     assert node2 is not None
     assert node2.curated_by == "agent"
     assert "0.487" in node2.statement
 
-    batch_res = tools["record_claims_batch"].fn(
+    batch_res = tools["record_claims"].fn(
         claims=[
             {
                 "id": "C-DRAFT",
@@ -233,14 +245,18 @@ def test_mcp_agent_owned_draft_allows_direct_updates_until_human_disk_edit(tmp_p
     )
     md_path.write_text(edited_md, encoding="utf-8")
 
-    r3 = tools["record_claim"].fn(
-        claim_id="C-DRAFT",
-        title="Draft flux sweep",
-        statement="Agent wants to overwrite researcher edit.",
+    r3 = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "C-DRAFT",
+                "title": "Draft flux sweep",
+                "statement": "Agent wants to overwrite researcher edit.",
+            }
+        ],
         workspace=str(tmp_path),
     )
-    assert r3["routed_to_proposal"] is True
-    assert r3["proposal"]["proposal_id"].startswith("kpr-")
+    assert len(r3["routed_to_proposals"]) == 1
+    assert r3["routed_to_proposals"][0]["proposal_id"].startswith("kpr-")
     assert md_path.read_text(encoding="utf-8") == edited_md
 
 
@@ -368,7 +384,7 @@ def test_record_claims_batch_15_claims_20_edges_single_undo_entry(tmp_path: Path
     assert len(claims) == 15
     assert len(edges) == 20
 
-    res = tools["record_claims_batch"].fn(claims=claims, edges=edges, workspace=str(tmp_path))
+    res = tools["record_claims"].fn(claims=claims, edges=edges, workspace=str(tmp_path))
     assert len(res["created"]) == 15
     assert res["edges_added"] == 20
     assert res["routed_to_proposals"] == []
@@ -396,18 +412,14 @@ def test_revert_change_conflict_detection_force_override_and_watermark_sync(tmp_
     tools = srv._tool_manager._tools
     eng = KnowledgeGraphEngine(tmp_path)
 
-    tools["record_claim"].fn(
-        claim_id="C-SEQ",
-        title="Sequence test",
-        statement="Version 1.",
+    tools["record_claims"].fn(
+        claims=[{"id": "C-SEQ", "title": "Sequence test", "statement": "Version 1."}],
         workspace=str(tmp_path),
     )
     chg1 = eng.list_change_history(limit=1)["changes"][0]["change_id"]
 
-    tools["record_claim"].fn(
-        claim_id="C-SEQ",
-        title="Sequence test",
-        statement="Version 2.",
+    tools["record_claims"].fn(
+        claims=[{"id": "C-SEQ", "title": "Sequence test", "statement": "Version 2."}],
         workspace=str(tmp_path),
     )
     chg2 = eng.list_change_history(limit=1)["changes"][0]["change_id"]
@@ -415,10 +427,8 @@ def test_revert_change_conflict_detection_force_override_and_watermark_sync(tmp_
     assert node_v2 is not None
     sha_v2 = node_v2.semantic_sha256()
 
-    tools["record_claim"].fn(
-        claim_id="C-SEQ",
-        title="Sequence test",
-        statement="Version 3.",
+    tools["record_claims"].fn(
+        claims=[{"id": "C-SEQ", "title": "Sequence test", "statement": "Version 3."}],
         workspace=str(tmp_path),
     )
     chg3 = eng.list_change_history(limit=1)["changes"][0]["change_id"]
@@ -439,13 +449,18 @@ def test_revert_change_conflict_detection_force_override_and_watermark_sync(tmp_
     state_synced, _ = load_curator_state(tmp_path / DEFAULT_STATE_REL)
     assert state_synced.curator_last_semantic_sha256["C-SEQ"] == sha_v2
 
-    direct_followup = tools["record_claim"].fn(
-        claim_id="C-SEQ",
-        title="Sequence test",
-        statement="Version 2b directly after revert.",
+    direct_followup = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "C-SEQ",
+                "title": "Sequence test",
+                "statement": "Version 2b directly after revert.",
+            }
+        ],
         workspace=str(tmp_path),
     )
-    assert direct_followup.get("routed_to_proposal") is not True
+    assert direct_followup["routed_to_proposals"] == []
+    assert direct_followup["updated"] == ["C-SEQ"]
     chg_v2b = eng.list_change_history(limit=1)["changes"][0]["change_id"]
 
     md_path = eng.store.claim_path("C-SEQ")

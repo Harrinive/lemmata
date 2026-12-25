@@ -37,7 +37,7 @@ def test_batch_fault_is_recoverable_or_leaves_no_effect(tmp_path, monkeypatch, b
     assert tmp_path.resolve() != Path.cwd().resolve()
     engine = KnowledgeGraphEngine(tmp_path)
     engine.upsert_node(ClaimNode(id='C-P', title='Protected', statement='Human premise.', curated_by='human'))
-    tool = build_workbench_mcp_server(tmp_path)._tool_manager._tools['record_claims_batch'].fn
+    tool = build_workbench_mcp_server(tmp_path)._tool_manager._tools['record_claims'].fn
     request = dict(claims=[{'id': cid, 'title': cid, 'statement': 'Batch content.'} for cid in ('C-A','C-B','C-P')], workspace=str(tmp_path))
     before = domain_snapshot(tmp_path)
     injected = False
@@ -93,7 +93,7 @@ def test_live_producers_recover_exact_scope(tmp_path, monkeypatch, boundary, whe
     engine.upsert_node(ClaimNode(id='C-P', title='Protected', statement='Human premise.', curated_by='human'))
     cycle_id, claims = reviewed_batch_fixture(tmp_path, engine, ('C-A', 'C-B', 'C-P'))
     cycle = tmp_path / '.research/review_cycle.json'
-    tool = build_workbench_mcp_server(tmp_path)._tool_manager._tools['record_claims_batch'].fn
+    tool = build_workbench_mcp_server(tmp_path)._tool_manager._tools['record_claims'].fn
     from lemmata_kg import observation
     owner, name = {'claim': (MarkdownClaimStore, 'write_claim'),
                    'proposal': (batch_recovery, '_atomic_write_text'),
@@ -180,7 +180,7 @@ def crash(self, node, edges=None):
         os._exit(29)
     return result
 MarkdownClaimStore.write_claim = crash
-build_workbench_mcp_server(root)._tool_manager._tools['record_claims_batch'].fn(claims=[
+build_workbench_mcp_server(root)._tool_manager._tools['record_claims'].fn(claims=[
     {'id': cid, 'title': cid, 'statement': 'Batch content.'} for cid in ('C-A','C-B')])
 '''
     result = subprocess.run([sys.executable, '-c', script, str(tmp_path)], env=os.environ.copy())
@@ -226,7 +226,7 @@ def test_staging_uses_actual_artifact_evidence_without_copying(tmp_path, monkeyp
         assert not (self.engine.project_root / binary.name).exists()
         return original_commit(self, result)
     monkeypatch.setattr(batch_recovery.PreparedBatch, 'commit', inspect)
-    tool = build_workbench_mcp_server(tmp_path)._tool_manager._tools['record_claims_batch'].fn
+    tool = build_workbench_mcp_server(tmp_path)._tool_manager._tools['record_claims'].fn
     result = tool(claims=[{'id': 'C-A', 'title': 'A', 'statement': 'A', 'artifacts': [{'file': 'scientific.bin'}]}])
     assert result['created'] == ['C-A'] and seen == [tmp_path]
     assert binary.read_bytes() == b'actual scientific artifact'
@@ -244,7 +244,7 @@ def test_batch_undo_includes_proposals_and_review_pending(tmp_path, monkeypatch,
     marker = tmp_path / '.research/review_cycle.json'
     engine.upsert_node(ClaimNode(id='C-human', title='Human', status='verified'))
     original_pending = engine.pending_review_claims(cycle_id)
-    tool = build_workbench_mcp_server(tmp_path)._tool_manager._tools['record_claims_batch'].fn
+    tool = build_workbench_mcp_server(tmp_path)._tool_manager._tools['record_claims'].fn
     tool(claims=claims)
     batch_pending = engine.pending_review_claims(cycle_id)
     proposals = list(engine.proposals_dir.glob('*.json'))
@@ -279,7 +279,7 @@ def test_batch_side_effect_undo_interruption(tmp_path, monkeypatch, when):
 
     engine = KnowledgeGraphEngine(tmp_path)
     engine.upsert_node(ClaimNode(id='C-P', title='Protected', statement='Human premise.', curated_by='human'))
-    tool = build_workbench_mcp_server(tmp_path)._tool_manager._tools['record_claims_batch'].fn
+    tool = build_workbench_mcp_server(tmp_path)._tool_manager._tools['record_claims'].fn
     tool(claims=[{'id': cid, 'title': cid, 'statement': 'Batch content.'} for cid in ('C-A', 'C-P')])
     change = engine.list_change_history()['changes'][0]['change_id']
     original = batch_recovery.apply
@@ -305,6 +305,12 @@ def test_batch_side_effect_undo_interruption(tmp_path, monkeypatch, when):
 
 
 def test_recovery_tool_and_pending_revert_guard(tmp_path, monkeypatch):
+    import json
+
+    from lemmata_cli.main import app
+    from typer.testing import CliRunner
+
+    runner = CliRunner()
     engine = KnowledgeGraphEngine(tmp_path)
     with engine.change_batch():
         engine.upsert_node(ClaimNode(id='C-A', title='A'))
@@ -315,8 +321,112 @@ def test_recovery_tool_and_pending_revert_guard(tmp_path, monkeypatch):
         with pytest.raises(OSError):
             engine.revert_change(change)
     tools = build_workbench_mcp_server(tmp_path)._tool_manager._tools
-    result = tools['record_claims_batch'].fn(claims=[{'id': 'C-new', 'title': 'New', 'statement': 'New'}])
+    assert 'recover_pending_batch' not in tools
+    result = tools['record_claims'].fn(claims=[{'id': 'C-new', 'title': 'New', 'statement': 'New'}])
     assert 'Interrupted undo' in result['error']
     assert not engine.store.claim_path('C-new').exists()
-    assert tools['recover_pending_batch'].fn(inspect_only=True) == {'status': 'no_pending_batch'}
-    assert 'undo pending' in tools['recover_pending_batch'].fn()['error']
+    with pytest.raises(ValueError, match='Interrupted undo'):
+        engine.auto_recover_pending_batch()
+
+    insp_cli = runner.invoke(app, ['kg', 'recover', '--workspace', str(tmp_path), '--inspect', '--json'])
+    assert insp_cli.exit_code == 0, insp_cli.output
+    assert json.loads(insp_cli.stdout) == {'status': 'no_pending_batch'}
+
+    rec_cli = runner.invoke(app, ['kg', 'recover', '--workspace', str(tmp_path), '--json'])
+    assert rec_cli.exit_code != 0
+    assert 'undo pending' in json.loads(rec_cli.stdout)['error']
+
+
+def test_auto_recover_clean_batch_vs_fail_closed_human_conflict_and_cli(tmp_path, monkeypatch):
+    import json
+
+    from lemmata_cli.main import app
+    from typer.testing import CliRunner
+
+    runner = CliRunner()
+    tools = build_workbench_mcp_server(tmp_path)._tool_manager._tools
+    original = MarkdownClaimStore.write_claim
+
+    # 1. Clean interrupted batch auto-recovers transparently on the next `record_claims` call
+    fired = False
+
+    def fail_after_first(self, node, edges=None):
+        nonlocal fired
+        res = original(self, node, edges)
+        if self.project_root == tmp_path and node.id == 'C-A' and not fired:
+            fired = True
+            raise OSError('injected clean interruption')
+        return res
+
+    with monkeypatch.context() as patch:
+        patch.setattr(MarkdownClaimStore, 'write_claim', fail_after_first)
+        with pytest.raises(OSError, match='injected clean interruption'):
+            tools['record_claims'].fn(
+                claims=[
+                    {'id': 'C-A', 'title': 'A', 'statement': 'Clean A.'},
+                    {'id': 'C-B', 'title': 'B', 'statement': 'Clean B.'},
+                ],
+                workspace=str(tmp_path),
+            )
+    assert (tmp_path / '.research' / 'pending_batch.json').is_file()
+
+    follow_up = tools['record_claims'].fn(
+        claims=[{'id': 'C-C', 'title': 'C', 'statement': 'Follow-up C.'}],
+        workspace=str(tmp_path),
+    )
+    assert 'error' not in follow_up
+    assert follow_up.get('auto_recovered_batch') is True
+    assert follow_up['created'] == ['C-C']
+    eng = KnowledgeGraphEngine(tmp_path)
+    assert not eng._pending_batch_path.exists()
+    assert eng.get_node('C-A').statement == 'Clean A.'
+    assert eng.get_node('C-B').statement == 'Clean B.'
+    assert eng.get_node('C-C').statement == 'Follow-up C.'
+
+    # 2. Interrupted batch with conflicting human edit FAILS CLOSED and points to `lemmata kg recover`
+    fired2 = False
+
+    def fail_second_batch(self, node, edges=None):
+        nonlocal fired2
+        res = original(self, node, edges)
+        if self.project_root == tmp_path and node.id == 'C-D' and not fired2:
+            fired2 = True
+            raise OSError('injected second interruption')
+        return res
+
+    with monkeypatch.context() as patch:
+        patch.setattr(MarkdownClaimStore, 'write_claim', fail_second_batch)
+        with pytest.raises(OSError, match='injected second interruption'):
+            tools['record_claims'].fn(
+                claims=[
+                    {'id': 'C-D', 'title': 'D', 'statement': 'Batch D.'},
+                    {'id': 'C-E', 'title': 'E', 'statement': 'Batch E.'},
+                ],
+                workspace=str(tmp_path),
+            )
+    human_path = eng.store.claim_path('C-D')
+    original_md = human_path.read_text(encoding='utf-8')
+    human_path.write_text(original_md.replace('Batch D.', 'Human edited D.'), encoding='utf-8')
+
+    blocked = tools['record_claims'].fn(
+        claims=[{'id': 'C-F', 'title': 'F', 'statement': 'Should block.'}],
+        workspace=str(tmp_path),
+    )
+    assert 'error' in blocked
+    assert 'lemmata kg recover' in blocked['error']
+    assert 'Human edited D.' in human_path.read_text(encoding='utf-8')
+    assert not eng.store.claim_path('C-F').exists()
+
+    cli_inspect = runner.invoke(app, ['kg', 'recover', '--workspace', str(tmp_path), '--inspect', '--json'])
+    assert cli_inspect.exit_code == 0, cli_inspect.output
+    assert json.loads(cli_inspect.stdout)['conflicts']
+
+    cli_blocked = runner.invoke(app, ['kg', 'recover', '--workspace', str(tmp_path), '--json'])
+    assert cli_blocked.exit_code != 0
+
+    # Once human resolves conflict, `lemmata kg recover --json` finishes cleanly
+    human_path.write_text(original_md, encoding='utf-8')
+    cli_ok = runner.invoke(app, ['kg', 'recover', '--workspace', str(tmp_path), '--json'])
+    assert cli_ok.exit_code == 0, cli_ok.output
+    assert json.loads(cli_ok.stdout)['created'] == ['C-D', 'C-E']
+    assert eng.get_node('C-E').statement == 'Batch E.'

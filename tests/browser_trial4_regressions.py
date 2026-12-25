@@ -369,25 +369,43 @@ with TemporaryDirectory(prefix="lemmata-trial4-ui-") as tmp:
                 {"c01_katex": c01_katex, "c02_katex": c02_katex, "c03_katex": c03_katex},
             )
 
-            # Fix #5b: Narrow viewport Legend single-row & clear of MiniMap
+            # Single-cluster graph omits TopicContainerNode outer frame, breadcrumb, and Sections mode
+            check(
+                "single-cluster omits outer container frame and Sections mode",
+                page.locator(".wb-topic-container").count() == 0
+                and page.locator('[data-view-action="sections"]').count() == 0
+                and page.locator('[data-view-action="compact"]').is_visible()
+                and page.locator('[data-view-action="detailed"]').is_visible(),
+                {
+                    "containers": page.locator(".wb-topic-container").count(),
+                    "sections_btn": page.locator('[data-view-action="sections"]').count(),
+                },
+            )
+
+            # Fix #5b: Legend behind ? popover (closed by default) & Minimap hidden (<15 nodes)
             legend = page.locator('[data-testid="map-legend"]')
-            if legend.count() == 0:
-                legend_btn = page.get_by_role("button", name="Legend", exact=True)
-                if legend_btn.count() > 0:
-                    legend_btn.click()
-                    page.wait_for_timeout(200)
-            minimap = page.locator(".wb-minimap")
-            if legend.count() > 0 and minimap.count() > 0:
-                lbox = legend.bounding_box()
-                mbox = minimap.bounding_box()
-                check(
-                    "narrow legend compact single-row clear of minimap",
-                    lbox is not None
-                    and mbox is not None
-                    and lbox["height"] <= 42
-                    and (lbox["x"] + lbox["width"]) <= mbox["x"] - 4,
-                    {"legend": lbox, "minimap": mbox},
-                )
+            check(
+                "legend closed by default and minimap hidden under 15 nodes",
+                legend.count() == 0
+                and page.locator(".wb-minimap").count() == 0
+                and page.get_by_role("button", name="Minimap", exact=True).count() == 0,
+                {
+                    "legend": legend.count(),
+                    "minimap": page.locator(".wb-minimap").count(),
+                },
+            )
+            page.get_by_role("button", name="Map legend").click()
+            page.wait_for_timeout(200)
+            lbox = legend.bounding_box()
+            check(
+                "narrow legend popover opens cleanly within viewport",
+                lbox is not None
+                and lbox["x"] >= 0
+                and (lbox["x"] + lbox["width"]) <= 740,
+                lbox,
+            )
+            page.get_by_role("button", name="Hide legend").click()
+            page.wait_for_timeout(200)
 
             # Fix #5b: Changes popover compact on narrow pane (does not blanket >50% width)
             changes_btn = page.get_by_role("button", name="Changes", exact=False).first
@@ -405,65 +423,63 @@ with TemporaryDirectory(prefix="lemmata-trial4-ui-") as tmp:
 
             page.close()
 
-            # ---- Test 2: Compute Matrix (HDF5 restore, transpose fix, NaN splitting, ref-line, failed collapse, running badge) ----
+            # ---- Test 2: Compute Matrix (simplified tabs, Data browser, transpose fix, NaN splitting, ref-line, failed collapse) ----
             page = browser.new_page(viewport={"width": 1100, "height": 900})
             page.set_default_timeout(5000)
             page.goto(base, wait_until="domcontentloaded")
             page.get_by_role("tab", name="Compute Matrix").click()
             page.wait_for_selector(f'[data-study-id="{win_sid}"]')
 
-            # Fix #3b: Left study card shows explicit "Running" badge even when pct=42
+            # Item 2.3: Running study card shows live ring + progress bar + pct WITHOUT redundant Running pill;
+            # idle study card has NO progressbar and NO .wb-study-headline pill.
             fl_card = page.locator(f'[data-study-id="{fl_sid}"]')
+            win_card = page.locator(f'[data-study-id="{win_sid}"]')
             fl_card_text = fl_card.inner_text()
             check(
-                "running study card shows explicit Running pill alongside pct",
-                "Running" in fl_card_text and "42%" in fl_card_text,
-                fl_card_text,
+                "running study card shows live ring, progress bar, and pct without Running pill",
+                fl_card.locator(".wb-live-ring-running").count() == 1
+                and fl_card.locator('[role="progressbar"]').count() == 1
+                and "42%" in fl_card_text
+                and "Running" not in fl_card_text
+                and win_card.locator('[role="progressbar"]').count() == 0
+                and page.locator(".wb-study-headline").count() == 0,
+                {"fl_text": fl_card_text, "win_pbar": win_card.locator('[role="progressbar"]').count()},
             )
 
             # Click 2D Operating Window study
-            page.locator(f'[data-study-id="{win_sid}"]').click()
+            win_card.click()
             page.wait_for_selector(".wb-subtabs")
 
-            # Fix #5c: .wb-subtabs stays on a single row
+            # Fix #5c: .wb-subtabs stays on a single row & exposes strictly Overview / Data / Runs (<3 runs -> no Sweep)
             subtabs_box = page.locator(".wb-subtabs").bounding_box()
+            win_tabs = [
+                " ".join(t.split()).split()[0]
+                for t in page.locator(".wb-subtabs [role='tab']").all_inner_texts()
+            ]
             check(
-                "compute subtabs single row",
-                subtabs_box is not None and subtabs_box["height"] <= 42,
-                subtabs_box,
+                "compute subtabs single row with simplified 3-tab contract",
+                subtabs_box is not None
+                and subtabs_box["height"] <= 42
+                and win_tabs == ["Overview", "Data", "Runs"]
+                and page.locator(".wb-overview-hdf5-hint").count() == 0,
+                {"box": subtabs_box, "tabs": win_tabs},
             )
 
-            # Fix #3d: Overview defaults to Figures with Figures | Interactive Views toggle
-            overview_switcher = page.get_by_role("group", name="Overview display")
+            # Item 1.2: Overview stacks Figures first, then Pinned Views below (no nested switcher, no Custom Views tab)
+            gallery_box = page.locator(".wb-gallery-grid").bounding_box()
+            views_box = page.locator(".wb-overview-views").bounding_box()
             check(
-                "overview defaults to curated Figures before Interactive Views",
-                overview_switcher.is_visible()
-                and page.locator(".wb-gallery-grid").is_visible()
-                and page.locator(".wb-overview-views").count() == 0,
-                {
-                    "switcher": overview_switcher.is_visible(),
-                    "gallery": page.locator(".wb-gallery-grid").is_visible(),
-                    "views_count": page.locator(".wb-overview-views").count(),
-                },
+                "overview stacks curated Figures above Pinned Views without nested switcher",
+                page.get_by_role("group", name="Overview display").count() == 0
+                and page.get_by_role("tab", name="Custom Views").count() == 0
+                and gallery_box is not None
+                and views_box is not None
+                and gallery_box["y"] < views_box["y"],
+                {"gallery": gallery_box, "views": views_box},
             )
 
-            # Fix #3a: 2D Heatmap tab IS visible despite varying numerical parameter M_steps in {64, 80}
-            hm_tab = page.get_by_role("tab", name="2D Heatmap")
-            check("2D Heatmap tab visible on numerical-varying HDF5 study", hm_tab.is_visible(), hm_tab.inner_text() if hm_tab.count() else None)
-
-            # Fix #3a: Explore tab offers HDF5 Arrays | Run Sweep toggle and defaults to HDF5 Arrays
-            page.get_by_role("tab", name="Explore").click()
-            src_group = page.get_by_role("group", name="Explore data source")
-            h5_btn = src_group.get_by_role("button", name="HDF5 Arrays", exact=False)
-            check(
-                "Explore defaults to HDF5 Arrays with Run Sweep toggle",
-                src_group.is_visible() and h5_btn.get_attribute("aria-pressed") == "true",
-                src_group.inner_text() if src_group.count() else None,
-            )
-
-            # Fix #2a: Transposed HDF5 heatmap (57x96 -> 96x57) aligns X=[5.8..8.6] & Y=[0..95] + mismatch warns
-            page.get_by_role("tab", name="Custom Views").click()
-            trans_card = page.locator('[data-view-id="transposed-heatmap"]')
+            # Fix #2a: Transposed HDF5 heatmap (57x96 -> 96x57) aligns X=[5.8..8.6] & Y=[0..95] + mismatch warns (in Overview Pinned Views)
+            trans_card = page.locator('.wb-overview-views [data-view-id="transposed-heatmap"]')
             trans_card.locator(".wb-hm-canvas").wait_for()
             x_ticks = trans_card.locator(".wb-hm-canvas-ticks").inner_text()
             y_ticks = trans_card.locator(".wb-hm-canvas-yticks").inner_text()
@@ -479,7 +495,7 @@ with TemporaryDirectory(prefix="lemmata-trial4-ui-") as tmp:
                 {"x_ticks": x_ticks, "y_ticks": y_ticks, "readout": readout},
             )
 
-            mismatch_card = page.locator('[data-view-id="mismatched-heatmap"]')
+            mismatch_card = page.locator('.wb-overview-views [data-view-id="mismatched-heatmap"]')
             mismatch_alert = mismatch_card.locator('[role="alert"]').inner_text()
             check(
                 "mismatched heatmap surfaces explicit axis warning",
@@ -487,20 +503,51 @@ with TemporaryDirectory(prefix="lemmata-trial4-ui-") as tmp:
                 mismatch_alert,
             )
 
+            # Item 2.1 & 2.7: Data tab has All|1D|2D|N-D filter pills, Open in H5Web, Pin to Overview,
+            # single-line health strip, and hides Slice input on 1D arrays.
+            page.get_by_role("tab", name="Data").click()
+            dim_group = page.get_by_role("group", name="Filter datasets by dimensionality")
+            dim_group.wait_for()
+            h5_btn = page.get_by_role("button", name="Open in H5Web")
+            pin_btn = page.get_by_role("button", name="Pin to Overview")
+            dim_group.get_by_role("button", name="1D", exact=False).click()
+            page.locator(".wb-data-entry-btn", has_text="/above_qubit/n_safe").click()
+            page.wait_for_selector(".wb-data-health-strip")
+            slice_1d_count = page.get_by_label("Array slice expression").count()
+            dim_group.get_by_role("button", name="2D", exact=False).click()
+            page.locator(".wb-data-entry-btn", has_text="/above_qubit/log10_p3_worst_2d").click()
+            page.locator(".wb-data-stage .wb-hm-canvas").wait_for()
+            slice_2d_visible = page.get_by_label("Array slice expression").is_visible()
+            check(
+                "Data tab provides dim filters, H5Web/Pin actions, and hides Slice input on 1D arrays",
+                h5_btn.is_visible()
+                and pin_btn.is_visible()
+                and slice_1d_count == 0
+                and slice_2d_visible,
+                {
+                    "h5_btn": h5_btn.is_visible(),
+                    "pin_btn": pin_btn.is_visible(),
+                    "slice_1d_count": slice_1d_count,
+                    "slice_2d_visible": slice_2d_visible,
+                },
+            )
+
             # Switch to Floquet Benchmark study
             page.locator(f'[data-study-id="{fl_sid}"]').click()
-            page.get_by_role("tab", name="Compare & Diff").click()
+            page.get_by_role("tab", name="Runs").click()
             page.wait_for_selector(".wb-diff-table")
 
-            # Fix #3c: Running run renders "Running" (NOT "Unverified") & failed attempts collapsed behind toggle
+            # Fix #3c: Running run renders "Running" (NOT "Unverified") & failed attempts collapsed behind toggle;
+            # Item 2.7: Run Table filters hidden when runs <= 5.
             table_text = page.locator(".wb-diff-table").inner_text()
             toggle_btn = page.get_by_role("button", name="Show 2 failed attempts")
             check(
-                "run table renders Running & collapses 2 failed attempts",
+                "run table renders Running, collapses 2 failed attempts, and hides filters (<=5 runs)",
                 "Running" in table_text
                 and "Unverified" not in table_text
                 and "fl-fail-1" not in table_text
-                and toggle_btn.is_visible(),
+                and toggle_btn.is_visible()
+                and page.get_by_label("Filter runs").count() == 0,
                 {"table": table_text, "toggle": toggle_btn.is_visible()},
             )
             toggle_btn.click()
@@ -511,9 +558,9 @@ with TemporaryDirectory(prefix="lemmata-trial4-ui-") as tmp:
                 expanded_text,
             )
 
-            # Fix #2b: NaN-gapped 1D curve splits SVG path into 2 disconnected M segments + isolated dot
-            page.get_by_role("tab", name="Custom Views").click()
-            nan_card = page.locator('[data-view-id="nan-gapped-curve"]')
+            # Fix #2b: NaN-gapped 1D curve splits SVG path into 2 disconnected M segments + isolated dot (in Overview Pinned Views)
+            page.get_by_role("tab", name="Overview").click()
+            nan_card = page.locator('.wb-overview-views [data-view-id="nan-gapped-curve"]')
             nan_card.locator("svg.wb-chart-svg path").first.wait_for()
             path_d = nan_card.locator("svg.wb-chart-svg path").first.get_attribute("d") or ""
             m_count = path_d.count("M")
@@ -525,7 +572,7 @@ with TemporaryDirectory(prefix="lemmata-trial4-ui-") as tmp:
             )
 
             # Fix #2c: Right-edge vertical reference line label uses text-anchor="end"
-            ref_card = page.locator('[data-view-id="right-edge-refline"]')
+            ref_card = page.locator('.wb-overview-views [data-view-id="right-edge-refline"]')
             ref_lbl = ref_card.locator("svg.wb-chart-svg text.wb-chart-reflabel").first
             ref_lbl.wait_for()
             anchor = ref_lbl.get_attribute("text-anchor")

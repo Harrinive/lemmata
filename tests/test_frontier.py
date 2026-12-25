@@ -133,7 +133,7 @@ def _seed_physics_graph(root: Path) -> KnowledgeGraphEngine:
             title="Mechanism behind strong-drive shift",
             statement="Does the shift come from Bloch-Siegert or parasitic junction modes?",
             status=EpistemicStatus.PROPOSED,
-            priority=ClaimPriority.EXPLORATORY,
+            priority=ClaimPriority.SUPPORTING,
         ),
         auto_propagate=False,
     )
@@ -144,7 +144,7 @@ def _seed_physics_graph(root: Path) -> KnowledgeGraphEngine:
             title="Picture A: Bloch-Siegert counter-rotating shift",
             statement="Strong drive shifts $\\omega_{01}$ via counter-rotating terms.",
             status=EpistemicStatus.PROPOSED,
-            priority=ClaimPriority.EXPLORATORY,
+            priority=ClaimPriority.SUPPORTING,
             artifacts=[ArtifactRef(file="toy.py")],
         ),
         edges=[KnowledgeEdge(source="P-01", target="Q-01", kind=EdgeKind.SUPPORTS)],
@@ -157,7 +157,7 @@ def _seed_physics_graph(root: Path) -> KnowledgeGraphEngine:
             title="Picture B: Parasitic array mode hybridization",
             statement="Array mode hybridizes with qubit transition.",
             status=EpistemicStatus.PROPOSED,
-            priority=ClaimPriority.EXPLORATORY,
+            priority=ClaimPriority.SUPPORTING,
             artifacts=[ArtifactRef(file="toy.py")],
         ),
         edges=[KnowledgeEdge(source="P-02", target="Q-01", kind=EdgeKind.REFUTES)],
@@ -186,7 +186,7 @@ def test_frontier_orders_stale_roots_then_ready_leaves_and_caps_explore(tmp_path
                 title=f"Secondary question {idx}",
                 statement="Open exploration question.",
                 status=EpistemicStatus.PROPOSED,
-                priority=ClaimPriority.EXPLORATORY,
+                priority=ClaimPriority.SUPPORTING,
             ),
             auto_propagate=False,
         )
@@ -261,8 +261,12 @@ def test_mcp_and_cli_expose_frontier_context_packet_and_preflight_claims(tmp_pat
 
     preflight_data = _call_tool_json(
         srv,
-        "check_conventions_and_backtracks",
-        {"workspace": str(tmp_path), "topic": "stale root derivation"},
+        "query_knowledge",
+        {
+            "workspace": str(tmp_path),
+            "query": "stale root derivation",
+            "include_conventions": True,
+        },
     )
     assert preflight_data["stale_count"] == 2
     assert any(c["id"] == "L-STALE-ROOT" for c in preflight_data["matching_claims"])
@@ -325,41 +329,52 @@ def test_optimistic_concurrency_defers_modified_claim_and_allows_disjoint_claim(
 
     conflict_res = _call_tool_json(
         srv,
-        "record_claim",
+        "record_claims",
         {
             "workspace": str(tmp_path),
-            "claim_id": "L-01",
-            "title": "Perturbative shift formula",
-            "statement": "Worker update based on old snapshot.",
-            "kind": "analytic",
-            "status": "proposed",
-            "expected_event_seq": snap_seq,
-            "expected_semantic_sha256": snap_sha,
+            "claims": [
+                {
+                    "id": "L-01",
+                    "title": "Perturbative shift formula",
+                    "statement": "Worker update based on old snapshot.",
+                    "kind": "analytic",
+                    "status": "proposed",
+                    "expected_event_seq": snap_seq,
+                    "expected_semantic_sha256": snap_sha,
+                }
+            ],
         },
     )
-    assert conflict_res["routed_to_proposal"] is True
-    assert conflict_res["concurrency_conflict"] is True
-    assert conflict_res["commit_action"] == "conflict_deferred"
-    assert conflict_res["proposal"]["concurrency_conflict"] is True
+    assert conflict_res["updated"] == []
+    assert len(conflict_res["routed_to_proposals"]) == 1
+    routed_entry = conflict_res["routed_to_proposals"][0]
+    assert routed_entry["claim_id"] == "L-01"
+    assert routed_entry["proposal_id"]
+    proposal_obj = eng.load_proposal(routed_entry["proposal_id"])
+    assert proposal_obj is not None and proposal_obj.concurrency_conflict is True
     after_conflict = eng.get_node("L-01")
     assert after_conflict is not None
     assert "fourth-order correction" in after_conflict.statement
 
     disjoint_res = _call_tool_json(
         srv,
-        "record_claim",
+        "record_claims",
         {
             "workspace": str(tmp_path),
-            "claim_id": "P-01",
-            "title": "Picture A: Bloch-Siegert counter-rotating shift",
-            "statement": "Refined toy estimate confirms $\\delta\\omega \\propto \\Omega_d^2 / (4\\omega_{01})$.",
-            "kind": "numeric",
-            "status": "proposed",
-            "expected_event_seq": snap_seq,
+            "claims": [
+                {
+                    "id": "P-01",
+                    "title": "Picture A: Bloch-Siegert counter-rotating shift",
+                    "statement": "Refined toy estimate confirms $\\delta\\omega \\propto \\Omega_d^2 / (4\\omega_{01})$.",
+                    "kind": "numeric",
+                    "status": "proposed",
+                    "expected_event_seq": snap_seq,
+                }
+            ],
         },
     )
-    assert disjoint_res.get("routed_to_proposal") is not True
-    assert disjoint_res["id"] == "P-01"
+    assert disjoint_res["routed_to_proposals"] == []
+    assert disjoint_res["updated"] == ["P-01"]
     updated_p01 = eng.get_node("P-01")
     assert updated_p01 is not None and "Refined toy estimate" in updated_p01.statement
 
@@ -512,7 +527,7 @@ def test_frontier_open_question_requires_directed_resolving_edge(tmp_path: Path)
             title="Does the bound tighten on planar trees?",
             statement="Builds on C-VER without a verified answer yet.",
             status=EpistemicStatus.PROPOSED,
-            priority=ClaimPriority.EXPLORATORY,
+            priority=ClaimPriority.SUPPORTING,
         ),
         edges=[KnowledgeEdge(source="Q-OPEN", target="C-VER", kind=EdgeKind.DEPENDS_ON)],
         auto_propagate=False,
@@ -524,7 +539,7 @@ def test_frontier_open_question_requires_directed_resolving_edge(tmp_path: Path)
             title="Question citing verified node in reverse direction",
             statement="Outgoing supports edge does not answer the question.",
             status=EpistemicStatus.PROPOSED,
-            priority=ClaimPriority.EXPLORATORY,
+            priority=ClaimPriority.SUPPORTING,
         ),
         edges=[KnowledgeEdge(source="Q-WRONG-DIR", target="C-VER", kind=EdgeKind.SUPPORTS)],
         auto_propagate=False,
@@ -536,7 +551,7 @@ def test_frontier_open_question_requires_directed_resolving_edge(tmp_path: Path)
             title="Question directly answered by verified theorem",
             statement="Resolved by incoming supports edge from C-VER.",
             status=EpistemicStatus.PROPOSED,
-            priority=ClaimPriority.EXPLORATORY,
+            priority=ClaimPriority.SUPPORTING,
         ),
         auto_propagate=False,
     )
@@ -547,7 +562,7 @@ def test_frontier_open_question_requires_directed_resolving_edge(tmp_path: Path)
             title="Question resolved by verified refutation",
             statement="Resolved by incoming refutes edge from C-VER.",
             status=EpistemicStatus.PROPOSED,
-            priority=ClaimPriority.EXPLORATORY,
+            priority=ClaimPriority.SUPPORTING,
         ),
         auto_propagate=False,
     )

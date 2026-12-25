@@ -16,9 +16,6 @@ import pytest
 from lemmata_cli.service_formatting import format_physics_key
 from lemmata_cli.view_server import create_view_server
 from lemmata_cli.workbench_mcp import (
-    CardTemplateLiteral,
-    RefactorOperationInput,
-    UpdateNodeFieldsInput,
     build_workbench_mcp_server,
 )
 from lemmata_cli.workbench_service import WorkbenchService
@@ -157,7 +154,6 @@ def test_card_template_is_visual_only_and_triggers_zero_staleness(tmp_path: Path
             card_template=CardTemplate.REGIME_SUMMARY,
         )
     )
-    assert changed.card_template is CardTemplate.REGIME_SUMMARY
     assert changed.cluster == "Dispersive readout"
     assert changed.layout_x == 120.0
     assert changed.layout_y == 240.0
@@ -167,57 +163,27 @@ def test_card_template_is_visual_only_and_triggers_zero_staleness(tmp_path: Path
     c1 = eng.get_node("C01")
     assert c1 is not None and c1.status is EpistemicStatus.VERIFIED
 
-    cleared = eng.upsert_node(
-        ClaimNode(
-            id="A01",
-            kind=ClaimKind.ASSUMPTION,
-            title="Dispersive regime bound",
-            statement="Valid when $g / \\Delta \\ll 1$.",
-            status=EpistemicStatus.VERIFIED,
-            card_template=None,
-        ),
-        preserve_visual_layout=True,
-        clear_card_template=True,
-    )
-    assert cleared.card_template is None
-    assert cleared.cluster == "Dispersive readout"
-    assert cleared.layout_x == 120.0
-    assert cleared.layout_y == 240.0
-    assert cleared.color == "#3b82f6"
-    assert cleared.pinned_layout is True
-
     vis_updated = eng.update_visual_layout("A01", card_template=CardTemplate.FIGURE_FOCUS)
-    assert vis_updated.card_template is CardTemplate.FIGURE_FOCUS
     assert vis_updated.semantic_sha256() == baseline_sha
     c1_after_vis = eng.get_node("C01")
     assert c1_after_vis is not None and c1_after_vis.status is EpistemicStatus.VERIFIED
 
-    pr = eng.propose_refactor(
-        title="Switch A01 card template",
-        rationale="Show parameter bounds alongside statement.",
-        operations=[
-            {"op": "update_node", "node_id": "A01", "fields": {"card_template": "figure_wide"}}
-        ],
+    eng.upsert_node(
+        vis_updated.model_copy(update={"statement": "Valid only for $g / \\Delta < 0.05$."})
     )
-    eng.apply_proposal(pr)
-    a1_after_pr = eng.get_node("A01")
-    assert a1_after_pr is not None and a1_after_pr.card_template is CardTemplate.FIGURE_WIDE
-    c1_after_pr = eng.get_node("C01")
-    assert c1_after_pr is not None and c1_after_pr.status is EpistemicStatus.VERIFIED
-
-    eng.upsert_node(a1_after_pr.model_copy(update={"statement": "Valid only for $g / \\Delta < 0.05$."}))
     c1_stale = eng.get_node("C01")
     assert c1_stale is not None and c1_stale.status is EpistemicStatus.STALE
 
 
 @pytest.mark.unit
-def test_markdown_frontmatter_round_trip_omission_and_strict_validation() -> None:
+def test_markdown_frontmatter_omits_card_template_on_write_and_preserves_legacy_reads() -> None:
     unset = ClaimNode(id="C-unset", title="Unset template", statement="Pure prose.")
     rendered_unset = render_claim_markdown(unset)
     assert "card_template:" not in rendered_unset
     parsed_unset, _ = parse_claim_markdown(rendered_unset)
     assert parsed_unset.card_template is None
 
+    # New writes always omit retired `card_template:` frontmatter
     for tmpl in CardTemplate:
         node = ClaimNode(
             id=f"C-{tmpl.value}",
@@ -226,8 +192,11 @@ def test_markdown_frontmatter_round_trip_omission_and_strict_validation() -> Non
             card_template=tmpl,
         )
         rendered = render_claim_markdown(node)
-        assert f"card_template: {tmpl.value}" in rendered
-        parsed, _ = parse_claim_markdown(rendered)
+        assert "card_template:" not in rendered
+
+        # Legacy files containing `card_template:` still parse cleanly and keep identical semantic_sha256
+        legacy_md = rendered.replace("created_at:", f"card_template: {tmpl.value}\ncreated_at:")
+        parsed, _ = parse_claim_markdown(legacy_md)
         assert parsed.card_template is tmpl
         assert parsed.semantic_sha256() == node.semantic_sha256()
 
@@ -247,7 +216,7 @@ def test_markdown_frontmatter_round_trip_omission_and_strict_validation() -> Non
 
 
 @pytest.mark.unit
-def test_sqlite_legacy_migration_and_refactor_operations(tmp_path: Path) -> None:
+def test_sqlite_legacy_migration_reads_legacy_card_template(tmp_path: Path) -> None:
     claims_dir = tmp_path / "knowledge" / "claims"
     claims_dir.mkdir(parents=True, exist_ok=True)
     (claims_dir / "OLD1.md").write_text(
@@ -260,6 +229,19 @@ def test_sqlite_legacy_migration_and_refactor_operations(tmp_path: Path) -> None
         "updated_at: '2026-01-01T00:00:00Z'\n"
         "---\n\n"
         "Before migration.\n",
+        encoding="utf-8",
+    )
+    (claims_dir / "OLD2.md").write_text(
+        "---\n"
+        "id: OLD2\n"
+        "kind: numeric\n"
+        "title: Legacy templated claim\n"
+        "status: proposed\n"
+        "card_template: figure_wide\n"
+        "created_at: '2026-01-01T00:00:00Z'\n"
+        "updated_at: '2026-01-01T00:00:00Z'\n"
+        "---\n\n"
+        "Legacy body.\n",
         encoding="utf-8",
     )
     db_path = tmp_path / ".research" / "kg.sqlite"
@@ -312,110 +294,13 @@ def test_sqlite_legacy_migration_and_refactor_operations(tmp_path: Path) -> None
     assert legacy_loaded is not None
     assert legacy_loaded.card_template is None
 
-    eng.upsert_node(
-        ClaimNode(
-            id="C1",
-            title="Wide sweep result",
-            statement="Two-panel sweep comparison.",
-            card_template=CardTemplate.FIGURE_WIDE,
-        )
-    )
-    eng.upsert_node(
-        ClaimNode(
-            id="C2",
-            title="Complementary claim",
-            statement="Additional check.",
-            card_template=CardTemplate.REGIME_SUMMARY,
-        )
-    )
-    eng.rebuild_index()
-    c1 = eng.get_node("C1")
-    assert c1 is not None and c1.card_template is CardTemplate.FIGURE_WIDE
-
-    pr_clear = eng.propose_refactor(
-        title="Clear card template on C1",
-        rationale="Return to automatic layout.",
-        operations=[{"op": "update_node", "node_id": "C1", "fields": {"card_template": None}}],
-    )
-    assert "-card_template: figure_wide" in pr_clear.unified_diff
-    svc = WorkbenchService(tmp_path)
-    proposals = svc.list_knowledge_proposals()
-    assert any(
-        row["field"] == "Card template"
-        for prop in proposals
-        for row in prop.get("change_summaries", [])
-    )
-    eng.apply_proposal(pr_clear)
-    c1_cleared = eng.get_node("C1")
-    assert c1_cleared is not None and c1_cleared.card_template is None
-
-    with pytest.raises(ValueError):
-        eng.propose_refactor(
-            title="Bad template",
-            rationale="Should fail.",
-            operations=[{"op": "update_node", "node_id": "C1", "fields": {"card_template": "custom"}}],
-        )
-
-    pr_merge = eng.propose_refactor(
-        title="Merge C2 into C3",
-        rationale="Combine claims with explicit template.",
-        operations=[
-            {
-                "op": "merge",
-                "source_ids": ["C2"],
-                "target_id": "C3",
-                "title": "Merged regime claim",
-                "card_template": "figure_split",
-            }
-        ],
-    )
-    eng.apply_proposal(pr_merge)
-    c3 = eng.get_node("C3")
-    assert c3 is not None and c3.card_template is CardTemplate.FIGURE_SPLIT
-
-    pr_split = eng.propose_refactor(
-        title="Split C3",
-        rationale="Split into focus and statement cards.",
-        operations=[
-            {
-                "op": "split",
-                "source_id": "C3",
-                "new_nodes": [
-                    {"id": "C3a", "title": "Dense phase plot", "card_template": "figure_focus"},
-                    {"id": "C3b", "title": "Inherited split card"},
-                ],
-            }
-        ],
-    )
-    eng.apply_proposal(pr_split)
-    c3a = eng.get_node("C3a")
-    c3b = eng.get_node("C3b")
-    assert c3a is not None and c3a.card_template is CardTemplate.FIGURE_FOCUS
-    assert c3b is not None and c3b.card_template is CardTemplate.FIGURE_SPLIT
-
-    pr_sup = eng.propose_refactor(
-        title="Supersede C3b",
-        rationale="Replace with statement-only proof.",
-        operations=[
-            {
-                "op": "supersede",
-                "old_id": "C3b",
-                "new_id": "C4",
-                "new_node": {
-                    "title": "Analytical proof",
-                    "statement": "Closed-form derivation.",
-                    "card_template": "statement_only",
-                },
-            }
-        ],
-    )
-    eng.apply_proposal(pr_sup)
-    c4 = eng.get_node("C4")
-    assert c4 is not None and c4.card_template is CardTemplate.STATEMENT_ONLY
+    legacy_templated = eng.get_node("OLD2")
+    assert legacy_templated is not None
+    assert legacy_templated.card_template is CardTemplate.FIGURE_WIDE
 
 
 @pytest.mark.unit
-def test_mcp_boundaries_service_payload_and_figure_dimensions(tmp_path: Path) -> None:
+def test_mcp_boundaries_omit_card_template_and_preserve_figure_dimensions(tmp_path: Path) -> None:
     png_path = tmp_path / "figs" / "sweep_wide.png"
     _write_minimal_png(png_path, 320, 120)
     svg_path = tmp_path / "figs" / "schematic.svg"
@@ -426,35 +311,48 @@ def test_mcp_boundaries_service_payload_and_figure_dimensions(tmp_path: Path) ->
     mcp_srv = build_workbench_mcp_server(tmp_path)
     tools: dict[str, Any] = mcp_srv._tool_manager._tools
 
-    for tool_name in ("record_claim", "record_claims_batch", "propose_knowledge_refactor"):
-        params = tools[tool_name].parameters
-        schema_str = json.dumps(params)
-        assert "card_template" in schema_str
-        for tmpl in EXPECTED_TEMPLATES:
-            assert tmpl in schema_str
-        descriptions = _card_template_descriptions(params)
-        assert descriptions
-        for desc in descriptions:
-            lower_desc = desc.lower()
-            for forbidden in FORBIDDEN_STYLING_TOKENS:
-                assert forbidden not in lower_desc
-    from typing import get_args
+    # Retired `card_template` is absent from MCP write tool schemas
+    for tool_name in ("record_claims", "propose_knowledge_refactor"):
+        schema_str = json.dumps(tools[tool_name].parameters)
+        assert "card_template" not in schema_str
 
-    assert set(get_args(CardTemplateLiteral)) == set(EXPECTED_TEMPLATES)
+    batch_ok = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "B-FIG",
+                "title": "Panoramic figure claim",
+                "statement": "Sweep across flux bias.",
+                "artifacts": [
+                    {"file": "figs/sweep_wide.png", "role": "figure"},
+                    {"file": "figs/schematic.svg", "role": "figure"},
+                    {"file": "figs/corrupt.png", "role": "figure"},
+                ],
+            },
+            {
+                "id": "B-UNSET",
+                "title": "Text-only claim",
+                "statement": "No figure attached.",
+            },
+        ],
+        workspace=str(tmp_path),
+    )
+    assert "error" not in batch_ok
+    assert set(batch_ok["created"]) == {"B-FIG", "B-UNSET"}
 
-    for idx, tmpl in enumerate(EXPECTED_TEMPLATES):
-        cid = f"RC-{idx}"
-        res = tools["record_claim"].fn(
-            claim_id=cid,
-            title=f"Claim {idx}",
-            statement=f"Statement {idx}.",
-            card_template=tmpl,
-            artifacts=[{"file": "figs/sweep_wide.png", "role": "figure"}] if idx == 3 else None,
-            workspace=str(tmp_path),
-        )
-        assert "error" not in res
-        assert res["card_template"] == tmpl
+    svc = WorkbenchService(tmp_path)
+    graph = svc.get_knowledge_graph()
+    nodes_by_id = {n["id"]: n for n in graph["nodes"]}
+    assert "card_template" not in nodes_by_id["B-UNSET"]
 
+    previews_by_name = {p["name"]: p for p in nodes_by_id["B-FIG"]["figure_previews"]}
+    assert previews_by_name["sweep_wide.png"]["width"] == 320
+    assert previews_by_name["sweep_wide.png"]["height"] == 120
+    assert previews_by_name["schematic.svg"]["width"] is None
+    assert previews_by_name["schematic.svg"]["height"] is None
+    assert previews_by_name["corrupt.png"]["width"] is None
+    assert previews_by_name["corrupt.png"]["height"] is None
+
+    # Layout preservation on curator draft updates via record_claims
     eng = KnowledgeGraphEngine(tmp_path)
     eng.upsert_node(
         ClaimNode(
@@ -467,25 +365,26 @@ def test_mcp_boundaries_service_payload_and_figure_dimensions(tmp_path: Path) ->
             layout_y=280.0,
             color="#3b82f6",
             pinned_layout=True,
-            card_template=CardTemplate.FIGURE_SPLIT,
         )
     )
-
     node_upd = eng.get_node("RC-UPD")
     assert node_upd is not None
     save_curator_state(
         CuratorState(curator_last_semantic_sha256={"RC-UPD": node_upd.semantic_sha256()}),
         tmp_path / DEFAULT_STATE_REL,
     )
-    upd_keep = tools["record_claim"].fn(
-        claim_id="RC-UPD",
-        title="Curator draft refined",
-        statement="Updated statement.",
+    upd = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "RC-UPD",
+                "title": "Curator draft refined",
+                "statement": "Updated statement.",
+            }
+        ],
         workspace=str(tmp_path),
     )
-    assert "error" not in upd_keep
-    assert upd_keep["card_template"] == "figure_split"
-
+    assert "error" not in upd
+    assert upd["updated"] == ["RC-UPD"]
     node_upd2 = eng.get_node("RC-UPD")
     assert node_upd2 is not None
     assert node_upd2.cluster == "Dispersive readout"
@@ -494,168 +393,9 @@ def test_mcp_boundaries_service_payload_and_figure_dimensions(tmp_path: Path) ->
     assert node_upd2.color == "#3b82f6"
     assert node_upd2.pinned_layout is True
 
-    save_curator_state(
-        CuratorState(curator_last_semantic_sha256={"RC-UPD": node_upd2.semantic_sha256()}),
-        tmp_path / DEFAULT_STATE_REL,
-    )
-    upd_change = tools["record_claim"].fn(
-        claim_id="RC-UPD",
-        title="Curator draft refined",
-        statement="Updated statement.",
-        card_template="figure_focus",
-        workspace=str(tmp_path),
-    )
-    assert "error" not in upd_change
-    assert upd_change["card_template"] == "figure_focus"
-
-    node_upd3 = eng.get_node("RC-UPD")
-    assert node_upd3 is not None
-    assert node_upd3.card_template is CardTemplate.FIGURE_FOCUS
-    assert node_upd3.cluster == "Dispersive readout"
-    assert node_upd3.layout_x == 140.0
-    assert node_upd3.layout_y == 280.0
-    assert node_upd3.color == "#3b82f6"
-    assert node_upd3.pinned_layout is True
-
-    save_curator_state(
-        CuratorState(curator_last_semantic_sha256={"RC-UPD": node_upd3.semantic_sha256()}),
-        tmp_path / DEFAULT_STATE_REL,
-    )
-    batch_clear = tools["record_claims_batch"].fn(
-        claims=[
-            {
-                "id": "RC-UPD",
-                "title": "Curator draft refined",
-                "statement": "Updated statement.",
-                "card_template": None,
-            }
-        ],
-        workspace=str(tmp_path),
-    )
-    assert "error" not in batch_clear
-    assert batch_clear["updated"] == ["RC-UPD"]
-    node_upd4 = eng.get_node("RC-UPD")
-    assert node_upd4 is not None
-    assert node_upd4.card_template is None
-    assert node_upd4.cluster == "Dispersive readout"
-    assert node_upd4.layout_x == 140.0
-    assert node_upd4.layout_y == 280.0
-    assert node_upd4.color == "#3b82f6"
-    assert node_upd4.pinned_layout is True
-
-    for invalid in ("custom", "wide", "two_column"):
-        bad_single = tools["record_claim"].fn(
-            title="Invalid template claim",
-            statement="Should be rejected.",
-            card_template=invalid,
-            workspace=str(tmp_path),
-        )
-        assert "error" in bad_single
-        assert bad_single["error_type"] == "ValueError"
-        assert "statement_only" in bad_single["error"]
-
-    batch_ok = tools["record_claims_batch"].fn(
-        claims=[
-            {
-                "id": "B-FIG",
-                "title": "Panoramic figure claim",
-                "statement": "Sweep across flux bias.",
-                "card_template": "figure_wide",
-                "artifacts": [
-                    {"file": "figs/sweep_wide.png", "role": "figure"},
-                    {"file": "figs/schematic.svg", "role": "figure"},
-                    {"file": "figs/corrupt.png", "role": "figure"},
-                ],
-            },
-            {
-                "id": "B-UNSET",
-                "title": "Legacy unset claim",
-                "statement": "No template specified.",
-            },
-        ],
-        workspace=str(tmp_path),
-    )
-    assert "error" not in batch_ok
-    assert set(batch_ok["created"]) == {"B-FIG", "B-UNSET"}
-
-    batch_bad = tools["record_claims_batch"].fn(
-        claims=[
-            {
-                "id": "B-BAD",
-                "title": "Bad batch claim",
-                "statement": "Invalid template.",
-                "card_template": "wide",
-            }
-        ],
-        workspace=str(tmp_path),
-    )
-    assert "error" in batch_bad
-    assert batch_bad["error_type"] == "ValueError"
-    assert "figure_wide" in batch_bad["error"]
-
-    pr_ok = tools["propose_knowledge_refactor"].fn(
-        title="Clear B-FIG template",
-        rationale="Test typed UpdateNodeFieldsInput clearing.",
-        operations=[
-            RefactorOperationInput(
-                op="update_node",
-                node_id="B-FIG",
-                fields=UpdateNodeFieldsInput(card_template=None),
-            )
-        ],
-        workspace=str(tmp_path),
-    )
-    assert "error" not in pr_ok
-    assert "-card_template: figure_wide" in pr_ok["unified_diff"]
-
-    pr_bad = tools["propose_knowledge_refactor"].fn(
-        title="Bad PR template",
-        rationale="Should fail at boundary.",
-        operations=[
-            {
-                "op": "update_node",
-                "node_id": "B-FIG",
-                "fields": {"card_template": "two_column"},
-            }
-        ],
-        workspace=str(tmp_path),
-    )
-    assert "error" in pr_bad
-    assert pr_bad["error_type"] == "ValueError"
-    assert "figure_split" in pr_bad["error"]
-
-    svc = WorkbenchService(tmp_path)
-    graph = svc.get_knowledge_graph()
-    nodes_by_id = {n["id"]: n for n in graph["nodes"]}
-    assert nodes_by_id["B-FIG"]["card_template"] == "figure_wide"
-    assert nodes_by_id["B-UNSET"]["card_template"] is None
-
-    previews_by_name = {p["name"]: p for p in nodes_by_id["B-FIG"]["figure_previews"]}
-    assert previews_by_name["sweep_wide.png"]["width"] == 320
-    assert previews_by_name["sweep_wide.png"]["height"] == 120
-    assert previews_by_name["schematic.svg"]["width"] is None
-    assert previews_by_name["schematic.svg"]["height"] is None
-    assert previews_by_name["corrupt.png"]["width"] is None
-    assert previews_by_name["corrupt.png"]["height"] is None
-
-    feed = svc.get_knowledge_feed()
-    feed_by_id = {item["id"]: item for item in feed["items"]}
-    assert feed_by_id["B-FIG"]["card_template"] == "figure_wide"
-    assert feed_by_id["B-UNSET"]["card_template"] is None
-
-    captured = svc.capture_claim(
-        claim_id="CAP-1",
-        title="Captured regime card",
-        statement="Bounds checked.",
-        card_template="regime_summary",
-    )
-    assert captured["card_template"] == "regime_summary"
-    with pytest.raises(ValueError):
-        svc.capture_claim(title="Bad", statement="Bad", card_template="custom")
-
 
 @pytest.mark.unit
-def test_agent_prompts_document_closed_templates_without_shorthand_or_css() -> None:
+def test_agent_prompts_avoid_shorthand_and_css_styling_tokens() -> None:
     agents_md = (REPO_ROOT / "templates/AGENTS.md").read_text(encoding="utf-8")
     physics_ctx = (REPO_ROOT / "plugins/lemmata/prompts/physics_context.md").read_text(encoding="utf-8")
     skill_md = (REPO_ROOT / "plugins/lemmata/skills/lemmata/SKILL.md").read_text(encoding="utf-8")
@@ -672,15 +412,12 @@ def test_agent_prompts_document_closed_templates_without_shorthand_or_css() -> N
     for text in (agents_md, physics_ctx, skill_md, corpus_md, stage3, referee):
         assert not shorthand_re.search(text)
 
-    # Full template catalog lives in lazy corpus reference + organizer prompts (and typed MCP schemas),
-    # not duplicated across always-on prompts.
-    for text in (corpus_md, stage3, referee):
-        for tmpl in EXPECTED_TEMPLATES:
-            assert tmpl in text
     assert "corpus.md" in skill_md
-    template_section = corpus_md.split("## Card Templates", 1)[1].split("## ", 1)[0]
-    for forbidden in FORBIDDEN_STYLING_TOKENS:
-        assert not re.search(rf"\b{re.escape(forbidden)}\b", template_section.lower())
+    # Retired card_template choices are no longer pushed onto agents in prompts
+    for text in (agents_md, physics_ctx, skill_md, corpus_md):
+        assert "card_template" not in text
+        for forbidden in FORBIDDEN_STYLING_TOKENS:
+            assert not re.search(rf"\b{re.escape(forbidden)}\b", text.lower())
 
 
 @pytest.mark.unit

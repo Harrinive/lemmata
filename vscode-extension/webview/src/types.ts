@@ -1,23 +1,15 @@
 export type WorkbenchTab = 'knowledge' | 'compute';
 export type RefreshScope = 'full' | 'progress';
 export type ThemeMode = 'dark' | 'light';
-export type ZoomTier = 'macro' | 'meso' | 'micro';
-export type DetailMode = 'auto' | ZoomTier;
+export type MapViewMode = 'sections' | 'compact' | 'detailed';
 export type ClaimKind = 'assumption' | 'analytic' | 'numeric' | 'question';
-export type ClaimPriority = 'core' | 'supporting' | 'exploratory' | 'archived';
-export type PriorityScope = 'all' | 'main';
-export type CardTemplate =
-  | 'statement_only'
-  | 'regime_summary'
-  | 'figure_split'
-  | 'figure_wide'
-  | 'figure_focus';
+export type ClaimPriority = 'core' | 'supporting' | 'archived';
 
 export interface PriorityCounts {
   core: number;
   supporting: number;
-  exploratory: number;
   archived: number;
+  exploratory?: number;
 }
 
 export interface GraphCounts {
@@ -74,25 +66,25 @@ export interface GraphNode {
   title: string;
   kind: ClaimKind | string;
   status: string;
-  priority?: ClaimPriority;
+  priority?: ClaimPriority | string;
   priority_rationale?: string;
+  core_order?: number | null;
   spine_order?: number | null;
   topic: string;
   cluster?: string | null;
   file?: string | null;
   summary?: string;
-  takeaway: string;
+  takeaway?: string;
   statement: string;
   regime?: Record<string, unknown>;
   regime_labels?: Record<string, string>;
-  regime_chips: string[];
+  regime_chips?: string[];
   artifacts: ArtifactChip[];
   figure_previews?: FigurePreviewItem[];
   plot_thumbnail?: string | null;
-  card_template?: CardTemplate | null;
-  tags: string[];
-  x: number;
-  y: number;
+  tags?: string[];
+  x?: number;
+  y?: number;
   layout_x?: number | null;
   layout_y?: number | null;
   pinned_layout?: boolean;
@@ -106,7 +98,6 @@ export interface GraphEdge {
   source: string;
   target: string;
   kind: string;
-  valence: number;
   note: string;
 }
 
@@ -289,9 +280,6 @@ export interface StudySummary {
   archived: boolean;
   constant_params?: Record<string, unknown>;
   varying_params?: Record<string, unknown[]>;
-  headline_observable?: string | null;
-  headline_observable_label?: string | null;
-  headline_range: string | null;
   observable_labels?: Record<string, string>;
   parameter_labels?: Record<string, string>;
   representative_figure?: string | null;
@@ -304,38 +292,6 @@ export interface StudySummary {
   thumbnail_data_uri: string | null;
   claim_ids?: string[];
   updated_at?: string | null;
-}
-
-export interface HeatmapSpec {
-  metric: string;
-  metric_label?: string;
-  x_label: string;
-  x_display_label?: string;
-  y_label: string;
-  y_display_label?: string;
-  x_values: number[];
-  y_values: number[];
-  grid: (number | null)[][];
-  health_grid?: (string | null)[][];
-  z_min: number;
-  z_max: number;
-}
-
-export interface StepperStep {
-  value: number;
-  label: string;
-  run_count: number;
-  run_ids?: string[];
-  figure: string | null;
-  figure_data_uri: string | null;
-  figure_full_url?: string | null;
-  observables: Record<string, number>;
-}
-
-export interface StepperAxis {
-  axis: string;
-  axis_label?: string;
-  steps: StepperStep[];
 }
 
 export interface GalleryItem {
@@ -441,6 +397,7 @@ export interface DataEntryInfo {
   attrs: Record<string, unknown>;
   axis_labels?: string[];
   axis_names?: string[];
+  label?: string;
   coords_inferred?: boolean;
   is_coordinate?: boolean;
 }
@@ -483,6 +440,7 @@ export interface DatasetSlicePayload {
   axis_names?: string[];
   full_axis_labels?: string[];
   full_axis_names?: string[];
+  label?: string;
   coords_inferred?: boolean;
   table_columns: string[];
   table_rows: Array<Record<string, unknown>>;
@@ -643,8 +601,6 @@ export interface StudyDetail extends StudySummary {
     observables: string[];
   };
   runs: StudyRunRow[];
-  heatmaps: HeatmapSpec[];
-  stepper_axes: StepperAxis[];
   gallery: GalleryItem[];
   h5web_targets?: H5Target[];
   hdf5_files?: H5FileEntry[];

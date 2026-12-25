@@ -79,6 +79,9 @@ export function ComparisonPane({
   const paramLabels = studyDetail.parameter_labels;
   const obsLabels = studyDetail.observable_labels;
 
+  const canCompare = studyDetail.runs.length >= 2;
+  const showTableFilters = studyDetail.runs.length > 5;
+
   useEffect(() => {
     const firstAx = axes[0] ?? null;
     setSliceAxisKey(firstAx?.key ?? '');
@@ -95,9 +98,14 @@ export function ComparisonPane({
     }
     setStudyBId(otherStudies[0]?.study_id ?? '');
     setShowFailedAttempts(false);
+    setSearchQuery('');
+    setHealthFilter('all');
     setCompareResult(null);
     setCompareError(null);
-  }, [studyDetail.study_id, axes, otherStudies]);
+    if (studyDetail.runs.length < 2) {
+      setMode('table');
+    }
+  }, [studyDetail.study_id, studyDetail.runs.length, axes, otherStudies]);
 
   const activeSliceAxis = axes.find((a) => a.key === sliceAxisKey) ?? axes[0] ?? null;
 
@@ -166,14 +174,17 @@ export function ComparisonPane({
     }
   }, [mode, intersectionKind, sliceAxisKey, sliceValA, sliceValB, studyBId, activeSliceAxis, runCompare]);
 
-  const rankedObsColumns = useMemo(
-    () =>
-      rankObservableKeys(
-        studyDetail.changed_columns?.observables ?? [],
-        studyDetail.headline_observable,
-      ),
-    [studyDetail],
-  );
+  const rankedObsColumns = useMemo(() => {
+    const changed = studyDetail.changed_columns?.observables ?? [];
+    if (changed.length > 0) {
+      return rankObservableKeys(changed);
+    }
+    const keys = new Set<string>();
+    for (const r of studyDetail.runs ?? []) {
+      for (const k of Object.keys(r.observables ?? {})) keys.add(k);
+    }
+    return rankObservableKeys(Array.from(keys));
+  }, [studyDetail]);
 
   const diffColumnDecimals = useMemo(() => {
     const phys = new Map<string, number>();
@@ -211,12 +222,13 @@ export function ComparisonPane({
   );
 
   const { filteredSortedRuns, collapsedFailedCount } = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = showTableFilters ? searchQuery.trim().toLowerCase() : '';
+    const effectiveHealthFilter = showTableFilters ? healthFilter : 'all';
     const indexed = studyDetail.runs.map((row, idx) => ({ row, idx }));
 
     const matchesQueryAndHealth = indexed.filter(({ row, idx }) => {
       const rowStatus = resolveRunRowStatus(row);
-      if (healthFilter !== 'all' && rowStatus.tone !== healthFilter) {
+      if (effectiveHealthFilter !== 'all' && rowStatus.tone !== effectiveHealthFilter) {
         return false;
       }
       if (!q) return true;
@@ -231,7 +243,7 @@ export function ComparisonPane({
       return false;
     });
 
-    const canCollapseFailed = hasPassingRuns && healthFilter !== 'fail';
+    const canCollapseFailed = hasPassingRuns && effectiveHealthFilter !== 'fail';
     const failedCount = canCollapseFailed
       ? matchesQueryAndHealth.filter(({ row }) => isFailedAttemptRun(row)).length
       : 0;
@@ -270,7 +282,7 @@ export function ComparisonPane({
       return String(va).localeCompare(String(vb)) * dir;
     });
     return { filteredSortedRuns: sorted, collapsedFailedCount: failedCount };
-  }, [studyDetail.runs, searchQuery, healthFilter, hasPassingRuns, showFailedAttempts, sortCol, sortDir]);
+  }, [studyDetail.runs, showTableFilters, searchQuery, healthFilter, hasPassingRuns, showFailedAttempts, sortCol, sortDir]);
 
   const toggleSort = (col: string) => {
     if (sortCol === col) {
@@ -287,66 +299,72 @@ export function ComparisonPane({
     const raw = Array.from(
       new Set(matchedRows.flatMap((r) => Object.keys(r.observable_deltas ?? {}))),
     );
-    return rankObservableKeys(raw, studyDetail.headline_observable);
-  }, [compareResult, studyDetail.headline_observable]);
+    return rankObservableKeys(raw);
+  }, [compareResult]);
+
+  const effectiveMode: CompareSubMode = canCompare ? mode : 'table';
 
   return (
     <div className="wb-diff-pane">
-      <div className="wb-pane-toolbar">
-        <div className="wb-segmented" role="group" aria-label="Comparison view mode">
-          <button
-            type="button"
-            className={`wb-segmented-btn ${mode === 'table' ? 'is-active' : ''}`}
-            aria-pressed={mode === 'table'}
-            onClick={() => setMode('table')}
-          >
-            Run Table
-          </button>
-          <button
-            type="button"
-            className={`wb-segmented-btn ${mode === 'compare' ? 'is-active' : ''}`}
-            aria-pressed={mode === 'compare'}
-            onClick={() => setMode('compare')}
-          >
-            Controlled Compare
-          </button>
-        </div>
-
-        {mode === 'table' && (
-          <div className="wb-table-filters">
-            <input
-              type="search"
-              className="wb-input wb-input-search"
-              aria-label="Filter runs"
-              placeholder="Filter runs or parameters…"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-            />
-            <div className="wb-chip-row" role="group" aria-label="Filter by health">
-              {(
-                [
-                  ['all', 'All'],
-                  ['pass', 'Converged'],
-                  ['warn', 'Warning'],
-                  ['fail', 'Failed'],
-                ] as const
-              ).map(([hk, hlbl]) => (
-                <button
-                  key={hk}
-                  type="button"
-                  className={`wb-pill ${healthFilter === hk ? 'is-active' : ''}`}
-                  aria-pressed={healthFilter === hk}
-                  onClick={() => setHealthFilter(hk)}
-                >
-                  {hlbl}
-                </button>
-              ))}
+      {(canCompare || showTableFilters) && (
+        <div className="wb-pane-toolbar">
+          {canCompare && (
+            <div className="wb-segmented" role="group" aria-label="Runs view mode">
+              <button
+                type="button"
+                className={`wb-segmented-btn ${effectiveMode === 'table' ? 'is-active' : ''}`}
+                aria-pressed={effectiveMode === 'table'}
+                onClick={() => setMode('table')}
+              >
+                Run Table
+              </button>
+              <button
+                type="button"
+                className={`wb-segmented-btn ${effectiveMode === 'compare' ? 'is-active' : ''}`}
+                aria-pressed={effectiveMode === 'compare'}
+                onClick={() => setMode('compare')}
+              >
+                Compare
+              </button>
             </div>
-          </div>
-        )}
-      </div>
+          )}
 
-      {mode === 'table' ? (
+          {effectiveMode === 'table' && showTableFilters && (
+            <div className="wb-table-filters">
+              <input
+                type="search"
+                className="wb-input wb-input-search"
+                aria-label="Filter runs"
+                placeholder="Filter runs or parameters…"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+              <div className="wb-chip-row" role="group" aria-label="Filter by health">
+                {(
+                  [
+                    ['all', 'All'],
+                    ['pass', 'Converged'],
+                    ['warn', 'Warning'],
+                    ['fail', 'Failed'],
+                  ] as const
+                ).map(([hk, hlbl]) => (
+                  <button
+                    key={hk}
+                    type="button"
+                    className={`wb-pill ${healthFilter === hk ? 'is-active' : ''}`}
+                    aria-pressed={healthFilter === hk}
+                    onClick={() => setHealthFilter(hk)}
+                  >
+                    {hlbl}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {effectiveMode === 'table' ? (
         <>
           <div
             className="wb-diff-scroll"

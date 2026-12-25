@@ -686,23 +686,23 @@ export function formatClaimKindLabel(kind?: string | null): string {
 
 export function normalizeClaimPriority(raw?: string | null): ClaimPriority {
   const clean = (raw ?? '').trim().toLowerCase();
-  if (clean === 'core' || clean === 'supporting' || clean === 'exploratory' || clean === 'archived') {
+  if (clean === 'core' || clean === 'supporting' || clean === 'archived') {
     return clean;
   }
+  // Defensively normalize legacy 'exploratory' (and unknown values) to 'supporting'.
   return 'supporting';
 }
 
 export function formatClaimPriorityLabel(
   priority?: string | null,
-  spineOrder?: number | null,
+  coreOrder?: number | null,
 ): string {
   const norm = normalizeClaimPriority(priority);
   if (norm === 'core') {
-    return typeof spineOrder === 'number' && Number.isFinite(spineOrder)
-      ? `#${spineOrder} Core`
+    return typeof coreOrder === 'number' && Number.isFinite(coreOrder)
+      ? `#${coreOrder} Core`
       : 'Core';
   }
-  if (norm === 'exploratory') return 'Side Branch';
   if (norm === 'archived') return 'Archived';
   return 'Supporting';
 }
@@ -1377,46 +1377,6 @@ export function sanitizeDisplayText(text: string): string {
     .replace(UUID_RE, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
-}
-
-export function formatStudyHeadline(study: StudySummary): { label: string; valueText: string } | null {
-  const rawKey = study.headline_observable ?? '';
-  const explicit = study.headline_observable_label;
-  const label = explicit
-    ? normalizeSiUnitTokens(explicit)
-    : rawKey
-      ? humanizePhysicsKey(rawKey, study.observable_labels)
-      : '';
-
-  const range = (study.headline_range ?? '').trim();
-  if (!label && !range) return null;
-
-  if (!range) {
-    return { label, valueText: '' };
-  }
-
-  let valueText = range;
-  if (rawKey && valueText.startsWith(rawKey)) {
-    valueText = valueText.slice(rawKey.length).replace(/^\s*[:=]\s*/, '').trim();
-  } else if (explicit && valueText.startsWith(explicit)) {
-    valueText = valueText.slice(explicit.length).replace(/^\s*[:=]\s*/, '').trim();
-  } else if (!label) {
-    const match = /^([A-Za-z0-9_.]+)\s*[:=]\s*(.+)$/.exec(valueText);
-    if (match) {
-      return {
-        label: humanizePhysicsKey(match[1], study.observable_labels),
-        valueText: match[2].trim(),
-      };
-    }
-  }
-
-  let cleanLabel = label || 'Observable';
-  const unitMatch = /^(.*?)\s*\(([^()$]{1,12})\)$/.exec(cleanLabel);
-  if (unitMatch && valueText && !valueText.includes(unitMatch[2])) {
-    cleanLabel = unitMatch[1].trim();
-    valueText = `${valueText} ${unitMatch[2].trim()}`;
-  }
-  return { label: cleanLabel, valueText };
 }
 
 export function rankObservableKeys(keys: string[], primary?: string | null): string[] {

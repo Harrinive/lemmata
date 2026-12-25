@@ -140,9 +140,8 @@ function escapeHtmlAttr(value: string): string {
 
 function formatPriorityBadge(claim: ClaimRef): string {
   if (claim.priority === 'core') {
-    return claim.spineOrder !== null ? `#${claim.spineOrder} Core` : 'Core';
+    return 'Core';
   }
-  if (claim.priority === 'exploratory') return 'Side Branch';
   if (claim.priority === 'archived') return 'Archived';
   return 'Supporting';
 }
@@ -533,16 +532,6 @@ function hydrateRpcPayloadUris(
       for (const item of study.figure_items as Array<Record<string, unknown>>) {
         const u = mapPath(item.path);
         if (u) item.full_url = u;
-      }
-    }
-    if (Array.isArray(study.stepper_axes)) {
-      for (const axis of study.stepper_axes as Array<Record<string, unknown>>) {
-        if (Array.isArray(axis.steps)) {
-          for (const step of axis.steps as Array<Record<string, unknown>>) {
-            const u = mapPath(step.figure);
-            if (u) step.figure_full_url = u;
-          }
-        }
       }
     }
     return payload;

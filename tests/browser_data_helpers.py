@@ -67,7 +67,6 @@ def populate(workspace: Path) -> None:
                 tags=[f"study:{study}"],
                 observables={"signal": value},
                 observable_labels={"signal": "Signal"},
-                primary_observable="signal",
                 health_checks=checks if checked else [],
                 overall_health="pass" if checked else "unverified",
                 data_files=list(data_files),

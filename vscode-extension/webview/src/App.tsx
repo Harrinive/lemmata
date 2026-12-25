@@ -83,7 +83,6 @@ export function WorkbenchApp({
   const [error, setError] = useState<string | null>(null);
   const [initialLoading, setInitialLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [refreshFeedback, setRefreshFeedback] = useState(false);
   const [headerActionSlot, setHeaderActionSlot] = useState<HTMLDivElement | null>(null);
   const [isPageVisible, setIsPageVisible] = useState<boolean>(
     () => typeof document === 'undefined' || document.visibilityState === 'visible',
@@ -96,7 +95,6 @@ export function WorkbenchApp({
   const userDetailInFlightRef = useRef(false);
   const studyPollInFlightRef = useRef(false);
   const activityPollInFlightRef = useRef(false);
-  const refreshFeedbackTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     const onVisibilityChange = () => {
@@ -455,29 +453,12 @@ export function WorkbenchApp({
   const handleManualRefresh = useCallback(async () => {
     if (isRefreshing) return;
     setIsRefreshing(true);
-    setRefreshFeedback(false);
     try {
       await refreshAll();
-      setRefreshFeedback(true);
-      if (refreshFeedbackTimerRef.current !== null) {
-        window.clearTimeout(refreshFeedbackTimerRef.current);
-      }
-      refreshFeedbackTimerRef.current = window.setTimeout(() => {
-        setRefreshFeedback(false);
-        refreshFeedbackTimerRef.current = null;
-      }, 1800);
     } finally {
       setIsRefreshing(false);
     }
   }, [isRefreshing, refreshAll]);
-
-  useEffect(() => {
-    return () => {
-      if (refreshFeedbackTimerRef.current !== null) {
-        window.clearTimeout(refreshFeedbackTimerRef.current);
-      }
-    };
-  }, []);
 
   useEffect(() => {
     if (tab === 'knowledge') {
@@ -702,21 +683,18 @@ export function WorkbenchApp({
             </button>
           )}
           <div ref={setHeaderActionSlot} className="wb-topbar-slot" />
-          {refreshFeedback && !isRefreshing && (
-            <span className="wb-refresh-done wb-num" role="status" aria-live="polite">
-              Refreshed
-            </span>
-          )}
           <button
             type="button"
-            className={`wb-btn wb-btn-subtle wb-refresh-btn ${isRefreshing ? 'is-refreshing' : ''}`}
+            className={`wb-icon-btn wb-refresh-btn ${isRefreshing ? 'is-refreshing' : ''}`}
             disabled={isRefreshing}
             aria-busy={isRefreshing}
+            aria-label={isRefreshing ? 'Refreshing' : 'Refresh'}
+            title={isRefreshing ? 'Refreshing…' : 'Refresh'}
             onClick={() => void handleManualRefresh()}
           >
             <svg
-              width="13"
-              height="13"
+              width="14"
+              height="14"
               viewBox="0 0 16 16"
               fill="none"
               className={`wb-refresh-icon ${isRefreshing ? 'is-spinning' : ''}`}
@@ -730,7 +708,6 @@ export function WorkbenchApp({
                 strokeLinejoin="round"
               />
             </svg>
-            <span>{isRefreshing ? 'Refreshing…' : 'Refresh'}</span>
           </button>
         </div>
       </header>

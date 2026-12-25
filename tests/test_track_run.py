@@ -138,13 +138,14 @@ def test_track_run_auto_registers_running_card_and_integrates_with_log_study_run
         name="stage1-bare",
         status="success",
         observables={"omega_01_GHz": 5.3037},
-        primary_observable="omega_01_GHz",
         workspace=str(tmp_path),
     )
     assert done["run_id"] == run_id
     assert done["claim_ids"] == ["C-01", "C-02"]
-    assert "study:Bare Transmon Spectrum" in done["tags"]
-    assert "track_run_wrapper" in done["tags"]
+    stored_done = store.get_run(run_id)
+    assert stored_done is not None
+    assert "study:Bare Transmon Spectrum" in stored_done.tags
+    assert "track_run_wrapper" in stored_done.tags
     assert done["parameters"]["physical"] == {"E_J": 14.0, "E_C": 0.28}
     assert done["observables"] == {"omega_01_GHz": 5.3037}
     assert len(svc.list_studies(include_thumbnails=False)["studies"]) == 2

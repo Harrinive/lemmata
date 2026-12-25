@@ -1,22 +1,23 @@
 import ELK, { type ElkEdgeSection, type ElkExtendedEdge, type ElkNode } from 'elkjs/lib/elk.bundled.js';
 
-import { normalizeClaimPriority } from '../physicsFormat';
-import type { CardTemplate, ClaimPriority, GraphEdge, GraphNode, ZoomTier } from '../types';
+import { normalizeClaimKind, normalizeClaimPriority } from '../physicsFormat';
+import type { ClaimPriority, GraphEdge, GraphNode, MapViewMode } from '../types';
 import {
-  CARD_SLOT_BUFFER_PX,
-  MAP_CLAIM_WIDTH,
-  MAP_SLOT_BUFFER_PX,
-  estimateCardLayoutSize,
-  estimateMapCardSize,
+  COMPACT_CARD_WIDTH,
+  COMPACT_SLOT_BUFFER_PX,
+  DETAILED_CARD_WIDTH,
+  DETAILED_SLOT_BUFFER_PX,
+  estimateCompactCardSize,
+  estimateDetailedCardSize,
   type CardLayoutSize,
 } from './cardTemplates';
 import { stripLatexToAccessibleText } from './MathText';
 import type { LayoutBounds } from './zoomModel';
 
 export const OVERVIEW_CARD_WIDTH = 320;
-export const CLAIM_CARD_DEFAULT_WIDTH = 348;
+export const CLAIM_CARD_DEFAULT_WIDTH = DETAILED_CARD_WIDTH;
 export const CLAIM_CARD_DEFAULT_HEIGHT = 136;
-export const SLOT_BUFFER_PX = CARD_SLOT_BUFFER_PX;
+export const SLOT_BUFFER_PX = DETAILED_SLOT_BUFFER_PX;
 export const CLAIM_CARD_DEFAULT_SLOT_HEIGHT = CLAIM_CARD_DEFAULT_HEIGHT + SLOT_BUFFER_PX;
 export const TOPIC_COLLAPSED_WIDTH = 300;
 export const TOPIC_COLLAPSED_HEIGHT = 104;
@@ -48,22 +49,28 @@ const CORE_STRUCTURAL_KINDS = new Set([
   'supersedes',
 ]);
 
+const KIND_TOPO_ORDER: Record<string, number> = {
+  question: 0,
+  assumption: 1,
+  analytic: 2,
+  numeric: 3,
+};
+
 /**
  * Select a cycle-free subset of edges to feed into the left-to-right layered rank solver.
  *
  * 1. Build the structural DAG first from dependency edges (`assumes`, `depends_on`,
  *    `derived_from`, `supersedes`, then `valid_in`, `cites`), orienting prerequisites
- *    left of dependents and respecting `spine_order` tie-breaking.
+ *    left of dependents.
  * 2. Add evidential edges (`supports`, `refutes`, `visualizes`) ONLY when doing so
- *    does NOT introduce a cycle in the directed layout graph and does NOT invert explicit
- *    `spine_order` (e.g., `C-05 --supports--> Q-01` back to an ancestor question).
+ *    does NOT introduce a cycle in the directed layout graph.
  *
  * Excluded edges are still rendered visually in React Flow; omitting them from the
  * rank solver prevents cycle-breaking from inverting the causal flow backwards.
  */
 export function selectAcyclicLayoutEdges(
   edges: readonly GraphEdge[],
-  nodeById: ReadonlyMap<string, GraphNode>,
+  _nodeById?: ReadonlyMap<string, GraphNode>,
 ): { layoutEdges: GraphEdge[]; excludedEdges: GraphEdge[] } {
   const structural: GraphEdge[] = [];
   const evidential: GraphEdge[] = [];
@@ -77,33 +84,14 @@ export function selectAcyclicLayoutEdges(
     }
   }
 
-  const spineViolation = (e: GraphEdge): number => {
-    const { flowSource, flowTarget } = orientEdgeForFlow(e);
-    const srcNode = nodeById.get(flowSource);
-    const tgtNode = nodeById.get(flowTarget);
-    if (!srcNode || !tgtNode) return 0;
-    const sr = spineRankOf(srcNode);
-    const tr = spineRankOf(tgtNode);
-    if (Number.isFinite(sr) && Number.isFinite(tr) && sr > tr) return 1;
-    return 0;
-  };
-
   structural.sort((a, b) => {
     const ca = CORE_STRUCTURAL_KINDS.has(a.kind) ? 0 : 1;
     const cb = CORE_STRUCTURAL_KINDS.has(b.kind) ? 0 : 1;
     if (ca !== cb) return ca - cb;
-    const va = spineViolation(a);
-    const vb = spineViolation(b);
-    if (va !== vb) return va - vb;
     return a.id.localeCompare(b.id);
   });
 
-  evidential.sort((a, b) => {
-    const va = spineViolation(a);
-    const vb = spineViolation(b);
-    if (va !== vb) return va - vb;
-    return a.id.localeCompare(b.id);
-  });
+  evidential.sort((a, b) => a.id.localeCompare(b.id));
 
   const adj = new Map<string, Set<string>>();
   const canReach = (start: string, target: string): boolean => {
@@ -149,7 +137,7 @@ export function selectAcyclicLayoutEdges(
 
   for (const e of evidential) {
     const { flowSource, flowTarget } = orientEdgeForFlow(e);
-    if (canReach(flowTarget, flowSource) || spineViolation(e) > 0) {
+    if (canReach(flowTarget, flowSource)) {
       excludedEdges.push(e);
       continue;
     }
@@ -158,6 +146,91 @@ export function selectAcyclicLayoutEdges(
   }
 
   return { layoutEdges, excludedEdges };
+}
+
+/**
+ * Derive a deterministic 1-indexed order for all `core` claims directly from the
+ * acyclic causal DAG (upstream prerequisites first, downstream results later).
+ */
+export function computeDerivedCoreOrder(
+  nodes: readonly GraphNode[],
+  edges: readonly GraphEdge[],
+): Map<string, number> {
+  const result = new Map<string, number>();
+  if (nodes.length === 0) return result;
+
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const relevantEdges = edges.filter(
+    (e) => e.source !== e.target && nodeById.has(e.source) && nodeById.has(e.target),
+  );
+  const { layoutEdges } = selectAcyclicLayoutEdges(relevantEdges, nodeById);
+
+  const inDegree = new Map<string, number>();
+  const outgoing = new Map<string, string[]>();
+  for (const n of nodes) {
+    inDegree.set(n.id, 0);
+    outgoing.set(n.id, []);
+  }
+  for (const e of layoutEdges) {
+    const { flowSource, flowTarget } = orientEdgeForFlow(e);
+    if (!nodeById.has(flowSource) || !nodeById.has(flowTarget)) continue;
+    outgoing.get(flowSource)!.push(flowTarget);
+    inDegree.set(flowTarget, (inDegree.get(flowTarget) ?? 0) + 1);
+  }
+
+  const compareTieBreak = (idA: string, idB: string): number => {
+    const a = nodeById.get(idA)!;
+    const b = nodeById.get(idB)!;
+    const ka = KIND_TOPO_ORDER[normalizeClaimKind(a.kind)] ?? 9;
+    const kb = KIND_TOPO_ORDER[normalizeClaimKind(b.kind)] ?? 9;
+    if (ka !== kb) return ka - kb;
+    const ca = getNodeClusterLabel(a).toLowerCase();
+    const cb = getNodeClusterLabel(b).toLowerCase();
+    if (ca !== cb) return ca.localeCompare(cb);
+    const ta = a.title.toLowerCase();
+    const tb = b.title.toLowerCase();
+    if (ta !== tb) return ta.localeCompare(tb);
+    return a.id.localeCompare(b.id);
+  };
+
+  const ready: string[] = [];
+  for (const [id, deg] of inDegree.entries()) {
+    if (deg === 0) ready.push(id);
+  }
+  ready.sort(compareTieBreak);
+
+  const topoOrder: string[] = [];
+  while (ready.length > 0) {
+    const cur = ready.shift()!;
+    topoOrder.push(cur);
+    for (const nxt of outgoing.get(cur) ?? []) {
+      const nextDeg = (inDegree.get(nxt) ?? 1) - 1;
+      inDegree.set(nxt, nextDeg);
+      if (nextDeg === 0) {
+        ready.push(nxt);
+        ready.sort(compareTieBreak);
+      }
+    }
+  }
+
+  // Defensive fallback if any node remained unvisited.
+  if (topoOrder.length < nodes.length) {
+    const visited = new Set(topoOrder);
+    const remaining = nodes
+      .map((n) => n.id)
+      .filter((id) => !visited.has(id))
+      .sort(compareTieBreak);
+    topoOrder.push(...remaining);
+  }
+
+  let seq = 1;
+  for (const id of topoOrder) {
+    const n = nodeById.get(id);
+    if (n && normalizeClaimPriority(n.priority) === 'core') {
+      result.set(id, seq++);
+    }
+  }
+  return result;
 }
 
 export function orientEdgeForFlow(
@@ -186,7 +259,7 @@ export interface ClusterHighlight {
   title: string;
   priority: ClaimPriority;
   status: string;
-  spineOrder: number | null;
+  coreOrder: number | null;
 }
 
 export interface ClusterSummary {
@@ -206,10 +279,9 @@ export interface ClusterSummary {
   priorityCounts: {
     core: number;
     supporting: number;
-    exploratory: number;
     archived: number;
   };
-  minCoreSpineOrder: number | null;
+  minCoreOrder: number | null;
   highlights: ClusterHighlight[];
   inLinks: number;
   outLinks: number;
@@ -235,7 +307,8 @@ export interface LayoutClaimPos {
   y: number;
   width: number;
   height: number;
-  template: CardTemplate;
+  figureHeight: number;
+  hasFigure: boolean;
 }
 
 export interface ClusterEdgePair {
@@ -257,8 +330,10 @@ export interface AggregatedClusterEdge {
 }
 
 export interface ComputedMapLayout {
-  tier: ZoomTier;
+  mode: MapViewMode;
   filterKey: string;
+  clusterCount: number;
+  showContainers: boolean;
   containers: LayoutContainerRect[];
   claims: LayoutClaimPos[];
   clusterEdges: AggregatedClusterEdge[];
@@ -283,8 +358,7 @@ interface LabelSize {
 const PRIORITY_SORT_ORDER: Record<ClaimPriority, number> = {
   core: 0,
   supporting: 1,
-  exploratory: 2,
-  archived: 3,
+  archived: 2,
 };
 
 const STATUS_SORT_ORDER: Record<string, number> = {
@@ -298,22 +372,16 @@ const STATUS_SORT_ORDER: Record<string, number> = {
 
 const MATH_PRESENT_RE = /\$|\\/;
 
-function spineRankOf(n: GraphNode): number {
-  return typeof n.spine_order === 'number' && Number.isFinite(n.spine_order)
-    ? n.spine_order
-    : Number.POSITIVE_INFINITY;
-}
-
-function compareSummarySpineOrder(a: ClusterSummary, b: ClusterSummary): number {
-  const aTier = a.minCoreSpineOrder !== null ? 0 : a.priorityCounts.core > 0 ? 1 : 2;
-  const bTier = b.minCoreSpineOrder !== null ? 0 : b.priorityCounts.core > 0 ? 1 : 2;
+function compareSummaryCoreOrder(a: ClusterSummary, b: ClusterSummary): number {
+  const aTier = a.minCoreOrder !== null ? 0 : a.priorityCounts.core > 0 ? 1 : 2;
+  const bTier = b.minCoreOrder !== null ? 0 : b.priorityCounts.core > 0 ? 1 : 2;
   if (aTier !== bTier) return aTier - bTier;
   if (
-    a.minCoreSpineOrder !== null &&
-    b.minCoreSpineOrder !== null &&
-    a.minCoreSpineOrder !== b.minCoreSpineOrder
+    a.minCoreOrder !== null &&
+    b.minCoreOrder !== null &&
+    a.minCoreOrder !== b.minCoreOrder
   ) {
-    return a.minCoreSpineOrder - b.minCoreSpineOrder;
+    return a.minCoreOrder - b.minCoreOrder;
   }
   return a.label.toLowerCase().localeCompare(b.label.toLowerCase());
 }
@@ -356,12 +424,18 @@ export function getNodeClusterLabel(node: GraphNode): string {
   return raw || 'General';
 }
 
-export function buildClusterSummaries(nodes: GraphNode[]): {
+export function buildClusterSummaries(
+  nodes: GraphNode[],
+  coreOrderById?: ReadonlyMap<string, number>,
+): {
   summaries: ClusterSummary[];
   nodeToCluster: Map<string, string>;
 } {
   const byCluster = new Map<string, { label: string; nodes: GraphNode[] }>();
   const nodeToCluster = new Map<string, string>();
+
+  const coreRankOf = (n: GraphNode): number =>
+    coreOrderById?.get(n.id) ?? Number.POSITIVE_INFINITY;
 
   const sortedNodes = [...nodes].sort((a, b) => {
     const ca = getNodeClusterLabel(a).toLowerCase();
@@ -370,8 +444,8 @@ export function buildClusterSummaries(nodes: GraphNode[]): {
     const pa = PRIORITY_SORT_ORDER[normalizeClaimPriority(a.priority)];
     const pb = PRIORITY_SORT_ORDER[normalizeClaimPriority(b.priority)];
     if (pa !== pb) return pa - pb;
-    const spa = spineRankOf(a);
-    const spb = spineRankOf(b);
+    const spa = coreRankOf(a);
+    const spb = coreRankOf(b);
     if (spa !== spb) return spa - spb;
     const sa = STATUS_SORT_ORDER[a.status] ?? 9;
     const sb = STATUS_SORT_ORDER[b.status] ?? 9;
@@ -397,8 +471,8 @@ export function buildClusterSummaries(nodes: GraphNode[]): {
   const summaries: ClusterSummary[] = Array.from(byCluster.entries())
     .map(([id, bucket]) => {
       const counts = { verified: 0, stale: 0, refuted: 0, proposed: 0, superseded: 0, other: 0 };
-      const priorityCounts = { core: 0, supporting: 0, exploratory: 0, archived: 0 };
-      let minCoreSpineOrder: number | null = null;
+      const priorityCounts = { core: 0, supporting: 0, archived: 0 };
+      let minCoreOrder: number | null = null;
       for (const n of bucket.nodes) {
         if (n.status === 'verified') counts.verified++;
         else if (n.status === 'stale') counts.stale++;
@@ -409,9 +483,10 @@ export function buildClusterSummaries(nodes: GraphNode[]): {
 
         const prio = normalizeClaimPriority(n.priority);
         priorityCounts[prio]++;
-        if (prio === 'core' && typeof n.spine_order === 'number' && Number.isFinite(n.spine_order)) {
-          if (minCoreSpineOrder === null || n.spine_order < minCoreSpineOrder) {
-            minCoreSpineOrder = n.spine_order;
+        const order = coreOrderById?.get(n.id) ?? null;
+        if (prio === 'core' && order !== null) {
+          if (minCoreOrder === null || order < minCoreOrder) {
+            minCoreOrder = order;
           }
         }
       }
@@ -421,10 +496,7 @@ export function buildClusterSummaries(nodes: GraphNode[]): {
         title: n.title,
         priority: normalizeClaimPriority(n.priority),
         status: n.status,
-        spineOrder:
-          typeof n.spine_order === 'number' && Number.isFinite(n.spine_order)
-            ? n.spine_order
-            : null,
+        coreOrder: coreOrderById?.get(n.id) ?? null,
       }));
 
       return {
@@ -435,13 +507,13 @@ export function buildClusterSummaries(nodes: GraphNode[]): {
         total: bucket.nodes.length,
         counts,
         priorityCounts,
-        minCoreSpineOrder,
+        minCoreOrder,
         highlights,
         inLinks: 0,
         outLinks: 0,
       };
     })
-    .sort(compareSummarySpineOrder)
+    .sort(compareSummaryCoreOrder)
     .map((summary, idx) => ({
       ...summary,
       sectionIndex: idx + 1,
@@ -1328,11 +1400,12 @@ function estimateOverviewCardHeight(
 function minContainerWidthForHeader(
   summary: ClusterSummary,
   maxClaimWidth: number,
-  tier: ZoomTier,
+  mode: MapViewMode,
 ): number {
-  const baseMin = maxClaimWidth + (tier === 'meso' ? 28 : 32);
+  const isCompact = mode === 'compact';
+  const baseMin = maxClaimWidth + (isCompact ? 28 : 32);
   const labelVisualLen = stripLatexToAccessibleText(summary.label).length;
-  const charPx = tier === 'meso' ? 8.6 : 9.4;
+  const charPx = isCompact ? 8.6 : 9.4;
   const countText =
     summary.priorityCounts.core > 0
       ? `${summary.total} ${summary.total === 1 ? 'claim' : 'claims'} · ${summary.priorityCounts.core} core`
@@ -1340,7 +1413,7 @@ function minContainerWidthForHeader(
   const countPx = countText.length * 6.5 + 16;
   const headerChromePx = 98;
   const needed = Math.ceil(headerChromePx + labelVisualLen * charPx + countPx);
-  const cap = tier === 'meso' ? 460 : 560;
+  const cap = isCompact ? 460 : 560;
   return Math.max(baseMin, Math.min(cap, needed));
 }
 
@@ -1377,6 +1450,7 @@ function countConnectedComponents(
 
 function computeLayoutBounds(
   containers: LayoutContainerRect[],
+  claims: LayoutClaimPos[],
   edgeRoutes: Map<string, RoutedEdgePath>,
 ): LayoutBounds | null {
   let minX = Infinity;
@@ -1389,6 +1463,14 @@ function computeLayoutBounds(
     if (c.y < minY) minY = c.y;
     if (c.x + c.width > maxX) maxX = c.x + c.width;
     if (c.y + c.height > maxY) maxY = c.y + c.height;
+  }
+
+  for (const cl of claims) {
+    if (cl.parentId !== null) continue;
+    if (cl.x < minX) minX = cl.x;
+    if (cl.y < minY) minY = cl.y;
+    if (cl.x + cl.width > maxX) maxX = cl.x + cl.width;
+    if (cl.y + cl.height > maxY) maxY = cl.y + cl.height;
   }
 
   for (const route of edgeRoutes.values()) {
@@ -1404,7 +1486,7 @@ function computeLayoutBounds(
   return { minX, minY, maxX, maxY };
 }
 
-function buildMacroOverviewLayout(
+function buildSectionsOverviewLayout(
   summaries: ClusterSummary[],
   clusterEdges: AggregatedClusterEdge[],
   nodeToCluster: Map<string, string>,
@@ -1412,10 +1494,12 @@ function buildMacroOverviewLayout(
   activeClaimIds?: ReadonlySet<string>,
 ): ComputedMapLayout {
   const edgeRoutes = new Map<string, RoutedEdgePath>();
-  if (summaries.length === 0) {
+  if (summaries.length < 2) {
     return {
-      tier: 'macro',
+      mode: 'sections',
       filterKey,
+      clusterCount: summaries.length,
+      showContainers: false,
       containers: [],
       claims: [],
       clusterEdges: [],
@@ -1447,19 +1531,21 @@ function buildMacroOverviewLayout(
   }
 
   return {
-    tier: 'macro',
+    mode: 'sections',
     filterKey,
+    clusterCount: summaries.length,
+    showContainers: true,
     containers,
     claims: [],
     clusterEdges,
     nodeToCluster,
     edgeRoutes,
-    bounds: computeLayoutBounds(containers, edgeRoutes),
+    bounds: computeLayoutBounds(containers, [], edgeRoutes),
   };
 }
 
-async function buildClaimTierLayout(
-  tier: 'meso' | 'micro',
+async function buildClaimModeLayout(
+  mode: 'compact' | 'detailed',
   nodes: GraphNode[],
   edges: GraphEdge[],
   summaries: ClusterSummary[],
@@ -1471,8 +1557,10 @@ async function buildClaimTierLayout(
   const edgeRoutes = new Map<string, RoutedEdgePath>();
   if (nodes.length === 0) {
     return {
-      tier,
+      mode,
       filterKey,
+      clusterCount: summaries.length,
+      showContainers: false,
       containers: [],
       claims: [],
       clusterEdges: [],
@@ -1482,20 +1570,25 @@ async function buildClaimTierLayout(
     };
   }
 
-  const isMap = tier === 'meso';
+  const isCompact = mode === 'compact';
+  const showContainers = summaries.length >= 2;
   const nodeById = new Map(nodes.map((n) => [n.id, n]));
-  const headerClearance = isMap ? MAP_HEADER_CLEARANCE : DETAIL_HEADER_CLEARANCE;
-  const padSide = isMap ? 14 : 16;
-  const padBot = isMap ? 14 : 18;
-  const minClusterW = isMap ? MIN_MAP_CLUSTER_WIDTH : MIN_DETAIL_CLUSTER_WIDTH;
-  const minClusterH = isMap ? MIN_MAP_CLUSTER_HEIGHT : MIN_DETAIL_CLUSTER_HEIGHT;
-  const defaultCardW = isMap ? MAP_CLAIM_WIDTH : CLAIM_CARD_DEFAULT_WIDTH;
-  const defaultSlotH = isMap ? 84 + MAP_SLOT_BUFFER_PX : CLAIM_CARD_DEFAULT_SLOT_HEIGHT;
+  const headerClearance = showContainers
+    ? isCompact
+      ? MAP_HEADER_CLEARANCE
+      : DETAIL_HEADER_CLEARANCE
+    : 16;
+  const padSide = isCompact ? 14 : 16;
+  const padBot = isCompact ? 14 : 18;
+  const minClusterW = isCompact ? MIN_MAP_CLUSTER_WIDTH : MIN_DETAIL_CLUSTER_WIDTH;
+  const minClusterH = isCompact ? MIN_MAP_CLUSTER_HEIGHT : MIN_DETAIL_CLUSTER_HEIGHT;
+  const defaultCardW = isCompact ? COMPACT_CARD_WIDTH : DETAILED_CARD_WIDTH;
+  const defaultSlotH = isCompact ? 84 + COMPACT_SLOT_BUFFER_PX : CLAIM_CARD_DEFAULT_SLOT_HEIGHT;
   const sortedEdges = [...edges].sort((a, b) => a.id.localeCompare(b.id));
 
   const nodeSizeById = new Map<string, CardLayoutSize>();
   for (const n of nodes) {
-    nodeSizeById.set(n.id, isMap ? estimateMapCardSize(n) : estimateCardLayoutSize(n));
+    nodeSizeById.set(n.id, isCompact ? estimateCompactCardSize(n) : estimateDetailedCardSize(n));
   }
 
   const intraLayouts = new Map<
@@ -1512,7 +1605,7 @@ async function buildClaimTierLayout(
   >();
 
   for (const summary of summaries) {
-    if (collapsedClusters.has(summary.id)) continue;
+    if (showContainers && collapsedClusters.has(summary.id)) continue;
     const memberSet = new Set(summary.nodeIds);
     const intraEdges = sortedEdges.filter(
       (e) =>
@@ -1530,12 +1623,12 @@ async function buildClaimTierLayout(
       defaultSlotH,
       ...summary.nodeIds.map((nid) => nodeSizeById.get(nid)?.slotHeight ?? defaultSlotH),
     );
-    const minHeaderW = minContainerWidthForHeader(summary, maxClaimWidth, tier);
+    const minHeaderW = showContainers ? minContainerWidthForHeader(summary, maxClaimWidth, mode) : 0;
 
     if (acyclicIntraEdges.length === 0 && summary.nodeIds.length >= 3) {
       const cols = summary.nodeIds.length >= 7 ? 3 : 2;
-      const gapX = isMap ? 18 : 24;
-      const gapY = isMap ? 6 : 10;
+      const gapX = isCompact ? 18 : 24;
+      const gapY = isCompact ? 6 : 10;
       const rows: string[][] = [];
       for (let i = 0; i < summary.nodeIds.length; i += cols) {
         rows.push(summary.nodeIds.slice(i, i + cols));
@@ -1558,8 +1651,8 @@ async function buildClaimTierLayout(
         rowSlotHeights.reduce((acc, h) => acc + h, 0) + gapY * Math.max(0, rows.length - 1);
       const naturalW = padSide + contentW + padSide;
       const naturalH = headerClearance + gridH + padBot;
-      const finalW = Math.max(naturalW, minHeaderW, minClusterW);
-      const finalH = Math.max(naturalH, minClusterH);
+      const finalW = showContainers ? Math.max(naturalW, minHeaderW, minClusterW) : naturalW;
+      const finalH = showContainers ? Math.max(naturalH, minClusterH) : naturalH;
       const centerDx = Math.round((finalW - naturalW) / 2);
       const centerDy = Math.round((finalH - naturalH) / 2);
 
@@ -1615,18 +1708,18 @@ async function buildClaimTierLayout(
       'elk.edgeRouting': 'ORTHOGONAL',
       'elk.separateConnectedComponents': componentCount > 1 ? 'true' : 'false',
       'elk.padding': `[top=${headerClearance},left=${padSide},bottom=${padBot},right=${padSide}]`,
-      'elk.spacing.nodeNode': isMap ? '14' : '20',
-      'elk.layered.spacing.nodeNodeBetweenLayers': isMap ? '38' : '56',
-      'elk.spacing.edgeNode': isMap ? '14' : '16',
-      'elk.layered.spacing.edgeNodeBetweenLayers': isMap ? '16' : '22',
+      'elk.spacing.nodeNode': isCompact ? '14' : '20',
+      'elk.layered.spacing.nodeNodeBetweenLayers': isCompact ? '38' : '56',
+      'elk.spacing.edgeNode': isCompact ? '14' : '16',
+      'elk.layered.spacing.edgeNodeBetweenLayers': isCompact ? '16' : '22',
       'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
       'elk.layered.crossingMinimization.strategy': 'LAYER_SWEEP',
       'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX',
       'elk.layered.cycleBreaking.strategy': 'DEPTH_FIRST',
     };
     if (componentCount > 1) {
-      layoutOptions['elk.aspectRatio'] = isMap ? '1.35' : '1.65';
-      layoutOptions['elk.spacing.componentComponent'] = isMap ? '18' : '26';
+      layoutOptions['elk.aspectRatio'] = isCompact ? '1.35' : '1.65';
+      layoutOptions['elk.spacing.componentComponent'] = isCompact ? '18' : '26';
     }
 
     const clusterElk: ElkNode = {
@@ -1659,8 +1752,8 @@ async function buildClaimTierLayout(
       maxClaimSlotH + headerClearance + padBot,
       Math.round(laidCluster.height ?? maxClaimSlotH + headerClearance + padBot),
     );
-    const finalW = Math.max(naturalW, minHeaderW, minClusterW);
-    const finalH = Math.max(naturalH, minClusterH);
+    const finalW = showContainers ? Math.max(naturalW, minHeaderW, minClusterW) : naturalW;
+    const finalH = showContainers ? Math.max(naturalH, minClusterH) : naturalH;
     const centerDx = Math.round((finalW - naturalW) / 2);
     const centerDy = Math.round((finalH - naturalH) / 2);
 
@@ -1692,6 +1785,103 @@ async function buildClaimTierLayout(
     });
   }
 
+  // Single-cluster mode: omit outer TopicContainerNode frame and place claims directly on canvas.
+  if (!showContainers) {
+    const singleSummary = summaries[0];
+    const intra = singleSummary ? intraLayouts.get(singleSummary.id) : undefined;
+    const claims: LayoutClaimPos[] = [];
+    const absClaimBoxById = new Map<string, BoxRect>();
+    const claimLabelSize: LabelSize = { halfW: 42, halfH: 13 };
+    const claimEdgeRoutes = new Map<string, RoutedEdgePath>();
+
+    if (intra) {
+      for (const pos of intra.claims) {
+        const sz: CardLayoutSize = nodeSizeById.get(pos.id) ?? {
+          width: defaultCardW,
+          cardHeight: isCompact ? 84 : CLAIM_CARD_DEFAULT_HEIGHT,
+          slotHeight: defaultSlotH,
+          figureHeight: 0,
+          hasFigure: false,
+        };
+        claims.push({
+          id: pos.id,
+          parentId: null,
+          x: pos.x,
+          y: pos.y,
+          width: sz.width,
+          height: sz.cardHeight,
+          figureHeight: sz.figureHeight,
+          hasFigure: sz.hasFigure,
+        });
+        absClaimBoxById.set(pos.id, {
+          id: pos.id,
+          x: pos.x,
+          y: pos.y,
+          width: sz.width,
+          height: sz.cardHeight,
+        });
+      }
+
+      const allCardBoxes = Array.from(absClaimBoxById.values());
+      for (const [edgeId, sec] of intra.intraEdgeSections.entries()) {
+        const route = sectionToRoute(
+          sec,
+          intra.centerDx,
+          intra.centerDy,
+          allCardBoxes,
+          claimLabelSize,
+          true,
+        );
+        if (route) {
+          claimEdgeRoutes.set(edgeId, route);
+        }
+      }
+
+      const bottomY = allCardBoxes.reduce((mx, b) => Math.max(mx, b.y + b.height), intra.height);
+      intra.excludedIntraEdges.forEach((e, backIdx) => {
+        const { flowSource, flowTarget } = orientEdgeForFlow(e);
+        const srcBox = absClaimBoxById.get(flowSource);
+        const tgtBox = absClaimBoxById.get(flowTarget);
+        if (!srcBox || !tgtBox) return;
+        const sx = srcBox.x + srcBox.width;
+        const sy = srcBox.y + srcBox.height / 2;
+        const tx = tgtBox.x;
+        const ty = tgtBox.y + tgtBox.height / 2;
+        const gutterY = bottomY + 18 + backIdx * 14;
+        const outX = sx + 16;
+        const inX = tx - 16;
+        const points = simplifyPolyline([
+          { x: sx, y: sy },
+          { x: outX, y: sy },
+          { x: outX, y: gutterY },
+          { x: inX, y: gutterY },
+          { x: inX, y: ty },
+          { x: tx, y: ty },
+        ]);
+        const { labelX, labelY } = pickClearLabelPosition(points, allCardBoxes, claimLabelSize);
+        claimEdgeRoutes.set(e.id, { points, labelX, labelY });
+      });
+
+      deoverlapEdgeLabels(claimEdgeRoutes, allCardBoxes, claimLabelSize);
+      for (const [id, route] of claimEdgeRoutes.entries()) {
+        edgeRoutes.set(id, route);
+      }
+    }
+
+    return {
+      mode,
+      filterKey,
+      clusterCount: summaries.length,
+      showContainers: false,
+      containers: [],
+      claims,
+      clusterEdges: [],
+      nodeToCluster,
+      edgeRoutes,
+      bounds: computeLayoutBounds([], claims, edgeRoutes),
+    };
+  }
+
   const rawContainers: LayoutContainerRect[] = summaries.map((summary) => {
     const collapsed = collapsedClusters.has(summary.id);
     const intra = intraLayouts.get(summary.id);
@@ -1711,8 +1901,8 @@ async function buildClaimTierLayout(
 
   const containers = packRowsOnSpineGrid(
     rawContainers,
-    isMap ? 68 : 76,
-    isMap ? 78 : 72,
+    isCompact ? 68 : 76,
+    isCompact ? 78 : 72,
     false,
   );
   const containerById = new Map(containers.map((c) => [c.id, c]));
@@ -1726,43 +1916,29 @@ async function buildClaimTierLayout(
     if (!intra) continue;
 
     for (const pos of intra.claims) {
-      const rawNode = nodeById.get(pos.id);
       const sz: CardLayoutSize = nodeSizeById.get(pos.id) ?? {
-        template: 'statement_only',
         width: defaultCardW,
-        cardHeight: isMap ? 84 : CLAIM_CARD_DEFAULT_HEIGHT,
+        cardHeight: isCompact ? 84 : CLAIM_CARD_DEFAULT_HEIGHT,
         slotHeight: defaultSlotH,
+        figureHeight: 0,
+        hasFigure: false,
       };
-      let rx = pos.x;
-      let ry = pos.y;
-      if (
-        !isMap &&
-        rawNode?.pinned_layout &&
-        typeof rawNode.layout_x === 'number' &&
-        typeof rawNode.layout_y === 'number' &&
-        Number.isFinite(rawNode.layout_x) &&
-        Number.isFinite(rawNode.layout_y)
-      ) {
-        rx = Math.max(padSide, Math.round(rawNode.layout_x - c.x));
-        ry = Math.max(headerClearance, Math.round(rawNode.layout_y - c.y));
-        c.width = Math.max(c.width, rx + sz.width + padSide);
-        c.height = Math.max(c.height, ry + sz.slotHeight + padBot);
-      }
 
       claims.push({
         id: pos.id,
         parentId: c.id,
-        x: rx,
-        y: ry,
+        x: pos.x,
+        y: pos.y,
         width: sz.width,
         height: sz.cardHeight,
-        template: sz.template,
+        figureHeight: sz.figureHeight,
+        hasFigure: sz.hasFigure,
       });
 
       absClaimBoxById.set(pos.id, {
         id: pos.id,
-        x: c.x + rx,
-        y: c.y + ry,
+        x: c.x + pos.x,
+        y: c.y + pos.y,
         width: sz.width,
         height: sz.cardHeight,
       });
@@ -1801,8 +1977,6 @@ async function buildClaimTierLayout(
         claimEdgeRoutes.set(edgeId, route);
       }
     }
-    // Route backward evidential/cycle edges excluded from ELK cleanly along the bottom gutter
-    // of the cluster so they remain visible without crossing through intermediate claim cards.
     const clusterBottomY = clusterCards.reduce(
       (maxY, b) => Math.max(maxY, b.y + b.height),
       c.y + c.height,
@@ -1893,83 +2067,49 @@ async function buildClaimTierLayout(
   }
 
   return {
-    tier,
+    mode,
     filterKey,
+    clusterCount: summaries.length,
+    showContainers: true,
     containers,
     claims,
     clusterEdges,
     nodeToCluster,
     edgeRoutes,
-    bounds: computeLayoutBounds(containers, edgeRoutes),
+    bounds: computeLayoutBounds(containers, claims, edgeRoutes),
   };
 }
 
-export async function computeDeterministicElkLayout(
-  nodes: GraphNode[],
-  edges: GraphEdge[],
-  options: {
-    tier?: ZoomTier;
-    collapsedClusters: ReadonlySet<string>;
-    filterKey?: string;
-    activeClaimIds?: ReadonlySet<string>;
-  },
-): Promise<ComputedMapLayout> {
-  const tier: ZoomTier = options.tier ?? 'meso';
-  const filterKey = options.filterKey ?? 'all|all';
-  const nodeById = new Map(nodes.map((n) => [n.id, n]));
-  const { summaries: rawSummaries, nodeToCluster } = buildClusterSummaries(nodes);
-  const clusterEdges = buildAggregatedClusterEdges(edges, nodeToCluster, nodeById);
-  const summaries = attachLinkCounts(rawSummaries, clusterEdges);
-
-  if (tier === 'macro') {
-    return buildMacroOverviewLayout(
-      summaries,
-      clusterEdges,
-      nodeToCluster,
-      filterKey,
-      options.activeClaimIds,
-    );
-  }
-  return buildClaimTierLayout(
-    tier,
-    nodes,
-    edges,
-    summaries,
-    clusterEdges,
-    nodeToCluster,
-    options.collapsedClusters,
-    filterKey,
-  );
-}
-
 /**
- * Compute all three purpose-built layouts (Overview, Map, Detail) sharing one deterministic
- * spine-ordered section grid so discrete view snaps and Auto zoom transitions execute in 0 ms.
+ * Compute deterministic ELK layouts for Compact, Detailed, and (when clusterCount >= 2)
+ * Sections views sharing one consistent DAG-derived section ordering.
  */
-export async function computeAllTierLayouts(
+export async function computeAllModeLayouts(
   nodes: GraphNode[],
   edges: GraphEdge[],
   options: {
     collapsedClusters: ReadonlySet<string>;
     filterKey?: string;
     activeClaimIds?: ReadonlySet<string>;
+    coreOrderById?: ReadonlyMap<string, number>;
   },
-): Promise<Record<ZoomTier, ComputedMapLayout>> {
+): Promise<Record<MapViewMode, ComputedMapLayout>> {
   const filterKey = options.filterKey ?? 'all|all';
   const nodeById = new Map(nodes.map((n) => [n.id, n]));
-  const { summaries: rawSummaries, nodeToCluster } = buildClusterSummaries(nodes);
+  const coreOrder = options.coreOrderById ?? computeDerivedCoreOrder(nodes, edges);
+  const { summaries: rawSummaries, nodeToCluster } = buildClusterSummaries(nodes, coreOrder);
   const clusterEdges = buildAggregatedClusterEdges(edges, nodeToCluster, nodeById);
   const summaries = attachLinkCounts(rawSummaries, clusterEdges);
 
-  const macro = buildMacroOverviewLayout(
+  const sections = buildSectionsOverviewLayout(
     summaries,
     clusterEdges,
     nodeToCluster,
     filterKey,
     options.activeClaimIds,
   );
-  const meso = await buildClaimTierLayout(
-    'meso',
+  const compact = await buildClaimModeLayout(
+    'compact',
     nodes,
     edges,
     summaries,
@@ -1978,8 +2118,8 @@ export async function computeAllTierLayouts(
     options.collapsedClusters,
     filterKey,
   );
-  const micro = await buildClaimTierLayout(
-    'micro',
+  const detailed = await buildClaimModeLayout(
+    'detailed',
     nodes,
     edges,
     summaries,
@@ -1989,5 +2129,5 @@ export async function computeAllTierLayouts(
     filterKey,
   );
 
-  return { macro, meso, micro };
+  return { sections, compact, detailed };
 }

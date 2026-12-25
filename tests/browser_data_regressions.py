@@ -45,7 +45,28 @@ with TemporaryDirectory(prefix="lemmata-data-ui-") as tmp:
             page.goto(base, wait_until="domcontentloaded")
             page.get_by_role("tab", name="Compute Matrix").click()
             page.locator(f'[data-study-id="{sid}"]').click()
-            page.get_by_role("tab", name="2D Heatmap").click()
+            page.wait_for_selector(".wb-subtabs")
+
+            # Simplified Compute Matrix rail & subtab contracts
+            check(
+                "rail filters hidden when pinned=0 and archived=0",
+                page.locator(".wb-rail-filters").count() == 0,
+                page.locator(".wb-rail-filters").count(),
+            )
+            subtab_labels = [
+                " ".join(t.split()).split()[0]
+                for t in page.locator(".wb-subtabs [role='tab']").all_inner_texts()
+            ]
+            check(
+                "multi-run sweep study shows Overview, Data, Runs, Sweep only",
+                subtab_labels == ["Overview", "Data", "Runs", "Sweep"]
+                and page.get_by_role("tab", name="Custom Views").count() == 0,
+                subtab_labels,
+            )
+
+            # Sweep -> 2D Heatmap mode
+            page.get_by_role("tab", name="Sweep").click()
+            page.get_by_role("button", name="2D Heatmap").click()
             hm = page.locator(".wb-heatmap-pane")
             page.get_by_label("Heatmap X axis").select_option("bias")
             page.get_by_label("Heatmap Y axis").select_option("gain")
@@ -68,21 +89,26 @@ with TemporaryDirectory(prefix="lemmata-data-ui-") as tmp:
             cutoff.select_option("n:64")
             page.wait_for_timeout(100)
             check("empty heatmap", cells.count() == 0, cells.all_inner_texts())
-            page.get_by_role("tab", name="Slicer / Stepper").click()
-            stepper = page.locator(".wb-stepper-pane")
-            stepper.get_by_role("button", name="Bias", exact=True).click()
-            pins = stepper.get_by_role("group", name="Pinned extra dimensions").locator("select")
+
+            # Sweep -> 1D Curve mode (replaces retired Slicer / Stepper tab)
+            page.get_by_role("button", name="1D Curve").click()
+            explore = page.locator(".wb-explore-pane")
+            page.get_by_label("Sweep X axis").select_option("bias")
+            page.get_by_label("Group series by axis").select_option("")
+            pins = explore.get_by_role("group", name="Pinned extra dimensions").locator("select")
             for i, val in enumerate(["n:1", "s:perturb", "n:64"]):
                 pins.nth(i).select_option(val)
             page.wait_for_timeout(100)
             check(
-                "empty stepper",
-                stepper.locator(".wb-obs-chip-val").count() == 0
-                and "0 runs" in stepper.inner_text(),
-                stepper.inner_text(),
+                "empty 1d sweep curve",
+                explore.locator("svg.wb-chart-svg circle").count() == 0
+                and "No plottable points" in explore.inner_text(),
+                explore.inner_text(),
             )
-            page.get_by_role("tab", name="Custom Views").click()
-            saved = page.locator(".wb-custom-views-list [data-heatmap-cell]")
+
+            # Pinned .lemmata/views/*.yaml renders in Overview (with Unpin, no Custom Views tab)
+            page.get_by_role("tab", name="Overview").click()
+            saved = page.locator(".wb-overview-views .wb-custom-views-list [data-heatmap-cell]")
             page.wait_for_timeout(100)
             check(
                 "saved mean and overlap",
@@ -100,18 +126,45 @@ with TemporaryDirectory(prefix="lemmata-data-ui-") as tmp:
                 and "clickable" not in (saved.first.get_attribute("class") or ""),
                 title,
             )
+            unpin_btn = page.locator(".wb-overview-views").get_by_role(
+                "button", name="Unpin", exact=False
+            )
+            check("pinned view exposes Unpin button", unpin_btn.is_visible(), unpin_btn.count())
+
             unchecked_id = groups["Unchecked"]["study_id"]
             page.locator(f'[data-study-id="{unchecked_id}"]').click()
             page.wait_for_timeout(100)
+            unchecked_card_text = page.locator(f'[data-study-id="{unchecked_id}"]').inner_text()
+            unchecked_header_text = page.locator(".wb-study-header-badges").inner_text()
             check(
                 "unchecked is not converged",
-                page.get_by_text("0/1 converged", exact=False).count() > 0,
-                page.locator(f'[data-study-id="{unchecked_id}"]').inner_text(),
+                page.locator(".wb-study-header-badges .wb-health-unverified").count() == 1
+                and "Unchecked" in unchecked_header_text
+                and "Converged" not in unchecked_header_text
+                and "Passed" not in unchecked_header_text
+                and "Unchecked" in unchecked_card_text,
+                {"card": unchecked_card_text, "header": unchecked_header_text},
             )
+            check(
+                "1-run study keeps Runs tab visible and hides Sweep tab",
+                page.get_by_role("tab", name="Runs").is_visible()
+                and page.get_by_role("tab", name="Sweep").count() == 0,
+                page.locator(".wb-subtabs [role='tab']").all_inner_texts(),
+            )
+            page.get_by_role("tab", name="Runs").click()
+            page.wait_for_selector(".wb-diff-table")
+            check(
+                "1-run study Runs tab hides Compare toggle and table filters",
+                page.locator(".wb-diff-table tbody tr").count() == 1
+                and page.get_by_role("button", name="Compare", exact=True).count() == 0
+                and page.get_by_label("Filter runs").count() == 0,
+                page.locator(".wb-diff-pane").inner_text(),
+            )
+
             aid = groups["Solver A"]["study_id"]
             page.locator(f'[data-study-id="{aid}"]').click()
-            page.get_by_role("tab", name="Compare & Diff").click()
-            page.get_by_role("button", name="Controlled Compare").click()
+            page.get_by_role("tab", name="Runs").click()
+            page.get_by_role("button", name="Compare", exact=True).click()
             page.get_by_role("button", name="Study vs. Study").click()
             page.get_by_label("Study to compare against").select_option(label="Solver B")
             page.wait_for_timeout(200)

@@ -1017,7 +1017,7 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
             conventions_sha256=conv_sha,
             curated_by="curator",
             cluster="Dispersive Readout",
-            priority=ClaimPriority.EXPLORATORY,
+            priority=ClaimPriority.SUPPORTING,
             priority_rationale="Follow-on high-power MIST estimate not yet verified across full Floquet branch tracking.",
         ),
         ClaimNode(
@@ -1036,7 +1036,7 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
             conventions_sha256=conv_sha,
             curated_by="curator",
             cluster="Dispersive Readout",
-            priority=ClaimPriority.EXPLORATORY,
+            priority=ClaimPriority.SUPPORTING,
             priority_rationale="Candidate operating window pending refreshed dispersive-shift verification.",
         ),
         ClaimNode(
@@ -1055,7 +1055,7 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
             conventions_sha256=conv_sha,
             curated_by="researcher",
             cluster="Dispersive Readout",
-            priority=ClaimPriority.EXPLORATORY,
+            priority=ClaimPriority.SUPPORTING,
             priority_rationale="Open downstream hardware-design question on Purcell filtering.",
         ),
     ]
@@ -1511,7 +1511,7 @@ def purcell_t1_us(delta_ghz: float, g_mhz: float, kappa_r_mhz: float = 12.0, kap
             conventions_sha256=conv_sha,
             curated_by="curator",
             cluster="Dispersive Shift & Coupling",
-            priority=ClaimPriority.EXPLORATORY,
+            priority=ClaimPriority.SUPPORTING,
             priority_rationale="Unverified high-power straddling bound for future readout optimization.",
         ),
         # Cluster 2: Purcell Filter & T1 Decay (5 claims)
@@ -1611,7 +1611,7 @@ def purcell_t1_us(delta_ghz: float, g_mhz: float, kappa_r_mhz: float = 12.0, kap
             conventions_sha256=conv_sha,
             curated_by="researcher",
             cluster="Purcell Filter & T1 Decay",
-            priority=ClaimPriority.EXPLORATORY,
+            priority=ClaimPriority.SUPPORTING,
             priority_rationale="Open yield-sensitivity question for fabrication tolerances.",
         ),
     ]

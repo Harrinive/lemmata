@@ -95,7 +95,10 @@ def test_engine_refactor_and_workbench_service_normalize_literal_newlines(tmp_pa
     graph = svc.get_knowledge_graph()
     node_payload = next(n for n in graph["nodes"] if n["id"] == "C-01")
     assert node_payload["title"] == "Legacy Title Line 2"
-    assert node_payload["summary"] == "Summary line 1. Summary line 2."
+    # Takeaway / summary is now auto-derived from statement (with legacy summary fallback when statement is empty)
+    assert r"\n\n" not in node_payload["summary"]
+    assert r"First paragraph at $7.0\text{ GHz}$." in node_payload["summary"]
+    assert r"$n_g \neq 0$" in node_payload["summary"]
     assert node_payload["priority_rationale"] == "Core rationale continued."
     assert node_payload["statement"] == (
         r"First paragraph at $7.0\text{ GHz}$." "\n\n" r"Second paragraph with $n_g \neq 0$."
@@ -111,7 +114,6 @@ def test_engine_refactor_and_workbench_service_normalize_literal_newlines(tmp_pa
         curator_state=curator_state,
         claim_id="C-02",
         title=r"Fresh Claim\nWith Escape",
-        summary=r"Concise summary.\n\nSecond sentence.",
         statement=r"Intro at $7.0\text{ GHz}$.\n\n- Item one ($n_g \neq 0$)\n- Item two",
         kind="numeric",
         status="proposed",

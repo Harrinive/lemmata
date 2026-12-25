@@ -167,7 +167,7 @@ def test_batch_serializes_late_watermark_effect(tmp_path, monkeypatch):
         return original(*a, **kw)
     monkeypatch.setattr(mcp_knowledge, 'update_curator_watermarks', paused)
     def batch():
-        return tools['record_claims_batch'].fn(claims=[{'id': 'C-A', 'title': 'A', 'statement': 'Original.'}], workspace=str(tmp_path))
+        return tools['record_claims'].fn(claims=[{'id': 'C-A', 'title': 'A', 'statement': 'Original.'}], workspace=str(tmp_path))
     def competing():
         assert entered.wait(3)
         attempted.set()

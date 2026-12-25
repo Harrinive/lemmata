@@ -14,7 +14,7 @@ def modify_study_response(mode):
         response = route.fetch()
         body = response.json()
         d = body["result"]
-        if mode == "legacy":
+        if mode == "empty_runs":
             d["runs"] = []
         if mode in ["missing", "nonfinite"]:
             for run in d["runs"]:
@@ -68,7 +68,7 @@ with TemporaryDirectory(prefix="lemmata-followup-") as tmp:
         )
         with sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=CHROME, headless=True)
-            for mode in ["selected", "dense", "legacy", "missing", "nonfinite"]:
+            for mode in ["selected", "dense", "empty_runs", "missing", "nonfinite"]:
                 page = browser.new_page(viewport={"width": 1500, "height": 1000})
                 page.set_default_timeout(5000)
 
@@ -76,7 +76,21 @@ with TemporaryDirectory(prefix="lemmata-followup-") as tmp:
                 page.goto(base, wait_until="domcontentloaded")
                 page.get_by_role("tab", name="Compute Matrix").click()
                 page.locator(f'[data-study-id="{sid}"]').click()
-                page.get_by_role("tab", name="2D Heatmap").click()
+                page.wait_for_selector(".wb-subtabs")
+
+                if mode == "empty_runs":
+                    check(
+                        "empty runs hides Sweep tab gracefully",
+                        page.get_by_role("tab", name="Sweep").count() == 0
+                        and page.get_by_role("tab", name="Overview").is_visible()
+                        and page.get_by_role("tab", name="Runs").is_visible(),
+                        page.locator(".wb-subtabs [role='tab']").all_inner_texts(),
+                    )
+                    page.close()
+                    continue
+
+                page.get_by_role("tab", name="Sweep").click()
+                page.get_by_role("button", name="2D Heatmap").click()
                 page.get_by_label("Heatmap X axis").select_option("bias")
                 page.get_by_label("Heatmap Y axis").select_option("gain")
                 page.wait_for_timeout(100)
@@ -96,48 +110,56 @@ with TemporaryDirectory(prefix="lemmata-followup-") as tmp:
                     canvas.click(position={"x": box["width"] / 50, "y": box["height"] * 23.5 / 25})
                     check(
                         "dense aggregate does not select a run",
-                        page.locator(".wb-heatmap-pane").is_visible(),
-                        page.locator(".wb-heatmap-pane").is_visible(),
+                        page.locator(".wb-heatmap-pane").is_visible()
+                        and page.locator(".wb-run-drawer").count() == 0,
+                        {
+                            "heatmap": page.locator(".wb-heatmap-pane").is_visible(),
+                            "drawer": page.locator(".wb-run-drawer").count(),
+                        },
                     )
-                elif mode == "legacy":
+                elif mode in ["selected", "missing", "nonfinite"]:
+                    hm = page.locator(".wb-heatmap-pane")
+                    hm_pins = hm.get_by_role("group", name="Pinned extra dimensions").locator(
+                        "select"
+                    )
+                    hm_pins.nth(0).select_option("s:perturb")
+                    hm_pins.nth(1).select_option("n:32")
+                    page.wait_for_timeout(100)
                     check(
-                        "legacy heatmap",
-                        page.locator(".wb-heatmap-pane [data-heatmap-cell]").count() > 0,
-                        page.locator(".wb-heatmap-pane").inner_text(),
+                        mode + " heatmap non-finite observation omitted",
+                        hm.locator("[data-heatmap-cell]").count() == 0
+                        and "No matching observations" in hm.inner_text(),
+                        hm.inner_text(),
                     )
-                page.get_by_role("tab", name="Slicer / Stepper").click()
-                step = page.locator(".wb-stepper-pane")
-                step.get_by_role("button", name="Bias", exact=True).click()
+
+                # Switch to 1D Curve inside Sweep
+                page.get_by_role("button", name="1D Curve").click()
+                explore = page.locator(".wb-explore-pane")
+                page.get_by_label("Sweep X axis").select_option("bias")
+                page.get_by_label("Group series by axis").select_option("")
                 if mode in ["selected", "missing", "nonfinite"]:
-                    pins = step.get_by_role("group", name="Pinned extra dimensions").locator(
+                    pins = explore.get_by_role("group", name="Pinned extra dimensions").locator(
                         "select"
                     )
                     for i, v in enumerate(["n:2", "s:perturb", "n:32"]):
                         pins.nth(i).select_option(v)
                     page.wait_for_timeout(100)
-                    text = step.inner_text()
+                    text = explore.inner_text()
                     check(
-                        mode + " pinned observation",
-                        step.locator(".wb-obs-chip-val").count() == 0
-                        and "1 run" in text
-                        and "Runs: s4" in " ".join(text.split()),
+                        mode + " pinned 1d observation omits non-finite point",
+                        explore.locator("svg.wb-chart-svg circle").count() == 0
+                        and "No plottable points" in text,
                         text,
                     )
-                elif mode == "legacy":
-                    check(
-                        "legacy stepper",
-                        step.locator(".wb-obs-chip-val").count() > 0,
-                        step.inner_text(),
-                    )
                 if mode == "selected":
-                    page.get_by_role("tab", name="Custom Views").click()
-                    cell = page.locator(".wb-custom-views-list [data-heatmap-cell]").first
-                    text = cell.get_attribute("title")
+                    page.get_by_role("tab", name="Overview").click()
+                    cell = page.locator(".wb-overview-views .wb-custom-views-list [data-heatmap-cell]").first
+                    text = cell.get_attribute("title") or ""
                     check(
                         "saved finite contributors",
                         "1 finite contributor: s1" in text
                         and "2 overlapping runs: s1, s2" in text
-                        and "clickable" not in cell.get_attribute("class"),
+                        and "clickable" not in (cell.get_attribute("class") or ""),
                         text,
                     )
                 page.close()

@@ -164,7 +164,11 @@ def test_hdf5_2d_heatmap_auto_transpose_and_direct_orientation(tmp_path: Path) -
 
 
 @pytest.mark.unit
-@pytest.mark.skipif(not DEMO_DIR.is_dir(), reason="Demo workspace not present")
+@pytest.mark.skipif(
+    not (DEMO_DIR / "runs" / "stage2b_offset_charge_sweep.h5").is_file()
+    or not (DEMO_DIR / "runs" / "stage4b_window_certification.h5").is_file(),
+    reason="Demo HDF5 binary files not present",
+)
 def test_demo_transposed_heatmap_views_resolve_readonly() -> None:
     svc = WorkbenchService(DEMO_DIR)
     for rel_view in (
@@ -229,7 +233,11 @@ def test_hdf5_explicit_coord_tokens_take_precedence_over_qualifiers(tmp_path: Pa
 
 
 @pytest.mark.unit
-@pytest.mark.skipif(not DEMO_DIR.is_dir(), reason="Demo workspace not present")
+@pytest.mark.skipif(
+    not (DEMO_DIR / "runs" / "stage3_cqed_validation.h5").is_file()
+    or not (DEMO_DIR / "runs" / "stage2a_floquet_models.h5").is_file(),
+    reason="Demo HDF5 binary files not present",
+)
 def test_demo_hdf5_coord_inference_readonly() -> None:
     insp3 = inspect_data_file(DEMO_DIR / "runs" / "stage3_cqed_validation.h5")
     by_p3 = {e.path: e for e in insp3.entries}
@@ -456,14 +464,9 @@ def test_studies_list_detail_and_kg_graph_eliminate_duplicate_base64(tmp_path: P
     assert detail is not None
     assert len(detail["gallery"]) == 2
     assert all(isinstance(g.get("data_uri"), str) for g in detail["gallery"])
-    # Stepper thumbnails are compact compressed thumbnails (<= 480px wide)
-    for axis in detail["stepper_axes"]:
-        for step in axis["steps"]:
-            uri = step["figure_data_uri"]
-            assert isinstance(uri, str) and uri.startswith("data:image/")
-            _, raw_step = _decode_data_uri_bytes(uri)
-            with Image.open(io.BytesIO(raw_step)) as im:
-                assert im.width <= 480
+    # Dead backend `heatmaps` and `stepper_axes` precomputation was removed
+    assert "stepper_axes" not in detail
+    assert "heatmaps" not in detail
 
     kg = svc.get_knowledge_graph()
     node = next(n for n in kg["nodes"] if n["id"] == "C-FIG")
@@ -655,7 +658,7 @@ def test_kg_audit_detects_mixed_causal_cycles_and_allows_aligned_antiparallel(tm
                 kind=kind,
                 title=f"Node {cid}",
                 status=EpistemicStatus.VERIFIED,
-                priority=ClaimPriority.CORE if cid != "Q1" else ClaimPriority.EXPLORATORY,
+                priority=ClaimPriority.CORE if cid != "Q1" else ClaimPriority.SUPPORTING,
                 priority_rationale="Core test node" if cid != "Q1" else "",
                 cluster="Cluster A" if cid != "C1" else "Cluster B",
                 artifacts=[ArtifactRef(file="note.md")],
@@ -682,16 +685,16 @@ def test_kg_audit_detects_mixed_causal_cycles_and_allows_aligned_antiparallel(tm
 
 
 @pytest.mark.unit
-def test_kg_audit_detects_duplicate_and_non_topological_spine_order(tmp_path: Path) -> None:
+def test_kg_audit_auto_derives_topological_core_order(tmp_path: Path) -> None:
     note = tmp_path / "note.md"
     note.write_text("# Detailed physics note\n" + ("content " * 40), encoding="utf-8")
 
     eng = KnowledgeGraphEngine(tmp_path)
-    for cid, order, cluster in (
-        ("C1", 1, "Foundations"),
-        ("C2", 3, "Foundations"),
-        ("C3", 4, "Results"),
-        ("C4", 3, "Results"),
+    for cid, cluster in (
+        ("C1", "Foundations"),
+        ("C2", "Foundations"),
+        ("C3", "Results"),
+        ("C4", "Results"),
     ):
         eng.upsert_node(
             ClaimNode(
@@ -699,8 +702,6 @@ def test_kg_audit_detects_duplicate_and_non_topological_spine_order(tmp_path: Pa
                 title=f"Core {cid}",
                 status=EpistemicStatus.VERIFIED,
                 priority=ClaimPriority.CORE,
-                priority_rationale="Spine node",
-                spine_order=order,
                 cluster=cluster,
                 artifacts=[ArtifactRef(file="note.md")],
             ),
@@ -711,17 +712,13 @@ def test_kg_audit_detects_duplicate_and_non_topological_spine_order(tmp_path: Pa
     eng.add_edge(KnowledgeEdge(source="C4", target="C3", kind=EdgeKind.DEPENDS_ON))
 
     audit = analyze_knowledge_graph(tmp_path, include_corpus_coverage=False)
-    assert any("Duplicate spine_order=3" in msg and "C2" in msg and "C4" in msg for msg in audit.spine_order_issues)
-    assert any("Non-topological spine_order" in msg and "C3" in msg and "C4" in msg for msg in audit.spine_order_issues)
-    assert any("Core spine_order issues" in msg for msg in audit.issues)
+    assert audit.core_spine_ids == ["C1", "C2", "C3", "C4"]
+    assert audit.spine_order_issues == []
 
-    # Fix spine orders to 1, 2, 3, 4 -> clean!
-    for cid, order in (("C1", 1), ("C2", 2), ("C3", 3), ("C4", 4)):
-        node = eng.get_node(cid)
-        assert node is not None
-        eng.upsert_node(node.model_copy(update={"spine_order": order}), actor="agent")
-    audit_ok = analyze_knowledge_graph(tmp_path, include_corpus_coverage=False)
-    assert audit_ok.spine_order_issues == []
+    # Service payload exposes auto-derived 1-indexed `core_order`
+    kg = WorkbenchService(tmp_path).get_knowledge_graph()
+    by_id = {n["id"]: n for n in kg["nodes"]}
+    assert [by_id[cid]["core_order"] for cid in ("C1", "C2", "C3", "C4")] == [1, 2, 3, 4]
 
 
 @pytest.mark.unit
@@ -792,9 +789,12 @@ def test_demo_read_only_payload_and_audit_sanity() -> None:
             assert by_title["Quantized cQED Validation"]["coverage_pct"] == 100.0
             assert len(by_title["Quantized cQED Validation"]["constant_params"]) > 0
             assert by_title["Readout Operating Windows"]["passed_count"] == 2
+            # Inline passing health_checks resolve unchecked_count=0 even without .research/receipts
+            for s in sl["studies"]:
+                assert s["unchecked_count"] == 0
 
     audit = analyze_knowledge_graph(DEMO_DIR, include_corpus_coverage=False)
     assert audit.has_dependency_cycle is True
     assert set(audit.causal_cycle_ids) >= {"A-01", "C-01", "C-02", "C-03", "C-05", "Q-01"}
-    assert len(audit.spine_order_issues) >= 2
+    assert audit.core_spine_ids == ["A-01", "C-02", "C-03", "C-05"]
     assert any("Monolithic single-cluster" in msg for msg in audit.cluster_hygiene_issues)

@@ -39,16 +39,16 @@ def test_proposal_listing_isolates_bad_cache(tmp_path: Path, bad: str, stale: bo
         assert engine.get_node('C-A').statement == 'Approved.'
 
 
-@pytest.mark.parametrize('invalid', [{'id': 'bad id'}, {'kind': 'bad'}, {'spine_order': 'bad'}, {'card_template': 'bad'}])
+@pytest.mark.parametrize('invalid', [{'id': 'bad id'}, {'kind': 'bad'}, {'status': 'bad'}, {'priority': 'bad'}])
 def test_batch_preflights_late_member(tmp_path, invalid):
     from lemmata_cli.workbench_mcp import build_workbench_mcp_server
     tools = build_workbench_mcp_server(tmp_path)._tool_manager._tools
-    tools['record_claim'].fn(claim_id='C-A', title='A', statement='Original.', workspace=str(tmp_path))
+    tools['record_claims'].fn(claims=[{'id': 'C-A', 'title': 'A', 'statement': 'Original.'}], workspace=str(tmp_path))
     engine = KnowledgeGraphEngine(tmp_path)
     before = engine.store.read_raw_markdown('C-A')
     history = engine.history_path.read_text()
     seq = engine.latest_event_seq()
-    result = tools['record_claims_batch'].fn(claims=[
+    result = tools['record_claims'].fn(claims=[
         {'id': 'C-A', 'title': 'A', 'statement': 'Replacement.'},
         {'id': 'C-B', 'title': 'B', 'statement': 'B.', **invalid},
     ], workspace=str(tmp_path))
@@ -62,12 +62,12 @@ def test_batch_preflights_late_member(tmp_path, invalid):
 def test_batch_respects_expected_revision(tmp_path, stale):
     from lemmata_cli.workbench_mcp import build_workbench_mcp_server
     tools = build_workbench_mcp_server(tmp_path)._tool_manager._tools
-    tools['record_claim'].fn(claim_id='C-A', title='A', statement='Original.', workspace=str(tmp_path))
+    tools['record_claims'].fn(claims=[{'id': 'C-A', 'title': 'A', 'statement': 'Original.'}], workspace=str(tmp_path))
     engine = KnowledgeGraphEngine(tmp_path)
     expected = engine.get_node('C-A').semantic_sha256()
     if stale:
-        tools['record_claim'].fn(claim_id='C-A', title='A', statement='New.', workspace=str(tmp_path))
-    result = tools['record_claims_batch'].fn(claims=[{
+        tools['record_claims'].fn(claims=[{'id': 'C-A', 'title': 'A', 'statement': 'New.'}], workspace=str(tmp_path))
+    result = tools['record_claims'].fn(claims=[{
         'id': 'C-A', 'title': 'A', 'statement': 'Replacement.',
         'expected_semantic_sha256': expected,
     }], workspace=str(tmp_path))
@@ -82,7 +82,7 @@ def test_batch_respects_expected_revision(tmp_path, stale):
 def test_editor_save_after_mcp_checks_survives(tmp_path, monkeypatch):
     from lemmata_cli.workbench_mcp import build_workbench_mcp_server
     tools = build_workbench_mcp_server(tmp_path)._tool_manager._tools
-    tools['record_claim'].fn(claim_id='C-A', title='A', statement='Original.', workspace=str(tmp_path))
+    tools['record_claims'].fn(claims=[{'id': 'C-A', 'title': 'A', 'statement': 'Original.'}], workspace=str(tmp_path))
     engine = KnowledgeGraphEngine(tmp_path)
     check = KnowledgeGraphEngine.check_claim_concurrency
 
@@ -94,11 +94,16 @@ def test_editor_save_after_mcp_checks_survives(tmp_path, monkeypatch):
         return result
 
     monkeypatch.setattr(KnowledgeGraphEngine, 'check_claim_concurrency', interleave)
-    result = tools['record_claim'].fn(claim_id='C-A', title='A', statement='Replacement.',
-        expected_semantic_sha256=engine.get_node('C-A').semantic_sha256(), workspace=str(tmp_path))
+    result = tools['record_claims'].fn(claims=[{
+        'id': 'C-A',
+        'title': 'A',
+        'statement': 'Replacement.',
+        'expected_semantic_sha256': engine.get_node('C-A').semantic_sha256(),
+    }], workspace=str(tmp_path))
     live = engine.store.read_claim('C-A')[0]
     assert live.statement == 'Human.' and live.user_locked
-    assert result.get('concurrency_conflict')
+    assert result.get('routed_to_proposals')
+    assert not result.get('updated')
 
 
 def test_mutation_lock_nests_across_engine_instances(tmp_path):
@@ -141,12 +146,12 @@ def test_mutation_lock_serializes_cooperating_engines(tmp_path):
 @pytest.mark.parametrize('edge', [
     {'source': 'C-A', 'target': 'C-B', 'kind': 'invalid'},
     {'source': 'bad id', 'target': 'C-B', 'kind': 'cites'},
-    {'source': 'C-A', 'target': 'C-B', 'valence': 'bad'},
+    {'source': 'C-A', 'target': 'bad id', 'kind': 'depends_on'},
 ])
 def test_batch_preflights_top_level_edges(tmp_path, edge):
     from lemmata_cli.workbench_mcp import build_workbench_mcp_server
     tools = build_workbench_mcp_server(tmp_path)._tool_manager._tools
-    result = tools['record_claims_batch'].fn(claims=[
+    result = tools['record_claims'].fn(claims=[
         {'id': 'C-A', 'title': 'A', 'statement': 'A.'},
         {'id': 'C-B', 'title': 'B', 'statement': 'B.'},
     ], edges=[edge], workspace=str(tmp_path))

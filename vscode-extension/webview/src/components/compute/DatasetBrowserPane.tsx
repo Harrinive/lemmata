@@ -75,10 +75,12 @@ function formatDatasetValueLabel(
   payload: DatasetSlicePayload,
   observableLabels?: Record<string, string>,
 ): string {
+  const payloadLabel = typeof payload.label === 'string' && payload.label.trim() ? payload.label.trim() : '';
   const attrLabel =
-    typeof payload.attrs?.label === 'string' && payload.attrs.label.trim()
+    payloadLabel ||
+    (typeof payload.attrs?.label === 'string' && payload.attrs.label.trim()
       ? payload.attrs.label.trim()
-      : '';
+      : '');
   const attrUnits =
     typeof payload.attrs?.units === 'string' && payload.attrs.units.trim()
       ? payload.attrs.units.trim()
@@ -102,24 +104,22 @@ export function DatasetBrowserPane({
   studyDetail,
   transport,
   initialFilePath,
-  modeFilter = 'all',
+  modeFilter: initialModeFilter = 'all',
   onRefreshStudy,
 }: DatasetBrowserPaneProps) {
+  const [dimFilter, setDimFilter] = useState<DatasetModeFilter>(initialModeFilter);
+
   const dataFiles = useMemo<DataFileRef[]>(() => {
-    const base =
-      Array.isArray(studyDetail.data_files) && studyDetail.data_files.length > 0
-        ? studyDetail.data_files
-        : dedupeH5Files(studyDetail).map((h5) => ({
-            path: h5.path,
-            name: h5.name || basenameOf(h5.path),
-            format: 'hdf5' as const,
-            datasets: h5.datasets,
-            vscode_uri: h5.vscode_uri,
-          }));
-    if (modeFilter === 'all') return base;
-    const h5First = base.filter((f) => f.format === 'hdf5' || f.format === 'npz');
-    return h5First.length > 0 ? h5First : base;
-  }, [studyDetail, modeFilter]);
+    return Array.isArray(studyDetail.data_files) && studyDetail.data_files.length > 0
+      ? studyDetail.data_files
+      : dedupeH5Files(studyDetail).map((h5) => ({
+          path: h5.path,
+          name: h5.name || basenameOf(h5.path),
+          format: 'hdf5' as const,
+          datasets: h5.datasets,
+          vscode_uri: h5.vscode_uri,
+        }));
+  }, [studyDetail]);
 
   const [selectedFilePath, setSelectedFilePath] = useState<string>(
     () => initialFilePath || dataFiles[0]?.path || '',
@@ -127,7 +127,6 @@ export function DatasetBrowserPane({
   const [inspection, setInspection] = useState<DataFileInspection | null>(null);
   const [inspectLoading, setInspectLoading] = useState(false);
   const [inspectError, setInspectError] = useState<string | null>(null);
-  const [showAllEntries, setShowAllEntries] = useState(false);
 
   const [selectedEntryPath, setSelectedEntryPath] = useState<string>('');
   const [selectionExpr, setSelectionExpr] = useState<string>(':');
@@ -146,10 +145,10 @@ export function DatasetBrowserPane({
   const [pinning, setPinning] = useState(false);
 
   useEffect(() => {
-    setShowAllEntries(false);
+    setDimFilter(initialModeFilter);
     setOverlays([]);
     setPinNotice(null);
-  }, [studyDetail.study_id, modeFilter]);
+  }, [studyDetail.study_id, initialModeFilter]);
 
   useEffect(() => {
     if (initialFilePath && dataFiles.some((f) => f.path === initialFilePath)) {
@@ -162,23 +161,23 @@ export function DatasetBrowserPane({
   const activeFile = dataFiles.find((f) => f.path === selectedFilePath) ?? dataFiles[0] ?? null;
 
   const pickDefaultEntry = useCallback(
-    (entries: DataEntryInfo[]): DataEntryInfo | null => {
+    (entries: DataEntryInfo[], mode: DatasetModeFilter): DataEntryInfo | null => {
       if (entries.length === 0) return null;
-      const modeMatches = entries.filter((e) => entryMatchesMode(e, modeFilter));
-      if (modeFilter === '2d') {
+      const modeMatches = entries.filter((e) => entryMatchesMode(e, mode));
+      if (mode === '2d') {
         const dense2d = modeMatches.find(
           (e) => e.ndim >= 3 || (e.ndim === 2 && (e.shape[0] ?? 0) > 4),
         );
         if (dense2d) return dense2d;
       }
-      if (modeFilter === 'nd') {
+      if (mode === 'nd') {
         const trueNd = modeMatches.find((e) => e.ndim >= 3);
         if (trueNd) return trueNd;
       }
       if (modeMatches.length > 0) return modeMatches[0];
       return entries.find((e) => !e.is_coordinate) ?? entries[0];
     },
-    [modeFilter],
+    [],
   );
 
   useEffect(() => {
@@ -195,6 +194,7 @@ export function DatasetBrowserPane({
     setInspection(null);
     setSlicePayload(null);
     setOverlays([]);
+    setDimFilter('all');
 
     transport
       .call<DataFileInspection>('data.inspect_file', { path: activeFile.path })
@@ -204,12 +204,12 @@ export function DatasetBrowserPane({
         if (res.error) {
           setInspectError(sanitizeDisplayText(res.error));
         }
-        const firstEntry = pickDefaultEntry(res.entries ?? []);
+        const firstEntry = pickDefaultEntry(res.entries ?? [], 'all');
         if (firstEntry) {
           setSelectedEntryPath(firstEntry.path);
-          const defSel = defaultSelectionForEntry(firstEntry, modeFilter);
+          const defSel = defaultSelectionForEntry(firstEntry, 'all');
           setSelectionExpr(defSel);
-          setAxisIndices(defaultLeadingIndices(firstEntry, modeFilter));
+          setAxisIndices(defaultLeadingIndices(firstEntry, 'all'));
         } else {
           setSelectedEntryPath('');
         }
@@ -227,14 +227,23 @@ export function DatasetBrowserPane({
     return () => {
       cancelled = true;
     };
-  }, [activeFile?.path, transport, modeFilter, pickDefaultEntry]);
+  }, [activeFile?.path, transport, pickDefaultEntry]);
+
+  const dimCounts = useMemo(() => {
+    const entries = inspection?.entries ?? [];
+    return {
+      all: entries.length,
+      '1d': entries.filter((e) => entryMatchesMode(e, '1d')).length,
+      '2d': entries.filter((e) => entryMatchesMode(e, '2d')).length,
+      nd: entries.filter((e) => entryMatchesMode(e, 'nd')).length,
+    };
+  }, [inspection]);
 
   const displayedEntries = useMemo(() => {
     if (!inspection) return [];
-    if (modeFilter === 'all' || showAllEntries) return inspection.entries;
-    const filtered = inspection.entries.filter((e) => entryMatchesMode(e, modeFilter));
-    return filtered.length > 0 ? filtered : inspection.entries;
-  }, [inspection, modeFilter, showAllEntries]);
+    if (dimFilter === 'all') return inspection.entries;
+    return inspection.entries.filter((e) => entryMatchesMode(e, dimFilter));
+  }, [inspection, dimFilter]);
 
   const activeEntry = useMemo(
     () =>
@@ -417,7 +426,7 @@ export function DatasetBrowserPane({
 
     try {
       await transport.call('studies.save_view', { view });
-      setPinNotice('Pinned to Overview & Custom Views');
+      setPinNotice('Pinned to Overview');
       await onRefreshStudy?.();
       window.setTimeout(() => setPinNotice(null), 2600);
     } catch {
@@ -425,6 +434,29 @@ export function DatasetBrowserPane({
       window.setTimeout(() => setPinNotice(null), 2600);
     } finally {
       setPinning(false);
+    }
+  };
+
+  const handleSelectDimFilter = (nextMode: DatasetModeFilter) => {
+    setDimFilter(nextMode);
+    if (!inspection) return;
+    const nextMatches =
+      nextMode === 'all'
+        ? inspection.entries
+        : inspection.entries.filter((e) => entryMatchesMode(e, nextMode));
+    const currentStillMatches = nextMatches.some((e) => e.path === selectedEntryPath);
+    const target = currentStillMatches
+      ? (inspection.entries.find((e) => e.path === selectedEntryPath) ?? null)
+      : pickDefaultEntry(inspection.entries, nextMode);
+    if (target) {
+      setSelectedEntryPath(target.path);
+      setOverlays([]);
+      const defSel = defaultSelectionForEntry(target, nextMode);
+      setSelectionExpr(defSel);
+      setAxisIndices(defaultLeadingIndices(target, nextMode));
+      if (activeFile) {
+        void loadSlice(activeFile.path, target.path, defSel, complexMode);
+      }
     }
   };
 
@@ -481,34 +513,41 @@ export function DatasetBrowserPane({
       <div className="wb-data-layout">
         <aside className="wb-data-tree" aria-label="Dataset entries">
           <div className="wb-data-tree-head">
-            <span>
-              {modeFilter === '1d'
-                ? '1D Curves'
-                : modeFilter === '2d'
-                  ? '2D Heatmaps'
-                  : modeFilter === 'nd'
-                    ? 'N-D Slices'
-                    : 'Datasets'}
-            </span>
+            <span>Datasets</span>
             <div className="wb-data-tree-head-right">
-              {modeFilter !== 'all' && inspection && inspection.entries.length > displayedEntries.length && (
-                <button
-                  type="button"
-                  className="wb-link-btn"
-                  onClick={() => setShowAllEntries((v) => !v)}
-                >
-                  {showAllEntries ? 'Filtered' : `All (${inspection.entries.length})`}
-                </button>
-              )}
               {inspection && (
                 <span className="wb-muted wb-num">{formatBytes(inspection.size_bytes)}</span>
               )}
             </div>
           </div>
+          {inspection && inspection.entries.some((e) => e.kind === 'array') && (
+            <div className="wb-data-dim-filters" role="group" aria-label="Filter datasets by dimensionality">
+              {(
+                [
+                  ['all', 'All', dimCounts.all],
+                  ['1d', '1D', dimCounts['1d']],
+                  ['2d', '2D', dimCounts['2d']],
+                  ['nd', 'N-D', dimCounts.nd],
+                ] as const
+              ).map(([fk, lbl, cnt]) => (
+                <button
+                  key={fk}
+                  type="button"
+                  className={`wb-pill ${dimFilter === fk ? 'is-active' : ''}`}
+                  aria-pressed={dimFilter === fk}
+                  disabled={fk !== 'all' && cnt === 0}
+                  onClick={() => handleSelectDimFilter(fk)}
+                >
+                  <span>{lbl}</span>
+                  {cnt > 0 && fk !== 'all' && <span className="wb-pill-count wb-num">{cnt}</span>}
+                </button>
+              ))}
+            </div>
+          )}
           {inspectLoading ? (
             <div className="wb-data-tree-empty wb-muted">Inspecting file…</div>
           ) : !inspection || displayedEntries.length === 0 ? (
-            <div className="wb-data-tree-empty wb-muted">No inspectable entries found.</div>
+            <div className="wb-data-tree-empty wb-muted">No matching datasets in this filter.</div>
           ) : (
             <div className="wb-data-entry-list">
               {displayedEntries.map((entry) => {
@@ -523,16 +562,21 @@ export function DatasetBrowserPane({
                     onClick={() => {
                       setSelectedEntryPath(entry.path);
                       setOverlays([]);
-                      const defSel = defaultSelectionForEntry(entry, modeFilter);
+                      const defSel = defaultSelectionForEntry(entry, dimFilter);
                       setSelectionExpr(defSel);
-                      setAxisIndices(defaultLeadingIndices(entry, modeFilter));
+                      setAxisIndices(defaultLeadingIndices(entry, dimFilter));
                       if (activeFile) {
                         void loadSlice(activeFile.path, entry.path, defSel, complexMode);
                       }
                     }}
                   >
                     <div className="wb-data-entry-top">
-                      <span className="wb-data-entry-path wb-truncate">{entry.path}</span>
+                      <span
+                        className="wb-data-entry-path wb-truncate"
+                        title={entry.label ? `${entry.path} — ${entry.label}` : entry.path}
+                      >
+                        {entry.path}
+                      </span>
                       {entry.is_complex && <span className="wb-badge-complex">complex</span>}
                       {entry.is_coordinate && <span className="wb-meta-tag">axis</span>}
                     </div>
@@ -568,59 +612,63 @@ export function DatasetBrowserPane({
             </div>
           ) : (
             <>
-              <div className="wb-data-controls">
-                <form
-                  className="wb-slice-form"
-                  onSubmit={(ev) => {
-                    ev.preventDefault();
-                    if (activeFile) {
-                      void loadSlice(activeFile.path, activeEntry.path, selectionExpr, complexMode);
-                    }
-                  }}
-                >
-                  <label className="wb-slice-label">
-                    <span>Slice</span>
-                    <input
-                      type="text"
-                      className="wb-input wb-num"
-                      aria-label="Array slice expression"
-                      value={selectionExpr}
-                      onChange={(e) => setSelectionExpr(e.target.value)}
-                      placeholder=": or 0, :, :"
-                    />
-                  </label>
-                  <button
-                    type="submit"
-                    className="wb-btn wb-btn-subtle wb-btn-sm"
-                    disabled={sliceLoading}
-                  >
-                    Apply
-                  </button>
-                </form>
-
-                {activeEntry.is_complex && (
-                  <div className="wb-chip-row" role="group" aria-label="Complex projection">
-                    {(
-                      [
-                        ['magnitude', '|z|'],
-                        ['phase', 'Phase'],
-                        ['real', 'Re'],
-                        ['imag', 'Im'],
-                      ] as const
-                    ).map(([modeKey, lbl]) => (
+              {((activeEntry.kind === 'array' && activeEntry.ndim >= 2) || activeEntry.is_complex) && (
+                <div className="wb-data-controls">
+                  {activeEntry.kind === 'array' && activeEntry.ndim >= 2 && (
+                    <form
+                      className="wb-slice-form"
+                      onSubmit={(ev) => {
+                        ev.preventDefault();
+                        if (activeFile) {
+                          void loadSlice(activeFile.path, activeEntry.path, selectionExpr, complexMode);
+                        }
+                      }}
+                    >
+                      <label className="wb-slice-label">
+                        <span>Slice</span>
+                        <input
+                          type="text"
+                          className="wb-input wb-num"
+                          aria-label="Array slice expression"
+                          value={selectionExpr}
+                          onChange={(e) => setSelectionExpr(e.target.value)}
+                          placeholder=": or 0, :, :"
+                        />
+                      </label>
                       <button
-                        key={modeKey}
-                        type="button"
-                        className={`wb-pill wb-pill-brand ${complexMode === modeKey ? 'is-active' : ''}`}
-                        aria-pressed={complexMode === modeKey}
-                        onClick={() => setComplexMode(modeKey)}
+                        type="submit"
+                        className="wb-btn wb-btn-subtle wb-btn-sm"
+                        disabled={sliceLoading}
                       >
-                        {lbl}
+                        Apply
                       </button>
-                    ))}
-                  </div>
-                )}
-              </div>
+                    </form>
+                  )}
+
+                  {activeEntry.is_complex && (
+                    <div className="wb-chip-row" role="group" aria-label="Complex projection">
+                      {(
+                        [
+                          ['magnitude', '|z|'],
+                          ['phase', 'Phase'],
+                          ['real', 'Re'],
+                          ['imag', 'Im'],
+                        ] as const
+                      ).map(([modeKey, lbl]) => (
+                        <button
+                          key={modeKey}
+                          type="button"
+                          className={`wb-pill wb-pill-brand ${complexMode === modeKey ? 'is-active' : ''}`}
+                          aria-pressed={complexMode === modeKey}
+                          onClick={() => setComplexMode(modeKey)}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {axisIndices.length > 0 && (
                 <div className="wb-data-nd-sliders">
@@ -707,44 +755,30 @@ export function DatasetBrowserPane({
               {slicePayload && (
                 <>
                   <div className="wb-data-health-strip wb-num">
-                    <span className="wb-meta-tag">
-                      Shape: {slicePayload.sliced_shape.join(' × ') || 'scalar'}
+                    <span className="wb-data-meta-line wb-muted">
+                      <span>{slicePayload.sliced_shape.join(' × ') || 'scalar'}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{slicePayload.dtype}</span>
+                      {slicePayload.min_value !== null &&
+                        slicePayload.min_value !== undefined &&
+                        slicePayload.max_value !== null &&
+                        slicePayload.max_value !== undefined && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              [{formatNumber(slicePayload.min_value)}, {formatNumber(slicePayload.max_value)}]
+                            </span>
+                          </>
+                        )}
                     </span>
-                    <span className="wb-meta-tag">{slicePayload.dtype}</span>
-                    {slicePayload.min_value !== null && slicePayload.min_value !== undefined && (
-                      <span className="wb-meta-tag">
-                        Min: {formatNumber(slicePayload.min_value)}
-                      </span>
-                    )}
-                    {slicePayload.max_value !== null && slicePayload.max_value !== undefined && (
-                      <span className="wb-meta-tag">
-                        Max: {formatNumber(slicePayload.max_value)}
-                      </span>
-                    )}
-                    {slicePayload.mean_value !== null && slicePayload.mean_value !== undefined && (
-                      <span className="wb-meta-tag">
-                        Mean: {formatNumber(slicePayload.mean_value)}
-                      </span>
-                    )}
-                    {slicePayload.coords_inferred && (
-                      <span
-                        className="wb-meta-tag"
-                        title="Physical axis coordinates inferred from unique-length HDF5 grid dataset"
-                      >
-                        Inferred physical axis
-                      </span>
-                    )}
                     {slicePayload.has_nan && (
-                      <span className="wb-status-pill wb-health-fail">Contains NaN</span>
+                      <span className="wb-status-pill wb-health-fail">NaN</span>
                     )}
                     {slicePayload.has_inf && (
-                      <span className="wb-status-pill wb-health-warn">Contains Inf</span>
+                      <span className="wb-status-pill wb-health-warn">Inf</span>
                     )}
                     {slicePayload.downsampled && (
-                      <span className="wb-status-pill wb-health-warn">Downsampled preview</span>
-                    )}
-                    {slicePayload.truncated && (
-                      <span className="wb-status-pill wb-health-unverified">Bounded slice</span>
+                      <span className="wb-status-pill wb-health-warn">Downsampled</span>
                     )}
 
                     {(slicePayload.view_kind === '1d' || slicePayload.view_kind === '2d') && (
@@ -760,7 +794,7 @@ export function DatasetBrowserPane({
                           disabled={pinning}
                           onClick={() => void handlePinAsView()}
                         >
-                          {pinning ? 'Pinning…' : 'Pin as Study View'}
+                          {pinning ? 'Pinning…' : 'Pin to Overview'}
                         </button>
                       </div>
                     )}

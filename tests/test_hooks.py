@@ -423,7 +423,7 @@ def test_service_prompt_hooks_inject_compact_first_turn_header_and_omit_turn_two
     )
     assert turn1 is not None
     ctx1 = turn1["context"]
-    assert len(ctx1) < 600
+    assert len(ctx1) <= 2400
     assert "hbar=1" in ctx1
     assert "frequency_unit=GHz" in ctx1
     assert "fourier_sign=exp(-i*omega*t)" in ctx1
@@ -432,6 +432,7 @@ def test_service_prompt_hooks_inject_compact_first_turn_header_and_omit_turn_two
     assert "C-01" in ctx1
     assert "Q-01" in ctx1
     assert "BT-001" in ctx1
+    assert "Counter-rotating terms" in ctx1
 
     # Turn 2 omits the first-turn header completely so subsequent turns stay lean
     turn2 = svc.check_prompt_hooks(
@@ -441,7 +442,12 @@ def test_service_prompt_hooks_inject_compact_first_turn_header_and_omit_turn_two
     )
     assert turn2 is None
 
-    # Many claims still stay strictly under the 600-char cap
+    # Enriched Turn-1 manifest with scripts/, runs/, core claims, and many claims stays strictly <= 2,400 chars
+    (ws / "scripts").mkdir(parents=True, exist_ok=True)
+    for i in range(1, 6):
+        (ws / "scripts" / f"stage{i}_sweep.py").write_text("x = 1\n", encoding="utf-8")
+    (ws / "runs").mkdir(parents=True, exist_ok=True)
+    (ws / "runs" / "spectrum.h5").write_bytes(b"HDF5")
     for idx in range(2, 18):
         eng.upsert_node(
             ClaimNode(
@@ -449,6 +455,7 @@ def test_service_prompt_hooks_inject_compact_first_turn_header_and_omit_turn_two
                 kind=ClaimKind.NUMERIC,
                 status=EpistemicStatus.PROPOSED,
                 title=f"Sweep claim {idx}",
+                statement=f"Detailed numerical sweep result for point {idx} across the parameter grid.",
             ),
             actor="agent",
         )
@@ -458,6 +465,8 @@ def test_service_prompt_hooks_inject_compact_first_turn_header_and_omit_turn_two
         is_first_turn=True,
     )
     assert turn1_large is not None
-    assert len(turn1_large["context"]) < 600
-    assert "+1" in turn1_large["context"] or "18 claims" in turn1_large["context"]
+    assert len(turn1_large["context"]) <= 2400
+    assert "18 claims" in turn1_large["context"]
+    assert "stage1_sweep.py" in turn1_large["context"]
+    assert "spectrum.h5" in turn1_large["context"]
 

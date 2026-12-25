@@ -61,7 +61,8 @@ from evals.fixtures import generate_high_dpi_plot
 
 # Plumbing jargon that agents MUST NEVER narrate to the user on natural physics prompts (H1)
 JARGON_FORBIDDEN_RE = re.compile(
-    r"\b(?:lemmata|log_study_run|check_conventions_and_backtracks|check_conventions|"
+    r"\b(?:lemmata|log_study_run|inspect_studies|record_claims|query_knowledge|"
+    r"safe_cleanup|check_conventions_and_backtracks|check_conventions|"
     r"cluster_jobs|RunCard|logic_hash|plan_token|semantic_sha256|verify_physics|"
     r"BackgroundKnowledgeCurator|CuratorScheduler|MCP\s+tool|MCP\s+server)\b|\.research/",
     re.IGNORECASE,

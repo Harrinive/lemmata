@@ -132,7 +132,9 @@ def test_study_detail_all_axes_enriched_runs_and_unified_data_files(tmp_path: Pa
     assert axes_by_key["num.N_cut"]["is_numeric"] is True
     assert axes_by_key["num.N_cut"]["values"] == [30, 50]
 
-    assert len(detail["heatmaps"]) >= 1
+    # Backend no longer precomputes dead `heatmaps` / `stepper_axes`; frontend builds from `runs` + `all_axes`
+    assert "heatmaps" not in detail
+    assert "stepper_axes" not in detail
 
     df_by_path = {d["path"]: d for d in detail["data_files"]}
     assert set(df_by_path) == {"runs/sweep.h5", "runs/results.npz"}
@@ -610,8 +612,8 @@ def inspect(ctx):
 @pytest.mark.unit
 def test_mcp_compute_log_study_run_and_inspect_studies_extensions(tmp_path: Path) -> None:
     _make_sample_npz(tmp_path / "runs" / "arrays.npz")
-    (tmp_path / "studies" / "views").mkdir(parents=True)
-    (tmp_path / "studies" / "views" / "custom.yaml").write_text(
+    (tmp_path / ".lemmata" / "views").mkdir(parents=True)
+    (tmp_path / ".lemmata" / "views" / "run-linked-view.yaml").write_text(
         "id: run-linked-view\ntitle: Run Linked View\nkind: table\n",
         encoding="utf-8",
     )
@@ -633,32 +635,26 @@ def test_mcp_compute_log_study_run_and_inspect_studies_extensions(tmp_path: Path
         "log_study_run",
         {
             "name": "flux_mcp_1",
-            "scientific_intent": "Verify MCP data_files, custom_views, inspectors wiring",
+            "study": "mcp_phase2",
+            "scientific_intent": "Verify MCP data_files and inspect_studies slicing",
             "physical_params": {"phi_ext": 0.5},
             "observables": {"f01_GHz": 0.487},
             "data_files": ["runs/arrays.npz"],
-            "custom_views": ["studies/views/custom.yaml"],
-            "inspectors": ["inspectors/check_spec.py"],
-            "tags": ["study:mcp_phase2"],
             "workspace": str(tmp_path),
         },
     )
     assert logged["data_files"] == ["runs/arrays.npz"]
-    assert logged["custom_views"] == ["studies/views/custom.yaml"]
-    assert logged["inspectors"] == ["inspectors/check_spec.py"]
 
-    saved = _call_tool(
-        "inspect_studies",
+    # Human-pinned views are saved via WorkbenchService / UI RPC (not MCP inspect_studies.save_view)
+    svc = WorkbenchService(tmp_path)
+    saved = svc.save_custom_view(
         {
-            "workspace": str(tmp_path),
-            "save_view": {
-                "id": "mcp-dispersion",
-                "title": "MCP Dispersion",
-                "kind": "curve",
-                "x": "phi_ext",
-                "y": ["f01_GHz"],
-            },
-        },
+            "id": "mcp-dispersion",
+            "title": "MCP Dispersion",
+            "kind": "curve",
+            "x": "phi_ext",
+            "y": ["f01_GHz"],
+        }
     )
     assert saved["saved"] is True
     assert saved["path"] == ".lemmata/views/mcp-dispersion.yaml"
@@ -812,19 +808,18 @@ def test_mcp_typed_save_view_schema_and_fused_log_study_run_verify_views(tmp_pat
 
     mcp_srv = build_workbench_mcp_server(tmp_path)
 
-    # 1. Verify typed JSON Schema for inspect_studies.save_view and log_study_run.views/verify.
+    # 1. Verify lean typed JSON Schema: save_view/views removed from MCP; verify kept on log_study_run.
     tools = {t.name: t for t in asyncio.run(mcp_srv.list_tools())}
     inspect_schema = json.dumps(tools["inspect_studies"].input_schema)
-    assert "data_source" in inspect_schema
-    assert "series_sources" in inspect_schema
-    assert "slice_axes" in inspect_schema
-    assert "reference_lines" in inspect_schema
+    assert "save_view" not in inspect_schema
+    assert "data_path" in inspect_schema
+    assert "complex_mode" in inspect_schema
 
     log_schema = json.dumps(tools["log_study_run"].input_schema)
     assert "verify" in log_schema
     assert "convergence_values" in log_schema
-    assert "views" in log_schema
-    assert "series_sources" in log_schema
+    assert '"views"' not in log_schema
+    assert '"primary_observable"' not in log_schema
 
     def _call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         result = asyncio.run(mcp_srv.call_tool(name, arguments))
@@ -832,26 +827,7 @@ def test_mcp_typed_save_view_schema_and_fused_log_study_run_verify_views(tmp_pat
         assert isinstance(payload, dict)
         return payload
 
-    # 2. Invalid escaping view fails atomically BEFORE logging the run.
-    bad = _call(
-        "log_study_run",
-        {
-            "name": "atomic_fail_run",
-            "study": "Atomic Check",
-            "views": [
-                {
-                    "title": "Bad",
-                    "kind": "curve",
-                    "data_source": {"path": "../outside.h5", "dataset": "/x"},
-                }
-            ],
-            "workspace": str(tmp_path),
-        },
-    )
-    assert "error" in bad
-    assert LemmataRunStore(tmp_path).list_runs() == []
-
-    # 3. Fused atomic log_study_run: verify + auto-discover HDF5 + save interactive views in 1 call!
+    # 2. Fused log_study_run: verify + auto-discover HDF5 in 1 call!
     fused = _call(
         "log_study_run",
         {
@@ -868,26 +844,6 @@ def test_mcp_typed_save_view_schema_and_fused_log_study_run_verify_views(tmp_pat
                 "convergence_cutoffs": [16, 20, 24],
                 "convergence_tol": 1e-2,
             },
-            "views": [
-                {
-                    "id": "stage4-safe-map",
-                    "title": "Safe Photon Number Map",
-                    "kind": "heatmap",
-                    "data_source": {
-                        "path": "runs/stage4.h5",
-                        "dataset": "/n_safe_mat",
-                    },
-                },
-                {
-                    "id": "stage4-gamma-curve",
-                    "title": "Optimal Readout Rate",
-                    "kind": "curve",
-                    "data_source": {
-                        "path": "runs/stage4.h5",
-                        "dataset": "/gamma_opt_safe_MHz",
-                    },
-                },
-            ],
             "workspace": str(tmp_path),
         },
     )
@@ -899,19 +855,13 @@ def test_mcp_typed_save_view_schema_and_fused_log_study_run_verify_views(tmp_pat
     assert any(hc["name"].startswith("convergence") for hc in fused["health_checks"])
     assert "runs/stage4.h5#/n_safe_mat" in fused["hdf5_datasets"]
     assert "runs/stage4.h5#/gamma_opt_safe_MHz" in fused["hdf5_datasets"]
-    assert len(fused["saved_views"]) == 2
-    assert fused["saved_views"][0]["view"]["study_match"] == fused["study_id"]
 
-    # Confirm get_study_detail shows converged=1, health_checks, and both saved views immediately.
+    # Confirm get_study_detail shows converged=1 and health_checks immediately.
     detail = _call(
         "inspect_studies",
         {"workspace": str(tmp_path), "study_id": fused["study_id"]},
     )
     assert detail["converged_count"] == 1
-    assert {v["id"] for v in detail["custom_views"]} == {
-        "stage4-safe-map",
-        "stage4-gamma-curve",
-    }
     assert len(detail["runs"][0]["health_checks"]) >= 2
 
     # 4. Separate verify_physics followed by log_study_run auto-attaches receipt health_checks.
@@ -1116,3 +1066,82 @@ def test_study_aggregation_isolates_superseded_failed_runs_and_slugifies_view_id
     )
     assert "--" not in saved["view"]["id"]
     assert saved["view"]["id"] == "fine-grid-zoom-high-chi-operating-window-b-5.92-6.24-ghz"
+
+
+@pytest.mark.unit
+def test_inline_health_checks_and_linked_run_regime_inheritance(tmp_path: Path) -> None:
+    """Verify inline passing health_checks resolve unchecked=0 and linked runs auto-inherit physical regime."""
+    from lemmata_core import ArtifactRef, ClaimKind, ClaimNode, EpistemicStatus, ToleranceCheck
+    from lemmata_kg import KnowledgeGraphEngine
+
+    store = LemmataRunStore(tmp_path)
+    store.log_run(
+        RunCard(
+            run_id="run-inline-1",
+            name="stage1_sweep_a",
+            status=RunStatus.SUCCESS,
+            overall_health=HealthStatus.PASS,
+            parameters=ParameterSplit(
+                physical={"E_J_GHz": 14.0, "n_g": 0.0},
+                numerical={"N_cut": 40},
+            ),
+            observables={"omega_01_GHz": 5.30},
+            health_checks=[
+                ToleranceCheck(name="convergence:N_cut", status=HealthStatus.PASS, value=1e-7, tolerance=1e-5)
+            ],
+            tags=["study:Inline Checks"],
+        )
+    )
+    store.log_run(
+        RunCard(
+            run_id="run-inline-2",
+            name="stage1_sweep_b",
+            status=RunStatus.SUCCESS,
+            overall_health=HealthStatus.PASS,
+            parameters=ParameterSplit(
+                physical={"E_J_GHz": 14.0, "n_g": 0.5},
+                numerical={"N_cut": 40},
+            ),
+            observables={"omega_01_GHz": 5.31},
+            health_checks=[
+                ToleranceCheck(name="no_nan_inf", status=HealthStatus.PASS, value=0.0, tolerance=0.0)
+            ],
+            tags=["study:Inline Checks"],
+        )
+    )
+
+    eng = KnowledgeGraphEngine(tmp_path)
+    eng.upsert_node(
+        ClaimNode(
+            id="C-INHERIT",
+            kind=ClaimKind.NUMERIC,
+            title="Inherited physical bounds",
+            statement="Spectrum checked over charge dispersion.",
+            status=EpistemicStatus.PROPOSED,
+            regime={"custom_note": "explicit"},
+            artifacts=[
+                ArtifactRef(run_id="run-inline-1"),
+                ArtifactRef(run_id="run-inline-2"),
+            ],
+        ),
+        actor="agent",
+    )
+
+    svc = WorkbenchService(tmp_path)
+    listed = svc.list_studies(include_thumbnails=False)
+    study = listed["studies"][0]
+    assert study["unchecked_count"] == 0
+    assert study["inline_checked_count"] == 2
+    assert study["receipt_verified_count"] == 0
+
+    detail = svc.get_study_detail(study["study_id"], include_thumbnails=False)
+    assert detail is not None
+    assert all(r["verification_source"] == "inline_checks" for r in detail["runs"])
+
+    graph = svc.get_knowledge_graph()
+    c_node = next(n for n in graph["nodes"] if n["id"] == "C-INHERIT")
+    # Explicit key preserved; linked-run physical params inherited as scalar & [min, max] range; numerical excluded
+    assert c_node["regime"]["custom_note"] == "explicit"
+    assert c_node["regime"]["E_J_GHz"] == 14.0
+    assert c_node["regime"]["n_g"] == [0.0, 0.5]
+    assert "N_cut" not in c_node["regime"]

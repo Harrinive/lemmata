@@ -45,25 +45,13 @@ def test_log_study_run_returns_compact_payload_with_truncated_datasets_and_view_
     script.write_text("x = 1\n", encoding="utf-8")
 
     tools = _get_tools(tmp_path)
-    from lemmata_cli.mcp_compute import StudyViewInput, VerifyPhysicsInput
-
-    huge_inline_view = StudyViewInput.model_validate(
-        {
-            "id": "inline-heavy",
-            "title": "Heavy Inline Heatmap",
-            "kind": "heatmap",
-            "data_source": {"path": "runs/huge_sweep.h5", "dataset": "/branch_000/energy"},
-            "grid": [[float(i + j) for j in range(100)] for i in range(100)],
-            "series": [{"label": "raw", "x": list(range(500)), "y": list(range(500))}],
-        }
-    )
+    from lemmata_cli.mcp_compute import VerifyPhysicsInput
 
     res = tools["log_study_run"](
         name="dense_sweep",
         study="Dense Sweep",
         scientific_intent="Verify compact return payload for large HDF5 sweeps",
         observables={"n_safe": 32.0},
-        primary_observable="n_safe",
         data_files=["runs/huge_sweep.h5"],
         source_files=["scripts/sweep.py"],
         verify=VerifyPhysicsInput(
@@ -72,7 +60,6 @@ def test_log_study_run_returns_compact_payload_with_truncated_datasets_and_view_
             convergence_cutoffs=[20, 30],
             convergence_tol=1e-1,
         ),
-        views=[huge_inline_view],
         workspace=str(tmp_path),
     )
 
@@ -86,14 +73,6 @@ def test_log_study_run_returns_compact_payload_with_truncated_datasets_and_view_
     assert res["hdf5_dataset_count"] == 60
     assert len(res["hdf5_datasets"]) == 15
     assert res["truncated_datasets"] == 45
-
-    assert len(res["saved_views"]) == 1
-    view_summary = res["saved_views"][0]
-    assert view_summary["id"] == "inline-heavy"
-    assert view_summary["title"] == "Heavy Inline Heatmap"
-    assert view_summary["view"]["study_match"] == res["study_id"]
-    assert "grid" not in view_summary and "grid" not in view_summary["view"]
-    assert "series" not in view_summary and "series" not in view_summary["view"]
 
     serialized = json.dumps(res, separators=(",", ":"))
     assert len(serialized) < 6_000, f"Compact log_study_run payload unexpectedly large: {len(serialized)} bytes"
@@ -140,8 +119,10 @@ def test_log_study_run_adopts_tracked_wrapper_and_env_run_id_cleanly(
     )
     assert adopted["run_id"] == "run-wrapper-01"
     assert adopted["claim_ids"] == ["C-01"]
-    assert adopted["tags"].count("study:Bare Spectrum") == 1
-    assert "track_run_wrapper" in adopted["tags"]
+    stored_wrapper = store.get_run("run-wrapper-01")
+    assert stored_wrapper is not None
+    assert stored_wrapper.tags.count("study:Bare Spectrum") == 1
+    assert "track_run_wrapper" in stored_wrapper.tags
     assert len(store.list_runs()) == 1
 
     # Explicit LEMMATA_TRACKED_RUN_ID env var is respected when run_id is omitted
@@ -163,31 +144,39 @@ def test_citation_and_file_artifact_deduplication_updates_label_in_place(tmp_pat
     tools = _get_tools(tmp_path)
 
     # Create claim with v1 arXiv ID, Zotero key, and script artifact
-    first = tools["record_claim"](
-        claim_id="C-DEDUP",
-        title="Ionization threshold comparison",
-        statement="Matches literature Floquet model.",
-        kind="analytic",
-        artifacts=[
-            {"arxiv_id": "2402.06615v1", "label": "Dumas 2024 (v1)"},
-            {"zotero_key": "ZK-ABC123", "label": "Koch 2007 draft"},
-            {"file": "scripts/sweep.py", "line_start": 1, "line_end": 3, "role": "script", "label": "initial sweep"},
+    first = tools["record_claims"](
+        claims=[
+            {
+                "id": "C-DEDUP",
+                "title": "Ionization threshold comparison",
+                "statement": "Matches literature Floquet model.",
+                "kind": "analytic",
+                "artifacts": [
+                    {"arxiv_id": "2402.06615v1", "label": "Dumas 2024 (v1)"},
+                    {"zotero_key": "ZK-ABC123", "label": "Koch 2007 draft"},
+                    {"file": "scripts/sweep.py", "line_start": 1, "line_end": 3, "role": "script", "label": "initial sweep"},
+                ],
+            }
         ],
         workspace=str(tmp_path),
     )
     assert "error" not in first
 
     # Update claim with v2 arXiv ID + DataCite arXiv DOI v3 + case-shifted Zotero key + updated script label
-    second = tools["record_claim"](
-        claim_id="C-DEDUP",
-        title="Ionization threshold comparison",
-        statement="Matches literature Floquet model with refined labels.",
-        kind="analytic",
-        artifacts=[
-            {"arxiv_id": "2402.06615v2", "label": "Dumas et al. (2024) v2"},
-            {"doi": "10.48550/arXiv.2402.06615v3", "label": "Dumas et al. (2024), PRX 14, 041023"},
-            {"zotero_key": "zk-abc123", "label": "Koch et al. (2007), PRA 76, 042319"},
-            {"file": "scripts/sweep.py", "line_start": 1, "line_end": 5, "role": "script", "label": "final sweep"},
+    second = tools["record_claims"](
+        claims=[
+            {
+                "id": "C-DEDUP",
+                "title": "Ionization threshold comparison",
+                "statement": "Matches literature Floquet model with refined labels.",
+                "kind": "analytic",
+                "artifacts": [
+                    {"arxiv_id": "2402.06615v2", "label": "Dumas et al. (2024) v2"},
+                    {"doi": "10.48550/arXiv.2402.06615v3", "label": "Dumas et al. (2024), PRX 14, 041023"},
+                    {"zotero_key": "zk-abc123", "label": "Koch et al. (2007), PRA 76, 042319"},
+                    {"file": "scripts/sweep.py", "line_start": 1, "line_end": 5, "role": "script", "label": "final sweep"},
+                ],
+            }
         ],
         workspace=str(tmp_path),
     )
@@ -221,20 +210,24 @@ def test_citation_and_file_artifact_deduplication_updates_label_in_place(tmp_pat
         ),
         actor="human",
     )
-    pr_res = tools["record_claim"](
-        claim_id="C-LOCKED-CITE",
-        title="Locked citation claim",
-        statement="Verified analytical baseline.",
-        kind="analytic",
-        status="verified",
-        artifacts=[
-            {"file": "scripts/sweep.py", "line_start": 1, "line_end": 5, "role": "script"},
-            {"arxiv_id": "2402.06615v1", "label": "Different label same paper"},
+    pr_res = tools["record_claims"](
+        claims=[
+            {
+                "id": "C-LOCKED-CITE",
+                "title": "Locked citation claim",
+                "statement": "Verified analytical baseline.",
+                "kind": "analytic",
+                "status": "verified",
+                "artifacts": [
+                    {"file": "scripts/sweep.py", "line_start": 1, "line_end": 5, "role": "script"},
+                    {"arxiv_id": "2402.06615v1", "label": "Different label same paper"},
+                ],
+            }
         ],
         workspace=str(tmp_path),
     )
-    assert pr_res.get("routed_to_proposal") is True
-    assert pr_res.get("no_changes") is True
+    assert len(pr_res["routed_to_proposals"]) == 1
+    assert pr_res["routed_to_proposals"][0]["proposal_id"] is None
 
 
 @pytest.mark.unit
@@ -266,15 +259,19 @@ def test_receipt_source_sha256_drift_warnings_on_verify_and_claim_recording(tmp_
     rcpt1_id = v1["receipt"]["receipt_id"]
 
     # Record C-01 while receipt is current -> no drift warning
-    c1_clean = tools["record_claim"](
-        claim_id="C-01",
-        title="Stage 1 bare spectrum",
-        statement="Converged spectrum.",
-        kind="numeric",
-        status="proposed",
-        artifacts=[{"file": "scripts/stage1.py", "role": "script"}],
-        receipt_id=rcpt1_id,
-        run_id="run-s1",
+    c1_clean = tools["record_claims"](
+        claims=[
+            {
+                "id": "C-01",
+                "title": "Stage 1 bare spectrum",
+                "statement": "Converged spectrum.",
+                "kind": "numeric",
+                "status": "proposed",
+                "artifacts": [{"file": "scripts/stage1.py", "role": "script"}],
+                "receipt_id": rcpt1_id,
+                "run_id": "run-s1",
+            }
+        ],
         workspace=str(tmp_path),
     )
     assert "receipt_drift_warning" not in c1_clean
@@ -298,25 +295,29 @@ def test_receipt_source_sha256_drift_warnings_on_verify_and_claim_recording(tmp_
     assert "scripts/shared_models.py" in v2["receipt_drift_warning"]
     assert rcpt1_id in v2["receipt_drift_warning"]
 
-    # record_claim on C-01 (proposed or verified) surfaces actionable receipt_drift_warning
-    c1_drifted = tools["record_claim"](
-        claim_id="C-01",
-        title="Stage 1 bare spectrum",
-        statement="Updated statement after shared helper edit.",
-        kind="numeric",
-        status="verified",
-        receipt_id=rcpt1_id,
-        run_id="run-s1",
+    # record_claims on C-01 (proposed or verified) surfaces actionable receipt_drift_warning and downgrades verified -> proposed
+    c1_drifted = tools["record_claims"](
+        claims=[
+            {
+                "id": "C-01",
+                "title": "Stage 1 bare spectrum",
+                "statement": "Updated statement after shared helper edit.",
+                "kind": "numeric",
+                "status": "verified",
+                "receipt_id": rcpt1_id,
+                "run_id": "run-s1",
+            }
+        ],
         workspace=str(tmp_path),
     )
-    assert c1_drifted["status"] == "proposed"
-    assert c1_drifted.get("status_downgraded") is True
+    assert KnowledgeGraphEngine(tmp_path).get_node("C-01").status == EpistemicStatus.PROPOSED
+    assert any("downgraded verified -> proposed" in w for w in c1_drifted["warnings"])
     assert "receipt_drift_warning" in c1_drifted
     assert "scripts/shared_models.py" in c1_drifted["receipt_drift_warning"]
     assert rcpt1_id in c1_drifted["receipt_drift_warning"]
 
-    # record_claims_batch also surfaces receipt_drift_warning and appends to warnings
-    batch_drifted = tools["record_claims_batch"](
+    # Multi-claim update also surfaces receipt_drift_warning and appends to warnings
+    batch_drifted = tools["record_claims"](
         claims=[
             {
                 "id": "C-01",
@@ -334,13 +335,17 @@ def test_receipt_source_sha256_drift_warnings_on_verify_and_claim_recording(tmp_
     assert any("scripts/shared_models.py" in w for w in batch_drifted["warnings"])
 
     # Missing receipt on a numeric claim referencing an unknown run_id also warns
-    c_missing = tools["record_claim"](
-        claim_id="C-MISSING",
-        title="Numeric claim with missing receipt",
-        statement="Run has no receipt.",
-        kind="numeric",
-        status="proposed",
-        run_id="run-no-receipt",
+    c_missing = tools["record_claims"](
+        claims=[
+            {
+                "id": "C-MISSING",
+                "title": "Numeric claim with missing receipt",
+                "statement": "Run has no receipt.",
+                "kind": "numeric",
+                "status": "proposed",
+                "run_id": "run-no-receipt",
+            }
+        ],
         workspace=str(tmp_path),
     )
     assert "receipt_drift_warning" in c_missing
@@ -358,14 +363,18 @@ def test_receipt_source_sha256_drift_warnings_on_verify_and_claim_recording(tmp_
         run_id="run-s1",
     )
     assert "receipt_drift_warning" not in v1_refresh
-    c1_refreshed = tools["record_claim"](
-        claim_id="C-01",
-        title="Stage 1 bare spectrum",
-        statement="Refreshed after re-verification.",
-        kind="numeric",
-        status="proposed",
-        receipt_id=v1_refresh["receipt"]["receipt_id"],
-        run_id="run-s1",
+    c1_refreshed = tools["record_claims"](
+        claims=[
+            {
+                "id": "C-01",
+                "title": "Stage 1 bare spectrum",
+                "statement": "Refreshed after re-verification.",
+                "kind": "numeric",
+                "status": "proposed",
+                "receipt_id": v1_refresh["receipt"]["receipt_id"],
+                "run_id": "run-s1",
+            }
+        ],
         workspace=str(tmp_path),
     )
     assert "receipt_drift_warning" not in c1_refreshed

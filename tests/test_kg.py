@@ -72,7 +72,9 @@ def test_markdown_round_trip_and_horizontal_rule_in_body() -> None:
     assert parsed_node.status == node.status
     assert parsed_node.regime == node.regime
     assert parsed_node.artifacts == node.artifacts
-    assert parsed_node.tags == node.tags
+    # New writes omit retired `tags` metadata while legacy reads remain compatible
+    assert parsed_node.tags == []
+    assert "tags:" not in rendered
     assert parsed_node.conventions_sha256 == node.conventions_sha256
     assert parsed_node.layout_x == node.layout_x
     assert parsed_node.layout_y == node.layout_y
@@ -81,6 +83,17 @@ def test_markdown_round_trip_and_horizontal_rule_in_body() -> None:
     assert parsed_node.pinned_layout is True
     assert parsed_node.semantic_sha256() == node.semantic_sha256()
     assert parsed_edges == edges
+
+    # Legacy Markdown containing `tags:` and edge `valence:` still parses cleanly
+    legacy_with_tags = rendered.replace(
+        "edges:\n", "tags:\n- fluxonium\n- coherence\nedges:\n"
+    ).replace(
+        "  note: Assumes 1/f flux noise spectrum\n",
+        "  valence: 0.75\n  note: Assumes 1/f flux noise spectrum\n",
+    )
+    leg_node, leg_edges = parse_claim_markdown(legacy_with_tags)
+    assert leg_node.tags == ["fluxonium", "coherence"]
+    assert leg_edges[0].valence == pytest.approx(0.75)
 
 
 @pytest.mark.unit
@@ -827,12 +840,14 @@ def test_propose_and_apply_rebuild_sqlite_index_and_support_non_destructive_alia
     assert "Follow-up human note: keep for Fig. 1b." in updated.statement
     assert "Confirmed at $N_{\\mathrm{cut}} = 100$" in updated.statement
     assert {a.file for a in updated.artifacts} == {"runs/old.h5", "runs/conv.png"}
-    assert set(updated.tags) == {"fluxonium", "convergence"}
 
 
 @pytest.mark.unit
 def test_claim_priority_round_trip_sqlite_rebuild_and_pr_update(tmp_path: Path) -> None:
-    from lemmata_core import ClaimPriority
+    from lemmata_core import ClaimPriority, FrontierItem
+    from lemmata_kg.curator import ClaimProposalDelta
+
+    assert tuple(p.value for p in ClaimPriority) == ("core", "supporting", "archived")
 
     legacy_md = (
         "---\nid: C_LEG\nkind: numeric\ntitle: Legacy claim\nstatus: verified\n---\n\nBody.\n"
@@ -842,6 +857,28 @@ def test_claim_priority_round_trip_sqlite_rebuild_and_pr_update(tmp_path: Path) 
     assert parsed_leg.priority_rationale == ""
     assert parsed_leg.spine_order is None
 
+    # Regression: legacy `priority: exploratory` silently normalizes to `supporting` on read
+    legacy_expl_md = (
+        "---\nid: C_EXPL\nkind: question\ntitle: Legacy exploratory claim\n"
+        "status: proposed\npriority: exploratory\nspine_order: 2\n---\n\nBody.\n"
+    )
+    parsed_expl, _ = parse_claim_markdown(legacy_expl_md)
+    assert parsed_expl.priority == ClaimPriority.SUPPORTING
+    assert parsed_expl.spine_order == 2
+    assert ClaimNode.model_validate({"id": "C_M", "title": "M", "priority": "exploratory"}).priority == ClaimPriority.SUPPORTING
+    assert FrontierItem.model_validate(
+        {
+            "claim_id": "C_M",
+            "queue": "verify",
+            "kind": "numeric",
+            "title": "M",
+            "status": "proposed",
+            "priority": "exploratory",
+            "reason": "ready_core_leaf",
+        }
+    ).priority == ClaimPriority.SUPPORTING
+    assert ClaimProposalDelta.model_validate({"id": "C_M", "title": "M", "priority": "exploratory"}).priority == ClaimPriority.SUPPORTING
+
     core_node = ClaimNode(
         id="C_CORE",
         title="Topological 2D LIL-free bottleneck no-go",
@@ -849,15 +886,18 @@ def test_claim_priority_round_trip_sqlite_rebuild_and_pr_update(tmp_path: Path) 
         status=EpistemicStatus.VERIFIED,
         priority=ClaimPriority.CORE,
         priority_rationale="Main-text scaling obstruction.",
-        spine_order=3,
     )
     rendered = render_claim_markdown(core_node)
     assert "priority: core" in rendered
-    assert "spine_order: 3" in rendered
+    assert "spine_order:" not in rendered
     reparsed, _ = parse_claim_markdown(rendered)
     assert reparsed.priority == ClaimPriority.CORE
     assert reparsed.priority_rationale == "Main-text scaling obstruction."
-    assert reparsed.spine_order == 3
+    assert reparsed.spine_order is None
+
+    # Default priority (`supporting`) is omitted on new writes for compact frontmatter
+    supp_md = render_claim_markdown(ClaimNode(id="C_SUPP", title="Supporting check", statement="Body."))
+    assert "priority:" not in supp_md
 
     engine = KnowledgeGraphEngine(tmp_path)
     engine.upsert_node(core_node)
@@ -867,7 +907,6 @@ def test_claim_priority_round_trip_sqlite_rebuild_and_pr_update(tmp_path: Path) 
     loaded = engine.get_node("C_CORE")
     assert loaded is not None
     assert loaded.priority == ClaimPriority.CORE
-    assert loaded.spine_order == 3
 
     pr = engine.propose_refactor(
         title="Demote to archived",
@@ -878,8 +917,7 @@ def test_claim_priority_round_trip_sqlite_rebuild_and_pr_update(tmp_path: Path) 
                 "node_id": "C_CORE",
                 "fields": {
                     "priority": "archived",
-                    "priority_rationale": "Superseded by global separator theorem.",
-                    "spine_order": None,
+                    "archive_reason": "Superseded by global separator theorem.",
                 },
             }
         ],

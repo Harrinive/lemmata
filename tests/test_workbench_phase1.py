@@ -124,78 +124,109 @@ def test_four_value_claim_kind_validation_and_fail_closed_verified_gate(tmp_path
     mcp_srv = build_workbench_mcp_server(tmp_path)
     tools: dict[str, Any] = mcp_srv._tool_manager._tools  # type: ignore[attr-defined]
 
-    bad_mcp = tools["record_claim"].fn(
-        claim_id="C-LEGACY",
-        title="Legacy kind rejected",
-        statement="Must fail.",
-        kind="lemma",
+    bad_mcp = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "C-LEGACY",
+                "title": "Legacy kind rejected",
+                "statement": "Must fail.",
+                "kind": "lemma",
+            }
+        ],
         workspace=str(tmp_path),
     )
     assert "error" in bad_mcp
-    assert bad_mcp["error_type"] == "ValueError"
+    assert bad_mcp["error_type"] in {"ValueError", "ValidationError"}
 
+    eng_gate = KnowledgeGraphEngine(tmp_path)
     for ok_kind in ("assumption", "analytic"):
-        res_ok = tools["record_claim"].fn(
-            claim_id=f"OK-{ok_kind.upper()}",
-            title=f"Grounded {ok_kind}",
-            statement="Backed by workspace note.",
-            kind=ok_kind,
-            status="verified",
-            artifacts=[{"file": "notes/proofs.tex"}],
+        cid_ok = f"OK-{ok_kind.upper()}"
+        res_ok = tools["record_claims"].fn(
+            claims=[
+                {
+                    "id": cid_ok,
+                    "title": f"Grounded {ok_kind}",
+                    "statement": "Backed by workspace note.",
+                    "kind": ok_kind,
+                    "status": "verified",
+                    "artifacts": [{"file": "notes/proofs.tex"}],
+                }
+            ],
             workspace=str(tmp_path),
         )
-        assert res_ok["status"] == "verified"
-        assert "status_downgraded" not in res_ok
+        assert res_ok["created"] == [cid_ok]
+        assert eng_gate.get_node(cid_ok).status == EpistemicStatus.VERIFIED
+        assert not any("downgraded" in w for w in res_ok["warnings"])
 
-        res_ungrounded = tools["record_claim"].fn(
-            claim_id=f"NOART-{ok_kind.upper()}",
-            title=f"Ungrounded {ok_kind}",
-            statement="Missing backing file.",
-            kind=ok_kind,
-            status="verified",
-            artifacts=[],
+        cid_noart = f"NOART-{ok_kind.upper()}"
+        res_ungrounded = tools["record_claims"].fn(
+            claims=[
+                {
+                    "id": cid_noart,
+                    "title": f"Ungrounded {ok_kind}",
+                    "statement": "Missing backing file.",
+                    "kind": ok_kind,
+                    "status": "verified",
+                    "artifacts": [],
+                }
+            ],
             workspace=str(tmp_path),
         )
-        assert res_ungrounded["status"] == "proposed"
-        assert res_ungrounded["status_downgraded"] is True
+        assert res_ungrounded["created"] == [cid_noart]
+        assert eng_gate.get_node(cid_noart).status == EpistemicStatus.PROPOSED
+        assert any("downgraded" in w for w in res_ungrounded["warnings"])
 
-    num_no_rcpt = tools["record_claim"].fn(
-        claim_id="NUM-NORCPT",
-        title="Default numeric without receipt",
-        statement="Omitted kind defaults to numeric.",
-        status="verified",
-        artifacts=[{"file": "notes/proofs.tex"}],
+    num_no_rcpt = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "NUM-NORCPT",
+                "title": "Default numeric without receipt",
+                "statement": "Omitted kind defaults to numeric.",
+                "status": "verified",
+                "artifacts": [{"file": "notes/proofs.tex"}],
+            }
+        ],
         workspace=str(tmp_path),
     )
-    assert num_no_rcpt["kind"] == "numeric"
-    assert num_no_rcpt["status"] == "proposed"
-    assert num_no_rcpt["status_downgraded"] is True
+    n_norcpt = eng_gate.get_node("NUM-NORCPT")
+    assert n_norcpt is not None
+    assert n_norcpt.kind == ClaimKind.NUMERIC
+    assert n_norcpt.status == EpistemicStatus.PROPOSED
+    assert any("downgraded" in w for w in num_no_rcpt["warnings"])
 
     _write_passing_receipt(tmp_path, run_id="run-pass-1")
 
-    num_with_rcpt = tools["record_claim"].fn(
-        claim_id="NUM-RCPT",
-        title="Numeric with passing receipt",
-        statement="Converged sweep.",
-        kind="numeric",
-        status="verified",
-        artifacts=[{"file": "notes/proofs.tex", "run_id": "run-pass-1"}],
+    num_with_rcpt = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "NUM-RCPT",
+                "title": "Numeric with passing receipt",
+                "statement": "Converged sweep.",
+                "kind": "numeric",
+                "status": "verified",
+                "artifacts": [{"file": "notes/proofs.tex", "run_id": "run-pass-1"}],
+            }
+        ],
         workspace=str(tmp_path),
     )
-    assert num_with_rcpt["status"] == "proposed"
-    assert num_with_rcpt["status_downgraded"]
+    assert eng_gate.get_node("NUM-RCPT").status == EpistemicStatus.PROPOSED
+    assert any("downgraded" in w for w in num_with_rcpt["warnings"])
 
-    q_even_with_rcpt = tools["record_claim"].fn(
-        claim_id="Q-NEVER-VER",
-        title="Open question cannot verify",
-        statement="Even with a passing receipt.",
-        kind="question",
-        status="verified",
-        artifacts=[{"file": "notes/proofs.tex", "run_id": "run-pass-1"}],
+    q_even_with_rcpt = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "Q-NEVER-VER",
+                "title": "Open question cannot verify",
+                "statement": "Even with a passing receipt.",
+                "kind": "question",
+                "status": "verified",
+                "artifacts": [{"file": "notes/proofs.tex", "run_id": "run-pass-1"}],
+            }
+        ],
         workspace=str(tmp_path),
     )
-    assert q_even_with_rcpt["status"] == "proposed"
-    assert q_even_with_rcpt["status_downgraded"] is True
+    assert eng_gate.get_node("Q-NEVER-VER").status == EpistemicStatus.PROPOSED
+    assert any("downgraded" in w for w in q_even_with_rcpt["warnings"])
 
 
 @pytest.mark.unit
@@ -204,35 +235,41 @@ def test_summary_roundtrip_staleness_migration_and_verbatim_takeaway(tmp_path: P
         id="C-SUM",
         kind=ClaimKind.ANALYTIC,
         title="Soft-mode curvature bound",
-        summary="Curvature vanishes quadratically with rail length $L^{-2}$.",
-        statement="Full multi-sentence proof setup. Followed by the quadratic scaling result $K \\propto L^{-2}$.",
+        statement=(
+            "Curvature vanishes quadratically with rail length $L^{-2}$.\n\n"
+            "Full multi-sentence proof setup follows."
+        ),
         status=EpistemicStatus.VERIFIED,
     )
     rendered = render_claim_markdown(node)
-    lines = rendered.splitlines()
-    title_idx = next(i for i, ln in enumerate(lines) if ln.startswith("title:"))
-    assert lines[title_idx + 1].startswith("summary:")
-
+    # New writes omit redundant `summary:` frontmatter; paragraph 1 of `statement` serves as takeaway
+    assert "summary:" not in rendered
     parsed, _ = parse_claim_markdown(rendered)
-    assert parsed.summary == node.summary
+    assert parsed.summary == ""
+    assert parsed.statement == node.statement
     assert parsed.semantic_sha256() == node.semantic_sha256()
 
-    empty_node = ClaimNode(
-        id="C-NOSUM", title="No summary", statement="First sentence. Second sentence."
+    # Legacy Markdown containing `summary:` frontmatter remains 100% read-compatible
+    legacy_md = (
+        "---\nid: C-LEGSUM\nkind: analytic\ntitle: Legacy summary claim\n"
+        "summary: Legacy explicit summary.\nstatus: verified\n---\n\n\n"
     )
+    parsed_leg, _ = parse_claim_markdown(legacy_md)
+    assert parsed_leg.summary == "Legacy explicit summary."
+
+    empty_node = ClaimNode(id="C-NOSUM", title="No summary", statement="")
     assert "summary:" not in render_claim_markdown(empty_node)
-    parsed_empty, _ = parse_claim_markdown(render_claim_markdown(empty_node))
-    assert parsed_empty.summary == ""
 
     eng = KnowledgeGraphEngine(tmp_path)
     eng.upsert_node(node)
     eng.upsert_node(empty_node)
+    eng.store.claim_path("C-LEGSUM").write_text(legacy_md, encoding="utf-8")
+    eng.rebuild_index()
     eng.upsert_node(
         ClaimNode(
             id="C-CHILD",
             kind=ClaimKind.NUMERIC,
             title="Downstream numerical check",
-            summary="Numerical check matches $L^{-2}$.",
             statement="Matches analytic scaling.",
             status=EpistemicStatus.VERIFIED,
         ),
@@ -241,7 +278,12 @@ def test_summary_roundtrip_staleness_migration_and_verbatim_takeaway(tmp_path: P
     eng.add_edge(KnowledgeEdge(source="C-CHILD", target="C-SUM", kind=EdgeKind.DEPENDS_ON))
 
     changed = node.model_copy(
-        update={"summary": "Curvature scales as $L^{-3}$ under pinned rails."}
+        update={
+            "statement": (
+                "Curvature scales as $L^{-3}$ under pinned rails.\n\n"
+                "Updated proof setup follows."
+            )
+        }
     )
     assert changed.semantic_sha256() != node.semantic_sha256()
     eng.upsert_node(changed)
@@ -251,15 +293,16 @@ def test_summary_roundtrip_staleness_migration_and_verbatim_takeaway(tmp_path: P
     svc = WorkbenchService(tmp_path)
     graph = svc.get_knowledge_graph()
     nodes_by_id = {n["id"]: n for n in graph["nodes"]}
-    assert nodes_by_id["C-SUM"]["summary"] == changed.summary
-    assert nodes_by_id["C-SUM"]["takeaway"] == changed.summary
+    assert nodes_by_id["C-SUM"]["takeaway"] == "Curvature scales as $L^{-3}$ under pinned rails."
+    assert nodes_by_id["C-SUM"]["summary"] == "Curvature scales as $L^{-3}$ under pinned rails."
+    assert nodes_by_id["C-LEGSUM"]["takeaway"] == "Legacy explicit summary."
     assert nodes_by_id["C-NOSUM"]["summary"] == ""
     assert nodes_by_id["C-NOSUM"]["takeaway"] == ""
 
     feed = svc.get_knowledge_feed()
     feed_by_id = {it["id"]: it for it in feed["items"]}
-    assert feed_by_id["C-SUM"]["summary"] == changed.summary
-    assert feed_by_id["C-SUM"]["takeaway"] == changed.summary
+    assert feed_by_id["C-SUM"]["takeaway"] == "Curvature scales as $L^{-3}$ under pinned rails."
+    assert feed_by_id["C-LEGSUM"]["takeaway"] == "Legacy explicit summary."
     assert feed_by_id["C-NOSUM"]["summary"] == ""
     assert feed_by_id["C-NOSUM"]["takeaway"] == ""
 
@@ -296,9 +339,9 @@ def test_summary_roundtrip_staleness_migration_and_verbatim_takeaway(tmp_path: P
             """
         )
     migrated_eng = KnowledgeGraphEngine(tmp_path)
-    reloaded = migrated_eng.get_node("C-SUM")
+    reloaded = migrated_eng.get_node("C-LEGSUM")
     assert reloaded is not None
-    assert reloaded.summary == changed.summary
+    assert reloaded.summary == "Legacy explicit summary."
 
 
 @pytest.mark.unit
@@ -515,15 +558,16 @@ def test_curation_rpcs_via_dispatch_and_http_status_mapping(tmp_path: Path) -> N
         {"claim_id": "C-2", "priority": "core"},
     )
     assert promoted["priority"] == "core"
-    assert promoted["spine_order"] == 2
+    assert promoted["spine_order"] is None
     assert eng.get_node("C-2").status is EpistemicStatus.VERIFIED  # type: ignore[union-attr]
 
+    # Legacy `exploratory` normalizes silently to `supporting`
     demoted = dispatch_canvas_rpc(
         tmp_path,
         "kg.set_claim_role",
         {"claim_id": "C-2", "priority": "exploratory"},
     )
-    assert demoted["priority"] == "exploratory"
+    assert demoted["priority"] == "supporting"
     assert demoted["spine_order"] is None
 
     with pytest.raises(RpcMethodNotFoundError):
@@ -887,18 +931,13 @@ def test_rename_cluster_matches_general_tag_derived_mixed_case_and_slug(tmp_path
             tags=[],
         )
     )
-    eng.upsert_node(
-        ClaimNode(
-            id="C-TAG",
-            kind=ClaimKind.NUMERIC,
-            title="Tag-grouped sweep",
-            summary="Uses first tag as section.",
-            status=EpistemicStatus.VERIFIED,
-            cluster=None,
-            tags=["Spectroscopy", "extra"],
-        ),
-        actor="human",
+    # Write legacy Markdown with `tags:` directly on disk so tag-derived section fallback is exercised
+    eng.store.claim_path("C-TAG").write_text(
+        "---\nid: C-TAG\nkind: numeric\ntitle: Tag-grouped sweep\nstatus: verified\n"
+        "tags:\n- Spectroscopy\n- extra\n---\n\nUses first tag as section.\n",
+        encoding="utf-8",
     )
+    eng.rebuild_index()
     eng.upsert_node(
         ClaimNode(
             id="C-MIX1",
@@ -1074,23 +1113,27 @@ def test_sqlite_schema_mismatch_repopulates_all_columns_from_markdown(tmp_path: 
             status=EpistemicStatus.VERIFIED,
         )
     )
-    eng.upsert_node(
-        ClaimNode(
-            id="C-FULL",
-            kind=ClaimKind.ANALYTIC,
-            title="Full metadata claim",
-            summary="Exact gap scales as $E_J / E_C$.",
-            statement="Detailed derivation body.",
-            status=EpistemicStatus.VERIFIED,
-            priority=ClaimPriority.CORE,
-            priority_rationale="Main theorem of manuscript.",
-            spine_order=2,
-            curated_by="curator",
-            user_locked=True,
-            card_template=CardTemplate.REGIME_SUMMARY,
-        )
+    # Write legacy Markdown with summary/spine_order/card_template on disk to verify full legacy schema reload
+    eng.store.claim_path("C-FULL").write_text(
+        "---\n"
+        "id: C-FULL\n"
+        "kind: analytic\n"
+        "title: Full metadata claim\n"
+        "summary: Exact gap scales as $E_J / E_C$.\n"
+        "status: verified\n"
+        "priority: core\n"
+        "priority_rationale: Main theorem of manuscript.\n"
+        "spine_order: 2\n"
+        "curated_by: curator\n"
+        "user_locked: true\n"
+        "card_template: regime_summary\n"
+        "edges:\n"
+        "- target: C-UP\n"
+        "  kind: depends_on\n"
+        "---\n\n"
+        "Detailed derivation body.\n",
+        encoding="utf-8",
     )
-    eng.add_edge(KnowledgeEdge(source="C-FULL", target="C-UP", kind=EdgeKind.DEPENDS_ON))
     eng.rebuild_index()
 
     db_path = tmp_path / ".research" / "kg.sqlite"
@@ -1664,16 +1707,20 @@ def test_mcp_knowledge_attaches_focused_and_recorded_claims_to_unmentioned_activ
     assert active[0].claim_ids == ["Q-01"]
     assert active[0].title == "Discuss: High-Power Dispersive Readout Limit for a Transmon"
 
-    rec = fake_mcp.tools["record_claim"](
-        title="Bare transmon spectrum",
-        statement="Bound states lie below $+E_J$.",
-        kind="analytic",
-        claim_id="A-01",
-        artifacts=[{"file": "conventions.yaml", "line_start": 1, "line_end": 2}],
+    rec = fake_mcp.tools["record_claims"](
+        claims=[
+            {
+                "id": "A-01",
+                "title": "Bare transmon spectrum",
+                "statement": "Bound states lie below $+E_J$.",
+                "kind": "analytic",
+                "artifacts": [{"file": "conventions.yaml", "line_start": 1, "line_end": 2}],
+            }
+        ],
         workspace=str(tmp_path),
     )
-    assert rec["id"] == "A-01"
-    batch_res = fake_mcp.tools["record_claims_batch"](
+    assert rec["created"] == ["A-01"]
+    batch_res = fake_mcp.tools["record_claims"](
         claims=[
             {
                 "id": "C-01",
@@ -1930,7 +1977,6 @@ def test_revert_change_atomicity_dangling_edge_cleanup_and_neighbor_edit_preserv
     eng.upsert_node(
         child_now.model_copy(
             update={
-                "summary": "Newer researcher summary.",
                 "statement": "Newer researcher statement that must survive revert.",
             }
         ),
@@ -1944,7 +1990,6 @@ def test_revert_change_atomicity_dangling_edge_cleanup_and_neighbor_edit_preserv
     updated_child_pair = eng.get_claim("C-CHILD")
     assert updated_child_pair is not None
     updated_child, child_edges = updated_child_pair
-    assert updated_child.summary == "Newer researcher summary."
     assert updated_child.statement == "Newer researcher statement that must survive revert."
     assert any(
         e.source == "C-CHILD" and e.target == "C-MID" and e.kind is EdgeKind.DEPENDS_ON
@@ -2443,7 +2488,7 @@ def test_prompt_hooks_inject_quoted_claim_context_and_dedupe_stale(
             id="C-01",
             kind=ClaimKind.ANALYTIC,
             title="Fluxonium parity splitting",
-            summary="Parity splitting vanishes at half-flux sweet spot when offset charge is symmetric.",
+            statement="Parity splitting vanishes at half-flux sweet spot when offset charge is symmetric.",
             status=EpistemicStatus.VERIFIED,
             artifacts=[
                 ArtifactRef(
@@ -2462,7 +2507,7 @@ def test_prompt_hooks_inject_quoted_claim_context_and_dedupe_stale(
             id="C-02",
             kind=ClaimKind.NUMERIC,
             title="Purcell decay bound",
-            summary="Readout resonator Purcell rate stays below 1/(2 ms) across the sweep.",
+            statement="Readout resonator Purcell rate stays below 1/(2 ms) across the sweep.",
             status=EpistemicStatus.STALE,
             artifacts=[ArtifactRef(file="scripts/purcell_sweep.py", line_start=12)],
         ),

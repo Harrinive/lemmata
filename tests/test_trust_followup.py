@@ -32,15 +32,19 @@ def ws(tmp_path, monkeypatch):
 def record(ws, cid="N", **kw):
     return (
         build_workbench_mcp_server(ws)
-        ._tool_manager._tools["record_claim"]
+        ._tool_manager._tools["record_claims"]
         .fn(
-            claim_id=cid,
-            title=cid,
-            statement="Observed numerical value",
-            kind="numeric",
-            status="verified",
+            claims=[
+                {
+                    "id": cid,
+                    "title": cid,
+                    "statement": "Observed numerical value",
+                    "kind": "numeric",
+                    "status": "verified",
+                    **kw,
+                }
+            ],
             workspace=str(ws),
-            **kw,
         )
     )
 
@@ -77,7 +81,9 @@ def test_custom_contract_conventions_survive_stage_a(ws):
         metrics={"x": 0.5},
         run_id="r",
     )
-    assert record(ws, run_id="r", receipt_id=r.receipt_id)["status"] == "proposed"
+    rec = record(ws, run_id="r", receipt_id=r.receipt_id)
+    assert rec["created"] == ["N"]
+    assert KnowledgeGraphEngine(ws).get_node("N").status == S.PROPOSED
     run_single_cycle(
         ws,
         LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, target_id="N"),
@@ -178,9 +184,10 @@ def test_receipt_hashes_bytes_actually_checked(ws, monkeypatch):
 def test_checks_remain_proposed_until_attributable_review(ws):
     r = receipt(ws, metrics={"x": 0.5}, source_files=[ws / "proof.md"])
     result = record(ws, run_id="r", receipt_id=r.receipt_id)
-    assert result["status"] == "proposed"
+    assert result["created"] == ["N"]
     eng = KnowledgeGraphEngine(ws)
     saved = eng.get_node("N")
+    assert saved.status == S.PROPOSED
     assert any(a.role == "verification_receipt" for a in saved.artifacts)
     outcome = run_single_cycle(
         ws,
@@ -196,36 +203,46 @@ def test_checks_remain_proposed_until_attributable_review(ws):
 def test_bare_citation_does_not_automatically_verify(ws):
     result = (
         build_workbench_mcp_server(ws)
-        ._tool_manager._tools["record_claim"]
+        ._tool_manager._tools["record_claims"]
         .fn(
-            claim_id="C",
-            title="External claim",
-            statement="Unassessed proposition",
-            kind="analytic",
-            status="verified",
-            artifacts=[{"arxiv_id": "1234.5678"}],
+            claims=[
+                {
+                    "id": "C",
+                    "title": "External claim",
+                    "statement": "Unassessed proposition",
+                    "kind": "analytic",
+                    "status": "verified",
+                    "artifacts": [{"arxiv_id": "1234.5678"}],
+                }
+            ],
             workspace=str(ws),
         )
     )
-    assert result["status"] == "proposed"
+    assert result["created"] == ["C"]
+    assert KnowledgeGraphEngine(ws).get_node("C").status == S.PROPOSED
 
 
 @pytest.mark.parametrize("bounds", [(0, 1), (1, 90), (2, 1)])
 def test_analytic_locator_bounds_reject(ws, bounds):
     result = (
         build_workbench_mcp_server(ws)
-        ._tool_manager._tools["record_claim"]
+        ._tool_manager._tools["record_claims"]
         .fn(
-            claim_id="L",
-            title="Located claim",
-            statement="Claim at invalid lines",
-            kind="analytic",
-            status="verified",
-            artifacts=[{"file": "proof.md", "line_start": bounds[0], "line_end": bounds[1]}],
+            claims=[
+                {
+                    "id": "L",
+                    "title": "Located claim",
+                    "statement": "Claim at invalid lines",
+                    "kind": "analytic",
+                    "status": "verified",
+                    "artifacts": [{"file": "proof.md", "line_start": bounds[0], "line_end": bounds[1]}],
+                }
+            ],
             workspace=str(ws),
         )
     )
-    assert result["status"] == "proposed"
+    assert result["created"] == ["L"]
+    assert KnowledgeGraphEngine(ws).get_node("L").status == S.PROPOSED
 
 
 @pytest.mark.parametrize(

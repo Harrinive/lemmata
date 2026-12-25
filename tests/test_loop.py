@@ -88,7 +88,7 @@ def _seed_loop_workspace(root: Path) -> KnowledgeGraphEngine:
             title="Source of strong-drive shift",
             statement="Bloch-Siegert vs array mode hybridization?",
             status=EpistemicStatus.PROPOSED,
-            priority=ClaimPriority.EXPLORATORY,
+            priority=ClaimPriority.SUPPORTING,
         ),
         auto_propagate=False,
     )

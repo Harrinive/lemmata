@@ -5,10 +5,11 @@ from lemmata_cli.workbench_mcp import build_workbench_mcp_server
 from lemmata_kg import KnowledgeGraphEngine
 
 
-def record(root, statement):
+def record(root, statement, **extra):
     server = build_workbench_mcp_server(root)
-    return server._tool_manager._tools['record_claim'].fn(
-        claim_id='C-A', title='Draft', statement=statement, workspace=str(root)
+    return server._tool_manager._tools['record_claims'].fn(
+        claims=[{'id': 'C-A', 'title': 'Draft', 'statement': statement, **extra}],
+        workspace=str(root),
     )
 
 
@@ -23,7 +24,7 @@ def test_delete_undo_preserves_prior_ownership(tmp_path: Path, human_edit: bool)
     change = engine.list_change_history(limit=1)['changes'][0]['change_id']
     engine.revert_change(change)
     result = record(tmp_path, 'Agent replacement.')
-    assert bool(result.get('routed_to_proposal')) is human_edit
+    assert bool(result.get('routed_to_proposals')) is human_edit
     assert engine.store.read_claim('C-A')[0].statement == (
         'Human correction.' if human_edit else 'Agent replacement.'
     )
@@ -76,7 +77,7 @@ def test_stale_curator_save_preserves_newer_ownership(tmp_path: Path, curator_ch
         stale.curator_last_semantic_sha256['C-B'] = 'independent ownership'
     save_curator_state(stale, state_path)
     result = record(tmp_path, 'Final draft.')
-    assert not result.get('routed_to_proposal')
+    assert not result.get('routed_to_proposals')
     if curator_change == 'disjoint':
         current, _ = load_curator_state(state_path)
         assert current.curator_last_semantic_sha256['C-B'] == 'independent ownership'
@@ -100,12 +101,11 @@ def test_undo_of_undo_and_legacy_ownership(tmp_path, legacy):
         engine.revert_change(undo)
         assert engine.get_node('C-A').statement == 'Updated draft.'
     result = record(tmp_path, 'Final draft.')
-    assert bool(result.get('routed_to_proposal')) is legacy
+    assert bool(result.get('routed_to_proposals')) is legacy
 
 
 @pytest.mark.parametrize('absence', ['delete', 'undo_create', 'new'])
 def test_expected_revision_cannot_recreate_missing_claim(tmp_path, absence):
-    server = build_workbench_mcp_server(tmp_path)
     engine = KnowledgeGraphEngine(tmp_path)
     kwargs = {}
     if absence != 'new':
@@ -115,6 +115,7 @@ def test_expected_revision_cannot_recreate_missing_claim(tmp_path, absence):
             engine.delete_claim('C-A')
         else:
             engine.revert_change(engine.list_change_history(limit=1)['changes'][0]['change_id'])
-    result = server._tool_manager._tools['record_claim'].fn(claim_id='C-A', title='Draft', statement='Replacement.', workspace=str(tmp_path), **kwargs)
-    assert bool(result.get('concurrency_conflict')) is (absence != 'new')
+    result = record(tmp_path, 'Replacement.', **kwargs)
+    assert bool(result.get('routed_to_proposals')) is (absence != 'new')
+    assert (not result.get('created')) is (absence != 'new')
     assert (engine.store.read_claim('C-A') is None) is (absence != 'new')

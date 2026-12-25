@@ -118,7 +118,7 @@ export function RunInspectorDrawer({
   const physEntries = Object.entries(run.all_params ?? run.params ?? {});
   const numEntries = Object.entries(run.all_numerical ?? run.numerical ?? {});
   const rawObs = run.all_observables ?? run.observables ?? {};
-  const obsKeys = rankObservableKeys(Object.keys(rawObs), studyDetail.headline_observable);
+  const obsKeys = rankObservableKeys(Object.keys(rawObs));
   const healthChecks = run.health_checks ?? [];
   const figures = run.figures ?? [];
   const sourceFiles = run.source_files ?? [];

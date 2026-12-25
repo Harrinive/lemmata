@@ -12,10 +12,11 @@ import {
 } from '../../physicsFormat';
 import type {
   AxisScale,
-  HeatmapSpec,
   StudyAxisInfo,
   StudyDetail,
   StudyRunRow,
+  StudyViewSpec,
+  WorkbenchTransport,
 } from '../../types';
 import { MathText, stripLatexToAccessibleText } from '../MathText';
 
@@ -625,61 +626,42 @@ export function StaticHeatmapGrid({
 
 interface HeatmapExplorerProps {
   studyDetail: StudyDetail;
+  transport?: WorkbenchTransport;
+  onRefreshStudy?: () => Promise<void>;
   onSelectRunId?: (runId: string) => void;
 }
 
-export function HeatmapExplorer({ studyDetail, onSelectRunId }: HeatmapExplorerProps) {
-  const paramLabels = studyDetail.parameter_labels;
+export function HeatmapExplorer({
+  studyDetail,
+  transport,
+  onRefreshStudy,
+  onSelectRunId,
+}: HeatmapExplorerProps) {
   const obsLabels = studyDetail.observable_labels;
 
   const axes = useMemo(() => deriveStudyAxes(studyDetail), [studyDetail]);
 
   const rankedObservables = useMemo(() => {
     const keys = new Set<string>();
-    for (const hm of studyDetail.heatmaps ?? []) keys.add(hm.metric);
     for (const k of studyDetail.changed_columns?.observables ?? []) keys.add(k);
     for (const r of studyDetail.runs ?? []) {
       for (const [k, v] of Object.entries(r.all_observables ?? r.observables)) {
         if (typeof v === 'number' && Number.isFinite(v)) keys.add(k);
       }
     }
-    return rankObservableKeys(Array.from(keys), studyDetail.headline_observable);
+    return rankObservableKeys(Array.from(keys));
   }, [studyDetail]);
 
-  const rankedLegacyHeatmaps = useMemo(() => {
-    const hms = studyDetail.heatmaps ?? [];
-    if (hms.length <= 1) return hms;
-    const order = rankObservableKeys(
-      hms.map((h) => h.metric),
-      studyDetail.headline_observable,
-    );
-    const rankMap = new Map(order.map((k, i) => [k, i]));
-    return [...hms].sort((a, b) => (rankMap.get(a.metric) ?? 99) - (rankMap.get(b.metric) ?? 99));
-  }, [studyDetail]);
-
-  const defaultXKey = useMemo(() => {
-    const firstHm = rankedLegacyHeatmaps[0];
-    if (firstHm && axes.some((a) => a.key === firstHm.x_label || a.clean_key === firstHm.x_label)) {
-      const match = axes.find((a) => a.key === firstHm.x_label || a.clean_key === firstHm.x_label);
-      if (match) return match.key;
-    }
-    return axes[0]?.key ?? '';
-  }, [axes, rankedLegacyHeatmaps]);
-
-  const defaultYKey = useMemo(() => {
-    const firstHm = rankedLegacyHeatmaps[0];
-    if (firstHm && axes.some((a) => a.key === firstHm.y_label || a.clean_key === firstHm.y_label)) {
-      const match = axes.find((a) => a.key === firstHm.y_label || a.clean_key === firstHm.y_label);
-      if (match && match.key !== defaultXKey) return match.key;
-    }
-    return axes.find((a) => a.key !== defaultXKey)?.key ?? '';
-  }, [axes, rankedLegacyHeatmaps, defaultXKey]);
+  const defaultXKey = axes[0]?.key ?? '';
+  const defaultYKey = axes.find((a) => a.key !== defaultXKey)?.key ?? '';
 
   const [xAxisKey, setXAxisKey] = useState<string>(defaultXKey);
   const [yAxisKey, setYAxisKey] = useState<string>(defaultYKey);
   const [selectedObs, setSelectedObs] = useState<string>(rankedObservables[0] ?? '');
   const [pinnedSlices, setPinnedSlices] = useState<Record<string, string>>({});
   const [zScale, setZScale] = useState<AxisScale>('linear');
+  const [pinNotice, setPinNotice] = useState<string | null>(null);
+  const [pinning, setPinning] = useState(false);
 
   useEffect(() => {
     setXAxisKey(defaultXKey);
@@ -687,6 +669,7 @@ export function HeatmapExplorer({ studyDetail, onSelectRunId }: HeatmapExplorerP
     setSelectedObs(rankedObservables[0] ?? '');
     setPinnedSlices({});
     setZScale('linear');
+    setPinNotice(null);
   }, [studyDetail.study_id, defaultXKey, defaultYKey, rankedObservables]);
 
   const xAxis = axes.find((a) => a.key === xAxisKey) ?? axes[0] ?? null;
@@ -819,21 +802,48 @@ export function HeatmapExplorer({ studyDetail, onSelectRunId }: HeatmapExplorerP
     };
   }, [xAxis, yAxis, selectedObs, studyDetail.runs, extraAxes, effectivePins]);
 
-  const fallbackHm: HeatmapSpec | null = useMemo(() => {
-    if (studyDetail.runs.length > 0) return null;
-    return (
-      rankedLegacyHeatmaps.find((h) => h.metric === selectedObs) ??
-      rankedLegacyHeatmaps[0] ??
-      null
-    );
-  }, [studyDetail.runs.length, rankedLegacyHeatmaps, selectedObs]);
+  const handlePinHeatmap = async () => {
+    if (!transport || !xAxis || !yAxis || !selectedObs) return;
+    setPinning(true);
+    setPinNotice(null);
+    const sliceFixed: Record<string, unknown> = {};
+    for (const ax of extraAxes) {
+      const pinKey = effectivePins[ax.key];
+      if (!pinKey || pinKey === '__all__') continue;
+      const val = ax.values.find((v) => axisValueKey(v) === pinKey);
+      if (val !== undefined) sliceFixed[ax.key] = val;
+    }
+    const zLbl = humanizePhysicsKey(selectedObs, obsLabels);
+    const view: StudyViewSpec = {
+      id: `heatmap-${Date.now().toString(36)}`,
+      title: `${stripLatexToAccessibleText(zLbl)} (${stripLatexToAccessibleText(yAxis.label)} × ${stripLatexToAccessibleText(xAxis.label)})`,
+      kind: 'heatmap',
+      study_match: studyDetail.study_id,
+      x: xAxis.key,
+      y: [yAxis.key],
+      z: selectedObs,
+      slice_fixed: sliceFixed,
+      z_scale: zScale,
+    };
+    try {
+      await transport.call('studies.save_view', { view });
+      setPinNotice('Pinned to Overview');
+      await onRefreshStudy?.();
+      window.setTimeout(() => setPinNotice(null), 2400);
+    } catch {
+      setPinNotice('Unable to pin view');
+      window.setTimeout(() => setPinNotice(null), 2400);
+    } finally {
+      setPinning(false);
+    }
+  };
 
-  if ((!xAxis || !yAxis || !dynamicGrid) && !fallbackHm) {
+  if (!xAxis || !yAxis || !dynamicGrid) {
     return (
       <div className="wb-empty wb-empty-compact">
         <p className="wb-empty-title">2D Heatmap requires at least two swept parameters</p>
         <p className="wb-empty-sub">
-          Inspect Overview &amp; Plots, Explore, or Compare &amp; Diff for single-axis or scalar runs.
+          Switch to 1D Curve or inspect Runs for single-axis sweeps.
         </p>
       </div>
     );
@@ -918,6 +928,24 @@ export function HeatmapExplorer({ studyDetail, onSelectRunId }: HeatmapExplorerP
                 ))}
               </select>
             </label>
+
+            {transport && (
+              <div className="wb-custom-view-actions">
+                {pinNotice && (
+                  <span className="wb-refresh-done" role="status">
+                    {pinNotice}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="wb-btn wb-btn-subtle wb-btn-sm"
+                  disabled={pinning}
+                  onClick={() => void handlePinHeatmap()}
+                >
+                  {pinning ? 'Pinning…' : 'Pin to Overview'}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -963,44 +991,24 @@ export function HeatmapExplorer({ studyDetail, onSelectRunId }: HeatmapExplorerP
         </div>
       )}
 
-      {dynamicGrid?.populatedCells === 0 && <p role="status">No matching observations for the selected pins.</p>}
-      {fallbackHm ? (
-        <StaticHeatmapGrid
-          grid={fallbackHm.grid}
-          xValues={fallbackHm.x_values}
-          yValues={fallbackHm.y_values}
-          xLabel={fallbackHm.x_display_label || humanizePhysicsKey(fallbackHm.x_label, paramLabels)}
-          yLabel={fallbackHm.y_display_label || humanizePhysicsKey(fallbackHm.y_label, paramLabels)}
-          zLabel={fallbackHm.metric_label || humanizePhysicsKey(fallbackHm.metric, obsLabels)}
-          showZLabelInBar={false}
-          zScale={zScale}
-          onChangeZScale={setZScale}
-          healthGrid={fallbackHm.health_grid}
-          onSelectRunId={onSelectRunId}
-        />
-      ) : (
-        xAxis &&
-        yAxis &&
-        dynamicGrid && (
-          <StaticHeatmapGrid
-            grid={dynamicGrid.grid}
-            xValues={xAxis.values}
-            yValues={yAxis.values}
-            xLabel={xAxis.label}
-            yLabel={yAxis.label}
-            zLabel={humanizePhysicsKey(selectedObs, obsLabels)}
-            showZLabelInBar={false}
-            zScale={zScale}
-            onChangeZScale={setZScale}
-            healthGrid={dynamicGrid.healthGrid}
-            overlapGrid={dynamicGrid.overlapGrid}
-            runIdGrid={dynamicGrid.runIdGrid}
-            runIdsGrid={dynamicGrid.runIdsGrid}
-            contributorIdsGrid={dynamicGrid.contributorIdsGrid}
-            onSelectRunId={onSelectRunId}
-          />
-        )
-      )}
+      {dynamicGrid.populatedCells === 0 && <p role="status">No matching observations for the selected pins.</p>}
+      <StaticHeatmapGrid
+        grid={dynamicGrid.grid}
+        xValues={xAxis.values}
+        yValues={yAxis.values}
+        xLabel={xAxis.label}
+        yLabel={yAxis.label}
+        zLabel={humanizePhysicsKey(selectedObs, obsLabels)}
+        showZLabelInBar={false}
+        zScale={zScale}
+        onChangeZScale={setZScale}
+        healthGrid={dynamicGrid.healthGrid}
+        overlapGrid={dynamicGrid.overlapGrid}
+        runIdGrid={dynamicGrid.runIdGrid}
+        runIdsGrid={dynamicGrid.runIdsGrid}
+        contributorIdsGrid={dynamicGrid.contributorIdsGrid}
+        onSelectRunId={onSelectRunId}
+      />
     </div>
   );
 }

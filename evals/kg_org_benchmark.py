@@ -154,8 +154,7 @@ _HASH_COMMENT_SUFFIXES = frozenset({".yaml", ".yml", ".sh", ".toml", ".cfg", ".i
 
 BASELINE_DISALLOWED_TOOLS: tuple[str, ...] = (
     "mcp__lemmata__survey_research_corpus",
-    "mcp__lemmata__record_claims_batch",
-    "mcp__lemmata__audit_knowledge_structure",
+    "mcp__lemmata__record_claims",
 )
 
 _ABS_HOST_PATH_RE = re.compile(r"/(?:Users|home|private/var/folders)/[^\s\"'`)>\]]+")
@@ -693,27 +692,26 @@ def _build_contender_x_prompt() -> str:
         "1. Start with `survey_research_corpus` to see every active, exploratory, script, archive, "
         "and obsolete workstream at equalized token weight. Combine related file inspections into compact "
         "reads instead of 20+ serial one-file shell calls.\n"
-        "2. **Commit incrementally in 3–4 focused `record_claims_batch` calls (~15–20 claims each):**\n"
+        "2. **Commit incrementally in 3–4 focused `record_claims` calls (~15–20 claims each):**\n"
         "   - **Batch 1 (within your first 8–10 tool calls):** After reading the primary canonical notes, "
         "immediately commit the `core` spine (3–7 claims) plus foundational `supporting` definitions, "
         "lemmas, and derivations.\n"
         "   - **Batch 2:** Inspect remaining active, verification/audit, and exploratory/application "
-        "workstreams and commit their `supporting` and `exploratory` claims.\n"
+        "workstreams and commit their `supporting` claims.\n"
         "   - **Batch 3:** Inspect obsolete and superseded draft history, commit `archived`/`refuted` "
         "claims with atomic counterexample `refutes` and `newer --supersedes--> older` links, write "
-        "`knowledge/BACKTRACKS.md`, and run `audit_knowledge_structure` once to verify and patch any issues.\n"
+        "`knowledge/BACKTRACKS.md`, and resolve EVERY item in inline `structural_warnings`.\n"
         "3. Preserve everything learned across the corpus — never discard exploratory, side-application, "
-        "or obsolete/superseded work. Assign big-picture `priority` orthogonal to epistemic `status`:\n"
-        "   - `core`: 3–7 foundational claims with sequential `spine_order` (`1..K`) answering the "
+        "or obsolete/superseded work. Assign big-picture `priority` orthogonal to epistemic `status` (3 tiers):\n"
+        "   - `core`: 3–7 foundational claims (order auto-derived from the DAG) answering the "
         "project's central research question (`core_share <= 0.35`), focused on primary thesis results "
         "without over-bundling auxiliary/ruled-out appendix constructions. Keep each `core` title concise "
         "(`<= 68` chars, ~6–10 words so cards never truncate) and connect `core` claims directly by "
         "core-to-core edges so the `core`-only subgraph is a single connected spine.\n"
-        "   - `supporting`: formal proofs, lemmas, methods, numerical verification, and caveat/audit studies "
-        "backing `core` or other `supporting` claims (do not mark exploratory helpers as `supporting`).\n"
-        "   - `exploratory`: side applications, downstream extensions, and unfinished investigations.\n"
+        "   - `supporting` *(default — omit)*: formal proofs, lemmas, methods, numerical verification, "
+        "side applications, open questions, and caveat/audit studies.\n"
         "   - `archived`: obsolete drafts, abandoned schemes, and superseded/falsified framings "
-        "(`status='superseded'` or `'refuted'`, never `'stale'`), each linked by an explicit incoming "
+        "(`status='superseded'` or `'refuted'`, never `'stale'`), with optional `archive_reason` and an explicit incoming "
         "`newer --supersedes--> older` or `analytic/numeric --refutes--> archived(status='refuted')` edge "
         "(never merely `cites`).\n"
         "4. Enforce strict edge, DAG, and cluster hygiene:\n"
@@ -749,9 +747,9 @@ def _build_contender_x_prompt() -> str:
         "by-inspection, or unaudited numerical claims; reserve `stale` strictly for *active* claims needing "
         "re-verification (never `archived` claims); mark falsified targets `refuted` and retired/remediated archived "
         "items `superseded` or `refuted`. Record ruled-out directions in `knowledge/BACKTRACKS.md`.\n"
-        "7. Provide concise `priority_rationale` on every `core` and `archived` claim, ground every claim to existing "
-        "workspace-relative file paths via `record_claims_batch`, then run `audit_knowledge_structure` and resolve EVERY "
-        "reported issue before finishing."
+        "7. Provide concise `archive_reason` on `archived` claims, ground every claim to existing "
+        "workspace-relative file paths via `record_claims`, and resolve EVERY inline `structural_warnings` "
+        "item before finishing."
     )
 
 
@@ -929,7 +927,7 @@ def render_generated_kg_screenshots(
 
                 _click_first_matching(
                     page,
-                    ["button.wb-dock-btn:has-text('Macro')", "button:has-text('Macro')"],
+                    ["button.wb-dock-btn:has-text('Sections')", "button:has-text('Sections')"],
                     timeout_ms=1500,
                 )
                 page.wait_for_timeout(550)
@@ -941,7 +939,7 @@ def render_generated_kg_screenshots(
 
                 _click_first_matching(
                     page,
-                    ["button.wb-dock-btn:has-text('Micro')", "button:has-text('Micro')"],
+                    ["button.wb-dock-btn:has-text('Detailed')", "button:has-text('Detailed')"],
                     timeout_ms=1500,
                 )
                 page.wait_for_timeout(550)
@@ -953,16 +951,7 @@ def render_generated_kg_screenshots(
 
                 _click_first_matching(
                     page,
-                    ["button.wb-dock-btn:has-text('Meso')", "button:has-text('Meso')"],
-                    timeout_ms=1500,
-                )
-                page.wait_for_timeout(500)
-                main_clicked = _click_first_matching(
-                    page,
-                    [
-                        "button.wb-scope-btn:has-text('Core + Supporting')",
-                        "button:has-text('Core + Supporting')",
-                    ],
+                    ["button.wb-dock-btn:has-text('Compact')", "button:has-text('Compact')"],
                     timeout_ms=1500,
                 )
                 page.wait_for_timeout(500)
@@ -987,11 +976,9 @@ def render_generated_kg_screenshots(
                     has_main_cards = int(main_metrics.get("cardCount") or 0) > 0
                     attempts: list[tuple[str | None, str | None]] = []
                     if has_main_cards:
-                        attempts.extend([(None, None), (None, "Micro")])
-                    if main_clicked:
-                        attempts.extend([("All", "Micro"), ("All", "Meso")])
+                        attempts.extend([(None, None), (None, "Detailed")])
                     else:
-                        attempts.extend([(None, "Micro"), (None, "Meso")])
+                        attempts.extend([("Show archived", "Compact"), ("Show archived", "Detailed")])
 
                     for scope_btn, tier_btn in attempts:
                         if scope_btn is not None:
@@ -1313,16 +1300,18 @@ def export_review_bundle(
         note_sfx = f" ({edge.note})" if edge.note else ""
         edges_by_src[edge.source].append(f"`{edge.kind.value}` -> `{edge.target}`{note_sfx}")
 
+    from lemmata_kg import derive_core_order_map
+
+    core_order = derive_core_order_map(nodes, edges)
     priority_rank = {
         ClaimPriority.CORE: 0,
         ClaimPriority.SUPPORTING: 1,
-        ClaimPriority.EXPLORATORY: 2,
-        ClaimPriority.ARCHIVED: 3,
+        ClaimPriority.ARCHIVED: 2,
     }
     nodes.sort(
         key=lambda n: (
             priority_rank.get(n.priority, 9),
-            n.spine_order if n.spine_order is not None else 9999,
+            core_order.get(n.id, 9999),
             n.id,
         )
     )

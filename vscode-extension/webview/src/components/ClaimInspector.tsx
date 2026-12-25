@@ -30,10 +30,10 @@ import type {
 } from '../types';
 import { orientEdgeForFlow } from './elkLayout';
 import { MathText, normalizeProseEscapes, stripLatexToAccessibleText } from './MathText';
-import { openFigureFile } from '../transport';
 
 interface ClaimInspectorProps {
   node: GraphNode;
+  coreOrder?: number | null;
   state?: 'entering' | 'open' | 'closing';
   allNodes: GraphNode[];
   edges: GraphEdge[];
@@ -61,10 +61,26 @@ function buildRegimeEntries(node: GraphNode): RegimeEntry[] {
   if (node.regime && Object.keys(node.regime).length > 0) {
     for (const [k, v] of Object.entries(node.regime)) {
       const label = node.regime_labels?.[k] ?? humanizePhysicsKey(k);
-      const value =
-        Array.isArray(v) && v.length === 2
-          ? `${formatNumber(v[0])} – ${formatNumber(v[1])}`
-          : formatNumber(v);
+      let value: string;
+      if (Array.isArray(v) && v.length === 2) {
+        value = `${formatNumber(v[0])} – ${formatNumber(v[1])}`;
+      } else if (
+        v !== null &&
+        typeof v === 'object' &&
+        !Array.isArray(v) &&
+        ('min' in v || 'max' in v)
+      ) {
+        const rec = v as { min?: unknown; max?: unknown };
+        if (rec.min !== undefined && rec.max !== undefined) {
+          value = `${formatNumber(rec.min)} – ${formatNumber(rec.max)}`;
+        } else if (rec.min !== undefined) {
+          value = `≥ ${formatNumber(rec.min)}`;
+        } else {
+          value = `≤ ${formatNumber(rec.max)}`;
+        }
+      } else {
+        value = formatNumber(v);
+      }
       entries.push({ label, value });
     }
     return entries;
@@ -258,6 +274,7 @@ function renderStatementList(
 
 export function ClaimInspector({
   node,
+  coreOrder = null,
   state = 'open',
   allNodes,
   edges,
@@ -368,8 +385,8 @@ export function ClaimInspector({
   );
 
   const priority = normalizeClaimPriority(node.priority);
-  const priorityLabel = formatClaimPriorityLabel(priority, node.spine_order);
-  const priorityRationale = (node.priority_rationale ?? '').trim();
+  const priorityLabel = formatClaimPriorityLabel(priority, coreOrder);
+  const archiveReason = priority === 'archived' ? (node.priority_rationale ?? '').trim() : '';
   const claimKind = normalizeClaimKind(node.kind);
   const kindLabel = formatClaimKindLabel(claimKind);
   const canVerify = node.status === 'proposed' || node.status === 'stale';
@@ -623,13 +640,11 @@ export function ClaimInspector({
           </div>
         )}
 
-        {priorityRationale && (
-          <div className={`wb-priority-rationale wb-prio-rationale-${priority}`}>
-            <span className="wb-priority-rationale-label">{priorityLabel} rationale</span>
-            <p className="wb-priority-rationale-text">
-              <MathText text={priorityRationale} />
-            </p>
-          </div>
+        {archiveReason && (
+          <p className="wb-archive-note">
+            <span className="wb-archive-note-label">Archived:</span>{' '}
+            <MathText text={archiveReason} inlineOnly />
+          </p>
         )}
 
         <div className="wb-inspector-actions">
@@ -754,27 +769,6 @@ export function ClaimInspector({
                     <span className="wb-truncate" title={fig.name}>
                       {fig.name}
                     </span>
-                    {fig.path && (
-                      <div className="wb-figure-actions">
-                        <button
-                          type="button"
-                          className="wb-link-btn"
-                          onClick={(ev) => openFigureFile(transport, fig.path, 'split', ev.currentTarget, fig)}
-                        >
-                          Split
-                        </button>
-                        <span className="wb-figure-action-sep" aria-hidden="true">
-                          ·
-                        </span>
-                        <button
-                          type="button"
-                          className="wb-link-btn"
-                          onClick={(ev) => openFigureFile(transport, fig.path, 'window', ev.currentTarget, fig)}
-                        >
-                          New window
-                        </button>
-                      </div>
-                    )}
                   </figcaption>
                 </figure>
               ))}

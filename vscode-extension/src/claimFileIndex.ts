@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { load as loadYaml } from 'js-yaml';
 
-export type ClaimPriority = 'core' | 'supporting' | 'exploratory' | 'archived';
+export type ClaimPriority = 'core' | 'supporting' | 'archived';
 
 export interface ClaimRef {
   readonly id: string;
@@ -48,8 +48,7 @@ const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform ===
 const PRIORITY_RANK: Record<ClaimPriority, number> = {
   core: 0,
   supporting: 1,
-  exploratory: 2,
-  archived: 3,
+  archived: 2,
 };
 
 function realpathNative(targetPath: string): string {
@@ -165,7 +164,7 @@ export function resolveWorkspaceConfinedFile(
 function normalizePriority(raw: unknown): ClaimPriority {
   if (typeof raw !== 'string') return 'supporting';
   const clean = raw.trim().toLowerCase();
-  if (clean === 'core' || clean === 'supporting' || clean === 'exploratory' || clean === 'archived') {
+  if (clean === 'core' || clean === 'supporting' || clean === 'archived') {
     return clean;
   }
   return 'supporting';

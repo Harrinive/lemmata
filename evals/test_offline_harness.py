@@ -403,11 +403,9 @@ def test_h4_label_humanizer_headline_ranker_truncation_h5_dedup_and_rows_set(tmp
     studies = svc.list_studies()["studies"]
     single = next(s for s in studies if s["run_count"] == 1)
 
-    # Priority headline ranker MUST choose f01_GHz over abs_n_01_half!
-    assert single["headline_observable"] == "f01_GHz", (
-        f"Headline ranker picked {single['headline_observable']!r} instead of 'f01_GHz'"
-    )
-    assert single.get("headline_observable_label") and "f01_GHz" not in str(single["headline_observable_label"])
+    # Headline pill fields (`headline_observable*`) were retired from StudySummary
+    assert "headline_observable" not in single
+    assert "headline_observable_label" not in single
 
     # Word-boundary title truncation (never slicing mid-word without ellipsis)
     title = str(single["title"])
@@ -738,7 +736,7 @@ def test_h3_curator_scheduler_non_blocking_under_50ms_and_debounced(tmp_path: Pa
 
 
 def test_h5_closed_loop_prompts_stay_within_budget_and_preserve_zero_plumbing() -> None:
-    """Verify closed-loop prompt guidance covers read-before-work, soft fence, and stays compact."""
+    """Verify closed-loop prompt guidance covers read-before-work, soft fence, and stays lean."""
     skill_text = (REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "SKILL.md").read_text(
         encoding="utf-8"
     )
@@ -746,18 +744,19 @@ def test_h5_closed_loop_prompts_stay_within_budget_and_preserve_zero_plumbing() 
         encoding="utf-8"
     )
     combined = skill_text + ctx_text
-    # Budget: <= 10% above 22,841-char trunk baseline (<= 25,125 chars)
-    assert len(combined) <= 25_125, f"Combined prompt size grew too large: {len(combined)} chars"
+    # Tightened lean budget after Tiers 1-3 deduplication (<= 6,500 chars)
+    assert len(combined) <= 6_500, f"Combined prompt size grew too large: {len(combined)} chars"
     for required_phrase in (
-        "as_context_packet=True",
-        "include_frontier=True",
-        "Soft read fence",
+        "query_knowledge",
+        "frontier",
+        "context packets",
+        "skip `archive/`, `obsolete/`",
         "expected_event_seq",
         "BACKTRACKS.md",
-        "assumption",
-        "analytic",
-        "numeric",
-        "summary",
-        "Zero-Plumbing",
+        "record_claims",
+        "safe_cleanup",
+        "structural_warnings",
+        "core | supporting",
+        "Physics prose, equations, units, tolerances, and figures only",
     ):
         assert required_phrase in combined, f"Missing required prompt guidance: {required_phrase!r}"
