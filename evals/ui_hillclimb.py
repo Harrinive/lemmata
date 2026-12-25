@@ -1703,7 +1703,7 @@ def run_ui_hillclimb(
                             )
                         )
 
-                        # I7 Walkthrough: Simplified View Modes (Sections -> Detailed -> Compact) with full Detailed DOM + screenshot audit
+                        # I7 Walkthrough: Semantic Zoom (Macro -> Micro -> Meso + Auto) with full Micro DOM + screenshot audit
                         seen_modes: set[str] = set()
                         initial_mode = page.evaluate(
                             "() => (document.querySelector('[data-view-mode]') || {}).getAttribute?.('data-view-mode') || ''"
@@ -1714,12 +1714,17 @@ def run_ui_hillclimb(
                         sections_metrics: dict[str, Any] | None = None
                         detailed_metrics: dict[str, Any] | None = None
 
-                        for mode_name in ("sections", "detailed", "compact"):
+                        for mode_name, btn_label in (
+                            ("macro", "Macro"),
+                            ("micro", "Micro"),
+                            ("meso", "Meso"),
+                        ):
                             clicked = _click_first_matching(
                                 page,
                                 [
+                                    f"button[data-tier-action='{mode_name}']",
                                     f"button[data-view-action='{mode_name}']",
-                                    f"button:has-text('{mode_name.capitalize()}')",
+                                    f"button:has-text('{btn_label}')",
                                 ],
                                 timeout_ms=1500,
                             )
@@ -1730,14 +1735,14 @@ def run_ui_hillclimb(
                                 )
                                 if m_val:
                                     seen_modes.add(str(m_val))
-                                if mode_name == "sections":
+                                if mode_name == "macro":
                                     if theme == "dark":
                                         sections_metrics = _measure_map_tier_metrics(page)
                                         font_scale_metrics["sections"] = sections_metrics
                                         sections_shot = screenshots_dir / "workbench_knowledge_sections_dark.png"
                                         page.screenshot(path=str(sections_shot))
                                         screenshots.append(str(sections_shot))
-                                elif mode_name == "detailed":
+                                elif mode_name == "micro":
                                     detailed_shot = screenshots_dir / f"workbench_knowledge_detailed_{theme}.png"
                                     page.screenshot(path=str(detailed_shot))
                                     screenshots.append(str(detailed_shot))
@@ -1768,7 +1773,7 @@ def run_ui_hillclimb(
                                         invariants["I6"].fail(
                                             "workbench_knowledge_detailed",
                                             theme,
-                                            f"{len(detailed_metrics['overlaps'])} overlapping claim card(s) in Detailed",
+                                            f"{len(detailed_metrics['overlaps'])} overlapping claim card(s) in Micro",
                                             detailed_metrics["overlaps"][:4],
                                         )
                                     else:
@@ -1778,7 +1783,7 @@ def run_ui_hillclimb(
                                         invariants["I6"].fail(
                                             "workbench_knowledge_detailed",
                                             theme,
-                                            f"CSS nowrap ellipsis clipped KaTeX in {len(detailed_metrics['katexEllipsisClips'])} Detailed card(s)",
+                                            f"CSS nowrap ellipsis clipped KaTeX in {len(detailed_metrics['katexEllipsisClips'])} Micro card(s)",
                                             detailed_metrics["katexEllipsisClips"][:4],
                                         )
                                     else:
@@ -1794,13 +1799,13 @@ def run_ui_hillclimb(
                                         )
 
                         if theme == "dark":
-                            if {"sections", "compact", "detailed"}.issubset(seen_modes):
+                            if {"macro", "meso", "micro"}.issubset(seen_modes):
                                 invariants["I7"].ok()
                             else:
                                 invariants["I7"].fail(
                                     "workbench_knowledge_map",
                                     theme,
-                                    f"View modes incomplete (seen={sorted(seen_modes)}, expected sections/compact/detailed)",
+                                    f"View modes incomplete (seen={sorted(seen_modes)}, expected macro/meso/micro)",
                                 )
 
                             # Verify legible section headers & detailed card title > body font hierarchy
@@ -1860,16 +1865,6 @@ def run_ui_hillclimb(
                             graph_payload = WorkbenchService(active_ws).get_knowledge_graph()
                             all_nodes = graph_payload.get("nodes", [])
                             expected_all = len(all_nodes)
-                            expected_active = sum(
-                                1
-                                for n in all_nodes
-                                if str(n.get("priority") or "supporting").lower() in {"core", "supporting"}
-                            )
-                            expected_core = sum(
-                                1
-                                for n in all_nodes
-                                if str(n.get("priority") or "supporting").lower() == "core"
-                            )
                             expected_archived = sum(
                                 1
                                 for n in all_nodes
@@ -1910,47 +1905,15 @@ def run_ui_hillclimb(
                                     idle_edge_state,
                                 )
 
-                            # Verify archived hidden by default, Core only toggle, and Show archived (N) toggle
-                            core_clicked = _click_first_matching(
-                                page,
-                                ["button.wb-scope-btn:has-text('Core only')"],
-                                timeout_ms=1500,
-                            )
-                            if core_clicked:
-                                page.wait_for_timeout(450)
-                                core_metrics = _measure_map_tier_metrics(page)
-                                font_scale_metrics["core_only"] = core_metrics
-                                core_shot = screenshots_dir / "workbench_knowledge_core_only_dark.png"
-                                page.screenshot(path=str(core_shot))
-                                screenshots.append(str(core_shot))
-                                if core_metrics.get("cardCount") == expected_core and not core_metrics.get("overlaps"):
-                                    invariants["I7"].ok()
-                                else:
-                                    invariants["I7"].fail(
-                                        "workbench_knowledge_priority_scope",
-                                        theme,
-                                        f"Core only filter expected {expected_core} non-overlapping cards, got {core_metrics.get('cardCount')} (overlaps={len(core_metrics.get('overlaps', []))})",
-                                    )
-                                _click_first_matching(
-                                    page,
-                                    ["button.wb-scope-btn:has-text('Core only')"],
-                                    timeout_ms=1500,
-                                )
-                                page.wait_for_timeout(450)
-                                restored_metrics = _measure_map_tier_metrics(page)
-                                if restored_metrics.get("cardCount") == expected_active:
-                                    invariants["I7"].ok()
-                                else:
-                                    invariants["I7"].fail(
-                                        "workbench_knowledge_priority_scope",
-                                        theme,
-                                        f"Untoggling Core only expected {expected_active} active cards, got {restored_metrics.get('cardCount')}",
-                                    )
+                            # ADR 0004: Core only permanently omitted; Show archived (N) governs archived visibility
+                            core_only_count = page.locator("button.wb-scope-btn:has-text('Core only')").count()
+                            if core_only_count == 0:
+                                invariants["I7"].ok()
                             else:
                                 invariants["I7"].fail(
                                     "workbench_knowledge_priority_scope",
                                     theme,
-                                    "Priority 'Core only' toggle button not found",
+                                    f"Retired 'Core only' button still rendered ({core_only_count} found)",
                                 )
 
                             if expected_archived > 0:

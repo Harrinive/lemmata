@@ -1,7 +1,10 @@
 export type WorkbenchTab = 'knowledge' | 'compute';
 export type RefreshScope = 'full' | 'progress';
 export type ThemeMode = 'dark' | 'light';
-export type MapViewMode = 'sections' | 'compact' | 'detailed';
+export type ZoomTier = 'macro' | 'meso' | 'micro';
+export type DetailMode = 'auto' | ZoomTier;
+export type MapViewMode = ZoomTier;
+export type SlideKind = 'figure' | 'equation' | 'metric' | 'statement';
 export type ClaimKind = 'assumption' | 'analytic' | 'numeric' | 'question';
 export type ClaimPriority = 'core' | 'supporting' | 'archived';
 

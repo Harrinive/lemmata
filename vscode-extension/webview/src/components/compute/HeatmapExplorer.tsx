@@ -185,6 +185,7 @@ export interface StaticHeatmapGridProps {
   contributorIdsGrid?: string[][][];
   onSelectRunId?: (runId: string) => void;
   ariaLabel?: string;
+  resetKey?: string;
 }
 
 function percentileSorted(sorted: number[], p: number): number {
@@ -214,14 +215,82 @@ export function StaticHeatmapGrid({
   contributorIdsGrid,
   onSelectRunId,
   ariaLabel = '2D parameter heatmap',
+  resetKey,
 }: StaticHeatmapGridProps) {
   const [internalScale, setInternalScale] = useState<AxisScale>(controlledScale ?? 'linear');
   const [clipOutliers, setClipOutliers] = useState(false);
+  const [transposed, setTransposed] = useState(false);
   const zScale = controlledScale ?? internalScale;
   const setZScale = (next: AxisScale) => {
     setInternalScale(next);
     onChangeZScale?.(next);
   };
+
+  useEffect(() => {
+    setTransposed(false);
+  }, [resetKey]);
+
+  const {
+    effGrid,
+    effXValues,
+    effYValues,
+    effXLabel,
+    effYLabel,
+    effHealthGrid,
+    effOverlapGrid,
+    effRunIdGrid,
+    effRunIdsGrid,
+    effContributorIdsGrid,
+  } = useMemo(() => {
+    if (!transposed) {
+      return {
+        effGrid: grid,
+        effXValues: xValues,
+        effYValues: yValues,
+        effXLabel: xLabel,
+        effYLabel: yLabel,
+        effHealthGrid: healthGrid,
+        effOverlapGrid: overlapGrid,
+        effRunIdGrid: runIdGrid,
+        effRunIdsGrid: runIdsGrid,
+        effContributorIdsGrid: contributorIdsGrid,
+      };
+    }
+    const newRows = xValues.length;
+    const newCols = yValues.length;
+    const transpose2D = <T,>(src: ReadonlyArray<ReadonlyArray<T>> | undefined, fallback: T): T[][] | undefined => {
+      if (!src) return undefined;
+      return Array.from({ length: newRows }, (_, r) =>
+        Array.from({ length: newCols }, (_, c) => src[c]?.[r] ?? fallback),
+      );
+    };
+    return {
+      effGrid: Array.from({ length: newRows }, (_, r) =>
+        Array.from({ length: newCols }, (_, c) => grid[c]?.[r] ?? null),
+      ),
+      effXValues: yValues,
+      effYValues: xValues,
+      effXLabel: yLabel,
+      effYLabel: xLabel,
+      effHealthGrid: transpose2D(healthGrid, null),
+      effOverlapGrid: transpose2D(overlapGrid, 0),
+      effRunIdGrid: transpose2D(runIdGrid, null),
+      effRunIdsGrid: transpose2D(runIdsGrid, [] as string[]),
+      effContributorIdsGrid: transpose2D(contributorIdsGrid, [] as string[]),
+    };
+  }, [
+    transposed,
+    grid,
+    xValues,
+    yValues,
+    xLabel,
+    yLabel,
+    healthGrid,
+    overlapGrid,
+    runIdGrid,
+    runIdsGrid,
+    contributorIdsGrid,
+  ]);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [hoverInfo, setHoverInfo] = useState<{
@@ -232,9 +301,13 @@ export function StaticHeatmapGrid({
     overlap: number;
   } | null>(null);
 
+  useEffect(() => {
+    setHoverInfo(null);
+  }, [transposed, resetKey]);
+
   const membershipNote = (yi: number, xi: number) => {
-    const members = runIdsGrid?.[yi]?.[xi] ?? [];
-    const contributors = contributorIdsGrid?.[yi]?.[xi] ?? [];
+    const members = effRunIdsGrid?.[yi]?.[xi] ?? [];
+    const contributors = effContributorIdsGrid?.[yi]?.[xi] ?? [];
     if (!members.length) return '';
     const valueNote = contributors.length > 1 ? 'Mean of' : 'Value from';
     return `${members.length} overlapping runs: ${members.join(', ')}; ${contributors.length
@@ -242,20 +315,20 @@ export function StaticHeatmapGrid({
       : 'No finite contributors'}`;
   };
 
-  const isDense = xValues.length > 24 || yValues.length > 24;
+  const isDense = effXValues.length > 24 || effYValues.length > 24;
   const isNumericY =
-    yValues.length > 1 &&
-    yValues.every((v) => typeof v === 'number' && Number.isFinite(v));
+    effYValues.length > 1 &&
+    effYValues.every((v) => typeof v === 'number' && Number.isFinite(v));
   // Physics convention (matching pcolormesh / imshow origin='lower'): increasing numeric Y goes upward.
   const invertY =
-    isNumericY && Number(yValues[yValues.length - 1]) > Number(yValues[0]);
+    isNumericY && Number(effYValues[effYValues.length - 1]) > Number(effYValues[0]);
 
   const yRowOrder = useMemo(
     () =>
       invertY
-        ? yValues.map((_, i) => yValues.length - 1 - i)
-        : yValues.map((_, i) => i),
-    [invertY, yValues],
+        ? effYValues.map((_, i) => effYValues.length - 1 - i)
+        : effYValues.map((_, i) => i),
+    [invertY, effYValues],
   );
 
   const stats = useMemo(() => {
@@ -264,10 +337,10 @@ export function StaticHeatmapGrid({
     let hasWarn = false;
     let hasFail = false;
 
-    for (let yi = 0; yi < yValues.length; yi++) {
-      const row = grid[yi] ?? [];
-      const hRow = healthGrid?.[yi];
-      for (let xi = 0; xi < xValues.length; xi++) {
+    for (let yi = 0; yi < effYValues.length; yi++) {
+      const row = effGrid[yi] ?? [];
+      const hRow = effHealthGrid?.[yi];
+      for (let xi = 0; xi < effXValues.length; xi++) {
         const v = row[xi];
         if (typeof v === 'number' && Number.isFinite(v)) {
           if (zScale === 'log' && v <= 0) {
@@ -297,11 +370,11 @@ export function StaticHeatmapGrid({
     const effMax = clipOutliers && canClip ? p98 : zMax;
     const gridDec = inferUniformDecimals(finiteVals, 4);
     const xDec = inferUniformDecimals(
-      xValues.filter((v): v is number => typeof v === 'number'),
+      effXValues.filter((v): v is number => typeof v === 'number'),
       4,
     );
     const yDec = inferUniformDecimals(
-      yValues.filter((v): v is number => typeof v === 'number'),
+      effYValues.filter((v): v is number => typeof v === 'number'),
       4,
     );
 
@@ -318,7 +391,7 @@ export function StaticHeatmapGrid({
       hasWarn,
       hasFail,
     };
-  }, [grid, xValues, yValues, zScale, healthGrid, clipOutliers]);
+  }, [effGrid, effXValues, effYValues, zScale, effHealthGrid, clipOutliers]);
 
   const computeT = (val: number): number | null => {
     if (zScale === 'log') {
@@ -339,8 +412,8 @@ export function StaticHeatmapGrid({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const cols = Math.max(1, xValues.length);
-    const rows = Math.max(1, yValues.length);
+    const cols = Math.max(1, effXValues.length);
+    const rows = Math.max(1, effYValues.length);
     const cw = canvas.width;
     const ch = canvas.height;
     const cellW = cw / cols;
@@ -349,7 +422,7 @@ export function StaticHeatmapGrid({
     ctx.clearRect(0, 0, cw, ch);
     for (let yi = 0; yi < rows; yi++) {
       const visualRow = invertY ? rows - 1 - yi : yi;
-      const row = grid[yi] ?? [];
+      const row = effGrid[yi] ?? [];
       for (let xi = 0; xi < cols; xi++) {
         const val = row[xi];
         if (val === null || val === undefined || !Number.isFinite(val)) {
@@ -378,12 +451,12 @@ export function StaticHeatmapGrid({
         Math.max(2, cellH - 1),
       );
     }
-  }, [isDense, invertY, grid, xValues, yValues, zScale, stats, hoverInfo]);
+  }, [isDense, invertY, effGrid, effXValues, effYValues, zScale, stats, hoverInfo]);
 
   return (
-    <div className="wb-hm-static">
+    <div className="wb-hm-static" data-transposed={transposed ? 'true' : undefined}>
       <div className="wb-hm-colorbar-row">
-        <div className="wb-hm-scale-toggle" role="group" aria-label="Color scale">
+        <div className="wb-hm-scale-toggle" role="group" aria-label="Color scale and orientation">
           <button
             type="button"
             className={`wb-pill wb-pill-brand ${zScale === 'linear' ? 'is-active' : ''}`}
@@ -399,6 +472,16 @@ export function StaticHeatmapGrid({
             onClick={() => setZScale('log')}
           >
             Log
+          </button>
+          <button
+            type="button"
+            className={`wb-pill wb-pill-brand ${transposed ? 'is-active' : ''}`}
+            aria-pressed={transposed}
+            data-testid="heatmap-swap-xy-btn"
+            title="Transpose heatmap axes (swap X and Y)"
+            onClick={() => setTransposed((v) => !v)}
+          >
+            Swap X/Y
           </button>
           {stats.canClip && (
             <button
@@ -454,12 +537,12 @@ export function StaticHeatmapGrid({
             {hoverInfo ? (
               <>
                 <span>
-                  <MathText text={xLabel} inlineOnly /> ={' '}
-                  <strong>{formatAxisTick(xValues[hoverInfo.xi], stats.xDec)}</strong>
+                  <MathText text={effXLabel} inlineOnly /> ={' '}
+                  <strong>{formatAxisTick(effXValues[hoverInfo.xi], stats.xDec)}</strong>
                 </span>
                 <span>
-                  <MathText text={yLabel} inlineOnly /> ={' '}
-                  <strong>{formatAxisTick(yValues[hoverInfo.yi], stats.yDec)}</strong>
+                  <MathText text={effYLabel} inlineOnly /> ={' '}
+                  <strong>{formatAxisTick(effYValues[hoverInfo.yi], stats.yDec)}</strong>
                 </span>
                 <span>
                   {zLabel ? <MathText text={zLabel} inlineOnly /> : 'Value'} ={' '}
@@ -475,37 +558,37 @@ export function StaticHeatmapGrid({
               </>
             ) : (
               <span className="wb-muted">
-                Dense {yValues.length} × {xValues.length} grid — hover to inspect cell values
+                Dense {effYValues.length} × {effXValues.length} grid — hover to inspect cell values
               </span>
             )}
           </div>
           <div className="wb-hm-canvas-stage">
             <div className="wb-hm-canvas-ylabel">
               <span className="wb-hm-canvas-ylabel-inner">
-                <MathText text={yLabel} inlineOnly />
+                <MathText text={effYLabel} inlineOnly />
               </span>
             </div>
             <div className="wb-hm-canvas-inner">
               <div className="wb-hm-canvas-plotrow">
-                {yValues.length > 0 && (
+                {effYValues.length > 0 && (
                   <div className="wb-hm-canvas-yticks wb-num" aria-hidden="true">
                     <span>
                       {formatAxisTick(
-                        invertY ? yValues[yValues.length - 1] : yValues[0],
+                        invertY ? effYValues[effYValues.length - 1] : effYValues[0],
                         stats.yDec,
                       )}
                     </span>
-                    {yValues.length >= 3 && (
+                    {effYValues.length >= 3 && (
                       <span>
                         {formatAxisTick(
-                          yValues[Math.floor((yValues.length - 1) / 2)],
+                          effYValues[Math.floor((effYValues.length - 1) / 2)],
                           stats.yDec,
                         )}
                       </span>
                     )}
                     <span>
                       {formatAxisTick(
-                        invertY ? yValues[0] : yValues[yValues.length - 1],
+                        invertY ? effYValues[0] : effYValues[effYValues.length - 1],
                         stats.yDec,
                       )}
                     </span>
@@ -521,31 +604,31 @@ export function StaticHeatmapGrid({
                     const rect = ev.currentTarget.getBoundingClientRect();
                     const fx = Math.max(0, Math.min(0.9999, (ev.clientX - rect.left) / rect.width));
                     const fy = Math.max(0, Math.min(0.9999, (ev.clientY - rect.top) / rect.height));
-                    const xi = Math.floor(fx * xValues.length);
-                    const visualRow = Math.floor(fy * yValues.length);
-                    const yi = invertY ? yValues.length - 1 - visualRow : visualRow;
+                    const xi = Math.floor(fx * effXValues.length);
+                    const visualRow = Math.floor(fy * effYValues.length);
+                    const yi = invertY ? effYValues.length - 1 - visualRow : visualRow;
                     setHoverInfo({
                       xi,
                       yi,
-                      val: grid[yi]?.[xi] ?? null,
-                      health: healthGrid?.[yi]?.[xi] ?? null,
-                      overlap: overlapGrid?.[yi]?.[xi] ?? 0,
+                      val: effGrid[yi]?.[xi] ?? null,
+                      health: effHealthGrid?.[yi]?.[xi] ?? null,
+                      overlap: effOverlapGrid?.[yi]?.[xi] ?? 0,
                     });
                   }}
                   onMouseLeave={() => setHoverInfo(null)}
                   onClick={() => {
                     if (!hoverInfo || !onSelectRunId) return;
-                    const rid = runIdGrid?.[hoverInfo.yi]?.[hoverInfo.xi];
+                    const rid = effRunIdGrid?.[hoverInfo.yi]?.[hoverInfo.xi];
                     if (rid) onSelectRunId(rid);
                   }}
                 />
               </div>
               <div className="wb-hm-canvas-ticks wb-hm-canvas-ticks-offset wb-num">
-                <span>{formatAxisTick(xValues[0], stats.xDec)}</span>
+                <span>{formatAxisTick(effXValues[0], stats.xDec)}</span>
                 <span className="wb-hm-canvas-xlabel">
-                  <MathText text={xLabel} inlineOnly />
+                  <MathText text={effXLabel} inlineOnly />
                 </span>
-                <span>{formatAxisTick(xValues[xValues.length - 1], stats.xDec)}</span>
+                <span>{formatAxisTick(effXValues[effXValues.length - 1], stats.xDec)}</span>
               </div>
             </div>
           </div>
@@ -562,12 +645,12 @@ export function StaticHeatmapGrid({
               <tr>
                 <th scope="col" className="wb-hm-corner">
                   <span className="wb-hm-corner-axes">
-                    <MathText text={yLabel} inlineOnly />
+                    <MathText text={effYLabel} inlineOnly />
                     <span className="wb-hm-sep" aria-hidden="true">/</span>
-                    <MathText text={xLabel} inlineOnly />
+                    <MathText text={effXLabel} inlineOnly />
                   </span>
                 </th>
-                {xValues.map((xv, xi) => (
+                {effXValues.map((xv, xi) => (
                   <th key={xi} scope="col" className="wb-hm-colhead wb-num">
                     {formatAxisTick(xv, stats.xDec)}
                   </th>
@@ -576,17 +659,17 @@ export function StaticHeatmapGrid({
             </thead>
             <tbody>
               {yRowOrder.map((yi) => {
-                const yv = yValues[yi];
+                const yv = effYValues[yi];
                 return (
                 <tr key={yi}>
                   <th scope="row" className="wb-hm-rowhead wb-num">
                     {formatAxisTick(yv, stats.yDec)}
                   </th>
-                  {xValues.map((xv, xi) => {
-                    const val = grid[yi]?.[xi] ?? null;
-                    const cellHealth = healthGrid?.[yi]?.[xi] ?? null;
-                    const overlapCount = overlapGrid?.[yi]?.[xi] ?? 0;
-                    const runId = runIdGrid?.[yi]?.[xi] ?? null;
+                  {effXValues.map((xv, xi) => {
+                    const val = effGrid[yi]?.[xi] ?? null;
+                    const cellHealth = effHealthGrid?.[yi]?.[xi] ?? null;
+                    const overlapCount = effOverlapGrid?.[yi]?.[xi] ?? 0;
+                    const runId = effRunIdGrid?.[yi]?.[xi] ?? null;
                     if (val === null || val === undefined || !Number.isFinite(val)) {
                       return (
                         <td key={xi} className="wb-hm-cell wb-hm-empty wb-num">

@@ -712,41 +712,37 @@ if _trial5_check.returncode == 0:
 
             active_cards = page.locator(".wb-claim-card").count()
             check(
-                "trial5 single-cluster KM hides TopicContainerNode, Sections mode, Minimap, and Legend by default",
+                "trial5 single-cluster KM hides TopicContainerNode, Macro mode, Minimap, and Legend by default",
                 active_cards == 8
                 and page.locator(".wb-topic-container").count() == 0
-                and page.locator('[data-view-action="sections"]').count() == 0
-                and page.locator('[data-view-action="compact"]').is_visible()
-                and page.locator('[data-view-action="detailed"]').is_visible()
+                and page.locator('[data-zoom-action="macro"]').count() == 0
+                and page.locator('button[data-detail-mode="auto"]').is_visible()
+                and page.locator('[data-zoom-action="meso"]').is_visible()
+                and page.locator('[data-zoom-action="micro"]').is_visible()
                 and page.locator(".wb-minimap").count() == 0
                 and page.locator('[data-testid="map-legend"]').count() == 0
                 and page.locator(".wb-regime-chip").count() == 0,
                 {
                     "active_cards": active_cards,
                     "containers": page.locator(".wb-topic-container").count(),
-                    "sections": page.locator('[data-view-action="sections"]').count(),
+                    "macro": page.locator('[data-zoom-action="macro"]').count(),
                 },
             )
 
-            # Core only & Show archived (1) toggles
-            core_btn = page.get_by_role("button", name="Core only", exact=False)
+            # Core only omitted (ADR 0004); Show archived (1) toggles 8 -> 9 cards
+            core_btn_count = page.get_by_role("button", name="Core only", exact=False).count()
             arch_btn = page.get_by_role("button", name="Show archived (1)", exact=True)
-            core_btn.click()
-            page.wait_for_timeout(300)
-            core_cards = page.locator(".wb-claim-card").count()
-            core_btn.click()
-            page.wait_for_timeout(300)
             arch_btn.click()
             page.wait_for_timeout(300)
             with_arch_cards = page.locator(".wb-claim-card").count()
             check(
-                "trial5 KM Core only (4) and Show archived (1 -> 9) toggles work",
-                core_cards == 4 and with_arch_cards == 9,
-                {"core_cards": core_cards, "with_arch_cards": with_arch_cards},
+                "trial5 KM omits Core only and Show archived (1 -> 9) toggle works",
+                core_btn_count == 0 and with_arch_cards == 9,
+                {"core_btn_count": core_btn_count, "with_arch_cards": with_arch_cards},
             )
 
-            # Detailed mode: unified cards with zero overlaps and zero regime chips on canvas
-            page.locator('[data-view-action="detailed"]').click()
+            # Micro mode: slide cards with zero overlaps and zero regime chips on canvas
+            page.locator('[data-zoom-action="micro"]').click()
             page.wait_for_timeout(450)
             detailed_overlap_count = page.evaluate(
                 """() => {
@@ -803,7 +799,7 @@ if _trial5_check.returncode == 0:
                 {"cards": study_cards.count(), "pass_dots": pass_dots},
             )
 
-            # Select a 1-run study and verify FIXED bar (<=5 physical chips + +N numerical -> opens RunInspectorDrawer)
+            # Select a 1-run study and verify FIXED bar (<=5 physical chips + +N numerical -> opens floating popover, NOT RunInspectorDrawer)
             page.locator(".wb-study-card", has_text="Bare Spectrum").click()
             page.wait_for_selector(".wb-const-bar")
             phys_chips = page.locator(".wb-const-bar .wb-const-chip:not(.wb-const-more-btn)").count()
@@ -811,15 +807,17 @@ if _trial5_check.returncode == 0:
             num_btn_visible = num_btn.is_visible()
             if num_btn_visible:
                 num_btn.click()
-                page.wait_for_selector(".wb-run-drawer")
-            drawer_visible = page.locator(".wb-run-drawer").is_visible()
+                page.wait_for_selector('[data-testid="numerical-params-popover"]')
+            popover_visible = page.locator('[data-testid="numerical-params-popover"]').is_visible()
+            drawer_count = page.locator(".wb-run-drawer").count()
             check(
-                "trial5 FIXED bar caps physical chips <= 5 and +N numerical opens RunInspectorDrawer",
-                phys_chips <= 5 and num_btn_visible and drawer_visible,
+                "trial5 FIXED bar caps physical chips <= 5 and +N numerical opens floating popover without RunInspectorDrawer",
+                phys_chips <= 5 and num_btn_visible and popover_visible and drawer_count == 0,
                 {
                     "phys_chips": phys_chips,
                     "num_btn_visible": num_btn_visible,
-                    "drawer_visible": drawer_visible,
+                    "popover_visible": popover_visible,
+                    "drawer_count": drawer_count,
                 },
             )
 

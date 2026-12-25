@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   basenameOf,
@@ -9,6 +9,7 @@ import {
   formatLatexForSelectOption,
   formatNumber,
   formatRunCount,
+  humanizeFigureTitle,
   humanizePhysicsKey,
   humanizeRegimeValue,
   isZeroElapsed,
@@ -26,6 +27,7 @@ import type {
   StudyViewSpec,
   WorkbenchTransport,
 } from '../types';
+import { ExpandedSlideView } from './ExpandedSlideView';
 import { MathText, stripLatexToAccessibleText } from './MathText';
 import { openFigureFile } from '../transport';
 import { ComparisonPane } from './compute/ComparisonPane';
@@ -39,7 +41,7 @@ import {
   HeatmapExplorer,
 } from './compute/HeatmapExplorer';
 import { type ChartSeries, InteractiveChart } from './compute/InteractiveChart';
-import { RunInspectorDrawer } from './compute/RunInspectorDrawer';
+import { healthLabel, RunInspectorDrawer } from './compute/RunInspectorDrawer';
 
 interface StudyBadgeInfo {
   label: string;
@@ -196,15 +198,32 @@ export function ComputeMatrixView({
   onTogglePin,
   onToggleArchive,
 }: ComputeMatrixViewProps) {
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const [isNarrowStudies, setIsNarrowStudies] = useState(false);
+  const [studiesOpen, setStudiesOpen] = useState(true);
+  const prevNarrowStudiesRef = useRef<boolean | null>(null);
+
   const [subTab, setSubTab] = useState<StudySubTab>('overview');
   const lastDefaultedStudyIdRef = useRef<string | null>(null);
   const [sweepMode, setSweepMode] = useState<SweepMode>('curve');
   const [mutatingStudy, setMutatingStudy] = useState(false);
 
   const [compareFigPaths, setCompareFigPaths] = useState<string[]>([]);
-  const [lightboxFig, setLightboxFig] = useState<{ path: string; name: string; src: string } | null>(
-    null,
-  );
+  const [lightboxFig, setLightboxFig] = useState<{
+    path: string;
+    name: string;
+    displayTitle: string;
+    src: string;
+  } | null>(null);
+
+  const [openParamPopover, setOpenParamPopover] = useState<'more' | 'numerical' | null>(null);
+  const [singleRunPopoverOpen, setSingleRunPopoverOpen] = useState(false);
+  const paramBarRef = useRef<HTMLDivElement | null>(null);
+  const provenanceBadgeWrapRef = useRef<HTMLDivElement | null>(null);
+
+  const [toast, setToast] = useState<{ id: number; message: string; tone: 'neutral' | 'ok' | 'warn' } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const toastSeqRef = useRef(0);
 
   const [exploreXKey, setExploreXKey] = useState<string>('');
   const [exploreYKeys, setExploreYKeys] = useState<string[]>([]);
@@ -216,6 +235,70 @@ export function ComputeMatrixView({
 
   const [browseDataPath, setBrowseDataPath] = useState<string | null>(null);
   const [inspectedRunId, setInspectedRunId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const el = shellRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = el.clientWidth || window.innerWidth || 1440;
+      const narrow = w < 980;
+      setIsNarrowStudies(narrow);
+      if (prevNarrowStudiesRef.current === null) {
+        prevNarrowStudiesRef.current = narrow;
+        setStudiesOpen(!narrow);
+      } else if (prevNarrowStudiesRef.current !== narrow) {
+        prevNarrowStudiesRef.current = narrow;
+        setStudiesOpen(!narrow);
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showToast = useCallback((message: string, tone: 'neutral' | 'ok' | 'warn' = 'neutral') => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    const id = ++toastSeqRef.current;
+    setToast({ id, message, tone });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast((cur) => (cur && cur.id === id ? null : cur));
+      toastTimerRef.current = null;
+    }, 3200);
+  }, []);
+
+  const deliverQuote = useCallback(
+    async (text: string, label: string) => {
+      let delivered = false;
+      try {
+        const res = await transport.call<{ delivered?: boolean }>('acpira.quote', { text });
+        delivered = Boolean(res?.delivered);
+      } catch {
+        delivered = false;
+      }
+      if (delivered) {
+        showToast(`Quoted ${label} in Acpira`, 'ok');
+        return;
+      }
+      const copied = await transport.copyText(text);
+      showToast(
+        copied ? 'Acpira offline · copied quote to clipboard' : 'Acpira offline · unable to copy quote',
+        copied ? 'neutral' : 'warn',
+      );
+    },
+    [transport, showToast],
+  );
 
   const studyAxes = useMemo(() => deriveStudyAxes(studyDetail), [studyDetail]);
 
@@ -237,6 +320,8 @@ export function ComputeMatrixView({
     setInspectedRunId(null);
     setBrowseDataPath(null);
     setExploreSaveNotice(null);
+    setOpenParamPopover(null);
+    setSingleRunPopoverOpen(false);
     setExplorePins({});
     setExploreXScale('linear');
     setExploreYScale('linear');
@@ -250,13 +335,28 @@ export function ComputeMatrixView({
   }, [studyDetail?.study_id, studyAxes, rankedObservables]);
 
   useEffect(() => {
-    if (!lightboxFig) return;
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setLightboxFig(null);
+    if (!openParamPopover && !singleRunPopoverOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as globalThis.Node | null;
+      if (!target) return;
+      if (openParamPopover && paramBarRef.current?.contains(target)) return;
+      if (singleRunPopoverOpen && provenanceBadgeWrapRef.current?.contains(target)) return;
+      setOpenParamPopover(null);
+      setSingleRunPopoverOpen(false);
     };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setOpenParamPopover(null);
+        setSingleRunPopoverOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [lightboxFig]);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [openParamPopover, singleRunPopoverOpen]);
 
   const activeJobs = useMemo(
     () =>
@@ -295,32 +395,50 @@ export function ComputeMatrixView({
 
   const galleryItems = useMemo(() => {
     if (!studyDetail) return [];
-    const raw = studyDetail.figure_items ?? studyDetail.gallery ?? [];
-    if (raw.length > 0) {
-      return raw
-        .map((g) => ({
-          path: g.path,
-          name: g.name || basenameOf(g.path),
-          runCount:
-            'run_count' in g && typeof g.run_count === 'number'
-              ? g.run_count
-              : studyDetail.run_count,
-          src: transport.resolveImageUrl(g.path, g.full_url, g.data_uri),
-        }))
-        .filter((g): g is { path: string; name: string; runCount: number; src: string } =>
-          Boolean(g.src),
-        );
+    const seen = new Set<string>();
+    const out: Array<{
+      path: string;
+      name: string;
+      displayTitle: string;
+      runCount: number;
+      src: string;
+    }> = [];
+    const raw = [...(studyDetail.figure_items ?? []), ...(studyDetail.gallery ?? [])];
+    for (const g of raw) {
+      const key = g.path || g.full_url || g.data_uri || '';
+      if (!key || seen.has(key)) continue;
+      const src = transport.resolveImageUrl(g.path, g.full_url, g.data_uri);
+      if (!src) continue;
+      seen.add(key);
+      const rawName = g.name || basenameOf(g.path);
+      out.push({
+        path: g.path,
+        name: rawName,
+        displayTitle: humanizeFigureTitle(rawName || g.path),
+        runCount:
+          'run_count' in g && typeof g.run_count === 'number'
+            ? g.run_count
+            : studyDetail.run_count,
+        src,
+      });
     }
-    return (studyDetail.figures ?? [])
-      .map((f) => ({
-        path: f,
-        name: basenameOf(f),
-        runCount: studyDetail.run_count,
-        src: transport.resolveImageUrl(f, null, null),
-      }))
-      .filter((g): g is { path: string; name: string; runCount: number; src: string } =>
-        Boolean(g.src),
-      );
+    if (out.length === 0) {
+      for (const f of studyDetail.figures ?? []) {
+        if (!f || seen.has(f)) continue;
+        const src = transport.resolveImageUrl(f, null, null);
+        if (!src) continue;
+        seen.add(f);
+        const rawName = basenameOf(f);
+        out.push({
+          path: f,
+          name: rawName,
+          displayTitle: humanizeFigureTitle(rawName),
+          runCount: studyDetail.run_count,
+          src,
+        });
+      }
+    }
+    return out;
   }, [studyDetail, transport]);
 
   const compareGalleryPair = useMemo(
@@ -328,7 +446,8 @@ export function ComputeMatrixView({
       compareFigPaths
         .map((p) => galleryItems.find((g) => g.path === p))
         .filter(
-          (g): g is { path: string; name: string; runCount: number; src: string } => Boolean(g),
+          (g): g is { path: string; name: string; displayTitle: string; runCount: number; src: string } =>
+            Boolean(g),
         ),
     [compareFigPaths, galleryItems],
   );
@@ -528,7 +647,32 @@ export function ComputeMatrixView({
   const viewWarnings = studyDetail?.custom_view_warnings ?? [];
   const inspectors = studyDetail?.inspectors ?? [];
 
-  // Item 2.1: Strictly 3 tabs (`Overview`, `Data`, `Runs`) + 1 conditional (`Sweep`)
+  // ADR 0005: Hide `Runs (1)` on healthy single-run studies; surface its provenance via header badge popover.
+  const isHealthySingleRun = useMemo(() => {
+    if (!studyDetail) return false;
+    const totalRuns = studyDetail.runs?.length ?? studyDetail.run_count ?? 0;
+    if (totalRuns > 1) return false;
+    if ((studyDetail.running_count ?? 0) > 0) return false;
+    const activeFailed = Math.max(
+      0,
+      (studyDetail.failed_count ?? 0) - (studyDetail.superseded_failed_count ?? 0),
+    );
+    if (activeFailed > 0) return false;
+    if ((studyDetail.warned_count ?? 0) > 0) return false;
+    if (studyDetail.overall_health === 'warn' || studyDetail.overall_health === 'fail') {
+      return false;
+    }
+    const firstRun = studyDetail.runs?.[0];
+    if (firstRun) {
+      const h = (firstRun.health ?? '').toLowerCase();
+      if (h === 'warn' || h === 'fail') return false;
+      if ((firstRun.health_checks ?? []).some((c) => c.status === 'warn' || c.status === 'fail')) {
+        return false;
+      }
+    }
+    return true;
+  }, [studyDetail]);
+
   const isMultiRunSweep =
     (studyDetail?.runs.length ?? 0) >= 3 &&
     studyAxes.length >= 1 &&
@@ -540,8 +684,10 @@ export function ComputeMatrixView({
     const tabs: Array<{ key: StudySubTab; label: string; count: number }> = [
       { key: 'overview', label: 'Overview', count: galleryItems.length + customViews.length },
       { key: 'data', label: 'Data', count: allDataFiles.length },
-      { key: 'runs', label: 'Runs', count: studyDetail?.runs.length ?? 0 },
     ];
+    if (!isHealthySingleRun) {
+      tabs.push({ key: 'runs', label: 'Runs', count: studyDetail?.runs.length ?? 0 });
+    }
     if (isMultiRunSweep) {
       tabs.push({ key: 'sweep', label: 'Sweep', count: studyAxes.length });
     }
@@ -550,6 +696,7 @@ export function ComputeMatrixView({
     galleryItems.length,
     customViews.length,
     allDataFiles.length,
+    isHealthySingleRun,
     studyDetail?.runs.length,
     isMultiRunSweep,
     studyAxes.length,
@@ -604,14 +751,44 @@ export function ComputeMatrixView({
   const showRailFilters =
     studyCounts.pinned > 0 || studyCounts.archived > 0 || studyFilter !== 'active';
 
-  const openFirstRunInspector = () => {
-    const firstRunId = studyDetail?.runs[0]?.run_id;
-    if (!firstRunId) return;
-    setInspectedRunId((prev) => (prev === firstRunId ? null : firstRunId));
-  };
+  const handleQuoteStudy = useCallback(() => {
+    if (!studyDetail) return;
+    const title = stripLatexToAccessibleText(cleanStudyTitle(studyDetail));
+    const regimeBits: string[] = [];
+    for (const [k, v] of visiblePhysicalConstants.slice(0, 4)) {
+      const lbl = stripLatexToAccessibleText(humanizePhysicsKey(k, paramLabels));
+      regimeBits.push(`${lbl} = ${formatNumber(v)}`);
+    }
+    const intent = (studyDetail.scientific_intent ?? '').trim();
+    const parts = [`Study "${title}"`];
+    if (regimeBits.length > 0) {
+      parts.push(`(${regimeBits.join(', ')})`);
+    }
+    if (intent && intent !== title) {
+      parts.push(`— ${stripLatexToAccessibleText(intent)}`);
+    }
+    void deliverQuote(parts.join(' '), title);
+  }, [studyDetail, visiblePhysicalConstants, paramLabels, deliverQuote]);
+
+  const handleQuoteFigure = useCallback(
+    (fig: { path: string; name: string; displayTitle: string }) => {
+      const studyTitle = studyDetail ? stripLatexToAccessibleText(cleanStudyTitle(studyDetail)) : '';
+      const figTitle = stripLatexToAccessibleText(fig.displayTitle);
+      const ref = studyTitle
+        ? `Figure "${figTitle}" (${fig.path}) from study "${studyTitle}"`
+        : `Figure "${figTitle}" (${fig.path})`;
+      void deliverQuote(ref, figTitle);
+    },
+    [studyDetail, deliverQuote],
+  );
 
   return (
-    <div className="wb-compute-shell">
+    <div
+      ref={shellRef}
+      className="wb-compute-shell"
+      data-studies-open={studiesOpen ? 'true' : 'false'}
+      data-studies-overlay={isNarrowStudies ? 'true' : 'false'}
+    >
       {showClusterStrip && (
         <section
           className="wb-quest-strip"
@@ -675,29 +852,59 @@ export function ComputeMatrixView({
       )}
 
       <div className="wb-compute-body">
-        <aside className="wb-study-rail" aria-label="Studies list">
-          {showRailFilters && (
-            <div className="wb-rail-filters" role="group" aria-label="Filter studies">
-              {(
-                [
-                  ['active', 'Active', studyCounts.active],
-                  ['pinned', 'Pinned', studyCounts.pinned],
-                  ['archived', 'Archived', studyCounts.archived],
-                ] as const
-              ).map(([key, label, count]) => (
-                <button
-                  key={key}
-                  type="button"
-                  className={`wb-pill ${studyFilter === key ? 'is-active' : ''}`}
-                  aria-pressed={studyFilter === key}
-                  onClick={() => onChangeFilter(key)}
-                >
-                  <span>{label}</span>
-                  <span className="wb-pill-count wb-num">{count}</span>
-                </button>
-              ))}
+        {isNarrowStudies && studiesOpen && (
+          <div
+            className="wb-sidebar-scrim"
+            aria-hidden="true"
+            onClick={() => setStudiesOpen(false)}
+          />
+        )}
+        {studiesOpen && (
+          <aside
+            className={`wb-study-rail ${isNarrowStudies ? 'is-overlay' : ''}`}
+            aria-label="Studies list"
+            data-testid="studies-sidebar"
+            data-overlay={isNarrowStudies ? 'true' : 'false'}
+          >
+            <div className="wb-study-rail-head">
+              <span className="wb-study-rail-title">
+                Studies
+                {studies.length > 0 && (
+                  <span className="wb-pill-count wb-num">{studies.length}</span>
+                )}
+              </span>
+              <button
+                type="button"
+                className="wb-icon-btn wb-sidebar-close-btn"
+                aria-label="Collapse studies sidebar"
+                title="Collapse Studies"
+                onClick={() => setStudiesOpen(false)}
+              >
+                «
+              </button>
             </div>
-          )}
+            {showRailFilters && (
+              <div className="wb-rail-filters" role="group" aria-label="Filter studies">
+                {(
+                  [
+                    ['active', 'Active', studyCounts.active],
+                    ['pinned', 'Pinned', studyCounts.pinned],
+                    ['archived', 'Archived', studyCounts.archived],
+                  ] as const
+                ).map(([key, label, count]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className={`wb-pill ${studyFilter === key ? 'is-active' : ''}`}
+                    aria-pressed={studyFilter === key}
+                    onClick={() => onChangeFilter(key)}
+                  >
+                    <span>{label}</span>
+                    <span className="wb-pill-count wb-num">{count}</span>
+                  </button>
+                ))}
+              </div>
+            )}
 
           <div className="wb-study-list">
             {studies.length === 0 ? (
@@ -747,7 +954,10 @@ export function ComputeMatrixView({
                     }`}
                     data-study-id={s.study_id}
                     aria-pressed={isSelected}
-                    onClick={() => onSelectStudy(s.study_id)}
+                    onClick={() => {
+                      onSelectStudy(s.study_id);
+                      if (isNarrowStudies) setStudiesOpen(false);
+                    }}
                   >
                     <div className="wb-study-card-top">
                       {badge.spinning ? (
@@ -822,6 +1032,7 @@ export function ComputeMatrixView({
             )}
           </div>
         </aside>
+        )}
 
         <section className="wb-study-main" aria-label="Study details">
           {!studyDetail ? (
@@ -882,25 +1093,178 @@ export function ComputeMatrixView({
                       }
                     }
 
+                    const singleRun = isHealthySingleRun ? (studyDetail.runs?.[0] ?? null) : null;
+                    const singleRunDuration =
+                      typeof singleRun?.runtime_seconds === 'number' &&
+                      Number.isFinite(singleRun.runtime_seconds)
+                        ? formatElapsedShort(singleRun.runtime_seconds) ||
+                          `${Math.round(singleRun.runtime_seconds * 1000)} ms`
+                        : null;
+
                     return (
-                      <div className="wb-study-header-badges">
-                        <span className={`wb-status-pill wb-health-${detailBadge.tone}`}>
-                          {detailBadge.spinning ? (
-                            <span
-                              className="wb-live-ring wb-live-ring-running"
-                              aria-hidden="true"
-                            />
-                          ) : (
-                            <span
-                              className={`wb-dot wb-dot-health-${detailBadge.tone}`}
-                              aria-hidden="true"
-                            />
-                          )}
-                          {detailBadge.label}
-                        </span>
-                        <span className="wb-study-count-summary wb-muted wb-num">
-                          {countParts.join(' · ')}
-                        </span>
+                      <div className="wb-study-header-badges" ref={provenanceBadgeWrapRef}>
+                        {(!studiesOpen || isNarrowStudies) && (
+                          <button
+                            type="button"
+                            className={`wb-btn wb-btn-subtle wb-btn-sm wb-sidebar-toggle-btn ${studiesOpen ? 'is-active' : ''}`}
+                            data-testid="toggle-studies-sidebar-btn"
+                            aria-expanded={studiesOpen}
+                            title={studiesOpen ? 'Hide Studies sidebar' : 'Show Studies sidebar'}
+                            onClick={() => setStudiesOpen((v) => !v)}
+                          >
+                            Studies
+                          </button>
+                        )}
+                        {isHealthySingleRun ? (
+                          <div className="wb-popover-anchor">
+                            <button
+                              type="button"
+                              className={`wb-status-pill wb-status-pill-interactive wb-health-${detailBadge.tone}`}
+                              data-testid="single-run-provenance-btn"
+                              aria-expanded={singleRunPopoverOpen}
+                              aria-haspopup="dialog"
+                              title="View single-run provenance and numerical checks"
+                              onClick={() => {
+                                setOpenParamPopover(null);
+                                setSingleRunPopoverOpen((v) => !v);
+                              }}
+                            >
+                              <span
+                                className={`wb-dot wb-dot-health-${detailBadge.tone}`}
+                                aria-hidden="true"
+                              />
+                              <span>
+                                {detailBadge.label} · {formatRunCount(displayRunN)}
+                              </span>
+                              <span className="wb-badge-caret" aria-hidden="true">▾</span>
+                            </button>
+
+                            {singleRunPopoverOpen && (
+                              <div
+                                className="wb-inline-popover wb-provenance-popover"
+                                role="dialog"
+                                aria-label="Single run provenance and checks"
+                                data-testid="single-run-provenance-popover"
+                              >
+                                <div className="wb-inline-popover-head">
+                                  <span>Run Provenance</span>
+                                  <button
+                                    type="button"
+                                    className="wb-icon-btn"
+                                    aria-label="Close provenance popover"
+                                    onClick={() => setSingleRunPopoverOpen(false)}
+                                  >
+                                    ✕
+                                  </button>
+                                </div>
+                                <div className="wb-inline-popover-body">
+                                  <dl className="wb-popover-kv">
+                                    {singleRun?.source_files && singleRun.source_files.length > 0 && (
+                                      <div className="wb-popover-kv-row">
+                                        <dt>Script</dt>
+                                        <dd>
+                                          {singleRun.source_files.map((sf) => (
+                                            <button
+                                              key={sf}
+                                              type="button"
+                                              className="wb-link-btn wb-num"
+                                              onClick={() => void transport.openFile(sf)}
+                                            >
+                                              {basenameOf(sf)}
+                                            </button>
+                                          ))}
+                                        </dd>
+                                      </div>
+                                    )}
+                                    {singleRun?.logic_hash && (
+                                      <div className="wb-popover-kv-row">
+                                        <dt>Hash</dt>
+                                        <dd className="wb-num">
+                                          <code className="wb-inline-code">
+                                            {singleRun.logic_hash.slice(0, 10)}
+                                          </code>
+                                        </dd>
+                                      </div>
+                                    )}
+                                    {singleRunDuration && (
+                                      <div className="wb-popover-kv-row">
+                                        <dt>Duration</dt>
+                                        <dd className="wb-num">{singleRunDuration}</dd>
+                                      </div>
+                                    )}
+                                    {singleRun?.host && (
+                                      <div className="wb-popover-kv-row">
+                                        <dt>Host</dt>
+                                        <dd className="wb-num">{sanitizeDisplayText(singleRun.host)}</dd>
+                                      </div>
+                                    )}
+                                    {allDataFiles.length > 0 && (
+                                      <div className="wb-popover-kv-row">
+                                        <dt>Outputs</dt>
+                                        <dd className="wb-popover-file-links">
+                                          {allDataFiles.map((df) => (
+                                            <button
+                                              key={df.path}
+                                              type="button"
+                                              className="wb-link-btn wb-num"
+                                              onClick={() => {
+                                                setBrowseDataPath(df.path);
+                                                setSubTab('data');
+                                                setSingleRunPopoverOpen(false);
+                                              }}
+                                            >
+                                              {df.name || basenameOf(df.path)}
+                                            </button>
+                                          ))}
+                                        </dd>
+                                      </div>
+                                    )}
+                                  </dl>
+                                  {(singleRun?.health_checks?.length ?? 0) > 0 && (
+                                    <div className="wb-popover-checks">
+                                      <div className="wb-popover-subhead">Numerical Checks</div>
+                                      {singleRun!.health_checks!.map((chk, idx) => (
+                                        <div key={`${chk.name}-${idx}`} className="wb-popover-check-row">
+                                          <span className="wb-popover-check-name">
+                                            <MathText
+                                              text={humanizePhysicsKey(chk.name, obsLabels)}
+                                              inlineOnly
+                                            />
+                                          </span>
+                                          <span
+                                            className={`wb-status-pill wb-health-${chk.status || 'unverified'}`}
+                                          >
+                                            {healthLabel(chk.status)}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <>
+                            <span className={`wb-status-pill wb-health-${detailBadge.tone}`}>
+                              {detailBadge.spinning ? (
+                                <span
+                                  className="wb-live-ring wb-live-ring-running"
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <span
+                                  className={`wb-dot wb-dot-health-${detailBadge.tone}`}
+                                  aria-hidden="true"
+                                />
+                              )}
+                              {detailBadge.label}
+                            </span>
+                            <span className="wb-study-count-summary wb-muted wb-num">
+                              {countParts.join(' · ')}
+                            </span>
+                          </>
+                        )}
                       </div>
                     );
                   })()}
@@ -916,6 +1280,15 @@ export function ComputeMatrixView({
                 </div>
 
                 <div className="wb-study-header-actions">
+                  <button
+                    type="button"
+                    className="wb-btn wb-btn-subtle wb-btn-sm"
+                    data-testid="quote-study-btn"
+                    title="Quote this study in Acpira"
+                    onClick={handleQuoteStudy}
+                  >
+                    Quote
+                  </button>
                   <button
                     type="button"
                     className={`wb-icon-btn ${studyDetail.pinned ? 'is-pinned-action' : ''}`}
@@ -1032,7 +1405,7 @@ export function ComputeMatrixView({
               {(visiblePhysicalConstants.length > 0 ||
                 extraPhysicalConstants.length > 0 ||
                 numericalConstants.length > 0) && (
-                <div className="wb-const-bar">
+                <div className="wb-const-bar" ref={paramBarRef}>
                   <div className="wb-const-group" aria-label="Fixed physical parameters">
                     <span className="wb-const-label">Fixed</span>
                     <div className="wb-const-chips">
@@ -1044,31 +1417,102 @@ export function ComputeMatrixView({
                         </span>
                       ))}
                       {extraPhysicalConstants.length > 0 && (
-                        <button
-                          type="button"
-                          className="wb-const-chip wb-const-more-btn wb-num"
-                          title={extraPhysicalConstants
-                            .map(([k]) => stripLatexToAccessibleText(humanizePhysicsKey(k, paramLabels)))
-                            .join(', ')}
-                          onClick={openFirstRunInspector}
-                        >
-                          +{extraPhysicalConstants.length} more
-                        </button>
+                        <div className="wb-popover-anchor">
+                          <button
+                            type="button"
+                            className={`wb-const-chip wb-const-more-btn wb-num ${
+                              openParamPopover === 'more' ? 'is-active' : ''
+                            }`}
+                            aria-expanded={openParamPopover === 'more'}
+                            aria-haspopup="dialog"
+                            data-testid="fixed-params-more-btn"
+                            onClick={() => {
+                              setSingleRunPopoverOpen(false);
+                              setOpenParamPopover((cur) => (cur === 'more' ? null : 'more'));
+                            }}
+                          >
+                            +{extraPhysicalConstants.length} more
+                          </button>
+                          {openParamPopover === 'more' && (
+                            <div
+                              className="wb-inline-popover"
+                              role="dialog"
+                              aria-label="Additional fixed physical parameters"
+                              data-testid="fixed-params-popover"
+                            >
+                              <div className="wb-inline-popover-head">
+                                <span>Additional Fixed Parameters</span>
+                                <button
+                                  type="button"
+                                  className="wb-icon-btn"
+                                  aria-label="Close parameters popover"
+                                  onClick={() => setOpenParamPopover(null)}
+                                >
+                                  ✕
+                                </button>
+                              </div>
+                              <dl className="wb-popover-kv wb-inline-popover-body">
+                                {extraPhysicalConstants.map(([k, v]) => (
+                                  <div key={k} className="wb-popover-kv-row">
+                                    <dt>
+                                      <MathText text={humanizePhysicsKey(k, paramLabels)} inlineOnly />
+                                    </dt>
+                                    <dd className="wb-num">{humanizeRegimeValue(v)}</dd>
+                                  </div>
+                                ))}
+                              </dl>
+                            </div>
+                          )}
+                        </div>
                       )}
                       {numericalConstants.length > 0 && (
-                        <button
-                          type="button"
-                          className="wb-const-chip wb-const-more-btn wb-num"
-                          title={numericalConstants
-                            .map(
-                              ([k, v]) =>
-                                `${stripLatexToAccessibleText(humanizePhysicsKey(k, paramLabels))} = ${formatNumber(v)}`,
-                            )
-                            .join(', ')}
-                          onClick={openFirstRunInspector}
-                        >
-                          +{numericalConstants.length} numerical
-                        </button>
+                        <div className="wb-popover-anchor">
+                          <button
+                            type="button"
+                            className={`wb-const-chip wb-const-more-btn wb-num ${
+                              openParamPopover === 'numerical' ? 'is-active' : ''
+                            }`}
+                            aria-expanded={openParamPopover === 'numerical'}
+                            aria-haspopup="dialog"
+                            data-testid="numerical-params-btn"
+                            onClick={() => {
+                              setSingleRunPopoverOpen(false);
+                              setOpenParamPopover((cur) => (cur === 'numerical' ? null : 'numerical'));
+                            }}
+                          >
+                            +{numericalConstants.length} numerical
+                          </button>
+                          {openParamPopover === 'numerical' && (
+                            <div
+                              className="wb-inline-popover"
+                              role="dialog"
+                              aria-label="Numerical discretization parameters"
+                              data-testid="numerical-params-popover"
+                            >
+                              <div className="wb-inline-popover-head">
+                                <span>Numerical Parameters</span>
+                                <button
+                                  type="button"
+                                  className="wb-icon-btn"
+                                  aria-label="Close numerical parameters popover"
+                                  onClick={() => setOpenParamPopover(null)}
+                                >
+                                  ✕
+                                </button>
+                              </div>
+                              <dl className="wb-popover-kv wb-inline-popover-body">
+                                {numericalConstants.map(([k, v]) => (
+                                  <div key={k} className="wb-popover-kv-row">
+                                    <dt>
+                                      <MathText text={humanizePhysicsKey(k, paramLabels)} inlineOnly />
+                                    </dt>
+                                    <dd className="wb-num">{humanizeRegimeValue(v)}</dd>
+                                  </div>
+                                ))}
+                              </dl>
+                            </div>
+                          )}
+                        </div>
                       )}
                     </div>
                   </div>
@@ -1144,28 +1588,37 @@ export function ComputeMatrixView({
                                   </div>
                                 </div>
                                 <figcaption className="wb-gallery-cap">
-                                  <span className="wb-gallery-name wb-truncate">{fig.name}</span>
-                                  <div className="wb-figure-actions">
+                                  <span className="wb-gallery-name wb-truncate" title={fig.name}>
+                                    <MathText text={fig.displayTitle} inlineOnly />
+                                  </span>
+                                  <div className="wb-gallery-cap-actions">
                                     <button
                                       type="button"
-                                      className="wb-link-btn"
+                                      className="wb-btn wb-btn-subtle wb-btn-xs"
+                                      data-testid="quote-figure-btn"
+                                      onClick={() => handleQuoteFigure(fig)}
+                                    >
+                                      Quote
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="wb-btn wb-btn-subtle wb-btn-xs"
+                                      title="Open beside workbench"
                                       onClick={(ev) =>
                                         openFigureFile(transport, fig.path, 'split', ev.currentTarget)
                                       }
                                     >
                                       Split
                                     </button>
-                                    <span className="wb-figure-action-sep" aria-hidden="true">
-                                      ·
-                                    </span>
                                     <button
                                       type="button"
-                                      className="wb-link-btn"
+                                      className="wb-btn wb-btn-subtle wb-btn-xs"
+                                      title="Open in new window"
                                       onClick={(ev) =>
                                         openFigureFile(transport, fig.path, 'window', ev.currentTarget)
                                       }
                                     >
-                                      New window
+                                      Window
                                     </button>
                                   </div>
                                 </figcaption>
@@ -1215,13 +1668,13 @@ export function ComputeMatrixView({
                                       <button
                                         type="button"
                                         className="wb-figure-zoom-trigger"
-                                        aria-label={`Zoom ${fig.name}`}
+                                        aria-label={`Inspect ${fig.displayTitle}`}
                                         onClick={() => setLightboxFig(fig)}
                                       >
                                         <div className="wb-figure-mat">
                                           <img
                                             src={fig.src}
-                                            alt={fig.name}
+                                            alt={fig.displayTitle}
                                             className="wb-gallery-img"
                                             loading="eager"
                                           />
@@ -1230,13 +1683,24 @@ export function ComputeMatrixView({
                                     </div>
                                     <figcaption className="wb-gallery-cap">
                                       <div className="wb-gallery-cap-meta">
-                                        <span className="wb-gallery-name wb-truncate">{fig.name}</span>
+                                        <span className="wb-gallery-name wb-truncate" title={fig.name}>
+                                          <MathText text={fig.displayTitle} inlineOnly />
+                                        </span>
                                       </div>
                                       <div className="wb-gallery-cap-actions">
+                                        <button
+                                          type="button"
+                                          className="wb-btn wb-btn-subtle wb-btn-xs"
+                                          data-testid="quote-figure-btn"
+                                          title="Quote this figure in Acpira"
+                                          onClick={() => handleQuoteFigure(fig)}
+                                        >
+                                          Quote
+                                        </button>
                                         {galleryItems.length >= 2 && (
                                           <button
                                             type="button"
-                                            className={`wb-pill ${isCompared ? 'is-active' : ''}`}
+                                            className={`wb-btn wb-btn-subtle wb-btn-xs ${isCompared ? 'is-active' : ''}`}
                                             aria-pressed={isCompared}
                                             onClick={() =>
                                               setCompareFigPaths((prev) => {
@@ -1252,29 +1716,26 @@ export function ComputeMatrixView({
                                             {isCompared ? 'Comparing' : 'Compare'}
                                           </button>
                                         )}
-                                        <div className="wb-figure-actions">
-                                          <button
-                                            type="button"
-                                            className="wb-link-btn"
-                                            onClick={(ev) =>
-                                              openFigureFile(transport, fig.path, 'split', ev.currentTarget)
-                                            }
-                                          >
-                                            Split
-                                          </button>
-                                          <span className="wb-figure-action-sep" aria-hidden="true">
-                                            ·
-                                          </span>
-                                          <button
-                                            type="button"
-                                            className="wb-link-btn"
-                                            onClick={(ev) =>
-                                              openFigureFile(transport, fig.path, 'window', ev.currentTarget)
-                                            }
-                                          >
-                                            New window
-                                          </button>
-                                        </div>
+                                        <button
+                                          type="button"
+                                          className="wb-btn wb-btn-subtle wb-btn-xs"
+                                          title="Open beside workbench"
+                                          onClick={(ev) =>
+                                            openFigureFile(transport, fig.path, 'split', ev.currentTarget)
+                                          }
+                                        >
+                                          Split
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="wb-btn wb-btn-subtle wb-btn-xs"
+                                          title="Open in new window"
+                                          onClick={(ev) =>
+                                            openFigureFile(transport, fig.path, 'window', ev.currentTarget)
+                                          }
+                                        >
+                                          Window
+                                        </button>
                                       </div>
                                     </figcaption>
                                   </figure>
@@ -1553,60 +2014,75 @@ export function ComputeMatrixView({
         </section>
       </div>
 
-      {lightboxFig && (
+      {toast && (
         <div
-          className="wb-lightbox-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Zoomed figure: ${lightboxFig.name}`}
-          onClick={() => setLightboxFig(null)}
+          key={toast.id}
+          className={`wb-map-toast is-${toast.tone}`}
+          role="status"
+          aria-live="polite"
+          data-testid="compute-toast"
         >
-          <div className="wb-lightbox-card" onClick={(ev) => ev.stopPropagation()}>
-            <div className="wb-lightbox-head">
-              <span className="wb-gallery-name wb-truncate">{lightboxFig.name}</span>
-              <div className="wb-custom-view-actions">
-                <button
-                  type="button"
-                  className="wb-link-btn"
-                  onClick={(ev) =>
-                    openFigureFile(transport, lightboxFig.path, 'split', ev.currentTarget)
-                  }
-                >
-                  Open split
-                </button>
-                <span className="wb-figure-action-sep" aria-hidden="true">
-                  ·
-                </span>
-                <button
-                  type="button"
-                  className="wb-link-btn"
-                  onClick={(ev) =>
-                    openFigureFile(transport, lightboxFig.path, 'window', ev.currentTarget)
-                  }
-                >
-                  New window
-                </button>
-                <button
-                  type="button"
-                  className="wb-icon-btn"
-                  aria-label="Close figure zoom"
-                  onClick={() => setLightboxFig(null)}
-                >
-                  ✕
-                </button>
-              </div>
-            </div>
-            <div className="wb-lightbox-body">
-              <div className="wb-figure-mat">
-                <img
-                  src={lightboxFig.src}
-                  alt={lightboxFig.name}
-                  className="wb-lightbox-img"
-                />
-              </div>
-            </div>
-          </div>
+          <span>{toast.message}</span>
         </div>
+      )}
+
+      {lightboxFig && (
+        <ExpandedSlideView
+          src={lightboxFig.src}
+          alt={lightboxFig.displayTitle}
+          figurePath={lightboxFig.path}
+          figureFilename={lightboxFig.name}
+          eyebrow={studyDetail ? stripLatexToAccessibleText(cleanStudyTitle(studyDetail)) : undefined}
+          title={lightboxFig.displayTitle}
+          badges={
+            studyDetail ? (
+              <span className={`wb-status-pill wb-health-${resolveStudyBadge(studyDetail).tone}`}>
+                <span
+                  className={`wb-dot wb-dot-health-${resolveStudyBadge(studyDetail).tone}`}
+                  aria-hidden="true"
+                />
+                {resolveStudyBadge(studyDetail).label}
+              </span>
+            ) : undefined
+          }
+          punchline={
+            studyDetail?.scientific_intent &&
+            studyDetail.scientific_intent.trim() !== cleanStudyTitle(studyDetail)
+              ? studyDetail.scientific_intent
+              : undefined
+          }
+          notesHeading="Study Context"
+          notesContent={
+            visiblePhysicalConstants.length > 0 ? (
+              <dl className="wb-regime-table">
+                {visiblePhysicalConstants.map(([k, v]) => (
+                  <div key={k} className="wb-regime-row">
+                    <dt className="wb-regime-key">
+                      <MathText text={humanizePhysicsKey(k, paramLabels)} inlineOnly />
+                    </dt>
+                    <dd className="wb-regime-val wb-num">{formatNumber(v)}</dd>
+                  </div>
+                ))}
+              </dl>
+            ) : (
+              <p className="wb-muted" style={{ margin: 0 }}>
+                Source file: <code className="wb-inline-code">{lightboxFig.path}</code>
+              </p>
+            )
+          }
+          actions={
+            <button
+              type="button"
+              className="wb-btn wb-btn-subtle wb-btn-compact"
+              data-testid="expanded-quote-figure-btn"
+              onClick={() => handleQuoteFigure(lightboxFig)}
+            >
+              Quote
+            </button>
+          }
+          transport={transport}
+          onClose={() => setLightboxFig(null)}
+        />
       )}
     </div>
   );

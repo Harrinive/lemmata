@@ -111,34 +111,48 @@ def test_unified_workbench_conforms_to_acpira_v222_schema_and_zero_symlinks() ->
     ui_entries = contributes["ui"]
     slots = [u["slot"] for u in ui_entries]
     assert slots.count("panel.tab") == 2
-    assert slots.count("statusbar") == 1
+    assert slots.count("statusbar") == 3
     assert slots.count("page") == 0
     assert slots.count("selection.actions") == 0
     assert slots.count("message.actions") == 0
     assert "kg.check_provenance" not in runtime["methods"]
+    assert "kg.accept_claim" in runtime["methods"]
 
     statusbar_entries = {u["id"]: u for u in ui_entries if u["slot"] == "statusbar"}
-    assert set(statusbar_entries) == {"workbench-launcher"}
-    assert statusbar_entries["workbench-launcher"]["entry"] == "ui/workbench_launcher.tsx"
+    assert set(statusbar_entries) == {
+        "vscode-launcher",
+        "map-launcher",
+        "compute-launcher",
+    }
+    assert statusbar_entries["vscode-launcher"]["entry"] == "ui/vscode_launcher.tsx"
+    assert statusbar_entries["map-launcher"]["entry"] == "ui/map_launcher.tsx"
+    assert statusbar_entries["compute-launcher"]["entry"] == "ui/compute_launcher.tsx"
     for statusbar_entry in statusbar_entries.values():
         for dim in ("width", "height"):
             val = statusbar_entry[dim]
             assert isinstance(val, int) and not isinstance(val, bool)
             assert 1 <= val <= 480
 
+    shared_launcher_path = WORKBENCH_DIR / "ui" / "shared" / "statusbar_launcher.tsx"
+    shared_launcher_tsx = shared_launcher_path.read_text(encoding="utf-8")
     for ui_entry in ui_entries:
         slot = ui_entry["slot"]
         if slot in {"panel.tab", "page", "statusbar"}:
             tsx_path = WORKBENCH_DIR / ui_entry["entry"]
             assert tsx_path.is_file()
             tsx = tsx_path.read_text(encoding="utf-8")
-            assert "@acpira/plugin-ui" in tsx
-            assert "call" in tsx
+            combined_tsx = (
+                tsx + "\n" + shared_launcher_tsx
+                if "statusbar_launcher" in tsx
+                else tsx
+            )
+            assert "@acpira/plugin-ui" in combined_tsx
+            assert "call" in combined_tsx
             # Regression guards against v1 @acpira/plugin-ui mismatches
-            assert not re.search(r"\]\s*=\s*useSessionState\s*[<(]", tsx)
-            assert not re.search(r"\brpc\s*[<(]", tsx)
-            assert "session?.cwd" not in tsx
-            assert "<Dot status=" not in tsx
+            assert not re.search(r"\]\s*=\s*useSessionState\s*[<(]", combined_tsx)
+            assert not re.search(r"\brpc\s*[<(]", combined_tsx)
+            assert "session?.cwd" not in combined_tsx
+            assert "<Dot status=" not in combined_tsx
         else:
             method = ui_entry["method"]
             assert PLUGIN_METHOD_RE.match(method)
@@ -1268,7 +1282,9 @@ def test_frontend_physics_format_and_mathtext_inline_code_rendering(tmp_path: Pa
     for panel_rel in (
         "ui/compute_panel.tsx",
         "ui/knowledge_panel.tsx",
-        "ui/workbench_launcher.tsx",
+        "ui/vscode_launcher.tsx",
+        "ui/map_launcher.tsx",
+        "ui/compute_launcher.tsx",
     ):
         panel_out = tmp_path / f"{Path(panel_rel).stem}.mjs"
         comp = subprocess.run(

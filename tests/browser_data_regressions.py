@@ -146,20 +146,21 @@ with TemporaryDirectory(prefix="lemmata-data-ui-") as tmp:
                 {"card": unchecked_card_text, "header": unchecked_header_text},
             )
             check(
-                "1-run study keeps Runs tab visible and hides Sweep tab",
-                page.get_by_role("tab", name="Runs").is_visible()
-                and page.get_by_role("tab", name="Sweep").count() == 0,
+                "healthy 1-run study hides Runs tab and Sweep tab and exposes single-run provenance popover",
+                page.get_by_role("tab", name="Runs").count() == 0
+                and page.get_by_role("tab", name="Sweep").count() == 0
+                and page.locator('[data-testid="single-run-provenance-btn"]').is_visible(),
                 page.locator(".wb-subtabs [role='tab']").all_inner_texts(),
             )
-            page.get_by_role("tab", name="Runs").click()
-            page.wait_for_selector(".wb-diff-table")
+            page.locator('[data-testid="single-run-provenance-btn"]').click()
+            page.locator('[data-testid="single-run-provenance-popover"]').wait_for()
             check(
-                "1-run study Runs tab hides Compare toggle and table filters",
-                page.locator(".wb-diff-table tbody tr").count() == 1
-                and page.get_by_role("button", name="Compare", exact=True).count() == 0
-                and page.get_by_label("Filter runs").count() == 0,
-                page.locator(".wb-diff-pane").inner_text(),
+                "single-run provenance popover opens cleanly without Run Inspector drawer",
+                page.locator('[data-testid="single-run-provenance-popover"]').is_visible()
+                and page.locator(".wb-run-drawer").count() == 0,
+                page.locator('[data-testid="single-run-provenance-popover"]').inner_text(),
             )
+            page.keyboard.press("Escape")
 
             aid = groups["Solver A"]["study_id"]
             page.locator(f'[data-study-id="{aid}"]').click()

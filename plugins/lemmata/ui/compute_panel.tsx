@@ -9,6 +9,7 @@ import {
   useSession,
 } from '@acpira/plugin-ui';
 import { MathText, stripLatexToAccessibleText } from './shared/math_text';
+import { extractSessionContext } from './shared/statusbar_launcher';
 import {
   BADGE_PILL_STYLE,
   ELEVATED_CARD_STYLE,
@@ -201,7 +202,7 @@ function formatElapsedSeconds(seconds?: number | null): string | null {
 export default function ComputePanel() {
   const session = useSession();
   const lastMsg = useMessage<{ kind?: string }>();
-  const sessionId = session?.session ?? undefined;
+  const { sessionId, cwd: sessionCwd } = extractSessionContext(session);
 
   const [studiesData, setStudiesData] = useState<StudiesResponse | null>(null);
   const [clusterData, setClusterData] = useState<ClusterResponse | null>(null);
@@ -324,8 +325,10 @@ export default function ComputePanel() {
     setError(null);
     try {
       await call('workbench.open_vscode', {
-        session: sessionId,
+        ...(sessionId ? { session: sessionId } : {}),
+        ...(sessionCwd ? { cwd: sessionCwd } : {}),
         view: 'compute',
+        window: 'main',
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not open VS Code');

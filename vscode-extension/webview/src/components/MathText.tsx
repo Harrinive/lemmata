@@ -1039,6 +1039,7 @@ export const MathText = memo(function MathText({
   return (
     <span
       className={className}
+      role={accessibleLabel ? 'math' : undefined}
       aria-label={accessibleLabel}
       data-math-rendered={hasMath ? 'true' : undefined}
     >

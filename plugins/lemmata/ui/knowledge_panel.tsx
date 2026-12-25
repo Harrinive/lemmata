@@ -10,6 +10,7 @@ import {
   useSession,
 } from '@acpira/plugin-ui';
 import { MathText, stripLatexToAccessibleText } from './shared/math_text';
+import { extractSessionContext } from './shared/statusbar_launcher';
 import {
   BADGE_PILL_STYLE,
   ELEVATED_CARD_STYLE,
@@ -118,6 +119,13 @@ function statusTone(status: string): 'ok' | 'warn' | 'danger' | undefined {
   return undefined;
 }
 
+export function formatStatusLabel(status?: string | null): string {
+  const clean = (status ?? 'proposed').trim().toLowerCase();
+  if (!clean || clean === 'proposed') return 'Working';
+  if (clean === 'verified') return 'Accepted';
+  return clean.charAt(0).toUpperCase() + clean.slice(1);
+}
+
 function sortClaimsForRail(items: ClaimItem[]): ClaimItem[] {
   return items
     .map((item, idx) => ({ item, idx }))
@@ -148,7 +156,7 @@ function fallbackProposalSummaries(p: ProposalItem): ProposalChangeRow[] {
 export default function KnowledgePanel() {
   const session = useSession();
   const lastMsg = useMessage<{ kind?: string }>();
-  const sessionId = session?.session ?? undefined;
+  const { sessionId, cwd: sessionCwd } = extractSessionContext(session);
 
   const [feed, setFeed] = useState<FeedResponse | null>(null);
   const [proposals, setProposals] = useState<ProposalItem[]>([]);
@@ -303,8 +311,10 @@ export default function KnowledgePanel() {
     setError(null);
     try {
       await call('workbench.open_vscode', {
-        session: sessionId,
+        ...(sessionId ? { session: sessionId } : {}),
+        ...(sessionCwd ? { cwd: sessionCwd } : {}),
         view: 'knowledge',
+        window: 'main',
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not open VS Code');
@@ -362,13 +372,14 @@ export default function KnowledgePanel() {
     const isCore = priority === 'core';
     const isArchived = priority === 'archived';
     const accessibleTitle = stripLatexToAccessibleText(item.title);
+    const statusLabel = formatStatusLabel(item.status);
     return (
-      <article key={item.id} data-claim-card={item.id} data-priority={priority}>
+      <article key={item.id} data-claim-card={item.id} data-priority={priority} data-status={item.status}>
         <button
           type="button"
           className="lemmata-claim-row"
-          title="Open in VS Code Knowledge Map"
-          aria-label={`${item.id}: ${accessibleTitle} — Open in Knowledge Map`}
+          title={`${statusLabel} · Open in VS Code Knowledge Map`}
+          aria-label={`${item.id} (${statusLabel}): ${accessibleTitle} — Open in Knowledge Map`}
           style={priorityRowStyle(priority)}
           onClick={() => void handleOpenKnowledgeMap()}
         >
@@ -399,18 +410,22 @@ export default function KnowledgePanel() {
             </span>
             {isCore && <span style={priorityChipStyle('core')}>Core</span>}
             {isArchived && <span style={priorityChipStyle('archived')}>Archived</span>}
-            {item.is_stale && (
-              <span style={{ ...BADGE_PILL_STYLE, borderColor: 'var(--warn)', color: 'var(--fg-1)' }}>
-                Stale
-              </span>
-            )}
-            {item.is_refuted && (
-              <span
-                style={{ ...BADGE_PILL_STYLE, borderColor: 'var(--danger)', color: 'var(--fg-1)' }}
-              >
-                Refuted
-              </span>
-            )}
+            <span
+              style={{
+                ...BADGE_PILL_STYLE,
+                borderColor:
+                  item.status === 'verified'
+                    ? 'var(--ok)'
+                    : item.is_stale || item.status === 'stale'
+                      ? 'var(--warn)'
+                      : item.is_refuted || item.status === 'refuted'
+                        ? 'var(--danger)'
+                        : 'var(--line)',
+                color: 'var(--fg-1)',
+              }}
+            >
+              {statusLabel}
+            </span>
           </div>
           <div
             style={{

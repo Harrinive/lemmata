@@ -44,11 +44,13 @@ interface ClaimInspectorProps {
   onClose: () => void;
   onOpenProposals: (proposalId?: string) => void;
   onQuoteClaim: (node: GraphNode) => void;
+  onAcceptClaim?: (node: GraphNode) => void;
+  acceptingClaim?: boolean;
   onVerifyClaim: (node: GraphNode) => void;
   onFocusAcpiraSession?: (sessionId: string) => void;
   onOpenComputeView?: (studyId?: string | null) => void;
   onUnlinkActivity?: (activityId: string, claimId: string) => void;
-  onZoomFigure?: (fig: { title: string; name: string; path: string; src: string }) => void;
+  onZoomFigure?: (fig: { title: string; name: string; path: string; src: string; node?: GraphNode }) => void;
 }
 
 interface RegimeEntry {
@@ -163,7 +165,7 @@ function indentWidth(ws: string): number {
   return w;
 }
 
-function parseStatementBlocks(rawStatement: string): StatementBlock[] {
+export function parseStatementBlocks(rawStatement: string): StatementBlock[] {
   const normalized = normalizeProseEscapes(rawStatement);
   const blocks: StatementBlock[] = [];
   let paraLines: string[] = [];
@@ -251,7 +253,7 @@ function parseStatementBlocks(rawStatement: string): StatementBlock[] {
   return blocks;
 }
 
-function renderStatementList(
+export function renderStatementList(
   block: StatementListBlock,
   key: number | string,
   nested = false,
@@ -285,6 +287,8 @@ export function ClaimInspector({
   onClose,
   onOpenProposals,
   onQuoteClaim,
+  onAcceptClaim,
+  acceptingClaim = false,
   onVerifyClaim,
   onFocusAcpiraSession,
   onOpenComputeView,
@@ -395,6 +399,7 @@ export function ClaimInspector({
   const claimKind = normalizeClaimKind(node.kind);
   const kindLabel = formatClaimKindLabel(claimKind);
   const canVerify = node.status === 'proposed' || node.status === 'stale';
+  const canAccept = Boolean(onAcceptClaim) && node.status !== 'verified' && claimKind !== 'question';
   const activeVerifySession = useMemo(
     () =>
       activeWork.find(
@@ -670,6 +675,18 @@ export function ClaimInspector({
           >
             Quote in Acpira
           </button>
+          {canAccept && (
+            <button
+              type="button"
+              className="wb-btn wb-btn-accept"
+              data-testid="inspector-accept-btn"
+              disabled={acceptingClaim}
+              title="Accept this claim as reviewed"
+              onClick={() => onAcceptClaim?.(node)}
+            >
+              {acceptingClaim ? 'Accepting…' : 'Accept'}
+            </button>
+          )}
           {activeVerifySession?.session_id && onFocusAcpiraSession ? (
             <button
               type="button"
@@ -701,8 +718,8 @@ export function ClaimInspector({
         </div>
 
         {node.statement && (
-          <section className="wb-section" aria-label="Scientific statement">
-            <h3 className="wb-section-title">Statement</h3>
+          <section className="wb-section" aria-label="Speaker notes">
+            <h3 className="wb-section-title">Speaker Notes</h3>
             <div className="wb-statement">
               {parseStatementBlocks(node.statement).map((block, idx) => {
                 if (block.kind !== 'paragraph') {
@@ -747,6 +764,7 @@ export function ClaimInspector({
                             name: fig.name,
                             path: fig.path,
                             src: fig.src,
+                            node,
                           })
                         }
                       >
@@ -782,8 +800,8 @@ export function ClaimInspector({
         )}
 
         {sources.length > 0 && (
-          <section className="wb-section" aria-label="Sources">
-            <h3 className="wb-section-title">Sources</h3>
+          <section className="wb-section" aria-label="Provenance">
+            <h3 className="wb-section-title">Provenance</h3>
             <div className="wb-source-list">
               {sources.map((art, idx) => {
                 const isHdf5 = art.kind === 'hdf5';

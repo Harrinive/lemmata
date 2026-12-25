@@ -369,16 +369,17 @@ with TemporaryDirectory(prefix="lemmata-trial4-ui-") as tmp:
                 {"c01_katex": c01_katex, "c02_katex": c02_katex, "c03_katex": c03_katex},
             )
 
-            # Single-cluster graph omits TopicContainerNode outer frame, breadcrumb, and Sections mode
+            # Single-cluster graph omits TopicContainerNode outer frame and Macro mode, keeping Auto | Meso | Micro
             check(
-                "single-cluster omits outer container frame and Sections mode",
+                "single-cluster omits outer container frame and Macro mode",
                 page.locator(".wb-topic-container").count() == 0
-                and page.locator('[data-view-action="sections"]').count() == 0
-                and page.locator('[data-view-action="compact"]').is_visible()
-                and page.locator('[data-view-action="detailed"]').is_visible(),
+                and page.locator('[data-zoom-action="macro"]').count() == 0
+                and page.locator('button[data-detail-mode="auto"]').is_visible()
+                and page.locator('[data-zoom-action="meso"]').is_visible()
+                and page.locator('[data-zoom-action="micro"]').is_visible(),
                 {
                     "containers": page.locator(".wb-topic-container").count(),
-                    "sections_btn": page.locator('[data-view-action="sections"]').count(),
+                    "macro_btn": page.locator('[data-zoom-action="macro"]').count(),
                 },
             )
 

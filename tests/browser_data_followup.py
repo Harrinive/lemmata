@@ -83,7 +83,7 @@ with TemporaryDirectory(prefix="lemmata-followup-") as tmp:
                         "empty runs hides Sweep tab gracefully",
                         page.get_by_role("tab", name="Sweep").count() == 0
                         and page.get_by_role("tab", name="Overview").is_visible()
-                        and page.get_by_role("tab", name="Runs").is_visible(),
+                        and page.get_by_role("tab", name="Data").is_visible(),
                         page.locator(".wb-subtabs [role='tab']").all_inner_texts(),
                     )
                     page.close()

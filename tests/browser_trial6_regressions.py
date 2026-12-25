@@ -322,8 +322,8 @@ def run() -> int:
                     },
                 )
 
-                # 1c. Deduplicated `figure_previews` (without `plot_thumbnail`) renders on Detailed card & Inspector
-                page.locator('[data-view-action="detailed"]').click()
+                # 1c. Deduplicated `figure_previews` (without `plot_thumbnail`) renders on Micro card & Inspector
+                page.locator('[data-zoom-action="micro"]').click()
                 page.wait_for_timeout(500)
                 c01_thumb = page.locator('[data-claim-id="C-01"] img')
                 c01_thumb.wait_for(timeout=10000)

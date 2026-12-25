@@ -59,6 +59,7 @@
         "kg.refresh_proposal",
         "kg.move_claim_section",
         "kg.set_claim_role",
+        "kg.accept_claim",
         "kg.mark_claim_stale",
         "kg.delete_claim",
         "kg.remove_edge",
@@ -104,11 +105,27 @@
         "entry": "ui/knowledge_panel.tsx"
       },
       {
-        "id": "workbench-launcher",
+        "id": "vscode-launcher",
         "slot": "statusbar",
-        "title": "Workbench",
-        "entry": "ui/workbench_launcher.tsx",
-        "width": 104,
+        "title": "VS Code",
+        "entry": "ui/vscode_launcher.tsx",
+        "width": 78,
+        "height": 26
+      },
+      {
+        "id": "map-launcher",
+        "slot": "statusbar",
+        "title": "Knowledge Map",
+        "entry": "ui/map_launcher.tsx",
+        "width": 112,
+        "height": 26
+      },
+      {
+        "id": "compute-launcher",
+        "slot": "statusbar",
+        "title": "Compute Matrix",
+        "entry": "ui/compute_launcher.tsx",
+        "width": 116,
         "height": 26
       }
     ]

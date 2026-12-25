@@ -1,7 +1,7 @@
 import ELK, { type ElkEdgeSection, type ElkExtendedEdge, type ElkNode } from 'elkjs/lib/elk.bundled.js';
 
 import { normalizeClaimKind, normalizeClaimPriority } from '../physicsFormat';
-import type { ClaimPriority, GraphEdge, GraphNode, MapViewMode } from '../types';
+import type { ClaimPriority, GraphEdge, GraphNode, SlideKind, ZoomTier } from '../types';
 import {
   COMPACT_CARD_WIDTH,
   COMPACT_SLOT_BUFFER_PX,
@@ -309,6 +309,7 @@ export interface LayoutClaimPos {
   height: number;
   figureHeight: number;
   hasFigure: boolean;
+  slideKind: SlideKind;
 }
 
 export interface ClusterEdgePair {
@@ -330,7 +331,7 @@ export interface AggregatedClusterEdge {
 }
 
 export interface ComputedMapLayout {
-  mode: MapViewMode;
+  mode: ZoomTier;
   filterKey: string;
   clusterCount: number;
   showContainers: boolean;
@@ -424,9 +425,126 @@ export function getNodeClusterLabel(node: GraphNode): string {
   return raw || 'General';
 }
 
+/**
+ * Order sections by inter-section causal topological flow first so root foundational
+ * sections (`inLinks == 0`) land in layer 0 (`§1`) and inter-section arrows flow
+ * forward `§1 → §2 → §3`. Uses `compareSummaryCoreOrder` strictly as the tie-breaker
+ * within the same causal layer.
+ */
+export function orderClusterSummariesByCausalFlow(
+  summaries: readonly ClusterSummary[],
+  clusterEdges: readonly AggregatedClusterEdge[],
+): ClusterSummary[] {
+  if (summaries.length <= 1) {
+    return summaries.map((s, idx) => ({ ...s, sectionIndex: idx + 1 }));
+  }
+
+  const summaryById = new Map(summaries.map((s) => [s.id, s]));
+  const candidates = clusterEdges.filter(
+    (ce) =>
+      ce.sourceClusterId !== ce.targetClusterId &&
+      summaryById.has(ce.sourceClusterId) &&
+      summaryById.has(ce.targetClusterId),
+  );
+
+  // Break any cross-section cycles deterministically in favor of high net-outflow / strong / spine-earlier sources.
+  const sortedCandidates = [...candidates].sort((a, b) => {
+    const sa = summaryById.get(a.sourceClusterId)!;
+    const sb = summaryById.get(b.sourceClusterId)!;
+    const ta = summaryById.get(a.targetClusterId)!;
+    const tb = summaryById.get(b.targetClusterId)!;
+    const aNet = (sa.outLinks - sa.inLinks) - (ta.outLinks - ta.inLinks);
+    const bNet = (sb.outLinks - sb.inLinks) - (tb.outLinks - tb.inLinks);
+    if (aNet !== bNet) return bNet - aNet;
+    if (a.count !== b.count) return b.count - a.count;
+    const coreCmp = compareSummaryCoreOrder(sa, sb);
+    if (coreCmp !== 0) return coreCmp;
+    return a.id.localeCompare(b.id);
+  });
+
+  const adj = new Map<string, Set<string>>();
+  for (const s of summaries) adj.set(s.id, new Set());
+
+  const canReach = (start: string, target: string): boolean => {
+    if (start === target) return true;
+    const seen = new Set<string>([start]);
+    const stack = [start];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      for (const nxt of adj.get(cur) ?? []) {
+        if (nxt === target) return true;
+        if (!seen.has(nxt)) {
+          seen.add(nxt);
+          stack.push(nxt);
+        }
+      }
+    }
+    return false;
+  };
+
+  const inDeg = new Map<string, number>();
+  for (const s of summaries) inDeg.set(s.id, 0);
+
+  for (const ce of sortedCandidates) {
+    if (canReach(ce.targetClusterId, ce.sourceClusterId)) {
+      continue;
+    }
+    const bucket = adj.get(ce.sourceClusterId)!;
+    if (!bucket.has(ce.targetClusterId)) {
+      bucket.add(ce.targetClusterId);
+      inDeg.set(ce.targetClusterId, (inDeg.get(ce.targetClusterId) ?? 0) + 1);
+    }
+  }
+
+  // Kahn's algorithm + longest-path topological layering so roots (`inDeg === 0`) sit in layer 0.
+  const layer = new Map<string, number>();
+  const queue: string[] = [];
+  for (const s of summaries) {
+    layer.set(s.id, 0);
+    if ((inDeg.get(s.id) ?? 0) === 0) {
+      queue.push(s.id);
+    }
+  }
+
+  while (queue.length > 0) {
+    const u = queue.shift()!;
+    const uLayer = layer.get(u) ?? 0;
+    for (const v of adj.get(u) ?? []) {
+      const prevLayer = layer.get(v) ?? 0;
+      if (uLayer + 1 > prevLayer) {
+        layer.set(v, uLayer + 1);
+      }
+      const nextDeg = (inDeg.get(v) ?? 1) - 1;
+      inDeg.set(v, nextDeg);
+      if (nextDeg === 0) {
+        queue.push(v);
+      }
+    }
+  }
+
+  return [...summaries]
+    .sort((a, b) => {
+      const la = layer.get(a.id) ?? 0;
+      const lb = layer.get(b.id) ?? 0;
+      if (la !== lb) return la - lb;
+      // Within layer 0, place active causal foundations (outgoing links > 0) ahead of isolated sections.
+      if (la === 0) {
+        const aRoot = a.outLinks > 0 ? 0 : 1;
+        const bRoot = b.outLinks > 0 ? 0 : 1;
+        if (aRoot !== bRoot) return aRoot - bRoot;
+      }
+      return compareSummaryCoreOrder(a, b);
+    })
+    .map((summary, idx) => ({
+      ...summary,
+      sectionIndex: idx + 1,
+    }));
+}
+
 export function buildClusterSummaries(
   nodes: GraphNode[],
   coreOrderById?: ReadonlyMap<string, number>,
+  edges?: readonly GraphEdge[],
 ): {
   summaries: ClusterSummary[];
   nodeToCluster: Map<string, string>;
@@ -519,11 +637,21 @@ export function buildClusterSummaries(
       sectionIndex: idx + 1,
     }));
 
+  if (edges && edges.length > 0 && summaries.length > 1) {
+    const nodeById = new Map(nodes.map((n) => [n.id, n]));
+    const clusterEdges = buildAggregatedClusterEdges(edges, nodeToCluster, nodeById);
+    const withLinks = attachLinkCounts(summaries, clusterEdges);
+    return {
+      summaries: orderClusterSummariesByCausalFlow(withLinks, clusterEdges),
+      nodeToCluster,
+    };
+  }
+
   return { summaries, nodeToCluster };
 }
 
 export function buildAggregatedClusterEdges(
-  edges: GraphEdge[],
+  edges: readonly GraphEdge[],
   nodeToCluster: Map<string, string>,
   nodeById?: ReadonlyMap<string, GraphNode>,
 ): AggregatedClusterEdge[] {
@@ -551,7 +679,7 @@ export function buildAggregatedClusterEdges(
     }
     entry.count += 1;
     entry.kindCounts[e.kind] = (entry.kindCounts[e.kind] ?? 0) + 1;
-    if (entry.pairs.length < 6) {
+    if (entry.pairs.length < 12) {
       entry.pairs.push({
         sourceId: flowSource,
         sourceTitle: nodeById?.get(flowSource)?.title ?? flowSource,
@@ -1400,9 +1528,9 @@ function estimateOverviewCardHeight(
 function minContainerWidthForHeader(
   summary: ClusterSummary,
   maxClaimWidth: number,
-  mode: MapViewMode,
+  mode: ZoomTier,
 ): number {
-  const isCompact = mode === 'compact';
+  const isCompact = mode === 'meso';
   const baseMin = maxClaimWidth + (isCompact ? 28 : 32);
   const labelVisualLen = stripLatexToAccessibleText(summary.label).length;
   const charPx = isCompact ? 8.6 : 9.4;
@@ -1496,7 +1624,7 @@ function buildSectionsOverviewLayout(
   const edgeRoutes = new Map<string, RoutedEdgePath>();
   if (summaries.length < 2) {
     return {
-      mode: 'sections',
+      mode: 'macro',
       filterKey,
       clusterCount: summaries.length,
       showContainers: false,
@@ -1522,8 +1650,8 @@ function buildSectionsOverviewLayout(
     collapsed: true,
   }));
 
-  const containers = packRowsOnSpineGrid(rawContainers, 138, 116, true);
-  const bundleLabelSize: LabelSize = { halfW: 62, halfH: 14 };
+  const containers = packRowsOnSpineGrid(rawContainers, 148, 120, true);
+  const bundleLabelSize: LabelSize = { halfW: 54, halfH: 14 };
   const bundleRoutes = routeAllContainerBundles(containers, clusterEdges, bundleLabelSize);
 
   for (const [id, route] of bundleRoutes.entries()) {
@@ -1531,7 +1659,7 @@ function buildSectionsOverviewLayout(
   }
 
   return {
-    mode: 'sections',
+    mode: 'macro',
     filterKey,
     clusterCount: summaries.length,
     showContainers: true,
@@ -1545,7 +1673,7 @@ function buildSectionsOverviewLayout(
 }
 
 async function buildClaimModeLayout(
-  mode: 'compact' | 'detailed',
+  mode: 'meso' | 'micro',
   nodes: GraphNode[],
   edges: GraphEdge[],
   summaries: ClusterSummary[],
@@ -1570,7 +1698,7 @@ async function buildClaimModeLayout(
     };
   }
 
-  const isCompact = mode === 'compact';
+  const isCompact = mode === 'meso';
   const showContainers = summaries.length >= 2;
   const nodeById = new Map(nodes.map((n) => [n.id, n]));
   const headerClearance = showContainers
@@ -1802,6 +1930,7 @@ async function buildClaimModeLayout(
           slotHeight: defaultSlotH,
           figureHeight: 0,
           hasFigure: false,
+          slideKind: 'statement',
         };
         claims.push({
           id: pos.id,
@@ -1812,6 +1941,7 @@ async function buildClaimModeLayout(
           height: sz.cardHeight,
           figureHeight: sz.figureHeight,
           hasFigure: sz.hasFigure,
+          slideKind: sz.slideKind,
         });
         absClaimBoxById.set(pos.id, {
           id: pos.id,
@@ -1901,8 +2031,8 @@ async function buildClaimModeLayout(
 
   const containers = packRowsOnSpineGrid(
     rawContainers,
-    isCompact ? 68 : 76,
-    isCompact ? 78 : 72,
+    isCompact ? 96 : 108,
+    isCompact ? 88 : 88,
     false,
   );
   const containerById = new Map(containers.map((c) => [c.id, c]));
@@ -1922,6 +2052,7 @@ async function buildClaimModeLayout(
         slotHeight: defaultSlotH,
         figureHeight: 0,
         hasFigure: false,
+        slideKind: 'statement',
       };
 
       claims.push({
@@ -1933,6 +2064,7 @@ async function buildClaimModeLayout(
         height: sz.cardHeight,
         figureHeight: sz.figureHeight,
         hasFigure: sz.hasFigure,
+        slideKind: sz.slideKind,
       });
 
       absClaimBoxById.set(pos.id, {
@@ -1955,7 +2087,7 @@ async function buildClaimModeLayout(
   }));
 
   const claimLabelSize: LabelSize = { halfW: 42, halfH: 13 };
-  const bundleLabelSize: LabelSize = { halfW: 44, halfH: 13 };
+  const bundleLabelSize: LabelSize = { halfW: 54, halfH: 14 };
   const claimEdgeRoutes = new Map<string, RoutedEdgePath>();
 
   for (const c of containers) {
@@ -2081,8 +2213,8 @@ async function buildClaimModeLayout(
 }
 
 /**
- * Compute deterministic ELK layouts for Compact, Detailed, and (when clusterCount >= 2)
- * Sections views sharing one consistent DAG-derived section ordering.
+ * Compute deterministic ELK layouts for Macro (section overview), Meso (compact claims),
+ * and Micro (full slide cards) sharing one forward-causal DAG-derived section ordering.
  */
 export async function computeAllModeLayouts(
   nodes: GraphNode[],
@@ -2093,23 +2225,24 @@ export async function computeAllModeLayouts(
     activeClaimIds?: ReadonlySet<string>;
     coreOrderById?: ReadonlyMap<string, number>;
   },
-): Promise<Record<MapViewMode, ComputedMapLayout>> {
+): Promise<Record<ZoomTier, ComputedMapLayout>> {
   const filterKey = options.filterKey ?? 'all|all';
   const nodeById = new Map(nodes.map((n) => [n.id, n]));
   const coreOrder = options.coreOrderById ?? computeDerivedCoreOrder(nodes, edges);
   const { summaries: rawSummaries, nodeToCluster } = buildClusterSummaries(nodes, coreOrder);
   const clusterEdges = buildAggregatedClusterEdges(edges, nodeToCluster, nodeById);
-  const summaries = attachLinkCounts(rawSummaries, clusterEdges);
+  const withLinks = attachLinkCounts(rawSummaries, clusterEdges);
+  const summaries = orderClusterSummariesByCausalFlow(withLinks, clusterEdges);
 
-  const sections = buildSectionsOverviewLayout(
+  const macro = buildSectionsOverviewLayout(
     summaries,
     clusterEdges,
     nodeToCluster,
     filterKey,
     options.activeClaimIds,
   );
-  const compact = await buildClaimModeLayout(
-    'compact',
+  const meso = await buildClaimModeLayout(
+    'meso',
     nodes,
     edges,
     summaries,
@@ -2118,8 +2251,8 @@ export async function computeAllModeLayouts(
     options.collapsedClusters,
     filterKey,
   );
-  const detailed = await buildClaimModeLayout(
-    'detailed',
+  const micro = await buildClaimModeLayout(
+    'micro',
     nodes,
     edges,
     summaries,
@@ -2129,5 +2262,5 @@ export async function computeAllModeLayouts(
     filterKey,
   );
 
-  return { sections, compact, detailed };
+  return { macro, meso, micro };
 }

@@ -148,7 +148,8 @@ function formatPriorityBadge(claim: ClaimRef): string {
 
 function formatStatusBadge(status: string): string {
   const clean = status.trim().toLowerCase();
-  if (!clean) return 'Proposed';
+  if (!clean || clean === 'proposed') return 'Working';
+  if (clean === 'verified') return 'Accepted';
   return clean.charAt(0).toUpperCase() + clean.slice(1);
 }
 
@@ -1390,12 +1391,34 @@ function parsePendingVSCodeView(raw: string): PendingVSCodeViewRequest | null {
   };
 }
 
+class ConsumedTokenCache {
+  private readonly tokens = new Set<string>();
+
+  public has(token: string): boolean {
+    return this.tokens.has(token);
+  }
+
+  public add(token: string): void {
+    if (!token) return;
+    if (this.tokens.size >= MAX_CONSUMED_PENDING_TOKENS) {
+      const oldest = this.tokens.values().next().value;
+      if (oldest !== undefined) {
+        this.tokens.delete(oldest);
+      }
+    }
+    this.tokens.add(token);
+  }
+}
+
 class PendingViewConsumer implements vscode.Disposable {
-  private readonly consumedTokens = new Set<string>();
   private folderWatchers: vscode.FileSystemWatcher[] = [];
+  private fsWatchers: fs.FSWatcher[] = [];
   private readonly disposables: vscode.Disposable[] = [];
 
-  constructor(private readonly manager: WorkbenchPanelManager) {
+  constructor(
+    private readonly manager: WorkbenchPanelManager,
+    private readonly consumedTokens: ConsumedTokenCache,
+  ) {
     this.disposables.push(
       vscode.workspace.onDidChangeWorkspaceFolders(() => {
         this.setupWatchers();
@@ -1420,6 +1443,47 @@ class PendingViewConsumer implements vscode.Disposable {
       watcher.dispose();
     }
     this.folderWatchers = [];
+    for (const fsw of this.fsWatchers) {
+      try {
+        fsw.close();
+      } catch {
+        // Ignore close errors.
+      }
+    }
+    this.fsWatchers = [];
+  }
+
+  private watchResearchDirFs(folderRoot: string): void {
+    const researchDir = path.join(folderRoot, '.research');
+    try {
+      if (fs.existsSync(researchDir)) {
+        const fsw = fs.watch(researchDir, (_eventType, filename) => {
+          if (!filename || filename === '.pending_vscode_view.json') {
+            this.consumeForFolder(folderRoot);
+          }
+        });
+        fsw.on('error', () => {
+          // Ignore transient watcher errors (e.g., directory removed).
+        });
+        this.fsWatchers.push(fsw);
+        return;
+      }
+      // If `.research` does not exist yet, watch workspace root non-recursively so we catch its creation.
+      const rootWatcher = fs.watch(folderRoot, (_eventType, filename) => {
+        if (!filename || filename === '.research') {
+          if (fs.existsSync(researchDir)) {
+            this.consumeForFolder(folderRoot);
+            this.setupWatchers();
+          }
+        }
+      });
+      rootWatcher.on('error', () => {
+        // Ignore transient watcher errors.
+      });
+      this.fsWatchers.push(rootWatcher);
+    } catch {
+      // Ignore platforms/filesystems where fs.watch is unavailable.
+    }
   }
 
   private setupWatchers(): void {
@@ -1433,6 +1497,7 @@ class PendingViewConsumer implements vscode.Disposable {
       watcher.onDidCreate(() => this.consumeForFolder(folderRoot));
       watcher.onDidChange(() => this.consumeForFolder(folderRoot));
       this.folderWatchers.push(watcher);
+      this.watchResearchDirFs(folderRoot);
     }
   }
 
@@ -1449,16 +1514,6 @@ class PendingViewConsumer implements vscode.Disposable {
     } catch {
       // Ignore ENOENT or concurrent unlink.
     }
-  }
-
-  private recordConsumedToken(token: string): void {
-    if (this.consumedTokens.size >= MAX_CONSUMED_PENDING_TOKENS) {
-      const oldest = this.consumedTokens.values().next().value;
-      if (oldest !== undefined) {
-        this.consumedTokens.delete(oldest);
-      }
-    }
-    this.consumedTokens.add(token);
   }
 
   private consumeForFolder(folderRoot: string): void {
@@ -1494,7 +1549,7 @@ class PendingViewConsumer implements vscode.Disposable {
       return;
     }
 
-    this.recordConsumedToken(request.token);
+    this.consumedTokens.add(request.token);
     this.unlinkQuietly(pendingPath);
     void this.manager.open({
       view: request.view,
@@ -1515,7 +1570,8 @@ class PendingViewConsumer implements vscode.Disposable {
 export function activate(context: vscode.ExtensionContext): void {
   const manager = new WorkbenchPanelManager(context);
   const claimIndex = new ClaimIndexController();
-  const pendingViewConsumer = new PendingViewConsumer(manager);
+  const consumedTokens = new ConsumedTokenCache();
+  const pendingViewConsumer = new PendingViewConsumer(manager, consumedTokens);
   context.subscriptions.push(manager, claimIndex, pendingViewConsumer);
 
   context.subscriptions.push(
@@ -1623,10 +1679,22 @@ export function activate(context: vscode.ExtensionContext): void {
       handleUri(uri: vscode.Uri) {
         const params = new URLSearchParams(uri.query);
         const view = normalizeView(params.get('view') ?? params.get('tab'));
-        const workspace = params.get('workspace') ?? undefined;
+        const workspace = params.get('workspace')?.trim() || undefined;
         const focusId = params.get('focus') ?? undefined;
         const studyId = params.get('study') ?? undefined;
+        const token = params.get('token')?.trim() || '';
         const windowPlacement = parseWindowPlacement(params.get('window'));
+
+        if (workspace && !isWithinOpenWorkspaceFolders(workspace)) {
+          return;
+        }
+        if (token) {
+          if (consumedTokens.has(token)) {
+            return;
+          }
+          consumedTokens.add(token);
+        }
+
         void manager.open({
           view,
           workspace,

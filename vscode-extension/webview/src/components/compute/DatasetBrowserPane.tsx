@@ -191,7 +191,38 @@ export function DatasetBrowserPane({
   modeFilter: initialModeFilter = 'all',
   onRefreshStudy,
 }: DatasetBrowserPaneProps) {
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  const [isNarrowPane, setIsNarrowPane] = useState(false);
+  const [datasetsOpen, setDatasetsOpen] = useState(true);
+  const prevNarrowPaneRef = useRef<boolean | null>(null);
   const [dimFilter, setDimFilter] = useState<DatasetModeFilter>(initialModeFilter);
+
+  useEffect(() => {
+    const el = paneRef.current;
+    if (!el) return;
+    const updateWidth = () => {
+      const paneWidth = el.clientWidth || window.innerWidth || 1200;
+      const winWidth = typeof window !== 'undefined' ? window.innerWidth : paneWidth;
+      const narrow = winWidth < 900 || paneWidth < 580;
+      setIsNarrowPane(narrow);
+      if (prevNarrowPaneRef.current === null) {
+        prevNarrowPaneRef.current = narrow;
+        setDatasetsOpen(!narrow);
+      } else if (prevNarrowPaneRef.current !== narrow) {
+        prevNarrowPaneRef.current = narrow;
+        setDatasetsOpen(!narrow);
+      }
+    };
+    updateWidth();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(updateWidth);
+    ro.observe(el);
+    window.addEventListener('resize', updateWidth);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', updateWidth);
+    };
+  }, []);
 
   const dataFiles = useMemo<DataFileRef[]>(() => {
     return Array.isArray(studyDetail.data_files) && studyDetail.data_files.length > 0
@@ -609,26 +640,45 @@ export function DatasetBrowserPane({
   }
 
   return (
-    <div className="wb-data-pane">
+    <div
+      ref={paneRef}
+      className="wb-data-pane"
+      data-datasets-open={datasetsOpen ? 'true' : 'false'}
+      data-datasets-overlay={isNarrowPane ? 'true' : 'false'}
+    >
       <div className="wb-data-filebar">
-        <div className="wb-chip-row" role="group" aria-label="Study data files">
-          {dataFiles.map((df) => (
-            <button
-              key={df.path}
-              type="button"
-              className={`wb-pill wb-pill-brand ${activeFile?.path === df.path ? 'is-active' : ''}`}
-              aria-pressed={activeFile?.path === df.path}
-              onClick={() => setSelectedFilePath(df.path)}
-            >
-              <span className="wb-data-fmt-tag">{df.format.toUpperCase()}</span>
-              <span>{df.name || basenameOf(df.path)}</span>
-              {(df.datasets?.length ?? df.dataset_count ?? 0) > 0 && (
-                <span className="wb-muted wb-num">
-                  ({formatDatasetCount(df.datasets?.length ?? df.dataset_count ?? 0)})
-                </span>
-              )}
-            </button>
-          ))}
+        <div className="wb-data-filebar-left">
+          <button
+            type="button"
+            className={`wb-btn wb-btn-subtle wb-btn-sm wb-sidebar-toggle-btn ${datasetsOpen ? 'is-active' : ''}`}
+            data-testid="toggle-datasets-sidebar-btn"
+            aria-expanded={datasetsOpen}
+            title={datasetsOpen ? 'Hide Datasets sidebar' : 'Show Datasets sidebar'}
+            onClick={() => setDatasetsOpen((v) => !v)}
+          >
+            <span>Datasets</span>
+            {inspection && <span className="wb-pill-count wb-num">{inspection.entries.length}</span>}
+          </button>
+
+          <div className="wb-chip-row" role="group" aria-label="Study data files">
+            {dataFiles.map((df) => (
+              <button
+                key={df.path}
+                type="button"
+                className={`wb-pill wb-pill-brand ${activeFile?.path === df.path ? 'is-active' : ''}`}
+                aria-pressed={activeFile?.path === df.path}
+                onClick={() => setSelectedFilePath(df.path)}
+              >
+                <span className="wb-data-fmt-tag">{df.format.toUpperCase()}</span>
+                <span>{df.name || basenameOf(df.path)}</span>
+                {(df.datasets?.length ?? df.dataset_count ?? 0) > 0 && (
+                  <span className="wb-muted wb-num">
+                    ({formatDatasetCount(df.datasets?.length ?? df.dataset_count ?? 0)})
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
         </div>
 
         {activeFile && (
@@ -649,102 +699,128 @@ export function DatasetBrowserPane({
         </div>
       )}
 
-      <div className="wb-data-layout">
-        <aside className="wb-data-tree" aria-label="Dataset entries">
-          <div className="wb-data-tree-head">
-            <span>Datasets</span>
-            <div className="wb-data-tree-head-right">
-              {inspection && (
-                <span className="wb-muted wb-num">{formatBytes(inspection.size_bytes)}</span>
-              )}
+      <div
+        className={`wb-data-layout ${!datasetsOpen || isNarrowPane ? 'is-sidebar-collapsed' : ''}`}
+      >
+        {isNarrowPane && datasetsOpen && (
+          <div
+            className="wb-sidebar-scrim"
+            aria-hidden="true"
+            onClick={() => setDatasetsOpen(false)}
+          />
+        )}
+        {datasetsOpen && (
+          <aside
+            className={`wb-data-tree ${isNarrowPane ? 'is-overlay' : ''}`}
+            aria-label="Dataset entries"
+            data-testid="datasets-sidebar"
+            data-overlay={isNarrowPane ? 'true' : 'false'}
+          >
+            <div className="wb-data-tree-head">
+              <span>Datasets</span>
+              <div className="wb-data-tree-head-right">
+                {inspection && (
+                  <span className="wb-muted wb-num">{formatBytes(inspection.size_bytes)}</span>
+                )}
+                <button
+                  type="button"
+                  className="wb-icon-btn wb-sidebar-close-btn"
+                  aria-label="Collapse datasets sidebar"
+                  title="Collapse Datasets"
+                  onClick={() => setDatasetsOpen(false)}
+                >
+                  «
+                </button>
+              </div>
             </div>
-          </div>
-          {inspection && inspection.entries.some((e) => e.kind === 'array') && (
-            <div className="wb-data-dim-filters" role="group" aria-label="Filter datasets by dimensionality">
-              {(
-                [
-                  ['all', 'All', dimCounts.all],
-                  ['1d', '1D', dimCounts['1d']],
-                  ['2d', '2D', dimCounts['2d']],
-                  ['nd', '3D+', dimCounts.nd],
-                ] as const
-              )
-                .filter(([fk, , cnt]) => fk === 'all' || cnt > 0)
-                .map(([fk, lbl, cnt]) => (
-                  <button
-                    key={fk}
-                    type="button"
-                    className={`wb-pill ${dimFilter === fk ? 'is-active' : ''}`}
-                    aria-pressed={dimFilter === fk}
-                    onClick={() => handleSelectDimFilter(fk)}
-                  >
-                    <span>{lbl}</span>
-                    {cnt > 0 && fk !== 'all' && <span className="wb-pill-count wb-num">{cnt}</span>}
-                  </button>
-                ))}
-            </div>
-          )}
-          {inspectLoading ? (
-            <div className="wb-data-tree-empty wb-muted">Inspecting file…</div>
-          ) : !inspection || displayedEntries.length === 0 ? (
-            <div className="wb-data-tree-empty wb-muted">No matching datasets in this filter.</div>
-          ) : (
-            <div className="wb-data-entry-list">
-              {displayedEntries.map((entry) => {
-                const isSelected = entry.path === selectedEntryPath;
-                const resolvedAxes = (entry.axis_labels ?? []).filter(Boolean);
-                return (
-                  <button
-                    key={entry.path}
-                    type="button"
-                    className={`wb-data-entry-btn ${isSelected ? 'is-selected' : ''}`}
-                    aria-pressed={isSelected}
-                    onClick={() => {
-                      setSelectedEntryPath(entry.path);
-                      setOverlays([]);
-                      const defPins = defaultPinnedAxesForEntry(entry, dimFilter);
-                      const defSel = buildSelectionExpr(entry.ndim, defPins);
-                      setPinnedAxes(defPins);
-                      setSelectionExpr(defSel);
-                      if (activeFile) {
-                        void loadSlice(activeFile.path, entry.path, defSel, complexMode);
-                      }
-                    }}
-                  >
-                    <div className="wb-data-entry-top">
-                      <span
-                        className="wb-data-entry-path wb-truncate"
-                        title={entry.label ? `${entry.path} — ${entry.label}` : entry.path}
-                      >
-                        {entry.path}
-                      </span>
-                      {entry.is_complex && <span className="wb-badge-complex">complex</span>}
-                      {entry.is_coordinate && <span className="wb-meta-tag">axis</span>}
-                    </div>
-                    <div className="wb-data-entry-meta wb-num">
-                      <span>
-                        {entry.shape.length > 0 ? entry.shape.join(' × ') : entry.kind}
-                      </span>
-                      <span className="wb-muted">{entry.dtype}</span>
-                      <span className="wb-muted">{formatBytes(entry.nbytes)}</span>
-                    </div>
-                    {resolvedAxes.length > 0 && (
-                      <div className="wb-data-entry-axes wb-muted wb-truncate">
-                        {resolvedAxes.join(' × ')}
+            {inspection && inspection.entries.some((e) => e.kind === 'array') && (
+              <div className="wb-data-dim-filters" role="group" aria-label="Filter datasets by dimensionality">
+                {(
+                  [
+                    ['all', 'All', dimCounts.all],
+                    ['1d', '1D', dimCounts['1d']],
+                    ['2d', '2D', dimCounts['2d']],
+                    ['nd', '3D+', dimCounts.nd],
+                  ] as const
+                )
+                  .filter(([fk, , cnt]) => fk === 'all' || cnt > 0)
+                  .map(([fk, lbl, cnt]) => (
+                    <button
+                      key={fk}
+                      type="button"
+                      className={`wb-pill ${dimFilter === fk ? 'is-active' : ''}`}
+                      aria-pressed={dimFilter === fk}
+                      onClick={() => handleSelectDimFilter(fk)}
+                    >
+                      <span>{lbl}</span>
+                      {cnt > 0 && fk !== 'all' && <span className="wb-pill-count wb-num">{cnt}</span>}
+                    </button>
+                  ))}
+              </div>
+            )}
+            {inspectLoading ? (
+              <div className="wb-data-tree-empty wb-muted">Inspecting file…</div>
+            ) : !inspection || displayedEntries.length === 0 ? (
+              <div className="wb-data-tree-empty wb-muted">No matching datasets in this filter.</div>
+            ) : (
+              <div className="wb-data-entry-list">
+                {displayedEntries.map((entry) => {
+                  const isSelected = entry.path === selectedEntryPath;
+                  const resolvedAxes = (entry.axis_labels ?? []).filter(Boolean);
+                  return (
+                    <button
+                      key={entry.path}
+                      type="button"
+                      className={`wb-data-entry-btn ${isSelected ? 'is-selected' : ''}`}
+                      aria-pressed={isSelected}
+                      onClick={() => {
+                        setSelectedEntryPath(entry.path);
+                        setOverlays([]);
+                        const defPins = defaultPinnedAxesForEntry(entry, dimFilter);
+                        const defSel = buildSelectionExpr(entry.ndim, defPins);
+                        setPinnedAxes(defPins);
+                        setSelectionExpr(defSel);
+                        if (isNarrowPane) setDatasetsOpen(false);
+                        if (activeFile) {
+                          void loadSlice(activeFile.path, entry.path, defSel, complexMode);
+                        }
+                      }}
+                    >
+                      <div className="wb-data-entry-top">
+                        <span
+                          className="wb-data-entry-path wb-truncate"
+                          title={entry.label ? `${entry.path} — ${entry.label}` : entry.path}
+                        >
+                          {entry.path}
+                        </span>
+                        {entry.is_complex && <span className="wb-badge-complex">complex</span>}
+                        {entry.is_coordinate && <span className="wb-meta-tag">axis</span>}
                       </div>
-                    )}
-                    {entry.columns.length > 0 && (
-                      <div className="wb-data-entry-cols wb-muted">
-                        {entry.columns.length}{' '}
-                        {entry.columns.length === 1 ? 'column' : 'columns'}
+                      <div className="wb-data-entry-meta wb-num">
+                        <span>
+                          {entry.shape.length > 0 ? entry.shape.join(' × ') : entry.kind}
+                        </span>
+                        <span className="wb-muted">{entry.dtype}</span>
+                        <span className="wb-muted">{formatBytes(entry.nbytes)}</span>
                       </div>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </aside>
+                      {resolvedAxes.length > 0 && (
+                        <div className="wb-data-entry-axes wb-muted wb-truncate">
+                          {resolvedAxes.join(' × ')}
+                        </div>
+                      )}
+                      {entry.columns.length > 0 && (
+                        <div className="wb-data-entry-cols wb-muted">
+                          {entry.columns.length}{' '}
+                          {entry.columns.length === 1 ? 'column' : 'columns'}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </aside>
+        )}
 
         <div className="wb-data-stage">
           {!activeEntry ? (
@@ -1110,6 +1186,7 @@ export function DatasetBrowserPane({
                         zLabel={zAxisLabel}
                         zScale={heatmapZScale}
                         onChangeZScale={setHeatmapZScale}
+                        resetKey={`${activeFile?.path ?? ''}::${activeEntry?.path ?? ''}`}
                         ariaLabel="2D dataset slice heatmap"
                       />
                     );

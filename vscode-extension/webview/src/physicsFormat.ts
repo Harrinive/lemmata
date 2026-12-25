@@ -981,8 +981,36 @@ export async function openSourceArtifact(
 
 export function formatStatusLabel(status?: string | null): string {
   const clean = (status ?? 'proposed').trim().toLowerCase();
-  if (!clean) return 'Proposed';
+  if (!clean || clean === 'proposed') return 'Working';
+  if (clean === 'verified') return 'Accepted';
   return clean.charAt(0).toUpperCase() + clean.slice(1);
+}
+
+/**
+ * Turn a raw figure filename or relative path (e.g. `runs/fig1_bare_spectrum_summary.png`)
+ * into a crisp, human-readable physics figure title (`Bare spectrum summary`).
+ * Preserves already-humanized titles (containing spaces or LaTeX `$`) cleanly.
+ */
+export function humanizeFigureTitle(rawNameOrPath?: string | null): string {
+  const raw = (rawNameOrPath ?? '').trim();
+  if (!raw) return 'Attached figure';
+  const base = basenameOf(raw);
+  if (base.includes('$')) return base;
+  const noExt = base.replace(/\.(?:png|jpe?g|webp|gif|svg|pdf)$/i, '').trim();
+  if (!noExt) return base;
+  // If already contains spaces and no underscores, preserve cleanly.
+  if (noExt.includes(' ') && !noExt.includes('_')) {
+    return noExt.charAt(0).toUpperCase() + noExt.slice(1);
+  }
+  // Strip common leading figure/plot index prefixes like `fig1_`, `fig_02-`, `plot3_`, `figure_`.
+  let stripped = noExt.replace(/^(?:fig(?:ure)?|plot|chart|panel)\s*[_\-]?\d*[a-z]?[_\-]+/i, '');
+  if (!stripped.trim()) stripped = noExt;
+  const words = stripped
+    .replace(/[_\-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!words) return noExt;
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 export interface MathSpanInterval {
