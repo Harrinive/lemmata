@@ -812,6 +812,7 @@
   box-shadow: var(--cm-shadow-popover);
   overflow: hidden;
   transform-origin: top left;
+  animation: none;
   opacity: 1;
   transform: translateY(0) scale(1);
   will-change: transform, opacity;

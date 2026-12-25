@@ -74,10 +74,17 @@ export function useFloatingPresence(
     };
   }, [isOpen, exitDurationMs]);
 
+  const effectivePhase: FloatingPresencePhase =
+    isOpen && phase === 'hidden'
+      ? prefersReducedMotion()
+        ? 'open'
+        : 'entering'
+      : phase;
+
   return {
-    mounted: phase !== 'hidden',
-    phase,
-    dataState: phase === 'hidden' ? 'closing' : phase,
+    mounted: effectivePhase !== 'hidden',
+    phase: effectivePhase,
+    dataState: effectivePhase === 'hidden' ? 'closing' : effectivePhase,
   };
 }
 
