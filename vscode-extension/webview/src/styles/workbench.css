@@ -829,6 +829,9 @@ body,
   background: var(--brand-soft);
   color: var(--prio-core-fg);
 }
+.wb-pill.wb-pill-brand.is-active .wb-muted {
+  color: var(--prio-core-fg);
+}
 .wb-pill-count {
   font-size: 11px;
   color: var(--fg-3);

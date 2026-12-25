@@ -87,7 +87,14 @@ export function usePresenceTransition(
     return () => window.clearTimeout(timer);
   }, [isOpen, exitDurationMs]);
 
-  return phase;
+  const effectivePhase: PresencePhase =
+    isOpen && phase === 'hidden'
+      ? prefersReducedMotion()
+        ? 'open'
+        : 'entering'
+      : phase;
+
+  return effectivePhase;
 }
 
 /**
