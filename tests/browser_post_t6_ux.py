@@ -227,7 +227,7 @@ def build_post_t6_fixture(ws: Path) -> dict[str, str]:
             cluster="Alpha Conclusions",
             summary="A continuous sweet spot achieves rapid state separation while keeping relaxation negligible.",
             statement=(
-                "A continuous sweet spot achieves rapid state separation while keeping relaxation negligible. "
+                "A continuous sweet spot achieves rapid state separation while keeping relaxation negligible.\n\n"
                 "The figure maps the dressed dispersive shift alongside the residual Purcell rate."
             ),
             artifacts=[ArtifactRef(file=fig_rel, role="figure", label="Bare spectrum summary")],

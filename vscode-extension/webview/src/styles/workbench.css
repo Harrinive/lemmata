@@ -1998,6 +1998,8 @@ body,
   white-space: normal;
   overflow-wrap: break-word;
   overflow: visible;
+  text-overflow: clip;
+  -webkit-line-clamp: unset;
   min-width: 0;
 }
 

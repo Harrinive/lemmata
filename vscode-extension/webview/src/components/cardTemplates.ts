@@ -1,6 +1,5 @@
 import {
   formatSourceLocation,
-  humanizePhysicsKey,
   normalizeClaimKind,
   resolveArtifactOpenTarget,
   selectSourceArtifacts,
@@ -37,10 +36,11 @@ export const DETAILED_SLOT_BUFFER_PX = 18;
 export const MAX_CARD_SOURCES = 2;
 
 const DETAILED_MIN_HEIGHT = 82;
-const DETAILED_MAX_HEIGHT = 520;
+const DETAILED_MAX_HEIGHT = 560;
 const FIG_MIN_HEIGHT = 112;
 const FIG_MAX_HEIGHT = 196;
 const FIG_DEFAULT_HEIGHT = 148;
+const TAKEAWAY_MAX_VISIBLE_CHARS = 360;
 
 const DISPLAY_EQ_DOLLAR_RE = /\$\$([\s\S]+?)\$\$/;
 const DISPLAY_EQ_BRACKET_RE = /\\\[([\s\S]+?)\\\]/;
@@ -182,43 +182,59 @@ function extractFirstParagraph(rawText: string): string {
   return '';
 }
 
+function visibleTextLength(text: string): number {
+  return stripLatexToAccessibleText(text).length;
+}
+
+function endsWithTruncationEllipsis(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed.endsWith('…') || trimmed.endsWith('...');
+}
+
 /**
- * Pick 1–2 complete sentences cleanly — NEVER chopping mid-sentence with `"..."`!
+ * Pick 1–2 complete sentences cleanly using visible (LaTeX-stripped) character count —
+ * NEVER chopping mid-sentence with `"..."` or `"…"`!
  */
-function pickCompletePunchline(raw: string, maxSoftChars = 240): string {
+function pickCompletePunchline(raw: string, maxVisibleChars = TAKEAWAY_MAX_VISIBLE_CHARS): string {
   const cleaned = raw.replace(/\s+/g, ' ').trim();
   if (!cleaned) return '';
-  if (cleaned.length <= maxSoftChars) return cleaned;
+  if (visibleTextLength(cleaned) <= maxVisibleChars) return cleaned;
   const sentences = splitCompleteSentences(cleaned);
   if (sentences.length === 0) return cleaned;
   if (sentences.length === 1) return sentences[0];
   const two = `${sentences[0]} ${sentences[1]}`;
-  if (two.length <= maxSoftChars + 60) return two;
+  if (visibleTextLength(two) <= maxVisibleChars) return two;
   return sentences[0];
 }
 
 /**
  * Derive the complete short slide punchline shown on Micro cards.
- * Never truncates mid-sentence with `"..."`.
+ * Never truncates mid-sentence with `"..."` or `"…"`.
  */
 export function selectCardTakeawayText(node: GraphNode): string {
+  const rawStmt = normalizeProseEscapes(node.statement ?? '').trim();
+  const stmtPara1 = rawStmt
+    ? extractFirstParagraph(extractDisplayEquation(rawStmt)?.strippedText ?? rawStmt)
+    : '';
+
   const directSummary = normalizeProseEscapes(node.summary ?? '').trim();
   if (directSummary) {
     const stripped = extractDisplayEquation(directSummary)?.strippedText ?? directSummary;
     const para = extractFirstParagraph(stripped);
-    if (para) return pickCompletePunchline(para, 260);
+    if (para && (!endsWithTruncationEllipsis(para) || !stmtPara1)) {
+      return pickCompletePunchline(para, TAKEAWAY_MAX_VISIBLE_CHARS);
+    }
   }
   const directTakeaway = normalizeProseEscapes(node.takeaway ?? '').trim();
   if (directTakeaway) {
     const stripped = extractDisplayEquation(directTakeaway)?.strippedText ?? directTakeaway;
     const para = extractFirstParagraph(stripped);
-    if (para) return pickCompletePunchline(para, 260);
+    if (para && (!endsWithTruncationEllipsis(para) || !stmtPara1)) {
+      return pickCompletePunchline(para, TAKEAWAY_MAX_VISIBLE_CHARS);
+    }
   }
-  const rawStmt = normalizeProseEscapes(node.statement ?? '').trim();
-  if (rawStmt) {
-    const stripped = extractDisplayEquation(rawStmt)?.strippedText ?? rawStmt;
-    const para1 = extractFirstParagraph(stripped);
-    if (para1) return pickCompletePunchline(para1, 240);
+  if (stmtPara1) {
+    return pickCompletePunchline(stmtPara1, TAKEAWAY_MAX_VISIBLE_CHARS);
   }
   return '';
 }
@@ -226,97 +242,416 @@ export function selectCardTakeawayText(node: GraphNode): string {
 export const selectCardBodyText = selectCardTakeawayText;
 
 const UNIT_TOKEN =
-  '(?:%|×|x|dB|Hz|kHz|MHz|GHz|THz|eV|meV|keV|MeV|GeV|ns|µs|us|ms|s|K|mK|µK|nm|µm|mm|cm|m|T|mT|G|V|mV|µV|A|mA|µA|nA|W|mW|µW|rad|deg|°|Φ₀|Φ_0)';
-const NUM_CORE = '[+-]?(?:\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?|10\\^\\{?[+-]?\\d+\\}?)';
+  '(?:%|×|x|dB|Hz|kHz|MHz|GHz|THz|eV|meV|keV|MeV|GeV|ns|µs|μs|us|ms|s|K|mK|µK|μK|nm|µm|μm|mm|cm|m|T|mT|G|V|mV|µV|μV|A|mA|µA|μA|nA|W|mW|µW|μW|rad|deg|°|Φ₀|Φ_0)';
+const UNIT_PRESENT_RE = new RegExp(`(?:^|[\\s\\d}])(${UNIT_TOKEN})(?=[\\s),.;:\\]}]|$)`);
+const NUM_CORE =
+  '[+-]?(?:\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?(?:\\s*[×x]\\s*10\\^\\{?[+-]?\\d+\\}?)?|10\\^\\{?[+-]?\\d+\\}?)';
 const QUANT_EXPR = `(?:[≤≥<>≈~±]\\s*)?${NUM_CORE}(?:\\s*${UNIT_TOKEN})?`;
+const QUANT_WITH_UNIT = `(?:[≤≥<>≈~±]\\s*)?${NUM_CORE}\\s*${UNIT_TOKEN}`;
 
 const CONTRAST_ARROW_RE = new RegExp(
-  `(${QUANT_EXPR})\\s*(?:→|->|to)\\s*(${QUANT_EXPR})`,
-  'i',
+  `(${QUANT_EXPR})\\s*(?:→|->)\\s*(${QUANT_EXPR})`,
 );
 const CONTRAST_VS_RE = new RegExp(
   `(${QUANT_EXPR})\\s+(?:vs\\.?|versus)\\s+(${QUANT_EXPR})`,
   'i',
 );
-const NAMED_METRIC_RE = new RegExp(
-  `(\\$[^$]{1,28}\\$|[A-Za-z][A-Za-z0-9_\\-/]{0,14})\\s*([=≈≤≥<>])\\s*(${QUANT_EXPR})`,
+const CONTRAST_FROM_TO_RE = new RegExp(
+  `\\bfrom\\s+(${QUANT_EXPR})\\s+to\\s+(${QUANT_EXPR})`,
+  'i',
+);
+const CONTRAST_UNIT_TO_RE = new RegExp(
+  `(${QUANT_WITH_UNIT})\\s+to\\s+(${QUANT_WITH_UNIT})`,
+  'i',
+);
+const PROSE_NAMED_METRIC_RE = new RegExp(
+  `(?<![\\\\A-Za-z0-9_])([A-Za-z][A-Za-z0-9_\\-/]{0,16})\\s*(<=|>=|[=≈≤≥<>])\\s*(${QUANT_EXPR})`,
+  'g',
+);
+const LEADING_OP_QUANT_RE = new RegExp(
+  `^\\s*(<=|>=|[=≈≤≥<>])\\s*(${QUANT_EXPR})`,
 );
 const STANDALONE_METRIC_RE = new RegExp(
   `(?:^|[\\s(,;:])(([≤≥<>≈~±]\\s*)?${NUM_CORE}\\s*${UNIT_TOKEN})(?=[\\s),.;:]|$)`,
 );
-const CONTRAST_VERB_RE = /\b(?:refutes?|exceeds?|improves?|reduces?|suppresses?|doubles?|halves?|outperforms?|vs\.?|versus)\b/i;
+const MATH_CLAUSE_REL_RE =
+  /^(.+?)\s*(=|\\approx|\\simeq|\\sim|\\leq|\\le|\\geq|\\ge|<=|>=|≤|≥|<|>)\s*(.+)$/;
+const MATH_RHS_NUMERIC_RE = new RegExp(
+  `^(?:[≤≥<>≈~±]\\s*)?${NUM_CORE}(?:\\s*(?:–|—|-|\\.\\.)\\s*${NUM_CORE})?(?:\\s*${UNIT_TOKEN})?$`,
+);
+const MATH_STANDALONE_UNIT_RE = new RegExp(
+  `^(?:[≤≥<>≈~±]\\s*)?${NUM_CORE}\\s*${UNIT_TOKEN}$`,
+);
+const CONTRAST_VERB_RE =
+  /\b(?:refutes?|exceeds?|improves?|reduces?|suppresses?|doubles?|halves?|outperforms?|vs\.?|versus)\b/i;
+
+const DISCRETIZATION_PRECOND_LHS_RE =
+  /^(?:[nmlk]_(?:cut|trunc|max|phot|ph|cav|res|trans|tr|q|t|r|b|f|ng|grid|pts|steps|levels|modes|basis|hilb|dim)|ncut|nt|nr|nphot|nmax|nng|ngrid|dim|dt|dx|dy|dz|dng|dn_g|delta_ng|delta_nbar|delta_t|delta_x|tol|rtol|atol|eps_tol|seed|n_iter|max_iter)$/i;
+
+const BARE_SETUP_LHS_RE =
+  /^(?:n_g|ng|phi_ext|varphi_ext|flux_ext|e_[a-z]+\/e_[a-z]+|[ijklmnpqrs])$/i;
+
+const OUTCOME_DIMENSIONLESS_LHS_RE =
+  /(?:fidelity|snr|q_?factor|speedup|gain|margin|error|err|leak|safe|crit|ion|purcell|ratio|factor|p_err|p_leak|r2|r\^2|corr)/i;
+
+interface InlineTextSegment {
+  kind: 'prose' | 'math';
+  text: string;
+  raw: string;
+}
+
+/**
+ * Split text into prose chunks and complete inline `$...$` math spans without
+ * ever slicing inside a math span.
+ */
+function splitInlineMathSpans(text: string): InlineTextSegment[] {
+  const segs: InlineTextSegment[] = [];
+  let buf = '';
+  let i = 0;
+
+  const flushProse = () => {
+    if (buf) {
+      segs.push({ kind: 'prose', text: buf, raw: buf });
+      buf = '';
+    }
+  };
+
+  while (i < text.length) {
+    if (text[i] === '\\' && text[i + 1] === '$') {
+      buf += '\\$';
+      i += 2;
+      continue;
+    }
+    if (text[i] === '$' && text[i + 1] === '$') {
+      // Skip display math spans (already handled by `extractDisplayEquation`).
+      const end = text.indexOf('$$', i + 2);
+      if (end > i + 2) {
+        flushProse();
+        i = end + 2;
+        continue;
+      }
+    }
+    if (text[i] === '$' && text[i + 1] !== '$') {
+      let j = i + 1;
+      let close = -1;
+      while (j < text.length) {
+        if (text[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (text[j] === '\n') break;
+        if (text[j] === '$' && text[j + 1] !== '$') {
+          close = j;
+          break;
+        }
+        j += 1;
+      }
+      if (close > i + 1) {
+        flushProse();
+        const raw = text.slice(i, close + 1);
+        segs.push({ kind: 'math', text: text.slice(i + 1, close).trim(), raw });
+        i = close + 1;
+        continue;
+      }
+    }
+    buf += text[i];
+    i += 1;
+  }
+  flushProse();
+  return segs;
+}
+
+function normalizeLatexForMetricScan(raw: string): string {
+  let out = raw;
+  for (let pass = 0; pass < 3; pass++) {
+    const next = out.replace(
+      /\\(?:text|textrm|mathrm|mathbf|mathit|operatorname)\s*\{([^{}]*)\}/g,
+      ' $1 ',
+    );
+    if (next === out) break;
+    out = next;
+  }
+  return out
+    .replace(/\\(?:longrightarrow|rightarrow|to)\b/g, ' → ')
+    .replace(/\\(?:leq|le)\b/g, '≤')
+    .replace(/\\(?:geq|ge)\b/g, '≥')
+    .replace(/\\approx\b/g, '≈')
+    .replace(/\\pm\b/g, '±')
+    .replace(/\\times\b/g, '×')
+    .replace(/\\mu\b/g, 'µ')
+    .replace(/\\%/g, '%')
+    .replace(/\\[,;:! ]/g, ' ')
+    .replace(/\\(?:left|right)\b/g, '')
+    .replace(/\$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function splitTopLevelMathClauses(mathInner: string): string[] {
+  const out: string[] = [];
+  let depthBrace = 0;
+  let depthParen = 0;
+  let depthBracket = 0;
+  let start = 0;
+  for (let i = 0; i < mathInner.length; i++) {
+    const ch = mathInner[i];
+    if (ch === '\\') {
+      i += 1;
+      continue;
+    }
+    if (ch === '{') depthBrace += 1;
+    else if (ch === '}') depthBrace = Math.max(0, depthBrace - 1);
+    else if (ch === '(') depthParen += 1;
+    else if (ch === ')') depthParen = Math.max(0, depthParen - 1);
+    else if (ch === '[') depthBracket += 1;
+    else if (ch === ']') depthBracket = Math.max(0, depthBracket - 1);
+    else if ((ch === ',' || ch === ';') && depthBrace === 0 && depthParen === 0 && depthBracket === 0) {
+      const piece = mathInner.slice(start, i).trim();
+      if (piece) out.push(piece);
+      start = i + 1;
+    }
+  }
+  const tail = mathInner.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+function normalizeLhsIdentifier(lhs: string): string {
+  let out = lhs;
+  for (let pass = 0; pass < 3; pass++) {
+    const next = out.replace(
+      /\\(?:text|textrm|mathrm|mathbf|mathit|bar|hat|tilde|vec|overline|operatorname)\s*\{([^{}]*)\}/g,
+      '$1',
+    );
+    if (next === out) break;
+    out = next;
+  }
+  return out
+    .replace(/\\(?:left|right)\b/g, '')
+    .replace(/\\([A-Za-z]+)/g, '$1')
+    .replace(/[|{}()\s]/g, '')
+    .trim();
+}
+
+function isInequalityOp(op: string): boolean {
+  return /^(?:<=|>=|<|>|≤|≥|\\le|\\leq|\\ge|\\geq)$/.test(op.trim());
+}
+
+function shouldSkipPreconditionEquality(
+  rawLhs: string,
+  op: string,
+  rhsHasUnit: boolean,
+): boolean {
+  const normLhs = normalizeLhsIdentifier(rawLhs);
+  if (!normLhs) return true;
+  // Always skip discretization, truncation, grid-step, and solver tolerance preconditions.
+  if (DISCRETIZATION_PRECOND_LHS_RE.test(normLhs)) {
+    return true;
+  }
+  const isBound = isInequalityOp(op);
+  if (isBound) {
+    // Keep genuine outcome bounds (e.g., `n <= 20`, `\bar{n} \le 27`, `\Delta_{\min} >= 0.35 MHz`).
+    return false;
+  }
+  if (rhsHasUnit) {
+    // Full physical equations carrying explicit units (MHz, GHz, kHz, µs, %, dB, ...) are valid highlights.
+    return false;
+  }
+  // Bare dimensionless equalities: skip setup/bias/ratio/index preconditions (`n_g = 0`, `E_J/E_C = 50`, `n = 21`)
+  // and skip any other dimensionless equality unless LHS clearly names an outcome metric.
+  if (BARE_SETUP_LHS_RE.test(normLhs)) {
+    return true;
+  }
+  return !OUTCOME_DIMENSIONLESS_LHS_RE.test(normLhs);
+}
+
+function isMeaningfulContrastPair(a: string, b: string, requireUnit: boolean): boolean {
+  const hasUnit = UNIT_PRESENT_RE.test(a) || UNIT_PRESENT_RE.test(b);
+  if (requireUnit) return hasUnit;
+  if (hasUnit) return true;
+  // Without units, accept decimal or scientific contrasts (e.g. `0.10 → 1.23`),
+  // skipping bare small integer ranges like `0 → 1` or `1 → 3`.
+  return /[.eE^]/.test(a) || /[.eE^]/.test(b);
+}
+
+interface RankedMetricCandidate {
+  score: number;
+  highlight: MetricHighlight;
+}
+
+function extractContrastFromText(text: string): MetricHighlight | null {
+  const norm = normalizeLatexForMetricScan(text);
+  const arrowMatch = CONTRAST_ARROW_RE.exec(norm);
+  if (arrowMatch && isMeaningfulContrastPair(arrowMatch[1], arrowMatch[2], false)) {
+    return {
+      primary: `${arrowMatch[1].trim()} → ${arrowMatch[2].trim()}`,
+      isContrast: true,
+    };
+  }
+  const vsMatch = CONTRAST_VS_RE.exec(norm);
+  if (vsMatch && isMeaningfulContrastPair(vsMatch[1], vsMatch[2], false)) {
+    return {
+      primary: `${vsMatch[1].trim()} vs. ${vsMatch[2].trim()}`,
+      isContrast: true,
+    };
+  }
+  const fromToMatch = CONTRAST_FROM_TO_RE.exec(norm);
+  if (fromToMatch && isMeaningfulContrastPair(fromToMatch[1], fromToMatch[2], true)) {
+    return {
+      primary: `${fromToMatch[1].trim()} → ${fromToMatch[2].trim()}`,
+      isContrast: true,
+    };
+  }
+  const unitToMatch = CONTRAST_UNIT_TO_RE.exec(norm);
+  if (unitToMatch && isMeaningfulContrastPair(unitToMatch[1], unitToMatch[2], true)) {
+    return {
+      primary: `${unitToMatch[1].trim()} → ${unitToMatch[2].trim()}`,
+      isContrast: true,
+    };
+  }
+  return null;
+}
+
+function extractBestEquationOrBound(text: string): RankedMetricCandidate | null {
+  const segs = splitInlineMathSpans(text);
+  const isContrastCtx = CONTRAST_VERB_RE.test(text);
+  let best: RankedMetricCandidate | null = null;
+
+  const consider = (score: number, primary: string) => {
+    if (!best || score > best.score) {
+      best = { score, highlight: { primary, isContrast: isContrastCtx } };
+    }
+  };
+
+  for (let idx = 0; idx < segs.length; idx++) {
+    const seg = segs[idx];
+
+    if (seg.kind === 'math') {
+      // Check hybrid form: complete `$LHS$` immediately followed by prose `= 2.41 MHz` or `<= 20`.
+      const nextSeg = segs[idx + 1];
+      if (
+        nextSeg &&
+        nextSeg.kind === 'prose' &&
+        !/[=<>]|\\(?:le|leq|ge|geq|approx|simeq|sim)\b/.test(seg.text) &&
+        seg.text.length <= 34
+      ) {
+        const lead = LEADING_OP_QUANT_RE.exec(nextSeg.text);
+        if (lead) {
+          const op = lead[1].trim();
+          const rhs = lead[2].trim();
+          const rhsHasUnit = UNIT_PRESENT_RE.test(rhs);
+          if (!shouldSkipPreconditionEquality(seg.text, op, rhsHasUnit)) {
+            const score = (rhsHasUnit ? 30 : 0) + (isInequalityOp(op) ? 20 : 10);
+            consider(score, `${seg.raw} ${op} ${rhs}`);
+          }
+        }
+      }
+
+      // Inspect complete equations/bounds INSIDE `$...$` without ever matching partial LaTeX macros.
+      for (const clause of splitTopLevelMathClauses(seg.text)) {
+        if (clause.length > 56) continue;
+        if (/\\(?:to|rightarrow|leftrightarrow|implies)\b|\\\\/.test(clause)) continue;
+        const rel = MATH_CLAUSE_REL_RE.exec(clause);
+        if (!rel) continue;
+        const lhs = rel[1].trim();
+        const op = rel[2].trim();
+        const rhs = rel[3].trim().replace(/[.,;:]+$/, '').trim();
+        if (!lhs || !rhs || lhs.length > 36 || /^\d/.test(lhs)) continue;
+        // Skip chained comparisons like `0 < x < 1` where RHS still contains another relation.
+        if (/[=<>]|\\(?:le|leq|ge|geq|approx)\b/.test(rhs)) continue;
+
+        const normRhs = normalizeLatexForMetricScan(rhs);
+        if (!MATH_RHS_NUMERIC_RE.test(normRhs)) continue;
+        const rhsHasUnit = UNIT_PRESENT_RE.test(normRhs);
+        if (shouldSkipPreconditionEquality(lhs, op, rhsHasUnit)) continue;
+
+        const score = (rhsHasUnit ? 32 : 0) + (isInequalityOp(op) ? 22 : 10);
+        consider(score, `$${clause}$`);
+      }
+      continue;
+    }
+
+    // Prose segment strictly outside `$...$`: safe to match prose `var = value` with backslash guard.
+    PROSE_NAMED_METRIC_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = PROSE_NAMED_METRIC_RE.exec(seg.text)) !== null) {
+      const lhs = m[1].trim();
+      const op = m[2].trim();
+      const rhs = m[3].trim();
+      const rhsHasUnit = UNIT_PRESENT_RE.test(rhs);
+      if (shouldSkipPreconditionEquality(lhs, op, rhsHasUnit)) continue;
+      const score = (rhsHasUnit ? 30 : 0) + (isInequalityOp(op) ? 20 : 10);
+      consider(score, `${lhs} ${op} ${rhs}`);
+    }
+  }
+
+  return best;
+}
+
+function extractStandaloneUnitMetric(text: string): MetricHighlight | null {
+  const segs = splitInlineMathSpans(text);
+  const isContrastCtx = CONTRAST_VERB_RE.test(text);
+
+  for (const seg of segs) {
+    if (seg.kind === 'prose') {
+      const standalone = STANDALONE_METRIC_RE.exec(seg.text);
+      if (standalone) {
+        return {
+          primary: standalone[1].trim(),
+          isContrast: isContrastCtx,
+        };
+      }
+    } else if (seg.kind === 'math' && seg.text.length <= 32) {
+      if (/[=]|\\(?:approx|simeq|sim)\b/.test(seg.text)) continue;
+      const norm = normalizeLatexForMetricScan(seg.text);
+      if (MATH_STANDALONE_UNIT_RE.test(norm)) {
+        return {
+          primary: norm,
+          isContrast: isContrastCtx,
+        };
+      }
+    }
+  }
+  return null;
+}
 
 function extractMetricHighlight(node: GraphNode, punchline: string): MetricHighlight | null {
   const kind = normalizeClaimKind(node.kind);
-  if (kind === 'question') return null;
+  // Assumptions and questions always use the clean Statement / Question focal box (ADR 0004).
+  if (kind === 'question' || kind === 'assumption') return null;
 
-  const searchTexts = [punchline, node.title, node.statement ?? ''].filter(Boolean);
-  for (const text of searchTexts) {
-    const arrowMatch = CONTRAST_ARROW_RE.exec(text);
-    if (arrowMatch) {
-      return {
-        primary: `${arrowMatch[1].trim()} → ${arrowMatch[2].trim()}`,
-        isContrast: true,
-      };
-    }
-    const vsMatch = CONTRAST_VS_RE.exec(text);
-    if (vsMatch) {
-      return {
-        primary: `${vsMatch[1].trim()} vs. ${vsMatch[2].trim()}`,
-        isContrast: true,
-      };
-    }
+  const primaryTexts = [punchline, node.title].filter(Boolean);
+  const allTexts = [...primaryTexts, node.statement ?? ''].filter(Boolean);
+
+  // Tier 1: Outcome contrasts (`15.2% → 25.0%`, `2.4 MHz → 0.18 MHz`, `37.7 µs vs. 1.39 µs`).
+  for (const text of allTexts) {
+    const contrast = extractContrastFromText(text);
+    if (contrast) return contrast;
   }
 
-  for (const text of searchTexts) {
-    const named = NAMED_METRIC_RE.exec(text);
-    if (named) {
-      const lhs = named[1].trim();
-      const op = named[2].trim();
-      const rhs = named[3].trim();
-      // Skip trivial integer indices like `n = 0` or `k = 1` unless units/comparator present.
-      if (/^[ijkmn]$/i.test(lhs) && op === '=' && /^[012]$/.test(rhs)) {
-        continue;
-      }
-      return {
-        primary: `${lhs} ${op} ${rhs}`,
-        isContrast: CONTRAST_VERB_RE.test(text),
-      };
+  // Tier 2: Full physical equations with units or outcome bounds (`n <= 20`, `$g_{01}/2\pi = 0.10\text{ GHz}$`),
+  // skipping bare parameter/precondition equalities (`n_g = 0`, `E_J/E_C = 50`, `N_cut = 80`, `n = 21`).
+  let bestPrimaryEq: RankedMetricCandidate | null = null;
+  for (const text of primaryTexts) {
+    const cand = extractBestEquationOrBound(text);
+    if (cand && (!bestPrimaryEq || cand.score > bestPrimaryEq.score)) {
+      bestPrimaryEq = cand;
     }
   }
+  if (bestPrimaryEq) return bestPrimaryEq.highlight;
 
-  for (const text of searchTexts) {
-    const standalone = STANDALONE_METRIC_RE.exec(text);
-    if (standalone) {
-      return {
-        primary: standalone[1].trim(),
-        isContrast: CONTRAST_VERB_RE.test(text),
-      };
-    }
+  if (node.statement) {
+    const stmtEq = extractBestEquationOrBound(node.statement);
+    if (stmtEq) return stmtEq.highlight;
   }
 
-  // Fallback to a crisp single headline regime value when no prose metric was matched
-  // on numeric/analytic findings that carry a compact contrast or regime bound.
-  if (kind === 'numeric' && node.regime && Object.keys(node.regime).length > 0) {
-    const entries = Object.entries(node.regime);
-    for (const [k, v] of entries) {
-      if (typeof v === 'number' && Number.isFinite(v)) {
-        const label = node.regime_labels?.[k] ?? humanizePhysicsKey(k);
-        return {
-          primary: `${label} = ${v}`,
-          isContrast: CONTRAST_VERB_RE.test(punchline),
-        };
-      }
-      if (Array.isArray(v) && v.length === 2 && typeof v[0] === 'number' && typeof v[1] === 'number') {
-        const label = node.regime_labels?.[k] ?? humanizePhysicsKey(k);
-        return {
-          primary: `${label}: ${v[0]} – ${v[1]}`,
-          isContrast: false,
-        };
-      }
-    }
+  // Tier 3: Standalone physical quantities with explicit units (e.g. `3%`, `37.7 µs`, `≤ 100 kHz`).
+  for (const text of allTexts) {
+    const standalone = extractStandaloneUnitMetric(text);
+    if (standalone) return standalone;
   }
 
+  // No genuine outcome metric found -> fall back cleanly to `'statement'` slide layout.
   return null;
 }
 

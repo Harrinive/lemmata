@@ -81,7 +81,7 @@ import {
   parseStatementBlocks,
   renderStatementList,
 } from './ClaimInspector';
-import { ExpandedSlideView } from './ExpandedSlideView';
+import { ExpandedSlideView, deduplicateStatementForNotes } from './ExpandedSlideView';
 import {
   ContextMenu,
   type ContextMenuActions,
@@ -2042,7 +2042,8 @@ function KnowledgeMapInner({
 
   const didInitialFitRef = useRef(false);
   const userMovedViewportRef = useRef(false);
-  const lastFittedNodeCountRef = useRef(0);
+  const prevNodeCountRef = useRef(0);
+  const prevClusterCountRef = useRef(0);
   const prevFilterKeyRef = useRef<string>('all|all');
   const pendingFitClusterRef = useRef<string | null>(null);
   const pendingCenterClaimIdRef = useRef<string | null>(null);
@@ -2642,7 +2643,8 @@ function KnowledgeMapInner({
   useEffect(() => {
     if (filteredNodes.length === 0) {
       didInitialFitRef.current = false;
-      lastFittedNodeCountRef.current = 0;
+      prevNodeCountRef.current = 0;
+      prevClusterCountRef.current = 0;
       prevFilterKeyRef.current = '';
       return;
     }
@@ -2652,6 +2654,7 @@ function KnowledgeMapInner({
     if (layout.filterKey !== activeFilterKey) return;
 
     const layoutNodeCount = modeLayouts.meso.claims.length;
+    const layoutClusterCount = modeLayouts.meso.clusterCount;
     const filterChanged = prevFilterKeyRef.current !== layout.filterKey;
     prevFilterKeyRef.current = layout.filterKey;
 
@@ -2679,7 +2682,8 @@ function KnowledgeMapInner({
         raf2 = requestAnimationFrame(() => {
           const isInitial = !didInitialFitRef.current;
           didInitialFitRef.current = true;
-          lastFittedNodeCountRef.current = layoutNodeCount;
+          prevNodeCountRef.current = layoutNodeCount;
+          prevClusterCountRef.current = layoutClusterCount;
           const cam = computeClaimCenterCamera(claimLayout, focusRequest.id, {
             inspectorOpen: true,
             zoomOverride: claimLayout.mode === 'micro' ? DETAILED_FOCUS_ZOOM : 0.86,
@@ -2696,7 +2700,8 @@ function KnowledgeMapInner({
 
     if (!didInitialFitRef.current) {
       didInitialFitRef.current = true;
-      lastFittedNodeCountRef.current = layoutNodeCount;
+      prevNodeCountRef.current = layoutNodeCount;
+      prevClusterCountRef.current = layoutClusterCount;
       const raf = requestAnimationFrame(() => {
         const cam = computeFullFitForMode(effectiveMode, modeLayouts, Boolean(selectedNodeId));
         if (cam) commitCamera(cam, 0);
@@ -2704,23 +2709,26 @@ function KnowledgeMapInner({
       return () => cancelAnimationFrame(raf);
     }
 
-    // Live expansion auto-fit: when a seed graph (<= 2 nodes) grows to a multi-node graph (>= 3)
-    // and the user has not manually panned/zoomed since mount, re-fit the full expanded graph.
-    const grewFromSeed =
+    // Continuous live expansion auto-fit: whenever nodes or sections grow and the user
+    // has not manually panned/zoomed since mount, smoothly refit the updated layout bounds.
+    const graphGrew =
       !userMovedViewportRef.current &&
-      lastFittedNodeCountRef.current > 0 &&
-      lastFittedNodeCountRef.current <= 2 &&
-      layoutNodeCount >= 3;
-    if (grewFromSeed) {
-      lastFittedNodeCountRef.current = layoutNodeCount;
+      prevNodeCountRef.current > 0 &&
+      (layoutNodeCount > prevNodeCountRef.current ||
+        layoutClusterCount > prevClusterCountRef.current);
+    prevNodeCountRef.current = layoutNodeCount;
+    prevClusterCountRef.current = layoutClusterCount;
+    if (
+      graphGrew &&
+      !pendingCenterClaimIdRef.current &&
+      !pendingDetailedFocusClusterRef.current &&
+      !pendingFitClusterRef.current
+    ) {
       const raf = requestAnimationFrame(() => {
         const cam = computeFullFitForMode(effectiveMode, modeLayouts, Boolean(selectedNodeId));
         if (cam) commitCamera(cam, 220);
       });
       return () => cancelAnimationFrame(raf);
-    }
-    if (layoutNodeCount !== lastFittedNodeCountRef.current) {
-      lastFittedNodeCountRef.current = layoutNodeCount;
     }
 
     if (pendingCenterClaimIdRef.current) {
@@ -6277,6 +6285,12 @@ function KnowledgeMapInner({
               liveSlideNode && (liveSlideNode.status === 'proposed' || liveSlideNode.status === 'stale'),
             );
             const slidePunchline = liveSlideNode ? selectCardTakeawayText(liveSlideNode) : '';
+            const deduplicatedNotesStmt = liveSlideNode?.statement
+              ? deduplicateStatementForNotes(liveSlideNode.statement, slidePunchline)
+              : '';
+            const slideNotesBlocks = deduplicatedNotesStmt
+              ? parseStatementBlocks(deduplicatedNotesStmt)
+              : [];
             const slideFilePath = liveSlideNode
               ? (liveSlideNode.file ?? '').trim() || `knowledge/claims/${liveSlideNode.id}.md`
               : '';
@@ -6309,9 +6323,9 @@ function KnowledgeMapInner({
                 punchline={slidePunchline || undefined}
                 notesHeading="Speaker Notes"
                 notesContent={
-                  liveSlideNode?.statement ? (
+                  slideNotesBlocks.length > 0 ? (
                     <div className="wb-statement">
-                      {parseStatementBlocks(liveSlideNode.statement).map((block, idx) => {
+                      {slideNotesBlocks.map((block, idx) => {
                         if (block.kind !== 'paragraph') {
                           return renderStatementList(block, idx, false);
                         }

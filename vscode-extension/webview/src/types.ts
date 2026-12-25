@@ -267,6 +267,7 @@ export interface StudySummary {
   title: string;
   scientific_intent: string;
   run_count: number;
+  effective_run_count?: number;
   planned_count?: number;
   running_count?: number;
   converged_count: number;
@@ -276,6 +277,7 @@ export interface StudySummary {
   successful_count?: number;
   failed_count: number;
   superseded_failed_count?: number;
+  superseded_wrapper_count?: number;
   coverage_pct?: number | null;
   overall_health: string;
   live_progress?: RunProgress | null;
@@ -348,6 +350,9 @@ export interface StudyRunRow {
   started_at?: string | null;
   runtime_seconds?: number | null;
   logic_hash?: string | null;
+  superseded?: boolean;
+  superseded_wrapper?: boolean;
+  superseded_failed?: boolean;
 }
 
 export type ComplexMode = 'magnitude' | 'phase' | 'real' | 'imag' | 'both';

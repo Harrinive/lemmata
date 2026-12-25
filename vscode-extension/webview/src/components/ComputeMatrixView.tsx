@@ -49,18 +49,96 @@ interface StudyBadgeInfo {
   spinning: boolean;
 }
 
+function isSupersededRunRow(run: StudyRunRow, study?: StudyDetail | null): boolean {
+  if (run.superseded || run.superseded_wrapper || run.superseded_failed) return true;
+  const status = (run.status ?? '').toLowerCase();
+  const health = (run.health ?? '').toLowerCase();
+  if (
+    (status === 'failed' || status === 'crashed' || health === 'fail') &&
+    (study?.superseded_failed_count ?? 0) > 0 &&
+    (study?.overall_health === 'pass' || (study?.passed_count ?? 0) > 0)
+  ) {
+    return true;
+  }
+  if (
+    (study?.superseded_wrapper_count ?? 0) > 0 &&
+    status === 'success' &&
+    (health === 'unverified' || health === 'unchecked' || health === '') &&
+    Object.keys(run.all_params ?? run.params ?? {}).length === 0 &&
+    Object.keys(run.all_observables ?? run.observables ?? {}).length === 0 &&
+    (run.health_checks?.length ?? 0) === 0
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function computeEffectiveRunCount(study: StudySummary | StudyDetail): number {
+  if (
+    typeof study.effective_run_count === 'number' &&
+    Number.isFinite(study.effective_run_count)
+  ) {
+    return Math.max(0, study.effective_run_count);
+  }
+  const total = study.run_count ?? ('runs' in study ? study.runs.length : 0);
+  const supersededWrappers = study.superseded_wrapper_count ?? 0;
+  const supersededFailed = study.superseded_failed_count ?? 0;
+  if (supersededWrappers > 0 || supersededFailed > 0) {
+    return Math.max(0, total - supersededWrappers - supersededFailed);
+  }
+  if ('runs' in study && Array.isArray(study.runs) && study.runs.length > 0) {
+    return study.runs.filter((r) => !isSupersededRunRow(r, study)).length;
+  }
+  return total;
+}
+
+function selectPrimaryVerifiedRun(studyDetail: StudyDetail): StudyRunRow | null {
+  const runs = studyDetail.runs ?? [];
+  if (runs.length === 0) return null;
+  const nonSuperseded = runs.filter((r) => !isSupersededRunRow(r, studyDetail));
+  const pool = nonSuperseded.length > 0 ? nonSuperseded : runs;
+  const score = (r: StudyRunRow): number => {
+    let s = 0;
+    const st = (r.status ?? '').toLowerCase();
+    const h = (r.health ?? '').toLowerCase();
+    if (st === 'success') s += 100;
+    if (h === 'pass') s += 60;
+    else if (h === 'warn') s += 20;
+    else if (h === 'fail') s -= 100;
+    if ((r.health_checks?.length ?? 0) > 0) s += 30;
+    if (Object.keys(r.all_params ?? r.params ?? {}).length > 0) s += 15;
+    if (Object.keys(r.all_observables ?? r.observables ?? {}).length > 0) s += 15;
+    if ((r.data_files?.length ?? 0) > 0) s += 10;
+    return s;
+  };
+  let best = pool[0];
+  let bestScore = score(best);
+  for (let i = 1; i < pool.length; i++) {
+    const sc = score(pool[i]);
+    if (sc >= bestScore) {
+      best = pool[i];
+      bestScore = sc;
+    }
+  }
+  return best;
+}
+
 function resolveStudyBadge(study: StudySummary): StudyBadgeInfo {
   const running = study.running_count ?? 0;
   const planned = study.planned_count ?? 0;
   const rawFailed = study.failed_count ?? 0;
   const supersededFailed = study.superseded_failed_count ?? 0;
+  const supersededWrappers = study.superseded_wrapper_count ?? 0;
   const activeFailed = Math.max(0, rawFailed - supersededFailed);
   const warned = study.warned_count ?? 0;
   const converged = study.converged_count ?? 0;
   const unchecked = study.unchecked_count ?? 0;
   const total = study.run_count ?? 0;
-  const activeTotal = Math.max(0, total - supersededFailed);
-  const activeCompleted = Math.max(0, total - planned - running - supersededFailed);
+  const activeTotal = Math.max(0, total - supersededFailed - supersededWrappers);
+  const activeCompleted = Math.max(
+    0,
+    total - planned - running - supersededFailed - supersededWrappers,
+  );
   const passedCount = study.passed_count;
 
   const covPct =
@@ -452,6 +530,16 @@ export function ComputeMatrixView({
     [compareFigPaths, galleryItems],
   );
 
+  const effectiveRunCount = useMemo(
+    () => (studyDetail ? computeEffectiveRunCount(studyDetail) : 0),
+    [studyDetail],
+  );
+
+  const primaryEffectiveRun = useMemo(
+    () => (studyDetail ? selectPrimaryVerifiedRun(studyDetail) : null),
+    [studyDetail],
+  );
+
   // Item 1.5: Strictly physical-only FIXED chip bar (max 5 scalar physical constants);
   // fold all numerical discretization params into a single compact `+N numerical` button.
   const { visiblePhysicalConstants, extraPhysicalConstants, numericalConstants } = useMemo(() => {
@@ -475,9 +563,9 @@ export function ComputeMatrixView({
       }
     }
 
-    if (numerical.length === 0 && (studyDetail?.runs?.length ?? 0) === 1) {
+    if (numerical.length === 0 && effectiveRunCount === 1 && primaryEffectiveRun) {
       const varyingKeys = new Set(Object.keys(studyDetail?.varying_params ?? {}));
-      const firstNum = studyDetail?.runs[0]?.all_numerical ?? studyDetail?.runs[0]?.numerical ?? {};
+      const firstNum = primaryEffectiveRun.all_numerical ?? primaryEffectiveRun.numerical ?? {};
       for (const [nk, nv] of Object.entries(firstNum)) {
         const fullKey = nk.startsWith('num.') ? nk : `num.${nk}`;
         if (!varyingKeys.has(fullKey) && !varyingKeys.has(nk)) {
@@ -493,7 +581,7 @@ export function ComputeMatrixView({
       extraPhysicalConstants: overflowPhys,
       numericalConstants: numerical,
     };
-  }, [studyDetail]);
+  }, [studyDetail, effectiveRunCount, primaryEffectiveRun]);
 
   const varyingEntries = useMemo(
     () => Object.entries(studyDetail?.varying_params ?? {}),
@@ -647,11 +735,12 @@ export function ComputeMatrixView({
   const viewWarnings = studyDetail?.custom_view_warnings ?? [];
   const inspectors = studyDetail?.inspectors ?? [];
 
-  // ADR 0005: Hide `Runs (1)` on healthy single-run studies; surface its provenance via header badge popover.
+  // ADR 0005: Hide `Runs (1)` on healthy single-run studies (including studies with
+  // superseded `--plot-only` wrappers or superseded failed retries); surface the primary
+  // verified run's provenance via the interactive header badge popover.
   const isHealthySingleRun = useMemo(() => {
     if (!studyDetail) return false;
-    const totalRuns = studyDetail.runs?.length ?? studyDetail.run_count ?? 0;
-    if (totalRuns > 1) return false;
+    if (effectiveRunCount > 1) return false;
     if ((studyDetail.running_count ?? 0) > 0) return false;
     const activeFailed = Math.max(
       0,
@@ -662,19 +751,23 @@ export function ComputeMatrixView({
     if (studyDetail.overall_health === 'warn' || studyDetail.overall_health === 'fail') {
       return false;
     }
-    const firstRun = studyDetail.runs?.[0];
-    if (firstRun) {
-      const h = (firstRun.health ?? '').toLowerCase();
+    if (primaryEffectiveRun) {
+      const h = (primaryEffectiveRun.health ?? '').toLowerCase();
       if (h === 'warn' || h === 'fail') return false;
-      if ((firstRun.health_checks ?? []).some((c) => c.status === 'warn' || c.status === 'fail')) {
+      if (
+        (primaryEffectiveRun.health_checks ?? []).some(
+          (c) => c.status === 'warn' || c.status === 'fail',
+        )
+      ) {
         return false;
       }
     }
     return true;
-  }, [studyDetail]);
+  }, [studyDetail, effectiveRunCount, primaryEffectiveRun]);
 
   const isMultiRunSweep =
     (studyDetail?.runs.length ?? 0) >= 3 &&
+    effectiveRunCount >= 3 &&
     studyAxes.length >= 1 &&
     rankedObservables.length >= 1;
   const canSweepHeatmap = studyAxes.length >= 2;
@@ -920,7 +1013,7 @@ export function ComputeMatrixView({
                 const isRunning = (s.running_count ?? 0) > 0;
                 const isPlannedOnly =
                   (s.planned_count ?? 0) > 0 && (s.planned_count ?? 0) === s.run_count;
-                const activeRunCount = Math.max(0, s.run_count - (s.superseded_failed_count ?? 0));
+                const activeRunCount = computeEffectiveRunCount(s);
                 const displayRunCount = activeRunCount > 0 ? activeRunCount : s.run_count;
                 const liveProg = isRunning ? formatLiveProgressLabel(s.live_progress) : null;
                 const thumbSrc = transport.resolveImageUrl(
@@ -1067,12 +1160,17 @@ export function ComputeMatrixView({
                     const runningN = studyDetail.running_count ?? 0;
                     const plannedN = studyDetail.planned_count ?? 0;
                     const supersededFailedN = studyDetail.superseded_failed_count ?? 0;
+                    const supersededWrapperN = studyDetail.superseded_wrapper_count ?? 0;
                     const activeFailedN = Math.max(0, (studyDetail.failed_count ?? 0) - supersededFailedN);
-                    const activeRunN = Math.max(0, studyDetail.run_count - supersededFailedN);
+                    const activeRunN = effectiveRunCount;
                     const displayRunN = activeRunN > 0 ? activeRunN : studyDetail.run_count;
                     const finishedN = Math.max(
                       0,
-                      studyDetail.run_count - runningN - plannedN - supersededFailedN,
+                      studyDetail.run_count -
+                        runningN -
+                        plannedN -
+                        supersededFailedN -
+                        supersededWrapperN,
                     );
 
                     // Item 2.3: 1 status pill + 1 concise count string (no 3x repetition).
@@ -1093,7 +1191,7 @@ export function ComputeMatrixView({
                       }
                     }
 
-                    const singleRun = isHealthySingleRun ? (studyDetail.runs?.[0] ?? null) : null;
+                    const singleRun = isHealthySingleRun ? primaryEffectiveRun : null;
                     const singleRunDuration =
                       typeof singleRun?.runtime_seconds === 'number' &&
                       Number.isFinite(singleRun.runtime_seconds)
