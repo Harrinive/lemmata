@@ -897,6 +897,8 @@ def _record_or_propose_claim(
                 "claim_id": cid,
                 "reason": str(exc),
             }
+        after_markdown = eng._current_disk_hashes([cid])[cid] or "absent"
+        did_change = after_markdown != expected_markdown
         if (
             parsed_status == EpistemicStatus.VERIFIED
             and saved_upd.status != EpistemicStatus.VERIFIED
@@ -910,7 +912,7 @@ def _record_or_propose_claim(
                 eng.add_edge(edge, actor="lemmata")
                 created_edges_out.append(edge.model_dump(mode="json"))
         res_upd: dict[str, Any] = {
-            "action": "updated",
+            "action": "updated" if did_change else "unchanged",
             "id": cid,
             "kind": updated_node.kind.value,
             "title": updated_node.title,
@@ -1137,6 +1139,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
 
                     created: list[str] = []
                     updated: list[str] = []
+                    unchanged: list[str] = []
                     routed_to_proposals: list[dict[str, Any]] = []
                     stripped_artifacts: list[str] = []
                     stripped_artifact_details: list[dict[str, str]] = []
@@ -1295,6 +1298,9 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                             elif action == "updated":
                                 updated.append(eff_id)
                                 pending_edges.extend(_parse_edge_specs(eff_id, inline_raw_edges))
+                            elif action == "unchanged":
+                                unchanged.append(eff_id)
+                                pending_edges.extend(_parse_edge_specs(eff_id, inline_raw_edges))
                             elif action in {"routed_to_proposal", "conflict_deferred"}:
                                 prop = res.get("proposal")
                                 routed_to_proposals.append(
@@ -1452,6 +1458,8 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                         "stripped_artifacts": stripped_artifacts,
                         "warnings": warnings,
                     }
+                    if unchanged:
+                        batch_payload["unchanged"] = unchanged
                     if stripped_artifact_details:
                         batch_payload["stripped_artifact_details"] = stripped_artifact_details
                         batch_hint = _format_stripped_artifacts_hint(stripped_artifact_details)

@@ -301,6 +301,9 @@ def _run_inline_verification(
             "No numeric metrics, convergence ladder, or convention assertions were checked; "
             "this vacuous receipt will not satisfy verified claim gating."
         )
+    zero_delta_warn = _diagnose_zero_delta_convergence(receipt)
+    if zero_delta_warn:
+        out["zero_delta_warning"] = zero_delta_warn
     drift_warn = _diagnose_workspace_receipt_drift(
         root, exclude_receipt_id=receipt.receipt_id
     )
@@ -310,6 +313,64 @@ def _run_inline_verification(
 
 
 _MAX_RETURNED_HDF5_DATASETS = 15
+_MAX_FIGURE_USED_DATASETS = 20
+_STEP_DELTAS_RE = re.compile(r"step deltas=\[([^\]]+)\]")
+
+
+def _diagnose_zero_delta_convergence(receipt: VerificationReceipt) -> str | None:
+    """Warn when a multi-step convergence ladder has len(deltas) >= 2 and all exact 0.0 deltas."""
+    flagged: list[str] = []
+    for res in receipt.results:
+        if not res.name.startswith("convergence"):
+            continue
+        match = _STEP_DELTAS_RE.search(res.message or "")
+        if not match:
+            continue
+        raw_tokens = [tok.strip() for tok in match.group(1).split(",") if tok.strip()]
+        if len(raw_tokens) < 2:
+            continue
+        try:
+            deltas = [float(tok) for tok in raw_tokens]
+        except ValueError:
+            continue
+        if all(d == 0.0 for d in deltas):
+            flagged.append(res.name)
+    if not flagged:
+        return None
+    ladders_label = ", ".join(flagged)
+    return (
+        f"All step deltas are exact 0.0 in multi-step convergence ladder(s): {ladders_label}. "
+        "This often indicates rounded stdout floats were passed instead of full float64 HDF5 "
+        "values (or identical inputs across resolutions); pass full-precision float64 arrays."
+    )
+
+
+def _scope_figure_used_datasets(
+    figures: list[str],
+    data_files: list[str],
+    hdf5_datasets: list[str],
+    *,
+    max_datasets: int = _MAX_FIGURE_USED_DATASETS,
+) -> list[str]:
+    """Scope figure `used_datasets` to file-level refs when multi-file/multi-figure or large."""
+    if not hdf5_datasets:
+        return []
+    file_refs: list[str] = []
+    for ref in hdf5_datasets:
+        file_part = ref.partition("#")[0].strip()
+        if file_part and file_part not in file_refs:
+            file_refs.append(file_part)
+    for df in data_files:
+        file_part = df.partition("#")[0].strip()
+        if (
+            file_part
+            and Path(file_part).suffix.lower() in {".h5", ".hdf5"}
+            and file_part not in file_refs
+        ):
+            file_refs.append(file_part)
+    if len(hdf5_datasets) > max_datasets or (len(figures) > 1 and len(file_refs) > 1):
+        return file_refs
+    return list(hdf5_datasets)
 
 
 def _find_receipt_source_drift(root: Path, receipt: VerificationReceipt) -> list[str]:
@@ -774,6 +835,7 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
             receipt_id: str | None = None
             verified = False
             receipt_drift_warning: str | None = None
+            zero_delta_warning: str | None = None
             if verify is not None:
                 receipt, verification_out = _run_inline_verification(
                     root,
@@ -786,6 +848,11 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 receipt_drift_warning = (
                     str(verification_out["receipt_drift_warning"])
                     if verification_out.get("receipt_drift_warning")
+                    else None
+                )
+                zero_delta_warning = (
+                    str(verification_out["zero_delta_warning"])
+                    if verification_out.get("zero_delta_warning")
                     else None
                 )
                 resolved_health_checks = _tolerance_checks_from_receipt(receipt)
@@ -945,11 +1012,16 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                     with contextlib.suppress(OSError):
                         pfile.unlink()
 
+            scoped_fig_datasets = _scope_figure_used_datasets(
+                resolved_figures,
+                saved.data_files,
+                saved.hdf5_datasets,
+            )
             for fig in resolved_figures:
                 fpath = Path(fig)
                 abs_fig = fpath if fpath.is_absolute() else root / fpath
                 if abs_fig.is_file():
-                    store.register_figure(abs_fig, [saved.run_id], used_datasets=saved.hdf5_datasets)
+                    store.register_figure(abs_fig, [saved.run_id], used_datasets=scoped_fig_datasets)
 
             total_h5 = len(saved.hdf5_datasets)
             sample_h5 = saved.hdf5_datasets[:_MAX_RETURNED_HDF5_DATASETS]
@@ -981,6 +1053,8 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 out["health_checks"] = [hc.model_dump(mode="json") for hc in saved.health_checks]
             if verification_out is not None:
                 out["verification"] = verification_out
+            if zero_delta_warning:
+                out["zero_delta_warning"] = zero_delta_warning
             if receipt_drift_warning:
                 out["receipt_drift_warning"] = receipt_drift_warning
             return out
