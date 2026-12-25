@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Programmatic live progress tracker for simulation scripts (pure Python stdlib).
+"""Programmatic live progress tracker and run auto-completer for simulation scripts (pure Python stdlib).
 
 Wraps any local script or command, streams stdout/stderr live without buffering,
 parses standard progress lines (`[12/50]`, `12/50`, `step 12 of 50`, `42%`,
@@ -7,8 +7,11 @@ parses standard progress lines (`[12/50]`, `12/50`, `step 12 of 50`, `42%`,
 `.research/progress/<run_id>.json` so the Lemmata Compute Matrix renders a live
 progress bar without manual agent status reports.
 
-Supports both auto-registration (eliminating pre-run `log_study_run`) and legacy
-pre-registered `run_id` mode:
+On exit, automatically discovers newly created or updated figure (`.png`, `.svg`, `.pdf`)
+and data (`.h5`, `.hdf5`, `.npz`, `.npy`, `.csv`, `.tsv`) artifacts, records `source_files`
+and elapsed runtime, falls back to the script's module docstring for `scientific_intent`,
+updates the `RunCard` cleanly, and exports `LEMMATA_TRACKED_RUN_ID` in the subprocess env
+so any follow-up `log_study_run` updates the same run in place.
 
     uv run python hooks/track_run.py --study "Bare Spectrum" --claim C-01 -- scripts/sweep.py
     uv run python hooks/track_run.py auto --study "Bare Spectrum" -- scripts/sweep.py
@@ -18,6 +21,7 @@ pre-registered `run_id` mode:
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import json
 import os
@@ -49,6 +53,24 @@ _WORD_FRAC_RE = re.compile(
 )
 _PCT_RE = re.compile(
     r"(?:(?P<stage>[A-Za-z][A-Za-z0-9 _\-/]{1,48}?)\s*[:\-–—]\s*)?(?P<pct>\d{1,3}(?:\.\d+)?)\s*%"
+)
+
+_FIGURE_EXTS = frozenset({".png", ".svg", ".pdf"})
+_DATA_EXTS = frozenset({".h5", ".hdf5", ".npz", ".npy", ".csv", ".tsv"})
+_TRACKED_ARTIFACT_EXTS = _FIGURE_EXTS | _DATA_EXTS
+_SCAN_SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".venv",
+        ".research",
+        ".agents",
+        ".lemmata",
+        "__pycache__",
+        "node_modules",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+    }
 )
 
 _RUNS_SCHEMA_SQL = """
@@ -134,7 +156,6 @@ class _ProgressTracker:
 
         if isinstance(done, int) and isinstance(total, int) and total >= 1:
             if self.active_total is None:
-                # First counter observed in this run.
                 self.active_total = total
                 self.active_completed = done
                 self.phase_base_pct = 0.0
@@ -149,7 +170,6 @@ class _ProgressTracker:
             elif total == self.active_total and (
                 self.active_completed is None or done >= self.active_completed
             ):
-                # Forward progress within the current counter phase.
                 self.active_completed = done
                 if not self.in_subphase:
                     if done <= total and self.outer_phase is not None and self.outer_phase[1] == total:
@@ -170,7 +190,6 @@ class _ProgressTracker:
                 and total == self.outer_phase[1]
                 and done >= self.outer_phase[0]
             ):
-                # Returned from an inner loop back to the outer phase counter (e.g. `[2/4]`).
                 self.active_total = total
                 self.active_completed = done
                 self.outer_phase = (done, total)
@@ -185,7 +204,6 @@ class _ProgressTracker:
                     1,
                 )
             else:
-                # Entered a new sequential or nested phase with a different total or restarted count.
                 if (
                     not self.in_subphase
                     and self.active_completed is not None
@@ -407,6 +425,89 @@ def _extract_source_files(cmd: list[str], ws: Path) -> list[str]:
     return found
 
 
+def _extract_script_docstring(ws: Path, source_files: list[str], *, max_chars: int = 240) -> str:
+    """Extract the first paragraph of the first Python script's module docstring as fallback intent."""
+    ws_res = ws.resolve()
+    for src in source_files:
+        if not src or not src.endswith(".py"):
+            continue
+        p = Path(src)
+        try:
+            resolved = p.expanduser().resolve() if p.is_absolute() else (ws_res / p).resolve()
+        except OSError:
+            continue
+        if not resolved.is_relative_to(ws_res) or not resolved.is_file():
+            continue
+        try:
+            tree = ast.parse(resolved.read_text(encoding="utf-8", errors="ignore"))
+        except (OSError, SyntaxError):
+            continue
+        doc = ast.get_docstring(tree)
+        if not doc:
+            continue
+        first_para = doc.strip().split("\n\n", 1)[0]
+        cleaned = _clean_stage(first_para, max_chars=max_chars)
+        if cleaned:
+            return cleaned
+    return ""
+
+
+def _snapshot_artifact_mtimes(ws: Path) -> dict[str, tuple[int, int, int]]:
+    """Snapshot `(mtime_ns, size, ino)` for workspace figure and data files before execution."""
+    ws_res = ws.resolve()
+    snap: dict[str, tuple[int, int, int]] = {}
+    for dirpath, dirnames, filenames in os.walk(ws_res, followlinks=False):
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if d not in _SCAN_SKIP_DIRS and not d.startswith(".")
+        ]
+        base = Path(dirpath)
+        for fname in filenames:
+            suffix = Path(fname).suffix.lower()
+            if suffix not in _TRACKED_ARTIFACT_EXTS:
+                continue
+            fpath = base / fname
+            try:
+                st = fpath.stat()
+                rel = fpath.relative_to(ws_res).as_posix()
+            except (OSError, ValueError):
+                continue
+            snap[rel] = (st.st_mtime_ns, st.st_size, st.st_ino)
+    return snap
+
+
+def _discover_new_artifacts(
+    ws: Path,
+    before: dict[str, tuple[int, int, int]],
+) -> tuple[list[str], list[str]]:
+    """Return sorted `(figures, data_files)` newly created or modified during script execution."""
+    after = _snapshot_artifact_mtimes(ws)
+    new_figures: list[str] = []
+    new_data: list[str] = []
+    for rel in sorted(after.keys()):
+        if before.get(rel) == after[rel]:
+            continue
+        suffix = Path(rel).suffix.lower()
+        if suffix in _FIGURE_EXTS:
+            new_figures.append(rel)
+        elif suffix in _DATA_EXTS:
+            new_data.append(rel)
+    return new_figures, new_data
+
+
+def _merge_unique(existing: Any, additions: list[str]) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for seq in (existing if isinstance(existing, list) else [], additions):
+        for item in seq:
+            val = str(item).strip()
+            if val and val not in seen:
+                seen.add(val)
+                out.append(val)
+    return out
+
+
 def _derive_run_name(
     explicit_name: str | None,
     study: str | None,
@@ -438,6 +539,8 @@ def _build_runcard_dict(
     source_files: list[str],
     scientific_intent: str,
     progress: dict[str, Any] | None,
+    figures: list[str] | None = None,
+    data_files: list[str] | None = None,
     overall_health: str = "unverified",
     runtime_seconds: float | None = None,
 ) -> dict[str, Any]:
@@ -457,19 +560,14 @@ def _build_runcard_dict(
         "conventions_sha256": None,
         "parameters": {"physical": dict(physical_params), "numerical": {}},
         "observables": {},
-        "primary_observable": None,
-        "observable_labels": {},
-        "parameter_labels": {},
         "source_files": list(source_files),
         "health_checks": [],
         "overall_health": overall_health,
         "coverage": None,
         "progress": progress,
-        "figures": [],
+        "figures": list(figures or []),
         "hdf5_datasets": [],
-        "data_files": [],
-        "custom_views": [],
-        "inspectors": [],
+        "data_files": list(data_files or []),
         "pinned": False,
         "tags": tags,
         "host": None,
@@ -646,12 +744,12 @@ def run_tracked(
     scientific_intent: str = "",
     auto_register: bool | None = None,
 ) -> int:
-    """Execute `cmd` while tracking live progress into `.research/progress/<run_id>.json`.
+    """Execute `cmd` while tracking live progress and auto-completing the `RunCard` on exit.
 
     When `run_id` is omitted or `"auto"`, or when registration metadata (`study`, `claim_ids`,
     `name`, `params`, `scientific_intent`) is provided, automatically registers a `running`
     RunCard in `runs/runs.jsonl` and `.research/runs.sqlite`, prints `LEMMATA_RUN_ID=<run_id>`,
-    and updates exit status on completion.
+    exports `LEMMATA_TRACKED_RUN_ID`, and auto-discovers new/updated figures & data files on exit.
     """
     is_auto_id = run_id is None or not run_id.strip() or run_id.strip().lower() == "auto"
     has_meta = bool(study or claim_ids or name or params or scientific_intent.strip())
@@ -661,6 +759,8 @@ def run_tracked(
     ws = (workspace or Path.cwd()).expanduser().resolve()
     progress_path = ws / ".research" / "progress" / f"{safe_id}.json"
     exec_cmd = _normalize_command(cmd)
+    source_files = _extract_source_files(cmd, ws)
+    eff_intent = scientific_intent.strip() or _extract_script_docstring(ws, source_files)
 
     started_mono = time.monotonic()
     started_iso = _utc_now_iso()
@@ -693,8 +793,8 @@ def run_tracked(
         last_write_mono = now_m
 
     initial_card: dict[str, Any] | None = None
+    existing_legacy_card: dict[str, Any] | None = None
     if should_register:
-        source_files = _extract_source_files(cmd, ws)
         run_name = _derive_run_name(name, study, source_files, safe_id)
         initial_card = _build_runcard_dict(
             run_id=safe_id,
@@ -705,11 +805,16 @@ def run_tracked(
             claim_ids=list(claim_ids or []),
             physical_params=dict(params or {}),
             source_files=source_files,
-            scientific_intent=scientific_intent,
+            scientific_intent=eff_intent,
             progress=_progress_snapshot(state),
         )
         _persist_runcard(ws, initial_card)
         print(f"LEMMATA_RUN_ID={safe_id}", flush=True)
+    else:
+        existing_legacy_card = _read_existing_runcard(ws, safe_id)
+
+    track_artifacts = should_register or existing_legacy_card is not None
+    before_artifacts = _snapshot_artifact_mtimes(ws) if track_artifacts else {}
 
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
@@ -806,18 +911,26 @@ def run_tracked(
         final_progress = _progress_snapshot(state)
         elapsed_s = float(state["elapsed_seconds"])
 
-    if should_register and initial_card is not None:
-        current = _read_existing_runcard(ws, safe_id) or dict(initial_card)
-        current["progress"] = final_progress
-        if current.get("runtime_seconds") is None:
-            current["runtime_seconds"] = elapsed_s
-        if rc == 0:
-            if current.get("status") in {"planned", "running", None}:
-                current["status"] = "success"
-        else:
-            current["status"] = "failed"
-            current["overall_health"] = "fail"
-        _persist_runcard(ws, current)
+    if track_artifacts:
+        base_card = initial_card if initial_card is not None else existing_legacy_card
+        current = _read_existing_runcard(ws, safe_id) or (dict(base_card) if base_card is not None else None)
+        if current is not None:
+            new_figures, new_data = _discover_new_artifacts(ws, before_artifacts)
+            current["source_files"] = _merge_unique(current.get("source_files"), source_files)
+            current["figures"] = _merge_unique(current.get("figures"), new_figures)
+            current["data_files"] = _merge_unique(current.get("data_files"), new_data)
+            if not str(current.get("scientific_intent") or "").strip() and eff_intent:
+                current["scientific_intent"] = eff_intent
+            current["progress"] = final_progress
+            if current.get("runtime_seconds") is None:
+                current["runtime_seconds"] = elapsed_s
+            if rc == 0:
+                if current.get("status") in {"planned", "running", None}:
+                    current["status"] = "success"
+            else:
+                current["status"] = "failed"
+                current["overall_health"] = "fail"
+            _persist_runcard(ws, current)
 
     return rc
 
@@ -867,7 +980,7 @@ def _build_arg_parser(*, include_command: bool) -> argparse.ArgumentParser:
         "--scientific-intent",
         dest="scientific_intent",
         default="",
-        help="Optional short scientific intent for the auto-registered run",
+        help="Optional short scientific intent (defaults to script module docstring)",
     )
     if include_command:
         parser.add_argument(

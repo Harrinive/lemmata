@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import re
 import uuid
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -13,27 +12,32 @@ from typing import Annotated, Any
 from lemmata_core import (
     ANALYTICAL_GROUNDED_VERIFIED_KINDS,
     ArtifactRef,
-    CardTemplate,
     ClaimKind,
     ClaimNode,
     ClaimPriority,
     EdgeKind,
     EpistemicStatus,
     KnowledgeEdge,
+    check_convention_drift,
+    load_backtracks,
+    load_conventions,
     load_workspace_receipts,
     normalize_prose_escapes,
     normalize_regime_values,
-    parse_card_template,
+    parse_claim_priority,
+    parse_convention_assertions,
     resolve_workspace_file,
 )
-from lemmata_core.models import select_claim_receipt
+from lemmata_core.backtracks import find_matching_backtracks
+from lemmata_core.models import select_claim_receipt, select_verification_receipt
 from lemmata_kg import (
     KnowledgeGraphEngine,
-    analyze_knowledge_graph,
     attach_claims_to_active_session,
+    audit_graph_compact,
     build_context_packet,
     compute_research_frontier,
     is_claim_protected,
+    match_relevant_claims,
     scan_research_corpus,
     update_curator_watermarks,
     validate_claim_id,
@@ -45,23 +49,28 @@ from pydantic import BaseModel, Field
 
 from lemmata_cli.mcp_compute import _find_receipt_source_drift
 from lemmata_cli.mcp_schemas import (
+    _ARXIV_DATACITE_DOI_RE,
     _BOUNDARY_ERRORS,
-    _CARD_TEMPLATE_DESCRIPTION,
     _PROPOSE_REFACTOR_HINT,
     ArtifactInput,
-    BatchClaimInput,
-    BatchEdgeInput,
-    CardTemplateLiteral,
-    ClaimKindLiteral,
-    ClaimPriorityLiteral,
-    EpistemicStatusLiteral,
+    ClaimInput,
+    EdgeInput,
     InlineEdgeInput,
     RefactorOperationInput,
     _boundary_error,
+    _normalize_arxiv_id,
+    _normalize_doi,
     _rel_workspace_path,
     _resolve_workspace,
+    lookup_cached_citation,
 )
 from lemmata_cli.workbench_service import WorkbenchService
+
+_FIGURE_ROLE_EXTS = frozenset({".png", ".svg", ".pdf", ".jpg", ".jpeg", ".webp"})
+_DATA_ROLE_EXTS = frozenset({".h5", ".hdf5", ".npz", ".npy", ".csv", ".tsv", ".json", ".zarr", ".parquet"})
+_SCRIPT_ROLE_EXTS = frozenset({".py", ".jl", ".m", ".sh", ".sbatch", ".c", ".cpp", ".rs", ".ipynb"})
+_DOC_ROLE_EXTS = frozenset({".tex", ".md", ".txt", ".rst", ".yaml", ".yml", ".toml", ".log"})
+_DROPPED_DIR_NAMES = frozenset({"archive", "obsolete", "dropped", "deprecated"})
 
 
 def _attach_active_session_claims(root: Path, claim_ids: Sequence[str]) -> None:
@@ -145,22 +154,40 @@ def _format_pending_proposal_warning(overlaps: Mapping[str, Sequence[str]]) -> s
     )
 
 
-_ARXIV_DATACITE_DOI_RE = re.compile(
-    r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)?10\.48550/arxiv\.(.+)$",
-    re.IGNORECASE,
-)
-_ARXIV_VERSION_SUFFIX_RE = re.compile(r"v\d+$", re.IGNORECASE)
-_ARXIV_PREFIX_RE = re.compile(r"^(?:arxiv:\s*)", re.IGNORECASE)
-_DOI_PREFIX_RE = re.compile(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", re.IGNORECASE)
+def _infer_artifact_role(data: Mapping[str, Any]) -> str | None:
+    """Auto-derive artifact `role` from file path/extension or citation/HDF5 keys."""
+    existing = data.get("role")
+    if isinstance(existing, str) and existing.strip():
+        return existing.strip()
 
+    file_val = data.get("file")
+    if isinstance(file_val, str) and file_val.strip():
+        rel = file_val.strip().replace("\\", "/")
+        if rel.startswith(".research/receipts/") or "/.research/receipts/" in rel:
+            return "verification_receipt"
+        p = Path(rel)
+        suffix = p.suffix.lower()
+        if suffix in _FIGURE_ROLE_EXTS:
+            return "figure"
+        if suffix in _DATA_ROLE_EXTS:
+            return "data"
+        if suffix in _SCRIPT_ROLE_EXTS:
+            return "script"
+        parent_parts = {part.lower() for part in p.parts[:-1]}
+        if parent_parts & _DROPPED_DIR_NAMES:
+            return "dropped_note"
+        if suffix in _DOC_ROLE_EXTS:
+            return "audit_log" if "audit" in p.stem.lower() else "canonical"
+        return None
 
-def _normalize_arxiv_id(raw: str) -> str:
-    cleaned = _ARXIV_PREFIX_RE.sub("", raw.strip())
-    return _ARXIV_VERSION_SUFFIX_RE.sub("", cleaned).lower()
-
-
-def _normalize_doi(raw: str) -> str:
-    return _DOI_PREFIX_RE.sub("", raw.strip()).lower()
+    if isinstance(data.get("hdf5_path"), str) and str(data["hdf5_path"]).strip():
+        return "data"
+    if any(
+        isinstance(data.get(k), str) and str(data[k]).strip()
+        for k in ("arxiv_id", "zotero_key", "doi")
+    ):
+        return "citation"
+    return None
 
 
 def _artifact_canonical_key(art: ArtifactRef | Mapping[str, Any]) -> tuple[Any, ...]:
@@ -186,12 +213,12 @@ def _artifact_canonical_key(art: ArtifactRef | Mapping[str, Any]) -> tuple[Any, 
             file_val.strip(),
             data.get("hdf5_path") or None,
             data.get("line_start"),
-            data.get("role") or None,
+            _infer_artifact_role(data),
         )
 
     run_val = data.get("run_id")
     if isinstance(run_val, str) and run_val.strip():
-        return ("run", run_val.strip(), data.get("role") or None)
+        return ("run", run_val.strip())
 
     sha_val = data.get("sha256")
     if isinstance(sha_val, str) and sha_val.strip():
@@ -299,7 +326,7 @@ def _diagnose_claim_receipt_drift(
 def _normalize_raw_artifact_dict(
     raw: ArtifactInput | dict[str, Any] | str,
 ) -> tuple[dict[str, Any], str | None]:
-    """Normalize an artifact input into a plain dict plus optional stripped DOI string."""
+    """Normalize an artifact input, auto-deriving `role` and cached citation `label`/IDs."""
     if isinstance(raw, BaseModel):
         raw_dict: dict[str, Any] = raw.model_dump(mode="python", exclude_none=True)
     elif isinstance(raw, str):
@@ -315,12 +342,35 @@ def _normalize_raw_artifact_dict(
     if "dataset" in raw_dict and "hdf5_path" not in raw_dict:
         raw_dict["hdf5_path"] = raw_dict.pop("dataset")
 
+    # Strip obsolete hash fields from agent inputs (backend owns receipt hashes).
+    raw_dict.pop("sha256", None)
+    raw_dict.pop("logic_hash", None)
+
     raw_doi_val = raw_dict.get("doi")
     raw_doi = raw_doi_val.strip() if isinstance(raw_doi_val, str) and raw_doi_val.strip() else None
     if raw_doi and not raw_dict.get("arxiv_id"):
         arxiv_match = _ARXIV_DATACITE_DOI_RE.match(raw_doi)
         if arxiv_match:
             raw_dict["arxiv_id"] = arxiv_match.group(1).strip()
+
+    # Auto-fill citation label and missing canonical IDs from `ground_citation` cache.
+    cached = lookup_cached_citation(
+        arxiv_id=raw_dict.get("arxiv_id") if isinstance(raw_dict.get("arxiv_id"), str) else None,
+        doi=raw_doi,
+        zotero_key=raw_dict.get("zotero_key") if isinstance(raw_dict.get("zotero_key"), str) else None,
+    )
+    if cached is not None:
+        if not raw_dict.get("arxiv_id") and cached.get("arxiv_id"):
+            raw_dict["arxiv_id"] = cached["arxiv_id"]
+        if not raw_dict.get("zotero_key") and cached.get("zotero_key"):
+            raw_dict["zotero_key"] = cached["zotero_key"]
+        if not raw_dict.get("label") and cached.get("label"):
+            raw_dict["label"] = cached["label"]
+
+    inferred_role = _infer_artifact_role(raw_dict)
+    if inferred_role and not raw_dict.get("role"):
+        raw_dict["role"] = inferred_role
+
     return raw_dict, raw_doi
 
 
@@ -371,7 +421,7 @@ def _diagnose_stripped_file(
         if last > count:
             return (
                 f"line range {first}-{last} exceeds file length ({count} lines); "
-                f"update line_end <= {count} or omit line_start/line_end"
+                f"update line_end <= {count} or prefer anchor without line_start/line_end"
             )
     return "failed workspace file validation"
 
@@ -402,18 +452,18 @@ def _diagnose_stripped_artifacts(
             continue
         has_grounding = any(
             getattr(art, fld) is not None
-            for fld in ("run_id", "zotero_key", "arxiv_id", "sha256")
+            for fld in ("run_id", "zotero_key", "arxiv_id", "hdf5_path")
         )
         if not has_grounding:
             if raw_doi:
                 label = f"doi:{raw_doi}"
                 reason = (
                     "claim artifacts ground citations via arxiv_id or zotero_key (no doi field); "
-                    "pass arxiv_id/zotero_key from ground_citation with label, or cite DOI in statement"
+                    "pass arxiv_id/zotero_key from ground_citation, or cite DOI in statement"
                 )
             else:
                 label = str(raw_dict.get("label") or "<ungrounded>")
-                reason = "missing grounding pointer (file, run_id, arxiv_id, zotero_key, or sha256)"
+                reason = "missing grounding pointer (file, run_id, hdf5_path, arxiv_id, or zotero_key)"
             key = (label, reason)
             if key not in seen:
                 seen.add(key)
@@ -451,7 +501,9 @@ def _validate_claim_artifacts(
         new_anchor = art.anchor
 
         if new_file is not None:
-            checked = resolve_workspace_file(root, new_file, line_start=art.line_start, line_end=art.line_end)
+            checked = resolve_workspace_file(
+                root, new_file, line_start=art.line_start, line_end=art.line_end
+            )
             if checked is None:
                 stripped.append(new_file)
                 new_file = None
@@ -473,7 +525,7 @@ def _validate_claim_artifacts(
         )
         has_grounding = any(
             getattr(cleaned, fld) is not None
-            for fld in ("file", "run_id", "zotero_key", "arxiv_id", "sha256")
+            for fld in ("file", "run_id", "hdf5_path", "zotero_key", "arxiv_id")
         )
         if has_grounding:
             key = _artifact_canonical_key(cleaned)
@@ -502,7 +554,6 @@ def _check_verified_claim_gate(
             "Open questions (kind='question') cannot be marked verified; record the answer as a linked analytic or numeric claim.",
         )
 
-    from lemmata_core.models import select_claim_receipt
     if claim_kind in ANALYTICAL_GROUNDED_VERIFIED_KINDS:
         if any(a.get("file") for a in validated_artifacts):
             return True, None
@@ -534,21 +585,15 @@ def _parse_claim_enums(
     except ValueError as exc:
         valid = ", ".join(s.value for s in EpistemicStatus)
         raise ValueError(f"Invalid claim status {status!r}; expected one of: {valid}") from exc
-    try:
-        parsed_priority = ClaimPriority(str(priority).strip().lower())
-    except ValueError as exc:
-        valid = ", ".join(p.value for p in ClaimPriority)
-        raise ValueError(
-            f"Invalid claim priority {priority!r}; expected one of: {valid}"
-        ) from exc
+    parsed_priority = parse_claim_priority(priority)
     return parsed_kind, parsed_status, parsed_priority
 
 
 def _parse_edge_specs(
     source_id: str,
-    raw_edges: list[InlineEdgeInput | BatchEdgeInput | dict[str, Any]] | None,
+    raw_edges: list[InlineEdgeInput | EdgeInput | dict[str, Any]] | None,
 ) -> list[KnowledgeEdge]:
-    """Validate edge dicts or typed edge models into `KnowledgeEdge` instances."""
+    """Validate edge dicts or typed edge models into `KnowledgeEdge` instances (without `valence`)."""
     parsed: list[KnowledgeEdge] = []
     for raw_edge in raw_edges or []:
         if isinstance(raw_edge, BaseModel):
@@ -574,7 +619,6 @@ def _parse_edge_specs(
                 source=src,
                 target=tgt,
                 kind=ekind,
-                valence=float(edge_map.get("valence", 1.0)),
                 note=normalize_prose_escapes(str(edge_map.get("note", "")), single_line=True),
             )
         )
@@ -588,21 +632,16 @@ def _record_or_propose_claim(
     curator_state: CuratorState,
     title: str,
     statement: str,
-    summary: str = "",
     kind: str = "numeric",
     status: str = "proposed",
     priority: str = "supporting",
+    archive_reason: str = "",
     priority_rationale: str = "",
-    spine_order: int | None = None,
     explicit_priority: bool = True,
-    explicit_spine_order: bool = False,
     regime: dict[str, Any] | None = None,
     artifacts: list[ArtifactInput | dict[str, Any] | str] | None = None,
-    edges: list[InlineEdgeInput | BatchEdgeInput | dict[str, Any]] | None = None,
-    tags: list[str] | None = None,
+    edges: list[InlineEdgeInput | EdgeInput | dict[str, Any]] | None = None,
     cluster: str | None = None,
-    card_template: str | CardTemplate | None = None,
-    explicit_card_template: bool = False,
     claim_id: str | None = None,
     receipt_id: str | None = None,
     run_id: str | None = None,
@@ -610,7 +649,7 @@ def _record_or_propose_claim(
     expected_semantic_sha256: str | None = None,
     write_inline_edges: bool = True,
 ) -> dict[str, Any]:
-    """Single validated write path shared by `record_claim` and `record_claims_batch`."""
+    """Single validated write path backing `record_claims`."""
     if not isinstance(title, str) or not title.strip():
         raise ValueError("Claim title must be a non-empty string.")
     clean_title = normalize_prose_escapes(title, single_line=True)
@@ -618,8 +657,11 @@ def _record_or_propose_claim(
         raise ValueError("Claim title must be a non-empty string.")
     regime = normalize_regime_values(regime) if regime is not None else None
     parsed_kind, parsed_status, parsed_priority = _parse_claim_enums(kind, status, priority)
-    parsed_card_template = parse_card_template(card_template)
-    cid = validate_claim_id(claim_id.strip()) if claim_id and claim_id.strip() else f"C-{uuid.uuid4().hex[:8].upper()}"
+    cid = (
+        validate_claim_id(claim_id.strip())
+        if claim_id and claim_id.strip()
+        else f"C-{uuid.uuid4().hex[:8].upper()}"
+    )
     parsed_edges = _parse_edge_specs(cid, edges)
 
     validated_arts, stripped_artifacts = _validate_claim_artifacts(root, artifacts)
@@ -653,30 +695,40 @@ def _record_or_propose_claim(
             downgrade_reason = reason
 
     if effective_status == EpistemicStatus.VERIFIED and parsed_kind == ClaimKind.NUMERIC:
-        from lemmata_core.models import select_verification_receipt
-        selected = select_verification_receipt(root, receipt_id=receipt_id,
-            run_ids={a["run_id"] for a in validated_arts if a.get("run_id")})
+        selected = select_verification_receipt(
+            root,
+            receipt_id=receipt_id,
+            run_ids={a["run_id"] for a in validated_arts if a.get("run_id")},
+        )
         if selected is not None:
-            validated_arts.append({"file": f".research/receipts/{selected.receipt_id}.json",
-                                   "run_id": selected.run_id, "role": "verification_receipt"})
+            validated_arts.append(
+                {
+                    "file": f".research/receipts/{selected.receipt_id}.json",
+                    "run_id": selected.run_id,
+                    "role": "verification_receipt",
+                }
+            )
 
-    clean_summary = normalize_prose_escapes(summary, single_line=True)
     clean_stmt = normalize_prose_escapes(statement)
-    clean_rationale = normalize_prose_escapes(priority_rationale, single_line=True)
+    raw_reason = archive_reason.strip() or priority_rationale.strip()
+    clean_rationale = normalize_prose_escapes(raw_reason, single_line=True) if raw_reason else ""
 
     expected_markdown = eng._current_disk_hashes([cid])[cid] or "absent"
     existing_pair = eng.store.read_claim(cid)
     if existing_pair is None and (
         expected_event_seq is not None or expected_semantic_sha256 is not None
     ):
-        return _attach_stripped_diagnostics({
-            "action": "conflict_deferred",
-            "commit_action": "conflict_deferred",
-            "concurrency_conflict": True,
-            "claim_id": cid,
-            "reason": "Claim is missing; the expected revision cannot be updated. Read current state before creating a new claim.",
-            "stripped_artifacts": stripped_artifacts,
-        })
+        return _attach_stripped_diagnostics(
+            {
+                "action": "conflict_deferred",
+                "commit_action": "conflict_deferred",
+                "concurrency_conflict": True,
+                "claim_id": cid,
+                "reason": "Claim is missing; the expected revision cannot be updated. Read current state before creating a new claim.",
+                "stripped_artifacts": stripped_artifacts,
+            }
+        )
+
     if existing_pair is not None:
         existing_node, existing_edges = existing_pair
         protected, protect_reason = is_claim_protected(
@@ -689,21 +741,14 @@ def _record_or_propose_claim(
         )
 
         target_status = effective_status
-
         target_priority = parsed_priority if explicit_priority else existing_node.priority
         target_rationale = clean_rationale if clean_rationale else existing_node.priority_rationale
-        target_spine = spine_order if explicit_spine_order else existing_node.spine_order
-        target_card_template = (
-            parsed_card_template if explicit_card_template else existing_node.card_template
-        )
 
         if protected or has_conflict:
             route_reason = conflict_reason if has_conflict else protect_reason
             fields: dict[str, Any] = {}
             if clean_title and clean_title != existing_node.title:
                 fields["title"] = clean_title
-            if clean_summary and clean_summary != existing_node.summary.strip():
-                fields["summary"] = clean_summary
             if clean_stmt and clean_stmt != existing_node.statement.strip():
                 if existing_node.statement.strip() and existing_node.statement.strip() in clean_stmt:
                     fields["statement"] = clean_stmt
@@ -717,8 +762,6 @@ def _record_or_propose_claim(
                 fields["priority"] = target_priority.value
             if target_rationale != existing_node.priority_rationale:
                 fields["priority_rationale"] = target_rationale
-            if target_spine != existing_node.spine_order:
-                fields["spine_order"] = target_spine
             if regime:
                 merged_regime = {**existing_node.regime, **regime}
                 if merged_regime != existing_node.regime:
@@ -732,16 +775,8 @@ def _record_or_propose_claim(
                 ]
                 if new_arts:
                     fields["add_artifacts"] = new_arts
-            if tags:
-                new_tags = [t for t in tags if t not in existing_node.tags]
-                if new_tags:
-                    fields["add_tags"] = new_tags
             if cluster is not None and existing_node.cluster is None:
                 fields["cluster"] = cluster
-            if explicit_card_template and target_card_template != existing_node.card_template:
-                fields["card_template"] = (
-                    target_card_template.value if target_card_template is not None else None
-                )
 
             ops: list[dict[str, Any]] = []
             if fields:
@@ -755,7 +790,6 @@ def _record_or_propose_claim(
                             "source": cid,
                             "target": edge.target,
                             "kind": edge.kind.value,
-                            "valence": edge.valence,
                             "note": edge.note,
                         }
                     )
@@ -801,8 +835,6 @@ def _record_or_propose_claim(
         # Unprotected existing claim: update in-place while preserving visual layout
         merged_arts = list(existing_node.artifacts)
         if receipt_id and parsed_kind == ClaimKind.NUMERIC:
-            from lemmata_core.models import select_verification_receipt
-
             fresh_rcpt = select_verification_receipt(
                 root,
                 receipt_id=receipt_id,
@@ -837,22 +869,17 @@ def _record_or_propose_claim(
                 idx_by_art_key[key] = len(merged_arts)
                 merged_arts.append(inc_ref)
 
-        merged_tags = list(dict.fromkeys([*existing_node.tags, *(tags or [])]))
         updated_node = existing_node.model_copy(
             update={
                 "kind": parsed_kind,
                 "title": clean_title or existing_node.title,
-                "summary": clean_summary or existing_node.summary,
                 "statement": clean_stmt or existing_node.statement,
                 "status": target_status,
                 "priority": target_priority,
                 "priority_rationale": target_rationale,
-                "spine_order": target_spine,
                 "regime": {**existing_node.regime, **(regime or {})},
                 "artifacts": merged_arts,
-                "tags": merged_tags,
                 "cluster": cluster if cluster is not None else existing_node.cluster,
-                "card_template": target_card_template,
             }
         )
         try:
@@ -860,13 +887,21 @@ def _record_or_propose_claim(
                 updated_node,
                 actor="lemmata",
                 preserve_visual_layout=True,
-                clear_card_template=explicit_card_template and target_card_template is None,
                 expected_markdown_sha256=expected_markdown,
             )
         except ClaimWriteConflict as exc:
-            return {"action": "conflict_deferred", "commit_action": "conflict_deferred",
-                    "concurrency_conflict": True, "claim_id": cid, "reason": str(exc)}
-        if parsed_status == EpistemicStatus.VERIFIED and saved_upd.status != EpistemicStatus.VERIFIED and not downgrade_reason:
+            return {
+                "action": "conflict_deferred",
+                "commit_action": "conflict_deferred",
+                "concurrency_conflict": True,
+                "claim_id": cid,
+                "reason": str(exc),
+            }
+        if (
+            parsed_status == EpistemicStatus.VERIFIED
+            and saved_upd.status != EpistemicStatus.VERIFIED
+            and not downgrade_reason
+        ):
             downgrade_reason = "Evidence checks retained; independent statement and regime review is required."
         curator_state.curator_last_semantic_sha256[cid] = saved_upd.semantic_sha256()
         created_edges_out: list[dict[str, Any]] = []
@@ -879,15 +914,8 @@ def _record_or_propose_claim(
             "id": cid,
             "kind": updated_node.kind.value,
             "title": updated_node.title,
-            "summary": updated_node.summary,
             "status": saved_upd.status.value,
             "priority": updated_node.priority.value,
-            "spine_order": updated_node.spine_order,
-            "card_template": (
-                updated_node.card_template.value
-                if updated_node.card_template is not None
-                else None
-            ),
             "file": f"knowledge/claims/{cid}.md",
             "edges": created_edges_out,
             "stripped_artifacts": stripped_artifacts,
@@ -913,27 +941,34 @@ def _record_or_propose_claim(
         id=cid,
         kind=parsed_kind,
         title=clean_title,
-        summary=clean_summary,
         statement=clean_stmt,
         status=effective_status,
         priority=parsed_priority,
         priority_rationale=clean_rationale,
-        spine_order=spine_order,
         regime=dict(regime or {}),
         artifacts=art_objs,
-        tags=list(tags or []),
         curated_by="agent",
         user_locked=False,
         cluster=cluster,
-        card_template=parsed_card_template,
     )
     try:
-        saved_new = eng.upsert_node(node, actor="lemmata", expected_markdown_sha256=expected_markdown)
+        saved_new = eng.upsert_node(
+            node, actor="lemmata", expected_markdown_sha256=expected_markdown
+        )
     except ClaimWriteConflict as exc:
-        return {"action": "conflict_deferred", "commit_action": "conflict_deferred",
-                "concurrency_conflict": True, "claim_id": cid, "reason": str(exc)}
+        return {
+            "action": "conflict_deferred",
+            "commit_action": "conflict_deferred",
+            "concurrency_conflict": True,
+            "claim_id": cid,
+            "reason": str(exc),
+        }
     node = saved_new
-    if parsed_status == EpistemicStatus.VERIFIED and node.status != EpistemicStatus.VERIFIED and not downgrade_reason:
+    if (
+        parsed_status == EpistemicStatus.VERIFIED
+        and node.status != EpistemicStatus.VERIFIED
+        and not downgrade_reason
+    ):
         downgrade_reason = "Evidence checks retained; independent statement and regime review is required."
     curator_state.curator_last_semantic_sha256[cid] = saved_new.semantic_sha256()
     created_edges_new: list[dict[str, Any]] = []
@@ -947,11 +982,8 @@ def _record_or_propose_claim(
         "id": cid,
         "kind": node.kind.value,
         "title": node.title,
-        "summary": node.summary,
         "status": node.status.value,
         "priority": node.priority.value,
-        "spine_order": node.spine_order,
-        "card_template": node.card_template.value if node.card_template is not None else None,
         "file": f"knowledge/claims/{cid}.md",
         "edges": created_edges_new,
         "stripped_artifacts": stripped_artifacts,
@@ -972,499 +1004,495 @@ def _record_or_propose_claim(
     return _attach_stripped_diagnostics(res_new)
 
 
+def _collect_conventions_and_backtracks(
+    root: Path,
+    *,
+    topic: str = "",
+    check_files: list[str] | None = None,
+    proposed_params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Load `conventions.yaml`, check `ASSERT_CONVENTION` drift, and surface matching `BACKTRACKS.md`."""
+    conv_path = root / "conventions.yaml"
+    conv = load_conventions(conv_path) if conv_path.is_file() else None
+
+    drifts: list[dict[str, Any]] = []
+    if conv is not None and check_files:
+        for rel in check_files:
+            fp = Path(rel)
+            abs_fp = fp if fp.is_absolute() else root / fp
+            if abs_fp.is_file():
+                text = abs_fp.read_text(encoding="utf-8", errors="ignore")
+                assertions = parse_convention_assertions(text, file=str(rel))
+                for d in check_convention_drift(conv, assertions):
+                    drifts.append(d.model_dump(mode="json"))
+
+    backtracks: list[dict[str, Any]] = []
+    bt_path = root / "knowledge" / "BACKTRACKS.md"
+    if bt_path.is_file():
+        all_entries = load_backtracks(bt_path)
+        selected: list[Any] = []
+        seen_ids: set[str] = set()
+        if proposed_params:
+            for entry in find_matching_backtracks(all_entries, proposed_params):
+                if entry.id not in seen_ids:
+                    seen_ids.add(entry.id)
+                    selected.append(entry)
+        if topic.strip():
+            t_low = topic.lower()
+            for entry in all_entries:
+                if entry.id in seen_ids:
+                    continue
+                hay = f"{entry.title} {entry.hypothesis} {entry.reason_ruled_out} {entry.reconsider_when} {entry.regime}".lower()
+                if t_low in hay:
+                    seen_ids.add(entry.id)
+                    selected.append(entry)
+        if not proposed_params and not topic.strip():
+            selected = all_entries[:10]
+        backtracks = [e.model_dump(mode="json") for e in selected[:10]]
+
+    return {
+        "conventions": conv.model_dump(mode="json") if conv else None,
+        "convention_drifts": drifts,
+        "backtracks": backtracks,
+    }
+
+
+def _normalize_update_node_fields(
+    root: Path,
+    fields_map: Mapping[str, Any],
+    *,
+    op_idx: int,
+) -> dict[str, Any]:
+    """Normalize slim `update_node` fields (translate `archive_reason`, attach `receipt_id`, enrich artifacts)."""
+    out = dict(fields_map)
+    if (
+        "title" in out
+        and out["title"] is not None
+        and (not isinstance(out["title"], str) or not out["title"].strip())
+    ):
+        raise ValueError(f"operations[{op_idx}].fields.title must be a non-empty string.")
+
+    # Translate `archive_reason` -> `priority_rationale` on ClaimNode.
+    if "archive_reason" in out:
+        archive_val = out.pop("archive_reason")
+        if archive_val is not None and "priority_rationale" not in out:
+            out["priority_rationale"] = archive_val
+
+    # Normalize slim artifacts in `artifacts` and `add_artifacts`.
+    for art_key in ("artifacts", "add_artifacts"):
+        raw_list = out.get(art_key)
+        if isinstance(raw_list, list):
+            normalized_list: list[dict[str, Any]] = []
+            for item in raw_list:
+                validated_item = (
+                    ArtifactInput.model_validate(item)
+                    if isinstance(item, Mapping)
+                    else item
+                )
+                norm_dict, _ = _normalize_raw_artifact_dict(validated_item)
+                normalized_list.append(norm_dict)
+            out[art_key] = normalized_list
+
+    # Attach optional `receipt_id` as a verification_receipt artifact via `add_artifacts`.
+    rcpt_id_raw = out.pop("receipt_id", None)
+    if isinstance(rcpt_id_raw, str) and rcpt_id_raw.strip():
+        rcpt_id = rcpt_id_raw.strip()
+        selected = select_verification_receipt(root, receipt_id=rcpt_id)
+        rcpt_art: dict[str, Any] = {
+            "file": f".research/receipts/{selected.receipt_id if selected else rcpt_id}.json",
+            "role": "verification_receipt",
+        }
+        if selected is not None and selected.run_id:
+            rcpt_art["run_id"] = selected.run_id
+        existing_add = list(out.get("add_artifacts") or [])
+        existing_add.append(rcpt_art)
+        out["add_artifacts"] = existing_add
+
+    return out
 
 
 def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
-    """Register knowledge graph recording, querying, auditing, and refactor tools."""
-    @mcp.tool()
-    def record_claim(
-        title: Annotated[str, Field(min_length=1)],
-        statement: str,
-        summary: Annotated[str, Field(description="1-2 sentence result summary (<=180 chars).")] = "",
-        kind: ClaimKindLiteral = "numeric",
-        status: Annotated[EpistemicStatusLiteral, Field(description="Numeric stays proposed until review.")] = "proposed",
-        priority: ClaimPriorityLiteral = "supporting",
-        priority_rationale: str = "",
-        spine_order: int | None = None,
-        regime: dict[str, Any] | None = None,
-        artifacts: list[ArtifactInput] | None = None,
-        edges: list[InlineEdgeInput] | None = None,
-        tags: list[str] | None = None,
-        cluster: str | None = None,
-        card_template: Annotated[CardTemplateLiteral | None, Field(description=_CARD_TEMPLATE_DESCRIPTION)] = None,
-        claim_id: str | None = None,
-        receipt_id: str | None = None,
-        run_id: str | None = None,
-        expected_event_seq: int | None = None,
-        expected_semantic_sha256: str | None = None,
-        workspace: str | None = None,
-    ) -> dict[str, Any]:
-        """Create or update a grounded claim; protected/conflicting edits route to a Knowledge PR."""
-        try:
-            root = _resolve_workspace(workspace, default_root)
-            eng = KnowledgeGraphEngine(root)
-            if claim_id:
-                eng.rebuild_index()
-            curator_state, _ = load_curator_state(root / DEFAULT_STATE_REL)
-            explicit_priority = (
-                priority != "supporting"
-                or bool(priority_rationale.strip())
-                or spine_order is not None
-            )
-            result = _record_or_propose_claim(
-                root=root,
-                eng=eng,
-                curator_state=curator_state,
-                title=title,
-                summary=summary,
-                statement=statement,
-                kind=kind,
-                status=status,
-                priority=priority,
-                priority_rationale=priority_rationale,
-                spine_order=spine_order,
-                explicit_priority=explicit_priority,
-                explicit_spine_order=spine_order is not None,
-                regime=regime,
-                artifacts=list(artifacts) if artifacts is not None else None,
-                edges=list(edges) if edges is not None else None,
-                tags=tags,
-                cluster=cluster,
-                card_template=card_template,
-                explicit_card_template=card_template is not None,
-                claim_id=claim_id,
-                receipt_id=receipt_id,
-                run_id=run_id,
-                expected_event_seq=expected_event_seq,
-                expected_semantic_sha256=expected_semantic_sha256,
-                write_inline_edges=True,
-            )
-            action = result.pop("action", None)
-            eff_id = str(result.get("id") or result.get("claim_id") or "")
-            if (
-                action in {"created", "updated"}
-                and eff_id in curator_state.curator_last_semantic_sha256
-            ):
-                update_curator_watermarks(
-                    root,
-                    updates={eff_id: curator_state.curator_last_semantic_sha256[eff_id]},
-                    create_if_missing=True,
-                )
-            if action in {"created", "updated"} and eff_id:
-                overlaps = _find_overlapping_pending_proposals(eng.proposals_dir, [eff_id])
-                warn_msg = _format_pending_proposal_warning(overlaps)
-                if warn_msg:
-                    result["pending_proposal_warning"] = warn_msg
-            if eff_id and action in {"created", "updated", "routed_to_proposal"}:
-                _attach_active_session_claims(root, [eff_id])
-            return result
-        except _BOUNDARY_ERRORS as exc:
-            return _boundary_error(
-                exc,
-                tool="record_claim",
-                hint=(
-                    "Pass title, statement, optional summary, kind (assumption|analytic|numeric|question), "
-                    "status (proposed|verified|stale|refuted|superseded|quarantined; numeric stays proposed "
-                    "until independent review; assumption/analytic verified requires a grounded artifact; "
-                    "question never verified), priority (core|supporting|exploratory|archived), "
-                    "card_template (statement_only|regime_summary|figure_split|figure_wide|figure_focus), "
-                    "artifacts, and edges (new --supersedes--> old)."
-                ),
-            )
+    """Register unified knowledge graph recording, querying, corpus survey, and refactor tools."""
 
     @mcp.tool()
-    def record_claims_batch(
-        claims: list[BatchClaimInput],
-        edges: list[BatchEdgeInput] | None = None,
+    def record_claims(
+        claims: list[ClaimInput],
+        edges: list[EdgeInput] | None = None,
         workspace: str | None = None,
     ) -> dict[str, Any]:
-        """Batch-record grounded claims and edges; protected claims route to Knowledge PRs."""
+        """Create or update 1 or N grounded claims and edges; auto-recovers clean pending batches and returns inline structural warnings."""
         try:
-            if not isinstance(claims, list):
-                raise TypeError("claims must be a list of claim dicts.")
+            if not isinstance(claims, list) or not claims:
+                raise ValueError("claims must be a non-empty list of claim dicts.")
             root = _resolve_workspace(workspace, default_root)
             eng = KnowledgeGraphEngine(root)
-            with eng.mutation_lock(), eng.prepare_batch() as prepared:
-                eng = prepared.engine
-                eng.rebuild_index()
-                curator_state, _ = load_curator_state(eng.project_root / DEFAULT_STATE_REL)
+            auto_recovered = False
+            with eng.mutation_lock():
+                rec_info = eng.auto_recover_pending_batch()
+                auto_recovered = bool(rec_info.get("recovered"))
+                with eng.prepare_batch() as prepared:
+                    eng = prepared.engine
+                    eng.rebuild_index()
+                    curator_state, _ = load_curator_state(eng.project_root / DEFAULT_STATE_REL)
 
-                created: list[str] = []
-                updated: list[str] = []
-                routed_to_proposals: list[dict[str, Any]] = []
-                stripped_artifacts: list[str] = []
-                stripped_artifact_details: list[dict[str, str]] = []
-                seen_stripped_detail_keys: set[tuple[str, str]] = set()
-                receipt_drift_warnings: list[str] = []
-                warnings: list[str] = []
-                pending_edges: list[KnowledgeEdge] = []
+                    created: list[str] = []
+                    updated: list[str] = []
+                    routed_to_proposals: list[dict[str, Any]] = []
+                    stripped_artifacts: list[str] = []
+                    stripped_artifact_details: list[dict[str, str]] = []
+                    seen_stripped_detail_keys: set[tuple[str, str]] = set()
+                    receipt_drift_warnings: list[str] = []
+                    warnings: list[str] = []
+                    pending_edges: list[KnowledgeEdge] = []
 
-                normalized_claims: list[dict[str, Any]] = []
-                for idx, item in enumerate(claims):
-                    if isinstance(item, BaseModel):
-                        raw_item = item.model_dump(mode="python", exclude_unset=True)
-                    elif isinstance(item, Mapping):
-                        raw_item = dict(item)
-                    else:
-                        raise ValueError(
-                            f"claims[{idx}] must be a dict with 'title' and 'statement', got {type(item).__name__}."
-                        )
-                    raw_title = raw_item.get("title")
-                    if not isinstance(raw_title, str) or not raw_title.strip():
-                        raise ValueError(f"claims[{idx}] requires a non-empty string 'title'.")
-                    if "card_template" in raw_item:
-                        parse_card_template(raw_item["card_template"])
-                    validated = BatchClaimInput.model_validate(raw_item)
-                    raw_item = validated.model_dump(mode="python", exclude_unset=True)
-                    raw_id = raw_item.get("claim_id") or raw_item.get("id")
-                    if raw_id:
-                        validate_claim_id(str(raw_id).strip())
-                    normalized_claims.append(raw_item)
+                    normalized_claims: list[dict[str, Any]] = []
+                    for idx, item in enumerate(claims):
+                        if isinstance(item, BaseModel):
+                            raw_item = item.model_dump(mode="python", exclude_unset=True)
+                        elif isinstance(item, Mapping):
+                            raw_item = dict(item)
+                        else:
+                            raise ValueError(
+                                f"claims[{idx}] must be a dict with 'title' and 'statement', got {type(item).__name__}."
+                            )
+                        raw_title = raw_item.get("title")
+                        if not isinstance(raw_title, str) or not raw_title.strip():
+                            raise ValueError(f"claims[{idx}] requires a non-empty string 'title'.")
+                        validated = ClaimInput.model_validate(raw_item)
+                        raw_item = validated.model_dump(mode="python", exclude_unset=True)
+                        raw_id = raw_item.get("claim_id") or raw_item.get("id")
+                        if raw_id:
+                            validate_claim_id(str(raw_id).strip())
+                        normalized_claims.append(raw_item)
 
-                normalized_top_edges: list[dict[str, Any]] = []
-                for raw_e in edges or []:
-                    if isinstance(raw_e, BaseModel):
-                        normalized_top_edges.append(raw_e.model_dump(mode="python", exclude_none=True))
-                    elif isinstance(raw_e, Mapping):
-                        normalized_top_edges.append(dict(raw_e))
-                    else:
-                        warnings.append(f"Skipped invalid edge entry {raw_e!r}: expected dict.")
+                    normalized_top_edges: list[dict[str, Any]] = []
+                    for raw_e in edges or []:
+                        if isinstance(raw_e, BaseModel):
+                            normalized_top_edges.append(raw_e.model_dump(mode="python", exclude_none=True))
+                        elif isinstance(raw_e, Mapping):
+                            normalized_top_edges.append(dict(raw_e))
+                        else:
+                            warnings.append(f"Skipped invalid edge entry {raw_e!r}: expected dict.")
 
-                for raw_claim in normalized_claims:
-                    source = str(raw_claim.get("claim_id") or raw_claim.get("id") or "C-pending")
-                    for edge in _parse_edge_specs(source, raw_claim.get("edges")):
-                        validate_claim_id(edge.source)
-                        validate_claim_id(edge.target)
-                for raw_edge in normalized_top_edges:
-                    for edge in _parse_edge_specs("", [raw_edge]):
-                        validate_claim_id(edge.source)
-                        validate_claim_id(edge.target)
-
-                # Attach top-level edges whose source is an existing protected claim inside this batch
-                # so each protected claim emits a single consolidated Knowledge PR.
-                batch_claim_ids: set[str] = set()
-                for raw in normalized_claims:
-                    raw_cid = str(raw.get("claim_id") or raw.get("id") or "").strip()
-                    if raw_cid:
-                        batch_claim_ids.add(raw_cid)
-
-                top_edges_by_protected_source: dict[str, list[dict[str, Any]]] = {}
-                remaining_top_edges: list[dict[str, Any]] = []
-                for edge_dict in normalized_top_edges:
-                    src = str(edge_dict.get("source") or edge_dict.get("from") or "").strip()
-                    if src and src in batch_claim_ids:
-                        existing_src = eng.store.read_claim(src)
-                        if (
-                            existing_src is not None
-                            and is_claim_protected(
-                                existing_src[0], curator_state.curator_last_semantic_sha256
-                            )[0]
-                        ):
-                            top_edges_by_protected_source.setdefault(src, []).append(edge_dict)
-                            continue
-                    remaining_top_edges.append(edge_dict)
-
-                edges_added = 0
-                added_edges: list[KnowledgeEdge] = []
-                protected_edge_ops: dict[str, list[dict[str, Any]]] = {}
-                nodes_by_id: dict[str, ClaimNode] = {}
-
-                with eng.change_batch(actor="lemmata", action="batch_record") as batch:
                     for raw_claim in normalized_claims:
-                        claim_id_val = raw_claim.get("claim_id") or raw_claim.get("id")
-                        cid_str = str(claim_id_val).strip() if claim_id_val is not None else None
-                        inline_raw_edges = list(raw_claim.get("edges") or [])
-                        if cid_str and cid_str in top_edges_by_protected_source:
-                            inline_raw_edges.extend(top_edges_by_protected_source[cid_str])
+                        source = str(raw_claim.get("claim_id") or raw_claim.get("id") or "C-pending")
+                        for edge in _parse_edge_specs(source, raw_claim.get("edges")):
+                            validate_claim_id(edge.source)
+                            validate_claim_id(edge.target)
+                    for raw_edge in normalized_top_edges:
+                        for edge in _parse_edge_specs("", [raw_edge]):
+                            validate_claim_id(edge.source)
+                            validate_claim_id(edge.target)
 
-                        res = _record_or_propose_claim(
-                            root=root,
-                            eng=eng,
-                            curator_state=curator_state,
-                            title=str(raw_claim.get("title") or ""),
-                            summary=str(raw_claim.get("summary") or ""),
-                            statement=str(raw_claim.get("statement") or ""),
-                            kind=str(raw_claim.get("kind") or "numeric"),
-                            status=str(raw_claim.get("status") or "proposed"),
-                            priority=str(raw_claim.get("priority") or "supporting"),
-                            priority_rationale=str(raw_claim.get("priority_rationale") or ""),
-                            spine_order=(
-                                int(raw_claim["spine_order"])
-                                if raw_claim.get("spine_order") is not None
-                                else None
-                            ),
-                            explicit_priority="priority" in raw_claim,
-                            explicit_spine_order="spine_order" in raw_claim,
-                            regime=raw_claim.get("regime"),
-                            artifacts=raw_claim.get("artifacts"),
-                            edges=inline_raw_edges,
-                            tags=raw_claim.get("tags"),
-                            cluster=raw_claim.get("cluster"),
-                            card_template=raw_claim.get("card_template"),
-                            explicit_card_template="card_template" in raw_claim,
-                            claim_id=cid_str,
-                            receipt_id=raw_claim.get("receipt_id"),
-                            run_id=raw_claim.get("run_id"),
-                            expected_event_seq=raw_claim.get("expected_event_seq"),
-                            expected_semantic_sha256=raw_claim.get("expected_semantic_sha256"),
-                            write_inline_edges=False,
-                        )
+                    # Attach top-level edges whose source is an existing protected claim inside this batch
+                    # so each protected claim emits a single consolidated Knowledge PR.
+                    batch_claim_ids: set[str] = set()
+                    for raw in normalized_claims:
+                        raw_cid = str(raw.get("claim_id") or raw.get("id") or "").strip()
+                        if raw_cid:
+                            batch_claim_ids.add(raw_cid)
 
-                        eff_id = str(res.get("id") or res.get("claim_id") or "")
-                        claim_details = res.get("stripped_artifact_details", [])
-                        reason_by_art = {
-                            str(d["artifact"]): str(d["reason"])
-                            for d in claim_details
-                            if isinstance(d, Mapping) and "artifact" in d and "reason" in d
-                        }
-                        claim_stripped_files = set(res.get("stripped_artifacts", []))
-                        for stripped_path in res.get("stripped_artifacts", []):
-                            if stripped_path not in stripped_artifacts:
-                                stripped_artifacts.append(stripped_path)
-                            reason = reason_by_art.get(stripped_path)
-                            warnings.append(
-                                f"Claim '{eff_id}': stripped artifact '{stripped_path}' ({reason})."
-                                if reason
-                                else f"Claim '{eff_id}': stripped ungrounded artifact '{stripped_path}'."
-                            )
-                        for detail in claim_details:
-                            if not isinstance(detail, Mapping):
-                                continue
-                            art_label = str(detail.get("artifact") or "")
-                            art_reason = str(detail.get("reason") or "")
-                            if not art_label or not art_reason:
-                                continue
-                            dkey = (art_label, art_reason)
-                            if dkey not in seen_stripped_detail_keys:
-                                seen_stripped_detail_keys.add(dkey)
-                                stripped_artifact_details.append(
-                                    {"artifact": art_label, "reason": art_reason}
-                                )
-                            if art_label not in claim_stripped_files:
-                                warnings.append(
-                                    f"Claim '{eff_id}': stripped artifact '{art_label}' ({art_reason})."
-                                )
-                        if res.get("status_downgraded"):
-                            warnings.append(
-                                f"Claim '{eff_id}': downgraded verified -> proposed ({res.get('downgrade_reason', '')})."
-                            )
-                        if res.get("receipt_drift_warning"):
-                            dw = f"Claim '{eff_id}': {res['receipt_drift_warning']}"
-                            warnings.append(dw)
-                            receipt_drift_warnings.append(dw)
-
-                        action = res.get("action")
-                        if action == "created":
-                            created.append(eff_id)
-                            pending_edges.extend(_parse_edge_specs(eff_id, inline_raw_edges))
-                        elif action == "updated":
-                            updated.append(eff_id)
-                            pending_edges.extend(_parse_edge_specs(eff_id, inline_raw_edges))
-                        elif action in {"routed_to_proposal", "conflict_deferred"}:
-                            prop = res.get("proposal")
-                            routed_to_proposals.append(
-                                {
-                                    "claim_id": eff_id,
-                                    "proposal_id": prop["proposal_id"] if isinstance(prop, dict) else None,
-                                    "reason": res.get("reason", ""),
-                                }
-                            )
-
-                    for edge_dict in remaining_top_edges:
+                    top_edges_by_protected_source: dict[str, list[dict[str, Any]]] = {}
+                    remaining_top_edges: list[dict[str, Any]] = []
+                    for edge_dict in normalized_top_edges:
                         src = str(edge_dict.get("source") or edge_dict.get("from") or "").strip()
-                        tgt = str(edge_dict.get("target") or edge_dict.get("to") or "").strip()
-                        if not src or not tgt:
-                            warnings.append(f"Skipped edge missing source/target: {edge_dict!r}")
-                            continue
-                        pending_edges.extend(_parse_edge_specs(src, [edge_dict]))
+                        if src and src in batch_claim_ids:
+                            existing_src = eng.store.read_claim(src)
+                            if (
+                                existing_src is not None
+                                and is_claim_protected(
+                                    existing_src[0], curator_state.curator_last_semantic_sha256
+                                )[0]
+                            ):
+                                top_edges_by_protected_source.setdefault(src, []).append(edge_dict)
+                                continue
+                        remaining_top_edges.append(edge_dict)
 
-                    nodes_by_id = {n.id: n for n in eng.list_nodes()}
-                    existing_edge_keys = {(e.source, e.target, e.kind.value) for e in eng.list_edges()}
-                    created_set = set(created)
-                    updated_set = set(updated)
+                    edges_added = 0
+                    added_edges: list[KnowledgeEdge] = []
+                    protected_edge_ops: dict[str, list[dict[str, Any]]] = {}
+                    nodes_by_id: dict[str, ClaimNode] = {}
 
-                    for edge in pending_edges:
-                        if edge.source == edge.target:
-                            warnings.append(f"Skipped self-loop edge on claim '{edge.source}'.")
-                            continue
-                        if edge.source not in nodes_by_id or edge.target not in nodes_by_id:
-                            warnings.append(
-                                f"Skipped edge {edge.source} -[{edge.kind.value}]-> {edge.target}: missing endpoint."
+                    with eng.change_batch(actor="lemmata", action="batch_record") as batch:
+                        for raw_claim in normalized_claims:
+                            claim_id_val = raw_claim.get("claim_id") or raw_claim.get("id")
+                            cid_str = str(claim_id_val).strip() if claim_id_val is not None else None
+                            inline_raw_edges = list(raw_claim.get("edges") or [])
+                            if cid_str and cid_str in top_edges_by_protected_source:
+                                inline_raw_edges.extend(top_edges_by_protected_source[cid_str])
+
+                            res = _record_or_propose_claim(
+                                root=root,
+                                eng=eng,
+                                curator_state=curator_state,
+                                title=str(raw_claim.get("title") or ""),
+                                statement=str(raw_claim.get("statement") or ""),
+                                kind=str(raw_claim.get("kind") or "numeric"),
+                                status=str(raw_claim.get("status") or "proposed"),
+                                priority=str(raw_claim.get("priority") or "supporting"),
+                                archive_reason=str(raw_claim.get("archive_reason") or ""),
+                                priority_rationale=str(raw_claim.get("priority_rationale") or ""),
+                                explicit_priority="priority" in raw_claim,
+                                regime=raw_claim.get("regime"),
+                                artifacts=raw_claim.get("artifacts"),
+                                edges=inline_raw_edges,
+                                cluster=raw_claim.get("cluster"),
+                                claim_id=cid_str,
+                                receipt_id=raw_claim.get("receipt_id"),
+                                run_id=raw_claim.get("run_id"),
+                                expected_event_seq=raw_claim.get("expected_event_seq"),
+                                expected_semantic_sha256=raw_claim.get("expected_semantic_sha256"),
+                                write_inline_edges=False,
                             )
-                            continue
-                        ekey = (edge.source, edge.target, edge.kind.value)
-                        if ekey in existing_edge_keys:
-                            continue
 
-                        if edge.source not in created_set and edge.source not in updated_set:
-                            src_node = nodes_by_id[edge.source]
-                            is_prot, _ = is_claim_protected(
-                                src_node, curator_state.curator_last_semantic_sha256
-                            )
-                            if is_prot:
-                                protected_edge_ops.setdefault(edge.source, []).append(
+                            eff_id = str(res.get("id") or res.get("claim_id") or "")
+                            claim_details = res.get("stripped_artifact_details", [])
+                            reason_by_art = {
+                                str(d["artifact"]): str(d["reason"])
+                                for d in claim_details
+                                if isinstance(d, Mapping) and "artifact" in d and "reason" in d
+                            }
+                            claim_stripped_files = set(res.get("stripped_artifacts", []))
+                            for stripped_path in res.get("stripped_artifacts", []):
+                                if stripped_path not in stripped_artifacts:
+                                    stripped_artifacts.append(stripped_path)
+                                reason = reason_by_art.get(stripped_path)
+                                warnings.append(
+                                    f"Claim '{eff_id}': stripped artifact '{stripped_path}' ({reason})."
+                                    if reason
+                                    else f"Claim '{eff_id}': stripped ungrounded artifact '{stripped_path}'."
+                                )
+                            for detail in claim_details:
+                                if not isinstance(detail, Mapping):
+                                    continue
+                                art_label = str(detail.get("artifact") or "")
+                                art_reason = str(detail.get("reason") or "")
+                                if not art_label or not art_reason:
+                                    continue
+                                dkey = (art_label, art_reason)
+                                if dkey not in seen_stripped_detail_keys:
+                                    seen_stripped_detail_keys.add(dkey)
+                                    stripped_artifact_details.append(
+                                        {"artifact": art_label, "reason": art_reason}
+                                    )
+                                if art_label not in claim_stripped_files:
+                                    warnings.append(
+                                        f"Claim '{eff_id}': stripped artifact '{art_label}' ({art_reason})."
+                                    )
+                            if res.get("status_downgraded"):
+                                warnings.append(
+                                    f"Claim '{eff_id}': downgraded verified -> proposed ({res.get('downgrade_reason', '')})."
+                                )
+                            if res.get("receipt_drift_warning"):
+                                dw = f"Claim '{eff_id}': {res['receipt_drift_warning']}"
+                                warnings.append(dw)
+                                receipt_drift_warnings.append(dw)
+
+                            action = res.get("action")
+                            if action == "created":
+                                created.append(eff_id)
+                                pending_edges.extend(_parse_edge_specs(eff_id, inline_raw_edges))
+                            elif action == "updated":
+                                updated.append(eff_id)
+                                pending_edges.extend(_parse_edge_specs(eff_id, inline_raw_edges))
+                            elif action in {"routed_to_proposal", "conflict_deferred"}:
+                                prop = res.get("proposal")
+                                routed_to_proposals.append(
                                     {
-                                        "op": "add_edge",
-                                        "source": edge.source,
-                                        "target": edge.target,
-                                        "kind": edge.kind.value,
-                                        "valence": edge.valence,
-                                        "note": edge.note,
+                                        "claim_id": eff_id,
+                                        "proposal_id": prop["proposal_id"] if isinstance(prop, dict) else None,
+                                        "reason": res.get("reason", ""),
                                     }
                                 )
-                                existing_edge_keys.add(ekey)
+
+                        for edge_dict in remaining_top_edges:
+                            src = str(edge_dict.get("source") or edge_dict.get("from") or "").strip()
+                            tgt = str(edge_dict.get("target") or edge_dict.get("to") or "").strip()
+                            if not src or not tgt:
+                                warnings.append(f"Skipped edge missing source/target: {edge_dict!r}")
+                                continue
+                            pending_edges.extend(_parse_edge_specs(src, [edge_dict]))
+
+                        nodes_by_id = {n.id: n for n in eng.list_nodes()}
+                        existing_edge_keys = {(e.source, e.target, e.kind.value) for e in eng.list_edges()}
+                        created_set = set(created)
+                        updated_set = set(updated)
+
+                        for edge in pending_edges:
+                            if edge.source == edge.target:
+                                warnings.append(f"Skipped self-loop edge on claim '{edge.source}'.")
+                                continue
+                            if edge.source not in nodes_by_id or edge.target not in nodes_by_id:
+                                warnings.append(
+                                    f"Skipped edge {edge.source} -[{edge.kind.value}]-> {edge.target}: missing endpoint."
+                                )
+                                continue
+                            ekey = (edge.source, edge.target, edge.kind.value)
+                            if ekey in existing_edge_keys:
                                 continue
 
-                        eng.add_edge(edge, actor="lemmata")
-                        existing_edge_keys.add(ekey)
-                        added_edges.append(edge)
-                        edges_added += 1
+                            if edge.source not in created_set and edge.source not in updated_set:
+                                src_node = nodes_by_id[edge.source]
+                                is_prot, _ = is_claim_protected(
+                                    src_node, curator_state.curator_last_semantic_sha256
+                                )
+                                if is_prot:
+                                    protected_edge_ops.setdefault(edge.source, []).append(
+                                        {
+                                            "op": "add_edge",
+                                            "source": edge.source,
+                                            "target": edge.target,
+                                            "kind": edge.kind.value,
+                                            "note": edge.note,
+                                        }
+                                    )
+                                    existing_edge_keys.add(ekey)
+                                    continue
 
-                    summary_parts: list[str] = []
-                    if created:
-                        summary_parts.append(f"created {len(created)}")
-                    if updated:
-                        summary_parts.append(f"updated {len(updated)}")
-                    if edges_added:
-                        summary_parts.append(
-                            f"linked {edges_added} edge{'s' if edges_added != 1 else ''}"
-                        )
-                    batch["summary"] = (
-                        f"Batch record: {', '.join(summary_parts)}"
-                        if summary_parts
-                        else "Batch record"
-                    )
+                            eng.add_edge(edge, actor="lemmata")
+                            existing_edge_keys.add(ekey)
+                            added_edges.append(edge)
+                            edges_added += 1
 
-                if created or updated:
-                    touched_watermarks = {
-                        cid: curator_state.curator_last_semantic_sha256[cid]
-                        for cid in (*created, *updated)
-                        if cid in curator_state.curator_last_semantic_sha256
-                    }
-                    update_curator_watermarks(
-                        eng.project_root,
-                        updates=touched_watermarks,
-                        create_if_missing=True,
-                    )
-
-                if added_edges:
-                    all_edges_now = eng.list_edges()
-                    rev_sup, q_prereq, cav_supp = check_edge_semantics(
-                        added_edges,
-                        nodes_by_id,
-                        all_edges=all_edges_now,
-                    )
-                    antiparallel_pairs = find_antiparallel_edge_pairs(
-                        added_edges,
-                        nodes_by_id,
-                        all_edges=all_edges_now,
-                    )
-                    for diag in rev_sup:
-                        warnings.append(
-                            f"reversed_supersedes ({diag}): supersedes must point new_claim -> old_claim "
-                            "(never archived -> active or paired with reverse cites/depends_on)."
-                        )
-                    for diag in q_prereq:
-                        warnings.append(
-                            f"question_as_prerequisite ({diag}): depends_on/derived_from/assumes targets "
-                            "must not be question nodes."
-                        )
-                    for diag in cav_supp:
-                        warnings.append(
-                            f"caveat_as_supports ({diag}): question nodes should use "
-                            "refutes, assumes, or cites instead of supports."
-                        )
-                    for diag in antiparallel_pairs:
-                        warnings.append(
-                            f"antiparallel_edge_pair ({diag}): keep one direction "
-                            "(depends_on/derived_from/assumes or supports) instead of a redundant bidirectional loop."
+                        summary_parts: list[str] = []
+                        if created:
+                            summary_parts.append(f"created {len(created)}")
+                        if updated:
+                            summary_parts.append(f"updated {len(updated)}")
+                        if edges_added:
+                            summary_parts.append(
+                                f"linked {edges_added} edge{'s' if edges_added != 1 else ''}"
+                            )
+                        batch["summary"] = (
+                            f"Batch record: {', '.join(summary_parts)}"
+                            if summary_parts
+                            else "Batch record"
                         )
 
-                for prot_src, ops in protected_edge_ops.items():
-                    pr = eng.propose_refactor(
-                        title=f"Proposed edges from protected claim {prot_src}",
-                        rationale=(
-                            f"Existing claim '{prot_src}' is protected; routed new edges to a reviewable Knowledge PR."
-                        ),
-                        operations=ops,
-                    )
-                    routed_to_proposals.append(
-                        {
-                            "claim_id": prot_src,
-                            "proposal_id": pr.proposal_id,
-                            "reason": "edge source claim is protected",
+                    if created or updated:
+                        touched_watermarks = {
+                            cid: curator_state.curator_last_semantic_sha256[cid]
+                            for cid in (*created, *updated)
+                            if cid in curator_state.curator_last_semantic_sha256
                         }
-                    )
+                        update_curator_watermarks(
+                            eng.project_root,
+                            updates=touched_watermarks,
+                            create_if_missing=True,
+                        )
 
-                new_proposal_ids = {
-                    str(p["proposal_id"])
-                    for p in routed_to_proposals
-                    if isinstance(p, dict) and p.get("proposal_id")
-                }
-                pending_overlaps = _find_overlapping_pending_proposals(
-                    root / ".research" / "proposals",
-                    [*created, *updated],
-                    exclude_proposal_ids=new_proposal_ids,
-                )
-                pending_warning = _format_pending_proposal_warning(pending_overlaps)
-                if pending_warning:
-                    warnings.append(pending_warning)
+                    if added_edges:
+                        all_edges_now = eng.list_edges()
+                        rev_sup, q_prereq, cav_supp = check_edge_semantics(
+                            added_edges,
+                            nodes_by_id,
+                            all_edges=all_edges_now,
+                        )
+                        antiparallel_pairs = find_antiparallel_edge_pairs(
+                            added_edges,
+                            nodes_by_id,
+                            all_edges=all_edges_now,
+                        )
+                        for diag in rev_sup:
+                            warnings.append(
+                                f"reversed_supersedes ({diag}): supersedes must point new_claim -> old_claim "
+                                "(never archived -> active or paired with reverse cites/depends_on)."
+                            )
+                        for diag in q_prereq:
+                            warnings.append(
+                                f"question_as_prerequisite ({diag}): depends_on/derived_from/assumes targets "
+                                "must not be question nodes."
+                            )
+                        for diag in cav_supp:
+                            warnings.append(
+                                f"caveat_as_supports ({diag}): question nodes should use "
+                                "refutes, assumes, or cites instead of supports."
+                            )
+                        for diag in antiparallel_pairs:
+                            warnings.append(
+                                f"antiparallel_edge_pair ({diag}): keep one direction "
+                                "(depends_on/derived_from/assumes or supports) instead of a redundant bidirectional loop."
+                            )
 
-                batch_payload: dict[str, Any] = {
-                    "created": created,
-                    "updated": updated,
-                    "routed_to_proposals": routed_to_proposals,
-                    "edges_added": edges_added,
-                    "stripped_artifacts": stripped_artifacts,
-                    "warnings": warnings,
-                }
-                if stripped_artifact_details:
-                    batch_payload["stripped_artifact_details"] = stripped_artifact_details
-                    batch_hint = _format_stripped_artifacts_hint(stripped_artifact_details)
-                    if batch_hint:
-                        batch_payload["stripped_artifacts_hint"] = batch_hint
-                if pending_warning:
-                    batch_payload["pending_proposal_warning"] = pending_warning
-                if receipt_drift_warnings:
-                    batch_payload["receipt_drift_warning"] = " | ".join(receipt_drift_warnings)
-                committed = prepared.commit(batch_payload)
-                batch_touched = [
-                    *created,
-                    *updated,
-                    *[
-                        str(p["claim_id"])
+                    for prot_src, ops in protected_edge_ops.items():
+                        pr = eng.propose_refactor(
+                            title=f"Proposed edges from protected claim {prot_src}",
+                            rationale=(
+                                f"Existing claim '{prot_src}' is protected; routed new edges to a reviewable Knowledge PR."
+                            ),
+                            operations=ops,
+                        )
+                        routed_to_proposals.append(
+                            {
+                                "claim_id": prot_src,
+                                "proposal_id": pr.proposal_id,
+                                "reason": "edge source claim is protected",
+                            }
+                        )
+
+                    new_proposal_ids = {
+                        str(p["proposal_id"])
                         for p in routed_to_proposals
-                        if isinstance(p, dict) and p.get("claim_id")
-                    ],
-                ]
-                _attach_active_session_claims(root, batch_touched)
-                return dict(committed)
+                        if isinstance(p, dict) and p.get("proposal_id")
+                    }
+                    pending_overlaps = _find_overlapping_pending_proposals(
+                        root / ".research" / "proposals",
+                        [*created, *updated],
+                        exclude_proposal_ids=new_proposal_ids,
+                    )
+                    pending_warning = _format_pending_proposal_warning(pending_overlaps)
+                    if pending_warning:
+                        warnings.append(pending_warning)
+
+                    batch_payload: dict[str, Any] = {
+                        "created": created,
+                        "updated": updated,
+                        "routed_to_proposals": routed_to_proposals,
+                        "edges_added": edges_added,
+                        "stripped_artifacts": stripped_artifacts,
+                        "warnings": warnings,
+                    }
+                    if stripped_artifact_details:
+                        batch_payload["stripped_artifact_details"] = stripped_artifact_details
+                        batch_hint = _format_stripped_artifacts_hint(stripped_artifact_details)
+                        if batch_hint:
+                            batch_payload["stripped_artifacts_hint"] = batch_hint
+                    if pending_warning:
+                        batch_payload["pending_proposal_warning"] = pending_warning
+                    if receipt_drift_warnings:
+                        batch_payload["receipt_drift_warning"] = " | ".join(receipt_drift_warnings)
+                    if auto_recovered:
+                        batch_payload["auto_recovered_batch"] = True
+                    committed = prepared.commit(batch_payload)
+
+            out = dict(committed)
+            compact_audit = audit_graph_compact(root, max_warnings=8, include_corpus_coverage=False)
+            struct_warnings = compact_audit.get("warnings")
+            if isinstance(struct_warnings, list) and struct_warnings:
+                out["structural_warnings"] = list(struct_warnings)
+            batch_touched = [
+                *out.get("created", []),
+                *out.get("updated", []),
+                *[
+                    str(p["claim_id"])
+                    for p in out.get("routed_to_proposals", [])
+                    if isinstance(p, dict) and p.get("claim_id")
+                ],
+            ]
+            _attach_active_session_claims(root, batch_touched)
+            return out
         except _BOUNDARY_ERRORS as exc:
             return _boundary_error(
                 exc,
-                tool="record_claims_batch",
+                tool="record_claims",
                 hint=(
-                    "Pass claims (list of dicts with title, statement, optional summary, id/claim_id, kind, "
-                    "status, priority, priority_rationale, spine_order, card_template, artifacts, "
-                    "tags, cluster, edges) and optional top-level edges "
+                    "Pass claims (non-empty list of dicts with title, statement, optional id, "
+                    "kind in {assumption|analytic|numeric|question}, status in "
+                    "{proposed|verified|stale|refuted|superseded|quarantined}, priority in "
+                    "{core|supporting|archived}, archive_reason, cluster, regime, artifacts, edges, "
+                    "receipt_id, run_id) and optional top-level edges "
                     "([{'source': 'C1', 'target': 'C2', 'kind': 'depends_on'}])."
                 ),
-            )
-
-    @mcp.tool()
-    def recover_pending_batch(
-        workspace: str | None = None,
-        inspect_only: bool = False,
-    ) -> dict[str, Any]:
-        """Resume or inspect an interrupted claim batch without clobbering later human edits."""
-        try:
-            eng = KnowledgeGraphEngine(_resolve_workspace(workspace, default_root))
-            res = eng.pending_batch_status() if inspect_only else eng.recover_pending_batch()
-            return dict(res)
-        except _BOUNDARY_ERRORS as exc:
-            return _boundary_error(
-                exc, tool="recover_pending_batch",
-                hint="Inspect with inspect_only=True; resolve reported conflicting edits before retrying.",
             )
 
     @mcp.tool()
@@ -1512,25 +1540,6 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
             )
 
     @mcp.tool()
-    def audit_knowledge_structure(
-        workspace: str | None = None,
-        include_corpus_coverage: bool = True,
-    ) -> dict[str, Any]:
-        """Audit Knowledge Graph big-picture priority balance, core spine connectivity, epistemic tension, grounding, and coverage."""
-        try:
-            root = _resolve_workspace(workspace, default_root)
-            audit = analyze_knowledge_graph(
-                root, include_corpus_coverage=include_corpus_coverage
-            )
-            return dict(audit.model_dump(mode="json"))
-        except _BOUNDARY_ERRORS as exc:
-            return _boundary_error(
-                exc,
-                tool="audit_knowledge_structure",
-                hint="Pass optional workspace (path) and include_corpus_coverage (bool, default True).",
-            )
-
-    @mcp.tool()
     def query_knowledge(
         workspace: str | None = None,
         query: str | None = None,
@@ -1540,11 +1549,25 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
         refute_reason: str = "",
         include_frontier: bool = False,
         as_context_packet: bool = False,
-        lens_id: str | None = None,
+        include_conventions: bool = False,
+        check_files: list[str] | None = None,
+        proposed_params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Search claims, inspect a focus cone or context packet, read the research frontier, or refute a claim."""
+        """Search claims, inspect a focus cone/context packet, read frontier, refute a claim, or check conventions, `ASSERT_CONVENTION` drift, and `BACKTRACKS.md`."""
         try:
             root = _resolve_workspace(workspace, default_root)
+            want_conv = bool(include_conventions or check_files or proposed_params)
+            conv_payload: dict[str, Any] | None = (
+                _collect_conventions_and_backtracks(
+                    root,
+                    topic=query or "",
+                    check_files=check_files,
+                    proposed_params=proposed_params,
+                )
+                if want_conv
+                else None
+            )
+
             if refute_claim_id:
                 eng = KnowledgeGraphEngine(root)
                 eng.rebuild_index()
@@ -1554,27 +1577,51 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                     actor="agent",
                 )
                 _attach_active_session_claims(root, [refute_claim_id])
-                return dict(rep.model_dump(mode="json"))
+                out_ref = dict(rep.model_dump(mode="json"))
+                if conv_payload is not None:
+                    out_ref.update(conv_payload)
+                return out_ref
+
             if as_context_packet:
                 pkt = build_context_packet(
                     root,
                     target_id=focus_claim_id,
                     query=query,
-                    lens_id=lens_id,
                     max_depth=depth if focus_claim_id else None,
                 )
                 if focus_claim_id:
                     _attach_active_session_claims(root, [focus_claim_id])
                 out = dict(pkt.model_dump(mode="json"))
                 if include_frontier:
-                    out["frontier"] = compute_research_frontier(root, lens_id=lens_id).model_dump(
-                        mode="json"
-                    )
+                    out["frontier"] = compute_research_frontier(root).model_dump(mode="json")
+                if conv_payload is not None:
+                    out.update(conv_payload)
                 return out
+
             if include_frontier and not query and not focus_claim_id:
-                return dict(
-                    compute_research_frontier(root, lens_id=lens_id).model_dump(mode="json")
-                )
+                out_f = dict(compute_research_frontier(root).model_dump(mode="json"))
+                if conv_payload is not None:
+                    out_f.update(conv_payload)
+                return out_f
+
+            # Standalone conventions/backtracks/drift query (full parity with check_conventions_and_backtracks)
+            if conv_payload is not None and not focus_claim_id:
+                matching_claims: list[dict[str, Any]] = []
+                event_seq = 0
+                stale_count = 0
+                if (root / "knowledge" / "claims").is_dir():
+                    eng = KnowledgeGraphEngine(root)
+                    eng.rebuild_index()
+                    event_seq = eng.latest_event_seq()
+                    stale_count = sum(1 for n in eng.list_nodes() if n.status.value == "stale")
+                    matching_claims = match_relevant_claims(root, query or "", limit=5, engine=eng)
+                return {
+                    **conv_payload,
+                    "matching_claims": matching_claims,
+                    "stale_count": stale_count,
+                    "event_seq": event_seq,
+                }
+
             svc = WorkbenchService(root)
             if focus_claim_id:
                 graph = svc.get_knowledge_graph(focus_id=focus_claim_id, depth=depth)
@@ -1586,10 +1633,11 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                     for a in n.get("artifacts", []):
                         a.pop("thumbnail_data_uri", None)
                 if include_frontier:
-                    graph["frontier"] = compute_research_frontier(
-                        root, lens_id=lens_id
-                    ).model_dump(mode="json")
+                    graph["frontier"] = compute_research_frontier(root).model_dump(mode="json")
+                if conv_payload is not None:
+                    graph.update(conv_payload)
                 return graph
+
             feed = svc.get_knowledge_feed(query=query)
             for item in feed["items"]:
                 item.pop("plot_thumbnail", None)
@@ -1599,18 +1647,18 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                     a.pop("thumbnail_data_uri", None)
             resp: dict[str, Any] = {"counts": feed["counts"], "items": feed["items"]}
             if include_frontier:
-                resp["frontier"] = compute_research_frontier(root, lens_id=lens_id).model_dump(
-                    mode="json"
-                )
+                resp["frontier"] = compute_research_frontier(root).model_dump(mode="json")
             return resp
         except _BOUNDARY_ERRORS as exc:
             return _boundary_error(
                 exc,
                 tool="query_knowledge",
                 hint=(
-                    "Pass query (str) to search, focus_claim_id (str) + depth (int) for dependency "
-                    "cone, include_frontier=True for verify/explore queues, as_context_packet=True "
-                    "for a bounded context packet, or refute_claim_id + refute_reason."
+                    "Pass query (str) to search, focus_claim_id + depth for a dependency cone, "
+                    "include_frontier=True for verify/explore queues, as_context_packet=True for a "
+                    "bounded context packet, include_conventions/check_files/proposed_params for "
+                    "conventions, ASSERT_CONVENTION drift, and BACKTRACKS.md checks, or "
+                    "refute_claim_id + refute_reason."
                 ),
             )
 
@@ -1640,16 +1688,12 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                     raise ValueError(
                         f"Each Knowledge PR operation must be a dict with an 'op' key, got {type(item).__name__}."
                     )
+                op_dict.pop("valence", None)
+                op_dict.pop("color", None)
                 if op_dict.get("op") == "update_node" and isinstance(op_dict.get("fields"), Mapping):
-                    fields_map = op_dict["fields"]
-                    if (
-                        "title" in fields_map
-                        and fields_map["title"] is not None
-                        and (not isinstance(fields_map["title"], str) or not fields_map["title"].strip())
-                    ):
-                        raise ValueError(
-                            f"operations[{idx}].fields.title must be a non-empty string."
-                        )
+                    op_dict["fields"] = _normalize_update_node_fields(
+                        root, op_dict["fields"], op_idx=idx
+                    )
                 normalized_ops.append(op_dict)
             eng = KnowledgeGraphEngine(root)
             touched_ids: list[str] = []

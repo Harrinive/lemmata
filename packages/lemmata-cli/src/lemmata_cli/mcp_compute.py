@@ -19,12 +19,10 @@ from typing import Any, Literal
 import yaml
 from lemmata_core import (
     ArtifactManifest,
-    AxisScale,
     ClusterJobSpec,
     Hdf5SliceRequest,
     HealthStatus,
     ParameterSplit,
-    ReferenceLineSpec,
     RunCard,
     RunProgress,
     RunStatus,
@@ -35,7 +33,6 @@ from lemmata_core import (
     load_workspace_receipts,
     normalize_prose_escapes,
 )
-from lemmata_core.runs import Hdf5SeriesSource, StudyViewSpec
 from lemmata_hpc import (
     ClusterAuthError,
     SbatchIndeterminateError,
@@ -45,7 +42,7 @@ from lemmata_hpc import (
 )
 from lemmata_runs import LemmataRunStore, LocalHdf5Adapter, hash_python_files, inspect_data_file
 from lemmata_verify import PhysicsVerificationGate
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
 from lemmata_cli.mcp_schemas import (
     _BOUNDARY_ERRORS,
@@ -58,39 +55,7 @@ from lemmata_cli.mcp_schemas import (
 from lemmata_cli.workbench_service import (
     WorkbenchService,
     detect_configured_clusters,
-    rank_observable_key,
 )
-
-
-def _resolve_primary_observable(
-    primary_observable: str | None,
-    observables: dict[str, Any],
-) -> tuple[str | None, list[str]]:
-    if not primary_observable or not primary_observable.strip():
-        return None, []
-    req = primary_observable.strip()
-    if not observables:
-        return None, [f"primary_observable {req!r} ignored because observables is empty."]
-    if req in observables:
-        return req, []
-
-    ci_matches = [k for k in observables if k.lower() == req.lower()]
-    if len(ci_matches) == 1:
-        matched = ci_matches[0]
-        return matched, [f"primary_observable {req!r} matched {matched!r} (case-insensitive)."]
-
-    prefix_matches = [k for k in observables if k.lower().startswith(req.lower())]
-    if len(prefix_matches) == 1:
-        matched = prefix_matches[0]
-        return matched, [f"primary_observable {req!r} matched unique prefix key {matched!r}."]
-
-    fallback = min(observables.keys(), key=lambda k: rank_observable_key(k))
-    return fallback, [
-        f"primary_observable {req!r} not found in observables {sorted(observables.keys())}; "
-        f"fell back to {fallback!r}."
-    ]
-
-
 
 
 def _is_numeric_key_str(key: Any) -> bool:
@@ -105,6 +70,40 @@ def _is_numeric_key_str(key: Any) -> bool:
         except ValueError:
             return False
     return False
+
+
+def _extract_script_docstring(root: Path, source_files: list[str], *, max_chars: int = 240) -> str:
+    """Extract the first paragraph of the first Python script's module docstring as fallback intent."""
+    root_resolved = root.resolve()
+    for src in source_files:
+        if not src or not src.strip().endswith(".py"):
+            continue
+        p = Path(src)
+        try:
+            resolved = p.resolve() if p.is_absolute() else (root_resolved / p).resolve()
+        except OSError:
+            continue
+        if not resolved.is_relative_to(root_resolved) or not resolved.is_file():
+            continue
+        try:
+            tree = ast.parse(resolved.read_text(encoding="utf-8", errors="ignore"))
+        except (OSError, SyntaxError):
+            continue
+        doc = ast.get_docstring(tree)
+        if not doc:
+            continue
+        first_para = doc.strip().split("\n\n", 1)[0]
+        cleaned = re.sub(r"\s+", " ", first_para).strip()
+        if not cleaned:
+            continue
+        if len(cleaned) <= max_chars:
+            return cleaned
+        cut = cleaned[: max_chars - 1]
+        last_space = cut.rfind(" ")
+        if last_space >= max_chars // 2:
+            cut = cut[:last_space]
+        return cut.rstrip(" ,;:-") + "…"
+    return ""
 
 
 def _discover_run_figures(
@@ -179,8 +178,6 @@ def _discover_run_figures(
     return discovered
 
 
-
-
 def _progress_file_path(root: Path, run_id: str) -> Path:
     safe_id = re.sub(r"[^A-Za-z0-9._-]+", "_", run_id.strip()) or "run"
     return root / ".research" / "progress" / f"{safe_id}.json"
@@ -210,31 +207,6 @@ def _compute_elapsed_seconds(started_at: str | None) -> float | None:
         return round(max(0.0, (datetime.now(UTC) - dt).total_seconds()), 2)
     except ValueError:
         return None
-
-
-class StudyViewInput(BaseModel):
-    """Declarative study view (also accepts inline series/grid/columns)."""
-
-    model_config = ConfigDict(extra="allow")
-
-    id: str | None = None
-    title: str = Field(min_length=1)
-    description: str = ""
-    study_match: str | None = None
-    kind: Literal["curve", "scatter", "heatmap", "table", "comparison", "series_data"]
-    data_source: Hdf5SeriesSource | None = None
-    series_sources: list[Hdf5SeriesSource] = Field(default_factory=list)
-    x: str | None = None
-    y: list[str] = Field(default_factory=list)
-    z: str | None = None
-    color_by: str | None = None
-    x_scale: AxisScale = "linear"
-    y_scale: AxisScale = "linear"
-    z_scale: AxisScale = "linear"
-    reference_lines: list[ReferenceLineSpec] = Field(default_factory=list)
-    x_label: str | None = None
-    y_label: str | None = None
-    z_label: str | None = None
 
 
 class VerifyPhysicsInput(BaseModel):
@@ -425,32 +397,6 @@ def _diagnose_workspace_receipt_drift(
     )
 
 
-def _summarize_saved_view(raw_saved: Mapping[str, Any]) -> dict[str, Any]:
-    """Return a compact view summary without echoing raw inline array/grid data."""
-    raw_view = raw_saved.get("view")
-    view: Mapping[str, Any] = raw_view if isinstance(raw_view, Mapping) else {}
-    view_id = view.get("id")
-    title = view.get("title")
-    kind = view.get("kind")
-    study_match = view.get("study_match")
-    warning = raw_saved.get("warning") or view.get("warning")
-    summary: dict[str, Any] = {
-        "id": view_id,
-        "title": title,
-        "saved": bool(raw_saved.get("saved", True)),
-        "path": raw_saved.get("path"),
-        "view": {
-            "id": view_id,
-            "title": title,
-            "kind": kind,
-            "study_match": study_match,
-        },
-    }
-    if warning:
-        summary["warning"] = warning
-    return summary
-
-
 def _find_recent_track_run_wrapper(
     store: LemmataRunStore,
     root: Path,
@@ -458,7 +404,7 @@ def _find_recent_track_run_wrapper(
     *,
     max_age_seconds: float = 600.0,
 ) -> RunCard | None:
-    """Adopt a recent bare `track_run.py` wrapper RunCard for the same source script(s)."""
+    """Adopt a recent `track_run.py` wrapper RunCard for the same source script(s)."""
     if not source_files:
         return None
     norm_sources = {
@@ -475,13 +421,13 @@ def _find_recent_track_run_wrapper(
         is_wrapper_tag = "track_run_wrapper" in (card.tags or [])
         if card.status not in {RunStatus.RUNNING, RunStatus.SUCCESS}:
             continue
+        if card.observables or card.health_checks:
+            continue
         if not is_wrapper_tag:
             if card.overall_health != HealthStatus.UNVERIFIED:
                 continue
-            if card.logic_hash is not None:
+            if card.logic_hash is not None or card.figures or card.data_files:
                 continue
-        if card.observables or card.health_checks or card.figures or card.data_files:
-            continue
         card_sources = {
             _rel_workspace_path(Path(sf) if Path(sf).is_absolute() else root / sf, root)
             for sf in card.source_files
@@ -600,18 +546,32 @@ def _find_matching_receipt_checks(
     return checks
 
 
+def _health_from_checks(checks: list[ToleranceCheck]) -> HealthStatus:
+    """Derive run health strictly from recorded verification/tolerance checks."""
+    if not checks:
+        return HealthStatus.UNVERIFIED
+    statuses = {c.status for c in checks}
+    if HealthStatus.FAIL in statuses:
+        return HealthStatus.FAIL
+    if HealthStatus.WARN in statuses:
+        return HealthStatus.WARN
+    if HealthStatus.PASS in statuses:
+        return HealthStatus.PASS
+    return HealthStatus.UNVERIFIED
+
+
 def _discover_run_hdf5_datasets(
     root: Path,
     data_files: list[str],
-    hdf5_datasets: list[str],
+    existing_datasets: list[str],
 ) -> tuple[list[str], list[str]]:
-    """Auto-discover datasets from attached `.h5`/`.hdf5` files when not explicitly enumerated."""
+    """Auto-discover datasets from attached `.h5`/`.hdf5` files when not already recorded."""
     root_resolved = root.resolve()
     explicit_by_file: dict[str, list[str]] = {}
     bare_h5_files: list[str] = []
     out_data_files: list[str] = list(dict.fromkeys(data_files))
 
-    for ref in hdf5_datasets:
+    for ref in existing_datasets:
         file_part, sep, frag = ref.partition("#")
         file_part = file_part.strip()
         if not file_part:
@@ -672,56 +632,38 @@ def _discover_run_hdf5_datasets(
 
 def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: bool) -> None:
     """Register study logging, study inspection, and optional cluster_jobs tools."""
+
     @mcp.tool()
     def log_study_run(
-        name: str,
-        scientific_intent: str = "",
+        name: str = "",
         study: str | None = None,
+        scientific_intent: str = "",
         physical_params: dict[str, Any] | None = None,
         numerical_params: dict[str, Any] | None = None,
         observables: dict[str, Any] | None = None,
-        primary_observable: str | None = None,
-        observable_labels: dict[str, str] | None = None,
-        parameter_labels: dict[str, str] | None = None,
         figures: list[str] | None = None,
-        hdf5_datasets: list[str] | None = None,
         data_files: list[str] | None = None,
-        custom_views: list[str] | None = None,
-        inspectors: list[str] | None = None,
         source_files: list[str] | None = None,
         claim_ids: list[str] | None = None,
-        tags: list[str] | None = None,
         status: Literal["planned", "running", "success", "failed", "crashed", "cancelled"] = "success",
-        health: Literal["pass", "warn", "fail", "unverified"] | None = None,
-        progress_completed: int | None = None,
-        progress_total: int | None = None,
-        progress_stage: str | None = None,
         verify: VerifyPhysicsInput | None = None,
-        views: list[StudyViewInput] | None = None,
-        workspace: str | None = None,
         run_id: str | None = None,
+        workspace: str | None = None,
     ) -> dict[str, Any]:
-        """Register a planned/running study or atomically verify, complete, and save views for a run."""
+        """Log or complete a study run (adopts tracked run IDs, auto-discovers HDF5 datasets, derives health from verify/receipts)."""
         try:
             root = _resolve_workspace(workspace, default_root)
-            svc = WorkbenchService(root)
             store = LemmataRunStore(root)
             eff_run_id = (
                 run_id.strip()
                 if isinstance(run_id, str) and run_id.strip()
-                else (os.environ.get("LEMMATA_TRACKED_RUN_ID", "").strip() or None)
+                else (
+                    os.environ.get("LEMMATA_TRACKED_RUN_ID", "").strip()
+                    or os.environ.get("LEMMATA_RUN_ID", "").strip()
+                    or None
+                )
             )
             existing_card = store.get_run(eff_run_id) if eff_run_id else None
-
-            # Validate any inline declarative views up front so invalid paths/specs fail atomically.
-            validated_view_dicts: list[dict[str, Any]] = []
-            if views:
-                for v_in in views:
-                    raw_v = v_in.model_dump(mode="json", exclude_none=True)
-                    probe = dict(raw_v)
-                    probe.setdefault("id", "probe-view")
-                    svc._confine_view_sources(StudyViewSpec.model_validate(probe))
-                    validated_view_dicts.append(raw_v)
 
             resolved_source_files = (
                 [
@@ -761,7 +703,9 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 resolved_figures = list(existing_card.figures) if existing_card is not None else []
             else:
                 resolved_figures = (
-                    list(existing_card.figures) if existing_card is not None and existing_card.figures else []
+                    list(existing_card.figures)
+                    if existing_card is not None and existing_card.figures
+                    else []
                 )
                 if not resolved_figures:
                     resolved_figures = _discover_run_figures(root, resolved_source_files)
@@ -771,12 +715,6 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 if observables is not None
                 else (dict(existing_card.observables) if existing_card is not None else {})
             )
-            eff_primary = (
-                primary_observable
-                if primary_observable is not None
-                else (existing_card.primary_observable if existing_card is not None else None)
-            )
-            resolved_primary, warnings = _resolve_primary_observable(eff_primary, obs_dict)
 
             def _norm_ref(raw_ref: str) -> str:
                 file_part, sep, frag = raw_ref.partition("#")
@@ -786,13 +724,17 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 )
                 return f"{rel}#{frag}" if sep else rel
 
-            merged_tags = list(tags) if tags is not None else (list(existing_card.tags) if existing_card is not None else [])
+            merged_tags = list(existing_card.tags) if existing_card is not None else []
             clean_study = normalize_prose_escapes(study, single_line=True) if study else ""
             if clean_study and not any(t.startswith("study:") for t in merged_tags):
                 merged_tags.insert(0, f"study:{clean_study}")
 
             merged_claims = (
-                list(dict.fromkeys([*(existing_card.claim_ids if existing_card is not None else []), *claim_ids]))
+                list(
+                    dict.fromkeys(
+                        [*(existing_card.claim_ids if existing_card is not None else []), *claim_ids]
+                    )
+                )
                 if claim_ids is not None
                 else (list(existing_card.claim_ids) if existing_card is not None else [])
             )
@@ -805,16 +747,6 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 {**(existing_card.parameters.numerical if existing_card is not None else {}), **numerical_params}
                 if numerical_params is not None
                 else (dict(existing_card.parameters.numerical) if existing_card is not None else {})
-            )
-            merged_obs_labels = (
-                {**(existing_card.observable_labels if existing_card is not None else {}), **observable_labels}
-                if observable_labels is not None
-                else (dict(existing_card.observable_labels) if existing_card is not None else {})
-            )
-            merged_param_labels = (
-                {**(existing_card.parameter_labels if existing_card is not None else {}), **parameter_labels}
-                if parameter_labels is not None
-                else (dict(existing_card.parameter_labels) if existing_card is not None else {})
             )
 
             now_iso = datetime.now(UTC).isoformat(timespec="seconds")
@@ -877,6 +809,12 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                     receipt_id = matched_rcpt.receipt_id
                     is_curr = matched_rcpt.is_current(root)
                     verified = bool(matched_rcpt.has_non_vacuous_pass() and is_curr)
+                    if not matched_rcpt.passed:
+                        verify_health = HealthStatus.FAIL
+                    elif verified:
+                        verify_health = HealthStatus.PASS
+                    else:
+                        verify_health = HealthStatus.UNVERIFIED
                     if not is_curr and matched_rcpt.has_non_vacuous_pass():
                         drifted = _find_receipt_source_drift(root, matched_rcpt)
                         if drifted:
@@ -886,58 +824,61 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                                 "Re-verify affected scripts before finalizing claims."
                             )
 
-            if health is not None:
-                eff_health = HealthStatus(health)
-            elif verify_health is not None:
-                eff_health = verify_health
+            # Derive health strictly from status and verification checks/receipts (never self-certified).
+            if status in {"failed", "crashed"}:
+                eff_health = HealthStatus.FAIL
             elif status in {"planned", "running", "cancelled"}:
                 eff_health = HealthStatus.UNVERIFIED
-            elif status in {"failed", "crashed"}:
-                eff_health = HealthStatus.FAIL
+            elif verify_health is not None:
+                eff_health = verify_health
             else:
-                eff_health = HealthStatus.PASS
+                eff_health = _health_from_checks(resolved_health_checks)
 
-            pct_val: float | None = None
-            if (
-                progress_completed is not None
-                and progress_total is not None
-                and progress_total > 0
-            ):
-                pct_val = round(max(0.0, min(100.0, 100.0 * progress_completed / progress_total)), 1)
-            elif status == "success":
-                pct_val = 100.0
-
-            progress_obj: RunProgress | None = None
-            if status in {"planned", "running"} or any(
-                x is not None for x in (progress_completed, progress_total, progress_stage)
-            ):
+            progress_obj: RunProgress | None = (
+                existing_card.progress if existing_card is not None else None
+            )
+            if status in {"planned", "running"}:
                 progress_obj = RunProgress(
-                    state="completed" if status == "success" else status,
-                    completed=progress_completed,
-                    total=progress_total,
-                    pct=pct_val,
-                    stage=normalize_prose_escapes(progress_stage or "", single_line=True),
-                    elapsed_seconds=runtime_seconds if runtime_seconds is not None else _compute_elapsed_seconds(started_at),
+                    state=status,
+                    elapsed_seconds=_compute_elapsed_seconds(started_at),
                     started_at=started_at,
                     updated_at=now_iso,
+                )
+            elif progress_obj is not None and status in {"success", "failed", "crashed", "cancelled"}:
+                progress_obj = progress_obj.model_copy(
+                    update={
+                        "state": "completed" if status == "success" else status,
+                        "pct": 100.0 if status == "success" else progress_obj.pct,
+                        "elapsed_seconds": (
+                            runtime_seconds
+                            if runtime_seconds is not None
+                            else progress_obj.elapsed_seconds
+                        ),
+                        "updated_at": now_iso,
+                    }
                 )
 
             eff_intent = (
                 normalize_prose_escapes(scientific_intent)
                 if scientific_intent.strip()
-                else (existing_card.scientific_intent if existing_card is not None else "")
+                else (
+                    existing_card.scientific_intent
+                    if existing_card is not None and existing_card.scientific_intent.strip()
+                    else _extract_script_docstring(root, resolved_source_files)
+                )
             )
-            eff_name = (
-                normalize_prose_escapes(name, single_line=True)
-                if name.strip()
-                else (existing_card.name if existing_card is not None else final_run_id)
-            )
+            if name.strip():
+                eff_name = normalize_prose_escapes(name, single_line=True)
+            elif existing_card is not None and existing_card.name.strip():
+                eff_name = existing_card.name
+            elif resolved_source_files:
+                eff_name = Path(resolved_source_files[0]).stem or final_run_id
+            elif clean_study:
+                eff_name = re.sub(r"[^a-zA-Z0-9._-]+", "-", clean_study.lower()).strip("-._")[:60] or final_run_id
+            else:
+                eff_name = final_run_id
 
-            raw_h5 = (
-                list(hdf5_datasets)
-                if hdf5_datasets is not None
-                else (list(existing_card.hdf5_datasets) if existing_card is not None else [])
-            )
+            existing_h5 = list(existing_card.hdf5_datasets) if existing_card is not None else []
             raw_data_files = (
                 [_norm_ref(df) for df in data_files if df and df.strip()]
                 if data_files is not None
@@ -945,10 +886,10 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
             )
             if status not in {"planned", "running"}:
                 resolved_data_files, resolved_h5 = _discover_run_hdf5_datasets(
-                    root, raw_data_files, raw_h5
+                    root, raw_data_files, existing_h5
                 )
             else:
-                resolved_data_files, resolved_h5 = raw_data_files, raw_h5
+                resolved_data_files, resolved_h5 = raw_data_files, existing_h5
 
             card = RunCard(
                 run_id=final_run_id,
@@ -964,9 +905,6 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                     numerical=merged_num,
                 ),
                 observables=obs_dict,
-                primary_observable=resolved_primary,
-                observable_labels=merged_obs_labels,
-                parameter_labels=merged_param_labels,
                 source_files=resolved_source_files,
                 health_checks=resolved_health_checks,
                 overall_health=eff_health,
@@ -974,16 +912,6 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 figures=resolved_figures,
                 hdf5_datasets=resolved_h5,
                 data_files=resolved_data_files,
-                custom_views=(
-                    [_norm_ref(cv) for cv in custom_views if cv and cv.strip()]
-                    if custom_views is not None
-                    else (list(existing_card.custom_views) if existing_card is not None else [])
-                ),
-                inspectors=(
-                    [_norm_ref(ins) for ins in inspectors if ins and ins.strip()]
-                    if inspectors is not None
-                    else (list(existing_card.inspectors) if existing_card is not None else [])
-                ),
                 pinned=existing_card.pinned if existing_card is not None else False,
                 tags=merged_tags,
                 started_at=started_at,
@@ -1000,10 +928,10 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                         "schema_version": 1,
                         "run_id": saved.run_id,
                         "state": "running",
-                        "completed": progress_completed,
-                        "total": progress_total,
-                        "pct": pct_val,
-                        "stage": normalize_prose_escapes(progress_stage or "", single_line=True),
+                        "completed": None,
+                        "total": None,
+                        "pct": None,
+                        "stage": "",
                         "elapsed_seconds": 0.0,
                         "pid": None,
                         "exit_code": None,
@@ -1023,13 +951,6 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 if abs_fig.is_file():
                     store.register_figure(abs_fig, [saved.run_id], used_datasets=saved.hdf5_datasets)
 
-            saved_views: list[dict[str, Any]] = []
-            for raw_v in validated_view_dicts:
-                v_payload = dict(raw_v)
-                if not v_payload.get("study_match"):
-                    v_payload["study_match"] = study_id
-                saved_views.append(svc.save_custom_view(v_payload))
-
             total_h5 = len(saved.hdf5_datasets)
             sample_h5 = saved.hdf5_datasets[:_MAX_RETURNED_HDF5_DATASETS]
             truncated_h5 = max(0, total_h5 - _MAX_RETURNED_HDF5_DATASETS)
@@ -1046,50 +967,32 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 "hdf5_datasets": sample_h5,
                 "truncated_datasets": truncated_h5,
             }
-            if saved.primary_observable is not None:
-                out["primary_observable"] = saved.primary_observable
-            if saved.observable_labels:
-                out["observable_labels"] = saved.observable_labels
-            if saved.parameter_labels:
-                out["parameter_labels"] = saved.parameter_labels
             if saved.parameters.physical or saved.parameters.numerical:
                 out["parameters"] = saved.parameters.model_dump(mode="json")
             if saved.observables:
                 out["observables"] = saved.observables
             if saved.claim_ids:
                 out["claim_ids"] = saved.claim_ids
-            if saved.tags:
-                out["tags"] = saved.tags
             if saved.figures:
                 out["figures"] = saved.figures
             if saved.data_files:
                 out["data_files"] = saved.data_files
-            if saved.custom_views:
-                out["custom_views"] = saved.custom_views
-            if saved.inspectors:
-                out["inspectors"] = saved.inspectors
             if saved.health_checks:
                 out["health_checks"] = [hc.model_dump(mode="json") for hc in saved.health_checks]
             if verification_out is not None:
                 out["verification"] = verification_out
             if receipt_drift_warning:
                 out["receipt_drift_warning"] = receipt_drift_warning
-            if saved_views:
-                out["saved_views"] = [_summarize_saved_view(v) for v in saved_views]
-            if warnings:
-                out["warnings"] = warnings
             return out
         except _BOUNDARY_ERRORS as exc:
             return _boundary_error(
                 exc,
                 tool="log_study_run",
                 hint=(
-                    "Pass name (str), optional study (short title), scientific_intent (str), "
-                    "physical_params/numerical_params/observables (dicts), primary_observable "
-                    "matching a key in observables, optional verify (VerifyPhysicsInput), "
-                    "optional views (list[StudyViewInput]), status in "
-                    "{'planned','running','success','failed','crashed','cancelled'}, and health in "
-                    "{'pass','warn','fail','unverified'}."
+                    "Pass optional name/study/scientific_intent (defaults from tracked run or script docstring), "
+                    "physical_params/numerical_params/observables (dicts), figures/data_files/source_files, "
+                    "claim_ids, optional verify (VerifyPhysicsInput), and status in "
+                    "{'planned','running','success','failed','crashed','cancelled'}."
                 ),
             )
 
@@ -1103,15 +1006,11 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
         dataset: str | None = None,
         selection: str = ":",
         complex_mode: Literal["magnitude", "phase", "real", "imag", "both"] = "magnitude",
-        save_view: StudyViewInput | None = None,
     ) -> dict[str, Any]:
-        """List grouped Studies, inspect one Study, save declarative views, or inspect/slice scientific data files."""
+        """List grouped Studies, inspect one Study (runs and sweep axes), or inspect/slice scientific data files."""
         try:
             root = _resolve_workspace(workspace, default_root)
             svc = WorkbenchService(root)
-
-            if save_view is not None:
-                return svc.save_custom_view(save_view.model_dump(mode="json", exclude_none=True))
 
             if data_path:
                 if dataset is not None or selection != ":":
@@ -1157,12 +1056,12 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 tool="inspect_studies",
                 hint=(
                     "Pass optional study_id, filter_mode in {'active','pinned','archived','all'}, "
-                    "hdf5_path or data_path with optional dataset/selection, or save_view dict."
+                    "or hdf5_path/data_path with optional dataset and selection."
                 ),
             )
 
-
     if cluster_configured:
+
         @mcp.tool()
         def cluster_jobs(
             action: Literal["status", "lint_sbatch", "submit", "reconcile", "plan_pull", "pull"],
@@ -1192,6 +1091,7 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 if action == "status":
                     result = svc.get_cluster_status()
                     from lemmata_hpc.submissions import SubmissionStore
+
                     result["submissions"] = SubmissionStore(root).load()["intents"]
                     return result
                 if action == "lint_sbatch" and script_path:
@@ -1316,4 +1216,3 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                         "'lint_sbatch' and 'submit' require script_path pointing to an existing .sbatch file."
                     ),
                 )
-

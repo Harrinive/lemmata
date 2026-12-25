@@ -14,12 +14,12 @@ from lemmata_cli.mcp_compute import register_compute_tools
 from lemmata_cli.mcp_knowledge import register_knowledge_tools
 from lemmata_cli.mcp_schemas import (
     ArtifactInput,
-    ArtifactRoleLiteral,
     BatchClaimInput,
     BatchEdgeInput,
-    CardTemplateLiteral,
+    ClaimInput,
     ClaimKindLiteral,
     ClaimPriorityLiteral,
+    EdgeInput,
     EdgeKindLiteral,
     EpistemicStatusLiteral,
     InlineEdgeInput,
@@ -229,7 +229,7 @@ def build_workbench_mcp_server(
         instructions=(
             "Physics workbench. Run tools silently; reply in physics prose, equations, and figures. "
             "Statuses: proposed|verified|stale|refuted|superseded|quarantined (numeric stays proposed until review); "
-            "edges: new_claim --supersedes--> old_claim."
+            "priority: core|supporting(default)|archived; edges: new --supersedes--> old."
         ),
     )
 
@@ -248,12 +248,12 @@ def main() -> None:
 
 __all__ = [
     "ArtifactInput",
-    "ArtifactRoleLiteral",
     "BatchClaimInput",
     "BatchEdgeInput",
-    "CardTemplateLiteral",
+    "ClaimInput",
     "ClaimKindLiteral",
     "ClaimPriorityLiteral",
+    "EdgeInput",
     "EdgeKindLiteral",
     "EpistemicStatusLiteral",
     "InlineEdgeInput",

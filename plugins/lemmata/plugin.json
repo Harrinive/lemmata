@@ -3,7 +3,7 @@
   "id": "lemmata",
   "version": "0.4.0",
   "name": "Lemmata Workbench",
-  "description": "Slim 320 px physics research manager for Acpira: unified Compute tab (live Slurm cluster pulse + grouped Simulation Studies), Knowledge attention queue & takeaways, silent binary guard, and 1-click VS Code Visual Workbench launch.",
+  "description": "Slim 320 px physics research pulse & triage rail for Acpira: live Compute job/study pulse, Knowledge proposal & alert triage, silent binary guard, and 1-click VS Code Visual Workbench launcher.",
   "requires": ["python3"],
   "contributes": {
     "mcp": {
@@ -54,7 +54,6 @@
         "kg.graph",
         "kg.frontier",
         "kg.proposals",
-        "kg.check_provenance",
         "kg.apply_proposal",
         "kg.dismiss_proposal",
         "kg.refresh_proposal",
@@ -73,6 +72,7 @@
         "acpira.verify",
         "acpira.focus",
         "studies.list",
+        "studies.progress",
         "studies.detail",
         "studies.toggle_pin",
         "studies.archive",
@@ -104,34 +104,12 @@
         "entry": "ui/knowledge_panel.tsx"
       },
       {
-        "id": "vscode-launcher",
+        "id": "workbench-launcher",
         "slot": "statusbar",
-        "title": "VS Code",
-        "entry": "ui/vscode_launcher.tsx",
-        "width": 78,
+        "title": "Workbench",
+        "entry": "ui/workbench_launcher.tsx",
+        "width": 104,
         "height": 26
-      },
-      {
-        "id": "map-launcher",
-        "slot": "statusbar",
-        "title": "Knowledge Map",
-        "entry": "ui/map_launcher.tsx",
-        "width": 74,
-        "height": 26
-      },
-      {
-        "id": "compute-launcher",
-        "slot": "statusbar",
-        "title": "Compute Matrix",
-        "entry": "ui/compute_launcher.tsx",
-        "width": 96,
-        "height": 26
-      },
-      {
-        "id": "check-provenance",
-        "slot": "message.actions",
-        "title": "Check Provenance",
-        "method": "kg.check_provenance"
       }
     ]
   }

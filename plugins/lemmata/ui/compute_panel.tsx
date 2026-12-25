@@ -2,9 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Button,
   Card,
-  Chip,
   Dot,
-  Stack,
   Text,
   call,
   useMessage,
@@ -14,69 +12,60 @@ import { MathText, stripLatexToAccessibleText } from './shared/math_text';
 import {
   BADGE_PILL_STYLE,
   ELEVATED_CARD_STYLE,
+  OPEN_WORKBENCH_BTN_STYLE,
   PANEL_H1_STYLE,
   PANEL_STYLE,
-  PLOT_THUMB_INNER_STYLE,
-  PLOT_THUMB_OUTER_STYLE,
   SECTION_HEADING_STYLE,
   SUBTLE_META_STYLE,
   TABULAR_NUMS,
-  filterChipStyle,
   isZeroElapsed,
   pluralize,
 } from './shared/panel_style';
 
-interface FigureItem {
-  path: string;
-  name: string;
-  run_count?: number;
-  data_uri?: string | null;
-  full_url?: string | null;
-}
-
-interface Hdf5FileItem {
-  path: string;
-  name: string;
-  datasets: string[];
+interface RunProgress {
+  state: string;
+  completed?: number | null;
+  total?: number | null;
+  pct?: number | null;
+  stage?: string;
+  elapsed_seconds?: number | null;
 }
 
 interface StudySummary {
   study_id: string;
   title: string;
-  scientific_intent: string;
   run_count: number;
-  converged_count: number;
-  unchecked_count?: number;
-  failed_count: number;
-  coverage_pct: number;
+  planned_count?: number;
+  running_count?: number;
+  converged_count?: number;
+  failed_count?: number;
   overall_health: string;
-  pinned: boolean;
-  archived: boolean;
-  constant_params?: Record<string, unknown>;
-  parameter_labels?: Record<string, string>;
-  observable_labels?: Record<string, string>;
-  headline_observable: string | null;
-  headline_observable_label?: string | null;
-  headline_range: string | null;
-  varying_summary: string[];
-  thumbnail_data_uri: string | null;
-  figure_items?: FigureItem[];
-  figures: string[];
-  hdf5_files?: Hdf5FileItem[];
-  hdf5_datasets: string[];
-  claim_ids: string[];
+  pinned?: boolean;
+  live_progress?: RunProgress | null;
 }
 
 interface StudiesResponse {
   studies: StudySummary[];
   counts: {
     active: number;
-    pinned: number;
-    archived: number;
-    all: number;
+    pinned?: number;
+    archived?: number;
+    all?: number;
     total_runs: number;
   };
   filter: string;
+}
+
+interface StudiesProgressEntry {
+  run_count: number;
+  planned_count: number;
+  running_count: number;
+  live_progress: RunProgress | null;
+}
+
+interface StudiesProgressResponse {
+  studies: Record<string, StudiesProgressEntry>;
+  has_active_runs: boolean;
 }
 
 interface ClusterSummary {
@@ -112,6 +101,38 @@ interface ClusterResponse {
 
 type UiJobState = 'waiting' | 'working' | 'done' | 'error';
 
+const ACTIVE_BAR_CSS = `
+@keyframes lemmataPulseSlide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+.lemmata-study-row:hover,
+.lemmata-study-row:focus-visible,
+.lemmata-open-wb-btn:hover,
+.lemmata-open-wb-btn:focus-visible {
+  background: var(--hover, var(--bg-2)) !important;
+}
+.lemmata-study-row:focus-visible,
+.lemmata-open-wb-btn:focus-visible {
+  outline: 1.5px solid var(--brand);
+  outline-offset: -1.5px;
+}
+.lemmata-progress-indeterminate {
+  width: 34%;
+  height: 100%;
+  border-radius: 99px;
+  background: var(--brand);
+  animation: lemmataPulseSlide 1.5s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .lemmata-progress-indeterminate {
+    width: 100%;
+    animation: none;
+    opacity: 0.7;
+  }
+}
+`;
+
 function healthTone(health: string): 'ok' | 'warn' | 'danger' | undefined {
   if (health === 'pass') return 'ok';
   if (health === 'warn') return 'warn';
@@ -143,53 +164,38 @@ function jobTone(state: UiJobState): 'ok' | 'warn' | 'danger' | 'brand' | undefi
   return undefined;
 }
 
-function dedupeStudyHdf5Files(study: StudySummary): Hdf5FileItem[] {
-  if (Array.isArray(study.hdf5_files) && study.hdf5_files.length > 0) {
-    const seen = new Set<string>();
-    const out: Hdf5FileItem[] = [];
-    for (const item of study.hdf5_files) {
-      const p = (item.path || '').trim();
-      if (!p || seen.has(p)) continue;
-      seen.add(p);
-      out.push({
-        path: p,
-        name: item.name || p.split('/').pop() || p,
-        datasets: Array.isArray(item.datasets) ? item.datasets : [],
-      });
-    }
-    return out;
-  }
-  const byFile = new Map<string, string[]>();
-  for (const ds of study.hdf5_datasets ?? []) {
-    const hashIdx = ds.indexOf('#');
-    const filePart = (hashIdx >= 0 ? ds.slice(0, hashIdx) : ds).trim();
-    const dsetPart = (hashIdx >= 0 ? ds.slice(hashIdx + 1) : '/').trim() || '/';
-    if (!filePart) continue;
-    const bucket = byFile.get(filePart) ?? [];
-    if (!bucket.includes(dsetPart)) bucket.push(dsetPart);
-    byFile.set(filePart, bucket);
-  }
-  return Array.from(byFile.entries()).map(([p, datasets]) => ({
-    path: p,
-    name: p.split('/').pop() || p,
-    datasets,
-  }));
+function isStudyRunning(st: StudySummary): boolean {
+  return (st.running_count ?? 0) > 0 || st.live_progress?.state === 'running';
 }
 
-function normalizeHeadlineText(raw: string | null): string | null {
-  if (!raw) return null;
-  // Normalize single-value `label = value` outside `$...$` to consistent `label: value`
-  return raw.replace(/^((?:[^$]*\$[^$]+\$[^$=]*|[^$=]+?))\s*=\s*([-+]?\d.*)$/, '$1: $2');
+function resolveProgressPct(progress?: RunProgress | null): number | null {
+  if (!progress) return null;
+  if (typeof progress.pct === 'number' && Number.isFinite(progress.pct)) {
+    return Math.min(100, Math.max(0, Math.round(progress.pct)));
+  }
+  if (
+    typeof progress.completed === 'number' &&
+    typeof progress.total === 'number' &&
+    progress.total > 0
+  ) {
+    return Math.min(100, Math.max(0, Math.round((100 * progress.completed) / progress.total)));
+  }
+  return null;
 }
 
-function formatShortValue(val: unknown): string {
-  if (typeof val === 'number' && Number.isFinite(val)) {
-    if (Math.abs(val) >= 1e4 || (Math.abs(val) > 0 && Math.abs(val) < 1e-3)) {
-      return val.toExponential(2);
-    }
-    return Number(val.toPrecision(4)).toString();
+function formatElapsedSeconds(seconds?: number | null): string | null {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 1) {
+    return null;
   }
-  return String(val ?? '');
+  const total = Math.floor(seconds);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  if (mins >= 60) {
+    const hrs = Math.floor(mins / 60);
+    return `${hrs}h ${mins % 60}m`;
+  }
+  if (mins > 0) return `${mins}m ${secs}s`;
+  return `${secs}s`;
 }
 
 export default function ComputePanel() {
@@ -199,12 +205,9 @@ export default function ComputePanel() {
 
   const [studiesData, setStudiesData] = useState<StudiesResponse | null>(null);
   const [clusterData, setClusterData] = useState<ClusterResponse | null>(null);
-  const [filterMode, setFilterMode] = useState<'active' | 'pinned' | 'archived'>('active');
   const [loading, setLoading] = useState(true);
   const [polling, setPolling] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [busyStudyId, setBusyStudyId] = useState<string | null>(null);
   const [busyCluster, setBusyCluster] = useState(false);
   const reqSeq = useRef(0);
 
@@ -215,7 +218,8 @@ export default function ComputePanel() {
       const [studiesRes, clusterRes] = await Promise.all([
         call<StudiesResponse>('studies.list', {
           session: sessionId,
-          filter: filterMode,
+          filter: 'active',
+          include_thumbnails: false,
         }),
         call<ClusterResponse>('cluster.status', { session: sessionId }).catch(
           () =>
@@ -237,11 +241,50 @@ export default function ComputePanel() {
     } finally {
       if (seq === reqSeq.current) setLoading(false);
     }
-  }, [sessionId, filterMode]);
+  }, [sessionId]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll, lastMsg]);
+
+  const studies = studiesData?.studies ?? [];
+  const hasActiveLocalRuns = studies.some(isStudyRunning);
+
+  // Lightweight in-place progress polling ONLY while a local run is active.
+  useEffect(() => {
+    if (!hasActiveLocalRuns) return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      void call<StudiesProgressResponse>('studies.progress', { session: sessionId })
+        .then((prog) => {
+          if (cancelled || !prog) return;
+          if (!prog.has_active_runs) {
+            void loadAll();
+            return;
+          }
+          setStudiesData((prev) => {
+            if (!prev) return prev;
+            const nextStudies = prev.studies.map((st) => {
+              const live = prog.studies[st.study_id];
+              if (!live) return st;
+              return {
+                ...st,
+                run_count: live.run_count,
+                planned_count: live.planned_count,
+                running_count: live.running_count,
+                live_progress: live.live_progress,
+              };
+            });
+            return { ...prev, studies: nextStudies };
+          });
+        })
+        .catch(() => {});
+    }, 2500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [hasActiveLocalRuns, sessionId, loadAll]);
 
   const handleRefreshAll = async () => {
     setPolling(true);
@@ -277,49 +320,20 @@ export default function ComputePanel() {
     }
   };
 
-  const handleOpenVscode = async (opts: { view?: 'compute' | 'knowledge'; path?: string }) => {
+  const handleOpenComputeMatrix = async () => {
     setError(null);
     try {
       await call('workbench.open_vscode', {
         session: sessionId,
-        view: opts.view ?? 'compute',
-        path: opts.path,
+        view: 'compute',
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not open VS Code');
     }
   };
 
-  const handlePin = async (e: React.MouseEvent, studyId: string) => {
-    e.stopPropagation();
-    setBusyStudyId(studyId);
-    setError(null);
-    try {
-      await call('studies.toggle_pin', { session: sessionId, study_id: studyId });
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update pin state');
-    } finally {
-      setBusyStudyId(null);
-    }
-  };
-
-  const handleArchive = async (e: React.MouseEvent, studyId: string) => {
-    e.stopPropagation();
-    setBusyStudyId(studyId);
-    setError(null);
-    try {
-      await call('studies.archive', { session: sessionId, study_id: studyId });
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update archive state');
-    } finally {
-      setBusyStudyId(null);
-    }
-  };
-
   const counts = studiesData?.counts;
-  const studies = studiesData?.studies ?? [];
+  const activeLocalCount = studies.reduce((acc, st) => acc + (st.running_count ?? 0), 0);
   const rawActiveJobs =
     clusterData?.active_jobs ??
     (clusterData?.jobs ?? []).filter((j) => {
@@ -340,7 +354,9 @@ export default function ComputePanel() {
 
   return (
     <main aria-label="Compute Research Manager" style={PANEL_STYLE}>
-      {/* Top Header */}
+      <style>{ACTIVE_BAR_CSS}</style>
+
+      {/* Compact Header */}
       <header
         style={{
           display: 'flex',
@@ -350,49 +366,70 @@ export default function ComputePanel() {
           minWidth: 0,
         }}
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
           <h1 style={PANEL_H1_STYLE}>Compute</h1>
           {counts && (
-            <span style={SUBTLE_META_STYLE}>
+            <span style={{ ...SUBTLE_META_STYLE, fontSize: 11 }}>
               {pluralize(counts.active, 'study', 'studies')} · {pluralize(counts.total_runs, 'run')}
+              {activeLocalCount > 0 ? ` · ${activeLocalCount} running` : ''}
             </span>
           )}
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 'none' }}>
-          <Button
-            title="Open Compute Matrix in VS Code"
-            aria-label="Open in VS Code"
-            style={{
-              height: 'var(--ctl-sm, 26px)',
-              padding: '0 8px',
-              fontSize: 11.5,
-              color: 'var(--fg-1)',
-            }}
-            onClick={() => void handleOpenVscode({ view: 'compute' })}
-          >
-            Open in VS Code
-          </Button>
-          <Button
-            variant="icon"
-            title="Refresh studies and cluster status"
-            aria-label="Refresh compute status"
-            disabled={polling}
-            style={{ height: 'var(--ctl-sm, 26px)', width: 'var(--ctl-sm, 26px)', color: 'var(--fg-1)' }}
-            onClick={() => void handleRefreshAll()}
-          >
-            {polling ? '…' : '↻'}
-          </Button>
-        </div>
+        <Button
+          variant="icon"
+          title="Refresh studies and cluster status"
+          aria-label="Refresh compute status"
+          disabled={polling}
+          style={{ height: 24, width: 24, flex: 'none', color: 'var(--fg-1)' }}
+          onClick={() => void handleRefreshAll()}
+        >
+          {polling ? '…' : '↻'}
+        </Button>
       </header>
+
+      {/* 1-Click Compute Matrix Jump */}
+      <button
+        type="button"
+        className="lemmata-open-wb-btn"
+        style={OPEN_WORKBENCH_BTN_STYLE}
+        title="Open Compute Matrix in VS Code"
+        aria-label="Open Compute Matrix"
+        onClick={() => void handleOpenComputeMatrix()}
+      >
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          <svg
+            width="13"
+            height="13"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+            style={{ flexShrink: 0 }}
+          >
+            <rect x="2.25" y="2.25" width="4.5" height="4.5" rx="1" />
+            <rect x="9.25" y="2.25" width="4.5" height="4.5" rx="1" />
+            <rect x="2.25" y="9.25" width="4.5" height="4.5" rx="1" />
+            <rect x="9.25" y="9.25" width="4.5" height="4.5" rx="1" />
+          </svg>
+          <span>Open Compute Matrix</span>
+        </span>
+        <span aria-hidden="true" style={{ color: 'var(--fg-2)', fontSize: 12 }}>
+          ↗
+        </span>
+      </button>
 
       {error && (
         <div role="alert">
-          <Card style={{ borderColor: 'var(--danger)', padding: '8px 10px' }}>
+          <Card style={{ borderColor: 'var(--danger)', padding: '6px 8px' }}>
             <Text style={{ color: 'var(--fg-1)', fontSize: 12 }}>{error}</Text>
           </Card>
         </div>
       )}
 
+      {/* Live Slurm Cluster Pulse (hidden when idle) */}
       {showQuestStrip && (
         <section
           aria-label="Active Cluster Jobs"
@@ -400,13 +437,15 @@ export default function ComputePanel() {
           style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
         >
           {trippedClusters.map((c) => {
-            const label = c.display_name || (c.name ? c.name.charAt(0).toUpperCase() + c.name.slice(1) : 'Cluster');
+            const label =
+              c.display_name ||
+              (c.name ? c.name.charAt(0).toUpperCase() + c.name.slice(1) : 'Cluster');
             return (
               <Card
                 key={`breaker-${c.name}`}
                 style={{
                   borderColor: 'var(--warn)',
-                  padding: '8px 10px',
+                  padding: '7px 9px',
                   display: 'flex',
                   flexDirection: 'column',
                   gap: 6,
@@ -414,16 +453,28 @@ export default function ComputePanel() {
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <span aria-hidden="true">
-                    <Dot tone="warn" />
+                    <Dot tone="warn" size={7} />
                   </span>
-                  <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--fg-1)', ...TABULAR_NUMS }}>
+                  <span
+                    style={{
+                      fontSize: 11.5,
+                      fontWeight: 500,
+                      color: 'var(--fg-1)',
+                      ...TABULAR_NUMS,
+                    }}
+                  >
                     {label} SSH auth paused ({c.cooldown_s}s)
                   </span>
                 </div>
                 <div>
                   <Button
                     disabled={busyCluster}
-                    style={{ height: 'var(--ctl-sm, 24px)', padding: '0 8px', fontSize: 11.5, color: 'var(--fg-1)' }}
+                    style={{
+                      height: 24,
+                      padding: '0 8px',
+                      fontSize: 11,
+                      color: 'var(--fg-1)',
+                    }}
                     onClick={() => void handleResetBreaker(c.name)}
                   >
                     Resume Polling
@@ -437,10 +488,10 @@ export default function ComputePanel() {
             <Card
               style={{
                 ...ELEVATED_CARD_STYLE,
-                padding: '8px 10px',
+                padding: '7px 9px',
                 display: 'flex',
                 flexDirection: 'column',
-                gap: 6,
+                gap: 5,
               }}
             >
               <div
@@ -452,18 +503,18 @@ export default function ComputePanel() {
                   minWidth: 0,
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                  <h2 style={SECTION_HEADING_STYLE}>
-                    {clusterData?.clusters?.[0]?.display_name ||
-                      (clusterData?.clusters?.[0]?.name
-                        ? clusterData.clusters[0].name.charAt(0).toUpperCase() +
-                          clusterData.clusters[0].name.slice(1)
-                        : 'Cluster')}
-                  </h2>
-                  {questSummaryParts.length > 0 && (
-                    <span style={SUBTLE_META_STYLE}>{questSummaryParts.join(' · ')}</span>
-                  )}
-                </div>
+                <h2 style={SECTION_HEADING_STYLE}>
+                  {clusterData?.clusters?.[0]?.display_name ||
+                    (clusterData?.clusters?.[0]?.name
+                      ? clusterData.clusters[0].name.charAt(0).toUpperCase() +
+                        clusterData.clusters[0].name.slice(1)
+                      : 'Cluster')}
+                </h2>
+                {questSummaryParts.length > 0 && (
+                  <span style={{ ...SUBTLE_META_STYLE, fontSize: 11 }}>
+                    {questSummaryParts.join(' · ')}
+                  </span>
+                )}
               </div>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
@@ -486,9 +537,17 @@ export default function ComputePanel() {
                         minWidth: 0,
                       }}
                     >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          minWidth: 0,
+                          flex: 1,
+                        }}
+                      >
                         <span aria-hidden="true" style={{ flex: 'none' }}>
-                          <Dot tone={jobTone(uiState)} />
+                          <Dot tone={jobTone(uiState)} size={7} />
                         </span>
                         <span
                           style={{
@@ -506,7 +565,7 @@ export default function ComputePanel() {
                         style={{
                           display: 'flex',
                           alignItems: 'center',
-                          gap: 6,
+                          gap: 5,
                           flex: 'none',
                           ...TABULAR_NUMS,
                         }}
@@ -520,9 +579,9 @@ export default function ComputePanel() {
                           {stateLabel}
                         </span>
                         {showElapsed ? (
-                          <span style={SUBTLE_META_STYLE}>{job.elapsed}</span>
+                          <span style={{ ...SUBTLE_META_STYLE, fontSize: 11 }}>{job.elapsed}</span>
                         ) : uiState === 'waiting' && job.partition ? (
-                          <span style={SUBTLE_META_STYLE}>{job.partition}</span>
+                          <span style={{ ...SUBTLE_META_STYLE, fontSize: 11 }}>{job.partition}</span>
                         ) : null}
                       </div>
                     </div>
@@ -534,346 +593,175 @@ export default function ComputePanel() {
         </section>
       )}
 
-      {/* Filter Pills */}
-      <nav aria-label="Study filters" style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-        <Chip
-          on={filterMode === 'active'}
-          style={filterChipStyle(filterMode === 'active')}
-          onClick={() => setFilterMode('active')}
-        >
-          Active{counts ? ` (${counts.active})` : ''}
-        </Chip>
-        <Chip
-          on={filterMode === 'pinned'}
-          style={filterChipStyle(filterMode === 'pinned')}
-          onClick={() => setFilterMode('pinned')}
-        >
-          Pinned{counts ? ` (${counts.pinned})` : ''}
-        </Chip>
-        <Chip
-          on={filterMode === 'archived'}
-          style={filterChipStyle(filterMode === 'archived')}
-          onClick={() => setFilterMode('archived')}
-        >
-          Archived{counts ? ` (${counts.archived})` : ''}
-        </Chip>
-      </nav>
-
-      {/* Study Cards */}
+      {/* Concise Clickable Study List */}
       {loading ? (
         <Text style={{ color: 'var(--fg-2)', fontSize: 12 }}>Loading simulation studies…</Text>
       ) : studies.length === 0 ? (
-        <Card style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <Text style={{ fontWeight: 500, color: 'var(--fg-1)' }}>
-            {filterMode === 'active' ? 'No simulation studies yet' : `No ${filterMode} studies`}
+        <Card style={{ display: 'flex', flexDirection: 'column', gap: 5, padding: '8px 10px' }}>
+          <Text style={{ fontWeight: 500, color: 'var(--fg-1)', fontSize: 12.5 }}>
+            No simulation studies yet
           </Text>
-          <Text style={{ color: 'var(--fg-2)', fontSize: 12, lineHeight: 1.45 }}>
-            Local sweeps and completed cluster runs appear here automatically with convergence
-            coverage, headline observables, and plot previews.
+          <Text style={{ color: 'var(--fg-2)', fontSize: 11.5, lineHeight: 1.45 }}>
+            Local sweeps and cluster runs appear here automatically. Open Compute Matrix in VS Code
+            for full plots, data slicing, and run comparisons.
           </Text>
         </Card>
       ) : (
-        <section aria-label="Simulation Studies" style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+        <section
+          aria-label="Simulation Studies"
+          style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
+        >
           {studies.map((st) => {
-            const isExpanded = expandedId === st.study_id;
-            const thumbSrc = st.thumbnail_data_uri || st.figure_items?.[0]?.data_uri || null;
-            const h5Files = dedupeStudyHdf5Files(st);
-            const headlineText = normalizeHeadlineText(
-              st.headline_range || st.headline_observable_label || null,
-            );
-            const isPartialConvergence =
-              st.run_count > 0 && st.converged_count < st.run_count;
-            const barColor =
-              st.overall_health === 'fail'
-                ? 'var(--danger)'
-                : st.overall_health === 'warn' || st.failed_count > 0 || isPartialConvergence
-                  ? 'var(--warn)'
-                  : st.overall_health === 'pass'
-                    ? 'var(--ok)'
-                    : 'var(--fg-3, var(--fg-2))';
-            const pct = Math.min(100, Math.max(0, Math.round(st.coverage_pct)));
-            const constantEntries = Object.entries(st.constant_params ?? {})
-              .filter(
-                ([, v]) =>
-                  v !== null &&
-                  v !== undefined &&
-                  !Array.isArray(v) &&
-                  typeof v !== 'object' &&
-                  String(v).length <= 28,
-              )
-              .slice(0, 4);
-            const showExtraIntent =
-              Boolean(st.scientific_intent) &&
-              st.scientific_intent.trim() !== st.title.trim();
+            const running = isStudyRunning(st);
+            const pct = running ? resolveProgressPct(st.live_progress) : null;
+            const elapsedStr = running
+              ? formatElapsedSeconds(st.live_progress?.elapsed_seconds)
+              : null;
+            const stageStr = running ? (st.live_progress?.stage ?? '').trim() : '';
+            const countRatio =
+              running &&
+              typeof st.live_progress?.completed === 'number' &&
+              typeof st.live_progress?.total === 'number' &&
+              st.live_progress.total > 0
+                ? `${st.live_progress.completed}/${st.live_progress.total}`
+                : null;
+            const cleanTitle = st.title.replace(/\.{3}$/, '\u2026');
+
+            const metaParts: string[] = [pluralize(st.run_count, 'run')];
+            if (running) {
+              if (countRatio) metaParts.push(countRatio);
+              else if (pct !== null) metaParts.push(`${pct}%`);
+              else metaParts.push('running');
+              if (elapsedStr) metaParts.push(elapsedStr);
+            } else if ((st.failed_count ?? 0) > 0 && st.overall_health === 'fail') {
+              metaParts.push(`${st.failed_count} failed`);
+            } else if ((st.planned_count ?? 0) > 0 && st.planned_count === st.run_count) {
+              metaParts.push('planned');
+            }
 
             return (
               <article key={st.study_id} data-study-card={st.study_id}>
-                <Card
-                  onClick={() => setExpandedId(isExpanded ? null : st.study_id)}
+                <button
+                  type="button"
+                  className="lemmata-study-row"
+                  aria-label={`Open ${stripLatexToAccessibleText(cleanTitle)} in Compute Matrix`}
+                  title="Open in VS Code Compute Matrix"
+                  onClick={() => void handleOpenComputeMatrix()}
                   style={{
                     ...ELEVATED_CARD_STYLE,
-                    cursor: 'pointer',
+                    borderColor: running ? 'var(--brand)' : 'var(--line)',
+                    width: '100%',
+                    padding: '7px 9px',
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: 8,
-                    padding: '10px',
+                    gap: 5,
+                    textAlign: 'left',
+                    font: 'inherit',
+                    cursor: 'pointer',
                   }}
                 >
-                {/* Title Row */}
-                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, minWidth: 0 }}>
-                  <span aria-hidden="true" style={{ marginTop: 6, flex: 'none' }}>
-                    <Dot tone={healthTone(st.overall_health)} />
-                  </span>
-                  <button
-                    type="button"
-                    aria-expanded={isExpanded}
-                    aria-label={stripLatexToAccessibleText(st.title)}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setExpandedId(isExpanded ? null : st.study_id);
-                    }}
-                    style={{
-                      flex: 1,
-                      minWidth: 0,
-                      border: 0,
-                      background: 'transparent',
-                      padding: 0,
-                      textAlign: 'left',
-                      cursor: 'pointer',
-                      font: 'inherit',
-                      fontSize: 'var(--text-2, 13px)',
-                      fontWeight: 500,
-                      lineHeight: 1.38,
-                      color: 'var(--fg-1)',
-                      overflowWrap: 'break-word',
-                    }}
-                  >
-                    <MathText text={st.title.replace(/\.{3}$/, '\u2026')} />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busyStudyId === st.study_id}
-                    aria-label={st.pinned ? 'Unpin study' : 'Pin study'}
-                    title={st.pinned ? 'Unpin study' : 'Pin study'}
-                    onClick={(e) => void handlePin(e, st.study_id)}
-                    style={{
-                      flex: 'none',
-                      border: 0,
-                      background: 'transparent',
-                      cursor: 'pointer',
-                      padding: '0 2px',
-                      color: st.pinned ? 'var(--brand)' : 'var(--fg-2)',
-                      fontSize: 13,
-                      lineHeight: 1.2,
-                    }}
-                  >
-                    {st.pinned ? '★' : '☆'}
-                  </button>
-                </div>
-
-                {/* Plot Thumbnail (aspect-matched subtle frame, zero glaring side pillars) */}
-                {thumbSrc && (
-                  <div style={PLOT_THUMB_OUTER_STYLE}>
-                    <div style={PLOT_THUMB_INNER_STYLE}>
-                      <img
-                        src={thumbSrc}
-                        alt={stripLatexToAccessibleText(`Plot preview for ${st.title}`)}
-                        style={{
-                          display: 'block',
-                          width: 'auto',
-                          maxWidth: '100%',
-                          height: 'auto',
-                          maxHeight: 170,
-                          objectFit: 'contain',
-                          borderRadius: 3,
-                        }}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {/* Rendered Math Headline Observable */}
-                {headlineText && (
-                  <div
-                    style={{
-                      fontSize: 12.5,
-                      lineHeight: 1.38,
-                      color: 'var(--fg-1)',
-                      padding: '5px 8px',
-                      borderRadius: 'var(--r-sm, 4px)',
-                      background: 'var(--bg-2)',
-                      overflowWrap: 'anywhere',
-                      ...TABULAR_NUMS,
-                    }}
-                  >
-                    <MathText text={headlineText} />
-                  </div>
-                )}
-
-                {/* Run Count & Convergence Coverage Bar */}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <div
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      gap: 6,
-                      ...SUBTLE_META_STYLE,
-                    }}
-                  >
-                    <span>
-                      {pluralize(st.run_count, 'run')} · {st.converged_count}/{st.run_count} converged · {st.unchecked_count ?? 0} unchecked
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, minWidth: 0 }}>
+                    <span
+                      aria-hidden="true"
+                      style={{ marginTop: 5, display: 'inline-flex', flex: 'none' }}
+                    >
+                      <Dot tone={running ? 'brand' : healthTone(st.overall_health)} size={7} />
                     </span>
-                    <span>{pct}%</span>
-                  </div>
-                  <div
-                    role="progressbar"
-                    aria-label="Convergence coverage"
-                    aria-valuenow={pct}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    style={{
-                      height: 4,
-                      borderRadius: 99,
-                      background: 'var(--bg-2)',
-                      overflow: 'hidden',
-                    }}
-                  >
-                    <div
+                    <span
                       style={{
-                        height: '100%',
-                        width: `${pct}%`,
-                        background: barColor,
-                        borderRadius: 99,
+                        flex: 1,
+                        minWidth: 0,
+                        fontSize: 12.5,
+                        fontWeight: 500,
+                        lineHeight: 1.35,
+                        color: 'var(--fg-1)',
+                        overflowWrap: 'break-word',
                       }}
-                    />
-                  </div>
-                </div>
-
-                {/* Varying Axes & Deduplicated Per-File H5Web Chips */}
-                {(st.varying_summary.length > 0 || h5Files.length > 0) && (
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                    {st.varying_summary.map((vs) => (
+                    >
+                      <MathText text={cleanTitle} />
+                    </span>
+                    {st.pinned && (
                       <span
-                        key={vs}
+                        aria-label="Pinned study"
+                        title="Pinned"
                         style={{
-                          fontSize: 11.5,
-                          lineHeight: 1.3,
-                          padding: '2px 6px',
-                          borderRadius: 'var(--r-sm, 4px)',
-                          background: 'var(--chip)',
-                          color: 'var(--fg-1)',
-                          overflowWrap: 'anywhere',
-                          ...TABULAR_NUMS,
+                          flex: 'none',
+                          fontSize: 11,
+                          lineHeight: 1.35,
+                          color: 'var(--brand)',
                         }}
                       >
-                        <MathText text={vs} />
+                        ★
                       </span>
-                    ))}
-                    {h5Files.map((h5) => (
-                      <button
-                        key={h5.path}
-                        type="button"
-                        data-h5web-file={h5.path}
-                        title={`Open ${h5.name} in VS Code H5Web`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleOpenVscode({ path: h5.path });
-                        }}
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 4,
-                          fontSize: 11.5,
-                          lineHeight: 1.3,
-                          padding: '2px 7px',
-                          borderRadius: 'var(--r-sm, 4px)',
-                          border: '1px solid var(--line-strong)',
-                          background: 'var(--bg-2)',
-                          color: 'var(--fg-1)',
-                          cursor: 'pointer',
-                          font: 'inherit',
-                          maxWidth: '100%',
-                          overflowWrap: 'anywhere',
-                          ...TABULAR_NUMS,
-                        }}
-                      >
-                        <span>H5Web</span>
-                        <span style={{ color: 'var(--fg-2)' }}>
-                          {h5.name}
-                          {h5.datasets.length > 1 ? ` (${h5.datasets.length})` : ''}
-                        </span>
-                      </button>
-                    ))}
+                    )}
                   </div>
-                )}
 
-                {/* Progressive Disclosure Expanded Details Peek */}
-                {isExpanded && (
                   <div
-                    data-study-details={st.study_id}
                     style={{
-                      paddingTop: 7,
-                      borderTop: '1px solid var(--line)',
                       display: 'flex',
-                      flexDirection: 'column',
-                      gap: 7,
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 6,
+                      paddingLeft: 13,
+                      ...SUBTLE_META_STYLE,
+                      fontSize: 11,
                     }}
                   >
-                    {showExtraIntent && (
-                      <div style={{ fontSize: 12, color: 'var(--fg-2)', lineHeight: 1.45, overflowWrap: 'break-word' }}>
-                        <MathText text={st.scientific_intent} />
-                      </div>
-                    )}
-
-                    {constantEntries.length > 0 && (
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                        {constantEntries.map(([k, v]) => {
-                          const lbl = st.parameter_labels?.[k] || k;
-                          return (
-                            <span
-                              key={k}
-                              style={{
-                                fontSize: 11,
-                                padding: '2px 6px',
-                                borderRadius: 'var(--r-sm, 4px)',
-                                border: '1px solid var(--line)',
-                                color: 'var(--fg-2)',
-                                ...TABULAR_NUMS,
-                              }}
-                            >
-                              <MathText text={`${lbl} = ${formatShortValue(v)}`} />
-                            </span>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, ...SUBTLE_META_STYLE }}>
-                      {st.figures.length > 0 && <span>{pluralize(st.figures.length, 'plot')}</span>}
-                      {h5Files.length > 0 && <span>· {pluralize(h5Files.length, 'HDF5 file')}</span>}
-                      {st.claim_ids.length > 0 && <span>· {pluralize(st.claim_ids.length, 'linked claim')}</span>}
-                    </div>
-
-                    <Stack row style={{ gap: 6, flexWrap: 'wrap' }}>
-                      <Chip
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleOpenVscode({ view: 'compute' });
+                    <span
+                      style={{
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {metaParts.join(' · ')}
+                    </span>
+                    {running && stageStr && (
+                      <span
+                        style={{
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                          maxWidth: '52%',
+                          color: 'var(--fg-2)',
                         }}
                       >
-                        Open Matrix in VS Code
-                      </Chip>
-                      <Chip
-                        disabled={busyStudyId === st.study_id}
-                        onClick={(e) => void handleArchive(e, st.study_id)}
-                      >
-                        {st.archived ? 'Restore study' : 'Archive study'}
-                      </Chip>
-                    </Stack>
+                        {stageStr}
+                      </span>
+                    )}
                   </div>
-                )}
-                </Card>
+
+                  {/* Running Progress Bar ONLY while active */}
+                  {running && (
+                    <div
+                      role="progressbar"
+                      aria-label="Active run progress"
+                      aria-valuenow={pct ?? undefined}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      style={{
+                        marginLeft: 13,
+                        height: 4,
+                        borderRadius: 99,
+                        background: 'var(--bg-2)',
+                        overflow: 'hidden',
+                      }}
+                    >
+                      {pct !== null ? (
+                        <div
+                          style={{
+                            height: '100%',
+                            width: `${pct}%`,
+                            background: 'var(--brand)',
+                            borderRadius: 99,
+                          }}
+                        />
+                      ) : (
+                        <div className="lemmata-progress-indeterminate" />
+                      )}
+                    </div>
+                  )}
+                </button>
               </article>
             );
           })}

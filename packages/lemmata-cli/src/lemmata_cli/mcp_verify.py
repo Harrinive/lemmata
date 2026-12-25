@@ -1,4 +1,4 @@
-"""Physics verification, conventions, literature grounding, and safe cleanup MCP tools."""
+"""Physics verification, literature grounding, and safe cleanup MCP tools."""
 
 from __future__ import annotations
 
@@ -8,16 +8,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from lemmata_core import (
-    CitationRecord,
-    VerificationContract,
-    check_convention_drift,
-    load_backtracks,
-    load_conventions,
-    parse_convention_assertions,
-)
+from lemmata_core import CitationRecord, VerificationContract
 from lemmata_gc import ReferenceAwareSweeper, is_scientific_binary
-from lemmata_kg import KnowledgeGraphEngine, match_relevant_claims
 from lemmata_verify import (
     PhysicsVerificationGate,
     ZoteroArxivAdapter,
@@ -33,6 +25,7 @@ from lemmata_cli.mcp_schemas import (
     _EXCLUDED_CLEANUP_DIRS,
     _boundary_error,
     _resolve_workspace,
+    cache_citation_record,
 )
 
 
@@ -84,74 +77,8 @@ def _expand_cleanup_targets(root: Path, target_paths: list[str]) -> list[Path]:
     return candidates
 
 
-
-
 def register_verify_tools(mcp: Any, default_root: Path) -> None:
-    """Register conventions/backtracks, physics verification, citation, and safe cleanup tools."""
-    @mcp.tool()
-    def check_conventions_and_backtracks(
-        workspace: str | None = None,
-        topic: str = "",
-        file_paths: list[str] | None = None,
-    ) -> dict[str, Any]:
-        """Load project physics conventions, check `ASSERT_CONVENTION` drift, and surface matching BACKTRACKS."""
-        try:
-            root = _resolve_workspace(workspace, default_root)
-            conv_path = root / "conventions.yaml"
-            conv = load_conventions(conv_path) if conv_path.is_file() else None
-
-            drifts: list[dict[str, Any]] = []
-            if conv is not None and file_paths:
-                for rel in file_paths:
-                    fp = Path(rel)
-                    abs_fp = fp if fp.is_absolute() else root / fp
-                    if abs_fp.is_file():
-                        text = abs_fp.read_text(encoding="utf-8", errors="ignore")
-                        assertions = parse_convention_assertions(text, file=str(rel))
-                        for d in check_convention_drift(conv, assertions):
-                            drifts.append(d.model_dump(mode="json"))
-
-            backtracks: list[dict[str, Any]] = []
-            bt_path = root / "knowledge" / "BACKTRACKS.md"
-            if bt_path.is_file():
-                entries = load_backtracks(bt_path)
-                if topic.strip():
-                    t_low = topic.lower()
-                    entries = [
-                        e
-                        for e in entries
-                        if t_low in f"{e.title} {e.hypothesis} {e.reason_ruled_out} {e.reconsider_when} {e.regime}".lower()
-                    ]
-                backtracks = [e.model_dump(mode="json") for e in entries[:10]]
-
-            matching_claims: list[dict[str, Any]] = []
-            event_seq = 0
-            stale_count = 0
-            if (root / "knowledge" / "claims").is_dir():
-                eng = KnowledgeGraphEngine(root)
-                eng.rebuild_index()
-                event_seq = eng.latest_event_seq()
-                stale_count = sum(
-                    1 for n in eng.list_nodes() if n.status.value == "stale"
-                )
-                matching_claims = match_relevant_claims(
-                    root, topic, limit=5, engine=eng
-                )
-
-            return {
-                "conventions": conv.model_dump(mode="json") if conv else None,
-                "convention_drifts": drifts,
-                "backtracks": backtracks,
-                "matching_claims": matching_claims,
-                "stale_count": stale_count,
-                "event_seq": event_seq,
-            }
-        except _BOUNDARY_ERRORS as exc:
-            return _boundary_error(
-                exc,
-                tool="check_conventions_and_backtracks",
-                hint="Pass optional workspace (path), topic (search string), and file_paths (list[str]).",
-            )
+    """Register standalone physics verification, citation grounding, and safe cleanup tools."""
 
     @mcp.tool()
     def verify_physics(
@@ -284,7 +211,6 @@ def register_verify_tools(mcp: Any, default_root: Path) -> None:
                 ),
             )
 
-
     @mcp.tool()
     def ground_citation(
         query: Annotated[
@@ -330,12 +256,15 @@ def register_verify_tools(mcp: Any, default_root: Path) -> None:
             else:
                 deduped = deduplicate_citations(records)
 
+            for rec in deduped:
+                cache_citation_record(rec)
+
             results = [rec.model_dump(mode="json") for rec in deduped]
             out: dict[str, Any] = {"count": len(results), "citations": results}
             if results:
                 out["attach_hint"] = (
-                    "Attach cited papers to claims via record_claim(..., "
-                    "artifacts=[{'arxiv_id': ..., 'zotero_key': ..., 'label': ...}])."
+                    "Attach cited papers via record_claims(claims=[..., "
+                    "{'artifacts': [{'arxiv_id': ..., 'zotero_key': ...}]}]); labels auto-fill."
                 )
             return out
         except _BOUNDARY_ERRORS as exc:
@@ -350,73 +279,77 @@ def register_verify_tools(mcp: Any, default_root: Path) -> None:
             )
 
     @mcp.tool()
-    def plan_safe_cleanup(
-        target_paths: list[str],
-        workspace: str | None = None,
-        protect_gitignored_binaries: bool = True,
-    ) -> dict[str, Any]:
-        """Run the 5-root reachability oracle (expanding directories recursively) and return a SHA-256 cleanup plan."""
-        try:
-            if not target_paths:
-                raise ValueError("target_paths must contain at least one workspace-relative path.")
-            root = _resolve_workspace(workspace, default_root)
-            sweeper = ReferenceAwareSweeper(root)
-            candidates = _expand_cleanup_targets(root, target_paths)
-            plan = sweeper.plan_cleanup(
-                candidates, protect_gitignored_binaries=protect_gitignored_binaries
-            )
-            plan_file = root / ".research" / "cleanup_plans" / f"{plan.plan_token}.json"
-            plan_file.parent.mkdir(parents=True, exist_ok=True)
-            plan_file.write_text(plan.model_dump_json(indent=2), encoding="utf-8")
-            return dict(plan.model_dump(mode="json"))
-        except _BOUNDARY_ERRORS as exc:
-            return _boundary_error(
-                exc,
-                tool="plan_safe_cleanup",
-                hint=(
-                    "Pass target_paths as a non-empty list of workspace-relative file or directory "
-                    "paths (e.g. ['outputs'] or ['runs/tmp.log'])."
-                ),
-            )
-
-    @mcp.tool()
-    def execute_safe_cleanup(
+    def safe_cleanup(
+        action: Literal["plan", "execute", "restore"] = "plan",
+        target_paths: list[str] | None = None,
         plan_token: str | None = None,
         restore_trash_id: str | None = None,
+        protect_gitignored_binaries: bool = True,
         workspace: str | None = None,
     ) -> dict[str, Any]:
-        """Move an approved cleanup plan to 14-day `.research/trash/` quarantine, or restore by trash_id."""
+        """Two-phase reference-aware soft cleanup: plan (SHA-256 token), execute to `.research/trash/`, or restore."""
         from lemmata_core import CleanupPlan
 
         try:
             root = _resolve_workspace(workspace, default_root)
             sweeper = ReferenceAwareSweeper(root)
-            if restore_trash_id:
+
+            if action == "plan":
+                if not target_paths:
+                    raise ValueError(
+                        "target_paths must contain at least one workspace-relative path for action='plan'."
+                    )
+                candidates = _expand_cleanup_targets(root, target_paths)
+                plan = sweeper.plan_cleanup(
+                    candidates, protect_gitignored_binaries=protect_gitignored_binaries
+                )
+                plan_file = root / ".research" / "cleanup_plans" / f"{plan.plan_token}.json"
+                plan_file.parent.mkdir(parents=True, exist_ok=True)
+                plan_file.write_text(plan.model_dump_json(indent=2), encoding="utf-8")
+                return dict(plan.model_dump(mode="json"))
+
+            if action == "restore":
+                if not restore_trash_id:
+                    return {"trash": [t.model_dump(mode="json") for t in sweeper.list_trash()]}
                 restored = sweeper.restore_trash(restore_trash_id)
                 return {"restored": str(restored)}
-            if not plan_token:
-                return {"trash": [t.model_dump(mode="json") for t in sweeper.list_trash()]}
-            if not re.fullmatch(r"[0-9a-f]{64}", plan_token):
-                return {
-                    "error": "Invalid cleanup plan token format (expected 64-char hex SHA-256)",
-                    "hint": "Call plan_safe_cleanup first and pass its exact 64-character `plan_token`.",
-                }
-            plan_file = root / ".research" / "cleanup_plans" / f"{plan_token}.json"
-            if not plan_file.is_file():
-                return {
-                    "error": f"Unknown cleanup plan token '{plan_token}'",
-                    "hint": "Generate a fresh token with plan_safe_cleanup (tokens are single-use).",
-                }
-            plan = CleanupPlan.model_validate_json(plan_file.read_text(encoding="utf-8"))
-            records = sweeper.execute_cleanup(plan, plan_token)
-            plan_file.unlink(missing_ok=True)
-            return {"trashed": [r.model_dump(mode="json") for r in records]}
+
+            if action == "execute":
+                if not plan_token:
+                    return {
+                        "error": "plan_token is required for action='execute'",
+                        "hint": (
+                            "Call safe_cleanup(action='plan', target_paths=[...]) first and pass "
+                            "its exact 64-character `plan_token`."
+                        ),
+                        "trash": [t.model_dump(mode="json") for t in sweeper.list_trash()],
+                    }
+                if not re.fullmatch(r"[0-9a-f]{64}", plan_token):
+                    return {
+                        "error": "Invalid cleanup plan token format (expected 64-char hex SHA-256)",
+                        "hint": (
+                            "Call safe_cleanup(action='plan', target_paths=[...]) first and pass "
+                            "its exact 64-character `plan_token`."
+                        ),
+                    }
+                plan_file = root / ".research" / "cleanup_plans" / f"{plan_token}.json"
+                if not plan_file.is_file():
+                    return {
+                        "error": f"Unknown cleanup plan token '{plan_token}'",
+                        "hint": "Generate a fresh token with safe_cleanup(action='plan', ...) (tokens are single-use).",
+                    }
+                plan = CleanupPlan.model_validate_json(plan_file.read_text(encoding="utf-8"))
+                records = sweeper.execute_cleanup(plan, plan_token)
+                plan_file.unlink(missing_ok=True)
+                return {"trashed": [r.model_dump(mode="json") for r in records]}
+
+            raise ValueError(f"Unsupported safe_cleanup action {action!r}; expected 'plan', 'execute', or 'restore'.")
         except (*_BOUNDARY_ERRORS, FileExistsError) as exc:
             return _boundary_error(
                 exc,
-                tool="execute_safe_cleanup",
+                tool="safe_cleanup",
                 hint=(
-                    "Pass plan_token (exact 64-char hex SHA-256 from plan_safe_cleanup) to "
-                    "soft-trash eligible files, restore_trash_id to restore, or omit both to list trash."
+                    "Pass action='plan' with target_paths=[...], action='execute' with the 64-char "
+                    "SHA-256 plan_token, or action='restore' with restore_trash_id (or omit to list trash)."
                 ),
             )

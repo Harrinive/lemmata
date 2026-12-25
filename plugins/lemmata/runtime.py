@@ -1334,12 +1334,6 @@ def rpc_kg_proposals(params: dict[str, Any]) -> dict[str, Any]:
     return {"proposals": _svc(params).list_knowledge_proposals()}
 
 
-@plugin.rpc("kg.check_provenance")
-def rpc_kg_check_provenance(params: dict[str, Any]) -> dict[str, Any]:
-    text = str(params.get("text") or "")
-    return _svc(params).check_message_provenance(text)
-
-
 @plugin.rpc("kg.apply_proposal")
 def rpc_kg_apply_proposal(params: dict[str, Any]) -> dict[str, Any]:
     res: dict[str, Any] = dispatch_canvas_rpc(
@@ -1484,7 +1478,16 @@ def rpc_acpira_focus(params: dict[str, Any]) -> dict[str, Any]:
 @plugin.rpc("studies.list")
 def rpc_studies_list(params: dict[str, Any]) -> dict[str, Any]:
     mode = str(params.get("filter") or "active")
-    return _svc(params).list_studies(filter_mode=mode)
+    include_thumbnails = bool(params.get("include_thumbnails", True))
+    return _svc(params).list_studies(
+        filter_mode=mode,
+        include_thumbnails=include_thumbnails,
+    )
+
+
+@plugin.rpc("studies.progress")
+def rpc_studies_progress(params: dict[str, Any]) -> dict[str, Any]:
+    return _svc(params).get_studies_progress()
 
 
 @plugin.rpc("studies.detail")

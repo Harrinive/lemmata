@@ -15,6 +15,16 @@ _EXCLUDED_CLEANUP_DIRS = frozenset({".git", ".research", ".venv"})
 _BOUNDARY_ERRORS = (ValueError, KeyError, TypeError, ValidationError, FileNotFoundError)
 _ANALYTICAL_GROUNDED_VERIFIED_KINDS = ANALYTICAL_GROUNDED_VERIFIED_KINDS
 
+_ARXIV_DATACITE_DOI_RE = re.compile(
+    r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)?10\.48550/arxiv\.(.+)$",
+    re.IGNORECASE,
+)
+_ARXIV_VERSION_SUFFIX_RE = re.compile(r"v\d+$", re.IGNORECASE)
+_ARXIV_PREFIX_RE = re.compile(r"^(?:arxiv:\s*)", re.IGNORECASE)
+_DOI_PREFIX_RE = re.compile(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", re.IGNORECASE)
+
+_CITATION_CACHE: dict[tuple[str, str], dict[str, str]] = {}
+
 ClaimKindLiteral = Literal[
     "assumption",
     "analytic",
@@ -29,15 +39,7 @@ EpistemicStatusLiteral = Literal[
     "superseded",
     "quarantined",
 ]
-ClaimPriorityLiteral = Literal["core", "supporting", "exploratory", "archived"]
-CardTemplateLiteral = Literal[
-    "statement_only",
-    "regime_summary",
-    "figure_split",
-    "figure_wide",
-    "figure_focus",
-]
-_CARD_TEMPLATE_DESCRIPTION = "Semantic card layout by backing evidence."
+ClaimPriorityLiteral = Literal["core", "supporting", "archived"]
 EdgeKindLiteral = Literal[
     "supports",
     "refutes",
@@ -49,66 +51,142 @@ EdgeKindLiteral = Literal[
     "visualizes",
     "cites",
 ]
-ArtifactRoleLiteral = Literal[
-    "canonical",
-    "draft_history",
-    "audit_log",
-    "dropped_note",
-    "figure",
-    "script",
-    "data",
-]
+
+
+def _normalize_arxiv_id(raw: str) -> str:
+    cleaned = _ARXIV_PREFIX_RE.sub("", raw.strip())
+    return _ARXIV_VERSION_SUFFIX_RE.sub("", cleaned).lower()
+
+
+def _normalize_doi(raw: str) -> str:
+    return _DOI_PREFIX_RE.sub("", raw.strip()).lower()
+
+
+def _author_surname(author: str) -> str:
+    cleaned = author.strip()
+    if not cleaned:
+        return ""
+    if "," in cleaned:
+        return cleaned.split(",", 1)[0].strip()
+    parts = cleaned.split()
+    return parts[-1].strip() if parts else cleaned
+
+
+def format_citation_label(
+    authors: list[str] | None,
+    year: int | None,
+    title: str = "",
+) -> str | None:
+    """Build a concise academic citation label such as 'Dumas et al. (2024)'."""
+    surnames = [_author_surname(a) for a in (authors or []) if _author_surname(a)]
+    year_suffix = f" ({year})" if year else ""
+    if len(surnames) == 1:
+        return f"{surnames[0]}{year_suffix}"
+    if len(surnames) == 2:
+        return f"{surnames[0]} & {surnames[1]}{year_suffix}"
+    if len(surnames) >= 3:
+        return f"{surnames[0]} et al.{year_suffix}"
+    clean_title = re.sub(r"\s+", " ", (title or "").strip())
+    if clean_title:
+        short = clean_title[:57].rstrip() + "..." if len(clean_title) > 60 else clean_title
+        return f"{short}{year_suffix}"
+    return None
+
+
+def cache_citation_record(rec: Any) -> None:
+    """Cache grounded citation metadata in-process so `record_claims` can auto-fill labels."""
+    label = format_citation_label(
+        getattr(rec, "authors", None),
+        getattr(rec, "year", None),
+        getattr(rec, "title", "") or "",
+    )
+    entry: dict[str, str] = {}
+    if label:
+        entry["label"] = label
+    arxiv_id = getattr(rec, "arxiv_id", None)
+    doi = getattr(rec, "doi", None)
+    zotero_key = getattr(rec, "zotero_key", None)
+    if isinstance(arxiv_id, str) and arxiv_id.strip():
+        entry["arxiv_id"] = arxiv_id.strip()
+    if isinstance(doi, str) and doi.strip():
+        entry["doi"] = doi.strip()
+    if isinstance(zotero_key, str) and zotero_key.strip():
+        entry["zotero_key"] = zotero_key.strip()
+    if not entry:
+        return
+    if "arxiv_id" in entry:
+        _CITATION_CACHE[("arxiv", _normalize_arxiv_id(entry["arxiv_id"]))] = entry
+    if "doi" in entry:
+        _CITATION_CACHE[("doi", _normalize_doi(entry["doi"]))] = entry
+    if "zotero_key" in entry:
+        _CITATION_CACHE[("zotero", entry["zotero_key"].lower())] = entry
+
+
+def lookup_cached_citation(
+    *,
+    arxiv_id: str | None = None,
+    doi: str | None = None,
+    zotero_key: str | None = None,
+) -> dict[str, str] | None:
+    """Look up cached citation metadata by arXiv ID, DOI, or Zotero key."""
+    if isinstance(arxiv_id, str) and arxiv_id.strip():
+        hit = _CITATION_CACHE.get(("arxiv", _normalize_arxiv_id(arxiv_id)))
+        if hit is not None:
+            return dict(hit)
+    if isinstance(doi, str) and doi.strip():
+        hit = _CITATION_CACHE.get(("doi", _normalize_doi(doi)))
+        if hit is not None:
+            return dict(hit)
+    if isinstance(zotero_key, str) and zotero_key.strip():
+        hit = _CITATION_CACHE.get(("zotero", zotero_key.strip().lower()))
+        if hit is not None:
+            return dict(hit)
+    return None
 
 
 class ArtifactInput(BaseModel):
-    """Grounded file, run, HDF5, or citation pointer."""
+    """Grounded pointer (prefer `anchor` over line numbers; `role` and citation `label` auto-derive)."""
 
     model_config = ConfigDict(extra="allow")
 
-    file: str | None = Field(default=None, description="Workspace-relative existing file.")
+    file: str | None = None
+    anchor: str | None = None
     line_start: int | None = None
     line_end: int | None = None
-    hdf5_path: str | None = None
     run_id: str | None = None
-    logic_hash: str | None = None
-    zotero_key: str | None = None
+    hdf5_path: str | None = None
     arxiv_id: str | None = None
-    sha256: str | None = None
-    role: ArtifactRoleLiteral | str | None = None
+    doi: str | None = None
+    zotero_key: str | None = None
     label: str | None = None
-    anchor: str | None = Field(default=None, description="Symbol or heading anchor.")
+    role: str | None = None
 
 
 class InlineEdgeInput(BaseModel):
-    """Outgoing typed edge."""
+    """Outgoing edge (`new --supersedes--> old`)."""
 
     target: str
-    kind: EdgeKindLiteral = Field(default="depends_on", description="new --supersedes--> old")
-    valence: float = 1.0
+    kind: EdgeKindLiteral = "depends_on"
     note: str = ""
 
 
-class BatchEdgeInput(BaseModel):
-    """Directed edge between two claim IDs."""
+class EdgeInput(BaseModel):
+    """Directed edge (`new --supersedes--> old`)."""
 
     source: str
     target: str
-    kind: EdgeKindLiteral = Field(default="depends_on", description="new --supersedes--> old")
-    valence: float = 1.0
+    kind: EdgeKindLiteral = "depends_on"
     note: str = ""
 
 
-class BatchClaimInput(BaseModel):
-    """Claim entry for `record_claims_batch`."""
+class ClaimInput(BaseModel):
+    """Claim entry for `record_claims` (paragraph 1 of `statement` serves as excerpt)."""
 
     model_config = ConfigDict(extra="allow")
 
-    expected_event_seq: int | None = None
-    expected_semantic_sha256: str | None = None
-
     id: str | None = None
+    kind: ClaimKindLiteral = "numeric"
     title: str = Field(min_length=1)
-    summary: str = Field(default="", description="1-2 sentence result summary (<=180 chars).")
     statement: str
 
     @field_validator("title")
@@ -119,29 +197,23 @@ class BatchClaimInput(BaseModel):
             raise ValueError("Claim title must be a non-empty string.")
         return cleaned
 
-    kind: ClaimKindLiteral = "numeric"
     status: EpistemicStatusLiteral = "proposed"
     priority: ClaimPriorityLiteral = "supporting"
-    priority_rationale: str = ""
-    spine_order: int | None = None
+    archive_reason: str = ""
+    cluster: str | None = None
     regime: dict[str, Any] = Field(default_factory=dict)
     artifacts: list[ArtifactInput] = Field(default_factory=list)
     edges: list[InlineEdgeInput] = Field(default_factory=list)
-    tags: list[str] = Field(default_factory=list)
-    cluster: str | None = None
-    card_template: CardTemplateLiteral | None = Field(
-        default=None,
-        description=_CARD_TEMPLATE_DESCRIPTION,
-    )
     receipt_id: str | None = None
     run_id: str | None = None
+    expected_event_seq: int | None = None
+    expected_semantic_sha256: str | None = None
 
 
 class UpdateNodeFieldsInput(BaseModel):
     """Allowed `fields` for `update_node`."""
 
     title: str | None = None
-    summary: str | None = None
     statement: str | None = None
 
     @field_validator("title")
@@ -154,27 +226,27 @@ class UpdateNodeFieldsInput(BaseModel):
             return cleaned
         return None
 
-    append_statement: str | None = Field(default=None, description="Non-destructive append.")
+    @field_validator("artifacts", "add_artifacts", mode="before")
+    @classmethod
+    def _coerce_artifact_models(cls, value: Any) -> Any:
+        if isinstance(value, list):
+            return [
+                item.model_dump(mode="python", exclude_none=True)
+                if isinstance(item, BaseModel)
+                else item
+                for item in value
+            ]
+        return value
+
+    append_statement: str | None = None
     status: EpistemicStatusLiteral | None = None
     priority: ClaimPriorityLiteral | None = None
-    priority_rationale: str | None = None
-    spine_order: int | None = None
-    kind: ClaimKindLiteral | None = None
-    regime: dict[str, Any] | None = None
-    add_regime: dict[str, Any] | None = None
-    merge_regime: dict[str, Any] | None = None
-    artifacts: list[ArtifactInput] | None = None
-    add_artifacts: list[ArtifactInput] | None = None
-    tags: list[str] | None = None
-    add_tags: list[str] | None = None
+    archive_reason: str | None = None
     cluster: str | None = None
-    color: str | None = None
-    card_template: CardTemplateLiteral | None = Field(
-        default=None,
-        description=_CARD_TEMPLATE_DESCRIPTION,
-    )
-    user_locked: bool | None = None
-    conventions_sha256: str | None = None
+    regime: dict[str, Any] | None = None
+    artifacts: list[dict[str, Any]] | None = None
+    add_artifacts: list[dict[str, Any]] | None = None
+    receipt_id: str | None = None
 
 
 class RefactorOperationInput(BaseModel):
@@ -196,8 +268,7 @@ class RefactorOperationInput(BaseModel):
     fields: UpdateNodeFieldsInput | None = None
     source: str | None = None
     target: str | None = None
-    kind: EdgeKindLiteral | ClaimKindLiteral | None = None
-    valence: float | None = None
+    kind: EdgeKindLiteral | None = None
     note: str | None = None
     source_ids: list[str] | None = None
     target_id: str | None = None
@@ -208,14 +279,16 @@ class RefactorOperationInput(BaseModel):
     new_node: dict[str, Any] | None = None
     node_ids: list[str] | None = None
     cluster: str | None = None
-    color: str | None = None
 
+
+# Compatibility aliases for Python callers.
+BatchClaimInput = ClaimInput
+BatchEdgeInput = EdgeInput
 
 _PROPOSE_REFACTOR_HINT = (
     "Pass title, rationale, and operations (each with 'op'): "
-    "update_node(node_id, fields={title|summary|statement|append_statement|status|priority|"
-    "priority_rationale|spine_order|kind|regime|add_regime|merge_regime|artifacts|add_artifacts|"
-    "tags|add_tags|cluster|color|card_template|user_locked|conventions_sha256}), "
+    "update_node(node_id, fields={title|statement|append_statement|status|priority|"
+    "archive_reason|cluster|regime|artifacts|add_artifacts|receipt_id}), "
     "delete_node(node_id), add_edge/remove_edge(source, target, kind), "
     "merge(source_ids, target_id), split(source_id, new_nodes), "
     "supersede(old_id, new_id, new_node?), recluster(node_ids, cluster). "
