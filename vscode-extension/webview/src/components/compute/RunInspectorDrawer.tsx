@@ -92,6 +92,7 @@ export interface RunInspectorDrawerProps {
   runIndex: number;
   studyDetail: StudyDetail;
   transport: WorkbenchTransport;
+  state?: 'entering' | 'open' | 'closing';
   onClose: () => void;
   onBrowseDataFile?: (path: string) => void;
 }
@@ -101,16 +102,18 @@ export function RunInspectorDrawer({
   runIndex,
   studyDetail,
   transport,
+  state = 'open',
   onClose,
   onBrowseDataFile,
 }: RunInspectorDrawerProps) {
   useEffect(() => {
+    if (state === 'closing') return;
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [onClose, state]);
 
   const paramLabels = studyDetail.parameter_labels;
   const obsLabels = studyDetail.observable_labels;
@@ -130,11 +133,21 @@ export function RunInspectorDrawer({
   const runStatusInfo = resolveRunRowStatus(run);
 
   return (
-    <aside
-      className="wb-run-drawer"
-      role="complementary"
-      aria-label={`Run inspector: ${stripLatexToAccessibleText(displayName)}`}
-    >
+    <>
+      <div
+        className="wb-run-drawer-scrim wb-cm-scrim"
+        data-state={state}
+        aria-hidden="true"
+        onClick={onClose}
+      />
+      <aside
+        className="wb-run-drawer wb-cm-floating-panel wb-cm-floating-right"
+        role="complementary"
+        data-testid="run-inspector"
+        data-state={state}
+        aria-hidden={state === 'closing' ? true : undefined}
+        aria-label={`Run inspector: ${stripLatexToAccessibleText(displayName)}`}
+      >
       <div className="wb-run-drawer-head">
         <div className="wb-run-drawer-title-block">
           <div className="wb-run-drawer-badges">
@@ -412,5 +425,6 @@ export function RunInspectorDrawer({
         )}
       </div>
     </aside>
+    </>
   );
 }

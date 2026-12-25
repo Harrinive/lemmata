@@ -457,22 +457,24 @@ export function StaticHeatmapGrid({
     <div className="wb-hm-static" data-transposed={transposed ? 'true' : undefined}>
       <div className="wb-hm-colorbar-row">
         <div className="wb-hm-scale-toggle" role="group" aria-label="Color scale and orientation">
-          <button
-            type="button"
-            className={`wb-pill wb-pill-brand ${zScale === 'linear' ? 'is-active' : ''}`}
-            aria-pressed={zScale === 'linear'}
-            onClick={() => setZScale('linear')}
-          >
-            Linear
-          </button>
-          <button
-            type="button"
-            className={`wb-pill wb-pill-brand ${zScale === 'log' ? 'is-active' : ''}`}
-            aria-pressed={zScale === 'log'}
-            onClick={() => setZScale('log')}
-          >
-            Log
-          </button>
+          <div className="wb-segmented" role="group" aria-label="Color scale">
+            <button
+              type="button"
+              className={`wb-segmented-btn ${zScale === 'linear' ? 'is-active' : ''}`}
+              aria-pressed={zScale === 'linear'}
+              onClick={() => setZScale('linear')}
+            >
+              Linear
+            </button>
+            <button
+              type="button"
+              className={`wb-segmented-btn ${zScale === 'log' ? 'is-active' : ''}`}
+              aria-pressed={zScale === 'log'}
+              onClick={() => setZScale('log')}
+            >
+              Log
+            </button>
+          </div>
           <button
             type="button"
             className={`wb-pill wb-pill-brand ${transposed ? 'is-active' : ''}`}
@@ -481,7 +483,16 @@ export function StaticHeatmapGrid({
             title="Transpose heatmap axes (swap X and Y)"
             onClick={() => setTransposed((v) => !v)}
           >
-            Swap X/Y
+            <svg width="11" height="11" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+              <path
+                d="M2.5 4.5H11.5M11.5 4.5L9 2M11.5 4.5L9 7M11.5 9.5H2.5M2.5 9.5L5 7M2.5 9.5L5 12"
+                stroke="currentColor"
+                strokeWidth="1.35"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span>Swap X/Y</span>
           </button>
           {stats.canClip && (
             <button

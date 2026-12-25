@@ -1,0 +1,1565 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   Compute Matrix — Unified Knowledge-Map Design Language & Floating Panels
+   Scoped strictly to `.wb-compute-shell` so Knowledge Map styles are untouched.
+   Uses shared design tokens with safe fallbacks for standalone builds.
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+.wb-compute-shell {
+  --cm-ease-out: var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1));
+  --cm-ease-in: var(--ease-in-soft, cubic-bezier(0.4, 0, 1, 1));
+  --cm-ease-std: var(--ease-standard, cubic-bezier(0.2, 0, 0, 1));
+  --cm-dur-fast: var(--dur-fast, 140ms);
+  --cm-dur-panel: var(--dur-panel, 240ms);
+  --cm-dur-panel-out: 130ms;
+  --cm-dur-popover: var(--dur-popover, 170ms);
+  --cm-dur-popover-out: 110ms;
+  --cm-radius-sm: var(--radius-sm, 6px);
+  --cm-radius-md: var(--radius-md, 10px);
+  --cm-radius-card: 12px;
+  --cm-radius-panel: var(--radius-panel, 14px);
+  --cm-panel-inset: var(--panel-inset, 12px);
+  --cm-surface-floating: var(--surface-floating, rgba(27, 29, 36, 0.92));
+  --cm-surface-scrim: var(--surface-scrim, rgba(6, 8, 12, 0.42));
+  --cm-shadow-floating: var(
+    --shadow-floating,
+    0 16px 44px rgba(0, 0, 0, 0.48),
+    0 2px 10px rgba(0, 0, 0, 0.24)
+  );
+  --cm-shadow-popover: var(
+    --shadow-popover,
+    0 10px 30px rgba(0, 0, 0, 0.42),
+    0 2px 6px rgba(0, 0, 0, 0.22)
+  );
+  --cm-shadow-card-hover: 0 10px 28px rgba(0, 0, 0, 0.34), 0 2px 8px rgba(0, 0, 0, 0.18);
+  --cm-figure-canvas: #fbfcfe;
+}
+
+:root[data-theme="light"] .wb-compute-shell,
+.wb-root[data-theme="light"] .wb-compute-shell {
+  --cm-surface-floating: var(--surface-floating, rgba(255, 255, 255, 0.94));
+  --cm-surface-scrim: var(--surface-scrim, rgba(15, 20, 32, 0.14));
+  --cm-shadow-floating: var(
+    --shadow-floating,
+    0 14px 40px rgba(15, 23, 42, 0.14),
+    0 2px 8px rgba(15, 23, 42, 0.06)
+  );
+  --cm-shadow-popover: var(
+    --shadow-popover,
+    0 8px 26px rgba(15, 23, 42, 0.12),
+    0 1px 4px rgba(15, 23, 42, 0.05)
+  );
+  --cm-shadow-card-hover: 0 10px 28px rgba(15, 23, 42, 0.09), 0 2px 8px rgba(15, 23, 42, 0.04);
+  --cm-figure-canvas: #ffffff;
+}
+
+/* ── Shared Motion Keyframes ───────────────────────────────────────────────── */
+
+@keyframes wbCmFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes wbCmTooltipIn {
+  from {
+    opacity: 0;
+    transform: translateY(3px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes wbCmToastIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+/* ── Compact Cluster Strip ─────────────────────────────────────────────────── */
+
+.wb-compute-shell .wb-quest-strip {
+  padding: 6px 14px;
+  background: var(--bg-1);
+  border-bottom: 1px solid var(--line);
+}
+
+.wb-compute-shell .wb-quest-job-pill {
+  transition: border-color var(--cm-dur-fast) ease, background-color var(--cm-dur-fast) ease;
+}
+
+/* ── Tier 1: Knowledge-Map-Identical Single-Row Compute Subbar ─────────────── */
+
+.wb-compute-subbar {
+  position: relative;
+  z-index: 28;
+  min-height: 40px;
+  padding: 5px 14px;
+  gap: 10px;
+  background: var(--bg-0);
+  border-bottom: 1px solid var(--line);
+  overflow: visible;
+  flex-wrap: nowrap;
+}
+
+.wb-cm-subbar-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.wb-cm-subbar-right {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+}
+
+/* Studies switcher trigger pill */
+.wb-cm-studies-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-1);
+  color: var(--fg-strong);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  transition:
+    background-color var(--cm-dur-fast) ease,
+    border-color var(--cm-dur-fast) ease,
+    color var(--cm-dur-fast) ease,
+    box-shadow var(--cm-dur-fast) ease,
+    transform 100ms ease;
+}
+
+.wb-cm-studies-btn:hover {
+  border-color: var(--brand-border);
+  background: var(--surface-card-hover);
+  color: var(--fg-strong);
+}
+
+.wb-cm-studies-btn:active {
+  transform: scale(0.985);
+}
+
+.wb-cm-studies-btn.is-active {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  color: var(--fg-strong);
+  box-shadow: 0 0 0 1px var(--brand-soft);
+}
+
+.wb-cm-studies-icon {
+  display: block;
+  flex: none;
+  color: var(--fg-2);
+  transition: color var(--cm-dur-fast) ease;
+}
+
+.wb-cm-studies-btn:hover .wb-cm-studies-icon,
+.wb-cm-studies-btn.is-active .wb-cm-studies-icon {
+  color: var(--brand);
+}
+
+.wb-cm-studies-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 99px;
+  background: var(--chip);
+  color: var(--fg-2);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.wb-cm-studies-btn.is-active .wb-cm-studies-count {
+  background: var(--brand-soft);
+  color: var(--prio-core-fg);
+}
+
+.wb-cm-chevron {
+  display: block;
+  flex: none;
+  color: currentColor;
+  opacity: 0.72;
+  transition: transform 190ms var(--cm-ease-out), opacity var(--cm-dur-fast) ease;
+}
+
+.wb-cm-chevron.is-open {
+  transform: rotate(180deg);
+  opacity: 1;
+}
+
+/* Quick prev / next study stepper group */
+.wb-cm-stepper-group {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--bg-1);
+  overflow: hidden;
+  flex: none;
+}
+
+.wb-cm-stepper-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg-2);
+  cursor: pointer;
+  transition: background-color var(--cm-dur-fast) ease, color var(--cm-dur-fast) ease;
+}
+
+.wb-cm-stepper-btn + .wb-cm-stepper-btn {
+  border-left: 1px solid var(--line);
+}
+
+.wb-cm-stepper-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--fg-strong);
+}
+
+.wb-cm-stepper-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* Segmented Pill View Switcher (keeps .wb-subtabs & .wb-subtab test contract!) */
+.wb-compute-subbar .wb-subtabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg-1);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  flex: 0 1 auto;
+}
+
+.wb-compute-subbar .wb-subtabs::-webkit-scrollbar {
+  display: none;
+}
+
+.wb-compute-subbar .wb-subtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-bottom: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+  transition:
+    background-color var(--cm-dur-fast) ease,
+    color var(--cm-dur-fast) ease,
+    box-shadow var(--cm-dur-fast) ease;
+}
+
+.wb-compute-subbar .wb-subtab:hover {
+  background: var(--hover);
+  color: var(--fg-strong);
+}
+
+.wb-compute-subbar .wb-subtab.is-active {
+  background: var(--active);
+  color: var(--fg-strong);
+  font-weight: 600;
+  border-bottom-color: transparent;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.wb-compute-subbar .wb-subtab-count {
+  font-size: 10.5px;
+  padding: 0 5px;
+  height: 16px;
+  line-height: 16px;
+  border-radius: 99px;
+  background: var(--chip);
+  color: var(--fg-3);
+  font-weight: 500;
+}
+
+.wb-compute-subbar .wb-subtab.is-active .wb-subtab-count {
+  background: var(--bg-1);
+  color: var(--fg-1);
+}
+
+/* Status / Provenance Pill — eliminate browser-default thick black button border! */
+.wb-compute-shell .wb-study-header-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: nowrap;
+}
+
+.wb-compute-shell .wb-status-pill {
+  border: 1px solid transparent;
+  padding: 3px 9px;
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.3;
+  letter-spacing: -0.005em;
+}
+
+.wb-compute-shell .wb-status-pill.wb-health-pass {
+  border-color: rgba(69, 196, 134, 0.28);
+}
+:root[data-theme="light"] .wb-compute-shell .wb-status-pill.wb-health-pass,
+.wb-root[data-theme="light"] .wb-compute-shell .wb-status-pill.wb-health-pass {
+  border-color: rgba(29, 138, 85, 0.24);
+}
+
+.wb-compute-shell .wb-status-pill.wb-health-warn {
+  border-color: rgba(230, 172, 66, 0.30);
+}
+:root[data-theme="light"] .wb-compute-shell .wb-status-pill.wb-health-warn,
+.wb-root[data-theme="light"] .wb-compute-shell .wb-status-pill.wb-health-warn {
+  border-color: rgba(183, 119, 11, 0.24);
+}
+
+.wb-compute-shell .wb-status-pill.wb-health-fail {
+  border-color: rgba(226, 109, 109, 0.32);
+}
+:root[data-theme="light"] .wb-compute-shell .wb-status-pill.wb-health-fail,
+.wb-root[data-theme="light"] .wb-compute-shell .wb-status-pill.wb-health-fail {
+  border-color: rgba(194, 59, 59, 0.24);
+}
+
+.wb-compute-shell .wb-status-pill.wb-health-unverified,
+.wb-compute-shell .wb-status-pill.wb-health-planned {
+  border-color: var(--line);
+}
+
+.wb-compute-shell .wb-status-pill.wb-health-running {
+  border-color: rgba(59, 130, 246, 0.34);
+}
+
+.wb-compute-shell button.wb-status-pill-interactive {
+  appearance: none;
+  -webkit-appearance: none;
+  outline: none;
+  height: 26px;
+  padding: 0 9px 0 9px;
+  cursor: pointer;
+  font-family: inherit;
+  transition:
+    background-color var(--cm-dur-fast) ease,
+    border-color var(--cm-dur-fast) ease,
+    box-shadow var(--cm-dur-fast) ease,
+    transform 100ms ease,
+    filter var(--cm-dur-fast) ease;
+}
+
+.wb-compute-shell button.wb-status-pill-interactive:hover {
+  filter: brightness(1.03);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+}
+
+.wb-compute-shell button.wb-status-pill-interactive:active {
+  transform: scale(0.985);
+}
+
+.wb-compute-shell button.wb-status-pill-interactive:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.wb-compute-shell button.wb-status-pill-interactive.is-open {
+  box-shadow: 0 0 0 2px var(--brand-soft);
+}
+
+.wb-cm-subbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.wb-cm-subbar-actions .wb-btn-sm {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  font-size: 11.5px;
+}
+
+.wb-cm-subbar-actions .wb-icon-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  transition:
+    background-color var(--cm-dur-fast) ease,
+    border-color var(--cm-dur-fast) ease,
+    color var(--cm-dur-fast) ease,
+    transform 100ms ease;
+}
+
+.wb-cm-subbar-actions .wb-icon-btn:hover {
+  border-color: var(--line);
+  background: var(--bg-1);
+}
+
+.wb-cm-subbar-actions .wb-icon-btn:active {
+  transform: scale(0.96);
+}
+
+/* ── Tier 2: Serene Full-Width Canvas & Centered Airy Content Stage ────────── */
+
+.wb-compute-shell .wb-compute-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  overflow: hidden;
+  background: var(--bg-0);
+}
+
+.wb-compute-shell .wb-study-main {
+  position: static;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  background: var(--bg-0);
+  scrollbar-width: thin;
+}
+
+.wb-cm-stage {
+  position: static;
+  width: 100%;
+  max-width: 1160px;
+  margin: 0 auto;
+  padding: 20px 28px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* Frameless Study Hero (replaces heavy stacked white/gray bars!) */
+.wb-compute-shell .wb-study-header {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 0;
+  border-bottom: 0;
+  background: transparent;
+  flex: none;
+}
+
+.wb-compute-shell .wb-study-header-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.wb-compute-shell .wb-study-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.24;
+  letter-spacing: -0.02em;
+  color: var(--fg-strong);
+}
+
+.wb-compute-shell .wb-study-intent {
+  margin: 2px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--fg-2);
+  max-width: 820px;
+}
+
+/* Live Progress Banner (clean elevated rounded card) */
+.wb-compute-shell .wb-live-progress-banner {
+  margin: 2px 0 0;
+  padding: 11px 14px;
+  border-radius: var(--cm-radius-md);
+  border: 1px solid rgba(59, 130, 246, 0.34);
+  background: rgba(59, 130, 246, 0.08);
+  box-shadow: var(--shadow-card);
+}
+
+/* Subtle Inline Fixed-Parameters Strip — no extra dividing bands! */
+.wb-compute-shell .wb-const-bar {
+  position: relative;
+  z-index: 20;
+  overflow: visible;
+  padding: 2px 0 0;
+  border-bottom: 0;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wb-compute-shell .wb-const-group {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.wb-compute-shell .wb-const-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--fg-3);
+  margin-right: 1px;
+}
+
+.wb-compute-shell .wb-const-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wb-compute-shell .wb-const-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2.5px 9px;
+  border-radius: 99px;
+  background: var(--surface-card);
+  border: 1px solid var(--line);
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--fg-1);
+}
+
+.wb-compute-shell .wb-const-eq {
+  color: var(--fg-3);
+}
+
+.wb-compute-shell button.wb-const-more-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  font-family: inherit;
+  cursor: pointer;
+  color: var(--brand);
+  border: 1px solid var(--brand-border);
+  background: var(--brand-soft);
+  font-weight: 550;
+  gap: 4px;
+  transition:
+    background-color var(--cm-dur-fast) ease,
+    border-color var(--cm-dur-fast) ease,
+    color var(--cm-dur-fast) ease,
+    transform 100ms ease;
+}
+
+.wb-compute-shell button.wb-const-more-btn:hover {
+  border-color: var(--brand);
+  filter: brightness(1.04);
+}
+
+.wb-compute-shell button.wb-const-more-btn:active {
+  transform: scale(0.98);
+}
+
+.wb-compute-shell button.wb-const-more-btn.is-active {
+  border-color: var(--brand);
+  background: var(--prio-core-bg);
+  color: var(--prio-core-fg);
+}
+
+/* Containing-block neutrality so Datasets floating flyout anchors to `.wb-compute-body` */
+.wb-compute-shell .wb-study-content-shell {
+  position: static;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: block;
+}
+
+.wb-compute-shell .wb-subview-content {
+  position: static;
+  padding: 2px 0 0;
+  min-width: 0;
+}
+
+/* Subtle content enter motion on tab/study switches */
+.wb-compute-shell .wb-overview-pane,
+.wb-compute-shell .wb-data-stage,
+.wb-compute-shell .wb-diff-pane,
+.wb-compute-shell .wb-explore-pane,
+.wb-compute-shell .wb-compare-view-enter {
+  animation: wbCmFadeIn 190ms var(--cm-ease-out);
+}
+
+/* ── Floating Flyout Panels (Studies, Datasets, RunInspectorDrawer) ────────── */
+
+.wb-compute-shell .wb-cm-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 34;
+  background: var(--cm-surface-scrim);
+  opacity: 1;
+  transition: opacity 190ms ease;
+}
+
+.wb-compute-shell .wb-cm-scrim[data-state="entering"],
+.wb-compute-shell .wb-cm-scrim[data-state="closing"] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.wb-compute-shell .wb-cm-scrim[data-state="closing"] {
+  transition: opacity var(--cm-dur-panel-out) ease;
+}
+
+.wb-compute-shell .wb-cm-floating-panel {
+  position: absolute;
+  top: var(--cm-panel-inset);
+  bottom: var(--cm-panel-inset);
+  z-index: 36;
+  max-height: none;
+  border-radius: var(--cm-radius-panel);
+  border: 1px solid var(--line-strong);
+  background: var(--cm-surface-floating);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: var(--cm-shadow-floating);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  will-change: transform, opacity;
+  transition:
+    transform var(--cm-dur-panel) var(--cm-ease-out),
+    opacity 185ms ease;
+}
+
+.wb-compute-shell .wb-cm-floating-left {
+  left: var(--cm-panel-inset);
+  right: auto;
+  width: min(320px, calc(100% - 24px));
+  transform-origin: left center;
+}
+
+.wb-compute-shell .wb-cm-floating-left[data-state="entering"],
+.wb-compute-shell .wb-cm-floating-left[data-state="closing"] {
+  opacity: 0;
+  transform: translate3d(-18px, 0, 0) scale(0.985);
+}
+
+.wb-compute-shell .wb-cm-floating-right {
+  right: var(--cm-panel-inset);
+  left: auto;
+  width: min(402px, calc(100% - 24px));
+  transform-origin: right center;
+}
+
+.wb-compute-shell .wb-cm-floating-right[data-state="entering"],
+.wb-compute-shell .wb-cm-floating-right[data-state="closing"] {
+  opacity: 0;
+  transform: translate3d(20px, 0, 0) scale(0.985);
+}
+
+.wb-compute-shell .wb-cm-floating-panel[data-state="closing"] {
+  pointer-events: none;
+  transition:
+    transform var(--cm-dur-panel-out) var(--cm-ease-in),
+    opacity 120ms ease;
+}
+
+/* ── Floating Studies Panel Internals ──────────────────────────────────────── */
+
+.wb-compute-shell .wb-study-rail-head {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+}
+
+.wb-compute-shell .wb-study-rail-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.wb-compute-shell .wb-rail-filters {
+  padding: 8px 12px;
+  gap: 5px;
+  background: transparent;
+}
+
+.wb-compute-shell .wb-study-list {
+  padding: 10px 12px 14px;
+  gap: 8px;
+  scrollbar-width: thin;
+}
+
+.wb-compute-shell .wb-study-card {
+  position: relative;
+  flex: none;
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-card);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  gap: 7px;
+  transition:
+    transform 160ms var(--cm-ease-out),
+    border-color var(--cm-dur-fast) ease,
+    background-color var(--cm-dur-fast) ease,
+    box-shadow 160ms ease;
+}
+
+.wb-compute-shell .wb-study-card:hover {
+  transform: translateY(-1px);
+  border-color: var(--brand-border);
+  background: var(--surface-card-hover);
+  box-shadow: var(--shadow-card);
+}
+
+.wb-compute-shell .wb-study-card.is-selected {
+  border-color: var(--prio-core-border);
+  background: var(--prio-core-surface);
+  box-shadow: inset 3px 0 0 var(--brand), var(--shadow-card);
+  overflow: hidden;
+}
+
+.wb-compute-shell .wb-study-card.is-selected:hover {
+  background: var(--prio-core-surface-hover);
+}
+
+.wb-compute-shell .wb-study-thumb-wrap {
+  padding: 6px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--cm-figure-canvas);
+}
+
+.wb-compute-shell .wb-study-thumb-mat {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.wb-compute-shell .wb-study-thumb {
+  max-height: 92px;
+  border-radius: 3px;
+}
+
+/* ── Smooth Animated Anchored Popovers ─────────────────────────────────────── */
+
+.wb-compute-shell .wb-inline-popover {
+  position: absolute;
+  top: calc(100% + 7px);
+  left: 0;
+  z-index: 46;
+  min-width: 256px;
+  max-width: 360px;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background: var(--cm-surface-floating);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  color: var(--fg-1);
+  box-shadow: var(--cm-shadow-popover);
+  overflow: hidden;
+  transform-origin: top left;
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  will-change: transform, opacity;
+  transition:
+    transform var(--cm-dur-popover) var(--cm-ease-out),
+    opacity 150ms ease;
+}
+
+.wb-compute-shell .wb-provenance-popover {
+  left: auto;
+  right: 0;
+  min-width: 296px;
+  max-width: 390px;
+  transform-origin: top right;
+}
+
+.wb-compute-shell .wb-inline-popover[data-state="entering"],
+.wb-compute-shell .wb-inline-popover[data-state="closing"] {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.97);
+}
+
+.wb-compute-shell .wb-inline-popover[data-state="closing"] {
+  pointer-events: none;
+  transition:
+    transform var(--cm-dur-popover-out) var(--cm-ease-in),
+    opacity 100ms ease;
+}
+
+.wb-compute-shell .wb-inline-popover-head {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.wb-compute-shell .wb-inline-popover-body {
+  padding: 10px 12px;
+  max-height: 310px;
+  overflow-y: auto;
+  gap: 9px;
+}
+
+/* ── De-Boxed Publication Figure Gallery (Overview) ────────────────────────── */
+
+.wb-compute-shell .wb-overview-pane {
+  gap: 20px;
+}
+
+.wb-compute-shell .wb-sweep-axes {
+  gap: 8px;
+}
+
+.wb-compute-shell .wb-axis-kpi {
+  padding: 8px 12px;
+  border-radius: var(--cm-radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface-card);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+.wb-compute-shell .wb-gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  gap: 18px;
+  align-items: start;
+}
+
+.wb-compute-shell .wb-gallery-grid.is-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.wb-compute-shell .wb-gallery-card {
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--cm-radius-card);
+  overflow: hidden;
+  background: var(--surface-card);
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  height: auto;
+  transition:
+    transform 200ms var(--cm-ease-out),
+    border-color 160ms ease,
+    box-shadow 200ms var(--cm-ease-out);
+}
+
+.wb-compute-shell .wb-gallery-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--brand-border);
+  box-shadow: var(--cm-shadow-card-hover);
+}
+
+.wb-compute-shell .wb-gallery-img-wrap {
+  position: relative;
+  background: var(--cm-figure-canvas);
+  padding: 16px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.wb-compute-shell .wb-gallery-card .wb-figure-zoom-trigger {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: zoom-in;
+}
+
+.wb-compute-shell .wb-gallery-card .wb-figure-mat {
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.wb-compute-shell .wb-gallery-img {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: 410px;
+  object-fit: contain;
+  border-radius: 4px;
+  transition: transform 240ms var(--cm-ease-out);
+}
+
+.wb-compute-shell .wb-gallery-grid.is-single .wb-gallery-img {
+  max-height: 480px;
+}
+
+.wb-cm-zoom-hint {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 99px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 550;
+  letter-spacing: 0.01em;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(2px);
+  transition: opacity 160ms ease, transform 180ms var(--cm-ease-out);
+}
+
+.wb-compute-shell .wb-gallery-img-wrap:hover .wb-cm-zoom-hint,
+.wb-compute-shell .wb-figure-zoom-trigger:focus-visible .wb-cm-zoom-hint {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* Single-Row Clean Figure Footer */
+.wb-compute-shell .wb-gallery-cap {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-card);
+  flex: none;
+}
+
+.wb-compute-shell .wb-gallery-cap-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.wb-compute-shell .wb-gallery-name {
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--fg-strong);
+  letter-spacing: -0.005em;
+}
+
+.wb-compute-shell .wb-gallery-cap-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  margin-left: auto;
+}
+
+.wb-compute-shell .wb-gallery-cap-actions .wb-btn-xs {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--fg-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  transition:
+    background-color var(--cm-dur-fast) ease,
+    border-color var(--cm-dur-fast) ease,
+    color var(--cm-dur-fast) ease;
+}
+
+.wb-compute-shell .wb-gallery-cap-actions .wb-btn-xs:hover {
+  background: var(--hover);
+  border-color: var(--line);
+  color: var(--fg-strong);
+}
+
+.wb-compute-shell .wb-gallery-cap-actions .wb-btn-xs.is-active {
+  background: var(--brand-soft);
+  border-color: var(--brand-border);
+  color: var(--prio-core-fg);
+}
+
+.wb-compute-shell .wb-gallery-compare {
+  border-radius: var(--cm-radius-card);
+  border: 1px solid var(--brand-border);
+  background: var(--surface-card);
+  padding: 14px;
+  box-shadow: var(--shadow-card);
+}
+
+/* ── Floating Datasets Browser Pane ────────────────────────────────────────── */
+
+.wb-compute-shell .wb-data-pane {
+  position: static;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.wb-compute-shell .wb-data-filebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: var(--cm-radius-card);
+  border: 1px solid var(--line);
+  background: var(--surface-card);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+.wb-compute-shell .wb-data-filebar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.wb-cm-datasets-trigger {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border-color: var(--line-strong);
+  font-size: 12px;
+  font-weight: 550;
+  gap: 6px;
+}
+
+.wb-cm-active-ds-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  max-width: 340px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--bg-0);
+  color: var(--fg-1);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition:
+    border-color var(--cm-dur-fast) ease,
+    background-color var(--cm-dur-fast) ease,
+    color var(--cm-dur-fast) ease;
+}
+
+.wb-cm-active-ds-pill:hover {
+  border-color: var(--brand-border);
+  background: var(--brand-soft);
+  color: var(--fg-strong);
+}
+
+.wb-cm-active-ds-path {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.wb-cm-active-ds-shape {
+  font-size: 11px;
+  color: var(--fg-3);
+  flex: none;
+}
+
+.wb-compute-shell .wb-data-layout {
+  position: static;
+  display: block;
+}
+
+.wb-compute-shell .wb-data-tree.wb-cm-floating-panel {
+  width: min(328px, calc(100% - 24px));
+}
+
+.wb-compute-shell .wb-data-tree-head {
+  padding: 12px 14px;
+  font-size: 13px;
+}
+
+.wb-compute-shell .wb-data-dim-filters {
+  padding: 8px 12px;
+  gap: 5px;
+  background: transparent;
+}
+
+.wb-compute-shell .wb-data-entry-list {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  padding: 6px 8px 12px;
+  gap: 4px;
+  scrollbar-width: thin;
+}
+
+.wb-compute-shell .wb-data-entry-btn {
+  flex: none;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 8px 10px;
+  transition:
+    background-color var(--cm-dur-fast) ease,
+    border-color var(--cm-dur-fast) ease,
+    transform 120ms var(--cm-ease-out);
+}
+
+.wb-compute-shell .wb-data-entry-btn:hover {
+  background: var(--hover);
+  border-color: var(--line);
+}
+
+.wb-compute-shell .wb-data-entry-btn.is-selected {
+  background: var(--prio-core-surface);
+  border-color: var(--prio-core-border);
+  box-shadow: inset 2.5px 0 0 var(--brand);
+}
+
+.wb-compute-shell .wb-data-stage {
+  gap: 10px;
+}
+
+.wb-cm-data-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  padding: 2px 2px;
+}
+
+.wb-compute-shell .wb-data-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.wb-compute-shell .wb-slice-form {
+  gap: 6px;
+}
+
+.wb-compute-shell .wb-slice-form .wb-input {
+  height: 26px;
+  width: 112px;
+  font-size: 11.5px;
+  border-radius: 7px;
+  background: var(--surface-card);
+}
+
+.wb-compute-shell .wb-data-nd-sliders {
+  padding: 10px 14px;
+  border-radius: var(--cm-radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface-card);
+  gap: 12px;
+}
+
+.wb-compute-shell .wb-data-nd-slider {
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--bg-0);
+  border: 1px solid var(--line);
+  gap: 6px;
+}
+
+.wb-compute-shell .wb-data-health-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: 1 1 auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.wb-compute-shell .wb-data-attrs {
+  border-radius: var(--cm-radius-md);
+  background: var(--surface-card);
+  padding: 9px 14px;
+}
+
+.wb-compute-shell .wb-data-json-card {
+  border-radius: var(--cm-radius-md);
+}
+
+/* ── Floating RunInspectorDrawer (Matches Knowledge Map ClaimInspector) ────── */
+
+.wb-compute-shell .wb-run-drawer {
+  border-left: 1px solid var(--line-strong);
+}
+
+.wb-compute-shell .wb-run-drawer-head {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.wb-compute-shell .wb-run-drawer-title {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.32;
+}
+
+.wb-compute-shell .wb-run-drawer-body {
+  padding: 14px 16px 22px;
+  gap: 16px;
+  scrollbar-width: thin;
+}
+
+.wb-compute-shell .wb-run-meta-strip,
+.wb-compute-shell .wb-tolerance-row,
+.wb-compute-shell .wb-kv-item,
+.wb-compute-shell .wb-drawer-fig-card {
+  border-radius: 8px;
+  background: var(--bg-0);
+  border: 1px solid var(--line);
+}
+
+.wb-compute-shell .wb-kv-item {
+  padding: 7px 9px;
+}
+
+.wb-compute-shell .wb-drawer-fig-card .wb-figure-mat {
+  width: 100%;
+  background: var(--cm-figure-canvas);
+  padding: 8px;
+}
+
+/* ── InteractiveChart Refinements ──────────────────────────────────────────── */
+
+.wb-compute-shell .wb-chart-shell {
+  border: 1px solid var(--line);
+  border-radius: var(--cm-radius-card);
+  background: var(--surface-card);
+  box-shadow: var(--shadow-card);
+  padding: 14px 16px 16px;
+  gap: 8px;
+}
+
+.wb-compute-shell .wb-chart-gridline {
+  stroke: var(--line);
+  stroke-opacity: 0.7;
+  stroke-dasharray: 2 3;
+}
+
+.wb-compute-shell .wb-chart-axis {
+  stroke: var(--line-strong);
+  stroke-width: 1.2;
+}
+
+.wb-chart-crosshair {
+  stroke: var(--brand);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.wb-chart-halo {
+  pointer-events: none;
+  transition: opacity 140ms ease;
+}
+
+.wb-compute-shell .wb-chart-svg circle {
+  transition: r 130ms var(--cm-ease-out), stroke-width 130ms ease;
+}
+
+.wb-compute-shell .wb-chart-tooltip {
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--cm-surface-floating);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: var(--cm-shadow-popover);
+  padding: 8px 11px;
+  gap: 4px;
+  animation: wbCmTooltipIn 130ms var(--cm-ease-out);
+}
+
+/* ── Heatmap Explorer & StaticHeatmapGrid Refinements ──────────────────────── */
+
+.wb-compute-shell .wb-hm-colorbar-row {
+  padding: 2px 2px;
+  border: 0;
+  background: transparent;
+}
+
+.wb-compute-shell .wb-hm-canvas-card {
+  border: 1px solid var(--line);
+  border-radius: var(--cm-radius-card);
+  background: var(--surface-card);
+  box-shadow: var(--shadow-card);
+  padding: 0;
+  overflow: hidden;
+  gap: 0;
+}
+
+.wb-compute-shell .wb-hm-canvas-readout {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-0);
+  font-size: 12px;
+}
+
+.wb-compute-shell .wb-hm-canvas-stage {
+  padding: 14px 16px 14px 10px;
+}
+
+.wb-compute-shell .wb-hm-canvas {
+  border-radius: 8px;
+  border: 1px solid var(--line);
+}
+
+.wb-compute-shell .wb-heatmap-scroll {
+  border: 1px solid var(--line);
+  border-radius: var(--cm-radius-card);
+  background: var(--surface-card);
+  box-shadow: var(--shadow-card);
+}
+
+.wb-compute-shell .wb-hm-cell {
+  border-radius: 6px;
+  transition: transform 120ms var(--cm-ease-out), filter 120ms ease, box-shadow 120ms ease;
+}
+
+.wb-compute-shell .wb-hm-cell-clickable:hover {
+  transform: scale(1.03);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+  z-index: 2;
+}
+
+/* ── ComparisonPane (Runs Table & Controlled Comparison) ───────────────────── */
+
+.wb-compute-shell .wb-diff-scroll {
+  border: 1px solid var(--line);
+  border-radius: var(--cm-radius-card);
+  background: var(--surface-card);
+  box-shadow: var(--shadow-card);
+  max-height: min(68vh, 640px);
+  overflow: auto;
+}
+
+.wb-compute-shell .wb-diff-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg-2);
+  border-bottom: 1px solid var(--line-strong);
+  padding: 10px 13px;
+  font-size: 12px;
+}
+
+.wb-compute-shell .wb-diff-table tbody td {
+  padding: 9px 13px;
+  transition: background-color 110ms ease;
+}
+
+.wb-compute-shell .wb-diff-table tbody tr.wb-tr-clickable:hover td {
+  background: var(--hover);
+}
+
+.wb-compute-shell .wb-diff-table tbody tr.wb-tr-clickable:hover td:first-child {
+  box-shadow: inset 2.5px 0 0 var(--brand);
+}
+
+.wb-compute-shell .wb-compare-controls {
+  border-radius: var(--cm-radius-card);
+  border: 1px solid var(--line);
+  background: var(--surface-card);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  padding: 10px 14px;
+}
+
+.wb-compute-shell .wb-nd-pins {
+  border-radius: var(--cm-radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface-card);
+  padding: 8px 12px;
+}
+
+/* ── Pinned Custom Views & Inspectors ──────────────────────────────────────── */
+
+.wb-compute-shell .wb-custom-view-card,
+.wb-compute-shell .wb-inspector-panel {
+  border: 1px solid var(--line);
+  border-radius: var(--cm-radius-card);
+  background: var(--surface-card);
+  box-shadow: var(--shadow-card);
+  padding: 16px;
+  transition: border-color var(--cm-dur-fast) ease, box-shadow 180ms ease;
+}
+
+.wb-compute-shell .wb-custom-view-card:hover,
+.wb-compute-shell .wb-inspector-panel:hover {
+  border-color: var(--line-strong);
+}
+
+.wb-compute-shell .wb-inspector-card {
+  border-radius: var(--cm-radius-md);
+  background: var(--bg-0);
+}
+
+/* ── Segmented Controls & Interactive Controls Micro-Polish ────────────────── */
+
+.wb-compute-shell .wb-segmented {
+  border-radius: 8px;
+  padding: 2px;
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+}
+
+.wb-compute-shell .wb-segmented-btn {
+  height: 25px;
+  padding: 0 10px;
+  border-radius: 6px;
+  transition:
+    background-color var(--cm-dur-fast) ease,
+    color var(--cm-dur-fast) ease,
+    box-shadow var(--cm-dur-fast) ease;
+}
+
+.wb-compute-shell .wb-pill {
+  border-radius: 7px;
+  transition:
+    background-color var(--cm-dur-fast) ease,
+    border-color var(--cm-dur-fast) ease,
+    color var(--cm-dur-fast) ease,
+    transform 100ms ease;
+}
+
+.wb-compute-shell .wb-pill:active {
+  transform: scale(0.98);
+}
+
+/* ── Frosted Floating Toast ────────────────────────────────────────────────── */
+
+.wb-compute-shell .wb-map-toast {
+  background: var(--cm-surface-floating);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: var(--cm-shadow-popover);
+  animation: wbCmToastIn 190ms var(--cm-ease-out);
+}
+
+/* ── Responsive Tuning ─────────────────────────────────────────────────────── */
+
+@media (max-width: 860px) {
+  .wb-cm-stage {
+    padding: 16px 16px 28px;
+    gap: 14px;
+  }
+
+  .wb-compute-subbar {
+    padding: 5px 10px;
+    gap: 6px;
+  }
+
+  .wb-cm-stepper-group {
+    display: none;
+  }
+
+  .wb-compute-shell .wb-gallery-compare-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ── Reduced Motion ────────────────────────────────────────────────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-compute-shell .wb-overview-pane,
+  .wb-compute-shell .wb-data-stage,
+  .wb-compute-shell .wb-diff-pane,
+  .wb-compute-shell .wb-explore-pane,
+  .wb-compute-shell .wb-chart-tooltip,
+  .wb-compute-shell .wb-map-toast {
+    animation: none;
+  }
+
+  .wb-compute-shell .wb-cm-floating-panel,
+  .wb-compute-shell .wb-cm-scrim,
+  .wb-compute-shell .wb-inline-popover,
+  .wb-compute-shell .wb-gallery-card,
+  .wb-compute-shell .wb-study-card,
+  .wb-compute-shell .wb-cm-chevron,
+  .wb-compute-shell .wb-hm-cell,
+  .wb-compute-shell .wb-chart-svg circle {
+    transition: none;
+  }
+
+  .wb-compute-shell .wb-gallery-card:hover,
+  .wb-compute-shell .wb-study-card:hover,
+  .wb-compute-shell .wb-hm-cell-clickable:hover {
+    transform: none;
+  }
+}

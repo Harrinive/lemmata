@@ -1089,30 +1089,33 @@ function Hdf5BackedViewBody({
           )}
 
           <div className="wb-chip-row">
-            {isComplex &&
-              (
-                [
-                  ['magnitude', '|z|'],
-                  ['phase', 'Phase'],
-                  ['real', 'Re'],
-                  ['imag', 'Im'],
-                ] as const
-              ).map(([mk, lbl]) => (
-                <button
-                  key={mk}
-                  type="button"
-                  className={`wb-pill wb-pill-brand ${complexMode === mk ? 'is-active' : ''}`}
-                  aria-pressed={complexMode === mk}
-                  onClick={() => setComplexMode(mk)}
-                >
-                  {lbl}
-                </button>
-              ))}
+            {isComplex && (
+              <div className="wb-segmented" role="group" aria-label="Complex projection">
+                {(
+                  [
+                    ['magnitude', '|z|'],
+                    ['phase', 'Phase'],
+                    ['real', 'Re'],
+                    ['imag', 'Im'],
+                  ] as const
+                ).map(([mk, lbl]) => (
+                  <button
+                    key={mk}
+                    type="button"
+                    className={`wb-segmented-btn ${complexMode === mk ? 'is-active' : ''}`}
+                    aria-pressed={complexMode === mk}
+                    onClick={() => setComplexMode(mk)}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            )}
             {resolved1D && (
-              <>
+              <div className="wb-segmented" role="group" aria-label="Y axis scale">
                 <button
                   type="button"
-                  className={`wb-pill wb-pill-brand ${yScale === 'linear' ? 'is-active' : ''}`}
+                  className={`wb-segmented-btn ${yScale === 'linear' ? 'is-active' : ''}`}
                   aria-pressed={yScale === 'linear'}
                   onClick={() => setYScale('linear')}
                 >
@@ -1120,13 +1123,13 @@ function Hdf5BackedViewBody({
                 </button>
                 <button
                   type="button"
-                  className={`wb-pill wb-pill-brand ${yScale === 'log' ? 'is-active' : ''}`}
+                  className={`wb-segmented-btn ${yScale === 'log' ? 'is-active' : ''}`}
                   aria-pressed={yScale === 'log'}
                   onClick={() => setYScale('log')}
                 >
                   Log Y
                 </button>
-              </>
+              </div>
             )}
           </div>
         </div>

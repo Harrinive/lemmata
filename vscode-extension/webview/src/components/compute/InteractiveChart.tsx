@@ -584,6 +584,33 @@ export function InteractiveChart({
                 );
               })}
 
+              {hovered && (
+                <g className="wb-chart-crosshairs" aria-hidden="true">
+                  <line
+                    x1={hovered.px}
+                    x2={hovered.px}
+                    y1={layout.pad.top}
+                    y2={height - layout.pad.bottom}
+                    className="wb-chart-crosshair"
+                  />
+                  <line
+                    x1={layout.pad.left}
+                    x2={width - layout.pad.right}
+                    y1={hovered.py}
+                    y2={hovered.py}
+                    className="wb-chart-crosshair"
+                  />
+                  <circle
+                    cx={hovered.px}
+                    cy={hovered.py}
+                    r={9.5}
+                    fill={hovered.color}
+                    fillOpacity={0.18}
+                    className="wb-chart-halo"
+                  />
+                </g>
+              )}
+
               {layout.seriesPaths.map((sp) =>
                 sp.pathD ? (
                   <path

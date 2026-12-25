@@ -365,7 +365,7 @@ export function ComparisonPane({
       )}
 
       {effectiveMode === 'table' ? (
-        <>
+        <div key="runs-table-view" className="wb-compare-view-enter">
           <div
             className="wb-diff-scroll"
             tabIndex={0}
@@ -522,9 +522,9 @@ export function ComparisonPane({
               </button>
             </div>
           )}
-        </>
+        </div>
       ) : (
-        <div className="wb-compare-panel">
+        <div key="runs-compare-view" className="wb-compare-panel wb-compare-view-enter">
           <div className="wb-compare-controls">
             <div className="wb-chip-row" role="group" aria-label="Intersection compare mode">
               {axes.length > 0 && (

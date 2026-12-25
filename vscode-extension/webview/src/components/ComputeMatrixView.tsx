@@ -1,3 +1,5 @@
+import '../styles/compute-matrix.css';
+
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
@@ -33,6 +35,7 @@ import { openFigureFile } from '../transport';
 import { ComparisonPane } from './compute/ComparisonPane';
 import { StudyInspectorsSection, StudyViewCard } from './compute/CustomViewsPane';
 import { DatasetBrowserPane } from './compute/DatasetBrowserPane';
+import { useFloatingPresence, useRetainedValue } from './compute/floatingPresence';
 import {
   axisValueKey,
   deriveStudyAxes,
@@ -277,9 +280,8 @@ export function ComputeMatrixView({
   onToggleArchive,
 }: ComputeMatrixViewProps) {
   const shellRef = useRef<HTMLDivElement | null>(null);
-  const [isNarrowStudies, setIsNarrowStudies] = useState(false);
-  const [studiesOpen, setStudiesOpen] = useState(true);
-  const prevNarrowStudiesRef = useRef<boolean | null>(null);
+  const [studiesOpen, setStudiesOpen] = useState(false);
+  const studiesPresence = useFloatingPresence(studiesOpen, 135);
 
   const [subTab, setSubTab] = useState<StudySubTab>('overview');
   const lastDefaultedStudyIdRef = useRef<string | null>(null);
@@ -296,6 +298,9 @@ export function ComputeMatrixView({
 
   const [openParamPopover, setOpenParamPopover] = useState<'more' | 'numerical' | null>(null);
   const [singleRunPopoverOpen, setSingleRunPopoverOpen] = useState(false);
+  const moreParamPresence = useFloatingPresence(openParamPopover === 'more', 115);
+  const numParamPresence = useFloatingPresence(openParamPopover === 'numerical', 115);
+  const provenancePresence = useFloatingPresence(singleRunPopoverOpen, 115);
   const paramBarRef = useRef<HTMLDivElement | null>(null);
   const provenanceBadgeWrapRef = useRef<HTMLDivElement | null>(null);
 
@@ -315,26 +320,16 @@ export function ComputeMatrixView({
   const [inspectedRunId, setInspectedRunId] = useState<string | null>(null);
 
   useEffect(() => {
-    const el = shellRef.current;
-    if (!el) return;
-    const measure = () => {
-      const w = el.clientWidth || window.innerWidth || 1440;
-      const narrow = w < 980;
-      setIsNarrowStudies(narrow);
-      if (prevNarrowStudiesRef.current === null) {
-        prevNarrowStudiesRef.current = narrow;
-        setStudiesOpen(!narrow);
-      } else if (prevNarrowStudiesRef.current !== narrow) {
-        prevNarrowStudiesRef.current = narrow;
-        setStudiesOpen(!narrow);
+    if (!studiesOpen || lightboxFig) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        setStudiesOpen(false);
       }
     };
-    measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [studiesOpen, lightboxFig]);
 
   useEffect(() => {
     return () => {
@@ -697,6 +692,16 @@ export function ComputeMatrixView({
     return { run: studyDetail.runs[idx], idx };
   }, [studyDetail, inspectedRunId]);
 
+  const runDrawerPresence = useFloatingPresence(Boolean(inspectedRunEntry), 135);
+  const retainedRunEntry = useRetainedValue(inspectedRunEntry, runDrawerPresence.mounted);
+
+  const handleInspectRun = useCallback((runId: string) => {
+    setStudiesOpen(false);
+    setOpenParamPopover(null);
+    setSingleRunPopoverOpen(false);
+    setInspectedRunId(runId);
+  }, []);
+
   const handlePinCurveToOverview = async () => {
     if (!studyDetail || !exploreXKey || exploreYKeys.length === 0) return;
     const sliceFixed: Record<string, unknown> = {};
@@ -800,6 +805,16 @@ export function ComputeMatrixView({
     [studies, selectedStudyId],
   );
 
+  const activeStudyIndex = useMemo(
+    () => (selectedStudyId ? studies.findIndex((s) => s.study_id === selectedStudyId) : -1),
+    [studies, selectedStudyId],
+  );
+  const prevStudy = activeStudyIndex > 0 ? studies[activeStudyIndex - 1] : null;
+  const nextStudy =
+    activeStudyIndex >= 0 && activeStudyIndex < studies.length - 1
+      ? studies[activeStudyIndex + 1]
+      : null;
+
   // Default data-only studies (0 plots, 0 pinned views, >=1 data files) to the Data tab
   // on first load of each study_id; preserve explicit user clicks (including Overview) afterwards.
   useEffect(() => {
@@ -880,7 +895,7 @@ export function ComputeMatrixView({
       ref={shellRef}
       className="wb-compute-shell"
       data-studies-open={studiesOpen ? 'true' : 'false'}
-      data-studies-overlay={isNarrowStudies ? 'true' : 'false'}
+      data-studies-overlay="true"
     >
       {showClusterStrip && (
         <section
@@ -944,187 +959,632 @@ export function ComputeMatrixView({
         </section>
       )}
 
-      <div className="wb-compute-body">
-        {isNarrowStudies && studiesOpen && (
-          <div
-            className="wb-sidebar-scrim"
-            aria-hidden="true"
-            onClick={() => setStudiesOpen(false)}
-          />
-        )}
-        {studiesOpen && (
-          <aside
-            className={`wb-study-rail ${isNarrowStudies ? 'is-overlay' : ''}`}
-            aria-label="Studies list"
-            data-testid="studies-sidebar"
-            data-overlay={isNarrowStudies ? 'true' : 'false'}
+      {/* Tier 1: Unified Knowledge-Map-Style Compute Subbar */}
+      <div className="wb-subbar wb-compute-subbar">
+        <div className="wb-subbar-left wb-cm-subbar-left">
+          <button
+            type="button"
+            className={`wb-cm-studies-btn wb-sidebar-toggle-btn ${studiesOpen ? 'is-active' : ''}`}
+            data-testid="toggle-studies-sidebar-btn"
+            aria-expanded={studiesOpen}
+            title={studiesOpen ? 'Close Studies panel' : 'Browse Studies'}
+            onClick={() => {
+              setOpenParamPopover(null);
+              setSingleRunPopoverOpen(false);
+              setInspectedRunId(null);
+              setStudiesOpen((v) => !v);
+            }}
           >
-            <div className="wb-study-rail-head">
-              <span className="wb-study-rail-title">
-                Studies
-                {studies.length > 0 && (
-                  <span className="wb-pill-count wb-num">{studies.length}</span>
-                )}
+            <svg
+              className="wb-cm-studies-icon"
+              width="13"
+              height="13"
+              viewBox="0 0 16 16"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path
+                d="M8 2.2L14 5.4L8 8.6L2 5.4L8 2.2Z"
+                stroke="currentColor"
+                strokeWidth="1.35"
+                strokeLinejoin="round"
+              />
+              <path
+                d="M2.4 8.4L8 11.4L13.6 8.4M2.4 11.2L8 14.2L13.6 11.2"
+                stroke="currentColor"
+                strokeWidth="1.35"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span>Studies</span>
+            {studies.length > 0 && (
+              <span className="wb-cm-studies-count wb-num">
+                {activeStudyIndex >= 0 && studies.length > 1
+                  ? `${activeStudyIndex + 1}/${studies.length}`
+                  : studies.length}
               </span>
+            )}
+            <svg
+              className={`wb-cm-chevron ${studiesOpen ? 'is-open' : ''}`}
+              width="10"
+              height="10"
+              viewBox="0 0 12 12"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path
+                d="M2.5 4.5L6 8L9.5 4.5"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
+
+          {studies.length > 1 && (
+            <div className="wb-cm-stepper-group" role="group" aria-label="Switch study">
               <button
                 type="button"
-                className="wb-icon-btn wb-sidebar-close-btn"
-                aria-label="Collapse studies sidebar"
-                title="Collapse Studies"
-                onClick={() => setStudiesOpen(false)}
+                className="wb-cm-stepper-btn"
+                disabled={!prevStudy}
+                aria-label="Previous study"
+                title={
+                  prevStudy
+                    ? `Previous: ${stripLatexToAccessibleText(cleanStudyTitle(prevStudy))}`
+                    : 'No previous study'
+                }
+                onClick={() => prevStudy && onSelectStudy(prevStudy.study_id)}
               >
-                «
+                <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                  <path
+                    d="M7.5 2.5L4 6L7.5 9.5"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="wb-cm-stepper-btn"
+                disabled={!nextStudy}
+                aria-label="Next study"
+                title={
+                  nextStudy
+                    ? `Next: ${stripLatexToAccessibleText(cleanStudyTitle(nextStudy))}`
+                    : 'No next study'
+                }
+                onClick={() => nextStudy && onSelectStudy(nextStudy.study_id)}
+              >
+                <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                  <path
+                    d="M4.5 2.5L8 6L4.5 9.5"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
               </button>
             </div>
-            {showRailFilters && (
-              <div className="wb-rail-filters" role="group" aria-label="Filter studies">
-                {(
-                  [
-                    ['active', 'Active', studyCounts.active],
-                    ['pinned', 'Pinned', studyCounts.pinned],
-                    ['archived', 'Archived', studyCounts.archived],
-                  ] as const
-                ).map(([key, label, count]) => (
+          )}
+
+          {studyDetail && (
+            <>
+              <span className="wb-subbar-sep" aria-hidden="true" />
+              <div className="wb-subtabs" role="tablist" aria-label="Study views">
+                {visibleSubTabs.map(({ key, label, count }) => (
                   <button
                     key={key}
                     type="button"
-                    className={`wb-pill ${studyFilter === key ? 'is-active' : ''}`}
-                    aria-pressed={studyFilter === key}
-                    onClick={() => onChangeFilter(key)}
+                    role="tab"
+                    data-subview={key}
+                    aria-selected={subTab === key}
+                    className={`wb-subtab ${subTab === key ? 'is-active' : ''}`}
+                    onClick={() => setSubTab(key)}
                   >
                     <span>{label}</span>
-                    <span className="wb-pill-count wb-num">{count}</span>
+                    {count > 0 && <span className="wb-subtab-count wb-num">{count}</span>}
                   </button>
                 ))}
               </div>
-            )}
+            </>
+          )}
+        </div>
 
-          <div className="wb-study-list">
-            {studies.length === 0 ? (
-              <div className="wb-empty wb-empty-compact">
-                <p className="wb-empty-title">No studies in this view</p>
-                <p className="wb-empty-sub">Logged sweeps and single runs group here automatically.</p>
-              </div>
-            ) : (
-              studies.map((s) => {
-                const isSelected = s.study_id === selectedStudyId;
-                const displayTitle = cleanStudyTitle(s);
-                const badge = resolveStudyBadge(s);
-                const isRunning = (s.running_count ?? 0) > 0;
-                const isPlannedOnly =
-                  (s.planned_count ?? 0) > 0 && (s.planned_count ?? 0) === s.run_count;
-                const activeRunCount = computeEffectiveRunCount(s);
-                const displayRunCount = activeRunCount > 0 ? activeRunCount : s.run_count;
-                const liveProg = isRunning ? formatLiveProgressLabel(s.live_progress) : null;
-                const thumbSrc = transport.resolveImageUrl(
-                  s.representative_figure ?? s.figure_items?.[0]?.path ?? null,
-                  s.representative_figure_url ?? s.figure_items?.[0]?.full_url ?? null,
-                  s.thumbnail_data_uri ?? s.figure_items?.[0]?.data_uri ?? null,
-                );
+        {studyDetail && (
+          <div className="wb-subbar-right wb-cm-subbar-right">
+            {(() => {
+              const detailBadge = resolveStudyBadge(studyDetail);
+              const runningN = studyDetail.running_count ?? 0;
+              const plannedN = studyDetail.planned_count ?? 0;
+              const supersededFailedN = studyDetail.superseded_failed_count ?? 0;
+              const supersededWrapperN = studyDetail.superseded_wrapper_count ?? 0;
+              const activeFailedN = Math.max(0, (studyDetail.failed_count ?? 0) - supersededFailedN);
+              const activeRunN = effectiveRunCount;
+              const displayRunN = activeRunN > 0 ? activeRunN : studyDetail.run_count;
+              const finishedN = Math.max(
+                0,
+                studyDetail.run_count -
+                  runningN -
+                  plannedN -
+                  supersededFailedN -
+                  supersededWrapperN,
+              );
 
-                const covPct =
-                  typeof s.coverage_pct === 'number' && Number.isFinite(s.coverage_pct)
-                    ? s.coverage_pct
-                    : null;
+              const countParts: string[] = [formatRunCount(displayRunN)];
+              if (runningN > 0) countParts.push(`${runningN} running`);
+              if (plannedN > 0 && plannedN < studyDetail.run_count) {
+                countParts.push(`${plannedN} planned`);
+              }
+              if (finishedN > 0 && detailBadge.tone !== 'pass') {
+                if (studyDetail.converged_count > 0 && studyDetail.converged_count < finishedN) {
+                  countParts.push(`${studyDetail.converged_count}/${finishedN} converged`);
+                }
+                if (activeFailedN > 0 && activeFailedN < displayRunN) {
+                  countParts.push(`${activeFailedN} failed`);
+                }
+                if ((studyDetail.unchecked_count ?? 0) > 0 && detailBadge.label !== 'Unchecked') {
+                  countParts.push(`${studyDetail.unchecked_count} unchecked`);
+                }
+              }
 
-                // Item 2.3: Omit `% converged` text when 100% passed; only show status text when non-pass or partial.
-                const rightMetaText = isRunning
-                  ? formatRunCount(displayRunCount)
-                  : isPlannedOnly
-                    ? formatRunCount(s.run_count)
-                    : badge.tone === 'pass'
-                      ? null
-                      : s.converged_count > 0 && covPct !== null && covPct < 100
-                        ? `${Math.round(covPct)}% converged`
-                        : badge.label;
+              const singleRun = isHealthySingleRun ? primaryEffectiveRun : null;
+              const singleRunDuration =
+                typeof singleRun?.runtime_seconds === 'number' &&
+                Number.isFinite(singleRun.runtime_seconds)
+                  ? formatElapsedShort(singleRun.runtime_seconds) ||
+                    `${Math.round(singleRun.runtime_seconds * 1000)} ms`
+                  : null;
 
-                return (
-                  <button
-                    key={s.study_id}
-                    type="button"
-                    className={`wb-study-card ${isSelected ? 'is-selected' : ''} ${
-                      isRunning ? 'is-running' : isPlannedOnly ? 'is-planned' : ''
-                    }`}
-                    data-study-id={s.study_id}
-                    aria-pressed={isSelected}
-                    onClick={() => {
-                      onSelectStudy(s.study_id);
-                      if (isNarrowStudies) setStudiesOpen(false);
-                    }}
-                  >
-                    <div className="wb-study-card-top">
-                      {badge.spinning ? (
-                        <span className="wb-live-ring wb-live-ring-running" aria-hidden="true" />
-                      ) : (
-                        <span className={`wb-dot wb-dot-health-${badge.tone}`} aria-hidden="true" />
-                      )}
-                      <span className="wb-study-card-title">
-                        <MathText text={displayTitle} inlineOnly />
-                      </span>
-                    </div>
-
-                    <div className="wb-study-card-meta">
-                      <span className="wb-num">
-                        {isPlannedOnly
-                          ? 'Planned'
-                          : isRunning
-                            ? (liveProg?.primary ?? 'Running')
-                            : formatRunCount(displayRunCount)}
-                      </span>
-                      {rightMetaText && (
-                        <span className="wb-muted wb-num">{rightMetaText}</span>
-                      )}
-                    </div>
-
-                    {isRunning && (
-                      <>
-                        <div
-                          className="wb-progress-track wb-progress-track-live"
-                          role="progressbar"
-                          aria-label={`Progress for ${stripLatexToAccessibleText(displayTitle)}`}
-                          aria-valuemin={0}
-                          aria-valuemax={100}
-                          aria-valuenow={
-                            liveProg?.pct !== null && liveProg?.pct !== undefined
-                              ? Math.round(liveProg.pct)
-                              : undefined
-                          }
+              return (
+                <div className="wb-study-header-badges" ref={provenanceBadgeWrapRef}>
+                  {isHealthySingleRun ? (
+                    <div className="wb-popover-anchor">
+                      <button
+                        type="button"
+                        className={`wb-status-pill wb-status-pill-interactive wb-health-${detailBadge.tone} ${
+                          singleRunPopoverOpen ? 'is-open' : ''
+                        }`}
+                        data-testid="single-run-provenance-btn"
+                        aria-expanded={singleRunPopoverOpen}
+                        aria-haspopup="dialog"
+                        title="View single-run provenance and numerical checks"
+                        onClick={() => {
+                          setOpenParamPopover(null);
+                          setSingleRunPopoverOpen((v) => !v);
+                        }}
+                      >
+                        <span
+                          className={`wb-dot wb-dot-health-${detailBadge.tone}`}
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {detailBadge.label} · {formatRunCount(displayRunN)}
+                        </span>
+                        <svg
+                          className={`wb-cm-chevron ${singleRunPopoverOpen ? 'is-open' : ''}`}
+                          width="10"
+                          height="10"
+                          viewBox="0 0 12 12"
+                          fill="none"
+                          aria-hidden="true"
                         >
-                          {liveProg && liveProg.pct !== null ? (
-                            <div
-                              className="wb-progress-fill wb-progress-running"
-                              style={{ width: `${Math.max(4, Math.min(100, liveProg.pct))}%` }}
-                            />
+                          <path
+                            d="M2.5 4.5L6 8L9.5 4.5"
+                            stroke="currentColor"
+                            strokeWidth="1.6"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      </button>
+
+                      {provenancePresence.mounted && (
+                        <div
+                          className="wb-inline-popover wb-provenance-popover"
+                          role="dialog"
+                          aria-label="Single run provenance and checks"
+                          data-testid="single-run-provenance-popover"
+                          data-state={provenancePresence.dataState}
+                          aria-hidden={provenancePresence.dataState === 'closing' ? true : undefined}
+                        >
+                          <div className="wb-inline-popover-head">
+                            <span>Run Provenance</span>
+                            <button
+                              type="button"
+                              className="wb-icon-btn"
+                              aria-label="Close provenance popover"
+                              onClick={() => setSingleRunPopoverOpen(false)}
+                            >
+                              ✕
+                            </button>
+                          </div>
+                          <div className="wb-inline-popover-body">
+                            <dl className="wb-popover-kv">
+                              {singleRun?.source_files && singleRun.source_files.length > 0 && (
+                                <div className="wb-popover-kv-row">
+                                  <dt>Script</dt>
+                                  <dd>
+                                    {singleRun.source_files.map((sf) => (
+                                      <button
+                                        key={sf}
+                                        type="button"
+                                        className="wb-link-btn wb-num"
+                                        onClick={() => void transport.openFile(sf)}
+                                      >
+                                        {basenameOf(sf)}
+                                      </button>
+                                    ))}
+                                  </dd>
+                                </div>
+                              )}
+                              {singleRun?.logic_hash && (
+                                <div className="wb-popover-kv-row">
+                                  <dt>Hash</dt>
+                                  <dd className="wb-num">
+                                    <code className="wb-inline-code">
+                                      {singleRun.logic_hash.slice(0, 10)}
+                                    </code>
+                                  </dd>
+                                </div>
+                              )}
+                              {singleRunDuration && (
+                                <div className="wb-popover-kv-row">
+                                  <dt>Duration</dt>
+                                  <dd className="wb-num">{singleRunDuration}</dd>
+                                </div>
+                              )}
+                              {singleRun?.host && (
+                                <div className="wb-popover-kv-row">
+                                  <dt>Host</dt>
+                                  <dd className="wb-num">{sanitizeDisplayText(singleRun.host)}</dd>
+                                </div>
+                              )}
+                              {allDataFiles.length > 0 && (
+                                <div className="wb-popover-kv-row">
+                                  <dt>Outputs</dt>
+                                  <dd className="wb-popover-file-links">
+                                    {allDataFiles.map((df) => (
+                                      <button
+                                        key={df.path}
+                                        type="button"
+                                        className="wb-link-btn wb-num"
+                                        onClick={() => {
+                                          setBrowseDataPath(df.path);
+                                          setSubTab('data');
+                                          setSingleRunPopoverOpen(false);
+                                        }}
+                                      >
+                                        {df.name || basenameOf(df.path)}
+                                      </button>
+                                    ))}
+                                  </dd>
+                                </div>
+                              )}
+                            </dl>
+                            {(singleRun?.health_checks?.length ?? 0) > 0 && (
+                              <div className="wb-popover-checks">
+                                <div className="wb-popover-subhead">Numerical Checks</div>
+                                {singleRun!.health_checks!.map((chk, idx) => (
+                                  <div key={`${chk.name}-${idx}`} className="wb-popover-check-row">
+                                    <span className="wb-popover-check-name">
+                                      <MathText
+                                        text={humanizePhysicsKey(chk.name, obsLabels)}
+                                        inlineOnly
+                                      />
+                                    </span>
+                                    <span
+                                      className={`wb-status-pill wb-health-${chk.status || 'unverified'}`}
+                                    >
+                                      {healthLabel(chk.status)}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <>
+                      <span className={`wb-status-pill wb-health-${detailBadge.tone}`}>
+                        {detailBadge.spinning ? (
+                          <span
+                            className="wb-live-ring wb-live-ring-running"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <span
+                            className={`wb-dot wb-dot-health-${detailBadge.tone}`}
+                            aria-hidden="true"
+                          />
+                        )}
+                        {detailBadge.label}
+                      </span>
+                      <span className="wb-study-count-summary wb-muted wb-num">
+                        {countParts.join(' · ')}
+                      </span>
+                    </>
+                  )}
+                </div>
+              );
+            })()}
+
+            <div className="wb-cm-subbar-actions">
+              <button
+                type="button"
+                className="wb-btn wb-btn-subtle wb-btn-sm"
+                data-testid="quote-study-btn"
+                title="Quote this study in Acpira"
+                onClick={handleQuoteStudy}
+              >
+                Quote
+              </button>
+              <button
+                type="button"
+                className={`wb-icon-btn ${studyDetail.pinned ? 'is-pinned-action' : ''}`}
+                disabled={mutatingStudy}
+                aria-pressed={studyDetail.pinned}
+                aria-label={studyDetail.pinned ? 'Unpin study' : 'Pin study'}
+                title={studyDetail.pinned ? 'Pinned (click to unpin)' : 'Pin study'}
+                onClick={async () => {
+                  setMutatingStudy(true);
+                  try {
+                    await onTogglePin(studyDetail.study_id);
+                  } finally {
+                    setMutatingStudy(false);
+                  }
+                }}
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path
+                    d="M9.8 2.4L13.6 6.2L12.2 7.6L11.2 6.8L8.4 9.6L9.1 11.4L7.9 12.6L5.5 10.2L2.6 13.4L2.6 13.4L5.8 10.5L3.4 8.1L4.6 6.9L6.4 7.6L9.2 4.8L8.4 3.8L9.8 2.4Z"
+                    stroke="currentColor"
+                    strokeWidth="1.35"
+                    strokeLinejoin="round"
+                    fill={studyDetail.pinned ? 'currentColor' : 'none'}
+                  />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="wb-icon-btn"
+                disabled={mutatingStudy}
+                aria-label={studyDetail.archived ? 'Restore study' : 'Archive study'}
+                title={studyDetail.archived ? 'Restore study' : 'Archive study'}
+                onClick={async () => {
+                  setMutatingStudy(true);
+                  try {
+                    await onToggleArchive(studyDetail.study_id);
+                  } finally {
+                    setMutatingStudy(false);
+                  }
+                }}
+              >
+                {studyDetail.archived ? (
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path
+                      d="M3.5 7.5A4.5 4.5 0 1 1 5 11.5M3.5 4.5v3h3"
+                      stroke="currentColor"
+                      strokeWidth="1.4"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                ) : (
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <rect
+                      x="2.2"
+                      y="2.5"
+                      width="11.6"
+                      height="3"
+                      rx="0.8"
+                      stroke="currentColor"
+                      strokeWidth="1.3"
+                    />
+                    <path
+                      d="M3.2 5.5V12.5C3.2 13.05 3.65 13.5 4.2 13.5H11.8C12.35 13.5 12.8 13.05 12.8 12.5V5.5M6.4 8.5H9.6"
+                      stroke="currentColor"
+                      strokeWidth="1.3"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                )}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Tier 2: Serene Full-Width Study Stage + Floating Flyout Panels */}
+      <div className="wb-compute-body">
+        {studiesPresence.mounted && (
+          <>
+            <div
+              className="wb-sidebar-scrim wb-cm-scrim"
+              data-state={studiesPresence.dataState}
+              aria-hidden="true"
+              onClick={() => setStudiesOpen(false)}
+            />
+            <aside
+              className="wb-study-rail wb-cm-floating-panel wb-cm-floating-left is-overlay"
+              aria-label="Studies list"
+              data-testid="studies-sidebar"
+              data-overlay="true"
+              data-state={studiesPresence.dataState}
+              aria-hidden={studiesPresence.dataState === 'closing' ? true : undefined}
+            >
+              <div className="wb-study-rail-head">
+                <span className="wb-study-rail-title">
+                  Studies
+                  {studies.length > 0 && (
+                    <span className="wb-pill-count wb-num">{studies.length}</span>
+                  )}
+                </span>
+                <button
+                  type="button"
+                  className="wb-icon-btn wb-sidebar-close-btn"
+                  aria-label="Close studies panel"
+                  title="Close Studies"
+                  onClick={() => setStudiesOpen(false)}
+                >
+                  ✕
+                </button>
+              </div>
+              {showRailFilters && (
+                <div className="wb-rail-filters" role="group" aria-label="Filter studies">
+                  {(
+                    [
+                      ['active', 'Active', studyCounts.active],
+                      ['pinned', 'Pinned', studyCounts.pinned],
+                      ['archived', 'Archived', studyCounts.archived],
+                    ] as const
+                  ).map(([key, label, count]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`wb-pill ${studyFilter === key ? 'is-active' : ''}`}
+                      aria-pressed={studyFilter === key}
+                      onClick={() => onChangeFilter(key)}
+                    >
+                      <span>{label}</span>
+                      <span className="wb-pill-count wb-num">{count}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="wb-study-list">
+                {studies.length === 0 ? (
+                  <div className="wb-empty wb-empty-compact">
+                    <p className="wb-empty-title">No studies in this view</p>
+                    <p className="wb-empty-sub">Logged sweeps and single runs group here automatically.</p>
+                  </div>
+                ) : (
+                  studies.map((s) => {
+                    const isSelected = s.study_id === selectedStudyId;
+                    const displayTitle = cleanStudyTitle(s);
+                    const badge = resolveStudyBadge(s);
+                    const isRunning = (s.running_count ?? 0) > 0;
+                    const isPlannedOnly =
+                      (s.planned_count ?? 0) > 0 && (s.planned_count ?? 0) === s.run_count;
+                    const activeRunCount = computeEffectiveRunCount(s);
+                    const displayRunCount = activeRunCount > 0 ? activeRunCount : s.run_count;
+                    const liveProg = isRunning ? formatLiveProgressLabel(s.live_progress) : null;
+                    const thumbSrc = transport.resolveImageUrl(
+                      s.representative_figure ?? s.figure_items?.[0]?.path ?? null,
+                      s.representative_figure_url ?? s.figure_items?.[0]?.full_url ?? null,
+                      s.thumbnail_data_uri ?? s.figure_items?.[0]?.data_uri ?? null,
+                    );
+
+                    const covPct =
+                      typeof s.coverage_pct === 'number' && Number.isFinite(s.coverage_pct)
+                        ? s.coverage_pct
+                        : null;
+
+                    const rightMetaText = isRunning
+                      ? formatRunCount(displayRunCount)
+                      : isPlannedOnly
+                        ? formatRunCount(s.run_count)
+                        : badge.tone === 'pass'
+                          ? null
+                          : s.converged_count > 0 && covPct !== null && covPct < 100
+                            ? `${Math.round(covPct)}% converged`
+                            : badge.label;
+
+                    return (
+                      <button
+                        key={s.study_id}
+                        type="button"
+                        className={`wb-study-card ${isSelected ? 'is-selected' : ''} ${
+                          isRunning ? 'is-running' : isPlannedOnly ? 'is-planned' : ''
+                        }`}
+                        data-study-id={s.study_id}
+                        aria-pressed={isSelected}
+                        onClick={() => {
+                          onSelectStudy(s.study_id);
+                          setStudiesOpen(false);
+                        }}
+                      >
+                        <div className="wb-study-card-top">
+                          {badge.spinning ? (
+                            <span className="wb-live-ring wb-live-ring-running" aria-hidden="true" />
                           ) : (
-                            <div className="wb-progress-fill wb-progress-running wb-progress-indeterminate" />
+                            <span className={`wb-dot wb-dot-health-${badge.tone}`} aria-hidden="true" />
+                          )}
+                          <span className="wb-study-card-title">
+                            <MathText text={displayTitle} inlineOnly />
+                          </span>
+                        </div>
+
+                        <div className="wb-study-card-meta">
+                          <span className="wb-num">
+                            {isPlannedOnly
+                              ? 'Planned'
+                              : isRunning
+                                ? (liveProg?.primary ?? 'Running')
+                                : formatRunCount(displayRunCount)}
+                          </span>
+                          {rightMetaText && (
+                            <span className="wb-muted wb-num">{rightMetaText}</span>
                           )}
                         </div>
-                        {liveProg?.stage && (
-                          <div className="wb-study-card-stage wb-truncate" title={liveProg.stage}>
-                            {liveProg.stage}
+
+                        {isRunning && (
+                          <>
+                            <div
+                              className="wb-progress-track wb-progress-track-live"
+                              role="progressbar"
+                              aria-label={`Progress for ${stripLatexToAccessibleText(displayTitle)}`}
+                              aria-valuemin={0}
+                              aria-valuemax={100}
+                              aria-valuenow={
+                                liveProg?.pct !== null && liveProg?.pct !== undefined
+                                  ? Math.round(liveProg.pct)
+                                  : undefined
+                              }
+                            >
+                              {liveProg && liveProg.pct !== null ? (
+                                <div
+                                  className="wb-progress-fill wb-progress-running"
+                                  style={{ width: `${Math.max(4, Math.min(100, liveProg.pct))}%` }}
+                                />
+                              ) : (
+                                <div className="wb-progress-fill wb-progress-running wb-progress-indeterminate" />
+                              )}
+                            </div>
+                            {liveProg?.stage && (
+                              <div className="wb-study-card-stage wb-truncate" title={liveProg.stage}>
+                                {liveProg.stage}
+                              </div>
+                            )}
+                          </>
+                        )}
+
+                        {thumbSrc && (
+                          <div className="wb-study-thumb-wrap">
+                            <div className="wb-study-thumb-mat">
+                              <img
+                                src={thumbSrc}
+                                alt={stripLatexToAccessibleText(displayTitle)}
+                                className="wb-study-thumb"
+                                loading="eager"
+                              />
+                            </div>
                           </div>
                         )}
-                      </>
-                    )}
-
-                    {thumbSrc && (
-                      <div className="wb-study-thumb-wrap">
-                        <div className="wb-study-thumb-mat">
-                          <img
-                            src={thumbSrc}
-                            alt={stripLatexToAccessibleText(displayTitle)}
-                            className="wb-study-thumb"
-                            loading="eager"
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </button>
-                );
-              })
-            )}
-          </div>
-        </aside>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </aside>
+          </>
         )}
 
         <section className="wb-study-main" aria-label="Study details">
@@ -1147,225 +1607,14 @@ export function ComputeMatrixView({
               <div className="wb-empty">
                 <p className="wb-empty-title">Select a study to explore</p>
                 <p className="wb-empty-sub">
-                  Inspect plots, raw datasets, runs, and sweep slices.
+                  Open Studies above to inspect plots, raw datasets, runs, and sweep slices.
                 </p>
               </div>
             )
           ) : (
-            <>
+            <div className="wb-cm-stage">
               <div className="wb-study-header">
                 <div className="wb-study-header-text">
-                  {(() => {
-                    const detailBadge = resolveStudyBadge(studyDetail);
-                    const runningN = studyDetail.running_count ?? 0;
-                    const plannedN = studyDetail.planned_count ?? 0;
-                    const supersededFailedN = studyDetail.superseded_failed_count ?? 0;
-                    const supersededWrapperN = studyDetail.superseded_wrapper_count ?? 0;
-                    const activeFailedN = Math.max(0, (studyDetail.failed_count ?? 0) - supersededFailedN);
-                    const activeRunN = effectiveRunCount;
-                    const displayRunN = activeRunN > 0 ? activeRunN : studyDetail.run_count;
-                    const finishedN = Math.max(
-                      0,
-                      studyDetail.run_count -
-                        runningN -
-                        plannedN -
-                        supersededFailedN -
-                        supersededWrapperN,
-                    );
-
-                    // Item 2.3: 1 status pill + 1 concise count string (no 3x repetition).
-                    const countParts: string[] = [formatRunCount(displayRunN)];
-                    if (runningN > 0) countParts.push(`${runningN} running`);
-                    if (plannedN > 0 && plannedN < studyDetail.run_count) {
-                      countParts.push(`${plannedN} planned`);
-                    }
-                    if (finishedN > 0 && detailBadge.tone !== 'pass') {
-                      if (studyDetail.converged_count > 0 && studyDetail.converged_count < finishedN) {
-                        countParts.push(`${studyDetail.converged_count}/${finishedN} converged`);
-                      }
-                      if (activeFailedN > 0 && activeFailedN < displayRunN) {
-                        countParts.push(`${activeFailedN} failed`);
-                      }
-                      if ((studyDetail.unchecked_count ?? 0) > 0 && detailBadge.label !== 'Unchecked') {
-                        countParts.push(`${studyDetail.unchecked_count} unchecked`);
-                      }
-                    }
-
-                    const singleRun = isHealthySingleRun ? primaryEffectiveRun : null;
-                    const singleRunDuration =
-                      typeof singleRun?.runtime_seconds === 'number' &&
-                      Number.isFinite(singleRun.runtime_seconds)
-                        ? formatElapsedShort(singleRun.runtime_seconds) ||
-                          `${Math.round(singleRun.runtime_seconds * 1000)} ms`
-                        : null;
-
-                    return (
-                      <div className="wb-study-header-badges" ref={provenanceBadgeWrapRef}>
-                        {(!studiesOpen || isNarrowStudies) && (
-                          <button
-                            type="button"
-                            className={`wb-btn wb-btn-subtle wb-btn-sm wb-sidebar-toggle-btn ${studiesOpen ? 'is-active' : ''}`}
-                            data-testid="toggle-studies-sidebar-btn"
-                            aria-expanded={studiesOpen}
-                            title={studiesOpen ? 'Hide Studies sidebar' : 'Show Studies sidebar'}
-                            onClick={() => setStudiesOpen((v) => !v)}
-                          >
-                            Studies
-                          </button>
-                        )}
-                        {isHealthySingleRun ? (
-                          <div className="wb-popover-anchor">
-                            <button
-                              type="button"
-                              className={`wb-status-pill wb-status-pill-interactive wb-health-${detailBadge.tone}`}
-                              data-testid="single-run-provenance-btn"
-                              aria-expanded={singleRunPopoverOpen}
-                              aria-haspopup="dialog"
-                              title="View single-run provenance and numerical checks"
-                              onClick={() => {
-                                setOpenParamPopover(null);
-                                setSingleRunPopoverOpen((v) => !v);
-                              }}
-                            >
-                              <span
-                                className={`wb-dot wb-dot-health-${detailBadge.tone}`}
-                                aria-hidden="true"
-                              />
-                              <span>
-                                {detailBadge.label} · {formatRunCount(displayRunN)}
-                              </span>
-                              <span className="wb-badge-caret" aria-hidden="true">▾</span>
-                            </button>
-
-                            {singleRunPopoverOpen && (
-                              <div
-                                className="wb-inline-popover wb-provenance-popover"
-                                role="dialog"
-                                aria-label="Single run provenance and checks"
-                                data-testid="single-run-provenance-popover"
-                              >
-                                <div className="wb-inline-popover-head">
-                                  <span>Run Provenance</span>
-                                  <button
-                                    type="button"
-                                    className="wb-icon-btn"
-                                    aria-label="Close provenance popover"
-                                    onClick={() => setSingleRunPopoverOpen(false)}
-                                  >
-                                    ✕
-                                  </button>
-                                </div>
-                                <div className="wb-inline-popover-body">
-                                  <dl className="wb-popover-kv">
-                                    {singleRun?.source_files && singleRun.source_files.length > 0 && (
-                                      <div className="wb-popover-kv-row">
-                                        <dt>Script</dt>
-                                        <dd>
-                                          {singleRun.source_files.map((sf) => (
-                                            <button
-                                              key={sf}
-                                              type="button"
-                                              className="wb-link-btn wb-num"
-                                              onClick={() => void transport.openFile(sf)}
-                                            >
-                                              {basenameOf(sf)}
-                                            </button>
-                                          ))}
-                                        </dd>
-                                      </div>
-                                    )}
-                                    {singleRun?.logic_hash && (
-                                      <div className="wb-popover-kv-row">
-                                        <dt>Hash</dt>
-                                        <dd className="wb-num">
-                                          <code className="wb-inline-code">
-                                            {singleRun.logic_hash.slice(0, 10)}
-                                          </code>
-                                        </dd>
-                                      </div>
-                                    )}
-                                    {singleRunDuration && (
-                                      <div className="wb-popover-kv-row">
-                                        <dt>Duration</dt>
-                                        <dd className="wb-num">{singleRunDuration}</dd>
-                                      </div>
-                                    )}
-                                    {singleRun?.host && (
-                                      <div className="wb-popover-kv-row">
-                                        <dt>Host</dt>
-                                        <dd className="wb-num">{sanitizeDisplayText(singleRun.host)}</dd>
-                                      </div>
-                                    )}
-                                    {allDataFiles.length > 0 && (
-                                      <div className="wb-popover-kv-row">
-                                        <dt>Outputs</dt>
-                                        <dd className="wb-popover-file-links">
-                                          {allDataFiles.map((df) => (
-                                            <button
-                                              key={df.path}
-                                              type="button"
-                                              className="wb-link-btn wb-num"
-                                              onClick={() => {
-                                                setBrowseDataPath(df.path);
-                                                setSubTab('data');
-                                                setSingleRunPopoverOpen(false);
-                                              }}
-                                            >
-                                              {df.name || basenameOf(df.path)}
-                                            </button>
-                                          ))}
-                                        </dd>
-                                      </div>
-                                    )}
-                                  </dl>
-                                  {(singleRun?.health_checks?.length ?? 0) > 0 && (
-                                    <div className="wb-popover-checks">
-                                      <div className="wb-popover-subhead">Numerical Checks</div>
-                                      {singleRun!.health_checks!.map((chk, idx) => (
-                                        <div key={`${chk.name}-${idx}`} className="wb-popover-check-row">
-                                          <span className="wb-popover-check-name">
-                                            <MathText
-                                              text={humanizePhysicsKey(chk.name, obsLabels)}
-                                              inlineOnly
-                                            />
-                                          </span>
-                                          <span
-                                            className={`wb-status-pill wb-health-${chk.status || 'unverified'}`}
-                                          >
-                                            {healthLabel(chk.status)}
-                                          </span>
-                                        </div>
-                                      ))}
-                                    </div>
-                                  )}
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <>
-                            <span className={`wb-status-pill wb-health-${detailBadge.tone}`}>
-                              {detailBadge.spinning ? (
-                                <span
-                                  className="wb-live-ring wb-live-ring-running"
-                                  aria-hidden="true"
-                                />
-                              ) : (
-                                <span
-                                  className={`wb-dot wb-dot-health-${detailBadge.tone}`}
-                                  aria-hidden="true"
-                                />
-                              )}
-                              {detailBadge.label}
-                            </span>
-                            <span className="wb-study-count-summary wb-muted wb-num">
-                              {countParts.join(' · ')}
-                            </span>
-                          </>
-                        )}
-                      </div>
-                    );
-                  })()}
                   <h2 className="wb-study-title">
                     <MathText text={cleanStudyTitle(studyDetail)} />
                   </h2>
@@ -1377,267 +1626,203 @@ export function ComputeMatrixView({
                     )}
                 </div>
 
-                <div className="wb-study-header-actions">
-                  <button
-                    type="button"
-                    className="wb-btn wb-btn-subtle wb-btn-sm"
-                    data-testid="quote-study-btn"
-                    title="Quote this study in Acpira"
-                    onClick={handleQuoteStudy}
-                  >
-                    Quote
-                  </button>
-                  <button
-                    type="button"
-                    className={`wb-icon-btn ${studyDetail.pinned ? 'is-pinned-action' : ''}`}
-                    disabled={mutatingStudy}
-                    aria-pressed={studyDetail.pinned}
-                    aria-label={studyDetail.pinned ? 'Unpin study' : 'Pin study'}
-                    title={studyDetail.pinned ? 'Pinned (click to unpin)' : 'Pin study'}
-                    onClick={async () => {
-                      setMutatingStudy(true);
-                      try {
-                        await onTogglePin(studyDetail.study_id);
-                      } finally {
-                        setMutatingStudy(false);
-                      }
-                    }}
-                  >
-                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                      <path
-                        d="M9.8 2.4L13.6 6.2L12.2 7.6L11.2 6.8L8.4 9.6L9.1 11.4L7.9 12.6L5.5 10.2L2.6 13.4L2.6 13.4L5.8 10.5L3.4 8.1L4.6 6.9L6.4 7.6L9.2 4.8L8.4 3.8L9.8 2.4Z"
-                        stroke="currentColor"
-                        strokeWidth="1.35"
-                        strokeLinejoin="round"
-                        fill={studyDetail.pinned ? 'currentColor' : 'none'}
-                      />
-                    </svg>
-                  </button>
-                  <button
-                    type="button"
-                    className="wb-icon-btn"
-                    disabled={mutatingStudy}
-                    aria-label={studyDetail.archived ? 'Restore study' : 'Archive study'}
-                    title={studyDetail.archived ? 'Restore study' : 'Archive study'}
-                    onClick={async () => {
-                      setMutatingStudy(true);
-                      try {
-                        await onToggleArchive(studyDetail.study_id);
-                      } finally {
-                        setMutatingStudy(false);
-                      }
-                    }}
-                  >
-                    {studyDetail.archived ? (
-                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                        <path
-                          d="M3.5 7.5A4.5 4.5 0 1 1 5 11.5M3.5 4.5v3h3"
-                          stroke="currentColor"
-                          strokeWidth="1.4"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
-                    ) : (
-                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                        <rect
-                          x="2.2"
-                          y="2.5"
-                          width="11.6"
-                          height="3"
-                          rx="0.8"
-                          stroke="currentColor"
-                          strokeWidth="1.3"
-                        />
-                        <path
-                          d="M3.2 5.5V12.5C3.2 13.05 3.65 13.5 4.2 13.5H11.8C12.35 13.5 12.8 13.05 12.8 12.5V5.5M6.4 8.5H9.6"
-                          stroke="currentColor"
-                          strokeWidth="1.3"
-                          strokeLinecap="round"
-                        />
-                      </svg>
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              {(studyDetail.running_count ?? 0) > 0 && (() => {
-                const liveProg = formatLiveProgressLabel(studyDetail.live_progress);
-                return (
-                  <div
-                    className="wb-live-progress-banner"
-                    role="status"
-                    aria-live="polite"
-                    data-testid="study-live-progress"
-                  >
-                    <div className="wb-live-progress-head">
-                      <span className="wb-live-progress-title">
-                        <span className="wb-live-ring wb-live-ring-running" aria-hidden="true" />
-                        <span>Simulation in progress</span>
-                        {liveProg.stage && (
-                          <span className="wb-live-progress-stage">· {liveProg.stage}</span>
-                        )}
-                      </span>
-                      <span className="wb-live-progress-meta wb-num">{liveProg.primary}</span>
-                    </div>
+                {(studyDetail.running_count ?? 0) > 0 && (() => {
+                  const liveProg = formatLiveProgressLabel(studyDetail.live_progress);
+                  return (
                     <div
-                      className="wb-progress-track wb-progress-track-banner"
-                      role="progressbar"
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-valuenow={liveProg.pct !== null ? Math.round(liveProg.pct) : undefined}
+                      className="wb-live-progress-banner"
+                      role="status"
+                      aria-live="polite"
+                      data-testid="study-live-progress"
                     >
-                      {liveProg.pct !== null ? (
-                        <div
-                          className="wb-progress-fill wb-progress-running"
-                          style={{ width: `${Math.max(4, Math.min(100, liveProg.pct))}%` }}
-                        />
-                      ) : (
-                        <div className="wb-progress-fill wb-progress-running wb-progress-indeterminate" />
-                      )}
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {(visiblePhysicalConstants.length > 0 ||
-                extraPhysicalConstants.length > 0 ||
-                numericalConstants.length > 0) && (
-                <div className="wb-const-bar" ref={paramBarRef}>
-                  <div className="wb-const-group" aria-label="Fixed physical parameters">
-                    <span className="wb-const-label">Fixed</span>
-                    <div className="wb-const-chips">
-                      {visiblePhysicalConstants.map(([k, v]) => (
-                        <span key={k} className="wb-const-chip wb-num">
-                          <MathText text={humanizePhysicsKey(k, paramLabels)} inlineOnly />
-                          <span className="wb-const-eq">=</span>
-                          <span>{formatNumber(v)}</span>
+                      <div className="wb-live-progress-head">
+                        <span className="wb-live-progress-title">
+                          <span className="wb-live-ring wb-live-ring-running" aria-hidden="true" />
+                          <span>Simulation in progress</span>
+                          {liveProg.stage && (
+                            <span className="wb-live-progress-stage">· {liveProg.stage}</span>
+                          )}
                         </span>
-                      ))}
-                      {extraPhysicalConstants.length > 0 && (
-                        <div className="wb-popover-anchor">
-                          <button
-                            type="button"
-                            className={`wb-const-chip wb-const-more-btn wb-num ${
-                              openParamPopover === 'more' ? 'is-active' : ''
-                            }`}
-                            aria-expanded={openParamPopover === 'more'}
-                            aria-haspopup="dialog"
-                            data-testid="fixed-params-more-btn"
-                            onClick={() => {
-                              setSingleRunPopoverOpen(false);
-                              setOpenParamPopover((cur) => (cur === 'more' ? null : 'more'));
-                            }}
-                          >
-                            +{extraPhysicalConstants.length} more
-                          </button>
-                          {openParamPopover === 'more' && (
-                            <div
-                              className="wb-inline-popover"
-                              role="dialog"
-                              aria-label="Additional fixed physical parameters"
-                              data-testid="fixed-params-popover"
+                        <span className="wb-live-progress-meta wb-num">{liveProg.primary}</span>
+                      </div>
+                      <div
+                        className="wb-progress-track wb-progress-track-banner"
+                        role="progressbar"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={liveProg.pct !== null ? Math.round(liveProg.pct) : undefined}
+                      >
+                        {liveProg.pct !== null ? (
+                          <div
+                            className="wb-progress-fill wb-progress-running"
+                            style={{ width: `${Math.max(4, Math.min(100, liveProg.pct))}%` }}
+                          />
+                        ) : (
+                          <div className="wb-progress-fill wb-progress-running wb-progress-indeterminate" />
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {(visiblePhysicalConstants.length > 0 ||
+                  extraPhysicalConstants.length > 0 ||
+                  numericalConstants.length > 0) && (
+                  <div className="wb-const-bar" ref={paramBarRef}>
+                    <div className="wb-const-group" aria-label="Fixed physical parameters">
+                      <span className="wb-const-label">Fixed</span>
+                      <div className="wb-const-chips">
+                        {visiblePhysicalConstants.map(([k, v]) => (
+                          <span key={k} className="wb-const-chip wb-num">
+                            <MathText text={humanizePhysicsKey(k, paramLabels)} inlineOnly />
+                            <span className="wb-const-eq">=</span>
+                            <span>{formatNumber(v)}</span>
+                          </span>
+                        ))}
+                        {extraPhysicalConstants.length > 0 && (
+                          <div className="wb-popover-anchor">
+                            <button
+                              type="button"
+                              className={`wb-const-chip wb-const-more-btn wb-num ${
+                                openParamPopover === 'more' ? 'is-active' : ''
+                              }`}
+                              aria-expanded={openParamPopover === 'more'}
+                              aria-haspopup="dialog"
+                              data-testid="fixed-params-more-btn"
+                              onClick={() => {
+                                setSingleRunPopoverOpen(false);
+                                setOpenParamPopover((cur) => (cur === 'more' ? null : 'more'));
+                              }}
                             >
-                              <div className="wb-inline-popover-head">
-                                <span>Additional Fixed Parameters</span>
-                                <button
-                                  type="button"
-                                  className="wb-icon-btn"
-                                  aria-label="Close parameters popover"
-                                  onClick={() => setOpenParamPopover(null)}
-                                >
-                                  ✕
-                                </button>
+                              <span>+{extraPhysicalConstants.length} more</span>
+                              <svg
+                                className={`wb-cm-chevron ${openParamPopover === 'more' ? 'is-open' : ''}`}
+                                width="9"
+                                height="9"
+                                viewBox="0 0 12 12"
+                                fill="none"
+                                aria-hidden="true"
+                              >
+                                <path
+                                  d="M2.5 4.5L6 8L9.5 4.5"
+                                  stroke="currentColor"
+                                  strokeWidth="1.7"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                />
+                              </svg>
+                            </button>
+                            {moreParamPresence.mounted && (
+                              <div
+                                className="wb-inline-popover"
+                                role="dialog"
+                                aria-label="Additional fixed physical parameters"
+                                data-testid="fixed-params-popover"
+                                data-state={moreParamPresence.dataState}
+                                aria-hidden={moreParamPresence.dataState === 'closing' ? true : undefined}
+                              >
+                                <div className="wb-inline-popover-head">
+                                  <span>Additional Fixed Parameters</span>
+                                  <button
+                                    type="button"
+                                    className="wb-icon-btn"
+                                    aria-label="Close parameters popover"
+                                    onClick={() => setOpenParamPopover(null)}
+                                  >
+                                    ✕
+                                  </button>
+                                </div>
+                                <dl className="wb-popover-kv wb-inline-popover-body">
+                                  {extraPhysicalConstants.map(([k, v]) => (
+                                    <div key={k} className="wb-popover-kv-row">
+                                      <dt>
+                                        <MathText text={humanizePhysicsKey(k, paramLabels)} inlineOnly />
+                                      </dt>
+                                      <dd className="wb-num">{humanizeRegimeValue(v)}</dd>
+                                    </div>
+                                  ))}
+                                </dl>
                               </div>
-                              <dl className="wb-popover-kv wb-inline-popover-body">
-                                {extraPhysicalConstants.map(([k, v]) => (
-                                  <div key={k} className="wb-popover-kv-row">
-                                    <dt>
-                                      <MathText text={humanizePhysicsKey(k, paramLabels)} inlineOnly />
-                                    </dt>
-                                    <dd className="wb-num">{humanizeRegimeValue(v)}</dd>
-                                  </div>
-                                ))}
-                              </dl>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                      {numericalConstants.length > 0 && (
-                        <div className="wb-popover-anchor">
-                          <button
-                            type="button"
-                            className={`wb-const-chip wb-const-more-btn wb-num ${
-                              openParamPopover === 'numerical' ? 'is-active' : ''
-                            }`}
-                            aria-expanded={openParamPopover === 'numerical'}
-                            aria-haspopup="dialog"
-                            data-testid="numerical-params-btn"
-                            onClick={() => {
-                              setSingleRunPopoverOpen(false);
-                              setOpenParamPopover((cur) => (cur === 'numerical' ? null : 'numerical'));
-                            }}
-                          >
-                            +{numericalConstants.length} numerical
-                          </button>
-                          {openParamPopover === 'numerical' && (
-                            <div
-                              className="wb-inline-popover"
-                              role="dialog"
-                              aria-label="Numerical discretization parameters"
-                              data-testid="numerical-params-popover"
+                            )}
+                          </div>
+                        )}
+                        {numericalConstants.length > 0 && (
+                          <div className="wb-popover-anchor">
+                            <button
+                              type="button"
+                              className={`wb-const-chip wb-const-more-btn wb-num ${
+                                openParamPopover === 'numerical' ? 'is-active' : ''
+                              }`}
+                              aria-expanded={openParamPopover === 'numerical'}
+                              aria-haspopup="dialog"
+                              data-testid="numerical-params-btn"
+                              onClick={() => {
+                                setSingleRunPopoverOpen(false);
+                                setOpenParamPopover((cur) => (cur === 'numerical' ? null : 'numerical'));
+                              }}
                             >
-                              <div className="wb-inline-popover-head">
-                                <span>Numerical Parameters</span>
-                                <button
-                                  type="button"
-                                  className="wb-icon-btn"
-                                  aria-label="Close numerical parameters popover"
-                                  onClick={() => setOpenParamPopover(null)}
-                                >
-                                  ✕
-                                </button>
+                              <span>+{numericalConstants.length} numerical</span>
+                              <svg
+                                className={`wb-cm-chevron ${openParamPopover === 'numerical' ? 'is-open' : ''}`}
+                                width="9"
+                                height="9"
+                                viewBox="0 0 12 12"
+                                fill="none"
+                                aria-hidden="true"
+                              >
+                                <path
+                                  d="M2.5 4.5L6 8L9.5 4.5"
+                                  stroke="currentColor"
+                                  strokeWidth="1.7"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                />
+                              </svg>
+                            </button>
+                            {numParamPresence.mounted && (
+                              <div
+                                className="wb-inline-popover"
+                                role="dialog"
+                                aria-label="Numerical discretization parameters"
+                                data-testid="numerical-params-popover"
+                                data-state={numParamPresence.dataState}
+                                aria-hidden={numParamPresence.dataState === 'closing' ? true : undefined}
+                              >
+                                <div className="wb-inline-popover-head">
+                                  <span>Numerical Parameters</span>
+                                  <button
+                                    type="button"
+                                    className="wb-icon-btn"
+                                    aria-label="Close numerical parameters popover"
+                                    onClick={() => setOpenParamPopover(null)}
+                                  >
+                                    ✕
+                                  </button>
+                                </div>
+                                <dl className="wb-popover-kv wb-inline-popover-body">
+                                  {numericalConstants.map(([k, v]) => (
+                                    <div key={k} className="wb-popover-kv-row">
+                                      <dt>
+                                        <MathText text={humanizePhysicsKey(k, paramLabels)} inlineOnly />
+                                      </dt>
+                                      <dd className="wb-num">{humanizeRegimeValue(v)}</dd>
+                                    </div>
+                                  ))}
+                                </dl>
                               </div>
-                              <dl className="wb-popover-kv wb-inline-popover-body">
-                                {numericalConstants.map(([k, v]) => (
-                                  <div key={k} className="wb-popover-kv-row">
-                                    <dt>
-                                      <MathText text={humanizePhysicsKey(k, paramLabels)} inlineOnly />
-                                    </dt>
-                                    <dd className="wb-num">{humanizeRegimeValue(v)}</dd>
-                                  </div>
-                                ))}
-                              </dl>
-                            </div>
-                          )}
-                        </div>
-                      )}
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
-              )}
-
-              <div className="wb-subtabs" role="tablist" aria-label="Study views">
-                {visibleSubTabs.map(({ key, label, count }) => (
-                  <button
-                    key={key}
-                    type="button"
-                    role="tab"
-                    data-subview={key}
-                    aria-selected={subTab === key}
-                    className={`wb-subtab ${subTab === key ? 'is-active' : ''}`}
-                    onClick={() => setSubTab(key)}
-                  >
-                    <span>{label}</span>
-                    {count > 0 && <span className="wb-subtab-count wb-num">{count}</span>}
-                  </button>
-                ))}
+                )}
               </div>
 
               <div className="wb-study-content-shell">
                 <div className="wb-subview-content">
                   {subTab === 'overview' && (
-                    <div className="wb-overview-pane">
+                    <div key={`${studyDetail.study_id}:overview`} className="wb-overview-pane">
                       {varyingEntries.length > 0 && (
                         <div className="wb-sweep-axes">
                           {varyingEntries.map(([k, vals]) => {
@@ -1686,9 +1871,11 @@ export function ComputeMatrixView({
                                   </div>
                                 </div>
                                 <figcaption className="wb-gallery-cap">
-                                  <span className="wb-gallery-name wb-truncate" title={fig.name}>
-                                    <MathText text={fig.displayTitle} inlineOnly />
-                                  </span>
+                                  <div className="wb-gallery-cap-meta">
+                                    <span className="wb-gallery-name wb-truncate" title={fig.name}>
+                                      <MathText text={fig.displayTitle} inlineOnly />
+                                    </span>
+                                  </div>
                                   <div className="wb-gallery-cap-actions">
                                     <button
                                       type="button"
@@ -1757,7 +1944,7 @@ export function ComputeMatrixView({
                       ) : (
                         <>
                           {galleryItems.length > 0 && (
-                            <div className="wb-gallery-grid">
+                            <div className={`wb-gallery-grid ${galleryItems.length === 1 ? 'is-single' : ''}`}>
                               {galleryItems.map((fig) => {
                                 const isCompared = compareFigPaths.includes(fig.path);
                                 return (
@@ -1777,6 +1964,9 @@ export function ComputeMatrixView({
                                             loading="eager"
                                           />
                                         </div>
+                                        <span className="wb-cm-zoom-hint" aria-hidden="true">
+                                          Expand ↗
+                                        </span>
                                       </button>
                                     </div>
                                     <figcaption className="wb-gallery-cap">
@@ -1866,7 +2056,7 @@ export function ComputeMatrixView({
                                     view={view}
                                     studyDetail={studyDetail}
                                     transport={transport}
-                                    onSelectRunId={setInspectedRunId}
+                                    onSelectRunId={handleInspectRun}
                                     onDelete={(id) => void handleUnpinOverviewView(id)}
                                   />
                                 ))}
@@ -1896,15 +2086,16 @@ export function ComputeMatrixView({
 
                   {subTab === 'runs' && (
                     <ComparisonPane
+                      key={`${studyDetail.study_id}:runs`}
                       studyDetail={studyDetail}
                       studies={studies}
                       transport={transport}
-                      onSelectRunId={setInspectedRunId}
+                      onSelectRunId={handleInspectRun}
                     />
                   )}
 
                   {subTab === 'sweep' && isMultiRunSweep && (
-                    <div className="wb-explore-pane">
+                    <div key={`${studyDetail.study_id}:sweep`} className="wb-explore-pane">
                       {canSweepHeatmap && (
                         <div className="wb-source-switch-bar">
                           <div className="wb-segmented" role="group" aria-label="Sweep visualization mode">
@@ -1933,7 +2124,7 @@ export function ComputeMatrixView({
                           studyDetail={studyDetail}
                           transport={transport}
                           onRefreshStudy={onRefreshAll}
-                          onSelectRunId={setInspectedRunId}
+                          onSelectRunId={handleInspectRun}
                         />
                       ) : (
                         <>
@@ -2085,31 +2276,33 @@ export function ComputeMatrixView({
                             }
                             xScale={exploreXScale}
                             yScale={exploreYScale}
-                            onSelectRunId={setInspectedRunId}
+                            onSelectRunId={handleInspectRun}
                           />
                         </>
                       )}
                     </div>
                   )}
                 </div>
-
-                {inspectedRunEntry && (
-                  <RunInspectorDrawer
-                    run={inspectedRunEntry.run}
-                    runIndex={inspectedRunEntry.idx}
-                    studyDetail={studyDetail}
-                    transport={transport}
-                    onClose={() => setInspectedRunId(null)}
-                    onBrowseDataFile={(path) => {
-                      setBrowseDataPath(path);
-                      setSubTab('data');
-                    }}
-                  />
-                )}
               </div>
-            </>
+            </div>
           )}
         </section>
+
+        {runDrawerPresence.mounted && retainedRunEntry && studyDetail && (
+          <RunInspectorDrawer
+            run={retainedRunEntry.run}
+            runIndex={retainedRunEntry.idx}
+            studyDetail={studyDetail}
+            transport={transport}
+            state={runDrawerPresence.dataState}
+            onClose={() => setInspectedRunId(null)}
+            onBrowseDataFile={(path) => {
+              setBrowseDataPath(path);
+              setSubTab('data');
+              setInspectedRunId(null);
+            }}
+          />
+        )}
       </div>
 
       {toast && (
