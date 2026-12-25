@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import uuid
 from collections import defaultdict, deque
@@ -49,16 +50,60 @@ from lemmata_cli.service_formatting import (
 )
 
 _TAKEAWAY_MAX_CHARS = 240
-_EXPLICIT_SUMMARY_MAX_CHARS = 320
+_SINGLE_SENTENCE_MAX_CHARS = 480
+_FALLBACK_MAX_CHARS = 360
+_EXPLICIT_SUMMARY_MAX_CHARS = 360
 _ABBREV_END_RE = re.compile(
     r"(?:^|\s)(?:fig|figs|eq|eqs|ref|refs|sec|secs|app|al|e\.g|i\.e|vs|approx|no|vol)\.$",
     re.IGNORECASE,
 )
+_TEX_WRAPPER_CMD_RE = re.compile(
+    r"\\(?:mathrm|text|textrm|textbf|textit|mathcal|mathbf|mathit|mathsf|mathtt|"
+    r"operatorname|tilde|widetilde|hat|widehat|bar|overline|underline|vec|bm|boldsymbol|left|right)\b"
+)
+_TEX_SPACE_CMD_RE = re.compile(r"\\(?:[,;:! ]|q?quad\b)")
+_TEX_ESCAPED_PUNCT_RE = re.compile(r"\\([%&_#$])")
+_TEX_SYMBOL_CMD_RE = re.compile(r"\\[A-Za-z]+")
+_MATH_SPAN_RE = re.compile(r"\$\$(.*?)\$\$|\$([^$]*?)\$", re.DOTALL)
+_REGIME_UNIT_SUFFIX_RE = re.compile(
+    r"(?:^|[_\-\s])(?:thz|ghz|mhz|khz|hz|fs|ps|ns|us|ms|s|mk|k|tev|gev|mev|kev|uev|ev|"
+    r"rad|deg|dbm|db|mv|v|ma|a|mt|t|pa|j|w)$",
+    re.IGNORECASE,
+)
 
 
-def _cap_takeaway_latex_safe(text: str, max_chars: int = _TAKEAWAY_MAX_CHARS) -> str:
-    """Cap takeaway prose to ~1–2 concise sentences (`<= max_chars`) without breaking `$...$` or `` `...` ``."""
-    if len(text) <= max_chars:
+def _visible_math_text(inner: str) -> str:
+    cleaned = _TEX_WRAPPER_CMD_RE.sub("", inner)
+    cleaned = _TEX_SPACE_CMD_RE.sub(" ", cleaned)
+    cleaned = _TEX_ESCAPED_PUNCT_RE.sub(r"\1", cleaned)
+    cleaned = _TEX_SYMBOL_CMD_RE.sub("x", cleaned)
+    cleaned = cleaned.replace("{", "").replace("}", "").replace("^", "").replace("_", "")
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _visible_text_len(text: str) -> int:
+    """Return approximate human-readable visible character count (stripping LaTeX markup overhead)."""
+    if not text:
+        return 0
+
+    def _replace_math(match: re.Match[str]) -> str:
+        inner = match.group(1) if match.group(1) is not None else (match.group(2) or "")
+        return _visible_math_text(inner)
+
+    plain = _MATH_SPAN_RE.sub(_replace_math, text)
+    plain = _TEX_ESCAPED_PUNCT_RE.sub(r"\1", plain)
+    plain = re.sub(r"\s+", " ", plain).strip()
+    return len(plain)
+
+
+def _cap_takeaway_latex_safe(
+    text: str,
+    max_chars: int = _TAKEAWAY_MAX_CHARS,
+    *,
+    single_sentence_grace_chars: int = _SINGLE_SENTENCE_MAX_CHARS,
+) -> str:
+    """Cap takeaway prose by visible character length without breaking `$...$` or `` `...` ``."""
+    if _visible_text_len(text) <= max_chars:
         return text
 
     in_math = False
@@ -85,9 +130,9 @@ def _cap_takeaway_latex_safe(text: str, max_chars: int = _TAKEAWAY_MAX_CHARS) ->
             i += 1
             continue
         if not in_math and not in_code:
-            if ch.isspace() and i <= max_chars - 1:
+            if ch.isspace():
                 safe_spaces.append(i)
-            if ch in ".!?" and i + 1 <= max_chars:
+            if ch in ".!?":
                 nxt = text[i + 1] if i + 1 < n else " "
                 prev = text[i - 1] if i > 0 else ""
                 is_decimal = ch == "." and prev.isdigit() and nxt.isdigit()
@@ -97,31 +142,47 @@ def _cap_takeaway_latex_safe(text: str, max_chars: int = _TAKEAWAY_MAX_CHARS) ->
                         sentence_ends.append(i + 1)
         i += 1
 
-    fitting_sentences = [end for end in sentence_ends if end <= max_chars]
+    fitting_sentences = [
+        end for end in sentence_ends if _visible_text_len(text[:end]) <= max_chars
+    ]
     if fitting_sentences:
         chosen = fitting_sentences[min(1, len(fitting_sentences) - 1)]
         if chosen >= 15:
             return text[:chosen].strip()
 
+    # Preserve a single complete opening sentence up to the grace ceiling instead of chopping mid-sentence.
+    if sentence_ends:
+        first_end = sentence_ends[0]
+        if _visible_text_len(text[:first_end]) <= max(max_chars, single_sentence_grace_chars):
+            return text[:first_end].strip()
+
+    fallback_budget = max(max_chars, _FALLBACK_MAX_CHARS)
     for sp in reversed(safe_spaces):
         head = text[:sp].rstrip(" ,;:-(")
-        if head and len(head) + 1 <= max_chars and head.count("$") % 2 == 0 and head.count("`") % 2 == 0:
+        if (
+            head
+            and _visible_text_len(head) + 1 <= fallback_budget
+            and head.count("$") % 2 == 0
+            and head.count("`") % 2 == 0
+        ):
             return f"{head}…"
 
-    if first_math_open is not None and 0 < first_math_open < max_chars:
+    if first_math_open is not None and first_math_open > 0:
         head = text[:first_math_open].rstrip(" ,;:-(")
-        if head:
+        if head and _visible_text_len(head) + 1 <= fallback_budget:
             return f"{head}…"
 
-    return text[: max_chars - 1].rstrip(" ,;:-(") + "…"
+    cut = max(1, min(len(text), fallback_budget - 1))
+    while cut > 1 and _visible_text_len(text[:cut]) + 1 > fallback_budget:
+        cut -= 1
+    return text[:cut].rstrip(" ,;:-(") + "…"
 
 
 def _derive_takeaway(statement: str, legacy_summary: str = "") -> str:
     """Return a concise slide takeaway without mid-sentence truncation on short explicit summaries.
 
-    Preserves a concise explicit `summary` (`<= 320` chars) in full; longer explicit summaries
-    prefer clean sentence-boundary truncation. When `summary` is empty, derives a clean 1–2
-    sentence takeaway from paragraph 1 of `statement`.
+    Preserves a concise explicit `summary` (`<= 360` visible chars) or complete opening sentence
+    in full; longer passages prefer clean sentence-boundary truncation.
     """
     raw_summary = (legacy_summary or "").strip()
     if raw_summary:
@@ -129,7 +190,7 @@ def _derive_takeaway(statement: str, legacy_summary: str = "") -> str:
             r"\s+", " ", normalize_prose_escapes(raw_summary, single_line=True)
         ).strip()
         if clean_summary:
-            if len(clean_summary) <= _EXPLICIT_SUMMARY_MAX_CHARS:
+            if _visible_text_len(clean_summary) <= _EXPLICIT_SUMMARY_MAX_CHARS:
                 return clean_summary
             return _cap_takeaway_latex_safe(clean_summary, max_chars=_EXPLICIT_SUMMARY_MAX_CHARS)
 
@@ -142,6 +203,28 @@ def _derive_takeaway(statement: str, legacy_summary: str = "") -> str:
             if first:
                 return _cap_takeaway_latex_safe(normalize_prose_escapes(first, single_line=True))
     return ""
+
+
+def _canonical_regime_key(key: str) -> str:
+    """Normalize a physical regime key for case/separator/unit-suffix deduplication."""
+    cleaned = str(key).strip().lower()
+    cleaned = cleaned.replace("/", "_over_")
+    cleaned = _REGIME_UNIT_SUFFIX_RE.sub("", cleaned)
+    return re.sub(r"[^a-z0-9]+", "", cleaned)
+
+
+def _base_symbol_key(canon_key: str) -> str:
+    """Strip trailing numeric state/transition indices (e.g. `g01` -> `g`) when alpha prefix exists."""
+    base = re.sub(r"\d+$", "", canon_key)
+    return base if base else canon_key
+
+
+def _regime_values_equivalent(val_a: Any, val_b: Any) -> bool:
+    if isinstance(val_a, bool) or isinstance(val_b, bool):
+        return isinstance(val_a, bool) and isinstance(val_b, bool) and val_a == val_b
+    if _is_numeric(val_a) and _is_numeric(val_b):
+        return math.isclose(float(val_a), float(val_b), rel_tol=1e-6, abs_tol=1e-12)
+    return str(val_a).strip().lower() == str(val_b).strip().lower()
 
 
 def _is_scalar_regime_constant(value: Any) -> bool:
@@ -368,6 +451,11 @@ class _KnowledgeMixin(_ServiceBase):
         """
         clean_regime = normalize_regime_values(node.regime)
         existing_lower = {str(k).strip().lower() for k in clean_regime}
+        existing_canon = {_canonical_regime_key(k) for k in clean_regime}
+        existing_canon_entries: list[tuple[str, str, Any]] = [
+            (_canonical_regime_key(k), _base_symbol_key(_canonical_regime_key(k)), v)
+            for k, v in clean_regime.items()
+        ]
 
         linked_runs: list[RunCard] = []
         seen_rids: set[str] = set()
@@ -393,26 +481,51 @@ class _KnowledgeMixin(_ServiceBase):
                     if plbl and plbl.strip():
                         run_param_labels[pk] = plbl.strip()
             for pk in sorted(phys_vals):
-                if pk in non_scalar_keys or pk.strip().lower() in existing_lower:
+                pk_canon = _canonical_regime_key(pk)
+                if (
+                    pk in non_scalar_keys
+                    or pk.strip().lower() in existing_lower
+                    or (pk_canon and pk_canon in existing_canon)
+                ):
                     continue
                 vals = phys_vals[pk]
                 if not vals:
                     continue
+                resolved_val: Any = None
                 if all(_is_numeric(v) for v in vals):
                     floats = [float(v) for v in vals]
                     if min(floats) == max(floats):
-                        clean_regime[pk] = (
+                        resolved_val = (
                             int(floats[0])
                             if all(isinstance(v, int) and not isinstance(v, bool) for v in vals)
                             else floats[0]
                         )
+                    else:
+                        continue
                 else:
                     uniq: list[Any] = []
                     for v in vals:
                         if v not in uniq:
                             uniq.append(v)
                     if len(uniq) == 1:
-                        clean_regime[pk] = uniq[0]
+                        resolved_val = uniq[0]
+                    else:
+                        continue
+
+                # Skip base-vs-indexed aliases with identical scalar value (e.g. `g_ghz` vs `g_01_GHz`).
+                pk_base = _base_symbol_key(pk_canon)
+                if pk_canon and any(
+                    (ex_canon == pk_base or ex_base == pk_canon)
+                    and _regime_values_equivalent(ex_val, resolved_val)
+                    for ex_canon, ex_base, ex_val in existing_canon_entries
+                ):
+                    continue
+
+                clean_regime[pk] = resolved_val
+                existing_lower.add(pk.strip().lower())
+                if pk_canon:
+                    existing_canon.add(pk_canon)
+                    existing_canon_entries.append((pk_canon, pk_base, resolved_val))
 
         regime_labels = {
             k: format_physics_key(k, run_param_labels, conv_labels)

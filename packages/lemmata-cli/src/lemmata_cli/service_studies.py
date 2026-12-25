@@ -1244,6 +1244,12 @@ class _StudiesMixin(_ServiceBase):
 
         ranked_obs = sorted(all_obs.items(), key=lambda kv: rank_observable_key(kv[0]))
 
+        has_healthy_non_wrapper = any(
+            r.run_id not in superseded_wrapper_ids
+            and r.run_id not in failed_run_ids
+            and effective_status_by_run[r.run_id] == RunStatus.SUCCESS
+            for r in runs_sorted
+        )
         figures: list[str] = []
         figure_run_counts: dict[str, int] = defaultdict(int)
         cross_linked_meta: dict[str, dict[str, Any]] = {}
@@ -1251,11 +1257,12 @@ class _StudiesMixin(_ServiceBase):
         claim_ids: list[str] = []
         merged_claim_ids_by_run: dict[str, list[str]] = {}
         for r in runs_sorted:
-            for fig in r.figures:
-                rel_fig = self._normalize_rel_path(fig) or fig
-                figure_run_counts[rel_fig] += 1
-                if rel_fig not in figures:
-                    figures.append(rel_fig)
+            if not (has_healthy_non_wrapper and r.run_id in superseded_failed_ids):
+                for fig in r.figures:
+                    rel_fig = self._normalize_rel_path(fig) or fig
+                    figure_run_counts[rel_fig] += 1
+                    if rel_fig not in figures:
+                        figures.append(rel_fig)
             for ds in r.hdf5_datasets:
                 if ds not in hdf5_datasets:
                     hdf5_datasets.append(ds)
@@ -1452,7 +1459,9 @@ class _StudiesMixin(_ServiceBase):
             if non_failed_intents
             else (all_intents[-1] if all_intents else "")
         )
-        updated_at = max((r.started_at or "" for r in runs_sorted), default="") or None
+        started_timestamps = [r.started_at for r in runs_sorted if r.started_at]
+        earliest_started_at = min(started_timestamps) if started_timestamps else None
+        updated_at = max(started_timestamps, default="") or None
 
         pinned = bool(state_entry.get("pinned", any(r.pinned for r in runs_sorted)))
         archived = bool(state_entry.get("archived", False))
@@ -1494,6 +1503,12 @@ class _StudiesMixin(_ServiceBase):
         record["warned_count"] = warned
         record["superseded_failed_count"] = len(superseded_failed_ids)
         record["superseded_wrapper_count"] = len(superseded_wrapper_ids)
+        record["effective_run_count"] = (
+            max(1, run_count - len(superseded_wrapper_ids) - len(superseded_failed_ids))
+            if run_count > 0
+            else 0
+        )
+        record["earliest_started_at"] = earliest_started_at
         record["successful_count"] = sum(
             1
             for r in runs_sorted
@@ -1847,7 +1862,7 @@ class _StudiesMixin(_ServiceBase):
                 s.get("running_count", 0) == 0,
                 s.get("planned_count", 0) == 0,
                 _study_health_rank(s),
-                -int(s.get("successful_count") or 0),
+                s.get("earliest_started_at") or "9999-99-99T99:99:99+00:00",
                 s["title"].lower(),
             )
         )

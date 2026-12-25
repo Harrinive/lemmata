@@ -37,6 +37,7 @@ from lemmata_verify.invariants import (
     check_no_nan_inf,
     check_scqubits_chi_pitfalls,
     check_unitarity,
+    is_paired_ladder_dict,
 )
 
 _META_TOLERANCE_KEYS = frozenset(
@@ -207,6 +208,8 @@ def _is_nested_convergence_mapping(
 ) -> bool:
     """Distinguish `{axis: ladder}` from a direct single ladder `{cutoff: scalar_or_array}`."""
     if not conv_payload:
+        return False
+    if is_paired_ladder_dict(conv_payload):
         return False
     values = list(conv_payload.values())
     if all(isinstance(v, Mapping) for v in values):

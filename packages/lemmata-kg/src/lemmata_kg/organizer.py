@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
+from lemmata_core.backtracks import load_backtracks
 from lemmata_core.models import (
     ClaimKind,
     ClaimNode,
@@ -2400,6 +2401,28 @@ def analyze_knowledge_graph(
     )
 
 
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_BACKTRACK_HEADING_RE = re.compile(r"^##\s+\S", re.MULTILINE)
+
+
+def _count_real_backtrack_entries(backtracks_path: Path) -> int:
+    """Count real (non-HTML-comment) backtrack entries in `knowledge/BACKTRACKS.md`."""
+    if not backtracks_path.is_file():
+        return 0
+    try:
+        raw_text = backtracks_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return 0
+    stripped = _HTML_COMMENT_RE.sub("", raw_text)
+    structured_count = 0
+    try:
+        structured_count = len(load_backtracks(backtracks_path))
+    except Exception:
+        structured_count = 0
+    heading_count = len(_BACKTRACK_HEADING_RE.findall(stripped))
+    return max(structured_count, heading_count)
+
+
 def compact_structure_warnings(
     audit: GraphStructureAudit,
     *,
@@ -2479,6 +2502,12 @@ def compact_structure_warnings(
         warnings.append(
             "No 'core' claims designated yet; mark 3-7 central thesis claims as priority='core'."
         )
+    if audit.total_claims >= 5 and audit.workspace_root:
+        bt_path = Path(audit.workspace_root) / "knowledge" / "BACKTRACKS.md"
+        if bt_path.is_file() and _count_real_backtrack_entries(bt_path) == 0:
+            warnings.append(
+                "knowledge/BACKTRACKS.md has 0 entries; log ruled-out regimes/models there."
+            )
     return warnings[: max(0, int(max_warnings))]
 
 

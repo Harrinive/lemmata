@@ -1164,7 +1164,8 @@ def test_claim_priority_capture_feed_and_graph_ordering(tmp_path: Path) -> None:
     supp_feed = next(it for it in feed_items if it["id"] == "C-SUPP")
     assert "$\\Phi_{\\mathrm{ext}} = 0.5\\Phi_0$" in supp_feed["takeaway"]
     assert supp_feed["takeaway"].count("$") % 2 == 0
-    assert len(supp_feed["takeaway"]) <= 240
+    assert not supp_feed["takeaway"].endswith("…")
+    assert supp_feed["takeaway"] == long_stmt
 
     graph = svc.get_knowledge_graph()
     assert graph["counts"]["priority_counts"] == expected_prio_counts
@@ -1179,7 +1180,8 @@ def test_claim_priority_capture_feed_and_graph_ordering(tmp_path: Path) -> None:
     assert core2_graph["priority_rationale"] == "Main paper result for Fig. 2."
     assert "$\\Phi_{\\mathrm{ext}} = 0.5\\Phi_0$" in core2_graph["takeaway"]
     assert core2_graph["takeaway"].count("$") % 2 == 0
-    assert len(core2_graph["takeaway"]) <= 240
+    assert not core2_graph["takeaway"].endswith("…")
+    assert core2_graph["takeaway"] == long_stmt
 
 
 @pytest.mark.unit

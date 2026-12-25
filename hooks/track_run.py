@@ -945,7 +945,8 @@ def run_tracked(
         if current is not None:
             new_figures, new_data = _discover_new_artifacts(ws, before_artifacts)
             current["source_files"] = _merge_unique(current.get("source_files"), source_files)
-            current["figures"] = _merge_unique(current.get("figures"), new_figures)
+            if rc == 0:
+                current["figures"] = _merge_unique(current.get("figures"), new_figures)
             current["data_files"] = _merge_unique(current.get("data_files"), new_data)
             if not str(current.get("scientific_intent") or "").strip() and eff_intent:
                 current["scientific_intent"] = eff_intent

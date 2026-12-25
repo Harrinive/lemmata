@@ -252,6 +252,54 @@ def check_density_matrix(
 _LABELED_PARAM_RE = re.compile(
     r"^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)$"
 )
+_PAIRED_LADDER_CUTOFF_KEYS = frozenset(
+    {"cutoffs", "cutoff", "params", "resolutions", "grid", "steps", "levels"}
+)
+
+
+def is_paired_ladder_dict(obj: Any) -> bool:
+    """Return True iff `obj` is a 2-key paired-list convergence dict like `{'cutoffs': [...], 'values': [...]}`."""
+    if not isinstance(obj, Mapping) or len(obj) != 2:
+        return False
+    lowered = {str(k).strip().lower(): k for k in obj}
+    if "values" not in lowered:
+        return False
+    other_keys = [k for k in lowered if k != "values"]
+    return len(other_keys) == 1 and other_keys[0] in _PAIRED_LADDER_CUTOFF_KEYS
+
+
+def _extract_paired_ladder_items(
+    obj: Mapping[Any, Any],
+) -> tuple[list[tuple[Any, Any]] | None, str | None]:
+    """Normalize `{'cutoffs': [c1, c2, ...], 'values': [v1, v2, ...]}` into `[(c1, v1), ...]`."""
+    lowered = {str(k).strip().lower(): k for k in obj}
+    values_key = lowered["values"]
+    cutoff_key_norm = next(k for k in lowered if k != "values")
+    cutoff_key = lowered[cutoff_key_norm]
+    raw_cutoffs = obj[cutoff_key]
+    raw_values = obj[values_key]
+
+    if isinstance(raw_cutoffs, (str, bytes)) or isinstance(raw_values, (str, bytes)):
+        return None, (
+            f"Convergence ladder dict with '{cutoff_key}'/'{values_key}' requires numeric sequences, "
+            "not strings."
+        )
+    if not isinstance(raw_cutoffs, (Sequence, np.ndarray)) or not isinstance(
+        raw_values, (Sequence, np.ndarray)
+    ):
+        return None, (
+            f"Convergence ladder dict with '{cutoff_key}'/'{values_key}' requires equal-length "
+            "sequences of length >= 2 (e.g. {cutoff: value} or {'cutoffs': [c1, c2], 'values': [v1, v2]})."
+        )
+    cutoffs_list = list(raw_cutoffs)
+    values_list = list(raw_values)
+    if len(cutoffs_list) != len(values_list) or len(cutoffs_list) < 2:
+        return None, (
+            f"Convergence ladder dict with '{cutoff_key}'/'{values_key}' requires equal-length "
+            f"sequences of length >= 2 (got len({cutoff_key})={len(cutoffs_list)}, "
+            f"len({values_key})={len(values_list)})."
+        )
+    return list(zip(cutoffs_list, values_list, strict=True)), None
 
 
 def _is_ladder_pair(elem: Any) -> bool:
@@ -355,8 +403,24 @@ def check_convergence_ladder(
     """Check convergence across a parameter ladder (e.g. N_cut or dt -> dt/2).
 
     Measures the delta between the two finest points on the actual figure of merit
-    (supports real/complex scalars and NumPy arrays).
+    (supports real/complex scalars and NumPy arrays). Also accepts paired-list dicts
+    `{"cutoffs": [c1, c2, ...], "values": [v1, v2, ...]}` and normalizes them into
+    `{cutoff: value}` pairs.
     """
+    if is_paired_ladder_dict(values_by_param):
+        assert isinstance(values_by_param, Mapping)
+        paired_items, schema_err = _extract_paired_ladder_items(values_by_param)
+        if schema_err is not None or paired_items is None:
+            return InvariantResult(
+                name=name,
+                passed=False,
+                status=HealthStatus.FAIL,
+                measured=None,
+                tolerance=tol,
+                message=schema_err or "Invalid paired convergence ladder dict.",
+            )
+        values_by_param = paired_items
+
     ordered = _order_ladder_points(values_by_param, decreasing_step=decreasing_step)
     numeric_keys = _extract_numeric_ladder_keys([key for key, _ in ordered])
     keys = numeric_keys if numeric_keys is not None else [str(key) for key, _ in ordered]

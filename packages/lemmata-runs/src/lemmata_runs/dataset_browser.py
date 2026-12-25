@@ -121,7 +121,67 @@ _DIAGNOSTIC_GROUP_TOKENS: frozenset[str] = frozenset(
         "benchmarks",
     }
 )
-_DIAGNOSTIC_NAME_RE = re.compile(r"(?:^|_)conv(?:$|_|ergence)", re.IGNORECASE)
+_DIAGNOSTIC_NAME_RE = re.compile(
+    r"(?:^|_)(?:conv(?:$|_|ergence)|edge_prob|step_ov|overlap_min|residual|residuals|err|error|diag(?:$|_|nostic))",
+    re.IGNORECASE,
+)
+_SECONDARY_GROUP_TOKENS: frozenset[str] = frozenset(
+    {"secondary", "aux", "auxiliary", "fallback", "backup", "alt", "benchmark", "benchmarks"}
+)
+_PRIMARY_COORD_TOKENS: frozenset[str] = frozenset(
+    {
+        "fr",
+        "f_r",
+        "wr",
+        "w_r",
+        "fd",
+        "f_d",
+        "wd",
+        "w_d",
+        "fq",
+        "f_q",
+        "wq",
+        "w_q",
+        "freq",
+        "freqs",
+        "frequency",
+        "omega",
+        "omega_r",
+        "omega_d",
+        "omega_q",
+        "phi",
+        "phi_ext",
+        "varphi",
+        "flux",
+        "ng",
+        "n_g",
+        "nbar",
+        "n_bar",
+        "nphot",
+        "n_phot",
+        "time",
+        "times",
+        "t",
+        "x",
+        "y",
+        "z",
+        "k",
+        "kx",
+        "ky",
+        "kz",
+        "q",
+        "temp",
+        "temperature",
+        "theta",
+        "amp",
+        "drive",
+        "power",
+        "epsilon",
+    }
+)
+_DERIVED_COORD_TOKENS: frozenset[str] = frozenset(
+    {"delta", "detuning", "shift", "ratio", "diff", "offset"}
+)
 _COUPLED_LADDER_SUFFIX_RE = re.compile(r"(?:_ladder|_cut)$", re.IGNORECASE)
 _SHORT_COORD_EXACT: frozenset[str] = frozenset({"x", "y", "z", "t", "k", "q", "f"})
 _COORD_GROUP_NAMES: frozenset[str] = frozenset(
@@ -232,15 +292,32 @@ def _coord_search_scopes(
     return scopes
 
 
+def _is_primary_coord(core: str, toks: set[str]) -> bool:
+    return core in _PRIMARY_COORD_TOKENS or bool(toks & _PRIMARY_COORD_TOKENS)
+
+
+def _is_derived_coord(core: str, toks: set[str]) -> bool:
+    return core in _DERIVED_COORD_TOKENS or bool(toks & _DERIVED_COORD_TOKENS)
+
+
 def _disambiguate_coord_matches(
     ds_path: str,
     ndim: int,
     axis_hint: str,
     matches: list[tuple[str, h5py.Dataset]],
+    *,
+    used_coord_paths: set[str] | None = None,
 ) -> tuple[str, h5py.Dataset] | None:
     """Resolve multiple same-length coordinate candidates ONLY when an unambiguous semantic hint matches."""
     if len(matches) <= 1:
         return matches[0] if matches else None
+
+    if used_coord_paths:
+        unused = [(p, ds_obj) for p, ds_obj in matches if p not in used_coord_paths]
+        if len(unused) == 1:
+            return unused[0]
+        if 1 < len(unused) < len(matches):
+            matches = unused
 
     cand_info = [
         (cand_path, cand_ds, *_coord_core_tokens(cand_path))
@@ -313,6 +390,93 @@ def _disambiguate_coord_matches(
         ]
         if len(qual_hits) == 1:
             return qual_hits[0]
+
+    # Hint 4: Primary independent sweep coordinate beats co-saved derived coordinate (e.g. fr_ghz vs delta_ghz)
+    primary_hits = [
+        (p, ds_obj)
+        for p, ds_obj, core, toks in cand_info
+        if _is_primary_coord(core, toks) and not _is_derived_coord(core, toks)
+    ]
+    derived_hits = [
+        (p, ds_obj)
+        for p, ds_obj, core, toks in cand_info
+        if _is_derived_coord(core, toks)
+    ]
+    if len(primary_hits) == 1 and len(derived_hits) >= 1 and len(primary_hits) + len(derived_hits) == len(cand_info):
+        return primary_hits[0]
+
+    return None
+
+
+def _disambiguate_via_sibling_group(
+    fh: h5py.File,
+    ds_path: str,
+    ndim: int,
+    ax: int,
+    matches: list[tuple[str, h5py.Dataset]],
+    *,
+    coord_index: dict[str, list[tuple[str, int, h5py.Dataset]]],
+    coord_values: dict[str, np.ndarray[Any, Any] | None],
+) -> tuple[str, h5py.Dataset] | None:
+    """Transfer an unambiguous axis match from a sibling HDF5 group sharing the same dataset basename."""
+    parent = _parent_group_path(ds_path)
+    if parent == "/":
+        return None
+    grandparent = _parent_group_path(parent)
+    ds_base = ds_path.rsplit("/", 1)[-1]
+    if not ds_base:
+        return None
+
+    sibling_groups = [
+        grp
+        for grp in coord_index
+        if grp != parent and grp != "/" and _parent_group_path(grp) == grandparent
+    ]
+    if not sibling_groups:
+        return None
+
+    inferred_basenames: set[str] = set()
+    inferred_cores: set[str] = set()
+    for sib_grp in sibling_groups:
+        sib_ds_path = f"{sib_grp.rstrip('/')}/{ds_base}"
+        if sib_ds_path not in fh:
+            continue
+        sib_obj = fh[sib_ds_path]
+        if not isinstance(sib_obj, h5py.Dataset) or sib_obj.ndim != ndim:
+            continue
+        sib_axes = _resolve_hdf5_axes(
+            fh,
+            sib_obj,
+            sib_ds_path,
+            coord_index=coord_index,
+            coord_values=coord_values,
+            load_values=False,
+            allow_sibling_transfer=False,
+        )
+        if ax < len(sib_axes) and sib_axes[ax].name.startswith("/"):
+            sib_coord_path = sib_axes[ax].name
+            inferred_basenames.add(sib_coord_path.rsplit("/", 1)[-1].lower())
+            inferred_cores.add(_coord_core_tokens(sib_coord_path)[0])
+
+    if len(inferred_basenames) == 1:
+        target_base = next(iter(inferred_basenames))
+        exact_hits = [
+            (p, ds_obj)
+            for p, ds_obj in matches
+            if p.rsplit("/", 1)[-1].lower() == target_base
+        ]
+        if len(exact_hits) == 1:
+            return exact_hits[0]
+
+    if len(inferred_cores) == 1:
+        target_core = next(iter(inferred_cores))
+        core_hits = [
+            (p, ds_obj)
+            for p, ds_obj in matches
+            if _coord_core_tokens(p)[0] == target_core
+        ]
+        if len(core_hits) == 1:
+            return core_hits[0]
 
     return None
 
@@ -559,6 +723,7 @@ def _resolve_hdf5_axes(
     coord_index: dict[str, list[tuple[str, int, h5py.Dataset]]],
     coord_values: dict[str, np.ndarray[Any, Any] | None],
     load_values: bool = True,
+    allow_sibling_transfer: bool = True,
 ) -> list[_AxisMeta]:
     """Resolve physical per-axis coordinates and labels via (1) dims, (2) attrs, (3) sibling matching."""
     ndim = ds.ndim
@@ -654,6 +819,9 @@ def _resolve_hdf5_axes(
         return axes_meta
 
     scopes = _coord_search_scopes(parent, coord_index)
+    used_coord_paths: set[str] = {
+        m.name for m in axes_meta if m.name.startswith("/")
+    }
     for ax in range(ndim):
         has_coord = axes_meta[ax].values is not None or (
             not load_values and axes_meta[ax].name.startswith("/")
@@ -673,8 +841,24 @@ def _resolve_hdf5_axes(
             chosen = (
                 matches[0]
                 if len(matches) == 1
-                else _disambiguate_coord_matches(ds_path, ndim, axis_hint, matches)
+                else _disambiguate_coord_matches(
+                    ds_path,
+                    ndim,
+                    axis_hint,
+                    matches,
+                    used_coord_paths=used_coord_paths,
+                )
             )
+            if chosen is None and allow_sibling_transfer and scope == parent and len(matches) >= 2:
+                chosen = _disambiguate_via_sibling_group(
+                    fh,
+                    ds_path,
+                    ndim,
+                    ax,
+                    matches,
+                    coord_index=coord_index,
+                    coord_values=coord_values,
+                )
             composite_label = ""
             if chosen is None and scope == parent and len(matches) >= 2:
                 grp_tokens = {
@@ -700,6 +884,7 @@ def _resolve_hdf5_axes(
             if load_values and vals is None:
                 break
             axes_meta[ax].name = cand_path
+            used_coord_paths.add(cand_path)
             if not axes_meta[ax].label:
                 axes_meta[ax].label = composite_label or _label_for_coord_dataset(cand_ds)
             axes_meta[ax].values = vals
@@ -1182,7 +1367,19 @@ def _is_diagnostic_dataset_path(ds_path: str) -> bool:
     return bool(_DIAGNOSTIC_NAME_RE.search(base))
 
 
-def _dataset_rank_key(entry: DataEntryInfo) -> tuple[int, int, int, int, str]:
+def _is_secondary_group_path(ds_path: str) -> bool:
+    norm = ds_path.strip("/")
+    if not norm or "/" not in norm:
+        return False
+    parts = [p.lower() for p in norm.split("/") if p]
+    for seg in parts[:-1]:
+        tokens = {tok for tok in re.split(r"[^a-z0-9]+", seg) if tok}
+        if tokens & _SECONDARY_GROUP_TOKENS:
+            return True
+    return False
+
+
+def _dataset_rank_key(entry: DataEntryInfo) -> tuple[int, int, int, int, int, str]:
     """Rank datasets so rich 2D/3D+ physical observables precede 1D observables, diagnostics, and coords."""
     size = math.prod(entry.shape) if entry.shape else 0
     dtype_low = entry.dtype.lower()
@@ -1190,27 +1387,47 @@ def _dataset_rank_key(entry: DataEntryInfo) -> tuple[int, int, int, int, str]:
         tok in dtype_low for tok in ("float", "int", "uint", "complex")
     )
     is_float_or_complex = entry.is_complex or "float" in dtype_low or "complex" in dtype_low
+    has_resolved_coords = bool(
+        entry.coords_inferred
+        or any(bool(a) for a in entry.axis_names)
+        or any(bool(a) for a in entry.axis_labels)
+    )
+    group_priority = 1 if _is_secondary_group_path(entry.path) else 0
 
     # Tier 3: Scalars, 0D/empty/non-numeric metadata, or 1D coordinate/grid/axis vectors
     if entry.kind == "scalar" or entry.ndim == 0 or size <= 1 or not is_numeric:
-        return (3, 1, 0, -size, entry.path)
+        return (3, 1, 0, 0, -size, entry.path)
     if entry.ndim == 1 and (
         entry.is_coordinate
         or _looks_like_coord_name(entry.path)
         or _is_in_coord_group(entry.path)
     ):
-        return (3, 0, 0, -size, entry.path)
+        return (3, 0, 0, 0, -size, entry.path)
 
     # Tier 2: Convergence / verification / diagnostic arrays
     if _is_diagnostic_dataset_path(entry.path):
-        return (2, 0 if entry.ndim >= 2 else 1, 0 if is_float_or_complex else 1, -size, entry.path)
+        return (2, 0 if entry.ndim >= 2 else 1, group_priority, 0 if is_float_or_complex else 1, -size, entry.path)
 
     # Tier 0: Non-convergence, non-coordinate 2D/3D+ physical observable arrays
     if entry.ndim >= 2 and (size > 4 or entry.ndim == 2):
-        return (0, 0 if is_float_or_complex else 1, 0, -size, entry.path)
+        return (
+            0,
+            0 if has_resolved_coords else 1,
+            group_priority,
+            0 if is_float_or_complex else 1,
+            -size,
+            entry.path,
+        )
 
     # Tier 1: Non-convergence, non-coordinate 1D physical observable arrays (size > 4 first)
-    return (1, 0 if size > 4 else 1, 0 if is_float_or_complex else 1, -size, entry.path)
+    return (
+        1,
+        0 if size > 4 else 1,
+        group_priority,
+        0 if is_float_or_complex else 1,
+        -size,
+        entry.path,
+    )
 
 
 def _inspect_hdf5(target: Path, display: str, size_bytes: int) -> DataFileInspection:
