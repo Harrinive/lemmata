@@ -1211,6 +1211,9 @@ def test_physics_key_greek_acronym_guard_regime_values_and_backticks(tmp_path: P
         assert rendered == expected, f"format_physics_key({raw_key!r}) -> {rendered!r}, expected {expected!r}"
         assert "\\psi" not in rendered and "ψ" not in rendered and "$" not in rendered
 
+    assert format_physics_key("g01_ghz") == format_physics_key("g_01_ghz") == "$g_{01}$ (GHz)"
+    assert format_physics_key("J12_MHz") == "$J_{12}$ (MHz)"
+    assert format_physics_key("H5") == "H5"
     assert format_physics_key("Phi_ext") == r"$\Phi_{\text{ext}}$"
     assert format_physics_key("chi_01_MHz") == r"$\chi_{01}$ (MHz)"
     assert format_physics_key("chi_01_2pi_MHz") == r"$\chi_{01}/2\pi$ (MHz)"

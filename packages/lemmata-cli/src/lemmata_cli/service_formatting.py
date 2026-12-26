@@ -743,6 +743,9 @@ def format_physics_key(
         if m_e:
             base_label = f"$E_{{{m_e.group(1)}}}$"
 
+    if base_label is None and re.fullmatch(r"[a-zA-Z]\d+", work) and work.lower() != "h5":
+        base_label = _format_latin_subscript(work[0], work[1:])
+
     if base_label is None and "_" in work:
         parts = work.split("_")
         if len(parts) == 2:
