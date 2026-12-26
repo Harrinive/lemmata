@@ -43,6 +43,27 @@ def _run_track_cli(args: list[str], *, cwd: Path) -> subprocess.CompletedProcess
 
 
 @pytest.mark.unit
+def test_optional_run_output_keeps_a_bounded_tail_per_attempt(tmp_path: Path) -> None:
+    script = tmp_path / "report.py"
+    script.write_text("import sys\nprint('peak = 51.2 MHz')\nprint('debug', file=sys.stderr)\n")
+    args = ["run-test", "--study", "Peak", "--", script.name]
+    capture = tmp_path / ".research" / "run-stdout"
+    original = _run_track_cli(args, cwd=tmp_path)
+    assert original.returncode == 0 and not capture.exists()
+    capture.mkdir()
+    repeated = _run_track_cli(args, cwd=tmp_path)
+    assert repeated.stdout == original.stdout and repeated.stderr == original.stderr
+    script.write_text("print('x' * 300000)\nprint('peak = 52 MHz')\nraise SystemExit(3)\n")
+    assert _run_track_cli(args, cwd=tmp_path).returncode == 3
+    saved = [json.loads(file.read_text()) for file in capture.glob("*.json")]
+    assert len(saved) == 2 and all(item["run_id"] == "run-test" for item in saved)
+    success, failure = sorted(saved, key=lambda item: item["exit_code"])
+    assert success["stdout"] == "peak = 51.2 MHz\n" and not success["truncated"]
+    assert failure["exit_code"] == 3 and failure["truncated"]
+    assert len(failure["stdout"]) == 256 * 1024 and failure["stdout"].endswith("peak = 52 MHz\n")
+
+
+@pytest.mark.unit
 def test_track_run_auto_registers_running_card_and_integrates_with_log_study_run(
     tmp_path: Path,
 ) -> None:

@@ -807,13 +807,25 @@ def run_tracked(
         last_write_mono = now_m
 
     tracker = _ProgressTracker()
+    # Only experiment workspaces explicitly provision this private directory.
+    capture_dir = ws / ".research" / "run-stdout"
+    capture = capture_dir.is_dir() and capture_dir.resolve() == capture_dir
+    tail = bytearray()
+    tail_limit = 256 * 1024
+    stdout_bytes = 0
 
     def _pump(stream: Any, target: Any) -> None:
+        nonlocal stdout_bytes
         buf = bytearray()
         while True:
             chunk = stream.read(1024)
             if not chunk:
                 break
+            if capture and target is sys.stdout:
+                stdout_bytes += len(chunk)
+                tail.extend(chunk)
+                if len(tail) > 2 * tail_limit:
+                    del tail[:-tail_limit]
             try:
                 target.buffer.write(chunk)
                 target.buffer.flush()
@@ -953,6 +965,18 @@ def run_tracked(
                 _flush(force=True)
                 final_progress = _progress_snapshot(state)
                 elapsed_s = float(state["elapsed_seconds"])
+
+            if capture:
+                try:
+                    _atomic_write_json(capture_dir / f"{uuid.uuid4().hex}.json", {
+                        "run_id": safe_id,
+                        "started_at": started_iso,
+                        "exit_code": rc,
+                        "truncated": stdout_bytes > tail_limit,
+                        "stdout": tail[-tail_limit:].decode("utf-8", errors="replace"),
+                    })
+                except OSError as exc:
+                    print(f"Could not save run output: {exc}", file=sys.stderr)
 
             if track_artifacts:
                 base_card = initial_card if initial_card is not None else existing_legacy_card
