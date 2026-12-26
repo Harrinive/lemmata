@@ -9,6 +9,7 @@ import {
   DETAILED_SLOT_BUFFER_PX,
   estimateCompactCardSize,
   estimateDetailedCardSize,
+  selectUniqueFigureSlideNodeIds,
   type CardLayoutSize,
 } from './cardTemplates';
 import { stripLatexToAccessibleText } from './MathText';
@@ -1714,9 +1715,15 @@ async function buildClaimModeLayout(
   const defaultSlotH = isCompact ? 84 + COMPACT_SLOT_BUFFER_PX : CLAIM_CARD_DEFAULT_SLOT_HEIGHT;
   const sortedEdges = [...edges].sort((a, b) => a.id.localeCompare(b.id));
 
+  const figureSlideOwners = isCompact ? null : selectUniqueFigureSlideNodeIds(nodes);
   const nodeSizeById = new Map<string, CardLayoutSize>();
   for (const n of nodes) {
-    nodeSizeById.set(n.id, isCompact ? estimateCompactCardSize(n) : estimateDetailedCardSize(n));
+    nodeSizeById.set(
+      n.id,
+      isCompact
+        ? estimateCompactCardSize(n)
+        : estimateDetailedCardSize(n, figureSlideOwners?.has(n.id) ?? false),
+    );
   }
 
   const intraLayouts = new Map<

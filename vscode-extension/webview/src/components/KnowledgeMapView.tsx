@@ -78,8 +78,8 @@ import {
   MAX_CARD_SOURCES,
   classifyClaimSlide,
   extractCardSourceArtifacts,
-  hasClaimFigure,
   selectCardTakeawayText,
+  selectUniqueFigureSlideNodeIds,
 } from './cardTemplates';
 import {
   ClaimInspector,
@@ -4356,11 +4356,18 @@ function KnowledgeMapInner({
     }
 
     const isDetailed = effectiveMode === 'micro';
+    const figureSlideOwners = isDetailed
+      ? selectUniqueFigureSlideNodeIds(
+          activeLayout.claims
+            .map((pos) => nodeById.get(pos.id))
+            .filter((n): n is GraphNode => Boolean(n)),
+        )
+      : null;
     for (const pos of activeLayout.claims) {
       const claim = nodeById.get(pos.id);
       if (!claim) continue;
 
-      const hasPlot = hasClaimFigure(claim);
+      const hasPlot = Boolean(figureSlideOwners?.has(claim.id));
       let previewSrc: string | null = null;
       let fullSrc: string | null = null;
       let figureName = '';

@@ -45,16 +45,69 @@ const TAKEAWAY_MAX_VISIBLE_CHARS = 360;
 const DISPLAY_EQ_DOLLAR_RE = /\$\$([\s\S]+?)\$\$/;
 const DISPLAY_EQ_BRACKET_RE = /\\\[([\s\S]+?)\\\]/;
 
-export function hasClaimFigure(node: GraphNode): boolean {
-  return Boolean(
-    node.figure_previews?.some((p) =>
-      Boolean(p.path || p.preview_url || p.full_url || p.data_uri),
-    ) ||
-      node.plot_thumbnail ||
-      (node.artifacts ?? []).some(
-        (a) => a.kind === 'plot' && Boolean(a.target || a.full_url || a.thumbnail_data_uri),
-      ),
+export function primaryClaimFigureKey(node: GraphNode): string | null {
+  const firstPreview = node.figure_previews?.find(
+    (p) => p.path || p.preview_url || p.full_url || p.data_uri,
   );
+  const previewKey = (
+    firstPreview?.path ||
+    firstPreview?.full_url ||
+    firstPreview?.preview_url ||
+    firstPreview?.data_uri ||
+    ''
+  ).trim();
+  if (previewKey) return previewKey.replace(/^\.?\//, '');
+
+  const plotArt = (node.artifacts ?? []).find(
+    (a) => a.kind === 'plot' && Boolean(a.target || a.full_url || a.thumbnail_data_uri),
+  );
+  const artKey = (
+    plotArt?.target ||
+    plotArt?.full_url ||
+    plotArt?.thumbnail_data_uri ||
+    ''
+  ).trim();
+  if (artKey) return artKey.replace(/^\.?\//, '');
+
+  const thumb = (node.plot_thumbnail ?? '').trim();
+  return thumb || null;
+}
+
+export function hasClaimFigure(node: GraphNode): boolean {
+  return primaryClaimFigureKey(node) !== null;
+}
+
+/**
+ * Deduplicate identical figure PNGs across visible Micro cards so the Knowledge Map
+ * never renders two side-by-side cards with the exact same thumbnail.
+ * The primary owner (core before non-core, then lower spine_order, then earlier ID)
+ * renders the Figure slide; secondary claims sharing the same file automatically fall
+ * back to their non-figure slide layout (Equation / Metric / Statement) while keeping
+ * the full figure accessible in Speaker Notes.
+ */
+export function selectUniqueFigureSlideNodeIds(nodes: readonly GraphNode[]): Set<string> {
+  const candidates: Array<{ node: GraphNode; key: string }> = [];
+  for (const node of nodes) {
+    const key = primaryClaimFigureKey(node);
+    if (key) candidates.push({ node, key });
+  }
+  candidates.sort((a, b) => {
+    const aCore = a.node.priority === 'core' ? 0 : 1;
+    const bCore = b.node.priority === 'core' ? 0 : 1;
+    if (aCore !== bCore) return aCore - bCore;
+    const aSpine = typeof a.node.spine_order === 'number' ? a.node.spine_order : Number.POSITIVE_INFINITY;
+    const bSpine = typeof b.node.spine_order === 'number' ? b.node.spine_order : Number.POSITIVE_INFINITY;
+    if (aSpine !== bSpine) return aSpine - bSpine;
+    return a.node.id.localeCompare(b.node.id);
+  });
+  const seenKeys = new Set<string>();
+  const owners = new Set<string>();
+  for (const { node, key } of candidates) {
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    owners.add(node.id);
+  }
+  return owners;
 }
 
 function firstFigureAspect(node: GraphNode): number | null {

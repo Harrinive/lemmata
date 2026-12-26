@@ -348,11 +348,29 @@ def build_slides_and_studies_fixture(ws: Path) -> dict[str, str]:
         actor="agent",
     )
 
+    # 8. Secondary claim sharing `fig_multi` with core `C-FIG-MULTI` -> deduplicates inline thumbnail on canvas
+    kg.upsert_node(
+        ClaimNode(
+            id="C-FIG-SHARED",
+            title="Secondary claim reusing the primary figure avoids duplicate thumbnail",
+            kind=ClaimKind.NUMERIC,
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.SUPPORTING,
+            topic="conclusions",
+            cluster="Synthesis",
+            summary="Points to the secondary panel trend without repeating the same inline thumbnail.",
+            statement="Points to the secondary panel trend without repeating the same inline thumbnail.",
+            artifacts=[ArtifactRef(file=fig_multi, role="figure", label="Shared multi-para figure")],
+        ),
+        actor="agent",
+    )
+
     # Connect clusters causally so layout stays crisp
     kg.add_edge(KnowledgeEdge(source="C-CONTRAST", target="C-ASSUMP", kind=EdgeKind.ASSUMES), actor="agent")
     kg.add_edge(KnowledgeEdge(source="C-LONG-LATEX", target="C-MATH-EQ", kind=EdgeKind.ASSUMES), actor="agent")
     kg.add_edge(KnowledgeEdge(source="C-FIG-MULTI", target="C-CONTRAST", kind=EdgeKind.DEPENDS_ON), actor="agent")
     kg.add_edge(KnowledgeEdge(source="C-FIG-SINGLE", target="C-LONG-LATEX", kind=EdgeKind.DEPENDS_ON), actor="agent")
+    kg.add_edge(KnowledgeEdge(source="C-FIG-SHARED", target="C-FIG-MULTI", kind=EdgeKind.DEPENDS_ON), actor="agent")
 
     return {"fig_multi": fig_multi, "fig_single": fig_single}
 
@@ -529,7 +547,8 @@ def run() -> int:
                     """() => {
                         const ids = [
                             'C-ASSUMP', 'C-MATH-EQ', 'C-CONTRAST',
-                            'C-PRECOND-ONLY', 'C-LONG-LATEX', 'C-BOUND', 'C-FIG-MULTI', 'C-FIG-SINGLE'
+                            'C-PRECOND-ONLY', 'C-LONG-LATEX', 'C-BOUND',
+                            'C-FIG-MULTI', 'C-FIG-SINGLE', 'C-FIG-SHARED'
                         ];
                         const cards = {};
                         const rects = [];
@@ -649,6 +668,25 @@ def run() -> int:
                     and "20" in bound_metric
                     and ("≤" in bound_metric or "<=" in bound_metric),
                     bound_card,
+                )
+
+                # Check 5c: Shared figure PNG is deduplicated on Micro canvas (core owner keeps Figure slide;
+                # secondary claim falls back to non-figure slide without rendering a duplicate inline thumbnail)
+                fig_owner = cards["C-FIG-MULTI"]
+                fig_shared = cards["C-FIG-SHARED"]
+                shared_has_fig_btn = (
+                    page.locator('[data-claim-id="C-FIG-SHARED"] .wb-micro-fig-btn').count() > 0
+                )
+                check(
+                    "shared figure PNG renders once on primary owner and falls back cleanly on secondary claim",
+                    fig_owner["slideKind"] == "figure"
+                    and fig_shared["slideKind"] != "figure"
+                    and not shared_has_fig_btn,
+                    {
+                        "fig_owner": fig_owner,
+                        "fig_shared": fig_shared,
+                        "shared_has_fig_btn": shared_has_fig_btn,
+                    },
                 )
 
                 # 1b. ExpandedSlideView Para-1 deduplication — multi-paragraph claim
