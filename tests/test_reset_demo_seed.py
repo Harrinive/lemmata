@@ -33,6 +33,8 @@ def _make_fake_demo(tmp_path: Path) -> tuple[Path, Path]:
     (demo / "knowledge" / "claims").mkdir(parents=True)
     (demo / "scripts").mkdir(parents=True)
     (demo / "runs").mkdir(parents=True)
+    (demo / "figs").mkdir(parents=True)
+    (demo / "figs" / "old.png").write_bytes(b"png")
     (demo / ".lemmata" / "views").mkdir(parents=True)
     (demo / ".research" / "progress").mkdir(parents=True)
 
@@ -59,15 +61,17 @@ def test_reset_demo_workspace_dry_run_and_apply(tmp_path: Path) -> None:
 
     dry = mod.reset_demo_workspace(demo, repo_root=repo, dry_run=True)
     assert dry["dry_run"] is True
-    assert set(dry["removed_dirs"]) == {"scripts", "runs", ".lemmata", ".research"}
+    assert set(dry["removed_dirs"]) == {"scripts", "runs", "figs", ".lemmata", ".research"}
     assert dry["removed_claims"] == ["C-01.md"]
     assert (demo / "scripts" / "stage1.py").exists()
+    assert (demo / "figs" / "old.png").is_file()
 
     applied = mod.reset_demo_workspace(demo, repo_root=repo, dry_run=False)
     assert applied["dry_run"] is False
     assert applied["preserved_genesis_event"] is True
     assert not (demo / "scripts").exists()
     assert not (demo / "runs").exists()
+    assert not (demo / "figs").exists()
     assert not (demo / ".lemmata").exists()
     assert not (demo / "knowledge" / "claims" / "C-01.md").exists()
     assert (demo / "knowledge" / "claims" / "Q-01.md").is_file()

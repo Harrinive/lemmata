@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deterministically reset a Lemmata demo workspace back to its clean seed state.
 
-Removes generated scripts, runs, saved views, non-seed claims, and runtime
+Removes generated scripts, runs, figures, saved views, non-seed claims, and runtime
 `.research/` artifacts, restores seed claim(s) and clean `BACKTRACKS.md` from a
 Git seed ref (or clean template), syncs `templates/AGENTS.md` and
 `hooks/track_run.py`, writes a clean single-event `.research/events.jsonl`, and
@@ -104,7 +104,7 @@ def reset_demo_workspace(
     removed_dirs: list[str] = []
     removed_claims: list[str] = []
 
-    for rel in ("scripts", "runs", ".lemmata", ".research"):
+    for rel in ("scripts", "runs", "figs", ".lemmata", ".research"):
         target = demo_dir / rel
         if target.exists():
             removed_dirs.append(rel)
