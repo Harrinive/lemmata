@@ -1,5 +1,8 @@
-"""Core physics solvers for fixed-frequency transmon dispersive readout.
+"""Core numerical routines for fixed-frequency transmon dispersive readout analysis.
 
+Conventions follow ``conventions.yaml`` (hbar = 1, frequencies/energies in GHz,
+time in ns, Fourier sign exp(-i*omega*t), angular frequency 2*pi*f).
+"""
 # ASSERT_CONVENTION(hbar == 1)
 # ASSERT_CONVENTION(frequency_unit == GHz)
 # ASSERT_CONVENTION(energy_unit == GHz)
@@ -7,534 +10,533 @@
 # ASSERT_CONVENTION(fourier_sign == exp(-i*omega*t))
 # ASSERT_CONVENTION(hamiltonian_factor == 2*pi*f)
 # ASSERT_CONVENTION(chi_convention == scqubits_relative_to_ground_zero)
-# ASSERT_CONVENTION(lamb_booked_separately == True)
+# ASSERT_CONVENTION(lamb_booked_separately == true)
 # ASSERT_CONVENTION(bare_to_dressed_rule == max_overlap_branch_tracking)
-
-All internal Hamiltonians passed to time evolution use angular frequencies
-omega = 2*pi*f (rad/ns = 2*pi*GHz), while returned spectra and shifts are
-reported in ordinary frequency units (GHz = E/h) unless explicitly suffixed
-with `_rad`.
-"""
 
 from __future__ import annotations
 
 import numpy as np
-from scipy.linalg import eigh
-from scipy.optimize import linear_sum_assignment
+from scipy import linalg, optimize, sparse
+from scipy.sparse.linalg import eigsh
 
-
-# Nominal device parameters (GHz = E/h or omega/(2*pi))
-EJ_GHZ = 14.0
-EC_GHZ = 0.28
-G_GHZ = 0.10
+TWO_PI = 2.0 * np.pi
+# Suzuki 4th-order symmetric composition factor for time-dependent Hamiltonians.
+SUZUKI_P4 = 1.0 / (2.0 - 2.0 ** (1.0 / 3.0))
 
 
 def solve_bare_transmon(
-    ej_ghz: float = EJ_GHZ,
-    ec_ghz: float = EC_GHZ,
-    ng: float = 0.0,
-    n_ch: int = 35,
-    n_levels: int | None = None,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Diagonalize H_t(n_g)/h = 4 E_C (n - n_g)^2 - E_J cos(phi) in charge basis.
-
-    Returns:
-        evals_ghz: shape (n_levels,), eigenenergies in GHz (shifted so E_0(ng=0)
-            is NOT subtracted here; raw eigenvalues of H_t/h).
-        evecs: shape (2*n_ch+1, n_levels), eigenvectors in charge basis.
-        n_op_eig: shape (n_levels, n_levels), charge operator n in eigenbasis
-            (note: n - n_g differs by constant identity which commutes with H_t
-            and drops out of off-diagonal matrix elements; we return bare n
-            centered by subtracting ng so parity symmetry at ng=0, 0.5 is exact
-            and diagonal shift is minimal).
-    """
-    dim = 2 * n_ch + 1
-    k = np.arange(-n_ch, n_ch + 1, dtype=np.float64)
-    diag = 4.0 * ec_ghz * (k - ng) ** 2
-    off = np.full(dim - 1, -0.5 * ej_ghz, dtype=np.float64)
-
-    # Tridiagonal real symmetric diagonalization (exact, fast)
-    evals, evecs = eigh(
-        np.diag(diag) + np.diag(off, 1) + np.diag(off, -1)
-    )
-    if n_levels is not None:
-        evals = evals[:n_levels]
-        evecs = evecs[:, :n_levels]
-
-    # Fix deterministic eigenvector phase sign (largest-magnitude entry positive)
-    idx_max = np.argmax(np.abs(evecs), axis=0)
-    signs = np.sign(evecs[idx_max, np.arange(evecs.shape[1])])
-    signs[signs == 0.0] = 1.0
-    evecs = evecs * signs[None, :]
-
-    # Charge operator (n - ng) in the transmon eigenbasis
-    # Note: shifting n -> n - ng adds only a c-number -g_ch*ng*(a+a^dag),
-    # which is a static resonator displacement that cancels in drive/coupling
-    # physics; physically capacitive gate coupling couples to (n - ng) or n.
-    # For periodic drive eps_d * n * cos(omega_r t), a constant offset c*cos(wt)
-    # is a pure global phase with zero effect on Floquet quasienergies/states.
-    n_shifted = k - ng
-    n_op_eig = (evecs.T * n_shifted[None, :]) @ evecs
-    # Enforce exact Hermiticity
-    n_op_eig = 0.5 * (n_op_eig + n_op_eig.T)
-    return evals, evecs, n_op_eig
-
-
-def coupling_calibration(
-    ej_ghz: float = EJ_GHZ,
-    ec_ghz: float = EC_GHZ,
-    g_ghz: float = G_GHZ,
-    n_ch: int = 45,
-) -> dict[str, float]:
-    """Compute exact 0-1 charge matrix element and g_ch calibration.
-
-    Primary convention: g_01 = g_ch * |<0|n|1>|_{ng=0} == g_ghz so that
-    textbook dispersive/Duffing formulas chi_RWA = 2 g^2 alpha / (Delta(Delta-alpha))
-    and n_crit = Delta^2 / (4 g^2) match the exact Hamiltonian with identical g_01.
-    Also reports the conversion factor n_01^2 to raw H_int = g * n (a + a^dag).
-    """
-    evals, _, n_op = solve_bare_transmon(ej_ghz, ec_ghz, ng=0.0, n_ch=n_ch, n_levels=10)
-    n01 = float(np.abs(n_op[0, 1]))
-    n_zpf_harm = float((ej_ghz / (32.0 * ec_ghz)) ** 0.25)
-    f01 = float(evals[1] - evals[0])
-    f12 = float(evals[2] - evals[1])
-    alpha = f12 - f01
-    g_ch = g_ghz / n01
-    return {
-        "f01_ghz": f01,
-        "f12_ghz": f12,
-        "alpha_ghz": alpha,
-        "n01_exact": n01,
-        "n_zpf_harmonic": n_zpf_harm,
-        "g_ghz": g_ghz,
-        "g_ch_ghz": g_ch,
-        "raw_nbar_scale_factor": n01**2,
-    }
-
-
-def solve_duffing_model(
-    f01_ghz: float,
-    alpha_ghz: float,
-    n_levels: int = 24,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Construct Duffing oscillator Hamiltonian H_D/h = f01 b^dag b + (alpha/2) b^dag b^dag b b.
-
-    Charge-like operator scaled to match exact |<0|n|1>| = 1 so coupling prefactor
-    is g_ghz directly: n_eff = (b + b^dag) (note i(b^dag - b) is unitarily equivalent
-    by phase rotation b -> i b; for cos(omega t) drive and a+a^dag coupling, real
-    symmetric (b + b^dag) gives identical spectrum and Floquet physics).
-    """
-    m = np.arange(n_levels, dtype=np.float64)
-    evals_ghz = f01_ghz * m + 0.5 * alpha_ghz * m * (m - 1.0)
-    n_eff = np.zeros((n_levels, n_levels), dtype=np.float64)
-    for k in range(n_levels - 1):
-        val = np.sqrt(k + 1.0)
-        n_eff[k, k + 1] = val
-        n_eff[k + 1, k] = val
-    return evals_ghz, n_eff
-
-
-def perturbation_dispersive_shifts(
-    evals_ghz: np.ndarray,
-    n_op: np.ndarray,
-    g_ch_ghz: float,
-    fr_ghz: np.ndarray,
-    include_counter_rotating: bool = True,
-) -> dict[str, np.ndarray]:
-    """Compute exact 2nd-order perturbation resonator shifts delta f_r^{(j)}, lamb, chi_1.
-
-    Uses scqubits convention:
-      lamb = delta f_r^{(0)}  (booked separately)
-      chi_1 = delta f_r^{(1)} - delta f_r^{(0)}  (full dispersive pull, chi_0 = 0)
-    """
-    fr = np.atleast_1d(np.asarray(fr_ghz, dtype=np.float64))
-    n_lev = len(evals_ghz)
-    n_sq = np.abs(n_op) ** 2
-
-    def shift_for_state(j: int) -> np.ndarray:
-        out = np.zeros_like(fr)
-        for k in range(n_lev):
-            if k == j or n_sq[j, k] == 0.0:
-                continue
-            ekj = evals_ghz[k] - evals_ghz[j]
-            coeff = (g_ch_ghz**2) * n_sq[j, k]
-            if include_counter_rotating:
-                out += coeff * (1.0 / (fr - ekj) - 1.0 / (fr + ekj))
-            else:
-                # RWA keeps only excitation-number-conserving denominators
-                if k > j:
-                    out += coeff / (fr - ekj)
-                else:
-                    out -= coeff / (fr + ekj)
-        return out
-
-    df0 = shift_for_state(0)
-    df1 = shift_for_state(1)
-    df2 = shift_for_state(2)
-    return {
-        "lamb_ghz": df0,
-        "chi1_ghz": df1 - df0,
-        "chi2_ghz": df2 - df0,
-        "df0_ghz": df0,
-        "df1_ghz": df1,
-    }
-
-
-def floquet_propagator_and_states(
-    evals_ghz: np.ndarray,
-    v_op: np.ndarray,
-    eps_ghz: float,
-    fr_ghz: float,
-    n_steps: int = 80,
-    order: int = 4,
-    return_time_avg: bool = True,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
-    """Compute one-period Floquet propagator U(T, 0) for H(t) = 2*pi*(diag(E) + eps*V*cos(2*pi*f_r*t)).
-
-    Uses pre-diagonalized V = Q diag(lam) Q^T with unitary Yoshida 4th-order (or Strang 2nd-order)
-    splitting, ensuring exact machine-precision unitarity and sub-ms runtime.
-
-    Returns:
-        quasi_ghz: shape (N,), Floquet quasienergies in (-f_r/2, f_r/2] (GHz).
-        modes0: shape (N, N), Floquet eigenstates at t=0 (columns).
-        pop_avg: shape (N, N) if return_time_avg else None, where pop_avg[k, alpha]
-            is the period-averaged bare-state probability (1/T) int_0^T |<k|phi_alpha(t)>|^2 dt.
-    """
-    n_dim = len(evals_ghz)
-    t_period = 1.0 / fr_ghz  # ns
-    dt = t_period / n_steps
-    w_r = 2.0 * np.pi * fr_ghz
-    e_rad = 2.0 * np.pi * evals_ghz
-    eps_rad = 2.0 * np.pi * eps_ghz
-
-    # Pre-diagonalize V once
-    v_evals, v_vecs = eigh(v_op)
-    v_vecs_t = v_vecs.T
-
-    if order == 4:
-        # Yoshida 4th-order symmetric symplectic splitting coefficients
-        cbrt2 = 2.0 ** (1.0 / 3.0)
-        w1 = 1.0 / (2.0 - cbrt2)
-        w0 = -cbrt2 * w1
-        c_coeffs = (0.5 * w1, 0.5 * (w1 + w0), 0.5 * (w1 + w0), 0.5 * w1)
-        d_coeffs = (w1, w0, w1)
-        # Precompute static drift phase factors
-        p_c = [np.exp(-1j * c * dt * e_rad) for c in c_coeffs]
-        # Relative times of the 3 kicks within each step
-        t_kicks = (0.5 * w1 * dt, (w1 + 0.5 * w0) * dt, (1.0 - 0.5 * w1) * dt)
-    else:
-        p_half = np.exp(-0.5j * dt * e_rad)
-
-    u_cur = np.eye(n_dim, dtype=np.complex128)
-    u_traj = np.empty((n_steps, n_dim, n_dim), dtype=np.complex128) if return_time_avg else None
-
-    for s in range(n_steps):
-        if return_time_avg:
-            u_traj[s] = u_cur
-        t0 = s * dt
-        if order == 4:
-            # 4th-order symmetric split step: exp(-i c0 dt H0) exp(-i d0 dt V(t_k0)) ...
-            u_cur = p_c[0][:, None] * u_cur
-            for k_idx in range(3):
-                f_val = eps_rad * np.cos(w_r * (t0 + t_kicks[k_idx]))
-                kick = np.exp(-1j * d_coeffs[k_idx] * dt * f_val * v_evals)
-                u_cur = v_vecs @ (kick[:, None] * (v_vecs_t @ u_cur))
-                u_cur = p_c[k_idx + 1][:, None] * u_cur
-        else:
-            t_mid = t0 + 0.5 * dt
-            f_val = eps_rad * np.cos(w_r * t_mid)
-            kick = np.exp(-1j * dt * f_val * v_evals)
-            u_cur = p_half[:, None] * u_cur
-            u_cur = v_vecs @ (kick[:, None] * (v_vecs_t @ u_cur))
-            u_cur = p_half[:, None] * u_cur
-
-    # Diagonalize unitary Floquet operator U(T, 0) = sum exp(-i 2*pi*eps_alpha*T) |phi><phi|
-    # Note: U is unitary to ~1e-14; Schur/eig gives orthonormal eigenvectors.
-    eigvals, eigvecs = np.linalg.eig(u_cur)
-    # Re-orthonormalize columns in case of near-degeneracy via QR only if needed,
-    # or check orthogonality; eigvecs of unitary matrices with distinct phases are orthogonal.
-    # Normalize columns
-    eigvecs = eigvecs / np.linalg.norm(eigvecs, axis=0, keepdims=True)
-    # Quasienergy: exp(-i * 2*pi * eps_ghz * T) = eigval -> eps_ghz = -angle(eigval) / (2*pi*T)
-    # Since T = 1/fr_ghz, eps_ghz = -angle(eigval) * fr_ghz / (2*pi) in (-fr/2, fr/2]
-    angles = np.angle(eigvals)
-    quasi_ghz = -angles * fr_ghz / (2.0 * np.pi)
-
-    if not return_time_avg:
-        return quasi_ghz, eigvecs, None
-
-    # Compute period-averaged bare-state probabilities:
-    # |phi_alpha(t_s)> = U(t_s, 0) |phi_alpha(0)> (modulo micromotion phase e^{+i eps t_s},
-    # which drops out of |<k|phi_alpha(t_s)>|^2!)
-    # Trapezoidal / midpoint uniform average over s=0..n_steps-1 is spectrally accurate for periodic functions!
-    pop_avg = np.zeros((n_dim, n_dim), dtype=np.float64)
-    for s in range(n_steps):
-        psi_s = u_traj[s] @ eigvecs
-        pop_avg += np.abs(psi_s) ** 2
-    pop_avg /= float(n_steps)
-    return quasi_ghz, eigvecs, pop_avg
-
-
-def floquet_sambe_spectrum(
-    evals_ghz: np.ndarray,
-    v_op: np.ndarray,
-    eps_ghz: float,
-    fr_ghz: float,
-    m_harmonics: int = 8,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Independent frequency-domain Sambe Floquet solver for cross-checking U(T,0).
-
-    Constructs the Hermitian extended Hamiltonian H_F over enough Fourier harmonics
-    [m_min, m_max] to fold all bare levels into the central Brillouin zone (-fr/2, fr/2]
-    with at least `m_harmonics` sidebands padding above and below every level:
-      (H_F)_{m, m} = diag(evals_ghz) + m * fr_ghz * I
-      (H_F)_{m, m+-1} = (eps_ghz / 2) * v_op
-    """
-    n_dim = len(evals_ghz)
-    m_min = -int(np.ceil(np.max(evals_ghz) / fr_ghz)) - m_harmonics
-    m_max = -int(np.floor(np.min(evals_ghz) / fr_ghz)) + m_harmonics
-    m_vals = list(range(m_min, m_max + 1))
-    n_harm = len(m_vals)
-    tot = n_dim * n_harm
-    hf = np.zeros((tot, tot), dtype=np.float64)
-    half_v = 0.5 * eps_ghz * v_op
-
-    for idx_m, m in enumerate(m_vals):
-        sl = slice(idx_m * n_dim, (idx_m + 1) * n_dim)
-        hf[sl, sl] = np.diag(evals_ghz + m * fr_ghz)
-        if idx_m + 1 < n_harm:
-            sl_next = slice((idx_m + 1) * n_dim, (idx_m + 2) * n_dim)
-            hf[sl, sl_next] = half_v
-            hf[sl_next, sl] = half_v
-
-    vals, vecs = eigh(hf)
-    # Extract modes in central Brillouin zone (-fr/2, fr/2]
-    mask = (vals > -0.5 * fr_ghz) & (vals <= 0.5 * fr_ghz)
-    q_bz = vals[mask]
-    v_bz = vecs[:, mask]
-    # Reconstruct t=0 states |phi_alpha(0)> = sum_m |phi_alpha^{(m)}>
-    modes0 = np.zeros((n_dim, v_bz.shape[1]), dtype=np.complex128)
-    for idx_m in range(n_harm):
-        modes0 += v_bz[idx_m * n_dim : (idx_m + 1) * n_dim, :]
-    modes0 /= np.linalg.norm(modes0, axis=0, keepdims=True)
-    return q_bz, modes0
-
-
-def track_floquet_branches(
-    evals_ghz: np.ndarray,
-    v_op: np.ndarray,
-    g_ch_ghz: float,
-    fr_ghz: float,
-    nbar_grid: np.ndarray,
-    n_steps: int = 80,
-    order: int = 4,
-    tracked_states: tuple[int, ...] = (0, 1),
-    n_track_all: int | None = None,
-) -> dict[str, np.ndarray]:
-    """Track Floquet branches adiabatically along nbar_grid via maximum-overlap assignment.
-
-    Uses Hungarian assignment (global maximum sum of |<phi_prev|phi_cur>|^2) at every
-    nbar step, following Dumas et al. (PRX 2024) and `bare_to_dressed_rule=max_overlap_branch_tracking`.
-    Also records full quasienergy spectrum (all branches) and time-averaged bare populations
-    for the requested `tracked_states`.
-    """
-    n_dim = len(evals_ghz)
-    n_pts = len(nbar_grid)
-    if n_track_all is None:
-        n_track_all = n_dim
-
-    quasi_tracked = np.zeros((n_pts, n_dim), dtype=np.float64)
-    pop_avg_tracked = np.zeros((n_pts, len(tracked_states), n_dim), dtype=np.float64)
-    nt_avg_tracked = np.zeros((n_pts, len(tracked_states)), dtype=np.float64)
-    step_overlap = np.ones((n_pts, len(tracked_states)), dtype=np.float64)
-    min_quasi_gap = np.full((n_pts, len(tracked_states)), np.inf, dtype=np.float64)
-    closest_partner = np.full((n_pts, len(tracked_states)), -1, dtype=np.int32)
-
-    k_idx = np.arange(n_dim, dtype=np.float64)
-    prev_modes = np.eye(n_dim, dtype=np.complex128)
-
-    for i, nbar in enumerate(nbar_grid):
-        eps_ghz = 2.0 * g_ch_ghz * np.sqrt(max(float(nbar), 0.0))
-        if nbar == 0.0:
-            # Exact analytical Floquet states at zero drive
-            # Quasienergy folded into (-fr/2, fr/2]
-            q_raw = ((evals_ghz + 0.5 * fr_ghz) % fr_ghz) - 0.5 * fr_ghz
-            modes = np.eye(n_dim, dtype=np.complex128)
-            pop_avg = np.eye(n_dim, dtype=np.float64)
-        else:
-            q_raw, modes, pop_avg = floquet_propagator_and_states(
-                evals_ghz, v_op, eps_ghz, fr_ghz, n_steps=n_steps, order=order, return_time_avg=True
-            )
-
-        # Hungarian max-overlap matching from prev_modes -> modes
-        ov_sq = np.abs(prev_modes.conj().T @ modes) ** 2
-        row_ind, col_ind = linear_sum_assignment(-ov_sq)
-        # Reorder so branch b corresponds to column col_ind[b]
-        perm = np.empty(n_dim, dtype=np.int64)
-        perm[row_ind] = col_ind
-
-        q_ord = q_raw[perm]
-        modes_ord = modes[:, perm]
-        pop_ord = pop_avg[:, perm]
-
-        quasi_tracked[i] = q_ord
-        for idx_s, s in enumerate(tracked_states):
-            pop_avg_tracked[i, idx_s] = pop_ord[:, s]
-            nt_avg_tracked[i, idx_s] = float(np.dot(k_idx, pop_ord[:, s]))
-            step_overlap[i, idx_s] = float(ov_sq[s, perm[s]])
-
-            # Periodic distance in Brillouin zone (-fr/2, fr/2] to all other branches
-            dq = np.abs(q_ord - q_ord[s])
-            dq = np.minimum(dq, fr_ghz - dq)
-            dq[s] = np.inf
-            p_near = int(np.argmin(dq))
-            min_quasi_gap[i, idx_s] = float(dq[p_near])
-            closest_partner[i, idx_s] = p_near
-
-        prev_modes = modes_ord
-
-    return {
-        "nbar_grid": np.asarray(nbar_grid, dtype=np.float64),
-        "quasi_ghz": quasi_tracked,
-        "pop_avg": pop_avg_tracked,
-        "nt_avg": nt_avg_tracked,
-        "step_overlap": step_overlap,
-        "min_quasi_gap_ghz": min_quasi_gap,
-        "closest_partner": closest_partner,
-    }
-
-
-def solve_quantized_transmon_resonator(
     ej_ghz: float,
     ec_ghz: float,
-    g_ch_ghz: float,
-    fr_ghz: float,
     ng: float,
-    n_t: int = 20,
-    n_r: int = 90,
-    n_ch: int = 40,
-    n_max_track: int = 60,
-    tracked_states: tuple[int, ...] = (0, 1),
-) -> dict[str, np.ndarray]:
-    """Exact diagonalization and ladder-operator branch analysis of H_full(n_g).
+    n_charge: int = 35,
+    n_levels: int | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Diagonalize H_t / h = 4 E_C (n - n_g)^2 - E_J cos(phi) in the charge basis.
 
-    H_full / h = H_t(n_g)/h + f_r a^dag a + g_ch n (a + a^dag).
-
-    Branch tracking (Dumas et al. PRX 2024):
-      1. Identify |overline{j, 0}> by maximum overlap with bare |j, 0>.
-      2. For n = 0 .. n_max_track - 1, construct normalized target
-         a^dag |overline{j, n}> / ||a^dag |overline{j, n}>|| and match all
-         tracked branches (or full set) by maximum overlap with eigenstates.
+    Returns
+    -------
+    evals : (n_levels,) float64
+        Bare eigenenergies in GHz.
+    evecs : (2*n_charge+1, n_levels) float64
+        Eigenvectors in the charge basis m = -n_charge .. +n_charge.
+    n_mat : (n_levels, n_levels) float64
+        Charge operator matrix <j| n |k> in the bare eigenbasis.
+    n_eff_mat : (n_levels, n_levels) float64
+        Gauge-invariant displaced charge operator <j| (n - n_g) |k>.
     """
-    evals_t, _, n_op_t = solve_bare_transmon(ej_ghz, ec_ghz, ng=ng, n_ch=n_ch, n_levels=n_t)
+    m = np.arange(-n_charge, n_charge + 1, dtype=np.float64)
+    dim = m.size
+    diag = 4.0 * ec_ghz * (m - ng) ** 2
+    off = np.full(dim - 1, -0.5 * ej_ghz, dtype=np.float64)
 
-    # Build sparse-structured dense Hamiltonian in product basis |k, m> (index = k * n_r + m)
-    dim = n_t * n_r
-    h_mat = np.zeros((dim, dim), dtype=np.float64)
+    evals_all, evecs_all = linalg.eigh_tridiagonal(diag, off)
+    if n_levels is None:
+        n_levels = dim
+    evals = evals_all[:n_levels].astype(np.float64, copy=True)
+    evecs = evecs_all[:, :n_levels].astype(np.float64, copy=True)
 
-    # Diagonal: E_k + m * f_r
-    m_arr = np.arange(n_r, dtype=np.float64)
-    diag = (evals_t[:, None] + fr_ghz * m_arr[None, :]).ravel()
-    np.fill_diagonal(h_mat, diag)
+    # Deterministic phase (sign) convention: largest-magnitude component positive.
+    idx_max = np.argmax(np.abs(evecs), axis=0)
+    signs = np.sign(evecs[idx_max, np.arange(n_levels)])
+    signs[signs == 0.0] = 1.0
+    evecs *= signs[None, :]
 
-    # Off-diagonal coupling: g_ch * n_{k, k'} * sqrt(m+1) between |k, m> and |k', m+1>
-    sqrt_m = np.sqrt(np.arange(1, n_r, dtype=np.float64))
-    g_n = g_ch_ghz * n_op_t
-    # Vectorized fill of block-tridiagonal-like coupling
-    for k1 in range(n_t):
-        r0 = k1 * n_r
-        for k2 in range(k1, n_t):
-            val = g_n[k1, k2]
-            if abs(val) < 1e-15:
+    n_mat = evecs.T @ (m[:, None] * evecs)
+    n_mat = 0.5 * (n_mat + n_mat.T)
+    n_eff_mat = n_mat - ng * np.eye(n_levels, dtype=np.float64)
+    return evals, evecs, n_mat, n_eff_mat
+
+
+def coupling_charge_coeff(
+    ej_ghz: float,
+    ec_ghz: float,
+    g01_ghz: float,
+    n_charge: int = 40,
+) -> tuple[float, float, float, float]:
+    """Return (g_ch_ghz, n01, omega01_ghz, alpha_ghz) normalized so g_ch * |<0|n|1>| = g01."""
+    evals, _, n_mat, _ = solve_bare_transmon(ej_ghz, ec_ghz, ng=0.0, n_charge=n_charge, n_levels=5)
+    n01 = float(abs(n_mat[0, 1]))
+    g_ch_ghz = float(g01_ghz / n01)
+    omega01_ghz = float(evals[1] - evals[0])
+    alpha_ghz = float((evals[2] - evals[1]) - (evals[1] - evals[0]))
+    return g_ch_ghz, n01, omega01_ghz, alpha_ghz
+
+
+def solve_duffing_bare(
+    omega01_ghz: float,
+    alpha_ghz: float,
+    n_levels: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return bare Duffing energies (GHz) and coupling operator (b + b^dagger)."""
+    j = np.arange(n_levels, dtype=np.float64)
+    evals = j * omega01_ghz + 0.5 * alpha_ghz * j * (j - 1.0)
+    off = np.sqrt(np.arange(1, n_levels, dtype=np.float64))
+    x_mat = np.diag(off, 1) + np.diag(off, -1)
+    return evals, x_mat
+
+
+def exact_second_order_shifts(
+    evals_ghz: np.ndarray,
+    n_eff_mat: np.ndarray,
+    omega_r_ghz: float,
+    g_ch_ghz: float,
+) -> dict[str, float]:
+    """Compute exact 2nd-order Lamb shift and dispersive shift chi(0) with and without RWA.
+
+    Under chi_convention = scqubits_relative_to_ground_zero:
+      chi_full = (E_{1,1} - E_{1,0}) - (E_{0,1} - E_{0,0})
+      lamb_0   = (E_{0,1} - E_{0,0}) - omega_r
+    """
+    n_lev = evals_ghz.size
+
+    def shift_rwa(j: int) -> tuple[float, float]:
+        # Returns (coefficient of n in delta E_{j,n}, n=0 vacuum term delta E_{j,0})
+        # E_{j,n} - E_{k,n-1} = E_j - E_k + omega_r  (absorption: k connected with factor n)
+        # E_{j,n} - E_{k,n+1} = E_j - E_k - omega_r  (emission: k connected with factor n+1)
+        slope = 0.0
+        vac = 0.0
+        for k in range(n_lev):
+            if k == j:
                 continue
-            c0 = k2 * n_r
-            # <k1, m | H | k2, m+1> = val * sqrt(m+1)
-            # <k1, m+1 | H | k2, m> = val * sqrt(m+1)
-            idx_m = np.arange(n_r - 1)
-            coup = val * sqrt_m
-            h_mat[r0 + idx_m, c0 + idx_m + 1] = coup
-            h_mat[r0 + idx_m + 1, c0 + idx_m] = coup
-            if k2 != k1:
-                h_mat[c0 + idx_m + 1, r0 + idx_m] = coup
-                h_mat[c0 + idx_m, r0 + idx_m + 1] = coup
+            g2 = (g_ch_ghz * n_eff_mat[j, k]) ** 2
+            ejk = evals_ghz[j] - evals_ghz[k]
+            if k > j:
+                # |j, n> <-> |k, n-1> is RWA (energy diff ejk + omega_r)
+                slope += g2 / (ejk + omega_r_ghz)
+            else:
+                # |j, n> <-> |k, n+1> is RWA (energy diff ejk - omega_r)
+                slope += g2 / (ejk - omega_r_ghz)
+                vac += g2 / (ejk - omega_r_ghz)
+        return slope, vac
 
-    evals, evecs = eigh(h_mat)
-    # Reshape evecs to (n_t, n_r, dim) for fast a^dag action and transmon marginal probs
-    evecs_3d = evecs.reshape(n_t, n_r, dim)
+    def shift_full(j: int) -> tuple[float, float]:
+        # Full Rabi coupling includes both RWA and counter-rotating terms
+        slope = 0.0
+        vac = 0.0
+        for k in range(n_lev):
+            if k == j:
+                continue
+            g2 = (g_ch_ghz * n_eff_mat[j, k]) ** 2
+            ejk = evals_ghz[j] - evals_ghz[k]
+            # |j,n> <-> |k, n-1> (factor n)
+            slope += g2 / (ejk + omega_r_ghz)
+            # |j,n> <-> |k, n+1> (factor n+1)
+            slope += g2 / (ejk - omega_r_ghz)
+            vac += g2 / (ejk - omega_r_ghz)
+        return slope, vac
 
-    n_track = len(tracked_states)
-    n_phot_grid = np.arange(n_max_track + 1, dtype=np.int32)
-    branch_idx = np.zeros((n_track, n_max_track + 1), dtype=np.int32)
-    branch_e = np.zeros((n_track, n_max_track + 1), dtype=np.float64)
-    branch_nt = np.zeros((n_track, n_max_track + 1), dtype=np.float64)
-    branch_nr = np.zeros((n_track, n_max_track + 1), dtype=np.float64)
-    branch_pop_t = np.zeros((n_track, n_max_track + 1, n_t), dtype=np.float64)
-    branch_step_ov = np.ones((n_track, n_max_track + 1), dtype=np.float64)
-    branch_edge_prob = np.zeros((n_track, n_max_track + 1), dtype=np.float64)
-
-    k_arr = np.arange(n_t, dtype=np.float64)
-
-    # Track each requested bare qubit branch j via Dumas et al. ladder-operator tracking
-    # To prevent two branches jumping onto the same eigenstate, track jointly for tracked_states
-    used_at_n0: set[int] = set()
-    for idx_s, j in enumerate(tracked_states):
-        # Overlap with bare |j, 0>
-        ov0 = np.abs(evecs_3d[j, 0, :]) ** 2
-        if used_at_n0:
-            ov0 = ov0.copy()
-            for u in used_at_n0:
-                ov0[u] = -1.0
-        best = int(np.argmax(ov0))
-        used_at_n0.add(best)
-        branch_idx[idx_s, 0] = best
-        branch_step_ov[idx_s, 0] = float(ov0[best])
-
-    for n in range(n_max_track + 1):
-        for idx_s in range(n_track):
-            eig_i = branch_idx[idx_s, n]
-            psi = evecs_3d[:, :, eig_i]
-            prob = psi**2
-            pop_t = np.sum(prob, axis=1)
-            pop_r = np.sum(prob, axis=0)
-            branch_e[idx_s, n] = float(evals[eig_i])
-            branch_pop_t[idx_s, n] = pop_t
-            branch_nt[idx_s, n] = float(np.dot(k_arr, pop_t))
-            branch_nr[idx_s, n] = float(np.dot(m_arr, pop_r))
-            # Check Fock boundary leakage (top 5 Fock states)
-            branch_edge_prob[idx_s, n] = float(np.sum(pop_r[-5:]))
-
-        if n == n_max_track:
-            break
-
-        # Advance n -> n + 1 via normalized a^dag |psi>
-        targets = np.zeros((n_track, dim), dtype=np.float64)
-        for idx_s in range(n_track):
-            psi = evecs_3d[:, :, branch_idx[idx_s, n]]
-            adag_psi = np.zeros_like(psi)
-            adag_psi[:, 1:] = psi[:, :-1] * sqrt_m[None, :]
-            norm = np.linalg.norm(adag_psi)
-            targets[idx_s] = (adag_psi / norm).ravel()
-
-        ov_mat = (targets @ evecs) ** 2  # shape (n_track, dim)
-        # Disallow selecting same state as n or colliding between tracked branches
-        for idx_s in range(n_track):
-            ov_mat[idx_s, branch_idx[idx_s, n]] = -1.0
-        row_ind, col_ind = linear_sum_assignment(-ov_mat)
-        for r, c in zip(row_ind, col_ind):
-            branch_idx[r, n + 1] = int(c)
-            branch_step_ov[r, n + 1] = float(ov_mat[r, c])
-
-    # Dressed resonator transition frequencies f_r^{(j)}(n) = E_{j, n+1} - E_{j, n}
-    fr_dressed = np.diff(branch_e, axis=1)  # shape (n_track, n_max_track)
+    s0_rwa, _ = shift_rwa(0)
+    s1_rwa, _ = shift_rwa(1)
+    s0_full, _ = shift_full(0)
+    s1_full, _ = shift_full(1)
 
     return {
-        "n_phot": n_phot_grid,
-        "branch_e_ghz": branch_e,
-        "branch_nt": branch_nt,
-        "branch_nr": branch_nr,
-        "branch_pop_t": branch_pop_t,
-        "branch_step_ov": branch_step_ov,
-        "branch_edge_prob": branch_edge_prob,
-        "fr_dressed_ghz": fr_dressed,
-        "evals_t_ghz": evals_t,
+        "lamb_rwa_ghz": float(s0_rwa),
+        "chi_rwa_multilevel_ghz": float(s1_rwa - s0_rwa),
+        "lamb_full_ghz": float(s0_full),
+        "chi_full_multilevel_ghz": float(s1_full - s0_full),
     }
+
+
+def floquet_propagators_batch(
+    evals_ghz: np.ndarray,
+    op_mat: np.ndarray,
+    omega_r_ghz: float,
+    eps_ghz_list: np.ndarray,
+    n_steps: int = 128,
+    order: int = 4,
+    return_modes_and_avg: bool = True,
+    compute_avg: bool = True,
+) -> dict[str, np.ndarray]:
+    """Compute Floquet one-period propagators for H(t)/h = diag(E) + eps*cos(2*pi*f_r*t)*op.
+
+    Uses exact unitary Strang (order=2) or Suzuki 4th-order time-dependent splitting (order=4).
+    All energies and eps are in GHz; time is in ns with H_ang = 2*pi*H_ghz.
+    """
+    eps_arr = np.atleast_1d(np.asarray(eps_ghz_list, dtype=np.float64))
+    n_batch = eps_arr.size
+    n_t = evals_ghz.size
+    period_ns = 1.0 / omega_r_ghz
+    dt = period_ns / n_steps
+
+    # Diagonalize the Hermitian drive operator once: op_mat = V diag(lam) V^T
+    lam, v_mat = linalg.eigh(op_mat)
+    vt_mat = v_mat.T
+
+    # Shift bare energies by E_0 (adds global phase only; preserves quasienergy differences
+    # modulo omega_r and keeps rotation angles smaller for high numerical accuracy).
+    e0 = float(evals_ghz[0])
+    e_rel = evals_ghz - e0
+
+    if order == 2:
+        # Strang splitting: exp(-i D dt/2) V exp(-i f(t_mid) lam dt) V^T exp(-i D dt/2)
+        d_half = np.exp(-1j * TWO_PI * e_rel * (0.5 * dt))
+        d_full = np.exp(-1j * TWO_PI * e_rel * dt)
+        a_mat = vt_mat @ (d_full[:, None] * v_mat)  # V^T exp(-i D dt) V
+        t_mids = (np.arange(n_steps, dtype=np.float64) + 0.5) * dt
+        cos_vals = np.cos(TWO_PI * omega_r_ghz * t_mids)
+
+        # Propagate in V-basis, then conjugate back at edges.
+        u_v = np.broadcast_to(np.eye(n_t, dtype=np.complex128), (n_batch, n_t, n_t)).copy()
+        for k in range(n_steps):
+            phases = np.exp(-1j * TWO_PI * (eps_arr[:, None] * cos_vals[k] * dt) * lam[None, :])
+            if k == 0:
+                u_v = phases[:, :, None] * u_v
+            else:
+                u_v = phases[:, :, None] * np.matmul(a_mat[None, :, :], u_v)
+        # Apply edge half-steps: exp(-i D dt/2) V u_v V^T exp(-i D dt/2)
+        left = d_half[:, None] * v_mat
+        right = vt_mat * d_half[None, :]
+        u_batch = np.matmul(left[None, :, :], np.matmul(u_v, right[None, :, :]))
+    elif order == 4:
+        p = SUZUKI_P4
+        q = 1.0 - 2.0 * p
+        sub_h = (p * dt, q * dt, p * dt)
+        sub_offsets = (0.5 * p * dt, 0.5 * dt, (1.0 - 0.5 * p) * dt)
+
+        # Precompute static half-step and merged-step propagators in V-basis
+        d_p_half = np.exp(-1j * TWO_PI * e_rel * (0.5 * p * dt))
+        d_pq = np.exp(-1j * TWO_PI * e_rel * (0.5 * (p + q) * dt))
+        d_pp = np.exp(-1j * TWO_PI * e_rel * (p * dt))
+
+        a_pq = vt_mat @ (d_pq[:, None] * v_mat)
+        a_pp = vt_mat @ (d_pp[:, None] * v_mat)
+
+        t_starts = np.arange(n_steps, dtype=np.float64) * dt
+        u_v = np.broadcast_to(np.eye(n_t, dtype=np.complex128), (n_batch, n_t, n_t)).copy()
+
+        for k in range(n_steps):
+            t0 = t_starts[k]
+            c0 = np.cos(TWO_PI * omega_r_ghz * (t0 + sub_offsets[0]))
+            c1 = np.cos(TWO_PI * omega_r_ghz * (t0 + sub_offsets[1]))
+            c2 = np.cos(TWO_PI * omega_r_ghz * (t0 + sub_offsets[2]))
+
+            ph0 = np.exp(-1j * TWO_PI * (eps_arr[:, None] * c0 * sub_h[0]) * lam[None, :])
+            ph1 = np.exp(-1j * TWO_PI * (eps_arr[:, None] * c1 * sub_h[1]) * lam[None, :])
+            ph2 = np.exp(-1j * TWO_PI * (eps_arr[:, None] * c2 * sub_h[2]) * lam[None, :])
+
+            if k == 0:
+                u_v = ph0[:, :, None] * u_v
+            else:
+                u_v = ph0[:, :, None] * np.matmul(a_pp[None, :, :], u_v)
+            u_v = ph1[:, :, None] * np.matmul(a_pq[None, :, :], u_v)
+            u_v = ph2[:, :, None] * np.matmul(a_pq[None, :, :], u_v)
+
+        left = d_p_half[:, None] * v_mat
+        right = vt_mat * d_p_half[None, :]
+        u_batch = np.matmul(left[None, :, :], np.matmul(u_v, right[None, :, :]))
+    else:
+        raise ValueError(f"Unsupported splitting order: {order}")
+
+    # Verify unitarity max deviation across batch
+    ident = np.eye(n_t, dtype=np.complex128)[None, :, :]
+    unitarity_err = float(
+        np.max(np.abs(np.matmul(np.conj(np.swapaxes(u_batch, -1, -2)), u_batch) - ident))
+    )
+
+    out: dict[str, np.ndarray | float] = {
+        "U": u_batch,
+        "unitarity_err": unitarity_err,
+    }
+    if not return_modes_and_avg:
+        return out
+
+    # Eigendecompose each unitary U(T, 0): eigenvalue = exp(-i * 2*pi * eps_q * T)
+    # Since T = 1/omega_r, -angle(eig)/(2*pi) * omega_r in (-omega_r/2, omega_r/2].
+    quasienergies = np.empty((n_batch, n_t), dtype=np.float64)
+    modes = np.empty((n_batch, n_t, n_t), dtype=np.complex128)
+    for b in range(n_batch):
+        w, vecs = linalg.eig(u_batch[b])
+        # Orthonormalize degenerate/nearly-degenerate eigenvectors cleanly via polar/QR if needed
+        # For distinct eigenvalues of a unitary matrix, eigenvectors are already orthogonal.
+        # Sort by quasienergy in (-omega_r/2, omega_r/2].
+        q_en = -np.angle(w) / TWO_PI * omega_r_ghz
+        order_idx = np.argsort(q_en)
+        quasienergies[b] = q_en[order_idx]
+        v_sorted = vecs[:, order_idx]
+        # Normalize columns
+        norms = np.linalg.norm(v_sorted, axis=0, keepdims=True)
+        modes[b] = v_sorted / norms
+
+    out["quasienergies"] = quasienergies
+    out["modes"] = modes
+    if not compute_avg:
+        return out
+
+    # Compute period-averaged bare populations by propagating Floquet modes through 1 period
+    # using Strang substeps (32-64 samples per period gives <1e-6 accuracy on smooth averages).
+    n_avg = min(n_steps, 64)
+    dt_avg = period_ns / n_avg
+    d_avg_half = np.exp(-1j * TWO_PI * e_rel * (0.5 * dt_avg))
+    t_avg_mids = (np.arange(n_avg, dtype=np.float64) + 0.5) * dt_avg
+    cos_avg = np.cos(TWO_PI * omega_r_ghz * t_avg_mids)
+
+    psi = modes.copy()  # (n_batch, n_t_bare, n_modes)
+    avg_pop = np.zeros((n_batch, n_t, n_t), dtype=np.float64)
+    for k in range(n_avg):
+        # Sample at step start and midpoint via half-step propagation
+        avg_pop += np.abs(psi) ** 2
+        psi = d_avg_half[None, :, None] * psi
+        psi_v = np.matmul(vt_mat[None, :, :], psi)
+        ph = np.exp(-1j * TWO_PI * (eps_arr[:, None] * cos_avg[k] * dt_avg) * lam[None, :])
+        psi_v = ph[:, :, None] * psi_v
+        psi = d_avg_half[None, :, None] * np.matmul(v_mat[None, :, :], psi_v)
+    avg_pop /= float(n_avg)
+
+    out["avg_pop"] = avg_pop  # shape (n_batch, bare_j, mode_alpha)
+    return out
+
+
+def wrap_quasienergy_diff(diff_ghz: np.ndarray | float, omega_r_ghz: float) -> np.ndarray | float:
+    """Wrap quasienergy difference into (-omega_r/2, +omega_r/2]."""
+    return (diff_ghz + 0.5 * omega_r_ghz) % omega_r_ghz - 0.5 * omega_r_ghz
+
+
+def match_floquet_step(
+    modes_prev: np.ndarray,
+    modes_next: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Match Floquet modes across a parameter step via max-overlap Hungarian assignment.
+
+    Returns (perm, overlaps) where perm[a] is the index in modes_next matched to mode a
+    in modes_prev, and overlaps[a] = |<modes_prev[:,a] | modes_next[:,perm[a]]>|^2.
+    """
+    ov_sq = np.abs(modes_prev.conj().T @ modes_next) ** 2
+    row_ind, col_ind = optimize.linear_sum_assignment(-ov_sq)
+    perm = np.empty(modes_prev.shape[1], dtype=np.int64)
+    perm[row_ind] = col_ind
+    overlaps = ov_sq[row_ind, col_ind]
+    return perm, overlaps
+
+
+def track_floquet_sweep(
+    quasienergies: np.ndarray,
+    modes: np.ndarray,
+    avg_pop: np.ndarray,
+    omega_r_ghz: float,
+    init_bare_indices: tuple[int, ...] = (0, 1),
+) -> dict[str, np.ndarray]:
+    """Track all Floquet branches continuously from step 0 (assumed bare/ordered) across a sweep.
+
+    At step 0, branch j is assigned to the Floquet mode with maximal bare overlap |<j|phi>|^2.
+    For k >= 1, all branches are tracked diabatically by max-overlap Hungarian matching.
+    """
+    n_pts, n_t = quasienergies.shape
+    # Step 0 assignment: match bare basis states to Floquet modes
+    ov0 = np.abs(modes[0]) ** 2  # (bare_j, mode_idx)
+    r0, c0 = optimize.linear_sum_assignment(-ov0)
+    idx_map = np.empty((n_pts, n_t), dtype=np.int64)
+    idx_map[0, r0] = c0
+    step_overlaps = np.ones((n_pts, n_t), dtype=np.float64)
+    step_overlaps[0] = ov0[r0, c0]
+
+    for k in range(1, n_pts):
+        prev_modes_ordered = modes[k - 1][:, idx_map[k - 1]]
+        perm, ov = match_floquet_step(prev_modes_ordered, modes[k])
+        idx_map[k] = perm
+        step_overlaps[k] = ov
+
+    # Reorder quasienergies and avg_pop along tracked branch labels
+    q_tracked = np.take_along_axis(quasienergies, idx_map, axis=1)
+    avg_pop_tracked = np.empty_like(avg_pop)
+    for k in range(n_pts):
+        avg_pop_tracked[k] = avg_pop[k][:, idx_map[k]]
+
+    # Expected bare excitation number N_t = sum_j j * avg_pop[j, branch]
+    j_vec = np.arange(n_t, dtype=np.float64)[:, None]
+    n_t_avg = np.sum(avg_pop_tracked * j_vec[None, :, :], axis=1)
+
+    return {
+        "idx_map": idx_map,
+        "quasienergies": q_tracked,
+        "avg_pop": avg_pop_tracked,
+        "n_t_avg": n_t_avg,
+        "step_overlaps": step_overlaps,
+    }
+
+
+def build_cqed_banded_and_sparse(
+    evals_ghz: np.ndarray,
+    n_eff_mat: np.ndarray,
+    omega_r_ghz: float,
+    g_ch_ghz: float,
+    n_r: int,
+) -> tuple[np.ndarray, sparse.csc_matrix]:
+    """Build real symmetric cQED Hamiltonian H/h = H_t + omega_r a^dag a + g_ch (n - n_g)(a + a^dag).
+
+    Basis ordering: index = r * n_t + j, where r in [0, n_r-1] and j in [0, n_t-1].
+    Half-bandwidth is 2*n_t - 1. Returns (ab_upper, H_csc) where ab_upper is compatible
+    with scipy.linalg.eig_banded(..., lower=False).
+    """
+    n_t = evals_ghz.size
+    dim = n_t * n_r
+    bw = 2 * n_t - 1
+    ab = np.zeros((bw + 1, dim), dtype=np.float64)
+
+    # Diagonal blocks: r * omega_r + evals_ghz[j]
+    r_idx = np.arange(n_r, dtype=np.float64)
+    diag_vals = (r_idx[:, None] * omega_r_ghz + evals_ghz[None, :]).ravel()
+    ab[bw, :] = diag_vals
+
+    # Off-diagonal coupling blocks between r and r+1: g_ch * sqrt(r+1) * n_eff_mat[j, k]
+    # In upper banded storage: ab[bw + row - col, col] = H[row, col] for row <= col.
+    # Here row = r*n_t + j, col = (r+1)*n_t + k, so col - row = n_t + k - j in [1, 2*n_t - 1].
+    sqrt_rp1 = np.sqrt(np.arange(1, n_r, dtype=np.float64)) * g_ch_ghz
+    # Vectorized fill of ab
+    j_grid, k_grid = np.meshgrid(np.arange(n_t), np.arange(n_t), indexing="ij")
+    offsets = n_t + k_grid - j_grid  # col - row, positive in [1, 2*n_t - 1]
+    band_rows = bw - offsets  # in [0, bw - 1]
+
+    for j in range(n_t):
+        for k in range(n_t):
+            val_jk = n_eff_mat[j, k]
+            if val_jk == 0.0:
+                continue
+            b_row = bw - (n_t + k - j)
+            cols = np.arange(1, n_r) * n_t + k
+            ab[b_row, cols] = sqrt_rp1 * val_jk
+
+    # Also construct exact sparse CSC matrix for fast shift-invert eigsh bisection
+    # Build via Kronecker products: I_r x diag(E) + diag(r*w_r) x I_t + (a+a^dag) x (g_ch * n_eff)
+    h_diag = sparse.diags(diag_vals, 0, format="csc")
+    a_off = np.sqrt(np.arange(1, n_r, dtype=np.float64))
+    x_r = sparse.diags([a_off, a_off], [-1, 1], shape=(n_r, n_r), format="csc")
+    h_int = sparse.kron(x_r, sparse.csc_matrix(g_ch_ghz * n_eff_mat), format="csc")
+    h_csc = (h_diag + h_int).tocsc()
+    return ab, h_csc
+
+
+def solve_cqed_full(
+    evals_ghz: np.ndarray,
+    n_eff_mat: np.ndarray,
+    omega_r_ghz: float,
+    g_ch_ghz: float,
+    n_r: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Full exact diagonalization of H_cQED via banded symmetric solver."""
+    ab, _ = build_cqed_banded_and_sparse(evals_ghz, n_eff_mat, omega_r_ghz, g_ch_ghz, n_r)
+    evals, evecs = linalg.eig_banded(ab, lower=False)
+    return evals.astype(np.float64), evecs.astype(np.float64)
+
+
+def track_cqed_branches(
+    evals: np.ndarray,
+    evecs: np.ndarray,
+    n_t: int,
+    n_r: int,
+    n_max_track: int,
+    branches_to_track: tuple[int, ...] = (0, 1, 2),
+) -> dict[str, np.ndarray]:
+    """Track dressed branches |bar{j, n}> from n=0..n_max_track via a^dag max-overlap (Dumas 2024).
+
+    Also computes partial-traced bare transmon populations P_k^{(j)}(n), average bare
+    transmon level <N_t>, average photon number <a^dag a>, dressed resonator frequencies,
+    Lamb shift (booked separately), and dispersive shift chi(n) = w_r^{(1)}(n) - w_r^{(0)}(n)
+    at exact 0-based Fock index n.
+    """
+    n_b = len(branches_to_track)
+    n_pts = n_max_track + 1
+
+    # Reshape eigenvectors conceptually as (n_r, n_t, dim) for fast a^dag action
+    # Apply a^dag to a vector v of shape (n_r, n_t): out[r+1, :] = sqrt(r+1) * v[r, :]
+    sqrt_rp1 = np.sqrt(np.arange(1, n_r, dtype=np.float64))[:, None]
+    r_vec = np.arange(n_r, dtype=np.float64)[:, None]
+    j_vec = np.arange(n_t, dtype=np.float64)
+
+    branch_eig_idx = np.full((n_b, n_pts), -1, dtype=np.int64)
+    branch_evals = np.empty((n_b, n_pts), dtype=np.float64)
+    branch_overlaps = np.empty((n_b, n_pts), dtype=np.float64)
+    bare_pops = np.empty((n_b, n_pts, n_t), dtype=np.float64)
+    n_t_avg = np.empty((n_b, n_pts), dtype=np.float64)
+    n_r_avg = np.empty((n_b, n_pts), dtype=np.float64)
+
+    used_indices: set[int] = set()
+
+    # Step n = 0: assign to eigenstate with maximal overlap with bare |j, 0>
+    for bi, j_bare in enumerate(branches_to_track):
+        ov_sq = evecs[j_bare, :] ** 2
+        if used_indices:
+            ov_sq = ov_sq.copy()
+            for u in used_indices:
+                ov_sq[u] = -1.0
+        idx = int(np.argmax(ov_sq))
+        used_indices.add(idx)
+        branch_eig_idx[bi, 0] = idx
+        branch_evals[bi, 0] = evals[idx]
+        branch_overlaps[bi, 0] = float(evecs[j_bare, idx] ** 2)
+
+        psi_rt = evecs[:, idx].reshape(n_r, n_t)
+        p_j = np.sum(psi_rt ** 2, axis=0)
+        bare_pops[bi, 0] = p_j
+        n_t_avg[bi, 0] = float(np.dot(p_j, j_vec))
+        n_r_avg[bi, 0] = float(np.sum((psi_rt ** 2) * r_vec))
+
+    # Step n -> n+1 sequentially using a^dag |bar{j, n}>
+    for n in range(n_max_track):
+        # Compute candidate overlaps for each tracked branch
+        for bi in range(n_b):
+            prev_idx = branch_eig_idx[bi, n]
+            psi_prev = evecs[:, prev_idx].reshape(n_r, n_t)
+            cand = np.zeros_like(psi_prev)
+            cand[1:, :] = sqrt_rp1 * psi_prev[:-1, :]
+            norm = np.linalg.norm(cand)
+            if norm > 0.0:
+                cand /= norm
+            ov = cand.ravel() @ evecs
+            ov_sq = ov ** 2
+            # Do not reuse an eigenstate already assigned at this or earlier n for another branch
+            if used_indices:
+                for u in used_indices:
+                    ov_sq[u] = -1.0
+            idx = int(np.argmax(ov_sq))
+            used_indices.add(idx)
+            branch_eig_idx[bi, n + 1] = idx
+            branch_evals[bi, n + 1] = evals[idx]
+            branch_overlaps[bi, n + 1] = float(ov_sq[idx])
+
+            psi_rt = evecs[:, idx].reshape(n_r, n_t)
+            p_j = np.sum(psi_rt ** 2, axis=0)
+            bare_pops[bi, n + 1] = p_j
+            n_t_avg[bi, n + 1] = float(np.dot(p_j, j_vec))
+            n_r_avg[bi, n + 1] = float(np.sum((psi_rt ** 2) * r_vec))
+
+    # Dressed resonator transition frequencies omega_r^{(j)}(n) = E_{j, n+1} - E_{j, n}
+    # Indexed at 0-based n = 0 .. n_max_track - 1.
+    w_r_dressed = np.diff(branch_evals, axis=1)  # shape (n_b, n_max_track)
+
+    result = {
+        "branches": np.asarray(branches_to_track, dtype=np.int64),
+        "eig_idx": branch_eig_idx,
+        "evals": branch_evals,
+        "step_overlaps": branch_overlaps,
+        "bare_pops": bare_pops,
+        "n_t_avg": n_t_avg,
+        "n_r_avg": n_r_avg,
+        "w_r_dressed": w_r_dressed,
+    }
+    if 0 in branches_to_track and 1 in branches_to_track:
+        i0 = branches_to_track.index(0)
+        i1 = branches_to_track.index(1)
+        # chi(n) at exact 0-based index n: (E_{1,n+1}-E_{1,n}) - (E_{0,n+1}-E_{0,n})
+        result["chi_n"] = w_r_dressed[i1] - w_r_dressed[i0]
+    return result
