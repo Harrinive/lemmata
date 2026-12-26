@@ -711,7 +711,7 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
         run_id: str | None = None,
         workspace: str | None = None,
     ) -> dict[str, Any]:
-        """Log or complete a study run (adopts tracked run IDs, discovers HDF5 datasets, derives health from verify/receipts). Plot 1-2 panel figures in the parent simulation's study (--plot-only to polish) rather than a standalone figure study."""
+        """Log or complete a study run (adopts tracked run IDs, discovers HDF5 datasets, derives health from verify/receipts). Plot 1 focused panel per claim (no mosaics/shared PNGs) in the parent simulation's study (--plot-only to polish) rather than a standalone figure study."""
         try:
             root = _resolve_workspace(workspace, default_root)
             store = LemmataRunStore(root)

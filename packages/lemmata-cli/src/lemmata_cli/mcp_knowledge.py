@@ -1122,7 +1122,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
         edges: list[EdgeInput] | None = None,
         workspace: str | None = None,
     ) -> dict[str, Any]:
-        """Record 1 or N claims and edges stage-by-stage (returns structural warnings). Para 1 of statement = 1-2 sentence slide summary (<= 2 headline numbers); rest = mechanism/scope notes (standard physics terms; keep grids/tolerances in receipts)."""
+        """Record 1 or N claims and edges stage-by-stage (returns structural warnings). Para 1 of statement = slide summary pointing to plot/equation/physics (don't recite plotted numbers); rest = mechanism/scope notes (standard physics terms; keep grids/tolerances in receipts)."""
         try:
             if not isinstance(claims, list) or not claims:
                 raise ValueError("claims must be a non-empty list of claim dicts.")

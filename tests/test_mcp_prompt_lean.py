@@ -323,12 +323,14 @@ def test_prompts_and_mcp_enforce_slide_prose_canon_and_parent_study_plotting(
         assert "summary" in lowered
         assert "statement" in lowered
         assert "standard physics" in lowered
-        assert "1-2 panel" in lowered
+        assert "1 focused panel/claim" in lowered
+        assert "shared png" in lowered
         assert "--plot-only" in lowered
         assert "make figures" in lowered
         assert "ruled-out models/regimes" in lowered
         assert "stdout/json" in lowered
-        assert "headline numbers" in lowered
+        assert "point to plot/equation/physics" in lowered
+        assert "don't recite plotted numbers" in lowered
 
     assert "inspect_studies" in ctx and "polling" in ctx
     assert "inspect_studies" in skill and "polling" in skill
@@ -337,7 +339,8 @@ def test_prompts_and_mcp_enforce_slide_prose_canon_and_parent_study_plotting(
     tools_by_name = {t.name: t.description or "" for t in asyncio.run(srv_local.list_tools())}
     assert "stage-by-stage" in tools_by_name["record_claims"].lower()
     assert "slide summary" in tools_by_name["record_claims"].lower()
-    assert "1-2 panel" in tools_by_name["log_study_run"].lower()
+    assert "don't recite plotted numbers" in tools_by_name["record_claims"].lower()
+    assert "1 focused panel per claim" in tools_by_name["log_study_run"].lower()
     assert "--plot-only" in tools_by_name["log_study_run"].lower()
 
     all_surface = "\n".join([agents, ctx, skill, *tools_by_name.values()])
