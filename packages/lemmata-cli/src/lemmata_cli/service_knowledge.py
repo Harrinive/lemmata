@@ -232,7 +232,7 @@ def _is_scalar_regime_constant(value: Any) -> bool:
     if isinstance(value, bool):
         return True
     if isinstance(value, (int, float)):
-        return True
+        return _is_numeric(value)
     if isinstance(value, str):
         stripped = value.strip()
         if not stripped:
@@ -240,6 +240,16 @@ def _is_scalar_regime_constant(value: Any) -> bool:
         return not (
             (stripped.startswith("[") and stripped.endswith("]"))
             or (stripped.startswith("{") and stripped.endswith("}"))
+        )
+    return False
+
+
+def _is_regime_band(value: Any) -> bool:
+    if isinstance(value, list):
+        return len(value) == 2 and all(_is_numeric(endpoint) for endpoint in value)
+    if isinstance(value, dict):
+        return value.keys() == {"min", "max"} and all(
+            _is_numeric(endpoint) for endpoint in value.values()
         )
     return False
 
@@ -417,7 +427,10 @@ class _KnowledgeMixin(_ServiceBase):
         chips: list[str] = []
         for k, v in regime.items():
             label = format_physics_key(k, convention_labels=convention_labels)
-            if isinstance(v, list) and len(v) == 2:
+            if isinstance(v, list) and v and all(_is_regime_band(band) for band in v):
+                bands = " ∪ ".join(format_regime_value(band) for band in v)
+                chips.append(f"{label}: {bands}")
+            elif isinstance(v, list) and len(v) == 2:
                 chips.append(f"{label}: {format_regime_value(v[0])}–{format_regime_value(v[1])}")
             elif isinstance(v, dict) and set(v.keys()) <= {"min", "max"} and v:
                 if "min" in v and "max" in v:
@@ -443,14 +456,14 @@ class _KnowledgeMixin(_ServiceBase):
         node: ClaimNode,
         runs_by_id: dict[str, RunCard],
         conv_labels: dict[str, str],
+        shared_run_ids: set[str],
     ) -> tuple[dict[str, Any], dict[str, str]]:
-        """Auto-populate missing scalar physical constants from linked run(s).
+        """Fill in physical constants common to runs scoped exclusively to this claim.
 
-        Skips list/sweep-grid/range parameters and parameters that vary across linked runs
-        so multi-window sweep grids never leak into single-window claims.
+        A shared run can contain parameters relevant to different claims. Its run-level
+        metadata cannot establish individual claim scope.
         """
         clean_regime = normalize_regime_values(node.regime)
-        existing_lower = {str(k).strip().lower() for k in clean_regime}
         existing_canon = {_canonical_regime_key(k) for k in clean_regime}
         existing_canon_entries: list[tuple[str, str, Any]] = [
             (_canonical_regime_key(k), _base_symbol_key(_canonical_regime_key(k)), v)
@@ -466,55 +479,29 @@ class _KnowledgeMixin(_ServiceBase):
                 linked_runs.append(runs_by_id[rid])
 
         run_param_labels: dict[str, str] = {}
-        if linked_runs:
-            phys_vals: dict[str, list[Any]] = defaultdict(list)
-            non_scalar_keys: set[str] = set()
+        if linked_runs and not seen_rids.intersection(shared_run_ids):
+            physical = [run.parameters.physical for run in linked_runs]
+            common_keys = set(physical[0]).intersection(*physical[1:])
             for run in linked_runs:
-                for pk, pv in run.parameters.physical.items():
-                    if pv is None:
-                        continue
-                    if not _is_scalar_regime_constant(pv):
-                        non_scalar_keys.add(pk)
-                        continue
-                    phys_vals[pk].append(pv)
                 for pk, plbl in run.parameter_labels.items():
                     if plbl and plbl.strip():
                         run_param_labels[pk] = plbl.strip()
-            for pk in sorted(phys_vals):
+            for pk in sorted(common_keys):
                 pk_canon = _canonical_regime_key(pk)
-                if (
-                    pk in non_scalar_keys
-                    or pk.strip().lower() in existing_lower
-                    or (pk_canon and pk_canon in existing_canon)
+                if not pk_canon or pk_canon in existing_canon:
+                    continue
+                resolved_val = physical[0][pk]
+                if not all(
+                    _is_scalar_regime_constant(params[pk])
+                    and isinstance(params[pk], bool) == isinstance(resolved_val, bool)
+                    and params[pk] == resolved_val
+                    for params in physical
                 ):
                     continue
-                vals = phys_vals[pk]
-                if not vals:
-                    continue
-                resolved_val: Any = None
-                if all(_is_numeric(v) for v in vals):
-                    floats = [float(v) for v in vals]
-                    if min(floats) == max(floats):
-                        resolved_val = (
-                            int(floats[0])
-                            if all(isinstance(v, int) and not isinstance(v, bool) for v in vals)
-                            else floats[0]
-                        )
-                    else:
-                        continue
-                else:
-                    uniq: list[Any] = []
-                    for v in vals:
-                        if v not in uniq:
-                            uniq.append(v)
-                    if len(uniq) == 1:
-                        resolved_val = uniq[0]
-                    else:
-                        continue
 
                 # Skip base-vs-indexed aliases with identical scalar value (e.g. `g_ghz` vs `g_01_GHz`).
                 pk_base = _base_symbol_key(pk_canon)
-                if pk_canon and any(
+                if any(
                     (ex_canon == pk_base or ex_base == pk_canon)
                     and _regime_values_equivalent(ex_val, resolved_val)
                     for ex_canon, ex_base, ex_val in existing_canon_entries
@@ -522,10 +509,8 @@ class _KnowledgeMixin(_ServiceBase):
                     continue
 
                 clean_regime[pk] = resolved_val
-                existing_lower.add(pk.strip().lower())
-                if pk_canon:
-                    existing_canon.add(pk_canon)
-                    existing_canon_entries.append((pk_canon, pk_base, resolved_val))
+                existing_canon.add(pk_canon)
+                existing_canon_entries.append((pk_canon, pk_base, resolved_val))
 
         regime_labels = {
             k: format_physics_key(k, run_param_labels, conv_labels)
@@ -700,6 +685,13 @@ class _KnowledgeMixin(_ServiceBase):
         nodes, edges = self._load_kg_nodes_and_edges()
         conv_labels = self._load_convention_labels()
         runs_by_id = {r.run_id: r for r in self._load_run_cards()}
+        claims_by_run = {run.run_id: set(run.claim_ids) for run in runs_by_id.values()}
+        for node in nodes:
+            for artifact in node.artifacts:
+                run_id = (artifact.run_id or "").strip()
+                if run_id in claims_by_run:
+                    claims_by_run[run_id].add(node.id)
+        shared_run_ids = {run_id for run_id, claim_ids in claims_by_run.items() if len(claim_ids) > 1}
         core_order_map = derive_core_order_map(nodes, edges)
 
         visible_ids: set[str] | None = None
@@ -740,7 +732,7 @@ class _KnowledgeMixin(_ServiceBase):
                 else next((c["thumbnail_data_uri"] for c in chips if c.get("thumbnail_data_uri")), None)
             )
             clean_regime, regime_labels = self._merge_linked_run_regime(
-                n, runs_by_id, conv_labels
+                n, runs_by_id, conv_labels, shared_run_ids
             )
             takeaway = _derive_takeaway(n.statement, n.summary)
             derived_order = core_order_map.get(n.id)
