@@ -292,6 +292,11 @@ _DEPENDENCY_CYCLE_EDGE_KINDS = frozenset(
 _FORWARD_CAUSAL_EDGE_KINDS = frozenset(
     {EdgeKind.SUPPORTS, EdgeKind.REFUTES, EdgeKind.SUPERSEDES}
 )
+# Section arrows follow the Knowledge Map's prerequisite-to-dependent orientation.
+_SECTION_BACKWARD_EDGE_KINDS = _DEPENDENCY_CYCLE_EDGE_KINDS | {
+    EdgeKind.VALID_IN,
+    EdgeKind.SUPERSEDES,
+}
 _SEVERE_TENSION_STATUSES = frozenset(
     {
         EpistemicStatus.STALE,
@@ -449,6 +454,7 @@ class GraphStructureAudit(BaseModel):
     has_dependency_cycle: bool = False
     cycle_nodes: list[str] = Field(default_factory=list)
     causal_cycle_ids: list[str] = Field(default_factory=list)
+    section_cycle_labels: list[str] = Field(default_factory=list)
     spine_order_issues: list[str] = Field(default_factory=list)
     reversed_supersedes_edges: list[str] = Field(default_factory=list)
     unmarked_refuted_ids: list[str] = Field(default_factory=list)
@@ -1596,6 +1602,44 @@ def _find_causal_cycle_nodes(
     return _tarjan_cycle_nodes(node_ids, adj, self_loops)
 
 
+def _find_section_cycle_labels(
+    nodes: list[ClaimNode],
+    edges: list[KnowledgeEdge],
+) -> list[str]:
+    """Find causal cycles after grouping the claims shown by default in the Knowledge Map."""
+    sections_by_claim: dict[str, str] = {}
+    labels_by_section: dict[str, str] = {}
+    for node in nodes:
+        if node.priority == ClaimPriority.ARCHIVED:
+            continue
+        topic = node.cluster or (node.tags[0] if node.tags else "")
+        label = topic.strip() or "General"
+        section = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-") or "general"
+        sections_by_claim[node.id] = section
+        labels_by_section.setdefault(section, label)
+
+    adj: dict[str, list[str]] = defaultdict(list)
+    for edge in edges:
+        source = sections_by_claim.get(edge.source)
+        target = sections_by_claim.get(edge.target)
+        if source is None or target is None or source == target:
+            continue
+        if edge.kind in _SECTION_BACKWARD_EDGE_KINDS:
+            adj[target].append(source)
+        elif edge.kind in _FORWARD_CAUSAL_EDGE_KINDS:
+            adj[source].append(target)
+
+    cycles = _tarjan_cycle_nodes(set(labels_by_section), adj, set())
+    return [labels_by_section[section] for section in cycles]
+
+
+def _section_cycle_warning(labels: list[str]) -> str:
+    return (
+        f"Inter-section causal cycle among: {', '.join(labels)}. "
+        "Revisit claim placement or cross-section causal links."
+    )
+
+
 _CORE_KIND_ORDER: dict[ClaimKind, int] = {
     ClaimKind.ASSUMPTION: 0,
     ClaimKind.ANALYTIC: 1,
@@ -2072,6 +2116,7 @@ def analyze_knowledge_graph(
 
     cycle_nodes = _find_cycle_nodes(set(nodes_by_id.keys()), edges)
     causal_cycle_ids = _find_causal_cycle_nodes(set(nodes_by_id.keys()), edges)
+    section_cycle_labels = _find_section_cycle_labels(nodes, edges)
     has_dependency_cycle = bool(cycle_nodes or causal_cycle_ids)
     spine_order_issues: list[str] = []
 
@@ -2281,6 +2326,8 @@ def analyze_knowledge_graph(
             "Mixed causal cycle detected across dependency/support/refutation flow among: "
             f"{', '.join(causal_cycle_ids)}."
         )
+    if section_cycle_labels:
+        issues.append(_section_cycle_warning(section_cycle_labels))
     if reversed_supersedes_edges:
         issues.append(
             f"Reversed or cyclic supersedes edges ({len(reversed_supersedes_edges)}): "
@@ -2375,6 +2422,7 @@ def analyze_knowledge_graph(
         has_dependency_cycle=has_dependency_cycle,
         cycle_nodes=cycle_nodes,
         causal_cycle_ids=causal_cycle_ids,
+        section_cycle_labels=section_cycle_labels,
         spine_order_issues=spine_order_issues,
         reversed_supersedes_edges=reversed_supersedes_edges,
         unmarked_refuted_ids=unmarked_refuted_ids,
@@ -2436,6 +2484,8 @@ def compact_structure_warnings(
         warnings.append(
             f"Mixed causal cycle among: {', '.join(audit.causal_cycle_ids)}."
         )
+    if audit.section_cycle_labels:
+        warnings.append(_section_cycle_warning(audit.section_cycle_labels))
     for hygiene in audit.cluster_hygiene_issues:
         warnings.append(hygiene)
     if audit.priority_inflation:
@@ -2532,6 +2582,7 @@ def audit_graph_compact(
         "core_subgraph_disconnected_ids": list(audit.core_subgraph_disconnected_ids),
         "long_core_title_ids": list(audit.long_core_title_ids),
         "has_cycles": audit.has_dependency_cycle,
+        "section_cycle_labels": list(audit.section_cycle_labels),
         "warnings": compact_structure_warnings(audit, max_warnings=max_warnings),
     }
 
