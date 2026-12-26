@@ -1,0 +1,236 @@
+"""Run with uv run python tests/browser_trial8_presentation.py."""
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import h5py
+from browser_data_helpers import CHROME, assert_worktree_source, emit, open_datasets_flyout, serve
+from lemmata_core import (
+    ArtifactRef,
+    ClaimKind,
+    ClaimNode,
+    ClaimPriority,
+    EdgeKind,
+    KnowledgeEdge,
+    RunCard,
+)
+from lemmata_kg import KnowledgeGraphEngine
+from lemmata_runs import LemmataRunStore
+from PIL import Image
+from playwright.sync_api import Locator, Page, expect, sync_playwright
+
+DATASET_LEAF = "calibrated_response_width"
+DATASET_PATH = (
+    "/sweeps/overlap_checks/run_at_very_low_excitation/subband_near_resonance/" + DATASET_LEAF
+)
+FIGURE_NAME = (
+    "fig_12_temperature_dependence_of_the_broadened_response_over_all_sampled_drive_strengths.png"
+)
+
+
+def make_workspace(workspace: Path) -> None:
+    engine = KnowledgeGraphEngine(workspace)
+    for claim_id, title, summary, details in (
+        (
+            "M-01",
+            "Red-detuned readout power collapses",
+            r"Below resonance the available drive power collapses.",
+            r"At $f = 4.6\ \mathrm{GHz}$, emission is allowed. "
+            r"The median ceiling ($\Delta < 1.0\ \mathrm{MHz}$) is only $2$ photons.",
+        ),
+        (
+            "M-02",
+            "Certified operating limits",
+            r"Across the $7.95\text{--}8.30\ \mathrm{GHz}$ band, the solver certifies $n \le 14\text{--}15$.",
+            r"At the highest point, the lifetime reaches $T \approx 95\text{--}148\ \mu\mathrm{s}$.",
+        ),
+        (
+            "M-03",
+            "Broadening shifts the threshold",
+            r"The additional drive shifts the threshold by $(m-1)/2 \approx 1\text{--}2$ photons.",
+            r"At $f = 8.30\ \mathrm{GHz}$, the reference slope follows from the linearized model.",
+        ),
+        (
+            "M-04",
+            "Resolved ceilings at three temperatures",
+            r"The measured limits are $n_{\mathrm{safe}} = 12, 15, 21$ at the three temperatures.",
+            "",
+        ),
+        (
+            "M-05",
+            "Setup frequency and solver tolerance",
+            r"Measured at $f = 8.30\ \mathrm{GHz}$, the limiting model preserves symmetry.",
+            r"The numerical tolerance is $\epsilon < 0.01\%$.",
+        ),
+        (
+            "M-06",
+            "Perturbative mixing ceiling",
+            r"Intermediate-state dressing caps bare-state infidelity at $10\%$ near one-sixth of the critical drive.",
+            r"At $f = 7.3\ \mathrm{GHz}$, the model gives a $10\%$ mixing ceiling near $n \approx 16$.",
+        ),
+        (
+            "M-07",
+            "Validated safe operating range",
+            r"Across the $7.95\text{--}8.30\ \mathrm{GHz}$ band, the model certifies $n_{\mathrm{safe}} = 14\text{--}15$.",
+            "",
+        ),
+    ):
+        engine.upsert_node(
+            ClaimNode(
+                id=claim_id,
+                kind=ClaimKind.ANALYTIC,
+                title=title,
+                summary=summary,
+                statement=f"{summary}\n\n{details}".strip(),
+                cluster="Performance",
+                regime={"f_ghz": [[7.2, 7.375], {"min": 7.95, "max": 8.3}]}
+                if claim_id == "M-02"
+                else {},
+            ),
+            actor="human",
+        )
+
+    for claim_id, section, priority in (
+        ("R-01", "Preparation", ClaimPriority.CORE),
+        ("R-02", "Zeta foundation", ClaimPriority.CORE),
+        ("R-03", "Alpha follow-up", ClaimPriority.CORE),
+        ("R-04", "Zeta foundation", ClaimPriority.SUPPORTING),
+        ("R-05", "Validation", ClaimPriority.SUPPORTING),
+        ("R-06", "Boundary checks", ClaimPriority.SUPPORTING),
+    ):
+        engine.upsert_node(
+            ClaimNode(
+                id=claim_id,
+                title=f"Calibration step {claim_id}",
+                kind=ClaimKind.ANALYTIC,
+                cluster=section,
+                priority=priority,
+            ),
+            actor="human",
+        )
+    for dependent, prerequisite in ((2, 1), (3, 2), (4, 3), (5, 3), (6, 3)):
+        engine.add_edge(
+            KnowledgeEdge(
+                source=f"R-{dependent:02}", target=f"R-{prerequisite:02}", kind=EdgeKind.DEPENDS_ON
+            ),
+            actor="human",
+        )
+
+    runs = workspace / "runs"
+    runs.mkdir()
+    fig_path = f"runs/{FIGURE_NAME}"
+    Image.new("RGB", (320, 200), color=(220, 235, 242)).save(workspace / fig_path)
+    engine.upsert_node(
+        ClaimNode(
+            id="M-FIG",
+            title="Measured response across the operating region",
+            kind=ClaimKind.ANALYTIC,
+            cluster="Performance",
+            statement="The measurement resolves broadening across the full range.",
+            artifacts=[ArtifactRef(file=fig_path, role="figure")],
+        ),
+        actor="human",
+    )
+    data_path = "runs/sweep.h5"
+    with h5py.File(workspace / data_path, "w") as store:
+        store.create_dataset(DATASET_PATH, data=[[1.0, 2.0], [3.0, 4.0]])
+    LemmataRunStore(workspace).log_run(
+        RunCard(run_id="run-sweep", name="Sweep", tags=["study:Response"], data_files=[data_path]),
+    )
+
+
+def assert_visible_suffix(locator: Locator, suffix: str) -> None:
+    expect(locator).to_be_visible()
+    assert locator.evaluate(
+        """(el, suffix) => {
+            const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+            let text;
+            while ((text = walker.nextNode())) {
+                const index = text.data.lastIndexOf(suffix);
+                if (index < 0) continue;
+                const range = new Range();
+                range.setStart(text, index);
+                range.setEnd(text, index + suffix.length);
+                const ink = range.getBoundingClientRect();
+                const box = el.getBoundingClientRect();
+                return ink.width > 0 && ink.left >= box.left - 1 && ink.right <= box.right + 1;
+            }
+            return false;
+        }""",
+        suffix,
+    ), f"{suffix!r} is clipped in {locator.inner_text()!r}"
+
+
+def check_map(page: Page, url: str) -> None:
+    page.goto(f"{url}/?tab=knowledge", wait_until="networkidle")
+    page.get_by_role("button", name="Macro", exact=True).click()
+    names = ["Preparation", "Zeta foundation", "Alpha follow-up", "Boundary checks", "Validation"]
+    ordered_sections = [
+        page.get_by_role("button", name=name, exact=False).get_attribute("aria-label")
+        for name in names
+    ]
+    section_indices = [int(label.split(":", 1)[0].rsplit(" ", 1)[-1]) for label in ordered_sections]
+    assert section_indices == sorted(section_indices), (names, ordered_sections)
+    emit(
+        "real cross-section cycle uses core order while incoming/outgoing sections keep their order",
+        passed=True,
+    )
+
+    page.get_by_role("button", name="Micro", exact=True).click()
+    for cid, expected in (
+        ("M-01", ("2 photons",)),
+        ("M-02", ("14", "15", "≤")),
+        ("M-03", ("1", "2", "photons")),
+        ("M-04", ("12", "15", "21")),
+        ("M-06", ("≈", "16")),
+        ("M-07", ("14", "15", "=")),
+    ):
+        badge = page.locator(f'[data-claim-id="{cid}"] [data-testid="slide-metric-strip"]')
+        expect(badge).to_be_visible()
+        metric = badge.inner_text()
+        assert all(fragment in metric for fragment in expected), (cid, metric)
+    expect(page.locator('[data-claim-id="M-05"] [data-testid="slide-metric-strip"]')).to_have_count(
+        0
+    )
+
+    page.locator('[data-claim-id="M-02"][data-card-mode="micro"]').click()
+    expect(page.get_by_label("Parameter regime")).to_contain_text("7.2–7.375 ∪ 7.95–8.3")
+    page.keyboard.press("Escape")
+    emit(
+        "metric badges preserve results, ranges and lists, and inspector shows disjoint bands",
+        passed=True,
+    )
+
+    page.locator('[data-claim-id="M-FIG"] .wb-micro-fig-btn').click()
+    filename = page.locator(".wb-expanded-slide-filename")
+    expect(filename).to_have_attribute("title", f"runs/{FIGURE_NAME}")
+    assert_visible_suffix(filename, ".png")
+    emit("expanded slide shows the figure extension when the stem is too long", passed=True)
+
+
+def check_data_drawer(page: Page, url: str) -> None:
+    page.goto(f"{url}/?tab=compute", wait_until="networkidle")
+    open_datasets_flyout(page)
+    path = page.locator(".wb-data-entry-path").filter(has_text=DATASET_PATH)
+    expect(path).to_have_attribute("title", DATASET_PATH)
+    assert_visible_suffix(path, DATASET_LEAF)
+    emit("dataset drawer keeps the selectable leaf visible under a long group path", passed=True)
+
+
+def run() -> None:
+    assert_worktree_source()
+    with TemporaryDirectory(prefix="lemmata-trial8-presentation-") as td, sync_playwright() as p:
+        workspace = Path(td)
+        make_workspace(workspace)
+        browser = p.chromium.launch(headless=True, executable_path=CHROME)
+        with serve(workspace) as url:
+            map_page = browser.new_page(viewport={"width": 1020, "height": 800})
+            check_map(map_page, url)
+            map_page.close()
+            data_page = browser.new_page(viewport={"width": 500, "height": 700})
+            check_data_drawer(data_page, url)
+        browser.close()
+
+
+if __name__ == "__main__":
+    run()

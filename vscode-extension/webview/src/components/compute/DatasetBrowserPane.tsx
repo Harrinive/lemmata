@@ -37,6 +37,16 @@ function formatBytes(nbytes: number): string {
   return `${(nbytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
 }
 
+function DatasetPath({ path, className, title }: { path: string; className: string; title?: string }) {
+  const split = path.lastIndexOf('/') + 1;
+  return (
+    <span className={`wb-data-path ${className}`} title={title}>
+      {split > 0 && <span className="wb-data-path-prefix wb-truncate">{path.slice(0, split)}</span>}
+      <span className="wb-data-path-leaf wb-truncate">{path.slice(split)}</span>
+    </span>
+  );
+}
+
 type DatasetModeFilter = 'all' | '1d' | '2d' | 'nd';
 
 interface OverlayEntry {
@@ -683,7 +693,7 @@ export function DatasetBrowserPane({
               title={`Active dataset: ${activeEntry.path}${activeEntry.label ? ` — ${activeEntry.label}` : ''}. Click to switch.`}
               onClick={() => setDatasetsOpen(true)}
             >
-              <span className="wb-cm-active-ds-path wb-truncate">{activeEntry.path}</span>
+              <DatasetPath path={activeEntry.path} className="wb-cm-active-ds-path" />
               {activeEntry.shape.length > 0 && (
                 <span className="wb-cm-active-ds-shape wb-num">
                   {activeEntry.shape.join(' × ')}
@@ -819,12 +829,11 @@ export function DatasetBrowserPane({
                         }}
                       >
                         <div className="wb-data-entry-top">
-                          <span
-                            className="wb-data-entry-path wb-truncate"
+                          <DatasetPath
+                            path={entry.path}
+                            className="wb-data-entry-path"
                             title={entry.label ? `${entry.path} — ${entry.label}` : entry.path}
-                          >
-                            {entry.path}
-                          </span>
+                          />
                           {entry.is_complex && <span className="wb-badge-complex">complex</span>}
                           {entry.is_coordinate && <span className="wb-meta-tag">axis</span>}
                         </div>

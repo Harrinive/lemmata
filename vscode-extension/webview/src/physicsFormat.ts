@@ -389,6 +389,11 @@ export function humanizePhysicsKey(
     return [mapped, qualifier, unit].filter(Boolean).join(' ');
   }
 
+  const indexed = /^([A-Za-z])_?(\d+)$/.exec(stem);
+  if (indexed) {
+    return [`$${indexed[1]}_{${indexed[2]}}$`, qualifier, unit].filter(Boolean).join(' ');
+  }
+
   if (stem.includes('_over_')) {
     const splitIdx = stem.indexOf('_over_');
     const lhsRaw = stem.slice(0, splitIdx);
@@ -455,11 +460,11 @@ export function humanizePhysicsKey(
     if (/^(snr|qed|rf|h5|hdf5|dc|ac)$/i.test(w)) {
       return w.toUpperCase();
     }
-    if (isAllCapsAcronym(w)) {
-      return w;
-    }
     if (/^[a-z]\d+$/i.test(w)) {
       return `$${w[0]}_{${w.slice(1)}}$`;
+    }
+    if (isAllCapsAcronym(w)) {
+      return w;
     }
     if (idx === 0) {
       return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
@@ -491,6 +496,16 @@ function humanizeSnakeToken(tok: string): string {
   return parts.map((p) => p.replace(PI_WORD_RE, '$1π')).join(' ');
 }
 
+function isRegimeBand(value: unknown): boolean {
+  const finite = (endpoint: unknown) => typeof endpoint === 'number' && Number.isFinite(endpoint);
+  if (Array.isArray(value)) {
+    return value.length === 2 && value.every(finite);
+  }
+  if (value === null || typeof value !== 'object') return false;
+  const band = value as Record<string, unknown>;
+  return Object.keys(band).length === 2 && finite(band.min) && finite(band.max);
+}
+
 export function humanizeRegimeValue(val: unknown): string {
   if (val === null || val === undefined) return '—';
   if (typeof val === 'boolean') return val ? 'true' : 'false';
@@ -503,6 +518,9 @@ export function humanizeRegimeValue(val: unknown): string {
     return withUnicodeMinus(Number(val.toPrecision(4)).toString());
   }
   if (Array.isArray(val)) {
+    if (val.length > 0 && val.every(isRegimeBand)) {
+      return val.map(humanizeRegimeValue).join(' ∪ ');
+    }
     if (val.length === 2) {
       return `${humanizeRegimeValue(val[0])}–${humanizeRegimeValue(val[1])}`;
     }
@@ -574,8 +592,8 @@ export function formatRegimeBadge(
   explicitLabels?: Record<string, string> | null,
 ): string {
   const label = humanizePhysicsKey(key, explicitLabels);
-  if (Array.isArray(value) && value.length === 2) {
-    return `${label}: ${humanizeRegimeValue(value[0])}–${humanizeRegimeValue(value[1])}`;
+  if (Array.isArray(value) && (value.length === 2 || (value.length > 0 && value.every(isRegimeBand)))) {
+    return `${label}: ${humanizeRegimeValue(value)}`;
   }
   if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
     const rec = value as Record<string, unknown>;

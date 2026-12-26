@@ -257,6 +257,9 @@ export function ExpandedSlideView({
   }, [effectiveOpen, requestClose]);
 
   const accessibleTitle = stripLatexToAccessibleText(title);
+  const extensionIndex = figureFilename?.lastIndexOf('.') ?? -1;
+  const filenameStem = extensionIndex > 0 ? figureFilename?.slice(0, extensionIndex) : figureFilename;
+  const filenameExtension = extensionIndex > 0 ? figureFilename?.slice(extensionIndex) : '';
   const figureBarTitle = useMemo(() => {
     if (figureFilename) {
       const pretty = humanizeFigureFilename(figureFilename);
@@ -326,10 +329,13 @@ export function ExpandedSlideView({
               )}
               {figureFilename && (
                 <span
-                  className="wb-expanded-slide-filename wb-num wb-truncate"
+                  className="wb-expanded-slide-filename wb-num"
                   title={figurePath || figureFilename}
                 >
-                  {figureFilename}
+                  <span className="wb-truncate">{filenameStem}</span>
+                  {filenameExtension && (
+                    <span className="wb-expanded-slide-extension">{filenameExtension}</span>
+                  )}
                 </span>
               )}
             </div>

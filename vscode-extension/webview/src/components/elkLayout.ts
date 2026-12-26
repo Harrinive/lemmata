@@ -448,63 +448,60 @@ export function orderClusterSummariesByCausalFlow(
       summaryById.has(ce.targetClusterId),
   );
 
-  // Break any cross-section cycles deterministically in favor of high net-outflow / strong / spine-earlier sources.
-  const sortedCandidates = [...candidates].sort((a, b) => {
-    const sa = summaryById.get(a.sourceClusterId)!;
-    const sb = summaryById.get(b.sourceClusterId)!;
-    const ta = summaryById.get(a.targetClusterId)!;
-    const tb = summaryById.get(b.targetClusterId)!;
-    const aNet = (sa.outLinks - sa.inLinks) - (ta.outLinks - ta.inLinks);
-    const bNet = (sb.outLinks - sb.inLinks) - (tb.outLinks - tb.inLinks);
-    if (aNet !== bNet) return bNet - aNet;
-    if (a.count !== b.count) return b.count - a.count;
-    const coreCmp = compareSummaryCoreOrder(sa, sb);
-    if (coreCmp !== 0) return coreCmp;
-    return a.id.localeCompare(b.id);
-  });
-
-  const adj = new Map<string, Set<string>>();
-  for (const s of summaries) adj.set(s.id, new Set());
-
-  const canReach = (start: string, target: string): boolean => {
-    if (start === target) return true;
+  const outgoing = new Map(summaries.map((s) => [s.id, new Set<string>()]));
+  const incoming = new Map(summaries.map((s) => [s.id, new Set<string>()]));
+  for (const edge of candidates) {
+    outgoing.get(edge.sourceClusterId)!.add(edge.targetClusterId);
+    incoming.get(edge.targetClusterId)!.add(edge.sourceClusterId);
+  }
+  const reachable = (graph: ReadonlyMap<string, Set<string>>, start: string): Set<string> => {
     const seen = new Set<string>([start]);
     const stack = [start];
     while (stack.length > 0) {
-      const cur = stack.pop()!;
-      for (const nxt of adj.get(cur) ?? []) {
-        if (nxt === target) return true;
-        if (!seen.has(nxt)) {
-          seen.add(nxt);
-          stack.push(nxt);
+      for (const next of graph.get(stack.pop()!) ?? []) {
+        if (!seen.has(next)) {
+          seen.add(next);
+          stack.push(next);
         }
       }
     }
-    return false;
+    return seen;
   };
 
-  const inDeg = new Map<string, number>();
-  for (const s of summaries) inDeg.set(s.id, 0);
-
-  for (const ce of sortedCandidates) {
-    if (canReach(ce.targetClusterId, ce.sourceClusterId)) {
-      continue;
+  // Sections that can reach one another share a causal layer and use the core spine as their tie-breaker.
+  const component = new Map<string, string>();
+  for (const { id } of summaries) {
+    if (component.has(id)) continue;
+    const ancestors = reachable(incoming, id);
+    for (const descendant of reachable(outgoing, id)) {
+      if (ancestors.has(descendant)) component.set(descendant, id);
     }
-    const bucket = adj.get(ce.sourceClusterId)!;
-    if (!bucket.has(ce.targetClusterId)) {
-      bucket.add(ce.targetClusterId);
-      inDeg.set(ce.targetClusterId, (inDeg.get(ce.targetClusterId) ?? 0) + 1);
+  }
+
+  const adj = new Map<string, Set<string>>();
+  const inDeg = new Map<string, number>();
+  for (const id of new Set(component.values())) {
+    adj.set(id, new Set());
+    inDeg.set(id, 0);
+  }
+
+  for (const edge of candidates) {
+    const source = component.get(edge.sourceClusterId)!;
+    const target = component.get(edge.targetClusterId)!;
+    if (source === target) continue;
+    const bucket = adj.get(source)!;
+    if (!bucket.has(target)) {
+      bucket.add(target);
+      inDeg.set(target, inDeg.get(target)! + 1);
     }
   }
 
   // Kahn's algorithm + longest-path topological layering so roots (`inDeg === 0`) sit in layer 0.
   const layer = new Map<string, number>();
   const queue: string[] = [];
-  for (const s of summaries) {
-    layer.set(s.id, 0);
-    if ((inDeg.get(s.id) ?? 0) === 0) {
-      queue.push(s.id);
-    }
+  for (const [id, degree] of inDeg) {
+    layer.set(id, 0);
+    if (degree === 0) queue.push(id);
   }
 
   while (queue.length > 0) {
@@ -525,8 +522,8 @@ export function orderClusterSummariesByCausalFlow(
 
   return [...summaries]
     .sort((a, b) => {
-      const la = layer.get(a.id) ?? 0;
-      const lb = layer.get(b.id) ?? 0;
+      const la = layer.get(component.get(a.id)!) ?? 0;
+      const lb = layer.get(component.get(b.id)!) ?? 0;
       if (la !== lb) return la - lb;
       // Within layer 0, place active causal foundations (outgoing links > 0) ahead of isolated sections.
       if (la === 0) {

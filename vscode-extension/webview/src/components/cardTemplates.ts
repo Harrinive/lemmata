@@ -295,12 +295,16 @@ export function selectCardTakeawayText(node: GraphNode): string {
 export const selectCardBodyText = selectCardTakeawayText;
 
 const UNIT_TOKEN =
-  '(?:%|×|x|dB|Hz|kHz|MHz|GHz|THz|eV|meV|keV|MeV|GeV|ns|µs|μs|us|ms|s|K|mK|µK|μK|nm|µm|μm|mm|cm|m|T|mT|G|V|mV|µV|μV|A|mA|µA|μA|nA|W|mW|µW|μW|rad|deg|°|Φ₀|Φ_0)';
+  '(?:%|×|x|dB|Hz|kHz|MHz|GHz|THz|eV|meV|keV|MeV|GeV|ns|µs|μs|us|ms|s|K|mK|µK|μK|nm|µm|μm|mm|cm|m|T|mT|G|V|mV|µV|μV|A|mA|µA|μA|nA|W|mW|µW|μW|rad|deg|°|Φ₀|Φ_0|photons?)';
 const UNIT_PRESENT_RE = new RegExp(`(?:^|[\\s\\d}])(${UNIT_TOKEN})(?=[\\s),.;:\\]}]|$)`);
 const NUM_CORE =
-  '[+-]?(?:\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?(?:\\s*[×x]\\s*10\\^\\{?[+-]?\\d+\\}?)?|10\\^\\{?[+-]?\\d+\\}?)';
-const QUANT_EXPR = `(?:[≤≥<>≈~±]\\s*)?${NUM_CORE}(?:\\s*${UNIT_TOKEN})?`;
+  '[+-]?(?:10\\^\\{?[+-]?\\d+\\}?|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?(?:\\s*[×x]\\s*10\\^\\{?[+-]?\\d+\\}?)?)';
+const NUM_RANGE = `${NUM_CORE}(?:\\s*(?:–|—|-|\\.\\.)\\s*${NUM_CORE})?`;
+const QUANT_EXPR = `(?:[≤≥<>≈~±]\\s*)?${NUM_RANGE}(?:\\s*${UNIT_TOKEN})?`;
 const QUANT_WITH_UNIT = `(?:[≤≥<>≈~±]\\s*)?${NUM_CORE}\\s*${UNIT_TOKEN}`;
+const QUANT_LIST = `${QUANT_EXPR}(?:\\s*,\\s*${QUANT_EXPR})*`;
+const UNIT_LIST = `(?:${QUANT_EXPR}\\s*,\\s*)*${NUM_RANGE}\\s*${UNIT_TOKEN}`;
+const QUANT_END = '(?![\\w^]|\\.\\d|\\s*(?:[-–—]\\s*\\d|,\\s*[+-]?\\d))';
 
 const CONTRAST_ARROW_RE = new RegExp(
   `(${QUANT_EXPR})\\s*(?:→|->)\\s*(${QUANT_EXPR})`,
@@ -318,23 +322,23 @@ const CONTRAST_UNIT_TO_RE = new RegExp(
   'i',
 );
 const PROSE_NAMED_METRIC_RE = new RegExp(
-  `(?<![\\\\A-Za-z0-9_])([A-Za-z][A-Za-z0-9_\\-/]{0,16})\\s*(<=|>=|[=≈≤≥<>])\\s*(${QUANT_EXPR})`,
+  `(?<![\\\\A-Za-z0-9_])([A-Za-z][A-Za-z0-9_\\-/]{0,16})\\s*(<=|>=|[=≈≤≥<>])\\s*(${QUANT_LIST})${QUANT_END}`,
   'g',
 );
 const LEADING_OP_QUANT_RE = new RegExp(
-  `^\\s*(<=|>=|[=≈≤≥<>])\\s*(${QUANT_EXPR})`,
+  `^\\s*(<=|>=|[=≈≤≥<>])\\s*(${QUANT_LIST})${QUANT_END}`,
 );
 const STANDALONE_METRIC_RE = new RegExp(
-  `(?:^|[\\s(,;:])(([≤≥<>≈~±]\\s*)?${NUM_CORE}\\s*${UNIT_TOKEN})(?=[\\s),.;:]|$)`,
+  `(?<![\\w.])(${UNIT_LIST}|\\d+-photons?)${QUANT_END}`,
+  'g',
 );
 const MATH_CLAUSE_REL_RE =
   /^(.+?)\s*(=|\\approx|\\simeq|\\sim|\\leq|\\le|\\geq|\\ge|<=|>=|≤|≥|<|>)\s*(.+)$/;
-const MATH_RHS_NUMERIC_RE = new RegExp(
-  `^(?:[≤≥<>≈~±]\\s*)?${NUM_CORE}(?:\\s*(?:–|—|-|\\.\\.)\\s*${NUM_CORE})?(?:\\s*${UNIT_TOKEN})?$`,
-);
+const MATH_RHS_NUMERIC_RE = new RegExp(`^${QUANT_LIST}$`);
 const MATH_STANDALONE_UNIT_RE = new RegExp(
-  `^(?:[≤≥<>≈~±]\\s*)?${NUM_CORE}\\s*${UNIT_TOKEN}$`,
+  `^[≤≥<>≈~±]?\\s*${UNIT_LIST}$`,
 );
+const TRAILING_UNIT_RE = new RegExp(`^\\s+${UNIT_TOKEN}(?=[\\s,.;:?!)]|$)`);
 const CONTRAST_VERB_RE =
   /\b(?:refutes?|exceeds?|improves?|reduces?|suppresses?|doubles?|halves?|outperforms?|vs\.?|versus)\b/i;
 
@@ -346,6 +350,12 @@ const BARE_SETUP_LHS_RE =
 
 const OUTCOME_DIMENSIONLESS_LHS_RE =
   /(?:fidelity|snr|q_?factor|speedup|gain|margin|error|err|leak|safe|crit|ion|purcell|ratio|factor|p_err|p_leak|r2|r\^2|corr)/i;
+const OUTCOME_CUE_RE =
+  /\b(?:achiev\w*|bound(?:ed|s)?|ceilings?|certif\w*|chang\w*|decreas\w*|drops?|exceeds?|falls?|finds?|gains?|increas\w*|improv\w*|measur\w*|median|observ\w*|peaks?|plateau|predict\w*|reach\w*|reduc\w*|remain\w*|rises?|shift\w*|suppress\w*|yields?)\b/i;
+const SETUP_CUE_RE =
+  /^(?:(?:calculated|evaluated|measured|scanned|tested)\s+)?(?:across|assuming|at|between|for|given|over|under|using|when|where|with|within)\b/i;
+const SETUP_LABEL_RE = /^(?:band|frequency|grid|input|operating|parameter|scan|sweep|threshold)\b/i;
+const CRITERION_CUE_RE = /\b(?:acceptance threshold|criterion|precondition|tolerance)(?:\s+(?:is|of|was|at))?$/i;
 
 interface InlineTextSegment {
   kind: 'prose' | 'math';
@@ -436,6 +446,8 @@ function normalizeLatexForMetricScan(raw: string): string {
     .replace(/\\[,;:! ]/g, ' ')
     .replace(/\\(?:left|right)\b/g, '')
     .replace(/\$/g, '')
+    .replace(/--+/g, '–')
+    .replace(/µ\s+s\b/g, 'µs')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -458,7 +470,10 @@ function splitTopLevelMathClauses(mathInner: string): string[] {
     else if (ch === ')') depthParen = Math.max(0, depthParen - 1);
     else if (ch === '[') depthBracket += 1;
     else if (ch === ']') depthBracket = Math.max(0, depthBracket - 1);
-    else if ((ch === ',' || ch === ';') && depthBrace === 0 && depthParen === 0 && depthBracket === 0) {
+    else if (
+      (ch === ';' || (ch === ',' && !/^\s*[+-]?\d/.test(mathInner.slice(i + 1)))) &&
+      depthBrace === 0 && depthParen === 0 && depthBracket === 0
+    ) {
       const piece = mathInner.slice(start, i).trim();
       if (piece) out.push(piece);
       start = i + 1;
@@ -490,34 +505,6 @@ function isInequalityOp(op: string): boolean {
   return /^(?:<=|>=|<|>|≤|≥|\\le|\\leq|\\ge|\\geq)$/.test(op.trim());
 }
 
-function shouldSkipPreconditionEquality(
-  rawLhs: string,
-  op: string,
-  rhsHasUnit: boolean,
-): boolean {
-  const normLhs = normalizeLhsIdentifier(rawLhs);
-  if (!normLhs) return true;
-  // Always skip discretization, truncation, grid-step, and solver tolerance preconditions.
-  if (DISCRETIZATION_PRECOND_LHS_RE.test(normLhs)) {
-    return true;
-  }
-  const isBound = isInequalityOp(op);
-  if (isBound) {
-    // Keep genuine outcome bounds (e.g., `n <= 20`, `\bar{n} \le 27`, `\Delta_{\min} >= 0.35 MHz`).
-    return false;
-  }
-  if (rhsHasUnit) {
-    // Full physical equations carrying explicit units (MHz, GHz, kHz, µs, %, dB, ...) are valid highlights.
-    return false;
-  }
-  // Bare dimensionless equalities: skip setup/bias/ratio/index preconditions (`n_g = 0`, `E_J/E_C = 50`, `n = 21`)
-  // and skip any other dimensionless equality unless LHS clearly names an outcome metric.
-  if (BARE_SETUP_LHS_RE.test(normLhs)) {
-    return true;
-  }
-  return !OUTCOME_DIMENSIONLESS_LHS_RE.test(normLhs);
-}
-
 function isMeaningfulContrastPair(a: string, b: string, requireUnit: boolean): boolean {
   const hasUnit = UNIT_PRESENT_RE.test(a) || UNIT_PRESENT_RE.test(b);
   if (requireUnit) return hasUnit;
@@ -532,180 +519,136 @@ interface RankedMetricCandidate {
   highlight: MetricHighlight;
 }
 
+function metricContext(text: string, start: number, end: number) {
+  const before = text.slice(0, start).replace(/\$[^$]*\$/g, ' ');
+  const after = text.slice(end).trimStart();
+  const lead = before.split(/(?:[!?;]|\.(?!\d)|,)(?=\s|$)/).pop()?.trim() ?? '';
+  const setupCue = SETUP_CUE_RE.exec(lead);
+  const outcome = OUTCOME_CUE_RE.test(lead.slice(setupCue?.[0].length ?? 0));
+  const reportedValue = /\b(?:median|peak|maximum|minimum|mean|average|ceiling|floor)\b[^.!?;]*\b(?:is|was|are|were)\b/i.test(lead);
+  const parenthetical = /\(\s*$/.test(lead) && /^\)/.test(after);
+  const setup =
+    (!outcome && (Boolean(setupCue) || SETUP_LABEL_RE.test(after) || CRITERION_CUE_RE.test(lead))) ||
+    parenthetical;
+  const standaloneScore = reportedValue ? 42 : outcome ? 27 : 15;
+  return { outcome, setup, standaloneScore };
+}
+
 function extractContrastFromText(text: string): MetricHighlight | null {
   const norm = normalizeLatexForMetricScan(text);
-  const arrowMatch = CONTRAST_ARROW_RE.exec(norm);
-  if (arrowMatch && isMeaningfulContrastPair(arrowMatch[1], arrowMatch[2], false)) {
-    return {
-      primary: `${arrowMatch[1].trim()} → ${arrowMatch[2].trim()}`,
-      isContrast: true,
-    };
-  }
-  const vsMatch = CONTRAST_VS_RE.exec(norm);
-  if (vsMatch && isMeaningfulContrastPair(vsMatch[1], vsMatch[2], false)) {
-    return {
-      primary: `${vsMatch[1].trim()} vs. ${vsMatch[2].trim()}`,
-      isContrast: true,
-    };
-  }
-  const fromToMatch = CONTRAST_FROM_TO_RE.exec(norm);
-  if (fromToMatch && isMeaningfulContrastPair(fromToMatch[1], fromToMatch[2], true)) {
-    return {
-      primary: `${fromToMatch[1].trim()} → ${fromToMatch[2].trim()}`,
-      isContrast: true,
-    };
-  }
-  const unitToMatch = CONTRAST_UNIT_TO_RE.exec(norm);
-  if (unitToMatch && isMeaningfulContrastPair(unitToMatch[1], unitToMatch[2], true)) {
-    return {
-      primary: `${unitToMatch[1].trim()} → ${unitToMatch[2].trim()}`,
-      isContrast: true,
-    };
+  for (const [pattern, separator, requireUnit] of [
+    [CONTRAST_ARROW_RE, ' → ', false],
+    [CONTRAST_VS_RE, ' vs. ', false],
+    [CONTRAST_FROM_TO_RE, ' → ', true],
+    [CONTRAST_UNIT_TO_RE, ' → ', true],
+  ] as const) {
+    const match = pattern.exec(norm);
+    if (!match || !isMeaningfulContrastPair(match[1], match[2], requireUnit)) continue;
+    if (metricContext(norm, match.index, match.index + match[0].length).setup) continue;
+    return { primary: `${match[1].trim()}${separator}${match[2].trim()}`, isContrast: true };
   }
   return null;
 }
 
-function extractBestEquationOrBound(text: string): RankedMetricCandidate | null {
+function extractMetricCandidate(text: string): RankedMetricCandidate | null {
   const segs = splitInlineMathSpans(text);
   const isContrastCtx = CONTRAST_VERB_RE.test(text);
-  let best: RankedMetricCandidate | null = null;
+  const contrast = extractContrastFromText(text);
+  let best: RankedMetricCandidate | null = contrast ? { score: 60, highlight: contrast } : null;
 
-  const consider = (score: number, primary: string) => {
+  const consider = (primary: string, score: number) => {
+    if (visibleTextLength(primary) > 60) return;
     if (!best || score > best.score) {
       best = { score, highlight: { primary, isContrast: isContrastCtx } };
     }
   };
 
-  for (let idx = 0; idx < segs.length; idx++) {
-    const seg = segs[idx];
+  const considerNamed = (
+    lhs: string, op: string, rhs: string, primary: string, start: number, end: number,
+  ) => {
+    const normLhs = normalizeLhsIdentifier(lhs);
+    if (!normLhs || DISCRETIZATION_PRECOND_LHS_RE.test(normLhs)) return;
+    const context = metricContext(text, start, end);
+    if (context.setup) return;
+    const hasUnit = UNIT_PRESENT_RE.test(rhs);
+    const isBound = isInequalityOp(op);
+    const isRange = /\d\s*(?:–|—|-|\.\.)\s*[+-]?\d/.test(rhs);
+    const namedOutcome = OUTCOME_DIMENSIONLESS_LHS_RE.test(normLhs);
+    if (!hasUnit && !isBound && !namedOutcome) {
+      if (!context.outcome || (BARE_SETUP_LHS_RE.test(normLhs) && op === '=' && !isRange)) return;
+    }
+    const score = 25 + (hasUnit ? 15 : 0) + (isRange ? 8 : 0) + (context.outcome ? 15 : 0);
+    consider(primary, score);
+  };
+
+  let cursor = 0;
+  for (const [idx, seg] of segs.entries()) {
+    const start = text.indexOf(seg.raw, cursor);
+    const end = start + seg.raw.length;
+    cursor = end;
 
     if (seg.kind === 'math') {
-      // Check hybrid form: complete `$LHS$` immediately followed by prose `= 2.41 MHz` or `<= 20`.
-      const nextSeg = segs[idx + 1];
-      if (
-        nextSeg &&
-        nextSeg.kind === 'prose' &&
-        !/[=<>]|\\(?:le|leq|ge|geq|approx|simeq|sim)\b/.test(seg.text) &&
-        seg.text.length <= 34
-      ) {
-        const lead = LEADING_OP_QUANT_RE.exec(nextSeg.text);
-        if (lead) {
-          const op = lead[1].trim();
-          const rhs = lead[2].trim();
-          const rhsHasUnit = UNIT_PRESENT_RE.test(rhs);
-          if (!shouldSkipPreconditionEquality(seg.text, op, rhsHasUnit)) {
-            const score = (rhsHasUnit ? 30 : 0) + (isInequalityOp(op) ? 20 : 10);
-            consider(score, `${seg.raw} ${op} ${rhs}`);
-          }
-        }
+      const next = segs[idx + 1];
+      const proseAfter = next?.kind === 'prose' ? next.text : '';
+      const lead = LEADING_OP_QUANT_RE.exec(proseAfter);
+      if (lead && seg.text.length <= 34 && !MATH_CLAUSE_REL_RE.test(seg.text)) {
+        const op = lead[1].trim();
+        const rhs = lead[2].trim();
+        considerNamed(seg.text, op, rhs, `${seg.raw} ${op} ${rhs}`, start, end + lead[0].length);
       }
 
-      // Inspect complete equations/bounds INSIDE `$...$` without ever matching partial LaTeX macros.
+      const proseUnit = TRAILING_UNIT_RE.exec(proseAfter)?.[0] ?? '';
       for (const clause of splitTopLevelMathClauses(seg.text)) {
-        if (clause.length > 56) continue;
-        if (/\\(?:to|rightarrow|leftrightarrow|implies)\b|\\\\/.test(clause)) continue;
         const rel = MATH_CLAUSE_REL_RE.exec(clause);
         if (!rel) continue;
         const lhs = rel[1].trim();
         const op = rel[2].trim();
-        const rhs = rel[3].trim().replace(/[.,;:]+$/, '').trim();
-        if (!lhs || !rhs || lhs.length > 36 || /^\d/.test(lhs)) continue;
-        // Skip chained comparisons like `0 < x < 1` where RHS still contains another relation.
-        if (/[=<>]|\\(?:le|leq|ge|geq|approx)\b/.test(rhs)) continue;
+        const rhs = normalizeLatexForMetricScan(rel[3].replace(/[.,;:]+$/, ''));
+        if (!lhs || /^\d/.test(lhs) || !MATH_RHS_NUMERIC_RE.test(rhs)) continue;
+        considerNamed(lhs, op, rhs + proseUnit, `$${clause}$${proseUnit}`, start, end + proseUnit.length);
+      }
 
-        const normRhs = normalizeLatexForMetricScan(rhs);
-        if (!MATH_RHS_NUMERIC_RE.test(normRhs)) continue;
-        const rhsHasUnit = UNIT_PRESENT_RE.test(normRhs);
-        if (shouldSkipPreconditionEquality(lhs, op, rhsHasUnit)) continue;
-
-        const score = (rhsHasUnit ? 32 : 0) + (isInequalityOp(op) ? 22 : 10);
-        consider(score, `$${clause}$`);
+      const standalone = normalizeLatexForMetricScan(seg.text) + proseUnit;
+      const context = metricContext(text, start, end + proseUnit.length);
+      if (!context.setup && MATH_STANDALONE_UNIT_RE.test(standalone)) {
+        consider(`${seg.raw}${proseUnit}`, context.standaloneScore);
       }
       continue;
     }
 
-    // Prose segment strictly outside `$...$`: safe to match prose `var = value` with backslash guard.
-    PROSE_NAMED_METRIC_RE.lastIndex = 0;
-    let m: RegExpExecArray | null;
-    while ((m = PROSE_NAMED_METRIC_RE.exec(seg.text)) !== null) {
-      const lhs = m[1].trim();
-      const op = m[2].trim();
-      const rhs = m[3].trim();
-      const rhsHasUnit = UNIT_PRESENT_RE.test(rhs);
-      if (shouldSkipPreconditionEquality(lhs, op, rhsHasUnit)) continue;
-      const score = (rhsHasUnit ? 30 : 0) + (isInequalityOp(op) ? 20 : 10);
-      consider(score, `${lhs} ${op} ${rhs}`);
+    for (const m of seg.text.matchAll(PROSE_NAMED_METRIC_RE)) {
+      const [equation, lhs, op, rhs] = m;
+      considerNamed(lhs, op, rhs.trim(), equation, start + m.index, start + m.index + equation.length);
+    }
+    for (const m of seg.text.matchAll(STANDALONE_METRIC_RE)) {
+      const [raw] = m;
+      const context = metricContext(text, start + m.index, start + m.index + raw.length);
+      if (!context.setup) {
+        const quantity = raw.replace(/^(\d+)-photon(?:s)?$/, (_, n: string) => `${n} photon${n === '1' ? '' : 's'}`);
+        consider(quantity, context.standaloneScore);
+      }
     }
   }
-
   return best;
-}
-
-function extractStandaloneUnitMetric(text: string): MetricHighlight | null {
-  const segs = splitInlineMathSpans(text);
-  const isContrastCtx = CONTRAST_VERB_RE.test(text);
-
-  for (const seg of segs) {
-    if (seg.kind === 'prose') {
-      const standalone = STANDALONE_METRIC_RE.exec(seg.text);
-      if (standalone) {
-        return {
-          primary: standalone[1].trim(),
-          isContrast: isContrastCtx,
-        };
-      }
-    } else if (seg.kind === 'math' && seg.text.length <= 32) {
-      if (/[=]|\\(?:approx|simeq|sim)\b/.test(seg.text)) continue;
-      const norm = normalizeLatexForMetricScan(seg.text);
-      if (MATH_STANDALONE_UNIT_RE.test(norm)) {
-        return {
-          primary: norm,
-          isContrast: isContrastCtx,
-        };
-      }
-    }
-  }
-  return null;
 }
 
 function extractMetricHighlight(node: GraphNode, punchline: string): MetricHighlight | null {
   const kind = normalizeClaimKind(node.kind);
-  // Assumptions and questions always use the clean Statement / Question focal box (ADR 0004).
   if (kind === 'question' || kind === 'assumption') return null;
 
-  const primaryTexts = [punchline, node.title].filter(Boolean);
-  const allTexts = [...primaryTexts, node.statement ?? ''].filter(Boolean);
-
-  // Tier 1: Outcome contrasts (`15.2% → 25.0%`, `2.4 MHz → 0.18 MHz`, `37.7 µs vs. 1.39 µs`).
-  for (const text of allTexts) {
-    const contrast = extractContrastFromText(text);
-    if (contrast) return contrast;
-  }
-
-  // Tier 2: Full physical equations with units or outcome bounds (`n <= 20`, `$g_{01}/2\pi = 0.10\text{ GHz}$`),
-  // skipping bare parameter/precondition equalities (`n_g = 0`, `E_J/E_C = 50`, `N_cut = 80`, `n = 21`).
-  let bestPrimaryEq: RankedMetricCandidate | null = null;
-  for (const text of primaryTexts) {
-    const cand = extractBestEquationOrBound(text);
-    if (cand && (!bestPrimaryEq || cand.score > bestPrimaryEq.score)) {
-      bestPrimaryEq = cand;
+  const sources = [
+    { text: punchline, weight: 18 },
+    { text: node.title, weight: 14 },
+    { text: node.statement ?? '', weight: 0 },
+  ];
+  let best: RankedMetricCandidate | null = null;
+  for (const { text, weight } of sources) {
+    const candidate = extractMetricCandidate(text);
+    if (candidate && (!best || candidate.score + weight > best.score)) {
+      best = { score: candidate.score + weight, highlight: candidate.highlight };
     }
   }
-  if (bestPrimaryEq) return bestPrimaryEq.highlight;
-
-  if (node.statement) {
-    const stmtEq = extractBestEquationOrBound(node.statement);
-    if (stmtEq) return stmtEq.highlight;
-  }
-
-  // Tier 3: Standalone physical quantities with explicit units (e.g. `3%`, `37.7 µs`, `≤ 100 kHz`).
-  for (const text of allTexts) {
-    const standalone = extractStandaloneUnitMetric(text);
-    if (standalone) return standalone;
-  }
-
-  // No genuine outcome metric found -> fall back cleanly to `'statement'` slide layout.
-  return null;
+  return best?.highlight ?? null;
 }
 
 /**

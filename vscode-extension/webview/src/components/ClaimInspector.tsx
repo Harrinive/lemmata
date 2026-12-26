@@ -63,27 +63,7 @@ function buildRegimeEntries(node: GraphNode): RegimeEntry[] {
   if (node.regime && Object.keys(node.regime).length > 0) {
     for (const [k, v] of Object.entries(node.regime)) {
       const label = node.regime_labels?.[k] ?? humanizePhysicsKey(k);
-      let value: string;
-      if (Array.isArray(v) && v.length === 2) {
-        value = `${formatNumber(v[0])} – ${formatNumber(v[1])}`;
-      } else if (
-        v !== null &&
-        typeof v === 'object' &&
-        !Array.isArray(v) &&
-        ('min' in v || 'max' in v)
-      ) {
-        const rec = v as { min?: unknown; max?: unknown };
-        if (rec.min !== undefined && rec.max !== undefined) {
-          value = `${formatNumber(rec.min)} – ${formatNumber(rec.max)}`;
-        } else if (rec.min !== undefined) {
-          value = `≥ ${formatNumber(rec.min)}`;
-        } else {
-          value = `≤ ${formatNumber(rec.max)}`;
-        }
-      } else {
-        value = formatNumber(v);
-      }
-      entries.push({ label, value });
+      entries.push({ label, value: formatNumber(v) });
     }
     return entries;
   }
