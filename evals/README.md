@@ -20,6 +20,7 @@ Automated offline and live evaluation suite for [Lemmata](../README.md) (see [AR
 | `evals/test_offline_harness.py` | Fast (`<15 s`, offline) `@pytest.mark.eval_offline` pytest suite verifying Slurm submission and pull safety, thumbnail caching, label humanization, Knowledge Curator non-clobbering, and scheduler latency. |
 | `evals/ui_hillclimb.py` | Playwright, Chrome, and offline `axe-core` runner checking UI and UX invariants across 320x820 Acpira panels (under iframe CSP) and 1440x900 Visual Workbench views in dark and light themes. |
 | `evals/run_live_evals.py` | Live scenario runner (`S1` through `S6`, `pass^k`) executing headless `claude` or `codex` runs in fresh `lemmata init` workspaces. |
+| `evals/trial10.py` and `evals/trial10_run.py` | [Trial 10 handoff](../docs/audits/trials/trial-10-plan.md) for the baseline, script summaries and independent review. Preparation is offline. The single-case runner defaults to preview. |
 | `evals/kg_org_benchmark.py` | Spoiler-free multi-folder corpus isolation, deterministic knowledge graph structural gates, and Dual-Lens benchmark runner. |
 | `evals/e2e_hillclimb.md` | Self-contained end-to-end interactive hill-climb playbook (monitor → independent multi-dimensional audit → parallel fixes → CI/install → reset) for single rounds or continuous semi-autonomous loops. |
 | `evals/e2e_history.jsonl` | Append-only per-trial scorecard and telemetry ledger backing `evals/e2e_hillclimb.md` (detailed reports archived under `docs/audits/trials/`). |
