@@ -97,7 +97,7 @@ _STRICT_NON_COORD_TOKENS: frozenset[str] = frozenset(
     }
 )
 _COORD_SUFFIX_RE = re.compile(
-    r"(?:_grid|_axis|_axes|_coord|_coords|_sweep|_mesh|_ticks|_pts|_points|_ladder|_zoom|_index|_idx|_cut|_ints|_nbars|_all(?:_[a-z0-9]+)?)$",
+    r"(?:_grid|_axis|_axes|_coord|_coords|_sweep|_mesh|_ticks|_pts|_points|_ladder|_zoom|_index|_idx|_cut|_cutoffs?|_ints|_nbars|_all(?:_[a-z0-9]+)?)$",
     re.IGNORECASE,
 )
 _COORD_PREFIX_RE = re.compile(
@@ -109,6 +109,8 @@ _COORD_PREFIX_RE = re.compile(
 _CONVERGENCE_GROUP_TOKENS: frozenset[str] = frozenset(
     {"convergence", "conv", "refinement", "ladder"}
 )
+_SIZE_LADDER_RE = re.compile(r"(?:^hilbert_|(?:^|_)sizes?$)", re.IGNORECASE)
+_EVENT_GROUP_TOKENS = frozenset({"event", "events", "crossings"})
 _DIAGNOSTIC_GROUP_TOKENS: frozenset[str] = frozenset(
     {
         "convergence",
@@ -122,7 +124,7 @@ _DIAGNOSTIC_GROUP_TOKENS: frozenset[str] = frozenset(
     }
 )
 _DIAGNOSTIC_NAME_RE = re.compile(
-    r"(?:^|_)(?:conv(?:$|_|ergence)|edge_prob|step_ov|overlap_min|residual|residuals|err|error|diag(?:$|_|nostic))",
+    r"(?:^|_)(?:conv(?:$|_|ergence)|edge_prob|step_ov|overlap_min|residual|residuals|err|error|diag(?:$|_|nostic)|cause(?:$|_))",
     re.IGNORECASE,
 )
 _SECONDARY_GROUP_TOKENS: frozenset[str] = frozenset(
@@ -255,6 +257,11 @@ def _is_in_coord_group(ds_path: str) -> bool:
     return grp_name in _COORD_GROUP_NAMES
 
 
+def _has_group_token(ds_path: str, group_tokens: frozenset[str]) -> bool:
+    parent = _parent_group_path(ds_path)
+    return bool(group_tokens.intersection(re.split(r"[^a-z0-9]+", parent.lower())))
+
+
 def _coord_core_tokens(ds_path: str) -> tuple[str, set[str]]:
     base = ds_path.rsplit("/", 1)[-1].strip().lower()
     tokens = [tok for tok in base.split("_") if tok]
@@ -306,18 +313,11 @@ def _disambiguate_coord_matches(
     axis_hint: str,
     matches: list[tuple[str, h5py.Dataset]],
     *,
-    used_coord_paths: set[str] | None = None,
+    require_axis_hint: bool = False,
 ) -> tuple[str, h5py.Dataset] | None:
     """Resolve multiple same-length coordinate candidates ONLY when an unambiguous semantic hint matches."""
-    if len(matches) <= 1:
+    if len(matches) <= 1 and not require_axis_hint:
         return matches[0] if matches else None
-
-    if used_coord_paths:
-        unused = [(p, ds_obj) for p, ds_obj in matches if p not in used_coord_paths]
-        if len(unused) == 1:
-            return unused[0]
-        if 1 < len(unused) < len(matches):
-            matches = unused
 
     cand_info = [
         (cand_path, cand_ds, *_coord_core_tokens(cand_path))
@@ -341,6 +341,9 @@ def _disambiguate_coord_matches(
         ]
         if len(hint_hits) == 1:
             return hint_hits[0]
+
+    if require_axis_hint:
+        return None
 
     # Hint 2: 1D dataset naming convention `*_vs_<coord>` (e.g. `n_ion_0_vs_dn`, `chi35_7p5_vs_nr`)
     ds_base = ds_path.rsplit("/", 1)[-1].strip().lower()
@@ -450,7 +453,6 @@ def _disambiguate_via_sibling_group(
             sib_ds_path,
             coord_index=coord_index,
             coord_values=coord_values,
-            load_values=False,
             allow_sibling_transfer=False,
         )
         if ax < len(sib_axes) and sib_axes[ax].name.startswith("/"):
@@ -700,7 +702,15 @@ def _build_h5_coord_index(
         if obj.ndim != 1 or int(obj.shape[0]) < 2 or not _is_real_numeric_dtype(obj.dtype):
             return
         ds_path = "/" + name.lstrip("/")
-        if not (_is_h5_dim_scale(obj) or _looks_like_coord_name(ds_path) or _is_in_coord_group(ds_path)):
+        if _is_h5_dim_scale(obj) or _has_group_token(ds_path, _EVENT_GROUP_TOKENS):
+            return
+        base = ds_path.rsplit("/", 1)[-1]
+        is_size_ladder = (
+            np.issubdtype(obj.dtype, np.integer)
+            and _has_group_token(ds_path, _CONVERGENCE_GROUP_TOKENS)
+            and _SIZE_LADDER_RE.search(base)
+        )
+        if not (_looks_like_coord_name(ds_path) or _is_in_coord_group(ds_path) or is_size_ladder):
             return
         arr = _read_1d_coord_values(obj, int(obj.shape[0]), require_monotonic=True)
         values_cache[ds_path] = arr
@@ -722,7 +732,6 @@ def _resolve_hdf5_axes(
     *,
     coord_index: dict[str, list[tuple[str, int, h5py.Dataset]]],
     coord_values: dict[str, np.ndarray[Any, Any] | None],
-    load_values: bool = True,
     allow_sibling_transfer: bool = True,
 ) -> list[_AxisMeta]:
     """Resolve physical per-axis coordinates and labels via (1) dims, (2) attrs, (3) sibling matching."""
@@ -733,38 +742,41 @@ def _resolve_hdf5_axes(
 
     parent = _parent_group_path(ds_path)
     axes_meta = [_AxisMeta() for _ in range(ndim)]
+    declared_axes: set[int] = set()
 
     # Priority 1: HDF5 Dimension Scales (ds.dims)
-    for ax in range(ndim):
-        dim_len = shape[ax]
+    for ax, dim_len in enumerate(shape):
         try:
             dim = ds.dims[ax]
             dim_label = _attr_to_str(getattr(dim, "label", ""))
             if dim_label:
                 axes_meta[ax].label = dim_label
                 axes_meta[ax].name = dim_label
-            for scale in dim.values():
-                if not isinstance(scale, h5py.Dataset):
-                    continue
-                if scale.ndim != 1 or int(scale.shape[0]) != dim_len:
-                    continue
-                if not _is_real_numeric_dtype(scale.dtype):
-                    continue
-                scale_path = "/" + str(scale.name).lstrip("/")
-                vals = (
-                    _read_1d_coord_values(scale, dim_len, require_monotonic=False)
-                    if load_values
-                    else None
-                )
-                if load_values and vals is None:
-                    continue
-                axes_meta[ax].name = scale_path
-                axes_meta[ax].label = _label_for_coord_dataset(scale, dim_label)
-                axes_meta[ax].values = vals
-                axes_meta[ax].inferred = False
-                break
-        except Exception:
+            if not len(dim):
+                continue
+            declared_axes.add(ax)
+            scales = [scale for scale in dim.values() if isinstance(scale, h5py.Dataset)]
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError):
             continue
+        if len(scales) > 1 and dim_label:
+            scales = [
+                scale
+                for scale in scales
+                if dim_label.casefold() in {
+                    _attr_to_str(scale.attrs.get("NAME")).casefold(),
+                    str(scale.name).rsplit("/", 1)[-1].casefold(),
+                    _label_for_coord_dataset(scale).casefold(),
+                }
+            ]
+        if len(scales) == 1:
+            scale = scales[0]
+            vals = _read_1d_coord_values(scale, dim_len, require_monotonic=False)
+            if vals is not None:
+                axes_meta[ax] = _AxisMeta(
+                    name="/" + str(scale.name).lstrip("/"),
+                    label=_label_for_coord_dataset(scale, dim_label),
+                    values=vals,
+                )
 
     # Priority 2: Explicit dataset attrs (axis_datasets, x_dataset, y_dataset, axis_labels, axis_names)
     attr_datasets = _coerce_str_sequence(ds.attrs.get("axis_datasets"))
@@ -780,21 +792,15 @@ def _resolve_hdf5_axes(
         ref = attr_datasets[ax]
         if not ref:
             continue
-        if axes_meta[ax].values is not None or (not load_values and axes_meta[ax].name.startswith("/")):
+        declared_axes.add(ax)
+        if axes_meta[ax].values is not None:
             continue
         resolved = _resolve_h5_dataset_ref(fh, parent, ref)
         if resolved is None:
             continue
         cand_path, cand_ds = resolved
-        dim_len = shape[ax]
-        if cand_ds.ndim != 1 or int(cand_ds.shape[0]) != dim_len or not _is_real_numeric_dtype(cand_ds.dtype):
-            continue
-        vals = (
-            _read_1d_coord_values(cand_ds, dim_len, require_monotonic=False)
-            if load_values
-            else None
-        )
-        if load_values and vals is None:
+        vals = _read_1d_coord_values(cand_ds, shape[ax], require_monotonic=False)
+        if vals is None:
             continue
         axes_meta[ax].name = cand_path
         if not axes_meta[ax].label:
@@ -815,20 +821,14 @@ def _resolve_hdf5_axes(
     # Priority 3: Conservative unique-length same-group / `/grids/` / ancestor coordinate matching
     # Never infer an unrelated sibling coordinate as the axis of a coordinate dataset itself.
     is_self_coord = _is_h5_dim_scale(ds) or (coord_values.get(ds_path) is not None)
-    if is_self_coord:
+    if is_self_coord or _has_group_token(ds_path, _EVENT_GROUP_TOKENS):
         return axes_meta
 
     scopes = _coord_search_scopes(parent, coord_index)
-    used_coord_paths: set[str] = {
-        m.name for m in axes_meta if m.name.startswith("/")
-    }
-    for ax in range(ndim):
-        has_coord = axes_meta[ax].values is not None or (
-            not load_values and axes_meta[ax].name.startswith("/")
-        )
-        dim_len = shape[ax]
-        if has_coord or dim_len < 2:
+    for ax, dim_len in enumerate(shape):
+        if ax in declared_axes or dim_len < 2:
             continue
+        repeated_len = shape.count(dim_len) > 1
         axis_hint = axes_meta[ax].name or axes_meta[ax].label
         for scope in scopes:
             matches = [
@@ -838,18 +838,14 @@ def _resolve_hdf5_axes(
             ]
             if not matches:
                 continue
-            chosen = (
-                matches[0]
-                if len(matches) == 1
-                else _disambiguate_coord_matches(
-                    ds_path,
-                    ndim,
-                    axis_hint,
-                    matches,
-                    used_coord_paths=used_coord_paths,
-                )
+            chosen = _disambiguate_coord_matches(
+                ds_path,
+                ndim,
+                axis_hint,
+                matches,
+                require_axis_hint=repeated_len or bool(axis_hint),
             )
-            if chosen is None and allow_sibling_transfer and scope == parent and len(matches) >= 2:
+            if chosen is None and not axis_hint and allow_sibling_transfer and scope == parent:
                 chosen = _disambiguate_via_sibling_group(
                     fh,
                     ds_path,
@@ -860,7 +856,7 @@ def _resolve_hdf5_axes(
                     coord_values=coord_values,
                 )
             composite_label = ""
-            if chosen is None and scope == parent and len(matches) >= 2:
+            if chosen is None and not repeated_len and not axis_hint and scope == parent and len(matches) >= 2:
                 grp_tokens = {
                     tok
                     for tok in re.split(r"[^a-z0-9]+", parent.rsplit("/", 1)[-1].lower())
@@ -878,16 +874,10 @@ def _resolve_hdf5_axes(
                 # Ambiguous candidate lengths in this scope with no semantic match: stay conservative.
                 break
             cand_path, cand_ds = chosen
-            vals = coord_values.get(cand_path) if load_values else None
-            if load_values and vals is None:
-                vals = _read_1d_coord_values(cand_ds, dim_len, require_monotonic=True)
-            if load_values and vals is None:
-                break
             axes_meta[ax].name = cand_path
-            used_coord_paths.add(cand_path)
             if not axes_meta[ax].label:
                 axes_meta[ax].label = composite_label or _label_for_coord_dataset(cand_ds)
-            axes_meta[ax].values = vals
+            axes_meta[ax].values = coord_values[cand_path]
             axes_meta[ax].inferred = True
             break
 
@@ -1405,15 +1395,15 @@ def _dataset_rank_key(entry: DataEntryInfo) -> tuple[int, int, int, int, int, st
         return (3, 0, 0, 0, -size, entry.path)
 
     # Tier 2: Convergence / verification / diagnostic arrays
-    if _is_diagnostic_dataset_path(entry.path):
+    if _is_diagnostic_dataset_path(entry.path) or _has_group_token(entry.path, _EVENT_GROUP_TOKENS):
         return (2, 0 if entry.ndim >= 2 else 1, group_priority, 0 if is_float_or_complex else 1, -size, entry.path)
 
     # Tier 0: Non-convergence, non-coordinate 2D/3D+ physical observable arrays
     if entry.ndim >= 2 and (size > 4 or entry.ndim == 2):
         return (
             0,
-            0 if has_resolved_coords else 1,
             group_priority,
+            0 if has_resolved_coords else 1,
             0 if is_float_or_complex else 1,
             -size,
             entry.path,
@@ -1450,7 +1440,6 @@ def _inspect_hdf5(target: Path, display: str, size_bytes: int) -> DataFileInspec
                         ds_path,
                         coord_index=coord_index,
                         coord_values=coord_values,
-                        load_values=False,
                     )
                     entries.append(
                         _entry_from_array_meta(
@@ -1822,7 +1811,6 @@ def _slice_hdf5(
             ds_path,
             coord_index=coord_index,
             coord_values=coord_values,
-            load_values=True,
         )
         indices, effective_selection = _resolve_array_selection(
             selection, shape, axes_meta=axes_meta
