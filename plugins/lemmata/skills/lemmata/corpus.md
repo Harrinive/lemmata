@@ -17,8 +17,8 @@ Load for multi-file corpus curation (`survey_research_corpus` -> `record_claims`
   Automated `numeric` writes stay `proposed` with receipt until review; grounded `assumption`/`analytic` may be `verified` under one consistent rubric per cone. Reserve `stale` for active claims only.
 
 ## Statements, Regimes & Artifacts
-- `statement`: paragraph 1 is the card excerpt (1–2 sentence takeaway); follow with concise bullets/table, equations with symbol definitions, dimensions, and `$...$` LaTeX (no backticked filenames).
-- `regime`: concise structured bounds only (no prose; linked runs auto-inherit physical params).
+- `statement`: Use `summary` or paragraph 1 for the takeaway. Define symbols and units. Use `$...$` in titles and `$$...$$` for key equations.
+- `regime`: Give explicit structured bounds per claim.
 - `artifacts`: `file`, `anchor` (`\label{...}`, heading, `def ...`; preferred over `line_start`/`line_end`), `run_id`, `hdf5_path`, `arxiv_id`, `doi`, `zotero_key`. `role` and citation `label` auto-derive. Attach figures directly.
 
 ## Edge Semantics & Refactors
