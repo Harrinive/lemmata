@@ -53,3 +53,19 @@ def test_protected_claim_summary_edit_does_not_propose_kind_change(tmp_path: Pat
     proposal = graph.load_proposal(entry["proposal_id"])
     assert proposal is not None
     assert proposal.operations[0]["fields"] == {"summary": "Which mechanism?"}
+
+
+@pytest.mark.unit
+def test_claim_search_returns_flat_matches_from_grouped_feed(tmp_path: Path) -> None:
+    server = build_workbench_mcp_server(tmp_path, include_cluster_tool=False)
+    tools = server._tool_manager._tools
+    tools["record_claims"].fn(
+        claims=[
+            {"id": "C-01", "cluster": "One", "title": "Bare gap", "statement": "Low drive."},
+            {"id": "C-02", "cluster": "Two", "title": "Dressed gap", "statement": "High drive."},
+        ]
+    )
+    search = tools["query_knowledge"].fn
+    assert {item["id"] for item in search()["items"]} == {"C-01", "C-02"}
+    assert [item["id"] for item in search(query="bare")["items"]] == ["C-01"]
+    assert search(query="absent")["items"] == []

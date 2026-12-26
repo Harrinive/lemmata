@@ -1657,13 +1657,8 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                 return graph
 
             feed = svc.get_knowledge_feed(query=query)
-            for item in feed["items"]:
-                item.pop("plot_thumbnail", None)
-                for fp in item.get("figure_previews", []):
-                    fp.pop("data_uri", None)
-                for a in item.get("artifacts", []):
-                    a.pop("thumbnail_data_uri", None)
-            resp: dict[str, Any] = {"counts": feed["counts"], "items": feed["items"]}
+            items = [item for group in feed["groups"] for item in group["items"]]
+            resp: dict[str, Any] = {"counts": feed["counts"], "items": items}
             if include_frontier:
                 resp["frontier"] = compute_research_frontier(root).model_dump(mode="json")
             return resp
