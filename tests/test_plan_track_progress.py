@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import sys
@@ -156,7 +157,7 @@ def test_study_deduplicates_script_edits_humanizes_slug_title_and_matches_source
         run_id=None,
         passed=True,
         created_at="2026-12-24T07:39:30+00:00",
-        source_sha256={"scripts/01_bare_transmon_spectrum.py": "f" * 64},
+        source_sha256={"scripts/01_bare_transmon_spectrum.py": hashlib.sha256(script.read_bytes()).hexdigest()},
         results=[
             InvariantResult(
                 name="convergence:N_cut",

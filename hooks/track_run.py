@@ -806,59 +806,6 @@ def run_tracked(
             _atomic_write_json(progress_path, dict(state))
         last_write_mono = now_m
 
-    initial_card: dict[str, Any] | None = None
-    existing_legacy_card: dict[str, Any] | None = None
-    if should_register:
-        run_name = _derive_run_name(name, study, source_files, safe_id)
-        initial_card = _build_runcard_dict(
-            run_id=safe_id,
-            name=run_name,
-            status="running",
-            started_at=started_iso,
-            study=study,
-            claim_ids=list(claim_ids or []),
-            physical_params=dict(params or {}),
-            source_files=source_files,
-            scientific_intent=eff_intent,
-            progress=_progress_snapshot(state),
-        )
-        _persist_runcard(ws, initial_card)
-        print(f"LEMMATA_RUN_ID={safe_id}", flush=True)
-    else:
-        existing_legacy_card = _read_existing_runcard(ws, safe_id)
-
-    track_artifacts = should_register or existing_legacy_card is not None
-    before_artifacts = _snapshot_artifact_mtimes(ws) if track_artifacts else {}
-
-    env = dict(os.environ)
-    env["PYTHONUNBUFFERED"] = "1"
-    env["LEMMATA_RUN_ID"] = safe_id
-    env["LEMMATA_TRACKED_RUN_ID"] = safe_id
-    env["LEMMATA_PROGRESS_FILE"] = str(progress_path)
-
-    proc = subprocess.Popen(
-        exec_cmd,
-        cwd=str(ws),
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        bufsize=0,
-    )
-
-    with state_lock:
-        state["pid"] = proc.pid
-        _flush(force=True)
-
-    def _forward_signal(signum: int, _frame: Any) -> None:
-        with contextlib.suppress(OSError):
-            proc.send_signal(signum)
-
-    prev_int = signal.getsignal(signal.SIGINT)
-    prev_term = signal.getsignal(signal.SIGTERM)
-    with contextlib.suppress(ValueError):
-        signal.signal(signal.SIGINT, _forward_signal)
-        signal.signal(signal.SIGTERM, _forward_signal)
-
     tracker = _ProgressTracker()
 
     def _pump(stream: Any, target: Any) -> None:
@@ -888,14 +835,16 @@ def run_tracked(
                 parsed = parse_progress_line(line_str)
                 if parsed is not None:
                     with state_lock:
-                        tracker.apply(parsed, state)
-                        _flush(force=(state.get("pct") == _RUNNING_MAX_PCT))
+                        if state["state"] == "running":
+                            tracker.apply(parsed, state)
+                            _flush(force=(state.get("pct") == _RUNNING_MAX_PCT))
         if buf:
             parsed = parse_progress_line(bytes(buf).decode("utf-8", errors="replace"))
             if parsed is not None:
                 with state_lock:
-                    tracker.apply(parsed, state)
-                    _flush(force=True)
+                    if state["state"] == "running":
+                        tracker.apply(parsed, state)
+                        _flush(force=True)
 
     stop_heartbeat = threading.Event()
 
@@ -906,60 +855,129 @@ def run_tracked(
                 if state["state"] == "running":
                     _flush(force=True)
 
-    t_out = threading.Thread(target=_pump, args=(proc.stdout, sys.stdout), daemon=True)
-    t_err = threading.Thread(target=_pump, args=(proc.stderr, sys.stderr), daemon=True)
-    t_hb = threading.Thread(target=_heartbeat, daemon=True)
-    t_out.start()
-    t_err.start()
-    t_hb.start()
+    proc: subprocess.Popen[bytes] | None = None
+    interrupted: int | None = None
+
+    def _forward_signal(signum: int, _frame: Any) -> None:
+        nonlocal interrupted
+        interrupted = signum
+        if proc is not None:
+            with contextlib.suppress(OSError):
+                proc.send_signal(signum)
+
+    previous_handlers = {}
+    signals = [signal.SIGINT, signal.SIGTERM]
+    if hasattr(signal, "SIGHUP"):
+        signals.append(signal.SIGHUP)
+    if threading.current_thread() is threading.main_thread():
+        for sig in signals:
+            previous_handlers[sig] = signal.signal(sig, _forward_signal)
 
     try:
-        rc = proc.wait()
-        stop_heartbeat.set()
-        t_out.join(timeout=2.0)
-        t_err.join(timeout=2.0)
-        t_hb.join(timeout=1.0)
-    finally:
-        stop_heartbeat.set()
-        with contextlib.suppress(ValueError):
-            signal.signal(signal.SIGINT, prev_int)
-            signal.signal(signal.SIGTERM, prev_term)
-
-    with state_lock:
-        state["exit_code"] = rc
-        state["pid"] = None
-        if rc == 0:
-            state["state"] = "completed"
-            if state["total"] is not None:
-                state["completed"] = state["total"]
-            state["pct"] = 100.0
+        initial_card: dict[str, Any] | None = None
+        existing_legacy_card: dict[str, Any] | None = None
+        if should_register:
+            state["pid"] = os.getpid()
+            _flush(force=True)
+            run_name = _derive_run_name(name, study, source_files, safe_id)
+            initial_card = _build_runcard_dict(
+                run_id=safe_id,
+                name=run_name,
+                status="running",
+                started_at=started_iso,
+                study=study,
+                claim_ids=list(claim_ids or []),
+                physical_params=dict(params or {}),
+                source_files=source_files,
+                scientific_intent=eff_intent,
+                progress=_progress_snapshot(state),
+            )
+            _persist_runcard(ws, initial_card)
+            print(f"LEMMATA_RUN_ID={safe_id}", flush=True)
         else:
-            state["state"] = "failed"
-        _flush(force=True)
-        final_progress = _progress_snapshot(state)
-        elapsed_s = float(state["elapsed_seconds"])
+            existing_legacy_card = _read_existing_runcard(ws, safe_id)
 
-    if track_artifacts:
-        base_card = initial_card if initial_card is not None else existing_legacy_card
-        current = _read_existing_runcard(ws, safe_id) or (dict(base_card) if base_card is not None else None)
-        if current is not None:
-            new_figures, new_data = _discover_new_artifacts(ws, before_artifacts)
-            current["source_files"] = _merge_unique(current.get("source_files"), source_files)
-            if rc == 0:
-                current["figures"] = _merge_unique(current.get("figures"), new_figures)
-            current["data_files"] = _merge_unique(current.get("data_files"), new_data)
-            if not str(current.get("scientific_intent") or "").strip() and eff_intent:
-                current["scientific_intent"] = eff_intent
-            current["progress"] = final_progress
-            if current.get("runtime_seconds") is None:
-                current["runtime_seconds"] = elapsed_s
-            if rc == 0:
-                if current.get("status") in {"planned", "running", None}:
-                    current["status"] = "success"
+        track_artifacts = should_register or existing_legacy_card is not None
+        before_artifacts = _snapshot_artifact_mtimes(ws) if track_artifacts else {}
+
+        env = dict(os.environ)
+        env["PYTHONUNBUFFERED"] = "1"
+        env["LEMMATA_RUN_ID"] = safe_id
+        env["LEMMATA_TRACKED_RUN_ID"] = safe_id
+        env["LEMMATA_PROGRESS_FILE"] = str(progress_path)
+
+        rc = 1
+        try:
+            if interrupted is not None:
+                rc = -interrupted
             else:
-                current["status"] = "failed"
-                current["overall_health"] = "fail"
-            _persist_runcard(ws, current)
+                proc = subprocess.Popen(
+                    exec_cmd,
+                    cwd=str(ws),
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    bufsize=0,
+                )
+                if interrupted is not None:
+                    _forward_signal(interrupted, None)
+
+                with state_lock:
+                    state["pid"] = proc.pid
+                    _flush(force=True)
+
+                t_out = threading.Thread(target=_pump, args=(proc.stdout, sys.stdout), daemon=True)
+                t_err = threading.Thread(target=_pump, args=(proc.stderr, sys.stderr), daemon=True)
+                t_hb = threading.Thread(target=_heartbeat, daemon=True)
+                t_out.start()
+                t_err.start()
+                t_hb.start()
+
+                rc = proc.wait()
+                stop_heartbeat.set()
+                t_out.join(timeout=2.0)
+                t_err.join(timeout=2.0)
+                t_hb.join(timeout=1.0)
+        finally:
+            stop_heartbeat.set()
+            with state_lock:
+                state["exit_code"] = rc
+                state["pid"] = None
+                if rc == 0:
+                    state["state"] = "completed"
+                    if state["total"] is not None:
+                        state["completed"] = state["total"]
+                    state["pct"] = 100.0
+                else:
+                    state["state"] = "failed"
+                _flush(force=True)
+                final_progress = _progress_snapshot(state)
+                elapsed_s = float(state["elapsed_seconds"])
+
+            if track_artifacts:
+                base_card = initial_card if initial_card is not None else existing_legacy_card
+                current = _read_existing_runcard(ws, safe_id) or (dict(base_card) if base_card is not None else None)
+                if current is not None:
+                    new_figures, new_data = _discover_new_artifacts(ws, before_artifacts)
+                    current["source_files"] = _merge_unique(current.get("source_files"), source_files)
+                    if rc == 0:
+                        current["figures"] = _merge_unique(current.get("figures"), new_figures)
+                    current["data_files"] = _merge_unique(current.get("data_files"), new_data)
+                    if not str(current.get("scientific_intent") or "").strip() and eff_intent:
+                        current["scientific_intent"] = eff_intent
+                    current["progress"] = final_progress
+                    if current.get("runtime_seconds") is None:
+                        current["runtime_seconds"] = elapsed_s
+                    if rc == 0:
+                        if current.get("status") in {"planned", "running", None}:
+                            current["status"] = "success"
+                    else:
+                        current["status"] = "failed"
+                        current["overall_health"] = "fail"
+                    _persist_runcard(ws, current)
+    finally:
+        for sig, handler in previous_handlers.items():
+            signal.signal(sig, handler)
 
     return rc
 
@@ -1037,7 +1055,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         claim_ids = _parse_claim_args(args.claims)
         params = _parse_params_args(args.params)
-        return run_tracked(
+        rc = run_tracked(
             args.run_id,
             command,
             workspace=ws,
@@ -1047,6 +1065,7 @@ def main(argv: list[str] | None = None) -> int:
             params=params or None,
             scientific_intent=args.scientific_intent or "",
         )
+        return 128 - rc if rc < 0 else rc
     except ValueError as exc:
         print(f"track_run.py: {exc}", file=sys.stderr)
         return 2

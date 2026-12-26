@@ -201,12 +201,18 @@ def _parse_iso_utc(raw: str | None) -> datetime | None:
 
 
 def _receipt_sort_key(receipt: VerificationReceipt) -> tuple[datetime, str, str]:
-    try:
-        parsed = datetime.fromisoformat(receipt.created_at.replace("Z", "+00:00"))
-        stamp = parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
-    except ValueError:
-        stamp = datetime.min.replace(tzinfo=UTC)
+    stamp = _parse_iso_utc(receipt.created_at) or datetime.min.replace(tzinfo=UTC)
     return (stamp, receipt.created_at, receipt.receipt_id)
+
+
+def _latest_linked_receipt(
+    workspace: Path, receipts: list[VerificationReceipt],
+) -> VerificationReceipt:
+    newest_first = sorted(receipts, key=_receipt_sort_key, reverse=True)
+    for receipt in newest_first:
+        if not receipt.passed or receipt.is_current(workspace):
+            return receipt
+    return newest_first[0]
 
 
 def _receipt_has_passing_convergence(receipt: VerificationReceipt | None) -> bool:
@@ -227,7 +233,7 @@ def _receipt_is_verified_check(receipt: VerificationReceipt | None) -> bool:
     return receipt.has_non_vacuous_pass() or _receipt_has_passing_convergence(receipt)
 
 
-def _receipt_health_checks(receipt: VerificationReceipt) -> list[dict[str, Any]]:
+def _tolerance_checks_from_receipt(receipt: VerificationReceipt) -> list[ToleranceCheck]:
     return [
         ToleranceCheck(
             name=inv.name,
@@ -235,9 +241,25 @@ def _receipt_health_checks(receipt: VerificationReceipt) -> list[dict[str, Any]]
             tolerance=inv.tolerance,
             status=inv.status,
             detail=inv.message,
-        ).model_dump(mode="json")
+        )
         for inv in receipt.results
     ]
+
+
+def _resolve_run_verification(
+    run: RunCard, receipt: VerificationReceipt | None, *, receipt_current: bool,
+) -> RunCard:
+    if run.status != RunStatus.SUCCESS or receipt is None:
+        return run
+    if not receipt_current:
+        return run.model_copy(update={"overall_health": HealthStatus.UNVERIFIED})
+    if not receipt.passed:
+        health = HealthStatus.FAIL
+    elif _receipt_is_verified_check(receipt) and run.overall_health != HealthStatus.WARN:
+        health = HealthStatus.PASS
+    else:
+        health = run.overall_health
+    return run.model_copy(update={"overall_health": health})
 
 
 def _inline_health_checks_passing(run: RunCard) -> bool:
@@ -267,9 +289,9 @@ def _extract_axis_value(run: RunCard, axis: str) -> Any:
     return run.parameters.numerical.get(axis)
 
 
-def _is_empty_wrapper_run(run: RunCard, eff_status: RunStatus) -> bool:
+def _is_empty_wrapper_run(run: RunCard) -> bool:
     """Return True if a completed run is an empty/unverified shell-wrapper stub (e.g. from track_run.py)."""
-    if eff_status != RunStatus.SUCCESS:
+    if run.status != RunStatus.SUCCESS:
         return False
     if run.overall_health != HealthStatus.UNVERIFIED:
         return False
@@ -284,7 +306,7 @@ def _is_verified_or_rich_run(run: RunCard) -> bool:
     """Return True if a run carries verified health or substantive physical parameters and observables."""
     if run.status != RunStatus.SUCCESS:
         return False
-    if _is_empty_wrapper_run(run, run.status):
+    if _is_empty_wrapper_run(run):
         return False
     return run.overall_health in {HealthStatus.PASS, HealthStatus.WARN} or (
         bool(run.parameters.physical) and bool(run.observables)
@@ -295,7 +317,7 @@ def _is_collapsible_retry_run(run: RunCard) -> bool:
     """Return True if a run is an empty wrapper stub or an unverified failed retry with no results."""
     if run.status in {RunStatus.PLANNED, RunStatus.RUNNING}:
         return False
-    if _is_empty_wrapper_run(run, run.status):
+    if _is_empty_wrapper_run(run):
         return True
     if run.status in {RunStatus.FAILED, RunStatus.CRASHED} or run.overall_health == HealthStatus.FAIL:
         return not run.observables and not run.health_checks
@@ -322,72 +344,80 @@ def _study_health_rank(study: dict[str, Any]) -> int:
     return 4
 
 
-def _resolve_runs_live_status(
-    runs_sorted: list[RunCard],
-    progress_map: dict[str, RunProgress],
-    now_dt: datetime,
-) -> tuple[
-    dict[str, RunStatus],
-    dict[str, RunProgress | None],
-    int,
-    int,
-    RunProgress | None,
-]:
-    """Resolve effective status and live progress across sorted runs without touching HDF5/thumbnails."""
-    effective_status_by_run: dict[str, RunStatus] = {}
-    effective_progress_by_run: dict[str, RunProgress | None] = {}
-    for r in runs_sorted:
-        live_p = progress_map.get(r.run_id) or r.progress
-        eff_st = r.status
-        if live_p is not None:
-            if r.status in {RunStatus.PLANNED, RunStatus.RUNNING}:
-                if live_p.state == "running":
-                    eff_st = RunStatus.RUNNING
-                elif live_p.state == "failed":
-                    eff_st = RunStatus.FAILED
-            if eff_st == RunStatus.RUNNING and live_p.elapsed_seconds is None:
-                started_dt = _parse_iso_utc(live_p.started_at or r.started_at)
-                if started_dt is not None:
-                    live_p = live_p.model_copy(
-                        update={
-                            "elapsed_seconds": round(
-                                max(0.0, (now_dt - started_dt).total_seconds()), 1
-                            )
-                        }
-                    )
-        elif eff_st == RunStatus.RUNNING:
-            started_dt = _parse_iso_utc(r.started_at)
-            elapsed_f = (
-                round(max(0.0, (now_dt - started_dt).total_seconds()), 1)
-                if started_dt is not None
-                else None
-            )
-            live_p = RunProgress(
-                state="running",
-                elapsed_seconds=elapsed_f,
-                started_at=r.started_at,
-            )
-        effective_status_by_run[r.run_id] = eff_st
-        effective_progress_by_run[r.run_id] = live_p
+_PROGRESS_STATUS = {
+    "running": RunStatus.RUNNING,
+    "completed": RunStatus.SUCCESS,
+    "failed": RunStatus.FAILED,
+    "crashed": RunStatus.CRASHED,
+    "cancelled": RunStatus.CANCELLED,
+    "stale": RunStatus.CRASHED,
+}
 
-    planned_count = sum(
-        1 for r in runs_sorted if effective_status_by_run[r.run_id] == RunStatus.PLANNED
-    )
-    running_count = sum(
-        1 for r in runs_sorted if effective_status_by_run[r.run_id] == RunStatus.RUNNING
-    )
-    live_progress: RunProgress | None = None
-    for r in reversed(runs_sorted):
-        if effective_status_by_run[r.run_id] == RunStatus.RUNNING:
-            live_progress = effective_progress_by_run[r.run_id]
-            break
 
+def _resolve_run_progress(
+    run: RunCard, live_progress: RunProgress | None, now: datetime,
+) -> RunCard:
+    """Project sidecar state onto the card without changing stored run history."""
+    status = run.status
+    progress = live_progress or run.progress
+    runtime = run.runtime_seconds
+    if progress is not None and status in {RunStatus.PLANNED, RunStatus.RUNNING}:
+        if progress.state == "running" and progress.pid is not None and not _is_pid_alive(progress.pid):
+            progress = progress.model_copy(update={"state": "stale"})
+        status = _PROGRESS_STATUS.get(progress.state, status)
+    if status == RunStatus.RUNNING:
+        progress = progress or RunProgress(state="running", started_at=run.started_at)
+        started = _parse_iso_utc(progress.started_at or run.started_at)
+        if started is not None:
+            elapsed = round(max(0.0, (now - started).total_seconds()), 1)
+            progress = progress.model_copy(update={"elapsed_seconds": elapsed})
+    elif (
+        runtime is None
+        and progress is not None
+        and progress.state in _PROGRESS_STATUS
+        and progress.state != "running"
+    ):
+        runtime = progress.elapsed_seconds
+    return run.model_copy(update={"status": status, "progress": progress, "runtime_seconds": runtime})
+
+
+def _study_live_counts(runs: list[RunCard]) -> tuple[int, int, RunProgress | None]:
+    running = [run for run in runs if run.status == RunStatus.RUNNING]
     return (
-        effective_status_by_run,
-        effective_progress_by_run,
-        planned_count,
-        running_count,
-        live_progress,
+        sum(run.status == RunStatus.PLANNED for run in runs),
+        len(running),
+        running[-1].progress if running else None,
+    )
+
+
+def _read_run_progress(path: Path) -> tuple[str, RunProgress] | None:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    run_id = str(raw.get("run_id") or path.stem).strip()
+    if not run_id:
+        return None
+
+    def integer(value: Any) -> int | None:
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    def number(value: Any) -> float | None:
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+    return run_id, RunProgress(
+        state=str(raw.get("state") or "running").strip().lower(),
+        completed=integer(raw.get("completed")),
+        total=integer(raw.get("total")),
+        pct=number(raw.get("pct")),
+        stage=str(raw.get("stage") or "").strip(),
+        elapsed_seconds=number(raw.get("elapsed_seconds")),
+        pid=integer(raw.get("pid")),
+        exit_code=integer(raw.get("exit_code")),
+        started_at=str(raw.get("started_at") or "") or None,
+        updated_at=str(raw.get("updated_at") or "") or None,
     )
 
 
@@ -561,22 +591,23 @@ class _StudiesMixin(_ServiceBase):
         self, runs: list[RunCard] | None = None
     ) -> dict[str, VerificationReceipt]:
         all_receipts = load_workspace_receipts(self.workspace)
-        latest: dict[str, tuple[tuple[datetime, str, str], VerificationReceipt]] = {}
+        linked: dict[str, list[VerificationReceipt]] = defaultdict(list)
         unlinked_by_source: dict[str, list[tuple[tuple[datetime, str, str], VerificationReceipt]]] = defaultdict(list)
 
         for receipt in all_receipts:
-            key = _receipt_sort_key(receipt)
             if receipt.run_id:
-                prev = latest.get(receipt.run_id)
-                if prev is None or key > prev[0]:
-                    latest[receipt.run_id] = (key, receipt)
+                linked[receipt.run_id].append(receipt)
             elif receipt.source_sha256:
+                key = _receipt_sort_key(receipt)
                 for src_rel in receipt.source_sha256:
                     norm_src = self._normalize_rel_path(src_rel) or src_rel.strip()
                     if norm_src:
                         unlinked_by_source[norm_src].append((key, receipt))
 
-        out: dict[str, VerificationReceipt] = {run_id: pair[1] for run_id, pair in latest.items()}
+        out = {
+            run_id: _latest_linked_receipt(self.workspace, receipts)
+            for run_id, receipts in linked.items()
+        }
 
         # Fallback: when `verify_physics` was called just before `log_study_run` (so receipt.run_id
         # is None), match by exact source file path + closest timestamp within a tight window.
@@ -585,7 +616,7 @@ class _StudiesMixin(_ServiceBase):
                 if r.run_id in out or not r.source_files:
                     continue
                 run_ts = _parse_iso_utc(r.started_at)
-                candidates: list[tuple[float, tuple[datetime, str, str], VerificationReceipt]] = []
+                candidates: dict[str, tuple[float, tuple[datetime, str, str], VerificationReceipt]] = {}
                 for sf in r.source_files:
                     norm_sf = self._normalize_rel_path(sf) or sf.strip()
                     for key, rcpt in unlinked_by_source.get(norm_sf, ()):
@@ -595,61 +626,25 @@ class _StudiesMixin(_ServiceBase):
                                 continue
                         else:
                             delta = 0.0
-                        candidates.append((delta, key, rcpt))
+                        candidates[rcpt.receipt_id] = (delta, key, rcpt)
                 if candidates:
-                    candidates.sort(key=lambda item: (item[0], -item[1][0].timestamp()))
-                    out[r.run_id] = candidates[0][2]
+                    out[r.run_id] = min(
+                        candidates.values(),
+                        key=lambda item: (
+                            not item[2].is_current(self.workspace), item[0], -item[1][0].timestamp(),
+                        ),
+                    )[2]
         return out
 
-    def _load_run_progress_map(self) -> dict[str, RunProgress]:
-        progress_dir = self.workspace / ".research" / "progress"
-        if not progress_dir.is_dir():
-            return {}
-        now_dt = datetime.now(UTC)
-        out: dict[str, RunProgress] = {}
-        for path in sorted(progress_dir.glob("*.json")):
-            if not path.is_file():
-                continue
-            try:
-                raw = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
-            if not isinstance(raw, dict):
-                continue
-            rid = str(raw.get("run_id") or path.stem).strip()
-            if not rid:
-                continue
-            state = str(raw.get("state") or "running").strip().lower()
-            pid_raw = raw.get("pid")
-            pid = int(pid_raw) if isinstance(pid_raw, int) and not isinstance(pid_raw, bool) else None
-            if state == "running" and pid is not None and not _is_pid_alive(pid):
-                state = "stale"
-            elapsed = raw.get("elapsed_seconds")
-            elapsed_f = (
-                float(elapsed)
-                if isinstance(elapsed, (int, float)) and not isinstance(elapsed, bool)
-                else None
-            )
-            if state == "running":
-                started_dt = _parse_iso_utc(raw.get("started_at"))
-                if started_dt is not None:
-                    elapsed_f = round(max(0.0, (now_dt - started_dt).total_seconds()), 1)
-            completed = raw.get("completed")
-            total = raw.get("total")
-            pct = raw.get("pct")
-            out[rid] = RunProgress(
-                state=state,
-                completed=int(completed) if isinstance(completed, int) and not isinstance(completed, bool) else None,
-                total=int(total) if isinstance(total, int) and not isinstance(total, bool) else None,
-                pct=float(pct) if isinstance(pct, (int, float)) and not isinstance(pct, bool) else None,
-                stage=str(raw.get("stage") or "").strip(),
-                elapsed_seconds=elapsed_f,
-                pid=pid,
-                exit_code=int(raw["exit_code"]) if isinstance(raw.get("exit_code"), int) and not isinstance(raw.get("exit_code"), bool) else None,
-                started_at=str(raw.get("started_at") or "") or None,
-                updated_at=str(raw.get("updated_at") or "") or None,
-            )
-        return out
+    def _load_study_runs(self) -> list[RunCard]:
+        runs = self._load_run_cards()
+        progress_map = dict(
+            record
+            for path in sorted((self.workspace / ".research" / "progress").glob("*.json"))
+            if (record := _read_run_progress(path)) is not None
+        )
+        now = datetime.now(UTC)
+        return [_resolve_run_progress(run, progress_map.get(run.run_id), now) for run in runs]
 
     def _load_claim_ids_by_run(self) -> dict[str, list[str]]:
         claims_dir = self.workspace / "knowledge" / "claims"
@@ -991,7 +986,6 @@ class _StudiesMixin(_ServiceBase):
         include_thumbnails: bool = True,
         receipts_by_run: dict[str, VerificationReceipt] | None = None,
         claim_ids_by_run: dict[str, list[str]] | None = None,
-        progress_by_run: dict[str, RunProgress] | None = None,
         cross_linked_figures: list[dict[str, Any]] | None = None,
         figure_registry: dict[str, dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
@@ -1002,38 +996,25 @@ class _StudiesMixin(_ServiceBase):
             if receipts_by_run is None
             else receipts_by_run
         )
+        current_receipt_run_ids = {
+            run.run_id
+            for run in runs_sorted
+            if (receipt := receipts_map.get(run.run_id)) is not None and receipt.is_current(self.workspace)
+        }
+        runs_sorted = [
+            _resolve_run_verification(
+                run, receipts_map.get(run.run_id), receipt_current=run.run_id in current_receipt_run_ids,
+            )
+            for run in runs_sorted
+        ]
         claims_map = (
             self._load_claim_ids_by_run() if claim_ids_by_run is None else claim_ids_by_run
         )
-        progress_map = (
-            self._load_run_progress_map() if progress_by_run is None else progress_by_run
-        )
+        planned_count, running_count, live_progress = _study_live_counts(runs_sorted)
 
-        now_dt = datetime.now(UTC)
-        (
-            effective_status_by_run,
-            effective_progress_by_run,
-            planned_count,
-            running_count,
-            live_progress,
-        ) = _resolve_runs_live_status(runs_sorted, progress_map, now_dt)
-
-        has_richer_or_verified_success = any(
-            effective_status_by_run[r.run_id] == RunStatus.SUCCESS
-            and not _is_empty_wrapper_run(r, effective_status_by_run[r.run_id])
-            and (
-                r.overall_health in {HealthStatus.PASS, HealthStatus.WARN}
-                or (bool(r.parameters.physical) and bool(r.observables))
-            )
-            for r in runs_sorted
-        )
-        superseded_wrapper_ids: set[str] = (
-            {
-                r.run_id
-                for r in runs_sorted
-                if _is_empty_wrapper_run(r, effective_status_by_run[r.run_id])
-            }
-            if has_richer_or_verified_success
+        superseded_wrapper_ids = (
+            {r.run_id for r in runs_sorted if _is_empty_wrapper_run(r)}
+            if any(_is_verified_or_rich_run(r) for r in runs_sorted)
             else set()
         )
 
@@ -1046,9 +1027,8 @@ class _StudiesMixin(_ServiceBase):
         passing_run_ids: set[str] = set()
         verification_source_by_run: dict[str, str] = {}
         for r in runs_sorted:
-            if r.run_id in superseded_wrapper_ids:
+            if r.run_id in superseded_wrapper_ids or r.status != RunStatus.SUCCESS:
                 continue
-            eff_st = effective_status_by_run[r.run_id]
             receipt = receipts_map.get(r.run_id)
             if (
                 r.coverage is not None
@@ -1056,21 +1036,20 @@ class _StudiesMixin(_ServiceBase):
                 or any(hc.name.startswith("convergence") for hc in r.health_checks)
             ):
                 has_any_convergence_assessment = True
-            has_receipt_pass = _receipt_is_verified_check(receipt)
-            has_inline_pass = _inline_health_checks_passing(r)
+            has_receipt_pass = r.run_id in current_receipt_run_ids and _receipt_is_verified_check(receipt)
+            has_inline_pass = (
+                receipt is None or r.run_id in current_receipt_run_ids
+            ) and _inline_health_checks_passing(r)
             verification_source_by_run[r.run_id] = (
                 "receipt" if has_receipt_pass else ("inline_checks" if has_inline_pass else "none")
             )
-            if eff_st in {RunStatus.PLANNED, RunStatus.RUNNING, RunStatus.FAILED, RunStatus.CRASHED}:
-                continue
             if r.coverage is not None:
                 if has_receipt_pass:
                     receipt_verified += 1
                 elif has_inline_pass:
                     inline_checked += 1
                 if (
-                    eff_st == RunStatus.SUCCESS
-                    and r.overall_health not in {HealthStatus.FAIL, HealthStatus.WARN}
+                    r.overall_health not in {HealthStatus.FAIL, HealthStatus.WARN}
                     and r.coverage.total_points > 0
                     and r.coverage.converged_points == r.coverage.total_points
                     and r.coverage.failed_points == 0
@@ -1079,28 +1058,25 @@ class _StudiesMixin(_ServiceBase):
                     converged += 1
                     converged_run_ids.add(r.run_id)
                     passing_run_ids.add(r.run_id)
-                elif eff_st == RunStatus.SUCCESS and r.overall_health == HealthStatus.PASS:
+                elif r.overall_health == HealthStatus.PASS:
                     passing_run_ids.add(r.run_id)
             elif has_receipt_pass:
                 receipt_verified += 1
                 if (
-                    eff_st == RunStatus.SUCCESS
-                    and r.overall_health not in {HealthStatus.FAIL, HealthStatus.WARN}
+                    r.overall_health not in {HealthStatus.FAIL, HealthStatus.WARN}
                     and _receipt_has_passing_convergence(receipt)
                 ):
                     converged += 1
                     converged_run_ids.add(r.run_id)
                     passing_run_ids.add(r.run_id)
-                elif eff_st == RunStatus.SUCCESS and r.overall_health == HealthStatus.PASS:
+                elif r.overall_health == HealthStatus.PASS:
                     passing_run_ids.add(r.run_id)
             elif has_inline_pass:
                 inline_checked += 1
-                if eff_st == RunStatus.SUCCESS and _inline_has_passing_convergence(r):
+                if _inline_has_passing_convergence(r):
                     converged += 1
                     converged_run_ids.add(r.run_id)
-                    passing_run_ids.add(r.run_id)
-                elif eff_st == RunStatus.SUCCESS:
-                    passing_run_ids.add(r.run_id)
+                passing_run_ids.add(r.run_id)
             elif r.health_checks and any(hc.status == HealthStatus.WARN for hc in r.health_checks):
                 inline_checked += 1
             else:
@@ -1109,7 +1085,7 @@ class _StudiesMixin(_ServiceBase):
         failed_run_ids = {
             r.run_id
             for r in runs_sorted
-            if effective_status_by_run[r.run_id] in {RunStatus.FAILED, RunStatus.CRASHED}
+            if r.status in {RunStatus.FAILED, RunStatus.CRASHED}
             or r.overall_health == HealthStatus.FAIL
         }
         failed = len(failed_run_ids)
@@ -1157,7 +1133,7 @@ class _StudiesMixin(_ServiceBase):
         num_param_run_count = 0
 
         for r in runs_sorted:
-            is_failed_run = effective_status_by_run[r.run_id] in {
+            is_failed_run = r.status in {
                 RunStatus.FAILED,
                 RunStatus.CRASHED,
             }
@@ -1247,7 +1223,7 @@ class _StudiesMixin(_ServiceBase):
         has_healthy_non_wrapper = any(
             r.run_id not in superseded_wrapper_ids
             and r.run_id not in failed_run_ids
-            and effective_status_by_run[r.run_id] == RunStatus.SUCCESS
+            and r.status == RunStatus.SUCCESS
             for r in runs_sorted
         )
         figures: list[str] = []
@@ -1450,7 +1426,7 @@ class _StudiesMixin(_ServiceBase):
         non_failed_intents = [
             r.scientific_intent.strip()
             for r in runs_sorted
-            if effective_status_by_run[r.run_id] not in {RunStatus.FAILED, RunStatus.CRASHED}
+            if r.status not in {RunStatus.FAILED, RunStatus.CRASHED}
             and r.scientific_intent.strip()
         ]
         all_intents = [r.scientific_intent.strip() for r in runs_sorted if r.scientific_intent.strip()]
@@ -1513,14 +1489,14 @@ class _StudiesMixin(_ServiceBase):
             1
             for r in runs_sorted
             if r.run_id not in superseded_wrapper_ids
-            and effective_status_by_run[r.run_id] == RunStatus.SUCCESS
+            and r.status == RunStatus.SUCCESS
         )
         record["passed_count"] = sum(
             1
             for r in runs_sorted
             if r.run_id not in superseded_failed_ids
             and r.run_id not in superseded_wrapper_ids
-            and effective_status_by_run[r.run_id] == RunStatus.SUCCESS
+            and r.status == RunStatus.SUCCESS
             and r.overall_health == HealthStatus.PASS
         )
         completed_runs = max(
@@ -1592,33 +1568,28 @@ class _StudiesMixin(_ServiceBase):
             table_rows: list[dict[str, Any]] = []
             for r in runs_sorted:
                 receipt = receipts_map.get(r.run_id)
-                row_health_checks = (
-                    [hc.model_dump(mode="json") for hc in r.health_checks]
-                    if r.health_checks
-                    else (_receipt_health_checks(receipt) if receipt is not None else [])
+                receipt_checks = _tolerance_checks_from_receipt(receipt) if receipt is not None else []
+                checks_are_receipt_based = not r.health_checks or any(
+                    check.name == saved.name for check in receipt_checks for saved in r.health_checks
                 )
-                eff_st = effective_status_by_run[r.run_id]
-                eff_prog = effective_progress_by_run[r.run_id]
-                v_src = verification_source_by_run.get(
-                    r.run_id,
-                    "receipt"
-                    if _receipt_is_verified_check(receipt)
-                    else ("inline_checks" if _inline_health_checks_passing(r) else "none"),
-                )
+                row_checks = receipt_checks if checks_are_receipt_based else r.health_checks
+                v_src = verification_source_by_run.get(r.run_id, "none")
                 row: dict[str, Any] = {
                     "run_id": r.run_id,
                     "name": r.name,
-                    "status": eff_st.value,
+                    "status": r.status.value,
                     "health": (
                         HealthStatus.FAIL.value
-                        if eff_st in {RunStatus.FAILED, RunStatus.CRASHED}
+                        if r.status in {RunStatus.FAILED, RunStatus.CRASHED}
                         else r.overall_health.value
                     ),
                     "verification_source": v_src,
                     "receipt_verified": v_src == "receipt",
-                    "inline_checks_passed": _inline_health_checks_passing(r),
+                    "inline_checks_passed": r.status == RunStatus.SUCCESS
+                    and (receipt is None or r.run_id in current_receipt_run_ids)
+                    and _inline_health_checks_passing(r),
                     "pinned": r.pinned,
-                    "progress": eff_prog.model_dump(mode="json") if eff_prog is not None else None,
+                    "progress": r.progress.model_dump(mode="json") if r.progress is not None else None,
                     "figures": r.figures,
                     "hdf5_datasets": [] if data_files else list(r.hdf5_datasets),
                     "hdf5_dataset_count": len(r.hdf5_datasets),
@@ -1628,7 +1599,7 @@ class _StudiesMixin(_ServiceBase):
                     "all_params": dict(r.parameters.physical),
                     "all_numerical": dict(r.parameters.numerical),
                     "all_observables": dict(r.observables),
-                    "health_checks": row_health_checks,
+                    "health_checks": [check.model_dump(mode="json") for check in row_checks],
                     "coverage": r.coverage.model_dump(mode="json") if r.coverage is not None else None,
                     "claim_ids": list(merged_claim_ids_by_run.get(r.run_id, r.claim_ids)),
                     "source_files": [self._normalize_rel_path(sf) or sf for sf in r.source_files],
@@ -1705,7 +1676,7 @@ class _StudiesMixin(_ServiceBase):
 
     def get_studies_progress(self) -> dict[str, Any]:
         """Lightweight poll of active run counts and live progress (no thumbnails, HDF5, or galleries)."""
-        runs = self._load_run_cards()
+        runs = self._load_study_runs()
         study_state = self._load_study_state()
         grouped = self._group_runs_by_study(runs)
         (
@@ -1715,16 +1686,12 @@ class _StudiesMixin(_ServiceBase):
             study_own_figures,
             cross_linked_fig_paths,
         ) = self._compute_study_figure_provenance(grouped)
-        progress_map = self._load_run_progress_map()
-        now_dt = datetime.now(UTC)
 
         studies_out: dict[str, dict[str, Any]] = {}
         has_active_runs = False
         for sid, (_, group_runs) in grouped.items():
             runs_sorted = sorted(group_runs, key=lambda r: (r.started_at or "", r.run_id))
-            eff_status, _, planned_count, running_count, live_progress = _resolve_runs_live_status(
-                runs_sorted, progress_map, now_dt
-            )
+            planned_count, running_count, live_progress = _study_live_counts(runs_sorted)
             st_entry = study_state.get(sid, {})
             pinned = bool(st_entry.get("pinned", any(r.pinned for r in runs_sorted)))
             own_figs = study_own_figures.get(sid, [])
@@ -1736,7 +1703,7 @@ class _StudiesMixin(_ServiceBase):
                 and planned_count == 0
                 and running_count == 0
                 and any(
-                    eff_status[r.run_id] == RunStatus.SUCCESS
+                    r.status == RunStatus.SUCCESS
                     and r.overall_health != HealthStatus.FAIL
                     for r in runs_sorted
                 )
@@ -1760,7 +1727,7 @@ class _StudiesMixin(_ServiceBase):
 
     def get_studies_overview_counts(self) -> dict[str, int]:
         """Fast study & run counts for `workbench.overview` (zero thumbnails/receipts/HDF5)."""
-        runs = self._load_run_cards()
+        runs = self._load_study_runs()
         study_state = self._load_study_state()
         grouped = self._group_runs_by_study(runs)
         (
@@ -1770,8 +1737,6 @@ class _StudiesMixin(_ServiceBase):
             study_own_figures,
             cross_linked_fig_paths,
         ) = self._compute_study_figure_provenance(grouped)
-        progress_map = self._load_run_progress_map()
-        now_dt = datetime.now(UTC)
 
         active = 0
         for sid, (_, grp_runs) in grouped.items():
@@ -1787,11 +1752,9 @@ class _StudiesMixin(_ServiceBase):
                 and not pinned
             ):
                 runs_sorted = sorted(grp_runs, key=lambda r: (r.started_at or "", r.run_id))
-                eff_status, _, planned_cnt, running_cnt, _ = _resolve_runs_live_status(
-                    runs_sorted, progress_map, now_dt
-                )
+                planned_cnt, running_cnt, _ = _study_live_counts(runs_sorted)
                 has_success = any(
-                    eff_status[r.run_id] == RunStatus.SUCCESS
+                    r.status == RunStatus.SUCCESS
                     and r.overall_health != HealthStatus.FAIL
                     for r in runs_sorted
                 )
@@ -1810,11 +1773,10 @@ class _StudiesMixin(_ServiceBase):
         include_thumbnails: bool = True,
     ) -> dict[str, Any]:
         """Group all runs into scalable Study cards filtered by `active | pinned | archived | all`."""
-        runs = self._load_run_cards()
+        runs = self._load_study_runs()
         study_state = self._load_study_state()
         receipts_by_run = self._load_latest_receipts_by_run(runs)
         claim_ids_by_run = self._load_claim_ids_by_run()
-        progress_by_run = self._load_run_progress_map()
         grouped = self._group_runs_by_study(runs)
         (
             figure_registry,
@@ -1836,7 +1798,6 @@ class _StudiesMixin(_ServiceBase):
                 include_thumbnails=include_thumbnails,
                 receipts_by_run=receipts_by_run,
                 claim_ids_by_run=claim_ids_by_run,
-                progress_by_run=progress_by_run,
                 cross_linked_figures=cross_linked_by_study.get(sid),
                 figure_registry=figure_registry,
             )
@@ -1902,7 +1863,7 @@ class _StudiesMixin(_ServiceBase):
         include_thumbnails: bool = True,
     ) -> dict[str, Any] | None:
         """Return full Study detail (heatmaps, changed-only diff table, gallery, stepper, H5Web links)."""
-        runs = self._load_run_cards()
+        runs = self._load_study_runs()
         study_state = self._load_study_state()
         grouped = self._group_runs_by_study(runs)
         if study_id not in grouped:
@@ -1920,7 +1881,6 @@ class _StudiesMixin(_ServiceBase):
             include_thumbnails=include_thumbnails,
             receipts_by_run=self._load_latest_receipts_by_run(group_runs),
             claim_ids_by_run=self._load_claim_ids_by_run(),
-            progress_by_run=self._load_run_progress_map(),
             cross_linked_figures=cross_linked_by_study.get(study_id),
             figure_registry=figure_registry,
         )
@@ -1970,7 +1930,7 @@ class _StudiesMixin(_ServiceBase):
         if mode_clean not in {"slice", "studies"}:
             raise ValueError(f"Invalid comparison mode {mode!r}; expected 'slice' or 'studies'")
 
-        runs = self._load_run_cards()
+        runs = self._load_study_runs()
         study_state = self._load_study_state()
         grouped: dict[str, tuple[str, list[RunCard]]] = {
             sid: (

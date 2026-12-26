@@ -52,6 +52,13 @@ from lemmata_cli.mcp_schemas import (
     _rel_workspace_path,
     _resolve_workspace,
 )
+from lemmata_cli.service_studies import (
+    _latest_linked_receipt,
+    _read_run_progress,
+    _receipt_sort_key,
+    _resolve_run_progress,
+    _tolerance_checks_from_receipt,
+)
 from lemmata_cli.workbench_service import (
     WorkbenchService,
     detect_configured_clusters,
@@ -409,34 +416,20 @@ def _diagnose_workspace_receipt_drift(
     exclude_receipt_id: str | None = None,
 ) -> str | None:
     """Detect prior passing receipts invalidated by `source_sha256`/convention drift."""
-    receipts = load_workspace_receipts(root)
-    if not receipts:
-        return None
-    passing = [r for r in receipts if r.has_non_vacuous_pass()]
-    if not passing:
-        return None
-
-    refreshed_runs = {
-        (r.run_id, r.contract_id)
-        for r in passing
-        if r.run_id and r.is_current(root)
-    }
-    refreshed_source_sets = {
-        frozenset(r.source_sha256.keys())
-        for r in passing
-        if r.source_sha256 and r.is_current(root)
-    }
+    latest: dict[tuple[str, str | frozenset[str]], VerificationReceipt] = {}
+    for receipt in load_workspace_receipts(root):
+        if not receipt.has_non_vacuous_pass():
+            continue
+        identity = receipt.run_id or frozenset(receipt.source_sha256) or receipt.receipt_id
+        key = (receipt.contract_id, identity)
+        previous = latest.get(key)
+        if previous is None or _receipt_sort_key(receipt) > _receipt_sort_key(previous):
+            latest[key] = receipt
 
     drifted_files: list[str] = []
     affected_ids: list[str] = []
-    for rcpt in passing:
-        if exclude_receipt_id and rcpt.receipt_id == exclude_receipt_id:
-            continue
-        if rcpt.is_current(root):
-            continue
-        if rcpt.run_id and (rcpt.run_id, rcpt.contract_id) in refreshed_runs:
-            continue
-        if rcpt.source_sha256 and frozenset(rcpt.source_sha256.keys()) in refreshed_source_sets:
+    for rcpt in latest.values():
+        if rcpt.receipt_id == exclude_receipt_id or rcpt.is_current(root):
             continue
         files = _find_receipt_source_drift(root, rcpt)
         if not files:
@@ -478,9 +471,10 @@ def _find_recent_track_run_wrapper(
 
     now = datetime.now(UTC)
     candidates: list[tuple[datetime, RunCard]] = []
-    for card in store.list_runs():
+    for stored_card in store.list_runs():
+        card = _run_with_latest_progress(root, stored_card, now)
         is_wrapper_tag = "track_run_wrapper" in (card.tags or [])
-        if card.status not in {RunStatus.RUNNING, RunStatus.SUCCESS}:
+        if card.status != RunStatus.SUCCESS:
             continue
         if card.observables or card.health_checks:
             continue
@@ -512,17 +506,10 @@ def _find_recent_track_run_wrapper(
     return candidates[0][1]
 
 
-def _tolerance_checks_from_receipt(receipt: VerificationReceipt) -> list[ToleranceCheck]:
-    return [
-        ToleranceCheck(
-            name=inv.name,
-            value=inv.measured,
-            tolerance=inv.tolerance,
-            status=inv.status,
-            detail=inv.message,
-        )
-        for inv in receipt.results
-    ]
+def _run_with_latest_progress(root: Path, card: RunCard, now: datetime) -> RunCard:
+    record = _read_run_progress(_progress_file_path(root, card.run_id))
+    progress = record[1] if record is not None and record[0] == card.run_id else None
+    return _resolve_run_progress(card, progress, now)
 
 
 def _find_matching_receipt(
@@ -536,17 +523,9 @@ def _find_matching_receipt(
     if not receipts:
         return None, []
 
-    def _stamp(r: VerificationReceipt) -> tuple[datetime, str, str]:
-        try:
-            parsed = datetime.fromisoformat(r.created_at.replace("Z", "+00:00"))
-            dt = parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
-        except ValueError:
-            dt = datetime.min.replace(tzinfo=UTC)
-        return (dt, r.created_at, r.receipt_id)
-
     by_run = [r for r in receipts if r.run_id == run_id]
     if by_run:
-        latest = max(by_run, key=_stamp)
+        latest = _latest_linked_receipt(root, by_run)
         return latest, _tolerance_checks_from_receipt(latest)
 
     if not source_files:
@@ -575,7 +554,7 @@ def _find_matching_receipt(
         }
         if not (norm_sources & rcpt_sources):
             continue
-        key = _stamp(rcpt)
+        key = _receipt_sort_key(rcpt)
         if run_ts is not None:
             delta = abs((key[0] - run_ts).total_seconds())
             if delta > 600.0:
@@ -586,25 +565,11 @@ def _find_matching_receipt(
 
     if not candidates:
         return None, []
-    candidates.sort(key=lambda item: (item[0], -item[1][0].timestamp()))
-    matched = candidates[0][2]
+    matched = min(
+        candidates,
+        key=lambda item: (not item[2].is_current(root), item[0], -item[1][0].timestamp()),
+    )[2]
     return matched, _tolerance_checks_from_receipt(matched)
-
-
-def _find_matching_receipt_checks(
-    root: Path,
-    *,
-    run_id: str,
-    source_files: list[str],
-    started_at: str | None,
-) -> list[ToleranceCheck]:
-    _, checks = _find_matching_receipt(
-        root,
-        run_id=run_id,
-        source_files=source_files,
-        started_at=started_at,
-    )
-    return checks
 
 
 def _health_from_checks(checks: list[ToleranceCheck]) -> HealthStatus:
@@ -725,6 +690,8 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 )
             )
             existing_card = store.get_run(eff_run_id) if eff_run_id else None
+            if existing_card is not None:
+                existing_card = _run_with_latest_progress(root, existing_card, datetime.now(UTC))
 
             resolved_source_files = (
                 [
@@ -865,8 +832,8 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                     verify_health = HealthStatus.PASS
                 else:
                     verify_health = HealthStatus.UNVERIFIED
-            elif not resolved_health_checks and status == "success":
-                matched_rcpt, resolved_health_checks = _find_matching_receipt(
+            elif status == "success":
+                matched_rcpt, receipt_checks = _find_matching_receipt(
                     root,
                     run_id=final_run_id,
                     source_files=resolved_source_files,
@@ -874,6 +841,7 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 )
                 if matched_rcpt is not None:
                     receipt_id = matched_rcpt.receipt_id
+                    resolved_health_checks = receipt_checks
                     is_curr = matched_rcpt.is_current(root)
                     verified = bool(matched_rcpt.has_non_vacuous_pass() and is_curr)
                     if not matched_rcpt.passed:
@@ -921,6 +889,7 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                             if runtime_seconds is not None
                             else progress_obj.elapsed_seconds
                         ),
+                        "pid": None,
                         "updated_at": now_iso,
                     }
                 )
