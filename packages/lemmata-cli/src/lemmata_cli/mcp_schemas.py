@@ -180,7 +180,7 @@ class EdgeInput(BaseModel):
 
 
 class ClaimInput(BaseModel):
-    """Claim entry for `record_claims` (paragraph 1 of `statement` serves as excerpt)."""
+    """Omit kind to retain it on updates."""
 
     model_config = ConfigDict(extra="allow")
 
@@ -188,6 +188,7 @@ class ClaimInput(BaseModel):
     kind: ClaimKindLiteral = "numeric"
     title: str = Field(min_length=1)
     statement: str
+    summary: str = ""
 
     @field_validator("title")
     @classmethod

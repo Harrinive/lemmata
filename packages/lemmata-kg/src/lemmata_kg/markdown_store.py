@@ -102,6 +102,8 @@ def render_claim_markdown(
             else str(node.status)
         ),
     }
+    if node.summary:
+        frontmatter["summary"] = node.summary
     if priority_val != ClaimPriority.SUPPORTING:
         frontmatter["priority"] = priority_val.value
     if node.priority_rationale:

@@ -632,7 +632,8 @@ def _record_or_propose_claim(
     curator_state: CuratorState,
     title: str,
     statement: str,
-    kind: str = "numeric",
+    kind: str | None = None,
+    summary: str | None = None,
     status: str = "proposed",
     priority: str = "supporting",
     archive_reason: str = "",
@@ -656,12 +657,18 @@ def _record_or_propose_claim(
     if not clean_title:
         raise ValueError("Claim title must be a non-empty string.")
     regime = normalize_regime_values(regime) if regime is not None else None
-    parsed_kind, parsed_status, parsed_priority = _parse_claim_enums(kind, status, priority)
     cid = (
         validate_claim_id(claim_id.strip())
         if claim_id and claim_id.strip()
         else f"C-{uuid.uuid4().hex[:8].upper()}"
     )
+    expected_markdown = eng._current_disk_hashes([cid])[cid] or "absent"
+    existing_pair = eng.store.read_claim(cid)
+    if kind is None:
+        kind = existing_pair[0].kind.value if existing_pair else ClaimKind.NUMERIC.value
+    parsed_kind, parsed_status, parsed_priority = _parse_claim_enums(kind, status, priority)
+    if summary is not None:
+        summary = normalize_prose_escapes(summary, single_line=True)
     parsed_edges = _parse_edge_specs(cid, edges)
 
     validated_arts, stripped_artifacts = _validate_claim_artifacts(root, artifacts)
@@ -713,8 +720,6 @@ def _record_or_propose_claim(
     raw_reason = archive_reason.strip() or priority_rationale.strip()
     clean_rationale = normalize_prose_escapes(raw_reason, single_line=True) if raw_reason else ""
 
-    expected_markdown = eng._current_disk_hashes([cid])[cid] or "absent"
-    existing_pair = eng.store.read_claim(cid)
     if existing_pair is None and (
         expected_event_seq is not None or expected_semantic_sha256 is not None
     ):
@@ -754,6 +759,8 @@ def _record_or_propose_claim(
                     fields["statement"] = clean_stmt
                 else:
                     fields["append_statement"] = clean_stmt
+            if summary is not None and summary != existing_node.summary:
+                fields["summary"] = summary
             if parsed_kind != existing_node.kind:
                 fields["kind"] = parsed_kind.value
             if target_status != existing_node.status:
@@ -874,6 +881,7 @@ def _record_or_propose_claim(
                 "kind": parsed_kind,
                 "title": clean_title or existing_node.title,
                 "statement": clean_stmt or existing_node.statement,
+                "summary": existing_node.summary if summary is None else summary,
                 "status": target_status,
                 "priority": target_priority,
                 "priority_rationale": target_rationale,
@@ -944,6 +952,7 @@ def _record_or_propose_claim(
         kind=parsed_kind,
         title=clean_title,
         statement=clean_stmt,
+        summary=summary or "",
         status=effective_status,
         priority=parsed_priority,
         priority_rationale=clean_rationale,
@@ -1122,7 +1131,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
         edges: list[EdgeInput] | None = None,
         workspace: str | None = None,
     ) -> dict[str, Any]:
-        """Record 1 or N claims and edges stage-by-stage (returns structural warnings). Para 1 of statement = slide summary pointing to plot/equation/physics (don't recite plotted numbers); rest = mechanism/scope notes (standard physics terms; keep grids/tolerances in receipts)."""
+        """Record claims and edges stage-by-stage before the next sweep. Fix structural warnings. Use summary or opening paragraph as slide summary (point to plot/equation/physics, don't recite plotted numbers). Keep grids/tolerances in receipts."""
         try:
             if not isinstance(claims, list) or not claims:
                 raise ValueError("claims must be a non-empty list of claim dicts.")
@@ -1230,7 +1239,8 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                                 curator_state=curator_state,
                                 title=str(raw_claim.get("title") or ""),
                                 statement=str(raw_claim.get("statement") or ""),
-                                kind=str(raw_claim.get("kind") or "numeric"),
+                                kind=raw_claim.get("kind"),
+                                summary=raw_claim.get("summary"),
                                 status=str(raw_claim.get("status") or "proposed"),
                                 priority=str(raw_claim.get("priority") or "supporting"),
                                 archive_reason=str(raw_claim.get("archive_reason") or ""),
