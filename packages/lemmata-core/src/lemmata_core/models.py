@@ -82,17 +82,26 @@ class VerificationReceipt(BaseModel):
             return False
         return any(r.observations > 0 for r in self.results)
 
-    def is_current(self, workspace_root: Path) -> bool:
+    def conventions_are_current(self, workspace_root: Path) -> bool:
+        """Compare the receipt against the effective workspace conventions."""
         from yaml import YAMLError
 
         from lemmata_core.conventions import load_conventions
-        if self.conventions_sha256:
-            path = workspace_root / self.conventions_file
-            try:
-                if not path.is_file() or load_conventions(path).canonical_sha256() != self.conventions_sha256:
-                    return False
-            except (OSError, ValueError, YAMLError):
+
+        if not self.conventions_sha256:
+            return True
+        root = workspace_root.resolve()
+        path = root / self.conventions_file
+        try:
+            if path != root / "conventions.yaml" and not path.is_file():
                 return False
+            return load_conventions(path).canonical_sha256() == self.conventions_sha256
+        except (OSError, ValueError, YAMLError):
+            return False
+
+    def is_current(self, workspace_root: Path) -> bool:
+        if not self.conventions_are_current(workspace_root):
+            return False
         for filename, digest in self.source_sha256.items():
             path = (workspace_root / filename).resolve()
             if not path.is_relative_to(workspace_root.resolve()) or not path.is_file():

@@ -29,7 +29,6 @@ from lemmata_core import (
     ToleranceCheck,
     VerificationContract,
     VerificationReceipt,
-    load_conventions,
     load_workspace_receipts,
     normalize_prose_escapes,
 )
@@ -383,16 +382,8 @@ def _scope_figure_used_datasets(
 def _find_receipt_source_drift(root: Path, receipt: VerificationReceipt) -> list[str]:
     """Return sorted workspace-relative paths that caused `receipt.is_current(root)` to fail."""
     drifted: list[str] = []
-    if receipt.conventions_sha256:
-        conv_path = root / receipt.conventions_file
-        try:
-            if (
-                not conv_path.is_file()
-                or load_conventions(conv_path).canonical_sha256() != receipt.conventions_sha256
-            ):
-                drifted.append(receipt.conventions_file)
-        except (OSError, ValueError, yaml.YAMLError):
-            drifted.append(receipt.conventions_file)
+    if not receipt.conventions_are_current(root):
+        drifted.append(receipt.conventions_file)
 
     root_resolved = root.resolve()
     for filename, digest in receipt.source_sha256.items():

@@ -20,10 +20,12 @@ from lemmata_core import (
     ConventionLock,
     RunCard,
     RunProgress,
+    VerificationContract,
     load_workspace_receipts,
     save_conventions,
 )
 from lemmata_runs import LemmataRunStore
+from lemmata_verify import PhysicsVerificationGate
 
 TRACK_RUN = Path(__file__).resolve().parents[1] / "hooks" / "track_run.py"
 
@@ -263,3 +265,46 @@ def test_reverification_selects_current_evidence_and_preserves_drifted_receipt(
     assert current is not None
     assert current["receipt_verified_count"] == current["passed_count"] == 1
     assert current["runs"][0]["health"] == "pass"
+
+
+@pytest.mark.unit
+def test_default_conventions_allow_pass_and_report_only_actual_source_drift(tmp_path: Path) -> None:
+    source = tmp_path / "sweep.py"
+    source.write_text("x = 1\n", encoding="utf-8")
+    tools = _MCP(tmp_path).tools
+    run = tools["log_study_run"](
+        source_files=[source.name],
+        verify=VerifyPhysicsInput(metrics={"value": 1.0}, convergence_values=[1.00002, 1.00001]),
+    )
+    assert run["verified"]
+    adopted = tools["log_study_run"](run_id=run["run_id"])
+    assert adopted["verified"]
+    assert "receipt_drift_warning" not in adopted
+    assert not (tmp_path / "conventions.yaml").exists()
+
+    source.write_text("x = 2\n", encoding="utf-8")
+    adopted = tools["log_study_run"](run_id=run["run_id"])
+    assert not adopted["verified"]
+    assert source.name in adopted["receipt_drift_warning"]
+    assert "conventions.yaml" not in adopted["receipt_drift_warning"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("filename", "lock"),
+    [("conventions.yaml", ConventionLock(frequency_unit="GHz")), ("custom.yaml", ConventionLock())],
+)
+def test_removed_conventions_lock_invalidates_bound_receipt(
+    tmp_path: Path, filename: str, lock: ConventionLock
+) -> None:
+    path = tmp_path / filename
+    save_conventions(lock, path)
+    receipt = PhysicsVerificationGate(tmp_path).verify_contract(
+        VerificationContract(
+            contract_id="check-sweep", title="Check sweep", conventions_file=filename
+        ),
+        metrics={"value": 1.0},
+    )
+    assert receipt.has_non_vacuous_pass() and receipt.is_current(tmp_path)
+    path.unlink()
+    assert not receipt.is_current(tmp_path)
