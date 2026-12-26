@@ -1945,7 +1945,7 @@ function KnowledgeMapInner({
   onRefreshGraph,
   onOpenComputeView,
 }: KnowledgeMapViewProps) {
-  const { zoomTo, getZoom, getViewport, setViewport } = useReactFlow();
+  const { zoomTo, getZoom, getViewport, setViewport, viewportInitialized } = useReactFlow();
   const updateNodeInternals = useUpdateNodeInternals();
   const shellRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
@@ -2011,9 +2011,10 @@ function KnowledgeMapInner({
   const [layoutError, setLayoutError] = useState<string | null>(null);
   const [layoutAttempt, setLayoutAttempt] = useState(0);
   const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({
-    width: 1440,
-    height: 760,
+    width: 0,
+    height: 0,
   });
+  const cameraReady = viewportInitialized && canvasSize.width > 0 && canvasSize.height > 0;
 
   const clusterCount = modeLayouts?.meso.clusterCount ?? 0;
   const rawActiveTier: ZoomTier = detailMode === 'auto' ? autoTier : detailMode;
@@ -2069,8 +2070,8 @@ function KnowledgeMapInner({
     if (!shellEl && !canvasEl) return;
 
     const measure = () => {
-      const nextW = Math.round(shellEl?.clientWidth || canvasEl?.clientWidth || 1440);
-      const nextH = Math.round(canvasEl?.clientHeight || shellEl?.clientHeight || 760);
+      const nextW = shellEl?.clientWidth ?? 0;
+      const nextH = canvasEl?.clientHeight ?? 0;
       const originTarget = flowStageRef.current ?? canvasEl;
       if (originTarget) {
         const r = originTarget.getBoundingClientRect();
@@ -2121,12 +2122,12 @@ function KnowledgeMapInner({
       metrics,
       detailMode !== 'auto',
     );
-  }, [effectiveMode, activeLayout, modeLayouts, detailMode, selectedNodeId, getViewportMetrics]);
+  }, [effectiveMode, activeLayout, modeLayouts, detailMode, selectedNodeId, canvasSize, getViewportMetrics]);
 
   const commitCamera = useCallback(
     (cam: ViewportTransform, duration: number) => {
       snapCooldownUntilRef.current = Date.now() + Math.max(SNAP_COOLDOWN_MS, duration + 160);
-      void setViewport(cam, { duration });
+      return setViewport(cam, { duration });
     },
     [setViewport],
   );
@@ -2225,11 +2226,10 @@ function KnowledgeMapInner({
       });
     }
     const pending = pendingCameraRef.current;
-    if (!pending) return;
+    if (!pending || !cameraReady) return;
     pendingCameraRef.current = null;
-    snapCooldownUntilRef.current = Date.now() + SNAP_COOLDOWN_MS;
-    void setViewport(pending.cam, { duration: pending.duration });
-  }, [effectiveMode, modeLayouts, setViewport]);
+    void commitCamera(pending.cam, pending.duration);
+  }, [effectiveMode, modeLayouts, cameraReady, commitCamera]);
 
   const cancelPendingFocus = useCallback(() => {
     pendingFitClusterRef.current = null;
@@ -2622,6 +2622,26 @@ function KnowledgeMapInner({
     [getViewportMetrics, minimapVisible],
   );
 
+  const commitFullFit = useCallback(
+    (
+      mode: ZoomTier,
+      layouts: Record<ZoomTier, ComputedMapLayout>,
+      inspectorOpen: boolean,
+      duration: number,
+    ) => {
+      const cam = computeFullFitForMode(mode, layouts, inspectorOpen);
+      if (cam && detailModeRef.current === 'auto' && mode === 'micro' && cam.zoom < AUTO_ZOOM_THRESHOLDS.microToMeso) {
+        const mesoCam = computeFullFitForMode('meso', layouts, inspectorOpen);
+        if (mesoCam) {
+          scheduleModeTransition('meso', null, 'auto');
+          return commitCamera(mesoCam, 0);
+        }
+      }
+      return cam ? commitCamera(cam, duration) : Promise.resolve(false);
+    },
+    [computeFullFitForMode, scheduleModeTransition, commitCamera],
+  );
+
   useEffect(() => {
     if (filteredNodes.length === 0) {
       didInitialFitRef.current = false;
@@ -2630,7 +2650,7 @@ function KnowledgeMapInner({
       prevFilterKeyRef.current = '';
       return;
     }
-    if (!modeLayouts) return;
+    if (!modeLayouts || !cameraReady) return;
     const layout = modeLayouts[effectiveMode];
     if (!layout || (layout.containers.length === 0 && layout.claims.length === 0)) return;
     if (layout.filterKey !== activeFilterKey) return;
@@ -2638,7 +2658,11 @@ function KnowledgeMapInner({
     const layoutNodeCount = modeLayouts.meso.claims.length;
     const layoutClusterCount = modeLayouts.meso.clusterCount;
     const filterChanged = prevFilterKeyRef.current !== layout.filterKey;
-    prevFilterKeyRef.current = layout.filterKey;
+    const rememberLayout = () => {
+      prevNodeCountRef.current = layoutNodeCount;
+      prevClusterCountRef.current = layoutClusterCount;
+      prevFilterKeyRef.current = layout.filterKey;
+    };
 
     if (
       focusedClusterIdRef.current &&
@@ -2663,15 +2687,25 @@ function KnowledgeMapInner({
       const raf1 = requestAnimationFrame(() => {
         raf2 = requestAnimationFrame(() => {
           const isInitial = !didInitialFitRef.current;
-          didInitialFitRef.current = true;
-          prevNodeCountRef.current = layoutNodeCount;
-          prevClusterCountRef.current = layoutClusterCount;
           const cam = computeClaimCenterCamera(claimLayout, focusRequest.id, {
             inspectorOpen: true,
             zoomOverride: claimLayout.mode === 'micro' ? DETAILED_FOCUS_ZOOM : 0.86,
           });
-          if (cam) commitCamera(cam, isInitial ? 0 : 240);
-          onConsumeFocusRequest?.(focusRequest.seq);
+          if (!cam) return;
+          const consume = () => {
+            rememberLayout();
+            onConsumeFocusRequest?.(focusRequest.seq);
+          };
+          if (isInitial) {
+            void commitCamera(cam, 0).then((committed) => {
+              if (!committed) return;
+              didInitialFitRef.current = true;
+              consume();
+            });
+          } else {
+            void commitCamera(cam, 240);
+            consume();
+          }
         });
       });
       return () => {
@@ -2681,12 +2715,12 @@ function KnowledgeMapInner({
     }
 
     if (!didInitialFitRef.current) {
-      didInitialFitRef.current = true;
-      prevNodeCountRef.current = layoutNodeCount;
-      prevClusterCountRef.current = layoutClusterCount;
       const raf = requestAnimationFrame(() => {
-        const cam = computeFullFitForMode(effectiveMode, modeLayouts, Boolean(selectedNodeId));
-        if (cam) commitCamera(cam, 0);
+        void commitFullFit(effectiveMode, modeLayouts, Boolean(selectedNodeId), 0).then((committed) => {
+          if (!committed) return;
+          didInitialFitRef.current = true;
+          rememberLayout();
+        });
       });
       return () => cancelAnimationFrame(raf);
     }
@@ -2698,8 +2732,6 @@ function KnowledgeMapInner({
       prevNodeCountRef.current > 0 &&
       (layoutNodeCount > prevNodeCountRef.current ||
         layoutClusterCount > prevClusterCountRef.current);
-    prevNodeCountRef.current = layoutNodeCount;
-    prevClusterCountRef.current = layoutClusterCount;
     if (
       graphGrew &&
       !pendingCenterClaimIdRef.current &&
@@ -2707,11 +2739,14 @@ function KnowledgeMapInner({
       !pendingFitClusterRef.current
     ) {
       const raf = requestAnimationFrame(() => {
-        const cam = computeFullFitForMode(effectiveMode, modeLayouts, Boolean(selectedNodeId));
-        if (cam) commitCamera(cam, 220);
+        if (userMovedViewportRef.current) return;
+        rememberLayout();
+        void commitFullFit(effectiveMode, modeLayouts, Boolean(selectedNodeId), 220);
       });
       return () => cancelAnimationFrame(raf);
     }
+
+    rememberLayout();
 
     if (pendingCenterClaimIdRef.current) {
       const targetId = pendingCenterClaimIdRef.current;
@@ -2767,21 +2802,21 @@ function KnowledgeMapInner({
 
     if (filterChanged) {
       const raf = requestAnimationFrame(() => {
-        const cam = computeFullFitForMode(effectiveMode, modeLayouts, Boolean(selectedNodeId));
-        if (cam) commitCamera(cam, 220);
+        void commitFullFit(effectiveMode, modeLayouts, Boolean(selectedNodeId), 220);
       });
       return () => cancelAnimationFrame(raf);
     }
   }, [
     filteredNodes.length,
     modeLayouts,
+    cameraReady,
     effectiveMode,
     activeFilterKey,
     selectedNodeId,
     focusRequest,
     onConsumeFocusRequest,
     computeClaimCenterCamera,
-    computeFullFitForMode,
+    commitFullFit,
     commitCamera,
     getViewportMetrics,
     getZoom,
@@ -4713,10 +4748,14 @@ function KnowledgeMapInner({
   const handleToggleAutoMode = useCallback(() => {
     cancelPendingFocus();
     const curTier = effectiveModeRef.current;
-    detailModeRef.current = 'auto';
-    setDetailMode('auto');
-    setAutoTier(curTier);
-  }, [cancelPendingFocus]);
+    const layouts = modeLayoutsRef.current;
+    if (layouts && curTier === 'micro' && getZoom() < AUTO_ZOOM_THRESHOLDS.microToMeso) {
+      const cam = computeFullFitForMode('meso', layouts, inspectorOpenRef.current);
+      scheduleModeTransition('meso', cam, 'auto');
+    } else {
+      scheduleModeTransition(curTier, null, 'auto');
+    }
+  }, [cancelPendingFocus, computeFullFitForMode, getZoom, scheduleModeTransition]);
 
   const handleSetViewMode = useCallback(
     (nextMode: ZoomTier) => {
@@ -4731,9 +4770,7 @@ function KnowledgeMapInner({
         return;
       }
       if (detailModeRef.current === nextMode) {
-        detailModeRef.current = 'auto';
-        setDetailMode('auto');
-        setAutoTier(nextMode);
+        handleToggleAutoMode();
         return;
       }
       if (nextMode === 'macro') {
@@ -4774,6 +4811,7 @@ function KnowledgeMapInner({
       filteredNodes.length,
       getViewport,
       getViewportMetrics,
+      handleToggleAutoMode,
       scheduleModeTransition,
       selectedNodeId,
       showMinimap,
@@ -4786,9 +4824,9 @@ function KnowledgeMapInner({
     setFocusedClusterId(null);
     const layouts = modeLayoutsRef.current;
     if (!layouts) return;
-    const cam = computeFullFitForMode(effectiveModeRef.current, layouts, inspectorOpenRef.current);
-    if (cam) commitCamera(cam, 240);
-  }, [cancelPendingFocus, commitCamera, computeFullFitForMode]);
+    userMovedViewportRef.current = false;
+    void commitFullFit(effectiveModeRef.current, layouts, inspectorOpenRef.current, 240);
+  }, [cancelPendingFocus, commitFullFit]);
 
   const searchResults = useMemo(() => {
     if (!searchOpen && searchPhase === 'hidden') return [];
@@ -5109,13 +5147,11 @@ function KnowledgeMapInner({
                   nodesConnectable={false}
                   elementsSelectable
                   proOptions={{ hideAttribution: true }}
-                  onMoveStart={(event) => {
+                  onMoveStart={() => {
                     setEdgeTooltip(null);
-                    if (event !== null) {
-                      userMovedViewportRef.current = true;
-                    }
                   }}
-                  onMove={(_event, vp) => {
+                  onMove={(event, vp) => {
+                    if (event) userMovedViewportRef.current = true;
                     evaluateAutoZoomTransition(vp);
                   }}
                   onPaneClick={() => {
