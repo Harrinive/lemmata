@@ -46,7 +46,6 @@ from lemmata_runs import LemmataRunStore, inspect_data_file, slice_data_file
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TRACK_RUN_SCRIPT = REPO_ROOT / "hooks" / "track_run.py"
-DEMO_DIR = REPO_ROOT / "demos" / "transmon-readout-demo"
 
 
 def _write_receipt(ws: Path, receipt: VerificationReceipt) -> None:
@@ -732,12 +731,11 @@ def test_track_run_heartbeat_and_running_pct_cap(tmp_path: Path) -> None:
 
 
 @pytest.mark.unit
-@pytest.mark.skipif(not DEMO_DIR.is_dir(), reason="Demo workspace not present")
-def test_demo_read_only_h5_coord_inference_and_study_consolidation() -> None:
-    """Verify read-only demo metrics: >=95% HDF5 coord inference, 6 passing studies, deduplicated payloads."""
+def test_demo_read_only_h5_coord_inference_and_study_consolidation(five_study_demo: Path) -> None:
+    """Verify read-only demo metrics: >=90% HDF5 coord inference, 5 passing studies, deduplicated payloads."""
     tot = 0
     resolved = 0
-    for h5 in sorted((DEMO_DIR / "runs").glob("*.h5")):
+    for h5 in sorted((five_study_demo / "runs").glob("*.h5")):
         insp = inspect_data_file(h5)
         for e in insp.entries:
             if e.ndim >= 1:
@@ -750,12 +748,12 @@ def test_demo_read_only_h5_coord_inference_and_study_consolidation() -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_thumbs = Path(tmpdir)
         with patch.object(WorkbenchService, "_thumbs_dir", property(lambda self: tmp_thumbs)):
-            sl = dispatch_canvas_rpc(DEMO_DIR, "studies.list", {})
+            sl = dispatch_canvas_rpc(five_study_demo, "studies.list", {})
             assert len(sl["studies"]) == 5
             assert all(s["overall_health"] == "pass" for s in sl["studies"])
             assert all(s["figure_count"] >= 1 for s in sl["studies"])
 
-            sl_all = dispatch_canvas_rpc(DEMO_DIR, "studies.list", {"filter": "all"})
+            sl_all = dispatch_canvas_rpc(five_study_demo, "studies.list", {"filter": "all"})
             assert len(sl_all["studies"]) >= 5
             stage5_matches = [s for s in sl_all["studies"] if "Stage 5" in s["title"]]
             if stage5_matches:

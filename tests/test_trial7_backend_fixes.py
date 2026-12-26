@@ -42,7 +42,6 @@ from lemmata_verify.invariants import check_convergence_ladder
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TRACK_RUN_SCRIPT = REPO_ROOT / "hooks" / "track_run.py"
-DEMO_DIR = REPO_ROOT / "demos" / "transmon-readout-demo"
 
 
 # ---------------------------------------------------------------------------
@@ -478,11 +477,10 @@ def test_convergence_ladder_normalizes_paired_cutoffs_values_dict(tmp_path: Path
 
 
 @pytest.mark.unit
-@pytest.mark.skipif(not DEMO_DIR.is_dir(), reason="Demo workspace not present")
-def test_demo_read_only_trial7_backend_metrics() -> None:
+def test_demo_read_only_trial7_backend_metrics(five_study_demo: Path) -> None:
     tot_ndim1 = 0
     res_ndim1 = 0
-    for h5 in sorted((DEMO_DIR / "runs").glob("*.h5")):
+    for h5 in sorted((five_study_demo / "runs").glob("*.h5")):
         insp = inspect_data_file(h5, display_path=f"runs/{h5.name}")
         assert insp.entries
         e0 = insp.entries[0]
@@ -500,7 +498,7 @@ def test_demo_read_only_trial7_backend_metrics() -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_thumbs = Path(tmpdir)
         with patch.object(WorkbenchService, "_thumbs_dir", property(lambda self: tmp_thumbs)):
-            svc = WorkbenchService(DEMO_DIR)
+            svc = WorkbenchService(five_study_demo)
 
             # 0/10 numeric claims truncated mid-sentence with "…"
             kg = svc.get_knowledge_graph()
@@ -521,5 +519,5 @@ def test_demo_read_only_trial7_backend_metrics() -> None:
             ]
 
             # Backtrack hygiene warning triggers on 12-claim workspace with 0 backtracks
-            aud = audit_graph_compact(DEMO_DIR)
+            aud = audit_graph_compact(five_study_demo)
             assert any("BACKTRACKS.md has 0 entries" in str(w) for w in aud["warnings"])  # type: ignore[union-attr]

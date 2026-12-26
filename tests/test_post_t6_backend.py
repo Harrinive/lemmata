@@ -41,7 +41,6 @@ from lemmata_runs import LemmataRunStore, inspect_data_file
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKBENCH_DIR = REPO_ROOT / "plugins" / "lemmata"
-DEMO_DIR = REPO_ROOT / "demos" / "transmon-readout-demo"
 
 
 def _write_test_png(path: Path, width: int = 320, height: int = 200) -> None:
@@ -418,9 +417,8 @@ def test_dataset_browser_programmatic_ranking_hdf5_and_npz(tmp_path: Path) -> No
 
 
 @pytest.mark.unit
-@pytest.mark.skipif(not DEMO_DIR.is_dir(), reason="Demo workspace not present")
-def test_demo_read_only_h5_ranking_and_study_cross_linking() -> None:
-    for h5 in sorted((DEMO_DIR / "runs").glob("*.h5")):
+def test_demo_read_only_h5_ranking_and_study_cross_linking(five_study_demo: Path) -> None:
+    for h5 in sorted((five_study_demo / "runs").glob("*.h5")):
         insp = inspect_data_file(h5, display_path=f"runs/{h5.name}")
         assert insp.entries
         first = insp.entries[0]
@@ -431,7 +429,7 @@ def test_demo_read_only_h5_ranking_and_study_cross_linking() -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_thumbs = Path(tmpdir)
         with patch.object(WorkbenchService, "_thumbs_dir", property(lambda self: tmp_thumbs)):
-            svc = WorkbenchService(DEMO_DIR)
+            svc = WorkbenchService(five_study_demo)
             sl = svc.list_studies(include_thumbnails=False)
             assert len(sl["studies"]) == 5
             assert all("Stage 5" not in s["title"] for s in sl["studies"])

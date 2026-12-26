@@ -770,15 +770,14 @@ def test_kg_audit_detects_monolithic_single_cluster_collapse(tmp_path: Path) -> 
 
 
 @pytest.mark.unit
-@pytest.mark.skipif(not DEMO_DIR.is_dir(), reason="Demo workspace not present")
-def test_demo_read_only_payload_and_audit_sanity() -> None:
+def test_demo_read_only_payload_and_audit_sanity(five_study_demo: Path) -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_thumbs = Path(tmpdir)
         with patch.object(WorkbenchService, "_thumbs_dir", property(lambda self: tmp_thumbs)):
-            sl = dispatch_canvas_rpc(DEMO_DIR, "studies.list", {})
-            kg = dispatch_canvas_rpc(DEMO_DIR, "kg.graph", {})
-            kf = dispatch_canvas_rpc(DEMO_DIR, "kg.feed", {})
-            prog = dispatch_canvas_rpc(DEMO_DIR, "studies.progress", {})
+            sl = dispatch_canvas_rpc(five_study_demo, "studies.list", {})
+            kg = dispatch_canvas_rpc(five_study_demo, "kg.graph", {})
+            kf = dispatch_canvas_rpc(five_study_demo, "kg.feed", {})
+            prog = dispatch_canvas_rpc(five_study_demo, "studies.progress", {})
 
             assert len(json.dumps(sl).encode("utf-8")) < 120 * 1024
             assert len(json.dumps(kg).encode("utf-8")) < 350 * 1024
@@ -794,7 +793,7 @@ def test_demo_read_only_payload_and_audit_sanity() -> None:
                 assert s["hdf5_datasets"] == []
                 assert s["hdf5_files"] == []
 
-    audit = analyze_knowledge_graph(DEMO_DIR, include_corpus_coverage=False)
+    audit = analyze_knowledge_graph(five_study_demo, include_corpus_coverage=False)
     assert audit.total_claims >= 5
     assert audit.has_dependency_cycle is False
     assert len(audit.cluster_counts) >= 2
