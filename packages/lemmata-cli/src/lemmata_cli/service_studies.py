@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 from collections import defaultdict
 from datetime import UTC, datetime
@@ -22,6 +21,7 @@ from lemmata_core import (
     load_workspace_receipts,
 )
 from lemmata_kg import parse_claim_markdown
+from lemmata_kg.activity import run_progress_is_stale
 from lemmata_runs import (
     compare_runcards_intersection,
     extract_hdf5_dataset_labels,
@@ -171,20 +171,6 @@ def _humanize_study_slug(raw: str) -> str:
 def _normalized_run_identity(name: str) -> str:
     stem = re.sub(r"[_-]?(?:pt|point|run|step|idx|v|rev|iter)?[_-]?\d+$", "", name.strip(), flags=re.IGNORECASE)
     return re.sub(r"[\s_-]+", "-", (stem or name).strip().lower()).strip("-")
-
-
-def _is_pid_alive(pid: int | None) -> bool:
-    if pid is None or pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
 
 
 def _parse_iso_utc(raw: str | None) -> datetime | None:
@@ -362,7 +348,9 @@ def _resolve_run_progress(
     progress = live_progress or run.progress
     runtime = run.runtime_seconds
     if progress is not None and status in {RunStatus.PLANNED, RunStatus.RUNNING}:
-        if progress.state == "running" and progress.pid is not None and not _is_pid_alive(progress.pid):
+        if progress.state == "running" and run_progress_is_stale(
+            progress.pid, progress.updated_at, now=now, host=run.host
+        ):
             progress = progress.model_copy(update={"state": "stale"})
         status = _PROGRESS_STATUS.get(progress.state, status)
     if status == RunStatus.RUNNING:

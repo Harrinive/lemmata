@@ -88,6 +88,18 @@ def _is_pid_alive(pid: int) -> bool:
         return False
 
 
+def run_progress_is_stale(
+    pid: int | None, updated_at: str | None, *, now: datetime, host: str | None = None
+) -> bool:
+    """Prefer the tracker's heartbeat because PIDs are local to a namespace."""
+    if pid is None:
+        return False
+    heartbeat = _parse_iso_utc(updated_at)
+    if heartbeat is not None:
+        return (now - heartbeat).total_seconds() > _DEFAULT_RUNNING_TTL_S
+    return not host and not _is_pid_alive(pid)
+
+
 def _activity_path(workspace: Path | str) -> Path:
     return Path(workspace).expanduser().resolve() / ".research" / "activity.json"
 
@@ -848,12 +860,15 @@ def _extract_activity_progress(
     raw: dict[str, Any],
     *,
     now_dt: datetime,
+    host: str | None = None,
 ) -> tuple[dict[str, Any], str, int | None, str | None]:
     """Normalize a progress JSON payload into `(progress_dict, state, pid, updated_at)`."""
     state = str(raw.get("state") or "running").strip().lower()
     pid_raw = raw.get("pid")
     pid = int(pid_raw) if isinstance(pid_raw, int) and not isinstance(pid_raw, bool) else None
-    if state == "running" and pid is not None and not _is_pid_alive(pid):
+    updated_raw = raw.get("updated_at")
+    updated_at = str(updated_raw).strip() if isinstance(updated_raw, str) and updated_raw.strip() else None
+    if state == "running" and run_progress_is_stale(pid, updated_at, now=now_dt, host=host):
         state = "stale"
 
     pct_raw = raw.get("pct")
@@ -886,9 +901,6 @@ def _extract_activity_progress(
         started_dt = _parse_iso_utc(raw.get("started_at"))
         if started_dt is not None:
             elapsed_val = round(max(0.0, (now_dt - started_dt).total_seconds()), 1)
-
-    updated_raw = raw.get("updated_at")
-    updated_at = str(updated_raw).strip() if isinstance(updated_raw, str) and updated_raw.strip() else None
 
     progress_dict: dict[str, Any] = {
         "pct": pct_val,
@@ -935,15 +947,22 @@ def serialize_activity_with_progress(
     return payload
 
 
+def _card_progress(root: Path, card: RunCard) -> dict[str, Any] | None:
+    raw = _read_run_progress_raw(root, card.run_id)
+    if raw is None and card.progress is not None:
+        return card.progress.model_dump()
+    return raw
+
+
 def has_active_local_runs(workspace: Path | str, *, now: datetime | None = None) -> bool:
     """Return True if the workspace has at least one live local run currently executing."""
     root = Path(workspace).expanduser().resolve()
     now_dt = _normalize_utc(now)
     for card in _load_running_local_runs(root):
-        raw = _read_run_progress_raw(root, card.run_id)
+        raw = _card_progress(root, card)
         if raw is None:
             return True
-        _, state, _, _ = _extract_activity_progress(raw, now_dt=now_dt)
+        _, state, _, _ = _extract_activity_progress(raw, now_dt=now_dt, host=card.host)
         if state == "running":
             return True
     return False
@@ -962,10 +981,10 @@ def _load_active_local_run_activities(
         started_ts = card.started_at or now_iso
         updated_ts = started_ts
         live_pid: int | None = None
-        raw_prog = _read_run_progress_raw(root, card.run_id)
+        raw_prog = _card_progress(root, card)
         if raw_prog is not None:
             prog_dict, prog_state, prog_pid, prog_updated = _extract_activity_progress(
-                raw_prog, now_dt=ref_dt
+                raw_prog, now_dt=ref_dt, host=card.host
             )
             if prog_state in {"completed", "failed", "stale"}:
                 continue
@@ -1201,6 +1220,7 @@ __all__ = [
     "reconcile_archived_acpira_activities",
     "record_activity",
     "remove_activity",
+    "run_progress_is_stale",
     "serialize_activity_with_progress",
     "unlink_activity_claim",
     "update_activity_state",
