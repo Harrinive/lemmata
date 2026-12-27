@@ -196,6 +196,11 @@ class _TelemetryMcpProxy:
             tool_name = explicit_name or getattr(fn, "__name__", "unknown")
             wrapped = _wrap_mcp_tool(fn, tool_name=tool_name, default_root=self._default_root)
             inner_decorator(wrapped)
+            tool = self._mcp._tool_manager.get_tool(tool_name)
+            arguments = tool.fn_metadata.arg_model
+            arguments.model_config["extra"] = "forbid"
+            arguments.model_rebuild(force=True)
+            tool.parameters["additionalProperties"] = False
             return wrapped
 
         return _register

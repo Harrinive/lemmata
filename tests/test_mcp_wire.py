@@ -270,6 +270,22 @@ def test_mcp_server_stdio_handshake_tools_and_clean_eof(
         assert "convention_drifts" in structured
         assert "backtracks" in structured
 
+        rejected = client.request(
+            5,
+            "tools/call",
+            {
+                "name": "record_claims",
+                "arguments": {
+                    "claims": [{"id": "C-01", "title": "Peak", "statement": "Peak at 7 GHz."}],
+                    "receipt": "misplaced",
+                },
+            },
+        )
+        assert rejected["result"]["isError"]
+        assert "receipt" in rejected["result"]["content"][0]["text"]
+        assert not (tmp_path / "knowledge/claims/C-01.md").exists()
+        assert all(t["inputSchema"]["additionalProperties"] is False for t in tools)
+
         # 5. Clean exit on stdin EOF
         exit_code = client.close_and_wait(timeout=EOF_TIMEOUT_SECONDS)
         assert exit_code == 0, (
