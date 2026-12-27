@@ -329,7 +329,8 @@ def test_prompts_and_mcp_enforce_slide_prose_canon_and_parent_study_plotting(
         assert "make figures" in lowered
         assert "ruled-out models/regimes" in lowered
         assert "stdout/json" in lowered
-        assert "point to plot/equation/physics" in lowered
+        assert "takeaway" in lowered
+        assert "omit plot filenames" in lowered
         assert "don't recite plotted numbers" in lowered
 
     assert "inspect_studies" in ctx and "polling" in ctx
@@ -339,6 +340,8 @@ def test_prompts_and_mcp_enforce_slide_prose_canon_and_parent_study_plotting(
     tools_by_name = {t.name: t.description or "" for t in asyncio.run(srv_local.list_tools())}
     assert "stage-by-stage" in tools_by_name["record_claims"].lower()
     assert "slide summary" in tools_by_name["record_claims"].lower()
+    assert "takeaway" in tools_by_name["record_claims"].lower()
+    assert "omit plot filenames" in tools_by_name["record_claims"].lower()
     assert "don't recite plotted numbers" in tools_by_name["record_claims"].lower()
     assert "1 focused panel per claim" in tools_by_name["log_study_run"].lower()
     assert "--plot-only" in tools_by_name["log_study_run"].lower()
