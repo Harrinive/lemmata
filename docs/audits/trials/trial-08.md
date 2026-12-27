@@ -1,10 +1,10 @@
 # Trial 8 corrections and replay
 
-The goal was to reproduce the Trial 8 failures, preserve the original results and test the fixes before four independent Trial 9 runs. The [demo](../../../demos/transmon-readout-demo) at `fc7947d` preserves the tracked files. The data archives and signed checks stayed in the original workspace. The corrections below take precedence over the quoted bounds in that snapshot.
+The goal was to reproduce the Trial 8 failures, preserve the original results and test the fixes before four independent Trial 9 runs. Commit `fc7947d` preserved the original tracked files. The [completed demo](../../../demos-and-benchmarks/transmon-readout/demo) also includes all four data files and the four verification records cited by the claims. These records use a relative path to the conventions file with updated checksums. Two interrupted attempts are marked stale in the saved progress records so that the viewer can distinguish them from the completed retries. The run log, measurements and tolerances are unchanged. The corrections below take precedence over the quoted bounds in that snapshot.
 
 ## The charge grid missed large static mixing
 
-**The claim that $P_{\ge3}\le 0.26\%$ for every offset charge is false** (C-07 and C-13). The [certification script](../../../demos/transmon-readout-demo/scripts/stage4_quantized_ed_certification.py#L296-L299) took population maxima on 51 points with $\Delta n_g=0.01$. It refined avoided crossings for a different observable, the energy gap. A gap smaller than an engineering threshold can still produce two strongly mixed stationary states at its center.
+**The claim that $P_{\ge3}\le 0.26\%$ for every offset charge is false** (C-07 and C-13). The [certification script](../../../demos-and-benchmarks/transmon-readout/demo/scripts/stage4_quantized_ed_certification.py#L296-L299) took population maxima on 51 points with $\Delta n_g=0.01$. It refined avoided crossings for a different observable, the energy gap. A gap smaller than an engineering threshold can still produce two strongly mixed stationary states at its center.
 
 I independently diagonalized the following Hamiltonian in the charge and photon number basis, with ordinary frequencies in GHz.
 

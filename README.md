@@ -289,6 +289,7 @@ See [numerical checks and claim review](docs/verification-review.md) for linking
 ├── templates/                  # Project starter templates (`lemmata.yaml`, `conventions.yaml`, LaTeX, Marimo)
 ├── scripts/                    # Installers, bundle builder, `h5grove`, doc screenshot generator, release gate
 ├── upstream/                   # Upstream Repo Radar registry, health dashboard, and swap playbooks
+├── demos-and-benchmarks/       # Completed research examples and their evaluation materials
 ├── docs/assets/                # Dark and light VS Code screenshots and demonstrative figures
 ├── docs/decisions/             # Append-only Architecture Decision Records (ADRs)
 ├── docs/canons/                # Immutable UI/UX, backend workflow, and knowledge graph evaluation canons
@@ -308,6 +309,7 @@ See [numerical checks and claim review](docs/verification-review.md) for linking
 - [ROADMAP.md](ROADMAP.md). Four-gate maturity matrix and planned milestones.
 - [CHANGELOG.md](CHANGELOG.md). Release history and unreleased changes on `main`.
 - [CONTRIBUTING.md](CONTRIBUTING.md). Development setup, CI verification commands, and contribution guidelines.
+- [Transmon readout](demos-and-benchmarks/transmon-readout/README.md). Explore the completed demo, compare it with the reference workspace, or score a new submission.
 - [evals/README.md](evals/README.md). Offline evaluations, Playwright accessibility checks, and live benchmark runners.
 - [SECURITY.md](SECURITY.md). Supported versions, security boundaries, and private vulnerability reporting.
 - [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), [LICENSE](LICENSE), and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). Community standards, MIT license, and third-party notices.

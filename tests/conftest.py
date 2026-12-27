@@ -51,7 +51,7 @@ def five_study_demo(tmp_path: Path) -> Path:
     from PIL import Image
 
     # Exercise the original Trial 7 snapshot when the operator has restored it.
-    demo = Path(__file__).resolve().parents[1] / "demos" / "transmon-readout-demo"
+    demo = Path(__file__).resolve().parents[1] / "demos-and-benchmarks/transmon-readout/demo"
     if (demo / "runs/stage3b_window_certification.h5").is_file():
         return demo
 

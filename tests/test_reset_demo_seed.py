@@ -27,9 +27,11 @@ def _make_fake_demo(tmp_path: Path) -> tuple[Path, Path]:
     (repo / "hooks").mkdir(parents=True)
     (repo / "templates" / "AGENTS.md").write_text("# Fresh AGENTS\n", encoding="utf-8")
     (repo / "templates" / "BACKTRACKS.md").write_text("# Clean BACKTRACKS\n", encoding="utf-8")
-    (repo / "hooks" / "track_run.py").write_text("#!/usr/bin/env python3\nprint('ok')\n", encoding="utf-8")
+    (repo / "hooks" / "track_run.py").write_text(
+        "#!/usr/bin/env python3\nprint('ok')\n", encoding="utf-8"
+    )
 
-    demo = repo / "demos" / "sample-demo"
+    demo = repo / "evals" / "sample-run"
     (demo / "knowledge" / "claims").mkdir(parents=True)
     (demo / "scripts").mkdir(parents=True)
     (demo / "runs").mkdir(parents=True)
@@ -75,7 +77,9 @@ def test_reset_demo_workspace_dry_run_and_apply(tmp_path: Path) -> None:
     assert not (demo / ".lemmata").exists()
     assert not (demo / "knowledge" / "claims" / "C-01.md").exists()
     assert (demo / "knowledge" / "claims" / "Q-01.md").is_file()
-    assert (demo / "knowledge" / "BACKTRACKS.md").read_text(encoding="utf-8") == "# Clean BACKTRACKS\n"
+    assert (demo / "knowledge" / "BACKTRACKS.md").read_text(
+        encoding="utf-8"
+    ) == "# Clean BACKTRACKS\n"
     assert (demo / "AGENTS.md").read_text(encoding="utf-8") == "# Fresh AGENTS\n"
     assert (demo / "hooks" / "track_run.py").is_file()
 
@@ -97,3 +101,38 @@ def test_reset_demo_workspace_rebuilds_genesis_when_events_missing(tmp_path: Pat
     assert len(events) == 1
     assert json.loads(events[0])["seq"] == 1
     assert list((demo / ".research").iterdir()) == [demo / ".research" / "events.jsonl"]
+
+
+@pytest.mark.unit
+def test_default_run_starts_from_the_question_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = _load_reset_module()
+    run = tmp_path / "transmon-readout-run"
+    monkeypatch.setattr(mod, "DEFAULT_RUN", run)
+    assert mod.main(["--dry-run"]) == 0
+    assert not run.exists()
+    assert mod.main([]) == 0
+    assert [p.name for p in (run / "knowledge/claims").iterdir()] == ["Q-01.md"]
+    assert not (run / "runs").exists()
+    assert not (run / "scripts").exists()
+    assert (run / "conventions.yaml").read_bytes() == (
+        mod.TRANSMON_DIR / "demo/conventions.yaml"
+    ).read_bytes()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("folder", ["demo", "benchmark/reference"])
+def test_reset_preserves_completed_research(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder: str
+) -> None:
+    mod = _load_reset_module()
+    repo, demo = _make_fake_demo(tmp_path)
+    topic = repo / "demos-and-benchmarks/transmon-readout"
+    monkeypatch.setattr(mod, "TRANSMON_DIR", topic)
+    target = topic / folder
+    target.parent.mkdir(parents=True)
+    demo.rename(target)
+    with pytest.raises(ValueError, match="working copy"):
+        mod.reset_demo_workspace(target, repo_root=repo)
+    assert (target / "scripts/stage1.py").exists()

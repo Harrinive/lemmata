@@ -20,6 +20,34 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+TRANSMON_DIR = REPO_ROOT / "demos-and-benchmarks/transmon-readout"
+DEFAULT_RUN = REPO_ROOT / "evals/transmon-readout-run"
+
+# Copy only seed inputs. A demo left open for inspection may contain a completed trial.
+TRANSMON_INPUTS = (
+    ".agents/hooks.json",
+    ".gitignore",
+    "README.md",
+    "conventions.yaml",
+    "lemmata.yaml",
+    "pyproject.toml",
+    "uv.lock",
+    "knowledge/claims/Q-01.md",
+    "notebooks/inspect_sweep.py",
+    "hooks/check_nan_and_conventions.py",
+    "hooks/guard_gitignored_binaries.py",
+    "hooks/preflight_backtracks.py",
+    "hooks/run_before_edit.py",
+)
+
+
+def copy_transmon_seed(destination: Path) -> None:
+    """Start a separate working copy from the completed demo's seed inputs."""
+    destination.mkdir(parents=True, exist_ok=False)
+    for name in TRANSMON_INPUTS:
+        dest = destination / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(TRANSMON_DIR / "demo" / name, dest)
 
 
 def _run_git(args: list[str], cwd: Path = REPO_ROOT) -> str:
@@ -73,7 +101,9 @@ def _rebuild_genesis_events(demo_dir: Path, seed_claim_ids: list[str]) -> list[s
     events_path = demo_dir / ".research" / "events.jsonl"
     if not events_path.is_file():
         raise RuntimeError(f"Failed to generate genesis event in {events_path}")
-    lines = [ln.strip() for ln in events_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    lines = [
+        ln.strip() for ln in events_path.read_text(encoding="utf-8").splitlines() if ln.strip()
+    ]
     if not lines:
         raise RuntimeError(f"Empty genesis event log in {events_path}")
     return lines
@@ -91,6 +121,8 @@ def reset_demo_workspace(
     """Reset a demo directory back to its clean seed state."""
     demo_dir = demo_dir.resolve()
     repo_root = repo_root.resolve()
+    if not dry_run and demo_dir.is_relative_to(TRANSMON_DIR.resolve()):
+        raise ValueError("Reset a working copy outside the completed demo and benchmark.")
     keep_claims = seed_claims or ["Q-01"]
     keep_filenames = {f"{cid}.md" for cid in keep_claims}
 
@@ -210,8 +242,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--demo",
         type=Path,
-        default=REPO_ROOT / "demos" / "transmon-readout-demo",
-        help="Path to the demo directory (default: demos/transmon-readout-demo).",
+        default=DEFAULT_RUN,
+        help="Working copy to reset. The default evals/transmon-readout-run is created on first use.",
     )
     parser.add_argument(
         "--seed-claim",
@@ -242,6 +274,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     demo_dir = args.demo if args.demo.is_absolute() else (REPO_ROOT / args.demo)
+    if demo_dir == DEFAULT_RUN and not demo_dir.exists():
+        if args.dry_run:
+            print(json.dumps({"demo_dir": str(demo_dir), "dry_run": True, "create": True}))
+            return 0
+        copy_transmon_seed(demo_dir)
     summary = reset_demo_workspace(
         demo_dir,
         repo_root=REPO_ROOT,

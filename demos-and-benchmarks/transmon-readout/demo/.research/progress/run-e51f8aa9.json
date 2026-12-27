@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "run_id": "run-e51f8aa9",
+  "state": "stale",
+  "completed": null,
+  "total": null,
+  "pct": null,
+  "stage": "",
+  "elapsed_seconds": 350.52,
+  "pid": null,
+  "exit_code": null,
+  "started_at": "2026-12-26T04:31:06+00:00",
+  "updated_at": "2026-12-26T04:36:56+00:00"
+}

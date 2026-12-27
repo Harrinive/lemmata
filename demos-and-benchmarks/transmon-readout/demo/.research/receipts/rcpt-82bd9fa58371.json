@@ -1,0 +1,72 @@
+{
+  "receipt_id": "rcpt-82bd9fa58371",
+  "contract_id": "default-physics-check",
+  "contract_sha256": "23b9057f8f9d3b7e6cd84ae7d1a0984495c29bc03260d6fe3a290eb23d7eb73f",
+  "conventions_sha256": "cc7c5ceb315359d7b356a2f0469379b2dfe485c763a670a165ed7da032246e29",
+  "run_id": "run-7da32d0a",
+  "passed": true,
+  "results": [
+    {
+      "name": "conventions_match",
+      "passed": true,
+      "status": "pass",
+      "measured": 0.0,
+      "tolerance": 0.0,
+      "message": "All 18 ASSERT_CONVENTION statement(s) match conventions.yaml.",
+      "observations": 18
+    },
+    {
+      "name": "no_nan_inf",
+      "passed": true,
+      "status": "pass",
+      "measured": 0.0,
+      "tolerance": 0.0,
+      "message": "All 11 numeric array(s)/value(s) are finite.",
+      "observations": 39
+    },
+    {
+      "name": "convergence:conv_infid0",
+      "passed": true,
+      "status": "pass",
+      "measured": 1.920963388357677e-13,
+      "tolerance": 0.0001,
+      "message": "Converged (abs delta 26 -> 32 = 1.921e-13 <= 1.000e-04; step deltas=[3.050e-14, 6.360e-14, 1.921e-13]).",
+      "observations": 4
+    },
+    {
+      "name": "convergence:conv_infid1",
+      "passed": true,
+      "status": "pass",
+      "measured": 6.400435736964027e-14,
+      "tolerance": 0.0001,
+      "message": "Converged (abs delta 26 -> 32 = 6.400e-14 <= 1.000e-04; step deltas=[6.994e-15, 2.601e-14, 6.400e-14]).",
+      "observations": 4
+    },
+    {
+      "name": "convergence:conv_nt1",
+      "passed": true,
+      "status": "pass",
+      "measured": 7.016609515630989e-14,
+      "tolerance": 0.0001,
+      "message": "Converged (abs delta 26 -> 32 = 7.017e-14 <= 1.000e-04; step deltas=[1.801e-13, 9.992e-15, 7.017e-14]).",
+      "observations": 4
+    },
+    {
+      "name": "convergence:conv_q1_ghz",
+      "passed": true,
+      "status": "pass",
+      "measured": 9.992007221626409e-15,
+      "tolerance": 0.0001,
+      "message": "Converged (abs delta 26 -> 32 = 9.992e-15 <= 1.000e-04; step deltas=[0.000e+00, 0.000e+00, 9.992e-15]).",
+      "observations": 4
+    }
+  ],
+  "created_at": "2026-12-26T04:31:56.259115+00:00",
+  "receipt_sha256": "aa96c3e4fdaa6ac6b1ee97dddcd8d8d012ab01e335a9830945bd2593268a8bdf",
+  "source_sha256": {
+    "scripts/transmon_core.py": "08c7df249f3be05832b5c161406a570fde90ff1f9dc9c64b02f8943d489f063d",
+    "scripts/stage2_floquet_mechanism.py": "7e2a38b15a1b9cbbfae4513c957c939e916dc0b9ed33391726b2f5359d6830c8"
+  },
+  "conventions_file": "conventions.yaml",
+  "metrics_sha256": "94e10f4d7a1798395adad296d61ff80e10be6e01d965d94c380910300d059e2d"
+}

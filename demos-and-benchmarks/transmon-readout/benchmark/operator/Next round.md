@@ -1,6 +1,6 @@
 # Preparing the next round
 
-This directory is the operator’s copy. For a new run, start from the current project guide at **demos/TRANSMON_DEMO_GUIDE.md**. A [historical copy](../scoring/sources/TRANSMON_DEMO_GUIDE.md) is included for context. For evaluation commands, see the project’s **evals/README.md**.
+This directory is the operator’s copy. For a new run, start from the current project guide at **demos-and-benchmarks/transmon-readout/README.md**. A [historical copy](../scoring/sources/TRANSMON_DEMO_GUIDE.md) is included for context. For evaluation commands, see the project’s **evals/README.md**.
 
 1. **Isolate the writer.** Use a fresh copy of the clean demo with the original question and no studies. Keep the benchmark package, repository history, old workspaces and other submissions outside the writer’s access. A hidden or Git-ignored directory alone does not provide isolation.
 2. **Freeze the result.** Keep drafts and revisions distinct. Save the answer, claims, figure captions, full-size plots, slide-size captures, numerical files, source and conventions. Keep completion status even for incomplete cases. Redact names, treatments, hosts, scores and feedback.
@@ -14,13 +14,13 @@ This directory is the operator’s copy. For a new run, start from the current p
 From the repository root, run the following command with the project environment.
 
 ~~~sh
-.venv/bin/lemmata view demos/transmon-benchmark/reference
+.venv/bin/lemmata view demos-and-benchmarks/transmon-readout/benchmark/reference
 ~~~
 
 The [offline reader](../reference/Readout.html) also works without a Python environment. After transferring the full package, the workspace check accepts an optional path and otherwise uses its sibling reference directory.
 
 ~~~sh
-.venv/bin/python -B demos/transmon-benchmark/operator/verify_arrays.py
+.venv/bin/python -B demos-and-benchmarks/transmon-readout/benchmark/operator/verify_arrays.py
 ~~~
 
 The [saved check](../review/records/checks.json) records the original results. The original check counted the photon tail at the cutoff as a coordinate. The current check uses the explicit HDF5 dimension scales and includes that result among the 79 arrays it verifies. The check compares the coordinate arrays and values directly.

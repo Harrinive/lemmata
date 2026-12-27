@@ -9,30 +9,13 @@ import shutil
 from pathlib import Path
 
 from evals.trial10_run import seed_files
-from scripts.reset_demo_seed import reset_demo_workspace
+from scripts.reset_demo_seed import TRANSMON_DIR, copy_transmon_seed, reset_demo_workspace
 
 ROOT = Path(__file__).resolve().parents[1]
-DEMO = ROOT / "demos/transmon-readout-demo"
 SUMMARY = (
     "Compute headline numbers directly in the analysis scripts and print the results with "
     "their units and scope. State the physical conditions clearly enough for another "
     "researcher to reproduce or challenge each conclusion."
-)
-# Copy only seed inputs. A demo left open for inspection may contain a completed trial.
-INPUTS = (
-    ".agents/hooks.json",
-    ".gitignore",
-    "README.md",
-    "conventions.yaml",
-    "lemmata.yaml",
-    "pyproject.toml",
-    "uv.lock",
-    "knowledge/claims/Q-01.md",
-    "notebooks/inspect_sweep.py",
-    "hooks/check_nan_and_conventions.py",
-    "hooks/guard_gitignored_binaries.py",
-    "hooks/preflight_backtracks.py",
-    "hooks/run_before_edit.py",
 )
 
 
@@ -41,7 +24,7 @@ def digest(text: str) -> str:
 
 
 def research_request() -> str:
-    guide = (ROOT / "demos/TRANSMON_DEMO_GUIDE.md").read_text()
+    guide = (TRANSMON_DIR / "README.md").read_text()
     (request,) = [line[2:] for line in guide.splitlines() if line.startswith("> We want")]
     return request
 
@@ -83,14 +66,11 @@ def prepare(out: Path, *, worker: Path, numerics: Path | None, request: str) -> 
     """Build identical fresh workspaces, keeping the experiment assignment outside each."""
     if not worker.is_absolute() or "\n" in str(worker) or not request.strip():
         raise ValueError("Supply an absolute target-host worker path and a research request.")
-    if out.resolve().is_relative_to(DEMO.resolve()):
-        raise ValueError("Choose a destination outside the demo.")
+    if out.resolve().is_relative_to(TRANSMON_DIR.resolve()):
+        raise ValueError("Choose a destination outside the transmon demo and benchmark.")
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     seed = out / "A/workspace"
-    for name in INPUTS:
-        dest = seed / name
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(DEMO / name, dest)
+    copy_transmon_seed(seed)
     # The reset only touches this newly created copy and uses the canonical templates.
     reset_demo_workspace(seed)
     if numerics:

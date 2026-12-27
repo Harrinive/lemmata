@@ -472,7 +472,7 @@ def test_convergence_ladder_normalizes_paired_cutoffs_values_dict(tmp_path: Path
 
 
 # ---------------------------------------------------------------------------
-# 5. Read-Only Demo Verification (demos/transmon-readout-demo)
+# 5. Read-Only Demo Verification (five-study fixture or restored Trial 7)
 # ---------------------------------------------------------------------------
 
 

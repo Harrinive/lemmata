@@ -3,7 +3,7 @@
 Self-contained operating manual for running a full **execute → monitor → independently audit → fix in parallel → verify & install → archive & reset** improvement loop on live, open-ended Lemmata research demos.
 
 Use this document directly as the prompt for a **Coordinator** agent:
-- **Single-round mode:** *"Follow `evals/e2e_hillclimb.md` in Single-Round mode for Trial N on `demos/transmon-readout-demo`."*
+- **Single-round mode:** *"Follow `evals/e2e_hillclimb.md` in Single-Round mode for Trial N on `evals/transmon-readout-run`."*
 - **Semi-autonomous hill-climb mode:** *"Follow `evals/e2e_hillclimb.md` in Hill-Climb mode. After each round's Stage 6 handoff, pause for me to reload VS Code, trigger Trial N+1, and share live observations; resume automatically when I reply."* (Pairs well with `/goal`.)
 
 ---
@@ -24,7 +24,7 @@ Use this document directly as the prompt for a **Coordinator** agent:
    - **Live Monitor & Auditors** are strictly **read-only** on `<demo_dir>` and the repository.
    - **Editors** apply **general** fixes across strictly **disjoint file ownership** manifests; they never grade their own edits.
    - **Coordinator** orchestrates subagents, reads transcripts/PNGs, runs unified CI, packages/installs artifacts, manages Git, and updates the ledger.
-2. **Zero spoiler leakage:** Never place this playbook, audit rubrics, expected physics answers, or bug notes inside `<demo_dir>/`. Operator guides stay outside (e.g., `demos/TRANSMON_DEMO_GUIDE.md`).
+2. **Zero spoiler leakage:** Never place this playbook, audit rubrics, expected physics answers, or bug notes inside `<demo_dir>/`. Operator guides stay outside (e.g., `demos-and-benchmarks/transmon-readout/README.md`).
 3. **General fixes, not single-demo patches:**
    - Core workbench (`packages/`, `vscode-extension/`, `hooks/`, `plugins/lemmata/`, `templates/`) must remain **domain-general**. Never hardcode one demo's frequencies, Hamiltonian, or parameter names.
    - Subfield-specific physics checks belong in the domain skill (e.g., `sc-qubit-numerics`), stated as general physical principles rather than one-run parameter bans.
@@ -40,8 +40,8 @@ Use this document directly as the prompt for a **Coordinator** agent:
 
 | Parameter / Artifact | Default / Location | Purpose |
 |---|---|---|
-| `<demo_dir>` | `demos/transmon-readout-demo` | Clean single-seed demo workspace run by the Subject agent |
-| `<guide_path>` | `demos/TRANSMON_DEMO_GUIDE.md` | External spoiler-free operator guide holding the verbatim prompt |
+| `<demo_dir>` | `evals/transmon-readout-run` | Clean single-seed demo workspace run by the Subject agent |
+| `<guide_path>` | `demos-and-benchmarks/transmon-readout/README.md` | Operator guide containing the verbatim prompt and links to completed results |
 | `<ledger>` | `evals/e2e_history.jsonl` | Append-only JSONL ledger of per-trial scores, telemetry, and commit SHAs |
 | `<trial_report>` | `docs/audits/trials/trial-NN.md` | Full repo-portable audit report for Trial $N$ |
 | `<scratch_dir>` | Agent conversation scratch dir | Temporary live monitor logs and independent verification scripts (never committed) |
@@ -52,7 +52,7 @@ Use this document directly as the prompt for a **Coordinator** agent:
 
 ### Stage 0 — Preflight & Clean Seed Check
 1. Read the latest row of `evals/e2e_history.jsonl` to load Trial $N-1$ scores, baseline commit SHA, and open watchpoints.
-2. Confirm clean repository state (`git status -s` empty) and clean demo seed:
+2. Confirm the repository is clean before preparing the working copy. If the default working copy is absent, run `uv run python scripts/reset_demo_seed.py --verify` once. Keep the completed demo and benchmark intact. Check the seed in the working copy:
    ```bash
    uv run lemmata frontier -w "<demo_dir>"
    ```
@@ -121,9 +121,9 @@ Spawn up to **3 parallel Editor subagents** with **strictly disjoint file owners
 
 | Editor | Owned Files (Exclusive) | Forbidden Files |
 |---|---|---|
-| **Editor A — Python Backend & KG** | `packages/lemmata-kg/src/`, `packages/lemmata-runs/src/`, `packages/lemmata-cli/src/lemmata_cli/{service_*,view_server}.py`, `plugins/lemmata/runtime.py`, `hooks/track_run.py`, backend `tests/` | `vscode-extension/`, `assets/`, `prompts/`, `skills/`, `templates/`, `mcp_*.py`, `demos/` |
-| **Editor B — VS Code Extension & Webview UI** | `vscode-extension/src/`, `vscode-extension/webview/src/`, built `vscode-extension/media/` & `packages/lemmata-cli/src/lemmata_cli/assets/`, Playwright `tests/browser_*.py` | `packages/lemmata-{kg,runs}/`, `packages/lemmata-cli/src/lemmata_cli/*.py`, `plugins/`, `hooks/`, `templates/`, `demos/` |
-| **Editor C — Prompts, Skills & MCP Guidance** | `plugins/lemmata/prompts/`, `plugins/lemmata/skills/`, `templates/AGENTS.md`, `packages/lemmata-cli/src/lemmata_cli/mcp_*.py`, `tests/test_mcp_prompt_lean.py`, and domain skill (e.g., `sc-qubit-numerics/SKILL.md`) | `packages/lemmata-{kg,runs}/`, `service_*.py`, `view_server.py`, `runtime.py`, `hooks/`, `vscode-extension/`, `demos/` |
+| **Editor A — Python Backend & KG** | `packages/lemmata-kg/src/`, `packages/lemmata-runs/src/`, `packages/lemmata-cli/src/lemmata_cli/{service_*,view_server}.py`, `plugins/lemmata/runtime.py`, `hooks/track_run.py`, backend `tests/` | `vscode-extension/`, `assets/`, `prompts/`, `skills/`, `templates/`, `mcp_*.py`, `demos-and-benchmarks/` |
+| **Editor B — VS Code Extension & Webview UI** | `vscode-extension/src/`, `vscode-extension/webview/src/`, built `vscode-extension/media/` & `packages/lemmata-cli/src/lemmata_cli/assets/`, Playwright `tests/browser_*.py` | `packages/lemmata-{kg,runs}/`, `packages/lemmata-cli/src/lemmata_cli/*.py`, `plugins/`, `hooks/`, `templates/`, `demos-and-benchmarks/` |
+| **Editor C — Prompts, Skills & MCP Guidance** | `plugins/lemmata/prompts/`, `plugins/lemmata/skills/`, `templates/AGENTS.md`, `packages/lemmata-cli/src/lemmata_cli/mcp_*.py`, `tests/test_mcp_prompt_lean.py`, and domain skill (e.g., `sc-qubit-numerics/SKILL.md`) | `packages/lemmata-{kg,runs}/`, `service_*.py`, `view_server.py`, `runtime.py`, `hooks/`, `vscode-extension/`, `demos-and-benchmarks/` |
 
 When Editor A and Editor B share a new optional RPC field, lock its exact optional JSON schema in both launch prompts so each side remains backward-compatible independently. Require every Editor to add regression unit/browser tests reproducing the exact failure class fixed.
 

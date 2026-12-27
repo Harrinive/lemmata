@@ -1,0 +1,54 @@
+{
+  "receipt_id": "rcpt-e6bea484da4f",
+  "contract_id": "default-physics-check",
+  "contract_sha256": "23b9057f8f9d3b7e6cd84ae7d1a0984495c29bc03260d6fe3a290eb23d7eb73f",
+  "conventions_sha256": "cc7c5ceb315359d7b356a2f0469379b2dfe485c763a670a165ed7da032246e29",
+  "run_id": "run-201d140b",
+  "passed": true,
+  "results": [
+    {
+      "name": "conventions_match",
+      "passed": true,
+      "status": "pass",
+      "measured": 0.0,
+      "tolerance": 0.0,
+      "message": "All 18 ASSERT_CONVENTION statement(s) match conventions.yaml.",
+      "observations": 18
+    },
+    {
+      "name": "no_nan_inf",
+      "passed": true,
+      "status": "pass",
+      "measured": 0.0,
+      "tolerance": 0.0,
+      "message": "All 9 numeric array(s)/value(s) are finite.",
+      "observations": 19
+    },
+    {
+      "name": "convergence:chi_ed_7ghz_ghz",
+      "passed": true,
+      "status": "pass",
+      "measured": 9.415038193516523e-14,
+      "tolerance": 0.0001,
+      "message": "Converged (abs delta 14 -> 20 = 9.415e-14 <= 1.000e-04; step deltas=[5.238e-11, 9.415e-14]).",
+      "observations": 3
+    },
+    {
+      "name": "convergence:lamb_ed_7ghz_ghz",
+      "passed": true,
+      "status": "pass",
+      "measured": 6.660991203055744e-14,
+      "tolerance": 0.0001,
+      "message": "Converged (abs delta 14 -> 20 = 6.661e-14 <= 1.000e-04; step deltas=[1.066e-14, 6.661e-14]).",
+      "observations": 3
+    }
+  ],
+  "created_at": "2026-12-26T04:22:43.711161+00:00",
+  "receipt_sha256": "2ad708e6c93c24524895ab0ede495989d99f1f0f3f2e8b98bf538e063037c2b4",
+  "source_sha256": {
+    "scripts/transmon_core.py": "08c7df249f3be05832b5c161406a570fde90ff1f9dc9c64b02f8943d489f063d",
+    "scripts/stage1_bare_and_baseline.py": "0a4c82bfc0ab87a1d5ff7292ce2138eaccf793e5c8cec4e34de2fb6973fd49c1"
+  },
+  "conventions_file": "conventions.yaml",
+  "metrics_sha256": "0392daca750ec048db46b464b79b65e50f6ad723b6a747ca361354cc7c9385b5"
+}

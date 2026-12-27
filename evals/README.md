@@ -6,7 +6,7 @@ Automated offline and live evaluation suite for [Lemmata](../README.md) (see [AR
 - Backend agent-workflow canon: [docs/canons/HARNESS_CANON.md](../docs/canons/HARNESS_CANON.md)
 - Knowledge graph organization canon: [docs/canons/KG_ORG_CANON.md](../docs/canons/KG_ORG_CANON.md)
 
-For the transmon readout exercise, see the [demo guide](../demos/TRANSMON_DEMO_GUIDE.md). The [benchmark for evaluators](../demos/transmon-benchmark/README.md) includes the 100-point scoring sheet, completed workspace and independent reviews.
+For the transmon readout exercise, see the [demo guide](../demos-and-benchmarks/transmon-readout/README.md). The [benchmark for evaluators](../demos-and-benchmarks/transmon-readout/benchmark/README.md) includes the 100-point scoring sheet, completed workspace and independent reviews.
 
 ## Prerequisites
 
@@ -92,10 +92,10 @@ uv run python -m evals.run_live_evals --dry-run --out /tmp/live-dry-run
 
 ### Run an interactive end-to-end hill-climb round
 
-Point a coordinator agent at [evals/e2e_hillclimb.md](e2e_hillclimb.md) (tracks trial telemetry in [evals/e2e_history.jsonl](e2e_history.jsonl) and archives full reports under `docs/audits/trials/`). To reset a demo workspace cleanly between trials:
+Point a coordinator agent at [evals/e2e_hillclimb.md](e2e_hillclimb.md) (tracks trial telemetry in [evals/e2e_history.jsonl](e2e_history.jsonl) and archives full reports under `docs/audits/trials/`). The following command prepares the working copy in `evals/transmon-readout-run/` on first use. Subsequent calls reset that copy and remove its generated results. Archive any work you want to keep first. The published demo and benchmark remain intact.
 
 ```bash
-uv run python scripts/reset_demo_seed.py --demo demos/transmon-readout-demo --verify
+uv run python scripts/reset_demo_seed.py --verify
 ```
 
 Inspect runtime, MCP, guard, and curator traces emitted during live runs with `lemmata logs --since 1h`.

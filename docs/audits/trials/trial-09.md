@@ -15,7 +15,7 @@ The goal was to test the [Trial 8 fixes](trial-08.md) in four independent experi
 
 ### The coupling convention changes the comparison
 
-The [seed question](../../../demos/transmon-readout-demo/knowledge/claims/Q-01.md) gives $g/(2\pi)=0.10$ GHz. It does not specify whether this multiplies the charge operator or denotes the transition matrix element. At zero offset charge the bare transmon has $|\langle0|\hat N|1\rangle|=1.087800805$.
+The [seed question](../../../demos-and-benchmarks/transmon-readout/demo/knowledge/claims/Q-01.md) gives $g/(2\pi)=0.10$ GHz. It does not specify whether this multiplies the charge operator or denotes the transition matrix element. At zero offset charge the bare transmon has $|\langle0|\hat N|1\rangle|=1.087800805$.
 
 - Both Neon runs use 100 MHz as the coefficient of charge. They obtain $g_{01}/(2\pi)=108.780$ MHz.
 - Both Astra runs divide by the dipole matrix element so that $g_{01}/(2\pi)=100$ MHz. This matches Trial 8.
