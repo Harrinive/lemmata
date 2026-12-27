@@ -4,7 +4,7 @@ The hill-climb closure loop resumed from `657e8de` and completed all technical c
 
 ## Current checkout
 
-- Project: `/Users/harry/Documents/Programs/Auto Research`
+- Project: `.`
 - Branch: `codex/package-audit-hillclimb`
 - Original audit base: `001cd0d0bab511c0eea595f4ef8fe72e0560c6dc`
 - Final local revision: `09d028c90c358dbec68cf41b49cdba9008516f96` (closure commits `2b34f1c` and `09d028c` on top of `657e8de`). All swarm workers and verification gates have finished; no command or worker remains running.

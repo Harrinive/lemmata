@@ -161,4 +161,4 @@ Finish with a project-wide consistency search for the affected concepts and guar
 - **Sequence Work into Verifiable Units** gives each phase a bounded scope and explicit evidence before synthesis.
 - **Guard the Context Window** keeps exploration in scoped worker reports while the lead verifies authoritative sources and cross-component conclusions.
 
-These principles were read from the corresponding leaf skills under `/Users/harry/.agents/skills/poteto-mode/bundled-skills/`. The skill's planning playbook and the user's initial request kept the original turn at planning. The later instruction to continue authorized the audit now linked above. No implementation PR, deployment, or public edit was part of either deliverable.
+These principles were read from the corresponding leaf skills under `~/.agents/skills/poteto-mode/bundled-skills/`. The skill's planning playbook and the user's initial request kept the original turn at planning. The later instruction to continue authorized the audit now linked above. No implementation PR, deployment, or public edit was part of either deliverable.

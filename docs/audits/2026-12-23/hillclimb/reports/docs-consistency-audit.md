@@ -3,7 +3,7 @@
 - **Verdict:** `ISSUES` (targeted tracked-doc contradictions/omissions to fix in closure; zero protected-path violations; zero comment/docstring hygiene defects in `54e487a..657e8de`)
 - **Audited commit:** `657e8de65363653179dce9930468a69a70b48141` (`codex/package-audit-hillclimb`)
 - **Baseline:** `001cd0d0bab511c0eea595f4ef8fe72e0560c6dc`
-- **Repository:** `/Users/harry/Documents/Programs/Auto Research` (read-only audit; zero tracked or `docs/audits/` edits made)
+- **Repository:** `.` (read-only audit; zero tracked or `docs/audits/` edits made)
 
 ---
 

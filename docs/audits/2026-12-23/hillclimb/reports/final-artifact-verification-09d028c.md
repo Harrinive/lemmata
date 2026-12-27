@@ -2,7 +2,7 @@
 
 - **Verdict:** **PASS**
 - **Exact HEAD:** `09d028c90c358dbec68cf41b49cdba9008516f96`
-- **Verification Workspace:** `/Users/harry/.acpira/accounts/antigravity/f1fa6b6f-9687-4db7-ba0c-912d490c362b/.gemini/antigravity-cli/worktrees/341d1e9c-5dd9-457a-95f9-6ed1ec38ead0/swarm-final-verifier-8d30afae`
+- **Verification Workspace:** `.../swarm-final-verifier-8d30afae`
 - **Artifacts & Logs Directory:** `/tmp/lemmata-hillclimb.SWoOt5/closure/artifacts-final/`
 
 ## 1. Revision & Provenance

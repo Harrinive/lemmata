@@ -1,7 +1,7 @@
 # ISSUES — independent operational confirmation review
 
 - **Verdict:** `ISSUES` (1 reproduced defect in P1; P2, P3, and P4 confirmed clean across all frozen probes, regression gates, and adversarial edge cases)
-- **Repository:** `/Users/harry/Documents/Programs/Auto Research`
+- **Repository:** `.`
 - **Branch:** `codex/package-audit-hillclimb`
 - **Reviewed HEAD SHA:** `657e8de65363653179dce9930468a69a70b48141` (diff inspected: `54e487a..657e8de`, 5 commits: `66b8e06`, `7dc30c5`, `ba5c49f`, `57c58b5`, `657e8de`)
 - **Repository hygiene:** Strictly read-only. `git status --short` reports only pre-existing untracked `?? docs/audits/`; zero tracked files, original audit docs, or original probe/evidence files were modified.
@@ -48,7 +48,7 @@
    import lemmata_cli.lifecycle as lifecycle
    
   -ROOT = Path('/tmp/lemmata-hillclimb.SWoOt5/review-operations').resolve()
-  +ROOT = Path('/Users/harry/Documents/Programs/Auto Research').resolve()
+  +ROOT = Path('.').resolve()
    for module in (agent_runner, lifecycle):
        assert Path(module.__file__).resolve().is_relative_to(ROOT)
   ```
@@ -61,10 +61,10 @@
 ### 2. Operational 16-file regression gate & module provenance
 
 - **Imported module `__file__` provenance (`module-provenance.log`):**
-  - `lemmata_core.agent_runner`: `/Users/harry/Documents/Programs/Auto Research/packages/lemmata-core/src/lemmata_core/agent_runner.py`
-  - `lemmata_cli.lifecycle`: `/Users/harry/Documents/Programs/Auto Research/packages/lemmata-cli/src/lemmata_cli/lifecycle.py`
-  - `lemmata_hpc.adapter`: `/Users/harry/Documents/Programs/Auto Research/packages/lemmata-hpc/src/lemmata_hpc/adapter.py`
-  - `lemmata_hpc.submissions`: `/Users/harry/Documents/Programs/Auto Research/packages/lemmata-hpc/src/lemmata_hpc/submissions.py`
+  - `lemmata_core.agent_runner`: `packages/lemmata-core/src/lemmata_core/agent_runner.py`
+  - `lemmata_cli.lifecycle`: `packages/lemmata-cli/src/lemmata_cli/lifecycle.py`
+  - `lemmata_hpc.adapter`: `packages/lemmata-hpc/src/lemmata_hpc/adapter.py`
+  - `lemmata_hpc.submissions`: `packages/lemmata-hpc/src/lemmata_hpc/submissions.py`
 - **Command:**
   ```sh
   uv run --offline python -m pytest -q -o addopts='--strict-markers' \
@@ -141,7 +141,7 @@
 - **Repository & original evidence integrity:**
   - Strictly read-only: `git status --short` shows only pre-existing untracked `?? docs/audits/`.
   - Original `/tmp/lemmata-hillclimb.SWoOt5/operations-review-probes.py` SHA256 unchanged: `5331eac5d792f0cee10183192b3a62bba2c733d5cab99e2604a23cb6f11f5c53`.
-  - Imported module `__file__` provenance verified under `/Users/harry/Documents/Programs/Auto Research/packages/` (`module-provenance-09d028c.log`).
+  - Imported module `__file__` provenance verified under `packages/` (`module-provenance-09d028c.log`).
 - **Fresh re-run results (zero assertion changes):**
   1. **Frozen probes (`operations_confirm_probes.py`):** **9 passed, 0 failed, 0 skipped** in 2.04s (`frozen-probes-09d028c.log`).
   2. **Adversarial edge-case probes (`test_ops_confirm_edges.py`):** **57 passed, 0 failed, 0 skipped** in 7.15s (`adversarial-edges-09d028c.log`), confirming both previously failing Darwin zombie-group `EPERM` reproductions (`test_p1_preexisting_callable_sigterm_chains_after_reaping_group[raise]` and `test_p1_zombie_child_before_exception_does_not_clobber_with_eperm`) now pass cleanly.

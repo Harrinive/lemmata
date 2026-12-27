@@ -6,7 +6,7 @@
 
 - **HEAD SHA:** `657e8de65363653179dce9930468a69a70b48141`
 - **Branch:** `codex/package-audit-hillclimb`
-- **Share workspace:** `/Users/harry/.acpira/accounts/antigravity/f1fa6b6f-9687-4db7-ba0c-912d490c362b/.gemini/antigravity-cli/worktrees/341d1e9c-5dd9-457a-95f9-6ed1ec38ead0/swarm-artifact-verifier-e7d60588`
+- **Share workspace:** `.../swarm-artifact-verifier-e7d60588`
 - **Artifacts directory:** `/tmp/lemmata-hillclimb.SWoOt5/closure/artifacts`
 - **Tracked working tree status (start and end):**
   - `git status --short -uno`: empty (0 modified/staged/deleted tracked files)
