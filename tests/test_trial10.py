@@ -88,6 +88,11 @@ from pathlib import Path
 args = sys.argv
 neon = Path(args[0]).name == "agy"
 mode = os.environ.get("FAKE_RESULT", "correct")
+claims = Path("knowledge/claims")
+
+def record(name, text, priority="supporting"):
+    (claims / f"{name}.md").write_text(f"---\nid: {name}\nkind: numeric\ntitle: Peak\npriority: {priority}\nstatus: proposed\n---\n{text}")
+
 review = "--json-schema" in args
 if review:
     assert neon and os.environ["REVIEW_SANDBOX"] == "1" and "--sandbox" in args
@@ -96,28 +101,56 @@ if review:
     assert all(p.startswith("read_file(") for p in permissions["allow"])
     assert "mcp(*)" in permissions["deny"]
     assert "checks" in json.loads(Path(args[args.index("--json-schema")+1]).read_text())["required"]
-    assert Path("answer.md").read_text() == "peak = 7"
+    assert not list(Path().rglob("*.jsonl"))
+    recheck = Path("draft").is_dir()
+    original = Path("draft") if recheck else Path()
+    assert (original / "answer.md").read_text() == "peak = 7"
     assert 'writer transcript' not in args[-1] and 'What is the peak?' in args[-1]
-    assert Path("runs/values.json").read_text() == "[3, 9, 7]"
+    assert (original / "runs/values.json").read_text() == "[3, 9, 7]"
+    targets = ["answer", "C-01"]
+    if recheck:
+        assert "draft/" in args[-1] and "The middle value is 9." not in args[-1]
+        assert Path("runs/values.json").read_text() == "[3, 9, 7, 1]"
+        assert Path("answer.md").read_text().startswith("peak = 9")
+        targets.extend(["C-02", "C-03", "C-04"])
+        assert all(f'"{t}"' in args[-1] for t in targets)
+        mode = mode.removeprefix("recheck-") if mode.startswith("recheck-") else "clean"
     if mode == "timeout":
         time.sleep(60)
     if mode == "failed":
         sys.exit(4)
     outcome = "supported" if mode == "clean" else "error"
-    checks = [dict(target=t, outcome=outcome, evidence="The middle value is 9.") for t in ["answer", "C-01"]]
+    if mode == "uncertain":
+        outcome = "unresolved"
+    evidence = "Minimum is 1, not 3." if mode == "wrong" else "The middle value is 9."
+    checks = [dict(target=t, outcome=outcome, evidence=evidence) for t in targets]
+    if mode == "duplicate":
+        checks[-1] = checks[0]
+    if mode == "empty":
+        checks[-1]["evidence"] = " "
     answer = json.dumps({"checks":checks[:1] if mode == "missing" else checks})
     if mode == "malformed":
         answer = "looks good"
 elif "Objections:" in args[-1]:
     assert "The middle value is 9." in args[-1]
     assert "peak = 7" in args[-1]
+    print(json.dumps({"ignored": "writer transcript"}))
     answer = "peak = 9"
+    if mode == "recheck-wrong":
+        answer += ", minimum = 3"
+    record("C-01", "Peak is 9.")
+    (claims / "C-02.md").unlink()
+    record("C-03", "Four samples.")
+    record("C-04", answer)
     Path("runs/values.json").write_text("[3, 9, 7, 1]")
 else:
     print(json.dumps({"ignored": "writer transcript"}))
     Path("runs").mkdir()
     Path("runs/values.json").write_text("[3, 9, 7]")
-    Path("knowledge/claims/C-01.md").write_text("---\nid: C-01\nkind: numeric\ntitle: Peak\npriority: core\nstatus: proposed\n---\nPeak is 7.")
+    record("C-01", "Peak is 7.", "core")
+    record("C-02", "Old estimate.")
+    record("C-03", "Three samples.")
+    record("C-05", "Unchanged supporting claim.")
     answer = "peak = 7"
 if neon:
     result = {"status":"SUCCESS","response":answer, "usage":{"input_tokens":101}}
@@ -147,9 +180,13 @@ def test_single_case_keeps_original_and_only_reviews_c(
     assert (results / "draft-evidence/answer.md").read_text() == "peak = 7"
     assert (results / "review.json").exists() == (arm == "C")
     assert (results / "revision.json").exists() == (arm == "C")
+    assert (results / "recheck.json").exists() == (arm == "C")
     if arm == "C":
         assert status["review_model"] == "gemini-4-neon-xhigh"
-        assert status["review"] == "revised_unreviewed"
+        assert status["review"] == "objections"
+        assert status["recheck"] == "no_objections"
+        assert status["recheck_targets"] == ["answer", "C-01", "C-02", "C-03", "C-04"]
+        assert (results / "revised-evidence/answer.md").read_text() == "peak = 9"
         assert (results / "answer.md").read_text() == "peak = 9\n"
         assert json.loads((results / "review.json").read_text())["usage"]["input_tokens"] == 101
     else:
@@ -180,6 +217,80 @@ def test_review_boundaries(prepared: Path, mode: str, monkeypatch: pytest.Monkey
         if mode == "timeout":
             assert json.loads((results / "review.json").read_text())["exit_code"] == 124
     assert not (results / "revision.json").exists()
+    assert not (results / "recheck.json").exists()
+
+
+@pytest.mark.parametrize("mode, verdict", [("wrong", "objections"), ("uncertain", "unresolved")])
+def test_recheck_is_advisory_and_final(
+    prepared: Path, monkeypatch: pytest.MonkeyPatch, mode: str, verdict: str
+) -> None:
+    from evals.trial10_run import run
+
+    monkeypatch.setenv("FAKE_RESULT", f"recheck-{mode}")
+    case = prepared / "C"
+    results = case / "results"
+    run(case, "neon", "fake", 15)
+    report = json.loads((results / "status.json").read_text())
+    assert report["status"] == "completed"
+    assert report["recheck"] == verdict
+    if mode == "wrong":
+        assert (results / "answer.md").read_text() == "peak = 9, minimum = 3\n"
+        assert "Minimum is 1" in (results / "recheck.md").read_text()
+
+
+@pytest.mark.parametrize(
+    "mode", ["missing", "duplicate", "empty", "malformed", "failed", "timeout"]
+)
+def test_invalid_recheck_retains_both_snapshots(
+    prepared: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    from evals.trial10_run import run
+
+    monkeypatch.setenv("FAKE_RESULT", f"recheck-{mode}")
+    case = prepared / "C"
+    results = case / "results"
+    with pytest.raises((ValueError, RuntimeError)):
+        run(case, "astra", "fake", 2 if mode == "timeout" else 15)
+    report = json.loads((results / "status.json").read_text())
+    assert report["review"] == "objections"
+    assert report["recheck"] == report["status"] == "incomplete"
+    if mode == "timeout":
+        assert json.loads((results / "recheck.json").read_text())["exit_code"] == 124
+    assert (results / "draft-evidence/answer.md").read_text() == "peak = 7"
+    assert (results / "revised-evidence/answer.md").read_text() == "peak = 9"
+    assert not (results / "answer.md").exists()
+
+
+def test_phase_deadlines_reserve_time_and_carry_savings_forward(
+    prepared: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+    from types import SimpleNamespace
+
+    from evals import trial10_run
+
+    run_client = trial10_run.run_agent_subprocess
+    timeouts = []
+    elapsed = 0
+
+    def timed_client(argv, cwd, env, timeout):
+        nonlocal elapsed
+        timeouts.append(timeout)
+        elapsed += 10
+        return run_client(argv, cwd, env, timeout)
+
+    monkeypatch.setattr(
+        trial10_run, "time", SimpleNamespace(time=time.time, monotonic=lambda: elapsed)
+    )
+    monkeypatch.setattr(trial10_run, "run_agent_subprocess", timed_client)
+    monkeypatch.setenv("FAKE_RESULT", "uncertain")
+    case = prepared / "C"
+    trial10_run.run(case, "astra", "fake", 100)
+    assert timeouts == [60, 65, 70, 70]
+    results = case / "results"
+    assert json.loads((results / "status.json").read_text())["review"] == "unresolved"
+    draft = (results / "draft.prompt").read_text()
+    assert "pilot" in draft and "12.0 seconds" in draft
 
 
 def test_preview_and_contaminated_inputs(prepared: Path, monkeypatch: pytest.MonkeyPatch) -> None:

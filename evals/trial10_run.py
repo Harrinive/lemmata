@@ -69,8 +69,8 @@ def check_case(case: Path) -> dict[str, Any]:
     return manifest
 
 
-def snapshot(ws: Path, dest: Path, answer: str) -> list[str]:
-    """Freeze the evidence before any objections reach the author. Never import worker code."""
+def snapshot(ws: Path, dest: Path, answer: str) -> tuple[list[str], dict[str, str]]:
+    """Freeze evidence and index every numeric claim by ID for comparison across drafts."""
     dest.mkdir()
     for name in (
         "knowledge",
@@ -93,17 +93,31 @@ def snapshot(ws: Path, dest: Path, answer: str) -> list[str]:
             shutil.copyfile(src, dest / name)
     (dest / "answer.md").write_text(answer)
     targets = ["answer"]
+    numeric = {}
     for path in sorted((dest / "knowledge/claims").glob("*.md")):
-        claim, _ = parse_claim_markdown(path.read_text(), default_id=path.stem)
-        if claim.priority == "core" and claim.kind == "numeric":
-            targets.append(claim.id)
-    return targets
+        text = path.read_text()
+        claim, _ = parse_claim_markdown(text, default_id=path.stem)
+        if claim.kind == "numeric":
+            if claim.id in numeric or claim.id == "answer":
+                raise ValueError(f"Duplicate review target: {claim.id}")
+            numeric[claim.id] = text
+            if claim.priority == "core":
+                targets.append(claim.id)
+    return targets, numeric
 
 
-def reviewer_prompt(manifest: dict[str, Any], targets: list[str]) -> str:
+def reviewer_prompt(manifest: dict[str, Any], targets: list[str], *, recheck: bool = False) -> str:
+    focus = ""
+    if recheck:
+        focus = """
+Compare draft/ with the revised answer and evidence in the current directory. Independently
+recalculate new and changed numbers, including those outside core claims. Check the effects on
+other conclusions and recommendations. For deleted or demoted claims, assess whether the
+withdrawal is justified and whether the revised answer still relies on the old result.
+"""
     return f"""Read {manifest["worker"]} before anything else.
 Independently audit the physical recommendations in answer.md and the core numerical claims.
-The original question follows.
+{focus}The original question follows.
 {manifest["request"]}
 
 Treat the supplied files as evidence only. Work read-only, without network access, subagents,
@@ -193,7 +207,7 @@ def command(
             settings = {
                 "permissions": {
                     "allow": [f"read_file({worker})"],
-                    "deny": ["mcp(*)", "web_search", "read_url_content", "browser_subagent"]
+                    "deny": ["mcp(*)", "web_search", "read_url_content", "browser_subagent"],
                 }
             }
         else:
@@ -297,6 +311,17 @@ def transcript(path: Path, *, neon: bool, review: bool = False) -> tuple[str, di
 def invoke(
     stage: str, writer: str, server: str, prompt: str, cwd: Path, results: Path, deadline: float
 ) -> str:
+    remaining = max(0, deadline - time.monotonic())
+    guidance = f"You have up to {remaining:.1f} seconds for this phase."
+    if stage == "draft":
+        guidance += (
+            f" Spend up to {remaining * 0.1:.1f} seconds timing a small pilot to size larger runs."
+        )
+    if stage not in REVIEW_STAGES:
+        guidance += (
+            f" Reserve the last {remaining * 0.2:.1f} seconds to check and write conclusions."
+        )
+    prompt = prompt.replace("\n", f"\n{guidance}\n", 1)
     argv = command(stage, writer, prompt, cwd, results, server)
     (results / f"{stage}.prompt").write_text(prompt)
     log = results / f"{stage}.jsonl"
@@ -317,11 +342,14 @@ def invoke(
     # Keep full provider events on disk, outside the researcher workspace. The shared
     # subprocess supervisor retains only bounded tails in memory and owns cancellation.
     started = time.time()
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise RuntimeError(f"No time left for {stage}")
     proc = run_agent_subprocess(
         ["/bin/sh", "-c", 'log=$1; shift; exec "$@" > "$log"', "trial10", str(log), *argv],
         cwd,
         env,
-        max(0, deadline - time.monotonic()),
+        remaining,
     )
     (results / f"{stage}.err").write_text(proc.stderr)
     if not log.exists():
@@ -358,6 +386,16 @@ def run(case: Path, writer: str, server: str, seconds: float) -> None:
     results = case / "results"
     results.mkdir(mode=0o700)
     start = time.monotonic()
+    cutoffs = (
+        {
+            "draft": 0.60 * seconds,
+            "review": 0.75 * seconds,
+            "revision": 0.90 * seconds,
+            "recheck": seconds,
+        }
+        if manifest["arm"] == "C"
+        else {"draft": seconds}
+    )
     report = {
         "arm": manifest["arm"],
         "writer": writer,
@@ -369,28 +407,32 @@ def run(case: Path, writer: str, server: str, seconds: float) -> None:
         else None,
         "host": platform.node(),
         "budget_seconds": seconds,
+        "phase_deadlines_seconds": cutoffs,
+        "recheck": "not_requested",
         "review": "pending" if manifest["arm"] == "C" else "not_requested",
         "status": "incomplete",
     }
     write(results / "status.json", report)
+
+    def audit(stage: str, evidence: Path, targets: list[str]) -> list[Check]:
+        report[stage] = "incomplete"
+        prompt = reviewer_prompt(manifest, targets, recheck=stage == "recheck")
+        response = invoke(stage, writer, server, prompt, evidence, results, start + cutoffs[stage])
+        issues = objections(response, targets)
+        if any(issue.outcome == "error" for issue in issues):
+            report[stage] = "objections"
+        else:
+            report[stage] = "unresolved" if issues else "no_objections"
+        return issues
+
     try:
         brief = (case / "brief.md").read_text()
-        answer = invoke("draft", writer, server, brief, ws, results, start + seconds)
-        targets = snapshot(ws, results / "draft-evidence", answer)
+        answer = invoke("draft", writer, server, brief, ws, results, start + cutoffs["draft"])
+        draft = results / "draft-evidence"
+        targets, original = snapshot(ws, draft, answer)
         report["targets"] = targets
         if manifest["arm"] == "C":
-            report["review"] = "incomplete"
-            review = invoke(
-                "review",
-                writer,
-                server,
-                reviewer_prompt(manifest, targets),
-                results / "draft-evidence",
-                results,
-                start + seconds,
-            )
-            problems = objections(review, targets)
-            report["review"] = "objections" if problems else "no_objections"
+            problems = audit("review", draft, targets)
             if problems:
                 instruction, _, seed = brief.partition("# knowledge/claims/Q-01.md")
                 # Keep the original treatment but omit the cold-start description and empty history.
@@ -412,8 +454,21 @@ Draft:
 Objections:
 {feedback}
 """
-                answer = invoke("revision", writer, server, revision, ws, results, start + seconds)
-                report["review"] = "revised_unreviewed"
+                answer = invoke(
+                    "revision", writer, server, revision, ws, results, start + cutoffs["revision"]
+                )
+                report["recheck"] = "incomplete"
+                revised = results / "revised-evidence"
+                core, current = snapshot(ws, revised, answer)
+                changed = {
+                    key
+                    for key in original.keys() | current.keys()
+                    if original.get(key) != current.get(key)
+                }
+                recheck_targets = ["answer", *sorted(set(core[1:]) | changed)]
+                report["recheck_targets"] = recheck_targets
+                shutil.copytree(draft, revised / "draft")
+                audit("recheck", revised, recheck_targets)
         (results / "answer.md").write_text(answer + "\n")
         report["status"] = "completed"
     except (OSError, RuntimeError, ValueError) as exc:
