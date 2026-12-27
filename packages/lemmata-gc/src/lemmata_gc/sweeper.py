@@ -9,9 +9,10 @@ import json
 import os
 import shutil
 import signal
+import stat
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -27,60 +28,74 @@ from lemmata_gc.git_guard import (
     DEFAULT_SCIENTIFIC_BINARY_GLOBS,
     check_worktree_safety,
     is_scientific_binary,
+    require_untracked,
 )
 from lemmata_gc.reachability import ReachabilityCollector
 
 
-def _is_subpath(child: Path, parent: Path) -> bool:
-    try:
-        child.relative_to(parent)
-        return True
-    except ValueError:
-        return False
+def validate_cleanup_path(path: Path, root: Path) -> None:
+    """Require a lexical descendant with no symlink components, including the leaf."""
+    if path == root or not path.is_relative_to(root) or ".." in path.parts:
+        raise ValueError(f"Path is workspace root or escapes workspace root: {path}")
+    current = root
+    for part in path.relative_to(root).parts:
+        current /= part
+        if part.casefold() == ".git":
+            raise ValueError("Protected internal Git directory.")
+        if current.is_symlink():
+            raise ValueError(f"Refusing cleanup through symlink: {current}")
 
 
-def _compute_size_bytes(path: Path) -> int:
-    if path.is_symlink():
-        try:
-            return path.lstat().st_size
-        except OSError:
-            return 0
-    if path.is_file():
-        try:
-            return path.stat().st_size
-        except OSError:
-            return 0
-    if path.is_dir():
-        total = 0
-        for item in path.rglob("*"):
-            if item.is_file() and not item.is_symlink():
-                with contextlib.suppress(OSError):
-                    total += item.stat().st_size
-        return total
-    return 0
-
-
-def _streaming_sha256(path: Path) -> str | None:
-    """Stream file SHA-256 in 64 KiB chunks (safe for large physics datasets)."""
-    if not path.is_file() or path.is_symlink():
-        return None
-    h = hashlib.sha256()
-    with path.open("rb") as fh:
-        while chunk := fh.read(65536):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def _file_identity(path: Path) -> str:
-    entries = [path]
-    if path.is_dir() and not path.is_symlink():
-        entries.extend(sorted(path.rglob("*")))
+def _snapshot(path: Path) -> tuple[int, str]:
     rows = []
-    for entry in entries:
+    size = 0
+    pending = [path]
+    while pending:
+        entry = pending.pop()
         st = entry.lstat()
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"Refusing cleanup of symlink: {entry}")
+        if entry.name.casefold() == ".git":
+            raise ValueError("Protected internal Git directory.")
+        if stat.S_ISDIR(st.st_mode):
+            pending.extend(sorted(entry.iterdir(), reverse=True))
+        elif stat.S_ISREG(st.st_mode):
+            size += st.st_size
         rows.append((str(entry.relative_to(path)), st.st_dev, st.st_ino,
                      st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
-    return json.dumps(rows, separators=(",", ":"))
+    return size, json.dumps(rows, separators=(",", ":"))
+
+
+@contextlib.contextmanager
+def _directory_fd(path: Path) -> Iterator[int]:
+    if os.rename not in os.supports_dir_fd:
+        raise ValueError("Cleanup requires directory-relative rename support.")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(path.anchor, flags)
+    try:
+        for part in path.parts[1:]:
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _quarantine(src: Path, dst: Path, candidate: CleanupCandidate, root: Path) -> str | None:
+    validate_cleanup_path(src, root)
+    with _directory_fd(src.parent) as parent, _directory_fd(dst.parent) as slot:
+        digest = None
+        if stat.S_ISREG(os.stat(src.name, dir_fd=parent, follow_symlinks=False).st_mode):
+            fd = os.open(src.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
+            with os.fdopen(fd, "rb") as fh:
+                digest = hashlib.file_digest(fh, "sha256").hexdigest()
+        validate_cleanup_path(src, root)
+        require_untracked(src)
+        if _snapshot(src) != (candidate.size_bytes, candidate.file_identity):
+            raise ValueError(f"Cleanup plan is stale: {candidate.path} changed.")
+        os.rename(src.name, dst.name, src_dir_fd=parent, dst_dir_fd=slot)
+        return digest
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -103,6 +118,7 @@ def _compute_plan_token(
 ) -> str:
     """Compute a deterministic SHA-256 confirmation token binding exact eligible & blocked paths."""
     canonical = {
+        "version": 2,
         "workspace_root": workspace_root,
         "protect_gitignored_binaries": protect_gitignored_binaries,
         "binary_globs": list(binary_globs),
@@ -268,7 +284,7 @@ class ReferenceAwareSweeper:
         self.trash_dir = (
             trash_dir.expanduser().resolve()
             if trash_dir is not None
-            else (self.workspace_root / ".research" / "trash").resolve()
+            else self.workspace_root / ".research" / "trash"
         )
         self.index_path = self.trash_dir / "index.json"
         self.retention_days = retention_days
@@ -281,6 +297,8 @@ class ReferenceAwareSweeper:
             return str(resolved)
 
     def _load_index(self) -> list[TrashRecord]:
+        if self.index_path.is_relative_to(self.workspace_root):
+            validate_cleanup_path(self.index_path, self.workspace_root)
         if not self.index_path.is_file():
             return []
         raw = json.loads(self.index_path.read_text(encoding="utf-8"))
@@ -305,58 +323,33 @@ class ReferenceAwareSweeper:
     ) -> CleanupPlan:
         """Partition `candidate_paths` into `eligible` vs `blocked` and sign a SHA-256 plan token."""
         reach = ReachabilityCollector(self.workspace_root, now=now).collect()
-        git_dir = (self.workspace_root / ".git").resolve()
 
         eligible: list[CleanupCandidate] = []
         blocked: list[CleanupCandidate] = []
-        seen_resolved: set[Path] = set()
+        seen: set[Path] = set()
 
         for raw in candidate_paths:
-            p = raw if raw.is_absolute() else (self.workspace_root / raw)
-            resolved = p.resolve()
-            if resolved in seen_resolved:
+            path = self.workspace_root / raw
+            if path in seen:
                 continue
-            seen_resolved.add(resolved)
-            display = self._display_path(resolved)
-
-            # Hard confinement: refuse deleting anything outside workspace, `.git`, or trash itself.
-            if not _is_subpath(resolved, self.workspace_root) or resolved == self.workspace_root:
-                blocked.append(
-                    CleanupCandidate(
-                        path=display,
-                        size_bytes=0,
-                        reason="Path is workspace root or outside workspace containment boundary.",
-                    )
-                )
+            seen.add(path)
+            display = self._display_path(path)
+            try:
+                validate_cleanup_path(path, self.workspace_root)
+                if path.is_relative_to(self.trash_dir) or self.trash_dir.is_relative_to(path):
+                    raise ValueError("Protected trash quarantine directory.")
+                size_bytes, identity = _snapshot(path)
+                require_untracked(path)
+            except (OSError, ValueError) as exc:
+                blocked.append(CleanupCandidate(path=display, size_bytes=0, reason=str(exc)))
                 continue
 
-            if _is_subpath(resolved, git_dir) or _is_subpath(resolved, self.trash_dir):
-                blocked.append(
-                    CleanupCandidate(
-                        path=display,
-                        size_bytes=_compute_size_bytes(resolved),
-                        reason="Protected internal Git or trash quarantine directory.",
-                    )
-                )
-                continue
-
-            if not resolved.exists() and not resolved.is_symlink():
-                blocked.append(
-                    CleanupCandidate(
-                        path=display,
-                        size_bytes=0,
-                        reason="Path does not exist.",
-                    )
-                )
-                continue
-
-            size_bytes = _compute_size_bytes(resolved)
-            refs: list[ProtectedReference] = reach.references_for(resolved)
+            refs: list[ProtectedReference] = reach.references_for(path)
 
             # Check whether candidate is (or contains) a gitignored scientific binary or unmerged repo.
-            guard = check_worktree_safety(resolved, binary_globs=self.binary_globs)
+            guard = check_worktree_safety(path, binary_globs=self.binary_globs)
             has_gitignored_bin = bool(guard.gitignored_binaries) or (
-                is_scientific_binary(resolved, self.binary_globs)
+                is_scientific_binary(path, self.binary_globs)
                 and bool(guard.gitignored_binaries or guard.untracked_binaries)
             )
 
@@ -412,12 +405,13 @@ class ReferenceAwareSweeper:
                     path=display,
                     size_bytes=size_bytes,
                     reason=reason,
+                    file_identity=identity,
                     is_gitignored_binary=has_gitignored_bin,
                 )
             )
 
-        for candidate in eligible:
-            candidate.file_identity = _file_identity(self.workspace_root / candidate.path)
+        selected = {Path(c.path) for c in eligible}
+        eligible = [c for c in eligible if selected.isdisjoint(Path(c.path).parents)]
         plan_token = _compute_plan_token(
             str(self.workspace_root), eligible, blocked,
             protect_gitignored_binaries, self.binary_globs,
@@ -481,32 +475,32 @@ class ReferenceAwareSweeper:
             ts_now = ts_now.replace(tzinfo=UTC)
         expires_at = ts_now + timedelta(days=self.retention_days)
 
-        self.trash_dir.mkdir(parents=True, exist_ok=True)
         existing_records = self._load_index()
+        self.trash_dir.mkdir(parents=True, exist_ok=True)
         created: list[TrashRecord] = []
 
         for candidate in plan.eligible:
-            src = (self.workspace_root / candidate.path).resolve()
-            if not _is_subpath(src, self.workspace_root) or src == self.workspace_root:
-                raise ValueError(f"Refusing path escape outside workspace: {candidate.path}")
-            if not src.exists() and not src.is_symlink():
-                continue
-
+            src = self.workspace_root / candidate.path
             trash_id = f"tr-{ts_now.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:8]}"
             slot_dir = self.trash_dir / trash_id
-            slot_dir.mkdir(parents=True, exist_ok=True)
             dst = slot_dir / src.name
-
-            digest = _streaming_sha256(src)
-            size_bytes = _compute_size_bytes(src)
-            shutil.move(str(src), str(dst))
+            try:
+                slot_dir.mkdir()
+                digest = _quarantine(src, dst, candidate, self.workspace_root)
+            except (ValueError, OSError) as exc:
+                if not isinstance(exc, FileExistsError):
+                    with contextlib.suppress(OSError):
+                        slot_dir.rmdir()
+                if created:
+                    self._save_index(existing_records)
+                raise ValueError(f"Cleanup refused for {candidate.path}: {exc}") from exc
 
             rec = TrashRecord(
                 trash_id=trash_id,
                 original_path=str(src),
                 trash_path=str(dst),
                 sha256=digest,
-                size_bytes=size_bytes,
+                size_bytes=candidate.size_bytes,
                 deleted_at=ts_now.isoformat(timespec="seconds"),
                 expires_at=expires_at.isoformat(timespec="seconds"),
                 reason=candidate.reason,
@@ -529,13 +523,11 @@ class ReferenceAwareSweeper:
             raise KeyError(f"Unknown trash_id: {trash_id}")
 
         rec = records[target_idx]
-        trash_path = Path(rec.trash_path).resolve()
-        original_path = Path(rec.original_path).resolve()
+        trash_path = Path(rec.trash_path)
+        original_path = Path(rec.original_path)
 
-        if not _is_subpath(trash_path, self.trash_dir):
-            raise ValueError(f"Trash path escapes quarantine directory: {trash_path}")
-        if not _is_subpath(original_path, self.workspace_root):
-            raise ValueError(f"Original restore path escapes workspace root: {original_path}")
+        validate_cleanup_path(trash_path, self.trash_dir)
+        validate_cleanup_path(original_path, self.workspace_root)
         if not trash_path.exists() and not trash_path.is_symlink():
             raise FileNotFoundError(f"Quarantined payload missing on disk: {trash_path}")
         if (original_path.exists() or original_path.is_symlink()) and not overwrite:
@@ -545,6 +537,7 @@ class ReferenceAwareSweeper:
 
         original_path.parent.mkdir(parents=True, exist_ok=True)
         if overwrite and (original_path.exists() or original_path.is_symlink()):
+            require_untracked(original_path)
             if original_path.is_dir() and not original_path.is_symlink():
                 shutil.rmtree(original_path)
             else:
@@ -573,11 +566,10 @@ class ReferenceAwareSweeper:
         for rec in records:
             exp = _parse_iso_utc(rec.expires_at)
             if exp <= ts_now:
-                trash_path = Path(rec.trash_path).resolve()
-                if not _is_subpath(trash_path, self.trash_dir):
-                    raise ValueError(f"Refusing to purge path outside trash_dir: {trash_path}")
+                trash_path = Path(rec.trash_path)
+                validate_cleanup_path(trash_path, self.trash_dir)
                 slot_dir = trash_path.parent
-                if slot_dir != self.trash_dir and _is_subpath(slot_dir, self.trash_dir):
+                if slot_dir != self.trash_dir:
                     if slot_dir.exists():
                         shutil.rmtree(slot_dir)
                 elif trash_path.exists() or trash_path.is_symlink():

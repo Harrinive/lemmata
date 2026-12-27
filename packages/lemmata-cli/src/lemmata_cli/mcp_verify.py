@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 
 from lemmata_core import CitationRecord, VerificationContract
 from lemmata_gc import ReferenceAwareSweeper, is_scientific_binary
+from lemmata_gc.sweeper import validate_cleanup_path
 from lemmata_verify import (
     PhysicsVerificationGate,
     ZoteroArxivAdapter,
@@ -35,49 +36,34 @@ from lemmata_cli.mcp_schemas import (
 
 def _expand_cleanup_targets(root: Path, target_paths: list[str]) -> list[Path]:
     """Expand in-workspace directories recursively into descendant files for fine-grained partitioning."""
-    root_resolved = root.resolve()
     candidates: list[Path] = []
     for raw in target_paths:
-        p = Path(raw)
-        abs_p = p if p.is_absolute() else (root / p)
-        if abs_p.is_symlink() or not abs_p.is_dir():
-            candidates.append(abs_p)
-            continue
+        path = root / raw
         try:
-            resolved = abs_p.resolve()
-        except OSError:
-            candidates.append(abs_p)
+            validate_cleanup_path(path, root)
+        except (OSError, ValueError):
+            candidates.append(path)
             continue
-        if resolved == root_resolved or not resolved.is_relative_to(root_resolved):
-            candidates.append(abs_p)
-            continue
-        rel_parts = resolved.relative_to(root_resolved).parts
-        if any(part in _EXCLUDED_CLEANUP_DIRS for part in rel_parts):
-            candidates.append(abs_p)
-            continue
-        if is_scientific_binary(resolved):
-            candidates.append(resolved)
+        if (
+            not path.is_dir()
+            or any(part in _EXCLUDED_CLEANUP_DIRS for part in path.relative_to(root).parts)
+            or is_scientific_binary(path)
+        ):
+            candidates.append(path)
             continue
 
         expanded: list[Path] = []
-        for dirpath, dirnames, filenames in os.walk(resolved, followlinks=False):
-            kept_dirs: list[str] = []
-            for d in sorted(dirnames):
-                if d in _EXCLUDED_CLEANUP_DIRS:
-                    continue
-                d_path = Path(dirpath) / d
-                if d_path.is_symlink() or is_scientific_binary(d_path):
-                    expanded.append(d_path)
-                else:
-                    kept_dirs.append(d)
-            dirnames[:] = kept_dirs
-            for fname in sorted(filenames):
-                expanded.append(Path(dirpath) / fname)
-
-        if expanded:
-            candidates.extend(expanded)
-        else:
-            candidates.append(resolved)
+        pending = [path]
+        while pending:
+            directory = pending.pop()
+            with os.scandir(directory) as entries:
+                for entry in sorted(entries, key=lambda e: e.name):
+                    child = Path(entry.path)
+                    if not entry.is_dir(follow_symlinks=False) or is_scientific_binary(child):
+                        expanded.append(child)
+                    elif entry.name not in _EXCLUDED_CLEANUP_DIRS:
+                        pending.append(child)
+        candidates.extend(expanded or [path])
     return candidates
 
 
@@ -311,6 +297,7 @@ def register_verify_tools(mcp: Any, default_root: Path) -> None:
                     candidates, protect_gitignored_binaries=protect_gitignored_binaries
                 )
                 plan_file = root / ".research" / "cleanup_plans" / f"{plan.plan_token}.json"
+                validate_cleanup_path(plan_file, root)
                 plan_file.parent.mkdir(parents=True, exist_ok=True)
                 plan_file.write_text(plan.model_dump_json(indent=2), encoding="utf-8")
                 return dict(plan.model_dump(mode="json"))
@@ -340,6 +327,7 @@ def register_verify_tools(mcp: Any, default_root: Path) -> None:
                         ),
                     }
                 plan_file = root / ".research" / "cleanup_plans" / f"{plan_token}.json"
+                validate_cleanup_path(plan_file, root)
                 if not plan_file.is_file():
                     return {
                         "error": f"Unknown cleanup plan token '{plan_token}'",
@@ -351,7 +339,7 @@ def register_verify_tools(mcp: Any, default_root: Path) -> None:
                 return {"trashed": [r.model_dump(mode="json") for r in records]}
 
             raise ValueError(f"Unsupported safe_cleanup action {action!r}; expected 'plan', 'execute', or 'restore'.")
-        except (*_BOUNDARY_ERRORS, FileExistsError) as exc:
+        except (*_BOUNDARY_ERRORS, OSError) as exc:
             return _boundary_error(
                 exc,
                 tool="safe_cleanup",

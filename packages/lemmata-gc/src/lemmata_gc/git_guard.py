@@ -8,6 +8,7 @@ or recursive directory deletion silently wipes multi-hour gitignored scientific 
 from __future__ import annotations
 
 import fnmatch
+import os
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
@@ -58,6 +59,27 @@ def _run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
         text=True,
         check=False,
     )
+
+
+def require_untracked(path: Path) -> None:
+    """Refuse an indexed file or a directory with any indexed descendants."""
+    if not any((parent / ".git").exists() for parent in path.parents):
+        return
+    result = _run_git(["ls-files", "--cached", "-z", "--", f":(literal,icase){path.name}"], path.parent)
+    if result.returncode:
+        raise ValueError(f"Cannot verify Git tracking for {path}: {result.stderr.strip()}")
+    for tracked in result.stdout.split("\0"):
+        if not tracked:
+            continue
+        name = tracked.partition("/")[0]
+        if name != path.name:
+            try:
+                indexed = path.with_name(name).lstat()
+            except FileNotFoundError:
+                continue
+            if not os.path.samestat(indexed, path.lstat()):
+                continue
+        raise ValueError("Path is tracked by Git or contains tracked files.")
 
 
 def _unquote_git_path(raw: str) -> str:
@@ -183,7 +205,7 @@ def check_worktree_safety(
         )
 
         # Scope status query to `target` when `target` is inside `repo_root`.
-        status_args = ["status", "--porcelain", "--ignored=matching", "--untracked-files=all"]
+        status_args = ["--literal-pathspecs", "status", "--porcelain", "--ignored=matching", "--untracked-files=all"]
         if target != repo_root:
             try:
                 rel_target = target.relative_to(repo_root).as_posix()
