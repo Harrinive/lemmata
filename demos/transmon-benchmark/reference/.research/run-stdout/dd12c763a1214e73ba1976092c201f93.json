@@ -1,0 +1,7 @@
+{
+  "run_id": "run-c4952fb2",
+  "started_at": "2026-12-27T17:14:59.978411+00:00",
+  "exit_code": 0,
+  "truncated": false,
+  "stdout": "CONVERGENCE: {\"convergence_cutoffs\": [41.0, 81.0, 161.0], \"convergence_values\": [0.5412626823170369, 0.5412626823144556, 0.541262682314983], \"convergence_tol\": 0.0001}\nMETRICS_JSON: {\"level_error_MHz\": 2.248201624865942e-12, \"zero_charge_bound\": 50.0, \"refined_at_7GHz\": 6.0, \"selected_min\": 19.0, \"selected_max\": 20.0}\n"
+}
