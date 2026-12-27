@@ -6,4 +6,4 @@
 - Save float64 HDF5 in runs/ with dimension scales or ordered axis_datasets per axis. Print float64 checks to stdout/JSON. Check prefactors, cutoff and mesh convergence. Reverify after helper edits.
 - Scripts print computed extrema, locations, units and scope. For uniform bounds, test interiors and refine each observable off-grid even near weak crossings. Justify advice from observables. Recheck revised claims against arrays.
 - Plot 1 focused panel/claim (dpi >= 150, no mosaics/shared PNGs) in parent --study (--plot-only, no "Make Figures" study).
-- Record stage-by-stage before the next sweep. Define symbols. Use standard physics terms. In summary, point to plot/equation/physics (don't recite plotted numbers). Give mechanism/scope in statement. Keep tolerances in receipts. Speak physics and omit tools, hooks, .research/, UUIDs and narration.
+- Record stage-by-stage before the next sweep. Define symbols. Use standard physics terms. Summary states the takeaway. Omit plot filenames. Don't recite plotted numbers. Give mechanism/scope in statement. Keep tolerances in receipts. Speak physics and omit tools, hooks, .research/, UUIDs and narration.
