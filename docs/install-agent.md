@@ -89,6 +89,7 @@ command -v code || test -x "/Applications/Visual Studio Code.app/Contents/Resour
   ```bash
   lemmata install-vscode-extension --json
   ```
+- The installer also registers Python for all Lemmata workspaces on this machine. For an existing research folder, open the folder containing `lemmata.yaml` and verify that the Knowledge Map and Compute Matrix load. Skip project initialization and `uv sync` when the goal is to view saved results.
 - To also install the companion physics VS Code extensions (`hotic.acpira`, `h5web.vscode-h5web`, `marimo-team.vscode-marimo`, `james-yu.latex-workshop`, `mblode.zotero`):
   ```bash
   lemmata setup --profile vscode --json

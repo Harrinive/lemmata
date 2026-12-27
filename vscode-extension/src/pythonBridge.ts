@@ -243,29 +243,11 @@ function extractLemmataInterpreters(lemmataBin: string): string[] {
   return interpreters;
 }
 
-function buildCandidates(
+function* buildCandidates(
   workspaceRoot: string,
   extensionPath: string,
   explicitPythonPath?: string,
-): PythonCandidate[] {
-  const candidates: PythonCandidate[] = [];
-  const seen = new Set<string>();
-  const add = (
-    command: string,
-    argsPrefix: string[],
-    label: string,
-    extraPythonPath?: string[],
-  ) => {
-    const key = `${command}\0${argsPrefix.join('\0')}\0${extraPythonPath?.join(path.delimiter) ?? ''}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    candidates.push(
-      extraPythonPath?.length
-        ? { command, argsPrefix, label, extraPythonPath }
-        : { command, argsPrefix, label },
-    );
-  };
-
+): Generator<PythonCandidate> {
   const findVenvPython = (baseDir: string): { full: string; rel: string } | null => {
     for (const rel of [
       path.join('.venv', 'bin', 'python'),
@@ -281,28 +263,48 @@ function buildCandidates(
   };
 
   if (explicitPythonPath && explicitPythonPath.trim()) {
-    add(explicitPythonPath.trim(), [], 'configured pythonPath');
+    yield { command: explicitPythonPath.trim(), argsPrefix: [], label: 'configured pythonPath' };
+  }
+
+  const dataHome = path.join(os.homedir(), '.local', 'share');
+  try {
+    const python = fs.readFileSync(path.join(dataHome, 'lemmata', 'vscode-python'), 'utf8').trim();
+    if (path.isAbsolute(python) && isExistingFile(python)) {
+      yield { command: python, argsPrefix: ['-I'], label: 'shared Lemmata Python' };
+    }
+  } catch {
+  }
+
+  const toolDir = process.env.UV_TOOL_DIR || path.join(
+    (process.platform === 'win32' ? process.env.APPDATA : process.env.XDG_DATA_HOME) || dataHome,
+    'uv', 'tools',
+  );
+  const toolPython = path.join(
+    toolDir, 'lemmata', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python',
+  );
+  if (path.isAbsolute(toolPython) && isExistingFile(toolPython)) {
+    yield { command: toolPython, argsPrefix: ['-I'], label: 'uv tool lemmata' };
   }
 
   const wsVenv = findVenvPython(workspaceRoot);
   if (wsVenv) {
-    add(wsVenv.full, [], `workspace ${wsVenv.rel}`);
+    yield { command: wsVenv.full, argsPrefix: [], label: `workspace ${wsVenv.rel}` };
   }
 
   const acpiraConfig = readAcpiraWorkbenchConfig();
   if (acpiraConfig) {
-    add(
-      acpiraConfig.pythonPath,
-      [],
-      'acpira workspace_bin.json',
-      acpiraConfig.extraPythonPath,
-    );
+    yield {
+      command: acpiraConfig.pythonPath,
+      argsPrefix: [],
+      label: 'acpira workspace_bin.json',
+      extraPythonPath: acpiraConfig.extraPythonPath,
+    };
   }
 
   for (const binName of process.platform === 'win32' ? ['lemmata.exe', 'lemmata.cmd', 'lemmata'] : ['lemmata']) {
     for (const lemmataBin of findExecutables(binName)) {
       for (const interpreter of extractLemmataInterpreters(lemmataBin)) {
-        add(interpreter, [], `lemmata CLI (${lemmataBin})`);
+        yield { command: interpreter, argsPrefix: [], label: `lemmata CLI (${lemmataBin})` };
       }
     }
   }
@@ -311,22 +313,21 @@ function buildCandidates(
   if (isExistingFile(path.join(repoRoot, 'pyproject.toml'))) {
     const repoVenv = findVenvPython(repoRoot);
     if (repoVenv) {
-      add(repoVenv.full, [], 'repo .venv python');
+      yield { command: repoVenv.full, argsPrefix: [], label: 'repo .venv python' };
     }
 
     const uvBin =
       (process.platform === 'win32' ? findExecutables('uv.exe')[0] : undefined) ??
       findExecutables('uv')[0];
     if (uvBin) {
-      add(uvBin, ['run', '--project', repoRoot, 'python'], 'uv run repo python');
+      yield { command: uvBin, argsPrefix: ['run', '--project', repoRoot, 'python'], label: 'uv run repo python' };
     }
   }
 
   if (process.platform === 'win32') {
-    add('python', [], 'system python');
+    yield { command: 'python', argsPrefix: [], label: 'system python' };
   }
-  add('python3', [], 'system python3');
-  return candidates;
+  yield { command: 'python3', argsPrefix: [], label: 'system python3' };
 }
 
 export class PythonWorkbenchBridge {
@@ -495,7 +496,12 @@ export class PythonWorkbenchBridge {
     );
     const errors: string[] = [];
 
+    const seen = new Set<string>();
     for (const candidate of candidates) {
+      const key = JSON.stringify([candidate.command, candidate.argsPrefix, candidate.extraPythonPath ?? []]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+
       if (gen !== this.generation) {
         throw new Error('Workbench bridge workspace changed during startup');
       }
@@ -521,7 +527,7 @@ export class PythonWorkbenchBridge {
     }
 
     throw new Error(
-      `Unable to start lemmata-cli Python bridge. Install lemmata-cli or set lemmata.pythonPath. Tried: ${errors.join(' | ')}`,
+      `Unable to start lemmata-cli Python bridge. Run lemmata install-vscode-extension or set lemmata.pythonPath. Tried: ${errors.join(' | ')}`,
     );
   }
 

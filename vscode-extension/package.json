@@ -111,7 +111,7 @@
         "lemmata.pythonPath": {
           "type": "string",
           "default": "",
-          "description": "Optional explicit Python executable path with lemmata-cli installed."
+          "description": "Try this Python executable first. Leave empty to prefer the shared Lemmata installation over the project environment."
         },
         "lemmata.openInNewWindow": {
           "type": "boolean",

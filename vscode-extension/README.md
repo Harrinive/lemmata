@@ -36,22 +36,25 @@ Visual Workbench companion to [Lemmata](../README.md). It adds an offline Knowle
 ## Requirements
 
 - VS Code `1.85.0` or later.
-- Python 3.11+ with `lemmata` installed via `uv tool install lemmata`, in the project `.venv`, or configured via `lemmata.pythonPath`.
+- Python 3.11 or later with Lemmata installed once for your user account.
 - Node.js 18+ and `npm` only if you build the extension from source.
 - A **trusted VS Code workspace** (untrusted workspaces are blocked from spawning the local Python backend).
 
 ## Install
 
-Install the prebuilt `.vsix` from GitHub Releases without Node.js or a git clone:
+Install the shared Python environment and the extension on the machine where VS Code runs extensions.
 
 ```bash
+uv tool install lemmata
 lemmata install-vscode-extension
 ```
 
-Or install a downloaded `.vsix` directly:
+Open an existing trusted Lemmata project and select **Knowledge Map** or **Compute Matrix**. Viewing saved results requires no project `.venv`. Keep scientific dependencies in each project's own environment.
+
+If you already downloaded the extension, use the same installer with `--vsix` to register Python.
 
 ```bash
-code --install-extension lemmata-0.4.0.vsix
+lemmata install-vscode-extension --vsix lemmata-0.4.0.vsix
 ```
 
 ## Build from source
@@ -63,7 +66,8 @@ npm ci
 npm run typecheck
 npm run build
 npm run package
-code --install-extension lemmata-0.4.0.vsix
+cd ..
+uv run lemmata install-vscode-extension --vsix vscode-extension/lemmata-0.4.0.vsix --force
 ```
 
 Running `npm run build` compiles `dist/extension.js`, `media/workbench.js`, `media/workbench.css`, `media/workbench.js.LEGAL.txt`, and offline KaTeX fonts into `media/fonts/`.
@@ -84,8 +88,10 @@ Open the Command Palette (`Ctrl+Shift+P` or `Cmd+Shift+P`) inside a trusted phys
 
 | Setting | Default | Description |
 |---|---|---|
-| `lemmata.pythonPath` | `""` | Optional explicit path to a Python executable that has `lemmata_cli` installed. When empty, the extension checks `${workspaceRoot}/.venv`, Acpira's `workspace_bin.json`, `lemmata` on `PATH`, and system Python. |
+| `lemmata.pythonPath` | `""` | Optional Python executable with `lemmata_cli`. The extension tries this path first, then the shared installation, the project `.venv`, existing Acpira and CLI installations, development checkout fallbacks, and finally system Python. |
 | `lemmata.openInNewWindow` | `true` | Open Knowledge Map and Compute Matrix together in a shared standalone VS Code window by default. Set to `false` to keep both views docked in the main window. |
+
+If the shared installation moves, rerun `lemmata install-vscode-extension` from the new installation and reload the window. Clear any old workspace override in `lemmata.pythonPath`.
 
 ## Security notes
 

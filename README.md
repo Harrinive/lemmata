@@ -118,6 +118,19 @@ Paste this prompt into Antigravity, Claude Code, Cursor, Codex, or OpenCode:
 
 The agent installs `lemmata` and `lemmata-mcp` from PyPI, wires MCP into your app with `lemmata mcp-install --client auto`, installs the prebuilt VS Code extension when VS Code is present, verifies the setup with `lemmata doctor --json`, and lists the 1 to 2 remaining clicks (reloading your session and confirming any workspace trust or plugin prompt). See [docs/install-agent.md](docs/install-agent.md) for the runbook.
 
+### View an existing project in VS Code
+
+Install Lemmata once for your user account on the machine where VS Code runs the extension.
+
+```sh
+uv tool install lemmata
+lemmata install-vscode-extension
+```
+
+Open the folder containing `lemmata.yaml`. Select **Knowledge Map** or **Compute Matrix** in the status bar. Viewing saved results needs no project `.venv` or `uv sync`. Use the project's own environment when running its research scripts.
+
+If you set `lemmata.pythonPath`, VS Code tries that interpreter first. Clear the setting to use the shared installation.
+
 ### Path A. Full setup ([Acpira](https://github.com/hotic/acpira) + VS Code)
 
 ```bash
@@ -251,7 +264,7 @@ uv run --with matplotlib python scripts/capture_doc_screenshots.py
 | `lemmata gc <subcmd>` | Reference-aware cleanup (`plan`, `apply`, `restore`, `list-trash`, `check-worktree`, `purge-expired`) |
 | `lemmata h5serve <dir>` | Launch the loopback `h5grove` HTTP slice server for large or remote HDF5 files |
 | `lemmata install-plugins` | Copy (zero-symlink) `plugins/lemmata/` into `~/.acpira/plugins/` |
-| `lemmata install-vscode-extension` | Install the Lemmata VS Code extension from a local `.vsix`, GitHub Release, or Marketplace |
+| `lemmata install-vscode-extension` | Install the VS Code extension and register the shared Python environment for viewing projects |
 | `lemmata mcp-install` | Auto-register `lemmata-mcp` in Antigravity, Claude Code, Cursor, Codex, OpenCode, or Acpira |
 | `lemmata setup` / `lemmata update` | Declarative machine setup and update driven by `stack.yaml` (`--role auto\|laptop\|server`, `--profile core\|vscode\|acpira\|full`, `--client auto`, `--dry-run`, `--json`) |
 | `lemmata upstream <subcmd>` | Inspect tracked upstream repositories (`list`, `check`, `dashboard`, `swap-plan`, `sync-audit`) |

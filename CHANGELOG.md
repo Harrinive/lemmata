@@ -5,6 +5,10 @@ See [ROADMAP.md](ROADMAP.md) for validation scope, maturity gates, and planned m
 
 ## [Unreleased]
 
+### VS Code
+
+- The extension installer sets up one shared Python environment per user. Open saved Knowledge Maps and Compute Matrices without installing Lemmata in each project. An explicit `lemmata.pythonPath` still takes priority.
+
 ### Maintenance validation
 
 - Automated numeric writes retain `proposed` status and selected evidence after checks. Independent review assesses the exact statement, observable, regime, and current evidence before publication. Local analytical and assumption grounding rules remain unchanged.

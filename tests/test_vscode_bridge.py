@@ -355,3 +355,138 @@ def test_bridge_reports_clear_error_when_lemmata_cli_unavailable(
     assert outcome.result is None
     assert outcome.error is not None
     assert "lemmata.pythonPath" in outcome.error
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("mode", ["direct", "setup", "update"])
+def test_checkout_installs_shared_python_independent_of_source(
+    mode: str,
+    compiled_bridge: BridgeBundle,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lemmata_cli.lifecycle import install_lemmata_vscode_extension, run_lifecycle
+
+    if not shutil.which("uv"):
+        pytest.skip("uv is required to install a checkout")
+    install = _create_simulated_install(tmp_path)
+    home = install.fake_home
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("UV_OFFLINE", "1")
+    monkeypatch.setenv("UV_CACHE_DIR", str(home / "cache"))
+    monkeypatch.delenv("UV_PROJECT_ENVIRONMENT", raising=False)
+    code = tmp_path / "code"
+    code.write_text("#!/bin/sh\nexit 0\n")
+    code.chmod(0o755)
+
+    def which(name: str) -> str | None:
+        return str(code) if name == "code" else shutil.which(name)
+
+    root = tmp_path / "cloud checkout"
+    package = root / "src/lemmata_cli"
+    package.mkdir(parents=True)
+    (root / "pyproject.toml").write_text(
+        '[build-system]\nrequires = ["uv_build>=0.8"]\nbuild-backend = "uv_build"\n'
+        '[project]\nname = "lemmata"\nversion = "0.4.0"\n'
+        '[tool.uv.build-backend]\nmodule-name = "lemmata_cli"\n'
+        "[dependency-groups]\ndev = []\n"
+    )
+    (package / "__init__.py").touch()
+    (package / "view_server.py").write_text(
+        "def dispatch_canvas_rpc(ws, method, params): return {'source': 'shared'}\n"
+        "def sanitize_json_payload(data): return data\n"
+    )
+    vsix = root / "vscode-extension/lemmata-0.4.0.vsix"
+    vsix.parent.mkdir()
+    vsix.touch()
+    if mode == "update":
+        service = package / "view_server.py"
+        current = service.read_text()
+        service.write_text(current.replace("shared", "old"))
+        initial = install_lemmata_vscode_extension(
+            lemmata_root=root, vsix_path=vsix, which_fn=which
+        )
+        assert initial.ok, initial.detail
+        service.write_text(current)
+
+    if mode == "direct":
+        result = install_lemmata_vscode_extension(lemmata_root=root, vsix_path=vsix, which_fn=which)
+        assert result.ok, result.detail
+    else:
+        options = dict(
+            mode=mode,
+            profile="vscode",
+            lemmata_root=root,
+            home_dir=home,
+            local_bin=home / "bin",
+            which_fn=which,
+        )
+        marker = home / ".local/share/lemmata/vscode-python"
+        previous = marker.stat() if mode == "update" else None
+        preview = run_lifecycle(**options, apply=False)
+        assert any("shared Python" in action.step for action in preview.actions)
+        assert (marker.stat() if marker.exists() else None) == previous
+        plan = run_lifecycle(**options, apply=True)
+        assert all(action.ok for action in plan.actions), plan
+
+    root.rename(tmp_path / "unavailable")
+    project = install.workspace_root
+    if mode == "direct":
+        shutil.rmtree(project / ".venv")
+    else:
+        (project / ".venv/bin/python").write_text("#!/bin/sh\ntouch attempted\nexit 1\n")
+    (project / "lemmata_cli.py").write_text("raise ImportError('workspace shadow')\n")
+    outcome = _invoke_bridge(
+        compiled_bridge,
+        workspace_root=project,
+        extension_path=install.extension_path,
+        env=_clean_env(STRIPPED_MACOS_GUI_PATH, home=home, acpira_home=install.acpira_home),
+    )
+    assert outcome.result == {"source": "shared"}, outcome.error
+    assert not (project / "attempted").exists()
+    assert (project / ".venv").exists() == (mode != "direct")
+
+
+@pytest.mark.integration
+def test_bridge_explicit_shared_workspace_order_and_stale_fallback(
+    compiled_bridge: BridgeBundle,
+    tmp_path: Path,
+) -> None:
+    install = _create_simulated_install(tmp_path)
+    marker = install.fake_home / ".local/share/lemmata/vscode-python"
+    marker.parent.mkdir(parents=True)
+    explicit = tmp_path / "explicit"
+    shared = tmp_path / "shared"
+    project = install.workspace_root / ".venv/bin/python"
+    for python, source in ((explicit, "explicit"), (shared, "shared"), (project, "project")):
+        python.write_text(
+            "#!/bin/sh\necho '{\"ready\":true}'\nread line\n"
+            f"""echo '{{"id":1,"result":{{"source":"{source}"}}}}'\nread line\n"""
+        )
+        python.chmod(0o755)
+    marker.write_text(f"{shared}\n")
+    options = dict(
+        workspace_root=install.workspace_root,
+        extension_path=install.extension_path,
+        env=_clean_env(
+            STRIPPED_MACOS_GUI_PATH, home=install.fake_home, acpira_home=install.acpira_home
+        ),
+    )
+    assert _invoke_bridge(
+        compiled_bridge, **options, explicit_python_path=str(explicit)
+    ).result == {"source": "explicit"}
+    assert _invoke_bridge(compiled_bridge, **options).result == {"source": "shared"}
+    marker.write_text(f"{tmp_path / 'missing'}\n")
+    assert _invoke_bridge(compiled_bridge, **options).result == {"source": "project"}
+    marker.write_text(f"{shared}\n")
+    shared.write_text("#!/bin/sh\nexit 1\n")
+    assert _invoke_bridge(compiled_bridge, **options).result == {"source": "project"}
+    tool = install.fake_home / ".local/share/uv/tools/lemmata/bin/python"
+    tool.parent.mkdir(parents=True)
+    tool.symlink_to(explicit)
+    marker.unlink()
+    assert _invoke_bridge(compiled_bridge, **options).result == {"source": "explicit"}
+    tool.unlink()
+    (install.workspace_root / "untrusted").symlink_to(explicit)
+    marker.write_text("untrusted\n")
+    assert _invoke_bridge(compiled_bridge, **options).result == {"source": "project"}
