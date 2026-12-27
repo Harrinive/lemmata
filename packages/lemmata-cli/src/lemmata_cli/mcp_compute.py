@@ -44,6 +44,7 @@ from lemmata_runs import LemmataRunStore, LocalHdf5Adapter, hash_python_files, i
 from lemmata_verify import PhysicsVerificationGate
 from pydantic import BaseModel, ConfigDict, Field
 
+from lemmata_cli.evidence_context import add_evidence_context
 from lemmata_cli.mcp_schemas import (
     _BOUNDARY_ERRORS,
     _FIGURE_SUFFIXES,
@@ -1065,6 +1066,7 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 out["zero_delta_warning"] = zero_delta_warning
             if receipt_drift_warning:
                 out["receipt_drift_warning"] = receipt_drift_warning
+            add_evidence_context(out, root, saved=saved, store=store)
             return out
         except _BOUNDARY_ERRORS as exc:
             return _boundary_error(

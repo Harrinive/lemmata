@@ -321,6 +321,56 @@ def _local_dataset(fh: h5py.File, path: str) -> h5py.Dataset:
     return obj
 
 
+_MAX_SAMPLE_BYTES = 512 * 1024
+
+
+def _complete_samples(fh: h5py.File, path: str) -> np.ndarray[Any, Any]:
+    ds = _local_dataset(fh, path)
+    if (
+        not ds.size or ds.dtype.kind not in "iuf" or ds.dtype.itemsize > 8
+        or ds.nbytes > _MAX_SAMPLE_BYTES
+        or (ds.chunks and math.prod(ds.chunks) * ds.dtype.itemsize > _MAX_SAMPLE_BYTES)
+    ):
+        raise ValueError("expected a nonempty real array within the sample budget")
+    data = np.asarray(ds[()])
+    if not np.isfinite(data).all():
+        raise ValueError("nonfinite samples")
+    return data
+
+
+def sampled_range(
+    path: Path, dataset: str, *, axis: str | None = None, interval: list[float] | None = None,
+) -> dict[str, Any]:
+    """Extrema over actual samples only. Never treat a truncated preview as the full array."""
+    with _open_h5_readonly(path) as fh:
+        values = _complete_samples(fh, dataset)
+        coords = None
+        if axis is not None or interval is not None:
+            if not isinstance(axis, str) or not axis or not isinstance(interval, list) or (
+                len(interval) != 2 or not all(type(v) in (float, int) and math.isfinite(v) for v in interval)
+                or interval[0] > interval[1]
+            ):
+                raise ValueError("expected an axis and an ordered, finite interval")
+            coords = _complete_samples(fh, axis)
+            if coords.ndim != 1 or coords.shape != values.shape:
+                raise ValueError("axis and values must be aligned 1D samples")
+            keep = (coords >= interval[0]) & (coords <= interval[1])
+            coords, values = coords[keep], values[keep]
+            if not values.size:
+                raise ValueError("no samples in the interval")
+
+    result: dict[str, Any] = {"samples": values.size}
+    if coords is not None:
+        result.update(axis=axis, interval=interval)
+    for name, pos in (("min", np.argmin(values)), ("max", np.argmax(values))):
+        result[name] = values.item(pos)
+        if coords is not None:
+            result[name + "_at"] = coords.item(pos)
+        else:
+            result[name + "_index"] = [int(i) for i in np.unravel_index(pos, values.shape)]
+    return result
+
+
 class LocalHdf5Adapter:
     """Local bounded `h5py` adapter implementing `Hdf5SliceAdapter`."""
 

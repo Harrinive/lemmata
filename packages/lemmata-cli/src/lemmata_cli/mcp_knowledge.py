@@ -53,6 +53,7 @@ from lemmata_kg.organizer import (
 )
 from pydantic import BaseModel, Field
 
+from lemmata_cli.evidence_context import add_evidence_context
 from lemmata_cli.mcp_compute import _find_receipt_source_drift
 from lemmata_cli.mcp_schemas import (
     _ARXIV_DATACITE_DOI_RE,
@@ -1632,6 +1633,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                 ],
             ]
             _attach_active_session_claims(root, batch_touched)
+            add_evidence_context(out, root)
             return out
         except _BOUNDARY_ERRORS as exc:
             return _boundary_error(
