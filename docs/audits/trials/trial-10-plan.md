@@ -1,6 +1,6 @@
 # Trial 10 handoff · numerical claims
 
-**Prepared only.** No live research, model review, comparison, winner or policy change. Resume from here after compaction when Harry asks to run the experiments. Keep the archived Trial 8 demo and all four Trial 9 workspaces intact.
+**The original comparison is complete.** The [current runner](../../../evals/README.md#numerical-review-and-revision) adds a Neon recheck and an optional matched rewrite. The plan and commands below describe the original design. Use the current instructions for future cases. Keep the old workspaces and frozen inputs intact.
 
 ## The decision to make
 
