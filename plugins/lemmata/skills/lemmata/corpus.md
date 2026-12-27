@@ -9,12 +9,12 @@ Load for multi-file corpus curation (`survey_research_corpus` -> `record_claims`
    - `supporting` *(default — omit)*: lemmas, methods, numerical checks, open questions, and audits.
    - `archived`: retired/falsified work (`status="superseded"` or `"refuted"`, never `"stale"`), optional `archive_reason`, incoming `supersedes`/`refutes`.
 3. Use 3–7 Title-Case `cluster`s—always `>= 2` clusters at `>= 6` claims (never one monolithic cluster, singleton, or kebab-case slug; foundations first). Fold empty stubs into parent claims.
-4. Resolve every item in `structural_warnings` returned inline by `record_claims`.
+4. Review `structural_warnings` when organizing the map.
 
 ## Kinds & Epistemic Calibration
 - `kind`: `assumption` | `analytic` | `numeric` | `question` (never `verified`).
 - `status`: `proposed` | `verified` | `stale` | `refuted` | `superseded` | `quarantined`.
-  Automated `numeric` writes stay `proposed` with receipt until review; grounded `assumption`/`analytic` may be `verified` under one consistent rubric per cone. Reserve `stale` for active claims only.
+  A numeric draft stays proposed. Use run_id for its current receipt. Grounded `assumption`/`analytic` may be `verified` under one consistent rubric per cone. Reserve `stale` for active claims only.
 
 ## Statements, Regimes & Artifacts
 - `statement`: Use `summary` or paragraph 1 for the takeaway. Define symbols and units. Use `$...$` in titles and `$$...$$` for key equations.

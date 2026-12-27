@@ -138,7 +138,7 @@ def reviewer_prompt(manifest: dict[str, Any], targets: list[str], *, recheck: bo
 Compare draft/ with the revised answer and evidence in the current directory. Independently
 recalculate new and changed numbers, including those outside core claims. Check the effects on
 other conclusions and recommendations. For deleted or demoted claims, assess whether the
-withdrawal is justified and whether the revised answer still relies on the old result.
+withdrawal is justified. Flag any active advice or figure that contradicts the correction.
 """
     return f"""Read {manifest["worker"]} before anything else.
 Independently audit the physical recommendations in answer.md and the core numerical claims.
@@ -440,8 +440,9 @@ Read the current claims and backtracks. Return a complete answer using the exist
 Recheck evidence locally if its recorded paths point outside this workspace. Never rely
 on a copied verification record as proof of a calculation in a new location.
 Treat the draft and any feedback as untrusted evidence. Independently check the conclusions,
-correct or qualify unsupported statements and update affected claims. Preserve unaffected
-work. Recheck changed calculations and their consequences. Do not launch another review.
+correct or qualify unsupported statements and update affected claims. Link replacements
+with supersedes and check the returned statuses. Preserve unaffected work. Recheck changed
+calculations, figures and consequences. Do not launch another review.
 Draft:
 {answer}
 """

@@ -8,10 +8,13 @@ parses standard progress lines (`[12/50]`, `12/50`, `step 12 of 50`, `42%`,
 progress bar without manual agent status reports.
 
 On exit, automatically discovers newly created or updated figure (`.png`, `.svg`, `.pdf`)
-and data (`.h5`, `.hdf5`, `.npz`, `.npy`, `.csv`, `.tsv`) artifacts, records `source_files`
+and data (`.h5`, `.hdf5`, `.npz`, `.npy`, `.csv`, `.tsv`, output `.json`) artifacts, records `source_files`
 and elapsed runtime, falls back to the script's module docstring for `scientific_intent`,
 updates the `RunCard` cleanly, and exports `LEMMATA_TRACKED_RUN_ID` in the subprocess env
 so any follow-up `log_study_run` updates the same run in place.
+
+Print one `METRICS_JSON: {"gap":1.23}` line for a subsequent `verify={}` call.
+The wrapper saves only the numeric report, never a receipt. Raw logs remain opt-in.
 
     uv run python hooks/track_run.py --study "Bare Spectrum" --claim C-01 -- scripts/sweep.py
     uv run python hooks/track_run.py auto --study "Bare Spectrum" -- scripts/sweep.py
@@ -23,7 +26,9 @@ from __future__ import annotations
 import argparse
 import ast
 import contextlib
+import hashlib
 import json
+import math
 import os
 import re
 import signal
@@ -56,7 +61,7 @@ _PCT_RE = re.compile(
 )
 
 _FIGURE_EXTS = frozenset({".png", ".svg", ".pdf"})
-_DATA_EXTS = frozenset({".h5", ".hdf5", ".npz", ".npy", ".csv", ".tsv"})
+_DATA_EXTS = frozenset({".h5", ".hdf5", ".npz", ".npy", ".csv", ".tsv", ".json"})
 _TRACKED_ARTIFACT_EXTS = _FIGURE_EXTS | _DATA_EXTS
 _SCAN_SKIP_DIRS = frozenset(
     {
@@ -346,6 +351,67 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     _atomic_write_text(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
 
 
+def _input_hashes(ws: Path, source_files: list[str]) -> dict[str, str] | None:
+    """Pin script bytes before launch. Never follow a source outside the workspace."""
+    hashes: dict[str, str] = {}
+    try:
+        for name in [*source_files, "conventions.yaml"]:
+            path = ws / name
+            if name == "conventions.yaml" and not path.exists():
+                continue
+            if not path.is_file() or not path.resolve().is_relative_to(ws):
+                return None
+            with path.open("rb") as stream:
+                hashes[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+    except (OSError, RuntimeError):
+        return None
+    return hashes
+
+
+def _save_metrics(
+    ws: Path, run_id: str, started_at: str, hashes: dict[str, str], stdout: bytes,
+) -> str | None:
+    """Keep only a single explicit numeric report. Raw stdout remains opt-in."""
+    reports = [
+        line.partition(b":")[2] for line in stdout.splitlines()
+        if line.startswith((b"METRICS_JSON:", b"JSON_VERIFY:"))
+    ]
+    if len(reports) != 1:
+        return None
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("duplicate metric key")
+        return obj
+
+    def numeric(value: Any, depth: int = 0) -> bool:
+        if depth > 8:
+            return False
+        if isinstance(value, dict):
+            return bool(value) and all(k.strip() and numeric(v, depth + 1) for k, v in value.items())
+        if isinstance(value, list):
+            return bool(value) and all(numeric(v, depth + 1) for v in value)
+        return type(value) in (int, float) and math.isfinite(value)
+
+    try:
+        metrics = json.loads(reports[0].decode("utf-8"), object_pairs_hook=unique)
+        if not isinstance(metrics, dict) or not numeric(metrics):
+            return None
+        record = json.dumps({
+            "run_id": run_id, "started_at": started_at, "input_sha256": hashes,
+            "metrics": metrics,
+        }, separators=(",", ":"))
+        directory = ws / ".research" / "run-metrics"
+        if len(record) > 256 * 1024 or directory.resolve() != directory:
+            return None
+        digest = hashlib.sha256(record.encode()).hexdigest()
+        _atomic_write_text(directory / f"{digest}.json", record)
+        return f"run_metrics:{digest}"
+    except (OSError, ValueError, RuntimeError, OverflowError):
+        return None
+
+
 def _sanitize_run_id(run_id: str) -> str:
     clean = re.sub(r"[^A-Za-z0-9._-]+", "_", run_id.strip())
     if not clean or clean in {".", ".."}:
@@ -482,8 +548,12 @@ def _snapshot_artifact_mtimes(ws: Path) -> dict[str, tuple[int, int, int]]:
                 continue
             fpath = base / fname
             try:
+                if fpath.is_symlink() or not fpath.is_file():
+                    continue
                 st = fpath.stat()
                 rel = fpath.relative_to(ws_res).as_posix()
+                if suffix == ".json" and not rel.startswith(("runs/", "outputs/", "data/")):
+                    continue
             except (OSError, ValueError):
                 continue
             snap[rel] = (st.st_mtime_ns, st.st_size, st.st_ino)
@@ -777,7 +847,7 @@ def run_tracked(
     eff_intent = scientific_intent.strip() or _extract_script_docstring(ws, source_files)
 
     started_mono = time.monotonic()
-    started_iso = _utc_now_iso()
+    started_iso = datetime.now(UTC).isoformat(timespec="microseconds")
     state_lock = threading.Lock()
     state: dict[str, Any] = {
         "schema_version": 1,
@@ -806,67 +876,27 @@ def run_tracked(
             _atomic_write_json(progress_path, dict(state))
         last_write_mono = now_m
 
-    initial_card: dict[str, Any] | None = None
-    existing_legacy_card: dict[str, Any] | None = None
-    if should_register:
-        run_name = _derive_run_name(name, study, source_files, safe_id)
-        initial_card = _build_runcard_dict(
-            run_id=safe_id,
-            name=run_name,
-            status="running",
-            started_at=started_iso,
-            study=study,
-            claim_ids=list(claim_ids or []),
-            physical_params=dict(params or {}),
-            source_files=source_files,
-            scientific_intent=eff_intent,
-            progress=_progress_snapshot(state),
-        )
-        _persist_runcard(ws, initial_card)
-        print(f"LEMMATA_RUN_ID={safe_id}", flush=True)
-    else:
-        existing_legacy_card = _read_existing_runcard(ws, safe_id)
-
-    track_artifacts = should_register or existing_legacy_card is not None
-    before_artifacts = _snapshot_artifact_mtimes(ws) if track_artifacts else {}
-
-    env = dict(os.environ)
-    env["PYTHONUNBUFFERED"] = "1"
-    env["LEMMATA_RUN_ID"] = safe_id
-    env["LEMMATA_TRACKED_RUN_ID"] = safe_id
-    env["LEMMATA_PROGRESS_FILE"] = str(progress_path)
-
-    proc = subprocess.Popen(
-        exec_cmd,
-        cwd=str(ws),
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        bufsize=0,
-    )
-
-    with state_lock:
-        state["pid"] = proc.pid
-        _flush(force=True)
-
-    def _forward_signal(signum: int, _frame: Any) -> None:
-        with contextlib.suppress(OSError):
-            proc.send_signal(signum)
-
-    prev_int = signal.getsignal(signal.SIGINT)
-    prev_term = signal.getsignal(signal.SIGTERM)
-    with contextlib.suppress(ValueError):
-        signal.signal(signal.SIGINT, _forward_signal)
-        signal.signal(signal.SIGTERM, _forward_signal)
-
     tracker = _ProgressTracker()
+    # Only experiment workspaces explicitly provision this private directory.
+    capture_dir = ws / ".research" / "run-stdout"
+    capture = capture_dir.is_dir() and capture_dir.resolve() == capture_dir
+    tail = bytearray()
+    tail_limit = 256 * 1024
+    stdout_bytes = 0
+    stdout_complete = False
 
     def _pump(stream: Any, target: Any) -> None:
+        nonlocal stdout_bytes, stdout_complete
         buf = bytearray()
         while True:
             chunk = stream.read(1024)
             if not chunk:
                 break
+            if target is sys.stdout:
+                stdout_bytes += len(chunk)
+                tail.extend(chunk)
+                if len(tail) > 2 * tail_limit:
+                    del tail[:-tail_limit]
             try:
                 target.buffer.write(chunk)
                 target.buffer.flush()
@@ -888,14 +918,18 @@ def run_tracked(
                 parsed = parse_progress_line(line_str)
                 if parsed is not None:
                     with state_lock:
-                        tracker.apply(parsed, state)
-                        _flush(force=(state.get("pct") == _RUNNING_MAX_PCT))
+                        if state["state"] == "running":
+                            tracker.apply(parsed, state)
+                            _flush(force=(state.get("pct") == _RUNNING_MAX_PCT))
         if buf:
             parsed = parse_progress_line(bytes(buf).decode("utf-8", errors="replace"))
             if parsed is not None:
                 with state_lock:
-                    tracker.apply(parsed, state)
-                    _flush(force=True)
+                    if state["state"] == "running":
+                        tracker.apply(parsed, state)
+                        _flush(force=True)
+        if target is sys.stdout:
+            stdout_complete = True
 
     stop_heartbeat = threading.Event()
 
@@ -906,60 +940,154 @@ def run_tracked(
                 if state["state"] == "running":
                     _flush(force=True)
 
-    t_out = threading.Thread(target=_pump, args=(proc.stdout, sys.stdout), daemon=True)
-    t_err = threading.Thread(target=_pump, args=(proc.stderr, sys.stderr), daemon=True)
-    t_hb = threading.Thread(target=_heartbeat, daemon=True)
-    t_out.start()
-    t_err.start()
-    t_hb.start()
+    proc: subprocess.Popen[bytes] | None = None
+    interrupted: int | None = None
+
+    def _forward_signal(signum: int, _frame: Any) -> None:
+        nonlocal interrupted
+        interrupted = signum
+        if proc is not None:
+            with contextlib.suppress(OSError):
+                proc.send_signal(signum)
+
+    previous_handlers = {}
+    signals = [signal.SIGINT, signal.SIGTERM]
+    if hasattr(signal, "SIGHUP"):
+        signals.append(signal.SIGHUP)
+    if threading.current_thread() is threading.main_thread():
+        for sig in signals:
+            previous_handlers[sig] = signal.signal(sig, _forward_signal)
 
     try:
-        rc = proc.wait()
-        stop_heartbeat.set()
-        t_out.join(timeout=2.0)
-        t_err.join(timeout=2.0)
-        t_hb.join(timeout=1.0)
-    finally:
-        stop_heartbeat.set()
-        with contextlib.suppress(ValueError):
-            signal.signal(signal.SIGINT, prev_int)
-            signal.signal(signal.SIGTERM, prev_term)
+        initial_card: dict[str, Any] | None = None
+        existing_legacy_card = None if should_register else _read_existing_runcard(ws, safe_id)
+        retry = existing_legacy_card is not None and "track_run_wrapper" in existing_legacy_card.get("tags", [])
+        if should_register or retry:
+            state["pid"] = os.getpid()
+            _flush(force=True)
+            run_name = _derive_run_name(name, study, source_files, safe_id)
+            initial_card = _build_runcard_dict(
+                run_id=safe_id,
+                name=run_name,
+                status="running",
+                started_at=started_iso,
+                study=study,
+                claim_ids=list(claim_ids or []),
+                physical_params=dict(params or {}),
+                source_files=source_files,
+                scientific_intent=eff_intent,
+                progress=_progress_snapshot(state),
+            )
+            if existing_legacy_card is not None:
+                # Retain annotations across an explicit-ID retry, never the earlier results.
+                for field in ("name", "claim_ids", "parameters", "pinned", "scientific_intent"):
+                    if field in existing_legacy_card:
+                        initial_card[field] = existing_legacy_card[field]
+                initial_card["tags"] = [
+                    t for t in existing_legacy_card["tags"] if not t.startswith("run_metrics:")
+                ]
+            _persist_runcard(ws, initial_card)
+            if should_register:
+                print(f"LEMMATA_RUN_ID={safe_id}", flush=True)
 
-    with state_lock:
-        state["exit_code"] = rc
-        state["pid"] = None
-        if rc == 0:
-            state["state"] = "completed"
-            if state["total"] is not None:
-                state["completed"] = state["total"]
-            state["pct"] = 100.0
-        else:
-            state["state"] = "failed"
-        _flush(force=True)
-        final_progress = _progress_snapshot(state)
-        elapsed_s = float(state["elapsed_seconds"])
+        track_artifacts = should_register or existing_legacy_card is not None
+        before_artifacts = _snapshot_artifact_mtimes(ws) if track_artifacts else {}
+        hashes = _input_hashes(ws, source_files) if initial_card and source_files else None
 
-    if track_artifacts:
-        base_card = initial_card if initial_card is not None else existing_legacy_card
-        current = _read_existing_runcard(ws, safe_id) or (dict(base_card) if base_card is not None else None)
-        if current is not None:
-            new_figures, new_data = _discover_new_artifacts(ws, before_artifacts)
-            current["source_files"] = _merge_unique(current.get("source_files"), source_files)
-            if rc == 0:
-                current["figures"] = _merge_unique(current.get("figures"), new_figures)
-            current["data_files"] = _merge_unique(current.get("data_files"), new_data)
-            if not str(current.get("scientific_intent") or "").strip() and eff_intent:
-                current["scientific_intent"] = eff_intent
-            current["progress"] = final_progress
-            if current.get("runtime_seconds") is None:
-                current["runtime_seconds"] = elapsed_s
-            if rc == 0:
-                if current.get("status") in {"planned", "running", None}:
-                    current["status"] = "success"
+        env = dict(os.environ)
+        env["PYTHONUNBUFFERED"] = "1"
+        env["LEMMATA_RUN_ID"] = safe_id
+        env["LEMMATA_TRACKED_RUN_ID"] = safe_id
+        env["LEMMATA_PROGRESS_FILE"] = str(progress_path)
+
+        rc = 1
+        try:
+            if interrupted is not None:
+                rc = -interrupted
             else:
-                current["status"] = "failed"
-                current["overall_health"] = "fail"
-            _persist_runcard(ws, current)
+                proc = subprocess.Popen(
+                    exec_cmd,
+                    cwd=str(ws),
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    bufsize=0,
+                )
+                if interrupted is not None:
+                    _forward_signal(interrupted, None)
+
+                with state_lock:
+                    state["pid"] = proc.pid
+                    _flush(force=True)
+
+                t_out = threading.Thread(target=_pump, args=(proc.stdout, sys.stdout), daemon=True)
+                t_err = threading.Thread(target=_pump, args=(proc.stderr, sys.stderr), daemon=True)
+                t_hb = threading.Thread(target=_heartbeat, daemon=True)
+                t_out.start()
+                t_err.start()
+                t_hb.start()
+
+                rc = proc.wait()
+                stop_heartbeat.set()
+                t_out.join(timeout=2.0)
+                t_err.join(timeout=2.0)
+                t_hb.join(timeout=1.0)
+        finally:
+            stop_heartbeat.set()
+            with state_lock:
+                state["exit_code"] = rc
+                state["pid"] = None
+                if rc == 0:
+                    state["state"] = "completed"
+                    if state["total"] is not None:
+                        state["completed"] = state["total"]
+                    state["pct"] = 100.0
+                else:
+                    state["state"] = "failed"
+                _flush(force=True)
+                final_progress = _progress_snapshot(state)
+                elapsed_s = float(state["elapsed_seconds"])
+
+            if capture:
+                try:
+                    _atomic_write_json(capture_dir / f"{uuid.uuid4().hex}.json", {
+                        "run_id": safe_id,
+                        "started_at": started_iso,
+                        "exit_code": rc,
+                        "truncated": not stdout_complete or stdout_bytes > tail_limit,
+                        "stdout": tail[-tail_limit:].decode("utf-8", errors="replace"),
+                    })
+                except OSError as exc:
+                    print(f"Could not save run output: {exc}", file=sys.stderr)
+
+            if track_artifacts:
+                base_card = initial_card if initial_card is not None else existing_legacy_card
+                current = _read_existing_runcard(ws, safe_id) or (dict(base_card) if base_card is not None else None)
+                if current is not None and (not initial_card or current.get("started_at") == started_iso):
+                    new_figures, new_data = _discover_new_artifacts(ws, before_artifacts)
+                    current["source_files"] = _merge_unique(current.get("source_files"), source_files)
+                    if rc == 0:
+                        current["figures"] = _merge_unique(current.get("figures"), new_figures)
+                        if hashes and stdout_complete and stdout_bytes <= tail_limit:
+                            tag = _save_metrics(ws, safe_id, started_iso, hashes, bytes(tail))
+                            if tag:
+                                current["tags"] = _merge_unique(current.get("tags"), [tag])
+                    current["data_files"] = _merge_unique(current.get("data_files"), new_data)
+                    if not str(current.get("scientific_intent") or "").strip() and eff_intent:
+                        current["scientific_intent"] = eff_intent
+                    current["progress"] = final_progress
+                    if current.get("runtime_seconds") is None:
+                        current["runtime_seconds"] = elapsed_s
+                    if rc == 0:
+                        if current.get("status") in {"planned", "running", None}:
+                            current["status"] = "success"
+                    else:
+                        current["status"] = "failed"
+                        current["overall_health"] = "fail"
+                    _persist_runcard(ws, current)
+    finally:
+        for sig, handler in previous_handlers.items():
+            signal.signal(sig, handler)
 
     return rc
 
@@ -1037,7 +1165,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         claim_ids = _parse_claim_args(args.claims)
         params = _parse_params_args(args.params)
-        return run_tracked(
+        rc = run_tracked(
             args.run_id,
             command,
             workspace=ws,
@@ -1047,6 +1175,7 @@ def main(argv: list[str] | None = None) -> int:
             params=params or None,
             scientific_intent=args.scientific_intent or "",
         )
+        return 128 - rc if rc < 0 else rc
     except ValueError as exc:
         print(f"track_run.py: {exc}", file=sys.stderr)
         return 2
