@@ -14,6 +14,7 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from lemmata_core.models import select_verification_receipt
 from lemmata_core.paths import file_lock
 
 from .markdown_store import _atomic_write_text, parse_claim_markdown, render_claim_markdown
@@ -239,6 +240,20 @@ def _recover_locked(engine: KnowledgeGraphEngine, plan: dict[str, Any]) -> dict[
         if effect['id'] not in plan['completed']:
             plan['completed'].append(effect['id'])
             _atomic_write_text(engine._pending_batch_path, json.dumps(plan, indent=2) + '\n')
+    for effect in plan['effects']:
+        if effect['kind'] == 'claim' and read(engine.project_root / effect['path']) != effect['after']:
+            raise ValueError(
+                f"Interrupted batch: could not confirm {effect['path']}. "
+                "Inspect and resume with recover_pending_batch."
+            )
+    result: dict[str, Any] = plan['result']
+    for cid, effect in result.get('claim_effects', {}).items():
+        receipt_id = effect.get('receipt_id')
+        if receipt_id and not select_verification_receipt(engine.evidence_root, receipt_id=receipt_id):
+            effect['receipt_id'] = None
+            result['warnings'].append(
+                f"Claim '{cid}': receipt_id '{receipt_id}' is no longer current. Recheck the run."
+            )
     engine._pending_batch_path.unlink()
     # A failed worker may have closed its owner while leaving these effects
     # prepared. Every effect, including the pending-review delta, is durable
@@ -250,7 +265,6 @@ def _recover_locked(engine: KnowledgeGraphEngine, plan: dict[str, Any]) -> dict[
         owner = ReviewCycleState.model_validate_json(review_path.read_text())
         if owner.state == 'closing':
             review_path.unlink()
-    result: dict[str, Any] = plan['result']
     return result
 
 

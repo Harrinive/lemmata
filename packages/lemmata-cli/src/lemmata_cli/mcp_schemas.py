@@ -4,10 +4,19 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from lemmata_core import ANALYTICAL_GROUNDED_VERIFIED_KINDS
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 _FIGURE_SUFFIXES = frozenset({".png", ".svg", ".pdf"})
 _SAVEFIG_RE = re.compile(r"""savefig\s*\(\s*["']([^"']+\.(?:png|svg|pdf))["']""", re.IGNORECASE)
@@ -144,17 +153,27 @@ def lookup_cached_citation(
     return None
 
 
+_LinkId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
 class ArtifactInput(BaseModel):
     """Grounded pointer (prefer `anchor` over line numbers; `role` and citation `label` auto-derive)."""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
-    file: str | None = None
+    @model_validator(mode="before")
+    @classmethod
+    def _ignore_legacy_hashes(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            return {k: v for k, v in value.items() if k not in {"sha256", "logic_hash"}}
+        return value
+
+    file: str | None = Field(None, validation_alias=AliasChoices("file", "path"))
     anchor: str | None = None
     line_start: int | None = None
     line_end: int | None = None
-    run_id: str | None = None
-    hdf5_path: str | None = None
+    run_id: _LinkId | None = None
+    hdf5_path: str | None = Field(None, validation_alias=AliasChoices("hdf5_path", "dataset"))
     arxiv_id: str | None = None
     doi: str | None = None
     zotero_key: str | None = None
@@ -165,26 +184,38 @@ class ArtifactInput(BaseModel):
 class InlineEdgeInput(BaseModel):
     """Outgoing edge (`new --supersedes--> old`)."""
 
-    target: str
-    kind: EdgeKindLiteral = "depends_on"
+    model_config = ConfigDict(extra="forbid")
+
+    target: _LinkId = Field(validation_alias=AliasChoices("target", "to"))
+    kind: EdgeKindLiteral = Field("depends_on", validation_alias=AliasChoices("kind", "edge_kind"))
     note: str = ""
 
 
-class EdgeInput(BaseModel):
+class EdgeInput(InlineEdgeInput):
     """Directed edge (`new --supersedes--> old`)."""
 
-    source: str
-    target: str
-    kind: EdgeKindLiteral = "depends_on"
-    note: str = ""
+    source: _LinkId = Field(validation_alias=AliasChoices("source", "from"))
 
 
 class ClaimInput(BaseModel):
     """Omit kind to retain it on updates."""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
-    id: str | None = None
+    @model_validator(mode="before")
+    @classmethod
+    def _check_link_fields(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            if "supersedes" in value:
+                raise ValueError(
+                    "Unsupported claim field 'supersedes'. Use "
+                    "edges=[{'kind': 'supersedes', 'target': 'OLD'}] on the new claim."
+                )
+            if "receipt" in value:
+                raise ValueError("Unsupported claim field 'receipt'. Use receipt_id.")
+        return value
+
+    id: _LinkId | None = Field(None, validation_alias=AliasChoices("id", "claim_id"))
     kind: ClaimKindLiteral = "numeric"
     title: str = Field(min_length=1)
     statement: str
@@ -200,13 +231,15 @@ class ClaimInput(BaseModel):
 
     status: EpistemicStatusLiteral = "proposed"
     priority: ClaimPriorityLiteral = "supporting"
-    archive_reason: str = ""
+    archive_reason: str = Field(
+        "", validation_alias=AliasChoices("archive_reason", "priority_rationale")
+    )
     cluster: str | None = None
     regime: dict[str, Any] = Field(default_factory=dict)
     artifacts: list[ArtifactInput] = Field(default_factory=list)
     edges: list[InlineEdgeInput] = Field(default_factory=list)
-    receipt_id: str | None = None
-    run_id: str | None = None
+    receipt_id: _LinkId | None = None
+    run_id: _LinkId | None = None
     expected_event_seq: int | None = None
     expected_semantic_sha256: str | None = None
 
