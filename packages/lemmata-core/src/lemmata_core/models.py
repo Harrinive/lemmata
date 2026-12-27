@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
+import sqlite3
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -12,7 +14,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from lemmata_core.runs import HealthStatus
+from lemmata_core.runs import HealthStatus, RunCard, RunStatus
+from lemmata_core.telemetry import _parse_iso_utc
 
 # --- Verification contracts ---
 
@@ -99,6 +102,15 @@ class VerificationReceipt(BaseModel):
         except (OSError, ValueError, YAMLError):
             return False
 
+    def matches_attempt(self, card: RunCard) -> bool:
+        """A reused tracked ID cannot transfer verification to a later attempt."""
+        started = _parse_iso_utc(card.started_at)
+        created = _parse_iso_utc(self.created_at)
+        return (
+            self.run_id == card.run_id and card.status == RunStatus.SUCCESS
+            and started is not None and created is not None and created >= started
+        )
+
     def is_current(self, workspace_root: Path) -> bool:
         if not self.conventions_are_current(workspace_root):
             return False
@@ -137,31 +149,53 @@ def load_workspace_receipts(workspace_root: Path | str) -> list[VerificationRece
     return receipts
 
 
+def _receipt_attempt_is_current(root: Path, receipt: VerificationReceipt) -> bool:
+    if not receipt.run_id:
+        return True
+    db = root / ".research/runs.sqlite"
+    mirror = root / "runs/runs.jsonl"
+    try:
+        card = None
+        if db.is_file():
+            if not db.resolve().is_relative_to(root.resolve()):
+                return False
+            with contextlib.closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+                row = conn.execute("SELECT card_json FROM runs WHERE run_id=?", (receipt.run_id,)).fetchone()
+                if row:
+                    card = RunCard.model_validate_json(row[0])
+        if card is None and mirror.is_file():
+            if not mirror.resolve().is_relative_to(root.resolve()):
+                return False
+            with mirror.open(encoding="utf-8") as stream:
+                for line in stream:
+                    if not line.strip():
+                        continue
+                    item = json.loads(line)
+                    if isinstance(item, dict) and item.get("run_id") == receipt.run_id:
+                        card = RunCard.model_validate(item)
+        return card is None or "track_run_wrapper" not in card.tags or receipt.matches_attempt(card)
+    except (ValueError, OSError, sqlite3.Error):
+        return False
+
+
 def select_verification_receipt(
     root: Path, *, receipt_id: str | None = None, run_ids: set[str] | None = None,
 ) -> VerificationReceipt | None:
     """Select explicit current evidence; unresolved failures in its run and contract block it."""
     runs = run_ids or set()
     receipts = load_workspace_receipts(root)
-    def timestamp(receipt: VerificationReceipt) -> datetime | None:
-        try:
-            value = datetime.fromisoformat(receipt.created_at.replace("Z", "+00:00"))
-            return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
-        except ValueError:
-            return None
-
     candidates = [r for r in receipts if (r.receipt_id == receipt_id if receipt_id else bool(runs) and r.run_id in runs)]
-    dated_candidates = [(stamp, r) for r in candidates if (stamp := timestamp(r)) is not None]
+    dated_candidates = [(stamp, r) for r in candidates if (stamp := _parse_iso_utc(r.created_at)) is not None]
     for receipt_time, receipt in sorted(dated_candidates, key=lambda pair: (pair[0], pair[1].receipt_id), reverse=True):
         if runs and (receipt.run_id not in runs or len(runs) != 1):
             continue
         if not any(r.observations > 0 and (r.name == "no_nan_inf" or r.name.startswith(("convergence", "hermiticity", "unitarity", "density_matrix", "branch_overlap", "tolerance:"))) for r in receipt.results):
             continue
-        if not receipt.has_non_vacuous_pass() or not receipt.is_current(root):
+        if not receipt.has_non_vacuous_pass() or not receipt.is_current(root) or not _receipt_attempt_is_current(root, receipt):
             continue
         if any(not other.passed and other.run_id == receipt.run_id
                and other.contract_id == receipt.contract_id
-               and ((other_time := timestamp(other)) is None or other_time >= receipt_time) for other in receipts):
+               and ((other_time := _parse_iso_utc(other.created_at)) is None or other_time >= receipt_time) for other in receipts):
             continue
         return receipt
     return None

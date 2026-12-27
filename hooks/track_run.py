@@ -352,7 +352,6 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
 
 
 def _input_hashes(ws: Path, source_files: list[str]) -> dict[str, str] | None:
-    """Pin script bytes before launch. Never follow a source outside the workspace."""
     hashes: dict[str, str] = {}
     try:
         for name in [*source_files, "conventions.yaml"]:
@@ -371,7 +370,6 @@ def _input_hashes(ws: Path, source_files: list[str]) -> dict[str, str] | None:
 def _save_metrics(
     ws: Path, run_id: str, started_at: str, hashes: dict[str, str], stdout: bytes,
 ) -> str | None:
-    """Keep only a single explicit numeric report. Raw stdout remains opt-in."""
     reports = [
         line.partition(b":")[2] for line in stdout.splitlines()
         if line.startswith((b"METRICS_JSON:", b"JSON_VERIFY:"))
@@ -877,7 +875,6 @@ def run_tracked(
         last_write_mono = now_m
 
     tracker = _ProgressTracker()
-    # Only experiment workspaces explicitly provision this private directory.
     capture_dir = ws / ".research" / "run-stdout"
     capture = capture_dir.is_dir() and capture_dir.resolve() == capture_dir
     tail = bytearray()
@@ -979,7 +976,6 @@ def run_tracked(
                 progress=_progress_snapshot(state),
             )
             if existing_legacy_card is not None:
-                # Retain annotations across an explicit-ID retry, never the earlier results.
                 for field in ("name", "claim_ids", "parameters", "pinned", "scientific_intent"):
                     if field in existing_legacy_card:
                         initial_card[field] = existing_legacy_card[field]

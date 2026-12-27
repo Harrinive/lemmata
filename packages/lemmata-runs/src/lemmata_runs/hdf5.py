@@ -303,7 +303,6 @@ def _open_h5_readonly(path: Path) -> h5py.File:
 
 
 def _local_dataset(fh: h5py.File, path: str) -> h5py.Dataset:
-    """Resolve each component before opening it, including intermediate groups."""
     obj = fh
     for part in path.strip("/").split("/"):
         if not isinstance(obj, h5py.Group) or not part or part in {".", ".."} or "\x00" in part:

@@ -1,5 +1,3 @@
-"""Offline tracked-output fixtures. No solver, cluster, or research workflow is invoked."""
-
 from __future__ import annotations
 
 import asyncio
@@ -22,7 +20,6 @@ REPORT = 'METRICS_JSON: {"gap":0.12345678901234568}'
 
 
 def _track(root: Path, output: str = REPORT, *, run_id: str = "sample", rc: int = 0) -> None:
-    # Fixed script across retries. The input changes, not the script bytes.
     (root / "fixture.py").write_text(
         "import sys\nfrom pathlib import Path\n"
         "print(Path('fixture.txt').read_text())\n"
@@ -222,3 +219,49 @@ def test_explicit_id_retry_keeps_parameters_and_replaces_the_report(tmp_path: Pa
     retry = _log(tmp_path, run_id="sample", verify={})
     assert retry["parameters"]["physical"] == {"x": 3}
     assert not retry["verified"] and retry["overall_health"] == "fail"
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        {"study": "Unrelated"},
+        {"source_files": ["other.py"]},
+        {"physical_params": {"x": 4}},
+        {"data_files": ["outside.csv"]},
+        {"figures": ["other.svg"]},
+    ],
+)
+def test_automatic_checks_cannot_be_moved_to_other_inputs(tmp_path: Path, wrong: dict) -> None:
+    _track(tmp_path)
+    store = LemmataRunStore(tmp_path)
+    before = store.get_run("sample")
+    (tmp_path / "other.py").write_text("print('other')")
+    (tmp_path / "outside.csv").write_text("x\n2\n")
+    (tmp_path / "other.svg").write_text("<svg/>")
+    result = _log(tmp_path, run_id="sample", verify={}, **wrong)
+    assert "error" in result
+    assert store.get_run("sample") == before
+    assert not load_workspace_receipts(tmp_path)
+
+
+def test_no_figure_by_recency_alone(tmp_path: Path) -> None:
+    (tmp_path / "figs").mkdir()
+    (tmp_path / "figs/other.svg").write_text("<svg/>")
+    (tmp_path / "figs/mine.svg").write_text("<svg/>")
+    assert not _log(tmp_path, name="Data only").get("figures")
+    (tmp_path / "plot.py").write_text("plt.savefig('figs/mine.svg')")
+    linked = _log(tmp_path, name="Plot", source_files=["plot.py"])
+    assert linked["figures"] == ["figs/mine.svg"]
+
+
+@pytest.mark.parametrize("exit_code", [0, 2])
+def test_retry_cannot_reuse_a_claim_receipt(tmp_path: Path, exit_code: int) -> None:
+    _track(tmp_path)
+    original = _log(tmp_path, run_id="sample", verify={})
+    _track(tmp_path, "no report", rc=exit_code)
+    record = build_workbench_mcp_server(tmp_path)._tool_manager._tools["record_claims"].fn
+    claim = {"title": "Bound", "statement": "A tentative limit.", "id": "C-01"}
+    explicit = record(claims=[dict(claim, receipt_id=original["receipt_id"])])
+    assert "error" in explicit
+    inferred = record(claims=[dict(claim, run_id="sample")])
+    assert inferred["claim_effects"]["C-01"]["receipt_id"] is None

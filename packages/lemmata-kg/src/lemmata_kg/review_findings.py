@@ -1,5 +1,3 @@
-"""Advisory findings on specific claim revisions, independent of publication."""
-
 from __future__ import annotations
 
 import hashlib

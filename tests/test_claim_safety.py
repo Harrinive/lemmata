@@ -1,5 +1,3 @@
-"""Offline claim corrections through the workbench recording tool."""
-
 import asyncio
 from pathlib import Path
 
@@ -244,7 +242,9 @@ def test_failed_live_readback_keeps_journal_for_recovery(tmp_path, record, monke
     assert graph.get_node("OLD").status == EpistemicStatus.SUPERSEDED
 
 
-def test_recovery_does_not_report_lapsed_evidence_as_current(tmp_path, record, receipt, monkeypatch):
+def test_recovery_does_not_report_lapsed_evidence_as_current(
+    tmp_path, record, receipt, monkeypatch
+):
     apply = batch_recovery.apply
 
     def interrupt(engine, effect, **kwargs):
@@ -280,3 +280,27 @@ def test_conflicting_artifact_receipts_are_rejected(tmp_path, record, receipt):
     )
     assert "error" in result and "receipt_id" in result["error"]
     assert not list(tmp_path.glob("knowledge/claims/*.md"))
+
+
+def test_new_receipt_cannot_replace_a_different_runs_evidence(tmp_path, record, receipt):
+    other = PhysicsVerificationGate(tmp_path).verify_contract(
+        VerificationContract(contract_id="dummy", title="Finite"),
+        metrics={"value": 2.0},
+        run_id="two",
+    )
+    draft = dict(NEW, receipt_id=receipt.receipt_id)
+    assert "error" not in record(claims=[draft])
+    before = (tmp_path / "knowledge/claims/NEW.md").read_bytes()
+    result = record(claims=[dict(NEW, receipt_id=other.receipt_id)])
+    assert "error" in result
+    assert (tmp_path / "knowledge/claims/NEW.md").read_bytes() == before
+
+
+def test_known_output_cannot_be_attached_to_a_different_run(tmp_path, record, receipt):
+    (tmp_path / "result.csv").write_text("value\n2\n")
+    LemmataRunStore(tmp_path).log_run(RunCard(run_id="two", name="Two", data_files=["result.csv"]))
+    result = record(
+        claims=[dict(NEW, receipt_id=receipt.receipt_id, artifacts=[{"file": "result.csv"}])]
+    )
+    assert "error" in result
+    assert not (tmp_path / "knowledge/claims/NEW.md").exists()

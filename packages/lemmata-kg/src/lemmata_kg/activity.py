@@ -91,7 +91,7 @@ def _is_pid_alive(pid: int) -> bool:
 def run_progress_is_stale(
     pid: int | None, updated_at: str | None, *, now: datetime, host: str | None = None
 ) -> bool:
-    """Prefer the tracker's heartbeat because PIDs are local to a namespace."""
+    """Use elapsed heartbeat time when available and local PID checks only for legacy records."""
     if pid is None:
         return False
     heartbeat = _parse_iso_utc(updated_at)

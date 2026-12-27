@@ -1,5 +1,3 @@
-"""Return scoped, advisory evidence alongside successful workbench writes."""
-
 from __future__ import annotations
 
 import json
@@ -145,7 +143,6 @@ def add_evidence_context(
     saved: RunCard | None = None,
     store: LemmataRunStore | None = None,
 ) -> None:
-    """Suggestions are read-only. A lookup failure must not invite a second write."""
     try:
         effects = out.get("claim_effects", {})
         seeds = set(effects)

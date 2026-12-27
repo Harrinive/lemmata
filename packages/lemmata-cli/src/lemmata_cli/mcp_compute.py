@@ -9,7 +9,6 @@ import json
 import os
 import re
 import tempfile
-import time
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -118,8 +117,6 @@ def _extract_script_docstring(root: Path, source_files: list[str], *, max_chars:
 def _discover_run_figures(
     root: Path,
     source_files: list[str] | None,
-    *,
-    recent_window_seconds: float = 180.0,
 ) -> list[str]:
     discovered: list[str] = []
     seen: set[str] = set()
@@ -142,7 +139,7 @@ def _discover_run_figures(
     for src in source_files or []:
         src_path = Path(src)
         abs_src = src_path if src_path.is_absolute() else (root / src_path)
-        if not abs_src.is_file():
+        if not abs_src.is_file() or not abs_src.resolve().is_relative_to(root.resolve()):
             continue
         text = abs_src.read_text(encoding="utf-8", errors="ignore")
         for match in _SAVEFIG_RE.findall(text):
@@ -165,24 +162,6 @@ def _discover_run_figures(
                             _add_if_exists(abs_src.parent / first_arg.value)
         except SyntaxError:
             pass
-
-    if not discovered:
-        now = time.time()
-        candidates: list[tuple[float, Path]] = []
-        for subdir in ("runs", "figs", "paper/figs", "outputs"):
-            base = root / subdir
-            if not base.is_dir():
-                continue
-            for p in base.rglob("*"):
-                if p.is_file() and p.suffix.lower() in _FIGURE_SUFFIXES:
-                    try:
-                        mtime = p.stat().st_mtime
-                    except OSError:
-                        continue
-                    if (now - mtime) <= recent_window_seconds:
-                        candidates.append((mtime, p))
-        for _, p in sorted(candidates, key=lambda item: item[0], reverse=True)[:6]:
-            _add_if_exists(p)
 
     return discovered
 
@@ -455,7 +434,6 @@ def _find_recent_track_run_wrapper(
     study: str,
     max_age_seconds: float = 600.0,
 ) -> RunCard | None:
-    """Only adopt a single completed attempt. A retry can share every script and title."""
     if not source_files and not study:
         return None
     now = datetime.now(UTC)
@@ -479,7 +457,6 @@ def _find_recent_track_run_wrapper(
 
 
 def _tracked_metrics(root: Path, card: RunCard, source_files: list[str]) -> dict[str, Any] | None:
-    """Read the content-addressed numeric report bound to this attempt by track_run.py."""
     tags = [tag.removeprefix("run_metrics:") for tag in card.tags if tag.startswith("run_metrics:")]
     if not tags:
         return None
@@ -512,8 +489,8 @@ def _tracked_metrics(root: Path, card: RunCard, source_files: list[str]) -> dict
         if not isinstance(hashes, dict):
             raise ValueError("Missing tracked input hashes.")
         inputs = set(hashes) - {"conventions.yaml"}
-        if not inputs or not inputs.issubset(card.source_files) or not inputs.issubset(source_files):
-            raise ValueError("Verification must include the tracked scripts.")
+        if not inputs or not inputs.issubset(card.source_files) or inputs != set(source_files):
+            raise ValueError("Automatic verification requires exactly the tracked scripts.")
         if ("conventions.yaml" in hashes) != (root / "conventions.yaml").exists():
             raise ValueError("Conventions changed since the tracked attempt.")
         for name, expected in hashes.items():
@@ -741,11 +718,39 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
             if existing_card is not None and tracked:
                 if status == "success" and existing_card.status != RunStatus.SUCCESS:
                     raise ValueError(f"Tracked attempt {existing_card.run_id} is {existing_card.status}.")
+                if clean_study and any(
+                    tag.startswith("study:") and tag != f"study:{clean_study}" for tag in existing_card.tags
+                ):
+                    raise ValueError(f"Study conflicts with tracked run_id {existing_card.run_id}.")
+                for supplied, recorded in (
+                    (physical_params, existing_card.parameters.physical),
+                    (numerical_params, existing_card.parameters.numerical),
+                ):
+                    for key, value in (supplied or {}).items():
+                        if key in recorded and recorded[key] != value:
+                            raise ValueError(f"Parameter {key} conflicts with tracked run_id {existing_card.run_id}.")
+                if source_files is not None and existing_card.source_files and (
+                    existing_card.source_files[0] not in resolved_source_files
+                ):
+                    raise ValueError(f"Include the script for tracked run_id {existing_card.run_id}.")
                 resolved_source_files = list(dict.fromkeys([*existing_card.source_files, *resolved_source_files]))
                 if verify is not None and not verify.metrics and status == "success":
                     sources = verify.source_files if verify.source_files is not None else resolved_source_files
                     imported = _tracked_metrics(root, existing_card, sources)
                     if imported:
+                        if set(resolved_source_files) != set(sources):
+                            raise ValueError("Automatic checks require the same tracked sources.")
+                        for requested, recorded_paths in (
+                            (figures, existing_card.figures),
+                            (data_files, existing_card.data_files),
+                        ):
+                            for ref in requested or []:
+                                path = resolve_workspace_file(root, ref.partition("#")[0])
+                                if not path or path not in recorded_paths:
+                                    raise ValueError(
+                                        f"{ref} was not captured for run_id {existing_card.run_id}. "
+                                        "Use its own run or supply explicit checks."
+                                    )
                         verify = verify.model_copy(update={"metrics": imported})
 
             logic_hash = existing_card.logic_hash if existing_card is not None else None

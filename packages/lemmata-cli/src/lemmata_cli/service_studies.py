@@ -196,11 +196,7 @@ def _latest_linked_receipt(
     *, tracked: RunCard | None = None,
 ) -> VerificationReceipt | None:
     if tracked is not None:
-        # A wrapper can reuse a run ID after a failure. Never carry checks into a retry.
-        started = _parse_iso_utc(tracked.started_at)
-        if tracked.status != RunStatus.SUCCESS or started is None:
-            return None
-        receipts = [r for r in receipts if _receipt_sort_key(r)[0] >= started]
+        receipts = [r for r in receipts if r.matches_attempt(tracked)]
     if not receipts:
         return None
     newest_first = sorted(receipts, key=_receipt_sort_key, reverse=True)

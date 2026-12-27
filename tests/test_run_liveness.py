@@ -1,5 +1,3 @@
-"""Tracked attempts can run in a PID namespace distinct from the workbench."""
-
 import json
 import os
 from datetime import UTC, datetime, timedelta
@@ -17,13 +15,13 @@ from lemmata_runs import LemmataRunStore
 @pytest.mark.parametrize(
     ("age_minutes", "pid", "host", "active"),
     [
-        (31, 24, None, False),  # unrelated local process with the same PID
-        (1, 25, None, True),  # sandbox PID absent on the host
+        (31, 24, None, False),
+        (1, 25, None, True),
         (1, 25, "cluster", True),
         (None, 25, "cluster", True),
         (None, 24, None, True),
         (None, 25, None, False),
-        (31, None, None, True),  # manually logged run without a heartbeat
+        (31, None, None, True),
     ],
 )
 def test_study_and_map_agree_on_run_liveness(

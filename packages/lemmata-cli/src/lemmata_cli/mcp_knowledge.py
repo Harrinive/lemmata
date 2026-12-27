@@ -556,22 +556,21 @@ def _validate_claim_artifacts(
     return validated, stripped
 
 
-def _unique_artifact_run(root: Path, artifacts: list[dict[str, Any]]) -> str | None:
-    """Use only exact output paths with one successful owner across all attempts."""
+def _artifact_owners(root: Path, artifacts: list[dict[str, Any]]) -> dict[str, dict[str, RunStatus]]:
     paths = {a["file"] for a in artifacts if a.get("file") and a.get("role") in {"data", "figure"}}
     if not paths:
-        return None
+        return {}
     service = WorkbenchService(root)
     cards = service._load_run_cards()
-    if len(cards) >= 2500:  # A truncated store cannot establish unique ownership.
-        return None
-    owners = [
-        card for card in cards
-        if any(service._normalize_rel_path(path) in paths for path in (*card.figures, *card.data_files))
-    ]
-    if len(owners) == 1 and owners[0].status == RunStatus.SUCCESS:
-        return str(owners[0].run_id)
-    return None
+    if len(cards) >= 2500:
+        return {}
+    owners: dict[str, dict[str, RunStatus]] = {}
+    for card in cards:
+        for path in (*card.figures, *card.data_files):
+            normalized = service._normalize_rel_path(path.partition("#")[0])
+            if normalized and normalized in paths:
+                owners.setdefault(normalized, {})[card.run_id] = card.status
+    return owners
 
 
 def _check_verified_claim_gate(
@@ -678,7 +677,6 @@ def _retire_replaced_claims(
     nodes: dict[str, ClaimNode],
     state: CuratorState,
 ) -> list[str]:
-    """Retire agent drafts inside change_batch, including pre-existing edge-only corrections."""
     outgoing: dict[str, list[str]] = {}
     for edge in eng.list_edges():
         if edge.kind == EdgeKind.SUPERSEDES:
@@ -715,7 +713,6 @@ def _claim_effects(
     replacements: list[KnowledgeEdge],
     warnings: list[str],
 ) -> tuple[dict[str, dict[str, Any]], list[str]]:
-    """Read back the affected Markdown before sealing the recoverable batch."""
     effects: dict[str, dict[str, Any]] = {}
     withdrawn: set[str] = set()
     for cid in sorted(claim_ids):
@@ -821,13 +818,19 @@ def _record_or_propose_claim(
         (Path(a["file"]).stem for a in validated_arts if a.get("role") == "verification_receipt"),
         None,
     )
-    if parsed_kind == ClaimKind.NUMERIC and not receipt_id and not run_id:
-        existing_arts = existing_pair[0].artifacts if existing_pair else []
-        linked = any(a.run_id or a.role == "verification_receipt" for a in existing_arts)
+    existing_arts = existing_pair[0].artifacts if existing_pair else []
+    existing_runs = {a.run_id for a in existing_arts if a.run_id}
+    owners = {}
+    if parsed_kind == ClaimKind.NUMERIC and (receipt_id or run_id or validated_arts):
+        owners = _artifact_owners(root, [*validated_arts, *(a.model_dump() for a in existing_arts)])
+    if parsed_kind == ClaimKind.NUMERIC and not receipt_id and not run_id and owners:
+        linked = existing_runs or any(a.role == "verification_receipt" for a in existing_arts)
         if not linked and not any(a.get("run_id") for a in validated_arts):
-            owner = _unique_artifact_run(root, validated_arts)
-            if owner and select_verification_receipt(root, run_ids={owner}):
-                run_id = owner
+            candidates = {rid: status for group in owners.values() for rid, status in group.items()}
+            if len(candidates) == 1 and RunStatus.SUCCESS in candidates.values() and (
+                select_verification_receipt(root, run_ids=set(candidates))
+            ):
+                run_id = next(iter(candidates))
     if run_id and not any(a.get("run_id") == run_id for a in validated_arts):
         validated_arts.append({"run_id": run_id})
 
@@ -836,11 +839,10 @@ def _record_or_propose_claim(
         refs = [ArtifactRef.model_validate(a) for a in validated_arts]
         selected = select_claim_receipt(root, refs, receipt_id=receipt_id)
         if selected is None:
-            # An already linked receipt can drift. Keep its history and surface the drift.
-            pinned = existing_pair and any(
+            already_pinned = existing_pair and any(
                 a.file == f".research/receipts/{receipt_id}.json" for a in existing_pair[0].artifacts
             )
-            if not pinned or select_claim_receipt(root, refs):
+            if not already_pinned or select_claim_receipt(root, refs):
                 raise ValueError(
                     f"Claim '{cid}': receipt_id '{receipt_id}' is missing, stale, failed, "
                     "or conflicts with the supplied run_id or receipt artifact. "
@@ -854,6 +856,18 @@ def _record_or_propose_claim(
                     "role": "verification_receipt",
                 }
             )
+
+    if parsed_kind == ClaimKind.NUMERIC:
+        linked_runs = {a["run_id"] for a in validated_arts if a.get("run_id")}
+        if selected and selected.run_id:
+            linked_runs.add(selected.run_id)
+        if existing_runs and linked_runs and existing_runs.isdisjoint(linked_runs):
+            raise ValueError(
+                f"Claim '{cid}' already cites another run. Record a separate claim with a supersedes edge."
+            )
+        for path, run_ids in owners.items():
+            if (linked_runs or existing_runs) and run_ids.keys().isdisjoint(linked_runs or existing_runs):
+                raise ValueError(f"Claim '{cid}': {path} belongs to a different run.")
 
     effective_status = parsed_status
     downgrade_reason: str | None = None
