@@ -159,8 +159,8 @@ charge where relevant. Without a bound or sufficient evidence, limit support to 
 and flag the wider claim as unresolved. A missed point can refute a guarantee.
 
 Check the link from the measured quantity to each recommendation. For photon limits,
-identify the last passing index and first observed failure for each criterion. A scan
-ending on a pass gives only a lower bound on the ceiling. For a coherent state of mean
+identify the last contiguous pass and first observed failure for each criterion. An
+all-pass scan only bounds the ceiling from below on that grid. For a coherent state of mean
 mu, recompute P(N > n) at each cutoff n, subtract nested tails for disjoint ranges and
 check the assumed distribution. A static gap or tail weight alone gives no pulse
 transition probability. Recalculate downstream rates with the same conventions.
@@ -183,6 +183,58 @@ def objections(text: str, targets: list[str]) -> list[Check]:
     return [c for c in checks if c.outcome != "supported"]
 
 
+def review_sandbox(cwd: Path, schema: Path) -> list[str]:
+    block = str(cwd.parent.parent.parent)
+    return [
+        "bwrap",
+        "--die-with-parent",
+        "--unshare-pid",
+        "--bind",
+        "/",
+        "/",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        "--tmpfs",
+        block,
+        "--ro-bind",
+        str(cwd),
+        str(cwd),
+        "--ro-bind",
+        str(schema),
+        str(schema),
+        "--remount-ro",
+        block,
+        "--chdir",
+        str(cwd),
+        "--",
+    ]
+
+
+def check_review_host(case: Path) -> None:
+    if not (shutil.which("bwrap") and shutil.which("agy")):
+        raise RuntimeError("Independent Neon review requires agy and Bubblewrap on the target host")
+    probe = case / "workspace/knowledge"
+    brief = case / "brief.md"
+    result = run_agent_subprocess(
+        [
+            *review_sandbox(probe, brief),
+            "/bin/sh",
+            "-c",
+            'test -r "$1" && ! test -w "$1" && ! test -w . && ! test -e "$2" && command -v agy',
+            "check-review",
+            str(brief),
+            str(case / "case.json"),
+        ],
+        probe,
+        dict(os.environ),
+        10,
+    )
+    if result.exit_code:
+        raise RuntimeError(f"Review isolation is unavailable: {result.stderr[:300]}")
+
+
 def command(
     stage: str, writer: str, prompt: str, cwd: Path, results: Path, server: str
 ) -> list[str]:
@@ -193,33 +245,8 @@ def command(
         if review:
             schema = results / f"{stage}.schema.json"
             write(schema, Review.model_json_schema())
-            block = str(results.parent.parent)
             worker = json.loads((results.parent / "case.json").read_text())["worker"]
-            prefix = [
-                "bwrap",
-                "--die-with-parent",
-                "--unshare-pid",
-                "--bind",
-                "/",
-                "/",
-                "--proc",
-                "/proc",
-                "--dev",
-                "/dev",
-                "--tmpfs",
-                block,
-                "--ro-bind",
-                str(cwd),
-                str(cwd),
-                "--ro-bind",
-                str(schema),
-                str(schema),
-                "--remount-ro",
-                block,
-                "--chdir",
-                str(cwd),
-                "--",
-            ]
+            prefix = review_sandbox(cwd, schema)
             options = [
                 "--json-schema",
                 str(schema),
@@ -472,8 +499,8 @@ def run(
         seconds = manifest["revision_seconds"] + manifest["recheck_seconds"]
     if seconds is None or not math.isfinite(seconds) or seconds <= 0:
         raise ValueError("Choose a positive total time budget for the case")
-    if arm in ("C", "D") and not (shutil.which("bwrap") and shutil.which("agy")):
-        raise RuntimeError("Independent Neon review requires agy and Bubblewrap on the target host")
+    if arm in ("C", "D"):
+        check_review_host(case)
     ws = case / "workspace"
     results = case / "results"
     results.mkdir(mode=0o700)

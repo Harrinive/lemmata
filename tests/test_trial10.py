@@ -26,6 +26,7 @@ def test_prepare_matched_cases_without_old_results(
     prompts = [(out / arm / "brief.md").read_text() for arm in "ABC"]
     original, summaries, reviewed = prompts
     assert original.endswith(question + "\n") and SUMMARY not in original
+    assert "first failure if observed" in original and "tail above each cutoff" in original
     assert summaries == reviewed and summaries.count(SUMMARY) == 1
     assert summaries.replace(SUMMARY + "\n\n", "") == original
     for arm in "ABC":
@@ -73,11 +74,15 @@ prefix = args[:args.index("--")]
 command = args[args.index("--")+1:]
 cwd = str(Path.cwd())
 block = str(Path.cwd().parent.parent.parent)
-schema = command[command.index("--json-schema")+1]
+probe = command[0] == "/bin/sh"
+schema = command[-2] if probe else command[command.index("--json-schema")+1]
 assert prefix[prefix.index("--tmpfs")+1] == block
 assert prefix[prefix.index("--remount-ro")+1] == block
 mounts = [prefix[i+1:i+3] for i, arg in enumerate(prefix) if arg == "--ro-bind"]
 assert mounts == [[cwd, cwd], [schema, schema]]
+if probe:
+    assert command[-3] == "check-review" and schema.endswith("/brief.md")
+    sys.exit(1 if os.environ.get("FAKE_RESULT") == "no-namespaces" else 0)
 os.environ["REVIEW_SANDBOX"] = "1"
 os.execvp(command[0], command)
 """
@@ -278,8 +283,9 @@ def test_phase_deadlines_reserve_time_and_carry_savings_forward(
 
     def timed_client(argv, cwd, env, timeout):
         nonlocal elapsed
-        timeouts.append(timeout)
-        elapsed += 10
+        if "check-review" not in argv:
+            timeouts.append(timeout)
+            elapsed += 10
         return run_client(argv, cwd, env, timeout)
 
     monkeypatch.setattr(
@@ -319,6 +325,17 @@ def test_review_requires_isolation_before_drafting(prepared: Path) -> None:
     (prepared.parent / "bwrap").unlink()
     with pytest.raises(RuntimeError, match="Bubblewrap"):
         run(prepared / "C", "astra", "fake", 15)
+    assert not (prepared / "C/results").exists()
+
+
+def test_unusable_sandbox_stops_before_drafting(
+    prepared: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from evals.trial10_run import run
+
+    monkeypatch.setenv("FAKE_RESULT", "no-namespaces")
+    with pytest.raises(RuntimeError, match="isolation"):
+        run(prepared / "C", "neon", "fake", 15)
     assert not (prepared / "C/results").exists()
 
 

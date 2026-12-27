@@ -53,7 +53,14 @@ def baseline(workspace: Path, worker: Path, request: str) -> str:
 Use only this workspace and its Lemmata MCP server. Work independently with no subagents or external communications. The user is away. Make and state reasonable scientific assumptions. No assistance is available.
 The pinned uv environment is already synchronized. Use .venv/bin/python instead of uv run python throughout, including the tracking wrapper. Respect the assigned CPU affinity (len(os.sched_getaffinity(0))) and single-threaded BLAS. Work within this directory only. Do not inspect other agents or parent folders.
 
-{protocol}"""
+{protocol}
+For readout advice, distinguish the charge-operator coefficient from the transition coupling.
+Compare at matched linewidths or state what changed. Separate typical values from worst cases.
+Give the last passing photon index for each criterion and the first failure if observed. If a
+scan ends on a pass, say so. To recommend a mean photon number, justify the distribution and
+calculate its tail above each cutoff. Static gaps and tail weights alone cannot predict
+transitions during a pulse.
+"""
     if (workspace / ".agents/numerics.md").exists():
         text += "\nFor superconducting-qubit numerical checks, consult .agents/numerics.md.\n"
     for name in ("conventions.yaml", "knowledge/claims/Q-01.md", "knowledge/BACKTRACKS.md"):
