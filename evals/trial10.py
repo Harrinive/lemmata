@@ -8,6 +8,7 @@ import json
 import shutil
 from pathlib import Path
 
+from evals.trial10_run import seed_files
 from scripts.reset_demo_seed import reset_demo_workspace
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,14 +38,6 @@ INPUTS = (
 
 def digest(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
-
-
-def seed_files(workspace: Path) -> dict[str, str]:
-    return {
-        str(path.relative_to(workspace)): hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in sorted(workspace.rglob("*"))
-        if path.is_file()
-    }
 
 
 def research_request() -> str:

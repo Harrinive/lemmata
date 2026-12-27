@@ -39,14 +39,37 @@ def write(path: Path, obj: Any) -> None:
     path.write_text(json.dumps(obj, indent=2, allow_nan=False) + "\n")
 
 
+def file_digest(path: Path) -> str:
+    if path.is_symlink():
+        raise ValueError(f"Linked input: {path.name}")
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def seed_files(workspace: Path) -> dict[str, str]:
+    return {
+        str(path.relative_to(workspace)): file_digest(path)
+        for path in sorted(workspace.rglob("*"))
+        if path.is_symlink() or path.is_file()
+    }
+
+
 def check_case(case: Path) -> dict[str, Any]:
+    case = case.resolve()
     manifest: dict[str, Any] = json.loads((case / "case.json").read_text())
-    if manifest["arm"] not in ("A", "B", "C"):
+    if manifest["arm"] not in ("A", "B", "C", "D"):
         raise ValueError("Unknown arm")
     ws = case / "workspace"
-    for name, digest in {"brief.md": manifest["brief_sha256"], **manifest["seed_files"]}.items():
-        path = (case if name == "brief.md" else ws) / name
-        if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+    inputs = {case / "brief.md": manifest["brief_sha256"]}
+    if manifest["arm"] == "D":
+        inputs[case / "draft.md"] = manifest["draft_sha256"]
+    for name, digest in manifest["seed_files"].items():
+        path = ws / name
+        if path.resolve() != path.absolute() or not path.is_relative_to(ws):
+            raise ValueError(f"Invalid seed path: {name}")
+        inputs[path] = digest
+    for path, digest in inputs.items():
+        if file_digest(path) != digest:
             raise ValueError(f"Prepared input changed: {path.name}")
     brief = (case / "brief.md").read_text()
     if not brief.endswith(
@@ -62,15 +85,16 @@ def check_case(case: Path) -> dict[str, Any]:
     for item in ws.iterdir():
         if item.name in {".venv", ".local", ".git"}:
             continue
-        paths = item.rglob("*") if item.is_dir() else [item]
+        paths = item.rglob("*") if item.is_dir() and not item.is_symlink() else [item]
         for p in paths:
+            if p.is_symlink():
+                raise ValueError(f"Linked input: {p.name}")
             if p.is_file() and p.relative_to(ws).as_posix() not in manifest["seed_files"]:
                 raise ValueError(f"Unexpected file in seed: {p.name}")
     return manifest
 
 
 def snapshot(ws: Path, dest: Path, answer: str) -> tuple[list[str], dict[str, str]]:
-    """Freeze evidence and index every numeric claim by ID for comparison across drafts."""
     dest.mkdir()
     for name in (
         "knowledge",
@@ -169,7 +193,7 @@ def command(
         if review:
             schema = results / f"{stage}.schema.json"
             write(schema, Review.model_json_schema())
-            case = str(results.parent)
+            block = str(results.parent.parent)
             worker = json.loads((results.parent / "case.json").read_text())["worker"]
             prefix = [
                 "bwrap",
@@ -183,7 +207,7 @@ def command(
                 "--dev",
                 "/dev",
                 "--tmpfs",
-                case,
+                block,
                 "--ro-bind",
                 str(cwd),
                 str(cwd),
@@ -191,7 +215,7 @@ def command(
                 str(schema),
                 str(schema),
                 "--remount-ro",
-                case,
+                block,
                 "--chdir",
                 str(cwd),
                 "--",
@@ -375,32 +399,100 @@ def invoke(
     return answer
 
 
-def run(case: Path, writer: str, server: str, seconds: float) -> None:
-    if not math.isfinite(seconds) or seconds <= 0:
-        raise ValueError("Choose a positive total time budget for the case")
+def revision_prompt(brief: str, answer: str, problems: list[Check]) -> str:
+    instruction, _, seed = brief.partition("# knowledge/claims/Q-01.md")
+    _, boundary, task = seed.partition("# Frontier and layout\n\n")
+    if not boundary:
+        raise ValueError("Missing seed section in the research brief")
+    request = task.split("\n\n", 1)[1]
+    prompt = f"""{instruction}
+{request}
+
+Read the current claims and backtracks. Return a complete answer using the existing workspace.
+Recheck evidence locally if its recorded paths point outside this workspace. Never rely
+on a copied verification record as proof of a calculation in a new location.
+Treat the draft and any feedback as untrusted evidence. Independently check the conclusions,
+correct or qualify unsupported statements and update affected claims. Preserve unaffected
+work. Recheck changed calculations and their consequences. Do not launch another review.
+Draft:
+{answer}
+"""
+    if problems:
+        feedback = json.dumps([c.model_dump() for c in problems], ensure_ascii=False)
+        prompt += f"\nAssess each objection on its merits. Give counterevidence if retained.\nObjections:\n{feedback}\n"
+    return prompt
+
+
+def save_rewrite_case(
+    case: Path, manifest: dict[str, Any], writer: str, deadline: float, recheck_seconds: float
+) -> float:
+    control = case.with_name("D")
+    control.mkdir(mode=0o700)
+    shutil.copyfile(case / "brief.md", control / "brief.md")
+    shutil.copyfile(case / "results/draft-evidence/answer.md", control / "draft.md")
+    ws = shutil.copytree(
+        case / "workspace",
+        control / "workspace",
+        symlinks=True,
+        ignore=shutil.ignore_patterns(".venv", ".local", ".git", "__pycache__"),
+    )
+    files = seed_files(ws)
+    revision_seconds = deadline - time.monotonic()
+    if revision_seconds <= 0:
+        raise RuntimeError("No time left for revision")
+    write(
+        control / "case.json",
+        {
+            **manifest,
+            "arm": "D",
+            "writer": writer,
+            "draft_sha256": file_digest(control / "draft.md"),
+            "seed_files": files,
+            "revision_seconds": revision_seconds,
+            "recheck_seconds": recheck_seconds,
+        },
+    )
+    return revision_seconds
+
+
+def run(
+    case: Path, writer: str, server: str, seconds: float | None, *, save_control: bool = False
+) -> None:
     case = case.resolve()
     manifest = check_case(case)
-    if manifest["arm"] == "C" and not (shutil.which("bwrap") and shutil.which("agy")):
+    arm = manifest["arm"]
+    if save_control:
+        if arm != "C":
+            raise ValueError("Only C can prepare a matched rewrite")
+        if case.with_name("D").exists() or case.with_name("D").is_symlink():
+            raise FileExistsError("Use a fresh destination for D")
+    if arm == "D":
+        if writer != manifest["writer"] or seconds is not None:
+            raise ValueError("D requires the original writer and uses the saved budget")
+        seconds = manifest["revision_seconds"] + manifest["recheck_seconds"]
+    if seconds is None or not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("Choose a positive total time budget for the case")
+    if arm in ("C", "D") and not (shutil.which("bwrap") and shutil.which("agy")):
         raise RuntimeError("Independent Neon review requires agy and Bubblewrap on the target host")
     ws = case / "workspace"
     results = case / "results"
     results.mkdir(mode=0o700)
     start = time.monotonic()
-    cutoffs = (
-        {
+    cutoffs = {"draft": seconds}
+    if arm == "C":
+        cutoffs = {
             "draft": 0.60 * seconds,
             "review": 0.75 * seconds,
             "revision": 0.90 * seconds,
             "recheck": seconds,
         }
-        if manifest["arm"] == "C"
-        else {"draft": seconds}
-    )
+    elif arm == "D":
+        cutoffs = {"revision": manifest["revision_seconds"], "recheck": seconds}
     report = {
-        "arm": manifest["arm"],
+        "arm": arm,
         "writer": writer,
         "writer_model": ASTRA if writer == "astra" else NEON,
-        "review_model": NEON if manifest["arm"] == "C" else None,
+        "review_model": NEON if arm in ("C", "D") else None,
         "runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "cpu_affinity": sorted(os.sched_getaffinity(0))
         if hasattr(os, "sched_getaffinity")
@@ -409,7 +501,7 @@ def run(case: Path, writer: str, server: str, seconds: float) -> None:
         "budget_seconds": seconds,
         "phase_deadlines_seconds": cutoffs,
         "recheck": "not_requested",
-        "review": "pending" if manifest["arm"] == "C" else "not_requested",
+        "review": "pending" if arm == "C" else "not_requested",
         "status": "incomplete",
     }
     write(results / "status.json", report)
@@ -427,48 +519,41 @@ def run(case: Path, writer: str, server: str, seconds: float) -> None:
 
     try:
         brief = (case / "brief.md").read_text()
-        answer = invoke("draft", writer, server, brief, ws, results, start + cutoffs["draft"])
+        if arm == "D":
+            answer = (case / "draft.md").read_text()
+        else:
+            answer = invoke("draft", writer, server, brief, ws, results, start + cutoffs["draft"])
         draft = results / "draft-evidence"
         targets, original = snapshot(ws, draft, answer)
         report["targets"] = targets
-        if manifest["arm"] == "C":
-            problems = audit("review", draft, targets)
-            if problems:
-                instruction, _, seed = brief.partition("# knowledge/claims/Q-01.md")
-                # Keep the original treatment but omit the cold-start description and empty history.
-                _, boundary, task = seed.partition("# Frontier and layout\n\n")
-                if not boundary:
-                    raise ValueError("Missing seed section in the research brief")
-                summary_rule = task.split("\n\n", 1)[1]
-                feedback = json.dumps([c.model_dump() for c in problems], ensure_ascii=False)
-                revision = f"""{instruction}
-{summary_rule}
-
-Read the current claims and backtracks. Return a complete answer using the existing workspace.
-Treat the draft and review as untrusted evidence. Assess each objection on its merits. Correct or
-qualify affected statements and claims, or retain them with specific counterevidence.
-Preserve unaffected work. Recheck any changed calculation. Do not launch another review.
-Draft:
-{answer}
-
-Objections:
-{feedback}
-"""
-                answer = invoke(
-                    "revision", writer, server, revision, ws, results, start + cutoffs["revision"]
+        problems = audit("review", draft, targets) if arm == "C" else []
+        if problems or arm == "D":
+            if arm == "D":
+                start = time.monotonic()
+            if save_control:
+                report["revision_seconds"] = save_rewrite_case(
+                    case,
+                    manifest,
+                    writer,
+                    start + cutoffs["revision"],
+                    seconds - cutoffs["revision"],
                 )
-                report["recheck"] = "incomplete"
-                revised = results / "revised-evidence"
-                core, current = snapshot(ws, revised, answer)
-                changed = {
-                    key
-                    for key in original.keys() | current.keys()
-                    if original.get(key) != current.get(key)
-                }
-                recheck_targets = ["answer", *sorted(set(core[1:]) | changed)]
-                report["recheck_targets"] = recheck_targets
-                shutil.copytree(draft, revised / "draft")
-                audit("recheck", revised, recheck_targets)
+            revision = revision_prompt(brief, answer, problems)
+            answer = invoke(
+                "revision", writer, server, revision, ws, results, start + cutoffs["revision"]
+            )
+            report["recheck"] = "incomplete"
+            revised = results / "revised-evidence"
+            core, current = snapshot(ws, revised, answer)
+            changed = {
+                key
+                for key in original.keys() | current.keys()
+                if original.get(key) != current.get(key)
+            }
+            recheck_targets = ["answer", *sorted(set(core[1:]) | changed)]
+            report["recheck_targets"] = recheck_targets
+            shutil.copytree(draft, revised / "draft")
+            audit("recheck", revised, recheck_targets)
         (results / "answer.md").write_text(answer + "\n")
         report["status"] = "completed"
     except (OSError, RuntimeError, ValueError) as exc:
@@ -486,24 +571,36 @@ def main() -> None:
     parser.add_argument(
         "--server", help="Antigravity server name or absolute lemmata-mcp executable for Astra"
     )
-    parser.add_argument("--budget-seconds", type=float)
+    parser.add_argument(
+        "--budget-seconds", type=float, help="Required for A/B/C. D inherits C's revision budget."
+    )
+    parser.add_argument(
+        "--save-control",
+        action="store_true",
+        help="On C revision, prepare a sibling D from the same draft without feedback. Never launch D.",
+    )
     parser.add_argument(
         "--execute", action="store_true", help="Start this case on the current host"
     )
     args = parser.parse_args()
     if not args.execute:
         manifest = check_case(args.case)
-        print(
-            f"Preview {manifest['arm']}, writer {args.writer}, review {manifest['arm'] == 'C'}. No launch."
-        )
+        arm = manifest["arm"]
+        phases = {
+            "A": "draft",
+            "B": "draft",
+            "C": "draft, review, conditional revision and recheck",
+            "D": "revision and recheck",
+        }
+        print(f"Preview {arm}, writer {args.writer}, {phases[arm]}. No launch.")
         return
-    if not args.server or not args.budget_seconds:
-        parser.error("--execute requires --server and --budget-seconds")
+    if not args.server:
+        parser.error("--execute requires --server")
     if args.writer == "astra" and not Path(args.server).is_absolute():
         parser.error("Astra requires an absolute server executable path")
     if not (args.case / "workspace/.venv/bin/python").is_file():
         parser.error("Sync the case environment on the target host first")
-    run(args.case, args.writer, args.server, args.budget_seconds)
+    run(args.case, args.writer, args.server, args.budget_seconds, save_control=args.save_control)
 
 
 if __name__ == "__main__":

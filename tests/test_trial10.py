@@ -72,10 +72,10 @@ args = sys.argv[1:]
 prefix = args[:args.index("--")]
 command = args[args.index("--")+1:]
 cwd = str(Path.cwd())
-case = str(Path.cwd().parent.parent)
+block = str(Path.cwd().parent.parent.parent)
 schema = command[command.index("--json-schema")+1]
-assert prefix[prefix.index("--tmpfs")+1] == case
-assert prefix[prefix.index("--remount-ro")+1] == case
+assert prefix[prefix.index("--tmpfs")+1] == block
+assert prefix[prefix.index("--remount-ro")+1] == block
 mounts = [prefix[i+1:i+3] for i, arg in enumerate(prefix) if arg == "--ro-bind"]
 assert mounts == [[cwd, cwd], [schema, schema]]
 os.environ["REVIEW_SANDBOX"] = "1"
@@ -131,8 +131,11 @@ if review:
     answer = json.dumps({"checks":checks[:1] if mode == "missing" else checks})
     if mode == "malformed":
         answer = "looks good"
-elif "Objections:" in args[-1]:
-    assert "The middle value is 9." in args[-1]
+elif "Draft:" in args[-1]:
+    if Path.cwd().parent.name == "D":
+        assert "Objections:" not in args[-1] and "The middle value is 9." not in args[-1]
+    else:
+        assert "The middle value is 9." in args[-1]
     assert "peak = 7" in args[-1]
     print(json.dumps({"ignored": "writer transcript"}))
     answer = "peak = 9"
@@ -317,6 +320,52 @@ def test_review_requires_isolation_before_drafting(prepared: Path) -> None:
     with pytest.raises(RuntimeError, match="Bubblewrap"):
         run(prepared / "C", "astra", "fake", 15)
     assert not (prepared / "C/results").exists()
+
+
+def test_control_gets_the_same_draft_and_time_without_the_critique(
+    prepared: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+    from types import SimpleNamespace
+
+    from evals import trial10_run
+
+    monkeypatch.setattr(trial10_run, "time", SimpleNamespace(time=time.time, monotonic=lambda: 0))
+    original, control = prepared / "C", prepared / "D"
+    (original / "workspace/.local").mkdir()
+    (original / "workspace/.local/private").write_text("cache")
+    trial10_run.run(original, "neon", "fake", 30, save_control=True)
+    assert not (control / "results").exists()
+    assert not (control / "workspace/.local").exists()
+    assert not list(control.rglob("review.*"))
+    assert (control / "draft.md").read_text() == "peak = 7"
+    assert (control / "workspace/runs/values.json").read_text() == "[3, 9, 7]"
+    assert (original / "workspace/runs/values.json").read_text() == "[3, 9, 7, 1]"
+    assert (control / "workspace/.research/events.jsonl").is_file()
+    for writer, budget in (("astra", None), ("neon", 999)):
+        with pytest.raises(ValueError, match="original writer"):
+            trial10_run.run(control, writer, "fake", budget)
+    trial10_run.run(control, "neon", "fake", None)
+    results = control / "results"
+    status = json.loads((results / "status.json").read_text())
+    assert status["review"] == "not_requested" and status["recheck"] == "no_objections"
+    assert not (results / "draft.jsonl").exists() and not (results / "review.jsonl").exists()
+    assert (results / "revision.prompt").read_text() == (
+        (original / "results/revision.prompt").read_text().split("\nAssess each objection")[0]
+    )
+    assert (results / "draft-evidence/answer.md").read_bytes() == (
+        original / "results/draft-evidence/answer.md"
+    ).read_bytes()
+
+
+def test_matched_rewrite_requires_an_unchanged_draft(prepared: Path) -> None:
+    from evals.trial10_run import run
+
+    run(prepared / "C", "astra", "fake", 15, save_control=True)
+    (prepared / "D/draft.md").write_text("peak = 9")
+    with pytest.raises(ValueError, match="draft.md"):
+        run(prepared / "D", "astra", "fake", None)
+    assert not (prepared / "D/results").exists()
 
 
 def test_transcript_keeps_observed_usage_separate_from_argument_bytes(
