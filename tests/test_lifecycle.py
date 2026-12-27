@@ -6,6 +6,7 @@ import hashlib
 import json
 import shutil
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -334,8 +335,17 @@ def test_wheel_install_setup_skips_repo_uv_sync_and_supports_profiles(tmp_path: 
 
 
 @pytest.mark.unit
-def test_install_lemmata_vscode_extension_resolution_and_sha256_check(tmp_path: Path) -> None:
+def test_install_lemmata_vscode_extension_resolution_and_sha256_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     wheel_root = _make_fake_bundled_wheel_root(tmp_path)
+    tool_python = tmp_path / "uv tools/lemmata/bin/python"
+    tool_python.parent.mkdir(parents=True)
+    tool_python.symlink_to(sys.executable)
+    monkeypatch.setattr(sys, "executable", str(tool_python))
+    marker = tmp_path / "home/.local/share/lemmata/vscode-python"
     calls: list[list[str]] = []
 
     def _ok_runner(cmd: list[str], cwd: Path | None) -> subprocess.CompletedProcess[str]:
@@ -351,6 +361,7 @@ def test_install_lemmata_vscode_extension_resolution_and_sha256_check(tmp_path: 
     )
     assert missing.ok is False
     assert missing.source == "missing-vscode"
+    assert not marker.exists()
 
     # 2. Explicit local .vsix file
     vsix_file = tmp_path / "lemmata-0.4.0.vsix"
@@ -364,6 +375,8 @@ def test_install_lemmata_vscode_extension_resolution_and_sha256_check(tmp_path: 
     )
     assert explicit.ok is True
     assert explicit.source == "explicit-vsix"
+    assert marker.read_text().strip() == str(tool_python)
+    assert not (marker.parent / "vscode-venv").exists()
     assert calls[-1] == ["/usr/bin/code", "--install-extension", str(vsix_file.resolve())]
 
     # 3. GitHub Release download with matching SHA256SUMS
@@ -556,3 +569,29 @@ def test_release_workflow_and_agent_install_doc_exist_and_validate() -> None:
     assert "lemmata mcp-install --client auto" in doc_text
     assert "lemmata install-vscode-extension" in doc_text
     assert "lemmata doctor --json" in doc_text
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("failure", ["probe", "code"])
+def test_failed_extension_install_preserves_previous_python(tmp_path: Path, failure: str) -> None:
+    marker = tmp_path / "home/.local/share/lemmata/vscode-python"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("/previous/python\n")
+    vsix = tmp_path / "lemmata.vsix"
+    vsix.touch()
+
+    def run(cmd: list[str], cwd: Path | None) -> subprocess.CompletedProcess[str]:
+        installing = "--install-extension" in cmd
+        if failure == "probe":
+            assert not installing
+        return subprocess.CompletedProcess(cmd, int(installing or failure == "probe"), "", "failed")
+
+    result = install_lemmata_vscode_extension(
+        lemmata_root=_make_fake_bundled_wheel_root(tmp_path),
+        vsix_path=vsix,
+        home_dir=tmp_path / "home",
+        runner=run,
+        which_fn=lambda name: name,
+    )
+    assert not result.ok
+    assert marker.read_text() == "/previous/python\n"

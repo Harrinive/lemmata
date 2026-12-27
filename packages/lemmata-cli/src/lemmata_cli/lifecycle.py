@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 from lemmata_cli.client_config import (
     ClientSelector,
     ConfigScope,
+    _atomic_write_text,
     parse_client_selector,
     register_mcp_clients,
 )
@@ -263,10 +264,48 @@ def _parse_sha256sums_for_file(text: str, filename: str) -> str | None:
     return None
 
 
+def _prepare_vscode_python(
+    root: Path,
+    home: Path,
+    uv: str | None,
+    run: CommandRunner,
+) -> Path:
+    python = Path(sys.executable).absolute()
+    if not is_bundled_wheel_install(root):
+        if not uv:
+            raise OSError("Install uv to prepare the shared Lemmata environment from a checkout.")
+        venv = home / ".local/share/lemmata/vscode-venv"
+        python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        commands = [
+            [uv, "venv", "--no-project", "--allow-existing", "--python", sys.executable, str(venv)],
+            [
+                uv,
+                "pip",
+                "install",
+                "--python",
+                str(python),
+                "--reinstall-package",
+                "lemmata",
+                str(root),
+            ],
+        ]
+        for command in commands:
+            result = run(command, root)
+            if result.returncode:
+                raise OSError((result.stderr or result.stdout or "uv failed").strip()[-400:])
+
+    probe = "from lemmata_cli.view_server import dispatch_canvas_rpc, sanitize_json_payload"
+    result = run([str(python), "-I", "-c", probe], None)
+    if result.returncode:
+        raise OSError(f"{python} cannot load Lemmata. {(result.stderr or '').strip()[-300:]}")
+    return python
+
+
 def install_lemmata_vscode_extension(
     *,
     version: str | None = None,
     vsix_path: Path | None = None,
+    home_dir: Path | None = None,
     force: bool = False,
     lemmata_root: Path | None = None,
     os_name: str | None = None,
@@ -300,12 +339,25 @@ def install_lemmata_vscode_extension(
     exec_cmd = runner or _default_runner
 
     def _run_code_install(target: str, source_label: str) -> VsixInstallResult:
+        home = (home_dir or Path.home()).expanduser().absolute()
+        try:
+            python = _prepare_vscode_python(root, home, which_fn("uv"), exec_cmd)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return VsixInstallResult(
+                ok=False,
+                source=source_label,
+                target=target,
+                code_cli=code_cli,
+                detail=f"Failed to prepare shared Lemmata Python: {exc}",
+            )
         cmd = [code_cli, "--install-extension", target]
         if force:
             cmd.append("--force")
         try:
             proc = exec_cmd(cmd, None)
-        except OSError as exc:
+            if proc.returncode == 0:
+                _atomic_write_text(home / ".local/share/lemmata/vscode-python", f"{python}\n")
+        except (OSError, subprocess.SubprocessError) as exc:
             return VsixInstallResult(
                 ok=False,
                 source=source_label,
@@ -313,13 +365,16 @@ def install_lemmata_vscode_extension(
                 code_cli=code_cli,
                 detail=str(exc),
             )
-        output = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+        if proc.returncode == 0:
+            detail = f"Installed from {source_label}. Shared Lemmata Python: {python}"
+        else:
+            detail = (proc.stderr or proc.stdout or "VS Code installation failed").strip()[:280]
         return VsixInstallResult(
             ok=proc.returncode == 0,
             source=source_label,
             target=target,
             code_cli=code_cli,
-            detail=output[:280] if output else f"Installed from {source_label}",
+            detail=detail,
         )
 
     # 1. Explicit local .vsix
@@ -778,7 +833,7 @@ def run_lifecycle(
             vsix_cmd.append("--force")
         actions.append(
             PlannedAction(
-                step=f"Install Lemmata VS Code extension (v{manifest.lemmata_version})",
+                step=f"Install Lemmata VS Code extension (v{manifest.lemmata_version}) and shared Python",
                 category="vscode",
                 command=vsix_cmd,
                 detail="Knowledge Map and Compute Matrix workbench inside VS Code",
@@ -880,6 +935,7 @@ def run_lifecycle(
             res = install_lemmata_vscode_extension(
                 version=manifest.lemmata_version,
                 force=mode == "update",
+                home_dir=resolved_home,
                 lemmata_root=root,
                 os_name=resolved_os,
                 which_fn=which_fn,
