@@ -17,7 +17,7 @@ from typing import Any, Literal
 from lemmata_core.agent_runner import build_agent_command, run_agent_subprocess
 from lemmata_kg.markdown_store import parse_claim_markdown
 from lemmata_kg.review_findings import save_review_findings
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 ASTRA = "gpt-6.3-astra"
 NEON = "gemini-4-neon-xhigh"
@@ -29,6 +29,11 @@ class Check(BaseModel):
     target: str
     outcome: Literal["supported", "error", "unresolved"]
     evidence: str
+
+
+class WriterAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    answer: str = Field(description="Complete final scientific answer in Markdown, without progress updates.")
 
 
 class Review(BaseModel):
@@ -242,15 +247,13 @@ def command(
     review = stage in REVIEW_STAGES
     if review or writer == "neon":
         prefix = []
-        options = []
+        schema = results / f"{stage}.schema.json"
+        write(schema, (Review if review else WriterAnswer).model_json_schema())
+        options = ["--json-schema", str(schema)]
         if review:
-            schema = results / f"{stage}.schema.json"
-            write(schema, Review.model_json_schema())
             worker = json.loads((results.parent / "case.json").read_text())["worker"]
             prefix = review_sandbox(cwd, schema)
-            options = [
-                "--json-schema",
-                str(schema),
+            options += [
                 "--add-dir",
                 sys.prefix,
                 "--add-dir",
@@ -326,11 +329,13 @@ def transcript(path: Path, *, neon: bool, review: bool = False) -> tuple[str, di
                 if not isinstance(result, dict):
                     raise ValueError("Invalid provider result")
                 completed = result.get("status") == "SUCCESS"
+                payload = result.get("structured_output")
                 if review:
-                    payload = result.get("structured_output")
                     answer = json.dumps(payload) if isinstance(payload, dict) else ""
+                elif completed and isinstance(payload, dict):
+                    answer = WriterAnswer.model_validate(payload).answer
                 else:
-                    answer = result.get("response") or ""
+                    answer = ""
                 usage = result.get("usage", event.get("usage"))
             if not neon and kind in {"turn.completed", "turn.failed"}:
                 completed = kind == "turn.completed"

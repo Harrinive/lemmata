@@ -98,7 +98,10 @@ claims = Path("knowledge/claims")
 def record(name, text, priority="supporting"):
     (claims / f"{name}.md").write_text(f"---\nid: {name}\nkind: numeric\ntitle: Peak\npriority: {priority}\nstatus: proposed\n---\n{text}")
 
-review = "--json-schema" in args
+schema = json.loads(Path(args[args.index("--json-schema")+1]).read_text()) if neon else {}
+review = "checks" in schema.get("required", [])
+if neon and not review:
+    assert schema["required"] == ["answer"]
 if review:
     assert neon and os.environ["REVIEW_SANDBOX"] == "1" and "--sandbox" in args
     assert args[args.index("--model")+1] == "gemini-4-neon-xhigh"
@@ -168,6 +171,10 @@ if neon:
     if review and mode != "malformed":
         result["structured_output"] = json.loads(answer)
         result["response"] = "Finished."
+    elif not review:
+        result["response"] = "Working on the calculations.\n" + answer
+        if mode != "no-final":
+            result["structured_output"] = {"answer": answer}
     print(json.dumps({"event":"result","result":result}))
 else:
     Path(args[args.index("--output-last-message")+1]).write_text(answer)
@@ -477,3 +484,13 @@ def test_published_review_follows_claim_revision(tmp_path: Path) -> None:
     assert "Open review [C-01]" in service._format_first_turn_header()
     engine.upsert_node(claim.model_copy(update={"statement": "Upper bound 4."}))
     assert not service.get_knowledge_graph()["nodes"][0].get("review_finding")
+
+def test_progress_alone_cannot_become_an_answer(prepared: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from evals.trial10_run import run
+
+    monkeypatch.setenv("FAKE_RESULT", "no-final")
+    case = prepared / "A"
+    with pytest.raises(RuntimeError, match="Empty response"):
+        run(case, "neon", "fake", 15)
+    assert "Working on the calculations" in (case / "results/draft.jsonl").read_text()
+    assert not (case / "results/answer.md").exists()
