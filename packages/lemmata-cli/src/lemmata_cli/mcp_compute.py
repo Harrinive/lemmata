@@ -31,6 +31,7 @@ from lemmata_core import (
     VerificationReceipt,
     load_workspace_receipts,
     normalize_prose_escapes,
+    resolve_workspace_file,
 )
 from lemmata_hpc import (
     ClusterAuthError,
@@ -1105,8 +1106,10 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
 
             if hdf5_path:
                 adapter = LocalHdf5Adapter()
-                h5_abs = Path(hdf5_path)
-                h5_resolved = str(h5_abs if h5_abs.is_absolute() else (root / h5_abs))
+                relative = resolve_workspace_file(root, hdf5_path)
+                if not relative:
+                    raise ValueError("Choose an existing HDF5 file inside the workspace.")
+                h5_resolved = str(root / relative)
                 if dataset:
                     req = Hdf5SliceRequest(
                         file_path=h5_resolved,

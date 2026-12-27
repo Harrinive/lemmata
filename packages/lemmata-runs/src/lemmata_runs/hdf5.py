@@ -302,6 +302,25 @@ def _open_h5_readonly(path: Path) -> h5py.File:
         return h5py.File(path, "r")
 
 
+def _local_dataset(fh: h5py.File, path: str) -> h5py.Dataset:
+    """Resolve each component before opening it, including intermediate groups."""
+    obj = fh
+    for part in path.strip("/").split("/"):
+        if not isinstance(obj, h5py.Group) or not part or part in {".", ".."} or "\x00" in part:
+            raise ValueError(f"Invalid dataset path {path!r}")
+        link = obj.get(part, getlink=True)
+        if link is None:
+            raise KeyError(f"Dataset {path!r} not found in {fh.filename}")
+        if not isinstance(link, h5py.HardLink):
+            raise ValueError(f"Cannot follow a linked HDF5 path {path!r}")
+        obj = obj[part]
+    if not isinstance(obj, h5py.Dataset):
+        raise TypeError(f"HDF5 object {path!r} is not a dataset")
+    if obj.is_virtual or obj.external:
+        raise ValueError(f"Cannot read external or virtual dataset {path!r}")
+    return obj
+
+
 class LocalHdf5Adapter:
     """Local bounded `h5py` adapter implementing `Hdf5SliceAdapter`."""
 
@@ -347,11 +366,7 @@ class LocalHdf5Adapter:
 
         ds_path = "/" + request.dataset_path.lstrip("/")
         with _open_h5_readonly(target) as fh:
-            if ds_path not in fh:
-                raise KeyError(f"Dataset {ds_path!r} not found in {target}")
-            ds = fh[ds_path]
-            if not isinstance(ds, h5py.Dataset):
-                raise TypeError(f"HDF5 object {ds_path!r} is not a dataset")
+            ds = _local_dataset(fh, ds_path)
 
             shape = tuple(int(d) for d in ds.shape)
             indices = parse_hdf5_selection(request.selection, shape)

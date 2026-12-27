@@ -25,6 +25,7 @@ from lemmata_core.runs import (
 
 from lemmata_runs.hdf5 import (
     _bound_selection_to_max_bytes,
+    _local_dataset,
     _open_h5_readonly,
     format_hdf5_selection,
     parse_hdf5_selection,
@@ -442,10 +443,11 @@ def _disambiguate_via_sibling_group(
     inferred_cores: set[str] = set()
     for sib_grp in sibling_groups:
         sib_ds_path = f"{sib_grp.rstrip('/')}/{ds_base}"
-        if sib_ds_path not in fh:
+        try:
+            sib_obj = _local_dataset(fh, sib_ds_path)
+        except (KeyError, TypeError, ValueError):
             continue
-        sib_obj = fh[sib_ds_path]
-        if not isinstance(sib_obj, h5py.Dataset) or sib_obj.ndim != ndim:
+        if sib_obj.ndim != ndim:
             continue
         sib_axes = _resolve_hdf5_axes(
             fh,
@@ -632,7 +634,7 @@ def _read_1d_coord_values(
         return None
     if expected_len <= 0 or expected_len > _MAX_COORD_LEN:
         return None
-    if not _is_real_numeric_dtype(ds.dtype):
+    if ds.is_virtual or ds.external or not _is_real_numeric_dtype(ds.dtype):
         return None
     try:
         arr = np.asarray(ds[()], dtype=np.float64)
@@ -665,10 +667,10 @@ def _resolve_h5_dataset_ref(
             candidates.append(f"{parent_group.rstrip('/')}/{cleaned}")
         candidates.append("/" + cleaned.lstrip("/"))
     for cand_path in candidates:
-        if cand_path in fh:
-            obj = fh[cand_path]
-            if isinstance(obj, h5py.Dataset):
-                return cand_path, obj
+        try:
+            return cand_path, _local_dataset(fh, cand_path)
+        except (KeyError, TypeError, ValueError):
+            continue
     return None
 
 
@@ -1797,11 +1799,7 @@ def _slice_hdf5(
             found.sort()
             ds_path = found[0]
 
-        if ds_path not in fh:
-            raise KeyError(f"Dataset {ds_path!r} not found in {target}")
-        ds = fh[ds_path]
-        if not isinstance(ds, h5py.Dataset):
-            raise TypeError(f"HDF5 object {ds_path!r} is not a dataset")
+        ds = _local_dataset(fh, ds_path)
 
         shape = tuple(int(d) for d in ds.shape)
         coord_index, coord_values = _build_h5_coord_index(fh)
