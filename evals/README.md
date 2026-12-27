@@ -30,6 +30,8 @@ Automated offline and live evaluation suite for [Lemmata](../README.md) (see [AR
 
 ### Numerical review and revision
 
+**Transmon benchmark operators** can open `.local/benchmarks/transmon-readout/index.html` or read `.local/benchmarks/transmon-readout/README.md` when the private benchmark package is installed. On a fresh machine, extract the operator bundle under `.local/benchmarks/`. Keep the package outside writer and feedback sessions. Use the [demo guide](../demos/TRANSMON_DEMO_GUIDE.md) for the clean seed and prompt. Only expose the scoring materials to final graders after freezing each submission.
+
 The [original comparison](../docs/audits/trials/trial-10-plan.md) combined a critique with extra writing time. To isolate the effect of the critique, compare **C and D from the same draft**. Keep the question, writer, machine, CPU allocation, environment and revision allowance fixed. Score both answers independently, with the critique and verdicts withheld. Count omissions as well as new errors.
 
 | Case | Writer gets | Independent checks |
