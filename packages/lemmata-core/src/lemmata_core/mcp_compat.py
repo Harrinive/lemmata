@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 
@@ -10,8 +11,23 @@ def create_mcp_server(name: str, *, instructions: str | None = None) -> Any:
     try:
         from mcp.server import MCPServer
 
-        return MCPServer(name=name, instructions=instructions)
+        server_type: Any = MCPServer
     except ImportError:
         from mcp.server.fastmcp import FastMCP  # type: ignore[attr-defined]
 
-        return FastMCP(name=name, instructions=instructions)
+        server_type = FastMCP
+
+    class StrictServer(server_type):
+        def add_tool(
+            self, fn: Callable[..., Any], name: str | None = None, *args: Any, **kwargs: Any
+        ) -> None:
+            super().add_tool(fn, name, *args, **kwargs)
+            tool = self._tool_manager.get_tool(name or fn.__name__)
+            if tool is None:
+                raise RuntimeError(f"Failed to register {name or fn.__name__}")
+            arguments = tool.fn_metadata.arg_model
+            arguments.model_config["extra"] = "forbid"
+            arguments.model_rebuild(force=True)
+            tool.parameters["additionalProperties"] = False
+
+    return StrictServer(name=name, instructions=instructions)
