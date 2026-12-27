@@ -5,7 +5,7 @@ description: Tracked sweeps, Knowledge Map, verification, citations, Slurm and c
 
 # Lemmata
 
-Use query_knowledge for dependency cones, refutations, drift or proposed_params. Skip startup re-reads with Turn-1 context. Log ruled-out models/regimes in knowledge/BACKTRACKS.md.
+Use query_knowledge for context packets, dependency cones, refutations, drift or proposed_params. Skip startup re-reads with Turn-1 context. Log ruled-out models/regimes in knowledge/BACKTRACKS.md.
 
 ## Sweeps
 - Time a pilot. Reserve writing time. Run `uv run python hooks/track_run.py --study "<Title>" -- scripts/stage.py` (title identical across retries).
@@ -16,4 +16,4 @@ Use query_knowledge for dependency cones, refutations, drift or proposed_params.
 ## Claims
 - record_claims stage-by-stage. Check returned evidence, warnings and related claims. For corrections put `edges=[{"kind":"supersedes","target":"OLD"}]` on the new claim. Recheck affected advice and figures. Use propose_knowledge_refactor for protected claims.
 - Use standard physics terms. Define symbols. Summary states the takeaway. Omit plot filenames. Don't recite plotted numbers. Give mechanism/scope in statement. Keep grids/tolerances in receipts.
-- Reuse ground_citation on headline/core claims. See corpus.md for curation. Use safe_cleanup for binaries and cluster_jobs for Slurm.
+- Reuse ground_citation on headline/core claims. For curation (core | supporting | archived) and structural_warnings see corpus.md. On concurrent edits use expected_event_seq. Use safe_cleanup for binaries and cluster_jobs for Slurm.

@@ -258,13 +258,15 @@ uv run --with matplotlib python scripts/capture_doc_screenshots.py
 
 ## MCP server tools
 
-`lemmata-mcp` serves 13 local tools over stdio and registers `cluster_jobs` when a Slurm cluster is configured.
+`lemmata-mcp` serves 9 local tools over stdio and registers `cluster_jobs` when a Slurm cluster is configured.
 
 | Group | Tools |
 |---|---|
-| **Verification, citations, and cleanup** | `check_conventions_and_backtracks`, `verify_physics`, `ground_citation`, `plan_safe_cleanup`, `execute_safe_cleanup` |
+| **Verification, citations, and cleanup** | `verify_physics`, `ground_citation`, `safe_cleanup` |
 | **Studies and compute** | `log_study_run`, `inspect_studies`, `cluster_jobs` (auto-gated on cluster config) |
-| **Knowledge graph** | `record_claim`, `record_claims_batch`, `survey_research_corpus`, `audit_knowledge_structure`, `query_knowledge`, `propose_knowledge_refactor` |
+| **Knowledge graph** | `record_claims`, `survey_research_corpus`, `query_knowledge`, `propose_knowledge_refactor` |
+
+See [numerical checks and claim review](docs/verification-review.md) for linking a study to a claim, checking sampled ranges and replacing an earlier result.
 
 <details>
 <summary><strong>Repository layout (8 packages)</strong></summary>

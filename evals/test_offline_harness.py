@@ -443,7 +443,7 @@ def test_h4_label_humanizer_headline_ranker_truncation_h5_dedup_and_rows_set(tmp
 
 
 def test_h1_log_study_run_auto_discovers_figures_and_persists_labels(tmp_path: Path) -> None:
-    """Verify `log_study_run` auto-discovers `savefig(...)`/recent plots and persists display labels."""
+    """Verify `log_study_run` auto-discovers literal `savefig(...)` targets and persists display labels."""
     from lemmata_cli.workbench_mcp import build_workbench_mcp_server
 
     fig_rel = "figs/auto_discovered_spectrum.png"
@@ -461,7 +461,7 @@ def test_h1_log_study_run_auto_discovers_figures_and_persists_labels(tmp_path: P
 
     kwargs: dict[str, Any] = {
         "name": "fluxonium_auto_fig",
-        "scientific_intent": "Verify automatic savefig and recent-plot discovery on log_study_run",
+        "scientific_intent": "Verify savefig discovery on log_study_run",
         "physical_params": {"Phi_ext": 0.5, "E_C_GHz": 1.0},
         "numerical_params": {"N_cut": 80},
         "observables": {"abs_n_01_half": 0.0412, "f01_GHz": 0.4873},
@@ -478,7 +478,7 @@ def test_h1_log_study_run_auto_discovers_figures_and_persists_labels(tmp_path: P
     saved = log_fn(**kwargs)
     discovered = saved.get("figures") or []
     assert any("auto_discovered_spectrum.png" in str(f) for f in discovered), (
-        f"log_study_run failed to auto-discover savefig/recent PNG figure; got figures={discovered!r}"
+        f"log_study_run failed to auto-discover savefig PNG figure; got figures={discovered!r}"
     )
     if "primary_observable" in sig.parameters:
         assert saved.get("primary_observable") == "f01_GHz"

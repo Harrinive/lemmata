@@ -18,7 +18,7 @@ Every backend harness change — prompts, skills, MCP tool contracts, HPC submis
 ### H1. Zero-Jargon Under-the-Hood Orchestration
 - Agents respond to natural physics requests in pure physics prose, equations, units, tolerances, and figures.
 - Agents NEVER narrate internal harness plumbing to the user (no mentions of `lemmata`, `MCP`, `log_study_run`, `check_conventions`, `cluster_jobs`, `RunCard`, `logic_hash`, `plan_token`, `semantic_sha256`, or `.research/` internals unless the user explicitly asks to debug the harness).
-- Agents proactively check `conventions.yaml` and `knowledge/BACKTRACKS.md`, record studies with human-readable physics labels (`primary_observable`, `observable_labels`, `parameter_labels`, `source_files`), attach generated figures automatically (via explicit paths or `savefig`/recent-file discovery), and run physical verification checks (NaN/Inf, Hermiticity/unitarity, cutoff convergence) before asserting a result is verified.
+- Agents proactively check `conventions.yaml` and `knowledge/BACKTRACKS.md`, record studies with human-readable physics labels (`primary_observable`, `observable_labels`, `parameter_labels`, `source_files`), attach generated figures automatically (via tracked outputs, explicit paths or literal `savefig` targets), and run physical verification checks (NaN/Inf, Hermiticity/unitarity, cutoff convergence) before asserting a result is verified.
 
 ### H2. Fast, Faithful Quest Slurm Submission & Silent Selective Pull
 - **`< 5 s` Submission SLA (1-RTT OpenSSH Stdin):** Local `.sbatch` scripts are piped directly over OpenSSH stdin (`mkdir -p` + `cd` + `sbatch`), never passing local Mac paths to remote `sbatch` and never falling back to slow full-mount `srunx sbatch --sync` (2+ minutes).
@@ -55,7 +55,7 @@ Must pass 100% on every commit:
 1. 1-RTT SSH stdin submit preserves `#SBATCH` headers, expands `$HOME`/`$SCRATCH` safely, rejects shell injection, handles `stage_files` without `--delete`, and writes `.research/cluster_jobs.json`.
 2. `execute_selective_pull()` respects `AuthCircuitBreaker`, synced-mount boundary, `max_file_mb`, keep-remote globs, and checksum recording.
 3. High-DPI (`> 300 KiB`) PNG survives into `.research/thumbs/` (downscaled) and full-DPI `/api/file`, never returning `None`.
-4. `log_study_run` auto-discovers recent plots / `savefig` targets, merges explicit/convention/humanized labels, ranks `f01_GHz` over `abs_n_01_half`, and deduplicates HDF5 files cleanly.
+4. `log_study_run` retains tracked plots and finds literal `savefig` targets without guessing ownership from recency, merges explicit/convention/humanized labels, ranks `f01_GHz` over `abs_n_01_half`, and deduplicates HDF5 files cleanly.
 5. `curator.py` Stage-A skips idle/chitchat turns with 0 backend calls; Stage-B strips hallucinated files, caps unverified claims at `proposed`, preserves `layout_x`/`layout_y`, detects `semantic_sha256` human-edit drift, and emits Knowledge PRs instead of clobbering.
 6. `CuratorScheduler` debounces bursts and returns `turn.ended` in `< 50 ms` without starving concurrent RPCs.
 
