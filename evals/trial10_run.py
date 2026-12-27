@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict
 
 ASTRA = "gpt-6.3-astra"
 NEON = "gemini-4-neon-xhigh"
+REVIEW_STAGES = {"review", "recheck"}
 
 
 class Check(BaseModel):
@@ -147,12 +148,61 @@ def objections(text: str, targets: list[str]) -> list[Check]:
 def command(
     stage: str, writer: str, prompt: str, cwd: Path, results: Path, server: str
 ) -> list[str]:
-    review = stage == "review"
-    if writer == "neon" and not review:
-        settings = {"permissions": {"allow": [f"mcp({server}/*)"]}}
+    review = stage in REVIEW_STAGES
+    if review or writer == "neon":
+        prefix = []
+        options = []
+        if review:
+            schema = results / f"{stage}.schema.json"
+            write(schema, Review.model_json_schema())
+            case = str(results.parent)
+            worker = json.loads((results.parent / "case.json").read_text())["worker"]
+            prefix = [
+                "bwrap",
+                "--die-with-parent",
+                "--unshare-pid",
+                "--bind",
+                "/",
+                "/",
+                "--proc",
+                "/proc",
+                "--dev",
+                "/dev",
+                "--tmpfs",
+                case,
+                "--ro-bind",
+                str(cwd),
+                str(cwd),
+                "--ro-bind",
+                str(schema),
+                str(schema),
+                "--remount-ro",
+                case,
+                "--chdir",
+                str(cwd),
+                "--",
+            ]
+            options = [
+                "--json-schema",
+                str(schema),
+                "--add-dir",
+                sys.prefix,
+                "--add-dir",
+                str(Path(sys.executable).resolve().parent.parent),
+            ]
+            settings = {
+                "permissions": {
+                    "allow": [f"read_file({worker})"],
+                    "deny": ["mcp(*)", "web_search", "read_url_content", "browser_subagent"]
+                }
+            }
+        else:
+            settings = {"permissions": {"allow": [f"mcp({server}/*)"]}}
         return [
+            *prefix,
             "agy",
             "--no-server",
+            *options,
             "--model",
             NEON,
             "--effort",
@@ -174,7 +224,7 @@ def command(
         model=ASTRA,
         reasoning_effort="max",
         with_mcp=False,
-        sandbox="read-only" if review else "workspace-write",
+        sandbox="workspace-write",
     )
     options = [
         "--no-subagents",
@@ -182,24 +232,15 @@ def command(
         "--ephemeral",
         "--output-last-message",
         str(results / f"{stage}.md"),
+        "-c",
+        f"mcp_servers.lemmata.command={json.dumps(server)}",
+        "-c",
+        f"mcp_servers.lemmata.cwd={json.dumps(str(cwd))}",
     ]
-    if review:
-        schema = results / "review.schema.json"
-        write(schema, Review.model_json_schema())
-        options.extend(["--output-schema", str(schema)])
-    else:
-        options.extend(
-            [
-                "-c",
-                f"mcp_servers.lemmata.command={json.dumps(server)}",
-                "-c",
-                f"mcp_servers.lemmata.cwd={json.dumps(str(cwd))}",
-            ]
-        )
     return [*argv[:-1], *options, argv[-1]]
 
 
-def transcript(path: Path, *, neon: bool) -> tuple[str, dict[str, Any]]:
+def transcript(path: Path, *, neon: bool, review: bool = False) -> tuple[str, dict[str, Any]]:
     completed = False
     answer = ""
     usage = None
@@ -215,9 +256,15 @@ def transcript(path: Path, *, neon: bool) -> tuple[str, dict[str, Any]]:
                 continue
             kind = event.get("type", event.get("event"))
             if neon and kind == "result":
-                result = event.get("result") or {}
+                result = event.get("result")
+                if not isinstance(result, dict):
+                    raise ValueError("Invalid provider result")
                 completed = result.get("status") == "SUCCESS"
-                answer = result.get("response") or ""
+                if review:
+                    payload = result.get("structured_output")
+                    answer = json.dumps(payload) if isinstance(payload, dict) else ""
+                else:
+                    answer = result.get("response") or ""
                 usage = result.get("usage", event.get("usage"))
             if not neon and kind in {"turn.completed", "turn.failed"}:
                 completed = kind == "turn.completed"
@@ -279,8 +326,9 @@ def invoke(
     (results / f"{stage}.err").write_text(proc.stderr)
     if not log.exists():
         raise RuntimeError(f"{stage} could not start, exit {proc.exit_code}")
-    neon = stage != "review" and writer == "neon"
-    answer, stats = transcript(log, neon=neon)
+    review = stage in REVIEW_STAGES
+    neon = review or writer == "neon"
+    answer, stats = transcript(log, neon=neon, review=review)
     stats.update(
         started_unix=started,
         exit_code=proc.exit_code,
@@ -304,6 +352,8 @@ def run(case: Path, writer: str, server: str, seconds: float) -> None:
         raise ValueError("Choose a positive total time budget for the case")
     case = case.resolve()
     manifest = check_case(case)
+    if manifest["arm"] == "C" and not (shutil.which("bwrap") and shutil.which("agy")):
+        raise RuntimeError("Independent Neon review requires agy and Bubblewrap on the target host")
     ws = case / "workspace"
     results = case / "results"
     results.mkdir(mode=0o700)
@@ -312,7 +362,7 @@ def run(case: Path, writer: str, server: str, seconds: float) -> None:
         "arm": manifest["arm"],
         "writer": writer,
         "writer_model": ASTRA if writer == "astra" else NEON,
-        "review_model": ASTRA if manifest["arm"] == "C" else None,
+        "review_model": NEON if manifest["arm"] == "C" else None,
         "runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "cpu_affinity": sorted(os.sched_getaffinity(0))
         if hasattr(os, "sched_getaffinity")

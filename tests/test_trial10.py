@@ -55,6 +55,9 @@ def prepared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # Fake executables are the only commands on PATH, even if a real client is installed.
     monkeypatch.setenv("PATH", str(tmp_path))
     (tmp_path / "python3").symlink_to(sys.executable)
+    wrapper = tmp_path / "bwrap"
+    wrapper.write_text("#!/usr/bin/env python3\n" + FAKE_BWRAP)
+    wrapper.chmod(0o700)
     for name in ("codex", "agy"):
         fake = tmp_path / name
         fake.write_text("#!/usr/bin/env python3\n" + FAKE_CLIENT)
@@ -62,16 +65,37 @@ def prepared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return out
 
 
+FAKE_BWRAP = r"""
+import os, sys
+from pathlib import Path
+args = sys.argv[1:]
+prefix = args[:args.index("--")]
+command = args[args.index("--")+1:]
+cwd = str(Path.cwd())
+case = str(Path.cwd().parent.parent)
+schema = command[command.index("--json-schema")+1]
+assert prefix[prefix.index("--tmpfs")+1] == case
+assert prefix[prefix.index("--remount-ro")+1] == case
+mounts = [prefix[i+1:i+3] for i, arg in enumerate(prefix) if arg == "--ro-bind"]
+assert mounts == [[cwd, cwd], [schema, schema]]
+os.environ["REVIEW_SANDBOX"] = "1"
+os.execvp(command[0], command)
+"""
+
 FAKE_CLIENT = r"""
 import json, os, sys, time
 from pathlib import Path
 args = sys.argv
 neon = Path(args[0]).name == "agy"
 mode = os.environ.get("FAKE_RESULT", "correct")
-if "--output-schema" in args:
-    assert "--no-read-memories" in args and "--no-subagents" in args
-    assert args[args.index("--sandbox")+1] == "read-only"
-    assert not any("mcp_servers" in s for s in args)
+review = "--json-schema" in args
+if review:
+    assert neon and os.environ["REVIEW_SANDBOX"] == "1" and "--sandbox" in args
+    assert args[args.index("--model")+1] == "gemini-4-neon-xhigh"
+    permissions = json.loads(args[args.index("--settings")+1])["permissions"]
+    assert all(p.startswith("read_file(") for p in permissions["allow"])
+    assert "mcp(*)" in permissions["deny"]
+    assert "checks" in json.loads(Path(args[args.index("--json-schema")+1]).read_text())["required"]
     assert Path("answer.md").read_text() == "peak = 7"
     assert 'writer transcript' not in args[-1] and 'What is the peak?' in args[-1]
     assert Path("runs/values.json").read_text() == "[3, 9, 7]"
@@ -96,7 +120,11 @@ else:
     Path("knowledge/claims/C-01.md").write_text("---\nid: C-01\nkind: numeric\ntitle: Peak\npriority: core\nstatus: proposed\n---\nPeak is 7.")
     answer = "peak = 7"
 if neon:
-    print(json.dumps({"event":"result","result":{"status":"SUCCESS","response":answer}}))
+    result = {"status":"SUCCESS","response":answer, "usage":{"input_tokens":101}}
+    if review and mode != "malformed":
+        result["structured_output"] = json.loads(answer)
+        result["response"] = "Finished."
+    print(json.dumps({"event":"result","result":result}))
 else:
     Path(args[args.index("--output-last-message")+1]).write_text(answer)
     print(json.dumps({"type":"turn.completed","usage":{"input_tokens":101}}))
@@ -120,6 +148,7 @@ def test_single_case_keeps_original_and_only_reviews_c(
     assert (results / "review.json").exists() == (arm == "C")
     assert (results / "revision.json").exists() == (arm == "C")
     if arm == "C":
+        assert status["review_model"] == "gemini-4-neon-xhigh"
         assert status["review"] == "revised_unreviewed"
         assert (results / "answer.md").read_text() == "peak = 9\n"
         assert json.loads((results / "review.json").read_text())["usage"]["input_tokens"] == 101
@@ -168,6 +197,15 @@ def test_preview_and_contaminated_inputs(prepared: Path, monkeypatch: pytest.Mon
     (case / "brief.md").write_text("new request")
     with pytest.raises(ValueError, match="input changed"):
         main()
+
+
+def test_review_requires_isolation_before_drafting(prepared: Path) -> None:
+    from evals.trial10_run import run
+
+    (prepared.parent / "bwrap").unlink()
+    with pytest.raises(RuntimeError, match="Bubblewrap"):
+        run(prepared / "C", "astra", "fake", 15)
+    assert not (prepared / "C/results").exists()
 
 
 def test_transcript_keeps_observed_usage_separate_from_argument_bytes(
