@@ -193,7 +193,16 @@ def _receipt_sort_key(receipt: VerificationReceipt) -> tuple[datetime, str, str]
 
 def _latest_linked_receipt(
     workspace: Path, receipts: list[VerificationReceipt],
-) -> VerificationReceipt:
+    *, tracked: RunCard | None = None,
+) -> VerificationReceipt | None:
+    if tracked is not None:
+        # A wrapper can reuse a run ID after a failure. Never carry checks into a retry.
+        started = _parse_iso_utc(tracked.started_at)
+        if tracked.status != RunStatus.SUCCESS or started is None:
+            return None
+        receipts = [r for r in receipts if _receipt_sort_key(r)[0] >= started]
+    if not receipts:
+        return None
     newest_first = sorted(receipts, key=_receipt_sort_key, reverse=True)
     for receipt in newest_first:
         if not receipt.passed or receipt.is_current(workspace):
@@ -592,16 +601,18 @@ class _StudiesMixin(_ServiceBase):
                     if norm_src:
                         unlinked_by_source[norm_src].append((key, receipt))
 
-        out = {
-            run_id: _latest_linked_receipt(self.workspace, receipts)
-            for run_id, receipts in linked.items()
-        }
+        tracked = {r.run_id: r for r in runs or [] if "track_run_wrapper" in r.tags}
+        out: dict[str, VerificationReceipt] = {}
+        for run_id, receipts in linked.items():
+            latest = _latest_linked_receipt(self.workspace, receipts, tracked=tracked.get(run_id))
+            if latest is not None:
+                out[run_id] = latest
 
         # Fallback: when `verify_physics` was called just before `log_study_run` (so receipt.run_id
         # is None), match by exact source file path + closest timestamp within a tight window.
         if runs and unlinked_by_source:
             for r in runs:
-                if r.run_id in out or not r.source_files:
+                if r.run_id in tracked or r.run_id in out or not r.source_files:
                     continue
                 run_ts = _parse_iso_utc(r.started_at)
                 candidates: dict[str, tuple[float, tuple[datetime, str, str], VerificationReceipt]] = {}
@@ -1025,9 +1036,7 @@ class _StudiesMixin(_ServiceBase):
             ):
                 has_any_convergence_assessment = True
             has_receipt_pass = r.run_id in current_receipt_run_ids and _receipt_is_verified_check(receipt)
-            has_inline_pass = (
-                receipt is None or r.run_id in current_receipt_run_ids
-            ) and _inline_health_checks_passing(r)
+            has_inline_pass = receipt is None and _inline_health_checks_passing(r)
             verification_source_by_run[r.run_id] = (
                 "receipt" if has_receipt_pass else ("inline_checks" if has_inline_pass else "none")
             )
@@ -1574,7 +1583,7 @@ class _StudiesMixin(_ServiceBase):
                     "verification_source": v_src,
                     "receipt_verified": v_src == "receipt",
                     "inline_checks_passed": r.status == RunStatus.SUCCESS
-                    and (receipt is None or r.run_id in current_receipt_run_ids)
+                    and (receipt is None or v_src == "receipt")
                     and _inline_health_checks_passing(r),
                     "pinned": r.pinned,
                     "progress": r.progress.model_dump(mode="json") if r.progress is not None else None,

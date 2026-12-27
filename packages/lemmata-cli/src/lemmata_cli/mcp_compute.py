@@ -41,7 +41,7 @@ from lemmata_hpc import (
 )
 from lemmata_runs import LemmataRunStore, LocalHdf5Adapter, hash_python_files, inspect_data_file
 from lemmata_verify import PhysicsVerificationGate
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from lemmata_cli.mcp_schemas import (
     _BOUNDARY_ERRORS,
@@ -53,6 +53,7 @@ from lemmata_cli.mcp_schemas import (
 )
 from lemmata_cli.service_studies import (
     _latest_linked_receipt,
+    _parse_iso_utc,
     _read_run_progress,
     _receipt_sort_key,
     _resolve_run_progress,
@@ -217,6 +218,8 @@ def _compute_elapsed_seconds(started_at: str | None) -> float | None:
 
 class VerifyPhysicsInput(BaseModel):
     """Inline physics verification."""
+
+    model_config = ConfigDict(extra="forbid")
 
     contract_id: str = "default-physics-check"
     metrics: dict[str, Any] = Field(default_factory=dict)
@@ -447,54 +450,80 @@ def _find_recent_track_run_wrapper(
     root: Path,
     source_files: list[str],
     *,
+    study: str,
     max_age_seconds: float = 600.0,
 ) -> RunCard | None:
-    """Adopt a recent `track_run.py` wrapper RunCard for the same source script(s)."""
-    if not source_files:
+    """Only adopt a single completed attempt. A retry can share every script and title."""
+    if not source_files and not study:
         return None
-    norm_sources = {
-        _rel_workspace_path(Path(sf) if Path(sf).is_absolute() else root / sf, root)
-        for sf in source_files
-        if sf and sf.strip()
-    }
-    if not norm_sources:
-        return None
-
     now = datetime.now(UTC)
-    candidates: list[tuple[datetime, RunCard]] = []
-    for stored_card in store.list_runs():
-        card = _run_with_latest_progress(root, stored_card, now)
-        is_wrapper_tag = "track_run_wrapper" in (card.tags or [])
-        if card.status != RunStatus.SUCCESS:
+    candidates: list[RunCard] = []
+    for stored in store.list_runs(tag="track_run_wrapper", limit=100_000):
+        if study and f"study:{study}" not in stored.tags:
             continue
-        if card.observables or card.health_checks:
+        if source_files and (not stored.source_files or stored.source_files[0] not in source_files):
             continue
-        if not is_wrapper_tag:
-            if card.overall_health != HealthStatus.UNVERIFIED:
-                continue
-            if card.logic_hash is not None or card.figures or card.data_files:
-                continue
-        card_sources = {
-            _rel_workspace_path(Path(sf) if Path(sf).is_absolute() else root / sf, root)
-            for sf in card.source_files
-            if sf and sf.strip()
-        }
-        if not (norm_sources & card_sources):
-            continue
-        if not card.started_at:
-            continue
-        try:
-            parsed = datetime.fromisoformat(card.started_at.replace("Z", "+00:00"))
-            dt = parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
-        except ValueError:
-            continue
-        if abs((now - dt).total_seconds()) <= max_age_seconds:
-            candidates.append((dt, card))
-
-    if not candidates:
+        card = _run_with_latest_progress(root, stored, now)
+        finished = _parse_iso_utc(card.progress.updated_at if card.progress else None)
+        timestamp = finished or _parse_iso_utc(card.started_at)
+        if timestamp is not None and 0 <= (now - timestamp).total_seconds() <= max_age_seconds:
+            candidates.append(card)
+    if not any(card.status == RunStatus.SUCCESS for card in candidates):
         return None
-    candidates.sort(key=lambda item: item[0], reverse=True)
-    return candidates[0][1]
+    if len(candidates) != 1:
+        ids = ", ".join(card.run_id for card in candidates[:5])
+        raise ValueError(f"Multiple recent tracked attempts ({ids}). Specify run_id.")
+    return candidates[0]
+
+
+def _tracked_metrics(root: Path, card: RunCard, source_files: list[str]) -> dict[str, Any] | None:
+    """Read the content-addressed numeric report bound to this attempt by track_run.py."""
+    tags = [tag.removeprefix("run_metrics:") for tag in card.tags if tag.startswith("run_metrics:")]
+    if not tags:
+        return None
+    if len(tags) != 1 or not re.fullmatch(r"[a-f0-9]{64}", tags[0]):
+        raise ValueError("Invalid tracked metric reference.")
+    root = root.resolve()
+    path = root / ".research" / "run-metrics" / f"{tags[0]}.json"
+    try:
+        if path.resolve() != path or not path.is_file():
+            raise ValueError("Missing or unsafe tracked metric record.")
+        with path.open("rb") as stream:
+            raw = stream.read(256 * 1024 + 1)
+        if len(raw) > 256 * 1024 or hashlib.sha256(raw).hexdigest() != tags[0]:
+            raise ValueError("Tracked metric record changed.")
+        record = json.loads(raw)
+        if (
+            not isinstance(record, dict)
+            or record.get("run_id") != card.run_id
+            or not card.started_at
+            or record.get("started_at") != card.started_at
+            or not card.progress
+            or card.progress.started_at != card.started_at
+            or card.progress.state != "completed"
+            or card.progress.exit_code != 0
+            or not isinstance(record.get("metrics"), dict)
+            or not record["metrics"]
+        ):
+            raise ValueError("Tracked metrics do not match a completed attempt.")
+        hashes = record.get("input_sha256")
+        if not isinstance(hashes, dict):
+            raise ValueError("Missing tracked input hashes.")
+        inputs = set(hashes) - {"conventions.yaml"}
+        if not inputs or not inputs.issubset(card.source_files) or not inputs.issubset(source_files):
+            raise ValueError("Verification must include the tracked scripts.")
+        if ("conventions.yaml" in hashes) != (root / "conventions.yaml").exists():
+            raise ValueError("Conventions changed since the tracked attempt.")
+        for name, expected in hashes.items():
+            source = root / name
+            if not source.resolve().is_relative_to(root) or not source.is_file():
+                raise ValueError(f"Missing or unsafe tracked input: {name}")
+            with source.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                    raise ValueError(f"Tracked input changed since execution: {name}")
+        return dict(record["metrics"])
+    except (OSError, RuntimeError) as exc:
+        raise ValueError("Cannot read the tracked metrics or inputs.") from exc
 
 
 def _run_with_latest_progress(root: Path, card: RunCard, now: datetime) -> RunCard:
@@ -509,14 +538,17 @@ def _find_matching_receipt(
     run_id: str,
     source_files: list[str],
     started_at: str | None,
+    tracked: RunCard | None = None,
 ) -> tuple[VerificationReceipt | None, list[ToleranceCheck]]:
     receipts = load_workspace_receipts(root)
     if not receipts:
         return None, []
 
     by_run = [r for r in receipts if r.run_id == run_id]
-    if by_run:
-        latest = _latest_linked_receipt(root, by_run)
+    if by_run or tracked is not None:
+        latest = _latest_linked_receipt(root, by_run, tracked=tracked)
+        if latest is None:
+            return None, []
         return latest, _tolerance_checks_from_receipt(latest)
 
     if not source_files:
@@ -667,7 +699,7 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
         run_id: str | None = None,
         workspace: str | None = None,
     ) -> dict[str, Any]:
-        """Log or complete a study run (adopts tracked run IDs, discovers HDF5 datasets, derives health from verify/receipts). Plot 1 focused panel per claim (no mosaics/shared PNGs) in the parent simulation's study (--plot-only to polish) rather than a standalone figure study."""
+        """Log a run. verify={} checks one tracked METRICS_JSON: {...} line. Specify run_id on retries. Plot 1 focused panel per claim in the parent study (--plot-only, no mosaics/shared PNGs)."""
         try:
             root = _resolve_workspace(workspace, default_root)
             store = LemmataRunStore(root)
@@ -692,17 +724,27 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 if source_files is not None
                 else (list(existing_card.source_files) if existing_card is not None else [])
             )
-            if (
-                existing_card is None
-                and eff_run_id is None
-                and resolved_source_files
-                and status == "success"
-                and (observables is not None or verify is not None)
+            clean_study = normalize_prose_escapes(study, single_line=True) if study else ""
+            if eff_run_id is None and status == "success" and (
+                resolved_source_files or (clean_study and verify is not None)
             ):
-                wrapper_card = _find_recent_track_run_wrapper(store, root, resolved_source_files)
-                if wrapper_card is not None:
-                    existing_card = wrapper_card
-                    eff_run_id = wrapper_card.run_id
+                existing_card = _find_recent_track_run_wrapper(
+                    store, root, resolved_source_files, study=clean_study
+                )
+                if existing_card is not None:
+                    eff_run_id = existing_card.run_id
+
+            tracked = existing_card is not None and "track_run_wrapper" in existing_card.tags
+            imported = None
+            if existing_card is not None and tracked:
+                if status == "success" and existing_card.status != RunStatus.SUCCESS:
+                    raise ValueError(f"Tracked attempt {existing_card.run_id} is {existing_card.status}.")
+                resolved_source_files = list(dict.fromkeys([*existing_card.source_files, *resolved_source_files]))
+                if verify is not None and not verify.metrics and status == "success":
+                    sources = verify.source_files if verify.source_files is not None else resolved_source_files
+                    imported = _tracked_metrics(root, existing_card, sources)
+                    if imported:
+                        verify = verify.model_copy(update={"metrics": imported})
 
             logic_hash = existing_card.logic_hash if existing_card is not None else None
             ast_hash = existing_card.ast_hash if existing_card is not None else None
@@ -716,24 +758,15 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                     cv = hash_python_files(existing_src)
                     logic_hash, ast_hash, source_hash = cv.logic_hash, cv.ast_hash, cv.source_hash
 
+            resolved_figures = list(existing_card.figures) if existing_card is not None else []
             if figures is not None:
-                resolved_figures = list(figures)
-            elif status in {"planned", "running"}:
-                resolved_figures = list(existing_card.figures) if existing_card is not None else []
-            else:
-                resolved_figures = (
-                    list(existing_card.figures)
-                    if existing_card is not None and existing_card.figures
-                    else []
-                )
-                if not resolved_figures:
-                    resolved_figures = _discover_run_figures(root, resolved_source_files)
+                resolved_figures = list(dict.fromkeys([*(resolved_figures if tracked else []), *figures]))
+            elif not tracked and not resolved_figures and status == "success":
+                resolved_figures = _discover_run_figures(root, resolved_source_files)
 
-            obs_dict = (
-                dict(observables)
-                if observables is not None
-                else (dict(existing_card.observables) if existing_card is not None else {})
-            )
+            obs_dict = dict(existing_card.observables) if existing_card is not None else {}
+            if observables is not None:
+                obs_dict = {**obs_dict, **observables} if tracked else dict(observables)
 
             def _norm_ref(raw_ref: str) -> str:
                 file_part, sep, frag = raw_ref.partition("#")
@@ -744,7 +777,6 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 return f"{rel}#{frag}" if sep else rel
 
             merged_tags = list(existing_card.tags) if existing_card is not None else []
-            clean_study = normalize_prose_escapes(study, single_line=True) if study else ""
             if clean_study and not any(t.startswith("study:") for t in merged_tags):
                 merged_tags.insert(0, f"study:{clean_study}")
 
@@ -801,6 +833,9 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                     default_source_files=resolved_source_files,
                     run_id=final_run_id,
                 )
+                if imported:
+                    verification_out["metrics_source"] = "track_run"
+                    verification_out["metric_count"] = len(imported)
                 receipt_id = receipt.receipt_id
                 verified = bool(receipt.has_non_vacuous_pass())
                 receipt_drift_warning = (
@@ -829,6 +864,7 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                     run_id=final_run_id,
                     source_files=resolved_source_files,
                     started_at=started_at,
+                    tracked=existing_card if tracked else None,
                 )
                 if matched_rcpt is not None:
                     receipt_id = matched_rcpt.receipt_id
@@ -870,7 +906,7 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                     started_at=started_at,
                     updated_at=now_iso,
                 )
-            elif progress_obj is not None and status in {"success", "failed", "crashed", "cancelled"}:
+            elif progress_obj is not None and not (tracked and status == "success"):
                 progress_obj = progress_obj.model_copy(
                     update={
                         "state": "completed" if status == "success" else status,
@@ -911,6 +947,8 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 if data_files is not None
                 else (list(existing_card.data_files) if existing_card is not None else [])
             )
+            if tracked and existing_card is not None:
+                raw_data_files = list(dict.fromkeys([*existing_card.data_files, *raw_data_files]))
             if status not in {"planned", "running"}:
                 resolved_data_files, resolved_h5 = _discover_run_hdf5_datasets(
                     root, raw_data_files, existing_h5
@@ -919,6 +957,10 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 resolved_data_files, resolved_h5 = raw_data_files, existing_h5
 
             card = RunCard(
+                **(existing_card.model_dump(include={
+                    "conventions_sha256", "primary_observable", "observable_labels",
+                    "parameter_labels", "coverage", "custom_views", "inspectors", "host",
+                }) if existing_card is not None else {}),
                 run_id=final_run_id,
                 name=eff_name,
                 status=RunStatus(status),
@@ -980,7 +1022,12 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
             for fig in resolved_figures:
                 fpath = Path(fig)
                 abs_fig = fpath if fpath.is_absolute() else root / fpath
-                if abs_fig.is_file():
+                if abs_fig.is_file() and abs_fig.resolve().is_relative_to(root.resolve()) and not any(
+                    previous.fig_path == _rel_workspace_path(abs_fig, root)
+                    and saved.run_id in previous.run_ids
+                    and previous.used_datasets == scoped_fig_datasets
+                    for previous in store.trace_figure(abs_fig)
+                ):
                     store.register_figure(abs_fig, [saved.run_id], used_datasets=scoped_fig_datasets)
 
             total_h5 = len(saved.hdf5_datasets)

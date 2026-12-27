@@ -8,10 +8,13 @@ parses standard progress lines (`[12/50]`, `12/50`, `step 12 of 50`, `42%`,
 progress bar without manual agent status reports.
 
 On exit, automatically discovers newly created or updated figure (`.png`, `.svg`, `.pdf`)
-and data (`.h5`, `.hdf5`, `.npz`, `.npy`, `.csv`, `.tsv`) artifacts, records `source_files`
+and data (`.h5`, `.hdf5`, `.npz`, `.npy`, `.csv`, `.tsv`, output `.json`) artifacts, records `source_files`
 and elapsed runtime, falls back to the script's module docstring for `scientific_intent`,
 updates the `RunCard` cleanly, and exports `LEMMATA_TRACKED_RUN_ID` in the subprocess env
 so any follow-up `log_study_run` updates the same run in place.
+
+Print one `METRICS_JSON: {"gap":1.23}` line for a subsequent `verify={}` call.
+The wrapper saves only the numeric report, never a receipt. Raw logs remain opt-in.
 
     uv run python hooks/track_run.py --study "Bare Spectrum" --claim C-01 -- scripts/sweep.py
     uv run python hooks/track_run.py auto --study "Bare Spectrum" -- scripts/sweep.py
@@ -23,7 +26,9 @@ from __future__ import annotations
 import argparse
 import ast
 import contextlib
+import hashlib
 import json
+import math
 import os
 import re
 import signal
@@ -56,7 +61,7 @@ _PCT_RE = re.compile(
 )
 
 _FIGURE_EXTS = frozenset({".png", ".svg", ".pdf"})
-_DATA_EXTS = frozenset({".h5", ".hdf5", ".npz", ".npy", ".csv", ".tsv"})
+_DATA_EXTS = frozenset({".h5", ".hdf5", ".npz", ".npy", ".csv", ".tsv", ".json"})
 _TRACKED_ARTIFACT_EXTS = _FIGURE_EXTS | _DATA_EXTS
 _SCAN_SKIP_DIRS = frozenset(
     {
@@ -346,6 +351,67 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     _atomic_write_text(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
 
 
+def _input_hashes(ws: Path, source_files: list[str]) -> dict[str, str] | None:
+    """Pin script bytes before launch. Never follow a source outside the workspace."""
+    hashes: dict[str, str] = {}
+    try:
+        for name in [*source_files, "conventions.yaml"]:
+            path = ws / name
+            if name == "conventions.yaml" and not path.exists():
+                continue
+            if not path.is_file() or not path.resolve().is_relative_to(ws):
+                return None
+            with path.open("rb") as stream:
+                hashes[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+    except (OSError, RuntimeError):
+        return None
+    return hashes
+
+
+def _save_metrics(
+    ws: Path, run_id: str, started_at: str, hashes: dict[str, str], stdout: bytes,
+) -> str | None:
+    """Keep only a single explicit numeric report. Raw stdout remains opt-in."""
+    reports = [
+        line.partition(b":")[2] for line in stdout.splitlines()
+        if line.startswith((b"METRICS_JSON:", b"JSON_VERIFY:"))
+    ]
+    if len(reports) != 1:
+        return None
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("duplicate metric key")
+        return obj
+
+    def numeric(value: Any, depth: int = 0) -> bool:
+        if depth > 8:
+            return False
+        if isinstance(value, dict):
+            return bool(value) and all(k.strip() and numeric(v, depth + 1) for k, v in value.items())
+        if isinstance(value, list):
+            return bool(value) and all(numeric(v, depth + 1) for v in value)
+        return type(value) in (int, float) and math.isfinite(value)
+
+    try:
+        metrics = json.loads(reports[0].decode("utf-8"), object_pairs_hook=unique)
+        if not isinstance(metrics, dict) or not numeric(metrics):
+            return None
+        record = json.dumps({
+            "run_id": run_id, "started_at": started_at, "input_sha256": hashes,
+            "metrics": metrics,
+        }, separators=(",", ":"))
+        directory = ws / ".research" / "run-metrics"
+        if len(record) > 256 * 1024 or directory.resolve() != directory:
+            return None
+        digest = hashlib.sha256(record.encode()).hexdigest()
+        _atomic_write_text(directory / f"{digest}.json", record)
+        return f"run_metrics:{digest}"
+    except (OSError, ValueError, RuntimeError, OverflowError):
+        return None
+
+
 def _sanitize_run_id(run_id: str) -> str:
     clean = re.sub(r"[^A-Za-z0-9._-]+", "_", run_id.strip())
     if not clean or clean in {".", ".."}:
@@ -482,8 +548,12 @@ def _snapshot_artifact_mtimes(ws: Path) -> dict[str, tuple[int, int, int]]:
                 continue
             fpath = base / fname
             try:
+                if fpath.is_symlink() or not fpath.is_file():
+                    continue
                 st = fpath.stat()
                 rel = fpath.relative_to(ws_res).as_posix()
+                if suffix == ".json" and not rel.startswith(("runs/", "outputs/", "data/")):
+                    continue
             except (OSError, ValueError):
                 continue
             snap[rel] = (st.st_mtime_ns, st.st_size, st.st_ino)
@@ -777,7 +847,7 @@ def run_tracked(
     eff_intent = scientific_intent.strip() or _extract_script_docstring(ws, source_files)
 
     started_mono = time.monotonic()
-    started_iso = _utc_now_iso()
+    started_iso = datetime.now(UTC).isoformat(timespec="microseconds")
     state_lock = threading.Lock()
     state: dict[str, Any] = {
         "schema_version": 1,
@@ -813,15 +883,16 @@ def run_tracked(
     tail = bytearray()
     tail_limit = 256 * 1024
     stdout_bytes = 0
+    stdout_complete = False
 
     def _pump(stream: Any, target: Any) -> None:
-        nonlocal stdout_bytes
+        nonlocal stdout_bytes, stdout_complete
         buf = bytearray()
         while True:
             chunk = stream.read(1024)
             if not chunk:
                 break
-            if capture and target is sys.stdout:
+            if target is sys.stdout:
                 stdout_bytes += len(chunk)
                 tail.extend(chunk)
                 if len(tail) > 2 * tail_limit:
@@ -857,6 +928,8 @@ def run_tracked(
                     if state["state"] == "running":
                         tracker.apply(parsed, state)
                         _flush(force=True)
+        if target is sys.stdout:
+            stdout_complete = True
 
     stop_heartbeat = threading.Event()
 
@@ -887,8 +960,9 @@ def run_tracked(
 
     try:
         initial_card: dict[str, Any] | None = None
-        existing_legacy_card: dict[str, Any] | None = None
-        if should_register:
+        existing_legacy_card = None if should_register else _read_existing_runcard(ws, safe_id)
+        retry = existing_legacy_card is not None and "track_run_wrapper" in existing_legacy_card.get("tags", [])
+        if should_register or retry:
             state["pid"] = os.getpid()
             _flush(force=True)
             run_name = _derive_run_name(name, study, source_files, safe_id)
@@ -904,13 +978,21 @@ def run_tracked(
                 scientific_intent=eff_intent,
                 progress=_progress_snapshot(state),
             )
+            if existing_legacy_card is not None:
+                # Retain annotations across an explicit-ID retry, never the earlier results.
+                for field in ("name", "claim_ids", "parameters", "pinned", "scientific_intent"):
+                    if field in existing_legacy_card:
+                        initial_card[field] = existing_legacy_card[field]
+                initial_card["tags"] = [
+                    t for t in existing_legacy_card["tags"] if not t.startswith("run_metrics:")
+                ]
             _persist_runcard(ws, initial_card)
-            print(f"LEMMATA_RUN_ID={safe_id}", flush=True)
-        else:
-            existing_legacy_card = _read_existing_runcard(ws, safe_id)
+            if should_register:
+                print(f"LEMMATA_RUN_ID={safe_id}", flush=True)
 
         track_artifacts = should_register or existing_legacy_card is not None
         before_artifacts = _snapshot_artifact_mtimes(ws) if track_artifacts else {}
+        hashes = _input_hashes(ws, source_files) if initial_card and source_files else None
 
         env = dict(os.environ)
         env["PYTHONUNBUFFERED"] = "1"
@@ -972,7 +1054,7 @@ def run_tracked(
                         "run_id": safe_id,
                         "started_at": started_iso,
                         "exit_code": rc,
-                        "truncated": stdout_bytes > tail_limit,
+                        "truncated": not stdout_complete or stdout_bytes > tail_limit,
                         "stdout": tail[-tail_limit:].decode("utf-8", errors="replace"),
                     })
                 except OSError as exc:
@@ -981,11 +1063,15 @@ def run_tracked(
             if track_artifacts:
                 base_card = initial_card if initial_card is not None else existing_legacy_card
                 current = _read_existing_runcard(ws, safe_id) or (dict(base_card) if base_card is not None else None)
-                if current is not None:
+                if current is not None and (not initial_card or current.get("started_at") == started_iso):
                     new_figures, new_data = _discover_new_artifacts(ws, before_artifacts)
                     current["source_files"] = _merge_unique(current.get("source_files"), source_files)
                     if rc == 0:
                         current["figures"] = _merge_unique(current.get("figures"), new_figures)
+                        if hashes and stdout_complete and stdout_bytes <= tail_limit:
+                            tag = _save_metrics(ws, safe_id, started_iso, hashes, bytes(tail))
+                            if tag:
+                                current["tags"] = _merge_unique(current.get("tags"), [tag])
                     current["data_files"] = _merge_unique(current.get("data_files"), new_data)
                     if not str(current.get("scientific_intent") or "").strip() and eff_intent:
                         current["scientific_intent"] = eff_intent
