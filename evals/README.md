@@ -58,7 +58,7 @@ With `--save-control`, C prepares sibling D only if a revision is needed. It cop
 
 **Reading results.** Compare `draft-evidence/`, `revised-evidence/` and `answer.md` under the case's `results/`. A fresh reviewer checks changed numerical claims, including withdrawals, and their effects on the recommendations. It gets neither the transcript nor the previous verdict. The reviewer must give evidence for every requested target. A missing, invalid or timed-out review leaves the case incomplete and preserves available snapshots.
 
-`status.json` reports `review` and `recheck` separately. A completed case can still have `objections` or `unresolved` findings. Inspect the structured checks in `review.md` and `recheck.md`. No verdict promotes a claim or starts another revision. The [publication rules](../docs/verification-review.md) still apply.
+`status.json` reports `review` and `recheck` separately. A completed case can still have `objections` or `unresolved` findings. Read `reviewed-answer.md` for the answer alongside the final review findings. A supported answer can still contain an error attributed to a claim. Check `open_findings` across all targets. The raw answer stays in `answer.md`. Open the affected claim in the Knowledge Map for the reviewer's evidence on that revision. The complete checks are in `review.md` and `recheck.md`. No verdict promotes a claim or starts another revision. The [publication rules](../docs/verification-review.md) still apply.
 
 Run `.venv/bin/python -m pytest tests/test_trial10.py` for offline checks with stand-in clients. These tests exercise the workflow. They cannot measure scientific accuracy or establish compatibility with a live provider.
 

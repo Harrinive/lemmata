@@ -16,6 +16,7 @@ from typing import Any, Literal
 
 from lemmata_core.agent_runner import build_agent_command, run_agent_subprocess
 from lemmata_kg.markdown_store import parse_claim_markdown
+from lemmata_kg.review_findings import save_review_findings
 from pydantic import BaseModel, ConfigDict
 
 ASTRA = "gpt-6.3-astra"
@@ -580,7 +581,18 @@ def run(
             recheck_targets = ["answer", *sorted(set(core[1:]) | changed)]
             report["recheck_targets"] = recheck_targets
             shutil.copytree(draft, revised / "draft")
-            audit("recheck", revised, recheck_targets)
+            problems = audit("recheck", revised, recheck_targets)
+            save_review_findings(
+                ws, current, {c.target: (c.outcome, c.evidence) for c in problems}
+            )
+        if arm in ("C", "D"):
+            report["open_findings"] = {c.target: c.outcome for c in problems}
+            summary = "No outstanding objections in the final review."
+            if problems:
+                summary = "Open review findings\n\n" + "\n".join(
+                    f"- {issue.target} ({issue.outcome})" for issue in problems
+                ) + "\n\n[See the supporting calculations](recheck.md)."
+            (results / "reviewed-answer.md").write_text(f"{summary}\n\n---\n\n{answer}\n")
         (results / "answer.md").write_text(answer + "\n")
         report["status"] = "completed"
     except (OSError, RuntimeError, ValueError) as exc:

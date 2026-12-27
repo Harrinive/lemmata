@@ -35,6 +35,7 @@ import {
 } from './shared/panel_style';
 
 interface ClaimItem {
+  review_finding?: { outcome: 'error' | 'unresolved'; evidence: string };
   id: string;
   title: string;
   kind?: string;
@@ -494,6 +495,11 @@ export default function KnowledgePanel() {
           >
             <MathText text={item.title} />
           </div>
+          {item.review_finding && (
+            <span style={statusPillStyle('warn')} title={item.review_finding.evidence}>
+              {item.review_finding.outcome === 'error' ? 'Review found a contradiction' : 'Review unresolved'}
+            </span>
+          )}
         </button>
       </article>
     );

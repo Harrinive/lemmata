@@ -129,6 +129,9 @@ if review:
         outcome = "unresolved"
     evidence = "Minimum is 1, not 3." if mode == "wrong" else "The middle value is 9."
     checks = [dict(target=t, outcome=outcome, evidence=evidence) for t in targets]
+    if mode == "claim":
+        for check in checks:
+            check["outcome"] = "error" if check["target"] == "C-01" else "supported"
     if mode == "duplicate":
         checks[-1] = checks[0]
     if mode == "empty":
@@ -420,3 +423,57 @@ def test_transcript_keeps_observed_usage_separate_from_argument_bytes(
             json.dumps(arguments, ensure_ascii=False).encode()
         )
         assert not stats["terminal_success"]
+
+
+def test_objection_on_a_claim_is_visible_even_if_answer_passes(
+    prepared: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lemmata_cli.workbench_service import WorkbenchService
+
+    from evals.trial10_run import run
+
+    monkeypatch.setenv("FAKE_RESULT", "recheck-claim")
+    case = prepared / "C"
+    run(case, "neon", "fake", 15)
+    results = case / "results"
+    status = json.loads((results / "status.json").read_text())
+    assert status["status"] == "completed"
+    assert status["open_findings"] == {"C-01": "error"}
+    assert (results / "answer.md").read_text() == "peak = 9\n"
+    assert "C-01" in (results / "reviewed-answer.md").read_text()
+    ws = case / "workspace"
+    service = WorkbenchService(ws)
+
+    def node():
+        return next(n for n in service.get_knowledge_graph()["nodes"] if n["id"] == "C-01")
+
+    assert node()["review_finding"]["outcome"] == "error"
+    assert node()["status"] == "proposed"
+    item = next(i for g in service.get_knowledge_feed()["groups"] for i in g["items"] if i["id"] == "C-01")
+    assert item["review_finding"] == node()["review_finding"]
+    claim = ws / "knowledge/claims/C-01.md"
+    claim.write_text(claim.read_text().replace("Peak is 9.", "Peak after a new check."))
+    assert not node().get("review_finding")
+
+
+def test_published_review_follows_claim_revision(tmp_path: Path) -> None:
+    from lemmata_cli.workbench_service import WorkbenchService
+    from lemmata_core import ClaimNode, EpistemicStatus
+    from lemmata_kg import KnowledgeGraphEngine
+
+    engine = KnowledgeGraphEngine(tmp_path)
+    claim = engine.upsert_node(
+        ClaimNode(id="C-01", title="Operating range", statement="Upper bound 3.", kind="numeric")
+    )
+    cycle = engine.begin_review_cycle()
+    assert engine.publish_reviewed_claim(
+        claim.id, claim.semantic_sha256(), cycle,
+        status=EpistemicStatus.PROPOSED, rationale="Missing lower endpoint.",
+    )
+    engine.finish_review_cycle(cycle)
+    service = WorkbenchService(tmp_path)
+    finding = service.get_knowledge_graph()["nodes"][0]["review_finding"]
+    assert finding == {"outcome": "unresolved", "evidence": "Missing lower endpoint."}
+    assert "Open review [C-01]" in service._format_first_turn_header()
+    engine.upsert_node(claim.model_copy(update={"statement": "Upper bound 4."}))
+    assert not service.get_knowledge_graph()["nodes"][0].get("review_finding")

@@ -455,6 +455,15 @@ export function ClaimInspector({
           </h2>
         </div>
 
+        {node.review_finding && (
+          <section className="wb-section" aria-label="Independent review">
+            <span className="wb-badge-warn">
+              {node.review_finding.outcome === 'error' ? 'Review found a contradiction' : 'Review unresolved'}
+            </span>
+            <p className="wb-statement">{node.review_finding.evidence}</p>
+          </section>
+        )}
+
         {activeWork.length > 0 && (
           <div className="wb-live-work-strip" role="region" aria-label="Active work on this claim">
             {activeWork.map((item) => {

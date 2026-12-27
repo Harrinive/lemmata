@@ -15,6 +15,7 @@ from lemmata_core import (
     RunCard,
 )
 from lemmata_kg import KnowledgeGraphEngine
+from lemmata_kg.review_findings import save_review_findings
 from lemmata_runs import LemmataRunStore
 from PIL import Image
 from playwright.sync_api import Locator, Page, expect, sync_playwright
@@ -116,6 +117,11 @@ def make_workspace(workspace: Path) -> None:
             actor="human",
         )
 
+    save_review_findings(
+        workspace,
+        {"M-02": (workspace / "knowledge/claims/M-02.md").read_text()},
+        {"M-02": ("error", "Check the lower endpoint.")},
+    )
     runs = workspace / "runs"
     runs.mkdir()
     fig_path = f"runs/{FIGURE_NAME}"
@@ -194,6 +200,7 @@ def check_map(page: Page, url: str) -> None:
     )
 
     page.locator('[data-claim-id="M-02"][data-card-mode="micro"]').click()
+    expect(page.get_by_label("Independent review")).to_contain_text("Check the lower endpoint.")
     expect(page.get_by_label("Parameter regime")).to_contain_text("7.2–7.375 ∪ 7.95–8.3")
     page.keyboard.press("Escape")
     emit(

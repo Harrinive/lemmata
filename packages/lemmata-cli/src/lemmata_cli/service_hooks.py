@@ -27,6 +27,7 @@ from lemmata_kg import (
     match_relevant_claims,
     parse_claim_markdown,
 )
+from lemmata_kg.review_findings import review_findings
 
 from lemmata_cli.service_base import _ServiceBase
 from lemmata_cli.service_formatting import (
@@ -356,6 +357,11 @@ class _HooksMixin(_ServiceBase):
                             )
                             parsed_nodes.append(node)
                             parsed_edges.extend(node_edges)
+
+                    findings = review_findings(self.workspace, parsed_nodes)
+                    for cid, finding in list(findings.items())[:3]:
+                        reason = truncate_word_boundary(" ".join(finding["evidence"].split()), 160)
+                        lines.append(f"- Open review [{cid}] ({finding['outcome']}): {reason}")
 
                     open_questions = [
                         n

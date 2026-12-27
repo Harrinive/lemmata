@@ -65,6 +65,7 @@ export interface FigurePreviewItem {
 }
 
 export interface GraphNode {
+  review_finding?: { outcome: 'error' | 'unresolved'; evidence: string };
   id: string;
   title: string;
   kind: ClaimKind | string;

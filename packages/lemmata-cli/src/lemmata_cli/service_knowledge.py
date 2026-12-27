@@ -31,6 +31,7 @@ from lemmata_kg import (
     list_active_work,
     parse_claim_markdown,
 )
+from lemmata_kg.review_findings import review_findings
 
 from lemmata_cli.service_base import _ServiceBase
 from lemmata_cli.service_formatting import (
@@ -583,6 +584,7 @@ class _KnowledgeMixin(_ServiceBase):
         p_filter = (priority_filter or "").strip().lower()
         if p_filter == "exploratory":
             p_filter = "supporting"
+        findings = review_findings(self.workspace, nodes)
         items: list[dict[str, Any]] = []
         for n in sorted(nodes, key=lambda node: self._claim_sort_key(node, core_order_map)):
             if status_filter and status_filter != "all" and n.status.value != status_filter:
@@ -602,6 +604,7 @@ class _KnowledgeMixin(_ServiceBase):
             items.append(
                 {
                     "id": n.id,
+                    **({"review_finding": findings[n.id]} if n.id in findings else {}),
                     "title": normalize_prose_escapes(n.title, single_line=True),
                     "kind": n.kind.value,
                     "status": n.status.value,
@@ -718,6 +721,7 @@ class _KnowledgeMixin(_ServiceBase):
         filtered_id_set = {n.id for n in filtered_nodes}
         filtered_edges = [e for e in edges if e.source in filtered_id_set and e.target in filtered_id_set]
 
+        findings = review_findings(self.workspace, filtered_nodes)
         graph_nodes: list[dict[str, Any]] = []
         for n in filtered_nodes:
             figure_previews = self._build_figure_previews(n.artifacts)
@@ -739,6 +743,7 @@ class _KnowledgeMixin(_ServiceBase):
             graph_nodes.append(
                 {
                     "id": n.id,
+                    **({"review_finding": findings[n.id]} if n.id in findings else {}),
                     "title": normalize_prose_escapes(n.title, single_line=True),
                     "kind": n.kind.value,
                     "status": n.status.value,
