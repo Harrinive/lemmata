@@ -1,0 +1,14 @@
+# Scientific binaries & checkpoints (protected by lemmata / lemmata-gc)
+*.h5
+*.hdf5
+*.npz
+*.zarr/
+*.ckpt
+*.jld2
+
+# Local project virtual environment & disposable caches
+.venv/
+.research/
+__pycache__/
+*.pyc
+.pytest_cache/

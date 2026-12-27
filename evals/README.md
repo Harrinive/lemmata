@@ -6,6 +6,8 @@ Automated offline and live evaluation suite for [Lemmata](../README.md) (see [AR
 - Backend agent-workflow canon: [docs/canons/HARNESS_CANON.md](../docs/canons/HARNESS_CANON.md)
 - Knowledge graph organization canon: [docs/canons/KG_ORG_CANON.md](../docs/canons/KG_ORG_CANON.md)
 
+For the transmon readout exercise, see the [demo guide](../demos/TRANSMON_DEMO_GUIDE.md). The [benchmark for evaluators](../demos/transmon-benchmark/README.md) includes the 100-point scoring sheet, completed workspace and independent reviews.
+
 ## Prerequisites
 
 - **Tier-1 offline suite (`evals/test_offline_harness.py`).** Requires only `uv sync --group dev` with no network, browser, or LLM keys.

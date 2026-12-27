@@ -1,0 +1,55 @@
+{
+  "datasets": 106,
+  "arrays": 78,
+  "dimension_scales": 28,
+  "complex": [
+    [
+      "02_floquet.h5",
+      "/results/period_propagator"
+    ]
+  ],
+  "files": {
+    "01_bands.h5": 9,
+    "02_control.h5": 4,
+    "02_floquet.h5": 15,
+    "03_survey.h5": 9,
+    "04_crossing.h5": 14,
+    "05_limits.h5": 37,
+    "06_pull.h5": 8,
+    "07_tail.h5": 10
+  },
+  "graph": {
+    "total_claims": 18,
+    "total_edges": 26,
+    "priority_counts": {
+      "core": 6,
+      "supporting": 12,
+      "archived": 0
+    },
+    "cluster_count": 3,
+    "core_spine_ids": [
+      "C-01",
+      "C-02",
+      "C-03",
+      "C-04",
+      "C-05",
+      "C-07"
+    ],
+    "core_subgraph_connected": true,
+    "core_subgraph_disconnected_ids": [],
+    "long_core_title_ids": [],
+    "has_cycles": false,
+    "section_cycle_labels": [],
+    "warnings": []
+  },
+  "receipts": 8,
+  "health": {
+    "Charge dispersion and coupling calibration": "pass",
+    "Multiphoton resonances at 7 GHz": "pass",
+    "Offset charge and the frequency survey": "pass",
+    "Static mixing at a narrow crossing": "pass",
+    "Photon cutoffs under both calibrations": "pass",
+    "Cavity pull and state dressing": "pass",
+    "Coherent photon statistics": "pass"
+  }
+}

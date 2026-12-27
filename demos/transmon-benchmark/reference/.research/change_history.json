@@ -1,0 +1,327 @@
+{
+  "schema_version": 1,
+  "seen_change_seq": 0,
+  "next_seq": 9,
+  "entries": [
+    {
+      "change_id": "chg-0001-0fbb38",
+      "seq": 1,
+      "timestamp": "2026-12-27T17:14:42+00:00",
+      "actor": "lemmata",
+      "actor_kind": "agent",
+      "action": "batch_record",
+      "summary": "Batch record: created 3, linked 3 edges",
+      "affected_nodes": [
+        "A-01",
+        "C-01",
+        "H-01"
+      ],
+      "affected_titles": [
+        "Calibrate the coupling before estimating the photon limit",
+        "Higher transmon levels recover charge sensitivity",
+        "Hypothesis · Low qubit dispersion protects the driven spectrum"
+      ],
+      "node_actions": {
+        "A-01": "added",
+        "C-01": "added",
+        "H-01": "added"
+      },
+      "reversible": true,
+      "reverted": false,
+      "seen": false,
+      "batch_effects": [],
+      "before_watermarks": {
+        "C-01": null,
+        "A-01": null,
+        "H-01": null
+      },
+      "before_files": {
+        "C-01": null,
+        "A-01": null,
+        "H-01": null
+      },
+      "after_hashes": {
+        "C-01": "75ec8370023aa3d0a14ef065c9d6610505e193b7e904a37470ba3371d7475acf",
+        "A-01": "1807afca5f3943366b841c5f080e2a7f75a397ff7f69986d415f0750623ad543",
+        "H-01": "aa1c7da2825445e904afaca549e7981d71d2e13b5a494c723b9a5eb5e268a658"
+      }
+    },
+    {
+      "change_id": "chg-0002-4fb411",
+      "seq": 2,
+      "timestamp": "2026-12-27T17:14:45+00:00",
+      "actor": "lemmata",
+      "actor_kind": "agent",
+      "action": "batch_record",
+      "summary": "Batch record: updated 2",
+      "affected_nodes": [
+        "A-01",
+        "H-01"
+      ],
+      "affected_titles": [
+        "Calibrate the coupling before estimating the photon limit",
+        "Hypothesis · Low qubit dispersion protects the driven spectrum"
+      ],
+      "node_actions": {
+        "A-01": "updated",
+        "H-01": "updated"
+      },
+      "reversible": true,
+      "reverted": false,
+      "seen": false,
+      "batch_effects": [],
+      "before_watermarks": {
+        "A-01": "04d9bfa587babb06fd63b27c82ae1b0853c2b83529b17858ceedfa7a52d9673a",
+        "H-01": "31ea51f67f0d502536050ae859bb8dac911c216ff8ba02186d50a4707b79baf5"
+      },
+      "before_files": {
+        "A-01": "---\nid: A-01\nkind: analytic\ntitle: Calibrate the coupling before estimating the photon limit\nstatus: proposed\nsummary: The resonator couples to charge. The qubit transition samples one matrix\n  element of that operator.\nregime: {}\nartifacts: []\nconventions_sha256: null\ncurated_by: agent\ncluster: Charge and resonances\ncreated_at: '2026-12-27T17:14:42+00:00'\nupdated_at: '2026-12-27T17:14:42+00:00'\nedges:\n- target: C-01\n  kind: derived_from\n  note: Uses the charge matrix element.\n---\n\nUse ordinary frequencies $G_N=g_N/(2\\pi)$ and $G_{01}=g_{01}/(2\\pi)$. Set the calibration once at $n_g=0$ and keep $G_N$ fixed.\n$$H_{\\rm int}/h=G_N(\\hat N-n_g)(a+a^\\dagger),\\qquad G_{01}=G_N|N_{01}|.$$\nThe resonator annihilation operator is $a$. For resonator frequency $f_r$ and qubit frequency $f_{01}$, the two-level mixing scale is\n$$n_{\\rm crit}=(f_r-f_{01})^2/(4G_{01}^2).$$\nThe quoted 100 MHz can specify either coefficient. The two calibrations represent distinct devices.\n",
+        "H-01": "---\nid: H-01\nkind: assumption\ntitle: Hypothesis · Low qubit dispersion protects the driven spectrum\nstatus: proposed\nsummary: If the qubit line alone set the sensitivity, setting $n_g=0$ would preserve\n  the gap cutoff.\nregime: {}\nartifacts: []\nconventions_sha256: null\ncurated_by: agent\ncluster: Charge and resonances\ncreated_at: '2026-12-27T17:14:42+00:00'\nupdated_at: '2026-12-27T17:14:42+00:00'\nedges:\n- target: A-01\n  kind: assumes\n  note: Fix the charge coefficient for this test.\n---\n\nTest whether fixing the offset charge at zero leaves the first 0.50 MHz multiphoton gap unchanged at 7 GHz for $G_N=100$ MHz. The matched Duffing oscillator has no offset-charge coordinate.\n"
+      },
+      "after_hashes": {
+        "A-01": "b4c2c7172f41ecb24914e15efb4e3228ad79b5dc14fc3cf4d84a2eff838387ae",
+        "H-01": "f30501584779b7a393e6f8d1507124fed34a0f4336d779e214d8c0a68739830a"
+      }
+    },
+    {
+      "change_id": "chg-0003-ece143",
+      "seq": 3,
+      "timestamp": "2026-12-27T17:14:59+00:00",
+      "actor": "lemmata",
+      "actor_kind": "agent",
+      "action": "batch_record",
+      "summary": "Batch record: created 1, linked 2 edges",
+      "affected_nodes": [
+        "C-02"
+      ],
+      "affected_titles": [
+        "Three photons couple the qubit to level six"
+      ],
+      "node_actions": {
+        "C-02": "added"
+      },
+      "reversible": true,
+      "reverted": false,
+      "seen": false,
+      "batch_effects": [],
+      "before_watermarks": {
+        "C-02": null
+      },
+      "before_files": {
+        "C-02": null
+      },
+      "after_hashes": {
+        "C-02": "f2885efe0b3200a75e5fcc3187c6fb1fecf895239375a3e711b8a6eeacfef12a"
+      }
+    },
+    {
+      "change_id": "chg-0004-42ebef",
+      "seq": 4,
+      "timestamp": "2026-12-27T17:15:04+00:00",
+      "actor": "lemmata",
+      "actor_kind": "agent",
+      "action": "batch_record",
+      "summary": "Batch record: created 1, updated 1, linked 2 edges",
+      "affected_nodes": [
+        "C-03",
+        "H-01"
+      ],
+      "affected_titles": [
+        "Charge refinement changes the preferred readout frequency",
+        "Hypothesis · Low qubit dispersion protects the driven spectrum"
+      ],
+      "node_actions": {
+        "C-03": "added",
+        "H-01": "updated"
+      },
+      "reversible": true,
+      "reverted": false,
+      "seen": false,
+      "batch_effects": [],
+      "before_watermarks": {
+        "C-03": null,
+        "H-01": "6dbf6d66587728c65043a1e6ccb45f1d857e4bad7d8f1e496fc4ac6969e20dff"
+      },
+      "before_files": {
+        "C-03": null,
+        "H-01": "---\nid: H-01\nkind: assumption\ntitle: Hypothesis · Low qubit dispersion protects the driven spectrum\nstatus: proposed\nsummary: If the qubit line alone set the sensitivity, setting $n_g=0$ would preserve\n  the gap cutoff.\nregime: {}\nartifacts:\n- file: knowledge/claims/Q-01.md\n  role: canonical\n  anchor: Standard dispersive\n- arxiv_id: '1606.05721'\n  role: citation\n  label: 'Sank2016 · Measurement-induced state transitions in a superconducting qubit:\n    Beyond the rotating wave approximation'\nconventions_sha256: null\ncurated_by: agent\ncluster: Charge and resonances\ncreated_at: '2026-12-27T17:14:42+00:00'\nupdated_at: '2026-12-27T17:14:45+00:00'\nedges:\n- target: A-01\n  kind: assumes\n  note: Fix the charge coefficient for this test.\n---\n\nTest whether fixing the offset charge at zero leaves the first 0.50 MHz multiphoton gap unchanged at 7 GHz for $G_N=100$ MHz. The matched Duffing oscillator has no offset-charge coordinate.\n"
+      },
+      "after_hashes": {
+        "C-03": "3b95fb1049d252ea008efcd663a9b8fef587405c961da299800374d2cbcb8c62",
+        "H-01": "fc6799a3bf9d0406fa9ceb5d44f5a5a48c96132e6d8601f1585ae7c5b8cf9b9c"
+      }
+    },
+    {
+      "change_id": "chg-0005-a8e467",
+      "seq": 5,
+      "timestamp": "2026-12-27T17:15:11+00:00",
+      "actor": "lemmata",
+      "actor_kind": "agent",
+      "action": "batch_record",
+      "summary": "Batch record: created 1, linked 2 edges",
+      "affected_nodes": [
+        "C-04"
+      ],
+      "affected_titles": [
+        "A small gap can hide strong static mixing"
+      ],
+      "node_actions": {
+        "C-04": "added"
+      },
+      "reversible": true,
+      "reverted": false,
+      "seen": false,
+      "batch_effects": [],
+      "before_watermarks": {
+        "C-04": null
+      },
+      "before_files": {
+        "C-04": null
+      },
+      "after_hashes": {
+        "C-04": "d82edf28f36406d44f4b303cc400535974c57ec8c49e65b7ef344c4e18b171f6"
+      }
+    },
+    {
+      "change_id": "chg-0006-59a50f",
+      "seq": 6,
+      "timestamp": "2026-12-27T17:15:30+00:00",
+      "actor": "lemmata",
+      "actor_kind": "agent",
+      "action": "batch_record",
+      "summary": "Batch record: created 4, linked 6 edges",
+      "affected_nodes": [
+        "A-02",
+        "A-03",
+        "A-04",
+        "C-05"
+      ],
+      "affected_titles": [
+        "Follow the qubit branch through the photon ladder",
+        "Screen resonant gaps and typical dressing separately",
+        "Resolve a crossing on both sides of the threshold",
+        "Dressing and four-photon gaps exchange roles near 7.3 GHz"
+      ],
+      "node_actions": {
+        "A-02": "added",
+        "A-03": "added",
+        "A-04": "added",
+        "C-05": "added"
+      },
+      "reversible": true,
+      "reverted": false,
+      "seen": false,
+      "batch_effects": [],
+      "before_watermarks": {
+        "A-02": null,
+        "A-03": null,
+        "C-05": null,
+        "A-04": null
+      },
+      "before_files": {
+        "A-02": null,
+        "A-03": null,
+        "C-05": null,
+        "A-04": null
+      },
+      "after_hashes": {
+        "A-02": "49bc5b648361b2d77c4d71d3b709103168026a6d2d02e60b63adf2278f33c8c3",
+        "A-03": "b23754009067f87dae9efc844942aa371d632d3dad434dcfbb66c16ffc71192f",
+        "C-05": "6438de908dd72b940cfd5c8394abcd03464bdcdfeb3feaefbd80442d4c1e3b9f",
+        "A-04": "29beb0937d75a03b8ef89a02a740a2a62ec640d09e44ca49614eda00b00410ac"
+      }
+    },
+    {
+      "change_id": "chg-0007-5d38e5",
+      "seq": 7,
+      "timestamp": "2026-12-27T17:15:37+00:00",
+      "actor": "lemmata",
+      "actor_kind": "agent",
+      "action": "batch_record",
+      "summary": "Batch record: created 3, linked 4 edges",
+      "affected_nodes": [
+        "A-05",
+        "A-06",
+        "C-06"
+      ],
+      "affected_titles": [
+        "Measure the full cavity frequency difference",
+        "Matching the low spectrum leaves higher levels unconstrained",
+        "The cavity pull can survive substantial qubit dressing"
+      ],
+      "node_actions": {
+        "A-05": "added",
+        "A-06": "added",
+        "C-06": "added"
+      },
+      "reversible": true,
+      "reverted": false,
+      "seen": false,
+      "batch_effects": [],
+      "before_watermarks": {
+        "A-05": null,
+        "C-06": null,
+        "A-06": null
+      },
+      "before_files": {
+        "A-05": null,
+        "C-06": null,
+        "A-06": null
+      },
+      "after_hashes": {
+        "A-05": "a49bcfbd7b815da6893e81025bd2a15250e7a03955f2b2926a979ca0bcbf5b54",
+        "C-06": "5a28afd0d5dc0f3405e1509ea95977c0f1127c8f100153470799c23dae984f2f",
+        "A-06": "20c903b17fb53522737d8b5677f346b824954492e50250b6fae232b9209c47dc"
+      }
+    },
+    {
+      "change_id": "chg-0008-40ab1d",
+      "seq": 8,
+      "timestamp": "2026-12-27T17:15:46+00:00",
+      "actor": "lemmata",
+      "actor_kind": "agent",
+      "action": "batch_record",
+      "summary": "Batch record: created 4, linked 7 edges",
+      "affected_nodes": [
+        "A-07",
+        "A-08",
+        "C-07",
+        "Q-02"
+      ],
+      "affected_titles": [
+        "Separate the maximum Fock index from the coherent mean",
+        "A narrower choice of frequencies allows more photons",
+        "Start at nine photons across the nine sampled frequencies",
+        "Which avoided crossings matter for an actual pulse?"
+      ],
+      "node_actions": {
+        "A-07": "added",
+        "A-08": "added",
+        "C-07": "added",
+        "Q-02": "added"
+      },
+      "reversible": true,
+      "reverted": false,
+      "seen": false,
+      "batch_effects": [],
+      "before_watermarks": {
+        "A-07": null,
+        "A-08": null,
+        "C-07": null,
+        "Q-02": null
+      },
+      "before_files": {
+        "A-07": null,
+        "A-08": null,
+        "C-07": null,
+        "Q-02": null
+      },
+      "after_hashes": {
+        "A-07": "9d68144e84cf04af0de72af3b8b9f7454606e39c75b195755422dd15d871bdd4",
+        "A-08": "233244a49f41a83cbe7e01a4a438e3a1ede5a1d0d815bdec208fdadf6abfde7d",
+        "C-07": "33cd80a8cdc573f60ba581abc446ed7a907e4e7f3b073d2264edaa3687970f9d",
+        "Q-02": "4be3c30dcdb40699d41af4ae828c19be2173fd58ceff128ee41a6fde2e56bf03"
+      }
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "run_id": "run-e34579fa",
+  "started_at": "2026-12-27T17:14:36.860622+00:00",
+  "exit_code": 0,
+  "truncated": false,
+  "stdout": "CONVERGENCE: {\"convergence_cutoffs\": [12.0, 16.0, 20.0, 24.0], \"convergence_values\": [3226.5239753840333, 3226.523975384062, 3226.523975384065, 3226.523975384062], \"convergence_tol\": 1e-07}\nMETRICS_JSON: {\"f01_GHz\": 5.303737298808741, \"alpha_GHz\": -0.321782448183102, \"n01\": 1.0878008049311172, \"archived_error_GHz\": 3.659295089164516e-13, \"band1_MHz\": 0.011096483579109417, \"band7_MHz\": 3226.523975384062, \"ncrit_fixed_transition\": 71.93267878631664, \"ncrit_fixed_charge\": 60.78934754808144}\n"
+}

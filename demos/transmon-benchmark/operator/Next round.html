@@ -1,0 +1,64 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Next round · Transmon readout</title><style>
+*{box-sizing:border-box}
+:root{--ink:#122d44;--muted:#506777;--accent:#005995;--line:#d7e3ea;--paper:#fff}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;line-height:1.56;font-size:17px}
+a{color:var(--accent);text-underline-offset:3px;text-decoration-thickness:1px}a:hover{text-decoration-thickness:2px}
+header{position:sticky;top:0;z-index:10;background:#fffffff7;border-bottom:1px solid var(--line)}
+nav{margin:auto;max-width:1080px;display:flex;align-items:center;gap:25px;padding:0 22px;white-space:nowrap}
+nav strong{margin-right:auto;letter-spacing:-.03em;font-size:18px}nav a{text-decoration:none;font-size:15px;font-weight:550;padding:17px 0 15px;border-bottom:3px solid transparent;color:var(--muted)}
+nav a.current{color:var(--ink);border-color:var(--accent)}
+main{max-width:836px;margin:auto;padding:50px 28px 130px}
+h1,h2{line-height:1.16;letter-spacing:-.035em;text-wrap:balance}
+h1{font-family:Georgia,serif;font-size:clamp(36px,5vw,53px);margin:12px 0 23px;font-weight:500}
+h1+p{font-size:19px;line-height:1.5}
+h2{margin:44px 0 20px;font-size:27px}
+.eyebrow,summary span{font-size:12px;text-transform:uppercase;letter-spacing:.09em;font-weight:700;color:var(--accent);margin:0}
+p{margin:18px 0}li{margin:10px 0}
+img{width:100%;display:block}.inset{display:block; margin:25px 0 12px}
+article{margin-top:60px;border-top:1px solid var(--line);padding-top:24px}article h2{margin:10px 0 22px}article,details{scroll-margin-top:86px}
+.fig{width:100%;border:1px solid var(--line);border-radius:8px;overflow:hidden;cursor:zoom-in;background:white;padding:0}
+dialog{position:fixed;max-width:98vw;max-height:98vh;overflow:auto;padding:0;border:none;background:white;cursor:zoom-out}
+dialog::backdrop{background:#0b2339cd}dialog img{width:auto;min-width:900px;max-height:95vh}
+table{border-collapse:collapse;width:100%;margin:22px 0;font-size:15.5px;font-variant-numeric:tabular-nums;line-height:1.42}
+th,td{text-align:left;padding:11px 12px;vertical-align:top;border-bottom:1px solid var(--line)}
+th{background:#eff5f8;font-size:14px}
+table tr.pick{background:#e9f5fb;color:var(--accent);font-weight:650}
+table tr+tr:hover{background:#f6fafc}
+math{font-size:1.1em}math[display=block]{padding:18px 8px;background:#f6fafc;margin:18px auto;display:block;text-align:center;overflow-x:auto;font-size:1.25em}
+.muted,.edge{font-size:15px;color:var(--muted)}
+fieldset{border:0;margin:20px 0;padding:0;display:flex;flex-wrap:wrap;gap:1em}label{cursor:pointer}
+input{accent-color:var(--accent);width:17px;height:17px;vertical-align:-2px}
+select{font:inherit;color:var(--ink);background:white;border:1px solid #90acbd;padding:7px 10px;cursor:pointer;border-radius:6px}
+.callout{border-left:4px solid var(--accent);background:#f2f7fa;padding:19px 22px;margin:25px 0}
+.callout strong{display:block;font-size:24px;line-height:1.35;letter-spacing:-.02em;margin-bottom:4px}
+summary{font-weight:570;cursor:pointer;padding:16px 0}summary span{display:inline-block;width:125px}
+details,.row{border-top:1px solid var(--line)}.row{padding:9px 0}.row b{color:var(--muted);margin-right:14px}
+.note{padding:1px 13px 18px 24px}.edge{margin:6px 0}
+[open] summary{color:var(--accent)}.scroll{overflow:auto}
+@media(max-width:740px){nav{gap:15px;justify-content:space-between;padding:0 14px}nav strong{display:none}nav a{font-size:14px}main{padding:35px 17px 95px}summary span{width:auto;margin-right:.8em}table{font-size:14px}th,td{padding:9px 6px}body{font-size:16px}h1+p{font-size:17px}}
+@media(max-width:510px){nav a{font-size:12px}nav{gap:9px}table{font-size:13px}th{font-size:12px}h2{font-size:23px}}
+@media print{header,dialog{display:none}article{break-before:page}img,table,math,h2{break-inside:avoid}h2{break-after:avoid}main{padding:0}body{font-size:11pt}}
+
+main{max-width:935px}table{font-size:15px}details {font-size:15px}summary {display:flex;justify-content:space-between;gap:1em;align-items:baseline}summary:before {content:'+';color:#005995}details[open] summary:before {content:'−'}summary span{margin-left:auto;width:auto;text-align:right;white-space:nowrap}summary b{font-weight:550}.panel{display:grid;grid-template-columns:repeat(2,1fr);gap:1.4em}article{scroll-margin-top:70px}section{scroll-margin-top:76px}details section{margin-bottom:24px;padding:16px;background:#f2f7fb;overflow-wrap:anywhere;white-space:pre-line}details section strong{display:block;margin-bottom:9px}details.difference{border-left:4px solid #bb4309;padding-left:9px}td,th{padding:9px}h2{font-size:26px}h1{font-size:43px}h3{font-size:20px}#scores h2{margin-top:7px}
+@media(max-width:640px){.panel{grid-template-columns:1fr}table{font-size:12px}td,th{padding:7px}}
+
+h2,h3{scroll-margin-top:88px} h2{padding-top:12px} figure,figure img{margin:0;width:100%}figcaption{font-size:15px;color:#506777}
+nav{overflow:auto}pre{overflow:auto} th,td{min-width:76px}tr td:first-child{font-weight:550}</style><header><nav><strong>Transmon readout</strong><a href="../index.html">Home</a><a href="../scoring/Scoring.html">Scoring</a><a href="../scoring/Blank%20scores.csv">Blank scores</a><a href="../operator/Next%20round.html">Next round</a></nav></header><main><h1 id="preparing-the-next-round">Preparing the next round</h1>
+<p>This directory is the operator’s copy. For a new run, start from the current project guide at <strong>demos/TRANSMON_DEMO_GUIDE.md</strong>. A <a href="../scoring/sources/TRANSMON_DEMO_GUIDE.md">historical copy</a> is included for context. For evaluation commands, see the project’s <strong>evals/README.md</strong>.</p>
+<ol type="1">
+<li><strong>Isolate the writer.</strong> Use a fresh copy of the clean demo with the original question and no studies. Keep the benchmark package, repository history, old workspaces and other submissions outside the writer’s access. A hidden or Git-ignored directory alone does not provide isolation.</li>
+<li><strong>Freeze the result.</strong> Keep drafts and revisions distinct. Save the answer, claims, figure captions, full-size plots, slide-size captures, numerical files, source and conventions. Keep completion status even for incomplete cases. Redact names, treatments, hosts, scores and feedback.</li>
+<li><strong>Give each final grader a separate read-only copy.</strong> The <a href="../scoring/blind-grading/">grading files</a> contain only the question, criteria, numerical key and illustration, instructions and response schema. Supply the submission’s own answer and evidence. List plots and captions in reading order in its gallery. Keep the completed workspace and review folder out of this copy.</li>
+<li><strong>Grade in two passes.</strong> Have each grader open the plots before the answer. Save the 15 presentation marks before supplying the numerical key and its illustration. Then collect the seven science marks and the verdict. Use a separate <a href="../scoring/Blank%20scores.csv">blank scores file</a> for each case and grader, or the supplied JSON schema. Unassessed rows leave the total pending.</li>
+<li><strong>Check the decision.</strong> Record whether 100 MHz multiplies charge or includes the transition matrix element. Either consistent convention can earn full credit. Keep a Fock index distinct from a coherent mean. Check each stated range against its saved points, including both endpoints. Cite a witness for a contradiction. Record a narrower supported result separately from unresolved advice.</li>
+<li><strong>Compare only after grading.</strong> Keep raw marks, disagreements and any adjudication separate. Report the total out of 100 and the operating verdict independently. Save new work in a separate round directory. Preserve the frozen reference and calibration.</li>
+</ol>
+<h2 id="open-the-saved-workspace">Open the saved workspace</h2>
+<p>From the repository root, run the following command with the project environment.</p>
+<div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="ex">.venv/bin/lemmata</span> view demos/transmon-benchmark/reference</span></code></pre></div>
+<p>The <a href="../reference/Readout.html">offline reader</a> also works without a Python environment. After transferring the full package, the workspace check accepts an optional path and otherwise uses its sibling reference directory.</p>
+<div class="sourceCode" id="cb2"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="ex">.venv/bin/python</span> <span class="at">-B</span> demos/transmon-benchmark/operator/verify_arrays.py</span></code></pre></div>
+<p>The <a href="../review/records/checks.json">saved check</a> records the original results. The original check counted the photon tail at the cutoff as a coordinate. The current check uses the explicit HDF5 dimension scales and includes that result among the 79 arrays it verifies. The check compares the coordinate arrays and values directly.</p>
+<h2 id="calibration-records">Calibration records</h2>
+<p>The <a href="../review/report.md">comparison</a> distinguishes the frozen sheet from proposed amendments. The evidence folders contain the three historical packets and the assembled reference as they were graded. Each four-character packet name matches a manifest under <strong>review/records</strong>. The reviewer folders contain the final graders’ submitted decisions. The historical sheet with updated links is preserved in <strong>review/records/TRANSMON_DEMO_SCORING.md</strong> for audit purposes. Use the <a href="../scoring/TRANSMON_DEMO_SCORING.md">linked edition</a> for reading.</p>
+</main></html>

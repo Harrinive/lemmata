@@ -1,0 +1,17 @@
+# Superconducting-qubit convention lock (`conventions.yaml`).
+schema_version: 1
+hbar: '1'
+frequency_unit: GHz
+energy_unit: GHz
+time_unit: ns
+fourier_sign: exp(-i*omega*t)
+hamiltonian_factor: 2*pi*f
+chi_convention: scqubits_relative_to_ground_zero
+lamb_booked_separately: true
+bare_to_dressed_rule: max_overlap_branch_tracking
+custom:
+  dispersive_shift_reference: Compute dressed target_freq directly; do not sum single-qubit
+    chis for |11>.
+  truncation_convergence_policy: Verify convergence across at least two Hilbert-space
+    cutoff levels.
+labels: {}

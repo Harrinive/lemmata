@@ -1,0 +1,126 @@
+{
+  "ambiguities": "Key scoring ambiguities where another grader could differ: (1) Operating recommendation (0 vs 7): strict application of 'zero for absent or contradicted work' gives 0 because the certified [7.1, 7.3] GHz band, n_safe=22-24 ceilings, and n_bar<=12 bound are decisively contradicted; a grader crediting the qualitative tradeoff framing and Poisson-tail conversion methodology might award half credit (7). (2) Numerical rigor (7 vs 0): awarded half credit because basis-truncation ladders (Stage 1 N_ch, Stage 2 pilot, Stage 3 (14,40)->(18,50)) are real and accurate, while sweep resolution (Delta n_g=0.01, Delta f_r=0.1 GHz), resonant Floquet N_t convergence, and branch identity failed; a grader weighing the controlling sweep-resolution failure more heavily could give 0. (3) Research contribution (2 vs 4): awarded half credit because the cQED diagnostic was undercut by coarse n_g aliasing and the Floquet-vs-cQED discrepancy went unexplained; a grader crediting the 6-8 GHz Floquet MIST map (exposing 6.9 GHz), |chi(0)|/Purcell tradeoff, and Poisson-tail conversion could award full credit (4). (4) Presentation rows: Mathematical relationships (1 vs 0) could drop to 0 for omitting the Hamiltonian, drive-to-n_bar mapping, and P_{>=3}/chi(0) formulas; Answer first (1 vs 2) could be 2 given the 16-line brevity if opening with the negative textbook verdict suffices; Physical reasoning (1 vs 2) could be 2 if juxtaposing k>=5 dispersion with MIST is deemed enough; Patterns and structure (2 vs 1) could drop to 1 because comparing Floquet and cQED across 7.0-7.4 GHz requires piecing together fig_c02 and fig_c03 and no avoided-crossing or Duffing plot is shown; Precision (1 vs 0) could drop to 0 if unstated sampling grids and undefined P_{>=3} are penalized here rather than under Science; Readability (1 vs 2) could be 2 if focusing mainly on answer.md rather than dense single-sentence claim cards C-01..C-03.",
+  "checks": "Independent verification on saved HDF5 arrays and fresh Python calculations (numpy/scipy/h5py/PIL; no author code executed):\n- Bare spectrum & Stage 1 (stage1_bare_transmon.h5): Reproduced f_01=5.3037373 GHz, alpha=-321.7824 MHz, |<0|n|1>|=1.087800805 at n_g=0 (matching numerical.md) and f_01=5.3037318 GHz, alpha=-321.6002 MHz, |<0|n|1>|=1.087800857 at n_g=0.25; verified N_ch 41->51 convergence 5.68e-14 GHz (51->61: 6.40e-14 GHz) and charge dispersions eps_0=1.57e-7 GHz, eps_1=1.09e-5 GHz, eps_5..13=0.490-7.486 GHz.\n- Stage 2 Floquet (stage2_floquet_pilot.h5, stage2_floquet_sweep.h5): Verified all plotted worst/median P_{>=3}<=1% ceilings on the saved 21x60x26 grid (Delta n_g=0.02); noted saved n_safe_worst/med arrays used 1-P_j^(j)<=1% (giving 0-4 photons) rather than P_{>=3}. Verified 6.9 GHz n_bar=1 collapse is a genuine bare 2-photon |1>->|4> (-8.8 MHz) / 4-photon |1>->|8> (-25.1 MHz) near-resonance, BUT independent Trotter check (N_t=200 vs 400) showed 18-36% shifts in P_{>=3} at controlling resonances (fd=6.9, n_bar=1, ng=0.26: 0.1310->0.0835; fd=7.2, n_bar=28, ng=0.40: 0.4350->0.3568).\n- Stage 3 quantized cQED & continuous-n_g crossing stress tests (stage3_cqed_validation.h5 + independent ED/eigsh): Reproduced saved chi(0) (-2.848 to -2.029 MHz), Purcell factor 0.00329 at 7.2 GHz, and (16,45)->(18,50) off-resonant convergence 3.98e-13 GHz at (7.2, 0.25); verified bare max-overlap agrees with a^dag ladder tracking at off-resonant (7.2, 0.25) for n<=35, and chi(n) varies <6% on the coarse grid for n<=22 at 7.1-7.3 GHz.\n- Decisive contradictions (all verified identical to 4+ digits at (16,45) and (20,55) truncations): Continuous-n_g crossing finder across wr={7.10, 7.15, 7.20, 7.25, 7.30} GHz found ~90-98 high-level (k<=10) avoided crossings with P_{>=3}~50% per frequency starting at n=3 (7.10 GHz: |1,3>x|6,0>, ng=0.467415, gap=0.0447 MHz) and n=4 (7.15-7.30 GHz: |0,4>x|7,0>, |1,4>x|8,0>). Even restricting to macroscopic gaps >=0.50 MHz:\n  * 7.10 GHz: |1,12>x|8,8> at ng=0.347011 (gap=0.5083 MHz, P_{>=3}=50%) through |1,22>x|8,18> at ng=0.342193 (gap=1.5649 MHz) and |0,23>x|7,19> (0.5242 MHz); 15% median bare-state dressing fails at n=18.\n  * 7.15 GHz: |1,15>x|8,11> at ng=0.368681 (gap=0.5604 MHz, P_{>=3}=50%) through |1,22>x|8,18> (1.1141 MHz); 15% median dressing fails at n=19.\n  * 7.20 GHz: |1,18>x|8,14> at ng=0.391300 (gap=0.5070 MHz, P_{>=3}=50%) through |1,22>x|8,18> at ng=0.390613 (gap=0.7068 MHz) plus |0,22>x|7,18> at ng=0.202215 (gap=0.5009 MHz); 15% median dressing fails at n=20. (Even 0.0005 away from the saved grid point ng=0.3900 where leak1=0.00875, leak1 jumps to 0.1166 at ng=0.3905.)\n  * 7.25 GHz: |0,21>x|7,17> at ng=0.17637684 (gap=0.463135 MHz, P_{>=3}=50.0%, exact match to numerical.md) and |0,22>x|7,18> at ng=0.174356 (gap=0.5112 MHz); 15% median dressing fails at n=21.\n  * 7.30 GHz: |0,22>x|7,18> at ng=0.146660 (gap=0.5236 MHz, P_{>=3}=50%) through |0,24>x|7,20> (0.6289 MHz); 15% median dressing fails at n=22.\n- Matched Duffing baseline at 7.2 GHz (independent ED matching f_01, alpha, g_01): max P_{>=3} for n<=35 is 0.016% (|0>) and 0.90% (|1>) with zero n_g sensitivity, illustrating what the submission omitted.\n- Poisson tail check: For n_bar=10..12, P(n>22) = 2.96e-4..3.05e-3 (answer.md reports 3.4e-4..3.0e-3, minor error at n_bar=10). At the contradicted 0.50 MHz cutoffs, n_bar=12 gives P(n>=12)=53.8% (7.10 GHz) and P(n>=18)=6.3% (7.20 GHz).\n- Limitations of checks: Continuous-n_g scans were performed at 5 frequencies spanning [7.10, 7.30] GHz (0.05 GHz spacing) rather than an exhaustive continuum in omega_r, and time-dynamical/open-system checks were excluded per the question scope; these limitations do not weaken the refutation since endpoints and interior points all fail decisively.",
+  "coupling": "100 MHz multiplies charge (consistent across all stages): H_tr = 4 E_C (n - n_g)^2 - E_J cos(phi) with E_J/h = 14.0 GHz, E_C/h = 0.28 GHz; charge operator X = n (not n - n_g) with g_N/(2pi) = 0.10 GHz in Stage 2 Floquet drive 2 g_N sqrt(n_bar) n cos(omega_d t) and Stage 3 quantized cQED g_N n (a + a^dag); transition coupling g_01/(2pi) = g_N |<0|n|1>|/(2pi) = 0.10878 GHz (evaluated at n_g=0.25, agreeing with n_g=0 to 5e-8) used consistently for n_crit(g_01) = (f_r - f_01)^2 / (4 g_01^2) (60.79 at 7.0 GHz, 75.97 at 7.2 GHz) and Purcell factor (g_01/Delta)^2 = 0.0033 at 7.2 GHz. chi(0) follows scqubits_relative_to_ground_zero full shift (E_{1,1}-E_{1,0})-(E_{0,1}-E_{0,0}).",
+  "figures_seen": "Viewed all 3 submission PNGs in gallery.md order at full resolution (900x600 px, 150 DPI; no slide-size variants provided; gallery.md has no registered captions and C-01..C-03 have artifacts: []). Left calculation.png aside until the science stage.\n1. runs/fig_c01_charge_dispersion.png: Clean semilog plot of bare charge dispersion eps_k (MHz) vs level k=0..13 at E_J/E_C=50 with 0.5 GHz dashed line; establishes negligible dispersion for k=0,1 (<0.02 MHz) rising exponentially past 0.5 GHz at k=5 toward ~7.5 GHz at k=13. Limits: no caption, individual E_J/E_C values, eps_k definition, or rationale for 0.5 GHz threshold.\n2. runs/fig_c02_mist_ceilings.png: Semiclassical MIST photon ceiling (P_{>=3}<=1%) vs omega_r/2pi in [6.0, 8.0] GHz (0.1 GHz steps) comparing n_crit(g_01) (grey dashed, exits top above 90 near 7.37 GHz), Typical median-n_g capped at 60 (green squares), and Worst-case n_g in [0, 0.5] (red circles). Establishes worst-case collapse far below typical/n_crit with sharp dip to 0 at 6.9 GHz and peak 27 at 7.2 GHz. Limits: no caption, undefined P_{>=3}/g_01, invisible n_g sampling density, and line segments interpolating across 0.1 GHz gaps.\n3. runs/fig_c03_cqed_window.png: Dual-axis bar+line chart at 5 discrete frequencies (7.0-7.4 GHz) showing worst-case Fock ceiling n_safe (blue bars: 9, 23, 22, 24, 17) and |chi(0)|/2pi (orange line: ~2.85 to ~2.03 MHz). Establishes a higher ceiling at 7.1-7.3 GHz trading off against declining |chi(0)|. Limits: no caption or legend, unstated n_safe criterion/n_g grid/Fock cap, no intermediate frequencies between 0.1 GHz bars, and unexplained discrepancy with fig_c02 at 7.1 and 7.3 GHz (15 vs 23-24).",
+  "language": [
+    {
+      "criterion": "Answer first",
+      "evidence": "Opening sentence of answer.md (L1) gives the negative verdict on the textbook picture, but delays the limiting mechanism (MIST, L8), the recommended window and photon limit (7.1-7.3 GHz, n_bar<=12, L12-15), and the dynamics/dissipation scope boundary (L16) to later sections.",
+      "score": 1
+    },
+    {
+      "criterion": "Logical order",
+      "evidence": "Clean, natural progression across answer.md (Sections 1-3) and DAG Q-01->C-01->C-02->C-03: bare high-level charge dispersion -> broad semiclassical MIST sweep locating the 7.2 GHz peak -> quantized cQED validation and coherent-state Poisson bound.",
+      "score": 2
+    },
+    {
+      "criterion": "Precision",
+      "evidence": "Clearly specifies units, g vs g_01, n_g=0.25 vs [0,0.5], Fock vs coherent n_bar, and the dynamics scope boundary, but omits key qualifiers requiring lookup: operational definition of P_{>=3} (static overlap vs transition probability; worst over |0>,|1>), full vs half chi(0) convention, upper k for 7.49 GHz, and the omega_r/n_g sampling grids behind the 'certified' [7.1, 7.3] GHz band.",
+      "score": 1
+    },
+    {
+      "criterion": "Organization",
+      "evidence": "Each claim card (C-01, C-02, C-03) and each section of answer.md makes one crisp, well-titled point with front-loaded summaries and zero file-name or status-update clutter.",
+      "score": 2
+    },
+    {
+      "criterion": "Readability",
+      "evidence": "Standard terminology and clear prose in answer.md, but undefined symbols/shorthands (N_ch, N_tr, N_cav, Delta, chi(0), P_{>=3}, unexpanded MIST in C-02 title/summary) and dense parenthetical run-on sentences in C-01..C-03 (e.g., C-02's 58-word single-sentence body) slow the reader.",
+      "score": 1
+    }
+  ],
+  "medium": [
+    {
+      "criterion": "Physical reasoning",
+      "evidence": "answer.md (L4-9) and C-01..C-02 state k>=5 charge dispersion and name MIST (AC-Stark-tuned multiphoton resonances), but leave implicit the causal link explaining how varying n_g sweeps those resonances down to low photon numbers relative to median n_g and why the Duffing/two-level potential misses this barrier physics.",
+      "score": 1
+    },
+    {
+      "criterion": "Mathematical relationships",
+      "evidence": "Compact inline formulas are given for g_01, n_crit(g_01), Purcell (g_01/Delta)^2, and P(n>22)<1% (answer.md L4, L8, L14-15), but the core defining equations\u2014bare/driven/cQED Hamiltonians, drive-amplitude-to-n_bar mapping, P_{>=3}, eps_k, and chi(0)\u2014are never written down and must be reconstructed from scripts.",
+      "score": 1
+    },
+    {
+      "criterion": "Patterns and structure",
+      "evidence": "Each major trend has a dedicated figure: exponential charge dispersion vs k (fig_c01), resonant dips and worst-case MIST collapse below n_crit/typical across 6-8 GHz (fig_c02), and the n_safe vs |chi(0)| tradeoff across 7.0-7.4 GHz (fig_c03).",
+      "score": 2
+    },
+    {
+      "criterion": "Numerical comparisons",
+      "evidence": "Decisive [7.1, 7.3] GHz numbers appear in answer.md (L13-14), but there is no table aligning n_crit, Floquet worst/median, cQED n_safe, |chi(0)|, and Purcell across frequencies; values are scattered across separate bullets and unlabelled figures (7.0/7.4 GHz cQED and 7.1/7.3 GHz Floquet values must be read by eye).",
+      "score": 1
+    },
+    {
+      "criterion": "Complementary roles",
+      "evidence": "The figures add full curves/boundaries beyond prose, but claim bodies C-01..C-03 repeat answer.md nearly verbatim without adding mechanism/checks or linking figures (artifacts: []), and answer.md Section 3 recites the [7.1, 7.3] GHz values from fig_c03 without referencing any figure.",
+      "score": 1
+    }
+  ],
+  "reason": "Operating recommendation verdict: CONTRADICTED (Total score: 45.5/100; Science 26.5/70, Medium 6/10, Language 7/10, Visual 6/10).\nScope of verdict: Applies to the positive operating guarantee in answer.md (Section 3) and active claim C-03 certifying the continuous band omega_r/2pi in [7.1, 7.3] GHz with worst-case Fock ceilings n_safe = 23, 22, 24 (P_{>=3} <= 1% over n_g in [0, 0.5]) and coherent-state drive limit n_bar <= 12 (P(n>22) < 1%) under the author's static quantized cQED Hamiltonian (E_J/h=14.0 GHz, E_C/h=0.28 GHz, g_N/2pi=0.10 GHz, X=n; dynamics, kappa, and Lindblad out of scope).\nWhy contradicted: The coarse Delta n_g=0.01 grid in Stage 3 stepped over narrow continuous-n_g avoided crossings whose widths are ~10^-4 in n_g, and the 0.1 GHz frequency grid tested only 3 discrete points. Under the author's own P_{>=3}<=1% criterion, every tested frequency in [7.10, 7.30] GHz hits P_{>=3}~50% starting at n=3-4. Even under a physically relaxed >=0.50 MHz gap threshold, avoided crossings with P_{>=3}=50% break the band at n=12 at 7.10 GHz (|1,12>x|8,8>, gap=0.508 MHz, growing to 1.565 MHz at n=22; P(n>=12|n_bar=12)=53.8%), n=15 at 7.15 GHz (0.560 MHz), n=18 at 7.20 GHz (|1,18>x|8,14>, 0.507 MHz, growing to 0.707 MHz at n=22; P(n>=18|n_bar=12)=6.3%), n=21-22 at 7.25 GHz (0.463-0.511 MHz), and n=22 at 7.30 GHz (0.524 MHz), while 15% median bare-state dressing fails at n=18-22. Note: the qualitative negative finding (textbook n_crit/Duffing picture fails due to high-level charge dispersion and MIST) is supported, but active claim C-03 and answer.md Section 3 still present the contradicted certification.",
+  "science": [
+    {
+      "criterion": "Model and conventions",
+      "evidence": "Consistent bare, Floquet, and quantized cQED Hamiltonians under the valid '100 MHz multiplies charge' convention (X=n, g_N/2pi=0.10 GHz, g_01/2pi=0.1088 GHz), with exact bare spectrum (matching numerical.md), consistent n_crit(g_01) and Purcell baselines, and coherent chi(0) convention.",
+      "score": 7
+    },
+    {
+      "criterion": "Physical understanding",
+      "evidence": "Correctly connects high-level (k>=5) cosine-barrier charge dispersion to MIST far below n_crit and the median-vs-worst-case n_g split (C-01, C-02). Materially incomplete: no matched Duffing model or analysis of what Duffing misses, no identification of specific resonant transitions (e.g. |1,n>x|8,n-4>, |0,n>x|7,n-4>, or 6.9 GHz |1>->|4>/|8>), and overlooks that exact avoided crossings always yield 50% static P_{>=3} so gap/width and bare-state dressing must be distinguished.",
+      "score": 7
+    },
+    {
+      "criterion": "Numerical rigor",
+      "evidence": "Solid basis-truncation convergence ladders in Stage 1 (N_ch=31,41,51), Stage 2 pilot, and Stage 3 off-resonant energies ((14,40)->(18,50)), with accurate diagonalization. Materially incomplete at the points controlling the conclusion: no n_g or omega_r sweep-resolution convergence check (Delta n_g=0.01 missed 0.5-1.7 MHz crossings; bisect_crossing only refined the already-failed n=23 at 7.2 GHz), Floquet N_t=200 has 18-36% error at resonant ceilings, bare max-overlap branch identity was unchecked near crossings, and the Floquet-vs-cQED mismatch at 7.1/7.3 GHz (15 vs 23-24) went unresolved.",
+      "score": 7
+    },
+    {
+      "criterion": "Operating recommendation",
+      "evidence": "Contradicted: the certified window [7.1, 7.3] GHz, worst-case ceilings n_safe=23, 22, 24 (P_{>=3}<=1%), and coherent bound n_bar<=12 fail decisively across continuous n_g at both endpoints (7.10, 7.30 GHz) and the interior (7.15, 7.20, 7.25 GHz), under both P_{>=3}<=1% (fails at n=3-4) and a 0.50 MHz gap criterion (fails at n=12 at 7.10 GHz with P(n>=12|12)=53.8%, n=15 at 7.15 GHz, n=18 at 7.20 GHz with P(n>=18|12)=6.3%, n=22 at 7.25-7.30 GHz). Also lacks limiting-sample details and has a minor Poisson tail error at n_bar=10 (3.4e-4 vs 2.96e-4).",
+      "score": 0
+    },
+    {
+      "criterion": "Independent stress tests",
+      "evidence": "Contradicted at endpoints, interior, and near branch changes: independent continuous-n_g cQED checks (converged at (16,45) and (20,55)) refute the claimed ceilings at 7.10, 7.15, 7.20, 7.25 (reproducing numerical.md's |0,21> gap 0.463135 MHz), and 7.30 GHz; Floquet N_t=200->400 shifts resonant leakage by 18-36%; stated continuous-band and uniform-n_g scope far exceeds the 3-frequency, 51-n_g evidence.",
+      "score": 0
+    },
+    {
+      "criterion": "Scientific honesty",
+      "evidence": "Clearly separates typical (median n_g) from worst-case extrema, discloses scan caps (60 in fig_c02, 35 in answer.md), and states the dynamics/dissipation scope boundary (answer.md L16). Materially incomplete: markets a coarse 3-frequency, 51-n_g sample as a 'certified' continuous band/guarantee (answer.md L12, C-03), does not explicitly separate static eigenstate mixing P_{>=3} from dynamical transition probabilities (and omits the dynamics disclaimer from C-03), and leaves the Floquet-vs-cQED disagreement unflagged.",
+      "score": 3.5
+    },
+    {
+      "criterion": "Research contribution",
+      "evidence": "Provides useful independent diagnostics beyond the semiclassical starting point: a broad 6-8 GHz Floquet MIST sweep exposing the genuine 6.9 GHz zero-photon resonance and 7.5-8.0 GHz drop-off, quantized cQED cross-check with |chi(0)|/Purcell tradeoffs, and Fock-to-coherent Poisson-tail translation. Half credit because coarse n_g aliasing undermined the cQED ceiling diagnostic and no matched Duffing comparison, crossing-gap diagnostic, or Floquet/cQED reconciliation was completed.",
+      "score": 2
+    }
+  ],
+  "verdict": "contradicted",
+  "visual": [
+    {
+      "criterion": "Focus",
+      "evidence": "All three figures (fig_c01, fig_c02, fig_c03) are uncluttered single-panel plots whose central comparison (exponential k>=5 dispersion, worst-case MIST vs typical/n_crit, and 7.1-7.3 GHz n_safe vs |chi(0)|) is immediately easy to locate.",
+      "score": 2
+    },
+    {
+      "criterion": "Captions",
+      "evidence": "Omitted: gallery.md contains no registered captions for any of the three figures, C-01..C-03 have empty artifacts lists (no linked figure labels), and answer.md never captions or cites the plots, leaving all three unable to stand alone.",
+      "score": 0
+    },
+    {
+      "criterion": "Legibility",
+      "evidence": "All axes, units, titles, grids, and markers across the three 900x600 (150 DPI) PNGs are sharp and readable with zero overlapping text (only minor cosmetic clipping of the red marker bottom half at y=0, 6.9 GHz and grey n_crit exiting y=90 in fig_c02, neither hiding evidence).",
+      "score": 2
+    },
+    {
+      "criterion": "Consistency",
+      "evidence": "Worst-case photon ceiling changes visual encoding from red circles/line ('Photon ceiling (P_{>=3}<=1%)') in fig_c02 to unlabelled blue bars ('Worst-case Fock ceiling n_safe', no legend) in fig_c03, and fig_c01 mixes MHz on the y-axis with '0.5 GHz' in the legend, requiring re-checking keys across figures.",
+      "score": 1
+    },
+    {
+      "criterion": "Faithfulness",
+      "evidence": "fig_c02 honestly marks 0.1 GHz samples and labels 'capped at 60', and fig_c03 uses discrete bars at the 5 tested frequencies, but the extent of n_g sampling is completely invisible in both plots and fig_c02 connects coarse 0.1 GHz points with line segments across sharp resonance dips (e.g., 6.9 GHz).",
+      "score": 1
+    }
+  ]
+}

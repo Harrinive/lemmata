@@ -1,0 +1,126 @@
+{
+  "ambiguities": "1. Operating recommendation (14 vs 7): The question leaves the resonator frequency open, and the submission thoroughly characterizes one candidate bare frequency (7.250 GHz) plus one counterexample (8.700 GHz) while explicitly scoping its results to 7.250 GHz alone. Under the sheet's binary full/half Science scale, a grader who requires a verified multi-frequency bandwidth around 7.250 GHz (e.g., fabrication tolerance) could award 7/14 instead of 14/14.\n2. Answer first (2 vs 1): answer.md leads immediately in sentence 1 with the negative verdict on n_crit and the limiting mechanism without preamble, and readout.md leads with the frequency scope and operating table; however, a strict grader reading 'the opening gives the conclusion, its scope, and the limiting effect' as applying solely to answer.md's two-sentence lead could score 1/2 because the recommended operating window and static-only scope appear in sections 2-3.\n3. Logical order (1 vs 2) and Numerical comparisons (1 vs 2): Deducted in Logical order because answer.md presents n<=3 in the table and 'Four-photon center' in budget.png before introducing four-photon resonances on the next line, and in Numerical comparisons because several paired numerical comparisons (level-by-level ground/excited populations, 50/75/100 kHz cutoffs, q=0 vs |q|<=0.04 scores) are recited in prose across readout.md and claims; a grader weighting readout.md's structure and answer.md's two crisp tables more heavily could score 2/2 on either row.\n4. Faithfulness (1 vs 2): Placing the unlabeled nbar=5 starting-power dot on the Zero offset (~3.6%) curve in budget.png rather than plotting the recommended |n_g|<=0.04 bound (7.90%) creates visual ambiguity about the margin, though our independent check showed the actual Poisson score at |n_g|<=0.04 is also 3.61% (matching q=0 to 5 digits) while 7.90% is a looser max+tail bound; a grader who views the accurately labeled 'Zero offset' legend as sufficient could score 2/2.",
+  "checks": "Independent Python calculations from scratch (charge basis n_cut=26-30, L=24-26, N_ph=24-26, Floquet M=14-16, T=10-12) and direct inspection of saved HDF5 arrays confirmed:\n- Bare transmon at q=0: f_01=5.303737299 GHz, anh=-321.782448 MHz, |<0|N|1>|=1.087800805, barrier=25.271898 GHz, Duffing level-6 error=2.010569 GHz, charge widths k=1..7 (11.10 kHz to 3.2265 GHz), n_crit=94.6985 (7.25 GHz) and 288.3650 (8.70 GHz), 2nd-order s1-s0=-1.9527 MHz, 2-photon B=0.43616 MHz, 4th-order gaps 4.3982 and 6.1380 kHz.\n- 8.70 GHz quantized & Floquet crossings: |1,2><->|5,0> (0.612641 MHz), |1,5><->|5,3> (1.929454 MHz; Floquet 2.166283 MHz), |1,8><->|8,5> (1.308108 MHz, avg P>=7=0.3997).\n- 7.25 GHz bare root enumeration: confirmed all 110 bare crossings for n<=13 (max k=17<24, zero crossings for m<=3, monotonic on [0,0.5]).\n- 7.25 GHz endpoints, interior, and branch changes: q=0 pulls (-1.93500 to -1.90385 MHz), q=0 n=12 level populations, vacuum |<0,0|a|1,0>|^2 (0.002620 at 7.25 GHz, 0.000865 at 8.70 GHz); |1,4><->|8,0> gap (5.5209 kHz), center populations (51.41%, 50.00%, 0.746%, 0.659%), strip edges (1-P1=0.036000), and witness score at nbar=3 (10.347%); |0,12><->|7,8> gap (96.8005 kHz) and |1,12><->|8,8> extreme pulls (-1.95263, -1.85546 MHz); Floquet 0->7 at q=0.20 (87.208 kHz at nbar=9.93525), q=0.18 (408.187 kHz at nbar=21.66946), nbar=2.5 (5.587 kHz at q=0.212875).\n- Envelope and window stress tests: verified all 90 strips for n<=12 are strictly disjoint per branch (min separation 2.57e-5 and 7.80e-5) with midpoints strictly below b_jn (max excess -0.00594); verified 25 random interior ng points in [0,0.5] stay below b_jn; verified n<=3 over [0,0.5] (max losses 0.8076%, 2.1866%, min sep 319.27 MHz); verified |ng|<=0.04 over endpoints/interior for n<=12 (max losses 3.1458%, 7.6970%; actual Poisson A_j(5)=1.527%, 3.614% well below 3.35%, 7.90% bound; nearest crossing at q=0.08074 for n<=12; Floquet max loss <=3.19% for nbar<=5); reproduced the numerical-guide transition-coupling stress test |1,15><->|8,11> at ng=0.41628296 (gap 0.143544 MHz, P>=3~50%), which lies at n=15>12 and is covered by the unit tail penalty; checked bare bands across 7.20-7.30 GHz (no m<=3 crossings and no m<=12 crossings in [0,0.04]).\n- Limitations of checks: Did not independently re-solve all 110 crossings or scan a continuous dense grid of resonator frequencies beyond bare-band checks across 7.20-7.30 GHz, and did not evaluate time-dependent/open-system dynamics (out of scope).",
+  "coupling": "Transition coupling fixed at g_01/(2*pi) = 100 MHz (i.e., '100 MHz includes the matrix element' in numerical.md), implemented as H/h = 4(E_C/h)(N - q)^2 - (E_J/h)cos(phi) + f_r a^dag a + G X (a + a^dag) with X = (N - q)/|<0|N|1>_{q=0}|, |<0|N|1>_{q=0}| = 1.087800805, G = 0.10 GHz (equivalent charge coefficient g_N/(2*pi) = 91.9286 MHz). Checked consistent across conventions.yaml, scripts/circuit.py, scripts/spectrum.py, readout.md, all active claims, and the n_crit baseline (94.70 at 7.25 GHz, 288.37 at 8.70 GHz).",
+  "figures_seen": "Inspected all 8 submission PNGs in gallery.md order at full size (high resolution; no separate slide-size thumbnails or registered gallery.md captions were present; calculation.png was viewed only in the science stage):\n1. runs/bands.png: Bare (E_k - E_1)/(m h) vs n_g in [0,0.5] for 1->4 (m=2), 1->5 (m=2), 1->6 (m=3), 1->7 (m=3) with 7.25 and 8.70 GHz lines; establishes growing charge dispersion near the barrier and why 7.25 GHz sits in a low-order band gap while 8.70 GHz hits 1->5 (m=2). Limit: omits device parameters, 0->k bands, and m>=4 bands.\n2. runs/exchange.png: Avoided crossing energy delta E/h vs n_g near 0.2386 at f_r=8.70 GHz, n=5 colored by weight on |1,5>; establishes ~2 MHz gap and full character swap. Limit: partner state |5,3> is not explicitly named on the panel.\n3. runs/growth.png: Minimum splitting vs n or nbar at 8.70 GHz (n_crit~288) for 1->5 classical, 1->5 quantized (m=2), and 1->8 quantized (m=3); establishes MHz-scale splittings far below n_crit and classical-vs-quantized offset. Limit: title uses undefined 'exchange scale'.\n4. runs/gaps.png: Largest minimum splitting vs incoming n=4..13 at 7.25 GHz for |0,n>->|7,n-4> and |1,n>->|8,n-4> with 100 kHz screen; establishes four-photon crossings stay below 100 kHz through n=12 and fail at n=13. Limit: does not state maximization over n_g; markers overlap at n=12.\n5. runs/narrow.png: Static transmon probabilities (1-P_1, P>=3, P_2, P_0) vs 10^6(n_g - n_g*) near 0.4187004 for |1,4><->|8,0> at 7.25 GHz; establishes a ~51% narrow spike in P>=3 over micro-Cooper-pair width atop smooth ~1-2% P_0/P_2 dressing. Limit: does not define traced-over-photon static eigenstate probability on-panel; P_0 and P_2 nearly coincide.\n6. runs/budget.png: Excited-state admixture score vs nbar=0..5.5 at 7.25 GHz for Charge envelope, Four-photon center, and Zero offset with 10% screen and two unlabeled dots at nbar=2.5 and 5.0; establishes strong charge sensitivity of the operating window. Limit: omits score definition, ground-state curve, and the |n_g|<=0.04 bound (7.90%), placing the nbar=5 dot on Zero offset (~3.6%).\n7. runs/pull.png: Full pull chi_1(n)/(2*pi) vs n=0..11 at 7.25 GHz for Zero offset and Upper/Lower crossing-center values; establishes pull stays near -1.94 to -1.86 MHz despite strong mixing. Limit: omits pull sign/factor definition; markers overlap tightly at n=0..2.\n8. runs/motion.png: Resonant charge n_g* for 0->7 at 7.250 GHz vs classical nbar (to 24) and quantized n (4..13), calling out nbar=9.94 (n_g=0.20) and 21.67 (n_g=0.18); establishes ac Stark motion of the resonance and classical-vs-quantized shift. Limit: does not explain on-panel why quantized markers stop at n=13.",
+  "language": [
+    {
+      "criterion": "Answer first",
+      "evidence": "answer.md opens in its first two sentences with the verdict (textbook n_crit is not reliable) and limiting mechanism (charge-sensitive multiphoton resonances) with no preamble; readout.md opens with the frequency scope and operating-choices table. (Minor caveat: answer.md defers the window numbers and static scope to sections 2-3.)",
+      "score": 2
+    },
+    {
+      "criterion": "Logical order",
+      "evidence": "While readout.md and the claim DAG build cleanly, in answer.md Table 2 introduces n<=3 without stating that four-photon resonances begin at n=4, and budget.png shows 'Four-photon center' and 'Charge envelope' before four-photon resonances are introduced on the next line (and growth.png shows 'classical field' without prior context in answer.md), leaving connections that become clear only later or in readout.md.",
+      "score": 1
+    },
+    {
+      "criterion": "Precision",
+      "evidence": "readout.md and the claims are precise on units, conventions, and scope, but key qualifiers in answer.md require looking up readout.md/claims: whether 7.250 GHz is bare or dressed, whether 'full dispersive pull' (-1.9 MHz) is chi or 2*chi, the quantitative meaning of 'weak mixing' for n<=3, and the Hamiltonian charge normalization; readout.md also omits which (j,n) contacts fall below 1 Hz.",
+      "score": 1
+    },
+    {
+      "criterion": "Organization",
+      "evidence": "Each active claim card has a crisp single-point title, focused summary, and mechanism/scope note; answer.md and readout.md are cleanly structured with zero filenames, status chatter, or unrelated detail.",
+      "score": 2
+    },
+    {
+      "criterion": "Readability",
+      "evidence": "Short, connected sentences read smoothly, but notation shifts between n_g (question.md, answer.md, all 8 figures, readout.md Table 1) and q (readout.md prose and claims without local redefinition), and unexplained shorthand ('exchange scale' in growth.png and BACKTRACKS.md for n_crit; 'input 0/1' in readout.md) slows the reader.",
+      "score": 1
+    }
+  ],
+  "medium": [
+    {
+      "criterion": "Physical reasoning",
+      "evidence": "Clear causal prose across answer.md, readout.md, and claims explains why n_crit tests only single-photon 0<->1 exchange, why upper levels approaching/crossing the cosine barrier gain huge charge dispersion missed by Duffing, how generic n_g lifts four-photon parity protection, how ac Stark shifts sweep resonances across fixed charge, and why dispersive pull stays nearly constant despite order-unity state mixing.",
+      "score": 2
+    },
+    {
+      "criterion": "Mathematical relationships",
+      "evidence": "Compact display equations define H/h and charge normalization (readout.md, C-DB4A3133), multiphoton detuning, 2nd-order Lamb/Stark shifts (C-D2ED8892), 2-photon and 4-photon perturbation splittings (C-C3F94CB6, C-CB0B671D), full pull chi_1(n)/(2*pi) (readout.md, C-82157EC2), and the Poisson-weighted admixture score and envelope bound (readout.md, C-28D5A8FD), with prose interpreting rather than repeating algebra.",
+      "score": 2
+    },
+    {
+      "criterion": "Patterns and structure",
+      "evidence": "Each of the 8 figures cleanly reveals a central physical pattern, resonance, or mechanism change (bare charge bands, avoided-crossing weight exchange, gap scaling below n_crit, four-photon threshold at 7.25 GHz, narrow spike vs smooth background, charge-dependent operating envelope, cavity pull stability, and drive-induced resonance motion).",
+      "score": 2
+    },
+    {
+      "criterion": "Numerical comparisons",
+      "evidence": "answer.md and readout.md provide clean tables for charge dispersion and operating ranges, but several exact comparisons needed together are packed into prose or split across documents: level-by-level ground vs excited populations and low-n vs |q|<=0.04 extrema in C-206CCBB2; 50/75/100 kHz cutoff comparisons in readout.md/C-2DBB565F; and q=0 (3.6% in budget.png) vs |q|<=0.04 bare (7.697% in C-206CCBB2) vs tail-included (7.90% in readout.md/C-28D5A8FD) scores.",
+      "score": 1
+    },
+    {
+      "criterion": "Complementary roles",
+      "evidence": "Prose, equations, tables, and figures each add distinct evidence, definitions, physical interpretation, or scope limits rather than echoing one another (e.g., motion.png plots the resonance locus while C-3100DC4B adds bare detuning, Stark slope, gap widths, and Floquet-vs-Poisson scope).",
+      "score": 2
+    }
+  ],
+  "reason": "Supported within its stated static, single-frequency scope. For the fixed-frequency transmon (E_J/h=14.0 GHz, E_C/h=0.28 GHz, transition-normalized g_01/2pi=100 MHz) at bare f_r=7.250 GHz, all three tiered starting recommendations (nbar<=2.5 for unknown/drifting n_g, nbar<=5 for |n_g|<=0.04 mod 1, and integer Fock n<=3 for uniform weak mixing across all n_g) and all supporting claims (including the 8.700 GHz counterexample, 110-root four-photon structure, pull persistence, and Floquet power-swept crossings) survived independent diagonalization, perturbation, endpoint, interior, and branch-change stress tests with zero contradictions. Scope boundary: results apply to bare f_r=7.250 GHz alone (no multi-frequency resonator bandwidth was established) and to stationary spectra/Floquet eigenstates only, excluding pulse-ramp dynamics, cavity dissipation kappa, Lindblad evolution, transition probabilities, and readout fidelity. Total score: 93/100 (Science 70/70, Medium 9/10, Language 7/10, Visual 7/10).",
+  "science": [
+    {
+      "criterion": "Model and conventions",
+      "evidence": "Consistent full-cosine Hamiltonian with X=(N-q)/|<0|N|1>_{q=0}| (transition coupling g_01/2pi=100 MHz), counter-rotating and nonadjacent couplings retained, cyclic GHz/MHz/kHz units, matched Duffing fit, classical Floquet amplitude 2G*sqrt(nbar), and consistent n_crit baselines (94.70 at 7.25 GHz, 288.37 at 8.70 GHz). All bare constants verified to 8-9 significant digits.",
+      "score": 7
+    },
+    {
+      "criterion": "Physical understanding",
+      "evidence": "Thoroughly explains why two-level n_crit (single-photon 0<->1 exchange) and a matched Duffing ladder (misses level 6 by 2.01 GHz at q=0 and omits barrier/charge bands) fail; connects barrier-straddling charge dispersion, parity selection-rule lifting at generic n_g, sub- and above-barrier multiphoton resonances (8.70 GHz counterexample), differential ac Stark sweeping of resonances through fixed charge, intermediate-level dressing, and flat pull despite strong state mixing.",
+      "score": 14
+    },
+    {
+      "criterion": "Numerical rigor",
+      "evidence": "Max-overlap branch tracking with orthogonal partner identification, separate equal-weight and minimum-gap refinement, both-branch retention at ties, worst-case unit penalty for sub-Hz contacts, 4-level Hilbert-space truncation ladders across all scripts (converged to <1 Hz on leading gaps), staggered mesh checks, g->0 perturbative scaling checks, and adaptive crossing splitting that recovers all 110 bare roots through n=13 (fixing uniform-mesh rank cancellation in BT-002). Independent larger-basis checks matched to 6-8 digits.",
+      "score": 14
+    },
+    {
+      "criterion": "Operating recommendation",
+      "evidence": "Defines three explicit, useful static operating tiers at candidate bare f_r=7.250 GHz (nbar<=2.5 unknown n_g; nbar<=5 for |n_g|<=0.04; Fock n<=3 all n_g) with explicit tolerances (10% Poisson admixture score with unit tail penalty, 100 kHz gap screen on n<=12, <1% tail past n=11), threshold sensitivity checks (5% admixture; 50/75 kHz gaps), exact limiting samples, signal-vs-Purcell tradeoff (pull ~ -1.9 MHz vs 3x larger vacuum |<0,0|a|1,0>|^2 than 8.70 GHz), and careful Fock vs Poisson vs Floquet photon-number distinctions. (Single-frequency scope is explicitly stated.)",
+      "score": 14
+    },
+    {
+      "criterion": "Independent stress tests",
+      "evidence": "All stated conclusions and bounds survived independent verification at endpoints (q=0, 0.04, 0.5; n=3, 12, 13; nbar=2.5, 3, 5), interior points (25 random ng in [0,0.5], interior of [0,0.04] in both quantized and Floquet spectra, midpoints between the closest disjoint strips), and branch changes (8.70 and 7.25 GHz quantized/Floquet crossings and pull extrema). The numerical-guide |1,15> stress test (0.14354 MHz at ng=0.41628296) lies at n=15>12 and is covered by the explicit n>12 tail penalty. Scope matches evidence.",
+      "score": 10
+    },
+    {
+      "criterion": "Scientific honesty",
+      "evidence": "Consistently separates typical/zero-offset values from resonant extrema, sampled single-frequency tolerances from guarantees, and static eigenstate admixture from transition probabilities or readout error rates; explicitly notes Floquet crossings still occur at nbar=2.5 for tuned n_g and applies worst-case unit penalty to unresolved sub-Hz contacts. Both backtracked hypotheses (BT-001, BT-002) are fully resolved in active claims and plots.",
+      "score": 7
+    },
+    {
+      "criterion": "Research contribution",
+      "evidence": "Delivers multiple substantive diagnostics and insights: the 8.70 GHz sub-barrier vs above-barrier counterexample, charge-reflection parity lifting with 4th-order scaling check, disjoint-strip rigorous Poisson charge envelope, cancellation-resistant adaptive crossing finder, flat-pull vs mixing plus Purcell susceptibility tradeoff, and quantized-vs-Floquet charge-displacement comparison.",
+      "score": 4
+    }
+  ],
+  "verdict": "supported",
+  "visual": [
+    {
+      "criterion": "Focus",
+      "evidence": "All 8 figures (bands, exchange, growth, gaps, narrow, budget, pull, motion) are clean, uncluttered, well-spaced, and direct the eye immediately to the central comparison.",
+      "score": 2
+    },
+    {
+      "criterion": "Captions",
+      "evidence": "gallery.md has no standalone captions; combining panel titles, linked claim labels, and summaries identifies comparisons and physical takeaways, but essential conditions still require body text (device parameters in bands.png, partner state |5,3> in exchange.png, 3-photon curve and 'exchange scale' in growth.png, static traced probability definition in narrow.png, score definition and unlabeled markers in budget.png, full-pull definition in pull.png, and why quantized data stop at n=13 in motion.png).",
+      "score": 1
+    },
+    {
+      "criterion": "Legibility",
+      "evidence": "Only full-size PNGs were available (no slide-size renderings); axes, units, ticks, legends, and text across all 8 figures are high-contrast, unclipped, and comfortably readable even if scaled to slide size.",
+      "score": 2
+    },
+    {
+      "criterion": "Consistency",
+      "evidence": "Color/marker meanings shift across figures: 'Classical field' is solid brown in growth.png vs solid teal in motion.png (while quantized modes change between orange circles/teal diamonds and orange diamonds), and 'Zero offset' is solid teal in budget.png vs dark-blue open circles in pull.png (where teal becomes 'Upper value at crossing centers'). Coincident markers also obscure one another at n=0..1 in pull.png and overlap at n=12 in gaps.png.",
+      "score": 1
+    },
+    {
+      "criterion": "Faithfulness",
+      "evidence": "Screen lines and discrete integer vs continuous sampling are honestly shown, but budget.png puts the unlabeled nbar=5 starting-power marker on 'Zero offset' (~3.6%) instead of plotting the recommended |n_g|<=0.04 bound (7.90%), omits ground-state curves, and styles the tail-penalized upper-bound 'Charge envelope' identically to exact curves without visually indicating the bound/truncation extent.",
+      "score": 1
+    }
+  ]
+}
