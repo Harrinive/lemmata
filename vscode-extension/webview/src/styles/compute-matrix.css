@@ -13,7 +13,7 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  height: 36px;
+  height: 100%;
   flex: 1 1 auto;
 }
 
@@ -21,7 +21,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 36px;
+  height: 100%;
   flex: none;
 }
 
@@ -135,12 +135,12 @@
   cursor: default;
 }
 
-/* Flat VS Code Underline Sub-Tabs (1.5px bottom accent bar, zero pill container) */
+/* Flat VS Code Underline Sub-Tabs (2px inset bottom accent bar, zero clipping) */
 .wb-subtabs.wb-cm-underline-tabs {
   display: inline-flex;
   align-items: stretch;
   gap: 2px;
-  height: 36px;
+  height: 100%;
   padding: 0;
   margin: 0;
   border: 0;
@@ -161,10 +161,9 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 36px;
+  height: 100%;
   padding: 0 9px;
   border: 0;
-  border-bottom: 1.5px solid transparent;
   border-radius: 0;
   background: transparent;
   color: var(--vscode-descriptionForeground, var(--fg-2));
@@ -175,7 +174,7 @@
   white-space: nowrap;
   flex: none;
   box-shadow: none;
-  transition: color 120ms ease, border-color 120ms ease, background-color 120ms ease;
+  transition: color 120ms ease, background-color 120ms ease;
 }
 
 .wb-subtab.wb-cm-subtab:hover {
@@ -187,8 +186,19 @@
   background: transparent;
   color: var(--vscode-editor-foreground, var(--fg-strong));
   font-weight: 600;
-  border-bottom-color: var(--vscode-focusBorder, var(--brand));
+  border-bottom-color: transparent;
   box-shadow: none;
+}
+
+.wb-subtab.wb-cm-subtab.is-active::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 0;
+  height: 2px;
+  background: var(--vscode-focusBorder, var(--brand));
+  pointer-events: none;
 }
 
 .wb-subtab-count.wb-cm-subtab-count {
@@ -853,7 +863,6 @@
   height: 30px;
   padding: 0 9px;
   border: 0;
-  border-bottom: 1.5px solid transparent;
   border-radius: 0;
   background: transparent;
   color: var(--fg-2);
@@ -863,8 +872,7 @@
   cursor: pointer;
   white-space: nowrap;
   flex: none;
-  margin-bottom: -1px;
-  transition: color 120ms ease, border-color 120ms ease, background-color 120ms ease;
+  transition: color 120ms ease, background-color 120ms ease;
 }
 
 .wb-compute-shell .wb-cm-obs-tab:hover {
@@ -875,7 +883,17 @@
 .wb-compute-shell .wb-cm-obs-tab.is-active {
   color: var(--fg-strong);
   font-weight: 600;
-  border-bottom-color: var(--brand);
+}
+
+.wb-compute-shell .wb-cm-obs-tab.is-active::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: 0;
+  height: 2px;
+  background: var(--brand);
+  pointer-events: none;
 }
 
 .wb-compute-shell .wb-cm-sweep-controls {
@@ -1668,6 +1686,24 @@
   background: transparent;
   box-shadow: none;
   padding: 4px 0 2px;
+}
+
+.wb-compute-shell .wb-chart-stage {
+  width: 100%;
+  max-width: 840px;
+  margin: 0 auto;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 4px;
+}
+
+.wb-compute-shell .wb-chart-svg {
+  max-height: 360px;
+}
+
+.wb-compute-shell .wb-chart-shell.is-frameless .wb-chart-header {
+  width: 100%;
+  max-width: 840px;
+  margin: 0 auto;
 }
 
 .wb-compute-shell .wb-chart-header {

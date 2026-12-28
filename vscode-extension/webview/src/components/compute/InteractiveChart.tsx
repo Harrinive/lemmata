@@ -118,7 +118,7 @@ export function InteractiveChart({
   const svgRef = useRef<SVGSVGElement | null>(null);
 
   const width = 760;
-  const basePad = { top: 14, right: 20, bottom: 32, left: 66 };
+  const basePad = { top: 14, right: 20, bottom: 32, left: 42 };
 
   const layout = useMemo(() => {
     const allXRaw: Array<number | string> = [];
@@ -239,10 +239,10 @@ export function InteractiveChart({
     const yTicksNum = validNumsY.length > 0 ? niceTicks(yMin, yMax, 5, yScale === 'log') : [];
     const xFmt = formatAxisTickLabels(xTicksNum, 3);
     const yFmt = formatAxisTickLabels(yTicksNum, 3);
-    const maxYTickChars = yFmt.labels.reduce((m, s) => Math.max(m, s.length), 5);
+    const maxYTickChars = yFmt.labels.reduce((m, s) => Math.max(m, s.length), 1);
     const pad = {
       ...basePad,
-      left: Math.max(basePad.left, Math.min(116, Math.ceil(18 + maxYTickChars * 7.4))),
+      left: Math.max(basePad.left, Math.min(112, Math.ceil(22 + maxYTickChars * 7.4))),
     };
     const plotW = width - pad.left - pad.right;
     const plotH = height - pad.top - pad.bottom;
