@@ -90,8 +90,8 @@ for source, kind, target in [
     assert claims[target]["status"] == ("refuted" if kind == "refutes" else "superseded")
     assert any(e["kind"] == kind and e["target"] == target for e in claims[source]["edges"])
 g = audit_graph_compact(d)
-assert g["total_claims"] == len(claims) == 29 and g["cluster_count"] == 6
-assert g["priority_counts"] == {"core": 8, "supporting": 13, "archived": 8}
+assert g["total_claims"] == len(claims) == 30 and g["cluster_count"] == 6
+assert g["priority_counts"] == {"core": 8, "supporting": 14, "archived": 8}
 assert g["core_subgraph_connected"] and not g["warnings"] and not g["has_cycles"]
 info["graph"] = g
 recs = load_workspace_receipts(d)
@@ -100,7 +100,7 @@ runs = {
     for line in (d / "runs/runs.jsonl").read_text().splitlines()
     if line.strip()
 }
-assert len(recs) == len(runs) == len(info["files"]) == 15 and {r.run_id for r in recs} == runs, (
+assert len(recs) == len(runs) == len(info["files"]) == 16 and {r.run_id for r in recs} == runs, (
     "Missing or invalid verification records"
 )
 assert all(
@@ -108,7 +108,7 @@ assert all(
     for r in recs
 )
 figures = [json.loads(line) for line in (d / "runs/figures.jsonl").read_text().splitlines()]
-assert len(figures) == len({f["fig_path"] for f in figures}) == 14
+assert len(figures) == len({f["fig_path"] for f in figures}) == 15
 for fig in figures:
     assert hashlib.sha256((d / fig["fig_path"]).read_bytes()).hexdigest() == fig["sha256"]
     assert set(fig["run_ids"]) <= runs
@@ -204,4 +204,14 @@ assert order["priority_excitation"][0, 22] < 0.1 and order["parallel_excitation"
 np.testing.assert_allclose(
     arrays("08_exchange")["transmon_excitation"][0], order["parallel_excitation"][0], atol=1e-5
 )
+# Reconstruct all plotted medians, including the paired differences at 7.26 GHz.
+separation = arrays("15_contrast")
+info["frequency_difference_MHz"] = {}
+for device in ("charge", "transition"):
+    samples = small[device + "_frequency_difference_at_10"][1:]
+    expected = np.array([np.median(samples[:, ::k], axis=1) for k in (8, 4, 2, 1)])
+    np.testing.assert_allclose(separation[device + "_median"], expected, atol=1.0e-10, rtol=0)
+    info["frequency_difference_MHz"][device] = expected[-1].tolist()
+info["excited_branch_minima"] = [order[rule + "_minimum"][1] for rule in ("parallel", "priority")]
+np.testing.assert_allclose(info["excited_branch_minima"], [4.07622, 5.2371], atol=0.0001)
 print(json.dumps(info, indent=2))

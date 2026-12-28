@@ -23,7 +23,7 @@ The [offline reader](../reference/Readout.html) also works without a Python envi
 .venv/bin/python -B demos-and-benchmarks/transmon-readout/benchmark/operator/verify_arrays.py
 ~~~
 
-The [saved check](../review/records/checks.json) records the original results. The original check counted the photon tail at the cutoff as a coordinate. The current check uses the explicit HDF5 dimension scales and includes that result among the 79 arrays it verifies. The check compares the coordinate arrays and values directly.
+The [saved check](../review/records/checks.json) records the original results. The original check counted the photon tail at the cutoff as a coordinate. The current check uses the explicit HDF5 dimension scales and includes that result among the 187 result arrays it verifies. The check compares the coordinate arrays and values directly.
 
 ## Calibration records
 

@@ -78,7 +78,11 @@ At 7.26 GHz compare the energies $E_{j,n}$ of successive states on branch $j$. T
 $$
 \chi_1(n)=\frac{E_{1,n+1}-E_{1,n}-E_{0,n+1}+E_{0,n}}{h}.
 $$
-At step ten its charge median $\widetilde\chi_1$ is about $-2.23$ MHz for the charge calibration and $-1.89$ MHz for the transition calibration. The [frequency contrast](runs/06_pull.png) remains similar across the nine frequencies. It gives no decisive advantage to 7.26 GHz and cannot establish a readout time or fidelity.
+At step ten its charge median $\widetilde\chi_1$ is about $-2.23$ MHz for the charge calibration and $-1.89$ MHz for the transition calibration. The circled samples lie on a smooth trend. They give no decisive advantage to 7.26 GHz. The [dressing comparison at this frequency](runs/06_pull.png) shows how the qubit can mix with higher levels while the resonator frequencies remain distinct.
+
+![Charge medians for the transition from step ten to step eleven. The circles mark 7.26 GHz under the two coupling conventions.](runs/15_contrast.png)
+
+A median over charges can hide individual resonances. Determining readout time and fidelity requires the response to a specific pulse.
 
 Earlier recommendations of nine or twelve photons combined a 15% median dressing tolerance, a gap criterion and a [Poisson occupancy tail](runs/07_tail.png). Those choices belong to the historical comparison. Reversible dressing can disappear on an adiabatic return. A gap alone gives no traversal rate. [Sank et al.](https://arxiv.org/abs/1606.05721) measured populations after stimulation and ringdown.
 

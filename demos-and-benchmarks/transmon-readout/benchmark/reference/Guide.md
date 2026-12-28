@@ -1,65 +1,79 @@
-# Exploring the readout result
+# Exploring the transmon reference
 
-Open [Readout.html](Readout.html) for a self-contained reading copy. It includes the [answer](answer.md), the nine-frequency comparison, all claim notes and all seven figures. The **Compare limits** tab lets you change the interpretation of 100 MHz and the resonator frequency. It reads precomputed samples. Its dressing column shows the independent 21-charge calculation for comparison with the 101-charge decision.
+Open the [offline reader](Readout.html) for the [answer](answer.md), the two coupling choices and all 15 figures. In [Compare](Readout.html#limits), select a frequency and move the photon budget. Compare the number of charges reaching threshold in each basis with the result at a refined resonance. All views use saved data.
 
-Open the directory itself in Lemmata for the native Knowledge Map and Compute Matrix. With Lemmata installed, the standalone viewer also opens from the directory with the following command.
+For the native Knowledge Map and Compute Matrix, open this directory as a Lemmata workspace in VS Code or run the following command here.
 
 ~~~sh
 lemmata view .
 ~~~
 
-Keep this completed workspace separate from the blank seed given to new researchers. It contains the worked answer.
+Keep the worked example separate from the seed supplied to new researchers. The [graded 0.2 snapshot](../review/records/reference.zip) preserves the original answer and its evaluation.
 
 ## Knowledge Map
 
-The map has 18 claims in three sections. The six core results form a connected argument. Select a section title and switch to Micro to read each slide. Double-click a claim to inspect the notes and sources. The initial whole-map view is compact.
+Eight core claims connect the main argument. The complete graph contains 30 claims and 57 connections. It distinguishes models from the interpretation of their results. Expand a claim for its notes and evidence. Show archived claims to inspect the two refutations and the two replacements.
 
-| Section | What to inspect |
+| Section | What to look for |
 |---|---|
-| Charge and resonances | Compare the growth of charge dispersion with the driven oscillator control. The fixed-charge hypothesis is refuted by the frequency scan. |
-| Quantized spectrum | Compare the population exchange at a narrow avoided crossing with the two separate photon cutoffs. Open the dressing definition to see why the sum over photon states matters. |
-| Readout Stability | Compare the signed frequency pull with state dressing, then trace the conversion from Fock index to coherent mean. The pulse question remains open. |
+| Isolated Transmon | Higher levels acquire a much stronger charge dependence. Calibrate the coupling before applying a two-level estimate. |
+| Classically Driven Transmon | Compare the cosine potential and the matched Duffing oscillator. Follow the color through the Floquet gap to see the excited qubit state change branches. |
+| Quantized Transmon and Resonator | Read the product-state labels at the ends of each curve. Changing charge at fixed photon labels can exchange the character of the states. An adiabatic return can reverse the mixing. |
+| Photon Addition | Hold charge fixed and follow successive eigenstates. Compare parallel assignment with constructing one entire branch first. Examine the narrow peak missed by a coarse grid. |
+| Readout Stability | Compare the two resonator frequencies with the charge sensitivity. Which information would a readout pulse supply? |
+| Historical Screening Criteria | Inspect the old gap and dressing cutoffs and the Poisson tail. These explain the earlier answer. They cannot determine post-readout transition probabilities. |
 
-The seven numerical claims retain proposed status. Passing numerical checks indicate reproducible checks within a model. Model validity and experimental performance require separate judgment.
+The fixed-charge hypothesis and the claim that dressing forces a residual transition are refuted. The branch diagnostic supersedes the original screening assumption. The conditional recommendation supersedes the proposed coherent means. The original calculation remains reproducible. Active numerical claims await scientific review even when their numerical checks pass.
 
 ## Compute Matrix
 
-Each row below leads to a saved study in order. Use **Studies** to switch and **Data** to browse the arrays. The frequency axes are sampled coordinates. Colors between samples carry no additional certification.
+Use **Studies** to switch studies and **Data** to view the selected arrays. The 11 studies contain 16 runs. The table groups calculations by the question they address.
 
-| Study | Suggested inspection | Origin |
-|---|---|---|
-| 1. Charge dispersion | [Excitation bands](runs/01_bands.h5) with level and charge axes. Compare with the basis ladder. | Fresh charge diagonalization checked against a saved spectrum after aligning the energy origin. |
-| 2. Multiphoton resonances | Open **Runs** for the [Duffing](runs/02_control.h5) and [cosine](runs/02_floquet.h5) controls. Both contain the same mean-photon axis and the observable **upper_weight**. The cosine value is the largest over 101 charges, while the oscillator lacks a charge coordinate. | Fresh matched Duffing basis sweep, archived Floquet scan, fresh midpoint evolution at the limiting doublet. |
-| 3. Offset charge | Compare [zero-charge and charge-refined limits](runs/03_survey.h5). Points at the scan cap are lower bounds. | Saved 111-point positive-detuning subset of a wider Floquet survey. |
-| 4. Narrow crossing | Open the [upper and lower eigenstate weights](runs/04_crossing.h5). | Fresh shift-invert diagonalization in Cooper-pair and photon bases. |
-| 5. Photon cutoffs | Compare [both calibrations](runs/05_limits.h5) at the same nine frequencies. The level and product deficits refer to the 7.26 GHz diagnostic with 25 photons. | Archived full photon ladders plus fresh independent checks of the limiting branches and a separate two-point comparison. |
-| 6. Cavity pull | Compare [dressing and loss of pull](runs/06_pull.h5). | Archived 7.26 GHz spectrum with 151 charges and 72 photon states. |
-| 7. Coherent statistics | Inspect [the tail surface](runs/07_tail.h5) and its direct finite sums. | New probability calculation based on study 5. |
+| Question | Saved results |
+|---|---|
+| How does offset charge change the isolated spectrum? | [Charge bands and coupling calibration](runs/01_bands.h5). |
+| What does the classical drive mix? | [Cosine transmon](runs/02_floquet.h5), [matched oscillator](runs/02_control.h5) and [quasienergies and level weights](runs/11_modes.h5). Compare a period average with the mode weights at a fixed drive phase. |
+| Where did the candidates come from? | The [historical frequency scan](runs/03_survey.h5) used the 100 MHz charge coefficient alone. The five blue diamonds motivated the denser nine-frequency comparison under both calibrations. |
+| Which states mix at a small gap? | [Charge scan](runs/04_crossing.h5) with product overlaps on both sides of the crossing. |
+| Can the branch label change? | [Fixed-charge trajectories](runs/08_exchange.h5) and [assignment comparison](runs/14_order.h5). For each case compare the first qualifying occupation with the minimum along the branch. |
+| How often does the grid detect an excitation? | [Baseline grid and threshold variations](runs/09_survey.h5), [larger basis](runs/12_basis.h5) and [local charge refinement](runs/13_zoom.h5). |
+| What lies between samples? | [Refined four-photon resonances](runs/10_charges.h5) with direct projections onto both products for both members of each doublet. |
+| Can we still distinguish the two resonator frequencies? | [Frequency contrast and dressing](runs/06_pull.h5) for the historical charge calibration. The [step-ten comparison](runs/15_contrast.h5) gives the contrast for both devices at each frequency from the baseline grid. |
+| How did the earlier recommendation arise? | [Historical cutoffs](runs/05_limits.h5) and [coherent photon statistics](runs/07_tail.h5). |
 
-In study 2, choose the cosine file and open **cosine_upper_weight** for an offset-charge versus mean-photon heatmap. Open **period_propagator** and switch among magnitude, phase, real and imaginary parts. This matrix acts on 16 bare levels over one drive period. It describes a periodic Hamiltonian. It does not simulate a readout pulse.
+## Numerical scope
 
-## Evidence and scope
+The [source manifest](Sources.md) distinguishes archived inputs from the [current calculations](scripts/). The interaction uses the shifted charge operator throughout. A Floquet period describes a stationary periodic drive. No calculation propagates a readout pulse through ringdown.
 
-The [input manifest](Sources.md) separates the preserved data from the newly computed arrays. The archived solvers live under [sources](sources/). The [current calculations](scripts/) read those inputs and save dimensioned arrays under [runs](runs/). All results are local. For portability, the eight verification records use a workspace-relative path to the conventions file. Their checksums were recomputed after this change. The inputs, measured values and tolerances are unchanged. No access to the original cluster is needed for the reader.
-
-- At 7 GHz the independent midpoint calculation uses 256, 512, 1024 and 2048 steps per period. The final gap differs from the archived result by less than 1 Hz.
-- At 7.25 GHz the independent narrow-crossing calculation increases the charge cutoff from 14 to 24 Cooper pairs and the photon basis from 43 to 65 states. It uses the charge operator shifted by the offset charge throughout.
-- Across the nine samples the baseline uses 14 transmon levels and 70 photon states. The independent local checks use a charge cutoff of 16 and 49 photon states for the gaps. They use 16 transmon levels and 50 photon states for dressing. The local solver searches near each candidate identified by the baseline. Agreement checks the identity and size of the limiting doublet. It cannot exclude all other pairs.
-- At a gap cutoff, the reported local minima on each side of the boundary refer to the level-seven partner. At a dressing cutoff, the median is over uniform offset charges for each computational branch. The larger of the two medians sets the decision. The full product-state deficit and reduced level deficit are distinct observables.
-- The example threshold on the Poisson tail is a design choice. A different tolerance or a time-dependent question can yield a different recommendation.
+- The survey follows 56 additions for 401 charges, nine candidate frequencies and a separate 7 GHz control. It repeats all 8,020 combinations at 14 × 74 and 18 × 88 transmon and photon basis states. A saved onset of $-1$ means no hit on the tracked sequence. Grid counts include both endpoints with equal weight. They carry no assumed device charge distribution.
+- The baseline saves the two nominal thresholds and shifts of half a level in either direction. Across the candidates at a budget of 30 photons, raising the thresholds reduces the maximum count from five to three for the charge calibration and four for the transition calibration. Lowering them raises both counts to six. The samples have insufficient resolution for precise probabilities.
+- The 7.26 GHz trajectory uses 20 × 94 states. The file also holds the 18 × 88 survey and the sequence of four basis sizes used to check the early onset. The zoom estimates the interval above threshold from a local interpolation. Its width concerns this one peak.
+- The targeted searches resolve one pair at each frequency and calibration. They cannot exclude other resonances. The assignment comparison checks those 18 pairs, the 7.25 GHz doublet with 21 photons on the ground branch and the early excited-branch peak at 7.26 GHz. It does not repeat the entire survey with a different assignment.
+- The two independently executed baseline grids gave identical integer-budget counts. The largest difference in a reported branch minimum was below $3\times10^{-7}$ photons. Increasing the basis changes some classifications. A passing convergence check for one observable cannot certify an entire curve.
 
 ## Reproduction
 
-For a numerical replay, use a separate working copy and materialize its locked environment with **uv sync --frozen**. Preserve the original evidence. Run the eight calculations in the order below from the working copy of the complete workspace. This repeats the local calculations using the included inputs. It does not rerun the full historical search.
+Use a separate copy of this complete workspace to preserve the supplied results. Run the following commands in that copy. The worker count controls simultaneous solves. Start with one worker on a memory-constrained machine. The two full surveys dominate the cost.
 
 ~~~sh
-export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
-uv run python hooks/track_run.py --study 'Charge dispersion and coupling calibration' --claim C-01 -- scripts/01_bands.py
-uv run python hooks/track_run.py --study 'Multiphoton resonances at 7 GHz' --claim C-02 -- scripts/matched.py
-uv run python hooks/track_run.py --study 'Multiphoton resonances at 7 GHz' --claim C-02 -- scripts/02_floquet.py
-uv run python hooks/track_run.py --study 'Offset charge and the frequency survey' --claim C-03 -- scripts/03_survey.py
-uv run python hooks/track_run.py --study 'Static mixing at a narrow crossing' --claim C-04 -- scripts/04_crossing.py
-uv run python hooks/track_run.py --study 'Photon cutoffs under both calibrations' --claim C-05 -- scripts/05_limits.py
-uv run python hooks/track_run.py --study 'Cavity pull and state dressing' --claim C-06 -- scripts/06_pull.py
-uv run python hooks/track_run.py --study 'Coherent photon statistics' --claim C-07 -- scripts/07_tail.py
+uv sync --frozen
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 WORKERS=1
+uv run --frozen python hooks/track_run.py --study 'Charge dispersion and coupling calibration' --claim C-01 -- scripts/01_bands.py
+uv run --frozen python hooks/track_run.py --study 'Multiphoton resonances at 7 GHz' --claim C-02 -- scripts/matched.py
+uv run --frozen python hooks/track_run.py --study 'Multiphoton resonances at 7 GHz' --claim C-02 -- scripts/02_floquet.py
+uv run --frozen python hooks/track_run.py --study 'Offset charge and the frequency survey' --claim C-03 -- scripts/03_survey.py
+uv run --frozen python hooks/track_run.py --study 'Static mixing at a narrow crossing' --claim C-04 -- scripts/04_crossing.py
+uv run --frozen python hooks/track_run.py --study 'Historical gap and dressing criteria' --claim C-05 -- scripts/05_limits.py
+uv run --frozen python hooks/track_run.py --study 'Resonator frequency separation and dressing' --claim C-06 -- scripts/06_pull.py
+uv run --frozen python hooks/track_run.py --study 'Coherent photon statistics' --claim C-07 -- scripts/07_tail.py
+uv run --frozen python hooks/track_run.py --study 'Photon addition at the four-photon resonance' --claim C-08 -- scripts/08_exchange.py
+uv run --frozen python hooks/track_run.py --study 'Ionization across offset charges' --claim C-09 -- scripts/09_survey.py
+uv run --frozen python hooks/track_run.py --study 'Charge tuning of the four-photon resonance' --claim C-10 -- scripts/10_charges.py
+uv run --frozen python hooks/track_run.py --study 'Multiphoton resonances at 7 GHz' --claim C-11 -- scripts/11_modes.py
+uv run --frozen python hooks/track_run.py --study 'Ionization across offset charges' --claim C-12 -- scripts/12_basis.py
+uv run --frozen python hooks/track_run.py --study 'Ionization across offset charges' --claim C-13 -- scripts/13_zoom.py
+uv run --frozen python hooks/track_run.py --study 'Photon addition at fixed charge' --claim C-14 -- scripts/14_order.py
+uv run --frozen python hooks/track_run.py --study 'Resonator frequency separation and dressing' --claim C-15 -- scripts/15_contrast.py
 ~~~
+
+These commands replay the numerical work from the preserved inputs. They leave the original historical search and the editorial graph reconstruction outside the replay. To verify a clean checkout, run [verify_arrays.py](../operator/verify_arrays.py) in the repository environment. To regenerate the self-contained reader, run [build_reader.py](../operator/build_reader.py) with Pandoc, h5py, NumPy and PyYAML installed.

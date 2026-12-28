@@ -1,0 +1,148 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Transmon readout · A static comparison</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#122d44;--muted:#506777;--accent:#005995;--line:#d7e3ea;--paper:#fff}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;line-height:1.56;font-size:17px}
+a{color:var(--accent);text-underline-offset:3px;text-decoration-thickness:1px}a:hover{text-decoration-thickness:2px}
+header{position:sticky;top:0;z-index:10;background:#fffffff7;border-bottom:1px solid var(--line)}
+nav{margin:auto;max-width:1080px;display:flex;align-items:center;gap:25px;padding:0 22px;white-space:nowrap}
+nav strong{margin-right:auto;letter-spacing:-.03em;font-size:18px}nav a{text-decoration:none;font-size:15px;font-weight:550;padding:17px 0 15px;border-bottom:3px solid transparent;color:var(--muted)}
+nav a.current{color:var(--ink);border-color:var(--accent)}
+main{max-width:836px;margin:auto;padding:50px 28px 130px}
+h1,h2{line-height:1.16;letter-spacing:-.035em;text-wrap:balance}
+h1{font-family:Georgia,serif;font-size:clamp(36px,5vw,53px);margin:12px 0 23px;font-weight:500}
+h1+p{font-size:19px;line-height:1.5}
+h2{margin:44px 0 20px;font-size:27px}
+.eyebrow,summary span{font-size:12px;text-transform:uppercase;letter-spacing:.09em;font-weight:700;color:var(--accent);margin:0}
+p{margin:18px 0}li{margin:10px 0}
+img{width:100%;display:block}.inset{display:block; margin:25px 0 12px}
+article{margin-top:60px;border-top:1px solid var(--line);padding-top:24px}article h2{margin:10px 0 22px}article,details{scroll-margin-top:86px}
+.fig{width:100%;border:1px solid var(--line);border-radius:8px;overflow:hidden;cursor:zoom-in;background:white;padding:0}
+dialog{position:fixed;max-width:98vw;max-height:98vh;overflow:auto;padding:0;border:none;background:white;cursor:zoom-out}
+dialog::backdrop{background:#0b2339cd}dialog img{width:auto;min-width:900px;max-height:95vh}
+table{border-collapse:collapse;width:100%;margin:22px 0;font-size:15.5px;font-variant-numeric:tabular-nums;line-height:1.42}
+th,td{text-align:left;padding:11px 12px;vertical-align:top;border-bottom:1px solid var(--line)}
+th{background:#eff5f8;font-size:14px}
+table tr.pick{background:#e9f5fb;color:var(--accent);font-weight:650}
+table tr+tr:hover{background:#f6fafc}
+math{font-size:1.1em}math[display=block]{padding:18px 8px;background:#f6fafc;margin:18px auto;display:block;text-align:center;overflow-x:auto;font-size:1.25em}
+.muted,.edge{font-size:15px;color:var(--muted)}
+fieldset{border:0;margin:20px 0;padding:0;display:flex;flex-wrap:wrap;gap:1em}label{cursor:pointer}
+input{accent-color:var(--accent);width:17px;height:17px;vertical-align:-2px}
+select{font:inherit;color:var(--ink);background:white;border:1px solid #90acbd;padding:7px 10px;cursor:pointer;border-radius:6px}
+.callout{border-left:4px solid var(--accent);background:#f2f7fa;padding:19px 22px;margin:25px 0}
+.callout strong{display:block;font-size:24px;line-height:1.35;letter-spacing:-.02em;margin-bottom:4px}
+summary{font-weight:570;cursor:pointer;padding:16px 0}summary span{display:inline-block;width:125px}
+details,.row{border-top:1px solid var(--line)}.row{padding:9px 0}.row b{color:var(--muted);margin-right:14px}
+.note{padding:1px 13px 18px 24px}.edge{margin:6px 0}
+[open] summary{color:var(--accent)}.scroll{overflow:auto}
+@media(max-width:740px){nav{gap:15px;justify-content:space-between;padding:0 14px}nav strong{display:none}nav a{font-size:14px}main{padding:35px 17px 95px}summary span{width:auto;margin-right:.8em}table{font-size:14px}th,td{padding:9px 6px}body{font-size:16px}h1+p{font-size:17px}}
+@media(max-width:510px){nav a{font-size:12px}nav{gap:9px}table{font-size:13px}th{font-size:12px}h2{font-size:23px}}
+@media print{header,dialog{display:none}article{break-before:page}img,table,math,h2{break-inside:avoid}h2{break-after:avoid}main{padding:0}body{font-size:11pt}}
+figure{margin:24px 0}figcaption{color:var(--muted);font-size:.94em;line-height:1.48;margin-top:9px}
+section,article,details,h2{scroll-margin-top:82px}
+.header-note{font-size:.9em;color:var(--muted)}.note{border-left:2px solid #d8e6ec}
+.badge{font-size:.8em;color:#874019;font-weight:600;margin-right:.7em}
+summary span{width:auto;margin-right:1em}
+math[display=block]{max-width:100%;overflow:auto}p,summary{overflow-wrap:anywhere}
+section[hidden]{display:none}
+dialog{border-radius:8px}dialog button{position:fixed;right:2vw;top:2vh;padding:8px 14px;border:1px solid var(--line);border-radius:6px;background:white;color:var(--ink);font-size:16px}
+input[type=range]{width:100%;cursor:pointer}
+output{font-variant-numeric:tabular-nums;font-weight:700}
+.choice{display:grid;gap:15px;grid-template-columns:repeat(auto-fit,minmax(195px,1fr))}
+.choice label{font-weight:600;font-size:.9em}.choice select{display:block;width:100%;margin:6px 0 12px}
+.cell{font-weight:600;font-variant-numeric:tabular-nums}
+.fig:focus-visible,summary:focus-visible,a:focus-visible{outline:3px solid #bc440a;outline-offset:3px}
+@media(max-width:650px){#C-06 math[display=block]{font-size:.9em;padding-inline:1px}.note{padding:1px 0 12px 10px}math[display=block]{font-size:1.05em}nav{overflow:auto}}
+</style>
+<header><nav aria-label="Contents"><strong>Transmon readout</strong><a href="#answer">Answer</a><a href="#limits">Compare</a><a href="#map">Claims</a><a href="#studies">Studies</a></nav></header>
+<main>
+<section id="answer">
+<p class="eyebrow">Transmon readout &ensp;/&ensp; Static spectrum</p>
+@ANSWER@
+<p><a href="#limits">Compare the nine frequencies →</a></p>
+</section>
+<section id="limits" hidden>
+<p class="eyebrow">Quantized transmon and resonator</p>
+<h1>Which charges reach high excitation?</h1>
+<p>Choose a coupling and a resonator frequency. The counts use the minimum mean occupation on each <a href="#A-09">photon-addition branch</a> with parallel assignment. A charge counts once if either branch reaches its threshold by the selected budget.</p>
+<div class="choice">
+<label>Meaning of 100 MHz<select id="device"><option value="charge">Charge coefficient</option><option value="transition">Transition coupling</option></select></label>
+<label>Resonator frequency<select id="freq">@FREQUENCIES@</select></label>
+</div>
+<label for="budget">Mean resonator occupation budget &nbsp; <output id="photons" for="budget">20</output> photons</label>
+<input id="budget" type="range" min="0" max="40" value="20" step="1">
+<div class="callout" aria-live="polite"><strong id="tally"></strong><span id="smaller"></span></div>
+<p>The two bases can give different counts. The uniform grid misses narrow peaks between samples. These fractions describe a finite set of charges and give no readout error probability.</p>
+<h2>What lies between samples?</h2>
+<p>Four photons can couple the ground state to level seven. At addition step ten, compare the mean transmon level at the center of that resonance with the nearest charge on the grid. The ground branch reaches its threshold at level two.</p>
+<table><thead><tr><th>Charge selection</th><th>Offset charge (2e)</th><th>Mean level</th></tr></thead>
+<tbody><tr><td>Nearest grid point</td><td id="near"></td><td id="sampleNt"></td></tr>
+<tr class="pick"><td>Refined resonance</td><td id="center"></td><td id="centerNt"></td></tr></tbody></table>
+<p id="diagnosis"></p>
+<p><a href="#fig10">See all eighteen crossings</a> &nbsp; · &nbsp; <a href="#fig14">Compare assignment rules</a></p>
+<h2>Compare frequencies at the same budget</h2>
+<p>At step ten, subtract the ground-branch frequency from the excited-branch frequency at each charge. The table gives the median difference. This measures <a href="#A-05">readout contrast</a>. The counts use the larger basis. The <a href="#fig15">frequency comparison</a> uses 14 transmon levels and 74 photon states.</p>
+<table><thead><tr><th>Frequency<br>(GHz)</th><th>Affected charges<br>out of 401</th><th>Median difference<br>(MHz)</th></tr></thead><tbody id="sweep"></tbody></table>
+</section>
+<section id="map" hidden>
+<p class="eyebrow">Knowledge Map</p>
+<h1>Follow the argument by model</h1>
+<p>The first three sections change the physical system being described. Photon addition then tests how to follow the joint eigenstates. Expand a claim for its equations, evidence and connections. Archived claims preserve the reasoning behind earlier decisions.</p>
+@CLAIMS@
+</section>
+<section id="studies" hidden>
+<p class="eyebrow">Compute Matrix</p>
+<h1>Figures and studies</h1>
+<p>These 15 figures come from 11 studies. The matched Duffing control shares the driven-transmon plot. Select a figure to enlarge it.</p>
+@STUDIES@
+</section>
+</main>
+<dialog aria-label="Full-size figure"><img alt=""><button type="button">Close</button></dialog>
+<script>
+const data = @DATA@
+const el = id => document.getElementById(id)
+function compare(){
+  const rows = data[el("device").value], i = Number(el("freq").value), b = Number(el("budget").value)
+  const row = rows[i]
+  el("photons").textContent = b
+  el("tally").textContent = row.large[b] + " of 401 charges " + (row.large[b]===1?"reaches":"reach") + " the threshold"
+  el("smaller").textContent = "This count uses 18 transmon levels and 88 photon states. Reducing the basis to 14 levels and 74 photon states gives " + row.small[b] + "."
+  el("near").textContent = row.nearest_charge.toFixed(6)
+  el("center").textContent = row.center.toFixed(8)
+  el("sampleNt").textContent = row.nearest_excitation.toFixed(3)
+  el("centerNt").textContent = row.center_excitation.toFixed(3)
+  el("diagnosis").textContent = "At resonance the splitting is " + (1000*row.gap).toFixed(1) +
+    " kHz in frequency units. The first qualifying occupation is " + row.first.toFixed(2) +
+    " photons. The minimum falls to " + row.minimum.toFixed(2) + " under parallel assignment."
+  const table = el("sweep")
+  table.replaceChildren()
+  rows.forEach((r,j)=>{
+    const tr=table.insertRow()
+    if(i===j)tr.className="pick"
+    for(const v of [r.f.toFixed(2),r.large[b],r.contrast.toFixed(3)])tr.insertCell().textContent=v
+  })
+}
+const dialog=document.querySelector("dialog")
+document.querySelectorAll("button.fig").forEach(btn=>btn.addEventListener("click",()=>{
+  const img=dialog.querySelector("img")
+  img.src=btn.firstElementChild.src; img.alt=btn.firstElementChild.alt
+  dialog.showModal()
+}))
+dialog.addEventListener("click",()=>dialog.close())
+function navigate(){
+  const target=el(location.hash.slice(1))||el("answer"), section=target.closest("section")||el("answer")
+  document.querySelectorAll("section").forEach(s=>s.hidden=s!==section)
+  document.querySelectorAll("nav a").forEach(a=>{
+    if(a.hash==="#"+section.id){a.classList.add("current");a.setAttribute("aria-current","page")}
+    else{a.classList.remove("current");a.removeAttribute("aria-current")}
+  })
+  if(target.tagName==="DETAILS")target.open=true
+  if(target===section)scrollTo(0,0)
+  else target.scrollIntoView({block:"start"})
+}
+document.querySelectorAll("select,input").forEach(c=>c.addEventListener("input",compare))
+addEventListener("hashchange",navigate)
+compare();navigate()
+</script>
+</html>
