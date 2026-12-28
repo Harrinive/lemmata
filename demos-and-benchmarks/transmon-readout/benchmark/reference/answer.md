@@ -1,6 +1,6 @@
 # How far can we drive a transmon during readout?
 
-**Use 7.26 GHz to test the readout pulse and its sensitivity to offset charge.** The two qubit states still produce distinct resonator frequencies there. A narrow resonance can nevertheless mix the qubit with a highly excited state. At all nine tested frequencies from 7.24 to 7.32 GHz, both interpretations of the coupling admit such a resonance at some offset charge. The static spectrum alone leaves the maximum reliable drive undetermined.
+**The spectrum identifies resonances but leaves the maximum reliable drive open.** Consider 7.26 GHz as a test case for sensitivity to offset charge. The two qubit states still produce distinct resonator frequencies there. A narrow resonance can nevertheless mix the qubit with a highly excited state. At all nine tested frequencies from 7.24 to 7.32 GHz, both interpretations of the coupling admit such a resonance at some offset charge.
 
 ## Why a stable qubit frequency can be misleading
 
@@ -33,7 +33,7 @@ A Floquet mode repeats after one period up to a phase. That phase defines its qu
 
 ![Quasienergies at 7 GHz with the charge coefficient set to 100 MHz and a mean of 6.5 photons. Color gives the weight of the excited qubit state at a fixed drive phase.](runs/11_modes.png)
 
-The [blue diamonds in the frequency scan](runs/03_survey.png) mark candidates for further study. That scan used a chosen gap of $h\times0.50$ MHz to compare resonances. Even a smaller gap can hide strong mixing.
+The [blue diamonds in the frequency scan](runs/03_survey.png) mark candidates for further study. That historical scan used only $G_N=100$ MHz and a chosen gap of $h\times0.50$ MHz to compare resonances. Even a smaller gap can hide strong mixing.
 
 ## What does a photon do to the joint system?
 
@@ -55,11 +55,11 @@ An empty set means the tracked states leave this onset unresolved. These thresho
 
 ![At 7.25 GHz the arrows connect successive photon additions at fixed charge. With parallel assignment the branches exchange character. A leftward step reduces the mean photon number in the resonator.](runs/08_exchange.png)
 
-The two mixed states compete for the same successor. If the ground branch gets first choice, it returns to low excitation at the next step. [Changing the assignment order](runs/14_order.png) preserves strong mixing at all 20 tested resonances. The first qualifying step survives in each case. The minimum qualifying occupation can occur later and depends on the assignment.
+The two mixed states compete for the same successor. With parallel assignment $B_7$ reaches the pair at step 17 and claims the preferred successor before $B_0$ reaches the pair at step 21. Building the entire ground branch first lets it return to low excitation at the next step. [Changing the assignment order](runs/14_order.png) preserves strong mixing at all 20 tested resonances. The first qualifying step survives in each case. The minimum qualifying occupation can occur later and depends on the assignment.
 
 ## Why the uniform survey misses resonances
 
-For each frequency we count each of 401 evenly spaced charges on $[0,0.5]$ once if either branch reaches its threshold by a specified occupation. The table gives the **largest count across the nine candidate frequencies** at each budget using 18 transmon levels and 88 photon states. The separate 7 GHz control is excluded.
+For each frequency we count each of 401 evenly spaced charges on $[0,0.5]$ once if either branch reaches its threshold by a specified occupation. We use parallel assignment and the minimum over the whole tracked branch. The table gives the **largest count across the nine candidate frequencies** at each budget using 18 transmon levels and 88 photon states. The separate 7 GHz control is excluded.
 
 | Mean occupation budget | 10 | 20 | 30 | 40 |
 |---|---:|---:|---:|---:|
@@ -76,9 +76,9 @@ At each candidate frequency and both calibrations, four photons mix $|0,10\rangl
 
 At 7.26 GHz compare the energies $E_{j,n}$ of successive states on branch $j$. The signed separation of the two resonator frequencies is
 $$
-\delta f_r(n)=\frac{E_{1,n+1}-E_{1,n}-E_{0,n+1}+E_{0,n}}{h}.
+\chi_1(n)=\frac{E_{1,n+1}-E_{1,n}-E_{0,n+1}+E_{0,n}}{h}.
 $$
-At step ten its charge median is about $-2.23$ MHz for the charge calibration and $-1.89$ MHz for the transition calibration. This [frequency contrast](runs/06_pull.png) motivates testing the readout there. It alone cannot establish a readout time or fidelity.
+At step ten its charge median $\widetilde\chi_1$ is about $-2.23$ MHz for the charge calibration and $-1.89$ MHz for the transition calibration. The [frequency contrast](runs/06_pull.png) remains similar across the nine frequencies. It gives no decisive advantage to 7.26 GHz and cannot establish a readout time or fidelity.
 
 Earlier recommendations of nine or twelve photons combined a 15% median dressing tolerance, a gap criterion and a [Poisson occupancy tail](runs/07_tail.png). Those choices belong to the historical comparison. Reversible dressing can disappear on an adiabatic return. A gap alone gives no traversal rate. [Sank et al.](https://arxiv.org/abs/1606.05721) measured populations after stimulation and ringdown.
 

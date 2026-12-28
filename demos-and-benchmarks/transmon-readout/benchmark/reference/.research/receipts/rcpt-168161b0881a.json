@@ -1,9 +1,9 @@
 {
-  "receipt_id": "rcpt-b4f002e509aa",
+  "receipt_id": "rcpt-168161b0881a",
   "contract_id": "default-physics-check",
-  "contract_sha256": "d99f9572e8b05805af3cf3c6b94b49224e6fd7bb8c54e3cf0eb03628ecc3bdfc",
+  "contract_sha256": "9914795d91c3687ad2ae2bea401fd5a985501fb40501d5e8b1a31ffc7abc37c2",
   "conventions_sha256": "cc7c5ceb315359d7b356a2f0469379b2dfe485c763a670a165ed7da032246e29",
-  "run_id": "run-2fa1d4fe",
+  "run_id": "run-d8665fec",
   "passed": true,
   "results": [
     {
@@ -21,25 +21,25 @@
       "status": "pass",
       "measured": 0.0,
       "tolerance": 0.0,
-      "message": "All 10 numeric array(s)/value(s) are finite.",
-      "observations": 17
+      "message": "All 9 numeric array(s)/value(s) are finite.",
+      "observations": 16
     },
     {
       "name": "convergence_ladder",
       "passed": true,
       "status": "pass",
-      "measured": 1.6465065307835758e-6,
-      "tolerance": 0.001,
-      "message": "Converged (abs delta 1024.0 -> 2048.0 = 1.647e-06 <= 1.000e-03; step deltas=[1.882e-05, 6.210e-06, 1.647e-06]).",
+      "measured": 1.0459189070388675e-11,
+      "tolerance": 1e-7,
+      "message": "Converged (abs delta 20.0 -> 24.0 = 1.046e-11 <= 1.000e-07; step deltas=[0.000e+00, 1.046e-11, 1.046e-11]).",
       "observations": 4
     }
   ],
-  "created_at": "2026-12-28T02:23:14.779861+00:00",
-  "receipt_sha256": "5d62c085dc7dcf7dd09b15248c6077c3c2375d570bd8a051b0859c819291e5bd",
+  "created_at": "2026-12-28T02:29:22.733411+00:00",
+  "receipt_sha256": "08934c3f99c0e16b728577f99b7c7432631c3afc8d31cca24484c604b773cead",
   "source_sha256": {
-    "scripts/02_floquet.py": "2e6934866c54224813d54511cb221e74d89c1870ab6034b1a9e41b2bf31c32e9",
+    "scripts/01_bands.py": "9cebe4ab201323dd66997eda0a123312651e0f3d542b2b53e1a184b36bf95ebc",
     "scripts/common.py": "2025a127585e08f0b47edb90f9a65950e845e00f23de5c81aeec043299ae0d7a"
   },
   "conventions_file": "conventions.yaml",
-  "metrics_sha256": "0c77d5772e61c9be74068d8fde4c2f9063b1471f597ae4b7641fbd6d6cd6800f"
+  "metrics_sha256": "a1604e68cba3d93972e620a143fa4faea71425965af77c960ababec2aeaf976c"
 }

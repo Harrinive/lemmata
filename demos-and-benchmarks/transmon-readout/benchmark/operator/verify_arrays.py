@@ -91,7 +91,7 @@ for source, kind, target in [
     assert any(e["kind"] == kind and e["target"] == target for e in claims[source]["edges"])
 g = audit_graph_compact(d)
 assert g["total_claims"] == len(claims) == 29 and g["cluster_count"] == 6
-assert g["priority_counts"] == {"core": 8, "supporting": 17, "archived": 4}
+assert g["priority_counts"] == {"core": 8, "supporting": 13, "archived": 8}
 assert g["core_subgraph_connected"] and not g["warnings"] and not g["has_cycles"]
 info["graph"] = g
 recs = load_workspace_receipts(d)
@@ -107,6 +107,11 @@ assert all(
     r.passed and r.has_non_vacuous_pass() and r.is_current(d) and verify_receipt_integrity(r)
     for r in recs
 )
+figures = [json.loads(line) for line in (d / "runs/figures.jsonl").read_text().splitlines()]
+assert len(figures) == len({f["fig_path"] for f in figures}) == 14
+for fig in figures:
+    assert hashlib.sha256((d / fig["fig_path"]).read_bytes()).hexdigest() == fig["sha256"]
+    assert set(fig["run_ids"]) <= runs
 info["receipts"] = len(recs)
 studies = WorkbenchService(d).list_studies(include_thumbnails=False)["studies"]
 info["health"] = {s["title"]: s["overall_health"] for s in studies}
@@ -167,6 +172,9 @@ for i, mode in enumerate(("charge_", "transition_")):
     assert np.all(centers[mode + "center_excitation"] > 3.4)
     assert np.all(centers[mode + "nearest_excitation"] < 0.26)
     assert np.all(centers[mode + "gap"] < 0.1)
+    for label in ("lower_0_10", "upper_0_10", "lower_7_6", "upper_7_6"):
+        assert np.all(centers[mode + label] > 0.45)
+    assert np.all(centers[mode + "gap_discrepancy"] < 1e-5)
     rows = slice(2 + 9 * i, 11 + 9 * i)
     np.testing.assert_array_equal(centers[mode + "center"], order["charge"][rows])
     np.testing.assert_allclose(
@@ -192,7 +200,7 @@ for variant in ("parallel_", "priority_"):
 np.testing.assert_allclose(
     order["parallel_first_occupation"], order["priority_first_occupation"], atol=1e-5
 )
-assert order["priority_excitation"][0, 22] < 0.1 < 6 < order["parallel_excitation"][0, 22]
+assert order["priority_excitation"][0, 22] < 0.1 and order["parallel_excitation"][0, 22] > 6
 np.testing.assert_allclose(
     arrays("08_exchange")["transmon_excitation"][0], order["parallel_excitation"][0], atol=1e-5
 )

@@ -1,9 +1,9 @@
 {
-  "receipt_id": "rcpt-365098f3e81b",
+  "receipt_id": "rcpt-cfb3d444eb69",
   "contract_id": "default-physics-check",
-  "contract_sha256": "5c27528f5612a8ebc692a1e5fdceab728b25a62f19025378ab18203a6b2e3bb5",
+  "contract_sha256": "36ae2f75e07cabcb619cfa768217d6c169a021a1e4a2c4791f8bb1084f12d244",
   "conventions_sha256": "cc7c5ceb315359d7b356a2f0469379b2dfe485c763a670a165ed7da032246e29",
-  "run_id": "run-5e9f685a",
+  "run_id": "run-a5a7a1c2",
   "passed": true,
   "results": [
     {
@@ -21,28 +21,28 @@
       "status": "pass",
       "measured": 0.0,
       "tolerance": 0.0,
-      "message": "All 7 numeric array(s)/value(s) are finite.",
-      "observations": 12
+      "message": "All 13 numeric array(s)/value(s) are finite.",
+      "observations": 20
     },
     {
       "name": "convergence_ladder",
       "passed": true,
       "status": "pass",
-      "measured": 0.011948256827176706,
-      "tolerance": 0.08,
-      "message": "Converged (abs delta 41.0 -> 81.0 = 1.195e-02 <= 8.000e-02; step deltas=[4.927e-02, 1.195e-02]).",
-      "observations": 3
+      "measured": 8.08242361927114e-14,
+      "tolerance": 0.00001,
+      "message": "Converged (abs delta 18.0 -> 20.0 = 8.082e-14 <= 1.000e-05; step deltas=[3.086e-09, 2.442e-12, 8.082e-14]).",
+      "observations": 4
     }
   ],
-  "created_at": "2026-12-28T02:23:15.585101+00:00",
-  "receipt_sha256": "c27bbfeeaee46f9b94e16b420a9769d111ebb5131219879fdfc45f526d14d912",
+  "created_at": "2026-12-28T02:29:23.524829+00:00",
+  "receipt_sha256": "72f58e7dc37e7c41d5e755ebf3bfb7c1aa24237aea65111911fc7126b4dc0e16",
   "source_sha256": {
-    "scripts/13_zoom.py": "0396591cf0f0bfc79e4bee9b893bdc461c0bce3f5efebcb4f239a6ad832c8b7a",
+    "scripts/12_basis.py": "c89af0365cb3a17da9623804c7b1bf9a2acab290cb041d4ac719140cd6828469",
     "scripts/common.py": "2025a127585e08f0b47edb90f9a65950e845e00f23de5c81aeec043299ae0d7a",
     "scripts/branches.py": "2db33e2db2538a7bf42dd9e75edc06462483a1b59a24fb1f7086093e97f5aa5c",
     "sources/method/banded_quantized.py": "b4d42ff921232660e3d5eddf3aeadd9bb47d9c33663cbb4413779e342d172e06",
     "sources/method/transmon_physics.py": "07928832795b0ed12195ff10095fc2d4ae3466544fab2b23d9b84b033222a1af"
   },
   "conventions_file": "conventions.yaml",
-  "metrics_sha256": "0cdaf84676b4198b2b5c1d5424d4905f079b8c03dd2b05bc15f4ce1eaebc8374"
+  "metrics_sha256": "b7a4d6381dc54875882f89232497065f69f5f8fe08484963551b6f5858f8cc49"
 }

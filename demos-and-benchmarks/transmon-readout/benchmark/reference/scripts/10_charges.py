@@ -4,7 +4,7 @@ import os
 
 from matplotlib.transforms import ScaledTranslation
 
-from branches import COUPLINGS, ladder, onset
+from branches import COUPLINGS, build_dense_quantized_fast, eigh, ladder, onset
 from common import amber, blue, checks, finish, h5py, np, panel, save
 from doublet import center
 
@@ -23,9 +23,18 @@ def resonance(item):
     for levels, photons in BASES:
         nt, nr, _, _ = ladder(fr, g, refined, levels, photons, 42)
         hits.append(onset(nt, nr)[0])
+    # Independently verify both product labels on both members at the refined charge.
+    # A level-seven marginal alone cannot identify the resonator photon number.
+    h, _ = build_dense_quantized_fast(refined, fr, g, n_t=18, n_phot=88)
+    energy, u = eigh(h, overwrite_a=True, driver="evd", check_finite=False)
+    proj = u[[10*18, 6*18 + 7]]**2
+    doublet = np.sort(np.argsort(proj.sum(axis=0))[-2:])
+    overlaps = proj[:, doublet].ravel()
+    discrepancy = abs(1000*np.diff(energy[doublet])[0] - gap2)
+    assert overlaps.min() > .35 and discrepancy < .00001
     nearby = round(800*refined)/800
     t, _, _, _ = ladder(fr, g, nearby, 18, 88, 42)
-    return refined, gap2, abs(gap-gap2), nearby, t[0,10], nt[0,10], nt[0,11], *hits
+    return refined, gap2, abs(gap-gap2), nearby, t[0,10], nt[0,10], nt[0,11], *hits, *overlaps, discrepancy
 
 
 def main():
@@ -44,14 +53,19 @@ def main():
                                          ("nearest_charge","2e"),("nearest_excitation","level"),
                                          ("center_excitation","level"),("following_excitation","level")]):
             out[label+"_"+field] = (data[:,k],"frequency",unit)
-        out[label+"_onset"] = (data[:,7:],"frequency levels","photons")
-        diffs.append(data[:,7:])
+        out[label+"_onset"] = (data[:,7:11],"frequency levels","photons")
+        for k, field in enumerate(("lower_0_10", "upper_0_10", "lower_7_6", "upper_7_6")):
+            out[label+"_"+field] = (data[:,11+k],"frequency","1")
+        out[label+"_gap_discrepancy"] = (data[:,15],"frequency","MHz")
+        metrics[label+"_min_product_weight"] = data[:,11:15].min()
+        metrics[label+"_max_gap_discrepancy_MHz"] = data[:,15].max()
+        diffs.append(data[:,7:11])
         metrics[label+"_max_gap_MHz"] = data[:,1].max()
         metrics[label+"_max_gap_drift_MHz"] = data[:,2].max()
         metrics[label+"_min_center_excitation"] = data[:,5].min()
         metrics[label+"_max_grid_excitation"] = data[:,4].max()
-        metrics[label+"_min_onset"] = data[:,-1].min()
-        metrics[label+"_max_onset"] = data[:,-1].max()
+        metrics[label+"_min_onset"] = data[:,10].min()
+        metrics[label+"_max_onset"] = data[:,10].max()
     out["photon_basis"] = ([r for _,r in BASES],"levels","states")
     levels = [l for l,_ in BASES]
     save(NAME, dict(frequency=(freq,"GHz"),levels=(levels,"states")),out,step=10,partner_step=6)

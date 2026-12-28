@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "seen_change_seq": 0,
-  "next_seq": 7,
+  "next_seq": 8,
   "entries": [
     {
-      "change_id": "chg-0001-9de9eb",
+      "change_id": "chg-0001-62d7f0",
       "seq": 1,
-      "timestamp": "2026-12-28T02:23:17+00:00",
+      "timestamp": "2026-12-28T02:29:25+00:00",
       "actor": "lemmata",
       "actor_kind": "agent",
       "action": "batch_record",
@@ -36,14 +36,14 @@
         "A-01": null
       },
       "after_hashes": {
-        "C-01": "853e77fa173e006a455711d94131043858db22d72274e976768e877b6de91640",
-        "A-01": "7a4b072bb5481c865d9cd2816f9288145196cfc03f01e8381068bd3d60f15c5a"
+        "C-01": "11ec60ec4a3f5b093f7cd22a9f4f9b562a1c4a1aad8475c92d06d7d1b4a73c4d",
+        "A-01": "0e46538eabbcb27eebdf5ee542ec28061691eb3cb9e52227d78dead5ee53a302"
       }
     },
     {
-      "change_id": "chg-0002-06a80c",
+      "change_id": "chg-0002-a68ba2",
       "seq": 2,
-      "timestamp": "2026-12-28T02:23:17+00:00",
+      "timestamp": "2026-12-28T02:29:26+00:00",
       "actor": "lemmata",
       "actor_kind": "agent",
       "action": "batch_record",
@@ -88,17 +88,17 @@
         "C-03": null
       },
       "after_hashes": {
-        "A-06": "8419b4e581deeea9ff7ea225ee2928605146521581ffb909093783dfed7ac546",
-        "H-01": "5b9f2316b9bc84aebedee32ce9da8735cefe6ae981c18583890f45c57b5539f4",
-        "C-02": "27f8b454c4c5ff325834b3736090aab5311d116c984c8795b18cd07748f192b4",
-        "C-11": "08e54b23c82efb19e8361be434b856cb3a9df401788f7217c96aaf10486ac2d3",
-        "C-03": "8f9dc1ceca265fa6a98bbb8306fe06104ac5d382c1df520a86c9c765c31ce0cc"
+        "A-06": "3f66be8b2b106b65a3501c5e5c6d2bc495367a780dde8ae9d53ee085a46f9b33",
+        "H-01": "447a3e08c3b3d5b7b986fe562d111c9202506b300395210bbb1972a2b72ddf03",
+        "C-02": "805b5699697f3f4f4834557afdd27751acc4180bd0e34b7c858fc7e624c22474",
+        "C-11": "32fed753b2c74d442d23af1693d63b85ed5a511b21dfbea8f84a5caae6a3fdf6",
+        "C-03": "d7bc45759d75d24dc01e11d61c66a2862720c7d1ba9bbfd1e735ce7f92a1d44f"
       }
     },
     {
-      "change_id": "chg-0003-de6d00",
+      "change_id": "chg-0003-69e58c",
       "seq": 3,
-      "timestamp": "2026-12-28T02:23:17+00:00",
+      "timestamp": "2026-12-28T02:29:28+00:00",
       "actor": "lemmata",
       "actor_kind": "agent",
       "action": "batch_record",
@@ -138,49 +138,43 @@
         "C-06": null
       },
       "after_hashes": {
-        "A-02": "60e9bdc987c713c47de909e970a2d2e4c3939c72d101102011a0d338bc7c2143",
-        "C-04": "996d49415cc422f28c4f2d0edb9488222fe0248a1955b7b40805be1b345a7a86",
-        "A-05": "0d9eb27f9560a6f23d79bb10bf3d250fb4160865a3671d8d932d2bb75d8cfceb",
-        "C-06": "e95abfea696b1eb55168aef69558a28bc46113f5e019597e0484e31ede8b325b"
+        "A-02": "5b9c9ead13f12ace616fd8a4741a9861b24f7f8615252343f9de0c5a30c3f26a",
+        "C-04": "49a0b58551996f91126a60deb3eced5c37002c58c304596df234cf5b3d3cc875",
+        "A-05": "44453c813ec6d626f65e17d699d6ece0fda9e2651a33fbe03ab6997dd50d952b",
+        "C-06": "3b82195d91ee8a72f43145c6cb1e171455ee9c9541ad8630401c29a3f7634f2e"
       }
     },
     {
-      "change_id": "chg-0004-1b6eab",
+      "change_id": "chg-0004-ac8dfd",
       "seq": 4,
-      "timestamp": "2026-12-28T02:23:18+00:00",
+      "timestamp": "2026-12-28T02:29:29+00:00",
       "actor": "lemmata",
       "actor_kind": "agent",
       "action": "batch_record",
-      "summary": "Batch record: created 8, linked 12 edges",
+      "summary": "Batch record: created 6, linked 10 edges",
       "affected_nodes": [
         "A-03",
         "A-04",
         "A-07",
         "A-08",
-        "A-10",
         "C-05",
-        "C-07",
-        "H-02"
+        "C-07"
       ],
       "affected_titles": [
         "Historical assumption about gaps and typical dressing",
         "Check both sides of a proposed cutoff",
         "When does a photon count determine an occupancy tail?",
         "Why did dropping two frequencies change the old cutoff?",
-        "A reversible excursion can restore the qubit",
         "What did the historical tests select?",
-        "Earlier starting means under the historical criteria",
-        "Does strong dressing imply a residual transition?"
+        "Earlier starting means under the historical criteria"
       ],
       "node_actions": {
         "A-03": "added",
         "A-04": "added",
         "A-07": "added",
         "A-08": "added",
-        "A-10": "added",
         "C-05": "added",
-        "C-07": "added",
-        "H-02": "added"
+        "C-07": "added"
       },
       "reversible": true,
       "reverted": false,
@@ -192,9 +186,7 @@
         "A-04": null,
         "A-07": null,
         "A-08": null,
-        "C-07": null,
-        "H-02": null,
-        "A-10": null
+        "C-07": null
       },
       "before_files": {
         "A-03": null,
@@ -202,25 +194,58 @@
         "A-04": null,
         "A-07": null,
         "A-08": null,
-        "C-07": null,
+        "C-07": null
+      },
+      "after_hashes": {
+        "A-03": "36e47bd1df9d07215e8eae096dcd4dd8e7ddda8656a8a215c4e0ebfb80701cf4",
+        "C-05": "a23c73a4464b80fabecd2d90b11e73dce1c028e90ce65cb6b27d8e7f89acae65",
+        "A-04": "a11936aa377ccf74c101a1f5dd9e0897222afa1661ef2f725844eebcd76a5fbe",
+        "A-07": "bd05fa48794db28060f9b22b494b9260cb14277d88e0eb79522acbc74b956548",
+        "A-08": "7d7317725dff9636967dba39af88faadd86e2c1a02ea1c863b21a75054dd58a9",
+        "C-07": "8a5ebf78ab82caddc8c590862136b129004a97af26df637db6610ac921a0124f"
+      }
+    },
+    {
+      "change_id": "chg-0005-5b812a",
+      "seq": 5,
+      "timestamp": "2026-12-28T02:29:31+00:00",
+      "actor": "lemmata",
+      "actor_kind": "agent",
+      "action": "batch_record",
+      "summary": "Batch record: created 2, linked 3 edges",
+      "affected_nodes": [
+        "A-10",
+        "H-02"
+      ],
+      "affected_titles": [
+        "A reversible excursion can restore the qubit",
+        "Does strong dressing imply a residual transition?"
+      ],
+      "node_actions": {
+        "A-10": "added",
+        "H-02": "added"
+      },
+      "reversible": true,
+      "reverted": false,
+      "seen": false,
+      "batch_effects": [],
+      "before_watermarks": {
+        "H-02": null,
+        "A-10": null
+      },
+      "before_files": {
         "H-02": null,
         "A-10": null
       },
       "after_hashes": {
-        "A-03": "10bab3bacd48edb32df43c80e314015fbf507dfcc97eab7224e74bd483be2aad",
-        "C-05": "11aad0cc5079e5b850a6a70c7f5d09ae4775f4313df8b6385df39096bb261ce0",
-        "A-04": "ccb0cf08197de3afdc2c5550d4a7faeb8e957818233ae353132cb374cf6f8bfe",
-        "A-07": "b97ac0d2083cef6c2bf50abf63c21e28cddfa6acc699ea5400bcfe061da59bd6",
-        "A-08": "6c5e9b08d49f2d02d2b34fd1a3cd97e2e3b6ae5bb209f341db8c1769eda9ba7d",
-        "C-07": "4a21b6ebff0581b8a6258b935b35977464bb26d75c91384c5aff3aff135dc427",
-        "H-02": "18cff70693a4d66e860026f6ddfb942fecfd64475c799a19001eba59fa60deb5",
-        "A-10": "580116fa029e5109d5cdd8498f52e9b92dddae46ac5e95e378ce4acdb8f10acd"
+        "H-02": "7bcd596c75a97383b0d71e9d34c59079cddcc05839f2ea5ac3b6df626ebd08df",
+        "A-10": "d3a30d532abd7b939dd51278eb71fca32ee3911631afcd64efae016d3758300c"
       }
     },
     {
-      "change_id": "chg-0005-72f108",
-      "seq": 5,
-      "timestamp": "2026-12-28T02:23:18+00:00",
+      "change_id": "chg-0006-953d08",
+      "seq": 6,
+      "timestamp": "2026-12-28T02:29:33+00:00",
       "actor": "lemmata",
       "actor_kind": "agent",
       "action": "batch_record",
@@ -277,27 +302,27 @@
         "C-10": null,
         "C-13": null,
         "C-12": null,
-        "A-03": "---\nid: A-03\nkind: assumption\ntitle: Historical assumption about gaps and typical dressing\nstatus: proposed\nsummary: The original comparison imposed two tolerances. Neither came from a measurement\n  of transition probability.\nregime: {}\nartifacts:\n- file: scripts/05_limits.py\n  role: script\nconventions_sha256: null\ncurated_by: agent\ncluster: Historical Screening Criteria\ncreated_at: '2026-12-28T02:23:17+00:00'\nupdated_at: '2026-12-28T02:23:17+00:00'\nedges:\n- target: C-04\n  kind: depends_on\n- target: C-06\n  kind: depends_on\n---\n\nThe first reference flagged computational avoided crossings with splittings of at least $h\\times0.50$ MHz. It also rejected a rung when the larger of the two median probabilities of leaving the original transmon level exceeded 15%.\n\nThese were design choices in earlier benchmark runs. The gap compared resonance strengths. The median measured ordinary dressing as well as resonant mixing. The revised recommendation uses neither value as an ionization criterion.\n"
+        "A-03": "---\nid: A-03\nkind: assumption\ntitle: Historical assumption about gaps and typical dressing\nstatus: proposed\nsummary: The original comparison imposed two tolerances. Neither came from a measurement\n  of transition probability.\nregime: {}\nartifacts:\n- file: scripts/05_limits.py\n  role: script\nconventions_sha256: null\ncurated_by: agent\ncluster: Historical Screening Criteria\ncreated_at: '2026-12-28T02:29:29+00:00'\nupdated_at: '2026-12-28T02:29:29+00:00'\nedges:\n- target: C-04\n  kind: depends_on\n- target: C-06\n  kind: depends_on\n---\n\nThe first reference flagged computational avoided crossings with splittings of at least $h\\times0.50$ MHz. It also rejected a rung when the larger of the two median probabilities of leaving the original transmon level exceeded 15%.\n\nThese were design choices in earlier benchmark runs. The gap compared resonance strengths. The median measured ordinary dressing as well as resonant mixing. The revised recommendation uses neither value as an ionization criterion.\n"
       },
       "after_hashes": {
-        "A-09": "9ade7aa904f877b88a7edcb8da9f363ed5550403e040ea036c41aff40c73490c",
-        "C-08": "4c4ea2d9ebf996e981ec1de4dfd2a38cb7737f2715d8cf4757db7d6d45bc143a",
-        "C-14": "f6e6a72fd4b460a0b5181560acc39d8fc554d9995b054ea1cfc98669d6a3ab0f",
-        "C-09": "b1432ab565faa5ff01a2f0cd73d8310551bffc785041a84edac0d53bbb200d35",
-        "C-10": "8835d0ea924f7a58a632e935ed053492b325f0150c19593f8f540448951020e1",
-        "C-13": "52eb0ed5c9789b791677caab5584aca4ece66006f187c5d790f87cbedcf85375",
-        "C-12": "0dc32f24836cfba03f45b668c424129cd3806f115e7a4e1a13e5ef894e798c82",
-        "A-03": "639f711467681f3ac1479ce70544f5130d6334100e9f904f8143e709495377d0"
+        "A-09": "4ab3e1e25d5f90396ae3b97b264d3accf9e92bfd42fe55535c959cd95b13c8f3",
+        "C-08": "c8d8180de7edecb3abbfa5bdb070316b925b0b29a4c3169373dcfd26363008e2",
+        "C-14": "2c6af7a4d2f1eec49aff5c06525711e9784848151ab491c0feb79bc24d91b2ba",
+        "C-09": "de5f4efde8fe573d3c71a19e49ee60b6348fae58c43d1b5a789b5e4edcf22de4",
+        "C-10": "b2067bd5517fdad70b88ff04d8c6eaf236101cbca672eac465df9e5f6713e0ff",
+        "C-13": "af87f5886b2c3d3ee4d051583002d83f6855453c1d092460cc679ea3b227b71b",
+        "C-12": "874683e17e081f653bb1f63fda686704fca62b4557a9d517e2a4a50d60ab8202",
+        "A-03": "c1bb86dae386b5e8aac8f8813bbd28a9555c34ec3c91cd40f9db28744b0480b6"
       }
     },
     {
-      "change_id": "chg-0006-81612c",
-      "seq": 6,
-      "timestamp": "2026-12-28T02:23:19+00:00",
+      "change_id": "chg-0007-fb39f3",
+      "seq": 7,
+      "timestamp": "2026-12-28T02:29:37+00:00",
       "actor": "lemmata",
       "actor_kind": "agent",
       "action": "batch_record",
-      "summary": "Batch record: created 2, updated 1, linked 8 edges",
+      "summary": "Batch record: created 2, updated 1, linked 9 edges",
       "affected_nodes": [
         "A-12",
         "C-07",
@@ -320,17 +345,17 @@
       "before_watermarks": {
         "A-12": null,
         "Q-02": null,
-        "C-07": "7d79b46726bd80143d29b51168934c9c83f8cf9889ba5c6cca76fb2f2e4a306b"
+        "C-07": "35c04fdd86d46b3d0fefdc3dbf3631dd6d66f10a8103acd6dbe12138a48049c2"
       },
       "before_files": {
         "A-12": null,
         "Q-02": null,
-        "C-07": "---\nid: C-07\nkind: numeric\ntitle: Earlier starting means under the historical criteria\nstatus: proposed\nsummary: The original means of nine and twelve photons followed from a chosen Poisson\n  tail budget. The physical interpretation has changed.\nregime: {}\nartifacts:\n- file: runs/07_tail.png\n  run_id: run-1cb3bc30\n  role: figure\n  label: The original means of nine and twelve photons followed from a chosen Poisson\n    tail budget. The physical interpretation has changed.\n- file: runs/07_tail.h5\n  hdf5_path: /results/tail_probability\n  run_id: run-1cb3bc30\n  role: data\n- file: scripts/07_tail.py\n  role: script\n- file: .research/receipts/rcpt-49eab0ed7e80.json\n  run_id: run-1cb3bc30\n  role: verification_receipt\nconventions_sha256: cc7c5ceb315359d7b356a2f0469379b2dfe485c763a670a165ed7da032246e29\ncurated_by: agent\ncluster: Historical Screening Criteria\ncreated_at: '2026-12-28T02:23:17+00:00'\nupdated_at: '2026-12-28T02:23:17+00:00'\nedges:\n- target: A-07\n  kind: depends_on\n- target: C-05\n  kind: depends_on\n---\n\nThe earlier recommendation used the most restrictive joint cutoff across nine frequencies. The dots show where the model probability of occupying a higher photon number reaches one part in a thousand.\n\nRounding down gave a mean of nine photons for $G_N=100$ MHz and twelve for $G_{01}=100$ MHz. This arithmetic remains valid under the stated assumptions. It gives no bound on measurement-induced state transitions.\n"
+        "C-07": "---\nid: C-07\nkind: numeric\ntitle: Earlier starting means under the historical criteria\nstatus: proposed\nsummary: The original means of nine and twelve photons followed from a chosen Poisson\n  tail budget. The physical interpretation has changed.\nregime: {}\nartifacts:\n- file: runs/07_tail.png\n  run_id: run-1cb3bc30\n  role: figure\n  label: The original means of nine and twelve photons followed from a chosen Poisson\n    tail budget. The physical interpretation has changed.\n- file: runs/07_tail.h5\n  hdf5_path: /results/tail_probability\n  run_id: run-1cb3bc30\n  role: data\n- file: scripts/07_tail.py\n  role: script\n- file: .research/receipts/rcpt-32d85b025279.json\n  run_id: run-1cb3bc30\n  role: verification_receipt\nconventions_sha256: cc7c5ceb315359d7b356a2f0469379b2dfe485c763a670a165ed7da032246e29\ncurated_by: agent\ncluster: Historical Screening Criteria\ncreated_at: '2026-12-28T02:29:29+00:00'\nupdated_at: '2026-12-28T02:29:29+00:00'\nedges:\n- target: A-07\n  kind: depends_on\n- target: C-05\n  kind: depends_on\n---\n\nThe earlier recommendation used the most restrictive joint cutoff across nine frequencies. The dots show where the model probability of occupying a higher photon number reaches one part in a thousand.\n\nRounding down gave a mean of nine photons for $G_N=100$ MHz and twelve for $G_{01}=100$ MHz. This arithmetic remains valid under the stated assumptions. It gives no bound on measurement-induced state transitions.\n"
       },
       "after_hashes": {
-        "A-12": "4dc895ccffcf5f3ec73dd357c5f68af2d96dec58262424045ca25430db3726ec",
-        "Q-02": "68c0f6ff2f4a1e06b07616c02b5560925f582f30f9bf2eb4d23c8c152782e895",
-        "C-07": "c9e59b99523b54751837f0e597f32a263c3efef2b7116d524563d015d6c4a3ae"
+        "A-12": "e71989a5d165c1afefae350bcf4e9203e7c018373df9ccb8a919629bf383c25f",
+        "Q-02": "473abf289a3cca0a5e333661e9dab3428a667aa2ac0ff36cdb59addeacc3caf5",
+        "C-07": "26aa53f912f89f961981922b10ef303c3ed619a3900203ea94f6ac2e6ae660e8"
       }
     }
   ]

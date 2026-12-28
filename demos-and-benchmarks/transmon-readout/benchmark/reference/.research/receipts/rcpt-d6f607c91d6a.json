@@ -1,9 +1,9 @@
 {
-  "receipt_id": "rcpt-2a5c3a2e616d",
+  "receipt_id": "rcpt-d6f607c91d6a",
   "contract_id": "default-physics-check",
   "contract_sha256": "36ae2f75e07cabcb619cfa768217d6c169a021a1e4a2c4791f8bb1084f12d244",
   "conventions_sha256": "cc7c5ceb315359d7b356a2f0469379b2dfe485c763a670a165ed7da032246e29",
-  "run_id": "run-89cff0a3",
+  "run_id": "run-f0ae927f",
   "passed": true,
   "results": [
     {
@@ -21,25 +21,26 @@
       "status": "pass",
       "measured": 0.0,
       "tolerance": 0.0,
-      "message": "All 8 numeric array(s)/value(s) are finite.",
-      "observations": 17
+      "message": "All 9 numeric array(s)/value(s) are finite.",
+      "observations": 18
     },
     {
       "name": "convergence_ladder",
       "passed": true,
       "status": "pass",
-      "measured": 2.8421709430404007e-11,
+      "measured": 5.6843418860808015e-11,
       "tolerance": 0.00001,
-      "message": "Converged (abs delta 14.0 -> 16.0 = 2.842e-11 <= 1.000e-05; step deltas=[1.451e-05, 9.098e-07, 2.041e-08, 2.842e-11]).",
+      "message": "Converged (abs delta 16.0 -> 18.0 = 5.684e-11 <= 1.000e-05; step deltas=[1.637e-04, 3.165e-07, 4.832e-10, 5.684e-11]).",
       "observations": 5
     }
   ],
-  "created_at": "2026-12-28T02:23:14.939381+00:00",
-  "receipt_sha256": "1a2f8a6ae9fab0e5a9cc9462a14b11914d782e288c99682e35bbc88ffd3186ea",
+  "created_at": "2026-12-28T02:29:22.935982+00:00",
+  "receipt_sha256": "ff9c9a80b04a9611650979871c422dc7fe75ca1da7532051c61d32dd1b8beace",
   "source_sha256": {
-    "scripts/06_pull.py": "ef554b06ba9de573573ca24682dc5b0b830acd005a47e188c395f65a914de3ee",
-    "scripts/common.py": "2025a127585e08f0b47edb90f9a65950e845e00f23de5c81aeec043299ae0d7a"
+    "scripts/05_limits.py": "9d2234d932163ad2177dbbdc67d8c039dd84d4e5a4d121ddaa91e73ed29edb84",
+    "scripts/common.py": "2025a127585e08f0b47edb90f9a65950e845e00f23de5c81aeec043299ae0d7a",
+    "scripts/doublet.py": "828bae5f1463d5e38eba0560a7a2ddb23402c8b4ff1fb9383d2ef721922bd66a"
   },
   "conventions_file": "conventions.yaml",
-  "metrics_sha256": "d2ff2249a096993269ca72922df8e3cc22f2a3312f521375c66690672c4b6dd6"
+  "metrics_sha256": "87b55326741eac45935516e25d24432022e082e4a6adbed3f733bba9776884df"
 }

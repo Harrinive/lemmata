@@ -1,5 +1,5 @@
 {
-  "receipt_id": "rcpt-ad95d29e3609",
+  "receipt_id": "rcpt-09b251dd5800",
   "contract_id": "default-physics-check",
   "contract_sha256": "23b9057f8f9d3b7e6cd84ae7d1a0984495c29bc03260d6fe3a290eb23d7eb73f",
   "conventions_sha256": "cc7c5ceb315359d7b356a2f0469379b2dfe485c763a670a165ed7da032246e29",
@@ -34,8 +34,8 @@
       "observations": 3
     }
   ],
-  "created_at": "2026-12-28T02:23:14.810939+00:00",
-  "receipt_sha256": "6e3e1d22500b7dfda6cefee81d6105fe2925ecb0dbb6dd14aff20f22025195f3",
+  "created_at": "2026-12-28T02:29:22.846753+00:00",
+  "receipt_sha256": "ca86c0d5d0c753175238beff4caf3ca177f6582aa80c2c49bd4431f99d759828",
   "source_sha256": {
     "scripts/03_survey.py": "5501b821bfdaa35f3960e4ed265688fb0e9f7b8f335c9fef89227b8fbbb23442",
     "scripts/common.py": "2025a127585e08f0b47edb90f9a65950e845e00f23de5c81aeec043299ae0d7a"
