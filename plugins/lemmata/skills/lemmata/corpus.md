@@ -19,7 +19,7 @@ Load for multi-file corpus curation (`survey_research_corpus` -> `record_claims`
 ## Statements, Regimes & Artifacts
 - `statement`: Use `summary` or paragraph 1 for the takeaway. Define symbols and units. Use `$...$` in titles and `$$...$$` for key equations.
 - `regime`: Give explicit structured bounds per claim.
-- `artifacts`: `file`, `anchor` (`\label{...}`, heading, `def ...`; preferred over `line_start`/`line_end`), `run_id`, `hdf5_path`, `arxiv_id`, `zotero_key`. `role` and citation `label` auto-derive. Attach figures directly.
+- `artifacts`: `file`, `anchor` (`\label{...}`, heading, `def ...`; preferred over `line_start`/`line_end`), `run_id`, `hdf5_path`, `arxiv_id`, `doi`, `zotero_key`. `role` and citation `label` auto-derive. Attach figures directly.
 
 ## Edge Semantics & Refactors
 - Staleness: `depends_on`/`assumes`/`derived_from`/`valid_in` `target -> source`; `supports` `source -> target`; `visualizes` `claim -> figure`.

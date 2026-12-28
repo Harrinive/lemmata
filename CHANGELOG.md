@@ -46,6 +46,7 @@ See [ROADMAP.md](ROADMAP.md) for validation scope, maturity gates, and planned m
 - **Stack manifest and documentation alignment (`stack.yaml`, public docs, swap playbooks).** Removed retired `lemmata-*-mcp` executables from `stack.yaml`, updated `README.md` around the [Acpira](https://github.com/hotic/acpira) + VS Code workflow and standalone MCP parity, replaced fragile raw TeX captions with Unicode math, and aligned `vscode-extension/README.md`, `ARCHITECTURE.md`, `ROADMAP.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/install-agent.md`, `evals/README.md`, and `upstream/swap-playbooks/` with `main`.
 
 ### Fixed
+- **Receipt portability, DOI citation grounding, figure captions, and run heartbeat TTL (`lemmata-core`, `lemmata-verify`, `lemmata-kg`, `lemmata-cli`).** Stored workspace-relative convention paths on new verification receipts with portable fallback validation for legacy absolute paths, preserved Crossref DOIs on claim artifacts as grounded citations, propagated figure captions through `log_study_run` and study payloads, and aligned run progress staleness with a 120-second heartbeat TTL.
 - **Acpira Compute panel reference error (`plugins/lemmata/ui/compute_panel.tsx`).** Replaced the undefined `clusterStatus` reference with `clusterData` in the cluster status header.
 - **Compute Matrix diff table names and Data Browser switching (`vscode-extension/webview/`).** Restored real run names in the changed-only diff table and prevented stale dataset slice requests when switching between files in the Data Browser.
 
