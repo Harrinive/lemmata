@@ -3022,12 +3022,10 @@ def _hero_theme_vars(theme: Literal["dark", "light"]) -> dict[str, str]:
             "hm_1": "#1f4e79",
             "hm_2": "#1f738c",
             "hm_3": "#359cb8",
-            "hm_warn_1": "#4c3310",
-            "hm_warn_2": "#5e3c10",
             "hm_warn_border": "#f59e0b",
             "hm_warn_glow": "rgba(245, 158, 11, 0.25)",
             "hm_warn_dot_bg": "#fbbf24",
-            "hm_warn_dot_ring": "#451a03",
+            "hm_warn_dot_ring": "#0f172a",
         }
     return {
         "outer_bg": "#f6f8fb",
@@ -3080,12 +3078,10 @@ def _hero_theme_vars(theme: Literal["dark", "light"]) -> dict[str, str]:
         "hm_1": "#255780",
         "hm_2": "#28829c",
         "hm_3": "#4db0c9",
-        "hm_warn_1": "#fef0c7",
-        "hm_warn_2": "#fde29c",
         "hm_warn_border": "#d97706",
-        "hm_warn_glow": "rgba(217, 119, 6, 0.18)",
+        "hm_warn_glow": "rgba(217, 119, 6, 0.20)",
         "hm_warn_dot_bg": "#d97706",
-        "hm_warn_dot_ring": "#fffbeb",
+        "hm_warn_dot_ring": "#ffffff",
     }
 
 
@@ -3601,11 +3597,11 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
               <div class="mono">1.0</div>
             </div>
             <div class="hm-row">
-              <div class="hm-rlbl mono">10</div>
+              <div class="hm-rlbl mono">80</div>
               <div class="hm-cell" style="background:{t['hm_0']};"></div>
               <div class="hm-cell" style="background:{t['hm_1']};"></div>
-              <div class="hm-cell warn" style="background:{t['hm_warn_1']};"></div>
-              <div class="hm-cell warn" style="background:{t['hm_warn_2']};"></div>
+              <div class="hm-cell" style="background:{t['hm_2']};"></div>
+              <div class="hm-cell" style="background:{t['hm_3']};"></div>
             </div>
             <div class="hm-row">
               <div class="hm-rlbl mono">40</div>
@@ -3615,11 +3611,11 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
               <div class="hm-cell" style="background:{t['hm_3']};"></div>
             </div>
             <div class="hm-row">
-              <div class="hm-rlbl mono">80</div>
+              <div class="hm-rlbl mono">10</div>
               <div class="hm-cell" style="background:{t['hm_0']};"></div>
               <div class="hm-cell" style="background:{t['hm_1']};"></div>
-              <div class="hm-cell" style="background:{t['hm_2']};"></div>
-              <div class="hm-cell" style="background:{t['hm_3']};"></div>
+              <div class="hm-cell warn" style="background:{t['hm_2']};"></div>
+              <div class="hm-cell warn" style="background:{t['hm_3']};"></div>
             </div>
           </div>
         </div>
