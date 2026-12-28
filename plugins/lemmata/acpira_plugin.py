@@ -1,4 +1,4 @@
-"""Self-contained stdlib-only Acpira v2.2.2 ndjson JSON-RPC 2.0 plugin runtime SDK."""
+"""Self-contained stdlib-only Acpira v2.2.4 ndjson JSON-RPC 2.0 plugin runtime SDK."""
 
 from __future__ import annotations
 
@@ -323,7 +323,7 @@ class _MentionsSurface:
 
 
 class Plugin:
-    """Acpira v2.2.2 resident plugin runtime speaking bidirectional ndjson JSON-RPC 2.0."""
+    """Acpira v2.2.4 resident plugin runtime speaking bidirectional ndjson JSON-RPC 2.0."""
 
     def __init__(self, name: str, version: str = "0.4.0") -> None:
         self.name = name

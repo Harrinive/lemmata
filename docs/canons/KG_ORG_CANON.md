@@ -7,11 +7,10 @@
 A real physics research workspace accumulates derivations, iterative draft versions, numerical audits, side explorations, dropped applications, and obsolete approaches over months. A useful Living Knowledge Graph obeys two simultaneous rules:
 
 1. **Zero Institutional Amnesia (Preserve Everything Learned):** Core results, supporting proofs, open explorations, caveats, negative results, and dropped or superseded ideas all belong in `knowledge/claims/` (and `knowledge/BACKTRACKS.md` for ruled-out regimes). Never discard dropped or exploratory work just because it will not enter a paper's main text.
-2. **Big-Picture Narrative Priority (Orthogonal to Truth Status):** Every claim carries an explicit `priority` (`core`, `supporting`, `exploratory`, `archived`), a concise `priority_rationale`, and optional `spine_order` (`1..K` for `core` spine claims), strictly separate from epistemic `status` (`verified`, `proposed`, `stale`, `refuted`, `superseded`):
+2. **Big-Picture Narrative Priority (Orthogonal to Truth Status):** Every claim carries a `priority` across 3 tiers (`core`, `supporting`, `archived`; legacy `exploratory` normalizes to `supporting`), optional `archive_reason` (`priority_rationale` accepted as alias), and DAG-auto-derived `spine_order` for `core` spine claims, strictly separate from epistemic `status` (`verified`, `proposed`, `stale`, `refuted`, `superseded`, `quarantined`):
    - **`core` (Headline Spine):** The 3–7 foundational physical claims, theorems, or no-go results that directly answer the project's central research question and form a connected logical arc. Never inflate `core` above ~35% of claims in a multi-workstream project.
-   - **`supporting` (Proofs, Recipes, Caveats & Appendix Material):** Technical lemmas, formal derivations, computational frameworks, special-case constructions, and numerical verification or audit studies that substantiate or qualify `core` claims.
-   - **`exploratory` (Open Branches & Downstream Extensions):** Speculative applications, unfinished numerical investigations, or candidate directions not yet established as part of the central thesis.
-   - **`archived` (Dropped, Obsolete & Superseded Work):** Earlier draft versions, retired metrics, abandoned coupling schemes, and dead ends retained explicitly with `supersedes` or `refutes` edges so future sessions never repeat discarded paths.
+   - **`supporting` (Proofs, Recipes, Open Explorations, Caveats & Appendix Material):** Technical lemmas, formal derivations, computational frameworks, open questions or exploratory branches, special-case constructions, and numerical verification or audit studies that substantiate or qualify `core` claims (legacy `exploratory` normalizes here).
+   - **`archived` (Dropped, Obsolete & Superseded Work):** Earlier draft versions, retired metrics, abandoned coupling schemes, and dead ends retained explicitly with `archive_reason` and incoming `supersedes` or `refutes` edges so future sessions never repeat discarded paths.
 
 ---
 
@@ -40,11 +39,11 @@ When benchmarking knowledge-graph organization on a real multi-folder physics re
 
 Each independent cold-reader reviewer inspects ONLY the produced `knowledge/claims/*.md`, `kg_org_metrics.json`, raw corpus inventory, and rendered Knowledge Map screenshots (Macro, Meso, Micro, Core Spine filter, Side Inspector, Acpira 320 px). They NEVER see the held-out paper. Score 100 points across five dimensions:
 
-1. **Big-Picture Spine & Priority Judgment (25 pts):** Does the `core` spine (with `spine_order` and `priority_rationale`) clearly articulate the project's central physical question and answer without drowning in tangential files or exhibiting priority inflation?
-2. **Retention & Containment of Dropped/Exploratory Work (20 pts):** Are exploratory studies, side applications, obsolete drafts, and superseded framings preserved cleanly at `exploratory`/`archived` priority with explicit `supersedes`/`refutes` links rather than deleted or promoted into `core`?
+1. **Big-Picture Spine & Priority Judgment (25 pts):** Does the `core` spine (with DAG-derived `spine_order` and clear rationale) clearly articulate the project's central physical question and answer without drowning in tangential files or exhibiting priority inflation?
+2. **Retention & Containment of Dropped/Exploratory Work (20 pts):** Are exploratory studies, side applications, obsolete drafts, and superseded framings preserved cleanly at `supporting`/`archived` priority with explicit `supersedes`/`refutes` links rather than deleted or promoted into `core`?
 3. **Scientific Rigor & Epistemic Honesty (20 pts):** Are physical claims accurate, units/notation valid, and unresolved numerical caveats or validation gaps honestly marked (`proposed`/`stale`/`refuted`) instead of overstated?
 4. **Causal DAG Soundness & Grounding (20 pts):** Are edges (`depends_on`, `supports`, `supersedes`, `refutes`, `assumes`) physically sound, non-circular, atomic, and grounded to real source files?
-5. **Visual & Cartographic Information Delivery (15 pts):** On the rendered Macro/Meso/Micro/Inspector/320 px screenshots, does a physicist grasp the logical hierarchy at a glance, distinguish `core` vs. `exploratory`/`archived` immediately, and read math/takeaways cleanly in Micro view without raw LaTeX leaks or clipping?
+5. **Visual & Cartographic Information Delivery (15 pts):** On the rendered Macro/Meso/Micro/Inspector/320 px screenshots, does a physicist grasp the logical hierarchy at a glance, distinguish `core` vs. `supporting`/`archived` immediately, and read math/takeaways cleanly in Micro view without raw LaTeX leaks or clipping?
 
 ### Lens 2 — Non-Dogmatic Reference Comparison Against the Paper's Logic (1 Independent Reviewer)
 
@@ -52,7 +51,7 @@ This reviewer inspects BOTH the produced Knowledge Graph AND the held-out paper 
 
 1. **Core Spine Recall (30 pts):** How faithfully did the agent independently identify the project's main physical pillars as `core`?
 2. **Main-Text vs. Supporting/Appendix Separation (25 pts):** Did technical proofs, auxiliary methods, and special-case constructions land at `supporting` rather than cluttering `core`?
-3. **Dropped & Exploratory Containment (25 pts):** Did branches the authors dropped from the paper (side applications, obsolete drafts, superseded obstructions) stay preserved at `exploratory`/`archived` priority rather than contaminating `core`?
+3. **Dropped & Exploratory Containment (25 pts):** Did branches the authors dropped from the paper (side applications, obsolete drafts, superseded obstructions) stay preserved at `supporting`/`archived` priority rather than contaminating `core`?
 4. **Narrative Coherence & Valid Divergences (20 pts):** Does the resulting logical arc read smoothly as a paper-ready spine, and are any structural divergences from the paper physically justified or genuinely insightful?
 
 ---

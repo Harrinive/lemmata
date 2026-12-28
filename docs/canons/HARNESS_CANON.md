@@ -17,8 +17,8 @@ Every backend harness change — prompts, skills, MCP tool contracts, HPC submis
 
 ### H1. Zero-Jargon Under-the-Hood Orchestration
 - Agents respond to natural physics requests in pure physics prose, equations, units, tolerances, and figures.
-- Agents NEVER narrate internal harness plumbing to the user (no mentions of `lemmata`, `MCP`, `log_study_run`, `check_conventions`, `cluster_jobs`, `RunCard`, `logic_hash`, `plan_token`, `semantic_sha256`, or `.research/` internals unless the user explicitly asks to debug the harness).
-- Agents proactively check `conventions.yaml` and `knowledge/BACKTRACKS.md`, record studies with human-readable physics labels (`primary_observable`, `observable_labels`, `parameter_labels`, `source_files`), attach generated figures automatically (via tracked outputs, explicit paths or literal `savefig` targets), and run physical verification checks (NaN/Inf, Hermiticity/unitarity, cutoff convergence) before asserting a result is verified.
+- Agents NEVER narrate internal harness plumbing to the user (no mentions of `lemmata`, `MCP`, `log_study_run`, `query_knowledge`, `cluster_jobs`, `RunCard`, `logic_hash`, `plan_token`, `semantic_sha256`, or `.research/` internals unless the user explicitly asks to debug the harness).
+- Agents proactively check `conventions.yaml` and `knowledge/BACKTRACKS.md`, record studies with `source_files` and human-readable physics labels (via `conventions.yaml` `labels:`, study metadata, or `format_physics_key()` fallback), attach generated figures automatically (via tracked outputs, explicit paths or literal `savefig` targets), and run physical verification checks (NaN/Inf, Hermiticity/unitarity, cutoff convergence) before asserting a result is verified.
 
 ### H2. Fast, Faithful Quest Slurm Submission & Silent Selective Pull
 - **`< 5 s` Submission SLA (1-RTT OpenSSH Stdin):** Local `.sbatch` scripts are piped directly over OpenSSH stdin (`mkdir -p` + `cd` + `sbatch`), never passing local Mac paths to remote `sbatch` and never falling back to slow full-mount `srunx sbatch --sync` (2+ minutes).
@@ -35,7 +35,7 @@ Every backend harness change — prompts, skills, MCP tool contracts, HPC submis
   - *Stage B (Multi-Backend Structured Extraction):* Produces strictly validated `CurationDelta` JSON via configured backend order (`acpira` `model/generate` → headless `claude -p --model haiku --effort low --tools "" --bare --no-session-persistence --output-format json --json-schema` → `codex exec --ephemeral -s read-only --output-schema`).
 - **Strict Grounding & Epistemic Honesty:**
   - Every artifact path, figure path, and `run_id` in a `CurationDelta` is validated against disk before writing; hallucinated references are stripped.
-  - Unverified findings are capped strictly at `proposed`; promotion to `verified` requires a grounded passing `VerificationReceipt`.
+  - Unverified findings are capped strictly at `proposed`; numeric drafts stay `proposed` (linked via `run_id` and passing `VerificationReceipt`) until independent review or explicit researcher `Accept` (`kg.accept_claim`), while grounded `assumption`/`analytic` claims may be `verified` under a consistent rubric.
 - **Sacred Human-Edit & Visual-Layout Boundary:**
   - Never overwrite a `VERIFIED` claim, a `user_locked: true` claim, a hand-authored claim (`curated_by not in {"curator", "agent"}`), or any automated claim (`curated_by in {"curator", "agent"}`) whose `node.semantic_sha256()` drifted from `curator_last_semantic_sha256` in `.research/kg_curator_state.json` (indicating direct human edits in VS Code).
   - Instead, emit a reviewable Git-diffable Knowledge PR via `propose_refactor(...)`.

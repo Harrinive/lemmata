@@ -5,7 +5,7 @@ Load for multi-file corpus curation (`survey_research_corpus` -> `record_claims`
 ## Survey, Priority & Clusters
 1. Call `survey_research_corpus` before deep reads; preserve derivations, audits, open questions, and retired paths.
 2. Assign `priority` orthogonally to `status` (3 tiers):
-   - `core`: 3–7 pillars (`<= 35%` share, titles `<= 68` chars), linked by core-to-core edges (order auto-derived from DAG).
+   - `core`: 3–7 pillars (`<= 35%` share, titles `<= 74` chars), linked by core-to-core edges (order auto-derived from DAG).
    - `supporting` *(default — omit)*: lemmas, methods, numerical checks, open questions, and audits.
    - `archived`: retired/falsified work (`status="superseded"` or `"refuted"`, never `"stale"`), optional `archive_reason`, incoming `supersedes`/`refutes`.
 3. Use 3–7 Title-Case `cluster`s—always `>= 2` clusters at `>= 6` claims (never one monolithic cluster, singleton, or kebab-case slug; foundations first). Fold empty stubs into parent claims.
@@ -19,7 +19,7 @@ Load for multi-file corpus curation (`survey_research_corpus` -> `record_claims`
 ## Statements, Regimes & Artifacts
 - `statement`: Use `summary` or paragraph 1 for the takeaway. Define symbols and units. Use `$...$` in titles and `$$...$$` for key equations.
 - `regime`: Give explicit structured bounds per claim.
-- `artifacts`: `file`, `anchor` (`\label{...}`, heading, `def ...`; preferred over `line_start`/`line_end`), `run_id`, `hdf5_path`, `arxiv_id`, `doi`, `zotero_key`. `role` and citation `label` auto-derive. Attach figures directly.
+- `artifacts`: `file`, `anchor` (`\label{...}`, heading, `def ...`; preferred over `line_start`/`line_end`), `run_id`, `hdf5_path`, `arxiv_id`, `zotero_key`. `role` and citation `label` auto-derive. Attach figures directly.
 
 ## Edge Semantics & Refactors
 - Staleness: `depends_on`/`assumes`/`derived_from`/`valid_in` `target -> source`; `supports` `source -> target`; `visualizes` `claim -> figure`.

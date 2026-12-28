@@ -39,7 +39,7 @@ FALLBACK_HOOKS_JSON = {
     },
     "beforeEdit": {
         "run": "python3 hooks/run_before_edit.py",
-        "timeout": 10,
+        "timeout": 15,
     },
     "afterTurn": {
         "run": "python3 hooks/check_nan_and_conventions.py",

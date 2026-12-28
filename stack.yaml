@@ -72,10 +72,5 @@ acpira_plugins:
     - phys-kg
     - phys-sidechat
 
-h5grove:
-  script: scripts/h5grove_server.py
-  default_host: 127.0.0.1
-  default_port: 8888
-  packages:
-    - "h5grove[fastapi]"
-    - uvicorn
+# Optional HDF5 slice server (`lemmata h5serve` -> scripts/h5grove_server.py,
+# default 127.0.0.1:8888, via `uv run --with "h5grove[fastapi]" --with uvicorn`).
