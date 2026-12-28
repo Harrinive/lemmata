@@ -316,7 +316,7 @@ class ScreenshotSpec:
     theme: Literal["dark", "light"]
     select_claim_id: str | None = None
     zoom_tier: Literal["macro", "meso", "micro"] | None = None
-    subview: Literal["heatmap", "stepper", "data"] | None = None
+    subview: Literal["overview", "heatmap", "curve", "data", "runs"] | None = None
     data_file: str | None = None
     data_dataset: str | None = None
     complex_mode: Literal["|z|", "Phase", "Re", "Im"] | None = None
@@ -390,14 +390,16 @@ SCREENSHOT_SPECS: tuple[ScreenshotSpec, ...] = (
         tab="compute",
         theme="dark",
         subview="heatmap",
-        viewport_height=590,
+        viewport_height=660,
+        scale_factor=2,
     ),
     ScreenshotSpec(
         filename="compute-matrix-light.png",
         tab="compute",
         theme="light",
         subview="heatmap",
-        viewport_height=590,
+        viewport_height=660,
+        scale_factor=2,
     ),
     ScreenshotSpec(
         filename="compute-data-dark.png",
@@ -407,7 +409,8 @@ SCREENSHOT_SPECS: tuple[ScreenshotSpec, ...] = (
         data_file="wavefunctions.npz",
         data_dataset="psi_t1",
         complex_mode="Re",
-        viewport_height=790,
+        viewport_height=840,
+        scale_factor=2,
     ),
     ScreenshotSpec(
         filename="compute-data-light.png",
@@ -417,7 +420,8 @@ SCREENSHOT_SPECS: tuple[ScreenshotSpec, ...] = (
         data_file="wavefunctions.npz",
         data_dataset="psi_t1",
         complex_mode="Re",
-        viewport_height=790,
+        viewport_height=840,
+        scale_factor=2,
     ),
 )
 
@@ -1271,7 +1275,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
                 "dimension $N_{\\mathrm{cut}}$ required to verify $c_0 \\approx 0.66799$ within $1\\%$ for $\\lambda \\ge 10$."
             ),
             status=EpistemicStatus.PROPOSED,
-            priority=ClaimPriority.EXPLORATORY,
+            priority=ClaimPriority.SUPPORTING,
             priority_rationale="Next strong-coupling asymptotic benchmark extending the current sweep.",
             regime={"coupling": {"min": 10.0}},
             artifacts=[],
@@ -1502,26 +1506,53 @@ def _capture_one(
             page.wait_for_timeout(600)
 
     if spec.tab == "compute":
-        page.locator("[data-study-id]").first.wait_for(state="visible", timeout=8000)
+        page.locator(".wb-study-title").first.wait_for(state="visible", timeout=8000)
         if spec.subview == "heatmap":
-            page.locator("button[role='tab']:has-text('2D Heatmap')").first.click(timeout=2500)
+            page.locator("button[role='tab'][data-subview='sweep']").first.click(timeout=2500)
+            page.locator("button.wb-segmented-btn:text-is('2D Heatmap')").first.click(timeout=2500)
             page.locator("[data-heatmap-cell]").first.wait_for(state="visible", timeout=5000)
-        elif spec.subview == "stepper":
-            page.locator("button[role='tab']:has-text('Slicer / Stepper')").first.click(timeout=2500)
-            page.locator(".wb-stepper-pane").first.wait_for(state="visible", timeout=5000)
+            # Prefer ground-state energy E_0 pill when available so the heatmap shows E_0(lambda, N_cut).
+            page.evaluate(
+                """() => {
+                    const group = document.querySelector("[aria-label='Heatmap observable']");
+                    if (!group) return;
+                    const buttons = Array.from(group.querySelectorAll('button'));
+                    const e0Btn = buttons.find((btn) => {
+                        const lbl = (btn.getAttribute('aria-label') || '').replace(/\\s+/g, '');
+                        return /^E[_₀]?0$/i.test(lbl);
+                    });
+                    if (e0Btn && e0Btn.getAttribute('aria-pressed') !== 'true') {
+                        e0Btn.click();
+                    }
+                }"""
+            )
+        elif spec.subview == "curve":
+            page.locator("button[role='tab'][data-subview='sweep']").first.click(timeout=2500)
+            page.locator("button.wb-segmented-btn:text-is('1D Curve')").first.click(timeout=2500)
+            page.locator(".wb-chart-shell").first.wait_for(state="visible", timeout=5000)
+        elif spec.subview == "runs":
+            page.locator("button[role='tab'][data-subview='runs']").first.click(timeout=2500)
         elif spec.subview == "data":
-            page.locator("button[role='tab']:has-text('Data')").first.click(timeout=2500)
-            page.wait_for_timeout(450)
+            page.locator("button[role='tab'][data-subview='data']").first.click(timeout=2500)
+            page.locator(".wb-data-filebar").first.wait_for(state="visible", timeout=5000)
+            page.wait_for_timeout(350)
             if spec.data_file:
-                page.locator(f"button:has-text('{spec.data_file}')").first.click(timeout=3000)
+                page.locator(f".wb-data-filebar button:has-text('{spec.data_file}')").first.click(timeout=3000)
                 page.wait_for_timeout(500)
             if spec.data_dataset:
-                page.locator(f"button:has-text('{spec.data_dataset}')").first.click(timeout=3000)
-                page.wait_for_timeout(500)
+                page.locator("button[data-testid='toggle-datasets-sidebar-btn']").first.click(timeout=3000)
+                sidebar = page.locator("[data-testid='datasets-sidebar']").first
+                sidebar.wait_for(state="visible", timeout=3000)
+                sidebar.locator(f".wb-data-entry-btn:has-text('{spec.data_dataset}')").first.click(timeout=3000)
+                sidebar.wait_for(state="hidden", timeout=3000)
+                page.wait_for_timeout(450)
             if spec.complex_mode:
-                page.locator(f"button:text-is('{spec.complex_mode}')").first.click(timeout=3000)
-                page.wait_for_timeout(600)
+                page.locator(f"button.wb-segmented-btn:text-is('{spec.complex_mode}')").first.click(timeout=3000)
+                page.wait_for_timeout(500)
             page.locator(".wb-chart-shell").first.wait_for(state="visible", timeout=5000)
+        page.evaluate("() => { const el = document.querySelector('.wb-study-main'); if (el) el.scrollTop = 0; }")
+        page.mouse.move(0, 0)
+        page.wait_for_timeout(350)
 
     _wait_for_render_settled(page)
     audit = dict(page.evaluate(VISIBLE_TEXT_AUDIT_JS))
@@ -1578,7 +1609,7 @@ def _capture_one(
     if spec.subview == "heatmap" and int(audit.get("heatmapCells", 0)) == 0:
         errors.append("2D Heatmap rendered 0 cells")
     if spec.subview in ("heatmap", "data"):
-        card_selector = ".wb-chart-shell" if spec.subview == "data" else ".wb-heatmap-card"
+        card_selector = ".wb-chart-shell" if spec.subview == "data" else ".wb-heatmap-scroll"
         clearance = page.evaluate(
             """(sel) => {
                 const el = document.querySelector(sel);
@@ -3441,7 +3472,7 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
             <div class="sk-line" style="width: 78%;"></div>
           </div>
           <div class="node active" style="left: 202px; top: 32px;">
-            <div><span class="pill pill-sm pill-green"><span class="pill-dot" style="background:{t['green']};"></span>Verified</span></div>
+            <div><span class="pill pill-sm pill-green"><span class="pill-dot" style="background:{t['green']};"></span>Accepted</span></div>
             <div class="node-title" data-no-clip>Claim B</div>
             <div class="sk-line" style="width: 84%;"></div>
           </div>
@@ -3489,7 +3520,7 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
         <div class="p2-card">
           <div class="p2-left">
             <div class="p2-badges">
-              <span class="pill pill-green"><span class="pill-dot" style="background:{t['green']};"></span>Verified</span>
+              <span class="pill pill-green"><span class="pill-dot" style="background:{t['green']};"></span>Accepted</span>
             </div>
             <div class="p2-title" data-no-clip>Claim B</div>
             <div class="p2-eq" data-no-clip>
@@ -3544,8 +3575,8 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
       <div class="phead">
         <span class="pnum pnum-3">3</span>
         <div>
-          <div class="ptitle" data-no-clip>nD Sweeps, Data &amp; Views</div>
-          <div class="psub" data-no-clip>Slice sweeps, inspect arrays, or add custom views.</div>
+          <div class="ptitle" data-no-clip>nD Sweeps &amp; Data</div>
+          <div class="psub" data-no-clip>Slice nD sweeps, inspect raw arrays, or pin views to Overview.</div>
         </div>
       </div>
       <div class="stage">
@@ -3555,7 +3586,7 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
               <span class="pill pill-neutral" data-no-clip><span class="math">&#x0127;</span> = 1</span>
               <span class="pill pill-amber" data-no-clip><span class="pill-dot" style="background:{t['amber']};"></span>2 unconverged</span>
             </div>
-            <span class="pill pill-blue mono" data-no-clip>H5 · NPZ · Custom</span>
+            <span class="pill pill-blue mono" data-no-clip>H5 · NPZ · CSV</span>
           </div>
           <div class="p3-grid-box">
             <div class="hm-axis-top">
@@ -3607,7 +3638,7 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
         <div class="p4-wrap">
           <div class="p4-claim">
             <div>
-              <span class="pill pill-sm pill-green"><span class="pill-dot" style="background:{t['green']};"></span>Verified</span>
+              <span class="pill pill-sm pill-green"><span class="pill-dot" style="background:{t['green']};"></span>Accepted</span>
             </div>
             <div class="node-title" data-no-clip>Claim B</div>
             <div class="sk-line" style="width: 90%;"></div>
@@ -3749,7 +3780,7 @@ def _render_workflow_diagram_body() -> str:
       <div class="dg-wf-chip-grid">
         <div class="dg-wf-chip" data-no-clip>{icon_graph}<span>Knowledge Map</span></div>
         <div class="dg-wf-chip" data-no-clip>{icon_grid}<span>nD Sweep Explorer</span></div>
-        <div class="dg-wf-chip" data-no-clip>{icon_layers}<span>Data &amp; Views</span></div>
+        <div class="dg-wf-chip" data-no-clip>{icon_layers}<span>Data Browser</span></div>
         <div class="dg-wf-chip" data-no-clip>{icon_undo}<span>One-Click Undo</span></div>
       </div>
 
@@ -3762,7 +3793,7 @@ def _render_workflow_diagram_body() -> str:
           </span>
         </div>
         <div class="dg-wf-own-row">
-          <span class="dg-wf-own-src" data-no-clip>Verified note</span>
+          <span class="dg-wf-own-src" data-no-clip>Accepted note</span>
           <span class="dg-connector">{mini_arrow_active}</span>
           <span class="dg-wf-own-dst dg-safe-dst-pr" data-no-clip>
             <span class="dg-dot dg-dot-stale"></span>Knowledge PR
@@ -3855,7 +3886,7 @@ def _render_frontier_diagram_body() -> str:
 
         <div class="dg-status-stack">
           <div class="dg-status-pill-row dg-pill-verified" data-no-clip>
-            <span class="dg-status-pill-left"><span class="dg-dot dg-dot-verified"></span>4 Verified</span>
+            <span class="dg-status-pill-left"><span class="dg-dot dg-dot-verified"></span>4 Accepted</span>
           </div>
           <div class="dg-status-pill-row dg-pill-stale" data-no-clip>
             <span class="dg-status-pill-left"><span class="dg-dot dg-dot-stale"></span>1 Stale</span>
@@ -3937,7 +3968,7 @@ def _render_frontier_diagram_body() -> str:
 
         <div class="dg-outcomes">
           <div class="dg-outcome-card dg-outcome-pass" data-diagram-card="outcome-verified">
-            <span class="dg-outcome-title" data-no-clip>Verified ✓</span>
+            <span class="dg-outcome-title" data-no-clip>Accepted ✓</span>
             <span class="dg-outcome-note" data-no-clip>Files back up claim</span>
           </div>
           <div class="dg-outcome-card dg-outcome-draft" data-diagram-card="outcome-draft">
