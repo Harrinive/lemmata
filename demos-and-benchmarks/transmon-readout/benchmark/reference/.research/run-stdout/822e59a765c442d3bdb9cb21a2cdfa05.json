@@ -1,0 +1,7 @@
+{
+  "run_id": "run-3bb35c48",
+  "started_at": "2026-12-28T04:12:21.267493+00:00",
+  "exit_code": 0,
+  "truncated": false,
+  "stdout": "charge and gap changes [8.30363611e-09 3.17792903e-10] [1.54398633e-07 1.19351196e-08]\nCONVERGENCE: {\"convergence_cutoffs\": [14.0, 16.0, 18.0], \"convergence_values\": [2.688519470043005, 2.6885196096215758, 2.6885196215566953], \"convergence_tol\": 0.0001}\nMETRICS_JSON: {\"max_charge_change\": 3.177929031039639e-10, \"max_gap_change_MHz\": 1.1935119559325358e-08, \"max_gap_ratio\": 0.4452642583072855, \"smallest_logical_share\": 0.3890939819539267, \"charge_at_4\": 0.19253008520361412, \"charge_at_25\": 0.14985773309480468, \"max_in_band_at_20\": 0.5018756180754785, \"min_control_at_20\": 1.014593883182452}\n"
+}

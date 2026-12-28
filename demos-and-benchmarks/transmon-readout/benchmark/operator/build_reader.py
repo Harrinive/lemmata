@@ -15,9 +15,9 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent / "reference"
 ORDER = [
     "C-01 A-01",
-    "A-06 C-02 C-11 C-03 C-17 H-01",
+    "A-06 C-02 C-11 C-03 C-17 C-18 H-01",
     "A-02 C-04 A-05 C-06 A-10 H-02",
-    "A-09 C-08 C-09 C-10 C-13 C-12 C-14 C-15",
+    "A-09 C-08 C-09 C-10 C-13 C-12 C-14 C-15 C-16",
     "Q-01 A-12 Q-02",
     "A-03 C-05 A-04 A-07 A-08 C-07",
 ]
@@ -82,6 +82,16 @@ def load_data():
                 row[key] = np.rint(data[mode + "_fraction"][1 + j] * 401).astype(int).tolist()
             rows.append(row)
         out[mode] = rows
+    window, f = read("16_window")
+    comparison = {}
+    for mode in ("charge", "transition"):
+        table = window[mode + "_cumulative"]
+        comparison[mode] = [
+            dict(f=fr, count=np.rint(counts * 4096).astype(int).tolist(),
+                 separation=window[mode + "_median_separation"][i])
+            for i, (fr, counts) in enumerate(zip(f, table))
+        ]
+    out["window"] = comparison
     return band, out
 
 

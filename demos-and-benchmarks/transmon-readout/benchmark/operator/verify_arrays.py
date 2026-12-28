@@ -6,6 +6,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 import yaml
+from scipy.stats import beta
 from lemmata_cli.workbench_service import WorkbenchService
 from lemmata_core import load_workspace_receipts
 from lemmata_kg import audit_graph_compact
@@ -46,7 +47,7 @@ for f in sorted((d / "runs").glob("*.h5")):
                 ]
                 info["complex"].append([f.name, v.path])
             for mode, fn in modes:
-                q = slice_data_file(f, v.path, complex_mode=mode, max_grid_2d=500)
+                q = slice_data_file(f, v.path, complex_mode=mode, max_grid_2d=4096)
                 json.dumps(q.model_dump(mode="python"), allow_nan=False)
                 if v.ndim == 1:
                     values = q.values_1d
@@ -100,8 +101,8 @@ for source, kind, target in [
     assert claims[target]["status"] == ("refuted" if kind == "refutes" else "superseded")
     assert any(e["kind"] == kind and e["target"] == target for e in claims[source]["edges"])
 g = audit_graph_compact(d)
-assert g["total_claims"] == len(claims) == 31 and g["cluster_count"] == 6
-assert g["priority_counts"] == {"core": 8, "supporting": 15, "archived": 8}
+assert g["total_claims"] == len(claims) == 33 and g["cluster_count"] == 6
+assert g["priority_counts"] == {"core": 8, "supporting": 17, "archived": 8}
 assert g["core_subgraph_connected"] and not g["warnings"] and not g["has_cycles"]
 info["graph"] = g
 recs = load_workspace_receipts(d)
@@ -110,7 +111,7 @@ runs = {
     for line in (d / "runs/runs.jsonl").read_text().splitlines()
     if line.strip()
 }
-assert len(recs) == len(runs) == len(info["files"]) == 17 and {r.run_id for r in recs} == runs, (
+assert len(recs) == len(runs) == len(info["files"]) == 19 and {r.run_id for r in recs} == runs, (
     "Missing or invalid verification records"
 )
 assert all(
@@ -118,14 +119,14 @@ assert all(
     for r in recs
 )
 figures = [json.loads(line) for line in (d / "runs/figures.jsonl").read_text().splitlines()]
-assert len(figures) == len({f["fig_path"] for f in figures}) == 16
+assert len(figures) == len({f["fig_path"] for f in figures}) == 18
 for fig in figures:
     assert hashlib.sha256((d / fig["fig_path"]).read_bytes()).hexdigest() == fig["sha256"]
     assert set(fig["run_ids"]) <= runs
 info["receipts"] = len(recs)
 studies = WorkbenchService(d).list_studies(include_thumbnails=False)["studies"]
 info["health"] = {s["title"]: s["overall_health"] for s in studies}
-assert len(studies) == 11 and set(info["health"].values()) == {"pass"}
+assert len(studies) == 13 and set(info["health"].values()) == {"pass"}
 records = {}
 for folder in ("run-stdout", "run-metrics"):
     captures = [json.loads(p.read_text()) for p in (d / ".research" / folder).glob("*.json")]
@@ -237,4 +238,73 @@ for device in ("charge", "transition"):
     info["frequency_difference_MHz"][device] = expected[-1].tolist()
 info["excited_branch_minima"] = [order[rule + "_minimum"][1] for rule in ("parallel", "priority")]
 np.testing.assert_allclose(info["excited_branch_minima"], [4.07622, 5.2371], atol=0.0001)
+# Reconstruct the frequency decision from individual charges, including the three
+# basis sizes. Only the main, unweighted 25-addition test gets confidence bars.
+window = arrays("16_window")
+with h5py.File(d / "runs/16_window.h5") as h:
+    freq = h["axes/frequency"][:]
+    q = {k: h[f"axes/charge_{k}"][:] for k in (14, 16, 18)}
+    steps = h["axes/additions"][:]
+    sizes = h["axes/samples"][:].astype(int)
+    assert h.attrs["absent"] == 26
+    for n in q:
+        draws = np.random.default_rng(int(h.attrs["seed"])).uniform(0, .5, len(q[n]))
+        np.testing.assert_array_equal(q[n], np.sort(draws))
+assert len(freq) == 30 and np.array_equal(steps, np.arange(26))
+band = (freq >= 7.24) & (freq <= 7.32)
+controls = np.isin(freq, [7., 7.5])
+np.testing.assert_allclose(freq[band], np.arange(7240,7321,5)/1000)
+info["window"] = {}
+for tag in ("charge", "transition"):
+    w = {k.removeprefix(tag+"_"): v for k,v in window.items() if k.startswith(tag+"_")}
+    def hits(n):
+        return np.minimum(w[f"first_ground_{n}"], w[f"first_excited_{n}"])
+    first = hits(14)
+    cumulative = (first[:, :, None] <= steps).mean(axis=1)
+    np.testing.assert_array_equal(w["cumulative"], cumulative)
+    np.testing.assert_array_equal(w["fraction"], cumulative[:, -1])
+    event = first <= 25
+    np.testing.assert_array_equal(w["median_separation"], np.median(w["separation_14"], axis=1))
+    np.testing.assert_array_equal(w["by_occupation_20"], (w["onset_14"] <= 20).mean(axis=1))
+    for a,b in (("low","lower"),("high","higher")):
+        np.testing.assert_array_equal(w[a+"_threshold"], (w[b+"_14"] <= 25).mean(axis=1))
+    for name, sign in (("weight_zero",1),("weight_half",-1)):
+        values = np.average(event, axis=1, weights=1+sign*np.cos(2*np.pi*q[14]))
+        np.testing.assert_allclose(w[name], values, atol=1e-14)
+    for k in ("fraction","low_threshold","high_threshold","weight_zero","weight_half","by_occupation_20"):
+        assert w[k][band].max() < w[k][controls].min()
+    k = event.sum(axis=1)
+    tail = .025 / (2*len(freq))
+    np.testing.assert_allclose(w["lower_bound"], beta.ppf(tail, k, 4097-k), atol=1e-13)
+    np.testing.assert_allclose(w["upper_bound"], beta.ppf(1-tail, k+1, 4096-k), atol=1e-13)
+    assert w["upper_bound"][band].max() < w["lower_bound"][controls].min()
+    matched = []
+    for n in (14,16,18):
+        index = np.searchsorted(q[n], q[18])
+        np.testing.assert_array_equal(q[n][index], q[18])
+        m = hits(n)[:, index] <= 25
+        matched.append(m)
+        counts = (hits(n) <= 25).sum(axis=1)
+        assert counts[band].max() < counts[controls].min()
+    np.testing.assert_array_equal(matched[1], matched[2])
+    np.testing.assert_array_equal(w["matched"], np.mean(matched,axis=2))
+    order = np.argsort(np.random.default_rng(124807).uniform(0,.5,4096)).argsort()
+    nested = np.array([event[:,order[:n]].mean(axis=1) for n in sizes])
+    np.testing.assert_array_equal(w["nested"], nested)
+    info["window"][tag] = dict(counts=k[band].tolist(), controls=k[controls].tolist(),
+                               upper_bound=w["upper_bound"][band].max())
+
+# Reconstruct the three representative Floquet gap curves under both calibrations.
+drive = arrays("18_drive")
+with h5py.File(d / "runs/18_drive.h5") as h:
+    np.testing.assert_array_equal(h["axes/frequency"][:], freq[band | controls])
+    np.testing.assert_array_equal(h["axes/mean_photons"][:], np.arange(4.,26.))
+for name in ("charge_", "transition_"):
+    gap = drive[name+"gap"]
+    assert np.all(np.diff(gap, axis=1) > 0)
+    assert np.all(gap[1:-1].max(axis=0) < gap[[0,-1]].min(axis=0))
+    assert drive[name+"gap_drift"][-2].max() < 1e-4
+    assert drive[name+"charge_drift"][-2].max() < 1e-6
+    assert np.all(np.diff(drive[name+"resonant_charge"][1:-1], axis=1) < 0)
+np.testing.assert_allclose(drive["charge_resonant_charge"][9,[0,-1]], [.193,.150], atol=.0005)
 print(json.dumps(info, indent=2))
