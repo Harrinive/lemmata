@@ -7,7 +7,7 @@ Visual Workbench companion to [Lemmata](../README.md). It adds an offline Knowle
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../docs/assets/knowledge-map-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="../docs/assets/knowledge-map-light.png">
-  <img alt="Lemmata Knowledge Map in VS Code in dark and light themes showing forward-ordered causal topic sections, Auto/Macro/Meso/Micro semantic zoom, inferred Micro slide cards, Working and Accepted badges, and the Notes Side Inspector with its plot." src="../docs/assets/knowledge-map-light.png">
+  <img alt="Lemmata Knowledge Map in VS Code in dark and light themes showing forward-ordered causal topic sections in Meso zoom, the Auto/Macro/Meso/Micro zoom dock, Working and Accepted badges, and the Notes Side Inspector with its plot." src="../docs/assets/knowledge-map-light.png">
 </picture>
 
 - **Inferred slide cards and expanded view.** Micro cards automatically infer one of four focused slide layouts (Figure, Equation, Metric/Contrast, or Statement/Question) with snug heights and zero mid-sentence truncation. Clicking a card figure opens a floating side-by-side `ExpandedSlideView` pairing the full figure with un-dimmed title, punchline, `Notes`, and actions.
@@ -26,7 +26,7 @@ Visual Workbench companion to [Lemmata](../README.md). It adds an offline Knowle
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../docs/assets/compute-data-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="../docs/assets/compute-data-light.png">
-  <img alt="Lemmata in-panel Data browser in VS Code slicing a complex128 wavefunction array from wavefunctions.npz alongside anharmonic_sweep.h5, with the floating Datasets drawer, Swap X/Y transpose, projection controls, and Open in H5Web." src="../docs/assets/compute-data-light.png">
+  <img alt="Lemmata in-panel Data browser in VS Code slicing a 1D complex128 wavefunction array from wavefunctions.npz alongside anharmonic_sweep.h5, showing the Datasets drawer trigger, Open File action, and complex projection controls." src="../docs/assets/compute-data-light.png">
 </picture>
 
 - **Contextual tabs and floating drawers.** Studies show 2 to 4 contextual tabs (`Overview`, `Data`, conditional `Runs` hidden on healthy single-run studies, and conditional `Sweep` with a `1D Curve` / `2D Heatmap` switcher for sweeps with three or more runs). `Studies`, `Datasets`, and the right-edge `Run Inspector` stay closed by default as floating flyout drawers so plots use the full window width without layout shift.

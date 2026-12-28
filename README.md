@@ -45,7 +45,7 @@ The VS Code extension ([vscode-extension/README.md](vscode-extension/README.md))
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/knowledge-map-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/knowledge-map-light.png">
-  <img alt="Lemmata Knowledge Map in VS Code showing a 1D quartic anharmonic oscillator example with forward-ordered causal topic sections, Auto/Macro/Meso/Micro semantic zoom, inferred Micro slide cards, Working and Accepted badges, and the Notes Side Inspector with its plot." src="docs/assets/knowledge-map-light.png">
+  <img alt="Lemmata Knowledge Map in VS Code showing a 1D quartic anharmonic oscillator example in Meso zoom with forward-ordered causal topic sections, the Auto/Macro/Meso/Micro zoom dock, Working and Accepted badges, and the Notes Side Inspector with its plot." src="docs/assets/knowledge-map-light.png">
 </picture>
 
 *Knowledge Map for a 1D quartic anharmonic oscillator (H = a†a + 1/2 + λx⁴). Selecting `C-04` illuminates its causal cone, renders KaTeX equations, and opens its `Notes` panel and spectrum plot in the Side Inspector.*
@@ -67,7 +67,7 @@ The VS Code extension ([vscode-extension/README.md](vscode-extension/README.md))
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/compute-data-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/compute-data-light.png">
-  <img alt="Lemmata in-panel Data browser in VS Code slicing a complex128 wavefunction array from wavefunctions.npz alongside anharmonic_sweep.h5, with the floating Datasets drawer, Swap X/Y transpose, magnitude, phase, real, and imaginary projection controls, and Open in H5Web." src="docs/assets/compute-data-light.png">
+  <img alt="Lemmata in-panel Data browser in VS Code slicing a 1D complex128 wavefunction array from wavefunctions.npz alongside anharmonic_sweep.h5, showing the Datasets drawer trigger, Open File action, and magnitude, phase, real, and imaginary projection controls." src="docs/assets/compute-data-light.png">
 </picture>
 
 *In-panel `Data` browser inspecting a `complex128` wavefunction array in `wavefunctions.npz` next to `anharmonic_sweep.h5`. Switch between `|z|`, `Phase`, `Re`, and `Im` projections, transpose with `Swap X/Y`, or open the `.h5` file in H5Web directly from `Data`.*
