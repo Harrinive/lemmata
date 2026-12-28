@@ -11,23 +11,25 @@ import {
 import { MathText, stripLatexToAccessibleText } from './shared/math_text';
 import { extractSessionContext } from './shared/statusbar_launcher';
 import {
-  CARD_SHADOW_CORE,
-  ELEVATED_CARD_STYLE,
-  GROUP_COUNT_PILL_STYLE,
+  FLAT_ROW_STYLE,
+  GROUP_COUNT_STYLE,
   GROUP_HEADER_ROW_STYLE,
-  GROUP_HEADER_RULE_STYLE,
-  OPEN_WORKBENCH_BTN_STYLE,
-  PANEL_H1_STYLE,
+  GROUP_LIST_CONTAINER_STYLE,
+  HEADER_COUNT_LEAD_STYLE,
+  HEADER_ROW_STYLE,
+  HEADER_SUMMARY_STYLE,
+  MONO_META_STYLE,
   PANEL_STYLE,
+  QUIET_LAUNCHER_BTN_STYLE,
   SECTION_HEADING_STYLE,
   SHARED_PANEL_CSS,
   SUBTLE_META_STYLE,
   TABULAR_NUMS,
-  type TonalPillKind,
+  type SemanticTone,
   attentionCardStyle,
   isZeroElapsed,
   pluralize,
-  statusPillStyle,
+  statusTextStyle,
 } from './shared/panel_style';
 
 interface RunProgress {
@@ -115,9 +117,9 @@ interface ClusterResponse {
 
 type UiJobState = 'waiting' | 'working' | 'done' | 'error';
 
-interface StudyBadgeInfo {
+interface StudyStatusInfo {
   label: string;
-  tone: TonalPillKind;
+  tone: SemanticTone;
   dotTone: 'ok' | 'warn' | 'danger' | 'brand' | undefined;
 }
 
@@ -145,7 +147,7 @@ function jobTone(state: UiJobState): 'ok' | 'warn' | 'danger' | 'brand' | undefi
   return undefined;
 }
 
-function jobPillKind(state: UiJobState): TonalPillKind {
+function jobSemanticTone(state: UiJobState): SemanticTone {
   if (state === 'working') return 'brand';
   if (state === 'done') return 'ok';
   if (state === 'waiting') return 'warn';
@@ -164,7 +166,22 @@ function isStudyRunning(st: StudySummary): boolean {
   return (st.running_count ?? 0) > 0 || st.live_progress?.state === 'running';
 }
 
-function resolveStudyBadge(study: StudySummary): StudyBadgeInfo {
+function resolveProgressPct(progress?: RunProgress | null): number | null {
+  if (!progress) return null;
+  if (typeof progress.pct === 'number' && Number.isFinite(progress.pct)) {
+    return Math.min(100, Math.max(0, Math.round(progress.pct)));
+  }
+  if (
+    typeof progress.completed === 'number' &&
+    typeof progress.total === 'number' &&
+    progress.total > 0
+  ) {
+    return Math.min(100, Math.max(0, Math.round((100 * progress.completed) / progress.total)));
+  }
+  return null;
+}
+
+function resolveStudyStatus(study: StudySummary): StudyStatusInfo {
   const running = isStudyRunning(study);
   const planned = study.planned_count ?? 0;
   const rawFailed = study.failed_count ?? 0;
@@ -187,7 +204,19 @@ function resolveStudyBadge(study: StudySummary): StudyBadgeInfo {
       : null;
 
   if (running) {
-    return { label: 'Running', tone: 'brand', dotTone: 'brand' };
+    const pct = resolveProgressPct(study.live_progress);
+    const countRatio =
+      typeof study.live_progress?.completed === 'number' &&
+      typeof study.live_progress?.total === 'number' &&
+      study.live_progress.total > 0
+        ? `${study.live_progress.completed}/${study.live_progress.total}`
+        : null;
+    const label = countRatio
+      ? `Running · ${countRatio}`
+      : pct !== null
+        ? `Running · ${pct}%`
+        : 'Running';
+    return { label, tone: 'brand', dotTone: 'brand' };
   }
   if (planned > 0 && planned === total) {
     return { label: 'Planned', tone: 'neutral', dotTone: undefined };
@@ -195,8 +224,29 @@ function resolveStudyBadge(study: StudySummary): StudyBadgeInfo {
   if (activeFailed > 0 && activeFailed === activeTotal) {
     return { label: 'Failed', tone: 'danger', dotTone: 'danger' };
   }
-  if (activeFailed > 0 || warned > 0 || study.overall_health === 'warn') {
-    return { label: 'Warning', tone: 'warn', dotTone: 'warn' };
+  if (activeFailed > 0) {
+    return {
+      label: activeTotal > 1 ? `${activeFailed}/${activeTotal} failed` : 'Failed',
+      tone: 'warn',
+      dotTone: 'warn',
+    };
+  }
+  if (converged > 0 && activeCompleted > 0 && converged < activeCompleted) {
+    return {
+      label: `${converged}/${activeCompleted} converged`,
+      tone: 'warn',
+      dotTone: 'warn',
+    };
+  }
+  if (warned > 0 || study.overall_health === 'warn') {
+    return {
+      label:
+        warned > 0 && activeTotal > 1
+          ? `${warned} ${warned === 1 ? 'warning' : 'warnings'}`
+          : 'Warning',
+      tone: 'warn',
+      dotTone: 'warn',
+    };
   }
   if (
     converged > 0 &&
@@ -211,9 +261,6 @@ function resolveStudyBadge(study: StudySummary): StudyBadgeInfo {
   ) {
     return { label: 'Passed', tone: 'ok', dotTone: 'ok' };
   }
-  if (converged > 0) {
-    return { label: 'Partially converged', tone: 'warn', dotTone: 'warn' };
-  }
   if (study.overall_health === 'pass' && unchecked === 0) {
     return { label: 'Passed', tone: 'ok', dotTone: 'ok' };
   }
@@ -221,21 +268,6 @@ function resolveStudyBadge(study: StudySummary): StudyBadgeInfo {
     return { label: 'Failed', tone: 'danger', dotTone: 'danger' };
   }
   return { label: 'Unchecked', tone: 'neutral', dotTone: undefined };
-}
-
-function resolveProgressPct(progress?: RunProgress | null): number | null {
-  if (!progress) return null;
-  if (typeof progress.pct === 'number' && Number.isFinite(progress.pct)) {
-    return Math.min(100, Math.max(0, Math.round(progress.pct)));
-  }
-  if (
-    typeof progress.completed === 'number' &&
-    typeof progress.total === 'number' &&
-    progress.total > 0
-  ) {
-    return Math.min(100, Math.max(0, Math.round((100 * progress.completed) / progress.total)));
-  }
-  return null;
 }
 
 function formatElapsedSeconds(seconds?: number | null): string | null {
@@ -256,8 +288,8 @@ function formatElapsedSeconds(seconds?: number | null): string | null {
 function RefreshIcon({ spinning }: { spinning: boolean }) {
   return (
     <svg
-      width="13"
-      height="13"
+      width="12"
+      height="12"
       viewBox="0 0 16 16"
       fill="none"
       stroke="currentColor"
@@ -274,11 +306,31 @@ function RefreshIcon({ spinning }: { spinning: boolean }) {
   );
 }
 
+function ExternalArrowIcon() {
+  return (
+    <svg
+      width="10"
+      height="10"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      style={{ display: 'block', flexShrink: 0 }}
+    >
+      <path d="M4.5 11.5L11.5 4.5" />
+      <path d="M6 4.5h5.5V10" />
+    </svg>
+  );
+}
+
 function PinStarIcon() {
   return (
     <svg
-      width="11"
-      height="11"
+      width="10"
+      height="10"
       viewBox="0 0 16 16"
       fill="currentColor"
       aria-hidden="true"
@@ -426,7 +478,6 @@ export default function ComputePanel() {
   };
 
   const counts = studiesData?.counts;
-  const activeLocalCount = studies.reduce((acc, st) => acc + (st.running_count ?? 0), 0);
   const rawActiveJobs =
     clusterData?.active_jobs ??
     (clusterData?.jobs ?? []).filter((j) => {
@@ -456,90 +507,55 @@ export default function ComputePanel() {
     <main aria-label="Compute Research Manager" style={PANEL_STYLE}>
       <style>{SHARED_PANEL_CSS}</style>
 
-      {/* Compact Header */}
-      <header
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 6,
-          minWidth: 0,
-        }}
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
-          <h1 style={PANEL_H1_STYLE}>Compute</h1>
-          {counts && (
-            <span style={{ ...SUBTLE_META_STYLE, fontSize: 11 }}>
-              {pluralize(counts.active, 'study', 'studies')} · {pluralize(counts.total_runs, 'run')}
-              {activeLocalCount > 0 ? ` · ${activeLocalCount} running` : ''}
-            </span>
+      {/* Compact Single-Row Header */}
+      <header style={HEADER_ROW_STYLE}>
+        <h1 className="sr-only">Compute</h1>
+        <div style={HEADER_SUMMARY_STYLE}>
+          {counts ? (
+            <>
+              <strong style={HEADER_COUNT_LEAD_STYLE}>{counts.active}</strong>{' '}
+              {counts.active === 1 ? 'study' : 'studies'}
+              <span aria-hidden="true" style={{ margin: '0 4px', opacity: 0.55 }}>
+                ·
+              </span>
+              {pluralize(counts.total_runs, 'run')}
+            </>
+          ) : (
+            <strong style={HEADER_COUNT_LEAD_STYLE}>Compute</strong>
           )}
         </div>
-        <Button
-          variant="icon"
-          className="lemmata-icon-btn"
-          title="Refresh studies and cluster status"
-          aria-label="Refresh compute status"
-          disabled={polling}
-          style={{ height: 26, width: 26, flex: 'none', color: 'var(--fg-2)' }}
-          onClick={() => void handleRefreshAll()}
-        >
-          <RefreshIcon spinning={polling} />
-        </Button>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flex: 'none' }}>
+          <button
+            type="button"
+            className="lemmata-open-wb-btn"
+            style={QUIET_LAUNCHER_BTN_STYLE}
+            title="Open Compute & Data in VS Code"
+            aria-label="Open Compute & Data"
+            onClick={() => void handleOpenComputeMatrix()}
+          >
+            <span>Compute &amp; Data</span>
+            <span aria-hidden="true" className="lemmata-open-wb-arrow">
+              <ExternalArrowIcon />
+            </span>
+          </button>
+          <Button
+            variant="icon"
+            className="lemmata-icon-btn"
+            title="Refresh studies and cluster status"
+            aria-label="Refresh compute status"
+            disabled={polling}
+            style={{ height: 24, width: 24, flex: 'none', color: 'var(--fg-2)' }}
+            onClick={() => void handleRefreshAll()}
+          >
+            <RefreshIcon spinning={polling} />
+          </Button>
+        </div>
       </header>
-
-      {/* 1-Click Compute & Data Jump */}
-      <button
-        type="button"
-        className="lemmata-open-wb-btn"
-        style={OPEN_WORKBENCH_BTN_STYLE}
-        title="Open Compute & Data in VS Code"
-        aria-label="Open Compute & Data"
-        onClick={() => void handleOpenComputeMatrix()}
-      >
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-          <svg
-            width="13"
-            height="13"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-            className="lemmata-open-wb-icon"
-            style={{ display: 'block', flexShrink: 0 }}
-          >
-            <rect x="2.25" y="2.25" width="4.5" height="4.5" rx="1" />
-            <rect x="9.25" y="2.25" width="4.5" height="4.5" rx="1" />
-            <rect x="2.25" y="9.25" width="4.5" height="4.5" rx="1" />
-            <rect x="9.25" y="9.25" width="4.5" height="4.5" rx="1" />
-          </svg>
-          <span>Open Compute &amp; Data</span>
-        </span>
-        <span aria-hidden="true" className="lemmata-open-wb-arrow">
-          <svg
-            width="12"
-            height="12"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.6"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            style={{ display: 'block' }}
-          >
-            <path d="M4.5 11.5L11.5 4.5" />
-            <path d="M6 4.5h5.5V10" />
-          </svg>
-        </span>
-      </button>
 
       {error && (
         <div role="alert" className="lemmata-attention-card">
           <Card style={attentionCardStyle('danger', { padding: '7px 9px' })}>
-            <Text style={{ color: 'var(--fg-1)', fontSize: 12 }}>{error}</Text>
+            <Text style={{ color: 'var(--fg-1)', fontSize: 11.5 }}>{error}</Text>
           </Card>
         </div>
       )}
@@ -571,7 +587,7 @@ export default function ComputePanel() {
                     aria-hidden="true"
                     style={{ display: 'inline-flex', alignItems: 'center', flex: 'none' }}
                   >
-                    <Dot tone="warn" size={7} />
+                    <Dot tone="warn" size={6} />
                   </span>
                   <span
                     style={{
@@ -589,9 +605,9 @@ export default function ComputePanel() {
                     className="lemmata-action-btn"
                     disabled={busyCluster}
                     style={{
-                      height: 24,
+                      height: 22,
                       padding: '0 8px',
-                      fontSize: 11,
+                      fontSize: 10.5,
                       color: 'var(--fg-1)',
                     }}
                     onClick={() => void handleResetBreaker(c.name)}
@@ -638,6 +654,12 @@ export default function ComputePanel() {
                   const uiState = normalizeJobUiState(job);
                   const showElapsed = uiState !== 'waiting' && !isZeroElapsed(job.elapsed);
                   const stateLabel = formatJobStateLabel(uiState);
+                  const rightInfo = showElapsed
+                    ? job.elapsed
+                    : uiState === 'waiting' && job.partition
+                      ? job.partition
+                      : null;
+
                   return (
                     <div
                       key={`${job.cluster}-${job.job_id}`}
@@ -667,11 +689,11 @@ export default function ComputePanel() {
                           className={uiState === 'working' ? 'lemmata-dot-pulse' : undefined}
                           style={{ display: 'inline-flex', alignItems: 'center', flex: 'none' }}
                         >
-                          <Dot tone={jobTone(uiState)} size={7} />
+                          <Dot tone={jobTone(uiState)} size={6} />
                         </span>
                         <span
                           style={{
-                            fontSize: 12,
+                            fontSize: 11.5,
                             fontWeight: 500,
                             color: 'var(--fg-1)',
                             overflowWrap: 'anywhere',
@@ -683,23 +705,25 @@ export default function ComputePanel() {
                       </div>
                       <div
                         style={{
-                          display: 'flex',
+                          display: 'inline-flex',
                           alignItems: 'center',
                           gap: 5,
                           flex: 'none',
                           ...TABULAR_NUMS,
                         }}
                       >
-                        <span style={statusPillStyle(jobPillKind(uiState))}>{stateLabel}</span>
-                        {showElapsed ? (
-                          <span style={{ ...SUBTLE_META_STYLE, fontSize: 10.5 }}>
-                            {job.elapsed}
-                          </span>
-                        ) : uiState === 'waiting' && job.partition ? (
-                          <span style={{ ...SUBTLE_META_STYLE, fontSize: 10.5 }}>
-                            {job.partition}
-                          </span>
-                        ) : null}
+                        <span style={statusTextStyle(jobSemanticTone(uiState))}>{stateLabel}</span>
+                        {rightInfo && (
+                          <>
+                            <span
+                              aria-hidden="true"
+                              style={{ fontSize: 10.5, color: 'var(--fg-3, var(--fg-2))' }}
+                            >
+                              ·
+                            </span>
+                            <span style={MONO_META_STYLE}>{rightInfo}</span>
+                          </>
+                        )}
                       </div>
                     </div>
                   );
@@ -710,40 +734,40 @@ export default function ComputePanel() {
         </section>
       )}
 
-      {/* Concise Clickable Study List */}
+      {/* Grouped Flat Study List */}
       {loading ? (
-        <div aria-busy="true" style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+        <div aria-busy="true" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <Text style={{ color: 'var(--fg-2)', fontSize: 11.5 }}>
             Loading simulation studies…
           </Text>
-          {[0, 1, 2].map((n) => (
-            <div
-              key={n}
-              aria-hidden="true"
-              style={{
-                ...ELEVATED_CARD_STYLE,
-                padding: '9px 10px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 7,
-              }}
-            >
-              <div className="lemmata-skeleton-bar" style={{ width: '74%', height: 11 }} />
-              <div className="lemmata-skeleton-bar" style={{ width: '46%', height: 9 }} />
-            </div>
-          ))}
+          <div style={GROUP_LIST_CONTAINER_STYLE}>
+            {[0, 1, 2].map((n) => (
+              <div
+                key={n}
+                aria-hidden="true"
+                style={{
+                  padding: '9px 10px',
+                  borderTop: n > 0 ? '1px solid var(--line)' : 'none',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div className="lemmata-skeleton-bar" style={{ width: '46%', height: 9 }} />
+                <div className="lemmata-skeleton-bar" style={{ width: '78%', height: 11 }} />
+              </div>
+            ))}
+          </div>
         </div>
       ) : studies.length === 0 ? (
         <Card
           style={{
-            ...ELEVATED_CARD_STYLE,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 5,
+            ...GROUP_LIST_CONTAINER_STYLE,
+            gap: 4,
             padding: '10px 11px',
           }}
         >
-          <Text style={{ fontWeight: 600, color: 'var(--fg-1)', fontSize: 12.5 }}>
+          <Text style={{ fontWeight: 600, color: 'var(--fg-1)', fontSize: 12 }}>
             No simulation studies yet
           </Text>
           <Text style={{ color: 'var(--fg-2)', fontSize: 11.5, lineHeight: 1.48 }}>
@@ -754,97 +778,111 @@ export default function ComputePanel() {
       ) : (
         <section
           aria-label="Simulation Studies"
-          style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
+          style={{ display: 'flex', flexDirection: 'column', gap: 5 }}
         >
           <div style={GROUP_HEADER_ROW_STYLE}>
             <h2 style={SECTION_HEADING_STYLE}>Studies</h2>
-            <span aria-hidden="true" style={GROUP_HEADER_RULE_STYLE} />
-            <span style={GROUP_COUNT_PILL_STYLE}>{studies.length}</span>
+            <span style={GROUP_COUNT_STYLE}>{studies.length}</span>
           </div>
 
-          {studies.map((st, idx) => {
-            const running = isStudyRunning(st);
-            const badge = resolveStudyBadge(st);
-            const pct = running ? resolveProgressPct(st.live_progress) : null;
-            const elapsedStr = running
-              ? formatElapsedSeconds(st.live_progress?.elapsed_seconds)
-              : null;
-            const stageStr = running ? (st.live_progress?.stage ?? '').trim() : '';
-            const countRatio =
-              running &&
-              typeof st.live_progress?.completed === 'number' &&
-              typeof st.live_progress?.total === 'number' &&
-              st.live_progress.total > 0
-                ? `${st.live_progress.completed}/${st.live_progress.total}`
+          <div className="lemmata-list-group" style={GROUP_LIST_CONTAINER_STYLE}>
+            {studies.map((st, idx) => {
+              const running = isStudyRunning(st);
+              const status = resolveStudyStatus(st);
+              const pct = running ? resolveProgressPct(st.live_progress) : null;
+              const elapsedStr = running
+                ? formatElapsedSeconds(st.live_progress?.elapsed_seconds)
                 : null;
-            const cleanTitle = st.title.replace(/\.{3}$/, '\u2026');
+              const stageStr = running ? (st.live_progress?.stage ?? '').trim() : '';
+              const cleanTitle = st.title.replace(/\.{3}$/, '\u2026');
+              const rightMeta = running
+                ? elapsedStr || pluralize(st.run_count, 'run')
+                : pluralize(st.run_count, 'run');
 
-            const metaParts: string[] = [pluralize(st.run_count, 'run')];
-            if (running) {
-              if (countRatio) metaParts.push(countRatio);
-              else if (pct !== null) metaParts.push(`${pct}%`);
-              if (elapsedStr) metaParts.push(elapsedStr);
-            } else if ((st.failed_count ?? 0) > 0 && st.overall_health === 'fail') {
-              metaParts.push(`${st.failed_count} failed`);
-            }
-
-            const rowStyle: CSSProperties = running
-              ? {
-                  ...ELEVATED_CARD_STYLE,
-                  background: 'color-mix(in srgb, var(--brand) 7%, var(--bg-1))',
-                  borderColor: 'color-mix(in srgb, var(--brand) 42%, var(--line))',
-                  borderLeft: '3px solid var(--brand)',
-                  boxShadow: CARD_SHADOW_CORE,
-                  width: '100%',
-                  padding: '8px 10px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                  textAlign: 'left',
-                  font: 'inherit',
-                  cursor: 'pointer',
-                }
-              : {
-                  ...ELEVATED_CARD_STYLE,
-                  width: '100%',
-                  padding: '8px 10px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                  textAlign: 'left',
-                  font: 'inherit',
-                  cursor: 'pointer',
-                };
-
-            return (
-              <article
-                key={st.study_id}
-                className="lemmata-list-item"
-                data-study-card={st.study_id}
-                style={{ '--item-idx': idx } as CSSProperties}
-              >
-                <button
-                  type="button"
-                  className="lemmata-study-row"
-                  data-running={running ? 'true' : 'false'}
-                  aria-label={`Open ${stripLatexToAccessibleText(cleanTitle)} in Compute & Data`}
-                  title={`${badge.label} · Open in VS Code Compute & Data`}
-                  onClick={() => void handleOpenComputeMatrix()}
-                  style={rowStyle}
+              return (
+                <article
+                  key={st.study_id}
+                  className="lemmata-list-item"
+                  data-study-card={st.study_id}
+                  style={{ '--item-idx': idx } as CSSProperties}
                 >
-                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, minWidth: 0 }}>
-                    <span
-                      aria-hidden="true"
-                      className={running ? 'lemmata-dot-pulse' : undefined}
-                      style={{ marginTop: 5, display: 'inline-flex', flex: 'none' }}
-                    >
-                      <Dot tone={badge.dotTone} size={7} />
-                    </span>
-                    <span
+                  <button
+                    type="button"
+                    className="lemmata-study-row"
+                    data-running={running ? 'true' : 'false'}
+                    aria-label={`Open ${stripLatexToAccessibleText(cleanTitle)} in Compute & Data`}
+                    title={`${status.label} · Open in VS Code Compute & Data`}
+                    onClick={() => void handleOpenComputeMatrix()}
+                    style={FLAT_ROW_STYLE}
+                  >
+                    {/* Top Metadata Line: Dot + Status on left, tabular mono metadata + pin on right */}
+                    <div
                       style={{
-                        flex: 1,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 6,
                         minWidth: 0,
-                        fontSize: 12.5,
+                        width: '100%',
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          minWidth: 0,
+                          overflow: 'hidden',
+                        }}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={running ? 'lemmata-dot-pulse' : undefined}
+                          style={{ display: 'inline-flex', alignItems: 'center', flex: 'none' }}
+                        >
+                          <Dot tone={status.dotTone} size={6} />
+                        </span>
+                        <span
+                          style={{
+                            ...statusTextStyle(status.tone),
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {status.label}
+                        </span>
+                      </div>
+
+                      <div
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          flex: 'none',
+                        }}
+                      >
+                        <span style={MONO_META_STYLE}>{rightMeta}</span>
+                        {st.pinned && (
+                          <span
+                            aria-label="Pinned study"
+                            title="Pinned"
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              color: 'var(--brand)',
+                            }}
+                          >
+                            <PinStarIcon />
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Study Title (Pure Acpira Sans 12px) */}
+                    <div
+                      style={{
+                        fontFamily: 'var(--font, inherit)',
+                        fontSize: 12,
                         fontWeight: running ? 600 : 500,
                         lineHeight: 1.38,
                         color: 'var(--fg-1)',
@@ -852,93 +890,51 @@ export default function ComputePanel() {
                       }}
                     >
                       <MathText text={cleanTitle} />
-                    </span>
-                    {st.pinned && (
-                      <span
-                        aria-label="Pinned study"
-                        title="Pinned"
-                        style={{
-                          flex: 'none',
-                          marginTop: 2,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          color: 'var(--brand)',
-                        }}
-                      >
-                        <PinStarIcon />
-                      </span>
-                    )}
-                  </div>
-
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 6,
-                      flexWrap: 'wrap',
-                      paddingLeft: 13,
-                      minWidth: 0,
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 6,
-                        flexWrap: 'wrap',
-                        minWidth: 0,
-                      }}
-                    >
-                      <span style={statusPillStyle(badge.tone)}>{badge.label}</span>
-                      <span style={{ ...SUBTLE_META_STYLE, fontSize: 11 }}>
-                        {metaParts.join(' · ')}
-                      </span>
                     </div>
+
+                    {/* Optional active stage description */}
                     {running && stageStr && (
-                      <span
+                      <div
                         style={{
                           ...SUBTLE_META_STYLE,
                           fontSize: 10.5,
                           overflow: 'hidden',
                           textOverflow: 'ellipsis',
                           whiteSpace: 'nowrap',
-                          maxWidth: '100%',
-                          color: 'var(--fg-2)',
                         }}
                       >
                         {stageStr}
-                      </span>
+                      </div>
                     )}
-                  </div>
 
-                  {/* Running Progress Bar ONLY while active */}
-                  {running && (
-                    <div
-                      role="progressbar"
-                      aria-label="Active run progress"
-                      aria-valuenow={pct ?? undefined}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      style={{
-                        marginLeft: 13,
-                        height: 4,
-                        borderRadius: 99,
-                        background: 'color-mix(in srgb, var(--brand) 14%, var(--bg-2))',
-                        overflow: 'hidden',
-                      }}
-                    >
-                      {pct !== null ? (
-                        <div className="lemmata-progress-fill" style={{ width: `${pct}%` }} />
-                      ) : (
-                        <div className="lemmata-progress-indeterminate" />
-                      )}
-                    </div>
-                  )}
-                </button>
-              </article>
-            );
-          })}
+                    {/* Sleek 3px Running Progress Track ONLY while actively running */}
+                    {running && (
+                      <div
+                        role="progressbar"
+                        aria-label="Active run progress"
+                        aria-valuenow={pct ?? undefined}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        style={{
+                          marginTop: 2,
+                          height: 3,
+                          borderRadius: 99,
+                          background: 'color-mix(in srgb, var(--brand) 16%, var(--bg-2))',
+                          overflow: 'hidden',
+                        }}
+                      >
+                        {pct !== null ? (
+                          <div className="lemmata-progress-fill" style={{ width: `${pct}%` }} />
+                        ) : (
+                          <div className="lemmata-progress-indeterminate" />
+                        )}
+                      </div>
+                    )}
+                  </button>
+                </article>
+              );
+            })}
+          </div>
         </section>
       )}
     </main>

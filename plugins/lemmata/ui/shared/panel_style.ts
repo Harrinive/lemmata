@@ -2,19 +2,18 @@ import type { CSSProperties } from 'react';
 
 export const EASE_OUT_EXPO = 'cubic-bezier(0.16, 1, 0.3, 1)';
 export const EASE_STANDARD = 'cubic-bezier(0.2, 0, 0, 1)';
-export const DUR_FAST = '160ms';
-export const DUR_BASE = '200ms';
-export const DUR_ENTER = '220ms';
+export const DUR_FAST = '140ms';
+export const DUR_BASE = '180ms';
+export const DUR_ENTER = '200ms';
 
-export const CARD_SHADOW =
-  '0 1px 2px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.04)';
-export const CARD_SHADOW_CORE =
-  '0 2px 6px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.05)';
+export const MONO_FONT_FAMILY =
+  'var(--font-mono, ui-monospace, "SF Mono", Menlo, monospace)';
 
 export const PANEL_STYLE: CSSProperties = {
   width: '100%',
   maxWidth: '100%',
   boxSizing: 'border-box',
+  fontFamily: 'var(--font, inherit)',
   padding:
     '10px var(--frame-trail, var(--pad, 10px)) var(--pad, 14px) var(--frame-lead, var(--pad, 10px))',
   display: 'flex',
@@ -28,11 +27,70 @@ export const TABULAR_NUMS: CSSProperties = {
   fontVariantNumeric: 'tabular-nums',
 };
 
+export const MONO_META_STYLE: CSSProperties = {
+  fontFamily: MONO_FONT_FAMILY,
+  fontSize: 10.5,
+  fontWeight: 500,
+  color: 'var(--fg-2)',
+  lineHeight: 1.25,
+  ...TABULAR_NUMS,
+};
+
+export const HEADER_ROW_STYLE: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: 6,
+  minWidth: 0,
+  paddingBottom: 6,
+  borderBottom: '1px solid var(--line)',
+};
+
+export const HEADER_SUMMARY_STYLE: CSSProperties = {
+  fontSize: 11.5,
+  color: 'var(--fg-2)',
+  lineHeight: 1.25,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+  minWidth: 0,
+  flex: 1,
+  ...TABULAR_NUMS,
+};
+
+export const HEADER_COUNT_LEAD_STYLE: CSSProperties = {
+  fontWeight: 600,
+  color: 'var(--fg-strong, var(--fg-1))',
+};
+
+export const QUIET_LAUNCHER_BTN_STYLE: CSSProperties = {
+  height: 24,
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: 4,
+  padding: '0 7px',
+  borderRadius: 'var(--r-sm, 6px)',
+  border: '1px solid var(--line-strong, var(--line))',
+  background: 'var(--bg-1)',
+  color: 'var(--fg-1)',
+  boxShadow: 'none',
+  font: 'inherit',
+  fontSize: 11,
+  fontWeight: 500,
+  letterSpacing: '-0.005em',
+  lineHeight: 1,
+  whiteSpace: 'nowrap',
+  cursor: 'pointer',
+  boxSizing: 'border-box',
+  flex: 'none',
+};
+
 export const SECTION_HEADING_STYLE: CSSProperties = {
   margin: 0,
-  fontSize: 10.5,
+  fontSize: 10,
   fontWeight: 600,
-  letterSpacing: '0.05em',
+  letterSpacing: '0.055em',
   textTransform: 'uppercase',
   color: 'var(--fg-2)',
   lineHeight: 1.2,
@@ -44,138 +102,103 @@ export const SECTION_HEADING_STYLE: CSSProperties = {
 export const GROUP_HEADER_ROW_STYLE: CSSProperties = {
   display: 'flex',
   alignItems: 'center',
+  justifyContent: 'space-between',
   gap: 6,
-  padding: '2px 2px 1px 2px',
+  padding: '2px 2px 0 2px',
   minWidth: 0,
 };
 
-export const GROUP_HEADER_RULE_STYLE: CSSProperties = {
-  flex: 1,
-  minWidth: 8,
-  height: 1,
-  background: 'var(--line)',
-};
-
-export const GROUP_COUNT_PILL_STYLE: CSSProperties = {
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'center',
+export const GROUP_COUNT_STYLE: CSSProperties = {
   flex: 'none',
-  minWidth: 18,
-  height: 16,
-  padding: '0 5px',
-  borderRadius: 99,
-  background: 'color-mix(in srgb, var(--fg-2) 10%, var(--bg-1))',
-  border: '1px solid color-mix(in srgb, var(--fg-2) 18%, transparent)',
-  color: 'var(--fg-2)',
+  fontFamily: MONO_FONT_FAMILY,
   fontSize: 10,
-  fontWeight: 600,
-  lineHeight: 1,
+  fontWeight: 500,
+  color: 'var(--fg-2)',
+  lineHeight: 1.2,
   ...TABULAR_NUMS,
 };
 
-export const PANEL_H1_STYLE: CSSProperties = {
-  margin: 0,
-  fontSize: 14,
-  fontWeight: 600,
-  letterSpacing: '-0.01em',
-  lineHeight: 1.25,
-  color: 'var(--fg-strong, var(--fg-1))',
-};
-
 export const SUBTLE_META_STYLE: CSSProperties = {
-  fontSize: 11.5,
+  fontSize: 11,
   color: 'var(--fg-2)',
   lineHeight: 1.35,
   fontVariantNumeric: 'tabular-nums',
 };
 
-export type TonalPillKind = 'ok' | 'warn' | 'danger' | 'brand' | 'neutral';
-
-export const BADGE_PILL_STYLE: CSSProperties = {
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: 4,
-  flex: 'none',
-  fontSize: 10.5,
-  fontWeight: 500,
-  lineHeight: 1.2,
-  letterSpacing: '0.005em',
-  padding: '1.5px 7px',
-  borderRadius: 99,
-  border: '1px solid var(--line)',
-  background: 'color-mix(in srgb, var(--fg-2) 9%, var(--bg-1))',
-  color: 'var(--fg-2)',
-  fontVariantNumeric: 'tabular-nums',
-};
-
-export function statusPillStyle(
-  tone: TonalPillKind,
-  extra?: CSSProperties,
-): CSSProperties {
-  if (tone === 'ok') {
-    return {
-      ...BADGE_PILL_STYLE,
-      background: 'color-mix(in srgb, var(--ok) 13%, var(--bg-1))',
-      borderColor: 'color-mix(in srgb, var(--ok) 36%, transparent)',
-      color: 'color-mix(in srgb, var(--ok) 58%, var(--fg-1))',
-      ...extra,
-    };
-  }
-  if (tone === 'warn') {
-    return {
-      ...BADGE_PILL_STYLE,
-      background: 'color-mix(in srgb, var(--warn) 14%, var(--bg-1))',
-      borderColor: 'color-mix(in srgb, var(--warn) 38%, transparent)',
-      color: 'color-mix(in srgb, var(--warn) 56%, var(--fg-1))',
-      ...extra,
-    };
-  }
-  if (tone === 'danger') {
-    return {
-      ...BADGE_PILL_STYLE,
-      background: 'color-mix(in srgb, var(--danger) 14%, var(--bg-1))',
-      borderColor: 'color-mix(in srgb, var(--danger) 38%, transparent)',
-      color: 'color-mix(in srgb, var(--danger) 58%, var(--fg-1))',
-      ...extra,
-    };
-  }
-  if (tone === 'brand') {
-    return {
-      ...BADGE_PILL_STYLE,
-      background: 'color-mix(in srgb, var(--brand) 14%, var(--bg-1))',
-      borderColor: 'color-mix(in srgb, var(--brand) 42%, transparent)',
-      color: 'color-mix(in srgb, var(--brand) 58%, var(--fg-1))',
-      ...extra,
-    };
-  }
-  return {
-    ...BADGE_PILL_STYLE,
-    background: 'color-mix(in srgb, var(--fg-2) 10%, var(--bg-1))',
-    borderColor: 'color-mix(in srgb, var(--fg-2) 22%, transparent)',
-    color: 'var(--fg-2)',
-    ...extra,
-  };
-}
-
-export const ELEVATED_CARD_STYLE: CSSProperties = {
+export const GROUP_LIST_CONTAINER_STYLE: CSSProperties = {
   background: 'var(--bg-1)',
   border: '1px solid var(--line)',
-  borderRadius: 'var(--r-md, 9px)',
-  boxShadow: CARD_SHADOW,
+  borderRadius: 'var(--r-md, 10px)',
+  overflow: 'hidden',
+  boxShadow: 'none',
+  boxSizing: 'border-box',
+  minWidth: 0,
+  display: 'flex',
+  flexDirection: 'column',
+};
+
+export const FLAT_ROW_STYLE: CSSProperties = {
+  position: 'relative',
+  width: '100%',
+  padding: '8px 10px',
+  margin: 0,
+  border: 0,
+  borderRadius: 0,
+  background: 'transparent',
+  boxShadow: 'none',
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 4,
+  textAlign: 'left',
+  font: 'inherit',
+  fontFamily: 'var(--font, inherit)',
+  color: 'var(--fg-1)',
+  cursor: 'pointer',
   boxSizing: 'border-box',
   minWidth: 0,
 };
 
-export function attentionCardStyle(
-  tone: TonalPillKind,
+export type SemanticTone = 'ok' | 'warn' | 'danger' | 'brand' | 'neutral';
+
+export function statusTextColor(tone: SemanticTone): string {
+  if (tone === 'ok') return 'color-mix(in srgb, var(--ok) 68%, var(--fg-1))';
+  if (tone === 'warn') return 'color-mix(in srgb, var(--warn) 66%, var(--fg-1))';
+  if (tone === 'danger') return 'color-mix(in srgb, var(--danger) 68%, var(--fg-1))';
+  if (tone === 'brand') return 'color-mix(in srgb, var(--brand) 70%, var(--fg-1))';
+  return 'var(--fg-2)';
+}
+
+export function statusTextStyle(
+  tone: SemanticTone,
   extra?: CSSProperties,
 ): CSSProperties {
+  return {
+    fontSize: 10.5,
+    fontWeight: 500,
+    lineHeight: 1.25,
+    color: statusTextColor(tone),
+    flex: 'none',
+    whiteSpace: 'nowrap',
+    ...TABULAR_NUMS,
+    ...extra,
+  };
+}
+
+export function attentionCardStyle(
+  tone: SemanticTone,
+  extra?: CSSProperties,
+): CSSProperties {
+  const base: CSSProperties = {
+    borderRadius: 'var(--r-md, 10px)',
+    boxShadow: 'none',
+    boxSizing: 'border-box',
+    minWidth: 0,
+  };
   if (tone === 'neutral') {
     return {
-      ...ELEVATED_CARD_STYLE,
-      background: 'color-mix(in srgb, var(--bg-2) 55%, var(--bg-1))',
-      borderColor: 'var(--line)',
+      ...base,
+      background: 'var(--bg-1)',
+      border: '1px solid var(--line)',
       ...extra,
     };
   }
@@ -188,58 +211,9 @@ export function attentionCardStyle(
           ? 'var(--danger)'
           : 'var(--brand)';
   return {
-    ...ELEVATED_CARD_STYLE,
-    background: `color-mix(in srgb, ${token} 6%, var(--bg-1))`,
-    borderColor: `color-mix(in srgb, ${token} 36%, var(--line))`,
-    borderLeft: `3px solid ${token}`,
-    ...extra,
-  };
-}
-
-export const OPEN_WORKBENCH_BTN_STYLE: CSSProperties = {
-  width: '100%',
-  height: 'var(--ctl-sm, 30px)',
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  gap: 6,
-  padding: '0 10px',
-  borderRadius: 'var(--r-md, 8px)',
-  border: '1px solid color-mix(in srgb, var(--brand) 34%, var(--line))',
-  background: 'color-mix(in srgb, var(--brand) 10%, var(--bg-1))',
-  color: 'var(--fg-strong, var(--fg-1))',
-  boxShadow: '0 1px 2px rgba(0, 0, 0, 0.06)',
-  font: 'inherit',
-  fontSize: 12,
-  fontWeight: 600,
-  letterSpacing: '-0.005em',
-  lineHeight: 1,
-  whiteSpace: 'nowrap',
-  cursor: 'pointer',
-  boxSizing: 'border-box',
-};
-
-export function filterChipStyle(active: boolean, extra?: CSSProperties): CSSProperties {
-  return {
-    display: 'inline-flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 4,
-    padding: '2px 8px',
-    borderRadius: 99,
-    fontSize: 10.5,
-    lineHeight: 1.3,
-    fontWeight: active ? 600 : 500,
-    background: active
-      ? 'color-mix(in srgb, var(--brand) 14%, var(--bg-1))'
-      : 'var(--bg-1)',
-    border: active
-      ? '1px solid color-mix(in srgb, var(--brand) 48%, transparent)'
-      : '1px solid var(--line)',
-    boxShadow: 'none',
-    color: active ? 'color-mix(in srgb, var(--brand) 58%, var(--fg-1))' : 'var(--fg-2)',
-    cursor: 'pointer',
-    ...TABULAR_NUMS,
+    ...base,
+    background: `color-mix(in srgb, ${token} 6.5%, var(--bg-1))`,
+    border: `1px solid color-mix(in srgb, ${token} 28%, var(--line))`,
     ...extra,
   };
 }
@@ -273,69 +247,19 @@ export function formatPriorityLabel(priority?: string | null): string {
   return 'Supporting';
 }
 
-export function priorityChipStyle(priority: ClaimPriority): CSSProperties {
-  if (priority === 'core') {
-    return statusPillStyle('brand', { fontWeight: 600 });
-  }
-  if (priority === 'archived') {
-    return {
-      ...BADGE_PILL_STYLE,
-      borderColor: 'color-mix(in srgb, var(--fg-2) 22%, transparent)',
-      background: 'transparent',
-      color: 'var(--fg-2)',
-    };
-  }
-  return statusPillStyle('neutral');
-}
-
-export function priorityRowStyle(priority: ClaimPriority): CSSProperties {
-  const base: CSSProperties = {
-    ...ELEVATED_CARD_STYLE,
-    width: '100%',
-    padding: '8px 10px',
-    display: 'flex',
-    flexDirection: 'column',
-    gap: 5,
-    textAlign: 'left',
-    font: 'inherit',
-    cursor: 'pointer',
-  };
-  if (priority === 'core') {
-    return {
-      ...base,
-      background: 'color-mix(in srgb, var(--brand) 7%, var(--bg-1))',
-      borderColor: 'color-mix(in srgb, var(--brand) 42%, var(--line))',
-      borderLeft: '3px solid var(--brand)',
-      boxShadow: CARD_SHADOW_CORE,
-    };
-  }
-  if (priority === 'archived') {
-    return {
-      ...base,
-      background: 'color-mix(in srgb, var(--bg-2) 55%, var(--bg-0, transparent))',
-      borderColor: 'color-mix(in srgb, var(--line) 85%, transparent)',
-      boxShadow: 'none',
-      opacity: 0.88,
-    };
-  }
-  return base;
-}
-
 export const SHARED_PANEL_CSS = `
 @keyframes lemmataItemEnter {
   from {
     opacity: 0;
-    transform: translateY(4px);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
   }
 }
 @keyframes lemmataDisclosureEnter {
   from {
     opacity: 0;
-    transform: translateY(-4px);
+    transform: translateY(-2px);
   }
   to {
     opacity: 1;
@@ -345,11 +269,11 @@ export const SHARED_PANEL_CSS = `
 @keyframes lemmataBannerEnter {
   from {
     opacity: 0;
-    transform: translateY(-3px) scale(0.99);
+    transform: translateY(-2px);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateY(0);
   }
 }
 @keyframes lemmataDotPulse {
@@ -357,7 +281,7 @@ export const SHARED_PANEL_CSS = `
     box-shadow: 0 0 0 0 color-mix(in srgb, var(--brand) 46%, transparent);
   }
   50% {
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand) 0%, transparent);
+    box-shadow: 0 0 0 3.5px color-mix(in srgb, var(--brand) 0%, transparent);
   }
 }
 @keyframes lemmataPulseSlide {
@@ -375,11 +299,23 @@ export const SHARED_PANEL_CSS = `
 }
 @keyframes lemmataSkeletonPulse {
   0%, 100% {
-    opacity: 0.55;
+    opacity: 0.5;
   }
   50% {
-    opacity: 0.9;
+    opacity: 0.85;
   }
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 ::-webkit-scrollbar {
@@ -398,103 +334,85 @@ export const SHARED_PANEL_CSS = `
 }
 
 .lemmata-list-item {
-  animation: lemmataItemEnter 200ms ${EASE_OUT_EXPO} both;
-  animation-delay: calc(min(var(--item-idx, 0), 8) * 20ms);
+  animation: lemmataItemEnter 160ms ${EASE_OUT_EXPO} both;
+  animation-delay: calc(min(var(--item-idx, 0), 8) * 14ms);
+}
+
+.lemmata-list-group > .lemmata-list-item + .lemmata-list-item {
+  border-top: 1px solid var(--line);
 }
 
 .lemmata-attention-card {
-  animation: lemmataBannerEnter 200ms ${EASE_OUT_EXPO} both;
+  animation: lemmataBannerEnter 160ms ${EASE_OUT_EXPO} both;
   transition:
-    border-color 180ms ${EASE_OUT_EXPO},
-    background-color 180ms ${EASE_OUT_EXPO},
-    box-shadow 180ms ${EASE_OUT_EXPO};
+    border-color 140ms ease,
+    background-color 140ms ease;
 }
 
 .lemmata-disclosure-body {
-  animation: lemmataDisclosureEnter 190ms ${EASE_OUT_EXPO} both;
+  animation: lemmataDisclosureEnter 160ms ${EASE_OUT_EXPO} both;
 }
 
 .lemmata-claim-row,
 .lemmata-study-row {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
   transition:
-    transform 180ms ${EASE_OUT_EXPO},
-    background-color 180ms ${EASE_OUT_EXPO},
-    border-color 180ms ${EASE_OUT_EXPO},
-    box-shadow 180ms ${EASE_OUT_EXPO},
-    opacity 180ms ease;
-  will-change: transform;
+    background-color 140ms ease,
+    color 140ms ease;
 }
 
 .lemmata-claim-row:hover,
 .lemmata-study-row:hover {
-  transform: translateY(-1px);
-  background: color-mix(in srgb, var(--fg-1) 4%, var(--bg-1)) !important;
-  border-color: color-mix(in srgb, var(--brand) 44%, var(--line-strong, var(--line))) !important;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.06) !important;
-}
-
-[data-priority="core"] .lemmata-claim-row:hover,
-.lemmata-study-row[data-running="true"]:hover {
-  background: color-mix(in srgb, var(--brand) 12%, var(--bg-1)) !important;
-  border-color: color-mix(in srgb, var(--brand) 65%, var(--line)) !important;
-  border-left-color: var(--brand) !important;
-  box-shadow: 0 5px 14px color-mix(in srgb, var(--brand) 14%, rgba(0, 0, 0, 0.12)) !important;
-}
-
-[data-priority="archived"] .lemmata-claim-row:hover {
-  background: color-mix(in srgb, var(--bg-2) 80%, var(--bg-1)) !important;
-  border-color: var(--line-strong, var(--line)) !important;
-  opacity: 0.96 !important;
+  background: var(--hover, color-mix(in srgb, var(--fg-1) 5%, transparent)) !important;
 }
 
 .lemmata-claim-row:active,
 .lemmata-study-row:active {
-  transform: translateY(0) scale(0.992);
-  transition-duration: 90ms;
+  background: var(--active, color-mix(in srgb, var(--fg-1) 9%, transparent)) !important;
 }
 
 .lemmata-claim-row:focus-visible,
 .lemmata-study-row:focus-visible {
   outline: none;
-  border-color: var(--brand) !important;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 45%, transparent), 0 2px 6px rgba(0, 0, 0, 0.10) !important;
+  box-shadow: inset 0 0 0 1.5px var(--brand) !important;
 }
 
-[data-priority="core"] .lemmata-claim-row:focus-visible,
-.lemmata-study-row[data-running="true"]:focus-visible {
-  border-left-color: var(--brand) !important;
+[data-priority="core"] .lemmata-claim-row::before,
+.lemmata-study-row[data-running="true"]::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--brand);
+  pointer-events: none;
 }
 
 .lemmata-open-wb-btn {
+  appearance: none;
+  -webkit-appearance: none;
   transition:
-    transform 180ms ${EASE_OUT_EXPO},
-    background-color 180ms ${EASE_OUT_EXPO},
-    border-color 180ms ${EASE_OUT_EXPO},
-    box-shadow 180ms ${EASE_OUT_EXPO},
-    color 180ms ease;
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
 }
 
 .lemmata-open-wb-btn:hover {
-  transform: translateY(-1px);
-  background: color-mix(in srgb, var(--brand) 16%, var(--bg-1)) !important;
-  border-color: color-mix(in srgb, var(--brand) 60%, var(--line)) !important;
-  box-shadow: 0 4px 12px color-mix(in srgb, var(--brand) 16%, rgba(0, 0, 0, 0.08)) !important;
+  background: var(--hover, color-mix(in srgb, var(--fg-1) 6%, var(--bg-1))) !important;
+  color: var(--fg-strong, var(--fg-1)) !important;
 }
 
 .lemmata-open-wb-btn:active {
-  transform: translateY(0) scale(0.985);
-  transition-duration: 90ms;
+  background: var(--active, color-mix(in srgb, var(--fg-1) 10%, var(--bg-1))) !important;
 }
 
 .lemmata-open-wb-btn:focus-visible {
-  outline: none;
-  border-color: var(--brand) !important;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 45%, transparent) !important;
-}
-
-.lemmata-open-wb-icon {
-  color: var(--brand);
-  transition: transform 180ms ${EASE_OUT_EXPO};
+  outline: 1.5px solid var(--brand);
+  outline-offset: 1px;
 }
 
 .lemmata-open-wb-arrow {
@@ -502,30 +420,17 @@ export const SHARED_PANEL_CSS = `
   align-items: center;
   justify-content: center;
   color: var(--fg-2);
-  transition:
-    transform 180ms ${EASE_OUT_EXPO},
-    color 180ms ease;
+  transition: color 140ms ease;
 }
 
 .lemmata-open-wb-btn:hover .lemmata-open-wb-arrow,
 .lemmata-open-wb-btn:focus-visible .lemmata-open-wb-arrow {
-  transform: translateX(2px);
-  color: var(--brand);
+  color: var(--fg-strong, var(--fg-1));
 }
 
-.lemmata-chip,
 .lemmata-action-btn {
   appearance: none;
   -webkit-appearance: none;
-  transition:
-    transform 160ms ${EASE_OUT_EXPO},
-    background-color 160ms ${EASE_OUT_EXPO},
-    border-color 160ms ${EASE_OUT_EXPO},
-    color 160ms ease,
-    opacity 160ms ease;
-}
-
-.lemmata-action-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -534,28 +439,38 @@ export const SHARED_PANEL_CSS = `
   border: 1px solid var(--line-strong, var(--line));
   background: var(--bg-1);
   color: var(--fg-1);
+  box-shadow: none;
   font: inherit;
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    opacity 140ms ease;
 }
 
 .lemmata-action-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--fg-1) 6%, var(--bg-1));
-  border-color: color-mix(in srgb, var(--fg-1) 22%, var(--line));
+  background: var(--hover, color-mix(in srgb, var(--fg-1) 6%, var(--bg-1)));
+  color: var(--fg-strong, var(--fg-1));
+}
+
+.lemmata-action-btn:active:not(:disabled) {
+  background: var(--active, color-mix(in srgb, var(--fg-1) 10%, var(--bg-1)));
 }
 
 .lemmata-action-btn.primary {
-  background: color-mix(in srgb, var(--brand) 16%, var(--bg-1));
-  border-color: color-mix(in srgb, var(--brand) 52%, transparent);
-  color: color-mix(in srgb, var(--brand) 56%, var(--fg-1));
+  background: color-mix(in srgb, var(--brand) 14%, var(--bg-1));
+  border-color: color-mix(in srgb, var(--brand) 44%, var(--line));
+  color: color-mix(in srgb, var(--brand) 70%, var(--fg-1));
   font-weight: 600;
 }
 
 .lemmata-action-btn.primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--brand) 23%, var(--bg-1));
-  border-color: var(--brand);
+  background: color-mix(in srgb, var(--brand) 21%, var(--bg-1));
+  border-color: color-mix(in srgb, var(--brand) 62%, var(--line));
 }
 
 .lemmata-action-btn:disabled,
@@ -564,19 +479,6 @@ export const SHARED_PANEL_CSS = `
   cursor: default;
 }
 
-.lemmata-chip:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--brand) 12%, var(--bg-1)) !important;
-  border-color: color-mix(in srgb, var(--brand) 46%, var(--line)) !important;
-  color: var(--fg-strong, var(--fg-1)) !important;
-}
-
-.lemmata-chip:active:not(:disabled),
-.lemmata-action-btn:active:not(:disabled) {
-  transform: scale(0.97);
-  transition-duration: 80ms;
-}
-
-.lemmata-chip:focus-visible,
 .lemmata-action-btn:focus-visible,
 .lemmata-icon-btn:focus-visible,
 .lemmata-disclosure-btn:focus-visible,
@@ -597,21 +499,19 @@ export const SHARED_PANEL_CSS = `
   justify-content: center !important;
   border-radius: var(--r-sm, 6px) !important;
   transition:
-    transform 160ms ${EASE_OUT_EXPO},
-    background-color 160ms ${EASE_OUT_EXPO},
-    border-color 160ms ${EASE_OUT_EXPO},
-    color 160ms ease;
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
 }
 
 .lemmata-icon-btn:hover:not(:disabled) {
-  background: var(--hover, color-mix(in srgb, var(--fg-1) 7%, transparent)) !important;
+  background: var(--hover, color-mix(in srgb, var(--fg-1) 6%, transparent)) !important;
   border-color: var(--line) !important;
   color: var(--fg-strong, var(--fg-1)) !important;
 }
 
 .lemmata-icon-btn:active:not(:disabled) {
-  transform: scale(0.94);
-  transition-duration: 80ms;
+  background: var(--active, color-mix(in srgb, var(--fg-1) 10%, transparent)) !important;
 }
 
 .lemmata-spin {
@@ -619,14 +519,17 @@ export const SHARED_PANEL_CSS = `
 }
 
 .lemmata-disclosure-btn {
+  appearance: none;
+  -webkit-appearance: none;
   border-radius: var(--r-sm, 6px);
   transition:
-    background-color 160ms ${EASE_OUT_EXPO},
-    color 160ms ease;
+    background-color 140ms ease,
+    color 140ms ease;
 }
 
 .lemmata-disclosure-btn:hover {
   background: var(--hover, color-mix(in srgb, var(--fg-1) 5%, transparent)) !important;
+  color: var(--fg-1) !important;
 }
 
 .lemmata-chevron {
@@ -635,7 +538,7 @@ export const SHARED_PANEL_CSS = `
   justify-content: center;
   flex-shrink: 0;
   color: var(--fg-2);
-  transition: transform 180ms ${EASE_OUT_EXPO}, color 160ms ease;
+  transition: transform 160ms ${EASE_OUT_EXPO}, color 140ms ease;
 }
 
 .lemmata-chevron[data-open="true"] {
@@ -644,20 +547,16 @@ export const SHARED_PANEL_CSS = `
 }
 
 .lemmata-sub-row {
+  appearance: none;
+  -webkit-appearance: none;
   border-radius: var(--r-sm, 6px);
   transition:
-    background-color 160ms ${EASE_OUT_EXPO},
-    color 160ms ease,
-    transform 160ms ${EASE_OUT_EXPO};
+    background-color 140ms ease,
+    color 140ms ease;
 }
 
 .lemmata-sub-row:hover {
   background: var(--hover, color-mix(in srgb, var(--fg-1) 6%, transparent)) !important;
-}
-
-.lemmata-sub-row:active {
-  transform: scale(0.99);
-  transition-duration: 80ms;
 }
 
 .lemmata-dot-pulse {
@@ -669,7 +568,7 @@ export const SHARED_PANEL_CSS = `
   height: 100%;
   background: var(--brand);
   border-radius: 99px;
-  transition: width 360ms ${EASE_OUT_EXPO};
+  transition: width 320ms ${EASE_OUT_EXPO};
 }
 
 .lemmata-progress-indeterminate {
@@ -698,9 +597,7 @@ export const SHARED_PANEL_CSS = `
   .lemmata-claim-row,
   .lemmata-study-row,
   .lemmata-open-wb-btn,
-  .lemmata-open-wb-icon,
   .lemmata-open-wb-arrow,
-  .lemmata-chip,
   .lemmata-action-btn,
   .lemmata-icon-btn,
   .lemmata-disclosure-btn,
@@ -708,20 +605,6 @@ export const SHARED_PANEL_CSS = `
   .lemmata-sub-row,
   .lemmata-progress-fill {
     transition: none !important;
-  }
-  .lemmata-claim-row:hover,
-  .lemmata-study-row:hover,
-  .lemmata-claim-row:active,
-  .lemmata-study-row:active,
-  .lemmata-open-wb-btn:hover,
-  .lemmata-open-wb-btn:active,
-  .lemmata-open-wb-btn:hover .lemmata-open-wb-arrow,
-  .lemmata-open-wb-btn:focus-visible .lemmata-open-wb-arrow,
-  .lemmata-chip:active,
-  .lemmata-action-btn:active,
-  .lemmata-icon-btn:active,
-  .lemmata-sub-row:active {
-    transform: none !important;
   }
   .lemmata-progress-indeterminate {
     width: 100%;

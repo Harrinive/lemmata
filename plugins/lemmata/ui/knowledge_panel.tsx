@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import {
   Button,
   Card,
-  Chip,
   Dot,
   Text,
   call,
@@ -12,26 +11,28 @@ import {
 import { MathText, stripLatexToAccessibleText } from './shared/math_text';
 import { extractSessionContext } from './shared/statusbar_launcher';
 import {
-  ELEVATED_CARD_STYLE,
-  GROUP_COUNT_PILL_STYLE,
+  FLAT_ROW_STYLE,
+  GROUP_COUNT_STYLE,
   GROUP_HEADER_ROW_STYLE,
-  GROUP_HEADER_RULE_STYLE,
-  OPEN_WORKBENCH_BTN_STYLE,
-  PANEL_H1_STYLE,
+  GROUP_LIST_CONTAINER_STYLE,
+  HEADER_COUNT_LEAD_STYLE,
+  HEADER_ROW_STYLE,
+  HEADER_SUMMARY_STYLE,
+  MONO_FONT_FAMILY,
+  MONO_META_STYLE,
   PANEL_STYLE,
+  QUIET_LAUNCHER_BTN_STYLE,
   SECTION_HEADING_STYLE,
   SHARED_PANEL_CSS,
   SUBTLE_META_STYLE,
   TABULAR_NUMS,
   type ClaimPriority,
-  type TonalPillKind,
+  type SemanticTone,
   attentionCardStyle,
-  filterChipStyle,
   normalizePriority,
   pluralize,
-  priorityChipStyle,
-  priorityRowStyle,
-  statusPillStyle,
+  statusTextColor,
+  statusTextStyle,
 } from './shared/panel_style';
 
 interface ClaimItem {
@@ -112,7 +113,7 @@ function statusTone(status: string): 'ok' | 'warn' | 'danger' | undefined {
   return undefined;
 }
 
-function claimPillTone(item: ClaimItem): TonalPillKind {
+function claimSemanticTone(item: ClaimItem): SemanticTone {
   if (item.is_refuted || item.status === 'refuted') return 'danger';
   if (item.is_stale || item.status === 'stale') return 'warn';
   if (item.status === 'verified') return 'ok';
@@ -156,8 +157,8 @@ function fallbackProposalSummaries(p: ProposalItem): ProposalChangeRow[] {
 function RefreshIcon({ spinning }: { spinning: boolean }) {
   return (
     <svg
-      width="13"
-      height="13"
+      width="12"
+      height="12"
       viewBox="0 0 16 16"
       fill="none"
       stroke="currentColor"
@@ -170,6 +171,26 @@ function RefreshIcon({ spinning }: { spinning: boolean }) {
     >
       <path d="M13.25 8a5.25 5.25 0 1 1-1.3-3.46" />
       <path d="M13.25 2.75v2.75H10.5" />
+    </svg>
+  );
+}
+
+function ExternalArrowIcon() {
+  return (
+    <svg
+      width="10"
+      height="10"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      style={{ display: 'block', flexShrink: 0 }}
+    >
+      <path d="M4.5 11.5L11.5 4.5" />
+      <path d="M6 4.5h5.5V10" />
     </svg>
   );
 }
@@ -422,7 +443,8 @@ export default function KnowledgePanel() {
     const isArchived = priority === 'archived';
     const accessibleTitle = stripLatexToAccessibleText(item.title);
     const statusLabel = formatStatusLabel(item.status);
-    const pillTone = claimPillTone(item);
+    const tone = claimSemanticTone(item);
+
     return (
       <article
         key={item.id}
@@ -437,7 +459,7 @@ export default function KnowledgePanel() {
           className="lemmata-claim-row"
           title={`${statusLabel} · Open in VS Code Knowledge Map`}
           aria-label={`${item.id} (${statusLabel}): ${accessibleTitle} — Open in Knowledge Map`}
-          style={priorityRowStyle(priority)}
+          style={FLAT_ROW_STYLE}
           onClick={() => void handleOpenKnowledgeMap()}
         >
           <div
@@ -446,7 +468,6 @@ export default function KnowledgePanel() {
               alignItems: 'center',
               justifyContent: 'space-between',
               gap: 6,
-              flexWrap: 'wrap',
               minWidth: 0,
               width: '100%',
             }}
@@ -456,35 +477,84 @@ export default function KnowledgePanel() {
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 5,
-                flexWrap: 'wrap',
                 minWidth: 0,
+                overflow: 'hidden',
               }}
             >
               <span
                 aria-hidden="true"
                 style={{ display: 'inline-flex', alignItems: 'center', flex: 'none' }}
               >
-                <Dot tone={statusTone(item.status)} size={7} />
+                <Dot tone={statusTone(item.status)} size={6} />
               </span>
               <span
                 style={{
-                  fontFamily: 'var(--font-mono, ui-monospace, Menlo, monospace)',
-                  fontSize: 10.5,
-                  fontWeight: 500,
-                  color: 'var(--fg-2)',
-                  ...TABULAR_NUMS,
+                  ...MONO_META_STYLE,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
                 }}
               >
                 {item.id}
               </span>
-              {isCore && <span style={priorityChipStyle('core')}>Core</span>}
-              {isArchived && <span style={priorityChipStyle('archived')}>Archived</span>}
+              {isCore && (
+                <>
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      fontSize: 10.5,
+                      color: 'var(--fg-3, var(--fg-2))',
+                      flex: 'none',
+                    }}
+                  >
+                    ·
+                  </span>
+                  <span
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: 600,
+                      lineHeight: 1.25,
+                      color: statusTextColor('brand'),
+                      flex: 'none',
+                    }}
+                  >
+                    Core
+                  </span>
+                </>
+              )}
+              {isArchived && (
+                <>
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      fontSize: 10.5,
+                      color: 'var(--fg-3, var(--fg-2))',
+                      flex: 'none',
+                    }}
+                  >
+                    ·
+                  </span>
+                  <span
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: 500,
+                      lineHeight: 1.25,
+                      color: 'var(--fg-2)',
+                      flex: 'none',
+                    }}
+                  >
+                    Archived
+                  </span>
+                </>
+              )}
             </div>
-            <span style={statusPillStyle(pillTone)}>{statusLabel}</span>
+            <span style={statusTextStyle(tone)}>{statusLabel}</span>
           </div>
+
           <div
             style={{
-              fontSize: 12.5,
+              fontFamily: 'var(--font, inherit)',
+              fontSize: 12,
               fontWeight: isCore ? 600 : isArchived ? 400 : 500,
               lineHeight: 1.38,
               color: isArchived ? 'var(--fg-2)' : 'var(--fg-1)',
@@ -495,10 +565,27 @@ export default function KnowledgePanel() {
           >
             <MathText text={item.title} />
           </div>
+
           {item.review_finding && (
-            <span style={statusPillStyle('warn')} title={item.review_finding.evidence}>
-              {item.review_finding.outcome === 'error' ? 'Review found a contradiction' : 'Review unresolved'}
-            </span>
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                fontSize: 10.5,
+                fontWeight: 500,
+                lineHeight: 1.3,
+                color: statusTextColor('warn'),
+              }}
+              title={item.review_finding.evidence}
+            >
+              <Dot tone="warn" size={5} />
+              <span>
+                {item.review_finding.outcome === 'error'
+                  ? 'Review found a contradiction'
+                  : 'Review unresolved'}
+              </span>
+            </div>
           )}
         </button>
       </article>
@@ -511,90 +598,55 @@ export default function KnowledgePanel() {
     <main aria-label="Knowledge Research Manager" style={PANEL_STYLE}>
       <style>{SHARED_PANEL_CSS}</style>
 
-      {/* Compact Header */}
-      <header
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 6,
-          minWidth: 0,
-        }}
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
-          <h1 style={PANEL_H1_STYLE}>Knowledge</h1>
-          {counts && (
-            <span style={{ ...SUBTLE_META_STYLE, fontSize: 11 }}>
-              {pluralize(counts.total, 'claim')} · {pluralize(counts.edges, 'link')}
-            </span>
+      {/* Compact Single-Row Header */}
+      <header style={HEADER_ROW_STYLE}>
+        <h1 className="sr-only">Knowledge</h1>
+        <div style={HEADER_SUMMARY_STYLE}>
+          {counts ? (
+            <>
+              <strong style={HEADER_COUNT_LEAD_STYLE}>{counts.total}</strong>{' '}
+              {counts.total === 1 ? 'claim' : 'claims'}
+              <span aria-hidden="true" style={{ margin: '0 4px', opacity: 0.55 }}>
+                ·
+              </span>
+              {pluralize(counts.edges, 'link')}
+            </>
+          ) : (
+            <strong style={HEADER_COUNT_LEAD_STYLE}>Knowledge</strong>
           )}
         </div>
-        <Button
-          variant="icon"
-          className="lemmata-icon-btn"
-          title="Refresh knowledge feed"
-          aria-label="Refresh knowledge feed"
-          disabled={refreshing}
-          style={{ height: 26, width: 26, flex: 'none', color: 'var(--fg-2)' }}
-          onClick={() => void loadFeed({ manual: true })}
-        >
-          <RefreshIcon spinning={refreshing} />
-        </Button>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flex: 'none' }}>
+          <button
+            type="button"
+            className="lemmata-open-wb-btn"
+            style={QUIET_LAUNCHER_BTN_STYLE}
+            title="Open Knowledge Map in VS Code"
+            aria-label="Open Knowledge Map"
+            onClick={() => void handleOpenKnowledgeMap()}
+          >
+            <span>Knowledge Map</span>
+            <span aria-hidden="true" className="lemmata-open-wb-arrow">
+              <ExternalArrowIcon />
+            </span>
+          </button>
+          <Button
+            variant="icon"
+            className="lemmata-icon-btn"
+            title="Refresh knowledge feed"
+            aria-label="Refresh knowledge feed"
+            disabled={refreshing}
+            style={{ height: 24, width: 24, flex: 'none', color: 'var(--fg-2)' }}
+            onClick={() => void loadFeed({ manual: true })}
+          >
+            <RefreshIcon spinning={refreshing} />
+          </Button>
+        </div>
       </header>
-
-      {/* 1-Click Knowledge Map Jump */}
-      <button
-        type="button"
-        className="lemmata-open-wb-btn"
-        style={OPEN_WORKBENCH_BTN_STYLE}
-        title="Open Knowledge Map in VS Code"
-        aria-label="Open Knowledge Map"
-        onClick={() => void handleOpenKnowledgeMap()}
-      >
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-          <svg
-            width="13"
-            height="13"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-            className="lemmata-open-wb-icon"
-            style={{ display: 'block', flexShrink: 0 }}
-          >
-            <circle cx="8" cy="3.25" r="2" />
-            <circle cx="3.5" cy="12.5" r="2" />
-            <circle cx="12.5" cy="12.5" r="2" />
-            <path d="M8 5.25V8" />
-            <path d="M3.5 10.5V9a1 1 0 0 1 1-1h7a1 1 0 0 1 1 1v1.5" />
-          </svg>
-          <span>Open Knowledge Map</span>
-        </span>
-        <span aria-hidden="true" className="lemmata-open-wb-arrow">
-          <svg
-            width="12"
-            height="12"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.6"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            style={{ display: 'block' }}
-          >
-            <path d="M4.5 11.5L11.5 4.5" />
-            <path d="M6 4.5h5.5V10" />
-          </svg>
-        </span>
-      </button>
 
       {error && (
         <div role="alert" className="lemmata-attention-card">
           <Card style={attentionCardStyle('danger', { padding: '7px 9px' })}>
-            <Text style={{ color: 'var(--fg-1)', fontSize: 12 }}>{error}</Text>
+            <Text style={{ color: 'var(--fg-1)', fontSize: 11.5 }}>{error}</Text>
           </Card>
         </div>
       )}
@@ -677,7 +729,7 @@ export default function KnowledgePanel() {
                       className="lemmata-dot-pulse"
                       style={{ display: 'inline-flex', alignItems: 'center', flex: 'none' }}
                     >
-                      <Dot tone="brand" size={7} />
+                      <Dot tone="brand" size={6} />
                     </span>
                     <span
                       style={{
@@ -694,14 +746,14 @@ export default function KnowledgePanel() {
                     </span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 'none' }}>
-                    <Chip
-                      on={showProposals}
-                      className="lemmata-chip"
-                      style={filterChipStyle(showProposals, { padding: '2px 8px', fontSize: 10.5 })}
+                    <Button
+                      className="lemmata-action-btn"
+                      aria-expanded={showProposals}
+                      style={{ height: 22, padding: '0 8px', fontSize: 10.5 }}
                       onClick={() => setShowProposals((v) => !v)}
                     >
                       {showProposals ? 'Hide' : 'Review'}
-                    </Chip>
+                    </Button>
                   </div>
                 </div>
 
@@ -713,7 +765,7 @@ export default function KnowledgePanel() {
                         display: 'flex',
                         alignItems: 'center',
                         gap: 5,
-                        paddingLeft: 13,
+                        paddingLeft: 12,
                       }}
                     >
                       {proposals[0].concurrency_conflict ? (
@@ -804,11 +856,11 @@ export default function KnowledgePanel() {
                               role="status"
                               style={{
                                 fontSize: 11,
-                                color: 'color-mix(in srgb, var(--warn) 56%, var(--fg-1))',
+                                color: statusTextColor('warn'),
                                 padding: '5px 7px',
                                 borderRadius: 'var(--r-sm, 6px)',
-                                background: 'color-mix(in srgb, var(--warn) 12%, var(--bg-1))',
-                                border: '1px solid color-mix(in srgb, var(--warn) 36%, transparent)',
+                                background: 'color-mix(in srgb, var(--warn) 10%, var(--bg-1))',
+                                border: '1px solid color-mix(in srgb, var(--warn) 32%, var(--line))',
                                 lineHeight: 1.38,
                               }}
                             >
@@ -820,12 +872,12 @@ export default function KnowledgePanel() {
                                 role="status"
                                 style={{
                                   fontSize: 11,
-                                  color: 'color-mix(in srgb, var(--warn) 56%, var(--fg-1))',
+                                  color: statusTextColor('warn'),
                                   padding: '5px 7px',
                                   borderRadius: 'var(--r-sm, 6px)',
-                                  background: 'color-mix(in srgb, var(--warn) 12%, var(--bg-1))',
+                                  background: 'color-mix(in srgb, var(--warn) 10%, var(--bg-1))',
                                   border:
-                                    '1px solid color-mix(in srgb, var(--warn) 36%, transparent)',
+                                    '1px solid color-mix(in srgb, var(--warn) 32%, var(--line))',
                                   lineHeight: 1.38,
                                 }}
                               >
@@ -854,7 +906,7 @@ export default function KnowledgePanel() {
                                 gap: 4,
                                 padding: '6px 8px',
                                 borderRadius: 'var(--r-sm, 6px)',
-                                background: 'color-mix(in srgb, var(--bg-2) 70%, var(--bg-1))',
+                                background: 'var(--bg-1)',
                                 border: '1px solid var(--line)',
                               }}
                             >
@@ -874,17 +926,21 @@ export default function KnowledgePanel() {
                                   <div
                                     style={{
                                       display: 'flex',
-                                      alignItems: 'flex-start',
+                                      alignItems: 'baseline',
                                       gap: 6,
                                       minWidth: 0,
                                     }}
                                   >
                                     <span
-                                      style={statusPillStyle('brand', {
+                                      style={{
+                                        fontFamily: MONO_FONT_FAMILY,
                                         fontSize: 9.5,
-                                        padding: '1px 6px',
-                                        marginTop: 1,
-                                      })}
+                                        fontWeight: 600,
+                                        letterSpacing: '0.03em',
+                                        textTransform: 'uppercase',
+                                        color: statusTextColor('brand'),
+                                        flex: 'none',
+                                      }}
                                     >
                                       {row.op}
                                     </span>
@@ -902,8 +958,7 @@ export default function KnowledgePanel() {
                                   <div
                                     style={{
                                       color: 'var(--fg-2)',
-                                      paddingLeft: 2,
-                                      overflowWrap: 'break-word',
+                                      overflowWrap: 'anywhere',
                                     }}
                                   >
                                     {row.field ? `${row.field}: ` : ''}
@@ -922,7 +977,7 @@ export default function KnowledgePanel() {
                             }}
                           >
                             {affectedCount > 0 ? (
-                              <span style={{ ...SUBTLE_META_STYLE, fontSize: 11 }}>
+                              <span style={SUBTLE_META_STYLE}>
                                 {pluralize(affectedCount, 'claim')} affected
                               </span>
                             ) : (
@@ -979,7 +1034,7 @@ export default function KnowledgePanel() {
                   padding: '6px 8px',
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: 5,
+                  gap: 4,
                 })}
               >
                 <button
@@ -1011,7 +1066,7 @@ export default function KnowledgePanel() {
                       aria-hidden="true"
                       style={{ display: 'inline-flex', alignItems: 'center', flex: 'none' }}
                     >
-                      <Dot tone="warn" size={7} />
+                      <Dot tone="warn" size={6} />
                     </span>
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {pluralize(staleClaims.length, 'stale claim')} to re-verify
@@ -1022,7 +1077,7 @@ export default function KnowledgePanel() {
                 {showStaleList && (
                   <div
                     className="lemmata-disclosure-body"
-                    style={{ display: 'flex', flexDirection: 'column', gap: 3 }}
+                    style={{ display: 'flex', flexDirection: 'column', gap: 2 }}
                   >
                     {staleClaims.map((sc) => (
                       <button
@@ -1047,9 +1102,7 @@ export default function KnowledgePanel() {
                       >
                         <span
                           style={{
-                            fontFamily: 'var(--font-mono, ui-monospace, Menlo, monospace)',
-                            fontSize: 10.5,
-                            color: 'var(--fg-2)',
+                            ...MONO_META_STYLE,
                             marginRight: 5,
                           }}
                         >
@@ -1072,7 +1125,7 @@ export default function KnowledgePanel() {
                   padding: '6px 8px',
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: 5,
+                  gap: 4,
                 })}
               >
                 <button
@@ -1104,7 +1157,7 @@ export default function KnowledgePanel() {
                       aria-hidden="true"
                       style={{ display: 'inline-flex', alignItems: 'center', flex: 'none' }}
                     >
-                      <Dot tone="danger" size={7} />
+                      <Dot tone="danger" size={6} />
                     </span>
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {pluralize(refutedClaims.length, 'refuted claim')}
@@ -1115,7 +1168,7 @@ export default function KnowledgePanel() {
                 {showRefutedList && (
                   <div
                     className="lemmata-disclosure-body"
-                    style={{ display: 'flex', flexDirection: 'column', gap: 3 }}
+                    style={{ display: 'flex', flexDirection: 'column', gap: 2 }}
                   >
                     {refutedClaims.map((rc) => (
                       <button
@@ -1140,9 +1193,7 @@ export default function KnowledgePanel() {
                       >
                         <span
                           style={{
-                            fontFamily: 'var(--font-mono, ui-monospace, Menlo, monospace)',
-                            fontSize: 10.5,
-                            color: 'var(--fg-2)',
+                            ...MONO_META_STYLE,
                             marginRight: 5,
                           }}
                         >
@@ -1159,43 +1210,43 @@ export default function KnowledgePanel() {
         </section>
       )}
 
-      {/* Compact Clickable Claim List */}
+      {/* Grouped Flat Claim Lists */}
       {loading ? (
         <div
           aria-busy="true"
-          style={{ display: 'flex', flexDirection: 'column', gap: 7 }}
+          style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
         >
           <Text style={{ color: 'var(--fg-2)', fontSize: 11.5 }}>
             Reading physics knowledge base…
           </Text>
-          {[0, 1, 2].map((n) => (
-            <div
-              key={n}
-              aria-hidden="true"
-              style={{
-                ...ELEVATED_CARD_STYLE,
-                padding: '9px 10px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 7,
-              }}
-            >
-              <div className="lemmata-skeleton-bar" style={{ width: '42%', height: 9 }} />
-              <div className="lemmata-skeleton-bar" style={{ width: '88%', height: 11 }} />
-            </div>
-          ))}
+          <div style={GROUP_LIST_CONTAINER_STYLE}>
+            {[0, 1, 2].map((n) => (
+              <div
+                key={n}
+                aria-hidden="true"
+                style={{
+                  padding: '9px 10px',
+                  borderTop: n > 0 ? '1px solid var(--line)' : 'none',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div className="lemmata-skeleton-bar" style={{ width: '40%', height: 9 }} />
+                <div className="lemmata-skeleton-bar" style={{ width: '86%', height: 11 }} />
+              </div>
+            ))}
+          </div>
         </div>
       ) : !feed || (activeGroups.length === 0 && archivedItems.length === 0) ? (
         <Card
           style={{
-            ...ELEVATED_CARD_STYLE,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 5,
+            ...GROUP_LIST_CONTAINER_STYLE,
+            gap: 4,
             padding: '10px 11px',
           }}
         >
-          <Text style={{ fontWeight: 600, color: 'var(--fg-1)', fontSize: 12.5 }}>
+          <Text style={{ fontWeight: 600, color: 'var(--fg-1)', fontSize: 12 }}>
             No claims recorded yet
           </Text>
           <Text style={{ color: 'var(--fg-2)', fontSize: 11.5, lineHeight: 1.48 }}>
@@ -1204,28 +1255,29 @@ export default function KnowledgePanel() {
           </Text>
         </Card>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {activeGroups.map((group) => (
             <section
               key={group.label}
               aria-label={group.label}
-              style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
+              style={{ display: 'flex', flexDirection: 'column', gap: 5 }}
             >
               {showGroupHeadings && (
                 <div style={GROUP_HEADER_ROW_STYLE}>
                   <h2 style={SECTION_HEADING_STYLE}>{group.label}</h2>
-                  <span aria-hidden="true" style={GROUP_HEADER_RULE_STYLE} />
-                  <span style={GROUP_COUNT_PILL_STYLE}>{group.count}</span>
+                  <span style={GROUP_COUNT_STYLE}>{group.count}</span>
                 </div>
               )}
-              {group.items.map((item) => renderClaimRow(item, runningRowIdx++))}
+              <div className="lemmata-list-group" style={GROUP_LIST_CONTAINER_STYLE}>
+                {group.items.map((item) => renderClaimRow(item, runningRowIdx++))}
+              </div>
             </section>
           ))}
 
           {archivedItems.length > 0 && (
             <section
               aria-label="Archived Claims"
-              style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
+              style={{ display: 'flex', flexDirection: 'column', gap: 5 }}
             >
               <button
                 type="button"
@@ -1237,10 +1289,10 @@ export default function KnowledgePanel() {
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: 5,
-                  border: '1px solid var(--line)',
-                  background: 'var(--bg-1)',
-                  padding: '3px 8px',
-                  borderRadius: 99,
+                  border: 0,
+                  background: 'transparent',
+                  padding: '3px 4px',
+                  borderRadius: 'var(--r-sm, 6px)',
                   font: 'inherit',
                   fontSize: 11,
                   fontWeight: 500,
@@ -1256,8 +1308,8 @@ export default function KnowledgePanel() {
               </button>
               {showArchived && (
                 <div
-                  className="lemmata-disclosure-body"
-                  style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
+                  className="lemmata-disclosure-body lemmata-list-group"
+                  style={GROUP_LIST_CONTAINER_STYLE}
                 >
                   {archivedItems.map((item, aIdx) => renderClaimRow(item, aIdx))}
                 </div>
