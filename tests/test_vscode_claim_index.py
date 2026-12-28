@@ -116,7 +116,7 @@ def _run_index(
 
 
 def _write_claim(workspace: Path, filename: str, content: str) -> Path:
-    claims_dir = workspace / "knowledge" / "claims"
+    claims_dir = workspace / "lemmata" / "claims"
     claims_dir.mkdir(parents=True, exist_ok=True)
     path = claims_dir / filename
     path.write_text(content, encoding="utf-8")
@@ -152,7 +152,7 @@ def test_claim_file_and_artifacts_including_hdf5_fragments_are_indexed(
         "    role: derivation\n"
         "  - hdf5_path: data/sweep.h5#runs/chi_01\n"
         "    role: dataset\n"
-        "  - file: knowledge/claims/claim-alpha.md\n"
+        "  - file: lemmata/claims/claim-alpha.md\n"
         "    role: self\n"
         "---\n\n"
         "Statement body.\n",
@@ -449,8 +449,8 @@ def test_boundary_rejects_symlink_loops_sibling_prefixes_invalid_ids_and_schemes
         "---\nid: escaped-claim\ntitle: Escaped\n---\n",
         encoding="utf-8",
     )
-    (ws / "knowledge" / "claims").mkdir(parents=True)
-    (ws / "knowledge" / "claims" / "escaped.md").symlink_to(outside_claim)
+    (ws / "lemmata" / "claims").mkdir(parents=True)
+    (ws / "lemmata" / "claims" / "escaped.md").symlink_to(outside_claim)
 
     valid_file = ws / "links" / "ok.tex"
     valid_file.write_text("% ok\n", encoding="utf-8")
@@ -487,7 +487,7 @@ def test_boundary_rejects_symlink_loops_sibling_prefixes_invalid_ids_and_schemes
     assert result["lookups"][str(loop_a)] == []
     assert result["lookups"][str(dir_escape / "missing_child.tex")] == []
     assert [c["id"] for c in result["lookups"][str(valid_file)]] == ["edge-boundaries"]
-    assert str((ws / "knowledge").resolve()) in result["knowledgeDirPaths"]
+    assert str((ws / "lemmata").resolve()) in result["knowledgeDirPaths"]
 
 
 def test_case_insensitive_disk_casing_canonicalizes_to_real_path(
@@ -525,8 +525,8 @@ def test_vscode_manifest_contributes_map_and_reveal_entrypoints() -> None:
     manifest = json.loads(PACKAGE_JSON_PATH.read_text(encoding="utf-8"))
 
     activation_events = set(manifest["activationEvents"])
-    assert "workspaceContains:knowledge" in activation_events
-    assert "workspaceContains:knowledge/claims/*.md" in activation_events
+    assert "workspaceContains:lemmata" in activation_events
+    assert "workspaceContains:lemmata/claims/*.md" in activation_events
     assert "onCommand:lemmata.openKnowledgeMap" in activation_events
     assert "onCommand:lemmata.openComputeMatrix" in activation_events
     assert "onCommand:lemmata.revealFileInKnowledgeMap" in activation_events

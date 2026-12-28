@@ -5,13 +5,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-from lemmata_cli.doctor import run_doctor
-from lemmata_cli.scaffolder import init_physics_project
 from lemmata_cli.view_server import dispatch_canvas_rpc
 from lemmata_cli.workbench_mcp import build_workbench_mcp_server
 from lemmata_core import (
     DEFAULT_EVENTS_REL,
-    LEGACY_EVENTS_REL,
     ClaimKind,
     ClaimNode,
     EdgeKind,
@@ -37,23 +34,18 @@ from lemmata_kg.curator import (
 
 
 @pytest.mark.unit
-def test_events_log_default_path_legacy_migration_and_concurrent_appends(tmp_path: Path) -> None:
-    assert LayoutPaths().events_log == DEFAULT_EVENTS_REL == ".research/events.jsonl"
+def test_events_log_default_path_and_concurrent_appends(tmp_path: Path) -> None:
+    assert LayoutPaths().events_log == DEFAULT_EVENTS_REL == ".lemmata/events.jsonl"
 
     ws_read = tmp_path / "ws_read"
-    legacy_store = MarkdownClaimStore(ws_read, events_rel=LEGACY_EVENTS_REL)
-    legacy_store.append_event("upsert_node", "agent", {"claim_id": "C-01"})
-    legacy_store.append_event("add_edge", "agent", {"source": "C-01", "target": "A-01"})
-    legacy_path = ws_read / LEGACY_EVENTS_REL
-    new_path = ws_read / DEFAULT_EVENTS_REL
-    assert legacy_path.is_file()
-    assert not new_path.exists()
-
     store = MarkdownClaimStore(ws_read)
-    assert store.events_path == new_path
+    expected_path = ws_read / DEFAULT_EVENTS_REL
+    assert store.events_path == expected_path
+
+    store.append_event("upsert_node", "agent", {"claim_id": "C-01"})
+    store.append_event("add_edge", "agent", {"source": "C-01", "target": "A-01"})
+    assert expected_path.is_file()
     assert store.latest_event_seq() == 2
-    assert new_path.is_file()
-    assert legacy_path.is_file()
     assert store.verify_chain().valid is True
     assert len(store.read_events()) == 2
 
@@ -61,23 +53,10 @@ def test_events_log_default_path_legacy_migration_and_concurrent_appends(tmp_pat
     assert ev3.seq == 3
     assert store.verify_chain().valid is True
     assert len(store.read_events()) == 3
-    assert len(MarkdownClaimStore(ws_read, events_rel=LEGACY_EVENTS_REL).read_events()) == 2
 
     reopened = MarkdownClaimStore(ws_read)
     assert len(reopened.read_events()) == 3
     assert reopened.latest_event_seq() == 3
-
-    ws_append = tmp_path / "ws_append"
-    legacy_only = MarkdownClaimStore(ws_append, events_rel=LEGACY_EVENTS_REL)
-    legacy_only.append_event("upsert_node", "agent", {"claim_id": "L-01"})
-    legacy_only.append_event("upsert_node", "agent", {"claim_id": "L-02"})
-    migrated_store = MarkdownClaimStore(ws_append)
-    appended = migrated_store.append_event("upsert_node", "agent", {"claim_id": "L-03"})
-    assert appended.seq == 3
-    chain = migrated_store.verify_chain()
-    assert chain.valid is True
-    assert chain.event_count == 3
-    assert (ws_append / LEGACY_EVENTS_REL).is_file()
 
     ws_conc = tmp_path / "ws_concurrent"
     conc_store = MarkdownClaimStore(ws_conc)
@@ -213,7 +192,7 @@ def test_mcp_agent_owned_draft_allows_direct_updates_until_human_disk_edit(tmp_p
     )
     assert r2["routed_to_proposals"] == []
     assert r2["updated"] == ["C-DRAFT"]
-    assert not list((tmp_path / ".research" / "proposals").glob("*.json"))
+    assert not list((tmp_path / ".lemmata" / "proposals").glob("*.json"))
     node2 = eng.get_node("C-DRAFT")
     assert node2 is not None
     assert node2.curated_by == "agent"
@@ -238,7 +217,7 @@ def test_mcp_agent_owned_draft_allows_direct_updates_until_human_disk_edit(tmp_p
         for e in eng.list_edges(node_id="C-DRAFT")
     )
 
-    md_path = tmp_path / "knowledge" / "claims" / "C-DRAFT.md"
+    md_path = tmp_path / "lemmata" / "claims" / "C-DRAFT.md"
     edited_md = md_path.read_text(encoding="utf-8").replace(
         "Batch-refined estimate $f_{01} = 0.4871$ GHz.",
         "Researcher checked $f_{01} = 0.4872$ GHz manually.",
@@ -400,7 +379,7 @@ def test_record_claims_batch_15_claims_20_edges_single_undo_entry(tmp_path: Path
     rev = eng.revert_change(batch_entry["change_id"], actor="researcher")
     assert len(rev["deleted_nodes"]) == 15
     assert eng.list_nodes() == []
-    assert list((tmp_path / "knowledge" / "claims").glob("*.md")) == []
+    assert list((tmp_path / "lemmata" / "claims").glob("*.md")) == []
 
     state_after, _ = load_curator_state(tmp_path / DEFAULT_STATE_REL)
     assert state_after.curator_last_semantic_sha256 == {}
@@ -487,7 +466,7 @@ def test_revert_change_conflict_detection_force_override_and_watermark_sync(tmp_
     )
 
     raw_hist = json.loads(
-        (tmp_path / ".research" / "change_history.json").read_text(encoding="utf-8")
+        (tmp_path / ".lemmata" / "change_history.json").read_text(encoding="utf-8")
     )
     assert all("after_hashes" in e for e in raw_hist["entries"])
     res_changes, _ = eng.list_researcher_changes_since(0)
@@ -561,60 +540,3 @@ def test_check_claim_concurrency_catches_revert_delete_neighbors_and_noop_stalen
     eng.rename_cluster("old-sec", "new-sec", actor="researcher")
     conflict_renamed, _ = eng.check_claim_concurrency("C-B", expected_event_seq=seq_before_rename)
     assert conflict_renamed is True
-
-
-@pytest.mark.unit
-def test_doctor_legacy_events_warnings_and_readonly_behavior(tmp_path: Path) -> None:
-    proj = tmp_path / "proj"
-    init_physics_project(proj, init_git=False)
-
-    legacy_store = MarkdownClaimStore(proj, events_rel=LEGACY_EVENTS_REL)
-    legacy_store.append_event("upsert_node", "agent", {"claim_id": "C-OLD"})
-
-    checks_both = {
-        c.name: c
-        for c in run_doctor(
-            project_dir=proj,
-            role="server",
-            os_name="linux",
-            acpira_home=tmp_path / ".acpira",
-            ssh_config_path=tmp_path / "ssh_cfg",
-        )
-    }
-    assert checks_both[DEFAULT_EVENTS_REL].status == "ok"
-    assert checks_both[LEGACY_EVENTS_REL].status == "warn"
-    assert "git rm knowledge/events.jsonl" in checks_both[LEGACY_EVENTS_REL].detail
-
-    (proj / DEFAULT_EVENTS_REL).unlink()
-    checks_legacy_only = {
-        c.name: c
-        for c in run_doctor(
-            project_dir=proj,
-            role="server",
-            os_name="linux",
-            acpira_home=tmp_path / ".acpira",
-            ssh_config_path=tmp_path / "ssh_cfg",
-        )
-    }
-    assert DEFAULT_EVENTS_REL not in checks_legacy_only
-    assert checks_legacy_only[LEGACY_EVENTS_REL].status == "warn"
-    assert "auto-migrate" in checks_legacy_only[LEGACY_EVENTS_REL].detail
-    assert not (proj / DEFAULT_EVENTS_REL).exists()
-
-    legacy_file = proj / LEGACY_EVENTS_REL
-    legacy_file.write_text(
-        legacy_file.read_text(encoding="utf-8").replace("C-OLD", "C-TAMPERED"),
-        encoding="utf-8",
-    )
-    checks_tampered = {
-        c.name: c
-        for c in run_doctor(
-            project_dir=proj,
-            role="server",
-            os_name="linux",
-            acpira_home=tmp_path / ".acpira",
-            ssh_config_path=tmp_path / "ssh_cfg",
-        )
-    }
-    assert checks_tampered[LEGACY_EVENTS_REL].status == "missing"
-    assert not (proj / DEFAULT_EVENTS_REL).exists()

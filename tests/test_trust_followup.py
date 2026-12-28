@@ -24,7 +24,10 @@ from lemmata_verify import PhysicsVerificationGate
 def ws(tmp_path, monkeypatch):
     monkeypatch.setenv("LEMMATA_LOG_DIR", "off")
     assert tmp_path.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
-    save_conventions(ConventionLock(hbar="1", frequency_unit="GHz"), tmp_path / "conventions.yaml")
+    save_conventions(
+        ConventionLock(hbar="1", frequency_unit="GHz"),
+        tmp_path / "lemmata" / "conventions.yaml",
+    )
     (tmp_path / "proof.md").write_text("Local proof\n")
     return tmp_path
 
@@ -123,18 +126,18 @@ def test_cycle_cleanup_after_worker_exception(ws):
     eng.finish_review_cycle("wrong")
     assert eng.pending_review_claims(cycle) == {}
     eng.finish_review_cycle(cycle)
-    assert not (ws / ".research/review_cycle.json").exists()
+    assert not (ws / ".lemmata/review_cycle.json").exists()
 
 
 def test_setup_failure_releases_review_owner(ws):
     eng = KnowledgeGraphEngine(ws)
     eng.upsert_node(node())
-    (ws / ".research/activity.json").mkdir()
+    (ws / ".lemmata/activity.json").mkdir(parents=True)
     with pytest.raises(OSError):
         run_single_cycle(
             ws, LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, target_id="A"), runner=lambda *a: answer(), system_context=""
         )
-    assert not (ws / ".research/review_cycle.json").exists()
+    assert not (ws / ".lemmata/review_cycle.json").exists()
 
 
 @pytest.mark.parametrize("kind", ["analytic", "numeric"])
@@ -339,7 +342,7 @@ def test_receipt_only_selection_reaches_review(ws, route):
                 title="Numeric result",
                 kind=ClaimKind.NUMERIC,
                 status=S.VERIFIED,
-                artifacts=[ArtifactRef(file=f".research/receipts/{r.receipt_id}.json")],
+                artifacts=[ArtifactRef(file=f".lemmata/receipts/{r.receipt_id}.json")],
             )
         )
     saved = eng.get_node("N")

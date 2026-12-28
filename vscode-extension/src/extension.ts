@@ -92,27 +92,27 @@ function isExistingFile(targetPath: string): boolean {
 
 function hasLemmataProject(workspaceRoot: string): boolean {
   return (
-    isExistingDirectory(path.join(workspaceRoot, 'knowledge')) ||
-    isExistingFile(path.join(workspaceRoot, 'lemmata.yaml')) ||
-    isExistingFile(path.join(workspaceRoot, 'conventions.yaml')) ||
-    isExistingDirectory(path.join(workspaceRoot, '.research')) ||
-    isExistingFile(path.join(workspaceRoot, 'runs', 'runs.jsonl'))
+    isExistingDirectory(path.join(workspaceRoot, 'lemmata')) ||
+    isExistingFile(path.join(workspaceRoot, 'lemmata', 'config.yaml')) ||
+    isExistingFile(path.join(workspaceRoot, 'lemmata', 'conventions.yaml')) ||
+    isExistingFile(path.join(workspaceRoot, 'lemmata', 'runs.jsonl')) ||
+    isExistingDirectory(path.join(workspaceRoot, '.lemmata'))
   );
 }
 
 function hasComputeRunsOrCluster(workspaceRoot: string): boolean {
   return (
-    isExistingDirectory(path.join(workspaceRoot, '.research', 'runs')) ||
-    isExistingFile(path.join(workspaceRoot, '.research', 'runs.sqlite')) ||
-    isExistingFile(path.join(workspaceRoot, '.research', 'cluster_jobs.json')) ||
-    isExistingFile(path.join(workspaceRoot, 'runs', 'runs.jsonl'))
+    isExistingDirectory(path.join(workspaceRoot, '.lemmata', 'runs')) ||
+    isExistingFile(path.join(workspaceRoot, '.lemmata', 'runs.sqlite')) ||
+    isExistingFile(path.join(workspaceRoot, '.lemmata', 'cluster_jobs.json')) ||
+    isExistingFile(path.join(workspaceRoot, 'lemmata', 'runs.jsonl'))
   );
 }
 
 function hasComputeWorkspace(workspaceRoot: string): boolean {
   return (
     hasComputeRunsOrCluster(workspaceRoot) ||
-    isExistingFile(path.join(workspaceRoot, 'lemmata.yaml'))
+    isExistingFile(path.join(workspaceRoot, 'lemmata', 'config.yaml'))
   );
 }
 
@@ -249,16 +249,16 @@ class ClaimIndexController implements vscode.Disposable {
     this.clearWatchers();
     const folders = vscode.workspace.workspaceFolders ?? [];
     for (const folder of folders) {
-      const dirGlobs = new Set(['knowledge/claims', 'knowledge', '.research']);
+      const dirGlobs = new Set(['lemmata/claims', 'lemmata', '.lemmata']);
       for (const glob of [
-        'knowledge/claims/*.md',
-        'knowledge/claims',
-        'knowledge',
-        'lemmata.yaml',
-        'conventions.yaml',
-        '.research',
-        '.research/cluster_jobs.json',
-        'runs/runs.jsonl',
+        'lemmata/claims/*.md',
+        'lemmata/claims',
+        'lemmata',
+        'lemmata/config.yaml',
+        'lemmata/conventions.yaml',
+        '.lemmata',
+        '.lemmata/cluster_jobs.json',
+        'lemmata/runs.jsonl',
       ]) {
         const ignoreChange = dirGlobs.has(glob);
         const watcher = vscode.workspace.createFileSystemWatcher(
@@ -431,7 +431,9 @@ class ClaimIndexController implements vscode.Disposable {
     const folders = vscode.workspace.workspaceFolders ?? [];
     const runFolder = folders.find((f) => hasComputeRunsOrCluster(f.uri.fsPath));
     if (runFolder) return runFolder.uri.fsPath;
-    const yamlFolder = folders.find((f) => isExistingFile(path.join(f.uri.fsPath, 'lemmata.yaml')));
+    const yamlFolder = folders.find((f) =>
+      isExistingFile(path.join(f.uri.fsPath, 'lemmata', 'config.yaml')),
+    );
     if (yamlFolder) return yamlFolder.uri.fsPath;
     return this.resolvePreferredWorkspace(preferredUri);
   }
@@ -1257,22 +1259,23 @@ class WorkbenchPanelManager implements vscode.Disposable {
     // Watch ONLY canonical non-WAL workspace files (never *.sqlite*, *-wal, or *-shm,
     // because read-only SQLite RPCs create/delete WAL sidecars and cause an infinite CPU loop).
     const fullPatterns = [
-      'knowledge/claims/*.md',
-      '.research/events.jsonl',
-      '.research/runs/*.json',
-      '.research/receipts/*.json',
-      'runs/runs.jsonl',
-      'runs/figures.jsonl',
-      '.research/cluster_jobs.json',
-      '.research/proposals/*.json',
-      '.research/change_history.json',
-      '.lemmata/views/*.yaml',
-      '.lemmata/views/*.yml',
-      'conventions.yaml',
+      'lemmata/claims/*.md',
+      'lemmata/receipts/*.json',
+      '.lemmata/receipts/*.json',
+      'lemmata/runs.jsonl',
+      'lemmata/figures.jsonl',
+      'lemmata/views/*.yaml',
+      'lemmata/views/*.yml',
+      'lemmata/conventions.yaml',
+      '.lemmata/events.jsonl',
+      '.lemmata/runs/*.json',
+      '.lemmata/cluster_jobs.json',
+      '.lemmata/proposals/*.json',
+      '.lemmata/change_history.json',
     ];
     const progressPatterns = [
-      '.research/progress/*.json',
-      '.research/activity.json',
+      '.lemmata/progress/*.json',
+      '.lemmata/activity.json',
     ];
 
     const addWatcher = (glob: string, scope: 'progress' | 'full') => {
@@ -1325,8 +1328,8 @@ class WorkbenchPanelManager implements vscode.Disposable {
 }
 
 const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin';
-const PENDING_VIEW_REL_PATH = path.join('.research', '.pending_vscode_view.json');
-const PENDING_VIEW_GLOB = '.research/.pending_vscode_view.json';
+const PENDING_VIEW_REL_PATH = path.join('.lemmata', '.pending_vscode_view.json');
+const PENDING_VIEW_GLOB = '.lemmata/.pending_vscode_view.json';
 const MAX_CONSUMED_PENDING_TOKENS = 256;
 
 interface PendingVSCodeViewRequest {
@@ -1453,11 +1456,11 @@ class PendingViewConsumer implements vscode.Disposable {
     this.fsWatchers = [];
   }
 
-  private watchResearchDirFs(folderRoot: string): void {
-    const researchDir = path.join(folderRoot, '.research');
+  private watchLocalStateDirFs(folderRoot: string): void {
+    const localStateDir = path.join(folderRoot, '.lemmata');
     try {
-      if (fs.existsSync(researchDir)) {
-        const fsw = fs.watch(researchDir, (_eventType, filename) => {
+      if (fs.existsSync(localStateDir)) {
+        const fsw = fs.watch(localStateDir, (_eventType, filename) => {
           if (!filename || filename === '.pending_vscode_view.json') {
             this.consumeForFolder(folderRoot);
           }
@@ -1468,10 +1471,10 @@ class PendingViewConsumer implements vscode.Disposable {
         this.fsWatchers.push(fsw);
         return;
       }
-      // If `.research` does not exist yet, watch workspace root non-recursively so we catch its creation.
+      // If `.lemmata` does not exist yet, watch workspace root non-recursively so we catch its creation.
       const rootWatcher = fs.watch(folderRoot, (_eventType, filename) => {
-        if (!filename || filename === '.research') {
-          if (fs.existsSync(researchDir)) {
+        if (!filename || filename === '.lemmata') {
+          if (fs.existsSync(localStateDir)) {
             this.consumeForFolder(folderRoot);
             this.setupWatchers();
           }
@@ -1497,7 +1500,7 @@ class PendingViewConsumer implements vscode.Disposable {
       watcher.onDidCreate(() => this.consumeForFolder(folderRoot));
       watcher.onDidChange(() => this.consumeForFolder(folderRoot));
       this.folderWatchers.push(watcher);
-      this.watchResearchDirFs(folderRoot);
+      this.watchLocalStateDirFs(folderRoot);
     }
   }
 

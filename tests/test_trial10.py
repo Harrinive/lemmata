@@ -35,11 +35,11 @@ def test_prepare_matched_cases_without_old_results(
         ws = case / "workspace"
         assert seed_files(ws) == manifest["seed_files"] == seed_files(out / "A/workspace")
         assert (ws / ".agents/numerics.md").exists() == alternate
-        assert (ws / ".research/run-stdout").is_dir()
-        assert [p.name for p in (ws / "knowledge/claims").iterdir()] == ["Q-01.md"]
+        assert (ws / ".lemmata/run-stdout").is_dir()
+        assert [p.name for p in (ws / "lemmata/claims").iterdir()] == ["Q-01.md"]
         assert not (ws / "runs").exists() and not (ws / "scripts").exists()
-    (out / "B/workspace/knowledge/claims/Q-01.md").write_text("changed")
-    assert (out / "C/workspace/knowledge/claims/Q-01.md").read_text() != "changed"
+    (out / "B/workspace/lemmata/claims/Q-01.md").write_text("changed")
+    assert (out / "C/workspace/lemmata/claims/Q-01.md").read_text() != "changed"
     with pytest.raises(FileExistsError):
         prepare(out, **options)
 
@@ -93,7 +93,7 @@ from pathlib import Path
 args = sys.argv
 neon = Path(args[0]).name == "agy"
 mode = os.environ.get("FAKE_RESULT", "correct")
-claims = Path("knowledge/claims")
+claims = Path("lemmata/claims")
 
 def record(name, text, priority="supporting"):
     (claims / f"{name}.md").write_text(f"---\nid: {name}\nkind: numeric\ntitle: Peak\npriority: {priority}\nstatus: proposed\n---\n{text}")
@@ -368,7 +368,7 @@ def test_control_gets_the_same_draft_and_time_without_the_critique(
     assert (control / "draft.md").read_text() == "peak = 7"
     assert (control / "workspace/runs/values.json").read_text() == "[3, 9, 7]"
     assert (original / "workspace/runs/values.json").read_text() == "[3, 9, 7, 1]"
-    assert (control / "workspace/.research/events.jsonl").is_file()
+    assert (control / "workspace/.lemmata/events.jsonl").is_file()
     for writer, budget in (("astra", None), ("neon", 999)):
         with pytest.raises(ValueError, match="original writer"):
             trial10_run.run(control, writer, "fake", budget)
@@ -458,7 +458,7 @@ def test_objection_on_a_claim_is_visible_even_if_answer_passes(
     assert node()["status"] == "proposed"
     item = next(i for g in service.get_knowledge_feed()["groups"] for i in g["items"] if i["id"] == "C-01")
     assert item["review_finding"] == node()["review_finding"]
-    claim = ws / "knowledge/claims/C-01.md"
+    claim = ws / "lemmata/claims/C-01.md"
     claim.write_text(claim.read_text().replace("Peak is 9.", "Peak after a new check."))
     assert not node().get("review_finding")
 

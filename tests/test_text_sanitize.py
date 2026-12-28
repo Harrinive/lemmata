@@ -118,7 +118,7 @@ def test_engine_refactor_and_workbench_service_normalize_literal_newlines(tmp_pa
         status="proposed",
         regime={"OperatingWindow": r"$[7.20, 7.30]\text{ GHz}$\ncenter"},
     )
-    fresh_md = (tmp_path / "knowledge" / "claims" / "C-02.md").read_text(encoding="utf-8")
+    fresh_md = (tmp_path / "lemmata" / "claims" / "C-02.md").read_text(encoding="utf-8")
     assert r"\n\n" not in fresh_md
     assert "Fresh Claim With Escape" in fresh_md
     assert "Intro at $7.0\\text{ GHz}$.\n\n- Item one ($n_g \\neq 0$)\n- Item two" in fresh_md
@@ -136,7 +136,7 @@ def test_engine_refactor_and_workbench_service_normalize_literal_newlines(tmp_pa
         ],
     )
     eng.apply_proposal(prop.proposal_id)
-    updated_md = (tmp_path / "knowledge" / "claims" / "C-01.md").read_text(encoding="utf-8")
+    updated_md = (tmp_path / "lemmata" / "claims" / "C-01.md").read_text(encoding="utf-8")
     _, _, updated_body = updated_md.split("---", 2)
     assert r"\n\n" not in updated_body
     assert "Third paragraph.\n\n- Bullet one\n- Bullet two" in updated_body

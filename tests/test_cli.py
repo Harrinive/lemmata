@@ -28,13 +28,16 @@ RUNNER = CliRunner()
 def test_templates_are_valid_and_free_of_secrets() -> None:
     templates = REPO_ROOT / "templates"
 
-    # 1. lemmata.yaml
-    harness_raw = (templates / "lemmata.yaml").read_text(encoding="utf-8")
+    # 1. config.yaml (schema_version 2)
+    harness_raw = (templates / "config.yaml").read_text(encoding="utf-8")
     harness_cfg = LemmataConfig.model_validate(yaml.safe_load(harness_raw))
+    assert harness_cfg.schema_version == 2
     assert "local" in harness_cfg.hosts
     assert harness_cfg.domain == "general-physics"
     assert ".edu" not in harness_raw.lower()
     assert "/Users/" not in harness_raw
+    assert not (templates / "lemmata.yaml").exists()
+    assert not (templates / "AGENTS.md").exists()
 
     # 2. conventions.yaml
     conv_cfg = ConventionLock.model_validate(
@@ -89,29 +92,36 @@ def test_lemmata_init_scaffolding_and_no_overwrite_without_force(tmp_path: Path)
     for pkg in ("numpy", "scipy", "h5py", "matplotlib", "marimo", "sillon"):
         assert pkg in deps_joined
 
-    assert (target / "AGENTS.md").is_file()
-    agents_md = (target / "AGENTS.md").read_text(encoding="utf-8")
-    assert "Use standard physics terms" in agents_md
-    assert "Omit tools, hooks" in agents_md
-    assert (target / "lemmata.yaml").is_file()
-    assert (target / "conventions.yaml").is_file()
+    assert not (target / "AGENTS.md").exists()
+    assert not (target / ".agents").exists()
+    assert not (target / "hooks").exists()
+    assert (target / "lemmata" / "config.yaml").is_file()
+    assert (target / "lemmata" / "conventions.yaml").is_file()
     assert not (target / "calkit.yaml").exists()
     assert not (target / "paper" / "main.tex").exists()
     assert not (target / "srunx.toml").exists()
-    assert (target / "knowledge" / "BACKTRACKS.md").is_file()
-    assert (target / "knowledge" / "claims").is_dir()
-    assert (target / ".research" / "events.jsonl").is_file()
-    assert not (target / "knowledge" / "events.jsonl").exists()
-    assert (target / ".research" / "trash").is_dir()
-    assert (target / ".agents" / "hooks.json").is_file()
+    assert (target / "lemmata" / "BACKTRACKS.md").is_file()
+    assert (target / "lemmata" / "claims").is_dir()
+    assert (target / "lemmata" / "lenses").is_dir()
+    assert (target / "lemmata" / "receipts").is_dir()
+    assert (target / "lemmata" / "views").is_dir()
+    assert (target / "lemmata" / "contracts").is_dir()
+    assert (target / ".lemmata" / "events.jsonl").is_file()
+    assert not (target / "knowledge").exists()
+    assert not (target / ".research").exists()
+    assert (target / ".lemmata" / "trash").is_dir()
     assert (target / "notebooks" / "inspect_sweep.py").is_file()
     assert (target / ".gitignore").is_file()
-    assert ".venv/" in (target / ".gitignore").read_text(encoding="utf-8")
+    gitignore_text = (target / ".gitignore").read_text(encoding="utf-8")
+    assert ".venv/" in gitignore_text
+    assert ".lemmata/" in gitignore_text
+    assert ".research/" not in gitignore_text
     assert (target / ".git").is_dir()
 
     cfg = LemmataConfig.model_validate(
-        yaml.safe_load((target / "lemmata.yaml").read_text(encoding="utf-8"))
+        yaml.safe_load((target / "lemmata" / "config.yaml").read_text(encoding="utf-8"))
     )
+    assert cfg.schema_version == 2
     assert cfg.project_name == "fluxonium-2026"
     assert cfg.domain == "fluxonium"
 
@@ -127,15 +137,15 @@ def test_lemmata_init_scaffolding_and_no_overwrite_without_force(tmp_path: Path)
 
     # Customize a file and re-run `lemmata init` WITHOUT `--force`: must preserve edits!
     custom_marker = "# CUSTOM USER EDIT\n"
-    (target / "conventions.yaml").write_text(custom_marker, encoding="utf-8")
+    (target / "lemmata" / "conventions.yaml").write_text(custom_marker, encoding="utf-8")
     res2 = RUNNER.invoke(app, ["init", str(target)])
     assert res2.exit_code == 0, res2.output
-    assert (target / "conventions.yaml").read_text(encoding="utf-8") == custom_marker
+    assert (target / "lemmata" / "conventions.yaml").read_text(encoding="utf-8") == custom_marker
 
     # Re-run WITH `--force` and `--with-hpc`: restores template and adds srunx.toml
     res3 = RUNNER.invoke(app, ["init", str(target), "--force", "--with-hpc"])
     assert res3.exit_code == 0, res3.output
-    assert "hbar" in (target / "conventions.yaml").read_text(encoding="utf-8")
+    assert "hbar" in (target / "lemmata" / "conventions.yaml").read_text(encoding="utf-8")
     assert (target / "srunx.toml").is_file()
 
 
@@ -274,10 +284,11 @@ def test_lemmata_doctor_offline_checks(tmp_path: Path) -> None:
     assert "Installed cleanly" in by_name["lemmata"].detail
     assert "activation absent" in by_name["lemmata"].detail
     assert by_name["lemmata-mcp"].status == "ok"
-    assert by_name["lemmata.yaml"].status == "ok"
+    assert by_name["lemmata/config.yaml"].status == "ok"
+    assert by_name["lemmata/conventions.yaml"].status == "ok"
     assert by_name["pyproject.toml"].status == "ok"
-    assert by_name["AGENTS.md"].status == "ok"
-    assert by_name[".research/events.jsonl"].status == "ok"
+    assert "AGENTS.md" not in by_name
+    assert by_name[".lemmata/events.jsonl"].status == "ok"
 
     # Verify server role omits desktop GUI checks (VS Code, Zotero)
     server_checks = run_doctor(

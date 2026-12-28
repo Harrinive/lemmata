@@ -1,4 +1,4 @@
-"""Unified live work activity ledger (`.research/activity.json`) for `lemmata-kg`.
+"""Unified live work activity ledger (`.lemmata/activity.json`) for `lemmata-kg`.
 
 Tracks active agent chats, research loop cycles, Slurm cluster sweeps, and running
 local `RunCard`s linked to claims on the Knowledge Map.
@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from lemmata_core.config import CLAIMS_REL, LOCAL_STATE_DIR, RUNS_DB_REL, RUNS_JSONL_REL
 from lemmata_core.models import WorkActivity
 from lemmata_core.paths import file_lock
 from lemmata_core.runs import RunCard, RunStatus
@@ -107,11 +108,11 @@ def run_progress_is_stale(
 
 
 def _activity_path(workspace: Path | str) -> Path:
-    return Path(workspace).expanduser().resolve() / ".research" / "activity.json"
+    return Path(workspace).expanduser().resolve() / LOCAL_STATE_DIR / "activity.json"
 
 
 def _active_sessions_path(workspace: Path | str) -> Path:
-    return Path(workspace).expanduser().resolve() / ".research" / "active_sessions.json"
+    return Path(workspace).expanduser().resolve() / LOCAL_STATE_DIR / "active_sessions.json"
 
 
 _ACTIVITY_ROLES: dict[str, Literal["verify", "explore", "discuss", "curate", "sweep"]] = {
@@ -178,7 +179,7 @@ def _prune_active_sessions(
 
 
 def _claim_title_from_disk(root: Path, claim_id: str) -> str:
-    claim_md = root / "knowledge" / "claims" / f"{claim_id}.md"
+    claim_md = root / CLAIMS_REL / f"{claim_id}.md"
     if claim_md.is_file():
         with contextlib.suppress(Exception):
             node, _ = parse_claim_markdown(
@@ -193,7 +194,7 @@ _SETTLED_CLAIM_STATUSES: frozenset[str] = frozenset({"verified", "refuted", "sup
 
 
 def _claim_status_from_disk(root: Path, claim_id: str) -> str | None:
-    claim_md = root / "knowledge" / "claims" / f"{claim_id}.md"
+    claim_md = root / CLAIMS_REL / f"{claim_id}.md"
     if claim_md.is_file():
         with contextlib.suppress(Exception):
             node, _ = parse_claim_markdown(
@@ -213,7 +214,7 @@ def mark_active_session(
     clear_unlinked: Iterable[str] | None = None,
     now: datetime | None = None,
 ) -> None:
-    """Record an in-progress agent turn without polluting `.research/activity.json` until claims attach."""
+    """Record an in-progress agent turn without polluting `.lemmata/activity.json` until claims attach."""
     sid = session_id.strip()
     if not sid:
         return
@@ -245,7 +246,7 @@ def mark_active_session(
 
 
 def clear_active_session(workspace: Path | str, session_id: str) -> bool:
-    """Remove an ended or deleted session from `.research/active_sessions.json`."""
+    """Remove an ended or deleted session from `.lemmata/active_sessions.json`."""
     sid = session_id.strip()
     if not sid:
         return False
@@ -300,7 +301,7 @@ def attach_claims_to_active_session(
     if not cleaned:
         return None
     valid_claims = [
-        cid for cid in cleaned if (root / "knowledge" / "claims" / f"{cid}.md").is_file()
+        cid for cid in cleaned if (root / CLAIMS_REL / f"{cid}.md").is_file()
     ]
     if not valid_claims:
         return None
@@ -603,7 +604,7 @@ def update_activity_state(
 
 
 def remove_activity(workspace: Path | str, activity_id: str) -> bool:
-    """Remove an activity entry by `id` from `.research/activity.json`."""
+    """Remove an activity entry by `id` from `.lemmata/activity.json`."""
     with file_lock(_activity_path(workspace)):
         raw_items = _load_ledger_items(workspace)
         if not raw_items:
@@ -624,7 +625,7 @@ def _unlink_slurm_job_claim(workspace: Path | str, activity_id: str, claim_id: s
         return False
     cluster_key = parts[1].strip().lower()
     job_id = parts[2].strip()
-    jobs_path = Path(workspace).expanduser().resolve() / ".research" / "cluster_jobs.json"
+    jobs_path = Path(workspace).expanduser().resolve() / LOCAL_STATE_DIR / "cluster_jobs.json"
     with file_lock(jobs_path):
         if not jobs_path.is_file():
             return False
@@ -730,7 +731,7 @@ def _study_id_for_run(run: RunCard) -> str:
 
 
 def _load_active_slurm_activities(root: Path, now_iso: str) -> list[WorkActivity]:
-    jobs_path = root / ".research" / "cluster_jobs.json"
+    jobs_path = root / LOCAL_STATE_DIR / "cluster_jobs.json"
     if not jobs_path.is_file():
         return []
     try:
@@ -793,8 +794,8 @@ def _load_active_slurm_activities(root: Path, now_iso: str) -> list[WorkActivity
 def _load_running_local_runs(root: Path) -> list[RunCard]:
     by_id: dict[str, RunCard] = {}
 
-    sqlite_path = root / ".research" / "runs.sqlite"
-    jsonl_path = root / "runs" / "runs.jsonl"
+    sqlite_path = root / RUNS_DB_REL
+    jsonl_path = root / RUNS_JSONL_REL
     if sqlite_path.is_file():
         conn: sqlite3.Connection | None = None
         try:
@@ -839,11 +840,11 @@ def _load_running_local_runs(root: Path) -> list[RunCard]:
 
 
 def _read_run_progress_raw(root: Path, run_id: str) -> dict[str, Any] | None:
-    """Read `.research/progress/<run_id>.json` if present and valid."""
+    """Read `.lemmata/progress/<run_id>.json` if present and valid."""
     cleaned = run_id.strip()
     if not cleaned:
         return None
-    prog_dir = root / ".research" / "progress"
+    prog_dir = root / LOCAL_STATE_DIR / "progress"
     if not prog_dir.is_dir():
         return None
     safe_id = re.sub(r"[^A-Za-z0-9._-]+", "_", cleaned)
@@ -1146,7 +1147,7 @@ def list_active_work(
     reconcile_acpira: bool = True,
     acpira_session_lookup: AcpiraSessionLookup | None = None,
 ) -> list[WorkActivity]:
-    """Return merged live work activities across `.research/activity.json`, Slurm jobs, and local runs."""
+    """Return merged live work activities across `.lemmata/activity.json`, Slurm jobs, and local runs."""
     root = Path(workspace).expanduser().resolve()
     now_dt = _normalize_utc(now)
     now_iso = now_dt.isoformat(timespec="seconds")

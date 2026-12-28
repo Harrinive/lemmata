@@ -60,7 +60,7 @@ def test_association_persisted_before_dispatch_survives_deleted_manifest(workspa
     calls = []
     def run(argv, timeout, **kwargs):
         calls.append(argv)
-        row = json.loads((workspace / '.research/cluster_submissions.json').read_text())['intents']['trial']
+        row = json.loads((workspace / '.lemmata/cluster_submissions.json').read_text())['intents']['trial']
         association_seen.append(row.get('artifact_manifest'))
         path.unlink()
         return accepted(argv, timeout, **kwargs) if outcome == 'accepted' else CommandResult(returncode=255)
@@ -77,7 +77,7 @@ def test_association_persisted_before_dispatch_survives_deleted_manifest(workspa
     assert adapter.submit(job_spec(submission_id='trial')).job_id == '21'
     assert len(calls) == 1
     assert association_seen[0]['remote_dir'] == '/scratch/test'
-    row = json.loads((workspace / '.research/cluster_jobs.json').read_text())['jobs'][0]
+    row = json.loads((workspace / '.lemmata/cluster_jobs.json').read_text())['jobs'][0]
     assert row['artifact_manifest']['remote_dir'] == '/scratch/test'
     assert row['artifact_manifest']['job_id'] == '21'
 
@@ -103,7 +103,7 @@ def test_implicit_replay_uses_snapshot_and_explicit_new_trial_can_change_it(work
 def test_legacy_manifest_intent_cannot_silently_duplicate(workspace):
     path = workspace / 'manifest.json'
     path.write_text(json.dumps({'remote_dir': '/scratch/test', 'local_target_dir': 'outputs'}))
-    state_path = workspace / '.research/cluster_submissions.json'
+    state_path = workspace / '.lemmata/cluster_submissions.json'
     state_path.parent.mkdir()
     state_path.write_text(json.dumps({'intents': {'auto-legacy': {
         'fingerprint': 'legacy-manifest-bound-digest', 'spec': job_spec().model_dump(mode='json'),
@@ -141,7 +141,7 @@ def test_queue_precedence_controls_capacity_leases_and_scheduled_pull(workspace,
     if observation == 'different-jobs':
         with pytest.raises(SbatchIndeterminateError, match='multiple'):
             adapter.reconcile_submission('trial')
-        assert not (workspace / '.research/cluster_jobs.json').exists()
+        assert not (workspace / '.lemmata/cluster_jobs.json').exists()
     else:
         status = adapter.reconcile_submission('trial')
         expected = 'completed' if observation == 'accounting-only' else 'running'

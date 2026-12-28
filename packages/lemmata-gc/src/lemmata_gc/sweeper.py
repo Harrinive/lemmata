@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from lemmata_core.config import TRASH_REL
 from lemmata_core.models import (
     CleanupCandidate,
     CleanupPlan,
@@ -284,7 +285,7 @@ class ReferenceAwareSweeper:
         self.trash_dir = (
             trash_dir.expanduser().resolve()
             if trash_dir is not None
-            else self.workspace_root / ".research" / "trash"
+            else self.workspace_root / TRASH_REL
         )
         self.index_path = self.trash_dir / "index.json"
         self.retention_days = retention_days
@@ -434,7 +435,7 @@ class ReferenceAwareSweeper:
         *,
         now: datetime | None = None,
     ) -> list[TrashRecord]:
-        """Execute a verified `CleanupPlan` by moving eligible items to `.research/trash/<id>/`.
+        """Execute a verified `CleanupPlan` by moving eligible items to `.lemmata/trash/<id>/`.
 
         Fail-closed: rejects empty, mismatched, or tampered plan tokens without touching any files.
         """
@@ -512,7 +513,7 @@ class ReferenceAwareSweeper:
         return created
 
     def restore_trash(self, trash_id: str, *, overwrite: bool = False) -> Path:
-        """Atomically restore a quarantined item from `.research/trash/` back to its original path."""
+        """Atomically restore a quarantined item from `.lemmata/trash/` back to its original path."""
         records = self._load_index()
         target_idx: int | None = None
         for idx, rec in enumerate(records):

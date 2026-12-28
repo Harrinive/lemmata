@@ -1,6 +1,6 @@
 """Per-cluster SSH/MFA authentication circuit breaker preventing account lockouts (`OpenResearch#713`).
 
-Persists cluster failure state in `.research/hpc_circuit.json` and trips immediately on any SSH
+Persists cluster failure state in `.lemmata/hpc_circuit.json` and trips immediately on any SSH
 authentication or Duo/MFA error with a 15-minute cooldown (900 s), ensuring background polling loops
 never trigger university fail2ban bans or account lockouts.
 """
@@ -15,6 +15,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from lemmata_core.config import LOCAL_STATE_DIR
 from pydantic import BaseModel, Field
 
 DEFAULT_COOLDOWN_SECONDS = 15 * 60  # 15 minutes
@@ -86,7 +87,7 @@ class _CircuitStoreModel(BaseModel):
 
 
 class AuthCircuitBreaker:
-    """Persistent per-cluster auth/MFA circuit breaker backed by `.research/hpc_circuit.json`."""
+    """Persistent per-cluster auth/MFA circuit breaker backed by `.lemmata/hpc_circuit.json`."""
 
     def __init__(
         self,
@@ -100,7 +101,7 @@ class AuthCircuitBreaker:
             self.state_path = Path(state_path)
         else:
             root = Path(project_root or ".")
-            self.state_path = root / ".research" / "hpc_circuit.json"
+            self.state_path = root / LOCAL_STATE_DIR / "hpc_circuit.json"
         self.default_cooldown_seconds = max(1, int(default_cooldown_seconds))
         self._now = now_fn or time.time
 

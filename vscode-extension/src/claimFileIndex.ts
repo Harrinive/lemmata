@@ -319,7 +319,7 @@ function upsertClaimRef(
 export function buildClaimFileIndex(workspaceRoot: string): ClaimFileIndex {
   const wsResolved = path.resolve(workspaceRoot);
   const wsCanonical = resolveCanonicalPath(wsResolved);
-  const knowledgeDir = path.join(wsResolved, 'knowledge');
+  const knowledgeDir = path.join(wsResolved, 'lemmata');
   const hasKnowledgeDir = isExistingDirectory(knowledgeDir);
 
   if (!hasKnowledgeDir) {
@@ -333,7 +333,7 @@ export function buildClaimFileIndex(workspaceRoot: string): ClaimFileIndex {
     };
   }
 
-  const knowledgeDirCanonical = resolveWorkspaceConfinedFile(wsResolved, 'knowledge');
+  const knowledgeDirCanonical = resolveWorkspaceConfinedFile(wsResolved, 'lemmata');
   const knowledgeDirSet = new Set<string>([knowledgeDir]);
   if (knowledgeDirCanonical) {
     knowledgeDirSet.add(knowledgeDirCanonical);
@@ -390,7 +390,7 @@ export function buildClaimFileIndex(workspaceRoot: string): ClaimFileIndex {
   };
 
   for (const fileName of entries) {
-    const claimRelPath = path.join('knowledge', 'claims', fileName);
+    const claimRelPath = path.join('lemmata', 'claims', fileName);
     const claimCanonical = resolveWorkspaceConfinedFile(wsResolved, claimRelPath);
     if (!claimCanonical) continue;
 

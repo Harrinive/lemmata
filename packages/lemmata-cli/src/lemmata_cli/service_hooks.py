@@ -147,8 +147,8 @@ class _HooksMixin(_ServiceBase):
         return None
 
     def _consume_researcher_delta_context(self, session_id: str) -> str | None:
-        wm_path = self.workspace / ".research" / "session_watermarks.json"
-        history_path = self.workspace / ".research" / "change_history.json"
+        wm_path = self.workspace / ".lemmata" / "session_watermarks.json"
+        history_path = self.workspace / ".lemmata" / "change_history.json"
         now_iso = datetime.now(UTC).isoformat(timespec="seconds")
 
         with file_lock(wm_path):
@@ -224,7 +224,7 @@ class _HooksMixin(_ServiceBase):
     def _format_quoted_claims_context(
         self, claim_ids: Sequence[str]
     ) -> tuple[str | None, set[str]]:
-        claims_dir = self.workspace / "knowledge" / "claims"
+        claims_dir = self.workspace / "lemmata" / "claims"
         if not claims_dir.is_dir():
             return None, set()
         existing = {p.stem for p in claims_dir.glob("*.md")}
@@ -256,7 +256,7 @@ class _HooksMixin(_ServiceBase):
             title = re.sub(r"\s+", " ", node.title).strip() or node.id
             lines = [
                 f"- [{node.id}] {title} ({node.kind.value}, {node.status.value})"
-                f" — knowledge/claims/{node.id}.md"
+                f" — lemmata/claims/{node.id}.md"
             ]
             raw_summary = _first_paragraph_excerpt(node.statement, node.summary)
             if raw_summary:
@@ -282,7 +282,7 @@ class _HooksMixin(_ServiceBase):
 
         overflow = len(ordered_valid) - _MAX_QUOTED_CLAIMS_IN_CONTEXT
         if overflow > 0:
-            blocks.append(f"- (+{overflow} more quoted claims in knowledge/claims/)")
+            blocks.append(f"- (+{overflow} more quoted claims in lemmata/claims/)")
 
         return (
             "Referenced Knowledge Map claims (quoted in this prompt):\n" + "\n".join(blocks),
@@ -291,10 +291,10 @@ class _HooksMixin(_ServiceBase):
 
     def _format_first_turn_header(self) -> str | None:
         """Build an enriched (~3,200-char max) Turn-1 manifest of conventions, open seed questions, claims, files, backtracks, and run tracker syntax."""
-        conv_path = self.workspace / "conventions.yaml"
-        lemmata_cfg_path = self.workspace / "lemmata.yaml"
-        claims_dir = self.workspace / "knowledge" / "claims"
-        bt_path = self.workspace / "knowledge" / "BACKTRACKS.md"
+        conv_path = self.workspace / "lemmata" / "conventions.yaml"
+        lemmata_cfg_path = self.workspace / "lemmata" / "config.yaml"
+        claims_dir = self.workspace / "lemmata" / "claims"
+        bt_path = self.workspace / "lemmata" / "BACKTRACKS.md"
         has_conv = conv_path.is_file()
         has_claims_dir = claims_dir.is_dir()
         has_bt = bt_path.is_file()
@@ -317,7 +317,7 @@ class _HooksMixin(_ServiceBase):
                         pairs.append(f"{ck}={truncate_word_boundary(clean_cv, 160)}")
                 if pairs:
                     conv_text = truncate_word_boundary(", ".join(pairs), _MAX_FIRST_TURN_CONV_CHARS)
-                    lines.append(f"- Conventions (conventions.yaml): {conv_text}")
+                    lines.append(f"- Conventions (lemmata/conventions.yaml): {conv_text}")
 
         if has_claims_dir:
             with contextlib.suppress(Exception):
@@ -498,11 +498,11 @@ class _HooksMixin(_ServiceBase):
                         else:
                             lines.append(f"  * {entry.id}: {entry.title}")
                     if len(bt_entries) > 5:
-                        lines.append(f"  * (+{len(bt_entries) - 5} more in knowledge/BACKTRACKS.md)")
+                        lines.append(f"  * (+{len(bt_entries) - 5} more in lemmata/BACKTRACKS.md)")
 
-        if (self.workspace / "hooks" / "track_run.py").is_file() or has_conv or lemmata_cfg_path.is_file():
+        if has_conv or lemmata_cfg_path.is_file() or has_claims_dir:
             lines.append(
-                '- Run tracker: `uv run python hooks/track_run.py --study "<Title>" --claim <ID> -- scripts/<script>.py`'
+                '- Run tracker: `lemmata track --study "<Title>" --claim <ID> -- scripts/<script>.py`'
             )
 
         if not lines:
@@ -542,10 +542,19 @@ class _HooksMixin(_ServiceBase):
             except Exception:
                 pass
 
-        bt_path = self.workspace / "knowledge" / "BACKTRACKS.md"
+        bt_path = self.workspace / "lemmata" / "BACKTRACKS.md"
         if bt_path.is_file():
             try:
+                from lemmata_core.backtracks import find_matching_backtracks
+                from lemmata_core.hooks.preflight_backtracks import extract_prompt_params
+
                 entries = load_backtracks(bt_path)
+                extracted_params = extract_prompt_params(prompt_text)
+                exact_ids = (
+                    {e.id for e in find_matching_backtracks(entries, extracted_params)}
+                    if extracted_params
+                    else set()
+                )
                 prompt_tokens = {
                     t.lower()
                     for t in re.findall(r"[A-Za-z0-9_-]{3,}", prompt_text)
@@ -553,7 +562,7 @@ class _HooksMixin(_ServiceBase):
                 }
                 matched = []
                 for e in entries:
-                    if e.id.lower() in prompt_text.lower():
+                    if e.id in exact_ids or e.id.lower() in prompt_text.lower():
                         matched.append(e)
                         continue
                     hay = f"{e.title} {e.hypothesis} {e.reason_ruled_out} {e.reconsider_when} {e.regime}"
@@ -570,12 +579,12 @@ class _HooksMixin(_ServiceBase):
                         for e in matched[:3]
                     ]
                     sections.append(
-                        "Known dead ends from knowledge/BACKTRACKS.md:\n" + "\n".join(bt_lines)
+                        "Known dead ends from lemmata/BACKTRACKS.md:\n" + "\n".join(bt_lines)
                     )
             except Exception:
                 pass
 
-        if (self.workspace / "knowledge" / "claims").is_dir():
+        if (self.workspace / "lemmata" / "claims").is_dir():
             try:
                 hits = [
                     c
@@ -588,7 +597,7 @@ class _HooksMixin(_ServiceBase):
                         for c in hits[:3]
                     ]
                     sections.append(
-                        "Relevant stale or refuted claims in knowledge/claims/:\n"
+                        "Relevant stale or refuted claims in lemmata/claims/:\n"
                         + "\n".join(claim_lines)
                     )
             except Exception:

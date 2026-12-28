@@ -17,7 +17,16 @@ from typing import Any
 from lemmata_core.agent_runner import build_structured_json_command
 from lemmata_core.backtracks import load_backtracks
 from lemmata_core.codehash import compute_python_logic_hash
-from lemmata_core.config import DEFAULT_CURATOR_STATE_REL, CuratorConfig, load_lemmata_config
+from lemmata_core.config import (
+    DEFAULT_CURATOR_STATE_REL,
+    LEMMATA_DIR,
+    LOCAL_STATE_DIR,
+    RUNS_DB_REL,
+    RUNS_JSONL_REL,
+    CuratorConfig,
+    load_lemmata_config,
+    workspace_config_path,
+)
 from lemmata_core.conventions import load_conventions
 from lemmata_core.models import (
     ANALYTICAL_GROUNDED_VERIFIED_KINDS,
@@ -29,7 +38,12 @@ from lemmata_core.models import (
     EpistemicStatus,
     KnowledgeEdge,
     VerificationReceipt,
+    is_receipt_artifact_path,
+    load_workspace_receipts,
     parse_claim_priority,
+    promote_receipt_to_tracked,
+    select_claim_receipt,
+    select_verification_receipt,
 )
 from lemmata_core.paths import file_lock, resolve_workspace_file
 from lemmata_core.runs import RunCard
@@ -50,7 +64,8 @@ _IGNORED_SCAN_DIRS = frozenset(
     {
         ".git",
         ".venv",
-        ".research",
+        LEMMATA_DIR,
+        LOCAL_STATE_DIR,
         "node_modules",
         "__pycache__",
         ".mypy_cache",
@@ -126,7 +141,7 @@ Rules:
 
 
 class CuratorState(BaseModel):
-    """Persistent curator watermarks stored at `.research/kg_curator_state.json`."""
+    """Persistent curator watermarks stored at `.lemmata/kg_curator_state.json`."""
 
     _loaded_watermarks: dict[str, str] = PrivateAttr(default_factory=dict)
     last_session_turn_counts: dict[str, int] = Field(default_factory=dict)
@@ -342,7 +357,7 @@ def _merge_artifacts(
 
 
 def load_curator_state(state_path: Path) -> tuple[CuratorState, list[str]]:
-    """Load `.research/kg_curator_state.json`, returning defaults on missing/corrupt file."""
+    """Load `.lemmata/kg_curator_state.json`, returning defaults on missing/corrupt file."""
     if not state_path.is_file():
         return CuratorState(), []
     try:
@@ -355,7 +370,7 @@ def load_curator_state(state_path: Path) -> tuple[CuratorState, list[str]]:
 
 
 def save_curator_state(state: CuratorState, state_path: Path) -> Path:
-    """Atomically persist `CuratorState` to `.research/kg_curator_state.json`."""
+    """Atomically persist `CuratorState` to `.lemmata/kg_curator_state.json`."""
     with file_lock(state_path):
         current, _ = load_curator_state(state_path)
         merged = dict(current.curator_last_semantic_sha256)
@@ -378,7 +393,7 @@ def save_curator_state(state: CuratorState, state_path: Path) -> Path:
 
 
 def _discover_workspace_runs(project_root: Path) -> list[RunCard]:
-    """Load all `RunCard`s from `runs/runs.jsonl`, `.research/runs/`, `runs/*.json`, and SQLite."""
+    """Load all `RunCard`s from `lemmata/runs.jsonl`, `.lemmata/runs/`, `runs/*.json`, and SQLite."""
     by_id: dict[str, RunCard] = {}
 
     def _add_card(raw: Any) -> None:
@@ -391,7 +406,7 @@ def _discover_workspace_runs(project_root: Path) -> list[RunCard]:
         by_id[card.run_id] = card
 
     # 1. Plain-text JSONL mirrors
-    for jsonl_rel in ("runs/runs.jsonl", ".research/runs/runs.jsonl"):
+    for jsonl_rel in (RUNS_JSONL_REL, f"{LOCAL_STATE_DIR}/runs/runs.jsonl"):
         jsonl_path = project_root / jsonl_rel
         if not jsonl_path.is_file():
             continue
@@ -405,8 +420,8 @@ def _discover_workspace_runs(project_root: Path) -> list[RunCard]:
         except OSError:
             continue
 
-    # 2. Individual JSON RunCard files in `.research/runs/` or `runs/`
-    for runs_rel in (".research/runs", "runs"):
+    # 2. Individual JSON RunCard files in `.lemmata/runs/` or `runs/`
+    for runs_rel in (f"{LOCAL_STATE_DIR}/runs", "runs"):
         runs_dir = project_root / runs_rel
         if not runs_dir.is_dir():
             continue
@@ -421,8 +436,8 @@ def _discover_workspace_runs(project_root: Path) -> list[RunCard]:
                 for item in parsed:
                     _add_card(item)
 
-    # 3. WAL SQLite run store (`.research/runs.sqlite`)
-    sqlite_path = project_root / ".research" / "runs.sqlite"
+    # 3. WAL SQLite run store (`.lemmata/runs.sqlite`)
+    sqlite_path = project_root / RUNS_DB_REL
     if sqlite_path.is_file():
         conn: sqlite3.Connection | None = None
         try:
@@ -442,46 +457,13 @@ def _discover_workspace_runs(project_root: Path) -> list[RunCard]:
     return list(by_id.values())
 
 
-def _is_valid_passing_receipt(
-    receipt: VerificationReceipt, warnings: list[str]
-) -> bool:
-    return receipt.has_non_vacuous_pass()
-
-
-def _discover_passing_receipts(
-    project_root: Path, warnings: list[str]
-) -> tuple[list[VerificationReceipt], set[str]]:
-    """Scan `.research/receipts/` and `contracts/` for valid passing `VerificationReceipt`s."""
-    root_resolved = project_root.resolve()
-    by_id: dict[str, VerificationReceipt] = {}
-    receipt_rel_paths: set[str] = set()
-
-    candidate_files: list[Path] = []
-    for rel_dir in (".research/receipts", "contracts"):
-        base = project_root / rel_dir
-        if base.is_dir():
-            candidate_files.extend(sorted(base.rglob("*.json")))
-
-    for path in candidate_files:
-        if not path.is_file():
-            continue
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if not isinstance(raw, dict) or "receipt_id" not in raw or "passed" not in raw:
-            continue
-        try:
-            receipt = VerificationReceipt.model_validate(raw)
-        except ValidationError:
-            continue
-        if _is_valid_passing_receipt(receipt, warnings):
-            by_id[receipt.receipt_id] = receipt
-            with contextlib.suppress(OSError, ValueError):
-                rel = path.resolve().relative_to(root_resolved).as_posix()
-                receipt_rel_paths.add(rel)
-
-    return list(by_id.values()), receipt_rel_paths
+def _discover_passing_receipts(project_root: Path) -> list[VerificationReceipt]:
+    """Load current, non-vacuous passing `VerificationReceipt`s from workspace receipt stores."""
+    return [
+        receipt
+        for receipt in load_workspace_receipts(project_root)
+        if receipt.has_non_vacuous_pass() and receipt.is_current(project_root)
+    ]
 
 
 def _discover_workspace_figures(project_root: Path) -> dict[str, float]:
@@ -556,7 +538,7 @@ def run_stage_a(
     with kg.mutation_lock():
         resolved_state_path = state_path or (root / DEFAULT_STATE_REL)
 
-        harness_cfg = load_lemmata_config(root / "lemmata.yaml")
+        harness_cfg = load_lemmata_config(workspace_config_path(root))
         conv_file = root / (conventions_rel or harness_cfg.paths.conventions_file)
         bt_file = root / (backtracks_rel or harness_cfg.paths.backtracks_file)
 
@@ -594,11 +576,14 @@ def run_stage_a(
                     stale_flagged.extend(rep.transitively_affected)
                 existing_nodes = kg.list_nodes()
 
-        from lemmata_core.models import select_verification_receipt
         for node in existing_nodes:
             if node.status != EpistemicStatus.VERIFIED:
                 continue
-            receipt_files = [a.file for a in node.artifacts if a.role == "verification_receipt" and a.file]
+            receipt_files = [
+                a.file
+                for a in node.artifacts
+                if a.file and (a.role == "verification_receipt" or is_receipt_artifact_path(a.file))
+            ]
             if receipt_files and any(select_verification_receipt(root, receipt_id=Path(receipt_file).stem,
                                 run_ids={b.run_id for b in node.artifacts if b.run_id}) is None for receipt_file in receipt_files):
                 if is_claim_staleness_eligible(node):
@@ -612,7 +597,7 @@ def run_stage_a(
         seen_run_ids = set(state.last_run_ids)
         new_runs = [r for r in all_runs if r.run_id not in seen_run_ids]
 
-        passing_receipts, _ = _discover_passing_receipts(root, warnings)
+        passing_receipts = _discover_passing_receipts(root)
         seen_receipt_ids = set(state.last_receipt_ids)
         new_receipts = [r for r in passing_receipts if r.receipt_id not in seen_receipt_ids]
 
@@ -1181,7 +1166,6 @@ def _has_passing_receipt_grounding(
     root: Path,
     existing_artifacts: Sequence[ArtifactRef] = (),
 ) -> bool:
-    from lemmata_core.models import select_claim_receipt
     artifacts = [*validated_artifacts, *existing_artifacts]
     return select_claim_receipt(root, artifacts, receipt_id=proposal.receipt_id) is not None
 
@@ -1519,11 +1503,17 @@ def apply_curation_delta(
         if eff_evidence is not None:
             known_run_ids.update(r.run_id for r in eff_evidence.new_runs)
 
-        passing_receipts, _ = _discover_passing_receipts(root, all_warnings)
+        passing_receipts = _discover_passing_receipts(root)
+        seen_passing_ids = {r.receipt_id for r in passing_receipts}
         if eff_evidence is not None:
             for rcpt in eff_evidence.new_receipts:
-                if _is_valid_passing_receipt(rcpt, all_warnings):
+                if (
+                    rcpt.receipt_id not in seen_passing_ids
+                    and rcpt.has_non_vacuous_pass()
+                    and rcpt.is_current(root)
+                ):
                     passing_receipts.append(rcpt)
+                    seen_passing_ids.add(rcpt.receipt_id)
 
         passing_run_ids = {r.run_id for r in passing_receipts if r.run_id}
         known_run_ids.update(passing_run_ids)
@@ -1570,12 +1560,28 @@ def apply_curation_delta(
                 root, safe_id, proposal.artifacts, known_run_ids, report.warnings
             )
             report.stripped_artifacts += stripped
-            from lemmata_core.models import select_claim_receipt
             selected = select_claim_receipt(root, validated_arts, receipt_id=proposal.receipt_id)
             if selected is not None:
-                validated_arts = _merge_artifacts(validated_arts, [ArtifactRef(
-                    file=f".research/receipts/{selected.receipt_id}.json",
-                    run_id=selected.run_id, role="verification_receipt")])
+                promoted_rel = promote_receipt_to_tracked(root, selected)
+                validated_arts = [
+                    a
+                    for a in validated_arts
+                    if not (
+                        a.file
+                        and is_receipt_artifact_path(a.file)
+                        and Path(a.file).stem == selected.receipt_id
+                    )
+                ]
+                validated_arts = _merge_artifacts(
+                    validated_arts,
+                    [
+                        ArtifactRef(
+                            file=promoted_rel,
+                            run_id=selected.run_id,
+                            role="verification_receipt",
+                        )
+                    ],
+                )
 
             effective_status = proposal.status
             if effective_status == EpistemicStatus.VERIFIED:
@@ -1709,12 +1715,28 @@ def apply_curation_delta(
                 root, existing.id, proposal.artifacts, known_run_ids, report.warnings
             )
             report.stripped_artifacts += stripped
-            from lemmata_core.models import select_claim_receipt
             selected = select_claim_receipt(root, validated_arts, receipt_id=proposal.receipt_id)
             if selected is not None:
-                validated_arts = _merge_artifacts(validated_arts, [ArtifactRef(
-                    file=f".research/receipts/{selected.receipt_id}.json",
-                    run_id=selected.run_id, role="verification_receipt")])
+                promoted_rel = promote_receipt_to_tracked(root, selected)
+                validated_arts = [
+                    a
+                    for a in validated_arts
+                    if not (
+                        a.file
+                        and is_receipt_artifact_path(a.file)
+                        and Path(a.file).stem == selected.receipt_id
+                    )
+                ]
+                validated_arts = _merge_artifacts(
+                    validated_arts,
+                    [
+                        ArtifactRef(
+                            file=promoted_rel,
+                            run_id=selected.run_id,
+                            role="verification_receipt",
+                        )
+                    ],
+                )
 
             effective_status = proposal.status
             if effective_status == EpistemicStatus.VERIFIED:
@@ -1890,7 +1912,7 @@ class BackgroundKnowledgeCurator:
         self.config = (
             config
             if config is not None
-            else load_lemmata_config(self.project_root / "lemmata.yaml").curator
+            else load_lemmata_config(workspace_config_path(self.project_root)).curator
         )
         self.engine = engine or KnowledgeGraphEngine(self.project_root)
         self.acpira_generate = acpira_generate

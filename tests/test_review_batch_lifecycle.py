@@ -24,7 +24,7 @@ def test_worker_batch_remains_recoverable_after_cycle_finalizer(tmp_path,monkeyp
     assert tmp_path.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
     monkeypatch.setenv('LEMMATA_LOG_DIR','off')
     root=tmp_path
-    save_conventions(ConventionLock(hbar='1',frequency_unit='GHz'),root/'conventions.yaml')
+    save_conventions(ConventionLock(hbar='1',frequency_unit='GHz'),root/'lemmata/conventions.yaml')
     (root/'proof.md').write_text('Temporary local premise.\n')
     r=PhysicsVerificationGate(root).verify_contract(VerificationContract(contract_id='c',title='Temporary numerical check'),metrics={'x':0.5},run_id='r')
     assert r.passed and r.has_non_vacuous_pass()
@@ -62,7 +62,7 @@ def test_worker_batch_remains_recoverable_after_cycle_finalizer(tmp_path,monkeyp
 
 def interrupted_batch(root, monkeypatch):
     kg = KnowledgeGraphEngine(root)
-    save_conventions(ConventionLock(hbar='1', frequency_unit='GHz'), root / 'conventions.yaml')
+    save_conventions(ConventionLock(hbar='1', frequency_unit='GHz'), root / 'lemmata/conventions.yaml')
     r = PhysicsVerificationGate(root).verify_contract(VerificationContract(contract_id='c', title='Check'), metrics={'x': 0.5}, run_id='r')
     assert r.has_non_vacuous_pass()
     cycle = kg.begin_review_cycle()
@@ -81,7 +81,7 @@ def interrupted_batch(root, monkeypatch):
 
 def test_closing_owner_blocks_new_cycle_and_recovery_is_repeatable(tmp_path, monkeypatch):
     kg, cycle = interrupted_batch(tmp_path, monkeypatch)
-    marker = tmp_path / '.research/review_cycle.json'
+    marker = tmp_path / '.lemmata/review_cycle.json'
     before = json.loads(marker.read_text())
     kg.finish_review_cycle(cycle)
     state = em.ReviewCycleState.model_validate_json(marker.read_text())
@@ -122,7 +122,7 @@ def test_closing_owner_blocks_new_cycle_and_recovery_is_repeatable(tmp_path, mon
 def test_closed_batch_retains_exact_conflicts(tmp_path, monkeypatch, conflict):
     kg, cycle = interrupted_batch(tmp_path, monkeypatch)
     kg.finish_review_cycle(cycle)
-    marker = tmp_path / '.research/review_cycle.json'
+    marker = tmp_path / '.lemmata/review_cycle.json'
     if conflict == 'human_claim':
         path = kg.store.claim_path('M')  # first canonical write (sorted path order)
         path.write_text(path.read_text() + '\nHuman correction\n')
@@ -158,7 +158,7 @@ from lemmata_cli.workbench_mcp import build_workbench_mcp_server
 from lemmata_verify import PhysicsVerificationGate
 from lemmata_kg import batch_recovery as br
 root = Path(sys.argv[1])
-save_conventions(ConventionLock(hbar='1', frequency_unit='GHz'), root / 'conventions.yaml')
+save_conventions(ConventionLock(hbar='1', frequency_unit='GHz'), root / 'lemmata/conventions.yaml')
 (root / 'proof.md').write_text('Local premise')
 r = PhysicsVerificationGate(root).verify_contract(VerificationContract(contract_id='c', title='Check'), metrics={'x': 0.5}, run_id='r')
 assert r.has_non_vacuous_pass()
@@ -178,7 +178,7 @@ run_single_cycle(root, LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15,
     result = subprocess.run([sys.executable, '-c', script, str(tmp_path)], env=os.environ.copy(), capture_output=True, text=True)
     assert result.returncode == 29, result.stderr
     fresh = KnowledgeGraphEngine(tmp_path)
-    marker = tmp_path / '.research/review_cycle.json'
+    marker = tmp_path / '.lemmata/review_cycle.json'
     old = json.loads(marker.read_text())
     with pytest.raises(ValueError, match='Interrupted batch'):
         fresh.begin_review_cycle()

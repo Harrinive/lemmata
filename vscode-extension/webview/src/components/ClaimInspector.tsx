@@ -394,7 +394,7 @@ export function ClaimInspector({
     void openSourceArtifact(transport, art).catch(() => undefined);
   };
 
-  const claimFilePath = (node.file ?? '').trim() || `knowledge/claims/${node.id}.md`;
+  const claimFilePath = (node.file ?? '').trim() || `lemmata/claims/${node.id}.md`;
   const openClaimFile = () => {
     void transport.openFile(claimFilePath).catch(() => undefined);
   };

@@ -13,7 +13,7 @@ def isolated_profiles(monkeypatch):
 
 
 def ledger(root, jobs):
-    path = root / '.research' / 'cluster_jobs.json'
+    path = root / '.lemmata' / 'cluster_jobs.json'
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps({'jobs': jobs}))
 
@@ -56,7 +56,7 @@ def test_completed_pull_retry_is_durable_and_job_specific(tmp_path, monkeypatch)
     WorkbenchService(tmp_path).pull_completed_cluster_jobs()
     WorkbenchService(tmp_path).pull_completed_cluster_jobs()
     assert calls == [('beta', '21', '/scratch/beta/21')] * 2
-    rows = json.loads((tmp_path / '.research/cluster_jobs.json').read_text())['jobs']
+    rows = json.loads((tmp_path / '.lemmata/cluster_jobs.json').read_text())['jobs']
     assert next(r for r in rows if r['cluster'] == 'beta')['pull_state'] == 'completed'
 
 
@@ -79,7 +79,7 @@ def test_malformed_manifest_does_not_block_valid_sibling(tmp_path, monkeypatch):
     monkeypatch.setattr(SrunxHpcAdapter, 'execute_selective_pull', pull)
     WorkbenchService(tmp_path).pull_completed_cluster_jobs()
     assert calls == ['valid']
-    rows = json.loads((tmp_path / '.research/cluster_jobs.json').read_text())['jobs']
+    rows = json.loads((tmp_path / '.lemmata/cluster_jobs.json').read_text())['jobs']
     assert rows[0]['pull_state'] == 'pending' and rows[0]['pull_result']['error']
 
 

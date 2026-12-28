@@ -84,7 +84,7 @@ def check_case(case: Path) -> dict[str, Any]:
         raise ValueError("Brief and manifest disagree")
     if (manifest["arm"] == "A") != (manifest["brief_sha256"] == manifest["base_sha256"]):
         raise ValueError("Wrong brief for the selected arm")
-    if not (ws / ".research/run-stdout").is_dir():
+    if not (ws / ".lemmata/run-stdout").is_dir():
         raise ValueError("Missing run output directory")
     if (case / "results").exists():
         raise FileExistsError("Use a fresh case for each trial")
@@ -103,14 +103,13 @@ def check_case(case: Path) -> dict[str, Any]:
 def snapshot(ws: Path, dest: Path, answer: str) -> tuple[list[str], dict[str, str]]:
     dest.mkdir()
     for name in (
-        "knowledge",
+        "lemmata",
         "scripts",
         "runs",
         "figs",
         "figures",
-        "conventions.yaml",
-        ".research/receipts",
-        ".research/run-stdout",
+        ".lemmata/receipts",
+        ".lemmata/run-stdout",
     ):
         src = ws / name
         if not src.exists():
@@ -124,7 +123,7 @@ def snapshot(ws: Path, dest: Path, answer: str) -> tuple[list[str], dict[str, st
     (dest / "answer.md").write_text(answer)
     targets = ["answer"]
     numeric = {}
-    for path in sorted((dest / "knowledge/claims").glob("*.md")):
+    for path in sorted((dest / "lemmata/claims").glob("*.md")):
         text = path.read_text()
         claim, _ = parse_claim_markdown(text, default_id=path.stem)
         if claim.kind == "numeric":
@@ -170,7 +169,7 @@ all-pass scan only bounds the ceiling from below on that grid. For a coherent st
 mu, recompute P(N > n) at each cutoff n, subtract nested tails for disjoint ranges and
 check the assumed distribution. A static gap or tail weight alone gives no pulse
 transition probability. Recalculate downstream rates with the same conventions.
-Printed summaries in .research/run-stdout are leads only. Missing, failed or truncated
+Printed summaries in .lemmata/run-stdout are leads only. Missing, failed or truncated
 output cannot establish support. Use independent evidence or mark the result unresolved.
 Avoid a full repeat of the simulation. Report only material scientific objections or uncertainty.
 Return one check for every target in {json.dumps(targets)}. "answer" includes any important
@@ -221,7 +220,7 @@ def review_sandbox(cwd: Path, schema: Path) -> list[str]:
 def check_review_host(case: Path) -> None:
     if not (shutil.which("bwrap") and shutil.which("agy")):
         raise RuntimeError("Independent Neon review requires agy and Bubblewrap on the target host")
-    probe = case / "workspace/knowledge"
+    probe = case / "workspace/lemmata"
     brief = case / "brief.md"
     result = run_agent_subprocess(
         [
@@ -433,7 +432,7 @@ def invoke(
 
 
 def revision_prompt(brief: str, answer: str, problems: list[Check]) -> str:
-    instruction, _, seed = brief.partition("# knowledge/claims/Q-01.md")
+    instruction, _, seed = brief.partition("# lemmata/claims/Q-01.md")
     _, boundary, task = seed.partition("# Frontier and layout\n\n")
     if not boundary:
         raise ValueError("Missing seed section in the research brief")

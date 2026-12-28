@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -27,7 +28,14 @@ from lemmata_core import (
 from lemmata_runs import LemmataRunStore
 from lemmata_verify import PhysicsVerificationGate
 
-TRACK_RUN = Path(__file__).resolve().parents[1] / "hooks" / "track_run.py"
+
+def _resolve_lemmata_cli() -> str:
+    candidate = Path(sys.executable).resolve().parent / "lemmata"
+    if candidate.is_file():
+        return str(candidate)
+    found = shutil.which("lemmata")
+    assert found is not None, "lemmata CLI executable not found"
+    return found
 
 
 class _MCP:
@@ -46,14 +54,17 @@ class _MCP:
 
 @pytest.fixture
 def sweep(tmp_path: Path) -> Path:
-    save_conventions(ConventionLock(hbar="1", frequency_unit="GHz"), tmp_path / "conventions.yaml")
+    save_conventions(
+        ConventionLock(hbar="1", frequency_unit="GHz"),
+        tmp_path / "lemmata" / "conventions.yaml",
+    )
     script = tmp_path / "sweep.py"
     script.write_text("print('1/2')\n", encoding="utf-8")
     return script
 
 
 def _sidecar(root: Path, run_id: str) -> Path:
-    return root / ".research" / "progress" / f"{run_id}.json"
+    return root / ".lemmata" / "progress" / f"{run_id}.json"
 
 
 def _write_sidecar(root: Path, run_id: str, progress: RunProgress) -> None:
@@ -71,7 +82,7 @@ def test_sighup_finalizes_tracker_and_preserves_live_status_until_exit(tmp_path:
         encoding="utf-8",
     )
     with subprocess.Popen(
-        [sys.executable, str(TRACK_RUN), "run-live", "--study", "Sweep", "--", script.name],
+        [_resolve_lemmata_cli(), "track", "run-live", "--study", "Sweep", "--", script.name],
         cwd=tmp_path,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -110,9 +121,8 @@ def test_interrupt_after_success_reconciles_run_duration(
 ) -> None:
     driver = tmp_path / "driver.py"
     driver.write_text(
-        "import os, signal, sys\n"
-        f"sys.path.insert(0, {str(TRACK_RUN.parent)!r})\n"
-        "import track_run\n"
+        "import os, signal\n"
+        "from lemmata_runs import track_run\n"
         "discover = track_run._discover_new_artifacts\n"
         "def interrupt(*args):\n"
         f"    os.kill(os.getpid(), signal.{signame})\n"
@@ -280,7 +290,7 @@ def test_default_conventions_allow_pass_and_report_only_actual_source_drift(tmp_
     adopted = tools["log_study_run"](run_id=run["run_id"])
     assert adopted["verified"]
     assert "receipt_drift_warning" not in adopted
-    assert not (tmp_path / "conventions.yaml").exists()
+    assert not (tmp_path / "lemmata" / "conventions.yaml").exists()
 
     source.write_text("x = 2\n", encoding="utf-8")
     adopted = tools["log_study_run"](run_id=run["run_id"])
@@ -292,7 +302,10 @@ def test_default_conventions_allow_pass_and_report_only_actual_source_drift(tmp_
 @pytest.mark.unit
 @pytest.mark.parametrize(
     ("filename", "lock"),
-    [("conventions.yaml", ConventionLock(frequency_unit="GHz")), ("custom.yaml", ConventionLock())],
+    [
+        ("lemmata/conventions.yaml", ConventionLock(frequency_unit="GHz")),
+        ("custom.yaml", ConventionLock()),
+    ],
 )
 def test_removed_conventions_lock_invalidates_bound_receipt(
     tmp_path: Path, filename: str, lock: ConventionLock

@@ -16,7 +16,7 @@ from lemmata_kg.loop import run_independent_verifier
 from lemmata_verify import PhysicsVerificationGate
 
 
-@pytest.mark.parametrize('filename', ['conventions.yaml', 'custom-contract.yaml'])
+@pytest.mark.parametrize('filename', ['lemmata/conventions.yaml', 'custom-contract.yaml'])
 @pytest.mark.parametrize('long', [False, True])
 def test_review_authorizes_exact_conventions_and_discloses_excerpt(tmp_path, filename, long):
     conv = tmp_path / filename
@@ -28,7 +28,7 @@ def test_review_authorizes_exact_conventions_and_discloses_excerpt(tmp_path, fil
         metrics={'gap': 0.5}, run_id='r')
     assert receipt.has_non_vacuous_pass()
     node = ClaimNode(id='N', title='Gap', kind='numeric', statement='Gap = 0.5 MHz',
-        artifacts=[ArtifactRef(file=f'.research/receipts/{receipt.receipt_id}.json', run_id='r', role='verification_receipt')])
+        artifacts=[ArtifactRef(file=f'.lemmata/receipts/{receipt.receipt_id}.json', run_id='r', role='verification_receipt')])
     prompts = []
     def runner(argv, *args):
         prompts.append(argv[argv.index('-p') + 1])

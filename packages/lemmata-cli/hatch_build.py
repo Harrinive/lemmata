@@ -7,7 +7,6 @@ from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
 _BUNDLED_ITEMS: tuple[tuple[str, str], ...] = (
     ("templates", "templates"),
-    ("hooks", "hooks"),
     ("plugins/lemmata", "plugins/lemmata"),
     ("stack.yaml", "stack.yaml"),
     ("scripts/h5grove_server.py", "scripts/h5grove_server.py"),

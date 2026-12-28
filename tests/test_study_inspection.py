@@ -256,10 +256,10 @@ def test_studies_compare_slice_and_studies_modes_sqlite_and_jsonl(tmp_path: Path
     assert pytest.approx(cmp_studies["matched"][0]["observable_deltas"]["f01_GHz"]["delta"], abs=1e-9) == 0.005
 
     ws_jsonl = tmp_path / "jsonl_only"
-    (ws_jsonl / "runs").mkdir(parents=True)
-    jsonl_src = (ws_two / "runs" / "runs.jsonl").read_text(encoding="utf-8")
-    (ws_jsonl / "runs" / "runs.jsonl").write_text(jsonl_src, encoding="utf-8")
-    assert not (ws_jsonl / ".research" / "runs.sqlite").exists()
+    (ws_jsonl / "lemmata").mkdir(parents=True)
+    jsonl_src = (ws_two / "lemmata" / "runs.jsonl").read_text(encoding="utf-8")
+    (ws_jsonl / "lemmata" / "runs.jsonl").write_text(jsonl_src, encoding="utf-8")
+    assert not (ws_jsonl / ".lemmata" / "runs.sqlite").exists()
 
     cmp_jsonl = dispatch_canvas_rpc(
         ws_jsonl,
@@ -362,7 +362,7 @@ def test_data_inspect_and_slice_rpc_and_workspace_confinement(tmp_path: Path) ->
 def test_tier2_custom_views_discovery_save_delete_and_malformed_warnings(tmp_path: Path) -> None:
     study_id = _populate_3d_sweep(tmp_path)
 
-    views_dir = tmp_path / ".lemmata" / "views"
+    views_dir = tmp_path / "lemmata" / "views"
     views_dir.mkdir(parents=True)
     (views_dir / "bad_syntax.yaml").write_text("title: [unclosed\n", encoding="utf-8")
     (views_dir / "bad_schema.yaml").write_text("title: Missing Kind\n", encoding="utf-8")
@@ -413,8 +413,8 @@ def test_tier2_custom_views_discovery_save_delete_and_malformed_warnings(tmp_pat
         },
     )
     assert saved["saved"] is True
-    assert saved["path"] == ".lemmata/views/sweet-spot-dispersion.yaml"
-    assert (tmp_path / ".lemmata" / "views" / "sweet-spot-dispersion.yaml").is_file()
+    assert saved["path"] == "lemmata/views/sweet-spot-dispersion.yaml"
+    assert (tmp_path / "lemmata" / "views" / "sweet-spot-dispersion.yaml").is_file()
 
     with pytest.raises(ValueError, match="Invalid view id"):
         dispatch_canvas_rpc(
@@ -433,14 +433,14 @@ def test_tier2_custom_views_discovery_save_delete_and_malformed_warnings(tmp_pat
     assert "only-other" not in view_ids
 
     warn_paths = {w["path"] for w in detail["custom_view_warnings"]}
-    assert ".lemmata/views/bad_syntax.yaml" in warn_paths
-    assert ".lemmata/views/bad_schema.yaml" in warn_paths
+    assert "lemmata/views/bad_syntax.yaml" in warn_paths
+    assert "lemmata/views/bad_schema.yaml" in warn_paths
 
     del_res = dispatch_canvas_rpc(
         tmp_path, "studies.delete_view", {"view_id": "sweet-spot-dispersion"}
     )
     assert del_res == {"deleted": True, "view_id": "sweet-spot-dispersion"}
-    assert not (tmp_path / ".lemmata" / "views" / "sweet-spot-dispersion.yaml").exists()
+    assert not (tmp_path / "lemmata" / "views" / "sweet-spot-dispersion.yaml").exists()
 
     del_again = dispatch_canvas_rpc(
         tmp_path, "studies.delete_view", {"view_id": "sweet-spot-dispersion"}
@@ -612,8 +612,8 @@ def inspect(ctx):
 @pytest.mark.unit
 def test_mcp_compute_log_study_run_and_inspect_studies_extensions(tmp_path: Path) -> None:
     _make_sample_npz(tmp_path / "runs" / "arrays.npz")
-    (tmp_path / ".lemmata" / "views").mkdir(parents=True)
-    (tmp_path / ".lemmata" / "views" / "run-linked-view.yaml").write_text(
+    (tmp_path / "lemmata" / "views").mkdir(parents=True)
+    (tmp_path / "lemmata" / "views" / "run-linked-view.yaml").write_text(
         "id: run-linked-view\ntitle: Run Linked View\nkind: table\n",
         encoding="utf-8",
     )
@@ -657,7 +657,7 @@ def test_mcp_compute_log_study_run_and_inspect_studies_extensions(tmp_path: Path
         }
     )
     assert saved["saved"] is True
-    assert saved["path"] == ".lemmata/views/mcp-dispersion.yaml"
+    assert saved["path"] == "lemmata/views/mcp-dispersion.yaml"
 
     insp = _call_tool(
         "inspect_studies",
@@ -960,7 +960,7 @@ def test_study_aggregation_isolates_superseded_failed_runs_and_slugifies_view_id
         ],
     )
     rcpt = rcpt.model_copy(update={"receipt_sha256": rcpt.compute_digest()})
-    rcpt_dir = tmp_path / ".research" / "receipts"
+    rcpt_dir = tmp_path / ".lemmata" / "receipts"
     rcpt_dir.mkdir(parents=True, exist_ok=True)
     (rcpt_dir / "rcpt-pass-3.json").write_text(rcpt.model_dump_json(indent=2), encoding="utf-8")
 

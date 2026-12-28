@@ -5,10 +5,10 @@ description: Tracked sweeps, Knowledge Map, verification, citations, Slurm and c
 
 # Lemmata
 
-Use query_knowledge for context packets, dependency cones, refutations, drift or proposed_params. Skip startup re-reads with Turn-1 context. Log ruled-out models/regimes in knowledge/BACKTRACKS.md.
+Use query_knowledge for context packets, dependency cones, refutations, drift or proposed_params. Skip startup re-reads with Turn-1 context. Log ruled-out models/regimes in lemmata/BACKTRACKS.md.
 
 ## Sweeps
-- Time a pilot. Reserve writing time. Run `uv run python hooks/track_run.py --study "<Title>" -- scripts/stage.py` (title identical across retries).
+- Time a pilot. Reserve writing time. Run `lemmata track --study "<Title>" -- scripts/stage.py` (title identical across retries).
 - Attach HDF5 dimension scales or ordered axis_datasets. Print one `METRICS_JSON: {...}` line of float64 checks to stdout/JSON. log_study_run(run_id=..., verify={}) uses that attempt. Pass metrics explicitly for other formats. Reverify after edits with verify_physics.
 - Use inspect_studies to slice data, avoid polling. Check extrema and limiting samples for each model and interval. Test endpoints and interiors. Distinguish samples from bounds. Check the tail above each cutoff. A static gap alone cannot predict transition probability.
 - Plot 1 focused panel/claim (no mosaics/shared PNGs) in parent --study (--plot-only, no "Make Figures" study).

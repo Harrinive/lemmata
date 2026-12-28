@@ -25,7 +25,7 @@ VSCodeViewKind = Literal["workspace", "compute", "knowledge"]
 PendingViewKind = Literal["knowledge", "compute"]
 WindowPlacement = Literal["main", "new_window"]
 
-PENDING_VSCODE_VIEW_RELPATH = Path(".research") / ".pending_vscode_view.json"
+PENDING_VSCODE_VIEW_RELPATH = Path(".lemmata") / ".pending_vscode_view.json"
 
 
 def normalize_vscode_view(raw: str | None) -> VSCodeViewKind:
@@ -318,7 +318,7 @@ def resolve_vscode_workspace_target(
 
     raw_override = config_override.strip() if isinstance(config_override, str) else ""
     if not raw_override:
-        cfg_file = ws_resolved / "lemmata.yaml"
+        cfg_file = ws_resolved / "lemmata" / "config.yaml"
         if cfg_file.is_file():
             try:
                 cfg_ws = load_lemmata_config(cfg_file).vscode_workspace
@@ -408,7 +408,7 @@ def write_pending_vscode_view(
     ttl_seconds: float = 20.0,
     now: float | None = None,
 ) -> PendingVSCodeView:
-    """Atomically write `<workspace>/.research/.pending_vscode_view.json` for VS Code pickup."""
+    """Atomically write `<workspace>/.lemmata/.pending_vscode_view.json` for VS Code pickup."""
     if view not in ("knowledge", "compute"):
         raise ValueError(f"Unsupported pending VS Code view: {view!r}")
     window_norm = normalize_window_placement(window)

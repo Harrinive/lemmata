@@ -1,0 +1,81 @@
+{
+  "receipt_id": "rcpt-2a02794d3045",
+  "contract_id": "default-physics-check",
+  "contract_sha256": "23b9057f8f9d3b7e6cd84ae7d1a0984495c29bc03260d6fe3a290eb23d7eb73f",
+  "conventions_sha256": "cc7c5ceb315359d7b356a2f0469379b2dfe485c763a670a165ed7da032246e29",
+  "run_id": "run-8f7a0ff9",
+  "passed": true,
+  "results": [
+    {
+      "name": "conventions_match",
+      "passed": true,
+      "status": "pass",
+      "measured": 0.0,
+      "tolerance": 0.0,
+      "message": "All 18 ASSERT_CONVENTION statement(s) match lemmata/conventions.yaml.",
+      "observations": 18
+    },
+    {
+      "name": "no_nan_inf",
+      "passed": true,
+      "status": "pass",
+      "measured": 0.0,
+      "tolerance": 0.0,
+      "message": "All 11 numeric array(s)/value(s) are finite.",
+      "observations": 46
+    },
+    {
+      "name": "convergence:conv_chi_n15_ghz",
+      "passed": true,
+      "status": "pass",
+      "measured": 9.379101228307318e-13,
+      "tolerance": 0.0001,
+      "message": "Converged (abs delta 22 -> 26 = 9.379e-13 <= 1.000e-04; step deltas=[1.279e-13, 4.832e-13, 9.379e-13]).",
+      "observations": 4
+    },
+    {
+      "name": "convergence:conv_infid0_n15",
+      "passed": true,
+      "status": "pass",
+      "measured": 2.9004576518332215e-15,
+      "tolerance": 0.0001,
+      "message": "Converged (abs delta 22 -> 26 = 2.900e-15 <= 1.000e-04; step deltas=[2.410e-14, 4.101e-15, 2.900e-15]).",
+      "observations": 4
+    },
+    {
+      "name": "convergence:conv_infid1_n15",
+      "passed": true,
+      "status": "pass",
+      "measured": 1.0005885009434223e-14,
+      "tolerance": 0.0001,
+      "message": "Converged (abs delta 22 -> 26 = 1.001e-14 <= 1.000e-04; step deltas=[1.490e-14, 3.900e-15, 1.001e-14]).",
+      "observations": 4
+    },
+    {
+      "name": "convergence:conv_lamb_ghz",
+      "passed": true,
+      "status": "pass",
+      "measured": 1.9539925233402755e-14,
+      "tolerance": 0.0001,
+      "message": "Converged (abs delta 22 -> 26 = 1.954e-14 <= 1.000e-04; step deltas=[4.796e-14, 7.110e-15, 1.954e-14]).",
+      "observations": 4
+    },
+    {
+      "name": "convergence:conv_p2_1_n15",
+      "passed": true,
+      "status": "pass",
+      "measured": 7.979727989493313e-16,
+      "tolerance": 0.0001,
+      "message": "Converged (abs delta 22 -> 26 = 7.980e-16 <= 1.000e-04; step deltas=[1.080e-14, 4.399e-15, 7.980e-16]).",
+      "observations": 4
+    }
+  ],
+  "created_at": "2026-12-26T05:02:55.743245+00:00",
+  "receipt_sha256": "c62ab887a78efc950f918449f681bb7d8cb8a4c993127c0ca1324f6afc2d14ac",
+  "source_sha256": {
+    "scripts/transmon_core.py": "77e3787e996158bb9d20c7b80897b8ac78e795a967341f4a8fb4f06abdd7904c",
+    "scripts/stage4_quantized_ed_certification.py": "85ee41d491f476152fac2d8739d184ee3c2d18d81c4efc89c5468eacaa0b61e0"
+  },
+  "conventions_file": "lemmata/conventions.yaml",
+  "metrics_sha256": "3d8fd8d765a80fc35185ac26f3ff57a4d974cefcb4695ab300a2149ef5204dfd"
+}

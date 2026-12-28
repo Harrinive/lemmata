@@ -59,7 +59,7 @@ def _setup_multi_root_workspace(root: Path) -> dict[str, Path]:
     )
 
     # Root 2: Active Knowledge Graph claims (active vs superseded)
-    claims_dir = root / "knowledge" / "claims"
+    claims_dir = root / "lemmata" / "claims"
     claims_dir.mkdir(parents=True)
     kg_art = root / "data" / "verified_sweep.h5"
     kg_art.parent.mkdir(parents=True)
@@ -87,14 +87,15 @@ def _setup_multi_root_workspace(root: Path) -> dict[str, Path]:
         encoding="utf-8",
     )
 
-    # Root 3: Pinned runs (both runs/runs.jsonl and .research/runs.sqlite)
+    # Root 3: Pinned runs (both lemmata/runs.jsonl and .lemmata/runs.sqlite)
     (root / "runs").mkdir(parents=True)
-    (root / ".research").mkdir(parents=True)
+    (root / "lemmata").mkdir(parents=True, exist_ok=True)
+    (root / ".lemmata").mkdir(parents=True, exist_ok=True)
     pinned_jsonl_h5 = root / "runs" / "pinned_jsonl.h5"
     pinned_jsonl_h5.write_bytes(b"HDF5_PIN_JSONL")
     unpinned_h5 = root / "runs" / "unpinned.h5"
     unpinned_h5.write_bytes(b"HDF5_UNPINNED")
-    (root / "runs" / "runs.jsonl").write_text(
+    (root / "lemmata" / "runs.jsonl").write_text(
         json.dumps(
             {
                 "run_id": "run-pin-1",
@@ -116,7 +117,7 @@ def _setup_multi_root_workspace(root: Path) -> dict[str, Path]:
 
     pinned_sql_fig = root / "runs" / "pinned_sql.png"
     pinned_sql_fig.write_bytes(b"PNG_PIN_SQL")
-    conn = sqlite3.connect(root / ".research" / "runs.sqlite")
+    conn = sqlite3.connect(root / ".lemmata" / "runs.sqlite")
     conn.execute("CREATE TABLE runs (run_id TEXT PRIMARY KEY, pinned INTEGER, card_json TEXT)")
     conn.execute(
         "INSERT INTO runs VALUES (?, ?, ?)",
@@ -138,7 +139,7 @@ def _setup_multi_root_workspace(root: Path) -> dict[str, Path]:
     expired_file.write_bytes(b"CKPT_EXPIRED")
     future_iso = (datetime.now(UTC) + timedelta(hours=6)).isoformat(timespec="seconds")
     past_iso = (datetime.now(UTC) - timedelta(hours=6)).isoformat(timespec="seconds")
-    (root / ".research" / "cluster_leases.json").write_text(
+    (root / ".lemmata" / "cluster_leases.json").write_text(
         json.dumps(
             {
                 "leases": [
@@ -163,7 +164,7 @@ def _setup_multi_root_workspace(root: Path) -> dict[str, Path]:
     # Root 5: Explicit user pin
     user_pin = root / "data" / "golden_ref.npz"
     user_pin.write_bytes(b"NPZ_GOLDEN")
-    (root / ".research" / "pins.json").write_text(
+    (root / ".lemmata" / "pins.json").write_text(
         json.dumps([{"path": "data/golden_ref.npz", "reason": "Benchmark reference"}]),
         encoding="utf-8",
     )
@@ -302,7 +303,7 @@ def test_sweeper_two_phase_trash_restore_and_purge(tmp_git_repo: Path) -> None:
     assert files["orphan"].exists()
     assert files["unpinned_h5"].exists()
 
-    # Exact token quarantines eligible items into `.research/trash/`
+    # Exact token quarantines eligible items into `.lemmata/trash/`
     t0 = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
     records = sweeper.execute_cleanup(plan1, confirm_token=plan1.plan_token, now=t0)
     assert len(records) == 2

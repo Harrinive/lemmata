@@ -17,18 +17,16 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 @pytest.mark.unit
 def test_prompts_and_mcp_schemas_stay_within_lean_byte_budgets(tmp_path: Path) -> None:
-    agents_b = (REPO_ROOT / "templates" / "AGENTS.md").stat().st_size
     ctx_b = (REPO_ROOT / "plugins" / "lemmata" / "prompts" / "physics_context.md").stat().st_size
     skill_b = (REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "SKILL.md").stat().st_size
     corpus_path = REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "corpus.md"
 
     assert corpus_path.is_file()
     corpus_b = corpus_path.stat().st_size
-    assert agents_b <= 1_400
     assert ctx_b <= 2_100
     assert skill_b <= 2_300
-    assert (agents_b + ctx_b + skill_b) <= 5_800
-    assert (agents_b + ctx_b + skill_b + corpus_b) <= 8_000
+    assert (ctx_b + skill_b) <= 4_400
+    assert (ctx_b + skill_b + corpus_b) <= 6_600
 
     srv_local = build_workbench_mcp_server(tmp_path, include_cluster_tool=False)
     tools_local = asyncio.run(srv_local.list_tools())
@@ -317,7 +315,6 @@ def test_record_claim_and_batch_emit_actionable_stripped_artifact_hints(
 def test_prompts_and_mcp_enforce_slide_prose_canon_and_parent_study_plotting(
     tmp_path: Path,
 ) -> None:
-    agents = (REPO_ROOT / "templates" / "AGENTS.md").read_text(encoding="utf-8")
     ctx = (REPO_ROOT / "plugins" / "lemmata" / "prompts" / "physics_context.md").read_text(
         encoding="utf-8"
     )
@@ -325,7 +322,7 @@ def test_prompts_and_mcp_enforce_slide_prose_canon_and_parent_study_plotting(
         encoding="utf-8"
     )
 
-    for text in (agents, ctx, skill):
+    for text in (ctx, skill):
         lowered = text.lower()
         assert "model" in lowered and "diagnostics" in lowered
         assert "schematics" in lowered and "highlights" in lowered
@@ -356,7 +353,7 @@ def test_prompts_and_mcp_enforce_slide_prose_canon_and_parent_study_plotting(
     assert "1 focused panel per claim" in tools_by_name["log_study_run"].lower()
     assert "--plot-only" in tools_by_name["log_study_run"].lower()
 
-    all_surface = "\n".join([agents, ctx, skill, *tools_by_name.values()])
+    all_surface = "\n".join([ctx, skill, *tools_by_name.values()])
     for bad_path in ("/Users/", "/home/"):
         assert bad_path not in all_surface
 

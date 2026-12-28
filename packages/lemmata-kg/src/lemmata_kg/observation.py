@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 from lemmata_core import ClaimNode, KnowledgeEdge
+from lemmata_core.config import LOCAL_STATE_DIR
 
 from .markdown_store import _atomic_write_text, parse_claim_markdown
 
@@ -20,7 +21,7 @@ if TYPE_CHECKING:
 
 
 def _path(engine):
-    return engine.project_root / '.research' / 'claim_observations.json'
+    return engine.project_root / LOCAL_STATE_DIR / 'claim_observations.json'
 
 
 def _load(engine):

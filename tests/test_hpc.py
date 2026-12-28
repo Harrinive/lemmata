@@ -72,7 +72,7 @@ def test_auth_circuit_breaker_trip_cooldown_and_reset(tmp_path: Path) -> None:
     state = breaker.record_auth_failure("quest", "Permission denied (publickey)")
     assert state.tripped is True
     assert state.trip_count == 1
-    assert breaker.state_path == tmp_path / ".research" / "hpc_circuit.json"
+    assert breaker.state_path == tmp_path / ".lemmata" / "hpc_circuit.json"
     assert breaker.state_path.is_file()
     if os.name == "posix":
         mode = stat.S_IMODE(breaker.state_path.stat().st_mode)
@@ -359,7 +359,7 @@ def test_srunx_adapter_mocked_submit_status_cancel_and_auth_trip(tmp_path: Path)
     assert "quest" in calls[-1]
     assert "--container-image=/projects/img.sqsh" in calls[-1][-1]
 
-    leases_file = tmp_path / ".research" / "cluster_leases.json"
+    leases_file = tmp_path / ".lemmata" / "cluster_leases.json"
     leases_data = json.loads(leases_file.read_text(encoding="utf-8"))
     assert leases_data["leases"][0]["job_id"] == "98765_0"
     assert leases_data["leases"][0]["active"] is True
@@ -908,11 +908,11 @@ def test_submit_stage_files_targeted_rsync_no_delete_and_breaker(tmp_path: Path)
 
 @pytest.mark.unit
 def test_project_profile_loading_from_harness_yaml_and_srunx_toml(tmp_path: Path) -> None:
-    # 1. Standalone lemmata.yaml loads custom cluster profile + applies defaults if missing from script
+    # 1. Standalone lemmata/config.yaml loads custom cluster profile + applies defaults if missing from script
     yaml_proj = tmp_path / "yaml_proj"
-    yaml_proj.mkdir()
-    (yaml_proj / "lemmata.yaml").write_text(
-        "schema_version: 1\n"
+    (yaml_proj / "lemmata").mkdir(parents=True)
+    (yaml_proj / "lemmata" / "config.yaml").write_text(
+        "schema_version: 2\n"
         "hosts:\n"
         "  quest:\n"
         "    name: Quest\n"
@@ -952,7 +952,7 @@ def test_project_profile_loading_from_harness_yaml_and_srunx_toml(tmp_path: Path
     assert "--account=p31234" in seen_argv[-1][-1]
     assert "--partition=short" in seen_argv[-1][-1]
 
-    # 2. srunx.toml with placeholder account does NOT clobber concrete lemmata.yaml account,
+    # 2. srunx.toml with placeholder account does NOT clobber concrete lemmata/config.yaml account,
     #    while concrete srunx.toml paths merge cleanly
     (yaml_proj / "srunx.toml").write_text(
         '[cluster]\nname = "quest"\nssh_alias = "quest-yaml"\naccount = "${QUEST_ACCOUNT}"\n'
@@ -965,7 +965,7 @@ def test_project_profile_loading_from_harness_yaml_and_srunx_toml(tmp_path: Path
     assert merged_prof.default_partition == "normal"
     assert merged_prof.work_root == "$SCRATCH/toml_work"
 
-    # 3. Standalone srunx.toml without lemmata.yaml
+    # 3. Standalone srunx.toml without lemmata/config.yaml
     toml_proj = tmp_path / "toml_proj"
     toml_proj.mkdir()
     (toml_proj / "srunx.toml").write_text(
@@ -989,7 +989,7 @@ def test_project_profile_loading_from_harness_yaml_and_srunx_toml(tmp_path: Path
 
 @pytest.mark.unit
 def test_submit_upserts_cluster_jobs_json_and_preserves_existing_jobs(tmp_path: Path) -> None:
-    research_dir = tmp_path / ".research"
+    research_dir = tmp_path / ".lemmata"
     research_dir.mkdir()
     jobs_file = research_dir / "cluster_jobs.json"
     jobs_file.write_text(

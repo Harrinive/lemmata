@@ -6,6 +6,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from lemmata_core import ClaimNode
+from lemmata_core.config import LOCAL_STATE_DIR
 
 from .markdown_store import MarkdownClaimStore, _atomic_write_text
 
@@ -13,7 +14,7 @@ from .markdown_store import MarkdownClaimStore, _atomic_write_text
 def save_review_findings(
     root: Path, claims: Mapping[str, str], findings: Mapping[str, tuple[str, str]]
 ) -> None:
-    directory = root / ".research"
+    directory = root / LOCAL_STATE_DIR
     if directory.is_symlink():
         raise ValueError("Refusing a linked review directory")
     records = {
@@ -30,7 +31,7 @@ def save_review_findings(
 
 def review_findings(root: Path, nodes: Iterable[ClaimNode]) -> dict[str, dict[str, str]]:
     """Only expose findings on the reviewed claim revision."""
-    report = root / ".research/review-findings.json"
+    report = root / LOCAL_STATE_DIR / "review-findings.json"
     result: dict[str, dict[str, str]] = {}
     if report.parent.is_symlink():
         return result

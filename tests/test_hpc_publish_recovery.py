@@ -74,7 +74,7 @@ def test_accepted_pull_survives_death_before_scheduler_ack(tmp_path):
 
     from lemmata_cli.workbench_service import WorkbenchService
     target = tmp_path / 'output'
-    research = tmp_path / '.research'
+    research = tmp_path / '.lemmata'
     research.mkdir()
     (research / 'cluster_jobs.json').write_text(json.dumps({'jobs': [{'cluster': 'alpha', 'job_id': '21', 'state': 'completed', 'artifact_manifest': {'job_id': '21', 'remote_dir': '/scratch/21', 'local_target_dir': str(target)}}]}))
     child = r'''

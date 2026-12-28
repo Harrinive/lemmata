@@ -1,7 +1,7 @@
 """Physics-native simulation provenance store (`LemmataRunStore`) implementing `SimulationStoreAdapter`.
 
-Persists `RunCard`s in WAL-mode SQLite (`.research/runs.sqlite`) with an atomic plain-text JSONL
-mirror (`runs/runs.jsonl`), multi-run figure provenance sidecar (`register_figure` / `trace_figure`),
+Persists `RunCard`s in WAL-mode SQLite (`.lemmata/runs.sqlite`) with an atomic plain-text JSONL
+mirror (`lemmata/runs.jsonl`), multi-run figure provenance sidecar (`register_figure` / `trace_figure`),
 N-way sweep decomposition (`diff_sweep`), intersection-only sweep comparison, and an optional
 guarded bridge to local `balerat/sillon` projects (`.sillon/`).
 """
@@ -21,6 +21,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from lemmata_core.config import (
+    FIGURES_JSONL_REL,
+    LOCAL_STATE_DIR,
+    RUNS_DB_REL,
+    RUNS_JSONL_REL,
+)
 from lemmata_core.runs import (
     HealthStatus,
     ParameterSplit,
@@ -300,12 +306,12 @@ class LemmataRunStore:
         figures_jsonl_path: Path | str | None = None,
     ) -> None:
         self.project_root = Path(project_root)
-        self.db_path = Path(db_path) if db_path is not None else self.project_root / ".research" / "runs.sqlite"
-        self.jsonl_path = Path(jsonl_path) if jsonl_path is not None else self.project_root / "runs" / "runs.jsonl"
+        self.db_path = Path(db_path) if db_path is not None else self.project_root / RUNS_DB_REL
+        self.jsonl_path = Path(jsonl_path) if jsonl_path is not None else self.project_root / RUNS_JSONL_REL
         self.figures_jsonl_path = (
             Path(figures_jsonl_path)
             if figures_jsonl_path is not None
-            else self.project_root / "runs" / "figures.jsonl"
+            else self.project_root / FIGURES_JSONL_REL
         )
         self._init_db()
 
@@ -350,7 +356,7 @@ class LemmataRunStore:
         _atomic_write_text(self.figures_jsonl_path, content)
 
     def log_run(self, card: RunCard) -> RunCard:
-        """Persist or update a `RunCard` in WAL SQLite and mirror to `runs/runs.jsonl`."""
+        """Persist or update a `RunCard` in WAL SQLite and mirror to `lemmata/runs.jsonl`."""
         now = _utc_now_iso()
         stored_card = card.model_copy(update={"started_at": card.started_at or now})
         card_json = stored_card.model_dump_json()
@@ -696,7 +702,7 @@ class LemmataRunStore:
             extract_dir = (
                 Path(target_extract_root)
                 if target_extract_root is not None
-                else self.project_root / ".research" / "sillon_imported"
+                else self.project_root / LOCAL_STATE_DIR / "sillon_imported"
             )
             safe_extract_bundle_zip(bundle_zip, extract_dir)
             if sillon_root is None:

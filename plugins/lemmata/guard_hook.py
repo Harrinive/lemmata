@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 PROTECTED_SUFFIXES = (".h5", ".hdf5", ".npz", ".zarr", ".ckpt", ".jld2")
-READONLY_DIRS = ("contracts",)
+READONLY_DIRS = ("lemmata/contracts",)
 
 _RECURSIVE_DESTRUCTIVE_PATTERNS = (
     re.compile(
@@ -80,13 +80,28 @@ def is_protected_binary(path_str: str) -> bool:
 def _is_readonly_contract(path_str: str, cwd: Path) -> bool:
     if _CORE_WRITE_GUARD is not None:
         return bool(_CORE_WRITE_GUARD.is_readonly_contract_path(path_str, cwd))
-    cand = Path(path_str).expanduser()
-    resolved = cand.resolve() if cand.is_absolute() else (cwd.resolve() / cand).resolve()
+    raw = str(path_str).strip()
+    if not raw:
+        return False
+    root_resolved = cwd.resolve()
+    cand = Path(raw).expanduser()
+    resolved = cand.resolve() if cand.is_absolute() else (root_resolved / cand).resolve()
     try:
-        rel = resolved.relative_to(cwd.resolve())
+        rel = resolved.relative_to(root_resolved)
     except ValueError:
         return False
-    return bool(rel.parts) and rel.parts[0].lower() in READONLY_DIRS
+    if not rel.parts:
+        return False
+    rel_parts = tuple(p.lower() for p in rel.parts)
+    for raw_dir in READONLY_DIRS:
+        prefix = tuple(
+            part.lower()
+            for part in Path(raw_dir.strip("/")).parts
+            if part and part != "."
+        )
+        if prefix and len(rel_parts) >= len(prefix) and rel_parts[: len(prefix)] == prefix:
+            return True
+    return False
 
 
 def find_protected_binaries(root: Path, *, max_results: int = 25) -> list[str]:
@@ -117,7 +132,7 @@ def find_protected_binaries(root: Path, *, max_results: int = 25) -> list[str]:
     except (OSError, subprocess.SubprocessError):
         pass
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in {".git", ".venv", "node_modules", ".research"}]
+        dirnames[:] = [d for d in dirnames if d not in {".git", ".venv", "node_modules", ".lemmata"}]
         for fname in filenames:
             if is_protected_binary(fname):
                 found.append(os.path.relpath(os.path.join(dirpath, fname), root))
@@ -187,7 +202,8 @@ def evaluate_request(payload: dict[str, Any]) -> tuple[bool, str, list[str]]:
     if contract_hits:
         return (
             False,
-            f"Blocked write to read-only verification contract ({', '.join(contract_hits[:5])}).",
+            f"Blocked write to read-only verification contract ({', '.join(contract_hits[:5])}). "
+            "Verification contracts under lemmata/contracts/ are caller-owned.",
             contract_hits,
         )
 

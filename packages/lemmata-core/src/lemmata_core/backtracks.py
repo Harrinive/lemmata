@@ -1,4 +1,4 @@
-"""Negative-result and pitfall memory (`knowledge/BACKTRACKS.md`)."""
+"""Negative-result and pitfall memory (`lemmata/BACKTRACKS.md`)."""
 
 from __future__ import annotations
 

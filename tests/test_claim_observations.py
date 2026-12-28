@@ -66,7 +66,7 @@ def test_engine_change_and_undo_are_intentional(tmp_path):
 
 def test_legacy_baseline_is_explicit(tmp_path):
     kg = _graph(tmp_path)
-    path = tmp_path / '.research/claim_observations.json'
+    path = tmp_path / '.lemmata/claim_observations.json'
     path.unlink(missing_ok=True)
     result = kg.reconcile_claims()
     assert result['baseline_only'] is True

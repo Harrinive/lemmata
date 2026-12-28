@@ -4,7 +4,7 @@ Provides two completely distinct superconducting-qubit research workspaces:
 1. `build_fluxonium_adversarial_fixture(target_dir, *, idle_cluster=False)`:
    Primary adversarial fixture reproducing every first-tour UX failure mode plus scale stress:
    - Real high-DPI (> 300 KiB) scientific PNG plots (matplotlib if available, else rich PIL/numpy).
-   - `$...$` and `$$...$$` LaTeX in claim titles, statements, study intents, and `conventions.yaml`.
+   - `$...$` and `$$...$$` LaTeX in claim titles, statements, study intents, and `lemmata/conventions.yaml`.
    - Both a 1-run study (unwrapped >95-char intent, no `study:` tag, raw `snake_case` keys without
      explicit labels, 3 datasets in one `.h5` file) AND a 50-run 2D sweep (`Phi_ext` x `N_cut`).
    - 15 Knowledge Graph claims across 3 topic clusters covering `verified`, `proposed`, `stale`,
@@ -391,7 +391,7 @@ def build_fluxonium_adversarial_fixture(
     Includes:
     - 3 real >300 KiB high-DPI PNGs (`fluxonium_spectrum.png`, `fluxonium_cutoff_convergence.png`,
       `fluxonium_dispersive_shift.png`).
-    - `$...$` and `$$...$$` LaTeX in claim titles, statements, study intents, and `conventions.yaml`.
+    - `$...$` and `$$...$$` LaTeX in claim titles, statements, study intents, and `lemmata/conventions.yaml`.
     - 1-run study with unwrapped >95-char `scientific_intent`, no `study:` tag, raw `snake_case`
       observables & parameters without explicit labels (`abs_n_01_half`, `f01_GHz`, `E_C_GHz`,
       `E_J_GHz`, `E_L_GHz`, `num.N_cut_ladder`), and 3 HDF5 datasets in ONE `.h5` file.
@@ -402,10 +402,10 @@ def build_fluxonium_adversarial_fixture(
     """
     root = Path(target_dir).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
-    for rel in ("figs", "outputs", "solvers", "jobs", "knowledge/claims", ".research", "runs"):
+    for rel in ("figs", "outputs", "solvers", "jobs", "lemmata/claims", "lemmata/receipts", ".lemmata", "runs"):
         (root / rel).mkdir(parents=True, exist_ok=True)
 
-    # 1. Conventions lock (`conventions.yaml`) with LaTeX `labels:`
+    # 1. Conventions lock (`lemmata/conventions.yaml`) with LaTeX `labels:`
     # Intentionally omit `f01_GHz`, `abs_n_01_half`, `E_C_GHz`, `E_L_GHz`, `num.N_cut_ladder`
     # from `labels:` so the 1-run study exercises deterministic `format_physics_key()` humanization!
     conventions = ConventionLock(
@@ -427,10 +427,10 @@ def build_fluxonium_adversarial_fixture(
             "hamiltonian_expr": r"$$H = 4 E_C \hat{n}^2 + \frac{1}{2} E_L \hat{\varphi}^2 - E_J \cos(\hat{\varphi} - \varphi_{\text{ext}})$$",
         },
     )
-    save_conventions(conventions, root / "conventions.yaml")
+    save_conventions(conventions, root / "lemmata" / "conventions.yaml")
     conv_sha = conventions.canonical_sha256()
 
-    # 2. Harness config (`lemmata.yaml`) with Quest Slurm profile
+    # 2. Harness config (`lemmata/config.yaml`) with Quest Slurm profile
     harness_cfg = LemmataConfig(
         project_name="heavy-fluxonium-adversarial",
         domain="superconducting-qubits",
@@ -448,11 +448,11 @@ def build_fluxonium_adversarial_fixture(
             )
         },
     )
-    save_lemmata_config(harness_cfg, root / "lemmata.yaml")
+    save_lemmata_config(harness_cfg, root / "lemmata" / "config.yaml")
 
-    # 3. Backtracks file (`knowledge/BACKTRACKS.md`)
+    # 3. Backtracks file (`lemmata/BACKTRACKS.md`)
     append_backtrack(
-        root / "knowledge" / "BACKTRACKS.md",
+        root / "lemmata" / "BACKTRACKS.md",
         BacktrackEntry(
             id="BT-FLUX-01",
             title="Strong-drive RWA breaks down near half-flux sweet spot",
@@ -829,7 +829,7 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
             ),
             status=EpistemicStatus.STALE,
             regime={"$\\chi_0$": 0.0},
-            artifacts=[ArtifactRef(file="conventions.yaml")],
+            artifacts=[ArtifactRef(file="lemmata/conventions.yaml")],
             tags=["conventions", "readout"],
             conventions_sha256="outdated-sha-before-sync",
             curated_by="curator",
@@ -848,7 +848,7 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
             ),
             status=EpistemicStatus.REFUTED,
             regime={"$\\Omega_d / f_{01}$": [0.25, 0.8]},
-            artifacts=[ArtifactRef(file="knowledge/BACKTRACKS.md")],
+            artifacts=[ArtifactRef(file="lemmata/BACKTRACKS.md")],
             tags=["rwa", "negative-result"],
             conventions_sha256=conv_sha,
             curated_by="researcher",
@@ -1118,7 +1118,7 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
             }
         ],
     }
-    (root / ".research" / "cluster_jobs.json").write_text(
+    (root / ".lemmata" / "cluster_jobs.json").write_text(
         json.dumps(jobs_payload, indent=2) + "\n", encoding="utf-8"
     )
 
@@ -1177,7 +1177,7 @@ def build_transmon_heldout_fixture(
     """
     root = Path(target_dir).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
-    for rel in ("figs", "outputs", "solvers", "jobs", "knowledge/claims", ".research", "runs"):
+    for rel in ("figs", "outputs", "solvers", "jobs", "lemmata/claims", "lemmata/receipts", ".lemmata", "runs"):
         (root / rel).mkdir(parents=True, exist_ok=True)
 
     # 1. Conventions lock
@@ -1198,7 +1198,7 @@ def build_transmon_heldout_fixture(
             "T1_Purcell_us": r"$T_1^{\text{Purcell}}$ ($\mu$s)",
         },
     )
-    save_conventions(conventions, root / "conventions.yaml")
+    save_conventions(conventions, root / "lemmata" / "conventions.yaml")
     conv_sha = conventions.canonical_sha256()
 
     # 2. Harness config
@@ -1218,7 +1218,7 @@ def build_transmon_heldout_fixture(
             )
         },
     )
-    save_lemmata_config(harness_cfg, root / "lemmata.yaml")
+    save_lemmata_config(harness_cfg, root / "lemmata" / "config.yaml")
 
     # 3. Solver file
     solver_path = root / "solvers" / "transmon_purcell.py"
@@ -1660,7 +1660,7 @@ def purcell_t1_us(delta_ghz: float, g_mhz: float, kappa_r_mhz: float = 12.0, kap
             }
         ],
     }
-    (root / ".research" / "cluster_jobs.json").write_text(
+    (root / ".lemmata" / "cluster_jobs.json").write_text(
         json.dumps(jobs_payload, indent=2) + "\n", encoding="utf-8"
     )
 

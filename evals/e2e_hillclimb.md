@@ -26,7 +26,7 @@ Use this document directly as the prompt for a **Coordinator** agent:
    - **Coordinator** orchestrates subagents, reads transcripts/PNGs, runs unified CI, packages/installs artifacts, manages Git, and updates the ledger.
 2. **Zero spoiler leakage:** Never place this playbook, audit rubrics, expected physics answers, or bug notes inside `<demo_dir>/`. Operator guides stay outside (e.g., `demos-and-benchmarks/transmon-readout/README.md`).
 3. **General fixes, not single-demo patches:**
-   - Core workbench (`packages/`, `vscode-extension/`, `hooks/`, `plugins/lemmata/`, `templates/`) must remain **domain-general**. Never hardcode one demo's frequencies, Hamiltonian, or parameter names.
+   - Core workbench (`packages/`, `vscode-extension/`, `plugins/lemmata/`, `templates/`) must remain **domain-general**. Never hardcode one demo's frequencies, Hamiltonian, or parameter names.
    - Subfield-specific physics checks belong in the domain skill (e.g., `sc-qubit-numerics`), stated as general physical principles rather than one-run parameter bans.
    - Counter-rules must be **bounded** so they do not trigger opposite defects (over-correction).
 4. **Hard CI & release gates:**
@@ -66,8 +66,8 @@ As soon as Trial $N$ begins (or the human shares a live observation/screenshot):
 1. Spawn the **Live Monitor** subagent (Template A in Appendix) on a `*/2 * * * *` recurring `schedule` (max ~30 ticks; auto-stops after 2 consecutive idle ticks once no demo scripts or events change).
 2. Capture every live human observation (screenshots, slow clicks, missing badges, layout glitches) and forward them read-only to the Monitor so it pinpoints exact `file:line` root causes while runtime state is still live.
 3. Monitor surfaces:
-   - Knowledge Map disk state (`knowledge/claims/*.md`, `knowledge/BACKTRACKS.md`, `.research/events.jsonl`, `.research/proposals/`, `.research/activity.json`, `.research/active_sessions.json`).
-   - Compute Matrix disk state (`runs/`, `.research/runs.sqlite`, `.research/progress/*.json`, `.research/receipts/`, `.lemmata/views/*.yaml`).
+   - Knowledge Map disk state (`lemmata/claims/*.md`, `lemmata/BACKTRACKS.md`, `.lemmata/events.jsonl`, `.lemmata/proposals/`, `.lemmata/activity.json`, `.lemmata/active_sessions.json`).
+   - Compute Matrix disk state (`runs/`, `lemmata/runs.jsonl`, `.lemmata/runs.sqlite`, `.lemmata/progress/*.json`, `lemmata/receipts/`, `.lemmata/receipts/`, `lemmata/views/*.yaml`).
    - Resource & RPC health: `ps` CPU/RSS of `lemmata_cli.view_server` (flag any idle CPU > 5% or sustained active CPU > 30%) and single-call read latencies (`studies.list`, `studies.detail`, `kg.graph`, `workbench.overview`).
 4. Never mutate `<demo_dir>`, never interfere with the Subject session, and never edit repository code during Stage 1.
 
@@ -78,16 +78,16 @@ Once the Monitor auto-stops (or Trial $N$ delivers its final response), run **th
 
 1. **Subagent 1 — Independent Physics & Numerics Auditor** (Template B):
    - Writes **from-scratch** verification scripts in `<scratch_dir>/audit_physics/` (never importing demo scripts) using `<demo_dir>/.venv/bin/python`.
-   - Verifies Hamiltonian/sign/unit/factor conventions against `conventions.yaml`.
+   - Verifies Hamiltonian/sign/unit/factor conventions against `lemmata/conventions.yaml`.
    - Independently reproduces headline static/dynamical numbers and runs **adversarial stress tests**: denser continuous-parameter meshes (testing for aliasing between grid points and shifted resonances across models), convergence in *both* discretization cutoffs and sweep resolution, hidden observables / full state mixing, and omitted physical trade-offs (e.g., dissipation/Purcell/FOM blind spots).
-   - Cross-checks every number, scaling formula, and bound in `knowledge/claims/*.md`, figures, and receipts against actual HDF5 datasets.
+   - Cross-checks every number, scaling formula, and bound in `lemmata/claims/*.md`, figures, and receipts against actual HDF5 datasets.
 2. **Subagent 2 — Claims, Views & Workbench UX Auditor** (Template C):
    - Audits all claim files, `BACKTRACKS.md`, pending Knowledge PRs, `lemmata frontier`, and `audit_knowledge_structure`.
    - Validates DAG semantics (every edge type, cycles across `depends_on` *and* `supports`, staleness behavior, sectioning, claim readability vs. walls of text).
    - **Programmatically loads every saved HDF5 view** through the actual `dataset_browser` / `service_studies` / `CustomViewsPane` orientation rules, checking axis alignment, transpose mismatches, `NaN` handling, clipping, coordinate inference rate (`coords_inferred`), and PNG duplication across all Compute Matrix tabs.
 3. **Coordinator — Visual Figure & Transcript Auditor**:
    - Visually inspects **every generated PNG** (clipped titles/labels, legend occlusion, scan-cap clarity, physical intuition, annotation consistency with claims).
-   - Reads the Subject session transcript via `read_session` / `search_sessions` (identifying session ID from `.research/activity.json`) and tabulates:
+   - Reads the Subject session transcript via `read_session` / `search_sessions` (identifying session ID from `.lemmata/activity.json`) and tabulates:
      - Total wall time, tool-call count, and **overhead %** (cold-start reads + redundant MCP bookkeeping + retries vs. physics/plotting/citation calls).
      - **Wasted compute %** (failed runs / post-sweep plotting crashes).
      - Literature grounding vs. Knowledge Map attachment rate, `BACKTRACKS.md` usage, and Zero-Plumbing compliance.
@@ -105,7 +105,7 @@ Once the Monitor auto-stops (or Trial $N$ delivers its final response), run **th
 ### Stage 3 — Archive Untouched Trial $N$ Snapshot
 Before editing any workbench code or resetting `<demo_dir>`:
 1. Verify no gitignored large binaries (`*.h5`, `*.npz`, etc.) or stray temp files are staged (`git add -n <demo_dir>`).
-2. Commit and push the exact Trial $N$ outputs (claims, scripts, PNGs, YAML views, `runs.jsonl`, `figures.jsonl`, `BACKTRACKS.md`) plus `docs/audits/trials/trial-NN.md`:
+2. Commit and push the exact Trial $N$ outputs (`lemmata/claims/`, `lemmata/receipts/`, `lemmata/views/`, `lemmata/runs.jsonl`, `lemmata/figures.jsonl`, `lemmata/BACKTRACKS.md`, scripts, PNGs) plus `docs/audits/trials/trial-NN.md`:
    ```bash
    git add "<demo_dir>" "docs/audits/trials/trial-NN.md"
    git commit -m "demo(<name>): record Trial N snapshot and audit report"
@@ -121,9 +121,9 @@ Spawn up to **3 parallel Editor subagents** with **strictly disjoint file owners
 
 | Editor | Owned Files (Exclusive) | Forbidden Files |
 |---|---|---|
-| **Editor A — Python Backend & KG** | `packages/lemmata-kg/src/`, `packages/lemmata-runs/src/`, `packages/lemmata-cli/src/lemmata_cli/{service_*,view_server}.py`, `plugins/lemmata/runtime.py`, `hooks/track_run.py`, backend `tests/` | `vscode-extension/`, `assets/`, `prompts/`, `skills/`, `templates/`, `mcp_*.py`, `demos-and-benchmarks/` |
-| **Editor B — VS Code Extension & Webview UI** | `vscode-extension/src/`, `vscode-extension/webview/src/`, built `vscode-extension/media/` & `packages/lemmata-cli/src/lemmata_cli/assets/`, Playwright `tests/browser_*.py` | `packages/lemmata-{kg,runs}/`, `packages/lemmata-cli/src/lemmata_cli/*.py`, `plugins/`, `hooks/`, `templates/`, `demos-and-benchmarks/` |
-| **Editor C — Prompts, Skills & MCP Guidance** | `plugins/lemmata/prompts/`, `plugins/lemmata/skills/`, `templates/AGENTS.md`, `packages/lemmata-cli/src/lemmata_cli/mcp_*.py`, `tests/test_mcp_prompt_lean.py`, and domain skill (e.g., `sc-qubit-numerics/SKILL.md`) | `packages/lemmata-{kg,runs}/`, `service_*.py`, `view_server.py`, `runtime.py`, `hooks/`, `vscode-extension/`, `demos-and-benchmarks/` |
+| **Editor A — Python Backend & KG** | `packages/lemmata-kg/src/`, `packages/lemmata-runs/src/`, `packages/lemmata-core/src/lemmata_core/hooks/`, `packages/lemmata-cli/src/lemmata_cli/{service_*,view_server}.py`, `plugins/lemmata/runtime.py`, backend `tests/` | `vscode-extension/`, `assets/`, `prompts/`, `skills/`, `templates/`, `mcp_*.py`, `demos-and-benchmarks/` |
+| **Editor B — VS Code Extension & Webview UI** | `vscode-extension/src/`, `vscode-extension/webview/src/`, built `vscode-extension/media/` & `packages/lemmata-cli/src/lemmata_cli/assets/`, Playwright `tests/browser_*.py` | `packages/lemmata-{kg,runs}/`, `packages/lemmata-cli/src/lemmata_cli/*.py`, `plugins/`, `templates/`, `demos-and-benchmarks/` |
+| **Editor C — Prompts, Skills & MCP Guidance** | `plugins/lemmata/prompts/`, `plugins/lemmata/skills/`, `packages/lemmata-cli/src/lemmata_cli/mcp_*.py`, `tests/test_mcp_prompt_lean.py`, and domain skill (e.g., `sc-qubit-numerics/SKILL.md`) | `packages/lemmata-{kg,runs}/`, `service_*.py`, `view_server.py`, `runtime.py`, `vscode-extension/`, `demos-and-benchmarks/` |
 
 When Editor A and Editor B share a new optional RPC field, lock its exact optional JSON schema in both launch prompts so each side remains backward-compatible independently. Require every Editor to add regression unit/browser tests reproducing the exact failure class fixed.
 
@@ -159,7 +159,7 @@ After all Editors finish, the **Coordinator** runs unified verification on the c
 ---
 
 ### Stage 6 — Deterministic Seed Reset, Ledger Append & Human Handoff
-1. Reset `<demo_dir>` to its clean `event_seq=1` seed with synced `AGENTS.md` and `hooks/track_run.py`:
+1. Reset `<demo_dir>` to its clean `event_seq=1` seed:
    ```bash
    uv run python scripts/reset_demo_seed.py --demo "<demo_dir>" --verify
    ```
@@ -194,7 +194,7 @@ After all Editors finish, the **Coordinator** runs unified verification on the c
 You are the strictly read-only **Live Monitor** for `<demo_dir>`.
 RULES: NEVER modify/create/delete any file in `<demo_dir>` or the repo. NEVER interact with the Subject session. Write logs ONLY to `<scratch_dir>/trialN_monitor_log.md`.
 
-Pass 1: Locate active Trial N session ID from `.research/activity.json`, inspect `knowledge/claims/*.md`, `knowledge/BACKTRACKS.md`, `.research/events.jsonl`, `.research/progress/*.json`, `runs/`, `scripts/`, `lemmata frontier -w <demo_dir>`, `ps` CPU of `lemmata_cli.view_server`, and read-only single-call RPC latencies (`studies.list`, `studies.detail`, `kg.graph`, `workbench.overview`). Pinpoint `file:line` root causes for any anomalies or user-reported UI issues. Send Pass 1 summary to coordinator.
+Pass 1: Locate active Trial N session ID from `.lemmata/activity.json`, inspect `lemmata/claims/*.md`, `lemmata/BACKTRACKS.md`, `.lemmata/events.jsonl`, `.lemmata/progress/*.json`, `runs/`, `scripts/`, `lemmata frontier -w <demo_dir>`, `ps` CPU of `lemmata_cli.view_server`, and read-only single-call RPC latencies (`studies.list`, `studies.detail`, `kg.graph`, `workbench.overview`). Pinpoint `file:line` root causes for any anomalies or user-reported UI issues. Send Pass 1 summary to coordinator.
 
 Pass 2: Schedule a recurring `*/2 * * * *` cron (`MaxIterations: 30`). On each tick, diff events, progress, runs, receipts, views, claims, and `view_server` CPU; append deltas to `<scratch_dir>/trialN_monitor_log.md`; message coordinator ONLY on milestones, failures, or newly uncovered bugs. Auto-cancel cron after 2 consecutive idle ticks with no active demo scripts and send a complete Trial N monitor summary.
 ```
@@ -203,7 +203,7 @@ Pass 2: Schedule a recurring `*/2 * * * *` cron (`MaxIterations: 30`). On each t
 ```markdown
 You are the strictly read-only **Independent Physics & Numerics Auditor** for `<demo_dir>`.
 Put all independent scripts strictly in `<scratch_dir>/audit_physics/` and run them with `<demo_dir>/.venv/bin/python`.
-1. Read `conventions.yaml`, `knowledge/claims/*.md`, `knowledge/BACKTRACKS.md`, all `scripts/*.py`, receipts, and HDF5 datasets.
+1. Read `lemmata/conventions.yaml`, `lemmata/claims/*.md`, `lemmata/BACKTRACKS.md`, all `scripts/*.py`, receipts, and HDF5 datasets.
 2. Audit Hamiltonian, units, sign/factor conventions, comparison baselines, and figures of merit (check for omitted physical trade-offs such as dissipation/Purcell/hybridization).
 3. Write from-scratch independent verification code (do NOT import demo scripts) to reproduce headline numbers AND adversarially stress-test any claimed "safe", "optimal", or "feature-free" window on denser continuous meshes and higher cutoffs.
 4. Cross-check every quoted number, bound, and asymptotic formula across claims, figures, and HDF5 arrays. Return passed checks, refuted claims with exact numbers, hidden omissions, and prose/data discrepancies.
@@ -212,7 +212,7 @@ Put all independent scripts strictly in `<scratch_dir>/audit_physics/` and run t
 ### Template C — Claims, Views & Workbench UX Auditor (`Role: "Claims Views UX Auditor"`)
 ```markdown
 You are the strictly read-only **Claims, Views & Workbench UX Auditor** for `<demo_dir>`.
-1. Inspect every claim file, `BACKTRACKS.md`, `.research/proposals/`, `lemmata frontier`, and `audit_knowledge_structure`. Audit DAG edge semantics, cycles (including soft `supports` edges), sectioning, claim body scannability, citations, and metadata hygiene.
+1. Inspect every claim file, `lemmata/BACKTRACKS.md`, `.lemmata/proposals/`, `lemmata frontier`, and `audit_knowledge_structure`. Audit DAG edge semantics, cycles (including soft `supports` edges), sectioning, claim body scannability, citations, and metadata hygiene.
 2. Programmatically invoke read-only `service_studies` (`studies.list`, `studies.detail`), `dataset_browser`, and `kg.graph` against `<demo_dir>`. Load EVERY saved YAML HDF5 view and verify physical axes, transpose orientation, `NaN` behavior, clipping, `coords_inferred` rate, and duplication across all 7 Compute Matrix tabs.
 3. Evaluate genuine physicist UX helpfulness vs. clutter, misleading states, or raw `MathText` glitches. Return structured findings + prioritized general fixes.
 ```

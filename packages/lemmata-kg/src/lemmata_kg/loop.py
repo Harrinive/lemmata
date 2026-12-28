@@ -22,6 +22,14 @@ from lemmata_core.agent_runner import (
     parse_agent_stream_json,
     run_agent_subprocess,
 )
+from lemmata_core.config import (
+    BACKTRACKS_REL,
+    CLAIMS_REL,
+    CONTRACTS_REL,
+    LOCAL_STATE_DIR,
+    load_lemmata_config,
+    workspace_config_path,
+)
 from lemmata_core.context_limits import bounded_json, bounded_text
 from lemmata_core.models import (
     ANALYTICAL_GROUNDED_VERIFIED_KINDS,
@@ -70,7 +78,7 @@ class VerifierResult(BaseModel):
 
 
 def _count_active_cluster_jobs(root: Path) -> int:
-    jobs_file = root / ".research" / "cluster_jobs.json"
+    jobs_file = root / LOCAL_STATE_DIR / "cluster_jobs.json"
     if not jobs_file.is_file():
         return 0
     try:
@@ -180,7 +188,7 @@ def _build_worker_prompt(
         if queue == "verify"
         else "Focus on bounded exploration: test the cheapest discriminating toy model or extreme limit "
         "for this question or physical obstruction. Record speculative hypotheses freely as status='proposed', "
-        "log technical dead ends to knowledge/BACKTRACKS.md, and record unexpected physical obstructions or "
+        f"log technical dead ends to {BACKTRACKS_REL}, and record unexpected physical obstructions or "
         "counterexamples as analytic or numeric claims linked via refutes edges."
     )
     return (
@@ -193,7 +201,7 @@ def _build_worker_prompt(
         "repo-wide scans and archive/obsolete directories. If a needed definition or contradiction is missing, "
         "do a targeted read of that specific file and add a dependency edge only if it is a real mathematical "
         "or physical prerequisite.\n"
-        "- Workspace write rules (native host enforcement varies): never edit files under contracts/, never delete gitignored scientific binaries "
+        f"- Workspace write rules (native host enforcement varies): never edit files under {CONTRACTS_REL}/, never delete gitignored scientific binaries "
         "(*.h5, *.hdf5, *.npz, *.zarr, *.ckpt, *.jld2), and never overwrite verified, user_locked, or "
         "human-edited claims directly (use propose_knowledge_refactor for protected claims).\n"
         f"{cluster_rule}\n"
@@ -269,9 +277,8 @@ def run_independent_verifier(
         }
         for r in receipts
     ]
-    from lemmata_core.config import load_lemmata_config
     conventions_path = root / (selected_receipt.conventions_file if selected_receipt else
-                               load_lemmata_config(root / "lemmata.yaml").paths.conventions_file)
+                               load_lemmata_config(workspace_config_path(root)).paths.conventions_file)
     conventions_full = (conventions_path.read_text(encoding="utf-8")
                         if conventions_path.is_file() else "(file absent)")
     conventions_text = conventions_full[:1500]
@@ -283,7 +290,7 @@ def run_independent_verifier(
 
     payload = {
         "claim_id": target_node.id,
-        "claim_file": f"knowledge/claims/{target_node.id}.md",
+        "claim_file": f"{CLAIMS_REL}/{target_node.id}.md",
         "kind": target_node.kind.value,
         "title": target_node.title,
         "summary": target_node.summary,
@@ -356,9 +363,9 @@ def write_physics_brief(
     verifier_verdict: str,
     missing_checks: list[str] | None = None,
 ) -> Path:
-    """Write a concise human-readable Physics Brief under `.research/briefs/`."""
+    """Write a concise human-readable Physics Brief under `.lemmata/briefs/`."""
     root = workspace_root.expanduser().resolve()
-    briefs_dir = root / ".research" / "briefs"
+    briefs_dir = root / LOCAL_STATE_DIR / "briefs"
     briefs_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
     safe_target = _SAFE_FILENAME_RE.sub("_", target_id or "frontier").strip("_") or "frontier"

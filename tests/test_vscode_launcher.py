@@ -205,12 +205,13 @@ def test_workspace_target_ranking_and_config_override(tmp_path: Path, monkeypatc
         source="vscode_storage",
     )
 
-    # 4. Explicit config override (via lemmata.yaml or arg) beats everything.
-    (ws / "lemmata.yaml").write_text(
-        "schema_version: 1\nvscode_workspace: ../workspaces/alpha.code-workspace\n",
+    # 4. Explicit config override (via lemmata/config.yaml or arg) beats everything.
+    (ws / "lemmata").mkdir(parents=True, exist_ok=True)
+    (ws / "lemmata" / "config.yaml").write_text(
+        "schema_version: 2\nvscode_workspace: ../workspaces/alpha.code-workspace\n",
         encoding="utf-8",
     )
-    cfg = load_lemmata_config(ws / "lemmata.yaml")
+    cfg = load_lemmata_config(ws / "lemmata" / "config.yaml")
     assert cfg.vscode_workspace == "../workspaces/alpha.code-workspace"
     assert LemmataConfig().vscode_workspace is None
 

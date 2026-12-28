@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import json
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -181,7 +182,7 @@ def build_trial5_fixture(ws: Path) -> dict[str, str]:
             health_checks=[],
         )
     )
-    prog_dir = ws / ".research" / "progress"
+    prog_dir = ws / ".lemmata" / "progress"
     prog_dir.mkdir(parents=True, exist_ok=True)
     (prog_dir / "live-r1.json").write_text(
         json.dumps(
@@ -684,6 +685,37 @@ with TemporaryDirectory(prefix="lemmata-trial5-ui-") as tmp:
 # ---- Part 3: End-to-End Simplified UI Verification on Pinned Trial 5 Snapshot (bf3c3f9) ----
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TRIAL5_SHA = "bf3c3f9"
+
+
+def _migrate_legacy_snapshot_copy(demo_ws: Path) -> None:
+    """Adapt an extracted pre-0006 historical snapshot copy into the consolidated `lemmata/` layout."""
+    lemmata_dir = demo_ws / "lemmata"
+    lemmata_dir.mkdir(parents=True, exist_ok=True)
+    for src_rel, dst_rel in (
+        ("knowledge/claims", "lemmata/claims"),
+        ("knowledge/BACKTRACKS.md", "lemmata/BACKTRACKS.md"),
+        ("conventions.yaml", "lemmata/conventions.yaml"),
+        ("runs/runs.jsonl", "lemmata/runs.jsonl"),
+        ("runs/figures.jsonl", "lemmata/figures.jsonl"),
+        (".lemmata/views", "lemmata/views"),
+    ):
+        src = demo_ws / src_rel
+        dst = demo_ws / dst_rel
+        if src.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src), str(dst))
+    for legacy_rel in ("lemmata.yaml", "knowledge", "hooks", ".agents", "AGENTS.md"):
+        target = demo_ws / legacy_rel
+        if target.is_dir():
+            shutil.rmtree(target)
+        elif target.exists():
+            target.unlink()
+    (lemmata_dir / "config.yaml").write_text(
+        "schema_version: 2\nproject_name: transmon-readout-demo\n",
+        encoding="utf-8",
+    )
+
+
 _trial5_check = subprocess.run(
     ["git", "cat-file", "-e", f"{TRIAL5_SHA}:demos/transmon-readout-demo/lemmata.yaml"],
     cwd=REPO_ROOT,
@@ -701,6 +733,7 @@ if _trial5_check.returncode == 0:
         with tarfile.open(fileobj=io.BytesIO(archive.stdout), mode="r:") as tf:
             tf.extractall(demo_tmp, filter="data")
         demo_ws = Path(demo_tmp) / "demos" / "transmon-readout-demo"
+        _migrate_legacy_snapshot_copy(demo_ws)
         with serve(demo_ws) as demo_base, sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=CHROME, headless=True)
             page = browser.new_page(viewport={"width": 1440, "height": 900})

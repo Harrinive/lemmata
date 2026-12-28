@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from lemmata_core.backtracks import load_backtracks, regime_value_matches
+from lemmata_core.config import BACKTRACKS_REL, CONTRACTS_REL, LENSES_REL
 from lemmata_core.context_limits import compact_value
 from lemmata_core.models import (
     ClaimKind,
@@ -109,7 +110,7 @@ def _select_active_lens(
         for spec in lenses:
             if spec.id == lens_id:
                 return spec
-        raise KeyError(f"Lens '{lens_id}' not found under knowledge/lenses/")
+        raise KeyError(f"Lens '{lens_id}' not found under {LENSES_REL}/")
     explicit = [spec for spec in lenses if spec.id != "auto" and spec.spine]
     return explicit[0] if explicit else auto_lens
 
@@ -768,7 +769,7 @@ def build_context_packet(
             node_hashes.setdefault(cid, nodes_by_id[cid].semantic_sha256())
 
     matching_backtracks: list[dict[str, Any]] = []
-    bt_path = root / "knowledge" / "BACKTRACKS.md"
+    bt_path = root / BACKTRACKS_REL
     if bt_path.is_file():
         entries = load_backtracks(bt_path)
         q_tokens = _extract_tokens(combined_query)
@@ -810,7 +811,7 @@ def build_context_packet(
         cone_edges=cone_edges_out,
         read_policy="soft_fence",
         write_fence=WriteFence(
-            readonly_paths=["contracts/"],
+            readonly_paths=[f"{CONTRACTS_REL}/"],
             protected_claim_ids=protected_ids,
             require_receipt_for_verified=True,
         ),

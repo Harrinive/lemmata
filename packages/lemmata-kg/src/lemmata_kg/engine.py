@@ -1,9 +1,9 @@
 """Living Logical Knowledge Graph engine (`lemmata-kg`).
 
 Architecture:
-- Canonical Git-tracked truth: `knowledge/claims/*.md`.
-- Local append-only hash-chained event log: `.research/events.jsonl` (gitignored).
-- Disposable local cache: `.research/kg.sqlite` (SQLite WAL), strictly rebuilt from Markdown.
+- Canonical Git-tracked truth: `lemmata/claims/*.md`.
+- Local append-only hash-chained event log: `.lemmata/events.jsonl` (gitignored).
+- Disposable local cache: `.lemmata/kg.sqlite` (SQLite WAL), strictly rebuilt from Markdown.
 - Visual-edit isolation (`forest` pattern): layout/cluster/color/pin edits never alter
   `semantic_sha256()` and trigger zero staleness.
 - Incremental staleness & refutation blast radius (`seshat` + `claimgraph` pattern):
@@ -35,7 +35,17 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from lemmata_core.config import DEFAULT_CURATOR_STATE_REL, DEFAULT_EVENTS_REL, load_lemmata_config
+from lemmata_core.config import (
+    CLAIMS_REL,
+    DEFAULT_CURATOR_STATE_REL,
+    DEFAULT_EVENTS_REL,
+    KG_DB_REL,
+    LOCAL_RECEIPTS_REL,
+    LOCAL_STATE_DIR,
+    TRACKED_RECEIPTS_REL,
+    load_lemmata_config,
+    workspace_config_path,
+)
 from lemmata_core.models import (
     VISUAL_LAYOUT_FIELDS,
     ArtifactRef,
@@ -49,8 +59,11 @@ from lemmata_core.models import (
     KnowledgeEdge,
     KnowledgePRProposal,
     StalenessReport,
+    is_receipt_artifact_path,
     parse_card_template,
     parse_claim_priority,
+    promote_receipt_to_tracked,
+    select_claim_receipt,
 )
 from lemmata_core.paths import file_lock
 from lemmata_core.text_sanitize import normalize_prose_escapes, normalize_regime_values
@@ -341,7 +354,7 @@ def update_curator_watermarks(
     removals: Iterable[str] | None = None,
     create_if_missing: bool = False,
 ) -> None:
-    """Atomically update or remove claim watermarks in `.research/kg_curator_state.json`."""
+    """Atomically update or remove claim watermarks in `.lemmata/kg_curator_state.json`."""
     update_map = dict(updates or {})
     remove_ids = tuple(removals or ())
     if not update_map and not remove_ids:
@@ -457,20 +470,20 @@ class KnowledgeGraphEngine:
         self,
         project_root: Path,
         *,
-        claims_rel: str = "knowledge/claims",
+        claims_rel: str = CLAIMS_REL,
         events_rel: str = DEFAULT_EVENTS_REL,
-        db_rel: str = ".research/kg.sqlite",
-        proposals_rel: str = ".research/proposals",
+        db_rel: str = KG_DB_REL,
+        proposals_rel: str = f"{LOCAL_STATE_DIR}/proposals",
     ) -> None:
         self.project_root = Path(project_root)
         self.evidence_root = self.project_root
-        load_lemmata_config(self.project_root / "lemmata.yaml")
+        load_lemmata_config(workspace_config_path(self.project_root))
         self.store = MarkdownClaimStore(
             self.project_root, claims_rel=claims_rel, events_rel=events_rel
         )
         self.db_path = self.project_root / db_rel
         self.proposals_dir = self.project_root / proposals_rel
-        self.history_path = self.project_root / ".research" / "change_history.json"
+        self.history_path = self.project_root / LOCAL_STATE_DIR / "change_history.json"
         self._active_before_files: dict[str, str | None] | None = None
         self._active_before_watermarks: dict[str, str] = {}
         self._defer_staleness_depth: int = 0
@@ -539,7 +552,7 @@ class KnowledgeGraphEngine:
 
     @property
     def _pending_batch_path(self) -> Path:
-        return self.project_root / ".research" / "pending_batch.json"
+        return self.project_root / LOCAL_STATE_DIR / "pending_batch.json"
 
     def _check_pending_batch(self) -> None:
         if self._pending_batch_path.exists():
@@ -563,7 +576,7 @@ class KnowledgeGraphEngine:
         if key in held:
             yield
             return
-        with file_lock(self.project_root / ".research" / "claim_mutations"):
+        with file_lock(self.project_root / LOCAL_STATE_DIR / "claim_mutations"):
             held.add(key)
             try:
                 yield
@@ -580,7 +593,7 @@ class KnowledgeGraphEngine:
         if key in held:
             yield
             return
-        with file_lock(self.project_root / ".research" / "review_cycle.json"):
+        with file_lock(self.project_root / LOCAL_STATE_DIR / "review_cycle.json"):
             held.add(key)
             try:
                 yield
@@ -1022,7 +1035,7 @@ class KnowledgeGraphEngine:
         )
 
     def _claims_dir_fingerprint(self) -> str:
-        """Compute a fast stat fingerprint of canonical `knowledge/claims/*.md` files."""
+        """Compute a fast stat fingerprint of canonical `lemmata/claims/*.md` files."""
         claims_dir = self.store.claims_dir
         if not claims_dir.is_dir():
             return "0:0:0"
@@ -1046,7 +1059,7 @@ class KnowledgeGraphEngine:
         return f"{count}:{max_mtime_ns}:{total_size}:{name_hasher.hexdigest()}"
 
     def rebuild_index(self) -> int:
-        """Rebuild the disposable `.research/kg.sqlite` cache strictly from `knowledge/claims/*.md`."""
+        """Rebuild the disposable `.lemmata/kg.sqlite` cache strictly from `lemmata/claims/*.md`."""
         self._check_pending_batch()
         self._ensure_schema()
         claims = self.store.list_claims()
@@ -1180,7 +1193,7 @@ class KnowledgeGraphEngine:
         """Serialize cooperating automated promotions until this process finishes review."""
         import os
         import uuid
-        path = self.project_root / ".research" / "review_cycle.json"
+        path = self.project_root / LOCAL_STATE_DIR / "review_cycle.json"
         with self.mutation_lock(), self.review_cycle_lock():
             # Replacement must never erase a prepared predecessor's ownership.
             self._check_pending_revert()
@@ -1198,7 +1211,7 @@ class KnowledgeGraphEngine:
             return cycle_id
 
     def pending_review_claims(self, cycle_id: str) -> dict[str, str]:
-        path = self.project_root / ".research" / "review_cycle.json"
+        path = self.project_root / LOCAL_STATE_DIR / "review_cycle.json"
         with self.review_cycle_lock():
             data = ReviewCycleState.model_validate_json(path.read_text())
             if data.cycle_id != cycle_id:
@@ -1209,7 +1222,7 @@ class KnowledgeGraphEngine:
 
     def finish_review_cycle(self, cycle_id: str) -> None:
         """Close review, retaining its identity until prepared effects are recovered."""
-        path = self.project_root / ".research" / "review_cycle.json"
+        path = self.project_root / LOCAL_STATE_DIR / "review_cycle.json"
         with self.mutation_lock(), self.review_cycle_lock():
             if not path.exists():
                 return
@@ -1224,9 +1237,6 @@ class KnowledgeGraphEngine:
                 path.unlink()
 
     def review_evidence_snapshot(self, node: ClaimNode) -> dict[str, str]:
-        from lemmata_core.config import load_lemmata_config
-        from lemmata_core.models import select_claim_receipt
-
         root = self.evidence_root
         paths = {root / a.file for a in node.artifacts if a.file}
         receipt = select_claim_receipt(root, node.artifacts)
@@ -1234,13 +1244,14 @@ class KnowledgeGraphEngine:
             paths.update(root / name for name in receipt.source_sha256)
             paths.add(root / receipt.conventions_file)
         else:
-            paths.add(root / load_lemmata_config(root / "lemmata.yaml").paths.conventions_file)
-        paths.update((root / ".research/receipts").glob("*.json"))
+            paths.add(root / load_lemmata_config(workspace_config_path(root)).paths.conventions_file)
+        for receipts_rel in (TRACKED_RECEIPTS_REL, LOCAL_RECEIPTS_REL):
+            paths.update((root / receipts_rel).glob("*.json"))
         return {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
                 if path.is_file() else "absent" for path in paths}
 
     def publish_reviewed_claim(self, claim_id: str, expected_hash: str, cycle_id: str, *, rationale: str = "", status: EpistemicStatus = EpistemicStatus.VERIFIED, evidence: dict[str, str] | None = None, expected_markdown_sha256: str | None = None) -> bool:
-        path = self.project_root / ".research" / "review_cycle.json"
+        path = self.project_root / LOCAL_STATE_DIR / "review_cycle.json"
         with self.mutation_lock(), self.review_cycle_lock():
             if not path.exists():
                 return False
@@ -1277,21 +1288,46 @@ class KnowledgeGraphEngine:
         The lock coordinates engine writers, including subprocess MCP servers. Raw Markdown
         edits remain human-owned input, not a sandboxed write interface.
         """
-        path = self.project_root / ".research" / "review_cycle.json"
+        path = self.project_root / LOCAL_STATE_DIR / "review_cycle.json"
         with self.mutation_lock(), self.review_cycle_lock():
             pending = (path.exists() and node.status == EpistemicStatus.VERIFIED
                        and actor not in {"human", "researcher", "user"})
             if node.kind == ClaimKind.QUESTION and node.status == EpistemicStatus.VERIFIED:
                 node = node.model_copy(update={"status": EpistemicStatus.PROPOSED})
-            if node.kind == ClaimKind.NUMERIC and actor not in {"human", "researcher", "user"}:
-                from lemmata_core.models import select_claim_receipt
+            if node.kind == ClaimKind.NUMERIC:
                 receipt = select_claim_receipt(self.evidence_root, node.artifacts)
-                if receipt is not None:
-                    artifacts = [a for a in node.artifacts if a.role != "verification_receipt"]
-                    artifacts.append(ArtifactRef(file=f".research/receipts/{receipt.receipt_id}.json",
-                                                 run_id=receipt.run_id, role="verification_receipt"))
-                    node = node.model_copy(update={"artifacts": artifacts,
-                                                  "conventions_sha256": receipt.conventions_sha256})
+                if receipt is not None and (
+                    actor not in {"human", "researcher", "user"}
+                    or any(
+                        a.role == "verification_receipt"
+                        or (a.file and is_receipt_artifact_path(a.file))
+                        for a in node.artifacts
+                    )
+                ):
+                    promoted_rel = promote_receipt_to_tracked(self.project_root, receipt)
+                    artifacts = [
+                        a
+                        for a in node.artifacts
+                        if a.role != "verification_receipt"
+                        and not (
+                            a.file
+                            and is_receipt_artifact_path(a.file)
+                            and Path(a.file).stem == receipt.receipt_id
+                        )
+                    ]
+                    artifacts.append(
+                        ArtifactRef(
+                            file=promoted_rel,
+                            run_id=receipt.run_id,
+                            role="verification_receipt",
+                        )
+                    )
+                    node = node.model_copy(
+                        update={
+                            "artifacts": artifacts,
+                            "conventions_sha256": receipt.conventions_sha256,
+                        }
+                    )
             if node.status == EpistemicStatus.VERIFIED and actor not in _RESEARCHER_ACTORS and (pending or node.kind == ClaimKind.NUMERIC):
                 current = self.get_node(node.id)
                 if pending or current is None or current.semantic_sha256() != node.semantic_sha256():
@@ -2051,7 +2087,7 @@ class KnowledgeGraphEngine:
 
     @property
     def _pending_revert_path(self) -> Path:
-        return self.project_root / ".research" / "pending_revert.json"
+        return self.project_root / LOCAL_STATE_DIR / "pending_revert.json"
 
     def _check_pending_revert(self) -> None:
         self._check_pending_batch()
@@ -3333,11 +3369,11 @@ class KnowledgeGraphEngine:
                 difflib.unified_diff(
                     before_text.splitlines(keepends=True),
                     after_text.splitlines(keepends=True),
-                    fromfile=f"a/knowledge/claims/{cid}.md",
+                    fromfile=f"a/{CLAIMS_REL}/{cid}.md",
                     tofile=(
                         "/dev/null"
                         if cid in deleted or cid not in sim_nodes
-                        else f"b/knowledge/claims/{cid}.md"
+                        else f"b/{CLAIMS_REL}/{cid}.md"
                     ),
                 )
             )
@@ -3652,6 +3688,32 @@ class KnowledgeGraphEngine:
 
                     old_node = nodes_by_id.get(cid)
                     new_node = sim_nodes[cid].model_copy(update={"updated_at": now})
+                    if any(
+                        a.role == "verification_receipt"
+                        or (a.file and is_receipt_artifact_path(a.file))
+                        for a in new_node.artifacts
+                    ):
+                        receipt = select_claim_receipt(self.evidence_root, new_node.artifacts)
+                        if receipt is not None:
+                            promoted_rel = promote_receipt_to_tracked(self.project_root, receipt)
+                            norm_arts = [
+                                a
+                                for a in new_node.artifacts
+                                if a.role != "verification_receipt"
+                                and not (
+                                    a.file
+                                    and is_receipt_artifact_path(a.file)
+                                    and Path(a.file).stem == receipt.receipt_id
+                                )
+                            ]
+                            norm_arts.append(
+                                ArtifactRef(
+                                    file=promoted_rel,
+                                    run_id=receipt.run_id,
+                                    role="verification_receipt",
+                                )
+                            )
+                            new_node = new_node.model_copy(update={"artifacts": norm_arts})
                     new_edges = sim_edges.get(cid, [])
                     self._write_claim(new_node, new_edges)
                     expected_hashes[cid] = hashlib.sha256(render_claim_markdown(new_node, new_edges).encode()).hexdigest()
@@ -3815,11 +3877,11 @@ class KnowledgeGraphEngine:
             return self.revert_change(target_change_id, actor=actor)
 
     def verify_event_log(self) -> ChainVerificationResult:
-        """Verify the SHA-256 hash chain of `.research/events.jsonl`."""
+        """Verify the SHA-256 hash chain of `.lemmata/events.jsonl`."""
         return self.store.verify_chain()
 
     def latest_event_seq(self) -> int:
-        """Return the latest monotonic event sequence number from `.research/events.jsonl`."""
+        """Return the latest monotonic event sequence number from `.lemmata/events.jsonl`."""
         return self.store.latest_event_seq()
 
     def check_claim_concurrency(

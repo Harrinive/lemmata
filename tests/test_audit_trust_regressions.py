@@ -20,7 +20,9 @@ from lemmata_verify import PhysicsVerificationGate, check_convergence_ladder
 @pytest.fixture
 def workspace(tmp_path):
     assert tmp_path.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
-    save_conventions(ConventionLock(hbar="1", frequency_unit="GHz"), tmp_path / "conventions.yaml")
+    save_conventions(
+        ConventionLock(hbar="1", frequency_unit="GHz"), tmp_path / "lemmata/conventions.yaml"
+    )
     return tmp_path
 
 
@@ -247,7 +249,8 @@ def test_persisted_numeric_evidence_becomes_stale(workspace, drift):
         source.write_text("value = 0.9\n")
     elif drift == "conventions":
         save_conventions(
-            ConventionLock(hbar="1", frequency_unit="MHz"), workspace / "conventions.yaml"
+            ConventionLock(hbar="1", frequency_unit="MHz"),
+            workspace / "lemmata/conventions.yaml",
         )
     else:
         gate.verify_contract(
@@ -274,9 +277,9 @@ def test_invalid_conventions_invalidate_evidence(workspace, contents):
         VerificationContract(contract_id="gap", title="Gap"), metrics={"gap": 0.5}, run_id="osc"
     )
     if contents is None:
-        (workspace / "conventions.yaml").unlink()
+        (workspace / "lemmata/conventions.yaml").unlink()
     else:
-        (workspace / "conventions.yaml").write_text(contents)
+        (workspace / "lemmata/conventions.yaml").write_text(contents)
     ok, _ = _check_verified_claim_gate(
         workspace, receipt_id=receipt.receipt_id, run_id="osc", validated_artifacts=[]
     )

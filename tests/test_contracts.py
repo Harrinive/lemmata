@@ -38,9 +38,10 @@ def test_harness_config_round_trip(tmp_path: Path) -> None:
             )
         },
     )
-    target = tmp_path / "lemmata.yaml"
+    target = tmp_path / "lemmata" / "config.yaml"
     save_lemmata_config(cfg, target)
     loaded = load_lemmata_config(target)
+    assert loaded.schema_version == 2
     assert loaded.project_name == "fluxonium-readout"
     assert loaded.adapters.shell == "acpira"
     assert loaded.hosts["quest"].scheduler == "slurm"
@@ -112,7 +113,7 @@ def test_conventions_boolean_case_insensitive_drift(tmp_path: Path) -> None:
 
 @pytest.mark.unit
 def test_backtracks_round_trip_and_regime_match(tmp_path: Path) -> None:
-    bt_path = tmp_path / "knowledge" / "BACKTRACKS.md"
+    bt_path = tmp_path / "lemmata" / "BACKTRACKS.md"
     entry = BacktrackEntry(
         id="BT-001",
         title="RWA breaks at strong drive",
@@ -179,8 +180,10 @@ def test_write_guard_blocks_contracts_and_scientific_binaries(tmp_path: Path) ->
         resolve_workspace_file,
     )
 
-    (tmp_path / "contracts").mkdir()
-    (tmp_path / "contracts" / "default.yaml").write_text("contract_id: default\n", encoding="utf-8")
+    (tmp_path / "lemmata" / "contracts").mkdir(parents=True)
+    (tmp_path / "lemmata" / "contracts" / "default.yaml").write_text(
+        "contract_id: default\n", encoding="utf-8"
+    )
     (tmp_path / "runs").mkdir()
     (tmp_path / "runs" / "sweep.h5").write_bytes(b"H5")
     solver = tmp_path / "solver.py"
@@ -192,14 +195,14 @@ def test_write_guard_blocks_contracts_and_scientific_binaries(tmp_path: Path) ->
     assert compute_python_logic_hash(solver) is not None
 
     contract_edit = evaluate_write_request(
-        {"tool_name": "Edit", "tool_input": {"file_path": "contracts/default.yaml"}},
+        {"tool_name": "Edit", "tool_input": {"file_path": "lemmata/contracts/default.yaml"}},
         workspace_root=tmp_path,
     )
     assert contract_edit.allowed is False
-    assert "contracts/" in contract_edit.reason
+    assert "lemmata/contracts/" in contract_edit.reason
 
     shell_contract = evaluate_write_request(
-        {"command": "echo hacked > contracts/default.yaml"},
+        {"command": "echo hacked > lemmata/contracts/default.yaml"},
         workspace_root=tmp_path,
     )
     assert shell_contract.allowed is False

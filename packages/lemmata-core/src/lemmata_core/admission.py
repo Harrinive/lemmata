@@ -38,7 +38,7 @@ def configure_admission(root: Path, scope: str, max_cluster_jobs: int | None) ->
     """Create an immutable named policy from the supervisor's selected task estimate."""
     if not scope or (max_cluster_jobs is not None and (type(max_cluster_jobs) is not int or max_cluster_jobs < 0)):
         raise ValueError('Expected scope and nonnegative job estimate (or None)')
-    path = Path(root) / '.research/cluster_admission.json'
+    path = Path(root) / '.lemmata/cluster_admission.json'
     policy = {'max_cluster_jobs': max_cluster_jobs}
     with file_lock(path):
         data = json.loads(path.read_text()) if path.exists() else {'scopes': {}}

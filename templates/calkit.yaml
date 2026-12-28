@@ -17,7 +17,7 @@ pipeline:
       environment: main
       script_path: src/run_sweep.py
       inputs:
-        - conventions.yaml
+        - lemmata/conventions.yaml
       outputs:
         - path: runs/summary.json
           storage: git
@@ -28,7 +28,7 @@ pipeline:
       script_path: src/plot_figures.py
       inputs:
         - runs/summary.json
-        - conventions.yaml
+        - lemmata/conventions.yaml
       outputs:
         - path: paper/figs/spectrum.pdf
           storage: git

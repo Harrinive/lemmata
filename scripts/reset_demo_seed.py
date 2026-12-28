@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Deterministically reset a Lemmata demo workspace back to its clean seed state.
 
-Removes generated scripts, runs, figures, saved views, non-seed claims, and runtime
-`.research/` artifacts, restores seed claim(s) and clean `BACKTRACKS.md` from a
-Git seed ref (or clean template), syncs `templates/AGENTS.md` and
-`hooks/track_run.py`, writes a clean single-event `.research/events.jsonl`, and
-optionally verifies `lemmata frontier`.
+Removes generated scripts, runs, figures, saved views, non-seed claims, tracked
+receipts/run logs, and runtime `.lemmata/` artifacts, restores seed claim(s)
+and clean `lemmata/BACKTRACKS.md` from a Git seed ref (or clean template),
+writes a clean single-event `.lemmata/events.jsonl`, and optionally verifies
+`lemmata frontier`.
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ import argparse
 import json
 import os
 import shutil
-import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -25,19 +24,14 @@ DEFAULT_RUN = REPO_ROOT / "evals/transmon-readout-run"
 
 # Copy only seed inputs. A demo left open for inspection may contain a completed trial.
 TRANSMON_INPUTS = (
-    ".agents/hooks.json",
     ".gitignore",
     "README.md",
-    "conventions.yaml",
-    "lemmata.yaml",
+    "lemmata/config.yaml",
+    "lemmata/conventions.yaml",
+    "lemmata/claims/Q-01.md",
     "pyproject.toml",
     "uv.lock",
-    "knowledge/claims/Q-01.md",
     "notebooks/inspect_sweep.py",
-    "hooks/check_nan_and_conventions.py",
-    "hooks/guard_gitignored_binaries.py",
-    "hooks/preflight_backtracks.py",
-    "hooks/run_before_edit.py",
 )
 
 
@@ -98,7 +92,7 @@ def _rebuild_genesis_events(demo_dir: Path, seed_claim_ids: list[str]) -> list[s
                 "status": node.status.value,
             },
         )
-    events_path = demo_dir / ".research" / "events.jsonl"
+    events_path = demo_dir / ".lemmata" / "events.jsonl"
     if not events_path.is_file():
         raise RuntimeError(f"Failed to generate genesis event in {events_path}")
     lines = [
@@ -115,7 +109,6 @@ def reset_demo_workspace(
     repo_root: Path = REPO_ROOT,
     seed_claims: list[str] | None = None,
     seed_ref: str | None = None,
-    sync_templates: bool = True,
     dry_run: bool = False,
 ) -> dict[str, object]:
     """Reset a demo directory back to its clean seed state."""
@@ -126,22 +119,30 @@ def reset_demo_workspace(
     keep_claims = seed_claims or ["Q-01"]
     keep_filenames = {f"{cid}.md" for cid in keep_claims}
 
-    claims_dir = demo_dir / "knowledge" / "claims"
+    claims_dir = demo_dir / "lemmata" / "claims"
     if not claims_dir.is_dir():
         raise FileNotFoundError(f"Missing claims directory: {claims_dir}")
 
-    events_path = demo_dir / ".research" / "events.jsonl"
+    events_path = demo_dir / ".lemmata" / "events.jsonl"
     preserved_genesis = _extract_genesis_event(events_path)
 
     removed_dirs: list[str] = []
+    removed_files: list[str] = []
     removed_claims: list[str] = []
 
-    for rel in ("scripts", "runs", "figs", ".lemmata", ".research"):
+    for rel in ("scripts", "runs", "figs", ".lemmata", "lemmata/views", "lemmata/receipts", "lemmata/lenses"):
         target = demo_dir / rel
         if target.exists():
             removed_dirs.append(rel)
             if not dry_run:
                 shutil.rmtree(target)
+
+    for rel in ("lemmata/runs.jsonl", "lemmata/figures.jsonl"):
+        target = demo_dir / rel
+        if target.is_file():
+            removed_files.append(rel)
+            if not dry_run:
+                target.unlink()
 
     for md_file in sorted(claims_dir.glob("*.md")):
         if md_file.name not in keep_filenames:
@@ -152,53 +153,39 @@ def reset_demo_workspace(
     restored_from_ref: list[str] = []
     if seed_ref:
         rel_demo = demo_dir.relative_to(repo_root)
-        restore_targets = [str(rel_demo / "knowledge" / "BACKTRACKS.md")] + [
-            str(rel_demo / "knowledge" / "claims" / name) for name in sorted(keep_filenames)
+        restore_targets = [str(rel_demo / "lemmata" / "BACKTRACKS.md")] + [
+            str(rel_demo / "lemmata" / "claims" / name) for name in sorted(keep_filenames)
         ]
         restored_from_ref = restore_targets
         if not dry_run:
             _run_git(["checkout", seed_ref, "--", *restore_targets], cwd=repo_root)
     else:
-        # Reset BACKTRACKS.md from templates if available and not restoring via git ref.
+        # Reset lemmata/BACKTRACKS.md from templates if available and not restoring via git ref.
         tpl_backtracks = repo_root / "templates" / "BACKTRACKS.md"
         if tpl_backtracks.is_file() and not dry_run:
-            shutil.copy2(tpl_backtracks, demo_dir / "knowledge" / "BACKTRACKS.md")
-
-    synced_files: list[str] = []
-    if sync_templates:
-        tpl_agents = repo_root / "templates" / "AGENTS.md"
-        src_track = repo_root / "hooks" / "track_run.py"
-        if tpl_agents.is_file():
-            synced_files.append("AGENTS.md")
-            if not dry_run:
-                shutil.copy2(tpl_agents, demo_dir / "AGENTS.md")
-        if src_track.is_file():
-            synced_files.append("hooks/track_run.py")
-            if not dry_run:
-                dst_track = demo_dir / "hooks" / "track_run.py"
-                dst_track.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src_track, dst_track)
-                mode = dst_track.stat().st_mode
-                dst_track.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+            dest_bt = demo_dir / "lemmata" / "BACKTRACKS.md"
+            dest_bt.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(tpl_backtracks, dest_bt)
 
     if not dry_run:
-        research_dir = demo_dir / ".research"
-        research_dir.mkdir(parents=True, exist_ok=True)
+        (demo_dir / "lemmata" / "receipts").mkdir(parents=True, exist_ok=True)
+        local_dir = demo_dir / ".lemmata"
+        local_dir.mkdir(parents=True, exist_ok=True)
         if preserved_genesis is not None:
-            (research_dir / "events.jsonl").write_text(
+            (local_dir / "events.jsonl").write_text(
                 preserved_genesis + "\n",
                 encoding="utf-8",
             )
         else:
             genesis_lines = _rebuild_genesis_events(demo_dir, keep_claims)
             # Strip any auxiliary lock/index files created during genesis rebuild.
-            for child in list(research_dir.iterdir()):
+            for child in list(local_dir.iterdir()):
                 if child.name != "events.jsonl":
                     if child.is_dir():
                         shutil.rmtree(child)
                     else:
                         child.unlink()
-            (research_dir / "events.jsonl").write_text(
+            (local_dir / "events.jsonl").write_text(
                 "\n".join(genesis_lines) + "\n",
                 encoding="utf-8",
             )
@@ -209,9 +196,9 @@ def reset_demo_workspace(
         "seed_claims": keep_claims,
         "seed_ref": seed_ref,
         "removed_dirs": removed_dirs,
+        "removed_files": removed_files,
         "removed_claims": removed_claims,
         "restored_from_ref": restored_from_ref,
-        "synced_files": synced_files,
         "preserved_genesis_event": preserved_genesis is not None,
     }
 
@@ -254,12 +241,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--seed-ref",
         default=None,
-        help="Optional Git ref to restore seed claim(s) and BACKTRACKS.md from (e.g. 66811f6).",
-    )
-    parser.add_argument(
-        "--no-sync-templates",
-        action="store_true",
-        help="Skip syncing templates/AGENTS.md and hooks/track_run.py.",
+        help="Optional Git ref to restore seed claim(s) and lemmata/BACKTRACKS.md from.",
     )
     parser.add_argument(
         "--verify",
@@ -284,7 +266,6 @@ def main(argv: list[str] | None = None) -> int:
         repo_root=REPO_ROOT,
         seed_claims=args.seed_claims or ["Q-01"],
         seed_ref=args.seed_ref,
-        sync_templates=not args.no_sync_templates,
         dry_run=args.dry_run,
     )
     print(json.dumps(summary, indent=2))

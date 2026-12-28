@@ -99,7 +99,7 @@ def cmd_apply(
     ] = False,
     json_out: Annotated[bool, typer.Option("--json", help="Emit JSON output.")] = False,
 ) -> None:
-    """Execute a planned cleanup by moving eligible items into 14-day `.research/trash/` quarantine."""
+    """Execute a planned cleanup by moving eligible items into 14-day `.lemmata/trash/` quarantine."""
     sweeper = ReferenceAwareSweeper(workspace.resolve())
     plan = sweeper.plan_cleanup(paths, protect_gitignored_binaries=protect_binaries)
     try:
@@ -127,7 +127,7 @@ def cmd_restore(
         bool, typer.Option("--overwrite", help="Overwrite if a file already exists at original path.")
     ] = False,
 ) -> None:
-    """Atomically restore a quarantined item from `.research/trash/` back to its original path."""
+    """Atomically restore a quarantined item from `.lemmata/trash/` back to its original path."""
     sweeper = ReferenceAwareSweeper(workspace.resolve())
     try:
         restored = sweeper.restore_trash(trash_id, overwrite=overwrite)
@@ -144,7 +144,7 @@ def cmd_list_trash(
     ] = Path("."),
     json_out: Annotated[bool, typer.Option("--json", help="Emit JSON output.")] = False,
 ) -> None:
-    """List quarantined items currently held in `.research/trash/`."""
+    """List quarantined items currently held in `.lemmata/trash/`."""
     sweeper = ReferenceAwareSweeper(workspace.resolve())
     records = sweeper.list_trash()
     if json_out:

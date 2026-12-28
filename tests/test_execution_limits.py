@@ -67,7 +67,7 @@ def test_failed_probe_is_counted_and_preserves_exit(workspace, intent, stdout, s
     assert results[0].failure_reason == 'worker_failed'
     assert results[0].brief_path is None
     assert results[-1].stop_reason == 'max_probe_steps'
-    activities = json.loads((workspace / '.research/activity.json').read_text())
+    activities = json.loads((workspace / '.lemmata/activity.json').read_text())
     assert 'failed' in json.dumps(activities)
     assert 'Finished (brief_only)' not in json.dumps(activities)
 

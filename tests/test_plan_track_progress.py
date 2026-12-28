@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -29,18 +27,11 @@ from lemmata_kg import (
     mark_active_session,
 )
 from lemmata_runs import LemmataRunStore
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
+from lemmata_runs import track_run as track_run_mod
 
 
 def _load_track_run_module() -> Any:
-    mod_path = REPO_ROOT / "hooks" / "track_run.py"
-    spec = importlib.util.spec_from_file_location("lemmata_hook_track_run", mod_path)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
-    return mod
+    return track_run_mod
 
 
 class _FakeMCP:
@@ -91,7 +82,7 @@ def test_track_run_parses_progress_lines_and_tracks_execution(tmp_path: Path) ->
     )
     rc = mod.run_tracked("run-track-ok", [str(script)], workspace=tmp_path, min_write_interval=0.0)
     assert rc == 0
-    prog_file = tmp_path / ".research" / "progress" / "run-track-ok.json"
+    prog_file = tmp_path / ".lemmata" / "progress" / "run-track-ok.json"
     assert prog_file.is_file()
     data = json.loads(prog_file.read_text(encoding="utf-8"))
     assert data["state"] == "completed"
@@ -104,7 +95,7 @@ def test_track_run_parses_progress_lines_and_tracks_execution(tmp_path: Path) ->
     fail_script.write_text("import sys\nprint('[1/4] starting', flush=True)\nsys.exit(2)\n", encoding="utf-8")
     rc_fail = mod.run_tracked("run-track-fail", [str(fail_script)], workspace=tmp_path, min_write_interval=0.0)
     assert rc_fail == 2
-    fail_data = json.loads((tmp_path / ".research" / "progress" / "run-track-fail.json").read_text(encoding="utf-8"))
+    fail_data = json.loads((tmp_path / ".lemmata" / "progress" / "run-track-fail.json").read_text(encoding="utf-8"))
     assert fail_data["state"] == "failed"
     assert fail_data["exit_code"] == 2
 
@@ -171,7 +162,7 @@ def test_study_deduplicates_script_edits_humanizes_slug_title_and_matches_source
         ],
     )
     receipt = receipt.model_copy(update={"receipt_sha256": receipt.compute_digest()})
-    rcpt_dir = tmp_path / ".research" / "receipts"
+    rcpt_dir = tmp_path / ".lemmata" / "receipts"
     rcpt_dir.mkdir(parents=True, exist_ok=True)
     (rcpt_dir / "rcpt-src-match.json").write_text(receipt.model_dump_json(indent=2), encoding="utf-8")
 
@@ -224,8 +215,8 @@ def test_planned_and_running_study_lifecycle_updates_in_place_with_live_progress
     assert running["status"] == "running"
     assert running["overall_health"] == "unverified"
 
-    # Programmatic progress file (as written by hooks/track_run.py) populates live_progress
-    prog_path = tmp_path / ".research" / "progress" / f"{run_id}.json"
+    # Programmatic progress file (as written by `lemmata track`) populates live_progress
+    prog_path = tmp_path / ".lemmata" / "progress" / f"{run_id}.json"
     prog_data = json.loads(prog_path.read_text(encoding="utf-8"))
     prog_data.update({"completed": 12, "total": 51, "pct": 23.5, "stage": "Sweeping n_g"})
     prog_path.write_text(json.dumps(prog_data), encoding="utf-8")
@@ -246,7 +237,7 @@ def test_planned_and_running_study_lifecycle_updates_in_place_with_live_progress
     )
     assert finished["status"] == "success"
     assert finished["claim_ids"] == ["Q-01"]
-    assert not (tmp_path / ".research" / "progress" / f"{run_id}.json").exists()
+    assert not (tmp_path / ".lemmata" / "progress" / f"{run_id}.json").exists()
 
     studies_done = svc.list_studies(include_thumbnails=False)["studies"]
     assert len(studies_done) == 1

@@ -5,6 +5,16 @@ See [ROADMAP.md](ROADMAP.md) for validation scope, maturity gates, and planned m
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-28
+
+### Workspace layout and CLI hooks (ADR `0006`)
+
+- Consolidated all Git-tracked Lemmata workspace files under `lemmata/` (`config.yaml` schema v2, `conventions.yaml`, `BACKTRACKS.md`, `runs.jsonl`, `figures.jsonl`, `claims/`, `lenses/`, `receipts/`, `views/`, `contracts/`) and all gitignored disposable caches under `.lemmata/`.
+- Split verification receipts across local `.lemmata/receipts/` (raw and failed attempts) and tracked `lemmata/receipts/` (passing receipts promoted with `0644` permissions on claim commit or proposal apply). `load_workspace_receipts()` reads both directories so fresh clones preserve claim verification while newer local failures still override older tracked passes.
+- Replaced vendored per-repo `hooks/` scripts with packaged `lemmata_core.hooks` and `lemmata_runs.track_run`, exposed via `lemmata track` (resolving workspace `.venv` Python automatically) and `lemmata hook <before-prompt|before-edit|after-turn|guard-binaries|check-conventions>`.
+- Stopped `lemmata init` from creating or modifying user-owned `AGENTS.md`, `.agents/hooks.json`, or `hooks/`. Acpira enforces `beforeEdit` and `afterTurn` (`rounds: 2`) directly through `plugins/lemmata/run_hook.py` and runs numeric range backtrack matching in `service_hooks.py`.
+- Upgraded read-only contract protection in `write_guard.py` and `plugins/lemmata/guard_hook.py` to multi-segment prefix matching for `lemmata/contracts/`, moved pinned Study Views from `.lemmata/views/` into tracked `lemmata/views/`, and migrated `demos-and-benchmarks/transmon-readout/demo/` to the consolidated layout.
+
 ### VS Code
 
 - The extension installer sets up one shared per-user Python environment (`~/.local/share/lemmata/vscode-python`, launched in isolated `-I` mode). Open saved Knowledge Maps and Compute Matrices without installing Lemmata in each project. An explicit `lemmata.pythonPath` still takes priority.

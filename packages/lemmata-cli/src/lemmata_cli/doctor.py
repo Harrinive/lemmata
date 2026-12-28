@@ -14,7 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
-from lemmata_core.config import DEFAULT_EVENTS_REL, LEGACY_EVENTS_REL
+from lemmata_core.config import CONFIG_REL, CONVENTIONS_REL, DEFAULT_EVENTS_REL
 from lemmata_kg.markdown_store import MarkdownClaimStore
 from pydantic import BaseModel
 
@@ -467,7 +467,7 @@ def run_doctor(
         configured_aliases.extend(a.strip() for a in ssh_aliases if a and a.strip())
     elif project_dir is not None:
         proj_root = project_dir.resolve()
-        harness_file = proj_root / "lemmata.yaml"
+        harness_file = proj_root / CONFIG_REL
         if harness_file.is_file():
             try:
                 import yaml
@@ -521,10 +521,10 @@ def run_doctor(
                     )
                 )
 
-    # 8. Project-level checks (if `--project` has harness files)
+    # 8. Project-level checks (if `--project` has Lemmata files)
     if project_dir is not None:
         proj = project_dir.resolve()
-        for rel in ("lemmata.yaml", "conventions.yaml", "pyproject.toml", "AGENTS.md"):
+        for rel in (CONFIG_REL, CONVENTIONS_REL, "pyproject.toml"):
             fpath = proj / rel
             checks.append(
                 DoctorCheck(
@@ -549,34 +549,5 @@ def run_doctor(
                     ),
                 )
             )
-        legacy_path = proj / LEGACY_EVENTS_REL
-        if legacy_path.is_file():
-            if events_path.is_file():
-                checks.append(
-                    DoctorCheck(
-                        category="project",
-                        name=LEGACY_EVENTS_REL,
-                        status="warn",
-                        detail="Superseded by .research/events.jsonl; remove from Git with 'git rm knowledge/events.jsonl'.",
-                    )
-                )
-            else:
-                legacy_chain = MarkdownClaimStore(proj, events_rel=LEGACY_EVENTS_REL).verify_chain()
-                checks.append(
-                    DoctorCheck(
-                        category="project",
-                        name=LEGACY_EVENTS_REL,
-                        status="warn" if legacy_chain.valid else "missing",
-                        detail=(
-                            f"Legacy event log ({legacy_chain.event_count} events); will auto-migrate to "
-                            ".research/events.jsonl on next knowledge graph access, then remove with "
-                            "'git rm knowledge/events.jsonl'."
-                            if legacy_chain.valid
-                            else f"Legacy event log chain errors: {'; '.join(legacy_chain.errors[:2])}; "
-                            "will auto-migrate to .research/events.jsonl on next knowledge graph access, "
-                            "then remove with 'git rm knowledge/events.jsonl'."
-                        ),
-                    )
-                )
 
     return checks

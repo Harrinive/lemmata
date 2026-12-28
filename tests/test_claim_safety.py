@@ -56,8 +56,8 @@ def test_malformed_claim_rejects_entire_call(tmp_path, server, record, bad, repa
     assert "error" in result and repair in result["error"]
     with pytest.raises(ToolError, match=repair):
         asyncio.run(server.call_tool("record_claims", request))
-    assert not list(tmp_path.glob("knowledge/claims/*.md"))
-    assert not (tmp_path / ".research/pending_batch.json").exists()
+    assert not list(tmp_path.glob("lemmata/claims/*.md"))
+    assert not (tmp_path / ".lemmata/pending_batch.json").exists()
 
 
 def test_bad_batch_edge_does_not_create_partial_claims(tmp_path, record):
@@ -67,7 +67,7 @@ def test_bad_batch_edge_does_not_create_partial_claims(tmp_path, record):
         {"source": "NEW", "target": "NEW", "kind": "supersedes"},
     ]:
         assert "error" in record(claims=[OLD, NEW], edges=[edge])
-        assert not list(tmp_path.glob("knowledge/claims/*.md"))
+        assert not list(tmp_path.glob("lemmata/claims/*.md"))
 
 
 @pytest.mark.parametrize("inline", [True, False])
@@ -113,13 +113,13 @@ def test_correction_is_one_reversible_batch(tmp_path, record, inline):
 
 def test_correction_does_not_overwrite_human_edit(tmp_path, record):
     record(claims=[OLD])
-    path = tmp_path / "knowledge/claims/OLD.md"
+    path = tmp_path / "lemmata/claims/OLD.md"
     path.write_text(path.read_text() + "\nHuman caveat.\n")
     before = path.read_bytes()
     result = record(claims=[dict(NEW, edges=[LINK])])
     assert "supersede" in result["error"] and "propose_knowledge_refactor" in result["error"]
     assert path.read_bytes() == before
-    assert not (tmp_path / "knowledge/claims/NEW.md").exists()
+    assert not (tmp_path / "lemmata/claims/NEW.md").exists()
 
 
 def test_correction_recovery_restores_both_ends(tmp_path, record, monkeypatch):
@@ -144,7 +144,7 @@ def test_correction_recovery_restores_both_ends(tmp_path, record, monkeypatch):
 
 @pytest.fixture
 def receipt(tmp_path: Path):
-    save_conventions(ConventionLock(), tmp_path / "conventions.yaml")
+    save_conventions(ConventionLock(), tmp_path / "lemmata/conventions.yaml")
     return PhysicsVerificationGate(tmp_path).verify_contract(
         VerificationContract(contract_id="dummy", title="Finite"),
         metrics={"value": 1.0},
@@ -165,8 +165,9 @@ def test_draft_binds_current_evidence(tmp_path, record, receipt, link):
     saved = KnowledgeGraphEngine(tmp_path).get_node("NEW")
     assert saved.status == EpistemicStatus.PROPOSED
     assert [a.file for a in saved.artifacts if a.role == "verification_receipt"] == [
-        f".research/receipts/{receipt.receipt_id}.json"
+        f"lemmata/receipts/{receipt.receipt_id}.json"
     ]
+    assert (tmp_path / f"lemmata/receipts/{receipt.receipt_id}.json").is_file()
     assert result["claim_effects"]["NEW"]["receipt_id"] == receipt.receipt_id
 
 
@@ -183,7 +184,7 @@ def test_ambiguous_file_does_not_guess(tmp_path, record, receipt):
 def test_explicit_bad_receipt_cannot_fall_back_to_run(tmp_path, record, receipt):
     result = record(claims=[OLD, dict(NEW, run_id="one", receipt_id="wrong")])
     assert "error" in result and "receipt_id" in result["error"]
-    assert not list(tmp_path.glob("knowledge/claims/*.md"))
+    assert not list(tmp_path.glob("lemmata/claims/*.md"))
 
 
 def test_correction_cannot_reactivate_by_omission_or_form_a_cycle(tmp_path, record):
@@ -216,13 +217,14 @@ def test_protected_source_proposal_retires_target_only_after_approval(tmp_path, 
         {"receipt_id": ""},
         {"run_id": "  "},
         {"artifacts": [{"file": "bad", "role": "verification_receipt"}]},
-        {"artifacts": [{"file": ".research/receipts/unknown.json"}]},
+        {"artifacts": [{"file": ".lemmata/receipts/unknown.json"}]},
+        {"artifacts": [{"file": "lemmata/receipts/unknown.json"}]},
     ],
 )
 def test_bad_evidence_pointer_is_not_an_optional_file(tmp_path, record, bad):
     result = record(claims=[OLD, dict(NEW, **bad)])
     assert "error" in result
-    assert not list(tmp_path.glob("knowledge/claims/*.md"))
+    assert not list(tmp_path.glob("lemmata/claims/*.md"))
 
 
 def test_failed_live_readback_keeps_journal_for_recovery(tmp_path, record, monkeypatch):
@@ -230,7 +232,7 @@ def test_failed_live_readback_keeps_journal_for_recovery(tmp_path, record, monke
     apply = batch_recovery.apply
 
     def miss_write(engine, effect, **kwargs):
-        if effect.get("path") != "knowledge/claims/OLD.md":
+        if effect.get("path") != "lemmata/claims/OLD.md":
             apply(engine, effect, **kwargs)
 
     with monkeypatch.context() as patch:
@@ -256,7 +258,7 @@ def test_recovery_does_not_report_lapsed_evidence_as_current(
         patch.setattr(batch_recovery, "apply", interrupt)
         with pytest.raises(OSError, match="interrupted"):
             record(claims=[dict(NEW, receipt_id=receipt.receipt_id)])
-    save_conventions(ConventionLock(frequency_unit="MHz"), tmp_path / "conventions.yaml")
+    save_conventions(ConventionLock(frequency_unit="MHz"), tmp_path / "lemmata/conventions.yaml")
     result = KnowledgeGraphEngine(tmp_path).recover_pending_batch()
     assert result["claim_effects"]["NEW"]["receipt_id"] is None
     assert any(receipt.receipt_id in warning for warning in result["warnings"])
@@ -273,13 +275,13 @@ def test_conflicting_artifact_receipts_are_rejected(tmp_path, record, receipt):
             dict(
                 NEW,
                 artifacts=[
-                    {"file": f".research/receipts/{r.receipt_id}.json"} for r in (receipt, second)
+                    {"file": f".lemmata/receipts/{r.receipt_id}.json"} for r in (receipt, second)
                 ],
             )
         ]
     )
     assert "error" in result and "receipt_id" in result["error"]
-    assert not list(tmp_path.glob("knowledge/claims/*.md"))
+    assert not list(tmp_path.glob("lemmata/claims/*.md"))
 
 
 def test_new_receipt_cannot_replace_a_different_runs_evidence(tmp_path, record, receipt):
@@ -290,10 +292,10 @@ def test_new_receipt_cannot_replace_a_different_runs_evidence(tmp_path, record, 
     )
     draft = dict(NEW, receipt_id=receipt.receipt_id)
     assert "error" not in record(claims=[draft])
-    before = (tmp_path / "knowledge/claims/NEW.md").read_bytes()
+    before = (tmp_path / "lemmata/claims/NEW.md").read_bytes()
     result = record(claims=[dict(NEW, receipt_id=other.receipt_id)])
     assert "error" in result
-    assert (tmp_path / "knowledge/claims/NEW.md").read_bytes() == before
+    assert (tmp_path / "lemmata/claims/NEW.md").read_bytes() == before
 
 
 def test_known_output_cannot_be_attached_to_a_different_run(tmp_path, record, receipt):
@@ -303,4 +305,4 @@ def test_known_output_cannot_be_attached_to_a_different_run(tmp_path, record, re
         claims=[dict(NEW, receipt_id=receipt.receipt_id, artifacts=[{"file": "result.csv"}])]
     )
     assert "error" in result
-    assert not (tmp_path / "knowledge/claims/NEW.md").exists()
+    assert not (tmp_path / "lemmata/claims/NEW.md").exists()

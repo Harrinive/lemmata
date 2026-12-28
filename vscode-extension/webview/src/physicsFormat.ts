@@ -840,7 +840,7 @@ export function formatClaimPriorityLabel(
   return 'Supporting';
 }
 
-const CLAIM_STORAGE_PATH_RE = /^knowledge\/claims\/[^/]+\.md$/i;
+const CLAIM_STORAGE_PATH_RE = /^lemmata\/claims\/[^/]+\.md$/i;
 const CODE_ARTIFACT_EXTS = new Set([
   '.py',
   '.ipynb',
@@ -1401,7 +1401,7 @@ export function parseProposalChangesFallback(
   };
 
   for (const line of unifiedDiff.split('\n')) {
-    const mFile = /^(?:---|\+\+\+)\s+[ab]\/(?:knowledge\/claims\/)?(.+?)(?:\.md)?\s*$/.exec(line);
+    const mFile = /^(?:---|\+\+\+)\s+[ab]\/(?:lemmata\/claims\/)?(.+?)(?:\.md)?\s*$/.exec(line);
     if (mFile) {
       if (line.startsWith('---')) flush();
       const cid = basenameOf(mFile[1].trim()).replace(/\.md$/i, '');

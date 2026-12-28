@@ -103,7 +103,7 @@ _SKIP_DIRS = frozenset(
         ".pytest_cache",
         ".mypy_cache",
         ".ruff_cache",
-        ".research",
+        ".lemmata",
         ".claude",
         ".vscode",
         ".sillon",
@@ -636,12 +636,12 @@ def prepare_spoiler_free_workspace(
                     redacted_lines += r_lines
 
     # Initialize neutral workspace config and empty claims directory (zero paper title leakage)
-    save_conventions(ConventionLock(), dest_root / "conventions.yaml")
+    save_conventions(ConventionLock(), dest_root / "lemmata" / "conventions.yaml")
     save_lemmata_config(
         LemmataConfig(project_name="research-corpus", domain="superconducting-qubits"),
-        dest_root / "lemmata.yaml",
+        dest_root / "lemmata" / "config.yaml",
     )
-    (dest_root / "knowledge" / "claims").mkdir(parents=True, exist_ok=True)
+    (dest_root / "lemmata" / "claims").mkdir(parents=True, exist_ok=True)
 
     # Full destination spoiler audit
     spoiler_hits, hit_locations = scan_directory_for_spoilers(dest_root, spec.spoiler_regex)
@@ -674,20 +674,20 @@ def prepare_spoiler_free_workspace(
 def _build_baseline_prompt() -> str:
     return (
         "Please organize all research work in this workspace into a Living Knowledge Graph under "
-        "`knowledge/claims/` using the available physics workbench tools.\n\n"
+        "`lemmata/claims/` using the available physics workbench tools.\n\n"
         "Survey the notes, derivations, notebooks, scripts, explorations, and older/obsolete "
         "drafts in this directory. Record the physical findings, theorems, derivations, supporting "
         "numerical/analytical evidence, and any dropped or superseded approaches as atomic claims "
-        "under `knowledge/claims/`, linked with typed edges (`depends_on`, `supports`, `assumes`, "
+        "under `lemmata/claims/`, linked with typed edges (`depends_on`, `supports`, `assumes`, "
         "`supersedes`, `refutes`) and grounded to existing workspace-relative file paths. Record "
-        "ruled-out physical regimes in `knowledge/BACKTRACKS.md` where appropriate."
+        "ruled-out physical regimes in `lemmata/BACKTRACKS.md` where appropriate."
     )
 
 
 def _build_contender_x_prompt() -> str:
     return (
         "Organize this entire physics research workspace into a prioritized Living Knowledge Graph "
-        "under `knowledge/claims/`.\n\n"
+        "under `lemmata/claims/`.\n\n"
         "Workflow (Incremental Write-Early Rhythm — NEVER hold all claims until the final turn!):\n"
         "1. Start with `survey_research_corpus` to see every active, exploratory, script, archive, "
         "and obsolete workstream at equalized token weight. Combine related file inspections into compact "
@@ -700,7 +700,7 @@ def _build_contender_x_prompt() -> str:
         "workstreams and commit their `supporting` claims.\n"
         "   - **Batch 3:** Inspect obsolete and superseded draft history, commit `archived`/`refuted` "
         "claims with atomic counterexample `refutes` and `newer --supersedes--> older` links, write "
-        "`knowledge/BACKTRACKS.md`, and resolve EVERY item in inline `structural_warnings`.\n"
+        "`lemmata/BACKTRACKS.md`, and resolve EVERY item in inline `structural_warnings`.\n"
         "3. Preserve everything learned across the corpus — never discard exploratory, side-application, "
         "or obsolete/superseded work. Assign big-picture `priority` orthogonal to epistemic `status` (3 tiers):\n"
         "   - `core`: 3–7 foundational claims (order auto-derived from the DAG) answering the "
@@ -746,7 +746,7 @@ def _build_contender_x_prompt() -> str:
         "and reserve `proposed` for genuinely unverified, conditional, "
         "by-inspection, or unaudited numerical claims; reserve `stale` strictly for *active* claims needing "
         "re-verification (never `archived` claims); mark falsified targets `refuted` and retired/remediated archived "
-        "items `superseded` or `refuted`. Record ruled-out directions in `knowledge/BACKTRACKS.md`.\n"
+        "items `superseded` or `refuted`. Record ruled-out directions in `lemmata/BACKTRACKS.md`.\n"
         "7. Provide concise `archive_reason` on `archived` claims, ground every claim to existing "
         "workspace-relative file paths via `record_claims`, and resolve EVERY inline `structural_warnings` "
         "item before finishing."
@@ -1426,8 +1426,8 @@ def export_review_bundle(
             lines.append("")
 
     # Backtracks
-    lines.extend(["## 4. Ruled-Out Directions (`knowledge/BACKTRACKS.md`)", ""])
-    backtracks_path = ws / "knowledge" / "BACKTRACKS.md"
+    lines.extend(["## 4. Ruled-Out Directions (`lemmata/BACKTRACKS.md`)", ""])
+    backtracks_path = ws / "lemmata" / "BACKTRACKS.md"
     if backtracks_path.is_file() and backtracks_path.read_text(encoding="utf-8").strip():
         lines.append(_anonymize_host_paths(backtracks_path.read_text(encoding="utf-8").strip()))
     else:

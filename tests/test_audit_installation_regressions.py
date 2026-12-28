@@ -59,7 +59,25 @@ def test_explicit_global_binding(tmp_path):
     assert 'global' in result.detail.lower()
 
 
-@pytest.mark.parametrize('field', ['conventions_file', 'knowledge_dir', 'claims_dir', 'events_log', 'backtracks_file', 'runs_dir', 'research_state_dir', 'trash_dir'])
+@pytest.mark.parametrize(
+    'field',
+    [
+        'conventions_file',
+        'knowledge_dir',
+        'claims_dir',
+        'lenses_dir',
+        'receipts_dir',
+        'local_receipts_dir',
+        'views_dir',
+        'runs_jsonl',
+        'figures_jsonl',
+        'events_log',
+        'backtracks_file',
+        'runs_dir',
+        'research_state_dir',
+        'trash_dir',
+    ],
+)
 @pytest.mark.parametrize('consumer', ['config', 'engine', 'browser', 'mcp', 'curator'])
 def test_unsupported_runtime_layout_fails_before_writes(tmp_path, field, consumer):
     from lemmata_cli.mcp_schemas import _resolve_workspace
@@ -67,7 +85,8 @@ def test_unsupported_runtime_layout_fails_before_writes(tmp_path, field, consume
     from lemmata_core.config import load_lemmata_config
     from lemmata_kg import KnowledgeGraphEngine
     from lemmata_kg.curator import run_stage_a
-    path = tmp_path / 'lemmata.yaml'
+    path = tmp_path / 'lemmata/config.yaml'
+    path.parent.mkdir(parents=True, exist_ok=True)
     original = f'paths:\n  {field}: alternate\n'
     path.write_text(original)
     calls = {'config': lambda: load_lemmata_config(path),
@@ -78,12 +97,14 @@ def test_unsupported_runtime_layout_fails_before_writes(tmp_path, field, consume
     with pytest.raises(ValueError, match=field):
         calls[consumer]()
     assert path.read_text() == original
-    assert sorted(p.name for p in tmp_path.iterdir()) == ['lemmata.yaml']
+    assert sorted(p.name for p in tmp_path.iterdir()) == ['lemmata']
+    assert sorted(p.name for p in (tmp_path / 'lemmata').iterdir()) == ['config.yaml']
 
 
 def test_publication_layout_metadata_remains_supported(tmp_path):
     from lemmata_core.config import load_lemmata_config
-    path = tmp_path / 'lemmata.yaml'
+    path = tmp_path / 'lemmata/config.yaml'
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text('paths:\n  paper_dir: manuscript\n  notebooks_dir: analysis\n  contracts_dir: checks\n')
     cfg = load_lemmata_config(path)
     assert cfg.paths.paper_dir == 'manuscript'
@@ -174,10 +195,10 @@ def test_upgrade_reloads_manifest_before_integrations(tmp_path, monkeypatch):
     seen = []
     def run(cmd, cwd):
         if cmd[1:] == ['tool', 'upgrade', 'lemmata']:
-            manifest_path.write_text(initial.replace('0.4.0', '0.4.1'))
+            manifest_path.write_text(initial.replace('0.5.0', '0.5.1'))
             plugin = bundled / 'plugins/lemmata/plugin.json'
             data = json.loads(plugin.read_text())
-            data['version'] = '0.4.1'
+            data['version'] = '0.5.1'
             plugin.write_text(json.dumps(data))
         if cmd[0] == str(tmp_path / 'python'):
             arguments = json.loads(cmd[-1])
@@ -198,8 +219,8 @@ def test_upgrade_reloads_manifest_before_integrations(tmp_path, monkeypatch):
         lemmata_root=bundled, home_dir=tmp_path / 'home', os_name='linux',
         which_fn=lambda name: '/fixture/' + name)
     assert all(a.ok for a in plan.actions)
-    assert seen == ['0.4.1']
-    assert any('0.4.1' in a.command for a in plan.actions if a.category == 'vscode')
+    assert seen == ['0.5.1']
+    assert any('0.5.1' in a.command for a in plan.actions if a.category == 'vscode')
 
 
 @pytest.mark.parametrize('failed_endpoint', ['commits/main', 'releases/latest', 'license'])
@@ -251,7 +272,7 @@ def test_bundled_registry_resolves_declared_assets(tmp_path):
     registry = load_registry(bundled / 'registry.yaml')
     assert load_audit_index(Path(registry.audit_index))
     plan = build_swap_plan(registry, 'knowledge_graph', repo_root=tmp_path / 'outside')
-    assert plan.playbook_content and 'Rollback' in plan.playbook_content
+    assert plan.playbook_content and 'rollback' in plan.playbook_content.lower()
 
 
 def test_upstream_release_404_is_known_absence():

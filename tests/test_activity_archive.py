@@ -103,7 +103,7 @@ def _seed_claims(workspace: Path, *claim_ids: str) -> None:
 
 
 def _read_ledger_dict(workspace: Path) -> dict[str, dict[str, Any]]:
-    raw = json.loads((workspace / ".research" / "activity.json").read_text(encoding="utf-8"))
+    raw = json.loads((workspace / ".lemmata" / "activity.json").read_text(encoding="utf-8"))
     return {entry["id"]: entry for entry in raw.get("activities", [])}
 
 
@@ -570,7 +570,7 @@ def test_non_acpira_and_unknown_sessions_are_never_touched(
         ),
     )
     # Slurm cluster job
-    jobs_file = ws / ".research" / "cluster_jobs.json"
+    jobs_file = ws / ".lemmata" / "cluster_jobs.json"
     jobs_file.parent.mkdir(parents=True, exist_ok=True)
     jobs_file.write_text(
         json.dumps(

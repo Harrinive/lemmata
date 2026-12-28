@@ -1,4 +1,4 @@
-"""Physics conventions lock (`conventions.yaml`) and `ASSERT_CONVENTION` checking."""
+"""Physics conventions lock (`lemmata/conventions.yaml`) and `ASSERT_CONVENTION` checking."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ ASSERT_CONVENTION_RE = re.compile(
 
 
 class ConventionLock(BaseModel):
-    """Canonical unit, sign, and numerical convention lock (`conventions.yaml`)."""
+    """Canonical unit, sign, and numerical convention lock (`lemmata/conventions.yaml`)."""
 
     schema_version: int = 1
     hbar: str = "1"
@@ -87,7 +87,7 @@ class ConventionAssertion(BaseModel):
 
 
 class ConventionDrift(BaseModel):
-    """Mismatch between a source assertion and `conventions.yaml`."""
+    """Mismatch between a source assertion and `lemmata/conventions.yaml`."""
 
     key: str
     expected_in_source: str
@@ -169,7 +169,7 @@ def check_convention_drift(
                     locked_value=None,
                     file=assertion.file,
                     line=assertion.line,
-                    reason=f"Key '{assertion.key}' is not declared in conventions.yaml",
+                    reason=f"Key '{assertion.key}' is not declared in lemmata/conventions.yaml",
                 )
             )
         else:

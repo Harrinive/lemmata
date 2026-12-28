@@ -2,7 +2,7 @@
 
 Implements a 4-stage, volume-bias-resistant synthesis pipeline (`contender_y`) that
 turns a raw multi-folder physics research workspace into a prioritized Living
-Knowledge Graph under `knowledge/claims/`:
+Knowledge Graph under `lemmata/claims/`:
 
 1. **Stage 1 — Deterministic Cartography (`scan_research_corpus`):**
    Pure-Python (< 1 s) corpus inventory collapsing draft version series into
@@ -17,12 +17,12 @@ Knowledge Graph under `knowledge/claims/`:
    Equipped with full `lemmata-mcp` + upgraded organizer context, reads
    all dossiers + the `CorpusInventory` centrality table and builds the graph via
    `record_claims` (3–7 `core` spine claims, `supporting`, `archived`,
-   `knowledge/BACKTRACKS.md`, and inline `structural_warnings`).
+   `lemmata/BACKTRACKS.md`, and inline `structural_warnings`).
 4. **Stage 4 — Cold Devil's Advocate Pruner (`claude -p --model <pruner_model>`):**
    Adversarially challenges every `core` claim against central-thesis criteria,
    audits epistemic honesty against validation files, fixes every structural
    issue flagged by `analyze_knowledge_graph`, and ensures a clean
-   `knowledge/lenses/main-paper.yaml` lens is persisted via `save_lens`.
+   `lemmata/lenses/main-paper.yaml` lens is persisted via `save_lens`.
 """
 
 from __future__ import annotations
@@ -51,6 +51,7 @@ from lemmata_core.agent_runner import (
 from lemmata_core.agent_runner import (
     build_agent_command as _core_build_agent_command,
 )
+from lemmata_core.config import BACKTRACKS_REL, CLAIMS_REL, LENSES_REL
 from lemmata_core.models import ClaimPriority
 from pydantic import BaseModel, Field
 
@@ -747,8 +748,8 @@ def _build_stage3_editor_prompt(
         "(`status=\"superseded\"` or `\"refuted\"`, never `\"stale\"`), each linked by an explicit "
         "incoming `newer --supersedes--> archived` or `counterexample --refutes--> archived` edge "
         "(not merely `cites`), with an optional concise `archive_reason`.\n"
-        "3. **Institutional Memory (`knowledge/BACKTRACKS.md`):** Append any major ruled-out physical regimes, "
-        "abandoned approaches, or falsified directions to `knowledge/BACKTRACKS.md`.\n"
+        f"3. **Institutional Memory (`{BACKTRACKS_REL}`):** Append any major ruled-out physical regimes, "
+        f"abandoned approaches, or falsified directions to `{BACKTRACKS_REL}`.\n"
         "4. **Uniform Epistemic Honesty Across Derivation Cones:** Use strictly the 4 orthogonal "
         "`kind` values: `assumption` (premises, definitions, operational scope, parameter regimes), "
         "`analytic` (mathematical derivations, theorems, lemmas, analytical no-gos), `numeric` "
@@ -899,7 +900,7 @@ def _build_cold_referee_prompt(
         "(zero singletons, zero raw kebab-case folder slugs, shared foundations in the earliest cluster).\n"
         "   - `stub_or_boilerplate_ids`: fold tiny empty stubs (< 180 B) or pure style files into a "
         "parent claim's `artifacts`, remove any incoming edge references to the stub ID, and delete "
-        "`knowledge/claims/<stub_id>.md`.\n"
+        f"`{CLAIMS_REL}/<stub_id>.md`.\n"
         "   - `core_subgraph_disconnected_ids` & `disconnected_core_ids`: ensure direct core-to-core "
         "causal/logical edges form one connected `core`-only spine (`3-7` core claims, `core_share <= 0.35`, "
         "focused on primary thesis results without over-bundling auxiliary/ruled-out appendix constructions).\n"
@@ -921,7 +922,7 @@ def _build_cold_referee_prompt(
         "criteria citing synthesis).\n"
         "3. **Refutations, Real Figures, Regimes & Uniform Epistemic Calibration:**\n"
         "   - Represent disproved draft hypotheses as atomic `analytic`/`numeric --refutes--> archived(status='refuted')` "
-        "pairs and keep `knowledge/BACKTRACKS.md` aligned.\n"
+        f"pairs and keep `{BACKTRACKS_REL}` aligned.\n"
         "   - Replace zero-data diagram-inventory nodes with inline `ArtifactRef(file=..., role='figure')` "
         "attachments from the `.png`/`.svg` list above directly on the claims they illustrate, and ensure "
         "non-figure source artifacts carry accurate `line_start`, `line_end`, `label`, and `anchor`.\n"
@@ -936,7 +937,7 @@ def _build_cold_referee_prompt(
         "conditional, by-inspection, or unaudited numerical claims; reserve `stale` strictly for *active* claims "
         "needing re-verification (never `archived` claims, which take `superseded` or `refuted`).\n"
         "4. **Editing Mechanics:** Use `record_claims` to add or update claims (validates disk paths, "
-        "checks edge semantics, and returns inline `structural_warnings`). For editing existing draft claims under `knowledge/claims/<id>.md` "
+        f"checks edge semantics, and returns inline `structural_warnings`). For editing existing draft claims under `{CLAIMS_REL}/<id>.md` "
         "(removing bad edges in YAML `edges:`, updating fields/statements/artifacts, or deleting empty "
         "stub files after folding artifacts), edit those Markdown files directly while keeping valid YAML "
         "frontmatter and clean `$...$` LaTeX (use `propose_knowledge_refactor` only for `user_locked` claims).\n"
@@ -944,7 +945,7 @@ def _build_cold_referee_prompt(
         "above. Do NOT crawl the whole workspace — inspect at most 4–6 specific cited files to verify "
         "equations, counterexamples, or convention conflicts, apply your fixes promptly in 1–2 targeted "
         "edits/batches, verify inline `structural_warnings` on `record_claims` is clean, and ensure "
-        "`knowledge/lenses/main-paper.yaml` matches the final `core` spine.\n"
+        f"`{LENSES_REL}/main-paper.yaml` matches the final `core` spine.\n"
         "6. **Black-Box Rule:** Never read `~/.acpira/plugins`, `workspace_bin.json`, or workbench source files."
     )
 
@@ -984,7 +985,7 @@ def _build_stage4_pruner_prompt(
         "`cluster_hygiene_issues`, `stub_or_boilerplate_ids`, `long_core_title_ids`, "
         "`archived_stale_ids`, `archived_without_lineage_ids`\n"
         "   - `has_dependency_cycle` (if a cycle edge must be removed, edit the outgoing edge in "
-        "`knowledge/claims/<source_id>.md` cleanly and re-audit)\n"
+        f"`{CLAIMS_REL}/<source_id>.md` cleanly and re-audit)\n"
         "   - `misprioritized_archived_ids` (never leave `superseded`/`refuted`/`quarantined` at `core`)\n"
         "   - `ungrounded_claim_ids` (attach valid existing workspace-relative file paths)\n"
         "   - `orphan_claim_ids` (wire missing physical edges)\n"
@@ -994,9 +995,9 @@ def _build_stage4_pruner_prompt(
         "across all tiers including `archived` (no raw ASCII-TeX outside "
         "`$...$`, no backtick filenames in prose), clean human-readable/`$...$` `regime` values (no `snake_case` "
         "slugs or bare `{}`), no mutable `\"Core N\"` indices in edge notes, and `synthesis --assumes/depends_on--> criteria`.\n"
-        "4. **Narrative Lens:** Ensure a clean narrative lens `knowledge/lenses/main-paper.yaml` reflects "
+        f"4. **Narrative Lens:** Ensure a clean narrative lens `{LENSES_REL}/main-paper.yaml` reflects "
         "the final `core` spine, `supporting` appendix, and deferred `archived` clusters "
-        "(you may write `knowledge/lenses/main-paper.yaml` with `id`, `title`, `spine`, `appendix`, "
+        f"(you may write `{LENSES_REL}/main-paper.yaml` with `id`, `title`, `spine`, `appendix`, "
         "`deferred_clusters`, or leave it for the post-stage lens writer).\n"
         "5. **Re-Verify:** Confirm inline `structural_warnings` from `record_claims` reports zero blocking issues.\n"
         "6. **Black-Box Rule:** Never read `~/.acpira/plugins`, `workspace_bin.json`, or workbench source files."
@@ -1004,9 +1005,9 @@ def _build_stage4_pruner_prompt(
 
 
 def ensure_main_paper_lens(workspace_root: Path, *, overwrite: bool = False) -> Path:
-    """Persist a clean `knowledge/lenses/main-paper.yaml` from the final graph if missing or stale."""
+    """Persist a clean `lemmata/lenses/main-paper.yaml` from the final graph if missing or stale."""
     root = workspace_root.expanduser().resolve()
-    target = root / "knowledge" / "lenses" / "main-paper.yaml"
+    target = root / LENSES_REL / "main-paper.yaml"
 
     eng = KnowledgeGraphEngine(root)
     eng.rebuild_index()
@@ -1158,8 +1159,8 @@ def run_cold_referee_polish(
 
 
 def count_invalid_claim_files(workspace_root: Path) -> tuple[int, list[str]]:
-    """Validate every `knowledge/claims/*.md` file against `parse_claim_markdown`."""
-    claims_dir = workspace_root.expanduser().resolve() / "knowledge" / "claims"
+    """Validate every `lemmata/claims/*.md` file against `parse_claim_markdown`."""
+    claims_dir = workspace_root.expanduser().resolve() / CLAIMS_REL
     if not claims_dir.is_dir():
         return 0, []
     invalid: list[str] = []
@@ -1452,7 +1453,7 @@ def run_editorial_board_synthesis(
             )
         )
 
-    # Ensure a clean `knowledge/lenses/main-paper.yaml` exists and check invalid claim files
+    # Ensure a clean `lemmata/lenses/main-paper.yaml` exists and check invalid claim files
     lens_path = ensure_main_paper_lens(root)
     invalid_claim_count, _ = count_invalid_claim_files(root)
     total_errors += invalid_claim_count

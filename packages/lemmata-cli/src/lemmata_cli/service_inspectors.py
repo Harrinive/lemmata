@@ -531,7 +531,7 @@ class _InspectorsMixin(_ServiceBase):
         seen_paths: set[Path] = set()
         warnings: list[dict[str, str]] = []
 
-        for rel_dir in (".lemmata/views", "studies/views"):
+        for rel_dir in ("lemmata/views", "studies/views"):
             base_dir = self.workspace / rel_dir
             if not base_dir.is_dir():
                 continue
@@ -635,7 +635,7 @@ class _InspectorsMixin(_ServiceBase):
         return views, warnings
 
     def save_custom_view(self, view_payload: dict[str, Any]) -> dict[str, Any]:
-        """Validate and atomically persist a Tier 2 `StudyViewSpec` into `.lemmata/views/<id>.yaml`."""
+        """Validate and atomically persist a Tier 2 `StudyViewSpec` into `lemmata/views/<id>.yaml`."""
         if not isinstance(view_payload, dict):
             raise ValueError("view_payload must be a dictionary")
 
@@ -648,14 +648,14 @@ class _InspectorsMixin(_ServiceBase):
             safe_id = _validate_safe_view_id(_slugify_view_id(title or "custom-view"))
 
         data["id"] = safe_id
-        rel_path = f".lemmata/views/{safe_id}.yaml"
+        rel_path = f"lemmata/views/{safe_id}.yaml"
         data["source_path"] = rel_path
 
         spec = self._confine_view_sources(StudyViewSpec.model_validate(data))
-        views_dir = (self.workspace / ".lemmata" / "views").resolve()
+        views_dir = (self.workspace / "lemmata" / "views").resolve()
         target = (views_dir / f"{spec.id}.yaml").resolve()
         if not target.is_relative_to(views_dir):
-            raise ValueError(f"Refusing to write view outside .lemmata/views: {spec.id!r}")
+            raise ValueError(f"Refusing to write view outside lemmata/views: {spec.id!r}")
 
         to_dump = spec.model_dump(mode="json", exclude_none=True)
         to_dump.pop("source_path", None)
@@ -669,9 +669,9 @@ class _InspectorsMixin(_ServiceBase):
         }
 
     def delete_custom_view(self, view_id: str) -> dict[str, Any]:
-        """Delete a persisted view strictly confined to `.lemmata/views/<safe_id>.{yaml,yml,json}`."""
+        """Delete a persisted view strictly confined to `lemmata/views/<safe_id>.{yaml,yml,json}`."""
         safe_id = _validate_safe_view_id(view_id)
-        views_dir = (self.workspace / ".lemmata" / "views").resolve()
+        views_dir = (self.workspace / "lemmata" / "views").resolve()
         deleted = False
         if views_dir.is_dir():
             for ext in (".yaml", ".yml", ".json"):
@@ -680,7 +680,7 @@ class _InspectorsMixin(_ServiceBase):
                     continue
                 resolved = candidate.resolve()
                 if not resolved.is_relative_to(views_dir):
-                    raise ValueError(f"Refusing to delete view escaping .lemmata/views: {view_id!r}")
+                    raise ValueError(f"Refusing to delete view escaping lemmata/views: {view_id!r}")
                 if candidate.is_file():
                     candidate.unlink()
                     deleted = True

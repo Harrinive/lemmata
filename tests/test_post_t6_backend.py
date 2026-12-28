@@ -299,7 +299,7 @@ def test_study_figure_cross_linking_and_plotting_study_suppression(tmp_path: Pat
         )
     )
 
-    fig_log = tmp_path / "runs" / "figures.jsonl"
+    fig_log = tmp_path / "lemmata" / "figures.jsonl"
     fig_log.parent.mkdir(parents=True, exist_ok=True)
     fig_log.write_text(
         "\n".join(

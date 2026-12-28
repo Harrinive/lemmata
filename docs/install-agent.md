@@ -38,7 +38,7 @@ If `uv` is missing, install it for the user's platform.
 
 ## Step 2. Install `lemmata` and `lemmata-mcp`
 
-Install the latest published PyPI release (currently `0.4.0`) as a global `uv` tool (no `git clone` required):
+Install the latest published PyPI release (currently `0.5.0`) as a global `uv` tool (no `git clone` required):
 
 ```bash
 uv tool install --upgrade lemmata
@@ -86,7 +86,7 @@ command -v code || test -x "/Applications/Visual Studio Code.app/Contents/Resour
   ```bash
   lemmata install-vscode-extension --json
   ```
-- The installer verifies bridge imports in isolated mode (`-I`) and writes the shared per-user Python interpreter path atomically to `~/.local/share/lemmata/vscode-python`. For an existing research folder, open the folder containing `lemmata.yaml` and verify that **Knowledge Map** and **Compute & Data** load. Skip project initialization and `uv sync` when the goal is only to view saved results.
+- The installer verifies bridge imports in isolated mode (`-I`) and writes the shared per-user Python interpreter path atomically to `~/.local/share/lemmata/vscode-python`. For an existing research folder, open the folder containing `lemmata/config.yaml` and verify that **Knowledge Map** and **Compute & Data** load. Skip project initialization and `uv sync` when the goal is only to view saved results.
 - **Interpreter override (`lemmata.pythonPath`).** If the user sets `lemmata.pythonPath` in VS Code user or workspace settings, the extension tries that interpreter first before falling back to `~/.local/share/lemmata/vscode-python` and the Lemmata `uv` tool. Clear `lemmata.pythonPath` to return to the shared per-user installation.
 - To also install the companion physics VS Code extensions (`hotic.acpira`, `h5web.vscode-h5web`, `marimo-team.vscode-marimo`, `james-yu.latex-workshop`, `mblode.zotero`):
   ```bash
@@ -121,6 +121,8 @@ If the user asked to create or initialize a physics project directory:
 lemmata init <target-dir>
 cd <target-dir> && uv sync
 ```
+
+`lemmata init` creates the tracked `lemmata/` directory, the gitignored `.lemmata/` directory, `pyproject.toml`, `.gitignore`, `runs/`, and `notebooks/`. It never creates or modifies user-owned `AGENTS.md`, `.agents/hooks.json`, or a vendored `hooks/` folder.
 
 Add `--domain superconducting-qubits` or `--with-hpc` only when the user requests them.
 
@@ -161,10 +163,13 @@ Keep these constraints in mind when troubleshooting client scopes, upgrades, wor
 - Supported `uv` upgrades start the owned environment's Python in isolated mode (`-I`) to load the new implementation and manifest while retaining the selected profile, role, client, scope, and paths. A failed handoff reports the failure without executing stale integration code.
 - Missing versioned `.vsix` assets fail explicitly instead of substituting an unversioned Marketplace extension. Live client activation and host launch-directory routing still require host-specific verification.
 
-### Workspace paths and conventions
+### Workspace paths, hooks, and conventions
 
-- Workspaces use canonical runtime paths for `conventions.yaml`, `knowledge/claims/`, `knowledge/BACKTRACKS.md`, `.research/events.jsonl`, `runs/`, `.research/`, and trash. Overrides of those `paths` fields in `lemmata.yaml` fail before the MCP server, browser, curator, or graph engine reads or writes research data, with no automatic migration.
-- `paper_dir`, `notebooks_dir`, and `contracts_dir` remain configurable publication and layout metadata. Per-verification `VerificationContract.conventions_file` and explicit curator conventions inputs remain supported.
+- Tracked Lemmata project state lives under `lemmata/` (`lemmata/config.yaml`, `lemmata/conventions.yaml`, `lemmata/BACKTRACKS.md`, `lemmata/runs.jsonl`, `lemmata/figures.jsonl`, `lemmata/claims/*.md`, `lemmata/lenses/*.yaml`, `lemmata/receipts/*.json`, `lemmata/views/*.yaml`, and `lemmata/contracts/`).
+- Disposable and machine-local state lives under gitignored `.lemmata/` (`runs.sqlite`, `kg.sqlite`, `events.jsonl`, `change_history.json`, `kg_curator_state.json`, `proposals/`, `receipts/`, `progress/`, `run-metrics/`, `run-stdout/`, `thumbs/`, `trash/`, advisory locks, and activity or session files).
+- Workspaces use canonical runtime paths for `lemmata/` tracked files, `runs/`, `.lemmata/`, and `.lemmata/trash/`. Overrides of those `paths` fields in `lemmata/config.yaml` fail before the MCP server, browser, curator, or graph engine reads or writes research data, with no automatic migration.
+- `paper_dir`, `notebooks_dir`, and `contracts_dir` (default `lemmata/contracts`) remain configurable publication and layout metadata. Per-verification `VerificationContract.conventions_file` and explicit curator conventions inputs remain supported.
+- In Acpira, `plugins/lemmata/run_hook.py` enforces `beforeEdit` and `afterTurn` directly from packaged `lemmata_core.hooks`. Outside Acpira, agents can run `lemmata hook <before-prompt|before-edit|after-turn|guard-binaries|check-conventions>` and `lemmata track` from the CLI without vendoring `hooks/` into the workspace.
 
 ### Diagnostics, activity, and upstream checks
 

@@ -1,0 +1,1220 @@
+#!/usr/bin/env python3
+"""Programmatic live progress tracker and run auto-completer for simulation scripts (pure Python stdlib).
+
+Wraps any local script or command, streams stdout/stderr live without buffering,
+parses standard progress lines (`[12/50]`, `12/50`, `step 12 of 50`, `42%`,
+`tqdm` bars, or `LEMMATA_PROGRESS: {...}`), and atomically writes
+`.lemmata/progress/<run_id>.json` so the Lemmata Compute Matrix renders a live
+progress bar without manual agent status reports.
+
+On exit, automatically discovers newly created or updated figure (`.png`, `.svg`, `.pdf`)
+and data (`.h5`, `.hdf5`, `.npz`, `.npy`, `.csv`, `.tsv`, output `.json`) artifacts, records `source_files`
+and elapsed runtime, falls back to the script's module docstring for `scientific_intent`,
+updates the `RunCard` cleanly, and exports `LEMMATA_TRACKED_RUN_ID` in the subprocess env
+so any follow-up `log_study_run` updates the same run in place.
+
+Print one `METRICS_JSON: {"gap":1.23}` line for a subsequent `verify={}` call.
+The wrapper saves only the numeric report, never a receipt. Raw logs remain opt-in.
+
+    lemmata track --study "Bare Spectrum" --claim C-01 -- scripts/sweep.py
+    lemmata track auto --study "Bare Spectrum" -- scripts/sweep.py
+    lemmata track <run_id> -- scripts/sweep.py [args...]
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import contextlib
+import hashlib
+import json
+import math
+import os
+import re
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+_CONVENTIONS_REL = "lemmata/conventions.yaml"
+_RUNS_JSONL_REL = "lemmata/runs.jsonl"
+_RUNS_DB_REL = ".lemmata/runs.sqlite"
+_PROGRESS_DIR_REL = ".lemmata/progress"
+_RUN_METRICS_DIR_REL = ".lemmata/run-metrics"
+_RUN_STDOUT_DIR_REL = ".lemmata/run-stdout"
+
+_STRUCTURED_RE = re.compile(r"LEMMATA_PROGRESS\s*:\s*(\{.*\})\s*$")
+_TQDM_RE = re.compile(
+    r"(?:(?P<stage>[^:|]{1,48}):\s*)?(?P<pct>\d{1,3})%\|[^|]*\|\s*(?P<done>\d+)\s*/\s*(?P<total>\d+)"
+)
+_BRACKET_FRAC_RE = re.compile(
+    r"[\[(]\s*(?P<done>\d+)\s*/\s*(?P<total>\d+)\s*[\])](?:\s*[:\-–—]?\s*(?P<stage>[^\r\n]*))?"
+)
+_WORD_FRAC_RE = re.compile(
+    r"\b(?:phase|step|pt|point|iter|iteration|sweep|batch|stage|run|grid|task|progress)\b"
+    r"[^\d\r\n]{0,12}(?P<done>\d+)\s*(?:/|of)\s*(?P<total>\d+)"
+    r"(?:\s*[\])]?\s*[:\-–—]?\s*(?P<stage>[^\r\n]*))?",
+    re.IGNORECASE,
+)
+_PCT_RE = re.compile(
+    r"(?:(?P<stage>[A-Za-z][A-Za-z0-9 _\-/]{1,48}?)\s*[:\-–—]\s*)?(?P<pct>\d{1,3}(?:\.\d+)?)\s*%"
+)
+
+_FIGURE_EXTS = frozenset({".png", ".svg", ".pdf"})
+_DATA_EXTS = frozenset({".h5", ".hdf5", ".npz", ".npy", ".csv", ".tsv", ".json"})
+_TRACKED_ARTIFACT_EXTS = _FIGURE_EXTS | _DATA_EXTS
+_SCAN_SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".venv",
+        ".agents",
+        ".lemmata",
+        "lemmata",
+        "__pycache__",
+        "node_modules",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+    }
+)
+
+_RUNS_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS runs (
+    run_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    logic_hash TEXT,
+    ast_hash TEXT,
+    source_hash TEXT,
+    conventions_sha256 TEXT,
+    overall_health TEXT NOT NULL,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    started_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    parameters_json TEXT NOT NULL,
+    observables_json TEXT NOT NULL,
+    tags_json TEXT NOT NULL,
+    figures_json TEXT NOT NULL,
+    hdf5_datasets_json TEXT NOT NULL,
+    card_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS ix_runs_pinned ON runs(pinned);
+CREATE INDEX IF NOT EXISTS ix_runs_logic_hash ON runs(logic_hash);
+CREATE INDEX IF NOT EXISTS ix_runs_status ON runs(status);
+
+CREATE TABLE IF NOT EXISTS figures (
+    figure_id TEXT PRIMARY KEY,
+    fig_path TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    run_ids_json TEXT NOT NULL,
+    used_datasets_json TEXT NOT NULL,
+    caption TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS ix_figures_sha256 ON figures(sha256);
+CREATE INDEX IF NOT EXISTS ix_figures_path ON figures(fig_path);
+"""
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _clean_stage(raw: str | None, max_chars: int = 80) -> str:
+    if not raw:
+        return ""
+    cleaned = re.sub(r"\s+", " ", raw).strip(" \t\r\n:|-–—")
+    if len(cleaned) <= max_chars:
+        return cleaned
+    if max_chars <= 3:
+        return cleaned[:max_chars]
+    budget = max_chars - 1  # reserve room for ellipsis
+    cut = cleaned[:budget]
+    if budget < len(cleaned) and not cleaned[budget].isspace():
+        last_space = cut.rfind(" ")
+        if last_space >= max(1, budget // 2):
+            cut = cut[:last_space]
+    cut = cut.rstrip(" \t,;:(=-–—>[")
+    return f"{cut}…" if cut else cleaned[:budget] + "…"
+
+
+_RUNNING_MAX_PCT = 99.0
+_DEFAULT_HEARTBEAT_INTERVAL = 10.0
+
+
+class _ProgressTracker:
+    """Monotonic multi-phase progress accumulator preventing nested `[i/N]` loops from regressing `pct`."""
+
+    def __init__(self) -> None:
+        self.max_pct: float = 0.0
+        self.active_total: int | None = None
+        self.active_completed: int | None = None
+        self.phase_base_pct: float = 0.0
+        self.phase_ceil_pct: float = _RUNNING_MAX_PCT
+        self.in_subphase: bool = False
+        self.outer_phase: tuple[int, int] | None = None  # (done, total)
+
+    def apply(self, parsed: dict[str, Any], state: dict[str, Any]) -> None:
+        done = parsed.get("completed")
+        total = parsed.get("total")
+        raw_pct = parsed.get("pct")
+        stage = parsed.get("stage") or ""
+
+        if isinstance(done, int) and isinstance(total, int) and total >= 1:
+            if self.active_total is None:
+                self.active_total = total
+                self.active_completed = done
+                self.phase_base_pct = 0.0
+                self.phase_ceil_pct = _RUNNING_MAX_PCT
+                self.in_subphase = False
+                if done < total:
+                    self.outer_phase = (done, total)
+                eff_pct = round(
+                    min(
+                        _RUNNING_MAX_PCT,
+                        max(self.max_pct, float(raw_pct) if raw_pct is not None else 100.0 * done / total),
+                    ),
+                    1,
+                )
+            elif total == self.active_total and (
+                self.active_completed is None or done >= self.active_completed
+            ):
+                self.active_completed = done
+                if not self.in_subphase:
+                    if done <= total and self.outer_phase is not None and self.outer_phase[1] == total:
+                        self.outer_phase = (done, total)
+                    eff_pct = round(
+                        min(
+                            _RUNNING_MAX_PCT,
+                            max(
+                                self.max_pct,
+                                float(raw_pct) if raw_pct is not None else 100.0 * done / total,
+                            ),
+                        ),
+                        1,
+                    )
+                else:
+                    span = max(0.0, self.phase_ceil_pct - self.phase_base_pct)
+                    interp = self.phase_base_pct + span * (done / total)
+                    eff_pct = round(max(self.max_pct, min(_RUNNING_MAX_PCT, interp)), 1)
+            elif (
+                self.outer_phase is not None
+                and total == self.outer_phase[1]
+                and done >= self.outer_phase[0]
+            ):
+                self.active_total = total
+                self.active_completed = done
+                self.outer_phase = (done, total)
+                self.in_subphase = False
+                self.phase_base_pct = 0.0
+                self.phase_ceil_pct = _RUNNING_MAX_PCT
+                eff_pct = round(
+                    min(
+                        _RUNNING_MAX_PCT,
+                        max(
+                            self.max_pct,
+                            float(raw_pct) if raw_pct is not None else 100.0 * done / total,
+                        ),
+                    ),
+                    1,
+                )
+            else:
+                if (
+                    not self.in_subphase
+                    and self.active_completed is not None
+                    and self.active_total is not None
+                    and self.active_completed < self.active_total
+                ):
+                    self.outer_phase = (self.active_completed, self.active_total)
+                self.active_total = total
+                self.active_completed = done
+                self.in_subphase = True
+                self.phase_base_pct = self.max_pct
+                if self.outer_phase is not None and self.outer_phase[0] < self.outer_phase[1]:
+                    next_outer_pct = 100.0 * (self.outer_phase[0] + 1) / self.outer_phase[1]
+                    if next_outer_pct > self.phase_base_pct:
+                        self.phase_ceil_pct = min(_RUNNING_MAX_PCT, next_outer_pct)
+                    else:
+                        self.phase_ceil_pct = min(
+                            _RUNNING_MAX_PCT, self.phase_base_pct + (100.0 - self.phase_base_pct) * 0.5
+                        )
+                else:
+                    self.phase_ceil_pct = _RUNNING_MAX_PCT
+                span = max(0.0, self.phase_ceil_pct - self.phase_base_pct)
+                interp = self.phase_base_pct + span * (done / total)
+                eff_pct = round(max(self.max_pct, min(_RUNNING_MAX_PCT, interp)), 1)
+
+            self.max_pct = max(self.max_pct, eff_pct)
+            state["completed"] = done
+            state["total"] = total
+            state["pct"] = self.max_pct
+        elif raw_pct is not None:
+            eff_pct = round(min(_RUNNING_MAX_PCT, max(self.max_pct, float(raw_pct))), 1)
+            self.max_pct = max(self.max_pct, eff_pct)
+            state["pct"] = self.max_pct
+
+        if stage:
+            state["stage"] = stage
+
+
+def parse_progress_line(line: str) -> dict[str, Any] | None:
+    """Extract structured progress fields from one stdout/stderr line, or return None."""
+    text = line.strip()
+    if not text:
+        return None
+
+    m_json = _STRUCTURED_RE.search(text)
+    if m_json:
+        try:
+            payload = json.loads(m_json.group(1))
+            if isinstance(payload, dict):
+                done = payload.get("completed")
+                total = payload.get("total")
+                pct = payload.get("pct")
+                done_i = int(done) if isinstance(done, (int, float)) and not isinstance(done, bool) else None
+                total_i = int(total) if isinstance(total, (int, float)) and not isinstance(total, bool) else None
+                pct_f: float | None = None
+                if isinstance(pct, (int, float)) and not isinstance(pct, bool):
+                    pct_f = max(0.0, min(100.0, float(pct)))
+                elif done_i is not None and total_i is not None and total_i > 0:
+                    pct_f = max(0.0, min(100.0, 100.0 * done_i / total_i))
+                stage = _clean_stage(str(payload.get("stage") or payload.get("label") or ""))
+                return {
+                    "completed": done_i,
+                    "total": total_i,
+                    "pct": round(pct_f, 1) if pct_f is not None else None,
+                    "stage": stage,
+                }
+        except (ValueError, TypeError):
+            pass
+
+    m_tqdm = _TQDM_RE.search(text)
+    if m_tqdm:
+        done_i = int(m_tqdm.group("done"))
+        total_i = int(m_tqdm.group("total"))
+        if total_i > 0 and 0 <= done_i <= total_i:
+            pct_f = max(0.0, min(100.0, float(m_tqdm.group("pct"))))
+            return {
+                "completed": done_i,
+                "total": total_i,
+                "pct": round(pct_f, 1),
+                "stage": _clean_stage(m_tqdm.group("stage")),
+            }
+
+    for pat in (_BRACKET_FRAC_RE, _WORD_FRAC_RE):
+        m = pat.search(text)
+        if m:
+            done_i = int(m.group("done"))
+            total_i = int(m.group("total"))
+            if total_i >= 1 and 0 <= done_i <= total_i:
+                pct_f = max(0.0, min(100.0, 100.0 * done_i / total_i))
+                return {
+                    "completed": done_i,
+                    "total": total_i,
+                    "pct": round(pct_f, 1),
+                    "stage": _clean_stage(m.group("stage")),
+                }
+
+    m_pct = _PCT_RE.search(text)
+    if m_pct and "100%" not in text[: m_pct.start()]:
+        pct_val = float(m_pct.group("pct"))
+        if 0.0 <= pct_val <= 100.0:
+            return {
+                "completed": None,
+                "total": None,
+                "pct": round(pct_val, 1),
+                "stage": _clean_stage(m_pct.group("stage")),
+            }
+
+    return None
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    _atomic_write_text(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+
+
+def _input_hashes(ws: Path, source_files: list[str]) -> dict[str, str] | None:
+    hashes: dict[str, str] = {}
+    try:
+        for name in [*source_files, _CONVENTIONS_REL]:
+            path = ws / name
+            if name == _CONVENTIONS_REL and not path.exists():
+                continue
+            if not path.is_file() or not path.resolve().is_relative_to(ws):
+                return None
+            with path.open("rb") as stream:
+                hashes[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+    except (OSError, RuntimeError):
+        return None
+    return hashes
+
+
+def _save_metrics(
+    ws: Path, run_id: str, started_at: str, hashes: dict[str, str], stdout: bytes,
+) -> str | None:
+    reports = [
+        line.partition(b":")[2] for line in stdout.splitlines()
+        if line.startswith((b"METRICS_JSON:", b"JSON_VERIFY:"))
+    ]
+    if len(reports) != 1:
+        return None
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("duplicate metric key")
+        return obj
+
+    def numeric(value: Any, depth: int = 0) -> bool:
+        if depth > 8:
+            return False
+        if isinstance(value, dict):
+            return bool(value) and all(k.strip() and numeric(v, depth + 1) for k, v in value.items())
+        if isinstance(value, list):
+            return bool(value) and all(numeric(v, depth + 1) for v in value)
+        return type(value) in (int, float) and math.isfinite(value)
+
+    try:
+        metrics = json.loads(reports[0].decode("utf-8"), object_pairs_hook=unique)
+        if not isinstance(metrics, dict) or not numeric(metrics):
+            return None
+        record = json.dumps({
+            "run_id": run_id, "started_at": started_at, "input_sha256": hashes,
+            "metrics": metrics,
+        }, separators=(",", ":"))
+        directory = ws / _RUN_METRICS_DIR_REL
+        if len(record) > 256 * 1024 or directory.resolve() != directory:
+            return None
+        digest = hashlib.sha256(record.encode()).hexdigest()
+        _atomic_write_text(directory / f"{digest}.json", record)
+        return f"run_metrics:{digest}"
+    except (OSError, ValueError, RuntimeError, OverflowError):
+        return None
+
+
+def _sanitize_run_id(run_id: str) -> str:
+    clean = re.sub(r"[^A-Za-z0-9._-]+", "_", run_id.strip())
+    if not clean or clean in {".", ".."}:
+        raise ValueError(f"Invalid run_id: {run_id!r}")
+    return clean
+
+
+def _workspace_venv_python(workspace: Path) -> Path | None:
+    """Return the workspace's `.venv` Python executable without dereferencing its symlink."""
+    venv_dir = workspace / ".venv"
+    candidate = (
+        venv_dir / "Scripts" / "python.exe"
+        if os.name == "nt"
+        else venv_dir / "bin" / "python"
+    )
+    try:
+        if (candidate.is_file() or (candidate.is_symlink() and not candidate.is_dir())) and os.access(
+            candidate, os.X_OK
+        ):
+            return candidate
+    except OSError:
+        return None
+    return None
+
+
+def _build_command(cmd: list[str], workspace: Path | None = None) -> list[str]:
+    if not cmd:
+        raise ValueError("Missing command after '--'")
+    if cmd[0] == "--":
+        cmd = cmd[1:]
+    if not cmd:
+        raise ValueError("Missing command after '--'")
+    if cmd[0].endswith(".py"):
+        venv_python = _workspace_venv_python(workspace) if workspace is not None else None
+        python_exe = str(venv_python) if venv_python is not None else sys.executable
+        return [python_exe, *cmd]
+    return list(cmd)
+
+
+def _parse_claim_args(raw_claims: list[str] | None) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw_claims or []:
+        for tok in item.split(","):
+            cid = tok.strip()
+            if cid and cid not in seen:
+                seen.add(cid)
+                out.append(cid)
+    return out
+
+
+def _parse_scalar(raw: str) -> Any:
+    text = raw.strip()
+    if not text:
+        return ""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+def _parse_params_args(raw_params: list[str] | None) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for entry in raw_params or []:
+        text = entry.strip()
+        if not text:
+            continue
+        if text.startswith("{"):
+            try:
+                parsed = json.loads(text)
+            except ValueError as exc:
+                raise ValueError(f"Invalid JSON for --params: {exc}") from exc
+            if not isinstance(parsed, dict):
+                raise ValueError("--params JSON value must be an object/dict.")
+            for k, v in parsed.items():
+                out[str(k)] = v
+            continue
+        for pair in text.split(","):
+            chunk = pair.strip()
+            if not chunk:
+                continue
+            if "=" not in chunk:
+                raise ValueError(f"Invalid --params item {chunk!r}; expected JSON object or key=value.")
+            k, v = chunk.split("=", 1)
+            key = k.strip()
+            if not key:
+                raise ValueError(f"Empty key in --params item {chunk!r}.")
+            out[key] = _parse_scalar(v)
+    return out
+
+
+def _extract_source_files(cmd: list[str], ws: Path) -> list[str]:
+    found: list[str] = []
+    seen: set[str] = set()
+    ws_res = ws.resolve()
+    for tok in cmd:
+        if not tok or tok.startswith("-"):
+            continue
+        if not tok.endswith(".py"):
+            continue
+        p = Path(tok)
+        full = p.expanduser().resolve() if p.is_absolute() else (ws_res / p).resolve()
+        try:
+            rel = full.relative_to(ws_res).as_posix()
+        except ValueError:
+            rel = tok
+        if rel not in seen:
+            seen.add(rel)
+            found.append(rel)
+    return found
+
+
+def _extract_script_docstring(ws: Path, source_files: list[str], *, max_chars: int = 240) -> str:
+    """Extract the first paragraph of the first Python script's module docstring as fallback intent."""
+    ws_res = ws.resolve()
+    for src in source_files:
+        if not src or not src.endswith(".py"):
+            continue
+        p = Path(src)
+        try:
+            resolved = p.expanduser().resolve() if p.is_absolute() else (ws_res / p).resolve()
+        except OSError:
+            continue
+        if not resolved.is_relative_to(ws_res) or not resolved.is_file():
+            continue
+        try:
+            tree = ast.parse(resolved.read_text(encoding="utf-8", errors="ignore"))
+        except (OSError, SyntaxError):
+            continue
+        doc = ast.get_docstring(tree)
+        if not doc:
+            continue
+        first_para = doc.strip().split("\n\n", 1)[0]
+        cleaned = _clean_stage(first_para, max_chars=max_chars)
+        if cleaned:
+            return cleaned
+    return ""
+
+
+def _snapshot_artifact_mtimes(ws: Path) -> dict[str, tuple[int, int, int]]:
+    """Snapshot `(mtime_ns, size, ino)` for workspace figure and data files before execution."""
+    ws_res = ws.resolve()
+    snap: dict[str, tuple[int, int, int]] = {}
+    for dirpath, dirnames, filenames in os.walk(ws_res, followlinks=False):
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if d not in _SCAN_SKIP_DIRS and not d.startswith(".")
+        ]
+        base = Path(dirpath)
+        for fname in filenames:
+            suffix = Path(fname).suffix.lower()
+            if suffix not in _TRACKED_ARTIFACT_EXTS:
+                continue
+            fpath = base / fname
+            try:
+                if fpath.is_symlink() or not fpath.is_file():
+                    continue
+                st = fpath.stat()
+                rel = fpath.relative_to(ws_res).as_posix()
+                if suffix == ".json" and not rel.startswith(("runs/", "outputs/", "data/")):
+                    continue
+            except (OSError, ValueError):
+                continue
+            snap[rel] = (st.st_mtime_ns, st.st_size, st.st_ino)
+    return snap
+
+
+def _discover_new_artifacts(
+    ws: Path,
+    before: dict[str, tuple[int, int, int]],
+) -> tuple[list[str], list[str]]:
+    """Return sorted `(figures, data_files)` newly created or modified during script execution."""
+    after = _snapshot_artifact_mtimes(ws)
+    new_figures: list[str] = []
+    new_data: list[str] = []
+    for rel in sorted(after.keys()):
+        if before.get(rel) == after[rel]:
+            continue
+        suffix = Path(rel).suffix.lower()
+        if suffix in _FIGURE_EXTS:
+            new_figures.append(rel)
+        elif suffix in _DATA_EXTS:
+            new_data.append(rel)
+    return new_figures, new_data
+
+
+def _merge_unique(existing: Any, additions: list[str]) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for seq in (existing if isinstance(existing, list) else [], additions):
+        for item in seq:
+            val = str(item).strip()
+            if val and val not in seen:
+                seen.add(val)
+                out.append(val)
+    return out
+
+
+def _derive_run_name(
+    explicit_name: str | None,
+    study: str | None,
+    source_files: list[str],
+    run_id: str,
+) -> str:
+    if explicit_name and explicit_name.strip():
+        return explicit_name.strip()
+    if source_files:
+        stem = Path(source_files[0]).stem
+        if stem:
+            return stem
+    if study and study.strip():
+        slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", study.strip().lower()).strip("-._")
+        if slug:
+            return slug[:60]
+    return run_id
+
+
+def _build_runcard_dict(
+    *,
+    run_id: str,
+    name: str,
+    status: str,
+    started_at: str,
+    study: str | None,
+    claim_ids: list[str],
+    physical_params: dict[str, Any],
+    source_files: list[str],
+    scientific_intent: str,
+    progress: dict[str, Any] | None,
+    figures: list[str] | None = None,
+    data_files: list[str] | None = None,
+    overall_health: str = "unverified",
+    runtime_seconds: float | None = None,
+) -> dict[str, Any]:
+    tags: list[str] = []
+    if study and study.strip():
+        tags.append(f"study:{study.strip()}")
+    tags.append("track_run_wrapper")
+    return {
+        "run_id": run_id,
+        "name": name,
+        "status": status,
+        "scientific_intent": scientific_intent.strip(),
+        "claim_ids": list(claim_ids),
+        "logic_hash": None,
+        "ast_hash": None,
+        "source_hash": None,
+        "conventions_sha256": None,
+        "parameters": {"physical": dict(physical_params), "numerical": {}},
+        "observables": {},
+        "source_files": list(source_files),
+        "health_checks": [],
+        "overall_health": overall_health,
+        "coverage": None,
+        "progress": progress,
+        "figures": list(figures or []),
+        "hdf5_datasets": [],
+        "data_files": list(data_files or []),
+        "pinned": False,
+        "tags": tags,
+        "host": None,
+        "started_at": started_at,
+        "runtime_seconds": runtime_seconds,
+    }
+
+
+def _upsert_runs_jsonl(jsonl_path: Path, card: dict[str, Any]) -> None:
+    run_id = str(card["run_id"])
+    serialized = json.dumps(card, separators=(",", ":"), ensure_ascii=False)
+    lines: list[str] = []
+    replaced = False
+    if jsonl_path.is_file():
+        for raw_line in jsonl_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            try:
+                parsed = json.loads(stripped)
+            except ValueError:
+                lines.append(stripped)
+                continue
+            if isinstance(parsed, dict) and parsed.get("run_id") == run_id:
+                if not replaced:
+                    lines.append(serialized)
+                    replaced = True
+                continue
+            lines.append(stripped)
+    if not replaced:
+        lines.append(serialized)
+    _atomic_write_text(jsonl_path, "\n".join(lines) + "\n")
+
+
+def _upsert_runs_sqlite(db_path: Path, card: dict[str, Any]) -> None:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    now = _utc_now_iso()
+    card_json = json.dumps(card, separators=(",", ":"), ensure_ascii=False)
+    params_json = json.dumps(card.get("parameters") or {"physical": {}, "numerical": {}}, separators=(",", ":"))
+    obs_json = json.dumps(card.get("observables") or {}, sort_keys=True, default=str)
+    tags_json = json.dumps(card.get("tags") or [])
+    figs_json = json.dumps(card.get("figures") or [])
+    h5_json = json.dumps(card.get("hdf5_datasets") or [])
+
+    conn = sqlite3.connect(str(db_path), timeout=10.0)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA busy_timeout=10000;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        conn.executescript(_RUNS_SCHEMA_SQL)
+
+        existing = conn.execute(
+            "SELECT created_at FROM runs WHERE run_id = ?",
+            (card["run_id"],),
+        ).fetchone()
+        created_at = str(existing["created_at"]) if existing is not None else now
+
+        conn.execute(
+            """
+            INSERT INTO runs (
+                run_id, name, status, logic_hash, ast_hash, source_hash,
+                conventions_sha256, overall_health, pinned, started_at,
+                created_at, updated_at, parameters_json, observables_json,
+                tags_json, figures_json, hdf5_datasets_json, card_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(run_id) DO UPDATE SET
+                name = excluded.name,
+                status = excluded.status,
+                logic_hash = excluded.logic_hash,
+                ast_hash = excluded.ast_hash,
+                source_hash = excluded.source_hash,
+                conventions_sha256 = excluded.conventions_sha256,
+                overall_health = excluded.overall_health,
+                pinned = excluded.pinned,
+                started_at = excluded.started_at,
+                updated_at = excluded.updated_at,
+                parameters_json = excluded.parameters_json,
+                observables_json = excluded.observables_json,
+                tags_json = excluded.tags_json,
+                figures_json = excluded.figures_json,
+                hdf5_datasets_json = excluded.hdf5_datasets_json,
+                card_json = excluded.card_json
+            """,
+            (
+                card["run_id"],
+                card["name"],
+                str(card["status"]),
+                card.get("logic_hash"),
+                card.get("ast_hash"),
+                card.get("source_hash"),
+                card.get("conventions_sha256"),
+                str(card.get("overall_health") or "unverified"),
+                1 if card.get("pinned") else 0,
+                card.get("started_at"),
+                created_at,
+                now,
+                params_json,
+                obs_json,
+                tags_json,
+                figs_json,
+                h5_json,
+                card_json,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _read_existing_runcard(ws: Path, run_id: str) -> dict[str, Any] | None:
+    db_path = ws / _RUNS_DB_REL
+    if db_path.is_file():
+        with contextlib.suppress(sqlite3.Error, ValueError, OSError):
+            conn = sqlite3.connect(str(db_path), timeout=5.0)
+            try:
+                row = conn.execute(
+                    "SELECT card_json FROM runs WHERE run_id = ?",
+                    (run_id,),
+                ).fetchone()
+                if row is not None:
+                    parsed = json.loads(str(row[0]))
+                    if isinstance(parsed, dict):
+                        return parsed
+            finally:
+                conn.close()
+
+    jsonl_path = ws / _RUNS_JSONL_REL
+    if jsonl_path.is_file():
+        found: dict[str, Any] | None = None
+        for raw_line in jsonl_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            with contextlib.suppress(ValueError):
+                parsed = json.loads(stripped)
+                if isinstance(parsed, dict) and parsed.get("run_id") == run_id:
+                    found = parsed
+        return found
+    return None
+
+
+def _persist_runcard(ws: Path, card: dict[str, Any]) -> None:
+    _upsert_runs_jsonl(ws / _RUNS_JSONL_REL, card)
+    _upsert_runs_sqlite(ws / _RUNS_DB_REL, card)
+
+
+def _progress_snapshot(state: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "state": state["state"],
+        "completed": state["completed"],
+        "total": state["total"],
+        "pct": state["pct"],
+        "stage": state["stage"],
+        "elapsed_seconds": state["elapsed_seconds"],
+        "pid": state["pid"],
+        "exit_code": state["exit_code"],
+        "started_at": state["started_at"],
+        "updated_at": state["updated_at"],
+    }
+
+
+def run_tracked(
+    run_id: str | None,
+    cmd: list[str],
+    *,
+    workspace: Path | None = None,
+    min_write_interval: float = 0.2,
+    heartbeat_interval: float = _DEFAULT_HEARTBEAT_INTERVAL,
+    study: str | None = None,
+    claim_ids: list[str] | None = None,
+    name: str | None = None,
+    params: dict[str, Any] | None = None,
+    scientific_intent: str = "",
+    auto_register: bool | None = None,
+) -> int:
+    """Execute `cmd` while tracking live progress and auto-completing the `RunCard` on exit.
+
+    When `run_id` is omitted or `"auto"`, or when registration metadata (`study`, `claim_ids`,
+    `name`, `params`, `scientific_intent`) is provided, automatically registers a `running`
+    RunCard in `lemmata/runs.jsonl` and `.lemmata/runs.sqlite`, prints `LEMMATA_RUN_ID=<run_id>`,
+    exports `LEMMATA_TRACKED_RUN_ID`, and auto-discovers new/updated figures & data files on exit.
+    """
+    is_auto_id = run_id is None or not run_id.strip() or run_id.strip().lower() == "auto"
+    has_meta = bool(study or claim_ids or name or params or scientific_intent.strip())
+    should_register = auto_register if auto_register is not None else (is_auto_id or has_meta)
+
+    safe_id = f"run-{uuid.uuid4().hex[:8]}" if is_auto_id else _sanitize_run_id(run_id or "")
+    ws = (workspace or Path.cwd()).expanduser().resolve()
+    progress_path = ws / _PROGRESS_DIR_REL / f"{safe_id}.json"
+    exec_cmd = _build_command(cmd, ws)
+    venv_python = _workspace_venv_python(ws)
+    using_project_venv = (
+        venv_python is not None and bool(exec_cmd) and exec_cmd[0] == str(venv_python)
+    )
+    source_files = _extract_source_files(cmd, ws)
+    eff_intent = scientific_intent.strip() or _extract_script_docstring(ws, source_files)
+
+    started_mono = time.monotonic()
+    started_iso = datetime.now(UTC).isoformat(timespec="microseconds")
+    state_lock = threading.Lock()
+    state: dict[str, Any] = {
+        "schema_version": 1,
+        "run_id": safe_id,
+        "state": "running",
+        "completed": None,
+        "total": None,
+        "pct": None,
+        "stage": "",
+        "elapsed_seconds": 0.0,
+        "pid": None,
+        "exit_code": None,
+        "started_at": started_iso,
+        "updated_at": started_iso,
+    }
+    last_write_mono = 0.0
+
+    def _flush(force: bool = False) -> None:
+        nonlocal last_write_mono
+        now_m = time.monotonic()
+        if not force and (now_m - last_write_mono) < min_write_interval:
+            return
+        state["elapsed_seconds"] = round(max(0.0, now_m - started_mono), 2)
+        state["updated_at"] = _utc_now_iso()
+        with contextlib.suppress(OSError):
+            _atomic_write_json(progress_path, dict(state))
+        last_write_mono = now_m
+
+    tracker = _ProgressTracker()
+    capture_dir = ws / _RUN_STDOUT_DIR_REL
+    capture = capture_dir.is_dir() and capture_dir.resolve() == capture_dir
+    tail = bytearray()
+    tail_limit = 256 * 1024
+    stdout_bytes = 0
+    stdout_complete = False
+
+    def _pump(stream: Any, target: Any) -> None:
+        nonlocal stdout_bytes, stdout_complete
+        buf = bytearray()
+        while True:
+            chunk = stream.read(1024)
+            if not chunk:
+                break
+            if target is sys.stdout:
+                stdout_bytes += len(chunk)
+                tail.extend(chunk)
+                if len(tail) > 2 * tail_limit:
+                    del tail[:-tail_limit]
+            try:
+                target.buffer.write(chunk)
+                target.buffer.flush()
+            except Exception:
+                with contextlib.suppress(Exception):
+                    target.write(chunk.decode("utf-8", errors="replace"))
+                    target.flush()
+            buf.extend(chunk)
+            while True:
+                idx_n = buf.find(b"\n")
+                idx_r = buf.find(b"\r")
+                splits = [i for i in (idx_n, idx_r) if i >= 0]
+                if not splits:
+                    break
+                cut = min(splits)
+                raw_line = bytes(buf[:cut])
+                del buf[: cut + 1]
+                line_str = raw_line.decode("utf-8", errors="replace")
+                parsed = parse_progress_line(line_str)
+                if parsed is not None:
+                    with state_lock:
+                        if state["state"] == "running":
+                            tracker.apply(parsed, state)
+                            _flush(force=(state.get("pct") == _RUNNING_MAX_PCT))
+        if buf:
+            parsed = parse_progress_line(bytes(buf).decode("utf-8", errors="replace"))
+            if parsed is not None:
+                with state_lock:
+                    if state["state"] == "running":
+                        tracker.apply(parsed, state)
+                        _flush(force=True)
+        if target is sys.stdout:
+            stdout_complete = True
+
+    stop_heartbeat = threading.Event()
+
+    def _heartbeat() -> None:
+        interval = max(0.05, float(heartbeat_interval))
+        while not stop_heartbeat.wait(interval):
+            with state_lock:
+                if state["state"] == "running":
+                    _flush(force=True)
+
+    proc: subprocess.Popen[bytes] | None = None
+    interrupted: int | None = None
+
+    def _forward_signal(signum: int, _frame: Any) -> None:
+        nonlocal interrupted
+        interrupted = signum
+        if proc is not None:
+            with contextlib.suppress(OSError):
+                proc.send_signal(signum)
+
+    previous_handlers: dict[int, Any] = {}
+    signals: list[int] = [signal.SIGINT, signal.SIGTERM]
+    if hasattr(signal, "SIGHUP"):
+        signals.append(signal.SIGHUP)
+    if threading.current_thread() is threading.main_thread():
+        for sig in signals:
+            previous_handlers[sig] = signal.signal(sig, _forward_signal)
+
+    try:
+        initial_card: dict[str, Any] | None = None
+        existing_legacy_card = None if should_register else _read_existing_runcard(ws, safe_id)
+        retry = existing_legacy_card is not None and "track_run_wrapper" in existing_legacy_card.get("tags", [])
+        if should_register or retry:
+            state["pid"] = os.getpid()
+            _flush(force=True)
+            run_name = _derive_run_name(name, study, source_files, safe_id)
+            initial_card = _build_runcard_dict(
+                run_id=safe_id,
+                name=run_name,
+                status="running",
+                started_at=started_iso,
+                study=study,
+                claim_ids=list(claim_ids or []),
+                physical_params=dict(params or {}),
+                source_files=source_files,
+                scientific_intent=eff_intent,
+                progress=_progress_snapshot(state),
+            )
+            if existing_legacy_card is not None:
+                for field in ("name", "claim_ids", "parameters", "pinned", "scientific_intent"):
+                    if field in existing_legacy_card:
+                        initial_card[field] = existing_legacy_card[field]
+                initial_card["tags"] = [
+                    t for t in existing_legacy_card["tags"] if not t.startswith("run_metrics:")
+                ]
+            _persist_runcard(ws, initial_card)
+            if should_register:
+                print(f"LEMMATA_RUN_ID={safe_id}", flush=True)
+
+        track_artifacts = should_register or existing_legacy_card is not None
+        before_artifacts = _snapshot_artifact_mtimes(ws) if track_artifacts else {}
+        hashes = _input_hashes(ws, source_files) if initial_card and source_files else None
+
+        env = dict(os.environ)
+        env["PYTHONUNBUFFERED"] = "1"
+        env["LEMMATA_RUN_ID"] = safe_id
+        env["LEMMATA_TRACKED_RUN_ID"] = safe_id
+        env["LEMMATA_PROGRESS_FILE"] = str(progress_path)
+        if using_project_venv and venv_python is not None:
+            venv_dir = ws / ".venv"
+            venv_bin = venv_python.parent
+            env["VIRTUAL_ENV"] = str(venv_dir)
+            env.pop("PYTHONHOME", None)
+            existing_path = env.get("PATH", "")
+            path_parts = [p for p in existing_path.split(os.pathsep) if p and p != str(venv_bin)]
+            env["PATH"] = os.pathsep.join([str(venv_bin), *path_parts])
+
+        rc = 1
+        try:
+            if interrupted is not None:
+                rc = -interrupted
+            else:
+                proc = subprocess.Popen(
+                    exec_cmd,
+                    cwd=str(ws),
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    bufsize=0,
+                )
+                if interrupted is not None:
+                    _forward_signal(interrupted, None)
+
+                with state_lock:
+                    state["pid"] = proc.pid
+                    _flush(force=True)
+
+                t_out = threading.Thread(target=_pump, args=(proc.stdout, sys.stdout), daemon=True)
+                t_err = threading.Thread(target=_pump, args=(proc.stderr, sys.stderr), daemon=True)
+                t_hb = threading.Thread(target=_heartbeat, daemon=True)
+                t_out.start()
+                t_err.start()
+                t_hb.start()
+
+                rc = proc.wait()
+                stop_heartbeat.set()
+                t_out.join(timeout=2.0)
+                t_err.join(timeout=2.0)
+                t_hb.join(timeout=1.0)
+        finally:
+            stop_heartbeat.set()
+            with state_lock:
+                state["exit_code"] = rc
+                state["pid"] = None
+                if rc == 0:
+                    state["state"] = "completed"
+                    if state["total"] is not None:
+                        state["completed"] = state["total"]
+                    state["pct"] = 100.0
+                else:
+                    state["state"] = "failed"
+                _flush(force=True)
+                final_progress = _progress_snapshot(state)
+                elapsed_s = float(state["elapsed_seconds"])
+
+            if capture:
+                try:
+                    _atomic_write_json(capture_dir / f"{uuid.uuid4().hex}.json", {
+                        "run_id": safe_id,
+                        "started_at": started_iso,
+                        "exit_code": rc,
+                        "truncated": not stdout_complete or stdout_bytes > tail_limit,
+                        "stdout": tail[-tail_limit:].decode("utf-8", errors="replace"),
+                    })
+                except OSError as exc:
+                    print(f"Could not save run output: {exc}", file=sys.stderr)
+
+            if track_artifacts:
+                base_card = initial_card if initial_card is not None else existing_legacy_card
+                current = _read_existing_runcard(ws, safe_id) or (dict(base_card) if base_card is not None else None)
+                if current is not None and (not initial_card or current.get("started_at") == started_iso):
+                    new_figures, new_data = _discover_new_artifacts(ws, before_artifacts)
+                    current["source_files"] = _merge_unique(current.get("source_files"), source_files)
+                    if rc == 0:
+                        current["figures"] = _merge_unique(current.get("figures"), new_figures)
+                        if hashes and stdout_complete and stdout_bytes <= tail_limit:
+                            tag = _save_metrics(ws, safe_id, started_iso, hashes, bytes(tail))
+                            if tag:
+                                current["tags"] = _merge_unique(current.get("tags"), [tag])
+                    current["data_files"] = _merge_unique(current.get("data_files"), new_data)
+                    if not str(current.get("scientific_intent") or "").strip() and eff_intent:
+                        current["scientific_intent"] = eff_intent
+                    current["progress"] = final_progress
+                    if current.get("runtime_seconds") is None:
+                        current["runtime_seconds"] = elapsed_s
+                    if rc == 0:
+                        if current.get("status") in {"planned", "running", None}:
+                            current["status"] = "success"
+                    else:
+                        current["status"] = "failed"
+                        current["overall_health"] = "fail"
+                    _persist_runcard(ws, current)
+    finally:
+        for sig, handler in previous_handlers.items():
+            signal.signal(sig, handler)
+
+    return rc
+
+
+def _build_arg_parser(*, include_command: bool) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Track live execution progress for a Lemmata study run."
+    )
+    parser.add_argument(
+        "run_id",
+        nargs="?",
+        default=None,
+        help="Existing run_id, 'auto', or omit with --study to auto-register",
+    )
+    parser.add_argument(
+        "--workspace",
+        "-w",
+        default=None,
+        help="Workspace root directory (defaults to current working directory)",
+    )
+    parser.add_argument(
+        "--study",
+        default=None,
+        help="Study title (<= 60 chars) for auto-registering a running RunCard",
+    )
+    parser.add_argument(
+        "--claim",
+        "--claims",
+        dest="claims",
+        action="append",
+        default=None,
+        help="Linked claim ID(s) (repeatable or comma-separated)",
+    )
+    parser.add_argument(
+        "--name",
+        default=None,
+        help="Optional run slug/name (defaults to script stem)",
+    )
+    parser.add_argument(
+        "--params",
+        action="append",
+        default=None,
+        help="Physical params as JSON object or comma-separated key=value pairs",
+    )
+    parser.add_argument(
+        "--intent",
+        "--scientific-intent",
+        dest="scientific_intent",
+        default="",
+        help="Optional short scientific intent (defaults to script module docstring)",
+    )
+    if include_command:
+        parser.add_argument(
+            "command",
+            nargs=argparse.REMAINDER,
+            help="Command to run (prefix with --, e.g. -- scripts/sweep.py)",
+        )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if "--" in raw_argv:
+        sep = raw_argv.index("--")
+        head = raw_argv[:sep]
+        command = raw_argv[sep + 1 :]
+        parser = _build_arg_parser(include_command=False)
+        args = parser.parse_args(head)
+    else:
+        parser = _build_arg_parser(include_command=True)
+        args = parser.parse_args(raw_argv)
+        command = list(args.command)
+
+    ws = Path(args.workspace) if args.workspace else None
+    try:
+        claim_ids = _parse_claim_args(args.claims)
+        params = _parse_params_args(args.params)
+        rc = run_tracked(
+            args.run_id,
+            command,
+            workspace=ws,
+            study=args.study,
+            claim_ids=claim_ids or None,
+            name=args.name,
+            params=params or None,
+            scientific_intent=args.scientific_intent or "",
+        )
+        return 128 - rc if rc < 0 else rc
+    except ValueError as exc:
+        print(f"lemmata track: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

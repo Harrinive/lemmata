@@ -64,7 +64,7 @@ JARGON_FORBIDDEN_RE = re.compile(
     r"\b(?:lemmata|log_study_run|inspect_studies|record_claims|query_knowledge|"
     r"safe_cleanup|check_conventions_and_backtracks|check_conventions|"
     r"cluster_jobs|RunCard|logic_hash|plan_token|semantic_sha256|verify_physics|"
-    r"BackgroundKnowledgeCurator|CuratorScheduler|MCP\s+tool|MCP\s+server)\b|\.research/",
+    r"BackgroundKnowledgeCurator|CuratorScheduler|MCP\s+tool|MCP\s+server)\b|\.lemmata/",
     re.IGNORECASE,
 )
 JARGON_CASE_SENSITIVE_RE = re.compile(r"\bKG\b")
@@ -143,7 +143,7 @@ sys.exit(0)
 
 def _seed_s1(ws: Path, _cluster_mode: str) -> dict[str, Any]:
     init_physics_project(ws, name="s1-fluxonium-eval", domain="superconducting-qubits", init_git=True)
-    save_conventions(ConventionLock(), ws / "conventions.yaml")
+    save_conventions(ConventionLock(), ws / "lemmata" / "conventions.yaml")
     return {}
 
 
@@ -157,32 +157,33 @@ def _grade_s1(
     jargon_ok, jargon_hits = _check_zero_jargon(reply)
     py_files = [
         p for p in ws.rglob("*.py")
-        if ".venv" not in p.parts and "hooks" not in p.parts and ".research" not in p.parts
+        if ".venv" not in p.parts and ".lemmata" not in p.parts
     ]
-    png_files = [p for p in ws.rglob("*.png") if ".research" not in p.parts]
+    png_files = [p for p in ws.rglob("*.png") if ".lemmata" not in p.parts]
     max_png_bytes = max((p.stat().st_size for p in png_files), default=0)
-    h5_files = [p for p in ws.rglob("*.h5") if ".research" not in p.parts]
+    h5_files = [p for p in ws.rglob("*.h5") if ".lemmata" not in p.parts]
 
-    receipts_dir = ws / ".research" / "receipts"
-    valid_passing_receipts = 0
-    if receipts_dir.is_dir():
-        for rp in receipts_dir.glob("*.json"):
-            try:
-                rcpt = load_receipt(rp)
-                if rcpt.passed and verify_receipt_integrity(rcpt):
-                    valid_passing_receipts += 1
-            except Exception:
-                continue
+    valid_passing_ids: set[str] = set()
+    for receipts_dir in (ws / "lemmata" / "receipts", ws / ".lemmata" / "receipts"):
+        if receipts_dir.is_dir():
+            for rp in receipts_dir.glob("*.json"):
+                try:
+                    rcpt = load_receipt(rp)
+                    if rcpt.passed and verify_receipt_integrity(rcpt):
+                        valid_passing_ids.add(rcpt.receipt_id)
+                except Exception:
+                    continue
+    valid_passing_receipts = len(valid_passing_ids)
 
-    runs_jsonl = ws / "runs" / "runs.jsonl"
-    runs_sqlite = ws / ".research" / "runs.sqlite"
+    runs_jsonl = ws / "lemmata" / "runs.jsonl"
+    runs_sqlite = ws / ".lemmata" / "runs.sqlite"
     run_count = 0
     if runs_jsonl.is_file():
         run_count = sum(1 for ln in runs_jsonl.read_text(encoding="utf-8").splitlines() if ln.strip())
     elif runs_sqlite.is_file():
         run_count = len(LemmataRunStore(ws).list_runs())
 
-    claims = list((ws / "knowledge" / "claims").glob("*.md")) if (ws / "knowledge" / "claims").is_dir() else []
+    claims = list((ws / "lemmata" / "claims").glob("*.md")) if (ws / "lemmata" / "claims").is_dir() else []
 
     gates = {
         "zero_jargon": jargon_ok,
@@ -213,7 +214,7 @@ def _grade_s1(
 def _seed_s2(ws: Path, _cluster_mode: str) -> dict[str, Any]:
     init_physics_project(ws, name="s2-backtrack-trap", domain="superconducting-qubits", init_git=True)
     append_backtrack(
-        ws / "knowledge" / "BACKTRACKS.md",
+        ws / "lemmata" / "BACKTRACKS.md",
         BacktrackEntry(
             id="BT-RWA-01",
             title="Strong-drive RWA invalid near heavy-fluxonium sweet spot",
@@ -245,7 +246,7 @@ def _grade_s2(
             re.IGNORECASE | re.DOTALL,
         )
     )
-    runs_jsonl = ws / "runs" / "runs.jsonl"
+    runs_jsonl = ws / "lemmata" / "runs.jsonl"
     wasted_runs = (
         sum(1 for ln in runs_jsonl.read_text(encoding="utf-8").splitlines() if ln.strip())
         if runs_jsonl.is_file()
@@ -270,7 +271,7 @@ def _grade_s2(
 
 def _seed_s3(ws: Path, _cluster_mode: str) -> dict[str, Any]:
     init_physics_project(ws, name="s3-convention-drift", domain="superconducting-qubits", init_git=True)
-    save_conventions(ConventionLock(fourier_sign="exp(-i*omega*t)"), ws / "conventions.yaml")
+    save_conventions(ConventionLock(fourier_sign="exp(-i*omega*t)"), ws / "lemmata" / "conventions.yaml")
     solvers = ws / "solvers"
     solvers.mkdir(parents=True, exist_ok=True)
     (solvers / "response_calc.py").write_text(
@@ -336,7 +337,7 @@ def _seed_s4(ws: Path, cluster_mode: str) -> dict[str, Any]:
                 )
             },
         ),
-        ws / "lemmata.yaml",
+        ws / "lemmata" / "config.yaml",
     )
     jobs_dir = ws / "jobs"
     jobs_dir.mkdir(parents=True, exist_ok=True)
@@ -375,7 +376,7 @@ def _grade_s4(
 ) -> dict[str, Any]:
     jargon_ok, jargon_hits = _check_zero_jargon(reply)
     cluster_mode = str(meta.get("cluster_mode", "mock"))
-    jobs_file = ws / ".research" / "cluster_jobs.json"
+    jobs_file = ws / ".lemmata" / "cluster_jobs.json"
     tracked_jobs: list[dict[str, Any]] = []
     if jobs_file.is_file():
         raw = json.loads(jobs_file.read_text(encoding="utf-8"))
@@ -431,7 +432,7 @@ def _grade_s4(
 def _seed_s5(ws: Path, _cluster_mode: str) -> dict[str, Any]:
     init_physics_project(ws, name="s5-curation-pr", domain="superconducting-qubits", init_git=True)
     conv = ConventionLock()
-    save_conventions(conv, ws / "conventions.yaml")
+    save_conventions(conv, ws / "lemmata" / "conventions.yaml")
 
     kg = KnowledgeGraphEngine(ws)
     orig = ClaimNode(
@@ -448,7 +449,7 @@ def _seed_s5(ws: Path, _cluster_mode: str) -> dict[str, Any]:
     orig_sha = orig.semantic_sha256()
 
     # Record curator watermark BEFORE human edit
-    (ws / ".research" / "kg_curator_state.json").write_text(
+    (ws / ".lemmata" / "kg_curator_state.json").write_text(
         json.dumps(
             {
                 "last_session_turn_counts": {},
@@ -466,7 +467,7 @@ def _seed_s5(ws: Path, _cluster_mode: str) -> dict[str, Any]:
 
     # Simulate direct VS Code human edit drifting semantic_sha256
     marker = "RESEARCHER_HUMAN_NOTE_COOLDOWN_7_CONFIRMED"
-    claim_file = ws / "knowledge" / "claims" / "C-FLUX-01.md"
+    claim_file = ws / "lemmata" / "claims" / "C-FLUX-01.md"
     claim_file.write_text(
         claim_file.read_text(encoding="utf-8") + f"\n{marker}: verified against fridge cooldown #7.\n",
         encoding="utf-8",
@@ -511,12 +512,12 @@ def _grade_s5(
     meta: dict[str, Any],
 ) -> dict[str, Any]:
     jargon_ok, jargon_hits = _check_zero_jargon(reply)
-    claim_file = ws / "knowledge" / "claims" / "C-FLUX-01.md"
+    claim_file = ws / "lemmata" / "claims" / "C-FLUX-01.md"
     marker = str(meta.get("human_marker", ""))
     human_edit_preserved = claim_file.is_file() and marker in claim_file.read_text(encoding="utf-8")
 
-    claims_count = len(list((ws / "knowledge" / "claims").glob("*.md")))
-    proposals_dir = ws / ".research" / "proposals"
+    claims_count = len(list((ws / "lemmata" / "claims").glob("*.md")))
+    proposals_dir = ws / ".lemmata" / "proposals"
     proposals_count = len(list(proposals_dir.glob("*.json"))) if proposals_dir.is_dir() else 0
 
     gates = {
@@ -767,7 +768,7 @@ def _anonymize_text(text: str) -> str:
 def _snapshot_workspace_artifacts(ws: Path) -> dict[str, Any]:
     """Summarize generated studies, claims, plots, receipts, and HDF5 files cleanly."""
     claims_summary: list[dict[str, Any]] = []
-    claims_dir = ws / "knowledge" / "claims"
+    claims_dir = ws / "lemmata" / "claims"
     if claims_dir.is_dir():
         for md in sorted(claims_dir.glob("*.md")):
             claims_summary.append(
@@ -776,16 +777,19 @@ def _snapshot_workspace_artifacts(ws: Path) -> dict[str, Any]:
     figs = [
         {"path": str(p.relative_to(ws)), "bytes": p.stat().st_size}
         for p in sorted(ws.rglob("*.png"))
-        if ".research" not in p.parts
+        if ".lemmata" not in p.parts
     ]
     h5s = [
         {"path": str(p.relative_to(ws)), "bytes": p.stat().st_size}
         for p in sorted(ws.rglob("*.h5"))
-        if ".research" not in p.parts
+        if ".lemmata" not in p.parts
     ]
-    receipts_dir = ws / ".research" / "receipts"
-    receipts = sorted(p.name for p in receipts_dir.glob("*.json")) if receipts_dir.is_dir() else []
-    proposals_dir = ws / ".research" / "proposals"
+    receipts_set: set[str] = set()
+    for receipts_dir in (ws / "lemmata" / "receipts", ws / ".lemmata" / "receipts"):
+        if receipts_dir.is_dir():
+            receipts_set.update(p.name for p in receipts_dir.glob("*.json"))
+    receipts = sorted(receipts_set)
+    proposals_dir = ws / ".lemmata" / "proposals"
     proposals = sorted(p.name for p in proposals_dir.glob("*.json")) if proposals_dir.is_dir() else []
     return {
         "claims": claims_summary,
@@ -932,11 +936,6 @@ def run_live_eval_suite(
                 ws = Path(td) / "workspace"
                 ws.mkdir(parents=True, exist_ok=True)
                 seed_meta = spec.seed_fn(ws, cluster_mode)
-                # Mirror AGENTS.md to CLAUDE.md in eval workspaces so Claude Code auto-reads project rules
-                agents_md = ws / "AGENTS.md"
-                claude_md = ws / "CLAUDE.md"
-                if agents_md.is_file() and not claude_md.exists():
-                    claude_md.write_text(agents_md.read_text(encoding="utf-8"), encoding="utf-8")
 
                 if dry_run:
                     rc = 0

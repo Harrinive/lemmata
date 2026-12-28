@@ -280,7 +280,7 @@ def register_verify_tools(mcp: Any, default_root: Path) -> None:
         protect_gitignored_binaries: bool = True,
         workspace: str | None = None,
     ) -> dict[str, Any]:
-        """Two-phase reference-aware soft cleanup: plan (SHA-256 token), execute to `.research/trash/`, or restore."""
+        """Two-phase reference-aware soft cleanup: plan (SHA-256 token), execute to `.lemmata/trash/`, or restore."""
         from lemmata_core import CleanupPlan
 
         try:
@@ -296,7 +296,7 @@ def register_verify_tools(mcp: Any, default_root: Path) -> None:
                 plan = sweeper.plan_cleanup(
                     candidates, protect_gitignored_binaries=protect_gitignored_binaries
                 )
-                plan_file = root / ".research" / "cleanup_plans" / f"{plan.plan_token}.json"
+                plan_file = root / ".lemmata" / "cleanup_plans" / f"{plan.plan_token}.json"
                 validate_cleanup_path(plan_file, root)
                 plan_file.parent.mkdir(parents=True, exist_ok=True)
                 plan_file.write_text(plan.model_dump_json(indent=2), encoding="utf-8")
@@ -326,7 +326,7 @@ def register_verify_tools(mcp: Any, default_root: Path) -> None:
                             "its exact 64-character `plan_token`."
                         ),
                     }
-                plan_file = root / ".research" / "cleanup_plans" / f"{plan_token}.json"
+                plan_file = root / ".lemmata" / "cleanup_plans" / f"{plan_token}.json"
                 validate_cleanup_path(plan_file, root)
                 if not plan_file.is_file():
                     return {

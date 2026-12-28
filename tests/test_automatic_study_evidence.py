@@ -15,7 +15,7 @@ from lemmata_runs import LemmataRunStore
 from lemmata_verify import PhysicsVerificationGate
 
 pytestmark = pytest.mark.unit
-TRACK = Path(__file__).resolve().parents[1] / "hooks" / "track_run.py"
+TRACK_CMD = [sys.executable, "-m", "lemmata_runs.track_run"]
 REPORT = 'METRICS_JSON: {"gap":0.12345678901234568}'
 
 
@@ -29,8 +29,7 @@ def _track(root: Path, output: str = REPORT, *, run_id: str = "sample", rc: int 
     (root / "fixture.txt").write_text(output)
     proc = subprocess.run(
         [
-            sys.executable,
-            str(TRACK),
+            *TRACK_CMD,
             run_id,
             "--study",
             "Fixture",
@@ -60,8 +59,8 @@ def test_empty_verify_uses_full_precision_tracked_values_and_keeps_raw_output_pr
     tmp_path: Path,
 ) -> None:
     _track(tmp_path, f"debug output\n[1/2] step\n{REPORT}\nfinished")
-    assert not (tmp_path / ".research/run-stdout").exists()
-    (record,) = (tmp_path / ".research/run-metrics").glob("*.json")
+    assert not (tmp_path / ".lemmata/run-stdout").exists()
+    (record,) = (tmp_path / ".lemmata/run-metrics").glob("*.json")
     assert b"debug" not in record.read_bytes()
     assert not load_workspace_receipts(tmp_path)
     result = _log(tmp_path, source_files=["fixture.py"], verify={}, numerical_params={"N": 5})
@@ -72,7 +71,7 @@ def test_empty_verify_uses_full_precision_tracked_values_and_keeps_raw_output_pr
     assert receipt.run_id == "sample" and receipt.is_current(tmp_path)
     expected = b'{"bound_values":null,"metrics":{"gap":0.12345678901234568}}'
     assert receipt.metrics_sha256 == hashlib.sha256(expected).hexdigest()
-    assert not (tmp_path / "knowledge/claims").exists()
+    assert not (tmp_path / "lemmata/claims").exists()
 
 
 def test_tracking_does_not_bypass_verification_or_replace_explicit_values(tmp_path: Path) -> None:
@@ -141,12 +140,14 @@ def test_stale_or_unsafe_capture_is_rejected_before_receipt_creation(
     change: str,
 ) -> None:
     _track(tmp_path)
-    (report,) = (tmp_path / ".research/run-metrics").glob("*.json")
+    (report,) = (tmp_path / ".lemmata/run-metrics").glob("*.json")
     verify: dict[str, Any] = {}
     if change == "script":
         (tmp_path / "fixture.py").write_text("# changed\n")
     elif change == "conventions":
-        (tmp_path / "conventions.yaml").write_text("{}\n")
+        conv = tmp_path / "lemmata/conventions.yaml"
+        conv.parent.mkdir(parents=True, exist_ok=True)
+        conv.write_text("{}\n")
     elif change == "report":
         report.write_text("{}")
     elif change == "symlink":
@@ -167,7 +168,7 @@ def test_tracked_artifacts_survive_follow_up_without_adopting_nearby_plots(tmp_p
         "Path('runs/output.json').write_text('{\\\"x\\\":1}')\n"
     )
     subprocess.run(
-        [sys.executable, str(TRACK), "files", "--study", "Files", "--", "files.py"],
+        [*TRACK_CMD, "files", "--study", "Files", "--", "files.py"],
         cwd=tmp_path,
         capture_output=True,
         timeout=10,
@@ -210,7 +211,7 @@ def test_explicit_id_retry_keeps_parameters_and_replaces_the_report(tmp_path: Pa
     assert _log(tmp_path, run_id="sample", verify={})["verified"]
     (tmp_path / "fixture.txt").write_text('METRICS_JSON: {"convergence":[[1,0],[2,1]]}')
     subprocess.run(
-        [sys.executable, str(TRACK), "sample", "--", "fixture.py", "0"],
+        [*TRACK_CMD, "sample", "--", "fixture.py", "0"],
         cwd=tmp_path,
         capture_output=True,
         timeout=10,

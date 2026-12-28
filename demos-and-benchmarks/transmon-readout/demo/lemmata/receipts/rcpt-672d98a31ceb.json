@@ -1,0 +1,117 @@
+{
+  "receipt_id": "rcpt-672d98a31ceb",
+  "contract_id": "default-physics-check",
+  "contract_sha256": "7588ccaa5fae9b76a92b3da3c997694c5732276169f0afe0395b15b3a004d3ca",
+  "conventions_sha256": "cc7c5ceb315359d7b356a2f0469379b2dfe485c763a670a165ed7da032246e29",
+  "run_id": "run-dc1e347e",
+  "passed": true,
+  "results": [
+    {
+      "name": "conventions_match",
+      "passed": true,
+      "status": "pass",
+      "measured": 0.0,
+      "tolerance": 0.0,
+      "message": "All 18 ASSERT_CONVENTION statement(s) match lemmata/conventions.yaml.",
+      "observations": 18
+    },
+    {
+      "name": "no_nan_inf",
+      "passed": true,
+      "status": "pass",
+      "measured": 0.0,
+      "tolerance": 0.0,
+      "message": "All 14 numeric array(s)/value(s) are finite.",
+      "observations": 59
+    },
+    {
+      "name": "convergence:gamma_m_7p000_mhz",
+      "passed": true,
+      "status": "pass",
+      "measured": 0.00021883733539951322,
+      "tolerance": 0.005,
+      "message": "Converged (abs delta 51 -> 81 = 2.188e-04 <= 5.000e-03; step deltas=[4.921e-04, 2.188e-04]).",
+      "observations": 3
+    },
+    {
+      "name": "convergence:gamma_m_7p300_mhz",
+      "passed": true,
+      "status": "pass",
+      "measured": 0.000549903366401594,
+      "tolerance": 0.005,
+      "message": "Converged (abs delta 51 -> 81 = 5.499e-04 <= 5.000e-03; step deltas=[1.298e-04, 5.499e-04]).",
+      "observations": 3
+    },
+    {
+      "name": "convergence:gamma_m_9p175_mhz",
+      "passed": true,
+      "status": "pass",
+      "measured": 0.0006655262235000237,
+      "tolerance": 0.005,
+      "message": "Converged (abs delta 51 -> 81 = 6.655e-04 <= 5.000e-03; step deltas=[5.150e+00, 6.655e-04]).",
+      "observations": 3
+    },
+    {
+      "name": "convergence:gap_1p0_7p000_mhz",
+      "passed": true,
+      "status": "pass",
+      "measured": 1.363675390164687e-6,
+      "tolerance": 0.005,
+      "message": "Converged (abs delta 51 -> 81 = 1.364e-06 <= 5.000e-03; step deltas=[2.436e-06, 1.364e-06]).",
+      "observations": 3
+    },
+    {
+      "name": "convergence:gap_1p0_7p300_mhz",
+      "passed": true,
+      "status": "pass",
+      "measured": 1.6995946898745729e-6,
+      "tolerance": 0.005,
+      "message": "Converged (abs delta 51 -> 81 = 1.700e-06 <= 5.000e-03; step deltas=[3.192e-06, 1.700e-06]).",
+      "observations": 3
+    },
+    {
+      "name": "convergence:gap_1p0_9p175_mhz",
+      "passed": true,
+      "status": "pass",
+      "measured": 4.2201531003094317e-7,
+      "tolerance": 0.005,
+      "message": "Converged (abs delta 51 -> 81 = 4.220e-07 <= 5.000e-03; step deltas=[2.622e+00, 4.220e-07]).",
+      "observations": 3
+    },
+    {
+      "name": "convergence:n_safe_1p0_7p000",
+      "passed": true,
+      "status": "pass",
+      "measured": 0.0,
+      "tolerance": 0.005,
+      "message": "Converged (abs delta 51 -> 81 = 0.000e+00 <= 5.000e-03; step deltas=[0.000e+00, 0.000e+00]).",
+      "observations": 3
+    },
+    {
+      "name": "convergence:n_safe_1p0_7p300",
+      "passed": true,
+      "status": "pass",
+      "measured": 0.0,
+      "tolerance": 0.005,
+      "message": "Converged (abs delta 51 -> 81 = 0.000e+00 <= 5.000e-03; step deltas=[0.000e+00, 0.000e+00]).",
+      "observations": 3
+    },
+    {
+      "name": "convergence:n_safe_1p0_9p175",
+      "passed": true,
+      "status": "pass",
+      "measured": 0.0,
+      "tolerance": 0.005,
+      "message": "Converged (abs delta 51 -> 81 = 0.000e+00 <= 5.000e-03; step deltas=[8.000e+00, 0.000e+00]).",
+      "observations": 3
+    }
+  ],
+  "created_at": "2026-12-26T04:48:37.956426+00:00",
+  "receipt_sha256": "82a8513f026cb2f07274d4b29ff428397f5569015faa95887c29a81e08b3d570",
+  "source_sha256": {
+    "scripts/transmon_core.py": "77e3787e996158bb9d20c7b80897b8ac78e795a967341f4a8fb4f06abdd7904c",
+    "scripts/stage3_operating_map.py": "31a1d3e26bf0003b70c36ac83806b7c92b36ff86851b0b732b3a9d8eb123705b"
+  },
+  "conventions_file": "lemmata/conventions.yaml",
+  "metrics_sha256": "ff9b3fa38dc24bb40980040456436173e9208d6b36c3261c9f9660073a1ea5b9"
+}

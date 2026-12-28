@@ -283,7 +283,7 @@ def test_kg_parser_handles_column0_pyyaml_lists_and_edges(tmp_path: Path) -> Non
     eng.add_edge(KnowledgeEdge(source="C-BASE", target="C-DERIVED", kind=EdgeKind.SUPPORTS), actor="test")
 
     # Confirm the saved Markdown genuinely uses column-0 `- ` items under `edges:` / `artifacts:`
-    raw_md = (tmp_path / "knowledge" / "claims" / "C-BASE.md").read_text(encoding="utf-8")
+    raw_md = (tmp_path / "lemmata" / "claims" / "C-BASE.md").read_text(encoding="utf-8")
     assert "\nedges:\n- target: C-DERIVED" in raw_md
     assert "\nartifacts:\n- file: runs/conv.png" in raw_md
 
@@ -333,7 +333,7 @@ def test_v030_open_vscode_format_physics_key_and_rows_set_quest_waiting(tmp_path
 
     # Active pending Quest job emits tidy `Quest` title and Acpira CSS `waiting` ring state
     (tmp_path / "srunx.toml").write_text('[cluster]\nssh_alias = "quest"\n', encoding="utf-8")
-    jobs_file = tmp_path / ".research" / "cluster_jobs.json"
+    jobs_file = tmp_path / ".lemmata" / "cluster_jobs.json"
     jobs_file.parent.mkdir(parents=True, exist_ok=True)
     jobs_file.write_text(
         json.dumps(
@@ -696,8 +696,9 @@ def test_audit_regressions_guard_proposals_breaker_distill_and_cleanup(tmp_path:
     assert "error" in exec2
 
     # 6. Live runtime bidirectional wire check: workbench.open_vscode + turn.ended non-blocking curator
-    (tmp_path / "lemmata.yaml").write_text(
-        "schema_version: 1\ncurator:\n  backend: acpira\n  debounce_seconds: 0.05\n",
+    (tmp_path / "lemmata").mkdir(exist_ok=True)
+    (tmp_path / "lemmata" / "config.yaml").write_text(
+        "schema_version: 2\ncurator:\n  backend: acpira\n  debounce_seconds: 0.05\n",
         encoding="utf-8",
     )
     proc = subprocess.Popen(
@@ -836,7 +837,7 @@ def test_audit_regressions_guard_proposals_breaker_distill_and_cleanup(tmp_path:
     by_id = {r["id"]: r["result"] for r in replies if "id" in r}
     assert "view=compute" in by_id[2]["uri"]
     assert by_id[3]["handled"] >= 1
-    assert (tmp_path / "knowledge" / "claims" / "C-WIRE-01.md").is_file()
+    assert (tmp_path / "lemmata" / "claims" / "C-WIRE-01.md").is_file()
 
 
 @pytest.mark.unit
@@ -848,7 +849,10 @@ def test_workbench_mcp_round1_regressions(tmp_path: Path) -> None:
     from lemmata_core import ConventionLock, save_conventions
     from lemmata_verify import verify_receipt_integrity
 
-    save_conventions(ConventionLock(hbar="1", frequency_unit="GHz"), tmp_path / "conventions.yaml")
+    save_conventions(
+        ConventionLock(hbar="1", frequency_unit="GHz"),
+        tmp_path / "lemmata" / "conventions.yaml",
+    )
     solver = tmp_path / "solvers" / "flux.py"
     solver.parent.mkdir(parents=True, exist_ok=True)
     solver.write_text("# ASSERT_CONVENTION(hbar == 1)\nx = 1\n", encoding="utf-8")
@@ -920,7 +924,7 @@ def test_workbench_mcp_round1_regressions(tmp_path: Path) -> None:
     # 3. record_claims: default proposed, artifact validation, receipt gating, & human-edit PR routing
     isolated_ws = tmp_path / "fresh_ws"
     isolated_ws.mkdir()
-    save_conventions(ConventionLock(), isolated_ws / "conventions.yaml")
+    save_conventions(ConventionLock(), isolated_ws / "lemmata" / "conventions.yaml")
     real_f = isolated_ws / "runs" / "fig.png"
     real_f.parent.mkdir(parents=True)
     real_f.write_bytes(b"PNG")
@@ -998,7 +1002,7 @@ def test_workbench_mcp_round1_regressions(tmp_path: Path) -> None:
     assert KnowledgeGraphEngine(isolated_ws).get_node("C-VER-01").status.value == "verified"
 
     # Direct human edit + subsequent record_claims on existing ID routes to Knowledge PR (NEVER overwrites!)
-    md_path = isolated_ws / "knowledge" / "claims" / "C-VER-01.md"
+    md_path = isolated_ws / "lemmata" / "claims" / "C-VER-01.md"
     md_path.write_text(
         md_path.read_text(encoding="utf-8") + "\nHuman researcher note: keep for Fig 2.\n",
         encoding="utf-8",
@@ -1760,7 +1764,7 @@ def test_live_session_stays_active_during_running_compute_revives_on_permission_
             started_at=now_iso,
         )
     )
-    prog_dir = tmp_path / ".research" / "progress"
+    prog_dir = tmp_path / ".lemmata" / "progress"
     prog_dir.mkdir(parents=True, exist_ok=True)
     (prog_dir / "run-live-99.json").write_text(
         json.dumps(
@@ -1798,7 +1802,7 @@ def test_live_session_stays_active_during_running_compute_revives_on_permission_
     rt.on_turn_ended({"type": "turn.ended", "data": {"session": "sess-trial4", "cwd": str(tmp_path)}})
     active_ids = {a.id for a in list_active_work(tmp_path)}
     assert "sess-trial4" in active_ids
-    active_sessions = json.loads((tmp_path / ".research" / "active_sessions.json").read_text(encoding="utf-8"))
+    active_sessions = json.loads((tmp_path / ".lemmata" / "active_sessions.json").read_text(encoding="utf-8"))
     assert "sess-trial4" in active_sessions["sessions"]
 
     # 5. Once the run completes, `on_turn_ended` marks the session done cleanly
@@ -1828,7 +1832,7 @@ def test_live_session_stays_active_during_running_compute_revives_on_permission_
     assert revived[0].id == "sess-trial4"
     assert revived[0].state == "running"
     active_sessions_after = json.loads(
-        (tmp_path / ".research" / "active_sessions.json").read_text(encoding="utf-8")
+        (tmp_path / ".lemmata" / "active_sessions.json").read_text(encoding="utf-8")
     )
     assert "sess-trial4" in active_sessions_after["sessions"]
 

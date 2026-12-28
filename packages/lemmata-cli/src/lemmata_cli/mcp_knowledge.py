@@ -11,6 +11,12 @@ from typing import Annotated, Any
 
 from lemmata_core import (
     ANALYTICAL_GROUNDED_VERIFIED_KINDS,
+    BACKTRACKS_REL,
+    CLAIMS_REL,
+    CONVENTIONS_REL,
+    LOCAL_RECEIPTS_REL,
+    LOCAL_STATE_DIR,
+    TRACKED_RECEIPTS_REL,
     ArtifactRef,
     ClaimKind,
     ClaimNode,
@@ -20,6 +26,7 @@ from lemmata_core import (
     KnowledgeEdge,
     RunStatus,
     check_convention_drift,
+    is_receipt_artifact_path,
     load_backtracks,
     load_conventions,
     load_workspace_receipts,
@@ -171,7 +178,12 @@ def _infer_artifact_role(data: Mapping[str, Any]) -> str | None:
     file_val = data.get("file")
     if isinstance(file_val, str) and file_val.strip():
         rel = file_val.strip().replace("\\", "/")
-        if rel.startswith(".research/receipts/") or "/.research/receipts/" in rel:
+        if (
+            rel.startswith(f"{TRACKED_RECEIPTS_REL}/")
+            or f"/{TRACKED_RECEIPTS_REL}/" in rel
+            or rel.startswith(f"{LOCAL_RECEIPTS_REL}/")
+            or f"/{LOCAL_RECEIPTS_REL}/" in rel
+        ):
             return "verification_receipt"
         p = Path(rel)
         suffix = p.suffix.lower()
@@ -275,7 +287,7 @@ def _diagnose_claim_receipt_drift(
         Path(a.file).stem
         for a in art_refs
         if a.file
-        and (a.role == "verification_receipt" or Path(a.file).parent == Path(".research/receipts"))
+        and (a.role == "verification_receipt" or is_receipt_artifact_path(a.file))
     }
     if receipt_id:
         explicit_rcpt_ids.add(receipt_id)
@@ -283,7 +295,7 @@ def _diagnose_claim_receipt_drift(
     art_files = {
         _rel_workspace_path(Path(a.file) if Path(a.file).is_absolute() else root / a.file, root)
         for a in art_refs
-        if a.file and a.role != "verification_receipt" and Path(a.file).parent != Path(".research/receipts")
+        if a.file and a.role != "verification_receipt" and not is_receipt_artifact_path(a.file)
     }
 
     receipts = load_workspace_receipts(root)
@@ -528,10 +540,12 @@ def _validate_claim_artifacts(
                 new_file = checked
 
         if art.role == "verification_receipt" or (
-            art.file and Path(art.file).parent == Path(".research/receipts")
-        ) or (new_file and Path(new_file).parent == Path(".research/receipts")):
-            if not new_file or Path(new_file).parent != Path(".research/receipts") or not new_file.endswith(".json"):
-                raise ValueError("A verification_receipt needs a .research/receipts file. Supply receipt_id.")
+            art.file and is_receipt_artifact_path(art.file)
+        ) or (new_file and is_receipt_artifact_path(new_file)):
+            if not new_file or not is_receipt_artifact_path(new_file) or not new_file.endswith(".json"):
+                raise ValueError(
+                    f"A verification_receipt needs a {TRACKED_RECEIPTS_REL}/ or {LOCAL_RECEIPTS_REL}/ file. Supply receipt_id."
+                )
             art = art.model_copy(update={"role": "verification_receipt"})
 
         cleaned = art.model_copy(
@@ -728,7 +742,7 @@ def _claim_effects(
         if node.kind == ClaimKind.NUMERIC:
             receipt = select_claim_receipt(eng.evidence_root, node.artifacts)
             if receipt and not any(
-                a.file == f".research/receipts/{receipt.receipt_id}.json"
+                a.file == f"{TRACKED_RECEIPTS_REL}/{receipt.receipt_id}.json"
                 and a.role == "verification_receipt" for a in node.artifacts
             ):
                 raise ValueError(f"Claim '{cid}' did not retain receipt_id '{receipt.receipt_id}'.")
@@ -844,7 +858,7 @@ def _record_or_propose_claim(
         selected = select_claim_receipt(root, refs, receipt_id=receipt_id)
         if selected is None:
             already_pinned = existing_pair and any(
-                a.file == f".research/receipts/{receipt_id}.json" for a in existing_pair[0].artifacts
+                a.file == f"{TRACKED_RECEIPTS_REL}/{receipt_id}.json" for a in existing_pair[0].artifacts
             )
             if not already_pinned or select_claim_receipt(root, refs):
                 raise ValueError(
@@ -852,10 +866,16 @@ def _record_or_propose_claim(
                     "or conflicts with the supplied run_id or receipt artifact. "
                     "Use a current receipt_id for the same run."
                 )
-        elif not any(a.get("role") == "verification_receipt" for a in validated_arts):
+        else:
+            tracked_rel = f"{TRACKED_RECEIPTS_REL}/{selected.receipt_id}.json"
+            validated_arts = [
+                a for a in validated_arts
+                if a.get("role") != "verification_receipt"
+                and not (a.get("file") and is_receipt_artifact_path(str(a["file"])))
+            ]
             validated_arts.append(
                 {
-                    "file": f".research/receipts/{selected.receipt_id}.json",
+                    "file": tracked_rel,
                     "run_id": selected.run_id,
                     "role": "verification_receipt",
                 }
@@ -1008,7 +1028,7 @@ def _record_or_propose_claim(
             merged_arts = [
                 a for a in merged_arts
                 if a.role != "verification_receipt"
-                and not (a.file and Path(a.file).parent == Path(".research/receipts"))
+                and not (a.file and is_receipt_artifact_path(a.file))
             ]
         idx_by_art_key: dict[tuple[Any, ...], int] = {
             _artifact_canonical_key(a): idx for idx, a in enumerate(merged_arts)
@@ -1079,7 +1099,7 @@ def _record_or_propose_claim(
             "title": updated_node.title,
             "status": saved_upd.status.value,
             "priority": updated_node.priority.value,
-            "file": f"knowledge/claims/{cid}.md",
+            "file": f"{CLAIMS_REL}/{cid}.md",
             "edges": created_edges_out,
             "stripped_artifacts": stripped_artifacts,
         }
@@ -1148,7 +1168,7 @@ def _record_or_propose_claim(
         "title": node.title,
         "status": node.status.value,
         "priority": node.priority.value,
-        "file": f"knowledge/claims/{cid}.md",
+        "file": f"{CLAIMS_REL}/{cid}.md",
         "edges": created_edges_new,
         "stripped_artifacts": stripped_artifacts,
     }
@@ -1175,8 +1195,8 @@ def _collect_conventions_and_backtracks(
     check_files: list[str] | None = None,
     proposed_params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Load `conventions.yaml`, check `ASSERT_CONVENTION` drift, and surface matching `BACKTRACKS.md`."""
-    conv_path = root / "conventions.yaml"
+    """Load `lemmata/conventions.yaml`, check `ASSERT_CONVENTION` drift, and surface matching `lemmata/BACKTRACKS.md`."""
+    conv_path = root / CONVENTIONS_REL
     conv = load_conventions(conv_path) if conv_path.is_file() else None
 
     drifts: list[dict[str, Any]] = []
@@ -1191,7 +1211,7 @@ def _collect_conventions_and_backtracks(
                     drifts.append(d.model_dump(mode="json"))
 
     backtracks: list[dict[str, Any]] = []
-    bt_path = root / "knowledge" / "BACKTRACKS.md"
+    bt_path = root / BACKTRACKS_REL
     if bt_path.is_file():
         all_entries = load_backtracks(bt_path)
         selected: list[Any] = []
@@ -1262,8 +1282,9 @@ def _normalize_update_node_fields(
     if isinstance(rcpt_id_raw, str) and rcpt_id_raw.strip():
         rcpt_id = rcpt_id_raw.strip()
         selected = select_verification_receipt(root, receipt_id=rcpt_id)
+        rcpt_rel = f"{TRACKED_RECEIPTS_REL}/{selected.receipt_id if selected else rcpt_id}.json"
         rcpt_art: dict[str, Any] = {
-            "file": f".research/receipts/{selected.receipt_id if selected else rcpt_id}.json",
+            "file": rcpt_rel,
             "role": "verification_receipt",
         }
         if selected is not None and selected.run_id:
@@ -1592,7 +1613,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                         if isinstance(p, dict) and p.get("proposal_id")
                     }
                     pending_overlaps = _find_overlapping_pending_proposals(
-                        root / ".research" / "proposals",
+                        root / LOCAL_STATE_DIR / "proposals",
                         [*created, *updated],
                         exclude_proposal_ids=new_proposal_ids,
                     )
@@ -1781,7 +1802,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                 matching_claims: list[dict[str, Any]] = []
                 event_seq = 0
                 stale_count = 0
-                if (root / "knowledge" / "claims").is_dir():
+                if (root / CLAIMS_REL).is_dir():
                     eng = KnowledgeGraphEngine(root)
                     eng.rebuild_index()
                     event_seq = eng.latest_event_seq()

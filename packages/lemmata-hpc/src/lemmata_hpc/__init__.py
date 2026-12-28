@@ -48,7 +48,7 @@ from lemmata_hpc.safety import (
     validate_ssh_target,
 )
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 __all__ = [
     "DEFAULT_COOLDOWN_SECONDS",

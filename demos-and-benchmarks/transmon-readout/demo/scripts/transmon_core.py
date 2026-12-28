@@ -1,6 +1,6 @@
 """Core numerical routines for fixed-frequency transmon dispersive readout analysis.
 
-Conventions follow ``conventions.yaml`` (hbar = 1, frequencies/energies in GHz,
+Conventions follow ``lemmata/conventions.yaml`` (hbar = 1, frequencies/energies in GHz,
 time in ns, Fourier sign exp(-i*omega*t), angular frequency 2*pi*f).
 """
 # ASSERT_CONVENTION(hbar == 1)

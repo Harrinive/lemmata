@@ -12,6 +12,13 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from lemmata_core.config import (
+    CLAIMS_REL,
+    LOCAL_STATE_DIR,
+    RUNS_DB_REL,
+    RUNS_JSONL_REL,
+    TRASH_REL,
+)
 from lemmata_core.models import ProtectedReference, ProtectedRootKind
 
 _SKIP_DIRS = frozenset({".git", ".venv", "node_modules", "__pycache__"})
@@ -197,7 +204,7 @@ class ReachabilityCollector:
     def collect(self) -> ReachabilityIndex:
         """Scan all five protected roots and return a `ReachabilityIndex`."""
         for marker in ("pending_revert.json", "pending_batch.json"):
-            if (self.workspace_root / ".research" / marker).exists():
+            if (self.workspace_root / LOCAL_STATE_DIR / marker).exists():
                 raise ValueError(
                     f"Cleanup refused: knowledge transaction pending ({marker}); recover it first."
                 )
@@ -212,7 +219,7 @@ class ReachabilityCollector:
         return ReachabilityIndex(self.workspace_root, refs)
 
     def _iter_workspace_files(self, suffix: str) -> Iterable[Path]:
-        trash_dir = (self.workspace_root / ".research" / "trash").resolve()
+        trash_dir = (self.workspace_root / TRASH_REL).resolve()
         for path in self.workspace_root.rglob(f"*{suffix}"):
             if not path.is_file():
                 continue
@@ -300,7 +307,7 @@ class ReachabilityCollector:
     # --- Root 2: Active Knowledge Graph claims ---
 
     def _scan_knowledge_claims(self, refs: dict[Path, list[ProtectedReference]]) -> None:
-        claims_dir = self.workspace_root / "knowledge" / "claims"
+        claims_dir = self.workspace_root / CLAIMS_REL
         if not claims_dir.is_dir():
             return
 
@@ -324,7 +331,7 @@ class ReachabilityCollector:
                 continue
 
             claim_id = str(meta.get("id", md_path.stem))
-            referrer = f"knowledge/claims/{md_path.name} ({claim_id})"
+            referrer = f"{CLAIMS_REL}/{md_path.name} ({claim_id})"
             artifacts = meta.get("artifacts") or []
             if not isinstance(artifacts, list):
                 continue
@@ -400,7 +407,7 @@ class ReachabilityCollector:
             self._add_ref(refs, run_folder.resolve(), ProtectedRootKind.PINNED_RUN, referrer)
 
     def _scan_pinned_runs_jsonl(self, refs: dict[Path, list[ProtectedReference]]) -> None:
-        jsonl_path = self.workspace_root / "runs" / "runs.jsonl"
+        jsonl_path = self.workspace_root / RUNS_JSONL_REL
         if not jsonl_path.is_file():
             return
         try:
@@ -416,10 +423,10 @@ class ReachabilityCollector:
             except ValueError:
                 continue
             if isinstance(obj, dict):
-                self._register_pinned_run_record(refs, obj, "runs/runs.jsonl")
+                self._register_pinned_run_record(refs, obj, RUNS_JSONL_REL)
 
     def _scan_pinned_runs_sqlite(self, refs: dict[Path, list[ProtectedReference]]) -> None:
-        db_path = self.workspace_root / ".research" / "runs.sqlite"
+        db_path = self.workspace_root / RUNS_DB_REL
         if not db_path.is_file():
             return
         quoted = urllib.parse.quote(db_path.resolve().as_posix(), safe="/:")
@@ -462,7 +469,7 @@ class ReachabilityCollector:
                             pass
                 if "pinned" in row_dict and row_dict["pinned"] is not None:
                     merged["pinned"] = bool(row_dict["pinned"])
-                self._register_pinned_run_record(refs, merged, ".research/runs.sqlite")
+                self._register_pinned_run_record(refs, merged, RUNS_DB_REL)
         except sqlite3.Error:
             return
         finally:
@@ -471,7 +478,8 @@ class ReachabilityCollector:
     # --- Root 4: Active cluster leases ---
 
     def _scan_cluster_leases(self, refs: dict[Path, list[ProtectedReference]]) -> None:
-        leases_path = self.workspace_root / ".research" / "cluster_leases.json"
+        leases_rel = f"{LOCAL_STATE_DIR}/cluster_leases.json"
+        leases_path = self.workspace_root / leases_rel
         if not leases_path.is_file():
             return
         try:
@@ -506,7 +514,7 @@ class ReachabilityCollector:
             if expires is not None and expires <= self.now:
                 continue
 
-            referrer = f".research/cluster_leases.json (job {lease_id})"
+            referrer = f"{leases_rel} (job {lease_id})"
             for key in ("path", "work_dir", "script_path", "output_dir", "local_target_dir"):
                 val = lease.get(key)
                 if isinstance(val, str) and val.strip():
@@ -531,7 +539,8 @@ class ReachabilityCollector:
     # --- Root 5: Explicit user pins ---
 
     def _scan_user_pins(self, refs: dict[Path, list[ProtectedReference]]) -> None:
-        pins_path = self.workspace_root / ".research" / "pins.json"
+        pins_rel = f"{LOCAL_STATE_DIR}/pins.json"
+        pins_path = self.workspace_root / pins_rel
         if not pins_path.is_file():
             return
         try:
@@ -555,14 +564,14 @@ class ReachabilityCollector:
                     refs,
                     self._resolve_ref_path(item),
                     ProtectedRootKind.USER_PIN,
-                    ".research/pins.json",
+                    pins_rel,
                 )
             elif isinstance(item, dict):
                 raw_p = item.get("path") or item.get("file")
                 if isinstance(raw_p, str) and raw_p.strip():
                     reason = item.get("reason")
                     referrer = (
-                        f".research/pins.json ({reason})" if reason else ".research/pins.json"
+                        f"{pins_rel} ({reason})" if reason else pins_rel
                     )
                     self._add_ref(
                         refs,

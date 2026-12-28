@@ -1,13 +1,13 @@
 """Modular Slurm/SSH adapters (`SrunxHpcAdapter` and `SlurmMcpFallbackAdapter`).
 
 Implements `lemmata_core.protocols.HpcRunnerAdapter` with:
-- Host profiles loaded from project `lemmata.yaml` and `srunx.toml` (referencing `~/.ssh/config` aliases only).
+- Host profiles loaded from project `lemmata/config.yaml` and `srunx.toml` (referencing `~/.ssh/config` aliases only).
 - Injectable subprocess runner for 100% offline deterministic unit testing.
 - `AuthCircuitBreaker` protection against SSH/MFA lockout storms (`OpenResearch#713`).
 - `srunx` Bug 2 container validation/quoting & `sbatch` pre-flight linting before submission.
 - UUID-bracketed `sbatch` framing separating confirmed rejection from indeterminate submission.
 - `squeue`-first / `sacct`-fallback state queries aggregating `.batch` `MaxRSS`.
-- Active lease tracking in `.research/cluster_leases.json` consumed by `lemmata-gc`.
+- Active lease tracking in `.lemmata/cluster_leases.json` consumed by `lemmata-gc`.
 """
 
 from __future__ import annotations
@@ -28,7 +28,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, Protocol, cast
 
-from lemmata_core.config import HostProfile, load_lemmata_config
+from lemmata_core.config import (
+    LOCAL_STATE_DIR,
+    HostProfile,
+    load_lemmata_config,
+    workspace_config_path,
+)
 from lemmata_core.models import ClusterJobSpec, ClusterJobStatus, JobState
 from lemmata_core.paths import file_lock
 from lemmata_core.runs import ArtifactManifest
@@ -148,10 +153,10 @@ def _prefer_concrete(existing: str | None, candidate: str | None) -> str | None:
 
 
 def _load_project_profiles(project_root: Path) -> dict[str, HostProfile]:
-    """Load optional host profiles from project `lemmata.yaml` and `srunx.toml`."""
+    """Load optional host profiles from project `lemmata/config.yaml` and `srunx.toml`."""
     loaded: dict[str, HostProfile] = {}
 
-    harness_path = project_root / "lemmata.yaml"
+    harness_path = workspace_config_path(project_root)
     if harness_path.is_file():
         try:
             cfg = load_lemmata_config(harness_path)
@@ -312,7 +317,7 @@ def _utc_now_iso() -> str:
 
 
 class _ClusterLeaseStore:
-    """Persist active cluster job leases in `.research/cluster_leases.json` for `lemmata-gc`."""
+    """Persist active cluster job leases in `.lemmata/cluster_leases.json` for `lemmata-gc`."""
 
     def __init__(self, leases_path: Path) -> None:
         self.path = leases_path
@@ -381,7 +386,7 @@ class _ClusterLeaseStore:
 
 
 class _ClusterJobsStore:
-    """Persist tracked cluster jobs atomically in `.research/cluster_jobs.json`."""
+    """Persist tracked cluster jobs atomically in `.lemmata/cluster_jobs.json`."""
 
     def __init__(self, jobs_path: Path) -> None:
         self.path = jobs_path
@@ -521,8 +526,8 @@ class SrunxHpcAdapter:
         self.synced_mounts: list[Path] = [Path(p) for p in (synced_mounts or ())]
         self.enforce_sbatch_lint = enforce_sbatch_lint
         self.ssh_timeout = max(5, int(ssh_timeout))
-        self._leases = _ClusterLeaseStore(self.project_root / ".research" / "cluster_leases.json")
-        self._jobs = _ClusterJobsStore(self.project_root / ".research" / "cluster_jobs.json")
+        self._leases = _ClusterLeaseStore(self.project_root / LOCAL_STATE_DIR / "cluster_leases.json")
+        self._jobs = _ClusterJobsStore(self.project_root / LOCAL_STATE_DIR / "cluster_jobs.json")
 
     @property
     def workspace_root(self) -> Path:
@@ -1225,7 +1230,7 @@ class SlurmMcpFallbackAdapter(SrunxHpcAdapter):
     by this skeleton; other requested resource/staging options fail explicitly.
 
     Demonstrates the swappable adapter seam: if `ksterx/srunx` ever needs replacement (e.g. on a
-    strict Duo/MFA university cluster), swap `lemmata.yaml` `adapters.hpc_runner: slurm-mcp-server`.
+    strict Duo/MFA university cluster), swap `lemmata/config.yaml` `adapters.hpc_runner: slurm-mcp-server`.
     Checks OpenSSH `ControlMaster` locally (`ssh -O check -o ProxyCommand=false -o BatchMode=yes`)
     before any remote MCP call so MFA prompts or lockouts never occur (`OpenResearch#713`).
     """

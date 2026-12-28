@@ -117,7 +117,7 @@ with TemporaryDirectory(prefix="lemmata-data-ui-") as tmp:
                 explore.inner_text(),
             )
 
-            # Pinned .lemmata/views/*.yaml renders in Overview (with Unpin, no Custom Views tab)
+            # Pinned lemmata/views/*.yaml renders in Overview (with Unpin, no Custom Views tab)
             page.get_by_role("tab", name="Overview").click()
             saved = page.locator(".wb-overview-views .wb-custom-views-list [data-heatmap-cell]")
             page.wait_for_timeout(100)

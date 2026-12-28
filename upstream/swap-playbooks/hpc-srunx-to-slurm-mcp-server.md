@@ -1,8 +1,8 @@
-# Swap Playbook: `hpc_runner` — `ksterx/srunx` → `Charlie-Z-work/slurm-mcp-server`
+# Swap playbook: `hpc_runner` (`ksterx/srunx` to `Charlie-Z-work/slurm-mcp-server`)
 
 > **Capability:** `hpc_runner` · **Protocol:** `HpcRunnerAdapter` ([`protocols.py`](../../packages/lemmata-core/src/lemmata_core/protocols.py))  
-> **Config Key:** `lemmata.yaml` → `adapters.hpc_runner: slurm-mcp-server`  
-> **Source Audits:** [`ksterx/srunx`](../../docs/study/02-repo-audits/ksterx--srunx.md) (`7919701`, Apache-2.0) → [`Charlie-Z-work/slurm-mcp-server`](../../docs/study/02-repo-audits/Charlie-Z-work--slurm-mcp-server.md) (`9ee0fe3`, MIT)
+> **Config Key:** `lemmata/config.yaml` (`adapters.hpc_runner: slurm-mcp-server`)  
+> **Source Audits:** [`ksterx/srunx`](../../docs/study/02-repo-audits/ksterx--srunx.md) (`7919701`, Apache-2.0) to [`Charlie-Z-work/slurm-mcp-server`](../../docs/study/02-repo-audits/Charlie-Z-work--slurm-mcp-server.md) (`9ee0fe3`, MIT)
 
 ---
 
@@ -67,8 +67,8 @@ Our source audit of `Charlie-Z-work/slurm-mcp-server` (`index.mjs`) identified *
 3. **Prevent GUI/daemon `pid-${ppid}` TTY collisions:** Under shared GUI/daemon parents (`index.mjs:125-130`), `windowTty` collapses to `pid-${process.ppid}` and collides on `~/.claude/hpc-pollers/pid-${ppid}.json` and `hpc-workdirs/`. Isolate per-project state by setting a unique per-session `HOME` wrapper or patching `SLURM_MCP_STATE_DIR` + unique session ID.
 4. **Synchronous `execFileSync` blocking & stdio exit-with-client:** Remember that `slurm-mcp-server` stops polling when the stdio MCP client exits (`index.mjs:2944-2951`); on a 3-machine setup, keep the persistent daemon (`acpira serve` or `dsh web`) running on Machine A so completion watches survive laptop sleep, and note orphan watches are automatically adopted after 90 s on restart.
 
-### Step 4 — Switch `lemmata.yaml`
-Update `adapters.hpc_runner` in project `lemmata.yaml`:
+### Step 4. Switch `lemmata/config.yaml`
+Update `adapters.hpc_runner` in project `lemmata/config.yaml`:
 ```yaml
 adapters:
   hpc_runner: slurm-mcp-server
@@ -76,16 +76,16 @@ adapters:
 
 ---
 
-## 4. Verification & Rollback
+## 4. Verification and rollback
 
 **Verification checklist:**
 - [ ] Run `ssh -O check <cluster>` and confirm `ssh_status` reports master socket healthy.
-- [ ] Close the master socket (`ssh -O exit <cluster>`) and trigger a poll — confirm zero network MFA prompts fire (fail-local guard trips cleanly).
+- [ ] Close the master socket (`ssh -O exit <cluster>`) and trigger a poll. Confirm zero network MFA prompts fire and the fail-local guard trips cleanly.
 - [ ] Submit a 1-minute CPU test job via `ClusterJobSpec` with `--nodes=1 --ntasks=2`, confirm `status()` returns `JobState.COMPLETED` with `max_rss_mb` parsed from `.batch`.
-- [ ] Run `plan_selective_pull(manifest)` and confirm large `*checkpoint*.h5` files remain untouched on cluster scratch while plots/summaries (< 20 MB) pull locally.
+- [ ] Run `plan_selective_pull(manifest)` and confirm large `*checkpoint*.h5` files remain untouched on cluster scratch while plots and summaries under 20 MB pull locally.
 - [ ] Run `uv run pytest tests/test_hpc.py -v` (or full `uv run pytest -m unit`).
 
-**Instant Rollback:**
-1. Set `adapters.hpc_runner: srunx` in `lemmata.yaml`.
+**Instant rollback:**
+1. Set `adapters.hpc_runner: srunx` in `lemmata/config.yaml`.
 2. Restore `srunx` config in `templates/srunx_cluster.toml` and `plugins/lemmata`.
-3. Any active Slurm job IDs remain queryable by `squeue`/`sacct` regardless of adapter.
+3. Any active Slurm job IDs remain queryable by `squeue` and `sacct` regardless of adapter.

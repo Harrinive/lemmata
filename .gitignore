@@ -22,10 +22,10 @@ htmlcov/
 node_modules/
 .pnpm-store/
 
-# Harness local state, caches & soft trash (rebuildable or machine-local).
-# Note: published snapshot .research/ and .h5 files under demos-and-benchmarks/transmon-readout/
-# are intentionally force-tracked (git add -f); runtime .sqlite/.lock/thumbs files stay ignored.
-.research/
+# Lemmata local state, caches, and soft trash (rebuildable or machine-local).
+# Published snapshot binaries under demos-and-benchmarks/transmon-readout/ are
+# already tracked in Git; runtime .lemmata/ and .sqlite/.lock files stay ignored.
+.lemmata/
 .sillon/
 .local/
 *.sqlite
@@ -34,7 +34,7 @@ node_modules/
 *.db-wal
 *.db-shm
 
-# Large scientific binaries (protected from silent deletion by hooks/lemmata-gc)
+# Large scientific binaries (protected from silent deletion by lemmata hook and lemmata-gc)
 *.h5
 *.hdf5
 *.npz

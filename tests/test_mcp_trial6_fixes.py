@@ -100,7 +100,7 @@ def test_batch_record_excludes_noop_updates_from_updated_count_and_summary(
 def test_zero_delta_convergence_warning_in_verify_physics_and_inline_log_study_run(
     tmp_path: Path,
 ) -> None:
-    save_conventions(ConventionLock(), tmp_path / "conventions.yaml")
+    save_conventions(ConventionLock(), tmp_path / "lemmata/conventions.yaml")
     tools = _get_tools(tmp_path)
 
     # 1. Multi-step (len(deltas) == 2) all-zero ladder emits non-fatal zero_delta_warning
@@ -253,10 +253,9 @@ def test_log_study_run_scopes_figure_used_datasets_cleanly(tmp_path: Path) -> No
 
 @pytest.mark.unit
 def test_prompts_remain_domain_general_and_include_trial6_overhead_guidance() -> None:
-    agents = (REPO_ROOT / "templates" / "AGENTS.md").read_text(encoding="utf-8")
     ctx = (REPO_ROOT / "plugins" / "lemmata" / "prompts" / "physics_context.md").read_text(encoding="utf-8")
     skill = (REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "SKILL.md").read_text(encoding="utf-8")
-    combined = f"{agents}\n{ctx}\n{skill}"
+    combined = f"{ctx}\n{skill}"
 
     # Overhead & workflow guidance added for Trial 6 -> Trial 7
     assert "pyproject.toml" in ctx

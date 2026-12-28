@@ -53,7 +53,7 @@ class WorkbenchService(
         cluster = self.get_cluster_status()
         project_name = self.workspace.name
         domain = "physics"
-        hpath = self.workspace / "lemmata.yaml"
+        hpath = self.workspace / "lemmata" / "config.yaml"
         if hpath.is_file():
             try:
                 cfg = load_lemmata_config(hpath)

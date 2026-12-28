@@ -37,7 +37,7 @@ RUNNER = CliRunner()
 def _seed_loop_workspace(root: Path) -> KnowledgeGraphEngine:
     save_conventions(
         ConventionLock(hbar="1", frequency_unit="GHz", fourier_sign="exp(-i*omega*t)"),
-        root / "conventions.yaml",
+        root / "lemmata/conventions.yaml",
     )
     (root / "solver.py").write_text("# ASSERT_CONVENTION(hbar == 1)\ndef gap():\n    return 0.487\n", encoding="utf-8")
     eng = KnowledgeGraphEngine(root)
@@ -101,8 +101,8 @@ def _write_passing_receipt(root: Path, run_id: str = "run-01") -> VerificationRe
     from lemmata_core import VerificationContract
     from lemmata_verify import PhysicsVerificationGate
     assert root.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
-    if not (root / "conventions.yaml").exists():
-        save_conventions(ConventionLock(), root / "conventions.yaml")
+    if not (root / "lemmata/conventions.yaml").exists():
+        save_conventions(ConventionLock(), root / "lemmata/conventions.yaml")
     receipt = PhysicsVerificationGate(root).verify_contract(
         VerificationContract(contract_id="test-check", title="Convergence"),
         metrics={"convergence": {40: .487, 80: .487}}, run_id=run_id)
@@ -321,7 +321,7 @@ def test_explore_question_writes_physics_brief_and_respects_max_probe_steps(tmp_
     assert len(outcomes) == 3
     assert outcomes[-1].stop_reason == "max_probe_steps"
     brief_rel = outcomes[0].brief_path
-    assert brief_rel is not None and brief_rel.startswith(".research/briefs/")
+    assert brief_rel is not None and brief_rel.startswith(".lemmata/briefs/")
     brief_text = (tmp_path / brief_rel).read_text(encoding="utf-8")
     assert "Bloch-Siegert shift scales quadratically" in brief_text
 

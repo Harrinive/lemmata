@@ -62,7 +62,7 @@ def test_study_and_map_agree_on_run_liveness(
         )
     )
     if sidecar:
-        path = tmp_path / ".research" / "progress" / "attempt.json"
+        path = tmp_path / ".lemmata" / "progress" / "attempt.json"
         path.parent.mkdir(exist_ok=True, parents=True)
         path.write_text(json.dumps({"run_id": "attempt", **progress.model_dump()}), encoding="utf-8")
 

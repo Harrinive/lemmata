@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "lemmata-runs"
-version = "0.4.0"
+version = "0.5.0"
 description = "Physics simulation provenance store, complex128 HDF5 slice inspection, and Run Cards"
 requires-python = ">=3.11"
 license = "MIT"
@@ -21,7 +21,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Physics",
 ]
 dependencies = [
-    "lemmata-core>=0.4.0",
+    "lemmata-core>=0.5.0",
     "pydantic>=2.9.0",
     "numpy>=2.0.0",
     "h5py>=3.12.0",

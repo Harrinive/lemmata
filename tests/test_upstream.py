@@ -507,7 +507,7 @@ def test_swap_plan_resolves_boundaries_and_playbooks() -> None:
         assert plan.playbook_path is not None
         assert expected_playbook in plan.playbook_path
         assert plan.playbook_content is not None
-        assert "Rollback" in plan.playbook_content
+        assert "rollback" in plan.playbook_content.lower()
 
     override_plan = build_swap_plan(
         reg, "shell", target_repo="spacering-net/codeg", repo_root=REPO_ROOT

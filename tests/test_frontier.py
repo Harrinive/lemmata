@@ -39,12 +39,12 @@ RUNNER = CliRunner()
 def _seed_physics_graph(root: Path) -> KnowledgeGraphEngine:
     save_conventions(
         ConventionLock(hbar="1", frequency_unit="GHz", fourier_sign="exp(-i*omega*t)"),
-        root / "conventions.yaml",
+        root / "lemmata/conventions.yaml",
     )
     (root / "solver.py").write_text("def gap():\n    return 0.42\n", encoding="utf-8")
     (root / "toy.py").write_text("def toy():\n    return 0.41\n", encoding="utf-8")
     append_backtrack(
-        root / "knowledge" / "BACKTRACKS.md",
+        root / "lemmata" / "BACKTRACKS.md",
         BacktrackEntry(
             id="BT-01",
             title="RWA fails at strong drive",
@@ -234,7 +234,7 @@ def test_context_packet_preserves_provenance_compass_and_write_fence(tmp_path: P
     assert pkt.target_id == "C-01"
     assert pkt.event_seq == eng.latest_event_seq()
     assert pkt.read_policy == "soft_fence"
-    assert "contracts/" in pkt.write_fence.readonly_paths
+    assert "lemmata/contracts/" in pkt.write_fence.readonly_paths
     assert "A-01" in pkt.write_fence.protected_claim_ids
 
     spine_ids = [row["id"] for row in pkt.core_spine]
@@ -284,7 +284,7 @@ def test_mcp_and_cli_expose_frontier_context_packet_and_preflight_claims(tmp_pat
         {"workspace": str(tmp_path), "focus_claim_id": "C-01", "as_context_packet": True},
     )
     assert pkt_data["target_id"] == "C-01"
-    assert "contracts/" in pkt_data["write_fence"]["readonly_paths"]
+    assert "lemmata/contracts/" in pkt_data["write_fence"]["readonly_paths"]
 
     cli_res = RUNNER.invoke(app, ["frontier", "--workspace", str(tmp_path), "--json"])
     assert cli_res.exit_code == 0, cli_res.output

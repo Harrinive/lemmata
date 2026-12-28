@@ -25,6 +25,7 @@ from lemmata_verify.gate import PhysicsVerificationGate, verify_receipt_integrit
 
 
 def _write_conventions(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("schema_version: 1\nhbar: '1'\n", encoding="utf-8")
 
 
@@ -45,7 +46,7 @@ def _write_tiny_png(path: Path) -> None:
 def test_receipt_conventions_file_is_relative_and_portable_across_copies(tmp_path: Path) -> None:
     orig = tmp_path / "host_a_workspace"
     orig.mkdir()
-    _write_conventions(orig / "conventions.yaml")
+    _write_conventions(orig / "lemmata" / "conventions.yaml")
     script = orig / "scripts" / "check.py"
     script.parent.mkdir(parents=True)
     script.write_text("# ASSERT_CONVENTION(hbar='1')\nval = 1.0\n", encoding="utf-8")
@@ -54,10 +55,10 @@ def test_receipt_conventions_file_is_relative_and_portable_across_copies(tmp_pat
     contract = VerificationContract(
         contract_id="portable-check",
         title="Portable check",
-        conventions_file="conventions.yaml",
+        conventions_file="lemmata/conventions.yaml",
     )
     receipt = gate.verify_contract(contract, metrics={"x": 1.0}, source_files=[script], run_id="run-01")
-    assert receipt.conventions_file == "conventions.yaml"
+    assert receipt.conventions_file == "lemmata/conventions.yaml"
     assert not Path(receipt.conventions_file).is_absolute()
     assert receipt.is_current(orig)
     assert verify_receipt_integrity(receipt)
@@ -73,17 +74,17 @@ def test_receipt_conventions_file_is_relative_and_portable_across_copies(tmp_pat
     assert verify_receipt_integrity(loaded[0])
 
     # Legacy receipt containing a foreign absolute path to conventions.yaml still validates
-    # against the local conventions.yaml hash, and fails if conventions.yaml diverges.
+    # against the local lemmata/conventions.yaml hash, and fails if it diverges.
     legacy = loaded[0].model_copy(update={"conventions_file": "/foreign/host/project/conventions.yaml"})
     assert legacy.conventions_are_current(copied)
-    (copied / "conventions.yaml").write_text("schema_version: 1\nhbar: '2'\n", encoding="utf-8")
+    (copied / "lemmata" / "conventions.yaml").write_text("schema_version: 1\nhbar: '2'\n", encoding="utf-8")
     assert not loaded[0].conventions_are_current(copied)
     assert not legacy.conventions_are_current(copied)
 
 
 @pytest.mark.unit
 def test_doi_citations_round_trip_and_render_in_knowledge_graph(tmp_path: Path) -> None:
-    _write_conventions(tmp_path / "conventions.yaml")
+    _write_conventions(tmp_path / "lemmata" / "conventions.yaml")
     cache_citation_record(
         CitationRecord(
             key="Koch2007",
@@ -138,7 +139,7 @@ def test_doi_citations_round_trip_and_render_in_knowledge_graph(tmp_path: Path) 
 def test_figure_captions_persist_via_log_study_run_and_fall_back_to_claim_labels(
     tmp_path: Path,
 ) -> None:
-    _write_conventions(tmp_path / "conventions.yaml")
+    _write_conventions(tmp_path / "lemmata" / "conventions.yaml")
     fig1 = tmp_path / "runs" / "fig1_dispersion.png"
     fig2 = tmp_path / "runs" / "fig2_spectrum.png"
     _write_tiny_png(fig1)
@@ -182,7 +183,7 @@ def test_figure_captions_persist_via_log_study_run_and_fall_back_to_claim_labels
     # Check figures.jsonl persisted fig1's caption.
     fig_rows = [
         json.loads(line)
-        for line in (tmp_path / "runs" / "figures.jsonl").read_text(encoding="utf-8").splitlines()
+        for line in (tmp_path / "lemmata" / "figures.jsonl").read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
     by_path = {row["fig_path"]: row["caption"] for row in fig_rows}

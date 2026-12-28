@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import sys
 import tempfile
@@ -43,14 +42,12 @@ from lemmata_kg import (
     compact_structure_warnings,
 )
 from lemmata_runs import LemmataRunStore, inspect_data_file, slice_data_file
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
-TRACK_RUN_SCRIPT = REPO_ROOT / "hooks" / "track_run.py"
+from lemmata_runs import track_run as track_run_mod
 
 
 def _write_receipt(ws: Path, receipt: VerificationReceipt) -> None:
     rcpt = receipt.model_copy(update={"receipt_sha256": receipt.compute_digest()})
-    rcpt_dir = ws / ".research" / "receipts"
+    rcpt_dir = ws / ".lemmata" / "receipts"
     rcpt_dir.mkdir(parents=True, exist_ok=True)
     (rcpt_dir / f"{rcpt.receipt_id}.json").write_text(
         rcpt.model_dump_json(indent=2), encoding="utf-8"
@@ -464,7 +461,7 @@ def test_citation_only_attachment_does_not_trigger_staleness(tmp_path: Path) -> 
     assert down_after_cite.status == EpistemicStatus.VERIFIED
     events_before = [
         json.loads(line)
-        for line in (tmp_path / ".research" / "events.jsonl").read_text(encoding="utf-8").splitlines()
+        for line in (tmp_path / ".lemmata" / "events.jsonl").read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
     assert not any(ev.get("action") == "propagate_staleness" for ev in events_before)
@@ -596,7 +593,7 @@ def test_compact_structure_warnings_surfaces_disconnected_core_subgraph_and_long
 
 
 # ---------------------------------------------------------------------------
-# 5. Enriched Turn-1 hook context & track_run.py heartbeat + 99% cap
+# 5. Enriched Turn-1 hook context & `lemmata track` heartbeat + 99% cap
 # ---------------------------------------------------------------------------
 
 
@@ -604,7 +601,7 @@ def test_compact_structure_warnings_surfaces_disconnected_core_subgraph_and_long
 def test_turn1_hook_injects_full_conventions_seed_question_backtracks_and_tracker_syntax(
     tmp_path: Path,
 ) -> None:
-    """Turn-1 context includes verbatim conventions, full seed question body, backtracks, and track_run syntax."""
+    """Turn-1 context includes verbatim conventions, full seed question body, backtracks, and lemmata track syntax."""
     save_conventions(
         ConventionLock(
             hbar="1",
@@ -620,10 +617,10 @@ def test_turn1_hook_injects_full_conventions_seed_question_backtracks_and_tracke
                 "truncation_policy": "Check at least two Hilbert-space cutoff levels.",
             },
         ),
-        tmp_path / "conventions.yaml",
+        tmp_path / "lemmata" / "conventions.yaml",
     )
     append_backtrack(
-        tmp_path / "knowledge" / "BACKTRACKS.md",
+        tmp_path / "lemmata" / "BACKTRACKS.md",
         BacktrackEntry(
             id="BT-001",
             title="Coarse charge mesh failure",
@@ -660,16 +657,13 @@ def test_turn1_hook_injects_full_conventions_seed_question_backtracks_and_tracke
     assert "truncation_policy=Check at least two Hilbert-space cutoff levels." in ctx
     assert "what sets the true operating window?" in ctx
     assert "BT-001" in ctx
-    assert "hooks/track_run.py --study" in ctx
+    assert "lemmata track --study" in ctx
 
 
 @pytest.mark.unit
 def test_track_run_heartbeat_and_running_pct_cap(tmp_path: Path) -> None:
-    """track_run.py updates elapsed_seconds via heartbeat during silent compute and caps running pct at 99%."""
-    spec = importlib.util.spec_from_file_location("_test_track_run_hb", TRACK_RUN_SCRIPT)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    """lemmata_runs.track_run updates elapsed_seconds via heartbeat during silent compute and caps running pct at 99%."""
+    mod = track_run_mod
 
     script = tmp_path / "scripts" / "silent_step.py"
     script.parent.mkdir(parents=True, exist_ok=True)
@@ -682,7 +676,7 @@ def test_track_run_heartbeat_and_running_pct_cap(tmp_path: Path) -> None:
 
     snapshots: list[dict[str, Any]] = []
     run_id = "run-hb-test"
-    prog_file = tmp_path / ".research" / "progress" / f"{run_id}.json"
+    prog_file = tmp_path / ".lemmata" / "progress" / f"{run_id}.json"
 
     def _observer() -> None:
         deadline = time.monotonic() + 3.0

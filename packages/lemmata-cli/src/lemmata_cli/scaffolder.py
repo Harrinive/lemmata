@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
@@ -10,7 +9,18 @@ import subprocess
 from pathlib import Path
 
 import yaml
-from lemmata_core.config import DEFAULT_EVENTS_REL
+from lemmata_core.config import (
+    BACKTRACKS_REL,
+    CLAIMS_REL,
+    CONFIG_REL,
+    CONTRACTS_REL,
+    CONVENTIONS_REL,
+    DEFAULT_EVENTS_REL,
+    LENSES_REL,
+    TRACKED_RECEIPTS_REL,
+    TRASH_REL,
+    VIEWS_REL,
+)
 from lemmata_core.conventions import superconducting_qubit_conventions
 from pydantic import BaseModel, Field
 
@@ -24,29 +34,13 @@ DEFAULT_GITIGNORE = """# Scientific binaries & checkpoints (protected by lemmata
 *.ckpt
 *.jld2
 
-# Local project virtual environment & disposable caches
+# Local project virtual environment & disposable Lemmata caches
 .venv/
-.research/
+.lemmata/
 __pycache__/
 *.pyc
 .pytest_cache/
 """
-
-FALLBACK_HOOKS_JSON = {
-    "beforePrompt": {
-        "run": "python3 hooks/preflight_backtracks.py",
-        "timeout": 10,
-    },
-    "beforeEdit": {
-        "run": "python3 hooks/run_before_edit.py",
-        "timeout": 15,
-    },
-    "afterTurn": {
-        "run": "python3 hooks/check_nan_and_conventions.py",
-        "timeout": 20,
-        "rounds": 2,
-    },
-}
 
 
 class ScaffoldResult(BaseModel):
@@ -141,8 +135,9 @@ def init_physics_project(
     with_hpc: bool = False,
     lemmata_root: Path | None = None,
 ) -> ScaffoldResult:
-    """Scaffold a clean exploratory physics repository with one `uv` Python/Marimo environment.
+    """Scaffold a clean exploratory physics repository with consolidated `lemmata/` + `.lemmata/`.
 
+    Never creates or modifies user-owned agent files (`AGENTS.md`, `.agents/hooks.json`, `hooks/`).
     Publication/Overleaf files (`calkit.yaml`, `paper/main.tex`) are opt-in via
     `lemmata publish init` so exploratory workspaces stay clutter-free.
     """
@@ -150,33 +145,27 @@ def init_physics_project(
     dest_root.mkdir(parents=True, exist_ok=True)
     root = (lemmata_root or find_lemmata_root()).resolve()
     templates_dir = root / "templates"
-    hooks_dir = root / "hooks"
     if not templates_dir.is_dir():
         raise FileNotFoundError(
             f"Templates directory not found at {templates_dir}. "
-            "Set LEMMATA_ROOT or reinstall lemmata with bundled assets."
-        )
-    if not hooks_dir.is_dir():
-        raise FileNotFoundError(
-            f"Hooks directory not found at {hooks_dir}. "
             "Set LEMMATA_ROOT or reinstall lemmata with bundled assets."
         )
 
     project_name = name or dest_root.name
     result = ScaffoldResult(target_dir=str(dest_root))
 
-    # Create standard exploratory directory layout
     for rel_dir in (
-        "knowledge/claims",
-        ".research/trash",
+        CLAIMS_REL,
+        LENSES_REL,
+        TRACKED_RECEIPTS_REL,
+        VIEWS_REL,
+        CONTRACTS_REL,
+        TRASH_REL,
         "runs",
         "notebooks",
-        "contracts",
-        ".agents",
     ):
         (dest_root / rel_dir).mkdir(parents=True, exist_ok=True)
 
-    # 1. Single `uv`-managed project environment (`pyproject.toml`)
     _write_if_allowed(
         render_project_pyproject(project_name, domain),
         dest_root / "pyproject.toml",
@@ -185,22 +174,21 @@ def init_physics_project(
         result=result,
     )
 
-    # 2. lemmata.yaml (customized with project_name and domain)
-    harness_src = templates_dir / "lemmata.yaml"
-    harness_dest = dest_root / "lemmata.yaml"
-    if harness_src.is_file():
-        if harness_dest.exists() and not force:
-            result.skipped.append("lemmata.yaml")
+    cfg_src = templates_dir / "config.yaml"
+    cfg_dest = dest_root / CONFIG_REL
+    if cfg_src.is_file():
+        if cfg_dest.exists() and not force:
+            result.skipped.append(CONFIG_REL)
         else:
-            raw_cfg = yaml.safe_load(harness_src.read_text(encoding="utf-8")) or {}
+            raw_cfg = yaml.safe_load(cfg_src.read_text(encoding="utf-8")) or {}
             raw_cfg["project_name"] = project_name
             raw_cfg["domain"] = domain
-            harness_dest.write_text(
+            cfg_dest.parent.mkdir(parents=True, exist_ok=True)
+            cfg_dest.write_text(
                 yaml.safe_dump(raw_cfg, sort_keys=False), encoding="utf-8"
             )
-            result.created.append("lemmata.yaml")
+            result.created.append(CONFIG_REL)
 
-    # 3. Exploratory starter templates (zero placeholder calkit.yaml clutter)
     is_sc_qubits = domain.strip().lower() in {
         "superconducting-qubits",
         "superconducting_qubits",
@@ -209,7 +197,7 @@ def init_physics_project(
     }
     if is_sc_qubits:
         q_yaml = (
-            "# Superconducting-qubit convention lock (`conventions.yaml`).\n"
+            f"# Superconducting-qubit convention lock (`{CONVENTIONS_REL}`).\n"
             + yaml.safe_dump(
                 superconducting_qubit_conventions().model_dump(mode="json", exclude_none=True),
                 sort_keys=False,
@@ -217,19 +205,18 @@ def init_physics_project(
         )
         _write_if_allowed(
             q_yaml,
-            dest_root / "conventions.yaml",
+            dest_root / CONVENTIONS_REL,
             force=force,
             rel_root=dest_root,
             result=result,
         )
 
     template_map: list[tuple[str, str]] = [
-        ("AGENTS.md", "AGENTS.md"),
-        ("BACKTRACKS.md", "knowledge/BACKTRACKS.md"),
+        ("BACKTRACKS.md", BACKTRACKS_REL),
         ("notebook_starter.py", "notebooks/inspect_sweep.py"),
     ]
     if not is_sc_qubits:
-        template_map.insert(1, ("conventions.yaml", "conventions.yaml"))
+        template_map.insert(0, ("conventions.yaml", CONVENTIONS_REL))
     if with_hpc:
         template_map.append(("srunx_cluster.toml", "srunx.toml"))
     for src_name, dest_rel in template_map:
@@ -238,35 +225,6 @@ def init_physics_project(
             _copy_if_allowed(
                 src_path,
                 dest_root / dest_rel,
-                force=force,
-                rel_root=dest_root,
-                result=result,
-            )
-
-    # 4. Install `.agents/hooks.json` and hook scripts from `hooks/`
-    hooks_json_src = hooks_dir / "hooks.json"
-    if hooks_json_src.is_file():
-        _copy_if_allowed(
-            hooks_json_src,
-            dest_root / ".agents" / "hooks.json",
-            force=force,
-            rel_root=dest_root,
-            result=result,
-        )
-    else:
-        _write_if_allowed(
-            json.dumps(FALLBACK_HOOKS_JSON, indent=2) + "\n",
-            dest_root / ".agents" / "hooks.json",
-            force=force,
-            rel_root=dest_root,
-            result=result,
-        )
-
-    if hooks_dir.is_dir():
-        for script in sorted(hooks_dir.glob("*.py")):
-            _copy_if_allowed(
-                script,
-                dest_root / "hooks" / script.name,
                 force=force,
                 rel_root=dest_root,
                 result=result,
@@ -287,7 +245,6 @@ def init_physics_project(
         result=result,
     )
 
-    # 6. Optional `git init` if not already inside a Git repository
     if init_git and not _is_inside_git_repo(dest_root):
         try:
             proc = subprocess.run(
@@ -311,7 +268,6 @@ def init_physics_project(
         except (OSError, subprocess.SubprocessError):
             result.git_initialized = False
 
-    # 7. Optional `uv sync` to provision the unified project `.venv` immediately
     if sync_env:
         uv_bin = shutil.which("uv")
         if not uv_bin:
@@ -363,8 +319,9 @@ def init_publish_layer(
         )
 
     project_name = name
-    if not project_name and (dest_root / "lemmata.yaml").is_file():
-        raw_h = yaml.safe_load((dest_root / "lemmata.yaml").read_text(encoding="utf-8")) or {}
+    cfg_path = dest_root / CONFIG_REL
+    if not project_name and cfg_path.is_file():
+        raw_h = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
         if isinstance(raw_h, dict) and isinstance(raw_h.get("project_name"), str):
             project_name = raw_h["project_name"]
     project_name = project_name or dest_root.name

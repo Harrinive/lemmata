@@ -39,7 +39,7 @@ def _write_signed_receipt(
         results=results,
     )
     receipt = receipt.model_copy(update={"receipt_sha256": receipt.compute_digest()})
-    receipts_dir = workspace / ".research" / "receipts"
+    receipts_dir = workspace / ".lemmata" / "receipts"
     receipts_dir.mkdir(parents=True, exist_ok=True)
     path = receipts_dir / f"{receipt_id}.json"
     path.write_text(receipt.model_dump_json(indent=2), encoding="utf-8")
@@ -336,7 +336,7 @@ def test_receipt_join_updates_convergence_checked_counts_and_health_checks(
     assert [hc["name"] for hc in rows["run-existing-hc"]["health_checks"]] == ["custom_check"]
     assert rows["run-latest-fail"]["health_checks"][0]["status"] == "fail"
     assert rows["run-no-receipt"]["health_checks"] == []
-    assert not (tmp_path / ".research" / "kg.sqlite").exists()
+    assert not (tmp_path / ".lemmata" / "kg.sqlite").exists()
 
 
 @pytest.mark.unit

@@ -11,7 +11,7 @@ research workflow inside `tmp_path`:
 3. `PhysicsVerificationGate`: convergence ladder, Hermiticity, unitarity, density matrix,
    `ASSERT_CONVENTION` verification, fail-closed anti-tamper contract check when tolerances
    are loosened, and `BACKTRACKS.md` strong-drive RWA pre-flight warning.
-4. `ReferenceAwareSweeper` (`lemmata-gc`) + `hooks/run_before_edit.py`: blocks deletion of
+4. `ReferenceAwareSweeper` (`lemmata-gc`) + `lemmata hook before-edit`: blocks deletion of
    LaTeX-cited figures and pinned `.h5` runs, fails closed with exit code 2 on
    `git worktree remove` and `rm -rf` over gitignored `.h5` files, rejects mismatched
    SHA-256 confirmation tokens, soft-trashes an unreferenced scratch file, and restores it.
@@ -245,13 +245,19 @@ def test_fluxonium_e2e_research_workflow(tmp_path: Path) -> None:
     assert init_proc.returncode == 0, f"lemmata init failed: {init_proc.stderr}\n{init_proc.stdout}"
     assert (repo / ".git").is_dir()
     assert (repo / "pyproject.toml").is_file()
-    assert (repo / "AGENTS.md").is_file()
-    assert (repo / "conventions.yaml").is_file()
-    assert (repo / "knowledge" / "BACKTRACKS.md").is_file()
+    assert (repo / "lemmata" / "config.yaml").is_file()
+    assert (repo / "lemmata" / "conventions.yaml").is_file()
+    assert (repo / "lemmata" / "BACKTRACKS.md").is_file()
+    assert (repo / "lemmata" / "claims").is_dir()
+    assert (repo / "lemmata" / "receipts").is_dir()
+    assert (repo / "lemmata" / "contracts").is_dir()
+    assert (repo / ".lemmata" / "events.jsonl").is_file()
+    assert (repo / ".lemmata" / "trash").is_dir()
+    assert not (repo / "AGENTS.md").exists()
+    assert not (repo / ".agents").exists()
+    assert not (repo / "hooks").exists()
     assert not (repo / "calkit.yaml").exists()
     assert not (repo / "paper" / "main.tex").exists()
-    assert (repo / "hooks" / "run_before_edit.py").is_file()
-    assert (repo / ".agents" / "hooks.json").is_file()
 
     # Opt-in publication layer via `lemmata publish init`
     pub_proc = subprocess.run(
@@ -270,7 +276,7 @@ def test_fluxonium_e2e_research_workflow(tmp_path: Path) -> None:
     subprocess.run(["git", "add", "."], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-m", "initial scaffold"], cwd=repo, check=True)
 
-    conv_lock = load_conventions(repo / "conventions.yaml")
+    conv_lock = load_conventions(repo / "lemmata" / "conventions.yaml")
     conv_sha = conv_lock.canonical_sha256()
 
     # Write a clean fluxonium solver source file with matching ASSERT_CONVENTION headers
@@ -479,7 +485,7 @@ def test_fluxonium_e2e_research_workflow(tmp_path: Path) -> None:
     contract = VerificationContract(
         contract_id="fluxonium-sweet-spot-v1",
         title="Fluxonium spectrum & dispersive readout verification",
-        conventions_file="conventions.yaml",
+        conventions_file="lemmata/conventions.yaml",
         required_invariants=[
             "no_nan_inf",
             "conventions_match",
@@ -521,7 +527,7 @@ def test_fluxonium_e2e_research_workflow(tmp_path: Path) -> None:
     )
     assert receipt.passed is True, [r.model_dump() for r in receipt.results if not r.passed]
     assert verify_receipt_integrity(receipt) is True
-    assert (repo / ".research" / "receipts" / f"{receipt.receipt_id}.json").is_file()
+    assert (repo / ".lemmata" / "receipts" / f"{receipt.receipt_id}.json").is_file()
     result_names = {r.name for r in receipt.results}
     assert {
         "contract_integrity",
@@ -550,7 +556,7 @@ def test_fluxonium_e2e_research_workflow(tmp_path: Path) -> None:
     assert "tamper" in tamper_receipt.results[0].message.lower()
 
     # BACKTRACKS.md pre-flight catches a ruled-out strong-drive RWA regime
-    backtracks_file = repo / "knowledge" / "BACKTRACKS.md"
+    backtracks_file = repo / "lemmata" / "BACKTRACKS.md"
     append_backtrack(
         backtracks_file,
         BacktrackEntry(
@@ -583,7 +589,7 @@ def test_fluxonium_e2e_research_workflow(tmp_path: Path) -> None:
     assert weak_hits == []
 
     # =========================================================================
-    # 4. ReferenceAwareSweeper (lemmata-gc) + hooks/run_before_edit.py
+    # 4. ReferenceAwareSweeper (lemmata-gc) + `lemmata hook before-edit`
     # =========================================================================
     scratch_file = repo / "scratch" / "unreferenced_notes.tmp"
     scratch_file.parent.mkdir(parents=True, exist_ok=True)
@@ -598,8 +604,7 @@ def test_fluxonium_e2e_research_workflow(tmp_path: Path) -> None:
     assert "runs/fluxonium_ncut_50.h5" in blocked_paths
     assert "scratch/unreferenced_notes.tmp" in eligible_paths
 
-    # hooks/run_before_edit.py MUST exit with code 2 on git worktree remove & rm -rf over .h5
-    before_edit_hook = repo / "hooks" / "run_before_edit.py"
+    # `lemmata hook before-edit` MUST exit with code 2 on git worktree remove & rm -rf over .h5
     for destructive_cmd in (
         f"git worktree remove --force {repo}",
         "rm -rf runs",
@@ -611,7 +616,7 @@ def test_fluxonium_e2e_research_workflow(tmp_path: Path) -> None:
             }
         )
         hook_proc = subprocess.run(
-            [sys.executable, str(before_edit_hook)],
+            [lemmata_exe, "hook", "before-edit"],
             input=hook_payload,
             capture_output=True,
             text=True,
@@ -628,7 +633,7 @@ def test_fluxonium_e2e_research_workflow(tmp_path: Path) -> None:
         sweeper.execute_cleanup(plan, confirm_token="0" * 64)
     assert scratch_file.is_file()
 
-    # Valid token moves unreferenced scratch file into .research/trash/ while keeping protected files
+    # Valid token moves unreferenced scratch file into .lemmata/trash/ while keeping protected files
     trashed = sweeper.execute_cleanup(plan, confirm_token=plan.plan_token)
     assert len(trashed) == 1
     assert not scratch_file.exists()
@@ -636,7 +641,7 @@ def test_fluxonium_e2e_research_workflow(tmp_path: Path) -> None:
     assert fig_path.is_file()
     assert h5_50.is_file()
 
-    # Restore cleanly from .research/trash/
+    # Restore cleanly from .lemmata/trash/
     restored_path = sweeper.restore_trash(trashed[0].trash_id)
     assert restored_path == scratch_file.resolve()
     assert scratch_file.read_text(encoding="utf-8") == scratch_payload
@@ -753,10 +758,10 @@ def test_fluxonium_e2e_research_workflow(tmp_path: Path) -> None:
             }
         ],
     )
-    assert "--- a/knowledge/claims/A-rwa-weak-drive.md" in proposal.unified_diff
-    assert "+++ b/knowledge/claims/A-floquet-exact.md" in proposal.unified_diff
+    assert "--- a/lemmata/claims/A-rwa-weak-drive.md" in proposal.unified_diff
+    assert "+++ b/lemmata/claims/A-floquet-exact.md" in proposal.unified_diff
     # Proposal preview must NOT mutate canonical disk files prior to apply_proposal
-    assert not (repo / "knowledge" / "claims" / "A-floquet-exact.md").exists()
+    assert not (repo / "lemmata" / "claims" / "A-floquet-exact.md").exists()
 
     applied_ids = kg.apply_proposal(proposal.proposal_id, actor="researcher")
     assert {"A-rwa-weak-drive", "A-floquet-exact"}.issubset(set(applied_ids))
@@ -770,7 +775,7 @@ def test_fluxonium_e2e_research_workflow(tmp_path: Path) -> None:
     assert clean_chain.valid is True
     assert clean_chain.event_count >= 6
 
-    events_file = repo / ".research" / "events.jsonl"
+    events_file = repo / ".lemmata" / "events.jsonl"
     raw_lines = events_file.read_text(encoding="utf-8").splitlines()
     tampered_event = json.loads(raw_lines[0])
     tampered_event["actor"] = "unauthorized-editor"

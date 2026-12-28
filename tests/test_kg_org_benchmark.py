@@ -161,11 +161,12 @@ def test_prepare_spoiler_free_fluxonium_tree(tmp_path: Path) -> None:
         assert not (dest / forbidden).exists(), f"Spoiler entry leaked into workspace: {forbidden}"
 
     # Neutral workbench config initialized cleanly
-    assert (dest / "conventions.yaml").is_file()
-    harness_cfg = yaml.safe_load((dest / "lemmata.yaml").read_text(encoding="utf-8"))
+    assert (dest / "lemmata" / "conventions.yaml").is_file()
+    harness_cfg = yaml.safe_load((dest / "lemmata" / "config.yaml").read_text(encoding="utf-8"))
+    assert harness_cfg["schema_version"] == 2
     assert harness_cfg["project_name"] == "research-corpus"
-    assert (dest / "knowledge" / "claims").is_dir()
-    assert list((dest / "knowledge" / "claims").glob("*.md")) == []
+    assert (dest / "lemmata" / "claims").is_dir()
+    assert list((dest / "lemmata" / "claims").glob("*.md")) == []
 
     # Known pointer files were redacted cleanly
     dmrg_circuit = dest / "Exploration/Spurious Mode DMRG/src/spurious_dmrg/circuit.py"
@@ -310,7 +311,7 @@ def test_count_plugin_source_dives_flags_internals_and_allows_workspace() -> Non
         },
         {"name": "Read", "input": {"file_path": "/tmp/user/.acpira/plugins/lemmata/run_mcp.py"}},
         {"name": "Read", "input": {"file_path": "~/.acpira/plugins/lemmata/manifest.json"}},
-        {"name": "Bash", "input": {"command": "cat .research/workspace_bin.json"}},
+        {"name": "Bash", "input": {"command": "cat .lemmata/workspace_bin.json"}},
         {"name": "Read", "input": {"file_path": "packages/lemmata-cli/src/lemmata_cli/workbench_mcp.py"}},
         {"name": "Grep", "input": {"path": "packages/lemmata-cli/src/lemmata_cli/workbench_service.py"}},
         {"name": "Read", "input": {"file_path": "src/lemmata_kg/organizer.py"}},
@@ -497,7 +498,7 @@ def test_editorial_board_synthesis_pipeline_mocked_runner_and_bundle_export(tmp_
     (ws / "Notes").mkdir(parents=True)
     (ws / "Exploration").mkdir(parents=True)
     (ws / "Obsolete").mkdir(parents=True)
-    (ws / "knowledge" / "claims").mkdir(parents=True)
+    (ws / "lemmata" / "claims").mkdir(parents=True)
 
     (ws / "Notes" / "core_theorem.tex").write_text(
         "\\title{Galvanic Tree Theorem}\n\\begin{theorem}Tree LIN avoids LIL flux jumps.\\end{theorem}\n",
@@ -674,7 +675,7 @@ def test_editorial_board_synthesis_pipeline_mocked_runner_and_bundle_export(tmp_
                 KnowledgeEdge(source="C-CORE-01", target="C-ARCH-01", kind=EdgeKind.SUPERSEDES),
             ):
                 eng.add_edge(edge, actor="test-editor")
-            (cwd / "knowledge" / "BACKTRACKS.md").write_text(
+            (cwd / "lemmata" / "BACKTRACKS.md").write_text(
                 "## BT-01: Planar inductive loop coupling\nRuled out by LIL flux jumps.\n",
                 encoding="utf-8",
             )
@@ -765,7 +766,7 @@ def test_run_cold_referee_polish_fixes_audit_issues_and_refreshes_lens(tmp_path:
     ws = tmp_path / "ws"
     (ws / "Notes").mkdir(parents=True)
     (ws / "Figures").mkdir(parents=True)
-    (ws / "knowledge" / "claims").mkdir(parents=True)
+    (ws / "lemmata" / "claims").mkdir(parents=True)
 
     substantive = "Complete physical derivation with explicit bounds and symbol definitions.\n" * 8
     (ws / "Notes" / "theory.tex").write_text(substantive, encoding="utf-8")
@@ -883,8 +884,8 @@ def test_run_cold_referee_polish_fixes_audit_issues_and_refreshes_lens(tmp_path:
         eng.add_edge(edge)
 
     # Write a stale pre-referee lens to verify ensure_main_paper_lens refreshes it when spine changes
-    (ws / "knowledge" / "lenses").mkdir(parents=True, exist_ok=True)
-    (ws / "knowledge" / "lenses" / "main-paper.yaml").write_text(
+    (ws / "lemmata" / "lenses").mkdir(parents=True, exist_ok=True)
+    (ws / "lemmata" / "lenses" / "main-paper.yaml").write_text(
         "id: main-paper\ntitle: Stale Lens\nspine:\n- C1\n",
         encoding="utf-8",
     )
@@ -942,7 +943,7 @@ def test_run_cold_referee_polish_fixes_audit_issues_and_refreshes_lens(tmp_path:
         )
         local_eng.add_edge(KnowledgeEdge(source="C2", target="C1", kind=EdgeKind.DEPENDS_ON))
         # 4. Delete stub claim file
-        (cwd / "knowledge" / "claims" / "STUB1.md").unlink()
+        (cwd / "lemmata" / "claims" / "STUB1.md").unlink()
         return ClaudeInvocationResult(
             0,
             _stream_json_reply(

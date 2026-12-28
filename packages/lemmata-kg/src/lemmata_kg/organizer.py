@@ -9,8 +9,8 @@ Pure-Python, zero-LLM-call utilities (< 1 s on 500+ file workspaces) for:
    inflation, core spine ordering & connectivity, dependency cycles, epistemic tension inside
    core cones, artifact grounding, and corpus workstream coverage.
 3. **Lightweight Narrative Lenses (`LensSpec`, `load_lenses`, `save_lens`, `project_lens`)**:
-   plain-text YAML views under `knowledge/lenses/<id>.yaml` plus an automatic zero-config
-   `"auto"` lens that project the graph without mutating `knowledge/claims/*.md`.
+   plain-text YAML views under `lemmata/lenses/<id>.yaml` plus an automatic zero-config
+   `"auto"` lens that project the graph without mutating `lemmata/claims/*.md`.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from typing import Literal
 
 import yaml
 from lemmata_core.backtracks import load_backtracks
+from lemmata_core.config import BACKTRACKS_REL, LEMMATA_DIR, LENSES_REL, LOCAL_STATE_DIR
 from lemmata_core.models import (
     ClaimKind,
     ClaimNode,
@@ -37,6 +38,7 @@ from lemmata_core.models import (
     EdgeKind,
     EpistemicStatus,
     KnowledgeEdge,
+    is_receipt_artifact_path,
     select_claim_receipt,
 )
 from lemmata_core.paths import resolve_workspace_file
@@ -70,7 +72,8 @@ _SKIP_DIRS = frozenset(
         ".git",
         ".venv",
         ".latex-out",
-        ".research",
+        LEMMATA_DIR,
+        LOCAL_STATE_DIR,
         ".sillon",
         "node_modules",
         "__pycache__",
@@ -481,7 +484,7 @@ class GraphStructureAudit(BaseModel):
 
 
 class LensSpec(BaseModel):
-    """Plain-text YAML narrative lens stored at `knowledge/lenses/<id>.yaml`."""
+    """Plain-text YAML narrative lens stored at `lemmata/lenses/<id>.yaml`."""
 
     id: str
     title: str
@@ -1018,20 +1021,15 @@ def scan_research_corpus(
 
         kept_dirs: list[str] = []
         for d in sorted(dirnames):
-            # Skip hidden/build/harness-state directories and `knowledge/claims`, `knowledge/lenses`
+            # Skip hidden/build/Lemmata-state directories
             if d in _SKIP_DIRS or d.startswith("."):
                 skipped_dirs_seen.add(d)
-                continue
-            if rel_dir_parts == ("knowledge",) and d in {"claims", "lenses"}:
-                skipped_dirs_seen.add(f"knowledge/{d}")
                 continue
             kept_dirs.append(d)
         dirnames[:] = kept_dirs
 
         for fname in sorted(filenames):
             if fname.startswith("."):
-                continue
-            if rel_dir_parts == ("knowledge",) and fname in {"BACKTRACKS.md", "events.jsonl"}:
                 continue
             ext = Path(fname).suffix.lower()
             if ext not in _SCANNED_SUFFIXES:
@@ -2051,7 +2049,7 @@ def _has_passing_verification_receipt(root: Path, node: ClaimNode) -> bool:
         art.file
         and (
             art.role == "verification_receipt"
-            or Path(art.file).parent == Path(".research/receipts")
+            or is_receipt_artifact_path(art.file)
         )
         for art in node.artifacts
     )
@@ -2454,7 +2452,7 @@ _BACKTRACK_HEADING_RE = re.compile(r"^##\s+\S", re.MULTILINE)
 
 
 def _count_real_backtrack_entries(backtracks_path: Path) -> int:
-    """Count real (non-HTML-comment) backtrack entries in `knowledge/BACKTRACKS.md`."""
+    """Count real (non-HTML-comment) backtrack entries in `lemmata/BACKTRACKS.md`."""
     if not backtracks_path.is_file():
         return 0
     try:
@@ -2553,10 +2551,10 @@ def compact_structure_warnings(
             "No 'core' claims designated yet; mark 3-7 central thesis claims as priority='core'."
         )
     if audit.total_claims >= 5 and audit.workspace_root:
-        bt_path = Path(audit.workspace_root) / "knowledge" / "BACKTRACKS.md"
+        bt_path = Path(audit.workspace_root) / BACKTRACKS_REL
         if bt_path.is_file() and _count_real_backtrack_entries(bt_path) == 0:
             warnings.append(
-                "knowledge/BACKTRACKS.md has 0 entries; log ruled-out regimes/models there."
+                f"{BACKTRACKS_REL} has 0 entries; log ruled-out regimes/models there."
             )
     return warnings[: max(0, int(max_warnings))]
 
@@ -2637,10 +2635,10 @@ def _build_auto_lens(engine: KnowledgeGraphEngine) -> LensSpec:
 
 
 def save_lens(workspace_root: Path | str, lens: LensSpec) -> Path:
-    """Persist a `LensSpec` atomically as plain-text YAML at `knowledge/lenses/<id>.yaml`."""
+    """Persist a `LensSpec` atomically as plain-text YAML at `lemmata/lenses/<id>.yaml`."""
     safe_id = validate_claim_id(lens.id)
     root = Path(workspace_root).expanduser().resolve()
-    target = root / "knowledge" / "lenses" / f"{safe_id}.yaml"
+    target = root / LENSES_REL / f"{safe_id}.yaml"
     payload = lens.model_copy(update={"id": safe_id}).model_dump(mode="json")
     rendered = yaml.safe_dump(
         payload,
@@ -2657,9 +2655,9 @@ def load_lenses(
     *,
     include_auto: bool = True,
 ) -> list[LensSpec]:
-    """Load YAML lenses from `knowledge/lenses/*.yaml` plus an automatic zero-config `'auto'` lens."""
+    """Load YAML lenses from `lemmata/lenses/*.yaml` plus an automatic zero-config `'auto'` lens."""
     root = Path(workspace_root).expanduser().resolve()
-    lenses_dir = root / "knowledge" / "lenses"
+    lenses_dir = root / LENSES_REL
     loaded: list[LensSpec] = []
     seen_ids: set[str] = set()
 

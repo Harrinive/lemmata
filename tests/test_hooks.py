@@ -1,8 +1,9 @@
-"""Offline unit tests for universal Stage-0 safety hooks (`hooks/`)."""
+"""Offline unit tests for universal Stage-0 safety hooks (`lemmata hook` + Acpira plugin)."""
 
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -11,20 +12,28 @@ import pytest
 from lemmata_core import BacktrackEntry, ConventionLock, append_backtrack, save_conventions
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-HOOKS_DIR = REPO_ROOT / "hooks"
+PLUGIN_DIR = REPO_ROOT / "plugins" / "lemmata"
+
+
+def _resolve_lemmata_cli() -> str:
+    candidate = Path(sys.executable).resolve().parent / "lemmata"
+    if candidate.is_file():
+        return str(candidate)
+    found = shutil.which("lemmata")
+    assert found is not None, "lemmata CLI executable not found"
+    return found
 
 
 def _run_hook(
-    script_name: str,
+    hook_name: str,
     *,
     args: list[str] | None = None,
     stdin_payload: dict | str | None = None,
     cwd: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    script = HOOKS_DIR / script_name
     stdin_text = json.dumps(stdin_payload) if isinstance(stdin_payload, dict) else stdin_payload
     return subprocess.run(
-        [sys.executable, str(script), *(args or [])],
+        [_resolve_lemmata_cli(), "hook", hook_name, *(args or [])],
         input=stdin_text,
         capture_output=True,
         text=True,
@@ -39,13 +48,17 @@ _ACPIRA_RAW_HOOK_KEYS = frozenset({"run", "timeout", "rounds"})
 
 @pytest.mark.unit
 def test_hooks_json_matches_acpira_raw_hook_schema() -> None:
-    """Validate `hooks/hooks.json` against real `hotic/acpira` v2.2.2 `RawConfig`/`RawHook` schema."""
-    hooks_json = HOOKS_DIR / "hooks.json"
-    data = json.loads(hooks_json.read_text(encoding="utf-8"))
+    """Validate `plugins/lemmata/plugin.json` hooks against `hotic/acpira` `RawConfig`/`RawHook` schema."""
+    assert not (REPO_ROOT / "hooks").exists(), "Legacy root hooks/ directory should be removed"
+    manifest = json.loads((PLUGIN_DIR / "plugin.json").read_text(encoding="utf-8"))
+    data = manifest["contributes"]["hooks"]
     assert isinstance(data, dict)
     assert set(data.keys()).issubset(_ACPIRA_RAW_CONFIG_KEYS)
 
-    for event in ("beforePrompt", "beforeEdit", "afterTurn"):
+    for rel in data.get("context", []):
+        assert (PLUGIN_DIR / rel).is_file(), f"Missing context prompt: {rel}"
+
+    for event in ("beforeEdit", "afterTurn"):
         assert event in data
         entry = data[event]
         # Acpira RawHook is EITHER a bare command string OR a single object (NEVER a list).
@@ -64,23 +77,23 @@ def test_hooks_json_matches_acpira_raw_hook_schema() -> None:
                 assert event == "afterTurn"
                 assert isinstance(entry["rounds"], int) and entry["rounds"] >= 1
 
-        script_rel = cmd.split()[-1]
-        assert (REPO_ROOT / script_rel).is_file(), f"Missing hook script: {script_rel}"
+        assert "run_hook.py" in cmd
+    assert (PLUGIN_DIR / "run_hook.py").is_file()
 
 
 @pytest.mark.unit
 def test_run_before_edit_dispatcher_forwards_stdin_and_fails_closed(tmp_git_repo: Path) -> None:
     save_conventions(
         ConventionLock(hbar="1", frequency_unit="GHz", fourier_sign="exp(-i*omega*t)"),
-        tmp_git_repo / "conventions.yaml",
+        tmp_git_repo / "lemmata" / "conventions.yaml",
     )
     runs_dir = tmp_git_repo / "runs"
     runs_dir.mkdir()
     (runs_dir / "state.h5").write_bytes(b"HDF5_DATA")
 
-    # 1. Destructive command hits first hook (guard_gitignored_binaries.py) -> immediate exit 2
+    # 1. Destructive command hits first hook (guard_binaries) -> immediate exit 2
     proc_guard = _run_hook(
-        "run_before_edit.py",
+        "before-edit",
         stdin_payload={
             "tool_name": "Bash",
             "tool_input": {"command": "rm -rf runs"},
@@ -90,9 +103,9 @@ def test_run_before_edit_dispatcher_forwards_stdin_and_fails_closed(tmp_git_repo
     assert proc_guard.returncode == 2
     assert "state.h5" in proc_guard.stderr
 
-    # 2. Convention drift passes first hook and hits second hook (check_nan_and_conventions.py) -> exit 2
+    # 2. Convention drift passes first hook and hits second hook (check_conventions) -> exit 2
     proc_conv = _run_hook(
-        "run_before_edit.py",
+        "before-edit",
         stdin_payload={
             "tool_name": "Edit",
             "tool_input": {
@@ -107,7 +120,7 @@ def test_run_before_edit_dispatcher_forwards_stdin_and_fails_closed(tmp_git_repo
 
     # 3. Clean edit passes both sequential hooks -> exit 0
     proc_clean = _run_hook(
-        "run_before_edit.py",
+        "before-edit",
         stdin_payload={
             "tool_name": "Edit",
             "tool_input": {
@@ -121,7 +134,7 @@ def test_run_before_edit_dispatcher_forwards_stdin_and_fails_closed(tmp_git_repo
 
     # 4. Missing cwd fails closed -> exit 2
     proc_missing = _run_hook(
-        "run_before_edit.py",
+        "before-edit",
         stdin_payload={
             "tool_name": "Edit",
             "tool_input": {"file_path": "sim.py", "content": "x = 1\n"},
@@ -142,7 +155,7 @@ def test_guard_gitignored_binaries_blocks_destructive_commands(tmp_git_repo: Pat
 
     # 1. `rm -rf runs` via Claude Code / Acpira stdin JSON -> exit 2
     proc_rm = _run_hook(
-        "guard_gitignored_binaries.py",
+        "guard-binaries",
         stdin_payload={
             "tool_name": "Bash",
             "tool_input": {"command": "rm -rf runs"},
@@ -154,7 +167,7 @@ def test_guard_gitignored_binaries_blocks_destructive_commands(tmp_git_repo: Pat
 
     # 2. `shutil.rmtree('runs')` inside python -c -> exit 2
     proc_rmtree = _run_hook(
-        "guard_gitignored_binaries.py",
+        "guard-binaries",
         stdin_payload={
             "tool_name": "Bash",
             "tool_input": {"command": "python3 -c \"import shutil; shutil.rmtree('runs')\""},
@@ -175,7 +188,7 @@ def test_guard_gitignored_binaries_blocks_destructive_commands(tmp_git_repo: Pat
     (wt / "model.ckpt").write_bytes(b"3HR_GPU_CKPT")
 
     proc_wt = _run_hook(
-        "guard_gitignored_binaries.py",
+        "guard-binaries",
         stdin_payload={
             "tool_name": "Bash",
             "tool_input": {"command": f"git worktree remove --force {wt}"},
@@ -187,7 +200,7 @@ def test_guard_gitignored_binaries_blocks_destructive_commands(tmp_git_repo: Pat
 
     # 4. Safe non-destructive command -> exit 0
     proc_safe = _run_hook(
-        "guard_gitignored_binaries.py",
+        "guard-binaries",
         stdin_payload={
             "tool_name": "Bash",
             "tool_input": {"command": "pytest -q"},
@@ -201,7 +214,7 @@ def test_guard_gitignored_binaries_blocks_destructive_commands(tmp_git_repo: Pat
     empty_tmp.mkdir()
     (empty_tmp / "notes.txt").write_text("temp", encoding="utf-8")
     proc_ok_rm = _run_hook(
-        "guard_gitignored_binaries.py",
+        "guard-binaries",
         stdin_payload={
             "tool_name": "Bash",
             "tool_input": {"command": "rm -rf scratch_txt"},
@@ -212,7 +225,7 @@ def test_guard_gitignored_binaries_blocks_destructive_commands(tmp_git_repo: Pat
 
     # 6. Fail-closed on deleted/non-existent cwd (codex#45293) and malformed JSON -> exit 2
     proc_missing_cwd = _run_hook(
-        "guard_gitignored_binaries.py",
+        "guard-binaries",
         stdin_payload={
             "tool_name": "Bash",
             "tool_input": {"command": "echo hi"},
@@ -222,7 +235,7 @@ def test_guard_gitignored_binaries_blocks_destructive_commands(tmp_git_repo: Pat
     assert proc_missing_cwd.returncode == 2
     assert "fail-closed" in proc_missing_cwd.stderr.lower()
 
-    proc_bad_json = _run_hook("guard_gitignored_binaries.py", stdin_payload="{not valid json")
+    proc_bad_json = _run_hook("guard-binaries", stdin_payload="{not valid json")
     assert proc_bad_json.returncode == 2
 
 
@@ -230,7 +243,7 @@ def test_guard_gitignored_binaries_blocks_destructive_commands(tmp_git_repo: Pat
 def test_check_nan_and_conventions_hook(tmp_path: Path) -> None:
     save_conventions(
         ConventionLock(hbar="1", frequency_unit="GHz", fourier_sign="exp(-i*omega*t)"),
-        tmp_path / "conventions.yaml",
+        tmp_path / "lemmata" / "conventions.yaml",
     )
 
     good_py = tmp_path / "good.py"
@@ -245,14 +258,14 @@ def test_check_nan_and_conventions_hook(tmp_path: Path) -> None:
 
     # Clean pre-commit CLI pass -> exit 0
     proc_ok = _run_hook(
-        "check_nan_and_conventions.py",
+        "check-conventions",
         args=["--cwd", str(tmp_path), str(good_py), str(good_json), str(good_csv)],
     )
     assert proc_ok.returncode == 0
 
     # Convention drift in `.tex` via beforeEdit stdin JSON -> exit 2
     proc_drift = _run_hook(
-        "check_nan_and_conventions.py",
+        "check-conventions",
         stdin_payload={
             "cwd": str(tmp_path),
             "tool_input": {
@@ -268,7 +281,7 @@ def test_check_nan_and_conventions_hook(tmp_path: Path) -> None:
     bad_json = tmp_path / "bad_summary.json"
     bad_json.write_text('{"chi_MHz": NaN, "fidelity": 0.99}\n', encoding="utf-8")
     proc_nan_json = _run_hook(
-        "check_nan_and_conventions.py",
+        "check-conventions",
         args=["--cwd", str(tmp_path), str(bad_json)],
     )
     assert proc_nan_json.returncode == 2
@@ -278,7 +291,7 @@ def test_check_nan_and_conventions_hook(tmp_path: Path) -> None:
     bad_csv = tmp_path / "bad_grid.csv"
     bad_csv.write_text("flux,chi_MHz\n0.5,1.42\n0.55,-Inf\n", encoding="utf-8")
     proc_inf_csv = _run_hook(
-        "check_nan_and_conventions.py",
+        "check-conventions",
         args=["--cwd", str(tmp_path), str(bad_csv)],
     )
     assert proc_inf_csv.returncode == 2
@@ -287,7 +300,7 @@ def test_check_nan_and_conventions_hook(tmp_path: Path) -> None:
 
 @pytest.mark.unit
 def test_preflight_backtracks_hook(tmp_path: Path) -> None:
-    bt_path = tmp_path / "knowledge" / "BACKTRACKS.md"
+    bt_path = tmp_path / "lemmata" / "BACKTRACKS.md"
     append_backtrack(
         bt_path,
         BacktrackEntry(
@@ -301,7 +314,7 @@ def test_preflight_backtracks_hook(tmp_path: Path) -> None:
 
     # 1. Exact regime parameter match in beforePrompt stdin JSON
     proc_exact = _run_hook(
-        "preflight_backtracks.py",
+        "before-prompt",
         stdin_payload={
             "cwd": str(tmp_path),
             "prompt": "Run simulation with omega_d_GHz=0.8 and model=rwa",
@@ -314,7 +327,7 @@ def test_preflight_backtracks_hook(tmp_path: Path) -> None:
 
     # 2. Sweep keyword + regime topic match
     proc_topic = _run_hook(
-        "preflight_backtracks.py",
+        "before-prompt",
         stdin_payload={
             "cwd": str(tmp_path),
             "prompt": "Launch a parameter sweep over strong drive RWA amplitudes.",
@@ -326,7 +339,7 @@ def test_preflight_backtracks_hook(tmp_path: Path) -> None:
 
     # 3. Unrelated prompt produces no noise and exits 0
     proc_unrelated = _run_hook(
-        "preflight_backtracks.py",
+        "before-prompt",
         stdin_payload={
             "cwd": str(tmp_path),
             "prompt": "Fix formatting typo in README.",
@@ -336,14 +349,14 @@ def test_preflight_backtracks_hook(tmp_path: Path) -> None:
     assert proc_unrelated.stdout.strip() == ""
 
     # 4. Matching stale or refuted claim surfaces in preflight warning
-    claims_dir = tmp_path / "knowledge" / "claims"
+    claims_dir = tmp_path / "lemmata" / "claims"
     claims_dir.mkdir(parents=True, exist_ok=True)
     (claims_dir / "C-STALE.md").write_text(
         "---\nid: C-STALE\ntitle: Dispersive shift at half flux\nstatus: stale\nkind: numeric\n---\n\nStale result after solver update.\n",
         encoding="utf-8",
     )
     proc_claim = _run_hook(
-        "preflight_backtracks.py",
+        "before-prompt",
         stdin_payload={
             "cwd": str(tmp_path),
             "prompt": "Recompute the dispersive shift at half flux.",
@@ -385,10 +398,10 @@ def test_service_prompt_hooks_inject_compact_first_turn_header_and_omit_turn_two
             fourier_sign="exp(-i*omega*t)",
             hamiltonian_factor="2*pi*f",
         ),
-        ws / "conventions.yaml",
+        ws / "lemmata" / "conventions.yaml",
     )
     append_backtrack(
-        ws / "knowledge" / "BACKTRACKS.md",
+        ws / "lemmata" / "BACKTRACKS.md",
         BacktrackEntry(
             id="BT-001",
             title="RWA failure at high power",

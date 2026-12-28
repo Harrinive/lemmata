@@ -217,7 +217,7 @@ def test_markdown_frontmatter_omits_card_template_on_write_and_preserves_legacy_
 
 @pytest.mark.unit
 def test_sqlite_legacy_migration_reads_legacy_card_template(tmp_path: Path) -> None:
-    claims_dir = tmp_path / "knowledge" / "claims"
+    claims_dir = tmp_path / "lemmata" / "claims"
     claims_dir.mkdir(parents=True, exist_ok=True)
     (claims_dir / "OLD1.md").write_text(
         "---\n"
@@ -244,7 +244,7 @@ def test_sqlite_legacy_migration_reads_legacy_card_template(tmp_path: Path) -> N
         "Legacy body.\n",
         encoding="utf-8",
     )
-    db_path = tmp_path / ".research" / "kg.sqlite"
+    db_path = tmp_path / ".lemmata" / "kg.sqlite"
     db_path.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(str(db_path)) as conn:
         conn.executescript(
@@ -396,7 +396,6 @@ def test_mcp_boundaries_omit_card_template_and_preserve_figure_dimensions(tmp_pa
 
 @pytest.mark.unit
 def test_agent_prompts_avoid_shorthand_and_css_styling_tokens() -> None:
-    agents_md = (REPO_ROOT / "templates/AGENTS.md").read_text(encoding="utf-8")
     physics_ctx = (REPO_ROOT / "plugins/lemmata/prompts/physics_context.md").read_text(encoding="utf-8")
     skill_md = (REPO_ROOT / "plugins/lemmata/skills/lemmata/SKILL.md").read_text(encoding="utf-8")
     corpus_md = (REPO_ROOT / "plugins/lemmata/skills/lemmata/corpus.md").read_text(encoding="utf-8")
@@ -409,12 +408,12 @@ def test_agent_prompts_avoid_shorthand_and_css_styling_tokens() -> None:
     )
 
     shorthand_re = re.compile(r"\b" + "K" + "G" + r"\b")
-    for text in (agents_md, physics_ctx, skill_md, corpus_md, stage3, referee):
+    for text in (physics_ctx, skill_md, corpus_md, stage3, referee):
         assert not shorthand_re.search(text)
 
     assert "corpus.md" in skill_md
     # Retired card_template choices are no longer pushed onto agents in prompts
-    for text in (agents_md, physics_ctx, skill_md, corpus_md):
+    for text in (physics_ctx, skill_md, corpus_md):
         assert "card_template" not in text
         for forbidden in FORBIDDEN_STYLING_TOKENS:
             assert not re.search(rf"\b{re.escape(forbidden)}\b", text.lower())

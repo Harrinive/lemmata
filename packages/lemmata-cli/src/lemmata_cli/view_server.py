@@ -315,7 +315,7 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
         cluster = svc.get_cluster_status()
         project_name = svc.workspace.name
         domain = "physics"
-        hpath = svc.workspace / "lemmata.yaml"
+        hpath = svc.workspace / "lemmata" / "config.yaml"
         if hpath.is_file():
             try:
                 cfg = load_lemmata_config(hpath)

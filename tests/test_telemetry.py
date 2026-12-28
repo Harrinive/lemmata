@@ -506,16 +506,16 @@ def test_background_curator_emits_curator_traces(
     assert plugin_runtime._run_background_curation(ws_empty, "sess-cur-1") is None
 
     ws_off = tmp_path / "ws_off"
-    ws_off.mkdir()
-    (ws_off / "lemmata.yaml").write_text(
-        'schema_version: 1\ncurator:\n  backend: "off"\n', encoding="utf-8"
+    (ws_off / "lemmata").mkdir(parents=True)
+    (ws_off / "lemmata" / "config.yaml").write_text(
+        'schema_version: 2\ncurator:\n  backend: "off"\n', encoding="utf-8"
     )
     assert plugin_runtime._run_background_curation(ws_off, "sess-cur-2") is None
 
     ws_ok = tmp_path / "ws_ok"
-    ws_ok.mkdir()
-    (ws_ok / "lemmata.yaml").write_text(
-        "schema_version: 1\ncurator:\n  backend: acpira\n", encoding="utf-8"
+    (ws_ok / "lemmata").mkdir(parents=True)
+    (ws_ok / "lemmata" / "config.yaml").write_text(
+        "schema_version: 2\ncurator:\n  backend: acpira\n", encoding="utf-8"
     )
     fake_report = CurationReport(
         skipped=False,

@@ -80,8 +80,8 @@ def _write_passing_receipt(root: Path, run_id: str) -> VerificationReceipt:
     from lemmata_verify import PhysicsVerificationGate
 
     assert root.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
-    if not (root / "conventions.yaml").exists():
-        save_conventions(ConventionLock(), root / "conventions.yaml")
+    if not (root / "lemmata" / "conventions.yaml").exists():
+        save_conventions(ConventionLock(), root / "lemmata" / "conventions.yaml")
     receipt = PhysicsVerificationGate(root).verify_contract(
         VerificationContract(contract_id="test-check", title="Convergence"),
         metrics={"convergence": {40: 0.487, 80: 0.487}},
@@ -115,7 +115,7 @@ def test_four_value_claim_kind_validation_and_fail_closed_verified_gate(tmp_path
                 f"---\nid: C-BAD\nkind: {legacy_kind}\ntitle: Legacy\nstatus: proposed\n---\n\nBody.\n"
             )
 
-    save_conventions(ConventionLock(), tmp_path / "conventions.yaml")
+    save_conventions(ConventionLock(), tmp_path / "lemmata" / "conventions.yaml")
     (tmp_path / "notes").mkdir()
     (tmp_path / "notes" / "proofs.tex").write_text(
         "\\section{Proof}\nClosed form.\n", encoding="utf-8"
@@ -307,7 +307,7 @@ def test_summary_roundtrip_staleness_migration_and_verbatim_takeaway(tmp_path: P
     assert feed_by_id["C-NOSUM"]["summary"] == ""
     assert feed_by_id["C-NOSUM"]["takeaway"] == ""
 
-    db_path = tmp_path / ".research" / "kg.sqlite"
+    db_path = tmp_path / ".lemmata" / "kg.sqlite"
     with sqlite3.connect(str(db_path)) as conn:
         conn.executescript(
             """
@@ -453,10 +453,10 @@ def test_delete_node_proposal_diff_apply_and_mcp_input(tmp_path: Path) -> None:
         rationale="Node B is redundant.",
         operations=[{"op": "delete_node", "node_id": "B"}],
     )
-    assert "--- a/knowledge/claims/B.md" in pr.unified_diff
+    assert "--- a/lemmata/claims/B.md" in pr.unified_diff
     assert "+++ /dev/null" in pr.unified_diff
-    assert "--- a/knowledge/claims/A.md" in pr.unified_diff
-    assert "--- a/knowledge/claims/D.md" in pr.unified_diff
+    assert "--- a/lemmata/claims/A.md" in pr.unified_diff
+    assert "--- a/lemmata/claims/D.md" in pr.unified_diff
     assert b_path.is_file()
     assert eng.store.read_raw_markdown("A") == a_before
 
@@ -1139,7 +1139,7 @@ def test_sqlite_schema_mismatch_repopulates_all_columns_from_markdown(tmp_path: 
     )
     eng.rebuild_index()
 
-    db_path = tmp_path / ".research" / "kg.sqlite"
+    db_path = tmp_path / ".lemmata" / "kg.sqlite"
     with sqlite3.connect(str(db_path)) as conn:
         saved_fp = conn.execute(
             "SELECT value FROM meta WHERE key = 'claims_fingerprint'"
@@ -1601,7 +1601,7 @@ def test_turn_ended_marks_done_and_followup_prompt_revives_running(
     assert done_item.state == "done"
     assert done_item.claim_ids == ["C-01"]
 
-    act_path = tmp_path / ".research" / "activity.json"
+    act_path = tmp_path / ".lemmata" / "activity.json"
     raw = json.loads(act_path.read_text(encoding="utf-8"))
     old_ts = "2020-01-01T00:00:00+00:00"
     for entry in raw["activities"]:
@@ -1666,7 +1666,9 @@ def test_mcp_knowledge_attaches_focused_and_recorded_claims_to_unmentioned_activ
         ),
         actor="agent",
     )
-    (tmp_path / "conventions.yaml").write_text("schema_version: 1\nhbar: '1'\n", encoding="utf-8")
+    conv_path = tmp_path / "lemmata" / "conventions.yaml"
+    conv_path.parent.mkdir(parents=True, exist_ok=True)
+    conv_path.write_text("schema_version: 1\nhbar: '1'\n", encoding="utf-8")
 
     class _FakeMCP:
         def __init__(self) -> None:
@@ -1717,7 +1719,7 @@ def test_mcp_knowledge_attaches_focused_and_recorded_claims_to_unmentioned_activ
                 "title": "Bare transmon spectrum",
                 "statement": "Bound states lie below $+E_J$.",
                 "kind": "analytic",
-                "artifacts": [{"file": "conventions.yaml", "line_start": 1, "line_end": 2}],
+                "artifacts": [{"file": "lemmata/conventions.yaml", "line_start": 1, "line_end": 2}],
             }
         ],
         workspace=str(tmp_path),
@@ -1730,7 +1732,7 @@ def test_mcp_knowledge_attaches_focused_and_recorded_claims_to_unmentioned_activ
                 "title": "Floquet ionization threshold",
                 "statement": "Resonances appear well below $n_{\\mathrm{crit}}$.",
                 "kind": "numeric",
-                "artifacts": [{"file": "conventions.yaml", "line_start": 1, "line_end": 2}],
+                "artifacts": [{"file": "lemmata/conventions.yaml", "line_start": 1, "line_end": 2}],
             }
         ],
         workspace=str(tmp_path),
@@ -1814,7 +1816,7 @@ def test_prompt_hooks_inject_researcher_edits_once_per_session_watermark(tmp_pat
     assert fourth is None
 
     # Backdated researcher edit (> 15 min old) is skipped for a brand-new session
-    hist_path = tmp_path / ".research" / "change_history.json"
+    hist_path = tmp_path / ".lemmata" / "change_history.json"
     raw_hist = json.loads(hist_path.read_text(encoding="utf-8"))
     stale_ts = (datetime.now(UTC) - timedelta(minutes=30)).isoformat(timespec="seconds")
     for entry in raw_hist["entries"]:
@@ -2032,7 +2034,7 @@ def test_revert_change_atomicity_dangling_edge_cleanup_and_neighbor_edit_preserv
     # 3. Corrupted snapshot validation fails BEFORE any partial disk writes.
     eng.mark_claim_stale("C-BASE", reason="Trigger cascade", actor="researcher")
     stale_chg_id = eng.list_change_history(limit=1)["changes"][0]["change_id"]
-    hist_path = tmp_path / ".research" / "change_history.json"
+    hist_path = tmp_path / ".lemmata" / "change_history.json"
     raw_hist = json.loads(hist_path.read_text(encoding="utf-8"))
     for entry in raw_hist["entries"]:
         if entry["change_id"] == stale_chg_id:
@@ -2147,7 +2149,7 @@ def test_scoped_conventions_and_logic_hash_revert_stale_accuracy_and_malformed_h
     assert noop_pr.unified_diff == ""
 
     # Malformed entry in change_history.json does not break list_change_history or kg.graph.
-    hist_path = tmp_path / ".research" / "change_history.json"
+    hist_path = tmp_path / ".lemmata" / "change_history.json"
     raw_hist = json.loads(hist_path.read_text(encoding="utf-8"))
     raw_hist["entries"].append({"change_id": "chg-bad", "seq": "not-an-int", "actor_kind": "alien"})
     hist_path.write_text(json.dumps(raw_hist, indent=2), encoding="utf-8")
@@ -2178,7 +2180,7 @@ def test_activity_readonly_prune_merged_slurm_unlink_sqlite_uri_and_poll_race(
             updated_at=old_iso,
         ),
     )
-    act_file = ws / ".research" / "activity.json"
+    act_file = ws / ".lemmata" / "activity.json"
     raw_before = act_file.read_text(encoding="utf-8")
 
     naive_now = datetime.now(UTC).replace(tzinfo=None)
@@ -2193,7 +2195,7 @@ def test_activity_readonly_prune_merged_slurm_unlink_sqlite_uri_and_poll_race(
 
     # 2. Unlinking a merged Slurm job removes claim_ids from BOTH activity.json and cluster_jobs.json
     # (whitespace-tolerant) so it never resurrects.
-    jobs_file = ws / ".research" / "cluster_jobs.json"
+    jobs_file = ws / ".lemmata" / "cluster_jobs.json"
     jobs_file.write_text(
         json.dumps(
             {
@@ -2248,8 +2250,8 @@ def test_activity_readonly_prune_merged_slurm_unlink_sqlite_uri_and_poll_race(
     assert not polled["jobs"][0].get("claim_ids")
     assert list_active_work(ws) == []
 
-    # 4. SQLite URI handles '#', '?', '%' in workspace path, falls back to runs/runs.jsonl when
-    # runs.sqlite has 0 rows, and ignores .research/runs/*.json (matching service_base).
+    # 4. SQLite URI handles '#', '?', '%' in workspace path, falls back to lemmata/runs.jsonl when
+    # runs.sqlite has 0 rows, and ignores .lemmata/runs/*.json (matching service_base).
     run_store = LemmataRunStore(ws)
     run_store.log_run(
         RunCard(
@@ -2262,11 +2264,11 @@ def test_activity_readonly_prune_merged_slurm_unlink_sqlite_uri_and_poll_race(
     )
     assert [a.id for a in list_active_work(ws)] == ["run:run-uri-01"]
 
-    with sqlite3.connect(str(ws / ".research" / "runs.sqlite")) as conn:
+    with sqlite3.connect(str(ws / ".lemmata" / "runs.sqlite")) as conn:
         conn.execute("DELETE FROM runs")
     assert [a.id for a in list_active_work(ws)] == ["run:run-uri-01"]
 
-    orphan_dir = ws / ".research" / "runs"
+    orphan_dir = ws / ".lemmata" / "runs"
     orphan_dir.mkdir(parents=True, exist_ok=True)
     (orphan_dir / "orphan.json").write_text(
         RunCard(
@@ -2334,7 +2336,7 @@ def test_runtime_verify_ui_open_failure_strict_mentions_quote_cap_and_hooks_wate
     fresh_ws.mkdir()
     svc = WorkbenchService(fresh_ws)
     assert svc.check_prompt_hooks(prompt_text="Initial turn", session_id="sess-long") is None
-    wm_file = fresh_ws / ".research" / "session_watermarks.json"
+    wm_file = fresh_ws / ".lemmata" / "session_watermarks.json"
     assert wm_file.is_file()
     wm_data = json.loads(wm_file.read_text(encoding="utf-8"))
     assert wm_data["sessions"]["sess-long"]["last_seq"] == 0
@@ -2347,7 +2349,7 @@ def test_runtime_verify_ui_open_failure_strict_mentions_quote_cap_and_hooks_wate
             actor="researcher",
         )
     # Backdate all 7 edits past the 15-min new-session lookback window.
-    hist2_path = fresh_ws / ".research" / "change_history.json"
+    hist2_path = fresh_ws / ".lemmata" / "change_history.json"
     raw_h2 = json.loads(hist2_path.read_text(encoding="utf-8"))
     old_ts = (datetime.now(UTC) - timedelta(minutes=30)).isoformat(timespec="seconds")
     for entry in raw_h2["entries"]:
@@ -2564,13 +2566,13 @@ def test_prompt_hooks_inject_quoted_claim_context_and_dedupe_stale(
     ctx = hook_out["context"]
     assert "Referenced Knowledge Map claims (quoted in this prompt):" in ctx
     assert (
-        "[C-01] Fluxonium parity splitting (analytic, verified) — knowledge/claims/C-01.md" in ctx
+        "[C-01] Fluxonium parity splitting (analytic, verified) — lemmata/claims/C-01.md" in ctx
     )
     assert "Parity splitting vanishes at half-flux sweet spot" in ctx
     assert "Sources: notes/parity.tex:42-58 (Eq. 3), run:run-007" in ctx
-    assert "[C-02] Purcell decay bound (numeric, stale) — knowledge/claims/C-02.md" in ctx
+    assert "[C-02] Purcell decay bound (numeric, stale) — lemmata/claims/C-02.md" in ctx
     assert "Source: scripts/purcell_sweep.py:12" in ctx
-    assert "Relevant stale or refuted claims in knowledge/claims/:" not in ctx
+    assert "Relevant stale or refuted claims in lemmata/claims/:" not in ctx
 
     pasted_out = rt.on_prompt(
         {
@@ -2599,7 +2601,7 @@ def test_prompt_hooks_inject_quoted_claim_context_and_dedupe_stale(
         quoted_claim_ids=[f"C-{idx:02d}" for idx in range(1, 12)],
     )
     assert capped is not None
-    assert "(+3 more quoted claims in knowledge/claims/)" in capped["context"]
+    assert "(+3 more quoted claims in lemmata/claims/)" in capped["context"]
     assert "[C-08]" in capped["context"]
     assert "[C-09]" not in capped["context"]
 

@@ -314,21 +314,22 @@ def check_wheel_installs() -> list[str]:
         else:
             for expected_rel in (
                 "pyproject.toml",
-                "lemmata.yaml",
-                "AGENTS.md",
-                "conventions.yaml",
-                "knowledge/BACKTRACKS.md",
+                ".gitignore",
+                "lemmata/config.yaml",
+                "lemmata/conventions.yaml",
+                "lemmata/BACKTRACKS.md",
                 "notebooks/inspect_sweep.py",
-                ".agents/hooks.json",
-                "hooks/check_nan_and_conventions.py",
-                "hooks/guard_gitignored_binaries.py",
-                "hooks/preflight_backtracks.py",
-                "hooks/run_before_edit.py",
+                ".lemmata/events.jsonl",
                 "srunx.toml",
             ):
                 if not (proj_gen / expected_rel).is_file():
                     errors.append(f"Wheel `lemmata init` missing scaffolded file: {expected_rel}")
-            hcfg = yaml.safe_load((proj_gen / "lemmata.yaml").read_text(encoding="utf-8"))
+            for forbidden_rel in ("AGENTS.md", ".agents", "hooks"):
+                if (proj_gen / forbidden_rel).exists():
+                    errors.append(
+                        f"Wheel `lemmata init` unexpectedly created legacy path: {forbidden_rel}"
+                    )
+            hcfg = yaml.safe_load((proj_gen / "lemmata" / "config.yaml").read_text(encoding="utf-8"))
             if hcfg.get("domain") != "general-physics":
                 errors.append(f"Wheel `lemmata init` default domain is {hcfg.get('domain')!r}, expected 'general-physics'")
 
@@ -348,9 +349,9 @@ def check_wheel_installs() -> list[str]:
         if r_q.returncode != 0:
             errors.append(f"Wheel `lemmata init --domain superconducting-qubits` failed: {r_q.stderr}")
         else:
-            qconv_path = proj_qubit / "conventions.yaml"
+            qconv_path = proj_qubit / "lemmata" / "conventions.yaml"
             if not qconv_path.is_file():
-                errors.append("Opt-in superconducting-qubits init did not create conventions.yaml")
+                errors.append("Opt-in superconducting-qubits init did not create lemmata/conventions.yaml")
             else:
                 qconv = yaml.safe_load(qconv_path.read_text(encoding="utf-8"))
                 if qconv.get("chi_convention") != "scqubits_relative_to_ground_zero":

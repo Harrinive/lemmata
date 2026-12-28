@@ -47,6 +47,7 @@ from lemmata_core import (
     VerificationContract,
     append_backtrack,
     hash_python_file,
+    promote_receipt_to_tracked,
     save_conventions,
 )
 from lemmata_kg import KnowledgeGraphEngine
@@ -899,7 +900,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
             "omega": r"$\omega$",
         },
     )
-    save_conventions(conventions, root / "conventions.yaml")
+    save_conventions(conventions, root / "lemmata" / "conventions.yaml")
     conv_sha = conventions.canonical_sha256()
 
     solver_path = root / "scripts" / "solve_anharmonic.py"
@@ -923,7 +924,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
         psi_ground=psi_ground,
         x_grid=x_grid,
     )
-    views_dir = root / ".lemmata" / "views"
+    views_dir = root / "lemmata" / "views"
     views_dir.mkdir(parents=True, exist_ok=True)
     (views_dir / "perturbation-breakdown.yaml").write_text(
         (
@@ -1075,6 +1076,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
     )
     if not receipt.has_non_vacuous_pass():
         raise RuntimeError(f"Expected passing verification receipt, got: {receipt.model_dump_json()}")
+    receipt_rel = promote_receipt_to_tracked(root, receipt)
 
     pt_005 = point_by_key[(0.05, 80)]
     pt_025 = point_by_key[(0.25, 80)]
@@ -1088,7 +1090,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
     pert_err_050_pct = pt_050.pert_rel_err * 100.0
 
     append_backtrack(
-        root / "knowledge" / "BACKTRACKS.md",
+        root / "lemmata" / "BACKTRACKS.md",
         BacktrackEntry(
             id="BT-001",
             title="First-order perturbation fails above lambda = 0.2",
@@ -1127,7 +1129,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
             priority_rationale="Fixes the dimensionless quartic Hamiltonian and unit conventions shared across all numerical and analytic claims.",
             regime={"hbar": 1, "omega": 1},
             artifacts=[
-                ArtifactRef(file="conventions.yaml", role="canonical", label="Unit & sign conventions"),
+                ArtifactRef(file="lemmata/conventions.yaml", role="canonical", label="Unit & sign conventions"),
                 ArtifactRef(
                     file="scripts/solve_anharmonic.py",
                     line_start=build_start,
@@ -1161,7 +1163,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
             regime={"coupling": [0.0, 0.5]},
             artifacts=[
                 ArtifactRef(
-                    file="knowledge/BACKTRACKS.md",
+                    file="lemmata/BACKTRACKS.md",
                     role="note",
                     label="Ruled-out perturbative regime",
                 )
@@ -1201,7 +1203,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
                     label="2D sweep eigenvalues",
                 ),
                 ArtifactRef(
-                    file=f".research/receipts/{receipt.receipt_id}.json",
+                    file=receipt_rel,
                     run_id=ref_run_id,
                     role="verification_receipt",
                     label="Convergence verification receipt",
@@ -1252,7 +1254,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
                     label="Exact Fock-basis eigensolver",
                 ),
                 ArtifactRef(
-                    file=f".research/receipts/{receipt.receipt_id}.json",
+                    file=receipt_rel,
                     run_id=ref_run_id,
                     role="verification_receipt",
                     label="Convergence verification receipt",

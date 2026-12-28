@@ -6,7 +6,9 @@ import contextlib
 import hashlib
 import hmac
 import json
+import os
 import sqlite3
+import tempfile
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -14,6 +16,14 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+from lemmata_core.config import (
+    CONTRACTS_REL,
+    CONVENTIONS_REL,
+    LOCAL_RECEIPTS_REL,
+    RUNS_DB_REL,
+    RUNS_JSONL_REL,
+    TRACKED_RECEIPTS_REL,
+)
 from lemmata_core.runs import HealthStatus, RunCard, RunStatus
 from lemmata_core.telemetry import _parse_iso_utc
 
@@ -25,7 +35,7 @@ class VerificationContract(BaseModel):
 
     contract_id: str
     title: str
-    conventions_file: str = "conventions.yaml"
+    conventions_file: str = CONVENTIONS_REL
     required_invariants: list[str] = Field(
         default_factory=lambda: ["no_nan_inf", "conventions_match"]
     )
@@ -64,7 +74,7 @@ class VerificationReceipt(BaseModel):
     )
     receipt_sha256: str = ""
     source_sha256: dict[str, str] = Field(default_factory=dict)
-    conventions_file: str = "conventions.yaml"
+    conventions_file: str = CONVENTIONS_REL
     metrics_sha256: str | None = None
 
     def compute_digest(self) -> str:
@@ -94,15 +104,14 @@ class VerificationReceipt(BaseModel):
         if not self.conventions_sha256:
             return True
         root = workspace_root.resolve()
+        default_conv = (root / CONVENTIONS_REL).resolve()
         raw_conv = Path(self.conventions_file)
         if raw_conv.is_absolute():
             resolved = raw_conv.resolve()
             if resolved.is_relative_to(root) and resolved.is_file():
                 path = resolved
             elif raw_conv.name == "conventions.yaml":
-                # Legacy receipts stored an absolute path from the originating host;
-                # validate against this workspace's conventions.yaml hash instead.
-                path = root / "conventions.yaml"
+                path = default_conv
             else:
                 return False
         else:
@@ -110,7 +119,7 @@ class VerificationReceipt(BaseModel):
             if not path.is_relative_to(root):
                 return False
         try:
-            if path != root / "conventions.yaml" and not path.is_file():
+            if path != default_conv and not path.is_file():
                 return False
             return load_conventions(path).canonical_sha256() == self.conventions_sha256
         except (OSError, ValueError, YAMLError):
@@ -138,36 +147,89 @@ class VerificationReceipt(BaseModel):
 
 
 
-def load_workspace_receipts(workspace_root: Path | str) -> list[VerificationReceipt]:
-    """Load all tamper-verified `VerificationReceipt` files under `.research/receipts/`."""
+def is_tracked_receipt_path(file_path: str | Path) -> bool:
+    """Return True iff `file_path` sits directly under tracked `lemmata/receipts/`."""
+    return Path(file_path).parent == Path(TRACKED_RECEIPTS_REL)
+
+
+def is_receipt_artifact_path(file_path: str | Path) -> bool:
+    """Return True iff `file_path` sits under tracked `lemmata/receipts/` or local `.lemmata/receipts/`."""
+    return Path(file_path).parent in {Path(TRACKED_RECEIPTS_REL), Path(LOCAL_RECEIPTS_REL)}
+
+
+def promote_receipt_to_tracked(
+    workspace_root: Path | str,
+    receipt: VerificationReceipt,
+) -> str:
+    """Promote a passing, tamper-valid receipt into tracked `lemmata/receipts/<id>.json`."""
+    if not receipt.has_non_vacuous_pass():
+        raise ValueError(
+            f"Cannot promote receipt {receipt.receipt_id!r} to {TRACKED_RECEIPTS_REL}/: "
+            "receipt is not a valid non-vacuous pass."
+        )
     root = Path(workspace_root).expanduser().resolve()
-    receipts: list[VerificationReceipt] = []
-    receipts_dir = root / ".research" / "receipts"
-    if not receipts_dir.is_dir():
-        return receipts
-    for path in sorted(receipts_dir.rglob("*.json")):
-        if not path.is_file():
+    dest_dir = root / TRACKED_RECEIPTS_REL
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / f"{receipt.receipt_id}.json"
+    rel = f"{TRACKED_RECEIPTS_REL}/{receipt.receipt_id}.json"
+    serialized = receipt.model_dump_json(indent=2)
+    if dest.is_file():
+        with contextlib.suppress(OSError):
+            if dest.read_text(encoding="utf-8") == serialized:
+                return rel
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", dir=dest_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(serialized)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(tmp_name, 0o644)
+        os.replace(tmp_name, dest)
+    finally:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+    return rel
+
+
+def load_workspace_receipts(workspace_root: Path | str) -> list[VerificationReceipt]:
+    """Load all tamper-verified receipts from tracked `lemmata/receipts/` and local `.lemmata/receipts/`."""
+    root = Path(workspace_root).expanduser().resolve()
+    by_id: dict[str, VerificationReceipt] = {}
+    conflicting: set[str] = set()
+    for rel_dir in (TRACKED_RECEIPTS_REL, LOCAL_RECEIPTS_REL):
+        receipts_dir = root / rel_dir
+        if not receipts_dir.is_dir():
             continue
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if not isinstance(raw, dict) or "receipt_id" not in raw or "passed" not in raw:
-            continue
-        try:
-            rcpt = VerificationReceipt.model_validate(raw)
-        except ValidationError:
-            continue
-        if rcpt.is_integrity_valid():
-            receipts.append(rcpt)
-    return receipts
+        for path in sorted(receipts_dir.rglob("*.json")):
+            if not path.is_file():
+                continue
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(raw, dict) or "receipt_id" not in raw or "passed" not in raw:
+                continue
+            try:
+                rcpt = VerificationReceipt.model_validate(raw)
+            except ValidationError:
+                continue
+            if not rcpt.is_integrity_valid():
+                continue
+            existing = by_id.get(rcpt.receipt_id)
+            if existing is None:
+                by_id[rcpt.receipt_id] = rcpt
+            elif existing.receipt_sha256 != rcpt.receipt_sha256:
+                conflicting.add(rcpt.receipt_id)
+    for bad_id in conflicting:
+        by_id.pop(bad_id, None)
+    return list(by_id.values())
 
 
 def _receipt_attempt_is_current(root: Path, receipt: VerificationReceipt) -> bool:
     if not receipt.run_id:
         return True
-    db = root / ".research/runs.sqlite"
-    mirror = root / "runs/runs.jsonl"
+    db = root / RUNS_DB_REL
+    mirror = root / RUNS_JSONL_REL
     try:
         card = None
         if db.is_file():
@@ -218,7 +280,7 @@ def select_verification_receipt(
 def select_claim_receipt(root: Path, artifacts: list[ArtifactRef], *,
                          receipt_id: str | None = None) -> VerificationReceipt | None:
     ids = {Path(a.file).stem for a in artifacts if a.file and
-           (a.role == "verification_receipt" or Path(a.file).parent == Path(".research/receipts"))}
+           (a.role == "verification_receipt" or is_receipt_artifact_path(a.file))}
     if receipt_id:
         ids.add(receipt_id)
     if len(ids) > 1:
@@ -460,7 +522,7 @@ class KnowledgeEdge(BaseModel):
 
 
 class KnowledgeEvent(BaseModel):
-    """Append-only SHA-256 hash-chained knowledge event (`knowledge/events.jsonl`)."""
+    """Append-only SHA-256 hash-chained knowledge event (`.lemmata/events.jsonl`)."""
 
     seq: int
     timestamp: str
@@ -582,7 +644,7 @@ class WriteFence(BaseModel):
     Terminal prompt metadata alone does not intercept arbitrary filesystem writes.
     """
 
-    readonly_paths: list[str] = Field(default_factory=lambda: ["contracts/"])
+    readonly_paths: list[str] = Field(default_factory=lambda: [f"{CONTRACTS_REL}/"])
     protected_claim_ids: list[str] = Field(default_factory=list)
     require_receipt_for_verified: bool = True
 

@@ -43,7 +43,7 @@ def test_ambiguous_submission_durable_before_request_and_no_repeat(tmp_path, tim
     calls = []
     def run(argv, timeout_s, **kw):
         calls.append(argv)
-        data = json.loads((tmp_path / '.research/cluster_submissions.json').read_text())
+        data = json.loads((tmp_path / '.lemmata/cluster_submissions.json').read_text())
         assert data['intents']['trial-1']['state'] == 'submitting'
         if timeout:
             raise subprocess.TimeoutExpired(argv, timeout_s)
@@ -162,7 +162,7 @@ def test_job_manifest_attached_at_submission(tmp_path):
     (tmp_path / 'manifest.json').write_text(json.dumps({'remote_dir': '/scratch/21', 'local_target_dir': 'outputs'}))
     adapter = SrunxHpcAdapter(tmp_path, runner=accepted)
     adapter.submit(spec(artifact_manifest_path='manifest.json'))
-    row = json.loads((tmp_path / '.research/cluster_jobs.json').read_text())['jobs'][0]
+    row = json.loads((tmp_path / '.lemmata/cluster_jobs.json').read_text())['jobs'][0]
     assert row['artifact_manifest']['job_id'] == '21'
 
 
@@ -183,7 +183,7 @@ def test_srunx_cli_transport_nonzero_is_unknown(tmp_path):
     adapter = SrunxHpcAdapter(tmp_path, prefer_srunx_cli=True, runner=lambda *a, **k: CommandResult(returncode=255, stderr='connection reset'))
     with pytest.raises(SbatchIndeterminateError):
         adapter.submit(spec())
-    assert json.loads((tmp_path / '.research/cluster_submissions.json').read_text())['intents']['trial-1']['state'] == 'unknown'
+    assert json.loads((tmp_path / '.lemmata/cluster_submissions.json').read_text())['intents']['trial-1']['state'] == 'unknown'
 
 
 def test_registered_mcp_timeout_replay_and_local_status_expose_intent(tmp_path, monkeypatch):
@@ -212,7 +212,7 @@ def test_legacy_tracked_job_occupies_admission_capacity(tmp_path, monkeypatch):
     from lemmata_core.admission import configure_admission
     configure_admission(tmp_path, 'managed', 1)
     monkeypatch.setenv('LEMMATA_MANAGED_ADMISSION_SCOPE', 'managed')
-    (tmp_path / '.research/cluster_jobs.json').write_text(json.dumps({'jobs': [{'cluster': 'alpha', 'job_id': '9', 'state': 'unknown'}]}))
+    (tmp_path / '.lemmata/cluster_jobs.json').write_text(json.dumps({'jobs': [{'cluster': 'alpha', 'job_id': '9', 'state': 'unknown'}]}))
     calls = []
     with pytest.raises(ValueError, match='limit'):
         SrunxHpcAdapter(tmp_path, runner=lambda *a, **k: calls.append(a)).submit(spec())

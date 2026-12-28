@@ -2,7 +2,7 @@
 
 Keep this document updated after meaningful batches of tests or API changes.
 
-Last updated: 2026-12-23
+Last updated: 2026-12-28
 
 ## Test patterns
 
@@ -31,6 +31,7 @@ This section maps current regression suites to observable behavior. It does not 
 
 | Behavior | Maintained tests | Scope |
 |---|---|---|
+| Workspace layout, receipt promotion, and CLI hooks | `test_layout_invariants.py`, `test_hooks.py`, `test_track_run.py`, `test_reset_demo_seed.py` | Consolidated tracked `lemmata/` (`config.yaml` v2, `conventions.yaml`, `BACKTRACKS.md`, `claims/`, `lenses/`, `receipts/`, `views/`, `contracts/`, `runs.jsonl`, `figures.jsonl`) and gitignored `.lemmata/` runtime state, promoted claim-attached receipts vs local `.lemmata/receipts/`, `lemmata track` / `lemmata hook` CLIs, and zero `AGENTS.md` / `.agents/hooks.json` / `hooks/` scaffolding |
 | Claim ownership, reconciliation, and guarded mutations | `test_audit_ownership_regressions.py`, `test_claim_observations.py`, `test_mutation_boundaries.py`, `test_point_read_freshness.py` | Temporary local workspaces and cooperating writers |
 | Proposal, undo, and interrupted batch recovery | `test_audit_recovery_regressions.py`, `test_recovery_continuation.py`, `test_batch_recovery.py`, `test_review_batch_lifecycle.py`, `test_proposal_raw_preview.py` | Deterministic interruptions, closing review ownership, retry effects, and conflicting edits |
 | Numerical checks and scoped review | `test_audit_trust_regressions.py`, `test_trust_followup.py`, `test_verify.py`, `test_review_convention_prompt.py`, `test_retired_staleness.py` | Real receipts and controlled reviewer responses. Checks retain `proposed` status until independent scoped review; retired claims retain their status during automatic staleness propagation. |
@@ -452,6 +453,7 @@ Total: **209 passed**, **14,310 statements**, **2,587 missed**, **82% overall co
 
 Newest first. One line per meaningful batch of work.
 
+- 2026-12-28: Consolidated workspace layout and CLI hooks (ADR 0006) — Added `test_layout_invariants.py` and migrated regression suites and browser helpers to tracked `lemmata/` + gitignored `.lemmata/`, promoted `lemmata/receipts/` vs local `.lemmata/receipts/`, tracked `lemmata/views/`, packaged `lemmata track` / `lemmata hook` CLIs, and zero `AGENTS.md` / `.agents/hooks.json` / `hooks/` scaffolding.
 - 2026-12-23: Three-tier physics data inspection — Added `test_dataset_browser.py` (Tier 1 contracts and `.h5`/`.npz`/`.npy`/`.csv`/`.tsv`/`.json` `complex128` slicing) and `test_study_inspection.py` (nD `all_axes`, `studies.compare` SQLite/JSONL, `data.inspect_file`/`data.slice` confinement, Tier 2 `.lemmata/views/` discovery/save/delete, Tier 3 AST-only discovery + Marimo + bounded subprocess `studies.run_inspector`, and MCP `log_study_run`/`inspect_studies` extensions); full suite 305 passed, 2 skipped; `evals.ui_hillclimb` 137/137 on `fluxonium` and `transmon`.
 - 2026-12-20: v0.4.0 Milestone 9 — Added `ClaimPriority` schema/UI tests, `test_organizer.py`, and `test_kg_org_benchmark.py` covering corpus cartography, 12 deterministic KG audits, lenses, compact MCP survey payloads, and spoiler-free isolation (209 passed, 82% coverage across 14,310 statements, 0 ruff/mypy/tsc issues; 132/132 Playwright UI checks on `fluxonium` and `transmon`).
 - 2026-12-20: v0.3.0 Milestones 6–8 — Added `test_curator.py`, `test_vscode_bridge.py`, and `evals/test_offline_harness.py` (159 passed, 80% coverage across 11,582 statements, 0 ruff/mypy issues).

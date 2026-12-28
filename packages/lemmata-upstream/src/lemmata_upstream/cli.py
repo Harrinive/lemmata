@@ -235,7 +235,7 @@ def swap_plan_cmd(
     else:
         console.print(
             "[yellow]No dedicated playbook Markdown file found for this target; "
-            "implement the adapter protocol listed above and switch the config key in lemmata.yaml.[/yellow]"
+            "implement the adapter protocol listed above and switch the config key in lemmata/config.yaml.[/yellow]"
         )
 
 

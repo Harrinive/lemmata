@@ -6,6 +6,7 @@ import base64
 import io
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -41,7 +42,15 @@ from PIL import Image
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEMO_DIR = REPO_ROOT / "demos-and-benchmarks/transmon-readout/demo"
-TRACK_RUN_SCRIPT = REPO_ROOT / "hooks" / "track_run.py"
+
+
+def _resolve_lemmata_cli() -> str:
+    candidate = Path(sys.executable).resolve().parent / "lemmata"
+    if candidate.is_file():
+        return str(candidate)
+    found = shutil.which("lemmata")
+    assert found is not None, "lemmata CLI executable not found"
+    return found
 
 
 def _write_noisy_png(path: Path, width: int = 1600, height: int = 1000) -> int:
@@ -172,8 +181,8 @@ def test_hdf5_2d_heatmap_auto_transpose_and_direct_orientation(tmp_path: Path) -
 def test_demo_transposed_heatmap_views_resolve_readonly() -> None:
     svc = WorkbenchService(DEMO_DIR)
     for rel_view in (
-        ".lemmata/views/stage2b_pge3_1_map_wr7p0.yaml",
-        ".lemmata/views/stage4b_fine_window_map.yaml",
+        "lemmata/views/stage2b_pge3_1_map_wr7p0.yaml",
+        "lemmata/views/stage4b_fine_window_map.yaml",
     ):
         view_spec = yaml.safe_load((DEMO_DIR / rel_view).read_text(encoding="utf-8"))
         src = view_spec["data_source"]
@@ -304,7 +313,7 @@ def test_studies_progress_and_overview_rpcs_do_zero_thumbnail_or_hdf5_work(
         )
     )
 
-    prog_dir = tmp_path / ".research" / "progress"
+    prog_dir = tmp_path / ".lemmata" / "progress"
     prog_dir.mkdir(parents=True, exist_ok=True)
     (prog_dir / "run-active-1.json").write_text(
         json.dumps(
@@ -481,7 +490,7 @@ def test_studies_list_detail_and_kg_graph_eliminate_duplicate_base64(tmp_path: P
 
 
 # ---------------------------------------------------------------------------
-# Fix 5: P1 — Empty `track_run.py` wrapper run superseding & study health
+# Fix 5: P1 — Empty `lemmata track` wrapper run superseding & study health
 # ---------------------------------------------------------------------------
 
 
@@ -501,7 +510,7 @@ def test_track_run_exports_tracked_run_id_env_and_wrapper_tag(tmp_path: Path) ->
     )
 
     proc = subprocess.run(
-        [sys.executable, str(TRACK_RUN_SCRIPT), "--study", "Env Wrapper Study", "--", "scripts/check_env.py"],
+        [_resolve_lemmata_cli(), "track", "--study", "Env Wrapper Study", "--", "scripts/check_env.py"],
         cwd=tmp_path,
         capture_output=True,
         text=True,

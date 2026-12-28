@@ -159,12 +159,12 @@ def test_version_series_collapsing_and_directory_grouping(tmp_path: Path) -> Non
     )
 
     # Ignored directories and harness state must NOT appear as corpus families
-    for ignored in (".git", ".venv", ".latex-out", ".research", ".claude", "node_modules"):
+    for ignored in (".git", ".venv", ".latex-out", ".lemmata", ".claude", "node_modules"):
         d = tmp_path / ignored
         d.mkdir(parents=True)
         (d / "noise.tex").write_text("Should never be scanned", encoding="utf-8")
-    (tmp_path / "knowledge" / "claims").mkdir(parents=True)
-    (tmp_path / "knowledge" / "claims" / "C1.md").write_text(
+    (tmp_path / "lemmata" / "claims").mkdir(parents=True)
+    (tmp_path / "lemmata" / "claims" / "C1.md").write_text(
         "---\nid: C1\ntitle: Existing claim\n---\nBody\n", encoding="utf-8"
     )
 
@@ -201,7 +201,7 @@ def test_version_series_collapsing_and_directory_grouping(tmp_path: Path) -> Non
         for p in (*fam.canonical_files, *fam.supporting_files, *fam.superseded_files)
     ]
     assert not any("noise.tex" in p for p in all_paths)
-    assert not any("knowledge/claims" in p for p in all_paths)
+    assert not any("lemmata/claims" in p for p in all_paths)
 
 
 @pytest.mark.unit
@@ -563,7 +563,7 @@ def test_narrative_lenses_load_save_and_non_mutating_projection(tmp_path: Path) 
     # Snapshot canonical claim Markdown bytes before lens operations
     before_files = {
         p.name: p.read_text(encoding="utf-8")
-        for p in sorted((tmp_path / "knowledge" / "claims").glob("*.md"))
+        for p in sorted((tmp_path / "lemmata" / "claims").glob("*.md"))
     }
 
     # Zero-config auto lens works with no YAML files on disk
@@ -590,7 +590,7 @@ def test_narrative_lenses_load_save_and_non_mutating_projection(tmp_path: Path) 
         deferred_clusters=[{"cluster": "theory", "reason": "Covered in primary paper"}],
     )
     saved_path = save_lens(tmp_path, custom_lens)
-    assert saved_path == (tmp_path / "knowledge" / "lenses" / "companion-paper.yaml").resolve()
+    assert saved_path == (tmp_path / "lemmata" / "lenses" / "companion-paper.yaml").resolve()
 
     all_lenses = load_lenses(tmp_path)
     assert {ln.id for ln in all_lenses} == {"auto", "companion-paper"}
@@ -605,7 +605,7 @@ def test_narrative_lenses_load_save_and_non_mutating_projection(tmp_path: Path) 
     # Canonical Markdown files MUST be byte-for-byte untouched!
     after_files = {
         p.name: p.read_text(encoding="utf-8")
-        for p in sorted((tmp_path / "knowledge" / "claims").glob("*.md"))
+        for p in sorted((tmp_path / "lemmata" / "claims").glob("*.md"))
     }
     assert after_files == before_files
 
@@ -615,7 +615,7 @@ def test_mcp_record_claims_batch_grounding_protection_and_organizer_tools(tmp_pa
     """MCP organizer tools survey corpus, batch-record with grounding/PR protection, and audit structure."""
     from lemmata_cli.workbench_mcp import build_workbench_mcp_server
 
-    save_conventions(ConventionLock(), tmp_path / "conventions.yaml")
+    save_conventions(ConventionLock(), tmp_path / "lemmata/conventions.yaml")
     (tmp_path / "notes").mkdir()
     (tmp_path / "notes" / "main_v2.tex").write_text(
         "\\title{Main Result}\n\\begin{theorem}Key invariant holds.\\end{theorem}\n",
@@ -669,7 +669,7 @@ def test_mcp_record_claims_batch_grounding_protection_and_organizer_tools(tmp_pa
         ),
         actor="human",
     )
-    human_md = tmp_path / "knowledge" / "claims" / "C_HUMAN.md"
+    human_md = tmp_path / "lemmata" / "claims" / "C_HUMAN.md"
     human_before = human_md.read_text(encoding="utf-8")
 
     # 3. record_claims: creates new claims (with forward-referenced edges), updates unprotected,
@@ -796,7 +796,7 @@ def test_curator_priority_support_and_human_priority_edit_protection(tmp_path: P
     assert node2.spine_order is None
 
     # Human edits priority directly in Markdown -> semantic_sha256 drifts -> curator routes to PR!
-    md_path = tmp_path / "knowledge" / "claims" / "C_PRI.md"
+    md_path = tmp_path / "lemmata" / "claims" / "C_PRI.md"
     raw = md_path.read_text(encoding="utf-8")
     md_path.write_text(raw.replace("priority: core", "priority: supporting"), encoding="utf-8")
     edited_before = md_path.read_text(encoding="utf-8")
@@ -1244,7 +1244,7 @@ def test_mcp_calibrated_verified_gate_and_batch_edge_warnings(tmp_path: Path) ->
     """Analytical/definitional kinds unlock verified via grounded files while claim/evidence stay receipt-gated."""
     from lemmata_cli.workbench_mcp import build_workbench_mcp_server
 
-    save_conventions(ConventionLock(), tmp_path / "conventions.yaml")
+    save_conventions(ConventionLock(), tmp_path / "lemmata/conventions.yaml")
     (tmp_path / "notes").mkdir()
     (tmp_path / "notes" / "proofs.tex").write_text(
         "\\section{Identities}\nClosed-form algebraic identity and counterexample.\n" * 6,
@@ -1374,7 +1374,7 @@ def test_mcp_rejects_empty_titles_and_warns_on_antiparallel_edges(tmp_path: Path
     )
     from pydantic import ValidationError
 
-    save_conventions(ConventionLock(), tmp_path / "conventions.yaml")
+    save_conventions(ConventionLock(), tmp_path / "lemmata/conventions.yaml")
     (tmp_path / "notes").mkdir()
     (tmp_path / "notes" / "model.tex").write_text(
         "\\section{Dispersion}\nMode frequency scales as $\\omega \\sim \\sqrt{K/M}$.\n" * 6,
@@ -1390,7 +1390,7 @@ def test_mcp_rejects_empty_titles_and_warns_on_antiparallel_edges(tmp_path: Path
 
     mcp_srv = build_workbench_mcp_server(tmp_path)
     tools = mcp_srv._tool_manager._tools  # type: ignore[attr-defined]
-    claims_dir = tmp_path / "knowledge" / "claims"
+    claims_dir = tmp_path / "lemmata" / "claims"
 
     # record_claims rejects empty and whitespace-only titles without minting any file
     for bad_title in ("", "   "):
@@ -1671,7 +1671,9 @@ def test_audit_exempts_receipt_backed_proposed_numeric_claims_from_epistemic_ten
     from lemmata_core import ConventionLock, VerificationContract, save_conventions
     from lemmata_verify import PhysicsVerificationGate
 
-    save_conventions(ConventionLock(hbar="1", frequency_unit="GHz"), tmp_path / "conventions.yaml")
+    save_conventions(
+        ConventionLock(hbar="1", frequency_unit="GHz"), tmp_path / "lemmata/conventions.yaml"
+    )
     solver = tmp_path / "solver.py"
     solver.write_text("energy_ghz = 5.3037\n", encoding="utf-8")
     receipt = PhysicsVerificationGate(tmp_path).verify_contract(
@@ -1682,7 +1684,7 @@ def test_audit_exempts_receipt_backed_proposed_numeric_claims_from_epistemic_ten
     )
     assert receipt.has_non_vacuous_pass()
     receipt_art = ArtifactRef(
-        file=f".research/receipts/{receipt.receipt_id}.json",
+        file=f".lemmata/receipts/{receipt.receipt_id}.json",
         run_id="run-stage1",
         role="verification_receipt",
     )

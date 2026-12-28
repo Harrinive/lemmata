@@ -18,11 +18,11 @@ from lemmata_kg import KnowledgeGraphEngine, run_single_cycle
 @pytest.fixture
 def workspace(tmp_path):
     assert tmp_path.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
-    save_conventions(ConventionLock(hbar='1'), tmp_path / 'conventions.yaml')
+    save_conventions(ConventionLock(hbar='1'), tmp_path / 'lemmata' / 'conventions.yaml')
     (tmp_path / 'solver.py').write_text('# ASSERT_CONVENTION(hbar == 1)\n')
     KnowledgeGraphEngine(tmp_path).upsert_node(ClaimNode(id='Q', kind=ClaimKind.QUESTION,
         title='Rotational splitting', statement='Explain rotational splitting.', artifacts=[ArtifactRef(file='solver.py')]))
-    append_backtrack(tmp_path / 'knowledge/BACKTRACKS.md', BacktrackEntry(id='BT', title='Rotational attempt',
+    append_backtrack(tmp_path / 'lemmata/BACKTRACKS.md', BacktrackEntry(id='BT', title='Rotational attempt',
         hypothesis='Rotational splitting.', reason_ruled_out='Wrong sign in the previous expansion.'))
     return tmp_path
 

@@ -14,6 +14,7 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from lemmata_core.config import LOCAL_STATE_DIR, TRACKED_RECEIPTS_REL
 from lemmata_core.models import select_verification_receipt
 from lemmata_core.paths import file_lock
 
@@ -31,9 +32,13 @@ def read(path: Path) -> str | None:
 
 def snapshot(engine: KnowledgeGraphEngine) -> dict[str, str]:
     root = engine.project_root
-    paths = [*engine.store.claims_dir.glob('*.md'), *engine.proposals_dir.glob('*.json')]
+    paths = [
+        *engine.store.claims_dir.glob('*.md'),
+        *engine.proposals_dir.glob('*.json'),
+        *(root / TRACKED_RECEIPTS_REL).glob('*.json'),
+    ]
     paths += [engine.history_path, engine.store.events_path]
-    paths += [root / '.research' / name for name in SIDECARS]
+    paths += [root / LOCAL_STATE_DIR / name for name in SIDECARS]
     return {str(p.relative_to(root)): p.read_text(encoding='utf-8') for p in paths if p.is_file()}
 
 
@@ -85,7 +90,7 @@ class PreparedBatch:
         effects: list[dict[str, Any]] = []
         event_rel = str(self.live.store.events_path.relative_to(root))
         history_rel = str(self.live.history_path.relative_to(root))
-        json_paths = {f'.research/{name}' for name in SIDECARS}
+        json_paths = {f'{LOCAL_STATE_DIR}/{name}' for name in SIDECARS}
         for rel in sorted(self.before.keys() | after.keys()):
             old, new = self.before.get(rel), after.get(rel)
             if old == new:
@@ -111,8 +116,12 @@ class PreparedBatch:
             else:
                 kind = 'claim' if (root / rel).parent == self.live.store.claims_dir else 'file'
                 effects.append({'kind': kind, 'path': rel, 'before': old, 'after': new})
-        undo_effects = [copy.deepcopy(e) for e in effects if e['kind'] == 'file'
-                        or (e['kind'] == 'json' and e['path'].endswith('review_cycle.json'))]
+        undo_effects = [
+            copy.deepcopy(e)
+            for e in effects
+            if (e['kind'] == 'file' and (root / e['path']).parent == self.live.proposals_dir)
+            or (e['kind'] == 'json' and e['path'].endswith('review_cycle.json'))
+        ]
         history_effects = [e for e in effects if e['kind'] == 'history' and e['entry']['action'] == 'batch_record']
         if undo_effects and not history_effects:
             self.engine._record_change(
@@ -147,7 +156,6 @@ def prepare(engine: KnowledgeGraphEngine):
     with engine.mutation_lock():
         auto_recover(engine)
         engine._check_pending_revert()
-        engine.store._ensure_events_migrated()
         before = snapshot(engine)
         with tempfile.TemporaryDirectory(prefix='lemmata-batch-') as directory:
             stage_root = Path(directory)
@@ -260,7 +268,7 @@ def _recover_locked(engine: KnowledgeGraphEngine, plan: dict[str, Any]) -> dict[
     # before retiring that owner. Never publish a review during recovery.
     # Journal removal precedes owner removal so a crash cannot strand a plan.
     from .engine import ReviewCycleState
-    review_path = engine.project_root / '.research/review_cycle.json'
+    review_path = engine.project_root / LOCAL_STATE_DIR / 'review_cycle.json'
     if review_path.exists():
         owner = ReviewCycleState.model_validate_json(review_path.read_text())
         if owner.state == 'closing':

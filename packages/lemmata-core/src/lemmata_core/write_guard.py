@@ -21,7 +21,7 @@ PROTECTED_BINARY_SUFFIXES: tuple[str, ...] = (
     ".jld2",
 )
 PROTECTED_BINARY_GLOBS: tuple[str, ...] = tuple(f"*{s}" for s in PROTECTED_BINARY_SUFFIXES)
-DEFAULT_READONLY_DIRS: tuple[str, ...] = ("contracts",)
+DEFAULT_READONLY_DIRS: tuple[str, ...] = ("lemmata/contracts",)
 
 _SHELL_SPLIT_RE = re.compile(r"\s*(?:&&|\|\||[;|\n])\s*")
 _WRAPPER_CMDS = frozenset({"env", "command", "sudo", "nice", "nohup", "xargs"})
@@ -88,8 +88,16 @@ def is_readonly_contract_path(
         return False
     if not rel.parts:
         return False
-    top = rel.parts[0].lower()
-    return any(top == d.strip("/").lower() for d in readonly_dirs if d.strip("/"))
+    rel_parts = tuple(p.lower() for p in rel.parts)
+    for raw_dir in readonly_dirs:
+        prefix = tuple(
+            part.lower()
+            for part in Path(raw_dir.strip("/")).parts
+            if part and part != "."
+        )
+        if prefix and len(rel_parts) >= len(prefix) and rel_parts[: len(prefix)] == prefix:
+            return True
+    return False
 
 
 def find_protected_binaries(root: Path, *, max_results: int = 25) -> list[str]:
@@ -123,7 +131,7 @@ def find_protected_binaries(root: Path, *, max_results: int = 25) -> list[str]:
 
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [
-            d for d in dirnames if d not in {".git", ".venv", "node_modules", ".research"}
+            d for d in dirnames if d not in {".git", ".venv", "node_modules", ".lemmata"}
         ]
         for d in list(dirnames):
             if is_scientific_binary(d):
@@ -300,7 +308,7 @@ def check_readonly_contracts(
                 allowed=False,
                 reason=(
                     f"Blocked write to read-only verification contract ({preview}). "
-                    "Verification contracts under contracts/ are caller-owned."
+                    "Verification contracts under lemmata/contracts/ are caller-owned."
                 ),
                 blocked_paths=contract_hits,
             )
@@ -319,7 +327,7 @@ def check_readonly_contracts(
                 allowed=False,
                 reason=(
                     f"Blocked shell mutation targeting read-only verification contract ({preview}). "
-                    "Verification contracts under contracts/ are caller-owned."
+                    "Verification contracts under lemmata/contracts/ are caller-owned."
                 ),
                 blocked_paths=shell_contract_hits,
             )
@@ -358,11 +366,19 @@ def evaluate_write_request(
                 blocked_paths=blocked,
             )
 
-    if command:
-        is_recursive = any(pat.search(command) for pat in _RECURSIVE_DESTRUCTIVE_PATTERNS)
-        is_direct_rm = bool(_DIRECT_RM_RE.search(command))
+    raw_ti = payload.get("tool_input")
+    tool_input: dict[str, Any] = raw_ti if isinstance(raw_ti, dict) else {}
+    commands_to_check: list[str] = [command] if command else []
+    for text_key in ("content", "new_string"):
+        val = tool_input.get(text_key)
+        if isinstance(val, str) and "shutil.rmtree" in val:
+            commands_to_check.append(val)
+
+    for cmd_str in commands_to_check:
+        is_recursive = any(pat.search(cmd_str) for pat in _RECURSIVE_DESTRUCTIVE_PATTERNS)
+        is_direct_rm = bool(_DIRECT_RM_RE.search(cmd_str))
         if is_recursive or is_direct_rm:
-            targets, has_explicit = extract_destructive_targets(command, cwd)
+            targets, has_explicit = extract_destructive_targets(cmd_str, cwd)
             scan_targets = targets if has_explicit else ([cwd] if is_recursive else [])
             protected: list[str] = []
             for target in scan_targets:

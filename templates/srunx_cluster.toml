@@ -24,7 +24,7 @@ max_delete = 0
 exclude = [
   ".git/",
   ".venv/",
-  ".research/",
+  ".lemmata/",
   "*.h5",
   "*.hdf5",
   "*.npz",

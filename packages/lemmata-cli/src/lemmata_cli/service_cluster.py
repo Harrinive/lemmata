@@ -153,7 +153,7 @@ class _ClusterMixin(_ServiceBase):
         return result
 
     def _read_tracked_cluster_jobs(self) -> list[dict[str, Any]]:
-        jobs_raw = _read_json_safe(self.workspace / ".research" / "cluster_jobs.json", [])
+        jobs_raw = _read_json_safe(self.workspace / ".lemmata" / "cluster_jobs.json", [])
         raw_list: list[Any] = (
             jobs_raw
             if isinstance(jobs_raw, list)
@@ -183,7 +183,7 @@ class _ClusterMixin(_ServiceBase):
                 configured.append(
                     {
                         "name": jcluster,
-                        "source": str(self.workspace / ".research" / "cluster_jobs.json"),
+                        "source": str(self.workspace / ".lemmata" / "cluster_jobs.json"),
                         "hostname": jcluster,
                         "scheduler": "slurm",
                     }
@@ -261,7 +261,7 @@ class _ClusterMixin(_ServiceBase):
 
         breaker = AuthCircuitBreaker(self.workspace)
         targets = [c for c in status["clusters"] if not cluster or c["name"] == cluster]
-        jobs_path = self.workspace / ".research" / "cluster_jobs.json"
+        jobs_path = self.workspace / ".lemmata" / "cluster_jobs.json"
 
         pre_jobs = self._read_tracked_cluster_jobs()
         polled_by_cluster: dict[str, list[dict[str, Any]]] = {}
@@ -374,9 +374,9 @@ class _ClusterMixin(_ServiceBase):
         """Retry job-associated transfers until accepted, serialized across scheduler ticks."""
         from lemmata_core.runs import ArtifactManifest
 
-        jobs_path = self.workspace / ".research" / "cluster_jobs.json"
+        jobs_path = self.workspace / ".lemmata" / "cluster_jobs.json"
         results = []
-        with file_lock(self.workspace / ".research" / "cluster_pulls"):
+        with file_lock(self.workspace / ".lemmata" / "cluster_pulls"):
             for row in self._read_tracked_cluster_jobs():
                 if row.get("state") != "completed" or row.get("pull_state") == "completed":
                     continue

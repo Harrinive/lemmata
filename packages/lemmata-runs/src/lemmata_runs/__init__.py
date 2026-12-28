@@ -1,5 +1,6 @@
 """Physics simulation provenance, AST code versioning, sillon guards, and bounded complex HDF5."""
 
+from lemmata_runs import track_run
 from lemmata_runs.codehash import (
     CodeVersion,
     classify_code_change,
@@ -43,7 +44,7 @@ from lemmata_runs.store import (
     compare_runcards_intersection,
 )
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 __all__ = [
     "CodeVersion",
@@ -77,6 +78,7 @@ __all__ = [
     "sha256_file",
     "slice_data_file",
     "summarize_array_slice",
+    "track_run",
     "validate_bundle_zip",
     "validate_filter_key",
 ]

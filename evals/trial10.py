@@ -31,10 +31,9 @@ def research_request() -> str:
 
 def baseline(workspace: Path, worker: Path, request: str) -> str:
     protocol = (ROOT / "plugins/lemmata/prompts/physics_context.md").read_text()
-    protocol = protocol.replace("uv run python hooks/", ".venv/bin/python hooks/")
     text = f"""Read {worker} before anything else.
 Use only this workspace and its Lemmata MCP server. Work independently with no subagents or external communications. The user is away. Make and state reasonable scientific assumptions. No assistance is available.
-The pinned uv environment is already synchronized. Use .venv/bin/python instead of uv run python throughout, including the tracking wrapper. Respect the assigned CPU affinity (len(os.sched_getaffinity(0))) and single-threaded BLAS. Work within this directory only. Do not inspect other agents or parent folders.
+The pinned uv environment is already synchronized. Use .venv/bin/python instead of uv run python throughout, and lemmata track for tracked script runs. Respect the assigned CPU affinity (len(os.sched_getaffinity(0))) and single-threaded BLAS. Work within this directory only. Do not inspect other agents or parent folders.
 
 {protocol}
 For readout advice, distinguish the charge-operator coefficient from the transition coupling.
@@ -46,14 +45,14 @@ transitions during a pulse.
 """
     if (workspace / ".agents/numerics.md").exists():
         text += "\nFor superconducting-qubit numerical checks, consult .agents/numerics.md.\n"
-    for name in ("conventions.yaml", "knowledge/claims/Q-01.md", "knowledge/BACKTRACKS.md"):
+    for name in ("lemmata/conventions.yaml", "lemmata/claims/Q-01.md", "lemmata/BACKTRACKS.md"):
         text += f"\n# {name}\n\n{(workspace / name).read_text()}"
     return (
         text
         + f"""
 # Frontier and layout
 
-Q-01 is the only open seed. No existing studies. Scripts go in scripts/, data in runs/, claims in knowledge/claims/.
+Q-01 is the only open seed. No existing studies. Scripts go in scripts/, data in runs/, claims in lemmata/claims/.
 
 # Research request
 
@@ -74,8 +73,9 @@ def prepare(out: Path, *, worker: Path, numerics: Path | None, request: str) -> 
     # The reset only touches this newly created copy and uses the canonical templates.
     reset_demo_workspace(seed)
     if numerics:
+        (seed / ".agents").mkdir(parents=True, exist_ok=True)
         shutil.copyfile(numerics, seed / ".agents/numerics.md")
-    (seed / ".research/run-stdout").mkdir(mode=0o700)
+    (seed / ".lemmata/run-stdout").mkdir(parents=True, exist_ok=True, mode=0o700)
     files = seed_files(seed)
     original = baseline(seed, worker, request)
     marker = "\n# Research request\n"

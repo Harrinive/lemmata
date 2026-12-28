@@ -26,7 +26,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 @pytest.mark.unit
 def test_general_physics_check_conventions_has_no_scqubits_false_positives(tmp_path: Path) -> None:
-    save_conventions(ConventionLock(hbar="1", energy_unit="eV", time_unit="s"), tmp_path / "conventions.yaml")
+    save_conventions(
+        ConventionLock(hbar="1", energy_unit="eV", time_unit="s"),
+        tmp_path / "lemmata" / "conventions.yaml",
+    )
     solver = tmp_path / "susceptibility.py"
     solver.write_text(
         "# ASSERT_CONVENTION(hbar == 1)\n"
@@ -40,7 +43,7 @@ def test_general_physics_check_conventions_has_no_scqubits_false_positives(tmp_p
     assert res["passed"] is True
     assert res["scqubits_pitfalls"] == []
 
-    save_conventions(superconducting_qubit_conventions(), tmp_path / "conventions.yaml")
+    save_conventions(superconducting_qubit_conventions(), tmp_path / "lemmata" / "conventions.yaml")
     res_qubit = check_conventions(["susceptibility.py"], workspace_root=str(tmp_path))
     assert res_qubit["passed"] is False
     assert len(res_qubit["scqubits_pitfalls"]) >= 1
@@ -74,13 +77,13 @@ def test_clean_home_doctor_has_no_personal_ssh_warnings_or_red_zotero(tmp_path: 
 def test_init_general_default_and_superconducting_qubit_opt_in(tmp_path: Path) -> None:
     gen_dir = tmp_path / "condensed-matter"
     init_physics_project(gen_dir, init_git=False)
-    gen_conv = (gen_dir / "conventions.yaml").read_text(encoding="utf-8")
+    gen_conv = (gen_dir / "lemmata" / "conventions.yaml").read_text(encoding="utf-8")
     assert "scqubits_relative_to_ground_zero" not in gen_conv
     assert "energy_unit: eV" in gen_conv
 
     qubit_dir = tmp_path / "qubit-project"
     init_physics_project(qubit_dir, domain="superconducting-qubits", init_git=False)
-    qubit_conv = (qubit_dir / "conventions.yaml").read_text(encoding="utf-8")
+    qubit_conv = (qubit_dir / "lemmata" / "conventions.yaml").read_text(encoding="utf-8")
     assert "chi_convention: scqubits_relative_to_ground_zero" in qubit_conv
 
 

@@ -33,9 +33,9 @@ CAPABILITY_BOUNDARIES: dict[str, CapabilityBoundary] = {
         ],
         unaffected_state=[
             "packages/lemmata-core, lemmata-runs, lemmata-verify, lemmata-gc, lemmata-hpc, lemmata-kg (MCP servers)",
-            "conventions.yaml, lemmata.yaml, contracts/",
-            "knowledge/claims/*.md, .research/events.jsonl, knowledge/BACKTRACKS.md",
-            "runs/, .research/sillon.db, paper/*.tex",
+            "lemmata/conventions.yaml, lemmata/config.yaml, lemmata/contracts/",
+            "lemmata/claims/*.md, .lemmata/events.jsonl, lemmata/BACKTRACKS.md",
+            "runs/, lemmata/runs.jsonl, .lemmata/sillon.db, paper/*.tex",
         ],
     ),
     "sim_store": CapabilityBoundary(
@@ -51,7 +51,7 @@ CAPABILITY_BOUNDARIES: dict[str, CapabilityBoundary] = {
             "packages/lemmata-core (RunCard, ParameterSplit, SweepAxisSummary)",
             "packages/lemmata-verify, lemmata-gc, lemmata-hpc, lemmata-kg",
             "Raw HDF5 datasets & h5grove slice server",
-            "knowledge/claims/*.md & paper/*.tex",
+            "lemmata/claims/*.md & paper/*.tex",
         ],
     ),
     "hpc_runner": CapabilityBoundary(
@@ -68,7 +68,7 @@ CAPABILITY_BOUNDARIES: dict[str, CapabilityBoundary] = {
             "packages/lemmata-core (ClusterJobSpec, ClusterJobStatus, ArtifactManifest)",
             "packages/lemmata-runs, lemmata-verify, lemmata-gc, lemmata-kg",
             "~/.ssh/config aliases & remote scratch HDF5 datasets",
-            "knowledge/ & paper/",
+            "lemmata/ & paper/",
         ],
     ),
     "hdf5_viewer": CapabilityBoundary(
@@ -120,11 +120,11 @@ CAPABILITY_BOUNDARIES: dict[str, CapabilityBoundary] = {
         config_key="paths.contracts_dir",
         impacted_packages=[
             "packages/lemmata-verify",
-            "hooks/ (pre-commit / pre-tool convention & NaN checks)",
+            "lemmata hook (pre-commit / pre-tool convention & NaN checks)",
         ],
         unaffected_state=[
             "Caller-owned VerificationContract YAML & VerificationReceipt SHA-256 logs",
-            "conventions.yaml & knowledge/BACKTRACKS.md",
+            "lemmata/conventions.yaml & lemmata/BACKTRACKS.md",
         ],
     ),
     "knowledge_graph": CapabilityBoundary(
@@ -138,7 +138,7 @@ CAPABILITY_BOUNDARIES: dict[str, CapabilityBoundary] = {
         ],
         unaffected_state=[
             "packages/lemmata-core (ClaimNode, KnowledgeEdge, StalenessReport, KnowledgePRProposal)",
-            "Canonical Git-tracked knowledge/claims/*.md and local .research/events.jsonl",
+            "Canonical Git-tracked lemmata/claims/*.md and local .lemmata/events.jsonl",
             "packages/lemmata-runs, lemmata-verify, lemmata-gc, lemmata-hpc",
         ],
     ),
@@ -151,7 +151,7 @@ CAPABILITY_BOUNDARIES: dict[str, CapabilityBoundary] = {
             "Side-chat UI plugin (Acpira or DeepSeek Harness slot)",
         ],
         unaffected_state=[
-            "Main research sessions, knowledge/claims/*.md, simulation runs, and verification contracts",
+            "Main research sessions, lemmata/claims/*.md, simulation runs, and verification contracts",
         ],
     ),
     "literature": CapabilityBoundary(
@@ -173,11 +173,11 @@ CAPABILITY_BOUNDARIES: dict[str, CapabilityBoundary] = {
         config_key="adapters.cleanup_oracle",
         impacted_packages=[
             "packages/lemmata-gc",
-            "hooks/guard_gitignored_binaries.py",
+            "lemmata hook guard-binaries",
             "plugins/lemmata/guard_hook.py",
         ],
         unaffected_state=[
-            "Protected scientific binaries (*.h5, *.npz, *.zarr, *.ckpt, *.jld2) & .research/trash/ quarantine",
+            "Protected scientific binaries (*.h5, *.npz, *.zarr, *.ckpt, *.jld2) & .lemmata/trash/ quarantine",
         ],
     ),
     "canvas": CapabilityBoundary(
@@ -259,7 +259,7 @@ def build_swap_plan(
             protocol_file="packages/lemmata-core/src/lemmata_core/protocols.py",
             config_key=f"adapters.{cap_key}",
             impacted_packages=[],
-            unaffected_state=["Git-tracked project truth (conventions, knowledge, paper, runs)"],
+            unaffected_state=["Git-tracked project truth (lemmata/, paper/, runs/)"],
         ),
     )
 

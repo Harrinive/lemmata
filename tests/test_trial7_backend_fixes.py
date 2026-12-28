@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 import sys
 import tempfile
 from pathlib import Path
@@ -37,12 +36,9 @@ from lemmata_core import (
 )
 from lemmata_kg import KnowledgeGraphEngine, audit_graph_compact
 from lemmata_runs import LemmataRunStore, inspect_data_file
+from lemmata_runs import track_run as track_run_mod
 from lemmata_verify.gate import PhysicsVerificationGate
 from lemmata_verify.invariants import check_convergence_ladder
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
-TRACK_RUN_SCRIPT = REPO_ROOT / "hooks" / "track_run.py"
-
 
 # ---------------------------------------------------------------------------
 # 1. Visible-Length Takeaways & Regime Key Deduplication (service_knowledge.py)
@@ -224,10 +220,7 @@ def test_hdf5_primary_vs_derived_tiebreaker_and_sibling_group_transfer(tmp_path:
 
 @pytest.mark.unit
 def test_track_run_skips_figure_sweep_on_nonzero_exit(tmp_path: Path) -> None:
-    spec = importlib.util.spec_from_file_location("_test_track_run_fail_figs", TRACK_RUN_SCRIPT)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    mod = track_run_mod
 
     script = tmp_path / "scripts" / "crash_with_sibling_fig.py"
     script.parent.mkdir(parents=True, exist_ok=True)
@@ -388,12 +381,12 @@ def test_audit_graph_compact_backtrack_hygiene_reminder(tmp_path: Path) -> None:
                 KnowledgeEdge(source=f"C-0{i}", target="C-01", kind=EdgeKind.DEPENDS_ON)
             )
 
-    # Without knowledge/BACKTRACKS.md file -> no spurious warning on synthetic graphs
+    # Without lemmata/BACKTRACKS.md file -> no spurious warning on synthetic graphs
     compact_no_file = audit_graph_compact(tmp_path)
     assert not any("BACKTRACKS.md" in str(w) for w in compact_no_file["warnings"])  # type: ignore[union-attr]
 
-    # With scaffolded comment-only knowledge/BACKTRACKS.md and >= 5 claims -> reminder appears
-    bt_path = tmp_path / "knowledge" / "BACKTRACKS.md"
+    # With scaffolded comment-only lemmata/BACKTRACKS.md and >= 5 claims -> reminder appears
+    bt_path = tmp_path / "lemmata" / "BACKTRACKS.md"
     bt_path.parent.mkdir(parents=True, exist_ok=True)
     bt_path.write_text(
         "# Negative Results\n\n<!--\n## [BT-001] Template Example\n-->\n",
@@ -444,12 +437,12 @@ def test_convergence_ladder_normalizes_paired_cutoffs_values_dict(tmp_path: Path
     assert "equal-length sequences" in res_bad.message
 
     # Works seamlessly through PhysicsVerificationGate (both direct and nested per-axis)
-    save_conventions(ConventionLock(), tmp_path / "conventions.yaml")
+    save_conventions(ConventionLock(), tmp_path / "lemmata" / "conventions.yaml")
     gate = PhysicsVerificationGate(tmp_path)
     contract = VerificationContract(
         contract_id="paired-conv-test",
         title="Paired Convergence Test",
-        conventions_file="conventions.yaml",
+        conventions_file="lemmata/conventions.yaml",
         tolerances={"convergence": 1e-5},
     )
     rcpt_direct = gate.verify_contract(

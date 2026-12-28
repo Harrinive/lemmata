@@ -1,6 +1,6 @@
 # 0002: Keep claims in Git and move events to `.research/events.jsonl`
 
-- **Status:** Accepted
+- **Status:** Superseded by 0006
 - **Date:** `2026-12-23`
 
 ## Context

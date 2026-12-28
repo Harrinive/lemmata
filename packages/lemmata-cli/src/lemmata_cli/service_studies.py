@@ -635,14 +635,14 @@ class _StudiesMixin(_ServiceBase):
         runs = self._load_run_cards()
         progress_map = dict(
             record
-            for path in sorted((self.workspace / ".research" / "progress").glob("*.json"))
+            for path in sorted((self.workspace / ".lemmata" / "progress").glob("*.json"))
             if (record := _read_run_progress(path)) is not None
         )
         now = datetime.now(UTC)
         return [_resolve_run_progress(run, progress_map.get(run.run_id), now) for run in runs]
 
     def _load_claim_ids_by_run(self) -> dict[str, list[str]]:
-        claims_dir = self.workspace / "knowledge" / "claims"
+        claims_dir = self.workspace / "lemmata" / "claims"
         if not claims_dir.is_dir():
             return {}
         mapping: dict[str, list[str]] = defaultdict(list)
@@ -661,8 +661,8 @@ class _StudiesMixin(_ServiceBase):
         return dict(mapping)
 
     def _load_figure_registry(self) -> dict[str, dict[str, Any]]:
-        """Read `runs/figures.jsonl` into a normalized metadata & provenance map keyed by figure path."""
-        fig_log = self.workspace / "runs" / "figures.jsonl"
+        """Read `lemmata/figures.jsonl` into a normalized metadata & provenance map keyed by figure path."""
+        fig_log = self.workspace / "lemmata" / "figures.jsonl"
         if not fig_log.is_file():
             return {}
         registry: dict[str, dict[str, Any]] = {}
@@ -737,7 +737,7 @@ class _StudiesMixin(_ServiceBase):
         self,
     ) -> tuple[dict[str, tuple[set[str], set[str], set[str]]], dict[str, str]]:
         """Extract figure -> (run_ids, data_files, script_files) and fallback captions from claims."""
-        claims_dir = self.workspace / "knowledge" / "claims"
+        claims_dir = self.workspace / "lemmata" / "claims"
         if not claims_dir.is_dir():
             return {}, {}
         prov: dict[str, tuple[set[str], set[str], set[str]]] = {}

@@ -13,7 +13,9 @@ def reviewed_batch_fixture(root, engine, ids):
     import tempfile
 
     assert root.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
-    save_conventions(ConventionLock(hbar="1", frequency_unit="GHz"), root / "conventions.yaml")
+    save_conventions(
+        ConventionLock(hbar="1", frequency_unit="GHz"), root / "lemmata/conventions.yaml"
+    )
     receipt = PhysicsVerificationGate(root).verify_contract(
         VerificationContract(contract_id="batch", title="Finite observable"),
         metrics={"observable": 0.5},
@@ -27,8 +29,12 @@ def reviewed_batch_fixture(root, engine, ids):
 
 
 def domain_snapshot(root):
-    files = [*root.glob('knowledge/claims/*.md'), *root.glob('.research/proposals/*.json')]
-    files += [root / '.research' / name for name in ('events.jsonl', 'change_history.json', 'kg_curator_state.json')]
+    files = [
+        *root.glob('lemmata/claims/*.md'),
+        *root.glob('lemmata/receipts/*.json'),
+        *root.glob('.lemmata/proposals/*.json'),
+    ]
+    files += [root / '.lemmata' / name for name in ('events.jsonl', 'change_history.json', 'kg_curator_state.json')]
     return {str(p.relative_to(root)): p.read_text() for p in files if p.is_file()}
 
 
@@ -70,7 +76,7 @@ def test_batch_fault_is_recoverable_or_leaves_no_effect(tmp_path, monkeypatch, b
             result = tool(**request)
         else:
             restarted = KnowledgeGraphEngine(tmp_path)
-            assert (tmp_path / '.research/pending_batch.json').is_file()
+            assert (tmp_path / '.lemmata/pending_batch.json').is_file()
             result = restarted.recover_pending_batch()
     assert result is not None
     restarted = KnowledgeGraphEngine(tmp_path)
@@ -92,7 +98,7 @@ def test_live_producers_recover_exact_scope(tmp_path, monkeypatch, boundary, whe
     engine = KnowledgeGraphEngine(tmp_path)
     engine.upsert_node(ClaimNode(id='C-P', title='Protected', statement='Human premise.', curated_by='human'))
     cycle_id, claims = reviewed_batch_fixture(tmp_path, engine, ('C-A', 'C-B', 'C-P'))
-    cycle = tmp_path / '.research/review_cycle.json'
+    cycle = tmp_path / '.lemmata/review_cycle.json'
     tool = build_workbench_mcp_server(tmp_path)._tool_manager._tools['record_claims'].fn
     from lemmata_kg import observation
     owner, name = {'claim': (MarkdownClaimStore, 'write_claim'),
@@ -241,7 +247,7 @@ def test_batch_undo_includes_proposals_and_review_pending(tmp_path, monkeypatch,
     engine.upsert_node(ClaimNode(id='C-P', title='Protected', statement='Human premise.', curated_by='human'))
     ids = ['C-P'] if only_proposals else ['C-A', 'C-P']
     cycle_id, claims = reviewed_batch_fixture(tmp_path, engine, ids)
-    marker = tmp_path / '.research/review_cycle.json'
+    marker = tmp_path / '.lemmata/review_cycle.json'
     engine.upsert_node(ClaimNode(id='C-human', title='Human', status='verified'))
     original_pending = engine.pending_review_claims(cycle_id)
     tool = build_workbench_mcp_server(tmp_path)._tool_manager._tools['record_claims'].fn
@@ -368,7 +374,7 @@ def test_auto_recover_clean_batch_vs_fail_closed_human_conflict_and_cli(tmp_path
                 ],
                 workspace=str(tmp_path),
             )
-    assert (tmp_path / '.research' / 'pending_batch.json').is_file()
+    assert (tmp_path / '.lemmata' / 'pending_batch.json').is_file()
 
     follow_up = tools['record_claims'].fn(
         claims=[{'id': 'C-C', 'title': 'C', 'statement': 'Follow-up C.'}],

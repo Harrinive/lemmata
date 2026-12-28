@@ -32,7 +32,7 @@ VS Code companion to [Lemmata](../README.md). It adds an offline **Knowledge Map
 - **Contextual tabs and floating drawers.** Studies show 2 to 4 contextual tabs (`Overview`, `Data`, conditional `Runs` hidden on healthy single-run studies, and conditional `Sweep` with a `1D Curve` / `2D Heatmap` switcher for sweeps with three or more runs). `Studies`, `Datasets`, and the right-edge `Run Details` drawer stay closed by default as floating flyout drawers so plots use the full window width without layout shift.
 - **Provenance cross-linking and compact popovers.** Figures cross-link back to their parent `.h5` study in `Overview`, with floating side-by-side expanded figure viewing on click. Fixed-parameter chips (`+N more`, `+N numerical`) and the single-run `Passed` / `Converged` badge open compact inline popovers, and each study or figure includes a plain-physics `Quote` button.
 - **Programmatic scientific `Data` tab.** Slice `.h5`, `.hdf5`, `.npz`, `.npy`, `.csv`, `.tsv`, and `.json` files with automatic ranking of 2D and 3D physical observables, `Swap X/Y` transpose, and native `complex128` projections (`|z|`, `Phase`, `Re`, `Im`). An `Open in H5Web` action sits inside `Data` for `.h5` files.
-- **Pinned views, custom inspectors, and cluster status.** Pin reusable views from the workbench UI into `.lemmata/views/` (rendered under `Pinned Views` in `Overview` alongside `studies/views/`). Copy Marimo launch commands or run AST-discovered `inspectors/*.py` scripts on demand via `Run Script` under `Custom Inspectors` in `Overview`. Live Slurm status appears when configured and hides when idle.
+- **Pinned views, custom inspectors, and cluster status.** Pin reusable views from the workbench UI into `lemmata/views/` (rendered under `Pinned Views` in `Overview` alongside `studies/views/`). Copy Marimo launch commands or run AST-discovered `inspectors/*.py` scripts on demand via `Run Script` under `Custom Inspectors` in `Overview`. Live Slurm status appears when configured and hides when idle.
 
 ## Requirements
 
@@ -50,7 +50,7 @@ uv tool install lemmata
 lemmata install-vscode-extension
 ```
 
-The installer verifies bridge imports in isolated mode (`-I`) and writes the interpreter path atomically to `~/.local/share/lemmata/vscode-python`. Open any trusted Lemmata project containing `lemmata.yaml` and select **Knowledge Map** or **Compute & Data** in the status bar. Viewing saved results requires no per-project `.venv`. Keep scientific dependencies in each project's own environment when running its research scripts.
+The installer verifies bridge imports in isolated mode (`-I`) and writes the interpreter path atomically to `~/.local/share/lemmata/vscode-python`. Open any trusted Lemmata project containing `lemmata/config.yaml` and select **Knowledge Map** or **Compute & Data** in the status bar. Viewing saved results requires no per-project `.venv`. Keep scientific dependencies in each project's own environment when running its research scripts.
 
 If you already downloaded the extension, use the same installer with `--vsix` to register the shared Python interpreter:
 
@@ -79,7 +79,7 @@ Open the Command Palette (`Ctrl+Shift+P` or `Cmd+Shift+P`) inside a trusted phys
 
 | Command | ID | Shortcut or menu |
 |---|---|---|
-| **Lemmata: Open Knowledge Map** | `lemmata.openKnowledgeMap` | `Ctrl+Alt+K` / `Cmd+Alt+K`, or right-click `knowledge/` in Explorer |
+| **Lemmata: Open Knowledge Map** | `lemmata.openKnowledgeMap` | `Ctrl+Alt+K` / `Cmd+Alt+K`, or right-click `lemmata/` in Explorer |
 | **Lemmata: Open Knowledge Map in New Window** | `lemmata.openKnowledgeMapNewWindow` | Command Palette or status bar pop-out control |
 | **Lemmata: Open Compute & Data** | `lemmata.openComputeMatrix` | Command Palette |
 | **Lemmata: Open Compute & Data in New Window** | `lemmata.openComputeMatrixNewWindow` | Command Palette or status bar pop-out control |

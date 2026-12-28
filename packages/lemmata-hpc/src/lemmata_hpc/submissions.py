@@ -10,6 +10,7 @@ from typing import Any
 
 import yaml
 from lemmata_core.admission import write_state
+from lemmata_core.config import LOCAL_STATE_DIR
 from lemmata_core.models import ClusterJobSpec
 from lemmata_core.paths import file_lock
 from lemmata_core.runs import ArtifactManifest
@@ -20,7 +21,7 @@ TERMINAL = {'completed', 'failed', 'cancelled', 'timeout', 'out_of_memory', 'rej
 class SubmissionStore:
     def __init__(self, root: Path):
         self.root = root
-        self.path = root / '.research/cluster_submissions.json'
+        self.path = root / LOCAL_STATE_DIR / "cluster_submissions.json"
 
     def load(self):
         return json.loads(self.path.read_text()) if self.path.exists() else {'intents': {}}
@@ -63,7 +64,7 @@ class SubmissionStore:
                 except yaml.YAMLError as exc:
                     raise ValueError(f'Invalid artifact manifest {path}: {exc}') from exc
             if scope:
-                policy_path = self.root / '.research/cluster_admission.json'
+                policy_path = self.root / LOCAL_STATE_DIR / "cluster_admission.json"
                 policy = json.loads(policy_path.read_text()) if policy_path.exists() else {}
                 selected = policy.get('scopes', {}).get(scope)
                 if selected is None or selected.get('max_cluster_jobs') is None:
@@ -73,7 +74,7 @@ class SubmissionStore:
                 known_jobs = {(row['spec']['cluster'].lower(), str(row['job_id']))
                               for row in active if row.get('job_id')}
                 unresolved = sum(not row.get('job_id') for row in active)
-                jobs_path = self.root / '.research/cluster_jobs.json'
+                jobs_path = self.root / LOCAL_STATE_DIR / "cluster_jobs.json"
                 with file_lock(jobs_path):
                     jobs_data = json.loads(jobs_path.read_text()) if jobs_path.exists() else []
                     jobs = jobs_data if isinstance(jobs_data, list) else jobs_data['jobs']

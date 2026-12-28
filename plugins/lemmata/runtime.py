@@ -1,4 +1,4 @@
-"""Unified Acpira v2.2.4 resident runtime for `lemmata` (v0.4.0).
+"""Unified Acpira v2.2.4 resident runtime for `lemmata` (v0.5.0).
 
 Re-execs into the workspace `.venv/bin/python` via `workspace_bin.json` WITHOUT
 dereferencing the interpreter symlink so `.venv/pyvenv.cfg` and `.venv` site-packages
@@ -122,7 +122,7 @@ from lemmata_kg import (  # noqa: E402
 )
 from lemmata_kg.activity import default_acpira_sessions_db_path, has_active_local_runs  # noqa: E402
 
-plugin = Plugin("lemmata", version="0.4.0")
+plugin = Plugin("lemmata", version="0.5.0")
 _bridge_lock = threading.Lock()
 _acpira_bridge: AcpiraLocalBridge | None = None
 _tracked_workspaces_lock = threading.Lock()
@@ -494,7 +494,7 @@ def _find_matching_session_id(cwd: str | None) -> str | None:
 
 
 def _read_tracked_activity(workspace: Path, activity_id: str) -> dict[str, Any] | None:
-    act_path = workspace / ".research" / "activity.json"
+    act_path = workspace / ".lemmata" / "activity.json"
     if not act_path.is_file():
         return None
     try:
@@ -515,7 +515,7 @@ def _read_tracked_activity(workspace: Path, activity_id: str) -> dict[str, Any] 
 
 
 def _existing_claim_stems(workspace: Path) -> set[str]:
-    claims_dir = workspace / "knowledge" / "claims"
+    claims_dir = workspace / "lemmata" / "claims"
     if not claims_dir.is_dir():
         return set()
     return {p.stem for p in claims_dir.glob("*.md")}
@@ -547,7 +547,7 @@ def _extract_existing_claim_ids(
 def _claim_title_or_default(workspace: Path, claim_id: str | None, fallback: str) -> str:
     if not claim_id:
         return fallback
-    claim_md = workspace / "knowledge" / "claims" / f"{claim_id}.md"
+    claim_md = workspace / "lemmata" / "claims" / f"{claim_id}.md"
     if claim_md.is_file():
         with contextlib.suppress(Exception):
             node, _ = parse_claim_markdown(
@@ -784,7 +784,7 @@ def _seed_tracked_workspaces_from_acpira_projects() -> None:
         if not isinstance(entry, str) or not entry.strip():
             continue
         ws = Path(entry.strip()).expanduser()
-        if (ws / ".research" / "activity.json").is_file():
+        if (ws / ".lemmata" / "activity.json").is_file():
             _remember_activity_workspace(ws)
 
 
@@ -952,7 +952,10 @@ def _run_background_curation(workspace: Path, session_id: str | None) -> Any:
 
     t0 = time.perf_counter()
     try:
-        if not (workspace / "lemmata.yaml").is_file() and not (workspace / "conventions.yaml").is_file():
+        if (
+            not (workspace / "lemmata" / "config.yaml").is_file()
+            and not (workspace / "lemmata" / "conventions.yaml").is_file()
+        ):
             emit_trace(
                 "curator",
                 "curator.pass",
@@ -965,7 +968,7 @@ def _run_background_curation(workspace: Path, session_id: str | None) -> Any:
             )
             return None
 
-        cfg = load_lemmata_config(workspace / "lemmata.yaml").curator
+        cfg = load_lemmata_config(workspace / "lemmata" / "config.yaml").curator
         if cfg.backend == "off":
             emit_trace(
                 "curator",
@@ -1174,7 +1177,7 @@ def _auto_mark_planned_run_running(workspace: Path, raw_input: dict[str, Any]) -
         if not card_sources.intersection(matched_set):
             continue
         store.log_run(card.model_copy(update={"status": RunStatus.RUNNING, "started_at": now_iso}))
-        prog_dir = workspace / ".research" / "progress"
+        prog_dir = workspace / ".lemmata" / "progress"
         prog_dir.mkdir(parents=True, exist_ok=True)
         safe_id = re.sub(r"[^A-Za-z0-9._-]+", "_", card.run_id.strip()) or "run"
         (prog_dir / f"{safe_id}.json").write_text(
@@ -1399,7 +1402,7 @@ def on_turn_ended(event: dict[str, Any]) -> None:
                         update_activity_state(ws, sid, "done")
         debounce = 12.0
         with contextlib.suppress(Exception):
-            hpath = ws / "lemmata.yaml"
+            hpath = ws / "lemmata" / "config.yaml"
             if hpath.is_file():
                 debounce = load_lemmata_config(hpath).curator.debounce_seconds
         curator_scheduler.schedule(ws, session_id=sid, debounce_seconds=debounce)

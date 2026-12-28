@@ -468,8 +468,8 @@ def test_knowledge_pr_propose_diff_non_mutating_then_apply(tmp_path: Path) -> No
 
     assert proposal.proposal_id.startswith("kpr-")
     assert "C_MERGED" in proposal.affected_nodes
-    assert "a/knowledge/claims/C01.md" in proposal.unified_diff
-    assert "b/knowledge/claims/C_MERGED.md" in proposal.unified_diff
+    assert "a/lemmata/claims/C01.md" in proposal.unified_diff
+    assert "b/lemmata/claims/C_MERGED.md" in proposal.unified_diff
     assert "+status: superseded" in proposal.unified_diff
 
     # Canonical files MUST remain untouched before apply_proposal()!
@@ -553,8 +553,8 @@ def test_knowledge_pr_split_and_supersede(tmp_path: Path) -> None:
             }
         ],
     )
-    assert "b/knowledge/claims/C10a.md" in split_pr.unified_diff
-    assert "b/knowledge/claims/C10b.md" in split_pr.unified_diff
+    assert "b/lemmata/claims/C10a.md" in split_pr.unified_diff
+    assert "b/lemmata/claims/C10b.md" in split_pr.unified_diff
     assert engine.get_node("C10a") is None
 
     engine.apply_proposal(split_pr)
@@ -736,7 +736,7 @@ def test_knowledge_pr_update_node_coerces_json_artifacts_and_status(tmp_path: Pa
 def test_sqlite_schema_migrates_legacy_db_missing_curator_columns(tmp_path: Path) -> None:
     import sqlite3
 
-    db_path = tmp_path / ".research" / "kg.sqlite"
+    db_path = tmp_path / ".lemmata" / "kg.sqlite"
     db_path.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(str(db_path)) as conn:
         conn.executescript(
@@ -796,7 +796,7 @@ def test_propose_and_apply_rebuild_sqlite_index_and_support_non_destructive_alia
         actor="human",
     )
 
-    # Simulate direct human edit in VS Code (without touching `.research/kg.sqlite`!)
+    # Simulate direct human edit in VS Code (without touching `.lemmata/kg.sqlite`!)
     md_path = engine.store.claim_path("C_VSC")
     human_note = "\n\nHuman researcher note: matches cooldown #4 spectroscopy within 2 MHz.\n"
     md_path.write_text(md_path.read_text(encoding="utf-8") + human_note, encoding="utf-8")

@@ -152,7 +152,7 @@ def build_trial4_fixture(ws: Path) -> dict[str, str]:
             health_checks=[],
         )
     )
-    prog_dir = ws / ".research" / "progress"
+    prog_dir = ws / ".lemmata" / "progress"
     prog_dir.mkdir(parents=True, exist_ok=True)
     (prog_dir / "fl-running.json").write_text(
         json.dumps(

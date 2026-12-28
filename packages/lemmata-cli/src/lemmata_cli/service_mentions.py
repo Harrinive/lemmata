@@ -93,15 +93,15 @@ class _MentionsMixin(_ServiceBase):
         ws = self.workspace
         if not ws.is_dir():
             return False
-        if (ws / "lemmata.yaml").is_file() or (ws / "conventions.yaml").is_file():
+        if (ws / "lemmata" / "config.yaml").is_file() or (ws / "lemmata" / "conventions.yaml").is_file():
             return True
-        claims_dir = ws / "knowledge" / "claims"
+        claims_dir = ws / "lemmata" / "claims"
         if claims_dir.is_dir() and any(claims_dir.glob("*.md")):
             return True
-        runs_dir = ws / ".research" / "runs"
+        runs_dir = ws / ".lemmata" / "runs"
         if runs_dir.is_dir() and any(runs_dir.iterdir()):
             return True
-        return (ws / "runs" / "runs.jsonl").is_file()
+        return (ws / "lemmata" / "runs.jsonl").is_file()
 
     def _confine_workspace_file(self, rel_or_abs: str) -> tuple[Path, str] | None:
         raw = (rel_or_abs or "").strip()
@@ -322,7 +322,7 @@ class _MentionsMixin(_ServiceBase):
 
         sources: list[dict[str, Any]] = []
         claim_items = self._collect_claim_entries(limit=_MAX_CACHED_CLAIMS)
-        if claim_items or (self.workspace / "knowledge" / "claims").is_dir():
+        if claim_items or (self.workspace / "lemmata" / "claims").is_dir():
             sources.append(
                 {
                     "id": "claims",
@@ -383,7 +383,7 @@ class _MentionsMixin(_ServiceBase):
         cid = (claim_id or "").strip()
         if not cid:
             return None
-        claim_md = self.workspace / "knowledge" / "claims" / f"{cid}.md"
+        claim_md = self.workspace / "lemmata" / "claims" / f"{cid}.md"
         if not claim_md.is_file():
             return None
         try:
@@ -394,7 +394,7 @@ class _MentionsMixin(_ServiceBase):
         title = normalize_prose_escapes(node.title, single_line=True) or node.id
         lines = [
             f"[{node.id}] {title}",
-            f"Kind: {node.kind.value} | Status: {node.status.value} | File: knowledge/claims/{node.id}.md",
+            f"Kind: {node.kind.value} | Status: {node.status.value} | File: lemmata/claims/{node.id}.md",
         ]
         if node.cluster and node.cluster.strip():
             lines.append(f"Section: {node.cluster.strip()}")
@@ -419,7 +419,7 @@ class _MentionsMixin(_ServiceBase):
         ctx: dict[str, Any] = {
             "sourceId": "plugin:lemmata:claims",
             "sourceName": "Lemmata · Claim",
-            "uri": f"knowledge/claims/{node.id}.md",
+            "uri": f"lemmata/claims/{node.id}.md",
         }
         if title != node.id:
             ctx["comment"] = truncate_word_boundary(title, 120)
@@ -562,7 +562,7 @@ class _MentionsMixin(_ServiceBase):
                 for n in matched[:12]:
                     t = normalize_prose_escapes(n.title, single_line=True) or n.id
                     lines.append(
-                        f"- [{n.id}] {t} ({n.kind.value}, {n.status.value}) — knowledge/claims/{n.id}.md"
+                        f"- [{n.id}] {t} ({n.kind.value}, {n.status.value}) — lemmata/claims/{n.id}.md"
                     )
         if len(lines) == 1:
             lines.append(fallback_text.strip())
@@ -591,7 +591,7 @@ class _MentionsMixin(_ServiceBase):
                 if n is not None:
                     t = normalize_prose_escapes(n.title, single_line=True) or n.id
                     lines.append(
-                        f"- [{n.id}] {t} ({n.kind.value}, {n.status.value}) — knowledge/claims/{n.id}.md"
+                        f"- [{n.id}] {t} ({n.kind.value}, {n.status.value}) — lemmata/claims/{n.id}.md"
                     )
             for e in edges:
                 if e.source == src_id and e.target == tgt_id and (e.note or "").strip():

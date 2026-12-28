@@ -168,7 +168,7 @@ def _discover_run_figures(
 
 def _progress_file_path(root: Path, run_id: str) -> Path:
     safe_id = re.sub(r"[^A-Za-z0-9._-]+", "_", run_id.strip()) or "run"
-    return root / ".research" / "progress" / f"{safe_id}.json"
+    return root / ".lemmata" / "progress" / f"{safe_id}.json"
 
 
 def _write_run_progress_file(root: Path, run_id: str, payload: dict[str, Any]) -> None:
@@ -463,7 +463,7 @@ def _tracked_metrics(root: Path, card: RunCard, source_files: list[str]) -> dict
     if len(tags) != 1 or not re.fullmatch(r"[a-f0-9]{64}", tags[0]):
         raise ValueError("Invalid tracked metric reference.")
     root = root.resolve()
-    path = root / ".research" / "run-metrics" / f"{tags[0]}.json"
+    path = root / ".lemmata" / "run-metrics" / f"{tags[0]}.json"
     try:
         if path.resolve() != path or not path.is_file():
             raise ValueError("Missing or unsafe tracked metric record.")
@@ -488,10 +488,10 @@ def _tracked_metrics(root: Path, card: RunCard, source_files: list[str]) -> dict
         hashes = record.get("input_sha256")
         if not isinstance(hashes, dict):
             raise ValueError("Missing tracked input hashes.")
-        inputs = set(hashes) - {"conventions.yaml"}
+        inputs = set(hashes) - {"lemmata/conventions.yaml"}
         if not inputs or not inputs.issubset(card.source_files) or inputs != set(source_files):
             raise ValueError("Automatic verification requires exactly the tracked scripts.")
-        if ("conventions.yaml" in hashes) != (root / "conventions.yaml").exists():
+        if ("lemmata/conventions.yaml" in hashes) != (root / "lemmata" / "conventions.yaml").exists():
             raise ValueError("Conventions changed since the tracked attempt.")
         for name, expected in hashes.items():
             source = root / name

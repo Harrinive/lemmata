@@ -6,7 +6,16 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
-from lemmata_core import RunCard, load_conventions, load_lemmata_config
+from lemmata_core import (
+    CONVENTIONS_REL,
+    LOCAL_STATE_DIR,
+    RUNS_DB_REL,
+    RUNS_JSONL_REL,
+    RunCard,
+    load_conventions,
+    load_lemmata_config,
+    workspace_config_path,
+)
 from lemmata_runs import LemmataRunStore
 
 from lemmata_cli.service_formatting import (
@@ -22,15 +31,15 @@ class _ServiceBase:
 
     def __init__(self, workspace: Path) -> None:
         self.workspace = workspace.expanduser().resolve()
-        load_lemmata_config(self.workspace / "lemmata.yaml")
+        load_lemmata_config(workspace_config_path(self.workspace))
 
     @property
     def _study_state_path(self) -> Path:
-        return self.workspace / ".research" / "study_state.json"
+        return self.workspace / LOCAL_STATE_DIR / "study_state.json"
 
     @property
     def _thumbs_dir(self) -> Path:
-        return self.workspace / ".research" / "thumbs"
+        return self.workspace / LOCAL_STATE_DIR / "thumbs"
 
     def _load_study_state(self) -> dict[str, Any]:
         raw = _read_json_safe(self._study_state_path, {})
@@ -40,7 +49,7 @@ class _ServiceBase:
         _write_json_safe(self._study_state_path, data)
 
     def _load_convention_labels(self) -> dict[str, str]:
-        conv_path = self.workspace / "conventions.yaml"
+        conv_path = self.workspace / CONVENTIONS_REL
         if not conv_path.is_file():
             return {}
         try:
@@ -79,8 +88,8 @@ class _ServiceBase:
         )
 
     def _load_run_cards(self) -> list[RunCard]:
-        sqlite_path = self.workspace / ".research" / "runs.sqlite"
-        jsonl_path = self.workspace / "runs" / "runs.jsonl"
+        sqlite_path = self.workspace / RUNS_DB_REL
+        jsonl_path = self.workspace / RUNS_JSONL_REL
         if sqlite_path.is_file():
             try:
                 store = LemmataRunStore(self.workspace)

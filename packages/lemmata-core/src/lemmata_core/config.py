@@ -1,4 +1,4 @@
-"""Project and harness configuration contracts (`lemmata.yaml`)."""
+"""Project and workbench configuration contracts (`lemmata/config.yaml`)."""
 
 from __future__ import annotations
 
@@ -8,9 +8,31 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, Field, model_validator
 
-DEFAULT_EVENTS_REL = ".research/events.jsonl"
-LEGACY_EVENTS_REL = "knowledge/events.jsonl"
-DEFAULT_CURATOR_STATE_REL = ".research/kg_curator_state.json"
+LEMMATA_DIR = "lemmata"
+LOCAL_STATE_DIR = ".lemmata"
+
+CONFIG_REL = "lemmata/config.yaml"
+CONVENTIONS_REL = "lemmata/conventions.yaml"
+BACKTRACKS_REL = "lemmata/BACKTRACKS.md"
+CLAIMS_REL = "lemmata/claims"
+LENSES_REL = "lemmata/lenses"
+TRACKED_RECEIPTS_REL = "lemmata/receipts"
+VIEWS_REL = "lemmata/views"
+CONTRACTS_REL = "lemmata/contracts"
+RUNS_JSONL_REL = "lemmata/runs.jsonl"
+FIGURES_JSONL_REL = "lemmata/figures.jsonl"
+
+LOCAL_RECEIPTS_REL = ".lemmata/receipts"
+DEFAULT_EVENTS_REL = ".lemmata/events.jsonl"
+DEFAULT_CURATOR_STATE_REL = ".lemmata/kg_curator_state.json"
+RUNS_DB_REL = ".lemmata/runs.sqlite"
+KG_DB_REL = ".lemmata/kg.sqlite"
+TRASH_REL = ".lemmata/trash"
+
+
+def workspace_config_path(root: Path | str) -> Path:
+    """Return the canonical `lemmata/config.yaml` path for a project workspace."""
+    return Path(root) / CONFIG_REL
 
 
 class HostProfile(BaseModel):
@@ -28,7 +50,7 @@ class HostProfile(BaseModel):
 
 
 class AdapterSelection(BaseModel):
-    """Maps each harness capability to an active adapter id and ordered fallback ids."""
+    """Maps each workbench capability to an active adapter id and ordered fallback ids."""
 
     shell: str = "acpira"
     shell_fallbacks: list[str] = Field(
@@ -55,28 +77,48 @@ class AdapterSelection(BaseModel):
 class LayoutPaths(BaseModel):
     """Canonical runtime paths plus configurable publication layout metadata."""
 
-    conventions_file: str = "conventions.yaml"
-    knowledge_dir: str = "knowledge"
-    claims_dir: str = "knowledge/claims"
+    conventions_file: str = CONVENTIONS_REL
+    knowledge_dir: str = LEMMATA_DIR
+    claims_dir: str = CLAIMS_REL
+    lenses_dir: str = LENSES_REL
+    receipts_dir: str = TRACKED_RECEIPTS_REL
+    local_receipts_dir: str = LOCAL_RECEIPTS_REL
+    views_dir: str = VIEWS_REL
+    runs_jsonl: str = RUNS_JSONL_REL
+    figures_jsonl: str = FIGURES_JSONL_REL
     events_log: str = DEFAULT_EVENTS_REL
-    backtracks_file: str = "knowledge/BACKTRACKS.md"
+    backtracks_file: str = BACKTRACKS_REL
     runs_dir: str = "runs"
-    research_state_dir: str = ".research"
-    trash_dir: str = ".research/trash"
+    research_state_dir: str = LOCAL_STATE_DIR
+    trash_dir: str = TRASH_REL
     paper_dir: str = "paper"
     notebooks_dir: str = "notebooks"
-    contracts_dir: str = "contracts"
+    contracts_dir: str = CONTRACTS_REL
 
     @model_validator(mode="after")
     def supported_runtime_paths(self) -> LayoutPaths:
         for name in (
-            "conventions_file", "knowledge_dir", "claims_dir", "events_log",
-            "backtracks_file", "runs_dir", "research_state_dir", "trash_dir",
+            "conventions_file",
+            "knowledge_dir",
+            "claims_dir",
+            "lenses_dir",
+            "receipts_dir",
+            "local_receipts_dir",
+            "views_dir",
+            "runs_jsonl",
+            "figures_jsonl",
+            "events_log",
+            "backtracks_file",
+            "runs_dir",
+            "research_state_dir",
+            "trash_dir",
         ):
             expected = type(self).model_fields[name].default
             if getattr(self, name) != expected:
-                raise ValueError(f"Unsupported paths.{name} override; expected {expected!r}. "
-                                 "Existing files have not been migrated or rewritten.")
+                raise ValueError(
+                    f"Unsupported paths.{name} override; expected {expected!r}. "
+                    "Existing files have not been migrated or rewritten."
+                )
         return self
 
 
@@ -89,9 +131,9 @@ class CuratorConfig(BaseModel):
 
 
 class LemmataConfig(BaseModel):
-    """Top-level `lemmata.yaml` configuration for a physics research project."""
+    """Top-level `lemmata/config.yaml` configuration for a physics research project."""
 
-    schema_version: int = 1
+    schema_version: int = 2
     project_name: str = "physics-project"
     domain: str = "general-physics"
     adapters: AdapterSelection = Field(default_factory=AdapterSelection)
@@ -114,7 +156,7 @@ class LemmataConfig(BaseModel):
 
 
 def load_lemmata_config(path: Path) -> LemmataConfig:
-    """Load `lemmata.yaml`, returning defaults if missing."""
+    """Load `lemmata/config.yaml`, returning defaults if missing."""
     if not path.exists():
         return LemmataConfig()
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
@@ -122,7 +164,7 @@ def load_lemmata_config(path: Path) -> LemmataConfig:
 
 
 def save_lemmata_config(config: LemmataConfig, path: Path) -> None:
-    """Write `lemmata.yaml` deterministically."""
+    """Write `lemmata/config.yaml` deterministically."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         yaml.safe_dump(config.model_dump(mode="json"), sort_keys=False),

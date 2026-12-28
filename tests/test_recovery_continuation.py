@@ -35,7 +35,7 @@ def test_interrupted_undo_restart(tmp_path, monkeypatch, boundary):
         monkeypatch.setattr(owner, name, fail)
     with pytest.raises(OSError):
         engine.revert_change(change)
-    pending = tmp_path / '.research' / 'pending_revert.json'
+    pending = tmp_path / '.lemmata' / 'pending_revert.json'
     assert pending.is_file()
     with pytest.raises(ValueError, match='Interrupted undo'):
         engine.get_node('C-A')
@@ -67,7 +67,7 @@ def test_interrupted_undo_preserves_editor_save(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match='modified|conflict'):
         restarted.revert_change(change)
     assert 'Human correction.' in path.read_text()
-    assert (tmp_path / '.research/pending_revert.json').exists()
+    assert (tmp_path / '.lemmata/pending_revert.json').exists()
 
 
 def test_shared_engine_scopes_serialize(tmp_path):

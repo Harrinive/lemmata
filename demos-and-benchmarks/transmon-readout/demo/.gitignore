@@ -6,9 +6,9 @@
 *.ckpt
 *.jld2
 
-# Local project virtual environment & disposable caches
+# Local project virtual environment & disposable Lemmata caches
 .venv/
-.research/
+.lemmata/
 __pycache__/
 *.pyc
 .pytest_cache/

@@ -224,7 +224,7 @@ def test_stage_a_receipt_revalidation_serializes_human_writer(graph, monkeypatch
     from lemmata_kg.curator import run_stage_a
     from lemmata_verify import PhysicsVerificationGate
     root = graph.project_root
-    save_conventions(ConventionLock(hbar='1', frequency_unit='GHz'), root / 'conventions.yaml')
+    save_conventions(ConventionLock(hbar='1', frequency_unit='GHz'), root / 'lemmata/conventions.yaml')
     source = root / 'solver.py'
     source.write_text('x = 0.5\n')
     receipt = PhysicsVerificationGate(root).verify_contract(
@@ -232,7 +232,7 @@ def test_stage_a_receipt_revalidation_serializes_human_writer(graph, monkeypatch
     assert receipt.has_non_vacuous_pass()
     graph.upsert_node(graph.get_node('A').model_copy(update={
         'status': EpistemicStatus.VERIFIED,
-        'artifacts': [ArtifactRef(file=f'.research/receipts/{receipt.receipt_id}.json', role='verification_receipt')],
+        'artifacts': [ArtifactRef(file=f'.lemmata/receipts/{receipt.receipt_id}.json', role='verification_receipt')],
     }), actor='human')
     human = graph.get_node('A').model_copy(update={'statement': 'Human correction', 'user_locked': True})
     source.write_text('x = 0.6\n')

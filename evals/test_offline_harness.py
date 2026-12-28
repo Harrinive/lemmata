@@ -3,7 +3,7 @@
 Marked `@pytest.mark.eval_offline`, runs in `< 15 s` at `$0` cost with zero network/SSH calls.
 Verifies all deterministic invariants from `docs/canons/HARNESS_CANON.md`:
 - H2: Fast 1-RTT SSH stdin submit, `#SBATCH` preservation, safe `$HOME`/`$SCRATCH` expansion
-  & injection rejection, `stage_files` without `--delete`, `.research/cluster_jobs.json` upsert,
+  & injection rejection, `stage_files` without `--delete`, `.lemmata/cluster_jobs.json` upsert,
   and `execute_selective_pull()` breaker/mount/max_file_mb/checksum enforcement.
 - H4: High-DPI (`> 300 KiB`) thumbnail caching + workspace-confined `/api/file` serving,
   deterministic `format_physics_key` label humanizer, physics-priority headline ranker,
@@ -114,7 +114,7 @@ def _extract_bracketed_token(remote_cmd: str) -> tuple[str, str]:
 
 
 def test_h2_fast_1rtt_ssh_stdin_submit_and_sbatch_preservation(tmp_path: Path) -> None:
-    """Verify 1-RTT SSH stdin submit preserves `#SBATCH` headers & upserts `.research/cluster_jobs.json`."""
+    """Verify 1-RTT SSH stdin submit preserves `#SBATCH` headers & upserts `.lemmata/cluster_jobs.json`."""
     script_path = _make_sample_sbatch(tmp_path / "jobs" / "flux_sweep.sbatch")
     calls: list[dict[str, Any]] = []
 
@@ -157,9 +157,9 @@ def test_h2_fast_1rtt_ssh_stdin_submit_and_sbatch_preservation(tmp_path: Path) -
     # Allowlisted $SCRATCH must expand cleanly (never locked inside single quotes '$SCRATCH/...')
     assert "'$SCRATCH" not in remote_cmd
 
-    # Immediate visibility in `.research/cluster_jobs.json` and `.research/cluster_leases.json`
-    jobs_file = tmp_path / ".research" / "cluster_jobs.json"
-    assert jobs_file.is_file(), "submit() must upsert pending job into .research/cluster_jobs.json"
+    # Immediate visibility in `.lemmata/cluster_jobs.json` and `.lemmata/cluster_leases.json`
+    jobs_file = tmp_path / ".lemmata" / "cluster_jobs.json"
+    assert jobs_file.is_file(), "submit() must upsert pending job into .lemmata/cluster_jobs.json"
     jobs_data = json.loads(jobs_file.read_text(encoding="utf-8"))
     job_entries = jobs_data if isinstance(jobs_data, list) else jobs_data.get("jobs", [])
     assert any(str(j.get("job_id")) == "7712045" and str(j.get("state")).lower() == "pending" for j in job_entries)
@@ -316,7 +316,7 @@ def test_h2_execute_selective_pull_safety_breaker_mount_and_checksums(tmp_path: 
 
 
 def test_h4_high_dpi_thumbnail_caching_and_api_file_serving(tmp_path: Path) -> None:
-    """Verify >300 KiB PNGs never drop to None, cache in `.research/thumbs/`, and serve via `/api/file`."""
+    """Verify >300 KiB PNGs never drop to None, cache in `.lemmata/thumbs/`, and serve via `/api/file`."""
     fig_path = _make_high_dpi_png(tmp_path / "figs" / "big_spectrum.png")
     orig_bytes = fig_path.stat().st_size
     assert orig_bytes > MIN_HIGH_DPI_BYTES
@@ -343,9 +343,9 @@ def test_h4_high_dpi_thumbnail_caching_and_api_file_serving(tmp_path: Path) -> N
     assert isinstance(thumb, str) and thumb.startswith("data:image/"), (
         "High-DPI (>300 KiB) PNG was silently dropped to None instead of downscaled/cached!"
     )
-    thumbs_dir = tmp_path / ".research" / "thumbs"
+    thumbs_dir = tmp_path / ".lemmata" / "thumbs"
     assert thumbs_dir.is_dir() and any(thumbs_dir.iterdir()), (
-        "Expected downscaled thumbnail cached under .research/thumbs/"
+        "Expected downscaled thumbnail cached under .lemmata/thumbs/"
     )
 
     # Verify view_server `/api/file` serves exact full-DPI bytes and blocks path traversal
@@ -438,7 +438,7 @@ def test_h4_label_humanizer_headline_ranker_truncation_h5_dedup_and_rows_set(tmp
     assert row["state"] == "waiting", f"Expected Acpira 'waiting' state, got {row['state']!r}"
 
     # Idle Quest workspace MUST produce zero sidebar rows
-    (tmp_path / ".research" / "cluster_jobs.json").write_text('{"jobs": []}\n', encoding="utf-8")
+    (tmp_path / ".lemmata" / "cluster_jobs.json").write_text('{"jobs": []}\n', encoding="utf-8")
     assert svc.build_native_sidebar_groups() == []
 
 
@@ -522,7 +522,7 @@ def test_h3_curator_stage_a_skip_grounding_receipt_gate_layout_and_human_edit_pr
     curator_mod = _import_curator_module()
     BackgroundKnowledgeCurator = curator_mod.BackgroundKnowledgeCurator
 
-    save_conventions(ConventionLock(), tmp_path / "conventions.yaml")
+    save_conventions(ConventionLock(), tmp_path / "lemmata" / "conventions.yaml")
 
     backend_calls: list[str] = []
     next_delta_payload: dict[str, Any] = {}
@@ -633,7 +633,7 @@ def test_h3_curator_stage_a_skip_grounding_receipt_gate_layout_and_human_edit_pr
     assert node2.layout_x == 320.0 and node2.layout_y == 180.0 and node2.pinned_layout is True
 
     # 4. Sacred Human-Edit Drift -> Knowledge PR Protection (NEVER clobber human edit!)
-    claim_md_path = tmp_path / "knowledge" / "claims" / "C-CUR-01.md"
+    claim_md_path = tmp_path / "lemmata" / "claims" / "C-CUR-01.md"
     raw_md = claim_md_path.read_text(encoding="utf-8")
     human_edit_note = "\nHuman researcher note: validated experimentally on cooldown #4.\n"
     claim_md_path.write_text(raw_md + human_edit_note, encoding="utf-8")

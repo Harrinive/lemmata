@@ -230,7 +230,10 @@ Fidelity reaches 99.95\% [run:run-100#F].
 
 @pytest.mark.unit
 def test_verification_gate_anti_tamper_and_receipt_persistence(tmp_path: Path) -> None:
-    save_conventions(ConventionLock(hbar="1", frequency_unit="GHz"), tmp_path / "conventions.yaml")
+    save_conventions(
+        ConventionLock(hbar="1", frequency_unit="GHz"),
+        tmp_path / "lemmata" / "conventions.yaml",
+    )
     solver = tmp_path / "solver.py"
     solver.write_text(
         "# ASSERT_CONVENTION(hbar == 1)\n"
@@ -269,7 +272,7 @@ def test_verification_gate_anti_tamper_and_receipt_persistence(tmp_path: Path) -
     assert receipt.passed is True
     assert verify_receipt_integrity(receipt) is True
 
-    receipt_file = tmp_path / ".research" / "receipts" / f"{receipt.receipt_id}.json"
+    receipt_file = tmp_path / ".lemmata" / "receipts" / f"{receipt.receipt_id}.json"
     assert receipt_file.is_file()
     reloaded = load_receipt(receipt_file)
     assert verify_receipt_integrity(reloaded) is True
@@ -313,7 +316,7 @@ def test_verification_gate_anti_tamper_and_receipt_persistence(tmp_path: Path) -
 
 @pytest.mark.unit
 def test_check_backtracks_preflight(tmp_path: Path) -> None:
-    bt_path = tmp_path / "knowledge" / "BACKTRACKS.md"
+    bt_path = tmp_path / "lemmata" / "BACKTRACKS.md"
     append_backtrack(
         bt_path,
         BacktrackEntry(
@@ -551,7 +554,10 @@ def test_crossref_doi_lookup_and_citation_audit() -> None:
 @pytest.mark.unit
 def test_gate_convergence_accepts_sequence_pairs_and_array_values(tmp_path: Path) -> None:
     """Regression: verify_contract accepts Sequence[(cutoff, scalar|array)] and Mapping[cutoff, array]."""
-    save_conventions(ConventionLock(hbar="1", frequency_unit="GHz"), tmp_path / "conventions.yaml")
+    save_conventions(
+        ConventionLock(hbar="1", frequency_unit="GHz"),
+        tmp_path / "lemmata" / "conventions.yaml",
+    )
     gate = PhysicsVerificationGate(workspace_root=tmp_path)
     contract = VerificationContract(
         contract_id="conv-shapes",

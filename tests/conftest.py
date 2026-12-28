@@ -25,7 +25,7 @@ def tmp_git_repo(tmp_path: Path) -> Path:
     subprocess.run(
         ["git", "config", "user.name", "Test Researcher"], cwd=repo, check=True, capture_output=True
     )
-    (repo / ".gitignore").write_text("*.h5\n*.hdf5\n*.npz\n*.ckpt\n.research/\n", encoding="utf-8")
+    (repo / ".gitignore").write_text("*.h5\n*.hdf5\n*.npz\n*.ckpt\n.lemmata/\n", encoding="utf-8")
     (repo / "README.md").write_text("# Test Physics Project\n", encoding="utf-8")
     subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
@@ -115,5 +115,7 @@ def five_study_demo(tmp_path: Path) -> Path:
             ),
             actor="agent",
         )
-    (tmp_path / "knowledge/BACKTRACKS.md").write_text("# Negative results\n")
+    backtracks = tmp_path / "lemmata/BACKTRACKS.md"
+    backtracks.parent.mkdir(parents=True, exist_ok=True)
+    backtracks.write_text("# Negative results\n")
     return tmp_path

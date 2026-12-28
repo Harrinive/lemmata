@@ -1,6 +1,6 @@
 # Transmon readout
 
-How hard can a fixed-frequency transmon be driven before dispersive readout becomes unreliable? The same [starting question](demo/knowledge/claims/Q-01.md) underlies both workspaces.
+How hard can a fixed-frequency transmon be driven before dispersive readout becomes unreliable? The same [starting question](demo/lemmata/claims/Q-01.md) underlies both workspaces.
 
 | Start here | What you can explore |
 |---|---|
@@ -38,7 +38,7 @@ uv run python scripts/reset_demo_seed.py --verify
 uv sync --frozen --project evals/transmon-readout-run
 ```
 
-Open `evals/transmon-readout-run/` as a standalone project. Check that the Knowledge Map contains only **Q-01** and **Compute & Data** is empty. The seed fixes $E_J/h=14.0\,\mathrm{GHz}$, $E_C/h=0.28\,\mathrm{GHz}$ and $g/(2\pi)=0.10\,\mathrm{GHz}$. The [conventions](demo/conventions.yaml) define the units and signs.
+Open `evals/transmon-readout-run/` as a standalone project. Check that the Knowledge Map contains only **Q-01** and **Compute & Data** is empty. The seed fixes $E_J/h=14.0\,\mathrm{GHz}$, $E_C/h=0.28\,\mathrm{GHz}$ and $g/(2\pi)=0.10\,\mathrm{GHz}$. The [conventions](demo/lemmata/conventions.yaml) define the units and signs.
 
 Give the researcher only the fresh workspace and the prompt below. Keep earlier results, the benchmark and this guide outside the session.
 

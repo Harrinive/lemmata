@@ -20,7 +20,7 @@ from pydantic import (
 
 _FIGURE_SUFFIXES = frozenset({".png", ".svg", ".pdf"})
 _SAVEFIG_RE = re.compile(r"""savefig\s*\(\s*["']([^"']+\.(?:png|svg|pdf))["']""", re.IGNORECASE)
-_EXCLUDED_CLEANUP_DIRS = frozenset({".git", ".research", ".venv"})
+_EXCLUDED_CLEANUP_DIRS = frozenset({".git", ".lemmata", ".venv"})
 _BOUNDARY_ERRORS = (ValueError, KeyError, TypeError, ValidationError, FileNotFoundError)
 _ANALYTICAL_GROUNDED_VERIFIED_KINDS = ANALYTICAL_GROUNDED_VERIFIED_KINDS
 
@@ -341,10 +341,10 @@ def _boundary_error(exc: Exception, *, tool: str, hint: str) -> dict[str, Any]:
 
 
 def _resolve_workspace(workspace: str | None, default_root: Path) -> Path:
-    from lemmata_core.config import load_lemmata_config
+    from lemmata_core.config import load_lemmata_config, workspace_config_path
 
     root = Path(workspace).expanduser().resolve() if workspace and workspace.strip() else default_root
-    load_lemmata_config(root / "lemmata.yaml")
+    load_lemmata_config(workspace_config_path(root))
     return root
 
 

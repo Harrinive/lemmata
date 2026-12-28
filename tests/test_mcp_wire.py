@@ -283,7 +283,7 @@ def test_mcp_server_stdio_handshake_tools_and_clean_eof(
         )
         assert rejected["result"]["isError"]
         assert "receipt" in rejected["result"]["content"][0]["text"]
-        assert not (tmp_path / "knowledge/claims/C-01.md").exists()
+        assert not (tmp_path / "lemmata/claims/C-01.md").exists()
         assert all(t["inputSchema"]["additionalProperties"] is False for t in tools)
 
         # 5. Clean exit on stdin EOF

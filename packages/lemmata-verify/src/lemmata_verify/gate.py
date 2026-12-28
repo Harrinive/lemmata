@@ -16,6 +16,7 @@ from typing import Any
 
 import numpy as np
 from lemmata_core.backtracks import BacktrackEntry, find_matching_backtracks, load_backtracks
+from lemmata_core.config import CONVENTIONS_REL, LOCAL_RECEIPTS_REL
 from lemmata_core.conventions import (
     ConventionAssertion,
     check_convention_drift,
@@ -250,7 +251,7 @@ class PhysicsVerificationGate:
         self.receipts_dir = (
             receipts_dir.resolve()
             if receipts_dir is not None
-            else self.workspace_root / ".research" / "receipts"
+            else self.workspace_root / LOCAL_RECEIPTS_REL
         )
 
     def _persist_receipt(self, receipt: VerificationReceipt) -> VerificationReceipt:
@@ -401,7 +402,7 @@ class PhysicsVerificationGate:
                         tolerance=0.0,
                         message=(
                             f"All {len(all_assertions)} ASSERT_CONVENTION statement(s) "
-                            f"match conventions.yaml."
+                            f"match {CONVENTIONS_REL}."
                         ),
                     )
                 )
@@ -723,11 +724,11 @@ class PhysicsVerificationGate:
 
 def check_conventions(
     source_files: Sequence[str],
-    conventions_file: str = "conventions.yaml",
+    conventions_file: str = CONVENTIONS_REL,
     workspace_root: str | Path = ".",
     check_scqubits_pitfalls: bool | None = None,
 ) -> dict[str, Any]:
-    """Check `ASSERT_CONVENTION(...)` lines against `conventions.yaml` and optional scqubits pitfalls."""
+    """Check `ASSERT_CONVENTION(...)` lines against `lemmata/conventions.yaml` and optional scqubits pitfalls."""
     root = Path(workspace_root).expanduser().resolve()
     conv_path = Path(conventions_file)
     if not conv_path.is_absolute():

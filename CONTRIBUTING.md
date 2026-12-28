@@ -47,7 +47,7 @@ uv run --with matplotlib python scripts/capture_doc_screenshots.py
 
 ## Guidelines
 
-- **Keep physics defaults domain-neutral.** Default behavior belongs in `general-physics`. Place subfield-specific conventions behind explicit `--domain` presets or project `conventions.yaml` files.
+- **Keep physics defaults domain-neutral.** Default behavior belongs in `general-physics`. Place subfield-specific conventions behind explicit `--domain` presets or project `lemmata/conventions.yaml` files.
 - **Keep user-facing prose free of internal shorthand and consistent with product terms.** Use **Lemmata Workbench**, **Knowledge Map**, **Compute & Data**, and **Proposed Change** in user-facing docs, UI strings, and templates rather than internal shorthand or two-letter abbreviations (`scripts/check_release_readiness.py` enforces this rule in CI).
 - **Never commit private infrastructure details.** Do not commit personal filesystem paths, private SSH host aliases, cluster allocation IDs, or credentials.
 - **Cover behavior with tests.** Add unit or integration tests in `tests/` for bug fixes and new behavior.
@@ -56,8 +56,8 @@ uv run --with matplotlib python scripts/capture_doc_screenshots.py
 ## Extending Lemmata for your subfield
 
 - **Add a `--domain` preset.** Define the preset `ConventionLock` in `packages/lemmata-core/src/lemmata_core/conventions.py`, wire the preset name in `packages/lemmata-cli/src/lemmata_cli/scaffolder.py`, and add a unit test in `tests/test_external_release.py` confirming `general-physics` remains unaffected.
-- **Add custom numerical or convention checks.** Implement checks in `packages/lemmata-verify/` and gate subfield-specific rules on `conventions.yaml` keys so unrelated physics projects get zero false positives.
-- **Add project-specific data views or custom inspectors.** Pin reusable `StudyViewSpec` views from the workbench UI into `.lemmata/views/` (or place view files under `.lemmata/views/` or `studies/views/`). Per [ADR 0005](docs/decisions/0005-compute-matrix-unified-ui-and-acpira-launchers.md), agents do not author YAML view specs. For specialized diagnostics, place Python scripts defining `inspect(ctx)` or Marimo notebooks under `inspectors/`; discovery uses `ast.parse` with zero execution and scripts run only when you click **Run Script** under **Custom Inspectors**.
+- **Add custom numerical or convention checks.** Implement checks in `packages/lemmata-verify/` and gate subfield-specific rules on `lemmata/conventions.yaml` keys so unrelated physics projects get zero false positives.
+- **Add project-specific data views or custom inspectors.** Pin reusable `StudyViewSpec` views from the workbench UI into tracked `lemmata/views/` (or place view files under `lemmata/views/` or `studies/views/`). Per [ADR 0005](docs/decisions/0005-compute-matrix-unified-ui-and-acpira-launchers.md), agents do not author YAML view specs. For specialized diagnostics, place Python scripts defining `inspect(ctx)` or Marimo notebooks under `inspectors/`; discovery uses `ast.parse` with zero execution and scripts run only when you click **Run Script** under **Custom Inspectors**.
 - **Swap a storage, HPC, or literature backend.** Implement the matching `Protocol` in `packages/lemmata-core/src/lemmata_core/protocols.py` and verify offline invariants with `uv run pytest evals/test_offline_harness.py`.
 
 ## Publishing releases (GitHub Releases, PyPI, and VS Code)

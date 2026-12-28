@@ -263,7 +263,7 @@ class _KnowledgeMixin(_ServiceBase):
     def _load_kg_with_errors(
         self,
     ) -> tuple[list[ClaimNode], list[KnowledgeEdge], list[dict[str, str]]]:
-        claims_dir = self.workspace / "knowledge" / "claims"
+        claims_dir = self.workspace / "lemmata" / "claims"
         if not claims_dir.is_dir():
             return [], [], []
         nodes: list[ClaimNode] = []
@@ -632,7 +632,7 @@ class _KnowledgeMixin(_ServiceBase):
                     "topic": n.cluster or (n.tags[0] if n.tags else "General"),
                     "curated_by": n.curated_by,
                     "user_locked": n.user_locked,
-                    "file": f"knowledge/claims/{n.id}.md",
+                    "file": f"lemmata/claims/{n.id}.md",
                     "summary": takeaway,
                     "takeaway": takeaway,
                     "incoming_count": len(incoming_map[n.id]),
@@ -769,7 +769,7 @@ class _KnowledgeMixin(_ServiceBase):
                     "topic": n.cluster or (n.tags[0] if n.tags else "General"),
                     "curated_by": n.curated_by,
                     "user_locked": n.user_locked,
-                    "file": f"knowledge/claims/{n.id}.md",
+                    "file": f"lemmata/claims/{n.id}.md",
                     "summary": takeaway,
                     "takeaway": takeaway,
                     "statement": normalize_prose_escapes(n.statement),
@@ -799,7 +799,7 @@ class _KnowledgeMixin(_ServiceBase):
         proposals = self.list_knowledge_proposals()
         counts = self._knowledge_counts(nodes, edges, len(proposals))
         active_work = [item.model_dump(mode="json") for item in list_active_work(self.workspace)]
-        history_path = self.workspace / ".research" / "change_history.json"
+        history_path = self.workspace / ".lemmata" / "change_history.json"
         if history_path.is_file():
             hist = KnowledgeGraphEngine(self.workspace).list_change_history(limit=40)
         else:
@@ -845,7 +845,7 @@ class _KnowledgeMixin(_ServiceBase):
         return enriched
 
     def list_knowledge_proposals(self) -> list[dict[str, Any]]:
-        prop_dir = self.workspace / ".research" / "proposals"
+        prop_dir = self.workspace / ".lemmata" / "proposals"
         if not prop_dir.is_dir():
             return []
         nodes, _ = self._load_kg_nodes_and_edges()
@@ -962,7 +962,7 @@ class _KnowledgeMixin(_ServiceBase):
             "priority_rationale": node.priority_rationale,
             "spine_order": node.spine_order,
             "card_template": node.card_template.value if node.card_template is not None else None,
-            "file": f"knowledge/claims/{cid}.md",
+            "file": f"lemmata/claims/{cid}.md",
             "edges": created_edges,
         }
 

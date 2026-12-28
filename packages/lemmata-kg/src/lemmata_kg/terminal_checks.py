@@ -1,30 +1,14 @@
 """Deterministic terminal pre/post checks; these do not mediate filesystem writes."""
 from __future__ import annotations
 
-import importlib.util
 import os
-from functools import lru_cache
 from pathlib import Path
-from types import ModuleType
 
+import lemmata_core.hooks.check_conventions as _checks_mod
+from lemmata_core.config import CONVENTIONS_REL
 from lemmata_core.models import ContextPacket
 
-from lemmata_kg.synthesizer import _find_repo_root
-
 _CHECKED_SUFFIXES = {'.py', '.tex', '.md', '.json', '.csv'}
-
-
-@lru_cache(maxsize=1)
-def _checks() -> ModuleType:
-    assets = _find_repo_root()
-    path = assets / 'hooks/check_nan_and_conventions.py' if assets else None
-    if path is None or not path.is_file():
-        raise RuntimeError('Packaged convention/summary checks are unavailable.')
-    spec = importlib.util.spec_from_file_location('lemmata_terminal_checks', path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def source_snapshot(root: Path) -> dict[str, tuple[int, int]]:
@@ -53,11 +37,10 @@ def artifact_sources(root: Path, packet: ContextPacket) -> set[str]:
 
 
 def load_terminal_conventions(root: Path) -> dict[str, str]:
-    return dict(_checks().load_locked_conventions(root / 'conventions.yaml'))
+    return dict(_checks_mod.load_locked_conventions(root / CONVENTIONS_REL))
 
 
 def check_sources(root: Path, paths: set[str], locked: dict[str, str]) -> list[str]:
-    checks = _checks()
     errors: list[str] = []
     for rel in sorted(paths):
         path = (root / rel).resolve()
@@ -70,11 +53,11 @@ def check_sources(root: Path, paths: set[str], locked: dict[str, str]) -> list[s
         try:
             text = path.read_text(encoding='utf-8')
             if path.suffix in {'.py', '.tex', '.md'}:
-                errors.extend(checks.check_conventions_text(text, locked, rel))
+                errors.extend(_checks_mod.check_conventions_text(text, locked, rel))
             elif path.suffix == '.json':
-                errors.extend(checks.check_json_nonfinite(text, rel))
+                errors.extend(_checks_mod.check_json_nonfinite(text, rel))
             elif path.suffix == '.csv':
-                errors.extend(checks.check_csv_nonfinite(text, rel))
+                errors.extend(_checks_mod.check_csv_nonfinite(text, rel))
         except (OSError, UnicodeError) as exc:
             errors.append(f'{rel}: cannot check text ({exc}).')
     return errors

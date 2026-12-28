@@ -50,8 +50,8 @@ def _make_signed_receipt(
     from lemmata_verify import PhysicsVerificationGate
 
     assert root.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
-    if not (root / "conventions.yaml").exists():
-        save_conventions(ConventionLock(), root / "conventions.yaml")
+    if not (root / "lemmata/conventions.yaml").exists():
+        save_conventions(ConventionLock(), root / "lemmata/conventions.yaml")
     return PhysicsVerificationGate(root).verify_contract(
         VerificationContract(contract_id=contract_id, title="Check"),
         metrics={"gap": 0.421 if passed else float("nan")},
@@ -60,7 +60,7 @@ def _make_signed_receipt(
 
 
 def _write_receipt(
-    root: Path, rcpt: VerificationReceipt, *, subdir: str = ".research/receipts"
+    root: Path, rcpt: VerificationReceipt, *, subdir: str = ".lemmata/receipts"
 ) -> Path:
     target = root / subdir / f"{rcpt.receipt_id}.json"
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -68,7 +68,7 @@ def _write_receipt(
     return target
 
 
-def _write_run(root: Path, card: RunCard, *, subdir: str = ".research/runs") -> Path:
+def _write_run(root: Path, card: RunCard, *, subdir: str = ".lemmata/runs") -> Path:
     target = root / subdir / f"{card.run_id}.json"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(card.model_dump_json(indent=2), encoding="utf-8")
@@ -102,7 +102,7 @@ def test_stage_a_zero_token_chitchat_skip_and_watermark(tmp_path: Path) -> None:
     assert report.skip_reason == "no_substantive_evidence"
     assert report.backend_used is None
     assert calls == []
-    assert (tmp_path / ".research" / "kg_curator_state.json").is_file()
+    assert (tmp_path / ".lemmata" / "kg_curator_state.json").is_file()
 
     # Now verify substantive turn triggers Stage B once, then unchanged session skips on repeat
     gen_calls = 0
@@ -147,7 +147,7 @@ def test_stage_a_zero_token_chitchat_skip_and_watermark(tmp_path: Path) -> None:
 
 @pytest.mark.unit
 def test_stage_a_conventions_and_logic_hash_staleness_sweeps_zero_tokens(tmp_path: Path) -> None:
-    conv_path = tmp_path / "conventions.yaml"
+    conv_path = tmp_path / "lemmata/conventions.yaml"
     lock_v1 = ConventionLock(fourier_sign="exp(-i*omega*t)")
     save_conventions(lock_v1, conv_path)
     sha_v1 = lock_v1.canonical_sha256()
@@ -766,8 +766,8 @@ def test_human_edit_semantic_drift_and_protected_claims_emit_knowledge_pr(tmp_pa
     r1 = curator.curate(session_turns=["Initial dispersive shift $\\chi_{01}/2\\pi = -1.2$ MHz."])
     assert r1.created_claims == ["C_EDITED_IN_VSCODE"]
 
-    # Simulate a direct VS Code edit to `knowledge/claims/C_EDITED_IN_VSCODE.md` on disk
-    # (WITHOUT touching `.research/kg.sqlite` or `curated_by`!)
+    # Simulate a direct VS Code edit to `lemmata/claims/C_EDITED_IN_VSCODE.md` on disk
+    # (WITHOUT touching `.lemmata/kg.sqlite` or `curated_by`!)
     md_path = engine.store.claim_path("C_EDITED_IN_VSCODE")
     raw_md = md_path.read_text(encoding="utf-8")
     human_edited_md = raw_md.replace(
@@ -815,7 +815,7 @@ def test_human_edit_semantic_drift_and_protected_claims_emit_knowledge_pr(tmp_pa
 
 @pytest.mark.unit
 def test_corrupted_state_file_recovers_gracefully(tmp_path: Path) -> None:
-    state_file = tmp_path / ".research" / "kg_curator_state.json"
+    state_file = tmp_path / ".lemmata" / "kg_curator_state.json"
     state_file.parent.mkdir(parents=True, exist_ok=True)
     state_file.write_text("{corrupt json", encoding="utf-8")
 
@@ -836,9 +836,9 @@ def test_corrupted_state_file_recovers_gracefully(tmp_path: Path) -> None:
 def test_stage_a_collects_runs_receipts_figures_backtracks_and_acpira_blocks(
     tmp_path: Path,
 ) -> None:
-    # Write a RunCard in `runs/runs.jsonl`, a passing receipt in `contracts/`,
-    # a figure in `figs/sweep.png`, and a backtrack entry in `knowledge/BACKTRACKS.md`.
-    runs_jsonl = tmp_path / "runs" / "runs.jsonl"
+    # Write a RunCard in `lemmata/runs.jsonl`, a passing receipt in `lemmata/receipts/`,
+    # a figure in `figs/sweep.png`, and a backtrack entry in `lemmata/BACKTRACKS.md`.
+    runs_jsonl = tmp_path / "lemmata" / "runs.jsonl"
     runs_jsonl.parent.mkdir(parents=True, exist_ok=True)
     run_card = RunCard(
         run_id="run-jsonl-1",
@@ -849,16 +849,16 @@ def test_stage_a_collects_runs_receipts_figures_backtracks_and_acpira_blocks(
     runs_jsonl.write_text(run_card.model_dump_json() + "\n", encoding="utf-8")
 
     rcpt = _make_signed_receipt(
-        tmp_path, receipt_id="rcpt-contracts-1", run_id="run-jsonl-1", passed=True
+        tmp_path, receipt_id="rcpt-tracked-1", run_id="run-jsonl-1", passed=True
     )
-    _write_receipt(tmp_path, rcpt, subdir="contracts")
+    _write_receipt(tmp_path, rcpt, subdir="lemmata/receipts")
 
     fig = tmp_path / "figs" / "sweep.png"
     fig.parent.mkdir(parents=True, exist_ok=True)
     fig.write_bytes(b"\x89PNG\r\n\x1a\nplot")
 
     append_backtrack(
-        tmp_path / "knowledge" / "BACKTRACKS.md",
+        tmp_path / "lemmata" / "BACKTRACKS.md",
         BacktrackEntry(
             id="BT-01",
             title="Too small cutoff N=20",

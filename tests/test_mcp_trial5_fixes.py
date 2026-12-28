@@ -232,7 +232,7 @@ def test_citation_and_file_artifact_deduplication_updates_label_in_place(tmp_pat
 
 @pytest.mark.unit
 def test_receipt_source_sha256_drift_warnings_on_verify_and_claim_recording(tmp_path: Path) -> None:
-    save_conventions(ConventionLock(), tmp_path / "conventions.yaml")
+    save_conventions(ConventionLock(), tmp_path / "lemmata/conventions.yaml")
     shared = tmp_path / "scripts" / "shared_models.py"
     stage1 = tmp_path / "scripts" / "stage1.py"
     stage2 = tmp_path / "scripts" / "stage2.py"

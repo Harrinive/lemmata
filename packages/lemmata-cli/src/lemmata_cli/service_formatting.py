@@ -1199,7 +1199,7 @@ _HEALTH_SEVERITY: dict[str, int] = {
 
 _SNAKE_TOKEN_RE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
 _BACKTICK_KV_RE = re.compile(r"`([A-Za-z0-9_.\-]+)\s*:\s*([^`]+)`")
-_DIFF_FILE_RE = re.compile(r"^(?:---|\+\+\+)\s+[ab]/(?:knowledge/claims/)?(.+?)(?:\.md)?\s*$")
+_DIFF_FILE_RE = re.compile(r"^(?:---|\+\+\+)\s+[ab]/(?:lemmata/claims/)?(.+?)(?:\.md)?\s*$")
 _YAML_KV_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.\-]*)\s*:\s*(.*)$")
 
 
@@ -1567,8 +1567,8 @@ def detect_configured_clusters(
             except Exception:
                 pass
 
-        # 3. Project `lemmata.yaml` configured Slurm hosts (non-placeholder)
-        harness_path = workspace / "lemmata.yaml"
+        # 3. Project `lemmata/config.yaml` configured Slurm hosts (non-placeholder)
+        harness_path = workspace / "lemmata" / "config.yaml"
         if harness_path.is_file():
             try:
                 cfg = load_lemmata_config(harness_path)

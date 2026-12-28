@@ -119,7 +119,7 @@ def make_workspace(workspace: Path) -> None:
 
     save_review_findings(
         workspace,
-        {"M-02": (workspace / "knowledge/claims/M-02.md").read_text()},
+        {"M-02": (workspace / "lemmata/claims/M-02.md").read_text()},
         {"M-02": ("error", "Check the lower endpoint.")},
     )
     runs = workspace / "runs"

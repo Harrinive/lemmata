@@ -75,7 +75,7 @@ The VS Code extension ([vscode-extension/README.md](vscode-extension/README.md))
 - **Contextual tabs and default-closed floating drawers.** Studies open onto 2 to 4 contextual tabs (`Overview`, `Data`, conditional `Runs` hidden on healthy single-run studies, and conditional `Sweep` with a `1D Curve` / `2D Heatmap` switcher for sweeps with three or more runs). `Studies`, `Datasets`, and the right-edge `Run Details` drawer float closed by default so plots use the full window width.
 - **Provenance cross-linking and inline popovers.** Figures cross-link back to the parent `.h5` study that produced them so plots and numerical data stay together in `Overview`. Fixed-parameter chips (`+N more`, `+N numerical`) and the single-run `Passed` / `Converged` badge open compact inline popovers instead of hijacking a sidebar, and each study or figure provides a plain-physics `Quote` button.
 - **Programmatic scientific `Data` tab.** Slice `.h5`, `.hdf5`, `.npz`, `.npy`, `.csv`, `.tsv`, and `.json` files with automatic ranking of 2D and 3D physical observables ahead of convergence diagnostics, `Swap X/Y` transpose, and native `complex128` projections (`|z|`, `Phase`, `Re`, `Im`). `Open in H5Web` sits inside `Data`, with loopback `lemmata h5serve` (`h5grove`) available for large or remote HDF5 files.
-- **Pinned views, custom inspectors, and cluster status.** Pin reusable views from the workbench UI into `.lemmata/views/` (rendered under `Pinned Views` in `Overview` alongside `studies/views/` without requiring agents to author YAML specs). AST-discovered `inspectors/*.py` scripts appear under `Custom Inspectors` and run in a bounded subprocess only on click (`Run Script`), alongside Marimo launch cards in `Overview`. Live Slurm status appears when configured and hides when idle.
+- **Pinned views, custom inspectors, and cluster status.** Pin reusable views from the workbench UI into `lemmata/views/` (rendered under `Pinned Views` in `Overview` alongside `studies/views/` without requiring agents to author YAML specs). AST-discovered `inspectors/*.py` scripts appear under `Custom Inspectors` and run in a bounded subprocess only on click (`Run Script`), alongside Marimo launch cards in `Overview`. Live Slurm status appears when configured and hides when idle.
 
 ## Unattended research loops
 
@@ -101,7 +101,7 @@ Before any numeric claim is marked Accepted (`status: verified`), a fresh read-o
 |---|---|---|
 | 9+1 `lemmata-mcp` tools (9 local + conditional `cluster_jobs`) and full CLI | Included | Included |
 | Full Lemmata Workbench (VS Code extension or `lemmata view`) | Included | Included |
-| Automatic hooks (`BACKTRACKS.md`, binary guard, `NaN` and convention checks) | Automatic via `.agents/hooks.json` | Manual hook wiring or voluntary MCP calls |
+| Automatic hooks (`lemmata/BACKTRACKS.md`, binary guard, `NaN` and convention checks) | Automatic via `plugins/lemmata/run_hook.py` (`beforeEdit`, `afterTurn`) and plugin runtime | Wire `lemmata hook` commands manually or call `lemmata-mcp` tools |
 | Background Knowledge Curator and automatic Slurm plot pull-back | Automatic after turns and 2-minute poll | On demand via MCP or `lemmata step` / `run` |
 | Structured `@` mentions (`claims`, `studies`, `figures`) and active-session quote attachments | Live `@` autocomplete and composer attachment routing to active workspace sessions | Clipboard quote or prompt copy |
 | Acpira plugin helpers | 3 adaptive statusbar launchers (`VS Code`, `Knowledge Map`, `Compute & Data`), 2 sidebar tabs (`Compute`, `Knowledge`), and 2 slash commands (`/verify-physics`, `/study-summary`) | Not loaded |
@@ -127,7 +127,7 @@ uv tool install lemmata
 lemmata install-vscode-extension
 ```
 
-The extension installer registers one shared per-user Python environment (`~/.local/share/lemmata/vscode-python`). Open any folder containing `lemmata.yaml` and select **Knowledge Map** or **Compute & Data** in the status bar. Viewing saved results requires no per-project `.venv` or `uv sync`. Use each project's own environment when running its research scripts.
+The extension installer registers one shared per-user Python environment (`~/.local/share/lemmata/vscode-python`). Open any folder containing `lemmata/config.yaml` and select **Knowledge Map** or **Compute & Data** in the status bar. Viewing saved results requires no per-project `.venv` or `uv sync`. Use each project's own environment when running its research scripts.
 
 If you set `lemmata.pythonPath`, VS Code tries that interpreter first. Clear the setting to return to the shared installation.
 
@@ -183,12 +183,21 @@ Or configure `lemmata-mcp` manually in any stdio MCP client:
 
 When ready to draft a paper, add opt-in Calkit and LaTeX files (`calkit.yaml`, `paper/main.tex`, `paper/figs/`) with `lemmata publish init .`.
 
+## Workspace layout and verification receipts
+
+`lemmata init` separates Git-tracked project state from gitignored machine-local state across two top-level directories. It never creates or modifies user-owned `AGENTS.md`, `.agents/hooks.json`, or a vendored `hooks/` folder.
+
+- **Tracked project state (`lemmata/`).** Stores `lemmata/config.yaml`, `lemmata/conventions.yaml`, `lemmata/BACKTRACKS.md`, `lemmata/runs.jsonl`, `lemmata/figures.jsonl`, `lemmata/claims/*.md`, `lemmata/lenses/*.yaml`, `lemmata/receipts/*.json`, `lemmata/views/*.yaml`, and `lemmata/contracts/`.
+- **Gitignored local state (`.lemmata/`).** Stores rebuildable databases and disposable runtime files, including `runs.sqlite`, `kg.sqlite`, `events.jsonl`, `change_history.json`, `kg_curator_state.json`, `proposals/`, `receipts/`, `progress/`, `run-metrics/`, `run-stdout/`, `thumbs/`, `trash/`, advisory locks, and activity or session files.
+- **Verification receipt lifecycle.** `verify_physics` writes every check attempt, passing or failing, to gitignored `.lemmata/receipts/`. Attaching a passing, tamper-valid receipt to a claim promotes a copy into tracked `lemmata/receipts/`. `load_workspace_receipts()` reads both directories so newer local failures still block older tracked passes while fresh Git clones retain claim verification evidence.
+- **Packaged hooks and run tracking.** Safety hooks run from packaged `lemmata_core.hooks` modules via `lemmata hook` or, in Acpira, via `plugins/lemmata/run_hook.py` (`beforeEdit` and `afterTurn`). Local simulation scripts stream live progress and capture artifacts through `lemmata track` (`lemmata_runs.track_run`).
+
 ## Customize and extend
 
 Lemmata is built to be adapted to your subfield and research tooling without forking an IDE.
 
-- **Per-project rules in plain text.** Edit `conventions.yaml` (units, signs, custom convention assertions), `knowledge/BACKTRACKS.md` (ruled-out regimes), `AGENTS.md` (agent instructions), and `hooks/` (pre-edit and post-run checks) directly inside your physics repository.
-- **Pinned views and custom inspectors.** Pin study-specific curves, heatmaps, reference lines, and tables from the workbench UI into `.lemmata/views/` (or place declarative view files in `.lemmata/views/` or `studies/views/`). Agents do not author YAML view specs. For specialized diagnostics such as Floquet branch tracking or tomography, place Python scripts defining `inspect(ctx)` or Marimo notebooks under `inspectors/`; Lemmata discovers metadata via AST parsing and runs code only when you click **Run Script** under **Custom Inspectors**.
+- **Per-project rules in plain text.** Edit `lemmata/conventions.yaml` (units, signs, and custom convention assertions), `lemmata/BACKTRACKS.md` (ruled-out regimes), and `lemmata/config.yaml` directly inside your physics repository. Your own `AGENTS.md` and `.agents/hooks.json` stay under your control.
+- **Pinned views and custom inspectors.** Pin study-specific curves, heatmaps, reference lines, and tables from the workbench UI into tracked `lemmata/views/` (or place declarative view files in `lemmata/views/` or `studies/views/`). Agents do not author YAML view specs. For specialized diagnostics such as Floquet branch tracking or tomography, place Python scripts defining `inspect(ctx)` or Marimo notebooks under `inspectors/`; Lemmata discovers metadata via AST parsing and runs code only when you click **Run Script** under **Custom Inspectors**.
 - **Subfield presets and custom verifiers.** `lemmata init` defaults to `general-physics` and ships `--domain superconducting-qubits` as a reference preset. Add new presets in `packages/lemmata-core/src/lemmata_core/conventions.py` and domain-specific checks in `packages/lemmata-verify/`.
 - **Swappable backends.** Core boundaries (`KnowledgeGraphAdapter`, `SimulationStoreAdapter`, `HpcRunnerAdapter`, `VerificationGateAdapter`, `CleanupOracleAdapter`, `LiteratureAdapter`) are defined as typed Python `Protocol` classes in `packages/lemmata-core/src/lemmata_core/protocols.py`. See [ARCHITECTURE.md](ARCHITECTURE.md) for how the eight workspace packages separate storage, verification, HPC, and UI layers.
 - **Test your changes offline.** Run `uv run pytest` and `uv run pytest evals/test_offline_harness.py` with no API keys, network access, or cluster credentials to verify custom hooks, verifiers, and UI changes. See [CONTRIBUTING.md](CONTRIBUTING.md) and [evals/README.md](evals/README.md).
@@ -197,7 +206,7 @@ Lemmata is built to be adapted to your subfield and research tooling without for
 <summary><strong>Example plain-text files tracked in Git</strong></summary>
 
 ```yaml
-# conventions.yaml
+# lemmata/conventions.yaml
 schema_version: 1
 hbar: "1"
 energy_unit: eV
@@ -259,7 +268,9 @@ uv run --with matplotlib python scripts/capture_doc_screenshots.py
 
 | Command | Purpose |
 |---|---|
-| `lemmata init <dir>` | Create a physics project (`pyproject.toml`, `lemmata.yaml`, `conventions.yaml`, `AGENTS.md`, `knowledge/`, `hooks/`, `notebooks/`) |
+| `lemmata init <dir>` | Create a physics project (`pyproject.toml`, `.gitignore`, `lemmata/`, `.lemmata/`, `runs/`, `notebooks/`) without creating or modifying `AGENTS.md`, `.agents/hooks.json`, or `hooks/` |
+| `lemmata track [--study name] [--claim ID] -- <cmd>` | Wrap a local simulation script with live progress in `.lemmata/progress/`, artifact discovery, `METRICS_JSON:` capture, and `RunCard` logging |
+| `lemmata hook <subcmd>` | Run packaged stdlib safety hooks (`before-prompt`, `before-edit`, `after-turn`, `guard-binaries`, `check-conventions`) |
 | `lemmata publish init [dir]` | Add opt-in `calkit.yaml`, `paper/main.tex`, and `paper/figs/` |
 | `lemmata kg recover [--inspect]` | Inspect or resume an interrupted prepared claim batch in the workspace |
 | `lemmata doctor [--project dir]` | Inspect Python, tools, MCP executables, plugins, optional Zotero DB (`LEMMATA_ZOTERO_DB`), local workspace state, and SSH aliases |
@@ -296,23 +307,22 @@ See [docs/verification-review.md](docs/verification-review.md) for linking a stu
 ├── pyproject.toml              # Unified `lemmata` distribution and uv workspace config
 ├── stack.yaml                  # Declarative machine setup manifest (`lemmata setup` / `lemmata status`)
 ├── packages/
-│   ├── lemmata-core/           # Shared Pydantic schemas, conventions lock, write guards, and telemetry
+│   ├── lemmata-core/           # Shared Pydantic schemas, conventions lock, packaged hooks, write guards, and telemetry
 │   ├── lemmata-kg/             # Knowledge Map engine, curator, organizer, frontier, and research loop
-│   ├── lemmata-runs/           # Run Cards store, code hashing, and complex128 HDF5, NPZ, NPY, CSV, and JSON data slicer
+│   ├── lemmata-runs/           # Run Cards store, live run tracker, code hashing, and complex128 HDF5, NPZ, NPY, CSV, and JSON data slicer
 │   ├── lemmata-verify/         # Verification gate, physics invariants, and Zotero/arXiv/CrossRef grounding
 │   ├── lemmata-gc/             # Reference-aware cleanup, binary guard, and 14-day soft trash
 │   ├── lemmata-hpc/            # Slurm/SSH bridge, sbatch linter, circuit breaker, and selective pull
 │   ├── lemmata-upstream/       # Upstream Repo Radar CLI and swap planner
 │   └── lemmata-cli/            # Unified `lemmata` CLI, `lemmata-mcp`, `WorkbenchService`, and `lemmata view`
 ├── vscode-extension/           # VS Code Lemmata Workbench (`lemmata.lemmata`)
-├── plugins/lemmata/            # Unified Acpira schema-1 plugin
-├── hooks/                      # Project safety hooks (gitignored binaries, NaN/Inf, conventions, backtracks)
-├── templates/                  # Project starter templates (`lemmata.yaml`, `conventions.yaml`, LaTeX, Marimo)
+├── plugins/lemmata/            # Unified Acpira schema-1 plugin and `run_hook.py` hook dispatcher
+├── templates/                  # Project starter templates (`config.yaml`, `conventions.yaml`, `BACKTRACKS.md`, LaTeX, Marimo)
 ├── scripts/                    # Installers, bundle builder, `h5grove`, doc screenshot generator, release gate
 ├── upstream/                   # Upstream Repo Radar registry, health dashboard, and swap playbooks
 ├── demos-and-benchmarks/       # Completed research examples and their evaluation materials
 ├── docs/assets/                # Dark and light VS Code screenshots and demonstrative figures
-├── docs/decisions/             # Append-only Architecture Decision Records (ADRs 0001 through 0005)
+├── docs/decisions/             # Append-only Architecture Decision Records (ADRs 0001 through 0006)
 ├── docs/canons/                # Immutable UI/UX, backend workflow, and Knowledge Map evaluation canons
 ├── docs/study/                 # Historical 117-repository architecture study archive
 ├── evals/                      # Offline and live UI and agent evaluation suite
@@ -325,7 +335,7 @@ See [docs/verification-review.md](docs/verification-review.md) for linking a stu
 
 - [docs/install-agent.md](docs/install-agent.md). Non-interactive installation runbook for coding agents (Antigravity, Claude Code, Cursor, Codex, OpenCode).
 - [ARCHITECTURE.md](ARCHITECTURE.md). System design, layer boundaries, closed-loop verification, deployment topology, and security controls.
-- [docs/decisions/README.md](docs/decisions/README.md). Append-only Architecture Decision Records (`0001` claim ontology, `0002` storage and claim ownership, `0003` three-tier data inspection, `0004` Knowledge Map slide model and semantic zoom, `0005` Compute & Data unified UI and Acpira launchers).
+- [docs/decisions/README.md](docs/decisions/README.md). Append-only Architecture Decision Records (`0001` claim ontology, `0002` storage and claim ownership, `0003` three-tier data inspection, `0004` Knowledge Map slide model and semantic zoom, `0005` Compute & Data unified UI and Acpira launchers, `0006` consolidated `lemmata/` layout, split receipts, and CLI hooks).
 - [docs/research-loop.md](docs/research-loop.md) and [docs/verification-review.md](docs/verification-review.md). Terminal loop duration budgets, cluster admission rules, numerical verification receipts, and claim review semantics.
 - [vscode-extension/README.md](vscode-extension/README.md). VS Code extension commands, shortcuts, settings, shared Python setup, and build steps.
 - [ROADMAP.md](ROADMAP.md). Four-gate maturity matrix, validation scope, and planned milestones.

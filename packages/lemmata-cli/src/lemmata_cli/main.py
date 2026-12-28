@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 import typer
 from lemmata_gc.cli import app as gc_app
@@ -17,6 +17,7 @@ from lemmata_upstream.cli import app as upstream_app
 from rich.console import Console
 from rich.markup import escape as rich_escape
 from rich.table import Table
+from typer.core import TyperCommand
 
 from lemmata_cli.client_config import (
     ClientSelector,
@@ -56,6 +57,12 @@ kg_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(kg_app, name="kg")
+hook_app = typer.Typer(
+    name="hook",
+    help="Stage-0 Lemmata safety hooks (before-prompt, before-edit, after-turn, guard-binaries, check-conventions).",
+    no_args_is_help=True,
+)
+app.add_typer(hook_app, name="hook")
 app.add_typer(
     upstream_app,
     name="upstream",
@@ -132,7 +139,7 @@ def init_cmd(
     ],
     name: Annotated[
         str | None,
-        typer.Option("--name", help="Project name written into lemmata.yaml"),
+        typer.Option("--name", help="Project name written into lemmata/config.yaml"),
     ] = None,
     domain: Annotated[
         str,
@@ -1160,7 +1167,7 @@ def frontier_cmd(
     ] = Path("."),
     lens: Annotated[
         str | None,
-        typer.Option("--lens", help="Optional lens ID under knowledge/lenses/"),
+        typer.Option("--lens", help="Optional lens ID under lemmata/lenses/"),
     ] = None,
     max_explore: Annotated[
         int,
@@ -1268,7 +1275,7 @@ def step(
     ] = "auto",
     lens: Annotated[
         str | None,
-        typer.Option("--lens", help="Optional lens ID under knowledge/lenses/"),
+        typer.Option("--lens", help="Optional lens ID under lemmata/lenses/"),
     ] = None,
     target: Annotated[
         str | None,
@@ -1355,7 +1362,7 @@ def run(
     ] = "auto",
     lens: Annotated[
         str | None,
-        typer.Option("--lens", help="Optional lens ID under knowledge/lenses/"),
+        typer.Option("--lens", help="Optional lens ID under lemmata/lenses/"),
     ] = None,
     target: Annotated[
         str | None,
@@ -1449,6 +1456,86 @@ def run(
     console.print(tbl)
     if any(o.failure_reason for o in outcomes):
         raise typer.Exit(code=1)
+
+
+class _RawArgsCommand(TyperCommand):
+    """Forward raw CLI tokens verbatim (including `--` and `-h/--help`) to argparse backends."""
+
+    def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
+        ctx.args = list(args)
+        return []
+
+
+@app.command(
+    "track",
+    cls=_RawArgsCommand,
+    add_help_option=False,
+)
+def track_cmd(ctx: typer.Context) -> None:
+    """Wrap a simulation script with live progress tracking, artifact discovery, and RunCard logging."""
+    from lemmata_runs.track_run import main as track_main
+
+    raise typer.Exit(code=int(track_main(list(ctx.args))))
+
+
+@hook_app.command(
+    "before-prompt",
+    cls=_RawArgsCommand,
+    add_help_option=False,
+)
+def hook_before_prompt_cmd(ctx: typer.Context) -> None:
+    """Run the Stage-0 beforePrompt backtracks and stale-claim preflight hook."""
+    from lemmata_core.hooks.preflight_backtracks import main as hook_main
+
+    raise typer.Exit(code=int(hook_main(list(ctx.args))))
+
+
+@hook_app.command(
+    "before-edit",
+    cls=_RawArgsCommand,
+    add_help_option=False,
+)
+def hook_before_edit_cmd(ctx: typer.Context) -> None:
+    """Run the Stage-0 beforeEdit guard (binary/contracts guard + convention/NaN checks)."""
+    from lemmata_core.hooks.before_edit import main as hook_main
+
+    raise typer.Exit(code=int(hook_main(list(ctx.args))))
+
+
+@hook_app.command(
+    "after-turn",
+    cls=_RawArgsCommand,
+    add_help_option=False,
+)
+def hook_after_turn_cmd(ctx: typer.Context) -> None:
+    """Run the Stage-0 afterTurn convention-drift and JSON/CSV NaN/Inf checker."""
+    from lemmata_core.hooks.check_conventions import main as hook_main
+
+    raise typer.Exit(code=int(hook_main(list(ctx.args))))
+
+
+@hook_app.command(
+    "guard-binaries",
+    cls=_RawArgsCommand,
+    add_help_option=False,
+)
+def hook_guard_binaries_cmd(ctx: typer.Context) -> None:
+    """Run the Stage-0 binary-deletion and read-only contracts guard."""
+    from lemmata_core.hooks.guard_binaries import main as hook_main
+
+    raise typer.Exit(code=int(hook_main(list(ctx.args))))
+
+
+@hook_app.command(
+    "check-conventions",
+    cls=_RawArgsCommand,
+    add_help_option=False,
+)
+def hook_check_conventions_cmd(ctx: typer.Context) -> None:
+    """Run ASSERT_CONVENTION drift and JSON/CSV NaN/Inf checks."""
+    from lemmata_core.hooks.check_conventions import main as hook_main
+
+    raise typer.Exit(code=int(hook_main(list(ctx.args))))
 
 
 if __name__ == "__main__":

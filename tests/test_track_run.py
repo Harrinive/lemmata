@@ -1,9 +1,10 @@
-"""Behavioral unit tests for `hooks/track_run.py` auto-registration and legacy compatibility."""
+"""Behavioral unit tests for `lemmata track` (`lemmata_runs.track_run`) auto-registration and legacy compatibility."""
 
 from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -14,9 +15,7 @@ from lemmata_cli.mcp_compute import register_compute_tools
 from lemmata_cli.workbench_service import WorkbenchService
 from lemmata_core import HealthStatus, ParameterSplit, RunCard, RunStatus
 from lemmata_runs import LemmataRunStore
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
-TRACK_RUN_SCRIPT = REPO_ROOT / "hooks" / "track_run.py"
+from lemmata_runs import track_run as track_run_mod
 
 
 class _FakeMCP:
@@ -31,9 +30,18 @@ class _FakeMCP:
         return _dec
 
 
+def _resolve_lemmata_cli() -> str:
+    candidate = Path(sys.executable).resolve().parent / "lemmata"
+    if candidate.is_file():
+        return str(candidate)
+    found = shutil.which("lemmata")
+    assert found is not None, "lemmata CLI executable not found"
+    return found
+
+
 def _run_track_cli(args: list[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, str(TRACK_RUN_SCRIPT), *args],
+        [_resolve_lemmata_cli(), "track", *args],
         cwd=cwd,
         capture_output=True,
         text=True,
@@ -47,10 +55,10 @@ def test_optional_run_output_keeps_a_bounded_tail_per_attempt(tmp_path: Path) ->
     script = tmp_path / "report.py"
     script.write_text("import sys\nprint('peak = 51.2 MHz')\nprint('debug', file=sys.stderr)\n")
     args = ["run-test", "--study", "Peak", "--", script.name]
-    capture = tmp_path / ".research" / "run-stdout"
+    capture = tmp_path / ".lemmata" / "run-stdout"
     original = _run_track_cli(args, cwd=tmp_path)
     assert original.returncode == 0 and not capture.exists()
-    capture.mkdir()
+    capture.mkdir(parents=True)
     repeated = _run_track_cli(args, cwd=tmp_path)
     assert repeated.stdout == original.stdout and repeated.stderr == original.stderr
     script.write_text("print('x' * 300000)\nprint('peak = 52 MHz')\nraise SystemExit(3)\n")
@@ -87,7 +95,7 @@ def test_track_run_auto_registers_running_card_and_integrates_with_log_study_run
         "import json, os\n"
         "from pathlib import Path\n"
         "rid = os.environ['LEMMATA_RUN_ID']\n"
-        "lines = [json.loads(l) for l in Path('runs/runs.jsonl').read_text().splitlines() if l.strip()]\n"
+        "lines = [json.loads(l) for l in Path('lemmata/runs.jsonl').read_text().splitlines() if l.strip()]\n"
         "mine = [r for r in lines if r['run_id'] == rid]\n"
         "Path('mid_run_snapshot.json').write_text(json.dumps({'run_id': rid, 'cards': mine}))\n"
         "for i in range(1, 4):\n"
@@ -132,7 +140,7 @@ def test_track_run_auto_registers_running_card_and_integrates_with_log_study_run
     assert running_card["source_files"] == ["scripts/stage1_bare.py"]
 
     # After exit, progress JSON and RunCard (in both runs.jsonl and SQLite) reflect completion
-    prog = json.loads((tmp_path / ".research" / "progress" / f"{run_id}.json").read_text(encoding="utf-8"))
+    prog = json.loads((tmp_path / ".lemmata" / "progress" / f"{run_id}.json").read_text(encoding="utf-8"))
     assert prog["state"] == "completed"
     assert prog["completed"] == 3
     assert prog["total"] == 3
@@ -213,7 +221,7 @@ def test_track_run_auto_keyword_kv_params_and_failure_status(tmp_path: Path) -> 
 
     jsonl_records = [
         json.loads(line)
-        for line in (tmp_path / "runs" / "runs.jsonl").read_text(encoding="utf-8").splitlines()
+        for line in (tmp_path / "lemmata" / "runs.jsonl").read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
     assert len(jsonl_records) == 1
@@ -230,10 +238,10 @@ def test_track_run_legacy_explicit_run_id_mode_remains_backwards_compatible(tmp_
     proc = _run_track_cli(["run-legacy-42", "--", "scripts/legacy.py"], cwd=tmp_path)
     assert proc.returncode == 0, proc.stderr
     assert "LEMMATA_RUN_ID=" not in proc.stdout
-    assert not (tmp_path / "runs" / "runs.jsonl").exists()
+    assert not (tmp_path / "lemmata" / "runs.jsonl").exists()
 
     prog = json.loads(
-        (tmp_path / ".research" / "progress" / "run-legacy-42.json").read_text(encoding="utf-8")
+        (tmp_path / ".lemmata" / "progress" / "run-legacy-42.json").read_text(encoding="utf-8")
     )
     assert prog["run_id"] == "run-legacy-42"
     assert prog["state"] == "completed"
@@ -244,12 +252,7 @@ def test_track_run_legacy_explicit_run_id_mode_remains_backwards_compatible(tmp_
 @pytest.mark.unit
 def test_track_run_monotonic_multiphase_progress_and_word_boundary_truncation() -> None:
     """Nested/sequential `[done/total]` counters never jump `pct` backwards and `stage` truncates at word boundaries."""
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("_test_track_run_mod", TRACK_RUN_SCRIPT)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    mod = track_run_mod
 
     # 1. Sequential multi-phase script (Trial 4 Stage 3a: 60/68 -> 1/4 -> 2/4 -> 4/4)
     tracker1 = mod._ProgressTracker()

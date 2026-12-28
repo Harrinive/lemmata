@@ -6729,7 +6729,7 @@ function KnowledgeMapInner({
               ? parseStatementBlocks(deduplicatedNotesStmt)
               : [];
             const slideFilePath = liveSlideNode
-              ? (liveSlideNode.file ?? '').trim() || `knowledge/claims/${liveSlideNode.id}.md`
+              ? (liveSlideNode.file ?? '').trim() || `lemmata/claims/${liveSlideNode.id}.md`
               : '';
 
             return (

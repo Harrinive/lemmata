@@ -17,7 +17,7 @@ def test_supervisor_scope_reaches_worker_and_explicit_mcp_env(workspace, backend
     def worker(argv, cwd, env, timeout):
         assert cwd == workspace
         scope = env['LEMMATA_MANAGED_ADMISSION_SCOPE']
-        policy = json.loads((workspace / '.research/cluster_admission.json').read_text())
+        policy = json.loads((workspace / '.lemmata/cluster_admission.json').read_text())
         assert policy['scopes'][scope]['max_cluster_jobs'] == 9
         if backend == 'claude':
             data = json.loads(Path(argv[argv.index('--mcp-config') + 1]).read_text())
@@ -45,10 +45,10 @@ def test_supervisor_exit_keeps_remote_reservation(workspace):
             SrunxHpcAdapter(workspace, runner=accepted).submit(spec(time_limit='7-00:00:00'))
         return ok()
     run_single_cycle(workspace, budget(target_id='Q', max_cluster_jobs=1), runner=worker)
-    intent = json.loads((workspace / '.research/cluster_submissions.json').read_text())['intents']['trial-1']
+    intent = json.loads((workspace / '.lemmata/cluster_submissions.json').read_text())['intents']['trial-1']
     assert intent['state'] == 'pending' and intent['scope']
 
 
 def test_dry_run_creates_no_admission_policy(workspace):
     run_single_cycle(workspace, LoopConfig(target_id='Q', dry_run=True))
-    assert not (workspace / '.research/cluster_admission.json').exists()
+    assert not (workspace / '.lemmata/cluster_admission.json').exists()
