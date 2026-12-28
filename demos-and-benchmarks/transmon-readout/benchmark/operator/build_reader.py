@@ -69,7 +69,7 @@ def figure(path, alt):
     )
 
 
-def make_claims():
+def make_claims(captions):
     claims = {}
     for file in (ROOT / "knowledge/claims").glob("*.md"):
         _, meta, body = file.read_text().split("---", 2)
@@ -108,8 +108,9 @@ def make_claims():
                     links.append(f'<a href="#{ident}">Open figure</a>')
                     figures.append(
                         f'<article id="{ident}"><div class="eyebrow">{escape(source)}</div>'
-                        f"<h2>{badge}{title}</h2>{figure(path, c['summary'])}"
-                        f'{render(c["summary"])}<a href="#{cid}">Read {cid}</a></article>'
+                        f"<h2>{badge}{title}</h2><figure>{figure(path, c['summary'])}"
+                        f'<figcaption>{escape(captions[path])}</figcaption></figure>'
+                        f'<a href="#{cid}">Read {cid}</a></article>'
                     )
                 if a.get("arxiv_id"):
                     links.append(
@@ -132,9 +133,17 @@ def make_claims():
 def build():
     md = (ROOT / "answer.md").read_text()
 
+    captions = {}
+    for line in (ROOT / "runs/figures.jsonl").read_text().splitlines():
+        row = json.loads(line)
+        captions[row["fig_path"]] = row["caption"]
+
     # A separate caption keeps the plot clean and gives the figure a text alternative.
     def embed(m):
         alt, path, caption = m.groups()
+        if path in captions and captions[path] != caption:
+            raise ValueError(f"Answer and study captions differ for {path}")
+        captions[path] = caption
         return (
             "<figure>"
             + figure(path, alt)
@@ -146,7 +155,7 @@ def build():
     md = re.sub(r"!\[(.*?)\]\(((?:runs|illustrations)/\w+\.png)\)\n\n\*([^\n]+)\*", embed, md)
     md = re.sub(r"\]\(runs/(\d\d)_\w+\.png\)", r"](#fig\1)", md)
     answer = render(md)
-    notes, figures = make_claims()
+    notes, figures = make_claims(captions)
     rows = load_data()
     template = (HERE / "reader.template.html").read_text()
     values = {
