@@ -129,11 +129,18 @@ import {
   computeModeFitCamera,
   computeSizeMatchedTransitionZoom,
   computeTierZoomLimits,
+  resolveAutoZoomThresholds,
   resolveNextAutoTier,
   type ViewportMetrics,
   type ViewportTransform,
   type WheelGestureSession,
+  type ZoomTransitionCoefficients,
 } from './zoomModel';
+import {
+  ZoomTransitionTuner,
+  loadStoredZoomCoeffs,
+  saveStoredZoomCoeffs,
+} from './ZoomTransitionTuner';
 
 interface KnowledgeMapViewProps {
   graph: GraphData | null;
@@ -1964,6 +1971,9 @@ function KnowledgeMapInner({
 
   const [detailMode, setDetailMode] = useState<DetailMode>('auto');
   const [autoTier, setAutoTier] = useState<ZoomTier>('meso');
+  const [zoomCoeffs, setZoomCoeffs] = useState<ZoomTransitionCoefficients>(() =>
+    loadStoredZoomCoeffs(),
+  );
   const [acceptingClaimId, setAcceptingClaimId] = useState<string | null>(null);
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
@@ -2049,6 +2059,7 @@ function KnowledgeMapInner({
   const inspectorOpenRef = useRef<boolean>(false);
   const mapFitAllZoomRef = useRef<number>(0.6);
   const overviewFitAllZoomRef = useRef<number>(0.75);
+  const zoomCoeffsRef = useRef<ZoomTransitionCoefficients>(zoomCoeffs);
 
   canvasSizeRef.current = canvasSize;
   detailModeRef.current = detailMode;
@@ -2056,6 +2067,13 @@ function KnowledgeMapInner({
   focusedClusterIdRef.current = focusedClusterId;
   modeLayoutsRef.current = modeLayouts;
   inspectorOpenRef.current = Boolean(selectedNodeId);
+  zoomCoeffsRef.current = zoomCoeffs;
+
+  const handleChangeZoomCoeffs = useCallback((next: ZoomTransitionCoefficients) => {
+    zoomCoeffsRef.current = next;
+    setZoomCoeffs(next);
+    saveStoredZoomCoeffs(next);
+  }, []);
 
   useEffect(() => {
     if (clusterCount < 2 && modeLayouts) {
@@ -2116,12 +2134,16 @@ function KnowledgeMapInner({
     );
     mapFitAllZoomRef.current = mesoLimits.fitAllZoom;
     overviewFitAllZoomRef.current = macroLimits.fitAllZoom;
-    return computeTierZoomLimits(
+    const activeLimits = computeTierZoomLimits(
       effectiveMode,
       activeLayout?.bounds ?? null,
       metrics,
       detailMode !== 'auto',
     );
+    return {
+      ...activeLimits,
+      mapFitAllZoom: mesoLimits.fitAllZoom,
+    };
   }, [effectiveMode, activeLayout, modeLayouts, detailMode, selectedNodeId, canvasSize, getViewportMetrics]);
 
   const commitCamera = useCallback(
@@ -2176,7 +2198,14 @@ function KnowledgeMapInner({
 
       const curTier = effectiveModeRef.current;
       const canMacro = layouts.meso.clusterCount >= 2;
-      const nextTier = resolveNextAutoTier(vp.zoom, curTier, mapFitAllZoomRef.current, canMacro);
+      const activeCoeffs = zoomCoeffsRef.current;
+      const nextTier = resolveNextAutoTier(
+        vp.zoom,
+        curTier,
+        mapFitAllZoomRef.current,
+        canMacro,
+        activeCoeffs,
+      );
       if (nextTier === curTier) return false;
 
       const nextLayout = layouts[nextTier];
@@ -2201,6 +2230,7 @@ function KnowledgeMapInner({
         anchor,
         mapFitAllZoom: mapFitAllZoomRef.current,
         overviewFitZoom: overviewFitAllZoomRef.current,
+        coeffs: activeCoeffs,
       });
 
       const nextCam =
@@ -2630,7 +2660,11 @@ function KnowledgeMapInner({
       duration: number,
     ) => {
       const cam = computeFullFitForMode(mode, layouts, inspectorOpen);
-      if (cam && detailModeRef.current === 'auto' && mode === 'micro' && cam.zoom < AUTO_ZOOM_THRESHOLDS.microToMeso) {
+      const microToMesoThreshold = resolveAutoZoomThresholds(
+        mapFitAllZoomRef.current,
+        zoomCoeffsRef.current,
+      ).microToMeso;
+      if (cam && detailModeRef.current === 'auto' && mode === 'micro' && cam.zoom < microToMesoThreshold) {
         const mesoCam = computeFullFitForMode('meso', layouts, inspectorOpen);
         if (mesoCam) {
           scheduleModeTransition('meso', null, 'auto');
@@ -4749,7 +4783,11 @@ function KnowledgeMapInner({
     cancelPendingFocus();
     const curTier = effectiveModeRef.current;
     const layouts = modeLayoutsRef.current;
-    if (layouts && curTier === 'micro' && getZoom() < AUTO_ZOOM_THRESHOLDS.microToMeso) {
+    const microToMesoThreshold = resolveAutoZoomThresholds(
+      mapFitAllZoomRef.current,
+      zoomCoeffsRef.current,
+    ).microToMeso;
+    if (layouts && curTier === 'micro' && getZoom() < microToMesoThreshold) {
       const cam = computeFullFitForMode('meso', layouts, inspectorOpenRef.current);
       scheduleModeTransition('meso', cam, 'auto');
     } else {
@@ -5959,6 +5997,20 @@ function KnowledgeMapInner({
                 ?
               </button>
             </div>
+          )}
+
+          {hasVisibleGraph && (
+            <ZoomTransitionTuner
+              coeffs={zoomCoeffs}
+              onChangeCoeffs={handleChangeZoomCoeffs}
+              effectiveMode={effectiveMode}
+              detailMode={detailMode}
+              canMacro={clusterCount >= 2}
+              mapFitAllZoom={zoomLimits.mapFitAllZoom}
+              canvasSize={canvasSize}
+              transport={transport}
+              onEnableAutoMode={handleToggleAutoMode}
+            />
           )}
 
           {presentedNode && inspectorPhase !== 'hidden' && (

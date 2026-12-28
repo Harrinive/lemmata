@@ -26,6 +26,27 @@ export interface TierZoomLimits {
   fitAllZoom: number;
 }
 
+export interface ZoomTransitionCoefficients {
+  macroToMeso: number;
+  mesoToMacro: number;
+  mesoToMicro: number;
+  microToMeso: number;
+}
+
+export interface EffectiveAutoZoomThresholds {
+  macroToMeso: number;
+  mesoToMacro: number;
+  mesoToMicro: number;
+  microToMeso: number;
+}
+
+export const DEFAULT_ZOOM_TRANSITION_COEFFICIENTS: ZoomTransitionCoefficients = {
+  macroToMeso: 1,
+  mesoToMacro: 1,
+  mesoToMicro: 1,
+  microToMeso: 1,
+};
+
 export interface ViewportAnchor {
   clusterId: string | null;
   claimId: string | null;
@@ -184,11 +205,27 @@ export function computeTierZoomLimits(
   return { minZoom, maxZoom, fitAllZoom };
 }
 
-export function resolveMesoToMacroThreshold(mapFitAllZoom: number): number {
-  return Math.min(
+export function resolveMesoToMacroThreshold(
+  mapFitAllZoom: number,
+  mesoToMacroCoeff = 1,
+): number {
+  const base = Math.min(
     AUTO_ZOOM_THRESHOLDS.mesoToMacroMax,
     mapFitAllZoom * AUTO_ZOOM_THRESHOLDS.mesoToMacroFitFactor,
   );
+  return base * mesoToMacroCoeff;
+}
+
+export function resolveAutoZoomThresholds(
+  mapFitAllZoom: number,
+  coeffs: ZoomTransitionCoefficients = DEFAULT_ZOOM_TRANSITION_COEFFICIENTS,
+): EffectiveAutoZoomThresholds {
+  return {
+    macroToMeso: AUTO_ZOOM_THRESHOLDS.macroToMeso * coeffs.macroToMeso,
+    mesoToMacro: resolveMesoToMacroThreshold(mapFitAllZoom, coeffs.mesoToMacro),
+    mesoToMicro: AUTO_ZOOM_THRESHOLDS.mesoToMicro * coeffs.mesoToMicro,
+    microToMeso: AUTO_ZOOM_THRESHOLDS.microToMeso * coeffs.microToMeso,
+  };
 }
 
 /**
@@ -201,18 +238,19 @@ export function resolveNextAutoTier(
   currentTier: ZoomTier,
   mapFitAllZoom: number,
   canMacro = true,
+  coeffs: ZoomTransitionCoefficients = DEFAULT_ZOOM_TRANSITION_COEFFICIENTS,
 ): ZoomTier {
+  const t = resolveAutoZoomThresholds(mapFitAllZoom, coeffs);
   if (currentTier === 'macro') {
-    if (!canMacro || zoom > AUTO_ZOOM_THRESHOLDS.macroToMeso) return 'meso';
+    if (!canMacro || zoom > t.macroToMeso) return 'meso';
     return 'macro';
   }
   if (currentTier === 'micro') {
-    if (zoom < AUTO_ZOOM_THRESHOLDS.microToMeso) return 'meso';
+    if (zoom < t.microToMeso) return 'meso';
     return 'micro';
   }
-  const mesoDown = resolveMesoToMacroThreshold(mapFitAllZoom);
-  if (canMacro && zoom < mesoDown) return 'macro';
-  if (zoom > AUTO_ZOOM_THRESHOLDS.mesoToMicro) return 'micro';
+  if (canMacro && zoom < t.mesoToMacro) return 'macro';
+  if (zoom > t.mesoToMicro) return 'micro';
   return 'meso';
 }
 
@@ -234,6 +272,7 @@ export function computeSizeMatchedTransitionZoom(params: {
   anchor: ViewportAnchor;
   mapFitAllZoom: number;
   overviewFitZoom: number;
+  coeffs?: ZoomTransitionCoefficients;
 }): number {
   const {
     fromTier,
@@ -244,8 +283,10 @@ export function computeSizeMatchedTransitionZoom(params: {
     anchor,
     mapFitAllZoom,
     overviewFitZoom,
+    coeffs = DEFAULT_ZOOM_TRANSITION_COEFFICIENTS,
   } = params;
-  const mesoDown = resolveMesoToMacroThreshold(mapFitAllZoom);
+  const t = resolveAutoZoomThresholds(mapFitAllZoom, coeffs);
+  const mesoDown = t.mesoToMacro;
 
   let fromRect: { width: number; height: number } | undefined;
   let toRect: { width: number; height: number } | undefined;
@@ -272,22 +313,52 @@ export function computeSizeMatchedTransitionZoom(params: {
   const matched = currentZoom * ratio;
 
   if (fromTier === 'macro' && toTier === 'meso') {
-    const low = Math.max(mesoDown * 1.65, 0.48);
-    const high = Math.min(AUTO_ZOOM_THRESHOLDS.mesoToMicro * 0.56, 0.88);
-    return clamp(matched, low, Math.max(low, high));
+    const safeLow = mesoDown * 1.08;
+    const safeHigh = t.mesoToMicro * 0.92;
+    if (safeLow >= safeHigh) {
+      return clamp(
+        (mesoDown + t.mesoToMicro) / 2,
+        AUTO_ZOOM_THRESHOLDS.autoMinZoom,
+        AUTO_ZOOM_THRESHOLDS.autoMaxZoom,
+      );
+    }
+    const rawLow = Math.max(mesoDown * 1.65, 0.48);
+    const rawHigh = Math.min(t.mesoToMicro * 0.56, 0.88);
+    const low = rawLow <= rawHigh ? clamp(rawLow, safeLow, safeHigh) : safeLow;
+    const high = rawLow <= rawHigh ? clamp(rawHigh, low, safeHigh) : safeHigh;
+    return clamp(matched, low, high);
   }
   if (fromTier === 'meso' && toTier === 'macro') {
-    const high = Math.min(overviewFitZoom, AUTO_ZOOM_THRESHOLDS.macroToMeso * 0.72);
-    const low = Math.min(high, Math.max(0.55, overviewFitZoom * 0.72));
+    const high = Math.max(
+      AUTO_ZOOM_THRESHOLDS.autoMinZoom,
+      Math.min(overviewFitZoom, t.macroToMeso * 0.72),
+    );
+    const low = Math.max(
+      AUTO_ZOOM_THRESHOLDS.autoMinZoom,
+      Math.min(high, Math.max(0.55, overviewFitZoom * 0.72)),
+    );
     return clamp(matched, low, high);
   }
   if (fromTier === 'meso' && toTier === 'micro') {
-    return clamp(matched, 0.78, 1.08);
+    const microLow = Math.max(t.microToMeso * 1.15, Math.min(0.78, t.microToMeso * 1.45));
+    const microHigh = Math.max(microLow, 1.08);
+    return clamp(matched, microLow, microHigh);
   }
   if (fromTier === 'micro' && toTier === 'meso') {
-    const low = Math.max(mesoDown * 1.65, 0.54);
-    const high = Math.min(AUTO_ZOOM_THRESHOLDS.mesoToMicro * 0.74, 1.18);
-    return clamp(matched, low, Math.max(low, high));
+    const safeLow = mesoDown * 1.08;
+    const safeHigh = t.mesoToMicro * 0.92;
+    if (safeLow >= safeHigh) {
+      return clamp(
+        (mesoDown + t.mesoToMicro) / 2,
+        AUTO_ZOOM_THRESHOLDS.autoMinZoom,
+        AUTO_ZOOM_THRESHOLDS.autoMaxZoom,
+      );
+    }
+    const rawLow = Math.max(mesoDown * 1.65, 0.54);
+    const rawHigh = Math.min(t.mesoToMicro * 0.74, 1.18);
+    const low = rawLow <= rawHigh ? clamp(rawLow, safeLow, safeHigh) : safeLow;
+    const high = rawLow <= rawHigh ? clamp(rawHigh, low, safeHigh) : safeHigh;
+    return clamp(matched, low, high);
   }
   return clamp(matched, AUTO_ZOOM_THRESHOLDS.autoMinZoom, AUTO_ZOOM_THRESHOLDS.autoMaxZoom);
 }
