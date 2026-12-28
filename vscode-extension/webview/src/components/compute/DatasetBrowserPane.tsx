@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 
 import {
   basenameOf,
@@ -195,6 +203,25 @@ export interface DatasetBrowserPaneProps {
   onRefreshStudy?: () => Promise<void>;
 }
 
+const DATASETS_WIDTH_STORAGE_KEY = 'lemmata-cm-datasets-width';
+const DATASETS_MIN_WIDTH = 220;
+const DATASETS_MAX_WIDTH = 420;
+const DATASETS_DEFAULT_WIDTH = 276;
+
+function readStoredDatasetsWidth(): number {
+  try {
+    const raw = window.localStorage.getItem(DATASETS_WIDTH_STORAGE_KEY);
+    if (!raw) return DATASETS_DEFAULT_WIDTH;
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed)) {
+      return Math.max(DATASETS_MIN_WIDTH, Math.min(DATASETS_MAX_WIDTH, Math.round(parsed)));
+    }
+  } catch {
+    // Ignore restricted storage.
+  }
+  return DATASETS_DEFAULT_WIDTH;
+}
+
 export function DatasetBrowserPane({
   studyDetail,
   transport,
@@ -206,6 +233,84 @@ export function DatasetBrowserPane({
   const [datasetsOpen, setDatasetsOpen] = useState(false);
   const datasetsPresence = useFloatingPresence(datasetsOpen, 135);
   const [dimFilter, setDimFilter] = useState<DatasetModeFilter>(initialModeFilter);
+  const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 899px)').matches
+      : false,
+  );
+  const [datasetsWidth, setDatasetsWidth] = useState<number>(() => readStoredDatasetsWidth());
+  const [resizingDatasets, setResizingDatasets] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 899px)');
+    const onChange = () => setIsNarrowViewport(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const persistDatasetsWidth = useCallback((nextWidth: number) => {
+    const clamped = Math.max(DATASETS_MIN_WIDTH, Math.min(DATASETS_MAX_WIDTH, Math.round(nextWidth)));
+    setDatasetsWidth(clamped);
+    try {
+      window.localStorage.setItem(DATASETS_WIDTH_STORAGE_KEY, String(clamped));
+    } catch {
+      // Ignore storage failures.
+    }
+  }, []);
+
+  const handleDatasetsSashPointerDown = useCallback(
+    (ev: ReactPointerEvent<HTMLDivElement>) => {
+      ev.preventDefault();
+      const startX = ev.clientX;
+      const startWidth = datasetsWidth;
+      setResizingDatasets(true);
+      const prevCursor = document.body.style.cursor;
+      const prevSelect = document.body.style.userSelect;
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+
+      const onMove = (moveEv: PointerEvent) => {
+        const delta = moveEv.clientX - startX;
+        const clamped = Math.max(
+          DATASETS_MIN_WIDTH,
+          Math.min(DATASETS_MAX_WIDTH, Math.round(startWidth + delta)),
+        );
+        setDatasetsWidth(clamped);
+      };
+      const onUp = (upEv: PointerEvent) => {
+        const delta = upEv.clientX - startX;
+        persistDatasetsWidth(startWidth + delta);
+        setResizingDatasets(false);
+        document.body.style.cursor = prevCursor;
+        document.body.style.userSelect = prevSelect;
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    },
+    [datasetsWidth, persistDatasetsWidth],
+  );
+
+  const handleDatasetsSashKeyDown = useCallback(
+    (ev: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (ev.key === 'ArrowLeft') {
+        ev.preventDefault();
+        persistDatasetsWidth(datasetsWidth - 16);
+      } else if (ev.key === 'ArrowRight') {
+        ev.preventDefault();
+        persistDatasetsWidth(datasetsWidth + 16);
+      }
+    },
+    [datasetsWidth, persistDatasetsWidth],
+  );
+
+  const isDockedDatasets = !isNarrowViewport;
 
   useEffect(() => {
     if (!datasetsOpen) return;
@@ -639,7 +744,7 @@ export function DatasetBrowserPane({
       ref={paneRef}
       className="wb-data-pane"
       data-datasets-open={datasetsOpen ? 'true' : 'false'}
-      data-datasets-overlay="true"
+      data-datasets-docked={isDockedDatasets ? 'true' : 'false'}
     >
       <div className="wb-data-filebar">
         <div className="wb-data-filebar-left">
@@ -741,22 +846,30 @@ export function DatasetBrowserPane({
         </div>
       )}
 
-      <div className="wb-data-layout is-sidebar-collapsed">
-        {datasetsPresence.mounted && (
+      <div className={`wb-data-layout ${datasetsOpen && isDockedDatasets ? 'is-docked-open' : 'is-sidebar-collapsed'}`}>
+        {(isDockedDatasets ? datasetsOpen : datasetsPresence.mounted) && (
           <>
-            <div
-              className="wb-sidebar-scrim wb-cm-scrim"
-              data-state={datasetsPresence.dataState}
-              aria-hidden="true"
-              onClick={() => setDatasetsOpen(false)}
-            />
+            {!isDockedDatasets && (
+              <div
+                className="wb-sidebar-scrim wb-cm-scrim"
+                data-state={datasetsPresence.dataState}
+                aria-hidden="true"
+                onClick={() => setDatasetsOpen(false)}
+              />
+            )}
             <aside
-              className="wb-data-tree wb-cm-floating-panel wb-cm-floating-left is-overlay"
+              className={`wb-data-tree ${
+                isDockedDatasets
+                  ? 'wb-cm-docked-pane wb-cm-docked-datasets'
+                  : 'wb-cm-overlay-pane wb-cm-overlay-left is-overlay'
+              }`}
               aria-label="Dataset entries"
               data-testid="datasets-sidebar"
-              data-overlay="true"
-              data-state={datasetsPresence.dataState}
-              aria-hidden={datasetsPresence.dataState === 'closing' ? true : undefined}
+              data-docked={isDockedDatasets ? 'true' : undefined}
+              data-overlay={!isDockedDatasets ? 'true' : undefined}
+              data-state={isDockedDatasets ? 'open' : datasetsPresence.dataState}
+              aria-hidden={!isDockedDatasets && datasetsPresence.dataState === 'closing' ? true : undefined}
+              style={isDockedDatasets ? { width: `${datasetsWidth}px` } : undefined}
             >
               <div className="wb-data-tree-head">
                 <span>Datasets</span>
@@ -861,6 +974,20 @@ export function DatasetBrowserPane({
                 </div>
               )}
             </aside>
+            {isDockedDatasets && (
+              <div
+                className={`wb-cm-split-sash wb-cm-split-sash-left ${resizingDatasets ? 'is-dragging' : ''}`}
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize datasets panel"
+                aria-valuenow={datasetsWidth}
+                aria-valuemin={DATASETS_MIN_WIDTH}
+                aria-valuemax={DATASETS_MAX_WIDTH}
+                tabIndex={0}
+                onPointerDown={handleDatasetsSashPointerDown}
+                onKeyDown={handleDatasetsSashKeyDown}
+              />
+            )}
           </>
         )}
 

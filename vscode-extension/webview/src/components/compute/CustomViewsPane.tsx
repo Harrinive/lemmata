@@ -1566,13 +1566,18 @@ export function StudyInspectorsSection({
               {result && (
                 <div className="wb-inspector-output">
                   <div className="wb-inspector-out-meta wb-num">
-                    <span
-                      className={`wb-status-pill ${result.ok ? 'wb-health-pass' : 'wb-health-fail'}`}
-                    >
-                      {result.ok ? 'Completed' : 'Error'}
+                    <span className={`wb-cm-inline-status ${result.ok ? 'is-pass' : 'is-fail'}`}>
+                      <span
+                        className={`wb-dot ${result.ok ? 'wb-dot-health-pass' : 'wb-dot-health-fail'}`}
+                        aria-hidden="true"
+                      />
+                      <span>{result.ok ? 'Completed' : 'Error'}</span>
                     </span>
                     {typeof result.duration_ms === 'number' && result.duration_ms > 0 && (
-                      <span className="wb-muted">{Math.round(result.duration_ms)} ms</span>
+                      <>
+                        <span className="wb-cm-eyebrow-sep" aria-hidden="true">·</span>
+                        <span className="wb-muted">{Math.round(result.duration_ms)} ms</span>
+                      </>
                     )}
                   </div>
 

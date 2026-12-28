@@ -653,19 +653,17 @@ export function ComparisonPane({
             return (
               <>
                 <div className="wb-compare-summary wb-num">
-                  <span className="wb-meta-tag" style={{ gap: 4 }}>
-                    <strong>{matchedRows.length}</strong>
-                    <span>
-                      matched {matchedRows.length === 1 ? 'coordinate' : 'coordinates'}
-                    </span>
+                  <span className="wb-cm-compare-stat">
+                    <strong>{matchedRows.length}</strong>{' '}
+                    matched {matchedRows.length === 1 ? 'coordinate' : 'coordinates'}
                   </span>
-                  <span className="wb-meta-tag" style={{ gap: 4 }}>
-                    <span>{onlyACount} only in</span>
-                    <MathText text={compareResult.label_a} inlineOnly />
+                  <span className="wb-cm-eyebrow-sep" aria-hidden="true">·</span>
+                  <span className="wb-cm-compare-stat">
+                    {onlyACount} only in <MathText text={compareResult.label_a} inlineOnly />
                   </span>
-                  <span className="wb-meta-tag" style={{ gap: 4 }}>
-                    <span>{onlyBCount} only in</span>
-                    <MathText text={compareResult.label_b} inlineOnly />
+                  <span className="wb-cm-eyebrow-sep" aria-hidden="true">·</span>
+                  <span className="wb-cm-compare-stat">
+                    {onlyBCount} only in <MathText text={compareResult.label_b} inlineOnly />
                   </span>
                 </div>
 

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 
 import { formatAxisTickLabels, formatFixedNumber, formatNumber } from '../../physicsFormat';
 import type { AxisScale, InlineSeriesSpec, ReferenceLineSpec } from '../../types';
@@ -10,6 +10,19 @@ export interface ChartSeries extends InlineSeriesSpec {
   color?: string;
 }
 
+export interface ChartHoverReadout {
+  kind: 'curve';
+  xLabel: string;
+  xText: string;
+  yLabel: string;
+  yText: string;
+  yErrText?: string | null;
+  seriesLabel?: string;
+  color: string;
+  health?: string | null;
+  runId?: string | null;
+}
+
 export interface InteractiveChartProps {
   series: ChartSeries[];
   xLabel?: string;
@@ -18,6 +31,9 @@ export interface InteractiveChartProps {
   yScale?: AxisScale;
   referenceLines?: ReferenceLineSpec[];
   height?: number;
+  frameless?: boolean;
+  hidePinnedReadout?: boolean;
+  onHoverReadout?: (readout: ChartHoverReadout | null) => void;
   onSelectRunId?: (runId: string) => void;
   ariaLabel?: string;
 }
@@ -92,13 +108,17 @@ export function InteractiveChart({
   yScale = 'linear',
   referenceLines = [],
   height = 310,
+  frameless = false,
+  hidePinnedReadout = false,
+  onHoverReadout,
   onSelectRunId,
   ariaLabel,
 }: InteractiveChartProps) {
   const [hovered, setHovered] = useState<PlottedPoint | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
 
-  const width = 720;
-  const basePad = { top: 18, right: 24, bottom: 30, left: 68 };
+  const width = 760;
+  const basePad = { top: 14, right: 20, bottom: 32, left: 66 };
 
   const layout = useMemo(() => {
     const allXRaw: Array<number | string> = [];
@@ -222,7 +242,7 @@ export function InteractiveChart({
     const maxYTickChars = yFmt.labels.reduce((m, s) => Math.max(m, s.length), 5);
     const pad = {
       ...basePad,
-      left: Math.max(basePad.left, Math.min(116, Math.ceil(16 + maxYTickChars * 7.4))),
+      left: Math.max(basePad.left, Math.min(116, Math.ceil(18 + maxYTickChars * 7.4))),
     };
     const plotW = width - pad.left - pad.right;
     const plotH = height - pad.top - pad.bottom;
@@ -356,6 +376,43 @@ export function InteractiveChart({
       });
     });
 
+    // Tufte range-frame axis extents: span strictly across the observed data domain
+    let rangeXMin = pad.left;
+    let rangeXMax = width - pad.right;
+    let rangeYTop = pad.top;
+    let rangeYBottom = height - pad.bottom;
+
+    if (points.length > 0) {
+      let minPx = Infinity;
+      let maxPx = -Infinity;
+      let minPy = Infinity;
+      let maxPy = -Infinity;
+      for (const pt of points) {
+        if (pt.px < minPx) minPx = pt.px;
+        if (pt.px > maxPx) maxPx = pt.px;
+        if (pt.py < minPy) minPy = pt.py;
+        if (pt.py > maxPy) maxPy = pt.py;
+      }
+      if (Number.isFinite(minPx) && Number.isFinite(maxPx)) {
+        if (maxPx - minPx < 4) {
+          rangeXMin = Math.max(pad.left, minPx - 12);
+          rangeXMax = Math.min(width - pad.right, maxPx + 12);
+        } else {
+          rangeXMin = minPx;
+          rangeXMax = maxPx;
+        }
+      }
+      if (Number.isFinite(minPy) && Number.isFinite(maxPy)) {
+        if (maxPy - minPy < 4) {
+          rangeYTop = Math.max(pad.top, minPy - 12);
+          rangeYBottom = Math.min(height - pad.bottom, maxPy + 12);
+        } else {
+          rangeYTop = minPy;
+          rangeYBottom = maxPy;
+        }
+      }
+    }
+
     return {
       pad,
       plotW,
@@ -373,38 +430,170 @@ export function InteractiveChart({
       yDec: yFmt.decimals,
       mapX,
       mapY,
+      rangeXMin,
+      rangeXMax,
+      rangeYTop,
+      rangeYBottom,
       skippedLogCount,
       hasData: points.length > 0,
     };
   }, [series, xScale, yScale, referenceLines, height]);
 
+  const emitHover = useCallback(
+    (pt: PlottedPoint | null) => {
+      setHovered(pt);
+      if (!onHoverReadout) return;
+      if (!pt) {
+        onHoverReadout(null);
+        return;
+      }
+      const xText =
+        typeof pt.rawX === 'number' && layout.xDec > 3
+          ? formatFixedNumber(pt.rawX, layout.xDec)
+          : formatNumber(pt.rawX);
+      const yText =
+        layout.yDec > 3 ? formatFixedNumber(pt.rawY, layout.yDec) : formatNumber(pt.rawY);
+      onHoverReadout({
+        kind: 'curve',
+        xLabel: xLabel || 'x',
+        xText,
+        yLabel: yLabel || 'y',
+        yText,
+        yErrText: pt.yErr !== null ? formatNumber(pt.yErr) : null,
+        seriesLabel: pt.seriesLabel,
+        color: pt.color,
+        health: pt.health,
+        runId: pt.runId,
+      });
+    },
+    [onHoverReadout, layout.xDec, layout.yDec, xLabel, yLabel],
+  );
+
+  const handleSvgPointerMove = useCallback(
+    (ev: React.MouseEvent<SVGSVGElement>) => {
+      if (!svgRef.current || layout.points.length === 0) return;
+      const rect = svgRef.current.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const vx = ((ev.clientX - rect.left) / rect.width) * width;
+      const vy = ((ev.clientY - rect.top) / rect.height) * height;
+      if (
+        vx < layout.pad.left - 12 ||
+        vx > width - layout.pad.right + 12 ||
+        vy < layout.pad.top - 12 ||
+        vy > height - layout.pad.bottom + 12
+      ) {
+        if (hovered) emitHover(null);
+        return;
+      }
+      let best: PlottedPoint | null = null;
+      let bestScore = Infinity;
+      for (const pt of layout.points) {
+        const dx = pt.px - vx;
+        const dy = pt.py - vy;
+        // Weight horizontal distance slightly stronger for crisp vertical crosshair snapping,
+        // while allowing exact selection among stacked multi-series points at the same X.
+        const score = dx * dx * 1.4 + dy * dy * 0.6;
+        if (score < bestScore) {
+          bestScore = score;
+          best = pt;
+        }
+      }
+      if (best && (!hovered || hovered.seriesIdx !== best.seriesIdx || hovered.pointIdx !== best.pointIdx)) {
+        emitHover(best);
+      }
+    },
+    [layout.points, layout.pad, width, height, hovered, emitHover],
+  );
+
   const showLegend = series.length > 1 || (series.length === 1 && series[0].label.trim().length > 0);
+  const showHeaderStrip = showLegend || !hidePinnedReadout || layout.skippedLogCount > 0;
+  const xAxisY = height - layout.pad.bottom + 4;
+  const yAxisX = layout.pad.left - 4;
+
+  const hoveredXText = hovered
+    ? typeof hovered.rawX === 'number' && layout.xDec > 3
+      ? formatFixedNumber(hovered.rawX, layout.xDec)
+      : formatNumber(hovered.rawX)
+    : '';
+  const hoveredYText = hovered
+    ? layout.yDec > 3
+      ? formatFixedNumber(hovered.rawY, layout.yDec)
+      : formatNumber(hovered.rawY)
+    : '';
 
   return (
     <div
-      className="wb-chart-shell"
+      className={`wb-chart-shell ${frameless ? 'is-frameless' : ''}`}
       role="figure"
       aria-label={
         ariaLabel ||
         `${stripLatexToAccessibleText(yLabel) || 'Observable'} versus ${stripLatexToAccessibleText(xLabel) || 'parameter'}`
       }
     >
-      {showLegend && (
-        <div className="wb-chart-legend">
-          {layout.seriesPaths.map((sp) => (
-            <span key={`${sp.seriesIdx}:${sp.label}`} className="wb-chart-legend-item">
-              <span
-                className="wb-chart-swatch"
-                style={{ backgroundColor: sp.color }}
-                aria-hidden="true"
-              />
-              <MathText text={sp.label} inlineOnly />
-            </span>
-          ))}
-          {layout.skippedLogCount > 0 && (
-            <span className="wb-chart-log-note wb-muted wb-num">
-              {layout.skippedLogCount} non-positive {layout.skippedLogCount === 1 ? 'value' : 'values'} omitted on log scale
-            </span>
+      {showHeaderStrip && (
+        <div className="wb-chart-header">
+          <div className="wb-chart-legend">
+            {showLegend &&
+              layout.seriesPaths.map((sp) => (
+                <span key={`${sp.seriesIdx}:${sp.label}`} className="wb-chart-legend-item">
+                  <span
+                    className="wb-chart-swatch"
+                    style={{ backgroundColor: sp.color }}
+                    aria-hidden="true"
+                  />
+                  <MathText text={sp.label} inlineOnly />
+                </span>
+              ))}
+            {layout.skippedLogCount > 0 && (
+              <span className="wb-chart-log-note wb-muted wb-num">
+                {layout.skippedLogCount} non-positive {layout.skippedLogCount === 1 ? 'value' : 'values'} omitted on log scale
+              </span>
+            )}
+          </div>
+
+          {!hidePinnedReadout && layout.hasData && (
+            <div className="wb-chart-readout wb-num" aria-live="polite">
+              {hovered ? (
+                <>
+                  <span
+                    className="wb-chart-swatch"
+                    style={{ backgroundColor: hovered.color }}
+                    aria-hidden="true"
+                  />
+                  {series.length > 1 && hovered.seriesLabel && (
+                    <span className="wb-chart-readout-series">
+                      <MathText text={hovered.seriesLabel} inlineOnly />
+                    </span>
+                  )}
+                  <span>
+                    {xLabel ? <MathText text={xLabel} inlineOnly /> : 'x'}
+                    <span className="wb-chart-readout-eq">=</span>
+                    <strong>{hoveredXText}</strong>
+                  </span>
+                  <span className="wb-chart-readout-arrow" aria-hidden="true">→</span>
+                  <span>
+                    {yLabel ? <MathText text={yLabel} inlineOnly /> : 'y'}
+                    <span className="wb-chart-readout-eq">=</span>
+                    <strong>
+                      {hoveredYText}
+                      {hovered.yErr !== null ? ` ± ${formatNumber(hovered.yErr)}` : ''}
+                    </strong>
+                  </span>
+                  {hovered.health && hovered.health !== 'pass' && (
+                    <span className={`wb-chart-readout-health is-${hovered.health}`}>
+                      · {hovered.health === 'warn' ? 'unconverged' : hovered.health}
+                    </span>
+                  )}
+                  {hovered.runId && onSelectRunId && (
+                    <span className="wb-chart-readout-hint">· click to inspect</span>
+                  )}
+                </>
+              ) : (
+                <span className="wb-muted">
+                  {layout.points.length} {layout.points.length === 1 ? 'point' : 'points'} · hover curve to inspect
+                </span>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -430,11 +619,14 @@ export function InteractiveChart({
 
           <div className="wb-chart-svg-wrap">
             <svg
+              ref={svgRef}
               className="wb-chart-svg"
               viewBox={`0 0 ${width} ${height}`}
               preserveAspectRatio="xMidYMid meet"
-              onMouseLeave={() => setHovered(null)}
+              onMouseMove={handleSvgPointerMove}
+              onMouseLeave={() => emitHover(null)}
             >
+              {/* Minimal Tufte horizontal hairlines + outward Y ticks */}
               {layout.yTicksNum.map((tv, idx) => {
                 const py = layout.mapY(tv);
                 if (py === null) return null;
@@ -447,9 +639,16 @@ export function InteractiveChart({
                       y2={py}
                       className="wb-chart-gridline"
                     />
+                    <line
+                      x1={yAxisX - 4}
+                      x2={yAxisX}
+                      y1={py}
+                      y2={py}
+                      className="wb-chart-tick-mark"
+                    />
                     <text
-                      x={layout.pad.left - 8}
-                      y={py + 4}
+                      x={yAxisX - 8}
+                      y={py + 3.5}
                       textAnchor="end"
                       className="wb-chart-tick wb-num"
                     >
@@ -459,6 +658,7 @@ export function InteractiveChart({
                 );
               })}
 
+              {/* Clean outward X ticks (zero vertical gridline clutter) */}
               {layout.isNumericX
                 ? layout.xTicksNum.map((tv, idx) => {
                     const px = layout.mapX(tv);
@@ -468,13 +668,13 @@ export function InteractiveChart({
                         <line
                           x1={px}
                           x2={px}
-                          y1={layout.pad.top}
-                          y2={height - layout.pad.bottom}
-                          className="wb-chart-gridline wb-chart-gridline-v"
+                          y1={xAxisY}
+                          y2={xAxisY + 4}
+                          className="wb-chart-tick-mark"
                         />
                         <text
                           x={px}
-                          y={height - layout.pad.bottom + 17}
+                          y={xAxisY + 16}
                           textAnchor="middle"
                           className="wb-chart-tick wb-num"
                         >
@@ -492,13 +692,13 @@ export function InteractiveChart({
                         <line
                           x1={px}
                           x2={px}
-                          y1={layout.pad.top}
-                          y2={height - layout.pad.bottom}
-                          className="wb-chart-gridline wb-chart-gridline-v"
+                          y1={xAxisY}
+                          y2={xAxisY + 4}
+                          className="wb-chart-tick-mark"
                         />
                         <text
                           x={px}
-                          y={height - layout.pad.bottom + 17}
+                          y={xAxisY + 16}
                           textAnchor="middle"
                           className="wb-chart-tick"
                         >
@@ -508,23 +708,24 @@ export function InteractiveChart({
                     );
                   })}
 
+              {/* Tufte range-frame X & Y axes spanning exact observed data extent */}
               <line
-                x1={layout.pad.left}
-                x2={width - layout.pad.right}
-                y1={height - layout.pad.bottom}
-                y2={height - layout.pad.bottom}
-                className="wb-chart-axis"
+                x1={layout.rangeXMin}
+                x2={layout.rangeXMax}
+                y1={xAxisY}
+                y2={xAxisY}
+                className="wb-chart-axis wb-chart-range-axis"
               />
               <line
-                x1={layout.pad.left}
-                x2={layout.pad.left}
-                y1={layout.pad.top}
-                y2={height - layout.pad.bottom}
-                className="wb-chart-axis"
+                x1={yAxisX}
+                x2={yAxisX}
+                y1={layout.rangeYTop}
+                y2={layout.rangeYBottom}
+                className="wb-chart-axis wb-chart-range-axis"
               />
 
               {referenceLines.map((ref, ri) => {
-                const dash = ref.style === 'solid' ? undefined : '5 4';
+                const dash = ref.style === 'solid' ? undefined : '4 3';
                 if (ref.axis === 'y') {
                   const py = layout.mapY(ref.value);
                   if (py === null || py < layout.pad.top - 2 || py > height - layout.pad.bottom + 2) return null;
@@ -536,7 +737,7 @@ export function InteractiveChart({
                         y1={py}
                         y2={py}
                         stroke="var(--ep-stale)"
-                        strokeWidth={1.3}
+                        strokeWidth={1.2}
                         strokeDasharray={dash}
                       />
                       {ref.label && (
@@ -567,7 +768,7 @@ export function InteractiveChart({
                       y1={layout.pad.top}
                       y2={height - layout.pad.bottom}
                       stroke="var(--ep-stale)"
-                      strokeWidth={1.3}
+                      strokeWidth={1.2}
                       strokeDasharray={dash}
                     />
                     {ref.label && (
@@ -584,6 +785,7 @@ export function InteractiveChart({
                 );
               })}
 
+              {/* Interactive vertical crosshair on hover/focus */}
               {hovered && (
                 <g className="wb-chart-crosshairs" aria-hidden="true">
                   <line
@@ -593,19 +795,12 @@ export function InteractiveChart({
                     y2={height - layout.pad.bottom}
                     className="wb-chart-crosshair"
                   />
-                  <line
-                    x1={layout.pad.left}
-                    x2={width - layout.pad.right}
-                    y1={hovered.py}
-                    y2={hovered.py}
-                    className="wb-chart-crosshair"
-                  />
                   <circle
                     cx={hovered.px}
                     cy={hovered.py}
-                    r={9.5}
+                    r={8}
                     fill={hovered.color}
-                    fillOpacity={0.18}
+                    fillOpacity={0.16}
                     className="wb-chart-halo"
                   />
                 </g>
@@ -618,7 +813,7 @@ export function InteractiveChart({
                     d={sp.pathD}
                     fill="none"
                     stroke={sp.color}
-                    strokeWidth={2}
+                    strokeWidth={1.85}
                     strokeLinejoin="round"
                     strokeLinecap="round"
                   />
@@ -641,28 +836,43 @@ export function InteractiveChart({
                           ? 'var(--ep-refuted)'
                           : pt.health === 'warn'
                             ? 'var(--ep-stale)'
-                            : 'var(--bg-1)';
+                            : 'var(--bg-0)';
                       const clickable = Boolean(pt.runId && onSelectRunId);
 
                       return (
                         <g key={`p:${pt.seriesIdx}:${pt.pointIdx}`}>
                           {errHi !== null && errLo !== null && (
-                            <g stroke={sp.color} strokeWidth={1.25} opacity={0.75}>
+                            <g stroke={sp.color} strokeWidth={1.2} opacity={0.75}>
                               <line x1={pt.px} x2={pt.px} y1={errHi} y2={errLo} />
-                              <line x1={pt.px - 3.5} x2={pt.px + 3.5} y1={errHi} y2={errHi} />
-                              <line x1={pt.px - 3.5} x2={pt.px + 3.5} y1={errLo} y2={errLo} />
+                              <line x1={pt.px - 3} x2={pt.px + 3} y1={errHi} y2={errHi} />
+                              <line x1={pt.px - 3} x2={pt.px + 3} y1={errLo} y2={errLo} />
                             </g>
                           )}
                           {(showDots || pt.isolated) && (
                             <circle
                               cx={pt.px}
                               cy={pt.py}
-                              r={isHovered ? 5.5 : pt.isolated && !showDots ? 3.2 : 3.8}
+                              r={isHovered ? 5 : pt.isolated && !showDots ? 3 : 3.4}
                               fill={sp.color}
                               stroke={healthStroke}
-                              strokeWidth={pt.health === 'fail' || pt.health === 'warn' ? 2 : 1.2}
+                              strokeWidth={pt.health === 'fail' || pt.health === 'warn' ? 1.8 : 1.15}
                               className={clickable ? 'wb-chart-pt-clickable' : undefined}
-                              onMouseEnter={() => setHovered(pt)}
+                              tabIndex={clickable ? 0 : undefined}
+                              role={clickable ? 'button' : undefined}
+                              aria-label={
+                                clickable
+                                  ? `Inspect run at ${formatNumber(pt.rawX)}, ${formatNumber(pt.rawY)}`
+                                  : undefined
+                              }
+                              onMouseEnter={() => emitHover(pt)}
+                              onFocus={() => emitHover(pt)}
+                              onBlur={() => emitHover(null)}
+                              onKeyDown={(ev) => {
+                                if (clickable && (ev.key === 'Enter' || ev.key === ' ')) {
+                                  ev.preventDefault();
+                                  onSelectRunId?.(pt.runId!);
+                                }
+                              }}
                               onClick={() => {
                                 if (pt.runId && onSelectRunId) onSelectRunId(pt.runId);
                               }}
@@ -672,10 +882,10 @@ export function InteractiveChart({
                             <circle
                               cx={pt.px}
                               cy={pt.py}
-                              r={isHovered ? 4.5 : 6}
+                              r={isHovered ? 4.2 : 6}
                               fill={isHovered ? sp.color : 'transparent'}
                               className={clickable ? 'wb-chart-pt-clickable' : undefined}
-                              onMouseEnter={() => setHovered(pt)}
+                              onMouseEnter={() => emitHover(pt)}
                               onClick={() => {
                                 if (pt.runId && onSelectRunId) onSelectRunId(pt.runId);
                               }}
@@ -688,55 +898,6 @@ export function InteractiveChart({
                 );
               })}
             </svg>
-
-            {hovered && (
-              <div
-                className="wb-chart-tooltip wb-num"
-                style={{
-                  left: `${Math.min(72, Math.max(8, (hovered.px / width) * 100))}%`,
-                  top: `${Math.max(4, (hovered.py / height) * 100 - 16)}%`,
-                }}
-              >
-                <div className="wb-chart-tooltip-head">
-                  <span
-                    className="wb-chart-swatch"
-                    style={{ backgroundColor: hovered.color }}
-                    aria-hidden="true"
-                  />
-                  <MathText text={hovered.seriesLabel || yLabel || 'Value'} inlineOnly />
-                  {hovered.health && (
-                    <span
-                      className={`wb-dot wb-dot-health-${hovered.health}`}
-                      aria-hidden="true"
-                    />
-                  )}
-                </div>
-                <div className="wb-chart-tooltip-row">
-                  <span className="wb-muted">
-                    {xLabel ? <MathText text={xLabel} inlineOnly /> : 'x'}:
-                  </span>
-                  <strong>
-                    {typeof hovered.rawX === 'number' && layout.xDec > 3
-                      ? formatFixedNumber(hovered.rawX, layout.xDec)
-                      : formatNumber(hovered.rawX)}
-                  </strong>
-                </div>
-                <div className="wb-chart-tooltip-row">
-                  <span className="wb-muted">
-                    {yLabel ? <MathText text={yLabel} inlineOnly /> : 'y'}:
-                  </span>
-                  <strong>
-                    {layout.yDec > 3
-                      ? formatFixedNumber(hovered.rawY, layout.yDec)
-                      : formatNumber(hovered.rawY)}
-                    {hovered.yErr !== null ? ` ± ${formatNumber(hovered.yErr)}` : ''}
-                  </strong>
-                </div>
-                {hovered.runId && onSelectRunId && (
-                  <div className="wb-chart-tooltip-hint">Click point to inspect run</div>
-                )}
-              </div>
-            )}
           </div>
 
           {xLabel && (
