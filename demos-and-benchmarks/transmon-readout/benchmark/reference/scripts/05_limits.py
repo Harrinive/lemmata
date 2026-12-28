@@ -1,6 +1,7 @@
 """Audit two archived cutoff sequences, resolving both sides of each gap threshold."""
 from common import *
 from doublet import center
+from matplotlib.lines import Line2D
 import scipy.sparse as sp
 from scipy.sparse.linalg import eigsh
 name='05_limits'
@@ -91,17 +92,19 @@ with source('check') as h:
 assert max(errors)<.001
 save(name,dict(offset_charge=(charges,'2e'),frequency=(freq,'GHz'),transmon_levels=(levels,'states'),charge_samples=(mesh,'points')),
      out,gap_limit_MHz=.5,dressing_limit=.15,charge_GN_MHz=100.,transition_GN_MHz=gs[1]*1000)
-ax=panel('The limiting mechanism changes across the samples',
- r'Quantized field   ·   □  Gap below 0.50 MHz   ·   ●  Median dressing at most 15%',
- r'Resonator frequency $f_r$ (GHz)','Last passing Fock index')
+ax=panel('Historical gap and dressing screens',
+ r'Resonator frequency $f_r$ (GHz)',r'Last passing Fock index $n$')
 for tag,color in [('transition',amber),('charge',blue)]:
-    ax.scatter(freq,out[tag+'_gap_cutoff'][0],marker='s',s=155,facecolor='none',lw=1.9,edgecolor=color)
+    ax.scatter(freq,out[tag+'_gap_cutoff'][0],marker='s',s=110,facecolor='none',lw=1.8,edgecolor=color)
     ax.scatter(freq,out[tag+'_dressing_cutoff'][0],s=35,color=color)
-ax.text(7.238,22.9,r'$G_N=100$ MHz',color=blue,weight='bold')
-ax.text(7.238,26.85,r'$G_{01}=100$ MHz',color=amber,weight='bold')
-ax.set(xticks=freq,yticks=[20,21,22,24,25,26],xlim=(7.235,7.325),ylim=(19.4,27.6))
-ax.tick_params(axis='x',labelsize=11)
-finish(name,ax,'Dressing limits the first two samples. At the next five, both tests give the same\ncutoff. The four-photon resonance limits the last two. Each test stops at first failure.')
+ax.legend(handles=[
+    Line2D([],[],marker='s',ls='none',color=ink,mfc='none',label=r'Gap $<0.50$ MHz'),
+    Line2D([],[],marker='o',ls='none',color=ink,label=r'Dressing $\leq 15\%$'),
+    Line2D([],[],color=blue,label=r'$G_N=100$ MHz'),
+    Line2D([],[],color=amber,label=r'$G_{01}=100$ MHz'),
+],loc='upper center',ncols=4,columnspacing=1.2)
+ax.set(xticks=freq,yticks=range(20,27),xlim=(7.235,7.325),ylim=(19.4,27.5))
+finish(name,ax)
 checks(levels,vals,1e-5,level_deficit=reduced,product_deficit=product,common_charge=min(limits[0]),common_transition=min(limits[1]),
        max_gap_discrepancy_MHz=max(errors),minimum_gap_margin_MHz=min(margins),
        max_dressing_mesh_difference=max(changes),replica_cutoff_min=min(rpt))

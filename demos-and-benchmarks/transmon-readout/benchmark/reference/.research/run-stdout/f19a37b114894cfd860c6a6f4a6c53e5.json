@@ -1,0 +1,7 @@
+{
+  "run_id": "run-5bf1e4ca",
+  "started_at": "2026-12-28T02:02:53.977413+00:00",
+  "exit_code": 0,
+  "truncated": false,
+  "stdout": "CONVERGENCE: {\"convergence_cutoffs\": [12.0, 14.0, 16.0, 18.0], \"convergence_values\": [18.111030926759597, 18.111029879283258, 18.111029877881503, 18.11102987788066], \"convergence_tol\": 1e-05}\nMETRICS_JSON: {\"charge\": 0.1765943193442544, \"threshold\": 18.11102987788066, \"first_step_occupation\": 19.022113798561424, \"first_step_excitation\": 3.431979954880547, \"after_excitation\": 6.789036422063426, \"partner_after\": 0.07013027206009087, \"strength_after\": 0.4703466880161407, \"nearby_max\": 0.12626743901572712, \"center_excitation_drift\": 1.3066014936669035e-09}\n"
+}

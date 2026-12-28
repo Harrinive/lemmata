@@ -1,0 +1,7 @@
+{
+  "run_id": "run-a5a7a1c2",
+  "started_at": "2026-12-28T02:07:51.696038+00:00",
+  "exit_code": 0,
+  "truncated": false,
+  "stdout": "charge 7.0\ncharge 7.24\ncharge 7.25\ncharge 7.26\ncharge 7.27\ncharge 7.28\ncharge 7.29\ncharge 7.3\ncharge 7.31\ncharge 7.32\ntransition 7.0\ntransition 7.24\ntransition 7.25\ntransition 7.26\ntransition 7.27\ntransition 7.28\ntransition 7.29\ntransition 7.3\ntransition 7.31\ntransition 7.32\nCONVERGENCE: {\"convergence_cutoffs\": [14.0, 16.0, 18.0, 20.0], \"convergence_values\": [4.076220642994846, 4.07622064608046, 4.076220646082902, 4.076220646082983], \"convergence_tol\": 1e-05}\nMETRICS_JSON: {\"early_charge\": 0.4225, \"early_threshold\": 4.076220646082983, \"charge_max_change\": 0.004987531172069827, \"charge_max_at_10\": 0.0024937655860349127, \"charge_max_at_20\": 0.0024937655860349127, \"charge_max_at_30\": 0.012468827930174564, \"charge_max_at_40\": 0.022443890274314215, \"transition_max_change\": 0.002493765586034917, \"transition_max_at_10\": 0.0, \"transition_max_at_20\": 0.007481296758104738, \"transition_max_at_30\": 0.012468827930174564, \"transition_max_at_40\": 0.017456359102244388}\n"
+}

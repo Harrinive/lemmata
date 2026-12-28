@@ -1,69 +1,85 @@
-# Where to start high-power transmon readout
+# How far can we drive a transmon during readout?
 
-**Start at 7.26 GHz with a coherent mean of nine photons.** If 100 MHz is the measured qubit transition coupling, twelve photons also meet the chosen criteria. These starting points apply to nine tested frequencies from 7.24 to 7.32 GHz in 10 MHz steps. State dressing limits the low end. A four-photon resonance limits the high end.
+**Use 7.26 GHz to test the readout pulse and its sensitivity to offset charge.** The two qubit states still produce distinct resonator frequencies there. A narrow resonance can nevertheless mix the qubit with a highly excited state. At all nine tested frequencies from 7.24 to 7.32 GHz, both interpretations of the coupling admit such a resonance at some offset charge. The static spectrum alone leaves the maximum reliable drive undetermined.
 
-A two-level estimate misses the main hazard. Excited transmon levels extend across neighboring wells of the cosine potential. Offset charge can move these levels through a multiphoton resonance while the qubit line barely shifts. A matched Duffing oscillator reproduces the low transition frequencies but lacks these charge bands.
+## Why a stable qubit frequency can be misleading
 
-## Which coupling is 100 MHz?
-
-Write $G_N=g_N/(2\pi)$ and $G_{01}=g_{01}/(2\pi)$ in ordinary frequency units. For the Cooper-pair number $\hat N$, phase difference $\hat\varphi$ and resonator annihilation operator $a$, use
+For the isolated transmon, the Cooper-pair number $\hat N$ and phase difference $\hat\varphi$ determine the energy,
 $$
-\frac{H}{h}=\frac{4E_C}{h}(\hat N-n_g)^2-\frac{E_J}{h}\cos\hat\varphi
- + f_r a^\dagger a + G_N(\hat N-n_g)(a+a^\dagger).
+H_t=4E_C(\hat N-n_g)^2-E_J\cos\hat\varphi.
 $$
-At $E_J/h=14$ GHz and $E_C/h=0.28$ GHz, the zero-charge qubit frequency is 5.303737 GHz and the anharmonicity is $-321.782$ MHz. Calibrate once at zero charge and keep $G_N$ fixed as $n_g$ varies.
-$$
-G_{01}=1.087800805\,G_N,\qquad
-n_{\rm crit}=\frac{(f_{01}-f_r)^2}{4G_{01}^2}.
-$$
+Here $E_J/h=14$ GHz and $E_C/h=0.28$ GHz. Tunnelling between neighboring wells of the cosine potential makes the energy depend on offset charge $n_g$. The [excitation bands](runs/01_bands.png) are nearly flat for the qubit and much wider for higher levels. A matched Duffing oscillator reproduces the qubit frequency and anharmonicity while missing this charge dependence. See [Koch et al.](https://arxiv.org/abs/cond-mat/0703002).
 
-| Quoted quantity | $G_N$ (MHz) | $G_{01}$ (MHz) | $n_{\rm crit}$ at 7 GHz |
+At zero charge the qubit frequency is $f_{01}=5.304$ GHz. Write $G_N$ for the coupling coefficient multiplying the shifted charge operator in frequency units. The qubit transition samples one matrix element,
+$$
+G_{01}=G_N|\langle 0|\hat N|1\rangle|_{n_g=0}=1.087801\,G_N.
+$$
+We calibrate once and hold $G_N$ fixed as charge varies. Both readings of the quoted 100 MHz are possible.
+
+| Quantity specified | $G_N$ (MHz) | $G_{01}$ (MHz) | Two-level $n_{\rm crit}$ at 7 GHz |
 |---|---:|---:|---:|
-| Charge coefficient | 100 | 108.7801 | 60.79 |
-| Transition coupling | 91.9286 | 100 | 71.93 |
+| Charge coefficient | 100.00 | 108.78 | 60.8 |
+| Transition coupling | 91.93 | 100.00 | 71.9 |
 
-## Why the frequency matters
+The two-level estimate $n_{\rm crit}=(f_{01}-f_r)^2/(4G_{01}^2)$ compares photon-enhanced coupling with detuning from the resonator frequency $f_r$. It omits multiphoton resonances with upper levels.
 
-For the charge-coefficient calibration, replace $a+a^\dagger$ by $2\sqrt{\bar n}\cos(2\pi f_rt)$ to survey the driven spectrum. At 7 GHz, three photons couple levels one and six. Refining the crossing in charge gives gaps of 0.495 and 0.550 MHz at successive mean photon numbers of 6 and 6.5. A zero-charge calculation misses the crossing. The [frequency survey](runs/03_survey.png) identifies samples near 7.3 GHz that postpone this limitation.
+## What changes under a classical drive?
 
-The quantized calculation resolves individual photon states. At 7 GHz, the first detected gap above 0.50 MHz occurs at Fock index 8. At the nine higher frequencies the relevant pair is $|0,n\rangle$ and $|7,n-4\rangle$. The field can admit considerably more photons before that crossing becomes wide.
-
-![Last passing indices for dressing and avoided crossings under both calibrations.](runs/05_limits.png)
-
-## What the two tests measure
-
-Keep every detected computational crossing gap below 0.50 MHz. Also limit typical changes in the qubit state. For the dressed eigenstate $|\psi_{j,n}\rangle$ connected to qubit level $j$ and photon index $n$, require
+A coherent field of mean photon number $\bar n$ drives the transmon periodically,
 $$
-D(n)=\max_{j=0,1}\operatorname{median}_{n_g}
-\left[1-\sum_m|\langle j,m|\psi_{j,n}\rangle|^2\right]\leq 0.15 .
+H(t)/h=H_t/h+2G_N\sqrt{\bar n}\,(\hat N-n_g)\cos(2\pi f_rt).
 $$
-The median uses 101 evenly spaced charges on $[0,0.5]$. Summing over all photon states $m$ isolates changes of transmon level. At 7.26 GHz with $G_{01}=100$ MHz, the median deficit on the excited branch at $n=25$ is 14.970%. Restricting the overlap to $m=n$ would give 15.004% and reject that state.
+A Floquet mode repeats after one period up to a phase. That phase defines its quasienergy modulo $hf_r$. The excited qubit state $|1\rangle$ matters because readout must distinguish it from $|0\rangle$. Follow the blue color across the gap below. Three drive photons bring $|1\rangle$ into resonance with $|6\rangle$ at a drive far below the two-level estimate.
 
-Ordinary dispersive mixing accounts for much of this dressing. The [cavity pull](runs/06_pull.png) stays large even as the state changes. At 7.26 GHz with $G_N=100$ MHz, the median full cavity frequency difference at $n=9$ is $-2.23$ MHz. The useful contrast motivates this choice among the tested samples.
+![Quasienergies at 7 GHz with the charge coefficient set to 100 MHz and a mean of 6.5 photons. Color gives the weight of the excited qubit state at a fixed drive phase.](runs/11_modes.png)
 
-**Even a small gap can hide strong mixing.** At 7.25 GHz, the [resolved crossing](runs/04_crossing.png) near $n_g=0.17659432$ has a gap of only 0.463 MHz for $G_N=100$ MHz and $n=21$. At its center, roughly half of each eigenstate lies in transmon levels three and higher. The median cannot bound every offset charge.
+The [blue diamonds in the frequency scan](runs/03_survey.png) mark candidates for further study. That scan used a chosen gap of $h\times0.50$ MHz to compare resonances. Even a smaller gap can hide strong mixing.
 
-## From a Fock cutoff to a drive setting
+## What does a photon do to the joint system?
 
-Let $K$ be the last consecutive passing index from vacuum common to the selected frequencies. For a coherent field choose a conservative tail budget
+We now quantize the resonator. Its annihilation operator $a$ removes one photon. The static Hamiltonian is
 $$
-T_K(\bar n)=1-e^{-\bar n}\sum_{m=0}^{K}\frac{\bar n^m}{m!}\leq 10^{-3}.
+H/h=H_t/h+f_r a^\dagger a+G_N(\hat N-n_g)(a+a^\dagger).
 $$
+Write $|k,m\rangle$ for transmon level $k$ and $m$ photons. The [charge scan](runs/04_crossing.png) shows two eigenstates exchanging their dominant components as charge changes. To study increasing photon occupation we hold charge fixed and follow a sequence of joint eigenstates.
 
-| Across the nine samples | $G_N=100$ MHz | $G_{01}=100$ MHz |
-|---|---:|---:|
-| Gap alone, last pass / first failure | 21 / 22 | 25 / 26 |
-| Both tests, last pass / first failure | 20 / 21 | 24 / 25 |
-| Mean at tail equality, rounded | 9.6193 | 12.3370 |
-| **Suggested integer mean** | **9** | **12** |
-| Tail at that mean | $4.39\times10^{-4}$ | $6.86\times10^{-4}$ |
+Following [Dumas et al., Secs. II.B and II.F](https://arxiv.org/html/2402.06615v2), start branch $B_j$ at the eigenstate with greatest overlap with $|j,0\rangle$. Advance all branches one step at a time. At each step, in increasing seed order, choose the unassigned state $\lambda$ maximizing $|\langle\lambda|a^\dagger|\psi\rangle|^2$. In each state measure the mean transmon level and resonator occupation,
+$$
+N_t=\sum_{k,m}k|\langle k,m|\psi\rangle|^2,\qquad N_r=\langle\psi|a^\dagger a|\psi\rangle .
+$$
+A rise of two levels helps distinguish abrupt excitation from gradual dressing. For each charge and each logical branch we record
+$$
+N_j^*(n_g)=\min_{\psi\in B_j}\{N_r(\psi)\mid N_t(\psi)\ge j+2\},\quad j=0,1.
+$$
+An empty set means the tracked states leave this onset unresolved. These thresholds flag susceptibility to ionization. They give no transition probability.
 
-The [tail probability](runs/07_tail.png) measures occupancy above an imposed cutoff. Dressing grows smoothly. The first excluded state need not trigger a transition. Predicting readout speed or error would require the actual pulse, cavity linewidth and dissipation.
+![At 7.25 GHz the arrows connect successive photon additions at fixed charge. With parallel assignment the branches exchange character. A leftward step reduces the mean photon number in the resonator.](runs/08_exchange.png)
 
-## How far the evidence reaches
+The two mixed states compete for the same successor. If the ground branch gets first choice, it returns to low excitation at the next step. [Changing the assignment order](runs/14_order.png) preserves strong mixing at all 20 tested resonances. The first qualifying step survives in each case. The minimum qualifying occupation can occur later and depends on the assignment.
 
-- The [bare bands](runs/01_bands.png) and [matched oscillator comparison](runs/02_floquet.png) explain the failure of the low-level approximation. A separate one-period propagator reproduces the 7 GHz gap at $\bar n=6.5$ within 1 Hz.
-- The quantized scan follows photon addition by overlap and refines exchanges of bare-state character in charge. It uses 14 transmon levels and 70 photon states. A separate charge-basis calculation resolves the level-seven pair at both adjacent gap indices for all 18 frequency and coupling combinations. The closest passing gap is 0.497601 MHz at 7.32 GHz for $G_{01}=100$ MHz and $n=25$.
-- Independent dressing checks on 11 and 21 charges agree with the 101-charge decisions on both sides of each cutoff. The threshold crossings survive these checks. A different resonance between samples could still escape the search. No continuous frequency interval or uniform charge bound is implied.
+## Why the uniform survey misses resonances
 
-The spectrum and branch interpretation build on [Koch et al.](https://arxiv.org/abs/cond-mat/0703002), [Sank et al.](https://arxiv.org/abs/1606.05721), [Shillito et al.](https://arxiv.org/abs/2203.11235) and [Dumas et al.](https://arxiv.org/abs/2402.06615). The thresholds are explicit design choices for this comparison.
+For each frequency we count each of 401 evenly spaced charges on $[0,0.5]$ once if either branch reaches its threshold by a specified occupation. The table gives the **largest count across the nine candidate frequencies** at each budget using 18 transmon levels and 88 photon states. The separate 7 GHz control is excluded.
+
+| Mean occupation budget | 10 | 20 | 30 | 40 |
+|---|---:|---:|---:|---:|
+| $G_N=100$ MHz | 1 | 1 | 5 | 9 |
+| $G_{01}=100$ MHz | 0 | 3 | 5 | 7 |
+
+These counts depend on charge spacing and basis size. At 7.26 GHz with $G_N=100$ MHz, [one peak on the excited branch](runs/13_zoom.png) exceeds threshold over only about $3.6\times10^{-6}$ Cooper pairs. One grid spacing spans more than 300 such widths. At $n_g=0.135$ a different apparent hit disappears when we enlarge the basis. The counts cannot rank nearby frequencies reliably.
+
+![Filled symbols show resonant charges found by minimizing the splitting between the states dominated away from resonance by levels zero and seven. Open symbols give the nearest grid samples. Each pair uses the same photon addition step.](runs/10_charges.png)
+
+At each candidate frequency and both calibrations, four photons mix $|0,10\rangle$ and $|7,6\rangle$. Both assignments cross the ground-branch threshold at step ten, with $N_r\simeq8$ there. The parallel construction gives a later minimum near seven. This explains how even a zero count in the table can coexist with a resolved resonance.
+
+## What would establish a reliable operating window?
+
+At 7.26 GHz compare the energies $E_{j,n}$ of successive states on branch $j$. The signed separation of the two resonator frequencies is
+$$
+\delta f_r(n)=\frac{E_{1,n+1}-E_{1,n}-E_{0,n+1}+E_{0,n}}{h}.
+$$
+At step ten its charge median is about $-2.23$ MHz for the charge calibration and $-1.89$ MHz for the transition calibration. This [frequency contrast](runs/06_pull.png) motivates testing the readout there. It alone cannot establish a readout time or fidelity.
+
+Earlier recommendations of nine or twelve photons combined a 15% median dressing tolerance, a gap criterion and a [Poisson occupancy tail](runs/07_tail.png). Those choices belong to the historical comparison. Reversible dressing can disappear on an adiabatic return. A gap alone gives no traversal rate. [Sank et al.](https://arxiv.org/abs/1606.05721) measured populations after stimulation and ringdown.
+
+Before setting a drive limit, compare the measured charge distribution with the resolved resonances and check the final populations for the intended pulse and resonator linewidth. The present comparison excludes pulse dynamics and dissipation.

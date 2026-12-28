@@ -34,16 +34,16 @@ save(name,dict(mean_photons=(n,'photons'),offset_charge=(q,'2e'),transmon_levels
     gap_vs_steps=(1e3*cs,'quadrature_steps','MHz'),midpoint_gap=(cc,'midpoint_steps','MHz'),
     period_propagator=(U,'output_level input_level','1')),drive_GHz=7.,charge_MHz=100.,
     propagator_ng=q0,propagator_mean=n[i])
-ax=panel('The cosine spectrum admits sharp resonances',
-    r'7.00 GHz   ·   $G_N=100$ MHz   ·   Period-averaged weights on the excited branch',
-    r'Mean photon number $\bar n$',r'Weight in levels $j\geq 3$ (%)')
+ax=panel('Floquet upper-level occupation at 7 GHz',
+    r'Mean photon number $\bar n$',r'$\langle P_{\geq 3}\rangle_T$ (%)')
 mask=(n>0)&(n<=12)
 ax.set_yscale('log')
-ax.scatter(n[mask],100*leak.max(axis=0)[mask],s=44,color=ink,label='Cosine, largest of 101 charges')
-ax.plot(n[mask],100*duff[mask],ls='--',color=gray,label='Matched Duffing')
+ax.scatter(n[mask],100*leak.max(axis=0)[mask],s=42,color=blue,
+    label=r'Cosine, $\max_{n_g}$ over 101 charges',zorder=3)
+ax.plot(n[mask],100*duff[mask],ls='--',color=amber,label='Matched Duffing oscillator')
 ax.set(xticks=range(0,13,2),xlim=(0,12.4),ylim=(1e-4,100))
 ax.legend(loc='upper left')
-finish(name,ax,'Charge tunes upper transmon levels into resonance. The matched oscillator misses\nthese peaks. A finer charge search resolves crossings between the samples.')
+finish(name,ax)
 checks(steps,cc,.001,first_sample=n[i],gap_before_MHz=gap[i-1],gap_MHz=gap[i],
        midpoint_error_MHz=err,unitarity_error=np.linalg.norm(U.conj().T@U-np.eye(16)),
        minimum_state1_share=min(w),step_error_MHz=abs(cs[-1]-cs[-2])*1e3,

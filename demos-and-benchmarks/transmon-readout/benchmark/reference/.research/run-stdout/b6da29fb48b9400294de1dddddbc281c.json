@@ -1,0 +1,7 @@
+{
+  "run_id": "run-e2bfb051",
+  "started_at": "2026-12-28T02:21:15.271563+00:00",
+  "exit_code": 0,
+  "truncated": false,
+  "stdout": "CONVERGENCE: {\"convergence_cutoffs\": [14.0, 16.0, 18.0], \"convergence_values\": [0.07013027238874399, 0.07013027206061057, 0.07013027206070908], \"convergence_tol\": 1e-05}\nMETRICS_JSON: {\"parallel_after\": 6.7890364220626465, \"priority_after\": 0.07013027206070908, \"parallel_min\": 18.11102987788108, \"priority_min\": 19.022113797839985, \"common_hits\": 20.0, \"center_minimum\": 3.43197995614813, \"low_priority_min\": 8.003308680548088, \"high_priority_min\": 8.013650240930433}\n"
+}

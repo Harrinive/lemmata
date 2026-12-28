@@ -1,0 +1,46 @@
+{
+  "receipt_id": "rcpt-5a79768cd4ee",
+  "contract_id": "default-physics-check",
+  "contract_sha256": "d15be51c4f2f2da79f21be48c75d665e37b40bd762182c03c89588cfbf2ec5ff",
+  "conventions_sha256": "cc7c5ceb315359d7b356a2f0469379b2dfe485c763a670a165ed7da032246e29",
+  "run_id": "run-5aec416c",
+  "passed": true,
+  "results": [
+    {
+      "name": "conventions_match",
+      "passed": true,
+      "status": "pass",
+      "measured": 0.0,
+      "tolerance": 0.0,
+      "message": "All 10 ASSERT_CONVENTION statement(s) match conventions.yaml.",
+      "observations": 10
+    },
+    {
+      "name": "no_nan_inf",
+      "passed": true,
+      "status": "pass",
+      "measured": 0.0,
+      "tolerance": 0.0,
+      "message": "All 4 numeric array(s)/value(s) are finite.",
+      "observations": 11
+    },
+    {
+      "name": "convergence_ladder",
+      "passed": true,
+      "status": "pass",
+      "measured": 7.377995783763858e-15,
+      "tolerance": 1e-6,
+      "message": "Converged (abs delta 16.0 -> 20.0 = 7.378e-15 <= 1.000e-06; step deltas=[2.527e-14, 8.093e-15, 7.378e-15]).",
+      "observations": 4
+    }
+  ],
+  "created_at": "2026-12-28T02:23:14.748155+00:00",
+  "receipt_sha256": "64ee4a6b36d1db8b067e95bd5a43eca43df880a030e677587ddbe887673b367f",
+  "source_sha256": {
+    "scripts/matched.py": "0eef47955926f11e294e5e21793b002ec823c93d6e99165eac089d187e963ada",
+    "scripts/common.py": "2025a127585e08f0b47edb90f9a65950e845e00f23de5c81aeec043299ae0d7a",
+    "sources/method/study02_duffing_vs_cosine.py": "d73b788683877c87998ff6fcf735a0f5e634be09bfedfb4f40dca9f919224401"
+  },
+  "conventions_file": "conventions.yaml",
+  "metrics_sha256": "b7bac214a4941c480a8437d70d9ea233c70a5d70aa32fe4c7f6ea7c5d46fb7e5"
+}

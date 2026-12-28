@@ -17,15 +17,15 @@ save(name,dict(frequency=(f,'GHz'),transmon_levels=(levels,'levels'),charge_samp
     typical_dressing_limit=(dr,'frequency','photons'),cavity_pull=(chi,'frequency','MHz'),
     gap_vs_levels=(v,'transmon_levels','MHz'),gap_vs_mesh=(w,'charge_samples','MHz')),
     scan_limit=cap,charge_MHz=100.,gap_threshold_MHz=.5)
-ax=panel('Fixing charge at zero hides resonances',
-    r'Floquet survey   ·   $G_N=100$ MHz   ·   Gap threshold 0.50 MHz   ·   Scan stops at 50',
+ax=panel('Floquet gap screen',
     r'Resonator frequency $f_r$ (GHz)',r'Last passing $\bar n$ sample')
-ax.scatter(f,z,facecolors='none',edgecolors=gray,s=36,label='Zero charge',lw=1.3)
-ax.scatter(f,g,color=ink,s=16,label='Refined charge')
-ax.scatter(f[band],g[band],color=blue,s=29,marker='D',lw=.6,edgecolor='white',label='Selected samples')
-ax.set(xlim=(5.76,8.04),ylim=(-2,63),yticks=[0,10,20,30,40,50],xticks=np.arange(5.8,8.05,.2))
-ax.tick_params(axis='x',labelsize=11)
-ax.legend(loc='lower left',bbox_to_anchor=(0,.838),ncol=3,facecolor='white',frameon=False,edgecolor='none',framealpha=.96,columnspacing=1)
-finish(name,ax,'Changing charge brings additional levels into resonance. The cluster near 7.3 GHz\nmerits a quantized check. Points at 50 give lower bounds on the cutoff.')
+ax.scatter(f,z,facecolors='none',edgecolors=gray,s=36,label=r'$n_g=0$',lw=1.3)
+ax.scatter(f[~band],g[~band],color=ink,s=17,label='Refined charge')
+ax.scatter(f[band],g[band],color=blue,s=46,marker='D',lw=.7,edgecolor='white',
+    label='Selected samples',zorder=3)
+ax.axhline(cap,ls=':',lw=1.4,color=gray,label='Scan cap',zorder=1)
+ax.set(xlim=(5.76,8.04),ylim=(-2,59),yticks=range(0,51,10),xticks=np.arange(5.8,8.05,.2))
+ax.legend(loc='upper center',ncols=4,columnspacing=1.3)
+finish(name,ax)
 checks(ng,w,.0001,level_error_MHz=abs(v[-1]-v[-2]),zero_charge_bound=z[i],
        refined_at_7GHz=g[i],selected_min=g[band].min(),selected_max=g[band].max())

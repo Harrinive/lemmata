@@ -1,5 +1,5 @@
 """Numerical and plotting conventions for the readout comparison."""
-import os, json, textwrap
+import json
 from pathlib import Path
 import h5py
 import numpy as np
@@ -51,17 +51,15 @@ mpl.rcParams.update({'font.size':13,'text.color':ink,'axes.labelcolor':ink,
     'axes.spines.right':False,'mathtext.fontset':'dejavusans','legend.frameon':False,
     'legend.fontsize':11.5,'lines.linewidth':2.4,'axes.labelpad':6})
 
-def panel(title, subtitle, xlabel, ylabel):
-    fig, ax = plt.subplots(figsize=(9,5.65))
-    fig.subplots_adjust(left=.134,right=.961,top=.782,bottom=.30)
-    fig.text(.065,.91,title,weight='bold',fontsize=18.3)
-    fig.text(.066,.845,subtitle,fontsize=12.2,color=gray)
+def panel(title, xlabel, ylabel):
+    fig, ax = plt.subplots(figsize=(9,5.65),layout='constrained')
+    fig.get_layout_engine().set(w_pad=.22,h_pad=.2)
+    ax.set_title(title,loc='left',weight='bold',fontsize=19,pad=13)
     ax.set(xlabel=xlabel,ylabel=ylabel)
     ax.grid(axis='y',color='#DFE7EC',lw=.8)
     ax.set_axisbelow(True)
     return ax
 
-def finish(name, ax, caption):
-    ax.figure.text(.066,.104,caption,fontsize=12.3,linespacing=1.38,va='top')
+def finish(name, ax):
     ax.figure.savefig('runs/'+name+'.png',dpi=190,facecolor='white')
     plt.close(ax.figure)

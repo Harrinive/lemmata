@@ -1,0 +1,46 @@
+{
+  "receipt_id": "rcpt-e64c4814742d",
+  "contract_id": "default-physics-check",
+  "contract_sha256": "36ae2f75e07cabcb619cfa768217d6c169a021a1e4a2c4791f8bb1084f12d244",
+  "conventions_sha256": "cc7c5ceb315359d7b356a2f0469379b2dfe485c763a670a165ed7da032246e29",
+  "run_id": "run-f0ae927f",
+  "passed": true,
+  "results": [
+    {
+      "name": "conventions_match",
+      "passed": true,
+      "status": "pass",
+      "measured": 0.0,
+      "tolerance": 0.0,
+      "message": "All 1 ASSERT_CONVENTION statement(s) match conventions.yaml.",
+      "observations": 1
+    },
+    {
+      "name": "no_nan_inf",
+      "passed": true,
+      "status": "pass",
+      "measured": 0.0,
+      "tolerance": 0.0,
+      "message": "All 9 numeric array(s)/value(s) are finite.",
+      "observations": 18
+    },
+    {
+      "name": "convergence_ladder",
+      "passed": true,
+      "status": "pass",
+      "measured": 5.6843418860808015e-11,
+      "tolerance": 0.00001,
+      "message": "Converged (abs delta 16.0 -> 18.0 = 5.684e-11 <= 1.000e-05; step deltas=[1.637e-04, 3.165e-07, 4.832e-10, 5.684e-11]).",
+      "observations": 5
+    }
+  ],
+  "created_at": "2026-12-28T02:23:14.899003+00:00",
+  "receipt_sha256": "a8a8a1bee1011a11d66796d9ddc66e1b717b91d69d89cb7c6176560aa30bd561",
+  "source_sha256": {
+    "scripts/05_limits.py": "9d2234d932163ad2177dbbdc67d8c039dd84d4e5a4d121ddaa91e73ed29edb84",
+    "scripts/common.py": "2025a127585e08f0b47edb90f9a65950e845e00f23de5c81aeec043299ae0d7a",
+    "scripts/doublet.py": "828bae5f1463d5e38eba0560a7a2ddb23402c8b4ff1fb9383d2ef721922bd66a"
+  },
+  "conventions_file": "conventions.yaml",
+  "metrics_sha256": "87b55326741eac45935516e25d24432022e082e4a6adbed3f733bba9776884df"
+}

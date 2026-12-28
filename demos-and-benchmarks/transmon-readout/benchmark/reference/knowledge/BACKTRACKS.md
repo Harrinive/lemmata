@@ -62,3 +62,38 @@ evidence_refs:
  - runs/04_crossing.h5#/results/charge_center
 reconsider_when: The measured charge distribution excludes the resonant interval or the criterion concerns a specified quantile.
 ```
+
+## [BT-003] Reversible dressing need not leave a residual transition
+
+A nondegenerate eigenstate following an exactly retraced adiabatic path returns up to a phase in the absence of dissipation. The bare level weights can change throughout the path.
+
+```yaml backtrack
+id: BT-003
+title: Dressing alone cannot set the readout power
+regime:
+  residual_transition: true
+hypothesis: Substantial intermediate dressing guarantees a transition after the resonator empties.
+reason_ruled_out: Reversibility supplies a counterexample for any imposed intermediate dressing threshold.
+evidence_refs:
+ - knowledge/claims/A-10.md
+ - knowledge/claims/C-06.md
+reconsider_when: A specified pulse and loss model connect the intermediate state to final populations.
+```
+
+## [BT-004] A branch label can depend on assignment order
+
+At the four-photon crossing, two branches compete for the same eigenstate after photon addition. Both assignments identify strong mixing at resonance.
+
+```yaml backtrack
+id: BT-004
+title: A persistent branch swap is assignment dependent
+regime:
+  f_r_GHz: 7.25
+  G_N_MHz: 100
+hypothesis: The branch remains highly excited after the doublet irrespective of assignment order.
+reason_ruled_out: Giving the ground branch first choice returns it to low excitation at the next step.
+evidence_refs:
+ - runs/14_order.h5#/results/parallel_excitation
+ - runs/14_order.h5#/results/priority_excitation
+reconsider_when: A specified pulse selects a physical path through competing levels.
+```

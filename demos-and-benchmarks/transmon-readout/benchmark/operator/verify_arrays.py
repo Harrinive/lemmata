@@ -1,9 +1,11 @@
+import hashlib
 import json
 import sys
 from pathlib import Path
 
 import h5py
 import numpy as np
+import yaml
 from lemmata_cli.workbench_service import WorkbenchService
 from lemmata_core import load_workspace_receipts
 from lemmata_kg import audit_graph_compact
@@ -59,17 +61,37 @@ for f in sorted((d / "runs").glob("*.h5")):
                         path,
                     )
                 assert np.allclose(values, fn(dataset[:]), atol=2e-13, rtol=2e-13), (v.path, mode)
-expected = json.loads(
-    (Path(__file__).resolve().parents[1] / "review/records/checks.json").read_text()
-)
-# The historical browser classified tail_at_cutoff as an axis by its name.
-# Use the HDF5 dimension scales so this result also gets checked.
-assert (info["arrays"], info["dimension_scales"]) == (79, 27)
-for key in ("datasets", "files", "complex"):
-    assert info[key] == expected[key], (key, info[key], expected[key])
+# The 0.2 review packet stays frozen. Check this reference against its own
+# primary data, model definitions and attached evidence.
+claims = {}
+for path in (d / "knowledge/claims").glob("*.md"):
+    claim = yaml.safe_load(path.read_text().split("---", 2)[1])
+    assert claim["id"] == path.stem
+    claims[claim["id"]] = claim
+    for artifact in claim["artifacts"]:
+        if artifact.get("file"):
+            assert (d / artifact["file"]).is_file(), artifact
+        if artifact.get("hdf5_path"):
+            with h5py.File(d / artifact["file"]) as data:
+                assert artifact["hdf5_path"] in data
+    if claim.get("priority") == "core":
+        assert any(a.get("arxiv_id") for a in claim["artifacts"])
+    if claim.get("kind") == "numeric":
+        assert claim["status"] == ("superseded" if path.stem == "C-07" else "proposed")
+    if claim.get("kind") == "question":
+        assert claim["status"] != "verified"
+for source, kind, target in [
+    ("C-03", "refutes", "H-01"),
+    ("A-10", "refutes", "H-02"),
+    ("A-09", "supersedes", "A-03"),
+    ("A-12", "supersedes", "C-07"),
+]:
+    assert claims[target]["priority"] == "archived"
+    assert claims[target]["status"] == ("refuted" if kind == "refutes" else "superseded")
+    assert any(e["kind"] == kind and e["target"] == target for e in claims[source]["edges"])
 g = audit_graph_compact(d)
-for key in ("total_claims", "total_edges", "cluster_count", "priority_counts"):
-    assert g[key] == expected["graph"][key], (key, g[key], expected["graph"][key])
+assert g["total_claims"] == len(claims) == 29 and g["cluster_count"] == 6
+assert g["priority_counts"] == {"core": 8, "supporting": 17, "archived": 4}
 assert g["core_subgraph_connected"] and not g["warnings"] and not g["has_cycles"]
 info["graph"] = g
 recs = load_workspace_receipts(d)
@@ -78,7 +100,7 @@ runs = {
     for line in (d / "runs/runs.jsonl").read_text().splitlines()
     if line.strip()
 }
-assert len(recs) == len(runs) == expected["receipts"] and {r.run_id for r in recs} == runs, (
+assert len(recs) == len(runs) == len(info["files"]) == 15 and {r.run_id for r in recs} == runs, (
     "Missing or invalid verification records"
 )
 assert all(
@@ -88,9 +110,90 @@ assert all(
 info["receipts"] = len(recs)
 studies = WorkbenchService(d).list_studies(include_thumbnails=False)["studies"]
 info["health"] = {s["title"]: s["overall_health"] for s in studies}
-assert (
-    len(studies) == 7
-    and info["health"] == expected["health"]
-    and set(info["health"].values()) == {"pass"}
+assert len(studies) == 11 and set(info["health"].values()) == {"pass"}
+records = {}
+for folder in ("run-stdout", "run-metrics"):
+    captures = [json.loads(p.read_text()) for p in (d / ".research" / folder).glob("*.json")]
+    records[folder] = {r["run_id"]: r for r in captures}
+    assert len(captures) == len(runs) and set(records[folder]) == runs
+for rid, capture in records["run-stdout"].items():
+    assert not capture["truncated"] and capture["exit_code"] == 0
+    (measured,) = [
+        json.loads(line[13:])
+        for line in capture["stdout"].splitlines()
+        if line.startswith("METRICS_JSON:")
+    ]
+    saved = records["run-metrics"][rid]
+    assert measured == saved["metrics"]
+    for file, digest in saved["input_sha256"].items():
+        assert hashlib.sha256((d / file).read_bytes()).hexdigest() == digest
+
+
+def arrays(name):
+    with h5py.File(d / "runs" / (name + ".h5")) as h:
+        return {k: a[:] for k, a in h["results"].items()}
+
+
+# Check the state labels on both sides of the two avoided crossings.
+cross = arrays("04_crossing")
+for key, mask in (("endpoint_overlap_0_21", np.eye(2)), ("endpoint_overlap_7_17", 1 - np.eye(2))):
+    assert np.array_equal(cross[key] > 0.5, mask.astype(bool))
+assert np.array_equal(
+    arrays("11_modes")["level_one"][[0, -1]] > 0.5, [[False, True], [True, False]]
+)
+
+# Ground and excited hits are a union. An unresolved onset has sentinel -1.
+small, large = arrays("09_survey"), arrays("12_basis")
+centers, order = arrays("10_charges"), arrays("14_order")
+for i, mode in enumerate(("charge_", "transition_")):
+    for data in (small, large):
+        for suffix in ("", "higher_", "lower_") if data is small else ("",):
+            onset = np.stack(
+                [data[mode + suffix + branch + "_onset"] for branch in ("ground", "excited")]
+            )
+            assert np.all((onset == -1) | (onset >= 0))
+            first = np.where(onset < 0, np.inf, onset).min(axis=0)
+            hits = first[:, :, None] <= np.arange(41)
+            frac = data[mode + suffix + ("threshold_" if suffix else "") + "fraction"]
+            np.testing.assert_array_equal(hits.mean(axis=1), frac)
+            if data is small and not suffix:
+                for b in (10, 20, 30, 40):
+                    mesh = [hits[:, ::stride, b].mean(axis=1) for stride in (8, 4, 2, 1)]
+                    np.testing.assert_array_equal(mesh, data[mode + "mesh_at_" + str(b)])
+        assert np.all(small[mode + "lower_threshold_fraction"] >= small[mode + "fraction"])
+        assert np.all(small[mode + "higher_threshold_fraction"] <= small[mode + "fraction"])
+    maxima = np.rint(401 * large[mode + "fraction"][1:, 10::10].max(axis=0)).astype(int)
+    np.testing.assert_array_equal(maxima, ([1, 1, 5, 9], [0, 3, 5, 7])[i])
+    assert np.all(centers[mode + "center_excitation"] > 3.4)
+    assert np.all(centers[mode + "nearest_excitation"] < 0.26)
+    assert np.all(centers[mode + "gap"] < 0.1)
+    rows = slice(2 + 9 * i, 11 + 9 * i)
+    np.testing.assert_array_equal(centers[mode + "center"], order["charge"][rows])
+    np.testing.assert_allclose(
+        centers[mode + "onset"][:, -1], order["parallel_minimum"][rows], atol=1e-6
+    )
+    np.testing.assert_allclose(
+        np.median(small[mode + "frequency_difference_at_10"][3]), (-2.23, -1.89)[i], atol=0.005
+    )
+assert small["charge_excited_onset"][3, 108] > 0 > large["charge_excited_onset"][3, 108]
+assert 3.5 < arrays("13_zoom")["width"][-1] < 3.7
+for variant in ("parallel_", "priority_"):
+    hits = order[variant + "excitation"] >= 2 + order["seed"][:, None]
+    assert hits.any(axis=1).all()
+    np.testing.assert_array_equal(hits.argmax(axis=1), [21, 7] + [10] * 18)
+    np.testing.assert_array_equal(hits.argmax(axis=1), order[variant + "first_step"])
+    occupations = order[variant + "occupation"]
+    np.testing.assert_array_equal(
+        np.where(hits, occupations, np.inf).min(axis=1), order[variant + "minimum"]
+    )
+    np.testing.assert_array_equal(
+        occupations[np.arange(20), hits.argmax(axis=1)], order[variant + "first_occupation"]
+    )
+np.testing.assert_allclose(
+    order["parallel_first_occupation"], order["priority_first_occupation"], atol=1e-5
+)
+assert order["priority_excitation"][0, 22] < 0.1 < 6 < order["parallel_excitation"][0, 22]
+np.testing.assert_allclose(
+    arrays("08_exchange")["transmon_excitation"][0], order["parallel_excitation"][0], atol=1e-5
 )
 print(json.dumps(info, indent=2))

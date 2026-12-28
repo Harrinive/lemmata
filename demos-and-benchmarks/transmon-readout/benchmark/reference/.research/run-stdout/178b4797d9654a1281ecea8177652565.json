@@ -1,7 +1,0 @@
-{
-  "run_id": "run-290e58f4",
-  "started_at": "2026-12-27T17:15:05.295796+00:00",
-  "exit_code": 0,
-  "truncated": false,
-  "stdout": "21 (np.float64(0.1765943193442544), np.float64(0.46313524657648486), array([0.50017303, 0.49979805]), array([0.46841801, 0.46833588]))\n15 (np.float64(0.41628295739048016), np.float64(0.14354372527236592), array([0.49989765, 0.50102645]), array([0.45305353, 0.4521975 ]))\nCONVERGENCE: {\"convergence_cutoffs\": [14.0, 18.0, 24.0], \"convergence_values\": [0.46313524657648486, 0.46313524657648486, 0.46313524657648486], \"convergence_tol\": 1e-05}\nMETRICS_JSON: {\"charge_center\": 0.1765943193442544, \"charge_gap_MHz\": 0.46313524657648486, \"transition_center\": 0.41628295739048016, \"transition_gap_MHz\": 0.14354372527236592, \"transition_drift_MHz\": 0.0, \"charge_lower\": 0.5001730273200421, \"charge_upper\": 0.49979804926366844, \"transition_lower\": 0.4998976549597619, \"transition_upper\": 0.501026454242171}\n"
-}

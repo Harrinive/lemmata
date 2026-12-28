@@ -1,7 +1,0 @@
-{
-  "run_id": "run-fbaf6c19",
-  "started_at": "2026-12-27T17:14:53.896869+00:00",
-  "exit_code": 0,
-  "truncated": false,
-  "stdout": "CONVERGENCE: {\"convergence_cutoffs\": [256.0, 512.0, 1024.0, 2048.0], \"convergence_values\": [0.5496773222088032, 0.5496961384386144, 0.5497023480746042, 0.5497039945809533], \"convergence_tol\": 0.001}\nMETRICS_JSON: {\"first_sample\": 6.5, \"gap_before_MHz\": 0.4953644787979439, \"gap_MHz\": 0.5497045487008467, \"midpoint_error_MHz\": 5.541198934144731e-07, \"unitarity_error\": 2.870134881617726e-12, \"minimum_state1_share\": 0.4766963336168178, \"step_error_MHz\": 2.885247596395857e-09, \"cosine_weight\": 0.12295652555400398, \"duffing_weight\": 0.0005066872653416636}\n"
-}

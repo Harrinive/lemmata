@@ -17,21 +17,42 @@ rows=[pair(7.25,21,0,q+t) for t in off]
 p=np.stack([t[1] for t in rows])
 gap=np.array([t[0] for t in rows])
 assert min(a[-1,2:].min(),b[-1,2:].min())>.45
-save(name,dict(charge_displacement=(off,'2e'),charge_cutoff=(cuts,'2e')),dict(
+ends=[0,-1]
+product_states=[(0,21),(7,17)]
+partner_level,partner_photons=product_states[1]
+endpoint_weights=[]
+for k in ends:
+    partner_gap,partner_weight,partner_overlap,_=pair(7.25,partner_photons,partner_level,q+off[k])
+    assert np.isclose(partner_gap,gap[k],rtol=0,atol=1.e-6)
+    assert np.allclose(partner_weight,p[k],rtol=0,atol=1.e-9)
+    endpoint_weights.append(np.column_stack([rows[k][2],partner_overlap]))
+endpoint_weights=np.stack(endpoint_weights)
+assert np.all(endpoint_weights.max(axis=2)>.5)
+assert np.array_equal(endpoint_weights.argmax(axis=2),[[0,1],[1,0]])
+save(name,dict(charge_displacement=(off,'2e'),charge_cutoff=(cuts,'2e'),
+     endpoint_charge_displacement=(off[ends],'2e'),eigenstate_energy_order=(range(2),'index')),dict(
      lower_high_weight=(p[:,0],'charge_displacement','1'),
      upper_high_weight=(p[:,1],'charge_displacement','1'),
      splitting=(gap,'charge_displacement','MHz'),photon_dimension=(dims,'charge_cutoff','states'),
+     **{f'endpoint_overlap_{j}_{n}':(endpoint_weights[:,:,k],'endpoint_charge_displacement eigenstate_energy_order','1')
+        for k,(j,n) in enumerate(product_states)},
      **{k+'_'+s:(t[:,j],'charge_cutoff',unit) for k,t in [('charge',a),('transition',b)]
         for j,(s,unit) in enumerate([('center','2e'),('gap','MHz'),('lower','1'),('upper','1')])}),
      frequency_GHz=7.25,charge_meaning_n=21,transition_meaning_n=15,reference_charge=q)
-ax=panel('A narrow gap can still mix the states equally',
- r'7.25 GHz   ·   $G_N=100$ MHz   ·   $|0,21\rangle$ and $|7,17\rangle$   ·   Minimum gap 0.463 MHz',
- r'Offset from $n_g^*=0.17659432$  ($10^{-6}$ Cooper pairs)',r'Weight in levels $j\geq 3$ (%)')
-ax.plot(off*1e6,p[:,0]*100,color=ink,label='Lower eigenstate')
-ax.plot(off*1e6,p[:,1]*100,color=gray,ls='--',label='Upper eigenstate')
-ax.set(xlim=(-200,200),ylim=(-3,103))
-ax.legend(loc='center left',fontsize=10.5)
-finish(name,ax,'The eigenstates exchange their character across a tiny charge interval. Even a gap\nbelow the screening threshold permits strong static mixing at its center.')
+ax=panel('Eigenstate mixing at the avoided crossing',
+ r'Offset charge $n_g-n_g^*$ ($10^{-6}$ Cooper pairs)',r'$P_{\geq 3}$ (%)')
+for branch,(label,color,style) in enumerate([
+        ('Lower eigenstate',blue,'-'),('Upper eigenstate',amber,'--')]):
+    ax.plot(off*1e6,p[:,branch]*100,color=color,ls=style,label=label)
+    for end,k in enumerate(ends):
+        j,n=product_states[endpoint_weights[end,branch].argmax()]
+        shift,align=(-6,'right') if end==0 else (6,'left')
+        ax.annotate(rf'$|{j},{n}\rangle$',(off[k]*1e6,p[k,branch]*100),
+            xytext=(shift,0),textcoords='offset points',color=color,ha=align,va='center')
+ax.set(xlim=(-255,255),ylim=(-3,103),xticks=range(-200,201,100))
+ax.legend(loc='upper center')
+finish(name,ax)
 checks(cuts,a[:,1],.00001,charge_center=q,charge_gap_MHz=a[-1,1],transition_center=b[-1,0],
       transition_gap_MHz=b[-1,1],transition_drift_MHz=abs(b[-1,1]-b[-2,1]),
-      charge_lower=a[-1,2],charge_upper=a[-1,3],transition_lower=b[-1,2],transition_upper=b[-1,3])
+      charge_lower=a[-1,2],charge_upper=a[-1,3],transition_lower=b[-1,2],transition_upper=b[-1,3],
+      minimum_endpoint_product_overlap=endpoint_weights.max(axis=2).min())

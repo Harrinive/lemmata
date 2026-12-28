@@ -1,4 +1,4 @@
-"""Compare the dressed pull and typical admixture in a representative device."""
+"""Compare the resonator frequency contrast and typical admixture."""
 from common import *
 name='06_pull'
 with source('study06') as h:
@@ -15,15 +15,15 @@ save(name,dict(fock_index=(n,'photons'),transmon_levels=(t,'states')),dict(
     dressing=(dr,'fock_index','1'),level_two_in_excited=(p2,'fock_index','1'),
     upper_weight=(p3,'fock_index','1'),pull_vs_levels=(1e3*cv,'transmon_levels','MHz')),
     frequency_GHz=fr,charge_MHz=100.)
-ax=panel('The cavity pull persists as dressing grows',
-    r'7.26 GHz   ·   $G_N=100$ MHz   ·   Median over offset charge   ·   Vacuum pull magnitude 2.27 MHz',
+ax=panel('State dressing and resonator contrast',
     r'Fock index $n$','Fraction (%)')
-ax.plot(n,dr*100,color=ink,label='Dressing')
-ax.plot(n,loss*100,ls='--',color=gray,label='Loss of pull magnitude')
-ax.axhline(15,color=ink,ls=':',lw=1.5)
-ax.text(.6,15.7,'Dressing threshold',fontsize=11)
+ax.plot(n,dr*100,color=blue,label=r'Dressing $D(n)$')
+ax.plot(n,loss*100,ls='--',color=amber,
+    label=(r'$1-|\widetilde{\chi}_1(n)/\widetilde{\chi}_1(0)|$' '\n'
+           r'$\widetilde{\chi}_1(n)=\mathrm{median}_{n_g}[f_r^{(1)}(n)-f_r^{(0)}(n)]$'))
+ax.axhline(15,color=gray,ls=':',lw=1.5,label='Historical 15% dressing screen')
 ax.legend(loc='upper left')
 ax.set(ylim=(-1,25),xlim=(0,35))
-finish(name,ax,'The qubit branches acquire weight in other levels before their cavity frequencies\nbecome much less distinguishable. The pull alone would miss the dressing limit.')
+finish(name,ax)
 checks(t,1e3*cv,1.e-5,pull0_MHz=chi[0],pull9_MHz=chi[9],pull21_MHz=chi[21],
        dressing21=dr[21],dressing22=dr[22],loss21=loss[21],level2_at21=p2[21])
