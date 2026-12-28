@@ -77,7 +77,17 @@ for path in (d / "knowledge/claims").glob("*.md"):
     if claim.get("priority") == "core":
         assert any(a.get("arxiv_id") for a in claim["artifacts"])
     if claim.get("kind") == "numeric":
-        assert claim["status"] == ("superseded" if path.stem == "C-07" else "proposed")
+        # An operator may already have accepted a claim in the live workspace.
+        if path.stem == "C-07":
+            assert claim["status"] == "superseded"
+        elif claim["status"] == "verified":
+            assert any(
+                event["action"] == "accept_claim" and event["actor"] == "researcher"
+                and event["payload"]["claim_id"] == path.stem
+                for event in map(json.loads, (d / ".research/events.jsonl").read_text().splitlines())
+            )
+        else:
+            assert claim["status"] == "proposed"
     if claim.get("kind") == "question":
         assert claim["status"] != "verified"
 for source, kind, target in [
@@ -90,8 +100,8 @@ for source, kind, target in [
     assert claims[target]["status"] == ("refuted" if kind == "refutes" else "superseded")
     assert any(e["kind"] == kind and e["target"] == target for e in claims[source]["edges"])
 g = audit_graph_compact(d)
-assert g["total_claims"] == len(claims) == 30 and g["cluster_count"] == 6
-assert g["priority_counts"] == {"core": 8, "supporting": 14, "archived": 8}
+assert g["total_claims"] == len(claims) == 31 and g["cluster_count"] == 6
+assert g["priority_counts"] == {"core": 8, "supporting": 15, "archived": 8}
 assert g["core_subgraph_connected"] and not g["warnings"] and not g["has_cycles"]
 info["graph"] = g
 recs = load_workspace_receipts(d)
@@ -100,7 +110,7 @@ runs = {
     for line in (d / "runs/runs.jsonl").read_text().splitlines()
     if line.strip()
 }
-assert len(recs) == len(runs) == len(info["files"]) == 16 and {r.run_id for r in recs} == runs, (
+assert len(recs) == len(runs) == len(info["files"]) == 17 and {r.run_id for r in recs} == runs, (
     "Missing or invalid verification records"
 )
 assert all(
@@ -108,7 +118,7 @@ assert all(
     for r in recs
 )
 figures = [json.loads(line) for line in (d / "runs/figures.jsonl").read_text().splitlines()]
-assert len(figures) == len({f["fig_path"] for f in figures}) == 15
+assert len(figures) == len({f["fig_path"] for f in figures}) == 16
 for fig in figures:
     assert hashlib.sha256((d / fig["fig_path"]).read_bytes()).hexdigest() == fig["sha256"]
     assert set(fig["run_ids"]) <= runs
@@ -138,6 +148,19 @@ def arrays(name):
     with h5py.File(d / "runs" / (name + ".h5")) as h:
         return {k: a[:] for k, a in h["results"].items()}
 
+
+# The integer survey and the close-up follow a moving three-photon resonance.
+trace = arrays("17_refinement")
+qstar = trace["resonant_charge"]
+gaps = trace["minimum_splitting"]
+assert np.all(np.diff(qstar, axis=1) > 0)
+assert np.max(abs(qstar[-1] - qstar[-2])) < 1e-7
+assert np.max(abs(gaps[-1] - gaps[-2])) < 1e-5
+assert gaps[-1, 10] < .5 < gaps[-1, 15] < gaps[-1, 20]
+np.testing.assert_allclose(qstar[-1, [15, 20]], [.406595, .407699], rtol=0, atol=5e-7)
+with h5py.File(d / "runs/11_modes.h5") as closeup:
+    assert abs(closeup.attrs["reference_charge"] - qstar[-1, 15]) < 1e-7
+    assert abs(closeup["results/gap_convergence"][-1] - gaps[-1, 15]) < 1e-5
 
 # Check the state labels on both sides of the two avoided crossings.
 cross = arrays("04_crossing")

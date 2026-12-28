@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent / "reference"
 ORDER = [
     "C-01 A-01",
-    "A-06 C-02 C-11 C-03 H-01",
+    "A-06 C-02 C-11 C-03 C-17 H-01",
     "A-02 C-04 A-05 C-06 A-10 H-02",
     "A-09 C-08 C-09 C-10 C-13 C-12 C-14 C-15",
     "Q-01 A-12 Q-02",

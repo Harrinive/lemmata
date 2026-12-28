@@ -1,6 +1,6 @@
 # Exploring the transmon reference
 
-Open the [offline reader](Readout.html) for the [answer](answer.md), the two coupling choices and all 15 figures. In [Compare](Readout.html#limits), select a frequency and move the photon budget. Compare the number of charges reaching threshold in each basis with the result at a refined resonance. All views use saved data.
+Open the [offline reader](Readout.html) for the [answer](answer.md), the two coupling choices and all 16 figures. In [Compare](Readout.html#limits), select a frequency and move the photon budget. Compare the number of charges reaching threshold in each basis with the result at a refined resonance. All views use saved data.
 
 For the native Knowledge Map and Compute Matrix, open this directory as a Lemmata workspace in VS Code or run the following command here.
 
@@ -12,7 +12,7 @@ Keep the worked example separate from the seed supplied to new researchers. The 
 
 ## Knowledge Map
 
-Eight core claims connect the main argument. The complete graph contains 30 claims and 57 connections. It distinguishes models from the interpretation of their results. Expand a claim for its notes and evidence. Show archived claims to inspect the two refutations and the two replacements.
+Eight core claims connect the main argument. The complete graph contains 31 claims and 59 connections. It distinguishes models from the interpretation of their results. Expand a claim for its notes and evidence. Show archived claims to inspect the two refutations and the two replacements.
 
 | Section | What to look for |
 |---|---|
@@ -23,17 +23,17 @@ Eight core claims connect the main argument. The complete graph contains 30 clai
 | Readout Stability | Compare the two resonator frequencies with the charge sensitivity. Which information would a readout pulse supply? |
 | Historical Screening Criteria | Inspect the old gap and dressing cutoffs and the Poisson tail. These explain the earlier answer. They cannot determine post-readout transition probabilities. |
 
-The fixed-charge hypothesis and the claim that dressing forces a residual transition are refuted. The branch diagnostic supersedes the original screening assumption. The conditional recommendation supersedes the proposed coherent means. The original calculation remains reproducible. Active numerical claims await scientific review even when their numerical checks pass.
+The fixed-charge hypothesis and the claim that dressing forces a residual transition are refuted. The branch diagnostic supersedes the original screening assumption. The conditional recommendation supersedes the proposed coherent means. The original calculation remains reproducible. Numerical claims start as proposals. A researcher can accept them after scientific review.
 
 ## Compute Matrix
 
-Use **Studies** to switch studies and **Data** to view the selected arrays. The 11 studies contain 16 runs. The table groups calculations by the question they address.
+Use **Studies** to switch studies and **Data** to view the selected arrays. The 11 studies contain 17 runs. The table groups calculations by the question they address.
 
 | Question | Saved results |
 |---|---|
 | How does offset charge change the isolated spectrum? | [Charge bands and coupling calibration](runs/01_bands.h5). |
 | What does the classical drive mix? | [Cosine transmon](runs/02_floquet.h5), [matched oscillator](runs/02_control.h5) and [quasienergies and level weights](runs/11_modes.h5). Compare a period average with the mode weights at a fixed drive phase. |
-| Where did the candidates come from? | The [historical frequency scan](runs/03_survey.h5) used the 100 MHz charge coefficient alone. The five blue diamonds motivated the denser nine-frequency comparison under both calibrations. |
+| Where did the candidates come from? | The [historical frequency scan](runs/03_survey.h5) used the 100 MHz charge coefficient alone. The [resonant charge](runs/17_refinement.h5) shifts as the field moves the energy levels. The five blue diamonds motivated the denser nine-frequency comparison under both calibrations. |
 | Which states mix at a small gap? | [Charge scan](runs/04_crossing.h5) with product overlaps on both sides of the crossing. |
 | Can the branch label change? | [Fixed-charge trajectories](runs/08_exchange.h5) and [assignment comparison](runs/14_order.h5). For each case compare the first qualifying occupation with the minimum along the branch. |
 | How often does the grid detect an excitation? | [Baseline grid and threshold variations](runs/09_survey.h5), [larger basis](runs/12_basis.h5) and [local charge refinement](runs/13_zoom.h5). |
@@ -74,6 +74,7 @@ uv run --frozen python hooks/track_run.py --study 'Ionization across offset char
 uv run --frozen python hooks/track_run.py --study 'Ionization across offset charges' --claim C-13 -- scripts/13_zoom.py
 uv run --frozen python hooks/track_run.py --study 'Photon addition at fixed charge' --claim C-14 -- scripts/14_order.py
 uv run --frozen python hooks/track_run.py --study 'Resonator frequency separation and dressing' --claim C-15 -- scripts/15_contrast.py
+uv run --frozen python hooks/track_run.py --study 'Offset charge and the frequency survey' --claim C-17 -- scripts/17_refinement.py
 ~~~
 
 These commands replay the numerical work from the preserved inputs. They leave the original historical search and the editorial graph reconstruction outside the replay. To verify a clean checkout, run [verify_arrays.py](../operator/verify_arrays.py) in the repository environment. To regenerate the self-contained reader, run [build_reader.py](../operator/build_reader.py) with Pandoc, h5py, NumPy and PyYAML installed.

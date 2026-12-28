@@ -2,7 +2,7 @@
 
 The first collection comes from the final workspace of Trial 11, Host-B ca C. The second comes from Trial 9, Host-B Neon. Each file below matches the archived bytes. The new calculations adapt the local charge-basis diagnostic from Trial 9 and use the conventions and branch tracking of the Trial 11 comparison.
 
-The first collection supplies inputs to calculations 01, 02, 03, 05 and 06. The second supplies an independent check of the 0.50 MHz gap cutoffs at 7.25 and 7.30 GHz. The two older solvers used different charge meshes. Calculations 08 through 15 use the preserved Hamiltonian and new numerical work. The branch assignments and both basis sweeps were computed for this revision. The table lists only the unchanged source inputs.
+The first collection supplies inputs to calculations 01, 02, 03, 05 and 06. The second supplies an independent check of the 0.50 MHz gap cutoffs at 7.25 and 7.30 GHz. The two older solvers used different charge meshes. Calculations 08 through 15 and 17 use the preserved Hamiltonian and new numerical work. The branch assignments and both basis sweeps were computed for this revision. The table lists only the unchanged source inputs.
 
 | Collection | Local input | SHA-256 |
 |---|---|---|

@@ -33,7 +33,11 @@ A Floquet mode repeats after one period up to a phase. That phase defines its qu
 
 ![Quasienergies at 7 GHz with the charge coefficient set to 100 MHz and a mean of 6.5 photons. Color gives the weight of the excited qubit state at a fixed drive phase.](runs/11_modes.png)
 
-The [blue diamonds in the frequency scan](runs/03_survey.png) mark candidates for further study. That historical scan used only $G_N=100$ MHz and a chosen gap of $h\times0.50$ MHz to compare resonances. Even a smaller gap can hide strong mixing.
+Where should we look for this crossing if the device has no charge bias line? For each frequency and drive strength we search the charge interval $0\le n_g\le 0.5$. When two modes exchange character, we refine the charge near their closest approach. The field shifts their energies, so [the resonant charge moves with the drive](runs/17_refinement.png).
+
+At 7 GHz the close-up uses $\bar n=6.5$ and gives $n_g^*=0.406595$ Cooper pairs. The [frequency survey](runs/03_survey.png) uses integer means. Its first detection at 7 GHz occurs at $\bar n=7$ and $n_g^*=0.407699$. That is why the filled point sits at six. The open circle uses only $n_g=0$ and misses the resonance.
+
+The blue diamonds mark candidates for further study. This historical scan used only $G_N=100$ MHz and a chosen gap of $h\times0.50$ MHz to compare resonances. Even a smaller gap can hide strong mixing.
 
 ## What does a photon do to the joint system?
 
