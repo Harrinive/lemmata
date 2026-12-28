@@ -1,6 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ComponentType,
+} from 'react';
 
-import { formatClaimCount, formatRunCount } from './physicsFormat';
+import { formatClaimCount } from './physicsFormat';
 import type {
   ClusterStatusData,
   FocusRequest,
@@ -18,6 +25,13 @@ import type {
 } from './types';
 import { ComputeMatrixView } from './components/ComputeMatrixView';
 import { KnowledgeMapView } from './components/KnowledgeMapView';
+
+type UnifiedComputeProps = ComponentProps<typeof ComputeMatrixView> & {
+  headerLeftSlot?: HTMLDivElement | null;
+  headerActionSlot?: HTMLDivElement | null;
+};
+
+const UnifiedComputeMatrixView: ComponentType<UnifiedComputeProps> = ComputeMatrixView;
 
 export interface WorkbenchAppProps {
   transport: WorkbenchTransport;
@@ -83,6 +97,7 @@ export function WorkbenchApp({
   const [error, setError] = useState<string | null>(null);
   const [initialLoading, setInitialLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [headerLeftSlot, setHeaderLeftSlot] = useState<HTMLDivElement | null>(null);
   const [headerActionSlot, setHeaderActionSlot] = useState<HTMLDivElement | null>(null);
   const [isPageVisible, setIsPageVisible] = useState<boolean>(
     () => typeof document === 'undefined' || document.visibilityState === 'visible',
@@ -615,72 +630,78 @@ export function WorkbenchApp({
     [transport],
   );
 
-  const viewSubtitle = standalone
-    ? overview
-      ? `${formatClaimCount(overview.claims_count)} · ${formatRunCount(overview.runs_count)}`
-      : 'Knowledge Map · Compute & Data'
-    : tab === 'knowledge'
-      ? overview
-        ? `Knowledge Map · ${formatClaimCount(overview.claims_count)}${
-            overview.stale_claims > 0 ? ` · ${overview.stale_claims} stale` : ''
-          }`
-        : 'Knowledge Map'
-      : overview
-        ? `Compute & Data · ${overview.studies_count} ${
-            overview.studies_count === 1 ? 'study' : 'studies'
-          } · ${formatRunCount(overview.runs_count)}`
-        : 'Compute & Data';
+  const compactCountLabel = overview
+    ? tab === 'knowledge'
+      ? formatClaimCount(overview.claims_count)
+      : `${overview.studies_count} ${overview.studies_count === 1 ? 'study' : 'studies'}`
+    : null;
 
   return (
-    <div className="wb-root" data-theme={theme}>
+    <div className="wb-root" data-theme={theme} data-standalone={standalone ? 'true' : undefined}>
       <header className="wb-topbar">
-        <div className="wb-topbar-left">
+        <div className="wb-topbar-lead">
           <div className="wb-brand-block">
-            <h1 className="wb-project-name">
+            <h1 className="wb-project-name wb-truncate" title={overview?.project_name || 'Lemmata Workbench'}>
               {overview?.project_name || 'Lemmata Workbench'}
             </h1>
-            <span className="wb-project-sub wb-num">{viewSubtitle}</span>
+            {!standalone && compactCountLabel && (
+              <span className="wb-project-sub wb-num">{compactCountLabel}</span>
+            )}
           </div>
 
           {standalone && (
-            <nav className="wb-nav-tabs" role="tablist" aria-label="Workbench views">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === 'knowledge'}
-                className={`wb-nav-tab ${tab === 'knowledge' ? 'is-active' : ''}`}
-                onClick={() => setTab('knowledge')}
-              >
-                <span>Knowledge Map</span>
-                {overview && overview.stale_claims > 0 && (
-                  <span className="wb-badge-warn wb-num">{overview.stale_claims} stale</span>
-                )}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === 'compute'}
-                className={`wb-nav-tab ${tab === 'compute' ? 'is-active' : ''}`}
-                onClick={() => setTab('compute')}
-              >
-                <span>Compute &amp; Data</span>
-                {overview && overview.studies_count > 0 && (
-                  <span className="wb-nav-count wb-num">{overview.studies_count}</span>
-                )}
-              </button>
-            </nav>
+            <>
+              <span className="wb-topbar-sep" aria-hidden="true" />
+              <nav className="wb-nav-tabs" role="tablist" aria-label="Workbench views">
+                <button
+                  type="button"
+                  role="tab"
+                  data-tab="knowledge"
+                  aria-selected={tab === 'knowledge'}
+                  className={`wb-nav-tab ${tab === 'knowledge' ? 'is-active' : ''}`}
+                  onClick={() => setTab('knowledge')}
+                >
+                  <span>Knowledge Map</span>
+                  {overview && overview.stale_claims > 0 && (
+                    <span className="wb-nav-stale wb-num" title={`${overview.stale_claims} stale`}>
+                      {overview.stale_claims}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  data-tab="compute"
+                  aria-selected={tab === 'compute'}
+                  className={`wb-nav-tab ${tab === 'compute' ? 'is-active' : ''}`}
+                  onClick={() => setTab('compute')}
+                >
+                  <span>Compute &amp; Data</span>
+                  {overview && overview.studies_count > 0 && (
+                    <span className="wb-nav-count wb-num">{overview.studies_count}</span>
+                  )}
+                </button>
+              </nav>
+            </>
           )}
         </div>
 
+        <span className="wb-topbar-sep wb-topbar-sep-slot" aria-hidden="true" />
+        <div ref={setHeaderLeftSlot} className="wb-topbar-left-slot" />
+        <div className="wb-topbar-spacer" />
+
         <div className="wb-topbar-right">
+          <div ref={setHeaderActionSlot} className="wb-topbar-slot" />
           {standalone && (
             <button
               type="button"
-              className="wb-btn wb-btn-subtle wb-theme-toggle-btn"
+              className="wb-icon-btn wb-topbar-icon-btn wb-theme-toggle-btn"
+              aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
               onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
             >
               {theme === 'dark' ? (
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                   <circle cx="8" cy="8" r="3" stroke="currentColor" strokeWidth="1.4" />
                   <path
                     d="M8 1.75V3.25M8 12.75V14.25M1.75 8H3.25M12.75 8H14.25M3.6 3.6L4.65 4.65M11.35 11.35L12.4 12.4M12.4 3.6L11.35 4.65M4.65 11.35L3.6 12.4"
@@ -690,7 +711,7 @@ export function WorkbenchApp({
                   />
                 </svg>
               ) : (
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                   <path
                     d="M13.2 9.65A5.5 5.5 0 0 1 6.35 2.8a5.5 5.5 0 1 0 6.85 6.85Z"
                     stroke="currentColor"
@@ -700,13 +721,11 @@ export function WorkbenchApp({
                   />
                 </svg>
               )}
-              <span>{theme === 'dark' ? 'Light theme' : 'Dark theme'}</span>
             </button>
           )}
-          <div ref={setHeaderActionSlot} className="wb-topbar-slot" />
           <button
             type="button"
-            className={`wb-icon-btn wb-refresh-btn ${isRefreshing ? 'is-refreshing' : ''}`}
+            className={`wb-icon-btn wb-topbar-icon-btn wb-refresh-btn ${isRefreshing ? 'is-refreshing' : ''}`}
             disabled={isRefreshing}
             aria-busy={isRefreshing}
             aria-label={isRefreshing ? 'Refreshing' : 'Refresh'}
@@ -769,6 +788,7 @@ export function WorkbenchApp({
               loadError={error}
               onRetry={handleRetryLoad}
               refreshing={isRefreshing}
+              headerLeftSlot={headerLeftSlot}
               headerActionSlot={headerActionSlot}
               transport={transport}
               theme={theme}
@@ -778,7 +798,7 @@ export function WorkbenchApp({
               onOpenComputeView={handleOpenComputeView}
             />
           ) : (
-            <ComputeMatrixView
+            <UnifiedComputeMatrixView
               studies={studies}
               studyCounts={studyCounts}
               studyFilter={studyFilter}
@@ -788,6 +808,8 @@ export function WorkbenchApp({
               studyDetail={studyDetail}
               studyDetailLoading={studyDetailLoading}
               clusterStatus={clusterStatus}
+              headerLeftSlot={headerLeftSlot}
+              headerActionSlot={headerActionSlot}
               transport={transport}
               onRefreshAll={refreshAll}
               onPollCluster={handlePollCluster}

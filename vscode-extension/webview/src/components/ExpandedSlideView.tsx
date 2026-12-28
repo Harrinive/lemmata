@@ -172,13 +172,11 @@ export interface ExpandedSlideViewProps {
 }
 
 /**
- * Floating elevated side-by-side Expanded Slide / Expanded Figure panel shared by
+ * Side-by-side Expanded Slide / Expanded Figure modal shared by
  * Knowledge Map and Compute Matrix.
- * - Soft translucent blurred scrim (`var(--surface-scrim)`) preserves surrounding workspace context.
- * - Centered floating rounded surface (`16px` radius, `--shadow-floating`) with GPU-accelerated
- *   enter and exit animations via `usePresenceTransition`.
- * - Left (~64%): spacious lit figure stage on a crisp figure mat with Fit/100%, Split, and New window controls.
- * - Right (~36%): crisp un-dimmed title, badges, punchline, notes / study context, and footer actions.
+ * - Clean native VS Code modal frame (`6px` radius, crisp 1px border, zero glass blur).
+ * - Left (~64%): lit figure stage on a crisp figure mat with Fit/100%, Split, and New window controls.
+ * - Right (~36%): editorial serif title, punchline, and notes paired with crisp monospace metadata and footer actions.
  */
 export function ExpandedSlideView({
   open,

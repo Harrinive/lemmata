@@ -27,7 +27,9 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from 'react';
 
 import { createPortal } from 'react-dom';
@@ -151,6 +153,7 @@ interface KnowledgeMapViewProps {
   loadError?: string | null;
   onRetry?: () => Promise<void> | void;
   refreshing?: boolean;
+  headerLeftSlot?: HTMLElement | null;
   headerActionSlot?: HTMLElement | null;
   transport: WorkbenchTransport;
   theme: ThemeMode;
@@ -520,8 +523,10 @@ interface EdgeTooltipState {
   isPreviewRemove?: boolean;
 }
 
-const INSPECTOR_WIDTH_PX = 402;
-const INSPECTOR_TRANSITION_MS = 170;
+const INSPECTOR_DEFAULT_WIDTH_PX = 390;
+const INSPECTOR_MIN_WIDTH_PX = 300;
+const INSPECTOR_MAX_WIDTH_PX = 560;
+const INSPECTOR_WIDTH_STORAGE_KEY = 'lemmata-inspector-width';
 const LEGEND_TRANSITION_MS = 150;
 const CHANGES_TRANSITION_MS = 160;
 const SEARCH_TRANSITION_MS = 150;
@@ -529,6 +534,26 @@ const MODAL_TRANSITION_MS = 150;
 const CONTEXT_MENU_TRANSITION_MS = 120;
 const EDGE_TOOLTIP_TRANSITION_MS = 110;
 const SNAP_COOLDOWN_MS = 380;
+
+function loadStoredInspectorWidth(): number {
+  try {
+    const raw = localStorage.getItem(INSPECTOR_WIDTH_STORAGE_KEY);
+    if (!raw) return INSPECTOR_DEFAULT_WIDTH_PX;
+    const parsed = Number.parseInt(raw, 10);
+    if (!Number.isFinite(parsed)) return INSPECTOR_DEFAULT_WIDTH_PX;
+    return clamp(parsed, INSPECTOR_MIN_WIDTH_PX, INSPECTOR_MAX_WIDTH_PX);
+  } catch {
+    return INSPECTOR_DEFAULT_WIDTH_PX;
+  }
+}
+
+function saveStoredInspectorWidth(width: number): void {
+  try {
+    localStorage.setItem(INSPECTOR_WIDTH_STORAGE_KEY, String(Math.round(width)));
+  } catch {
+    // Ignore storage quota or sandbox restrictions.
+  }
+}
 
 const TIER_BUTTONS: ReadonlyArray<{ tier: ZoomTier; label: string }> = [
   { tier: 'macro', label: 'Macro' },
@@ -1231,15 +1256,22 @@ const ClaimCardNode = memo(function ClaimCardNode({
 
   const renderCompactFace = () => (
     <div className="wb-claim-meso-face">
-      <div className="wb-claim-meta-row">
+      <div className="wb-claim-meta-row wb-num">
         {statusIndicator}
-        <span className={`wb-kind-pill wb-kind-${claimKind}`}>{kindLabel}</span>
-        {priority === 'core' && (
-          <span className="wb-prio-pill wb-prio-core wb-num">{priorityLabel}</span>
-        )}
-        {priority === 'archived' && (
-          <span className="wb-prio-pill wb-prio-archived wb-num">Archived</span>
-        )}
+        <span className="wb-claim-meta-id">{claim.id}</span>
+        <span className="wb-meta-sep" aria-hidden="true">·</span>
+        <span className={`wb-claim-meta-kind wb-kind-text-${claimKind}`}>{kindLabel}</span>
+        <span className="wb-claim-meta-right">
+          {priority === 'core' ? (
+            <span className="wb-claim-meta-core" title={priorityLabel}>
+              <span aria-hidden="true">◆</span> {coreOrder !== null ? `#${coreOrder}` : 'Core'}
+            </span>
+          ) : priority === 'archived' ? (
+            <span className="wb-claim-meta-archived">Archived</span>
+          ) : claimKind === 'question' ? (
+            <span className="wb-claim-meta-open">○ Open</span>
+          ) : null}
+        </span>
       </div>
       <div className="wb-claim-title">
         <MathText text={cardTitle} inlineOnly htmlOnly />
@@ -1254,17 +1286,35 @@ const ClaimCardNode = memo(function ClaimCardNode({
     const slide = slideSpec ?? classifyClaimSlide(claim, Boolean(previewSrc));
     return (
       <div className={`wb-micro-stack wb-unified-card wb-slide-${slide.kind}`}>
-        <div className="wb-micro-head">
+        <div className="wb-micro-head wb-num">
           {statusIndicator}
-          <span className={`wb-kind-pill wb-kind-${claimKind}`}>{kindLabel}</span>
-          {priority === 'core' && (
-            <span className="wb-prio-pill wb-prio-core wb-num">{priorityLabel}</span>
-          )}
-          {priority === 'archived' && (
-            <span className="wb-prio-pill wb-prio-archived wb-num">Archived</span>
-          )}
+          <span className="wb-claim-meta-id">{claim.id}</span>
+          <span className="wb-meta-sep" aria-hidden="true">·</span>
+          <span className={`wb-claim-meta-kind wb-kind-text-${claimKind}`}>{kindLabel}</span>
           <span className="wb-micro-status wb-num">
-            <span className="wb-micro-status-ep">{statusText}</span>
+            {priority === 'core' && (
+              <>
+                <span className="wb-claim-meta-core" title={priorityLabel}>
+                  <span aria-hidden="true">◆</span> {coreOrder !== null ? `#${coreOrder}` : 'Core'}
+                </span>
+                <span className="wb-meta-sep" aria-hidden="true">·</span>
+              </>
+            )}
+            {priority === 'archived' && (
+              <>
+                <span className="wb-claim-meta-archived">Archived</span>
+                <span className="wb-meta-sep" aria-hidden="true">·</span>
+              </>
+            )}
+            {priority !== 'core' && priority !== 'archived' && claimKind === 'question' && (
+              <>
+                <span className="wb-claim-meta-open">○ Open</span>
+                <span className="wb-meta-sep" aria-hidden="true">·</span>
+              </>
+            )}
+            <span className={`wb-micro-status-ep wb-status-text-${claim.status}`}>
+              {statusText}
+            </span>
           </span>
         </div>
         {liveProgressStrip}
@@ -1947,6 +1997,7 @@ function KnowledgeMapInner({
   loading = false,
   loadError = null,
   onRetry,
+  headerLeftSlot = null,
   headerActionSlot = null,
   transport,
   theme,
@@ -1958,6 +2009,7 @@ function KnowledgeMapInner({
   const { zoomTo, getZoom, getViewport, setViewport, viewportInitialized } = useReactFlow();
   const updateNodeInternals = useUpdateNodeInternals();
   const shellRef = useRef<HTMLDivElement | null>(null);
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const flowStageRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -2020,7 +2072,11 @@ function KnowledgeMapInner({
   const [pulsingNodeIds, setPulsingNodeIds] = useState<ReadonlySet<string>>(() => new Set());
   const [toast, setToast] = useState<MapToastState | null>(null);
 
-  const [presentedNode, setPresentedNode] = useState<GraphNode | null>(null);
+  const [inspectorWidth, setInspectorWidth] = useState<number>(() => loadStoredInspectorWidth());
+  const [isResizingInspector, setIsResizingInspector] = useState(false);
+  const inspectorWidthRef = useRef<number>(inspectorWidth);
+  inspectorWidthRef.current = inspectorWidth;
+  const inspectorDragRef = useRef<{ startX: number; startWidth: number } | null>(null);
 
   const [modeLayouts, setModeLayouts] = useState<Record<ZoomTier, ComputedMapLayout> | null>(null);
   const [layoutError, setLayoutError] = useState<string | null>(null);
@@ -2029,6 +2085,9 @@ function KnowledgeMapInner({
     width: 0,
     height: 0,
   });
+  const [workspaceWidth, setWorkspaceWidth] = useState<number>(0);
+  const workspaceWidthRef = useRef<number>(workspaceWidth);
+  workspaceWidthRef.current = workspaceWidth;
   const cameraReady = viewportInitialized && canvasSize.width > 0 && canvasSize.height > 0;
 
   const clusterCount = modeLayouts?.meso.clusterCount ?? 0;
@@ -2096,40 +2155,153 @@ function KnowledgeMapInner({
   }, [detailMode, autoTier, clusterCount, modeLayouts]);
 
   useEffect(() => {
-    const shellEl = shellRef.current;
+    const workspaceEl = workspaceRef.current;
     const canvasEl = canvasRef.current;
-    if (!shellEl && !canvasEl) return;
+    if (!workspaceEl && !canvasEl) return;
 
     const measure = () => {
-      const nextW = shellEl?.clientWidth ?? 0;
-      const nextH = canvasEl?.clientHeight ?? 0;
+      const nextCanvasW = canvasEl?.clientWidth ?? 0;
+      const nextCanvasH = canvasEl?.clientHeight ?? 0;
+      const nextWorkspaceW = workspaceEl?.clientWidth ?? nextCanvasW;
       const originTarget = flowStageRef.current ?? canvasEl;
       if (originTarget) {
         const r = originTarget.getBoundingClientRect();
         stageOriginRef.current = { left: r.left, top: r.top };
       }
+      workspaceWidthRef.current = nextWorkspaceW;
+      setWorkspaceWidth((prev) => (prev === nextWorkspaceW ? prev : nextWorkspaceW));
       setCanvasSize((prev) =>
-        prev.width === nextW && prev.height === nextH ? prev : { width: nextW, height: nextH },
+        prev.width === nextCanvasW && prev.height === nextCanvasH
+          ? prev
+          : { width: nextCanvasW, height: nextCanvasH },
       );
     };
     measure();
 
     if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(measure);
-    if (shellEl) ro.observe(shellEl);
-    if (canvasEl && canvasEl !== shellEl) ro.observe(canvasEl);
+    if (workspaceEl) ro.observe(workspaceEl);
+    if (canvasEl && canvasEl !== workspaceEl) ro.observe(canvasEl);
     return () => ro.disconnect();
   }, []);
 
-  const getViewportMetrics = useCallback((inspectorOpen: boolean): ViewportMetrics => {
-    const sz = canvasSizeRef.current;
-    const inspectorWidth = inspectorOpen ? Math.min(INSPECTOR_WIDTH_PX, Math.round(sz.width * 0.42)) : 0;
-    return {
-      shellWidth: Math.max(320, sz.width),
-      height: Math.max(260, sz.height),
-      inspectorWidth,
-    };
+  const resolveClampedInspectorWidth = useCallback((rawWidth: number, totalWidth: number): number => {
+    const upperByViewport =
+      totalWidth > 0
+        ? Math.max(INSPECTOR_MIN_WIDTH_PX, Math.min(INSPECTOR_MAX_WIDTH_PX, Math.round(totalWidth * 0.48)))
+        : INSPECTOR_MAX_WIDTH_PX;
+    return clamp(rawWidth, INSPECTOR_MIN_WIDTH_PX, upperByViewport);
   }, []);
+
+  const effectiveInspectorWidth = useMemo(
+    () => resolveClampedInspectorWidth(inspectorWidth, workspaceWidth),
+    [inspectorWidth, workspaceWidth, resolveClampedInspectorWidth],
+  );
+
+  const getViewportMetrics = useCallback(
+    (willHaveInspector: boolean): ViewportMetrics => {
+      const sz = canvasSizeRef.current;
+      const totalW = workspaceWidthRef.current || sz.width;
+      const height = Math.max(260, sz.height);
+      if (willHaveInspector === inspectorOpenRef.current) {
+        // Canvas element already reflects its genuine flex-split box width.
+        return {
+          shellWidth: Math.max(320, sz.width),
+          height,
+          inspectorWidth: 0,
+        };
+      }
+      if (willHaveInspector) {
+        const nextInspW = resolveClampedInspectorWidth(inspectorWidthRef.current, totalW);
+        return {
+          shellWidth: Math.max(320, totalW),
+          height,
+          inspectorWidth: nextInspW,
+        };
+      }
+      return {
+        shellWidth: Math.max(320, totalW),
+        height,
+        inspectorWidth: 0,
+      };
+    },
+    [resolveClampedInspectorWidth],
+  );
+
+  const handleInspectorSashPointerDown = useCallback(
+    (ev: ReactPointerEvent<HTMLDivElement>) => {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      ev.currentTarget.setPointerCapture(ev.pointerId);
+      inspectorDragRef.current = {
+        startX: ev.clientX,
+        startWidth: resolveClampedInspectorWidth(inspectorWidthRef.current, workspaceWidthRef.current),
+      };
+      setIsResizingInspector(true);
+    },
+    [resolveClampedInspectorWidth],
+  );
+
+  const handleInspectorSashPointerMove = useCallback(
+    (ev: ReactPointerEvent<HTMLDivElement>) => {
+      const drag = inspectorDragRef.current;
+      if (!drag) return;
+      const delta = drag.startX - ev.clientX;
+      const next = resolveClampedInspectorWidth(drag.startWidth + delta, workspaceWidthRef.current);
+      inspectorWidthRef.current = next;
+      setInspectorWidth(next);
+    },
+    [resolveClampedInspectorWidth],
+  );
+
+  const handleInspectorSashPointerUp = useCallback(
+    (ev: ReactPointerEvent<HTMLDivElement>) => {
+      if (!inspectorDragRef.current) return;
+      inspectorDragRef.current = null;
+      if (ev.currentTarget.hasPointerCapture(ev.pointerId)) {
+        ev.currentTarget.releasePointerCapture(ev.pointerId);
+      }
+      setIsResizingInspector(false);
+      saveStoredInspectorWidth(inspectorWidthRef.current);
+    },
+    [],
+  );
+
+  const handleResetInspectorWidth = useCallback(() => {
+    const next = resolveClampedInspectorWidth(INSPECTOR_DEFAULT_WIDTH_PX, workspaceWidthRef.current);
+    inspectorWidthRef.current = next;
+    setInspectorWidth(next);
+    saveStoredInspectorWidth(next);
+  }, [resolveClampedInspectorWidth]);
+
+  const handleInspectorSashKeyDown = useCallback(
+    (ev: ReactKeyboardEvent<HTMLDivElement>) => {
+      const step = ev.shiftKey ? 40 : 16;
+      if (ev.key === 'ArrowLeft') {
+        ev.preventDefault();
+        const next = resolveClampedInspectorWidth(
+          inspectorWidthRef.current + step,
+          workspaceWidthRef.current,
+        );
+        inspectorWidthRef.current = next;
+        setInspectorWidth(next);
+        saveStoredInspectorWidth(next);
+      } else if (ev.key === 'ArrowRight') {
+        ev.preventDefault();
+        const next = resolveClampedInspectorWidth(
+          inspectorWidthRef.current - step,
+          workspaceWidthRef.current,
+        );
+        inspectorWidthRef.current = next;
+        setInspectorWidth(next);
+        saveStoredInspectorWidth(next);
+      } else if (ev.key === 'Home') {
+        ev.preventDefault();
+        handleResetInspectorWidth();
+      }
+    },
+    [resolveClampedInspectorWidth, handleResetInspectorWidth],
+  );
 
   const zoomLimits = useMemo(() => {
     const metrics = getViewportMetrics(Boolean(selectedNodeId));
@@ -3159,18 +3331,25 @@ function KnowledgeMapInner({
         width: claimPos.width,
         height: claimPos.height,
       };
-      const metrics = getViewportMetrics(true);
+      const totalW = workspaceWidthRef.current || canvasSizeRef.current.width;
+      const nextInspW = resolveClampedInspectorWidth(inspectorWidthRef.current, totalW);
       const safePan = computeInspectorSafePan(
         absRect,
         getViewport(),
-        metrics.shellWidth,
-        metrics.inspectorWidth,
+        Math.max(320, totalW),
+        nextInspW,
       );
       if (safePan) {
         commitCamera(safePan, 220);
       }
     },
-    [cancelPendingFocus, closePopover, commitCamera, getViewport, getViewportMetrics],
+    [
+      cancelPendingFocus,
+      closePopover,
+      commitCamera,
+      getViewport,
+      resolveClampedInspectorWidth,
+    ],
   );
 
   const showToast = useCallback(
@@ -3976,16 +4155,6 @@ function KnowledgeMapInner({
   );
 
   useEffect(() => {
-    if (selectedNode) {
-      setPresentedNode(selectedNode);
-    }
-  }, [selectedNode]);
-
-  const handleInspectorExited = useCallback(() => {
-    setPresentedNode(null);
-  }, []);
-
-  useEffect(() => {
     if (lightboxFigure) {
       setPresentedLightbox(lightboxFigure);
     }
@@ -3993,11 +4162,6 @@ function KnowledgeMapInner({
 
   const activeLightbox = lightboxFigure ?? presentedLightbox;
 
-  const inspectorPhase = usePresenceTransition(
-    Boolean(selectedNode),
-    INSPECTOR_TRANSITION_MS,
-    handleInspectorExited,
-  );
   const legendPhase = usePresenceTransition(showLegend && hasVisibleGraph, LEGEND_TRANSITION_MS);
   const changesPhase = usePresenceTransition(
     activePopover === 'changes' && hasAnyChanges,
@@ -4964,139 +5128,180 @@ function KnowledgeMapInner({
   ).filter(([, , count]) => count > 0);
   const showPrioritySection = showArchivedToggle;
 
-  const headerChangesButton =
-    headerActionSlot && hasAnyChanges
-      ? createPortal(
-          <button
-            ref={changesBtnRef}
-            type="button"
-            className={`wb-btn wb-changes-header-btn ${
-              activePopover === 'changes'
-                ? 'wb-btn-accent'
-                : pendingReviewCount > 0
-                  ? 'wb-btn-changes-unread'
-                  : 'wb-btn-subtle'
-            }`}
-            aria-expanded={activePopover === 'changes'}
-            aria-haspopup="dialog"
-            data-testid="changes-menu-btn"
-            onClick={toggleChangesPopover}
-          >
-            <span>Changes</span>
-            {pendingReviewCount > 0 && (
-              <span className="wb-changes-badge wb-num">{pendingReviewCount}</span>
-            )}
-            <svg
-              width="10"
-              height="10"
-              viewBox="0 0 12 12"
-              fill="none"
-              className="wb-menu-chevron"
-              aria-hidden="true"
+  const filterControlsContent = (
+    <>
+      {activeStatusPills.length > 0 && (
+        <div className="wb-status-group" role="group" aria-label="Filter claims by status">
+          {activeStatusPills.map(([key, label, count]) => (
+            <button
+              key={key}
+              type="button"
+              className={`wb-filter-btn ${key === 'active' ? 'wb-pill-active-work' : ''} ${
+                effectiveStatusFilter === key ? 'is-active' : ''
+              }`.trim()}
+              aria-pressed={effectiveStatusFilter === key}
+              onMouseEnter={() => setHoveredFilter(key)}
+              onMouseLeave={() =>
+                setHoveredFilter((cur) => (cur === key ? null : cur))
+              }
+              onFocus={() => setHoveredFilter(key)}
+              onBlur={() =>
+                setHoveredFilter((cur) => (cur === key ? null : cur))
+              }
+              onClick={() => {
+                cancelPendingFocus();
+                setHoveredFilter(null);
+                setStatusFilter(effectiveStatusFilter === key ? 'all' : key);
+              }}
             >
-              <path
-                d="M3 4.5L6 7.5L9 4.5"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-          </button>,
-          headerActionSlot,
-        )
+              {key === 'active' ? (
+                <span
+                  className={`wb-live-ring wb-live-ring-sm ${
+                    activePillLiveState === 'waiting_input'
+                      ? 'wb-live-ring-waiting'
+                      : 'wb-live-ring-running'
+                  }`}
+                  aria-hidden="true"
+                />
+              ) : (
+                <span className={`wb-dot wb-dot-${key}`} aria-hidden="true" />
+              )}
+              <span>{label}</span>
+              <span className="wb-pill-count wb-num">{count}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {showPrioritySection && activeStatusPills.length > 0 && (
+        <span className="wb-subbar-sep" aria-hidden="true" />
+      )}
+
+      {showPrioritySection && (
+        <div className="wb-scope-group" role="group" aria-label="Filter archived claims">
+          {showArchivedToggle && (
+            <button
+              type="button"
+              className={`wb-scope-btn ${showArchived ? 'is-active' : ''}`}
+              aria-pressed={showArchived}
+              onClick={() => {
+                cancelPendingFocus();
+                setShowArchived((v) => !v);
+              }}
+            >
+              <span>Show archived ({priorityStats.archived})</span>
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  );
+
+  const searchTriggerButton = (
+    <button
+      type="button"
+      className={`wb-btn wb-btn-compact wb-topbar-action-btn ${searchOpen ? 'wb-btn-accent' : 'wb-btn-ghost'}`}
+      aria-label="Search claims"
+      aria-expanded={searchOpen}
+      onClick={() => {
+        closePopover();
+        setContextMenu(null);
+        setSearchOpen((v) => !v);
+      }}
+    >
+      <svg
+        width="12"
+        height="12"
+        viewBox="0 0 16 16"
+        fill="none"
+        aria-hidden="true"
+      >
+        <circle cx="7.25" cy="7.25" r="4.75" stroke="currentColor" strokeWidth="1.45" />
+        <path
+          d="M11 11L14 14"
+          stroke="currentColor"
+          strokeWidth="1.45"
+          strokeLinecap="round"
+        />
+      </svg>
+      <span>Search</span>
+      <kbd className="wb-kbd">{isMac ? '⌘K' : 'Ctrl+K'}</kbd>
+    </button>
+  );
+
+  const changesTriggerButton = hasAnyChanges ? (
+    <button
+      ref={changesBtnRef}
+      type="button"
+      className={`wb-btn wb-btn-compact wb-changes-header-btn ${
+        activePopover === 'changes'
+          ? 'wb-btn-accent'
+          : pendingReviewCount > 0
+            ? 'wb-btn-changes-unread'
+            : 'wb-btn-ghost'
+      }`}
+      aria-expanded={activePopover === 'changes'}
+      aria-haspopup="dialog"
+      data-testid="changes-menu-btn"
+      onClick={toggleChangesPopover}
+    >
+      <span>Changes</span>
+      {pendingReviewCount > 0 && (
+        <span className="wb-changes-badge wb-num">{pendingReviewCount}</span>
+      )}
+      <svg
+        width="10"
+        height="10"
+        viewBox="0 0 12 12"
+        fill="none"
+        className="wb-menu-chevron"
+        aria-hidden="true"
+      >
+        <path
+          d="M3 4.5L6 7.5L9 4.5"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    </button>
+  ) : null;
+
+  const headerLeftPortal =
+    headerLeftSlot && (activeStatusPills.length > 0 || showPrioritySection)
+      ? createPortal(filterControlsContent, headerLeftSlot)
       : null;
+
+  const headerActionsPortal = headerActionSlot
+    ? createPortal(
+        <>
+          {changesTriggerButton}
+          {searchTriggerButton}
+        </>,
+        headerActionSlot,
+      )
+    : null;
 
   return (
     <div className="wb-map-shell" ref={shellRef}>
-      {headerChangesButton}
+      {headerLeftPortal}
+      {headerActionsPortal}
       <div className="wb-map-main">
-        <div className="wb-subbar">
-          <div className="wb-subbar-left">
-            {showPrioritySection && (
-              <div className="wb-scope-group" role="group" aria-label="Filter archived claims">
-                {showArchivedToggle && (
-                  <button
-                    type="button"
-                    className={`wb-scope-btn ${showArchived ? 'is-active' : ''}`}
-                    aria-pressed={showArchived}
-                    onClick={() => {
-                      cancelPendingFocus();
-                      setShowArchived((v) => !v);
-                    }}
-                  >
-                    <span>Show archived ({priorityStats.archived})</span>
-                  </button>
-                )}
-              </div>
-            )}
-
-            {showPrioritySection && activeStatusPills.length > 0 && (
-              <span className="wb-subbar-sep" aria-hidden="true" />
-            )}
-
-            {activeStatusPills.length > 0 && (
-              <div className="wb-status-group" role="group" aria-label="Filter claims by status">
-                {activeStatusPills.map(([key, label, count]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    className={`wb-pill ${key === 'active' ? 'wb-pill-active-work' : ''} ${
-                      effectiveStatusFilter === key ? 'is-active' : ''
-                    }`.trim()}
-                    aria-pressed={effectiveStatusFilter === key}
-                    onMouseEnter={() => setHoveredFilter(key)}
-                    onMouseLeave={() =>
-                      setHoveredFilter((cur) => (cur === key ? null : cur))
-                    }
-                    onFocus={() => setHoveredFilter(key)}
-                    onBlur={() =>
-                      setHoveredFilter((cur) => (cur === key ? null : cur))
-                    }
-                    onClick={() => {
-                      cancelPendingFocus();
-                      setHoveredFilter(null);
-                      setStatusFilter(effectiveStatusFilter === key ? 'all' : key);
-                    }}
-                  >
-                    {key === 'active' ? (
-                      <span
-                        className={`wb-live-ring wb-live-ring-sm ${
-                          activePillLiveState === 'waiting_input'
-                            ? 'wb-live-ring-waiting'
-                            : 'wb-live-ring-running'
-                        }`}
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <span className={`wb-dot wb-dot-${key}`} aria-hidden="true" />
-                    )}
-                    <span>{label}</span>
-                    <span className="wb-pill-count wb-num">{count}</span>
-                  </button>
-                ))}
-              </div>
-            )}
+        {!headerLeftSlot && (
+          <div className="wb-subbar">
+            <div className="wb-subbar-left">{filterControlsContent}</div>
+            <div className="wb-subbar-right">
+              {!headerActionSlot && changesTriggerButton}
+              {!headerActionSlot && searchTriggerButton}
+            </div>
           </div>
+        )}
 
-          <div className="wb-subbar-right">
-            <button
-              type="button"
-              className={`wb-btn wb-btn-compact ${searchOpen ? 'wb-btn-accent' : 'wb-btn-subtle'}`}
-              aria-label="Search claims"
-              aria-expanded={searchOpen}
-              onClick={() => {
-                closePopover();
-                setContextMenu(null);
-                setSearchOpen((v) => !v);
-              }}
-            >
-              <span>Search</span>
-              <kbd className="wb-kbd">{isMac ? '⌘K' : 'Ctrl+K'}</kbd>
-            </button>
-          </div>
-        </div>
-
+        <div
+          ref={workspaceRef}
+          className={`wb-map-workspace ${isResizingInspector ? 'is-resizing' : ''}`}
+        >
         <div
           ref={canvasRef}
           className="wb-map-canvas"
@@ -5330,10 +5535,14 @@ function KnowledgeMapInner({
                     </defs>
                   </svg>
                   <Background
-                    variant={BackgroundVariant.Dots}
-                    gap={24}
-                    size={1.1}
-                    color={theme === 'light' ? 'rgba(20, 24, 34, 0.14)' : 'rgba(255, 255, 255, 0.10)'}
+                    variant={BackgroundVariant.Lines}
+                    gap={28}
+                    lineWidth={1}
+                    color={
+                      theme === 'light'
+                        ? 'rgba(0, 0, 0, 0.045)'
+                        : 'rgba(255, 255, 255, 0.035)'
+                    }
                   />
 
                   {minimapVisible && (
@@ -6034,35 +6243,6 @@ function KnowledgeMapInner({
             />
           )}
 
-          {presentedNode && inspectorPhase !== 'hidden' && (
-            <ClaimInspector
-              node={presentedNode}
-              coreOrder={coreOrderById.get(presentedNode.id) ?? null}
-              state={inspectorPhase}
-              allNodes={graph?.nodes ?? []}
-              edges={graph?.edges ?? []}
-              proposals={proposals}
-              activeWork={activeWorkByClaim.get(presentedNode.id) ?? []}
-              transport={transport}
-              onSelectNode={handleSelectNode}
-              onClose={() => {
-                cancelPendingFocus();
-                setSelectedNodeId(null);
-              }}
-              onOpenProposals={(proposalId) => openChangesPopover(proposalId)}
-              onQuoteClaim={handleQuoteClaim}
-              onAcceptClaim={(claim) => void handleAcceptClaim(claim)}
-              acceptingClaim={acceptingClaimId === presentedNode.id}
-              onVerifyClaim={(claim) => void handleVerifyClaim(claim)}
-              onFocusAcpiraSession={(sessionId) => void handleFocusAcpiraSession(sessionId)}
-              onOpenComputeView={handleOpenComputeJob}
-              onUnlinkActivity={(activityId, claimId) =>
-                void handleUnlinkActivity(activityId, claimId)
-              }
-              onZoomFigure={(fig) => setLightboxFigure(fig)}
-            />
-          )}
-
           {edgeTooltipPresence.mounted && edgeTooltipPresence.presented && (
             <EdgeTooltip
               tooltip={edgeTooltipPresence.presented}
@@ -6447,6 +6627,56 @@ function KnowledgeMapInner({
 
         </div>
 
+        {selectedNode && (
+          <>
+            <div
+              className={`wb-split-sash ${isResizingInspector ? 'is-dragging' : ''}`}
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize claim inspector"
+              aria-valuemin={INSPECTOR_MIN_WIDTH_PX}
+              aria-valuemax={INSPECTOR_MAX_WIDTH_PX}
+              aria-valuenow={effectiveInspectorWidth}
+              tabIndex={0}
+              title="Drag to resize · Double-click to reset"
+              onPointerDown={handleInspectorSashPointerDown}
+              onPointerMove={handleInspectorSashPointerMove}
+              onPointerUp={handleInspectorSashPointerUp}
+              onPointerCancel={handleInspectorSashPointerUp}
+              onDoubleClick={handleResetInspectorWidth}
+              onKeyDown={handleInspectorSashKeyDown}
+            />
+            <ClaimInspector
+              node={selectedNode}
+              coreOrder={coreOrderById.get(selectedNode.id) ?? null}
+              state="open"
+              style={{ width: `${effectiveInspectorWidth}px` }}
+              allNodes={graph?.nodes ?? []}
+              edges={graph?.edges ?? []}
+              proposals={proposals}
+              activeWork={activeWorkByClaim.get(selectedNode.id) ?? []}
+              transport={transport}
+              onSelectNode={handleSelectNode}
+              onClose={() => {
+                cancelPendingFocus();
+                setSelectedNodeId(null);
+              }}
+              onOpenProposals={(proposalId) => openChangesPopover(proposalId)}
+              onQuoteClaim={handleQuoteClaim}
+              onAcceptClaim={(claim) => void handleAcceptClaim(claim)}
+              acceptingClaim={acceptingClaimId === selectedNode.id}
+              onVerifyClaim={(claim) => void handleVerifyClaim(claim)}
+              onFocusAcpiraSession={(sessionId) => void handleFocusAcpiraSession(sessionId)}
+              onOpenComputeView={handleOpenComputeJob}
+              onUnlinkActivity={(activityId, claimId) =>
+                void handleUnlinkActivity(activityId, claimId)
+              }
+              onZoomFigure={(fig) => setLightboxFigure(fig)}
+            />
+          </>
+        )}
+        </div>
+
         {activeLightbox && (() => {
             const slideNode =
               activeLightbox.node ??
@@ -6487,15 +6717,18 @@ function KnowledgeMapInner({
                 title={liveSlideNode?.title ?? activeLightbox.title}
                 badges={
                   liveSlideNode ? (
-                    <>
-                      <span className={`wb-status-pill wb-status-${liveSlideNode.status}`}>
-                        <span className={`wb-dot wb-dot-${liveSlideNode.status}`} aria-hidden="true" />
+                    <div className="wb-inspector-meta-line wb-num">
+                      <span className={`wb-dot wb-dot-${liveSlideNode.status}`} aria-hidden="true" />
+                      <span className="wb-inspector-id">{liveSlideNode.id}</span>
+                      <span className="wb-meta-sep" aria-hidden="true">·</span>
+                      <span className={`wb-inspector-status wb-status-text-${liveSlideNode.status}`}>
                         {formatStatusLabel(liveSlideNode.status)}
                       </span>
-                      <span className={`wb-kind-pill wb-kind-${slideKind}`}>
+                      <span className="wb-meta-sep" aria-hidden="true">·</span>
+                      <span className="wb-inspector-kind">
                         {formatClaimKindLabel(liveSlideNode.kind)}
                       </span>
-                    </>
+                    </div>
                   ) : undefined
                 }
                 punchline={slidePunchline || undefined}

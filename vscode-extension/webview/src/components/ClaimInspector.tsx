@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, type CSSProperties } from 'react';
 
 import {
   basenameOf,
@@ -35,6 +35,7 @@ interface ClaimInspectorProps {
   node: GraphNode;
   coreOrder?: number | null;
   state?: 'entering' | 'open' | 'closing';
+  style?: CSSProperties;
   allNodes: GraphNode[];
   edges: GraphEdge[];
   proposals: ProposalItem[];
@@ -258,6 +259,7 @@ export function ClaimInspector({
   node,
   coreOrder = null,
   state = 'open',
+  style,
   allNodes,
   edges,
   proposals,
@@ -407,27 +409,36 @@ export function ClaimInspector({
   return (
     <aside
       className="wb-inspector"
+      style={style}
       aria-label="Claim Inspector"
       data-testid="claim-inspector"
       data-state={state}
       aria-hidden={state === 'closing' ? true : undefined}
     >
       <div className="wb-inspector-head">
-        <div className="wb-inspector-badges">
-          <span className={`wb-status-pill wb-status-${node.status}`}>
-            <span className={`wb-dot wb-dot-${node.status}`} aria-hidden="true" />
+        <div className="wb-inspector-meta-line wb-num">
+          <span className={`wb-dot wb-dot-${node.status}`} aria-hidden="true" />
+          <span className="wb-inspector-id">{node.id}</span>
+          <span className="wb-meta-sep" aria-hidden="true">·</span>
+          <span className={`wb-inspector-status wb-status-text-${node.status}`}>
             {formatStatusLabel(node.status)}
           </span>
-          <span className={`wb-prio-pill wb-prio-${priority} wb-num`}>
-            {priorityLabel}
-          </span>
-          <span className={`wb-kind-pill wb-kind-${claimKind}`}>
-            {kindLabel}
-          </span>
+          <span className="wb-meta-sep" aria-hidden="true">·</span>
+          <span className="wb-inspector-kind">{kindLabel}</span>
+          {priority === 'core' && (
+            <span className="wb-inspector-prio wb-inspector-prio-core" title={priorityLabel}>
+              <span aria-hidden="true">◆</span> {coreOrder !== null ? `#${coreOrder} Core` : 'Core'}
+            </span>
+          )}
+          {priority === 'archived' && (
+            <span className="wb-inspector-prio wb-inspector-prio-archived" title={priorityLabel}>
+              Archived
+            </span>
+          )}
         </div>
         <button
           type="button"
-          className="wb-icon-btn"
+          className="wb-icon-btn wb-inspector-close-btn"
           aria-label="Close inspector"
           title="Close (Esc)"
           onClick={onClose}
@@ -447,8 +458,6 @@ export function ClaimInspector({
         <div className="wb-inspector-title-block">
           <div className="wb-inspector-eyebrow">
             <span>{node.cluster || node.topic || 'General'}</span>
-            <span aria-hidden="true">·</span>
-            <span className="wb-inspector-id wb-num">{node.id}</span>
           </div>
           <h2 className="wb-inspector-title">
             <MathText text={node.title} />

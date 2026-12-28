@@ -9,6 +9,19 @@ import { WorkbenchApp } from './App';
 import { createVscodeTransport } from './transport';
 import type { ThemeMode, WorkbenchTab } from './types';
 
+function resolveInitialVscodeTheme(rawTheme: string | null | undefined): ThemeMode {
+  if (rawTheme === 'light' || rawTheme === 'dark') {
+    return rawTheme;
+  }
+  if (
+    document.body.classList.contains('vscode-light') ||
+    document.body.classList.contains('vscode-high-contrast-light')
+  ) {
+    return 'light';
+  }
+  return 'dark';
+}
+
 function VscodeWorkbenchRoot() {
   const hostEl = document.getElementById('root');
   const rawTab = hostEl?.getAttribute('data-initial-tab');
@@ -17,8 +30,10 @@ function VscodeWorkbenchRoot() {
   const rawStudy = hostEl?.getAttribute('data-initial-study')?.trim() || null;
 
   const initialTab: WorkbenchTab = rawTab === 'compute' || rawTab === 'studies' ? 'compute' : 'knowledge';
-  const initialTheme: ThemeMode = rawTheme === 'light' ? 'light' : 'dark';
+  const initialTheme: ThemeMode = resolveInitialVscodeTheme(rawTheme);
   const transport = useMemo(() => createVscodeTransport(), []);
+
+  document.documentElement.setAttribute('data-host', 'vscode');
 
   return (
     <WorkbenchApp

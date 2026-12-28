@@ -44,6 +44,8 @@ function StandaloneWorkbenchRoot() {
     [],
   );
 
+  document.documentElement.setAttribute('data-host', 'standalone');
+
   const handleChangeTheme = useCallback((next: ThemeMode) => {
     try {
       localStorage.setItem('lemmata-view-theme', next);
