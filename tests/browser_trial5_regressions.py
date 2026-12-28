@@ -533,7 +533,7 @@ with TemporaryDirectory(prefix="lemmata-trial5-ui-") as tmp:
             page.route("**/api/rpc/data.slice", handle_data_slice)
 
             page.goto(base, wait_until="domcontentloaded")
-            page.get_by_role("tab", name="Compute Matrix").click()
+            page.get_by_role("tab", name="Compute & Data").click()
             # Explicitly select the idle Degenerate Grid Study via floating Studies flyout
             select_study(page, deg_sid)
             page.wait_for_selector(".wb-study-header")
@@ -643,10 +643,10 @@ with TemporaryDirectory(prefix="lemmata-trial5-ui-") as tmp:
             check(
                 "2-run degenerate study hides Sweep tab and puts HDF5 2D explorer in Data tab",
                 page.get_by_role("tab", name="Sweep").count() == 0
-                and page.get_by_role("tab", name="Data").is_visible(),
+                and page.locator('[role="tab"][data-subview="data"]').is_visible(),
                 page.locator(".wb-subtabs [role='tab']").all_inner_texts(),
             )
-            page.get_by_role("tab", name="Data").click()
+            page.locator('[role="tab"][data-subview="data"]').click()
             open_datasets_flyout(page)
             page.get_by_role("group", name="Filter datasets by dimensionality").get_by_role(
                 "button", name="2D", exact=False
@@ -801,7 +801,7 @@ if _trial5_check.returncode == 0:
             )
 
             # 3b. Trial 5 Compute Matrix (5 studies, all passing, 0 unchecked, max 5 FIXED + +N numerical)
-            page.get_by_role("tab", name="Compute Matrix").click()
+            page.get_by_role("tab", name="Compute & Data").click()
             open_studies_flyout(page)
             page.wait_for_selector(".wb-study-card")
             page.wait_for_timeout(200)

@@ -5,14 +5,14 @@
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-Lemmata is a research workbench for computational and theoretical physicists working with coding agents. It plugs into your existing VS Code setup and coding agent (Antigravity, Claude Code, Codex, Cursor, OpenCode, or [Acpira](https://github.com/hotic/acpira)) with no new IDE to adopt. Canonical project state lives as plain text in Git, optional integrations (Acpira, VS Code, Slurm, Zotero, LaTeX) are opt-in, and typed Python interfaces let you customize conventions, verification checks, and research loops for your subfield.
+Lemmata is a workbench for computational and theoretical physicists working with coding agents. It plugs into your existing VS Code setup and coding agent (Antigravity, Claude Code, Codex, Cursor, OpenCode, or [Acpira](https://github.com/hotic/acpira)) with no new IDE to adopt. Canonical project state lives as plain text in Git, optional integrations (Acpira, VS Code, Slurm, Zotero, LaTeX) are opt-in, and typed Python interfaces let you customize conventions, verification checks, and research loops for your subfield.
 
-[How it works](#how-a-research-session-works) · [Visual workbench](#visual-workbench) · [Unattended loops](#unattended-research-loops) · [Quick start](#quick-start) · [Customize and extend](#customize-and-extend) · [CLI & MCP](#cli-reference)
+[How it works](#how-a-research-session-works) · [Workbench](#lemmata-workbench) · [Unattended loops](#unattended-research-loops) · [Quick start](#quick-start) · [Customize and extend](#customize-and-extend) · [CLI & MCP](#cli-reference)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-overview-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-overview-light.png">
-  <img alt="Overview of Lemmata's four core capabilities, showing the Causal Claim Map linking assumptions and findings, math plots and code provenance, nD sweeps and array inspection with unconverged regimes highlighted in amber, and human-in-the-loop approval with one-click undo." src="docs/assets/hero-overview-light.png">
+  <img alt="Overview of Lemmata's four core capabilities, showing the Knowledge Map linking assumptions and findings, math plots and code provenance, Compute & Data sweeps and array inspection with unconverged regimes highlighted in amber, and human-in-the-loop approval for Proposed Changes with one-click undo." src="docs/assets/hero-overview-light.png">
 </picture>
 
 ## How a research session works
@@ -20,14 +20,14 @@ Lemmata is a research workbench for computational and theoretical physicists wor
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/workflow-overview-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/workflow-overview-light.png">
-  <img alt="Three-stage diagram of a Lemmata research session separating user workflow from under-the-hood automation, covering agent interaction, automatic physics guardrails and provenance safety, and visual inspection with Knowledge PR ownership." src="docs/assets/workflow-overview-light.png">
+  <img alt="Three-stage diagram of a Lemmata research session separating user workflow from under-the-hood automation, covering agent interaction, automatic physics guardrails and provenance safety, and inspection in Lemmata Workbench with Proposed Change review." src="docs/assets/workflow-overview-light.png">
 </picture>
 
 **What you work with**
 
 - **Talk physics in your agent.** Ask questions, run local or Slurm sweeps, mention `@` claims, studies, or figures in Acpira, and quote claims, studies, or plots back into Antigravity, Claude Code, Codex, Cursor, OpenCode, or [Acpira](https://github.com/hotic/acpira).
-- **Inspect visually in VS Code or a browser.** Review causal claims, KaTeX equations, nD sweep curves and heatmaps, in-panel HDF5, NPZ, CSV, and JSON arrays, UI-pinned views, and on-demand Python or Marimo inspectors in the Visual Workbench.
-- **Accept reviewed results.** Agents refine their own working drafts directly, while accepted claims and your notes stay behind interactive Knowledge PRs with one-click undo.
+- **Inspect visually in VS Code or a browser.** Review causal claims, KaTeX equations, nD sweep curves and heatmaps, in-panel HDF5, NPZ, CSV, and JSON arrays, pinned views, and on-demand custom Python or Marimo inspectors in **Lemmata Workbench**.
+- **Accept reviewed results.** Agents refine their own working drafts directly, while accepted claims and your notes stay behind interactive **Proposed Changes** with one-click undo in **Changes**.
 
 **Handled under the hood**
 
@@ -36,46 +36,46 @@ Lemmata is a research workbench for computational and theoretical physicists wor
 
 `lemmata init` defaults to domain-neutral `general-physics` and supports opt-in subfield presets such as `--domain superconducting-qubits`.
 
-## Visual workbench
+## Lemmata Workbench
 
 The VS Code extension ([vscode-extension/README.md](vscode-extension/README.md)) and `lemmata view` share one offline React interface with local KaTeX math rendering and shared elapsed-timestamp tracker heartbeats.
 
-### Knowledge map
+### Knowledge Map
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/knowledge-map-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/knowledge-map-light.png">
-  <img alt="Lemmata Knowledge Map in VS Code showing a 1D quartic anharmonic oscillator example in Meso zoom with forward-ordered causal topic sections, the Auto/Macro/Meso/Micro zoom dock, Working and Accepted badges, and the Notes Side Inspector with its plot." src="docs/assets/knowledge-map-light.png">
+  <img alt="Lemmata Knowledge Map in VS Code showing a 1D quartic anharmonic oscillator example in Meso zoom with forward-ordered causal topic sections, the Auto/Macro/Meso/Micro zoom dock, Working and Accepted badges, and the Claim Inspector with its Notes section and plot." src="docs/assets/knowledge-map-light.png">
 </picture>
 
-*Knowledge Map for a 1D quartic anharmonic oscillator (H = a†a + 1/2 + λx⁴). Selecting `C-04` illuminates its causal cone, renders KaTeX equations, and opens its `Notes` panel and spectrum plot in the Side Inspector.*
+*Knowledge Map for a 1D quartic anharmonic oscillator (H = a†a + 1/2 + λx⁴). Selecting `C-04` illuminates its causal cone, renders KaTeX equations, and opens its `Notes` section and spectrum plot in the Claim Inspector.*
 
-- **Slide model with zero extra schema.** Micro cards automatically infer one of four focused slide layouts (Figure, Equation, Metric/Contrast, or Statement/Question) from existing claim content, with snug content-fitted heights and zero mid-sentence truncation. Clicking a slide figure opens a floating side-by-side `ExpandedSlideView` pairing the full figure with un-dimmed title, punchline, `Notes`, and actions.
+- **Slide model with zero extra schema.** Micro cards automatically infer one of four focused slide layouts (Figure, Equation, Metric/Contrast, or Statement/Question) from existing claim content, with snug content-fitted heights and zero mid-sentence truncation. Clicking a slide figure opens a floating side-by-side **Expanded Slide** pairing the full figure with un-dimmed title, punchline, `Notes`, and actions.
 - **Auto-switching semantic zoom and causal flow.** Smooth `Auto | Macro | Meso | Micro` semantic zoom with hysteresis moves from section summaries to individual slides. Topic sections sort in forward causal order, inter-section edge tooltips group relations cleanly, the minimap stays off by default behind a `?` legend popover, and `Show archived (N)` controls archived visibility.
-- **Clear epistemic sign-off and safe editing.** Cards and filters display `Working` (`proposed`) and `Accepted` (`verified`) labels, with a 1-click `Accept` button in the `Notes` Side Inspector for reviewed claims. Compact quotes, per-file `Reveal in Knowledge Map`, one-click `Changes` undo, live tracker heartbeats, and Knowledge PR review keep edits reversible.
+- **Clear epistemic sign-off and safe editing.** Cards and filters display `Working` (YAML `proposed`) and `Accepted` (YAML `verified`) labels, with a 1-click `Accept` button in the Claim Inspector for reviewed claims. Compact quotes, per-file `Reveal in Knowledge Map`, one-click `Changes` undo, live tracker heartbeats, and `Needs review` triage for Proposed Changes keep edits reversible.
 
-### Compute and data workbench
+### Compute & Data
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/compute-matrix-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/compute-matrix-light.png">
-  <img alt="Lemmata Compute and Data Workbench in VS Code showing a 24-run 2D heatmap of ground-state energy E0 across quartic coupling lambda and Fock cutoff N_cut inside the Sweep tab, with cool converged cells, amber borders marking unconverged low-cutoff runs, contextual tabs, and default-closed floating drawers." src="docs/assets/compute-matrix-light.png">
+  <img alt="Lemmata Compute & Data in VS Code showing a 24-run 2D heatmap of ground-state energy E0 across quartic coupling lambda and Fock cutoff N_cut inside the Sweep tab, with cool converged cells, amber borders marking unconverged low-cutoff runs, contextual tabs, and default-closed floating drawers." src="docs/assets/compute-matrix-light.png">
 </picture>
 
-*Compute and Data Workbench for the 24-run anharmonic oscillator sweep (λ × N_cut) inside the `Sweep` tab (`2D Heatmap` mode alongside `1D Curve`). Amber borders flag the three unconverged N_cut = 10 points against a cool converged scale, while `Studies` and `Run Inspector` stay in default-closed floating flyout drawers.*
+*Compute & Data for the 24-run anharmonic oscillator sweep (λ × N_cut) inside the `Sweep` tab (`2D Heatmap` mode alongside `1D Curve`). Amber borders flag the three unconverged N_cut = 10 points against a cool converged scale, while `Studies` and `Run Details` stay in default-closed floating flyout drawers.*
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/compute-data-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/compute-data-light.png">
-  <img alt="Lemmata in-panel Data browser in VS Code slicing a 1D complex128 wavefunction array from wavefunctions.npz alongside anharmonic_sweep.h5, showing the Datasets drawer trigger, Open File action, and magnitude, phase, real, and imaginary projection controls." src="docs/assets/compute-data-light.png">
+  <img alt="Lemmata Data tab in VS Code slicing a 1D complex128 wavefunction array from wavefunctions.npz alongside anharmonic_sweep.h5, showing the Datasets drawer trigger, Open File action, and magnitude, phase, real, and imaginary projection controls." src="docs/assets/compute-data-light.png">
 </picture>
 
-*In-panel `Data` browser inspecting a `complex128` wavefunction array in `wavefunctions.npz` next to `anharmonic_sweep.h5`. Switch between `|z|`, `Phase`, `Re`, and `Im` projections, transpose with `Swap X/Y`, or open the `.h5` file in H5Web directly from `Data`.*
+*`Data` tab inspecting a `complex128` wavefunction array in `wavefunctions.npz` next to `anharmonic_sweep.h5`. Switch between `|z|`, `Phase`, `Re`, and `Im` projections, transpose with `Swap X/Y`, or open the `.h5` file in H5Web directly from `Data`.*
 
-- **Contextual tabs and default-closed floating drawers.** Studies open onto 2 to 4 contextual tabs (`Overview`, `Data`, conditional `Runs` hidden on healthy single-run studies, and conditional `Sweep` with a `1D Curve` / `2D Heatmap` switcher for sweeps with three or more runs). `Studies`, `Datasets`, and the right-edge `Run Inspector` float as default-closed flyout drawers so plots use the full window width.
+- **Contextual tabs and default-closed floating drawers.** Studies open onto 2 to 4 contextual tabs (`Overview`, `Data`, conditional `Runs` hidden on healthy single-run studies, and conditional `Sweep` with a `1D Curve` / `2D Heatmap` switcher for sweeps with three or more runs). `Studies`, `Datasets`, and the right-edge `Run Details` drawer float closed by default so plots use the full window width.
 - **Provenance cross-linking and inline popovers.** Figures cross-link back to the parent `.h5` study that produced them so plots and numerical data stay together in `Overview`. Fixed-parameter chips (`+N more`, `+N numerical`) and the single-run `Passed` / `Converged` badge open compact inline popovers instead of hijacking a sidebar, and each study or figure provides a plain-physics `Quote` button.
-- **Programmatic scientific `Data` browser.** Slice `.h5`, `.hdf5`, `.npz`, `.npy`, `.csv`, `.tsv`, and `.json` files with automatic ranking of 2D and 3D physical observables ahead of convergence diagnostics, `Swap X/Y` transpose, and native `complex128` projections (`|z|`, `Phase`, `Re`, `Im`). `Open in H5Web` sits inside `Data`, with loopback `lemmata h5serve` (`h5grove`) available for large or remote HDF5 files.
-- **UI-pinned views, on-demand inspectors, and cluster pulse.** Pin reusable Tier 2 views from the workbench UI into `.lemmata/views/` (rendered in `Overview` alongside `studies/views/` without requiring agents to author YAML specs). Tier 3 AST-discovered `inspectors/*.py` scripts run in a bounded subprocess only on click, alongside Marimo launch cards in `Overview`. Live Slurm status appears when configured and hides when idle.
+- **Programmatic scientific `Data` tab.** Slice `.h5`, `.hdf5`, `.npz`, `.npy`, `.csv`, `.tsv`, and `.json` files with automatic ranking of 2D and 3D physical observables ahead of convergence diagnostics, `Swap X/Y` transpose, and native `complex128` projections (`|z|`, `Phase`, `Re`, `Im`). `Open in H5Web` sits inside `Data`, with loopback `lemmata h5serve` (`h5grove`) available for large or remote HDF5 files.
+- **Pinned views, custom inspectors, and cluster status.** Pin reusable views from the workbench UI into `.lemmata/views/` (rendered under `Pinned Views` in `Overview` alongside `studies/views/` without requiring agents to author YAML specs). AST-discovered `inspectors/*.py` scripts appear under `Custom Inspectors` and run in a bounded subprocess only on click (`Run Script`), alongside Marimo launch cards in `Overview`. Live Slurm status appears when configured and hides when idle.
 
 ## Unattended research loops
 
@@ -93,18 +93,18 @@ lemmata step -w . --dry-run
 lemmata run -w . --mode autonomous --intent verify_lens --max-cycles 5 --cycle-timeout-seconds 300 --max-wall-seconds 1800
 ```
 
-Before any numeric claim is marked verified, a fresh read-only verifier inspects only the claim, conventions, and files on disk, never the worker's chat transcript.
+Before any numeric claim is marked Accepted (`status: verified`), a fresh read-only verifier inspects only the claim, conventions, and files on disk, never the worker's chat transcript.
 
 ## Acpira + VS Code vs standalone MCP
 
 | Capability | [Acpira](https://github.com/hotic/acpira) + VS Code (recommended) | Standalone MCP (Antigravity, Claude Code, Codex, Cursor, OpenCode) |
 |---|---|---|
 | 9+1 `lemmata-mcp` tools (9 local + conditional `cluster_jobs`) and full CLI | Included | Included |
-| Full Visual Workbench (VS Code extension or `lemmata view`) | Included | Included |
+| Full Lemmata Workbench (VS Code extension or `lemmata view`) | Included | Included |
 | Automatic hooks (`BACKTRACKS.md`, binary guard, `NaN` and convention checks) | Automatic via `.agents/hooks.json` | Manual hook wiring or voluntary MCP calls |
 | Background Knowledge Curator and automatic Slurm plot pull-back | Automatic after turns and 2-minute poll | On demand via MCP or `lemmata step` / `run` |
 | Structured `@` mentions (`claims`, `studies`, `figures`) and active-session quote attachments | Live `@` autocomplete and composer attachment routing to active workspace sessions | Clipboard quote or prompt copy |
-| Acpira plugin helpers | 3 adaptive statusbar launchers (`VS Code`, `Knowledge Map`, `Compute Matrix`), 2 sidebar tabs (`Compute`, `Knowledge`), and 2 slash commands (`/verify-physics`, `/study-summary`) | Not loaded |
+| Acpira plugin helpers | 3 adaptive statusbar launchers (`VS Code`, `Knowledge Map`, `Compute & Data`), 2 sidebar tabs (`Compute`, `Knowledge`), and 2 slash commands (`/verify-physics`, `/study-summary`) | Not loaded |
 
 ## Quick start
 
@@ -127,7 +127,7 @@ uv tool install lemmata
 lemmata install-vscode-extension
 ```
 
-The extension installer registers one shared per-user Python environment (`~/.local/share/lemmata/vscode-python`). Open any folder containing `lemmata.yaml` and select **Knowledge Map** or **Compute Matrix** in the status bar. Viewing saved results requires no per-project `.venv` or `uv sync`. Use each project's own environment when running its research scripts.
+The extension installer registers one shared per-user Python environment (`~/.local/share/lemmata/vscode-python`). Open any folder containing `lemmata.yaml` and select **Knowledge Map** or **Compute & Data** in the status bar. Viewing saved results requires no per-project `.venv` or `uv sync`. Use each project's own environment when running its research scripts.
 
 If you set `lemmata.pythonPath`, VS Code tries that interpreter first. Clear the setting to return to the shared installation.
 
@@ -163,7 +163,7 @@ uv tool install lemmata
 lemmata mcp-install --client auto          # or --client claude|antigravity|cursor|codex|opencode
 lemmata install-vscode-extension           # optional: installs the prebuilt VS Code extension
 lemmata init ./my-physics-project && cd ./my-physics-project && uv sync
-lemmata view .                             # browser Visual Workbench fallback (no VS Code required)
+lemmata view .                             # browser Lemmata Workbench fallback (no VS Code required)
 ```
 
 Or configure `lemmata-mcp` manually in any stdio MCP client:
@@ -188,7 +188,7 @@ When ready to draft a paper, add opt-in Calkit and LaTeX files (`calkit.yaml`, `
 Lemmata is built to be adapted to your subfield and research tooling without forking an IDE.
 
 - **Per-project rules in plain text.** Edit `conventions.yaml` (units, signs, custom convention assertions), `knowledge/BACKTRACKS.md` (ruled-out regimes), `AGENTS.md` (agent instructions), and `hooks/` (pre-edit and post-run checks) directly inside your physics repository.
-- **UI-pinned views and custom inspectors.** Pin study-specific curves, heatmaps, reference lines, and tables from the workbench UI into `.lemmata/views/` (or place declarative `StudyViewSpec` files in `.lemmata/views/` or `studies/views/`). Agents do not author YAML view specs. For specialized diagnostics such as Floquet branch tracking or tomography, place Python scripts defining `inspect(ctx)` or Marimo notebooks under `inspectors/`; Lemmata discovers metadata via AST parsing and runs code only when you click **Run Inspector**.
+- **Pinned views and custom inspectors.** Pin study-specific curves, heatmaps, reference lines, and tables from the workbench UI into `.lemmata/views/` (or place declarative view files in `.lemmata/views/` or `studies/views/`). Agents do not author YAML view specs. For specialized diagnostics such as Floquet branch tracking or tomography, place Python scripts defining `inspect(ctx)` or Marimo notebooks under `inspectors/`; Lemmata discovers metadata via AST parsing and runs code only when you click **Run Script** under **Custom Inspectors**.
 - **Subfield presets and custom verifiers.** `lemmata init` defaults to `general-physics` and ships `--domain superconducting-qubits` as a reference preset. Add new presets in `packages/lemmata-core/src/lemmata_core/conventions.py` and domain-specific checks in `packages/lemmata-verify/`.
 - **Swappable backends.** Core boundaries (`KnowledgeGraphAdapter`, `SimulationStoreAdapter`, `HpcRunnerAdapter`, `VerificationGateAdapter`, `CleanupOracleAdapter`, `LiteratureAdapter`) are defined as typed Python `Protocol` classes in `packages/lemmata-core/src/lemmata_core/protocols.py`. See [ARCHITECTURE.md](ARCHITECTURE.md) for how the eight workspace packages separate storage, verification, HPC, and UI layers.
 - **Test your changes offline.** Run `uv run pytest` and `uv run pytest evals/test_offline_harness.py` with no API keys, network access, or cluster credentials to verify custom hooks, verifiers, and UI changes. See [CONTRIBUTING.md](CONTRIBUTING.md) and [evals/README.md](evals/README.md).
@@ -264,7 +264,7 @@ uv run --with matplotlib python scripts/capture_doc_screenshots.py
 | `lemmata kg recover [--inspect]` | Inspect or resume an interrupted prepared claim batch in the workspace |
 | `lemmata doctor [--project dir]` | Inspect Python, tools, MCP executables, plugins, optional Zotero DB (`LEMMATA_ZOTERO_DB`), local workspace state, and SSH aliases |
 | `lemmata status` | Combine local health checks with cached Upstream Repo Radar alerts |
-| `lemmata view [dir]` | Launch the loopback browser Visual Workbench (`--tab knowledge\|compute`, `--port 8765`) |
+| `lemmata view [dir]` | Launch the loopback browser Lemmata Workbench (`--tab knowledge\|compute`, `--port 8765`) |
 | `lemmata frontier [-w dir]` | List outdated checks and open questions from canonical knowledge files |
 | `lemmata step [-w dir]` | Run one scoped research cycle from the frontier with task-selected `--cycle-timeout-seconds` and `--max-wall-seconds` (`--intent`, `--lens`, `--target`, `--dry-run`) |
 | `lemmata run [-w dir]` | Run bounded research cycles with task-selected `--cycle-timeout-seconds` and `--max-wall-seconds` (`--mode step\|supervised\|autonomous`, `--intent`, `--max-cycles`) |
@@ -285,7 +285,7 @@ uv run --with matplotlib python scripts/capture_doc_screenshots.py
 |---|---|
 | **Verification, citations, and cleanup** | `verify_physics`, `ground_citation`, `safe_cleanup` |
 | **Studies and compute** | `log_study_run`, `inspect_studies`, `cluster_jobs` (auto-gated on cluster config) |
-| **Knowledge graph** | `record_claims`, `survey_research_corpus`, `query_knowledge`, `propose_knowledge_refactor` |
+| **Knowledge Map** | `record_claims`, `survey_research_corpus`, `query_knowledge`, `propose_knowledge_refactor` |
 
 See [docs/verification-review.md](docs/verification-review.md) for linking a study to a claim, checking sampled ranges, recovering interrupted claim batches with `lemmata kg recover`, and replacing an earlier result.
 
@@ -297,14 +297,14 @@ See [docs/verification-review.md](docs/verification-review.md) for linking a stu
 ├── stack.yaml                  # Declarative machine setup manifest (`lemmata setup` / `lemmata status`)
 ├── packages/
 │   ├── lemmata-core/           # Shared Pydantic schemas, conventions lock, write guards, and telemetry
-│   ├── lemmata-kg/             # Living knowledge graph, curator, organizer, frontier, and research loop
-│   ├── lemmata-runs/           # Run Cards store, code hashing, and complex128 HDF5, NPZ, NPY, CSV, and JSON browser
+│   ├── lemmata-kg/             # Knowledge Map engine, curator, organizer, frontier, and research loop
+│   ├── lemmata-runs/           # Run Cards store, code hashing, and complex128 HDF5, NPZ, NPY, CSV, and JSON data slicer
 │   ├── lemmata-verify/         # Verification gate, physics invariants, and Zotero/arXiv/CrossRef grounding
 │   ├── lemmata-gc/             # Reference-aware cleanup, binary guard, and 14-day soft trash
 │   ├── lemmata-hpc/            # Slurm/SSH bridge, sbatch linter, circuit breaker, and selective pull
 │   ├── lemmata-upstream/       # Upstream Repo Radar CLI and swap planner
 │   └── lemmata-cli/            # Unified `lemmata` CLI, `lemmata-mcp`, `WorkbenchService`, and `lemmata view`
-├── vscode-extension/           # VS Code Visual Workbench (`lemmata.lemmata`)
+├── vscode-extension/           # VS Code Lemmata Workbench (`lemmata.lemmata`)
 ├── plugins/lemmata/            # Unified Acpira schema-1 plugin
 ├── hooks/                      # Project safety hooks (gitignored binaries, NaN/Inf, conventions, backtracks)
 ├── templates/                  # Project starter templates (`lemmata.yaml`, `conventions.yaml`, LaTeX, Marimo)
@@ -313,7 +313,7 @@ See [docs/verification-review.md](docs/verification-review.md) for linking a stu
 ├── demos-and-benchmarks/       # Completed research examples and their evaluation materials
 ├── docs/assets/                # Dark and light VS Code screenshots and demonstrative figures
 ├── docs/decisions/             # Append-only Architecture Decision Records (ADRs 0001 through 0005)
-├── docs/canons/                # Immutable UI/UX, backend workflow, and knowledge graph evaluation canons
+├── docs/canons/                # Immutable UI/UX, backend workflow, and Knowledge Map evaluation canons
 ├── docs/study/                 # Historical 117-repository architecture study archive
 ├── evals/                      # Offline and live UI and agent evaluation suite
 └── tests/                      # Offline pytest unit and integration suite
@@ -325,7 +325,7 @@ See [docs/verification-review.md](docs/verification-review.md) for linking a stu
 
 - [docs/install-agent.md](docs/install-agent.md). Non-interactive installation runbook for coding agents (Antigravity, Claude Code, Cursor, Codex, OpenCode).
 - [ARCHITECTURE.md](ARCHITECTURE.md). System design, layer boundaries, closed-loop verification, deployment topology, and security controls.
-- [docs/decisions/README.md](docs/decisions/README.md). Append-only Architecture Decision Records (`0001` claim ontology, `0002` storage and claim ownership, `0003` three-tier data inspection, `0004` Knowledge Map slide model and semantic zoom, `0005` Compute Matrix unified UI and Acpira launchers).
+- [docs/decisions/README.md](docs/decisions/README.md). Append-only Architecture Decision Records (`0001` claim ontology, `0002` storage and claim ownership, `0003` three-tier data inspection, `0004` Knowledge Map slide model and semantic zoom, `0005` Compute & Data unified UI and Acpira launchers).
 - [docs/research-loop.md](docs/research-loop.md) and [docs/verification-review.md](docs/verification-review.md). Terminal loop duration budgets, cluster admission rules, numerical verification receipts, and claim review semantics.
 - [vscode-extension/README.md](vscode-extension/README.md). VS Code extension commands, shortcuts, settings, shared Python setup, and build steps.
 - [ROADMAP.md](ROADMAP.md). Four-gate maturity matrix, validation scope, and planned milestones.

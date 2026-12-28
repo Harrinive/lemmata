@@ -214,9 +214,9 @@ class ClaimIndexController implements vscode.Disposable {
       vscode.StatusBarAlignment.Right,
       100.2,
     );
-    this.computeStatusBarItem.text = '$(graph) Compute Matrix';
+    this.computeStatusBarItem.text = '$(graph) Compute & Data';
     this.computeStatusBarItem.command = 'lemmata.openComputeMatrix';
-    this.computeStatusBarItem.tooltip = 'Open Lemmata Compute Matrix in main window';
+    this.computeStatusBarItem.tooltip = 'Open Lemmata Compute & Data in main window';
 
     this.computeNewWindowStatusBarItem = vscode.window.createStatusBarItem(
       vscode.StatusBarAlignment.Right,
@@ -225,7 +225,7 @@ class ClaimIndexController implements vscode.Disposable {
     this.computeNewWindowStatusBarItem.text = '$(link-external)';
     this.computeNewWindowStatusBarItem.command = 'lemmata.openComputeMatrixNewWindow';
     this.computeNewWindowStatusBarItem.tooltip =
-      'Open Lemmata Compute Matrix in new window';
+      'Open Lemmata Compute & Data in new window';
 
     this.disposables.push(
       vscode.workspace.onDidChangeWorkspaceFolders(() => {
@@ -580,7 +580,7 @@ interface ManagedPanel {
 
 const PANEL_META: Record<WorkbenchView, { viewType: string; title: string }> = {
   knowledge: { viewType: 'lemmata.knowledgeMap', title: 'Knowledge Map' },
-  compute: { viewType: 'lemmata.computeMatrix', title: 'Compute Matrix' },
+  compute: { viewType: 'lemmata.computeMatrix', title: 'Compute & Data' },
 };
 
 function siblingViewOf(view: WorkbenchView): WorkbenchView {

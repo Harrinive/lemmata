@@ -146,7 +146,7 @@ export function RunInspectorDrawer({
         data-testid="run-inspector"
         data-state={state}
         aria-hidden={state === 'closing' ? true : undefined}
-        aria-label={`Run inspector: ${stripLatexToAccessibleText(displayName)}`}
+        aria-label={`Run details: ${stripLatexToAccessibleText(displayName)}`}
       >
       <div className="wb-run-drawer-head">
         <div className="wb-run-drawer-title-block">
@@ -176,7 +176,7 @@ export function RunInspectorDrawer({
         <button
           type="button"
           className="wb-icon-btn"
-          aria-label="Close run inspector"
+          aria-label="Close run details"
           onClick={onClose}
         >
           ✕

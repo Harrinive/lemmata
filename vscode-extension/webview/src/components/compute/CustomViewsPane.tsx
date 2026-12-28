@@ -1396,9 +1396,9 @@ export function StudyInspectorsSection({
   };
 
   return (
-    <section className="wb-custom-section" aria-label="Study inspectors">
+    <section className="wb-custom-section" aria-label="Custom inspectors">
       <div className="wb-overview-section-head">
-        <h3 className="wb-section-heading">Inspectors</h3>
+        <h3 className="wb-section-heading">Custom Inspectors</h3>
       </div>
 
       <div className="wb-inspector-list">
@@ -1457,7 +1457,7 @@ export function StudyInspectorsSection({
                     disabled={isRunning}
                     onClick={() => void handleRunInspector(spec)}
                   >
-                    {isRunning ? 'Running…' : 'Run Inspector'}
+                    {isRunning ? 'Running…' : 'Run Script'}
                   </button>
                 </div>
               </div>

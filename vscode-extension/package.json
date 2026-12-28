@@ -1,7 +1,7 @@
 {
   "name": "lemmata",
   "displayName": "Lemmata Workbench",
-  "description": "Full-width Knowledge Map and Compute/Sweep Matrix visual workbench for physics research workspaces.",
+  "description": "Full-width Knowledge Map and Compute & Data workbench for physics research workspaces.",
   "version": "0.4.0",
   "publisher": "lemmata",
   "license": "MIT",
@@ -56,12 +56,12 @@
       },
       {
         "command": "lemmata.openComputeMatrix",
-        "title": "Lemmata: Open Compute & Sweep Matrix",
+        "title": "Lemmata: Open Compute & Data",
         "icon": "$(graph)"
       },
       {
         "command": "lemmata.openComputeMatrixNewWindow",
-        "title": "Lemmata: Open Compute & Sweep Matrix in New Window",
+        "title": "Lemmata: Open Compute & Data in New Window",
         "icon": "$(link-external)"
       },
       {
@@ -116,7 +116,7 @@
         "lemmata.openInNewWindow": {
           "type": "boolean",
           "default": true,
-          "description": "Open Knowledge Map and Compute Matrix in a shared standalone VS Code window by default."
+          "description": "Open Knowledge Map and Compute & Data in a shared standalone VS Code window by default."
         }
       }
     }

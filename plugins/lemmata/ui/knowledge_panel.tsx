@@ -1199,7 +1199,7 @@ export default function KnowledgePanel() {
             No claims recorded yet
           </Text>
           <Text style={{ color: 'var(--fg-2)', fontSize: 11.5, lineHeight: 1.48 }}>
-            Verified derivations and numerical findings appear here automatically. Open Knowledge
+            Derivations and numerical findings appear here automatically. Open Knowledge
             Map in VS Code to inspect full statements, figures, and causal links.
           </Text>
         </Card>

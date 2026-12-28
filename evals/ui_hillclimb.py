@@ -1568,8 +1568,8 @@ def run_ui_hillclimb(
                                 open_wb_ok = _click_first_matching(
                                     frame,
                                     [
-                                        "button[aria-label='Open Compute Matrix']",
-                                        "button:has-text('Open Compute Matrix')",
+                                        "button[aria-label='Open Compute & Data']",
+                                        "button:has-text('Open Compute & Data')",
                                     ],
                                 )
                                 frame.wait_for_timeout(250)

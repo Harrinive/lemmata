@@ -1,7 +1,7 @@
-"""Standalone loopback HTTP Visual Workbench server for `lemmata view`.
+"""Standalone loopback HTTP Lemmata Workbench server for `lemmata view`.
 
-Serves the shared MIT React/xyflow/elkjs/KaTeX Visual Workbench (Knowledge Map +
-Compute & Sweep Matrix) backed by `WorkbenchService` over `/api/rpc/<method>`.
+Serves the shared MIT React/xyflow/elkjs/KaTeX Lemmata Workbench (Knowledge Map +
+Compute & Data) backed by `WorkbenchService` over `/api/rpc/<method>`.
 Works 100% offline with zero CDN dependencies, workspace-confined `/api/file`
 serving for full-DPI plots, offline KaTeX `.woff2` fonts under `/assets/fonts/`,
 and URL-controlled `?tab=knowledge|compute` & `?theme=dark|light` support.
@@ -605,12 +605,12 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
 def create_view_server(
     workspace: Path, *, host: str = "127.0.0.1", port: int = 8765, allow_remote: bool = False
 ) -> ThreadingHTTPServer:
-    """Create a loopback `ThreadingHTTPServer` serving the standalone Visual Workbench."""
+    """Create a loopback `ThreadingHTTPServer` serving the standalone Lemmata Workbench."""
     resolved_ws = workspace.expanduser().resolve()
     is_loopback_bind = host.strip().lower() in LOOPBACK_HOSTS
     if not is_loopback_bind and not allow_remote:
         raise ValueError(
-            f"Refusing to bind unauthenticated Research Canvas server to non-loopback host {host!r}. "
+            f"Refusing to bind unauthenticated Lemmata Workbench server to non-loopback host {host!r}. "
             "Use SSH port forwarding against 127.0.0.1 or pass --allow-remote explicitly."
         )
 

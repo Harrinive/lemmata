@@ -1913,7 +1913,7 @@ def test_acpira_statusbar_launchers_collapse_to_icon_only_when_header_narrow(
     for key, label in (
         ("vscode", "VS Code"),
         ("map", "Knowledge Map"),
-        ("compute", "Compute Matrix"),
+        ("compute", "Compute &amp; Data"),
     ):
         html = rendered[key]
         assert f">{label}</span>" in html

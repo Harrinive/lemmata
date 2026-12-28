@@ -73,7 +73,7 @@ lemmata mcp-install --client auto --json
 
 ---
 
-## Step 4. Optional VS Code Visual Workbench
+## Step 4. Optional VS Code Lemmata Workbench
 
 Check whether VS Code (`code`) is installed:
 
@@ -86,13 +86,13 @@ command -v code || test -x "/Applications/Visual Studio Code.app/Contents/Resour
   ```bash
   lemmata install-vscode-extension --json
   ```
-- The installer verifies bridge imports in isolated mode (`-I`) and writes the shared per-user Python interpreter path atomically to `~/.local/share/lemmata/vscode-python`. For an existing research folder, open the folder containing `lemmata.yaml` and verify that the Knowledge Map and Compute Matrix load. Skip project initialization and `uv sync` when the goal is only to view saved results.
+- The installer verifies bridge imports in isolated mode (`-I`) and writes the shared per-user Python interpreter path atomically to `~/.local/share/lemmata/vscode-python`. For an existing research folder, open the folder containing `lemmata.yaml` and verify that **Knowledge Map** and **Compute & Data** load. Skip project initialization and `uv sync` when the goal is only to view saved results.
 - **Interpreter override (`lemmata.pythonPath`).** If the user sets `lemmata.pythonPath` in VS Code user or workspace settings, the extension tries that interpreter first before falling back to `~/.local/share/lemmata/vscode-python` and the Lemmata `uv` tool. Clear `lemmata.pythonPath` to return to the shared per-user installation.
 - To also install the companion physics VS Code extensions (`hotic.acpira`, `h5web.vscode-h5web`, `marimo-team.vscode-marimo`, `james-yu.latex-workshop`, `mblode.zotero`):
   ```bash
   lemmata setup --profile vscode --json
   ```
-- If VS Code is not installed or the extension cannot be installed yet, the user can still use the full Visual Workbench in any browser via `lemmata view <project-dir>`.
+- If VS Code is not installed or the extension cannot be installed yet, the user can still use the full Lemmata Workbench in any browser via `lemmata view <project-dir>`.
 
 ---
 

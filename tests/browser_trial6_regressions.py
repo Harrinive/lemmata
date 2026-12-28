@@ -433,7 +433,7 @@ def run() -> int:
                 cpage.goto(f"{base_url}/?tab=compute&study={data_only_sid}", wait_until="networkidle")
                 cpage.locator(".wb-data-pane").wait_for(timeout=15000)
                 data_tab_selected = (
-                    cpage.get_by_role("tab", name="Data").get_attribute("aria-selected") == "true"
+                    cpage.locator('[role="tab"][data-subview="data"]').get_attribute("aria-selected") == "true"
                 )
                 open_studies_flyout(cpage)
                 rail_text = cpage.locator(".wb-study-rail").inner_text()
@@ -458,7 +458,7 @@ def run() -> int:
                 )
 
                 # Return to Data tab to inspect HDF5 datasets via floating Datasets flyout
-                cpage.get_by_role("tab", name="Data").click()
+                cpage.locator('[role="tab"][data-subview="data"]').click()
                 open_datasets_flyout(cpage)
                 cpage.locator(".wb-data-entry-btn").first.wait_for(timeout=10000)
 
@@ -583,7 +583,7 @@ def run() -> int:
                     },
                 )
 
-                cpage.get_by_role("tab", name="Data").click()
+                cpage.locator('[role="tab"][data-subview="data"]').click()
                 open_datasets_flyout(cpage)
                 mixed_dim_group = cpage.get_by_role("group", name="Filter datasets by dimensionality")
                 mixed_dim_group.wait_for(timeout=10000)

@@ -1436,7 +1436,7 @@ def _load_vscode_bundles() -> tuple[bytes, bytes]:
 
 
 def _render_vscode_preview_html(spec: ScreenshotSpec) -> str:
-    page_title = "Compute Matrix" if spec.tab == "compute" else "Knowledge Map"
+    page_title = "Compute & Data" if spec.tab == "compute" else "Knowledge Map"
     return (
         "<!doctype html>\n"
         f'<html lang="en" data-theme="{spec.theme}">\n'
@@ -1602,9 +1602,9 @@ def _capture_one(
 
     if spec.select_claim_id is not None:
         if not audit.get("inspectorVisible"):
-            errors.append(f"Side Inspector not visible after selecting {spec.select_claim_id}")
+            errors.append(f"Claim Inspector not visible after selecting {spec.select_claim_id}")
         if not images:
-            errors.append(f"expected figure image in Side Inspector for {spec.select_claim_id}")
+            errors.append(f"expected figure image in Claim Inspector for {spec.select_claim_id}")
 
     if spec.subview == "heatmap" and int(audit.get("heatmapCells", 0)) == 0:
         errors.append("2D Heatmap rendered 0 cells")
@@ -3432,7 +3432,7 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
     <div class="top-left">
       <span class="brand" data-no-clip>Lemmata</span>
       <span class="div">|</span>
-      <span class="tag" data-no-clip>Visual workbench &amp; guardrails for physics research with coding agents</span>
+      <span class="tag" data-no-clip>Workbench &amp; guardrails for physics research with coding agents</span>
     </div>
     <div class="top-pill" data-no-clip><span class="dot"></span>VS Code · Any MCP agent · Plain Git</div>
   </div>
@@ -3442,7 +3442,7 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
       <div class="phead">
         <span class="pnum pnum-1">1</span>
         <div>
-          <div class="ptitle" data-no-clip>Causal Claim Map</div>
+          <div class="ptitle" data-no-clip>Knowledge Map</div>
           <div class="psub" data-no-clip>Link findings by logic so stale results surface.</div>
         </div>
       </div>
@@ -3571,7 +3571,7 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
       <div class="phead">
         <span class="pnum pnum-3">3</span>
         <div>
-          <div class="ptitle" data-no-clip>nD Sweeps &amp; Data</div>
+          <div class="ptitle" data-no-clip>Compute &amp; Data</div>
           <div class="psub" data-no-clip>Slice nD sweeps, inspect raw arrays, or pin views to Overview.</div>
         </div>
       </div>
@@ -3627,7 +3627,7 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
         <span class="pnum pnum-4">4</span>
         <div>
           <div class="ptitle" data-no-clip>Human-in-the-Loop</div>
-          <div class="psub" data-no-clip>Approve agent proposals interactively with one-click undo.</div>
+          <div class="psub" data-no-clip>Approve Proposed Changes interactively with one-click undo.</div>
         </div>
       </div>
       <div class="stage">
@@ -3775,14 +3775,14 @@ def _render_workflow_diagram_body() -> str:
 
       <div class="dg-wf-chip-grid">
         <div class="dg-wf-chip" data-no-clip>{icon_graph}<span>Knowledge Map</span></div>
-        <div class="dg-wf-chip" data-no-clip>{icon_grid}<span>nD Sweep Explorer</span></div>
-        <div class="dg-wf-chip" data-no-clip>{icon_layers}<span>Data Browser</span></div>
+        <div class="dg-wf-chip" data-no-clip>{icon_grid}<span>Compute &amp; Data</span></div>
+        <div class="dg-wf-chip" data-no-clip>{icon_layers}<span>Pinned Views</span></div>
         <div class="dg-wf-chip" data-no-clip>{icon_undo}<span>One-Click Undo</span></div>
       </div>
 
       <div class="dg-wf-own-box" data-diagram-card="card-safety">
         <div class="dg-wf-own-row">
-          <span class="dg-wf-own-src" data-no-clip>Agent draft</span>
+          <span class="dg-wf-own-src" data-no-clip>Working draft</span>
           <span class="dg-connector">{mini_arrow_quiet}</span>
           <span class="dg-wf-own-dst dg-safe-dst-direct" data-no-clip>
             <span class="dg-dot dg-dot-verified"></span>Direct update
@@ -3792,7 +3792,7 @@ def _render_workflow_diagram_body() -> str:
           <span class="dg-wf-own-src" data-no-clip>Accepted note</span>
           <span class="dg-connector">{mini_arrow_active}</span>
           <span class="dg-wf-own-dst dg-safe-dst-pr" data-no-clip>
-            <span class="dg-dot dg-dot-stale"></span>Knowledge PR
+            <span class="dg-dot dg-dot-stale"></span>Proposed Change
           </span>
         </div>
       </div>
@@ -3969,7 +3969,7 @@ def _render_frontier_diagram_body() -> str:
           </div>
           <div class="dg-outcome-card dg-outcome-draft" data-diagram-card="outcome-draft">
             <span class="dg-outcome-title" data-no-clip>Draft + missing checks</span>
-            <span class="dg-outcome-note" data-no-clip>or Knowledge PR for protected notes</span>
+            <span class="dg-outcome-note" data-no-clip>or Proposed Change for protected notes</span>
           </div>
         </div>
       </div>

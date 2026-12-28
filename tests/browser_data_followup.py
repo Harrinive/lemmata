@@ -82,7 +82,7 @@ with TemporaryDirectory(prefix="lemmata-followup-") as tmp:
 
                 page.route("**/api/rpc/studies.detail", modify_study_response(mode))
                 page.goto(base, wait_until="domcontentloaded")
-                page.get_by_role("tab", name="Compute Matrix").click()
+                page.get_by_role("tab", name="Compute & Data").click()
                 select_study(page, sid)
                 page.wait_for_selector(".wb-subtabs")
 
@@ -91,7 +91,7 @@ with TemporaryDirectory(prefix="lemmata-followup-") as tmp:
                         "empty runs hides Sweep tab gracefully",
                         page.get_by_role("tab", name="Sweep").count() == 0
                         and page.get_by_role("tab", name="Overview").is_visible()
-                        and page.get_by_role("tab", name="Data").is_visible(),
+                        and page.locator('[role="tab"][data-subview="data"]').is_visible(),
                         page.locator(".wb-subtabs [role='tab']").all_inner_texts(),
                     )
                     page.close()

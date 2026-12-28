@@ -52,7 +52,7 @@ publish_app = typer.Typer(
 app.add_typer(publish_app, name="publish")
 kg_app = typer.Typer(
     name="kg",
-    help="Knowledge graph maintenance and interrupted-batch recovery.",
+    help="Knowledge Map maintenance and interrupted-batch recovery.",
     no_args_is_help=True,
 )
 app.add_typer(kg_app, name="kg")
@@ -227,7 +227,7 @@ def kg_recover_cmd(
         typer.Option("--json", help="Emit machine-readable JSON"),
     ] = False,
 ) -> None:
-    """Inspect or recover an interrupted Knowledge Graph batch write (fail-closed on human conflicts)."""
+    """Inspect or recover an interrupted Knowledge Map batch write (fail-closed on human conflicts)."""
     from lemmata_kg import KnowledgeGraphEngine
 
     resolved_ws = workspace.expanduser().resolve()
@@ -271,7 +271,7 @@ def kg_recover_cmd(
     if res.get("status") == "no_pending_batch":
         console.print("[green]No pending interrupted batch.[/green]")
     else:
-        console.print("[bold green]Recovered interrupted Knowledge Graph batch cleanly.[/bold green]")
+        console.print("[bold green]Recovered interrupted Knowledge Map batch cleanly.[/bold green]")
 
 
 @app.command("doctor")
@@ -731,7 +731,7 @@ def h5serve_cmd(
 def view_cmd(
     workspace: Annotated[
         Path,
-        typer.Argument(help="Physics project directory to visualize in Research Canvas"),
+        typer.Argument(help="Physics project directory to open in Lemmata Workbench"),
     ] = Path("."),
     host: Annotated[
         str,
@@ -739,7 +739,7 @@ def view_cmd(
     ] = "127.0.0.1",
     port: Annotated[
         int,
-        typer.Option("--port", min=1, max=65535, help="HTTP port for standalone Research Canvas"),
+        typer.Option("--port", min=1, max=65535, help="HTTP port for standalone Lemmata Workbench"),
     ] = 8765,
     tab: Annotated[
         str,
@@ -747,7 +747,7 @@ def view_cmd(
     ] = "knowledge",
     open_browser: Annotated[
         bool,
-        typer.Option("--open/--no-open", help="Open the Research Canvas URL in your default browser"),
+        typer.Option("--open/--no-open", help="Open the Lemmata Workbench URL in your default browser"),
     ] = True,
     allow_remote: Annotated[
         bool,
@@ -757,7 +757,7 @@ def view_cmd(
         ),
     ] = False,
 ) -> None:
-    """Launch the standalone Research Canvas (Knowledge Graph DAG + Sweep Explorer) in your browser."""
+    """Launch the standalone Lemmata Workbench (Knowledge Map + Compute & Data) in your browser."""
     import webbrowser
 
     from lemmata_cli.view_server import create_view_server
@@ -773,7 +773,7 @@ def view_cmd(
         console.print(f"[bold red]{exc}[/bold red]")
         raise typer.Exit(code=2) from exc
     url = f"http://{host}:{port}/?tab={tab}"
-    console.print(f"[bold green]Physics Research Canvas running:[/bold green] {url}")
+    console.print(f"[bold green]Lemmata Workbench running:[/bold green] {url}")
     console.print(f"  Workspace: [cyan]{resolved_ws}[/cyan]  (Ctrl+C to stop)")
     if open_browser:
         if _is_headless_session():
@@ -785,7 +785,7 @@ def view_cmd(
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        console.print("\n[dim]Stopped Research Canvas server.[/dim]")
+        console.print("\n[dim]Stopped Lemmata Workbench server.[/dim]")
     finally:
         server.server_close()
 

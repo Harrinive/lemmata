@@ -6,8 +6,8 @@ import {
 
 export function formatComputeTooltip(overview: LauncherOverview): string {
   const base = overview.projectName
-    ? `Open ${overview.projectName} Compute Matrix`
-    : 'Open Compute Matrix in VS Code';
+    ? `Open ${overview.projectName} Compute & Data`
+    : 'Open Compute & Data in VS Code';
   const parts: string[] = [];
   if (overview.studiesCount > 0) {
     parts.push(pluralize(overview.studiesCount, 'study', 'studies'));
@@ -22,7 +22,7 @@ export default function ComputeLauncher() {
   return (
     <StatusbarLauncher
       view="compute"
-      label="Compute Matrix"
+      label="Compute & Data"
       formatTooltip={formatComputeTooltip}
       dotTone={(ov) =>
         ov.activeJobsCount > 0 ? 'active' : ov.studiesCount > 0 ? 'ready' : 'idle'

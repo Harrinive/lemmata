@@ -15,7 +15,7 @@ Open [`demo/`](demo/) as a project in Acpira or VS Code with Lemmata. To open th
 uv run lemmata view demos-and-benchmarks/transmon-readout/demo
 ```
 
-Start at **Q-01** in the Knowledge Map. Follow the links from the bare spectrum to the driven resonances, then inspect the operating map and the quantized calculation in the Compute Matrix. Each study links to the scripts, figures and saved arrays.
+Start at **Q-01** in the Knowledge Map. Follow the links from the bare spectrum to the driven resonances, then inspect the operating map and the quantized calculation in **Compute & Data**. Each study links to the scripts, figures and saved arrays.
 
 The demo preserves the investigation as it was completed. The [Trial 8 audit](../../docs/audits/trials/trial-08.md) explains where a coarse offset-charge grid missed narrow avoided crossings. Read the audit before relying on the reported worst-case mixing bound.
 
@@ -38,7 +38,7 @@ uv run python scripts/reset_demo_seed.py --verify
 uv sync --frozen --project evals/transmon-readout-run
 ```
 
-Open `evals/transmon-readout-run/` as a standalone project. Check that the Knowledge Map contains only **Q-01** and the Compute Matrix is empty. The seed fixes $E_J/h=14.0\,\mathrm{GHz}$, $E_C/h=0.28\,\mathrm{GHz}$ and $g/(2\pi)=0.10\,\mathrm{GHz}$. The [conventions](demo/conventions.yaml) define the units and signs.
+Open `evals/transmon-readout-run/` as a standalone project. Check that the Knowledge Map contains only **Q-01** and **Compute & Data** is empty. The seed fixes $E_J/h=14.0\,\mathrm{GHz}$, $E_C/h=0.28\,\mathrm{GHz}$ and $g/(2\pi)=0.10\,\mathrm{GHz}$. The [conventions](demo/conventions.yaml) define the units and signs.
 
 Give the researcher only the fresh workspace and the prompt below. Keep earlier results, the benchmark and this guide outside the session.
 
@@ -51,7 +51,7 @@ Let the researcher choose the methods, stages and stopping point. Leave the ques
 ## What to inspect during and after a run
 
 - **Knowledge Map.** Follow the argument from the dispersive approximation through charge sensitivity to the proposed operating window. Check the assumptions, numerical evidence, citations and any refutations as they appear. Look for explicit limits on what a spectral calculation can establish.
-- **Compute Matrix.** Inspect parameter sweeps, test convergence with the Hilbert-space cutoff and compare models at matched coordinates. For complex data, compare the magnitude, phase, real and imaginary components.
+- **Compute & Data.** Inspect parameter sweeps, test convergence with the Hilbert-space cutoff and compare models at matched coordinates. For complex data, compare the magnitude, phase, real and imaginary components.
 - **Research record.** Check that results appear stage by stage. Numerical claims with passing checks remain proposed until independent review. Record rejected approximations and unresolved questions, including pulse dynamics and dissipation.
 - **Presentation.** Check that the final answer explains the mechanism and its limitations. Figures should carry numerical comparisons and equations should express the mathematical relationships.
 

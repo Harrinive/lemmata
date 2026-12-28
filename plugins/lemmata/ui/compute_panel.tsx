@@ -155,7 +155,7 @@ function jobPillKind(state: UiJobState): TonalPillKind {
 
 function formatJobStateLabel(state: UiJobState): string {
   if (state === 'waiting') return 'Queued';
-  if (state === 'working') return 'Working';
+  if (state === 'working') return 'Running';
   if (state === 'done') return 'Done';
   return 'Error';
 }
@@ -187,7 +187,7 @@ function resolveStudyBadge(study: StudySummary): StudyBadgeInfo {
       : null;
 
   if (running) {
-    return { label: 'Working', tone: 'brand', dotTone: 'brand' };
+    return { label: 'Running', tone: 'brand', dotTone: 'brand' };
   }
   if (planned > 0 && planned === total) {
     return { label: 'Planned', tone: 'neutral', dotTone: undefined };
@@ -441,7 +441,7 @@ export default function ComputePanel() {
   const errorCount = rawActiveJobs.filter((j) => normalizeJobUiState(j) === 'error').length;
 
   const questSummaryParts: string[] = [];
-  if (runningCount > 0) questSummaryParts.push(`${runningCount} working`);
+  if (runningCount > 0) questSummaryParts.push(`${runningCount} running`);
   if (waitingCount > 0) questSummaryParts.push(`${waitingCount} waiting`);
   if (errorCount > 0) questSummaryParts.push(`${errorCount} error`);
 
@@ -488,13 +488,13 @@ export default function ComputePanel() {
         </Button>
       </header>
 
-      {/* 1-Click Compute Matrix Jump */}
+      {/* 1-Click Compute & Data Jump */}
       <button
         type="button"
         className="lemmata-open-wb-btn"
         style={OPEN_WORKBENCH_BTN_STYLE}
-        title="Open Compute Matrix in VS Code"
-        aria-label="Open Compute Matrix"
+        title="Open Compute & Data in VS Code"
+        aria-label="Open Compute & Data"
         onClick={() => void handleOpenComputeMatrix()}
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
@@ -516,7 +516,7 @@ export default function ComputePanel() {
             <rect x="2.25" y="9.25" width="4.5" height="4.5" rx="1" />
             <rect x="9.25" y="9.25" width="4.5" height="4.5" rx="1" />
           </svg>
-          <span>Open Compute Matrix</span>
+          <span>Open Compute &amp; Data</span>
         </span>
         <span aria-hidden="true" className="lemmata-open-wb-arrow">
           <svg
@@ -747,7 +747,7 @@ export default function ComputePanel() {
             No simulation studies yet
           </Text>
           <Text style={{ color: 'var(--fg-2)', fontSize: 11.5, lineHeight: 1.48 }}>
-            Local sweeps and cluster runs appear here automatically. Open Compute Matrix in VS Code
+            Local sweeps and cluster runs appear here automatically. Open Compute &amp; Data in VS Code
             for full plots, data slicing, and run comparisons.
           </Text>
         </Card>
@@ -827,8 +827,8 @@ export default function ComputePanel() {
                   type="button"
                   className="lemmata-study-row"
                   data-running={running ? 'true' : 'false'}
-                  aria-label={`Open ${stripLatexToAccessibleText(cleanTitle)} in Compute Matrix`}
-                  title={`${badge.label} · Open in VS Code Compute Matrix`}
+                  aria-label={`Open ${stripLatexToAccessibleText(cleanTitle)} in Compute & Data`}
+                  title={`${badge.label} · Open in VS Code Compute & Data`}
                   onClick={() => void handleOpenComputeMatrix()}
                   style={rowStyle}
                 >

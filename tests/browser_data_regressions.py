@@ -52,7 +52,7 @@ with TemporaryDirectory(prefix="lemmata-data-ui-") as tmp:
             page = browser.new_page(viewport={"width": 1500, "height": 1000})
             page.set_default_timeout(5000)
             page.goto(base, wait_until="domcontentloaded")
-            page.get_by_role("tab", name="Compute Matrix").click()
+            page.get_by_role("tab", name="Compute & Data").click()
             open_studies_flyout(page)
 
             # Simplified Compute Matrix rail & subtab contracts

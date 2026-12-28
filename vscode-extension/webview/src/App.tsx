@@ -618,7 +618,7 @@ export function WorkbenchApp({
   const viewSubtitle = standalone
     ? overview
       ? `${formatClaimCount(overview.claims_count)} · ${formatRunCount(overview.runs_count)}`
-      : 'Knowledge Map & Sweep Matrix'
+      : 'Knowledge Map · Compute & Data'
     : tab === 'knowledge'
       ? overview
         ? `Knowledge Map · ${formatClaimCount(overview.claims_count)}${
@@ -626,10 +626,10 @@ export function WorkbenchApp({
           }`
         : 'Knowledge Map'
       : overview
-        ? `Compute Matrix · ${overview.studies_count} ${
+        ? `Compute & Data · ${overview.studies_count} ${
             overview.studies_count === 1 ? 'study' : 'studies'
           } · ${formatRunCount(overview.runs_count)}`
-        : 'Compute Matrix';
+        : 'Compute & Data';
 
   return (
     <div className="wb-root" data-theme={theme}>
@@ -663,7 +663,7 @@ export function WorkbenchApp({
                 className={`wb-nav-tab ${tab === 'compute' ? 'is-active' : ''}`}
                 onClick={() => setTab('compute')}
               >
-                <span>Compute Matrix</span>
+                <span>Compute &amp; Data</span>
                 {overview && overview.studies_count > 0 && (
                   <span className="wb-nav-count wb-num">{overview.studies_count}</span>
                 )}

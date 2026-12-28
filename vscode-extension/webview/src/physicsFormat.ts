@@ -1593,7 +1593,7 @@ export function formatClusterTitle(rawName: string): string {
 
 export function formatJobState(rawState: string): { label: string; tone: 'waiting' | 'working' | 'error' | 'done' } {
   const s = (rawState ?? '').trim().toLowerCase();
-  if (s === 'running' || s === 'completing') return { label: 'working', tone: 'working' };
+  if (s === 'running' || s === 'completing') return { label: 'running', tone: 'working' };
   if (s === 'pending' || s === 'queued') return { label: 'waiting', tone: 'waiting' };
   if (s === 'failed' || s === 'timeout' || s === 'out_of_memory' || s === 'cancelled') {
     return { label: s.replace(/_/g, ' '), tone: 'error' };

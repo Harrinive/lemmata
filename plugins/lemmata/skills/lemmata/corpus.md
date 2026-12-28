@@ -1,4 +1,4 @@
-# Multi-File Corpus & Knowledge Graph Reference
+# Multi-File Corpus & Knowledge Map Reference
 
 Load for multi-file corpus curation (`survey_research_corpus` -> `record_claims`) or detailed graph rules.
 

@@ -437,7 +437,7 @@ with TemporaryDirectory(prefix="lemmata-trial4-ui-") as tmp:
             page = browser.new_page(viewport={"width": 1100, "height": 900})
             page.set_default_timeout(5000)
             page.goto(base, wait_until="domcontentloaded")
-            page.get_by_role("tab", name="Compute Matrix").click()
+            page.get_by_role("tab", name="Compute & Data").click()
             open_studies_flyout(page)
             page.wait_for_selector(f'[data-study-id="{win_sid}"]')
 
@@ -517,7 +517,7 @@ with TemporaryDirectory(prefix="lemmata-trial4-ui-") as tmp:
 
             # Item 2.1 & 2.7: Data tab has All|1D|2D|N-D filter pills (in floating Datasets flyout),
             # Open in H5Web, Pin to Overview, single-line health strip, and hides Slice input on 1D arrays.
-            page.get_by_role("tab", name="Data").click()
+            page.locator('[role="tab"][data-subview="data"]').click()
             open_datasets_flyout(page)
             dim_group = page.get_by_role("group", name="Filter datasets by dimensionality")
             dim_group.wait_for()
