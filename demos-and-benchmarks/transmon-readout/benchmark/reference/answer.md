@@ -84,6 +84,13 @@ At step ten its charge median $\widetilde\chi_1$ is about $-2.23$ MHz for the ch
 
 A median over charges can hide individual resonances. Determining readout time and fidelity requires the response to a specific pulse.
 
-Earlier recommendations of nine or twelve photons combined a 15% median dressing tolerance, a gap criterion and a [Poisson occupancy tail](runs/07_tail.png). Those choices belong to the historical comparison. Reversible dressing can disappear on an adiabatic return. A gap alone gives no traversal rate. [Sank et al.](https://arxiv.org/abs/1606.05721) measured populations after stimulation and ringdown.
+Earlier recommendations of nine or twelve photons combined a 15% median dressing tolerance, a gap criterion and a [Poisson occupancy tail](runs/07_tail.png). Those choices belong to the historical comparison. A gap alone gives no traversal rate.
+
+**Which changes survive readout?** Even a strongly mixed eigenstate can return to its starting state if an isolated system follows a nondegenerate eigenstate adiabatically and retraces the path. Only a phase $\phi$ remains,
+$$
+|\psi_f\rangle=e^{i\phi}|\psi_i\rangle,\qquad
+1-|\langle\psi_i|\psi_f\rangle|^2=0.
+$$
+This example separates reversible dressing from a residual measurement-induced state transition. [Sank et al.](https://arxiv.org/abs/1606.05721) measured populations after stimulation and ringdown. A branch can acquire high transmon excitation during the pulse and still return to its initial character afterward.
 
 Before setting a drive limit, compare the measured charge distribution with the resolved resonances and check the final populations for the intended pulse and resonator linewidth. The present comparison excludes pulse dynamics and dissipation.
