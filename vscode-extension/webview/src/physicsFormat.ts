@@ -251,6 +251,11 @@ const PROSE_NOUN_SUFFIXES = new Set([
 const PHYSICS_SUBSCRIPT_ABBREVS = new Set([
   'ext', 'eff', 'osc', 'res', 'cav', 'phot', 'rot', 'crit', 'tot', 'int',
   'rms', 'avg', 'sat', 'ref', 'lab', 'th', 'phi', 'varphi', 'dc', 'ac', 'rf', 'qr', 'qd', 'qb',
+  'min', 'max', 'bar', 'cut', 'ion', 'safe', 'leak', 'worst', 'bare', 'full',
+  'lim', 'peak', 'rel', 'abs', 'opt', 'best', 'nom', 'win', 'band',
+  'par', 'gnd', 'arm', 'bot', 'top', 'rail', 'bulk', 'sys', 'env', 'ind',
+  'cap', 'odd', 'even', 'sym', 'asym', 'kin', 'pot', 'shunt', 'sub', 'loc',
+  'net', 'mid', 'diag', 'lin', 'iso', 'vac', 'cpl', 'drv',
 ]);
 
 const SUBSCRIPT_ENGLISH_STOPWORDS = new Set([
@@ -324,14 +329,34 @@ const AUXILIARY_DEPRIORITIZE = /^(?:abs_n_|abs_phi_|matrix_elem|norm|err|rel_err
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const HOST_PATH_RE = /(?:\/Users\/|\/home\/|C:\\Users\\)[^\s"'<>)]+/g;
 
+const PROSE_KEY_HINT_RE = /[\s(),/]/;
+
+function stripMatchedOuterQuotes(text: string): string {
+  let cleaned = text.trim();
+  while (
+    cleaned.length >= 2 &&
+    cleaned[0] === cleaned[cleaned.length - 1] &&
+    (cleaned[0] === '"' || cleaned[0] === "'")
+  ) {
+    const q = cleaned[0];
+    const inner = cleaned.slice(1, -1);
+    if (inner.includes(q)) break;
+    cleaned = inner.trim();
+  }
+  return cleaned;
+}
+
 export function humanizePhysicsKey(
   rawKey: string,
   explicitLabels?: Record<string, string> | null,
 ): string {
-  const key = (rawKey ?? '').trim();
+  const rawTrimmed = (rawKey ?? '').trim();
+  if (!rawTrimmed) return '';
+  const key = stripMatchedOuterQuotes(rawTrimmed);
   if (!key) return '';
 
   if (explicitLabels) {
+    if (explicitLabels[rawTrimmed]) return normalizeSiUnitTokens(explicitLabels[rawTrimmed]);
     if (explicitLabels[key]) return normalizeSiUnitTokens(explicitLabels[key]);
     const withoutNum = key.startsWith('num.') ? key.slice(4) : key;
     if (explicitLabels[withoutNum]) return normalizeSiUnitTokens(explicitLabels[withoutNum]);
@@ -342,6 +367,9 @@ export function humanizePhysicsKey(
   }
 
   let stem = key.startsWith('num.') ? key.slice(4) : key;
+  if (PROSE_KEY_HINT_RE.test(stem)) {
+    return normalizeSiUnitTokens(stem);
+  }
   let unit = '';
   for (const [suffix, label] of UNIT_SUFFIXES) {
     if (stem.endsWith(suffix) && stem.length > suffix.length) {

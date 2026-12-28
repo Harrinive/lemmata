@@ -58,6 +58,9 @@ const BARE_TEXT_SUBS = new Set([
   'cut', 'th', 'dc', 'ac', 'rf', 'qr', 'qd', 'qb', 'ph', 'tr', 'eq', 'in', 'out',
   'worst', 'dress', 'mist', 'pois', 'bare', 'full', 'rwa', 'ch', 'lk', 'lim',
   'peak', 'lo', 'hi', 'rel', 'abs', 'opt', 'best', 'nom', 'win', 'band',
+  'par', 'gnd', 'arm', 'bot', 'top', 'rail', 'bulk', 'sys', 'env', 'ind',
+  'cap', 'odd', 'even', 'sym', 'asym', 'kin', 'pot', 'shunt', 'sub', 'loc',
+  'net', 'mid', 'diag', 'lin', 'iso', 'vac', 'cpl', 'drv',
 ]);
 
 const BARE_GREEK_HEAD_PATTERN = Object.keys(BARE_GREEK_LATEX).join('|');
@@ -72,17 +75,18 @@ const HYPHEN_GREEK_PATTERN = HYPHEN_GREEK_ALLOWLIST.join('|');
 const HYPHEN_GREEK_SUFFIX_WORDS =
   'matched|limited|dominated|dependent|independent|biased|tuned|resolved|enhanced|suppressed|induced|driven|coupled|shifted|broadened|protected|insensitive|sensitive|squared|like|type|only|free|rich|poor|scale|scales|regime|band|window|sweep|scan|branch|mode|point|points|axis|grid|rate|shift|gap|split|splitting|ray|rays|function|functions';
 const BARE_SUB_WORDS =
-  'crit|eff|ext|osc|res|cav|phot|rot|tot|int|rms|avg|sat|ref|lab|min|max|ion|safe|leak\\d?|lk\\d?|cut|bar|th|dc|ac|rf|qr|qd|qb|ph|tr|eq|in|out|worst|dress|mist|pois|bare|full|rwa|ch|lim|peak|lo|hi|rel|abs|opt|best|nom|win|band|phi|varphi';
-const BARE_SUB_SEG_FIRST =
-  `\\{[A-Za-z0-9\\\\,+\\-<>=]+\\}|(?:>=|<=|!=|[<>])\\d{1,3}|[0-9]{1,3}|(?:${BARE_SUB_WORDS})|[A-Za-z]{1,2}[0-9]?`;
+  'crit|eff|ext|osc|res|cav|phot|rot|tot|int|rms|avg|sat|ref|lab|min|max|ion|safe|leak\\d?|lk\\d?|cut|bar|th|dc|ac|rf|qr|qd|qb|ph|tr|eq|in|out|worst|dress|mist|pois|bare|full|rwa|ch|lim|peak|lo|hi|rel|abs|opt|best|nom|win|band|par|gnd|arm|bot|top|rail|bulk|sys|env|ind|cap|odd|even|sym|asym|kin|pot|shunt|sub|loc|net|mid|diag|lin|iso|vac|cpl|drv|phi|varphi';
+const BARE_SUB_SEG_UNBRACED =
+  `(?:>=|<=|!=|[<>])\\d{1,3}|[0-9]{1,3}|(?:${BARE_SUB_WORDS})|[A-Za-z]{1,2}[0-9]?|\\*`;
 const BARE_SUB_SEG_EXTRA =
-  `(?:>=|<=|!=|[<>])\\d{1,3}|[0-9]{1,2}|(?:${BARE_SUB_WORDS})|[wxyz01]`;
-const BARE_SUB_PATTERN = `(?:${BARE_SUB_SEG_FIRST})(?:_(?:${BARE_SUB_SEG_EXTRA})){0,2}`;
+  `(?:>=|<=|!=|[<>])\\d{1,3}|[0-9]{1,2}|(?:${BARE_SUB_WORDS})|[wxyz01]|\\*`;
+const BARE_SUB_PATTERN =
+  `(?:\\{[A-Za-z0-9\\\\,+\\-<>=*]+\\}|(?:${BARE_SUB_SEG_UNBRACED})(?:_(?:${BARE_SUB_SEG_EXTRA})|,(?:${BARE_SUB_SEG_UNBRACED})(?!_)){0,2})`;
 const BARE_SUP_PATTERN =
   '\\{[A-Za-z0-9\\\\,+\\-*]+\\}|\\([A-Za-z0-9,+\\-*]+\\)|[+-]?\\d{1,2}|[A-Za-z]{1,8}(?![A-Za-z0-9_])|\\*';
 
 const BARE_MATH_FAST_RE = new RegExp(
-  `[_>^|]|\\bDelta\\b|\\blog10\\(|\\/\\s*2pi(?![A-Za-z0-9_])|(?:[A-Za-z]{2,}-(?:${HYPHEN_GREEK_PATTERN})|(?:${HYPHEN_GREEK_PATTERN})-(?:${HYPHEN_GREEK_SUFFIX_WORDS}))(?![A-Za-z0-9_])`,
+  `[_<>^|=]|\\bDelta\\b|\\blog10\\(|\\/\\s*2pi(?![A-Za-z0-9_])|(?:[A-Za-z]{2,}-(?:${HYPHEN_GREEK_PATTERN})|(?:${HYPHEN_GREEK_PATTERN})-(?:${HYPHEN_GREEK_SUFFIX_WORDS}))(?![A-Za-z0-9_])`,
 );
 
 const BARE_MATH_PROTECTED_RE =
@@ -92,8 +96,8 @@ const BARE_ATOM_RE = new RegExp(
   [
     // 1. Ket notation: |0>, |1>, |g>, |e>
     `(\\|[0-9A-Za-z]{1,3}>)`,
-    // 2. Absolute-value Greek symbols (with optional sub/sup/arg): |chi|, |chi_10|, |chi_10(0)|, |Delta|
-    `(?<![A-Za-z0-9_\\\\$\`|])\\|((?:${BARE_GREEK_HEAD_PATTERN})(?:_${BARE_SUB_PATTERN})?(?:\\^${BARE_SUP_PATTERN})?(?:\\([0-9A-Za-z_.,+-]+\\))?)\\|(?![A-Za-z0-9_|])`,
+    // 2. Absolute-value physics symbols (with optional sub/sup/arg): |chi|, |chi_10|, |chi_10(0)|, |Delta|, |g_jk|, |L_jk|
+    `(?<![A-Za-z0-9_\\\\$\`|])\\|((?:(?:${BARE_GREEK_HEAD_PATTERN})(?:_${BARE_SUB_PATTERN})?(?:\\^${BARE_SUP_PATTERN})?(?:\\([0-9A-Za-z_.,+-]+\\))?)|(?:[A-Za-z](?:_${BARE_SUB_PATTERN}(?:\\^${BARE_SUP_PATTERN})?|\\^${BARE_SUP_PATTERN})(?:\\([0-9A-Za-z_.,+-]+\\))?))\\|(?![A-Za-z0-9_|])`,
     // 3. Expectation value brackets around a physics math atom: <N_t>, <N_t^(0)>, <n_bar>, <chi>
     `(?<![A-Za-z0-9_\\\\$\`<])<((?:(?:${BARE_GREEK_HEAD_PATTERN})(?:_${BARE_SUB_PATTERN})?(?:\\^${BARE_SUP_PATTERN})?)|(?:[A-Za-z](?:_${BARE_SUB_PATTERN}(?:\\^${BARE_SUP_PATTERN})?|\\^${BARE_SUP_PATTERN})))>(?![A-Za-z0-9_>])`,
     // 4. Scientific power of 10: 10^-5, 10^{-5}
@@ -165,6 +169,20 @@ function formatBareAtom(head: string, rawSub?: string, rawSup?: string): string 
     return `${macro}_${rawSub}${supTex}`;
   }
 
+  if (rawSub.includes(',')) {
+    const commaParts = rawSub
+      .split(',')
+      .filter(Boolean)
+      .map((seg) =>
+        seg
+          .split('_')
+          .filter(Boolean)
+          .map(formatBareSubPart)
+          .join(',\\,'),
+      );
+    return `${macro}_{${commaParts.join(',')}}${supTex}`;
+  }
+
   const parts = rawSub.split('_').filter(Boolean);
   if ((head === 'n' || head === 'N') && parts[0] === 'bar') {
     const rest = parts.slice(1);
@@ -189,13 +207,13 @@ function formatBareAtom(head: string, rawSub?: string, rawSup?: string): string 
 
 function formatBareAbsAtom(inner: string): string {
   const m = new RegExp(
-    `^((?:${BARE_GREEK_HEAD_PATTERN}))(?:_(${BARE_SUB_PATTERN}))?(?:\\^(${BARE_SUP_PATTERN}))?(\\([0-9A-Za-z_.,+-]+\\))?$`,
+    `^((?:${BARE_GREEK_HEAD_PATTERN})|[A-Za-z])(?:_(${BARE_SUB_PATTERN})(?:\\^(${BARE_SUP_PATTERN}))?|\\^(${BARE_SUP_PATTERN}))?(\\([0-9A-Za-z_.,+-]+\\))?$`,
   ).exec(inner);
   if (!m) {
     return `|${BARE_GREEK_LATEX[inner] ?? inner}|`;
   }
-  const core = formatBareAtom(m[1], m[2], m[3]);
-  const arg = m[4] ? m[4] : '';
+  const core = formatBareAtom(m[1], m[2], m[3] ?? m[4]);
+  const arg = m[5] ? m[5] : '';
   return `|${core}${arg}|`;
 }
 
@@ -222,10 +240,31 @@ function toTexOp(op: string): string {
       return '\\geq';
     case '!=':
       return '\\neq';
+    case '<<':
+      return '\\ll';
+    case '>>':
+      return '\\gg';
+    case '+/-':
+      return '\\pm';
     default:
       return op;
   }
 }
+
+const BARE_GREEK_REL_NUM_RE = new RegExp(
+  `(?<![A-Za-z0-9_\\\\$\`])(${BARE_GREEK_HEAD_PATTERN})\\s*(<->|->|<=|>=|!=|<<|>>|=|<|>)\\s*(-?\\d+(?:\\.\\d+)?)([+-])?(?!\\.\\.|[A-Za-z0-9_])`,
+  'g',
+);
+
+const BARE_SINGLE_INEQ_RE =
+  /(?<![A-Za-z0-9_\\$`/-])([A-Za-z])\s*(<=|>=|!=|<<|>>)\s*(-?\d+(?:\.\d+)?)(?!\.\.|[A-Za-z_])/g;
+
+const BARE_GREEK_MUL_SENTINEL_RE = new RegExp(
+  `(?<=(?:<->|->|<=|>=|!=|<<|>>|[=+\\-*/(<\\[,]|^)\\s*)(${BARE_GREEK_HEAD_PATTERN})\\s+\\uE000([^\\uE001]+)\\uE001`,
+  'g',
+);
+
+const RELATION_TEX_RE = /\\(?:leq|geq|neq|ll|gg|to|leftrightarrow)\b|[=<>]/;
 
 function promoteBareMathChunk(chunk: string): string {
   if (!BARE_MATH_FAST_RE.test(chunk)) return chunk;
@@ -292,6 +331,25 @@ function promoteBareMathChunk(chunk: string): string {
     },
   );
 
+  // Promote bare Greek numeric relations like `eta -> 0+`, `phi = 0`, `rho << 1`
+  out = out.replace(
+    BARE_GREEK_REL_NUM_RE,
+    (_m, greek: string, op: string, num: string, side: string | undefined) => {
+      promoted = true;
+      const rhs = side ? `${num}^{${side}}` : num;
+      return `${MATH_SENTINEL_OPEN}${BARE_GREEK_LATEX[greek] ?? greek} ${toTexOp(op)} ${rhs}${MATH_SENTINEL_CLOSE}`;
+    },
+  );
+
+  // Promote unambiguous single-letter numeric inequalities like `j <= 0.063`, `k >= 2`
+  out = out.replace(
+    BARE_SINGLE_INEQ_RE,
+    (_m, sym: string, op: string, num: string) => {
+      promoted = true;
+      return `${MATH_SENTINEL_OPEN}${sym} ${toTexOp(op)} ${num}${MATH_SENTINEL_CLOSE}`;
+    },
+  );
+
   // Fold trailing `/2pi` onto any promoted math sentinel (e.g. `omega_r/2pi`, `E_k^Kerr/2pi`, `|chi|/2pi`)
   if (promoted) {
     out = out.replace(
@@ -317,12 +375,21 @@ function promoteBareMathChunk(chunk: string): string {
       `${MATH_SENTINEL_OPEN}\\log_{10}(${agg ? `\\${agg} ` : ''}${inner})${MATH_SENTINEL_CLOSE}`,
   );
 
-  // Merge numeric factors, parenthesized denominators, function application, and binary operators
-  for (let pass = 0; pass < 4; pass++) {
+  // Merge numeric factors, Greek prefactors, parenthesized denominators, function application, and binary operators
+  for (let pass = 0; pass < 6; pass++) {
     const next = out
       .replace(
         /\((\d+(?:\.\d+)?)\s+\uE000([^\uE001]+)\uE001\)/g,
         `(${MATH_SENTINEL_OPEN}$1 $2${MATH_SENTINEL_CLOSE})`,
+      )
+      .replace(
+        BARE_GREEK_MUL_SENTINEL_RE,
+        (_m, greek: string, rhs: string) =>
+          `${MATH_SENTINEL_OPEN}${BARE_GREEK_LATEX[greek] ?? greek} ${rhs}${MATH_SENTINEL_CLOSE}`,
+      )
+      .replace(
+        /(?<=(?:<->|->|<=|>=|!=|<<|>>|[=<>(\[,]|^)\s*)(-?\d+(?:\.\d+)?)\s*([+-])\s*\uE000([^\uE001]+)\uE001/g,
+        `${MATH_SENTINEL_OPEN}$1 $2 $3${MATH_SENTINEL_CLOSE}`,
       )
       .replace(
         /\uE000([^\uE001]+)\uE001\s*\/\s*\(\uE000([^\uE001]+)\uE001\)/g,
@@ -333,8 +400,9 @@ function promoteBareMathChunk(chunk: string): string {
         `${MATH_SENTINEL_OPEN}$1($2)${MATH_SENTINEL_CLOSE}`,
       )
       .replace(
-        /\uE000([^\uE001]+)\uE001(\s*)(<->|->|<=|>=|!=|\/|=|<|>)(\s*)\uE000([^\uE001]+)\uE001/g,
-        (_m, lhs: string, _s1: string, op: string, _s2: string, rhs: string) => {
+        /\uE000([^\uE001]+)\uE001(\s*)(<->|->|<=|>=|!=|<<|>>|\/|=|<|>|\+|-)(\s*)\uE000([^\uE001]+)\uE001/g,
+        (match, lhs: string, s1: string, op: string, s2: string, rhs: string) => {
+          if (op === '-' && (!s1 || !s2)) return match;
           const texOp = toTexOp(op);
           const sep = op === '/' ? '/' : ` ${texOp} `;
           return `${MATH_SENTINEL_OPEN}${lhs}${sep}${rhs}${MATH_SENTINEL_CLOSE}`;
@@ -346,7 +414,7 @@ function promoteBareMathChunk(chunk: string): string {
 
   // Fold trailing numeric comparison/value like N_t >= 16, n_g = 0, N_t^(0)=0.15, n_bar <= 20-32
   out = out.replace(
-    /\uE000([^\uE001]+)\uE001\s*(<=|>=|!=|=|<|>)\s*(-?\d+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?)(?!\.\.|[A-Za-z_])/g,
+    /\uE000([^\uE001]+)\uE001\s*(<=|>=|!=|<<|>>|->|=|<|>)\s*(-?\d+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?)(?!\.\.|[A-Za-z_])/g,
     (_m, lhs: string, op: string, rhs: string) => {
       const formattedRhs = rhs.includes('-') && !rhs.startsWith('-')
         ? rhs.replace('-', '\\text{--}')
@@ -354,6 +422,21 @@ function promoteBareMathChunk(chunk: string): string {
       return `${MATH_SENTINEL_OPEN}${lhs} ${toTexOp(op)} ${formattedRhs}${MATH_SENTINEL_CLOSE}`;
     },
   );
+
+  // Merge shared-LHS comma lists into one math expression: `C_gt,j, C_gb,j >= c_min > 0`
+  for (let pass = 0; pass < 3; pass++) {
+    const next = out.replace(
+      /\uE000([^\uE001]+)\uE001,\s+\uE000([^\uE001]+)\uE001/g,
+      (match, lhs: string, rhs: string) => {
+        if (RELATION_TEX_RE.test(lhs) || !RELATION_TEX_RE.test(rhs)) {
+          return match;
+        }
+        return `${MATH_SENTINEL_OPEN}${lhs},\\; ${rhs}${MATH_SENTINEL_CLOSE}`;
+      },
+    );
+    if (next === out) break;
+    out = next;
+  }
 
   return out.replace(/\uE000/g, '$').replace(/\uE001/g, '$');
 }

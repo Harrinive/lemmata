@@ -767,23 +767,39 @@ function buildRoundedOrthogonalPath(
   }
 
   if (!route.fixedEndpoints) {
-    const p0 = pts[0];
-    const p1 = pts[1];
-    if (Math.abs(p0.y - p1.y) < 2 && Math.abs(p1.x - p0.x) > 4) {
-      pts[0] = { x: sourceX, y: sourceY };
-      pts[1] = { x: p1.x, y: sourceY };
+    if (pts.length === 2) {
+      if (Math.abs(sourceY - targetY) < 1) {
+        pts[0] = { x: sourceX, y: sourceY };
+        pts[1] = { x: targetX, y: targetY };
+      } else {
+        const midX = Math.round((sourceX + targetX) / 2);
+        pts.splice(
+          0,
+          pts.length,
+          { x: sourceX, y: sourceY },
+          { x: midX, y: sourceY },
+          { x: midX, y: targetY },
+          { x: targetX, y: targetY },
+        );
+      }
     } else {
-      pts[0] = { x: sourceX, y: sourceY };
-    }
+      const p0 = pts[0];
+      const p1 = pts[1];
+      const lastIdx = pts.length - 1;
+      const pn = pts[lastIdx];
+      const pPrev = pts[lastIdx - 1];
+      const startHoriz = Math.abs(p0.y - p1.y) < 2 && Math.abs(p1.x - p0.x) > 4;
+      const endHoriz = Math.abs(pn.y - pPrev.y) < 2 && Math.abs(pn.x - pPrev.x) > 4;
 
-    const lastIdx = pts.length - 1;
-    const pn = pts[lastIdx];
-    const pPrev = pts[lastIdx - 1];
-    if (Math.abs(pn.y - pPrev.y) < 2 && Math.abs(pn.x - pPrev.x) > 4) {
+      pts[0] = { x: sourceX, y: sourceY };
+      if (startHoriz && !(pts.length === 3 && endHoriz)) {
+        pts[1] = { x: p1.x, y: sourceY };
+      }
+
       pts[lastIdx] = { x: targetX, y: targetY };
-      pts[lastIdx - 1] = { x: pPrev.x, y: targetY };
-    } else {
-      pts[lastIdx] = { x: targetX, y: targetY };
+      if (endHoriz && !(pts.length === 3 && startHoriz)) {
+        pts[lastIdx - 1] = { x: pPrev.x, y: targetY };
+      }
     }
   }
 
@@ -4735,11 +4751,29 @@ function KnowledgeMapInner({
   const rfEdges = useMemo<Edge[]>(() => {
     if (!activeLayout) return [];
 
+    const renderedNodeIds = new Set<string>(
+      effectiveMode === 'macro'
+        ? activeLayout.containers.map((c) => c.id)
+        : [
+            ...(activeLayout.showContainers ? activeLayout.containers.map((c) => c.id) : []),
+            ...activeLayout.claims.filter((c) => nodeById.has(c.id)).map((c) => c.id),
+          ],
+    );
+    const collapsedInLayout = new Set<string>(
+      activeLayout.containers.filter((c) => c.collapsed).map((c) => c.id),
+    );
+
     const sectionIdxById = new Map(
       activeLayout.containers.map((c) => [c.id, c.summary.sectionIndex]),
     );
 
-    const items: Edge[] = activeLayout.clusterEdges.map((ce) => ({
+    const items: Edge[] = activeLayout.clusterEdges
+      .filter(
+        (ce) =>
+          renderedNodeIds.has(ce.sourceClusterId) &&
+          renderedNodeIds.has(ce.targetClusterId),
+      )
+      .map((ce) => ({
       id: ce.id,
       source: ce.sourceClusterId,
       target: ce.targetClusterId,
@@ -4786,10 +4820,11 @@ function KnowledgeMapInner({
       const sc = activeLayout.nodeToCluster.get(flowSource);
       const tc = activeLayout.nodeToCluster.get(flowTarget);
       const sourceId =
-        activeLayout.showContainers && sc && collapsedClusters.has(sc) ? sc : flowSource;
+        activeLayout.showContainers && sc && collapsedInLayout.has(sc) ? sc : flowSource;
       const targetId =
-        activeLayout.showContainers && tc && collapsedClusters.has(tc) ? tc : flowTarget;
+        activeLayout.showContainers && tc && collapsedInLayout.has(tc) ? tc : flowTarget;
       if (sourceId === targetId) continue;
+      if (!renderedNodeIds.has(sourceId) || !renderedNodeIds.has(targetId)) continue;
 
       const key = `${sourceId}->${targetId}:${e.kind}`;
       if (seen.has(key)) continue;
@@ -4798,8 +4833,8 @@ function KnowledgeMapInner({
       const isCrossCluster =
         activeLayout.showContainers &&
         (sc !== tc ||
-          Boolean(sc && collapsedClusters.has(sc)) ||
-          Boolean(tc && collapsedClusters.has(tc)));
+          Boolean(sc && collapsedInLayout.has(sc)) ||
+          Boolean(tc && collapsedInLayout.has(tc)));
       const role: EdgeRole = isCrossCluster ? 'cross-claim' : 'intra-claim';
       const isPreviewRemove = Boolean(activeProposalPreview?.removedEdgeIds.has(e.id));
 
@@ -4835,18 +4870,14 @@ function KnowledgeMapInner({
     }
 
     if (activeProposalPreview && activeProposalPreview.addedEdges.length > 0) {
-      const renderedNodeIds = new Set<string>([
-        ...activeLayout.claims.map((c) => c.id),
-        ...activeLayout.containers.map((c) => c.id),
-      ]);
       for (const ae of activeProposalPreview.addedEdges) {
         if (isSoftReferenceEdgeKind(ae.kind)) continue;
         const sc = activeLayout.nodeToCluster.get(ae.flowSource);
         const tc = activeLayout.nodeToCluster.get(ae.flowTarget);
         const sourceId =
-          activeLayout.showContainers && sc && collapsedClusters.has(sc) ? sc : ae.flowSource;
+          activeLayout.showContainers && sc && collapsedInLayout.has(sc) ? sc : ae.flowSource;
         const targetId =
-          activeLayout.showContainers && tc && collapsedClusters.has(tc) ? tc : ae.flowTarget;
+          activeLayout.showContainers && tc && collapsedInLayout.has(tc) ? tc : ae.flowTarget;
         if (sourceId === targetId) continue;
         if (!renderedNodeIds.has(sourceId) || !renderedNodeIds.has(targetId)) continue;
 
@@ -4883,7 +4914,6 @@ function KnowledgeMapInner({
     activeLayout,
     effectiveMode,
     filteredEdges,
-    collapsedClusters,
     handleHoverEdge,
     handleHoverClaimEdge,
     handleEdgeTooltipEnter,

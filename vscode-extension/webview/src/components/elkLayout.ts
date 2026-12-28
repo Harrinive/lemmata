@@ -1087,7 +1087,10 @@ function routeCrossClusterEdge(params: {
     );
 
     if (blocking.length === 0 && cardsRightOfSrc.length === 0 && cardsLeftOfTgt.length === 0) {
-      const midX = srcRight + gapBetween / 2 + laneShift;
+      const midX = Math.max(
+        srcRight + 8,
+        Math.min(tgtLeft - 8, srcRight + gapBetween / 2 + laneShift),
+      );
       rawPoints.push({ x: midX, y: sy });
       rawPoints.push({ x: midX, y: ty });
       rawPoints.push({ x: tx, y: ty });
@@ -1122,23 +1125,66 @@ function routeCrossClusterEdge(params: {
   } else {
     const targetIsBelow = tgtContainer.y >= srcBottom + 14;
     const targetIsAbove = srcContainer.y >= tgtBottom + 14;
+    const minCanvasLeft = Math.min(...allContainers.map((c) => c.x));
+    const maxCanvasRight = Math.max(...allContainers.map((c) => c.x + c.width));
 
     let corridorY: number;
     if (targetIsBelow) {
-      corridorY = (srcBottom + tgtContainer.y) / 2 + laneShift * 0.5;
+      const aboveTgtBottom = allContainers
+        .filter((c) => c.y + c.height <= tgtContainer.y - 12)
+        .reduce((mx, c) => Math.max(mx, c.y + c.height), srcBottom);
+      corridorY = (aboveTgtBottom + tgtContainer.y) / 2 + laneShift * 0.5;
     } else if (targetIsAbove) {
-      corridorY = (tgtBottom + srcContainer.y) / 2 + laneShift * 0.5;
+      const aboveSrcBottom = allContainers
+        .filter((c) => c.y + c.height <= srcContainer.y - 12)
+        .reduce((mx, c) => Math.max(mx, c.y + c.height), tgtBottom);
+      corridorY = (aboveSrcBottom + srcContainer.y) / 2 + laneShift * 0.5;
     } else {
-      corridorY = Math.max(srcBottom, tgtBottom) + 22 + laneShift * 0.5;
+      const minSpanX = Math.min(srcContainer.x, tgtContainer.x);
+      const maxSpanX = Math.max(srcRight, tgtContainer.x + tgtContainer.width);
+      const rowMinY = Math.min(srcContainer.y, tgtContainer.y);
+      const rowMaxBot = Math.max(srcBottom, tgtBottom);
+      const blockingSameRow = otherContainers.filter(
+        (c) =>
+          c.x + c.width > minSpanX &&
+          c.x < maxSpanX &&
+          c.y + c.height > rowMinY &&
+          c.y < rowMaxBot + 24,
+      );
+      const maxBot = Math.max(
+        srcBottom,
+        tgtBottom,
+        ...blockingSameRow.map((b) => b.y + b.height),
+      );
+      corridorY = maxBot + 22 + laneShift * 0.5;
     }
 
-    if (cardsRightOfSrc.length === 0) {
-      rawPoints.push({ x: exitX, y: sy });
-      rawPoints.push({ x: exitX, y: corridorY });
-    } else if (targetIsBelow || !targetIsAbove) {
-      const localOutX = sx + 14;
-      rawPoints.push({ x: localOutX, y: sy });
-      rawPoints.push({ x: localOutX, y: corridorY });
+    const srcExitX = cardsRightOfSrc.length === 0 ? exitX : sx + 14;
+    if (cardsRightOfSrc.length === 0 || !targetIsAbove) {
+      rawPoints.push({ x: srcExitX, y: sy });
+      const midRowDropBlocked =
+        targetIsBelow &&
+        otherContainers.some(
+          (c) =>
+            c.y >= srcBottom - 4 &&
+            c.y + c.height <= tgtContainer.y + 4 &&
+            vertSegmentHitsBox(srcExitX, sy, corridorY, c, 6),
+        );
+      if (midRowDropBlocked) {
+        const srcRowBottom = allContainers
+          .filter((c) => c.gridRow === srcContainer.gridRow)
+          .reduce((mx, c) => Math.max(mx, c.y + c.height), srcBottom);
+        const srcRowAlleyY = srcRowBottom + 22 + laneShift * 0.5;
+        const goRight = srcExitX >= (minCanvasLeft + maxCanvasRight) / 2;
+        const sideX = goRight
+          ? maxCanvasRight + 24 + laneShift * 0.5
+          : minCanvasLeft - 24 + laneShift * 0.5;
+        rawPoints.push({ x: srcExitX, y: srcRowAlleyY });
+        rawPoints.push({ x: sideX, y: srcRowAlleyY });
+        rawPoints.push({ x: sideX, y: corridorY });
+      } else {
+        rawPoints.push({ x: srcExitX, y: corridorY });
+      }
     } else {
       const localOutX = sx + 14;
       rawPoints.push({ x: localOutX, y: sy });
@@ -1147,14 +1193,32 @@ function routeCrossClusterEdge(params: {
       rawPoints.push({ x: exitX, y: corridorY });
     }
 
-    if (cardsLeftOfTgt.length === 0) {
-      rawPoints.push({ x: entryX, y: corridorY });
-      rawPoints.push({ x: entryX, y: ty });
-      rawPoints.push({ x: tx, y: ty });
-    } else if (targetIsAbove) {
-      const localInX = tx - 14;
-      rawPoints.push({ x: localInX, y: corridorY });
-      rawPoints.push({ x: localInX, y: ty });
+    const tgtEntryX = cardsLeftOfTgt.length === 0 ? entryX : tx - 14;
+    if (cardsLeftOfTgt.length === 0 || !targetIsBelow) {
+      const midRowRiseBlocked =
+        targetIsAbove &&
+        otherContainers.some(
+          (c) =>
+            c.y >= tgtBottom - 4 &&
+            c.y + c.height <= srcContainer.y + 4 &&
+            vertSegmentHitsBox(tgtEntryX, corridorY, ty, c, 6),
+        );
+      if (midRowRiseBlocked) {
+        const tgtRowBottom = allContainers
+          .filter((c) => c.gridRow === tgtContainer.gridRow)
+          .reduce((mx, c) => Math.max(mx, c.y + c.height), tgtBottom);
+        const tgtRowAlleyY = tgtRowBottom + 22 + laneShift * 0.5;
+        const goRight = tgtEntryX >= (minCanvasLeft + maxCanvasRight) / 2;
+        const sideX = goRight
+          ? maxCanvasRight + 24 + laneShift * 0.5
+          : minCanvasLeft - 24 + laneShift * 0.5;
+        rawPoints.push({ x: sideX, y: corridorY });
+        rawPoints.push({ x: sideX, y: tgtRowAlleyY });
+        rawPoints.push({ x: tgtEntryX, y: tgtRowAlleyY });
+      } else {
+        rawPoints.push({ x: tgtEntryX, y: corridorY });
+      }
+      rawPoints.push({ x: tgtEntryX, y: ty });
       rawPoints.push({ x: tx, y: ty });
     } else {
       const localInX = tx - 14;
@@ -1431,8 +1495,16 @@ function routeAllContainerBundles(
           ? Math.round(maxRight + 32 + outerSideLane * 18)
           : Math.round(minLeft - 32 - outerSideLane * 18);
         outerSideLane += 1;
-        const exitStepY = a.exitFace === 'bottom' ? pStart.y + 20 : pStart.y - 20;
-        const entryStepY = a.entryFace === 'top' ? pEnd.y - 20 : pEnd.y + 20;
+        const srcRowB = rowBounds.get(a.src.gridRow);
+        const tgtRowB = rowBounds.get(a.tgt.gridRow);
+        const exitStepY =
+          a.exitFace === 'bottom'
+            ? Math.max(pStart.y, srcRowB?.bottom ?? pStart.y) + 20
+            : Math.min(pStart.y, srcRowB?.top ?? pStart.y) - 20;
+        const entryStepY =
+          a.entryFace === 'top'
+            ? Math.min(pEnd.y, tgtRowB?.top ?? pEnd.y) - 20
+            : Math.max(pEnd.y, tgtRowB?.bottom ?? pEnd.y) + 20;
         rawPts = [
           pStart,
           { x: pStart.x, y: exitStepY },

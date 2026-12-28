@@ -210,6 +210,11 @@ _PHYSICS_SUBSCRIPT_ABBREVS: frozenset[str] = frozenset(
     {
         "ext", "eff", "osc", "res", "cav", "phot", "rot", "crit", "tot", "int",
         "rms", "avg", "sat", "ref", "lab", "th", "phi", "varphi", "dc", "ac", "rf", "qr", "qd", "qb",
+        "min", "max", "bar", "cut", "ion", "safe", "leak", "worst", "bare", "full",
+        "lim", "peak", "rel", "abs", "opt", "best", "nom", "win", "band",
+        "par", "gnd", "arm", "bot", "top", "rail", "bulk", "sys", "env", "ind",
+        "cap", "odd", "even", "sym", "asym", "kin", "pot", "shunt", "sub", "loc",
+        "net", "mid", "diag", "lin", "iso", "vac", "cpl", "drv",
     }
 )
 
@@ -537,7 +542,7 @@ def _format_greek_subscript(head: str, sub: str) -> str | None:
 
 _PROSE_KEY_HINT_RE = re.compile(r"[\s(),/]")
 _PROSE_SUBSCRIPT_TOKEN_RE = re.compile(
-    r"(?<![A-Za-z0-9_\\$`])([A-Za-z]+(?:_[A-Za-z0-9]+)+)(?![A-Za-z0-9_]|\.[A-Za-z])"
+    r"(?<![A-Za-z0-9_\\$`|])(\|)?([A-Za-z]+(?:_[A-Za-z0-9]+)+)(\|)?(?![A-Za-z0-9_^|]|,[A-Za-z0-9]|\.[A-Za-z])"
 )
 
 
@@ -599,9 +604,13 @@ def _format_prose_physics_key(text: str) -> str:
     protected = sorted([(s, e) for s, e, _ in math_spans] + code_spans)
 
     def _replace_token(match: re.Match[str]) -> str:
-        tok = match.group(1)
+        open_bar, tok, close_bar = match.group(1), match.group(2), match.group(3)
         formatted = _format_inline_physics_token(tok)
-        return formatted if formatted is not None else tok
+        if formatted is None:
+            return match.group(0)
+        if open_bar and close_bar and formatted.startswith("$") and formatted.endswith("$"):
+            return f"$|{formatted[1:-1]}|$"
+        return f"{open_bar or ''}{formatted}{close_bar or ''}"
 
     if not protected:
         return _PROSE_SUBSCRIPT_TOKEN_RE.sub(_replace_token, text)
