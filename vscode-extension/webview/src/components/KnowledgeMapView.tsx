@@ -1280,7 +1280,8 @@ const ClaimCardNode = memo(function ClaimCardNode({
         <span className="wb-claim-meta-right">
           {priority === 'core' ? (
             <span className="wb-claim-meta-core" title={priorityLabel}>
-              <span aria-hidden="true">◆</span> {coreOrder !== null ? `#${coreOrder}` : 'Core'}
+              <span className="wb-core-mark" aria-hidden="true" />
+              <span>{coreOrder !== null ? `#${coreOrder}` : 'Core'}</span>
             </span>
           ) : priority === 'archived' ? (
             <span className="wb-claim-meta-archived">Archived</span>
@@ -1311,7 +1312,8 @@ const ClaimCardNode = memo(function ClaimCardNode({
             {priority === 'core' && (
               <>
                 <span className="wb-claim-meta-core" title={priorityLabel}>
-                  <span aria-hidden="true">◆</span> {coreOrder !== null ? `#${coreOrder}` : 'Core'}
+                  <span className="wb-core-mark" aria-hidden="true" />
+                  <span>{coreOrder !== null ? `#${coreOrder}` : 'Core'}</span>
                 </span>
                 <span className="wb-meta-sep" aria-hidden="true">·</span>
               </>

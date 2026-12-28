@@ -54,11 +54,16 @@
 
   --ep-muted: #788090;
 
-  --prio-core-surface: color-mix(in srgb, var(--surface-card) 92%, var(--brand) 8%);
-  --prio-core-surface-hover: color-mix(in srgb, var(--hover) 90%, var(--brand) 10%);
-  --prio-core-border: color-mix(in srgb, var(--brand) 48%, var(--line-strong));
-  --prio-core-bg: color-mix(in srgb, var(--brand) 16%, transparent);
+  --prio-core-accent: #60a5fa;
+  --prio-core-surface: color-mix(in srgb, var(--surface-card) 92%, #60a5fa 8%);
+  --prio-core-card-surface: color-mix(in srgb, var(--surface-card) 95%, #ffffff 5%);
+  --prio-core-surface-hover: color-mix(in srgb, var(--surface-card-hover) 90%, #60a5fa 10%);
+  --prio-core-card-surface-hover: color-mix(in srgb, var(--surface-card-hover) 93%, #ffffff 7%);
+  --prio-core-border: rgba(96, 165, 250, 0.78);
+  --prio-core-bg: rgba(96, 165, 250, 0.18);
   --prio-core-fg: #8cc4ff;
+  --prio-core-badge-bg: #60a5fa;
+  --prio-core-badge-fg: #0a1526;
 
   --prio-archived-surface: color-mix(in srgb, var(--bg-1) 80%, transparent);
   --prio-archived-surface-hover: var(--surface-card);
@@ -105,7 +110,7 @@
 
   --shadow-card: none;
   --shadow-card-hover: none;
-  --shadow-core: none;
+  --shadow-core: 0 4px 14px rgba(0, 0, 0, 0.44);
   --shadow-dock: 0 2px 8px rgba(0, 0, 0, 0.36);
   --shadow-popover: 0 4px 16px rgba(0, 0, 0, 0.44);
   --shadow-floating: 0 8px 28px rgba(0, 0, 0, 0.54);
@@ -198,11 +203,16 @@
 
   --ep-muted: #6c7484;
 
-  --prio-core-surface: color-mix(in srgb, var(--bg-0) 94%, var(--brand) 6%);
-  --prio-core-surface-hover: color-mix(in srgb, var(--hover) 92%, var(--brand) 8%);
-  --prio-core-border: color-mix(in srgb, var(--brand) 44%, var(--line-strong));
-  --prio-core-bg: color-mix(in srgb, var(--brand) 10%, transparent);
+  --prio-core-accent: #0f5cc0;
+  --prio-core-surface: color-mix(in srgb, var(--bg-0) 93%, #1d6ce0 7%);
+  --prio-core-card-surface: #ffffff;
+  --prio-core-surface-hover: color-mix(in srgb, var(--hover) 90%, #1d6ce0 10%);
+  --prio-core-card-surface-hover: #f7faff;
+  --prio-core-border: #1d6ce0;
+  --prio-core-bg: rgba(29, 108, 224, 0.11);
   --prio-core-fg: #004b93;
+  --prio-core-badge-bg: #0f5cc0;
+  --prio-core-badge-fg: #ffffff;
 
   --prio-archived-surface: color-mix(in srgb, var(--bg-1) 88%, var(--line) 12%);
   --prio-archived-surface-hover: var(--hover);
@@ -249,7 +259,7 @@
 
   --shadow-card: none;
   --shadow-card-hover: none;
-  --shadow-core: none;
+  --shadow-core: 0 3px 10px rgba(15, 60, 140, 0.14);
   --shadow-dock: 0 2px 8px rgba(0, 0, 0, 0.08);
   --shadow-popover: 0 4px 16px rgba(0, 0, 0, 0.12);
   --shadow-floating: 0 8px 28px rgba(0, 0, 0, 0.16);
@@ -1786,16 +1796,27 @@ body,
 }
 
 .wb-claim-card[data-priority="core"] {
-  background: var(--prio-core-surface);
-  border-color: var(--prio-core-border);
-  border-left: 2.5px solid var(--brand);
-  box-shadow: none;
+  background: var(--prio-core-card-surface);
+  border: 1.5px solid var(--prio-core-border);
+  border-left: 3.5px solid var(--prio-core-accent);
+  box-shadow: var(--shadow-core);
 }
 
+.wb-claim-card[data-priority="core"][data-status="proposed"] {
+  border-left-color: var(--ep-proposed);
+}
+
+.wb-claim-card[data-priority="core"][data-status="superseded"],
+.wb-claim-card[data-priority="core"][data-status="quarantined"] {
+  border-left-color: var(--ep-muted);
+}
+
+.wb-claim-card[data-priority="core"][data-status="stale"],
 .wb-claim-card[data-status="stale"] {
   border-left-color: var(--ep-stale);
 }
 
+.wb-claim-card[data-priority="core"][data-status="refuted"],
 .wb-claim-card[data-status="refuted"] {
   border-left-color: var(--ep-refuted);
 }
@@ -1816,10 +1837,12 @@ body,
 }
 
 .wb-claim-card[data-priority="core"]:hover {
-  background: var(--prio-core-surface-hover);
+  background: var(--prio-core-card-surface-hover);
 }
 .wb-claim-card[data-priority="core"]:hover:not(.is-selected):not([data-preview-action]) {
-  border-color: var(--brand);
+  border-top-color: var(--prio-core-accent);
+  border-right-color: var(--prio-core-accent);
+  border-bottom-color: var(--prio-core-accent);
 }
 
 .wb-claim-card[data-priority="archived"]:hover {
@@ -1835,6 +1858,13 @@ body,
 .wb-claim-card.is-selected {
   border-color: var(--brand);
   box-shadow: 0 0 0 1px var(--brand);
+}
+
+.wb-claim-card[data-priority="core"].is-selected {
+  border-top-color: var(--prio-core-accent);
+  border-right-color: var(--prio-core-accent);
+  border-bottom-color: var(--prio-core-accent);
+  box-shadow: 0 0 0 1.5px var(--prio-core-accent), var(--shadow-core);
 }
 
 .wb-claim-card[data-section-dimmed="true"] {
@@ -1882,10 +1912,14 @@ body,
   box-shadow: 0 0 0 1px var(--ep-muted);
 }
 
-.wb-claim-card[data-filter-highlight="active"],
-.wb-claim-card[data-filter-highlight="core"] {
+.wb-claim-card[data-filter-highlight="active"] {
   border-color: var(--brand);
   box-shadow: 0 0 0 1px var(--brand);
+}
+
+.wb-claim-card[data-filter-highlight="core"] {
+  border-color: var(--prio-core-accent);
+  box-shadow: 0 0 0 1px var(--prio-core-accent);
 }
 
 .wb-claim-card[data-preview-action] {
@@ -2011,9 +2045,24 @@ body,
 }
 
 .wb-claim-meta-core {
-  color: var(--prio-core-fg);
-  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4.5px;
+  height: 16px;
+  padding: 0 6px;
+  border-radius: 3px;
+  background: var(--prio-core-badge-bg);
+  color: var(--prio-core-badge-fg);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
   white-space: nowrap;
+}
+
+.wb-claim-meta-core .wb-core-mark {
+  width: 5px;
+  height: 5px;
+  border-radius: 0.75px;
 }
 
 .wb-claim-meta-open {
@@ -3079,8 +3128,8 @@ body,
 }
 .wb-map-legend-swatch-core {
   border: 1px solid var(--prio-core-border);
-  border-left: 3px solid var(--brand);
-  background: var(--prio-core-surface);
+  border-left: 3px solid var(--prio-core-accent);
+  background: var(--prio-core-card-surface);
 }
 .wb-map-legend-swatch-supporting {
   background: var(--surface-card);
@@ -4031,6 +4080,9 @@ body,
 }
 
 .wb-inspector-prio-core {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   color: var(--prio-core-fg);
 }
 

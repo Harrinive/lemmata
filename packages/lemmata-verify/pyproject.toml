@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "lemmata-verify"
-version = "0.5.0"
+version = "0.5.1"
 description = "Independent physics verification gate, conventions checker, and Zotero/arXiv citation verifier"
 requires-python = ">=3.11"
 license = "MIT"
@@ -21,7 +21,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Physics",
 ]
 dependencies = [
-    "lemmata-core>=0.5.0",
+    "lemmata-core>=0.5.1",
     "pydantic>=2.9.0",
     "numpy>=2.0.0",
     "scipy>=1.14.0",

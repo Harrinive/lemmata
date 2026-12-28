@@ -5,6 +5,14 @@ See [ROADMAP.md](ROADMAP.md) for validation scope, maturity gates, and planned m
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-28
+
+### Fixed
+- **Knowledge Map core claim prominence and badge alignment (`vscode-extension`, `lemmata-cli`).**
+  - Decoupled core claim styling tokens (`--prio-core-accent`, `--prio-core-card-surface`, `--prio-core-border`, `--prio-core-bg`) from `--vscode-focusBorder` so core cards remain clearly highlighted in dark themes (such as One Dark) where `focusBorder` is muted slate grey.
+  - Restored elevated core card contrast in both dark and light modes (subtle neutral surface lift, `1.5px` cobalt frame, `3.5px` left edge, drop shadow, and solid `◆ #N` pill) while preserving status colors on the left edge for Working (`proposed`, gray), Stale (amber), Refuted (red), and Superseded/Quarantined core claims.
+  - Replaced the baseline-shifted Unicode `◆` character in core card and inspector badges with the vertically centered geometric `.wb-core-mark` diamond.
+
 ## [0.5.0] - 2026-12-28
 
 ### Workspace layout and CLI hooks (ADR `0006`)

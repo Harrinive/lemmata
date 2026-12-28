@@ -427,7 +427,8 @@ export function ClaimInspector({
           <span className="wb-inspector-kind">{kindLabel}</span>
           {priority === 'core' && (
             <span className="wb-inspector-prio wb-inspector-prio-core" title={priorityLabel}>
-              <span aria-hidden="true">◆</span> {coreOrder !== null ? `#${coreOrder} Core` : 'Core'}
+              <span className="wb-core-mark" aria-hidden="true" />
+              <span>{coreOrder !== null ? `#${coreOrder} Core` : 'Core'}</span>
             </span>
           )}
           {priority === 'archived' && (
