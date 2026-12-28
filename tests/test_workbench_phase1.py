@@ -887,7 +887,9 @@ def test_runtime_wires_acpira_local_bridge_to_composer_and_verify_session(
 
     composer_calls = [p for m, p in host_calls if m == "ui/composer"]
     assert len(composer_calls) == 1
-    assert composer_calls[0]["text"] == "Quote claim C-01"
+    assert composer_calls[0]["session"] == "sess-proj-1"
+    assert composer_calls[0]["attachments"][0]["kind"] == "text"
+    assert composer_calls[0]["attachments"][0]["text"] == "Quote claim C-01"
     assert composer_calls[0]["session"] == "sess-proj-1"
     assert composer_calls[0]["replace"] is False
 
@@ -2540,9 +2542,17 @@ def test_prompt_hooks_inject_quoted_claim_context_and_dedupe_stale(
         }
     )
     assert quote_res == {"delivered": True, "via": "acpira", "session": "sess-inline-1"}
-    assert composer_inserts == [
-        {"text": "(§1: Coherence & Readout)", "session": "sess-inline-1", "replace": False}
-    ]
+    assert len(composer_inserts) == 1
+    assert composer_inserts[0]["text"] is None
+    assert composer_inserts[0]["session"] == "sess-inline-1"
+    assert composer_inserts[0]["replace"] is False
+    att_list = composer_inserts[0]["attachments"]
+    assert len(att_list) == 1
+    assert att_list[0]["kind"] == "text"
+    assert att_list[0]["name"] == "§1: Coherence & Readout"
+    assert "[C-01]" in att_list[0]["text"]
+    assert "[C-02]" in att_list[0]["text"]
+    assert att_list[0]["context"]["sourceId"] == "plugin:lemmata:sections"
     hook_out = rt.on_prompt(
         {
             "cwd": str(tmp_path),
@@ -2592,3 +2602,263 @@ def test_prompt_hooks_inject_quoted_claim_context_and_dedupe_stale(
     assert "(+3 more quoted claims in knowledge/claims/)" in capped["context"]
     assert "[C-08]" in capped["context"]
     assert "[C-09]" not in capped["context"]
+
+
+@pytest.mark.unit
+def test_quote_prefers_viewed_or_recent_session_over_pinned_and_handles_nested_workspaces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LEMMATA_ACPIRA_SESSIONS_DB", "none")
+    repo = tmp_path / "project_repo"
+    sub = repo / "demos" / "benchmark" / "reference"
+    sibling = tmp_path / "other_repo"
+    sub.mkdir(parents=True)
+    sibling.mkdir(parents=True)
+
+    rt = _load_runtime_module()
+    monkeypatch.setattr(rt.plugin, "engine_connected", True)
+    monkeypatch.setattr(rt.plugin, "ui_post", lambda *args, **kwargs: None)
+    monkeypatch.setattr(rt.plugin, "ui_toast", lambda *args, **kwargs: None)
+    monkeypatch.setattr(rt.curator_scheduler, "schedule", lambda *args, **kwargs: None)
+
+    # Acpira's session/list sorts pinned sessions first even when days older than active chats.
+    sessions = [
+        {
+            "id": "sess-pinned-old",
+            "cwd": str(repo),
+            "pinned": True,
+            "updatedAt": "2026-12-24T05:41:31.352Z",
+        },
+        {
+            "id": "sess-recent-bg",
+            "cwd": str(repo),
+            "pinned": False,
+            "updatedAt": "2026-12-28T03:52:54.250Z",
+        },
+        {
+            "id": "sess-viewed",
+            "cwd": str(repo),
+            "pinned": False,
+            "updatedAt": "2026-12-28T03:47:43.667Z",
+        },
+        {
+            "id": "sess-home",
+            "cwd": str(Path.home()),
+            "pinned": False,
+            "updatedAt": "2026-12-28T04:00:00.000Z",
+        },
+    ]
+    monkeypatch.setattr(
+        rt.plugin,
+        "session_list",
+        lambda cwd=None: [
+            s for s in sessions if cwd is None or s["cwd"] == cwd
+        ],
+    )
+
+    # 1. Before any UI switch event, recency beats stale pinned sessions.
+    assert rt._find_matching_session_id(str(repo)) == "sess-recent-bg"
+
+    # 2. A UI RPC (`workbench.overview`) records the session currently on screen; it wins over both
+    #    pinned and more-recently-updated background sessions.
+    _, overview = rt.plugin.dispatch(
+        "rpc/workbench.overview",
+        {"from": "ui", "params": {"session": "sess-viewed", "cwd": str(repo)}},
+    )
+    assert isinstance(overview, dict)
+    assert rt._find_matching_session_id(str(repo)) == "sess-viewed"
+
+    # 3. Background tool permissions and turn completions in another session must NOT steal focus.
+    rt.on_permission({"session": "sess-recent-bg", "cwd": str(repo), "tool": "read_file"})
+    rt.on_turn_ended({"type": "turn.ended", "data": {"session": "sess-recent-bg", "cwd": str(repo)}})
+    assert rt._find_matching_session_id(str(repo)) == "sess-viewed"
+
+    # 4. A nested subfolder workbench (e.g. benchmark/reference under project_repo) resolves to the
+    #    parent repo's currently viewed session instead of dropping quotes with session=None.
+    assert rt._find_matching_session_id(str(sub)) == "sess-viewed"
+
+    # 5. Unrelated sibling projects must NOT match `project_repo` or `$HOME`.
+    assert rt._find_matching_session_id(str(sibling)) is None
+
+    # 6. Deleting the viewed session forgets it and falls back cleanly to the most recent live one.
+    rt.on_session_event({"type": "session.deleted", "data": {"session": "sess-viewed", "cwd": str(repo)}})
+    sessions[:] = [s for s in sessions if s["id"] != "sess-viewed"]
+    assert rt._find_matching_session_id(str(repo)) == "sess-recent-bg"
+
+
+@pytest.mark.unit
+def test_ui_composer_checks_zero_pages_and_forwards_attachments(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_acpira_plugin_module()
+    p = mod.Plugin("lemmata-test")
+    p.engine_connected = True
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    def _fake_request(method: str, params: dict[str, Any] | None = None, *, timeout: float = 5.0) -> Any:
+        sent.append((method, dict(params or {})))
+        return {"pages": 0} if params and params.get("text") == "no-window" else {"pages": 1}
+
+    monkeypatch.setattr(p, "request", _fake_request)
+
+    assert p.ui_composer("no-window", session="sess-1") is False
+    assert p.ui_composer(
+        "Compare @claim",
+        session="sess-1",
+        attachments=[{"kind": "text", "name": "C-01.md", "text": "body"}],
+    ) is True
+    assert sent[-1] == (
+        "ui/composer",
+        {
+            "text": "Compare @claim",
+            "replace": False,
+            "session": "sess-1",
+            "attachments": [{"kind": "text", "name": "C-01.md", "text": "body"}],
+        },
+    )
+
+
+@pytest.mark.unit
+def test_mention_sources_search_resolve_and_structured_quotes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LEMMATA_ACPIRA_SESSIONS_DB", "none")
+    ws = tmp_path / "physics_proj"
+    ws.mkdir()
+    (ws / "figs").mkdir()
+    # Minimal valid 1x1 PNG + a PDF figure
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01"
+        b"\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    (ws / "figs" / "sweep_gap.png").write_bytes(png_bytes)
+    (ws / "figs" / "spectrum.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
+
+    eng = KnowledgeGraphEngine(ws)
+    eng.upsert_node(
+        ClaimNode(
+            id="C-01",
+            kind=ClaimKind.ANALYTIC,
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.CORE,
+            cluster="Dispersive Readout",
+            title="Half-flux parity splitting vanishes",
+            statement="At external flux half-integer, parity splitting vanishes by symmetry.",
+            artifacts=[
+                ArtifactRef(file="notes/parity.tex", line_start=12, line_end=28, anchor="Eq. 2"),
+                ArtifactRef(file="figs/sweep_gap.png", anchor="Parity gap vs flux"),
+            ],
+        ),
+        actor="agent",
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="C-02",
+            kind=ClaimKind.NUMERIC,
+            status=EpistemicStatus.PROPOSED,
+            cluster="Dispersive Readout",
+            title="Purcell decay ceiling",
+            summary="Numerical upper bound across cavity detuning.",
+            artifacts=[ArtifactRef(file="figs/spectrum.pdf", anchor="Spectrum")],
+        ),
+        actor="agent",
+    )
+
+    # Non-Lemmata empty folder yields zero sources so bare `@` keeps listing workspace files directly.
+    plain_dir = tmp_path / "plain_repo"
+    plain_dir.mkdir()
+    assert WorkbenchService(plain_dir).build_mention_sources() == []
+
+    svc = WorkbenchService(ws)
+    sources = svc.build_mention_sources()
+    by_id = {s["id"]: s for s in sources}
+    assert "claims" in by_id
+    assert "figures" in by_id
+    assert by_id["claims"]["searchMethod"] == "mentions.search"
+    assert by_id["claims"]["resolveMethod"] == "mentions.resolve"
+    assert "claim" in by_id["claims"]["aliases"]
+    assert any(it["id"] == "C-01" for it in by_id["claims"]["items"])
+    assert any(it["id"] == "figs/sweep_gap.png" for it in by_id["figures"]["items"])
+
+    # Dynamic search + resolution
+    rt = _load_runtime_module()
+    monkeypatch.setattr(rt.plugin, "engine_connected", True)
+    monkeypatch.setattr(rt.plugin, "ui_post", lambda *args, **kwargs: None)
+    monkeypatch.setattr(rt.plugin, "ui_toast", lambda *args, **kwargs: None)
+
+    search_res = rt.rpc_mentions_search({"cwd": str(ws), "source": "claims", "query": "parity"})
+    assert [it["id"] for it in search_res["items"]] == ["C-01"]
+
+    claim_resolved = rt.rpc_mentions_resolve({"cwd": str(ws), "source": "claims", "id": "C-01"})
+    cd = claim_resolved["draft"]
+    assert cd["kind"] == "text"
+    assert cd["name"] == "C-01"
+    assert "notes/parity.tex:12-28 (Eq. 2)" in cd["text"]
+    assert cd["context"]["sourceId"] == "plugin:lemmata:claims"
+
+    # Raster figure resolves to Draft::Image (cropped inline preview pill); PDF resolves to Draft::File; traversal blocked
+    png_resolved = rt.rpc_mentions_resolve(
+        {"cwd": str(ws), "source": "figures", "id": "figs/sweep_gap.png"}
+    )
+    assert png_resolved["draft"]["kind"] == "image"
+    assert png_resolved["draft"]["mimeType"] == "image/png"
+    assert png_resolved["draft"]["name"] == "sweep_gap.png"
+
+    pdf_resolved = rt.rpc_mentions_resolve(
+        {"cwd": str(ws), "source": "figures", "id": "figs/spectrum.pdf"}
+    )
+    assert pdf_resolved["draft"]["kind"] == "file"
+    assert pdf_resolved["draft"]["name"] == "figs/spectrum.pdf"
+    assert pdf_resolved["draft"]["uri"].startswith("file://")
+
+    assert rt.rpc_mentions_resolve({"cwd": str(ws), "source": "figures", "id": "../outside.png"}) == {}
+
+    # Structured quotes for claim, figure (image + pdf), and edge
+    claim_q = svc.build_quote_drafts("(Half-flux parity splitting vanishes [C-01])", claim_ids=["C-01"])
+    assert len(claim_q) == 1 and claim_q[0]["kind"] == "text" and claim_q[0]["name"] == "C-01"
+
+    fig_q = svc.build_quote_drafts('Figure "Gap" (figs/sweep_gap.png) from study "Flux sweep"')
+    assert len(fig_q) == 1 and fig_q[0]["kind"] == "image" and fig_q[0]["name"] == "sweep_gap.png"
+
+    edge_q = svc.build_quote_drafts("(C-01 → C-02, supports)")
+    assert len(edge_q) == 1 and edge_q[0]["name"] == "C-01 → C-02"
+    assert "Half-flux parity splitting vanishes" in edge_q[0]["text"]
+
+    # Automatic plain-text fallback when running against stock pre-PR #24 Acpira (`-32602`: "`text` is needed")
+    composer_calls: list[dict[str, Any]] = []
+
+    def _legacy_request(method: str, params: dict[str, Any] | None = None, *, timeout: float = 5.0) -> Any:
+        payload = dict(params or {})
+        if method == "ui/composer":
+            composer_calls.append(payload)
+            if "text" not in payload:
+                raise RuntimeError("`text` is needed")
+            return {"pages": 1}
+        return {}
+
+    monkeypatch.setattr(rt.plugin, "request", _legacy_request)
+    monkeypatch.setattr(
+        rt.plugin, "session_list", lambda cwd=None: [{"id": "sess-legacy", "cwd": str(ws)}]
+    )
+    res = rt._handle_bridge_quote("(Half-flux parity [C-01])", str(ws), claim_ids=["C-01"])
+    assert res == {"session": "sess-legacy"}
+    assert len(composer_calls) == 2
+    assert "text" not in composer_calls[0] and composer_calls[0]["attachments"][0]["name"] == "C-01"
+    assert composer_calls[1]["text"] == "(Half-flux parity [C-01])"
+
+    # Mentions push + dedup + clearing on non-Lemmata workspace
+    pushed_mentions: list[list[dict[str, Any]]] = []
+    monkeypatch.setattr(
+        rt.plugin.mentions,
+        "set",
+        lambda srcs: pushed_mentions.append(srcs) or True,
+    )
+    rt._last_mentions_signature = "[]"
+    rt._refresh_mentions_for_workspace(ws)
+    rt._refresh_mentions_for_workspace(ws)  # deduped
+    assert len(pushed_mentions) == 1
+    assert {s["id"] for s in pushed_mentions[0]} >= {"claims", "figures"}
+    rt._refresh_mentions_for_workspace(plain_dir)
+    assert len(pushed_mentions) == 2
+    assert pushed_mentions[1] == []

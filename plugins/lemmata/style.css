@@ -1,0 +1,20 @@
+/* Responsive compaction for Lemmata's three Acpira statusbar launchers.
+   When the chat header bar is narrow (narrow window, split pane, open tool
+   panel, or IDE sidebar), shrink only Lemmata's statusbar slots to compact
+   icon-only squares so the session title and project name never collide. */
+[data-part="header"] {
+  container-type: inline-size;
+  container-name: lemmata-header;
+}
+
+@container lemmata-header (max-width: 760px) {
+  [data-part="header"] [data-plugin-slot="statusbar"] {
+    gap: 2px;
+  }
+
+  [data-part="header"] [data-plugin-slot="statusbar"] [data-plugin-piece="lemmata/vscode-launcher"],
+  [data-part="header"] [data-plugin-slot="statusbar"] [data-plugin-piece="lemmata/map-launcher"],
+  [data-part="header"] [data-plugin-slot="statusbar"] [data-plugin-piece="lemmata/compute-launcher"] {
+    width: 28px !important;
+  }
+}

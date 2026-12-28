@@ -102,10 +102,20 @@ def test_unified_workbench_conforms_to_acpira_v222_schema_and_zero_symlinks() ->
     assert (WORKBENCH_DIR / "prompts" / "physics_context.md").is_file()
     assert isinstance(hooks["beforeEdit"], dict) and hooks["beforeEdit"]["run"]
 
-    # Skills & commands (v0.3.0: retired sidechat-distill, /sidechat, /capture-claim)
+    # Skills, style & commands (v0.3.0: retired sidechat-distill, /sidechat, /capture-claim)
     assert contributes["skills"] == "skills"
     assert (WORKBENCH_DIR / "skills" / "lemmata" / "SKILL.md").is_file()
     assert not (WORKBENCH_DIR / "skills" / "sidechat-distill").exists()
+    assert contributes["style"] == "style.css"
+    style_css_path = WORKBENCH_DIR / "style.css"
+    assert style_css_path.is_file()
+    style_css = style_css_path.read_text(encoding="utf-8")
+    assert '[data-part="header"]' in style_css
+    assert "container-type: inline-size" in style_css
+    assert "@container" in style_css
+    for launcher_id in ("vscode-launcher", "map-launcher", "compute-launcher"):
+        assert f'[data-plugin-piece="lemmata/{launcher_id}"]' in style_css
+    assert re.search(r"#[0-9a-fA-F]{3,8}\b", style_css) is None
     assert len(contributes["commands"]) == 2
 
     ui_entries = contributes["ui"]
@@ -205,6 +215,42 @@ def test_validate_manifest_rejects_camelcase_methods_and_array_hooks(tmp_path: P
     )
     with pytest.raises(ValueError, match="hook"):
         validate_plugin_manifest(bad_hook_dir)
+
+    bad_style_missing = tmp_path / "bad-style-missing"
+    bad_style_missing.mkdir()
+    (bad_style_missing / "plugin.json").write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "id": "bad-style-missing",
+                "version": "0.1.0",
+                "name": "Bad Style Missing",
+                "description": "Missing style file test",
+                "contributes": {"style": "missing.css"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="style"):
+        validate_plugin_manifest(bad_style_missing)
+
+    bad_style_escape = tmp_path / "bad-style-escape"
+    bad_style_escape.mkdir()
+    (bad_style_escape / "plugin.json").write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "id": "bad-style-escape",
+                "version": "0.1.0",
+                "name": "Bad Style Escape",
+                "description": "Path traversal style test",
+                "contributes": {"style": "../escape.css"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="inside"):
+        validate_plugin_manifest(bad_style_escape)
 
 
 @pytest.mark.unit
@@ -733,7 +779,7 @@ def test_audit_regressions_guard_proposals_breaker_distill_and_cleanup(tmp_path:
                     + "\n"
                 )
                 proc.stdin.flush()
-            elif m in {"ui/open", "ui/toast", "ui/post", "rows/set"}:
+            elif m in {"ui/open", "ui/toast", "ui/post", "rows/set", "mentions/set"}:
                 proc.stdin.write(
                     json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"ok": True}}) + "\n"
                 )
@@ -1981,3 +2027,246 @@ def test_live_session_stays_active_during_running_compute_revives_on_permission_
     )
     assert "sess-trial4" in active_sessions_after["sessions"]
 
+
+@pytest.mark.unit
+def test_acpira_statusbar_launchers_collapse_to_icon_only_when_header_narrow(
+    tmp_path: Path,
+) -> None:
+    """Verify all three Acpira statusbar launchers render compact icon-only buttons when the header is narrow."""
+    node_bin = shutil.which("node")
+    esbuild_bin = REPO_ROOT / "vscode-extension" / "node_modules" / ".bin" / "esbuild"
+    if not node_bin or not esbuild_bin.is_file():
+        pytest.skip("node and vscode-extension esbuild are required for statusbar launcher checks")
+
+    stub_pkg = tmp_path / "node_modules" / "@acpira" / "plugin-ui"
+    stub_pkg.mkdir(parents=True)
+    (stub_pkg / "package.json").write_text(
+        json.dumps({"name": "@acpira/plugin-ui", "main": "index.js"}),
+        encoding="utf-8",
+    )
+    (stub_pkg / "index.js").write_text(
+        "exports.call = () => Promise.resolve({});\n"
+        "exports.useSession = () => ({ session: 's-narrow' });\n"
+        "exports.useMessage = () => null;\n",
+        encoding="utf-8",
+    )
+
+    runner_tsx = tmp_path / "render_launchers.tsx"
+    runner_tsx.write_text(
+        "\n".join(
+            [
+                "import React from 'react';",
+                "import { renderToStaticMarkup } from 'react-dom/server';",
+                f"import VSCodeLauncher from {json.dumps(str(WORKBENCH_DIR / 'ui' / 'vscode_launcher.tsx'))};",
+                f"import MapLauncher from {json.dumps(str(WORKBENCH_DIR / 'ui' / 'map_launcher.tsx'))};",
+                f"import ComputeLauncher from {json.dumps(str(WORKBENCH_DIR / 'ui' / 'compute_launcher.tsx'))};",
+                "console.log(JSON.stringify({",
+                "  vscode: renderToStaticMarkup(React.createElement(VSCodeLauncher)),",
+                "  map: renderToStaticMarkup(React.createElement(MapLauncher)),",
+                "  compute: renderToStaticMarkup(React.createElement(ComputeLauncher)),",
+                "}));",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    bundle_cjs = tmp_path / "render_launchers.cjs"
+    node_path = os.pathsep.join(
+        [str(tmp_path / "node_modules"), str(REPO_ROOT / "vscode-extension" / "node_modules")]
+    )
+    node_env = {**os.environ, "NODE_PATH": node_path}
+    build = subprocess.run(
+        [
+            str(esbuild_bin),
+            str(runner_tsx),
+            "--bundle",
+            "--platform=node",
+            "--format=cjs",
+            "--jsx=automatic",
+            "--target=node18",
+            f"--outfile={bundle_cjs}",
+        ],
+        cwd=REPO_ROOT / "vscode-extension",
+        env=node_env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert build.returncode == 0, f"statusbar launcher bundle failed:\n{build.stderr}"
+    run = subprocess.run(
+        [node_bin, str(bundle_cjs)],
+        env=node_env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert run.returncode == 0, f"statusbar launcher render failed:\n{run.stderr}"
+    rendered = json.loads(run.stdout.strip())
+
+    for key, label in (
+        ("vscode", "VS Code"),
+        ("map", "Knowledge Map"),
+        ("compute", "Compute Matrix"),
+    ):
+        html = rendered[key]
+        assert f">{label}</span>" in html
+        assert "@media (max-width: 56px)" in html
+        assert ".lemmata-sb-label" in html
+        assert re.search(r"#[0-9a-fA-F]{3,8}\b", html) is None
+
+    # Exercise real browser container-query + iframe media-query geometry using Acpira's exact Header/Pieces DOM
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception:
+        pytest.skip("playwright is not available for browser geometry check")
+
+    manifest = json.loads((WORKBENCH_DIR / "plugin.json").read_text(encoding="utf-8"))
+    sb_widths = {
+        u["id"]: (u["width"], u["height"])
+        for u in manifest["contributes"]["ui"]
+        if u["slot"] == "statusbar"
+    }
+    style_css = (WORKBENCH_DIR / "style.css").read_text(encoding="utf-8")
+
+    def _iframe_doc(body_html: str, dot_tone: str | None = None) -> str:
+        if dot_tone:
+            body_html = body_html.replace(
+                "</button>",
+                f'<span class="lemmata-sb-dot" data-tone="{dot_tone}" aria-hidden="true"></span></button>',
+            )
+        return (
+            "<!doctype html><html><head><meta charset='utf-8'>"
+            "<style>:root{--fg-1:#222;--fg-2:#555;--brand:#2563eb;--ok:#16a34a;--warn:#d97706;--r-sm:6px;--font:system-ui,sans-serif;}</style>"
+            f"</head><body>{body_html}</body></html>"
+        )
+
+    pieces_spec = [
+        ("lemmata/vscode-launcher", sb_widths["vscode-launcher"], _iframe_doc(rendered["vscode"])),
+        ("lemmata/map-launcher", sb_widths["map-launcher"], _iframe_doc(rendered["map"], "warn")),
+        ("lemmata/compute-launcher", sb_widths["compute-launcher"], _iframe_doc(rendered["compute"], "active")),
+    ]
+
+    host_html = f"""<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  * {{ box-sizing: border-box; }}
+  body {{ margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #fff; }}
+  [data-sheet] {{ display: flex; flex-direction: column; width: 100%; }}
+  [data-part="header"] {{
+    display: flex;
+    height: 40px;
+    align-items: center;
+    gap: 8px;
+    padding: 0 16px;
+    border-bottom: 1px solid #e5e7eb;
+  }}
+  .title-wrap {{ display: flex; min-width: 0; flex: 1; align-items: center; gap: 8px; }}
+  .chat-title {{ min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500; }}
+  .proj-name {{ flex-shrink: 0; font-size: 13px; color: #666; white-space: nowrap; }}
+  .actions {{ display: flex; flex-shrink: 0; align-items: center; gap: 2px; }}
+  [data-plugin-slot="statusbar"] {{ display: flex; align-items: center; gap: 4px; margin-right: 4px; }}
+  [data-plugin-piece] {{ position: relative; flex-shrink: 0; }}
+  [data-plugin-piece] iframe {{ display: block; width: 100%; height: 100%; border: 0; }}
+  .native-btn {{ width: 28px; height: 28px; flex-shrink: 0; border-radius: 6px; border: 0; background: transparent; }}
+  {style_css}
+</style>
+</head>
+<body>
+  <div data-sheet>
+    <div data-part="header">
+      <span class="title-wrap">
+        <span class="chat-title">Explore readout dispersive shift</span>
+        <span class="proj-name">Auto Research</span>
+      </span>
+      <div class="actions">
+        <div data-plugin-slot="statusbar">
+          {''.join(
+              f'<div data-plugin-piece="{pid}" style="width:{w}px;height:{h}px;">'
+              f'<iframe title="{pid}"></iframe></div>'
+              for pid, (w, h), _ in pieces_spec
+          )}
+        </div>
+        <button class="native-btn" aria-label="Account"></button>
+        <button class="native-btn" aria-label="More"></button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>"""
+
+    chrome_bin = os.environ.get("LEMMATA_CHROME_BIN")
+    mac_chrome = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+    if not chrome_bin and mac_chrome.is_file():
+        chrome_bin = str(mac_chrome)
+
+    try:
+        with sync_playwright() as p:
+            launch_kwargs: dict[str, Any] = {}
+            if chrome_bin:
+                launch_kwargs["executable_path"] = chrome_bin
+            browser = p.chromium.launch(**launch_kwargs)
+            page = browser.new_page(viewport={"width": 920, "height": 120})
+            page.set_content(host_html)
+            for idx, (_, _, srcdoc) in enumerate(pieces_spec):
+                page.locator("iframe").nth(idx).evaluate(
+                    "(el, doc) => { el.srcdoc = doc; }", srcdoc
+                )
+            page.wait_for_timeout(150)
+
+            def _measure() -> dict[str, Any]:
+                proj_box = page.locator(".proj-name").bounding_box()
+                slot_box = page.locator('[data-plugin-slot="statusbar"]').bounding_box()
+                items = []
+                for idx, (pid, _, _) in enumerate(pieces_spec):
+                    piece_box = page.locator(f'[data-plugin-piece="{pid}"]').bounding_box()
+                    frame = page.frame_locator("iframe").nth(idx)
+                    label_display = frame.locator(".lemmata-sb-label").evaluate(
+                        "el => getComputedStyle(el).display"
+                    )
+                    icon_box = frame.locator(".lemmata-sb-icon").bounding_box()
+                    dot_loc = frame.locator(".lemmata-sb-dot")
+                    dot_box = dot_loc.bounding_box() if dot_loc.count() > 0 else None
+                    items.append(
+                        {
+                            "id": pid,
+                            "piece": piece_box,
+                            "label_display": label_display,
+                            "icon": icon_box,
+                            "dot": dot_box,
+                        }
+                    )
+                return {"proj": proj_box, "slot": slot_box, "items": items}
+
+            wide = _measure()
+            assert [round(it["piece"]["width"]) for it in wide["items"]] == [
+                sb_widths["vscode-launcher"][0],
+                sb_widths["map-launcher"][0],
+                sb_widths["compute-launcher"][0],
+            ]
+            assert all(it["label_display"] != "none" for it in wide["items"])
+            assert wide["proj"]["x"] + wide["proj"]["width"] < wide["slot"]["x"]
+
+            # Narrow header (459 px matches the crowded top-bar screenshot width)
+            page.set_viewport_size({"width": 459, "height": 120})
+            page.wait_for_timeout(100)
+            narrow = _measure()
+            assert [round(it["piece"]["width"]) for it in narrow["items"]] == [28, 28, 28]
+            assert all(it["label_display"] == "none" for it in narrow["items"])
+            assert narrow["proj"]["x"] + narrow["proj"]["width"] < narrow["slot"]["x"]
+            for it in narrow["items"]:
+                assert it["icon"] is not None
+                assert round(it["icon"]["width"]) == 15
+                assert round(it["icon"]["height"]) == 15
+                if it["dot"] is not None:
+                    # Corner status dot stays inside the 28x26 button without overlapping the centered icon
+                    assert it["dot"]["x"] >= it["icon"]["x"] + it["icon"]["width"] - 0.5
+                    assert it["dot"]["x"] + it["dot"]["width"] <= it["piece"]["x"] + it["piece"]["width"]
+            browser.close()
+    except Exception as exc:
+        if "Executable doesn't exist" in str(exc):
+            pytest.skip(f"playwright chromium binary not installed: {exc}")
+        raise

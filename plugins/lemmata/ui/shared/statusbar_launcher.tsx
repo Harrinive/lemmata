@@ -157,6 +157,31 @@ body > div:first-of-type {
   background: var(--ok);
   opacity: 0.92;
 }
+@media (max-width: 56px) {
+  .lemmata-sb-launcher {
+    position: relative;
+    gap: 0;
+    padding: 0;
+  }
+  .lemmata-sb-icon {
+    width: 15px;
+    height: 15px;
+  }
+  .lemmata-sb-icon > svg {
+    width: 15px;
+    height: 15px;
+  }
+  .lemmata-sb-label {
+    display: none;
+  }
+  .lemmata-sb-dot {
+    position: absolute;
+    top: 2.5px;
+    right: 2px;
+    width: 4.5px;
+    height: 4.5px;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .lemmata-sb-launcher,
   .lemmata-sb-icon,

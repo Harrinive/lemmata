@@ -305,6 +305,23 @@ class _RowsSurface:
             self._plugin.request("rows/set", {"groups": groups}, timeout=2.0)
 
 
+class _MentionsSurface:
+    """Helper for registering live `@` mention sources (`mentions/set`)."""
+
+    def __init__(self, plugin: Plugin) -> None:
+        self._plugin = plugin
+
+    def set(self, sources: list[dict[str, Any]]) -> bool:
+        if not self._plugin.engine_connected:
+            return False
+        try:
+            self._plugin.request("mentions/set", {"sources": sources}, timeout=2.0)
+            return True
+        except Exception:
+            # Older Acpira builds without `mentions/set` return -32601; degrade quietly.
+            return False
+
+
 class Plugin:
     """Acpira v2.2.2 resident plugin runtime speaking bidirectional ndjson JSON-RPC 2.0."""
 
@@ -329,8 +346,22 @@ class Plugin:
         self._cwd_lock = threading.Lock()
         self._session_cwd_cache: dict[str, str] = {}
         self._last_active_cwd: str | None = None
+        self._last_active_session_id: str | None = None
+        self._last_active_session_by_cwd: dict[str, str] = {}
         self._out: TextIO = sys.stdout
         self.rows = _RowsSurface(self)
+        self.mentions = _MentionsSurface(self)
+
+    @staticmethod
+    def _normalize_cwd_key(cwd: str | None) -> str | None:
+        if not isinstance(cwd, str) or not cwd.strip():
+            return None
+        cleaned = cwd.strip()
+        if cleaned.startswith("ssh://"):
+            return cleaned
+        with contextlib.suppress(OSError):
+            return str(Path(cleaned).expanduser().resolve())
+        return cleaned
 
     def get_cached_session_cwd(self, session_id: str) -> str | None:
         with self._cwd_lock:
@@ -342,7 +373,51 @@ class Plugin:
 
     def pop_cached_session_cwd(self, session_id: str) -> str | None:
         with self._cwd_lock:
+            self._forget_session_locked(session_id)
             return self._session_cwd_cache.pop(session_id, None)
+
+    def _forget_session_locked(self, session_id: str) -> None:
+        sid = session_id.strip()
+        if not sid:
+            return
+        if self._last_active_session_id == sid:
+            self._last_active_session_id = None
+        stale_keys = [k for k, v in self._last_active_session_by_cwd.items() if v == sid]
+        for k in stale_keys:
+            self._last_active_session_by_cwd.pop(k, None)
+
+    def forget_session(self, session_id: str) -> None:
+        with self._cwd_lock:
+            self._forget_session_locked(session_id)
+
+    def note_active_session(self, session_id: str | None, cwd: str | None = None) -> None:
+        if not isinstance(session_id, str):
+            return
+        sid = session_id.strip()
+        if not sid or sid.startswith("plugin:"):
+            return
+        with self._cwd_lock:
+            self._last_active_session_id = sid
+            eff_cwd = cwd.strip() if isinstance(cwd, str) and cwd.strip() else self._session_cwd_cache.get(sid)
+            if eff_cwd:
+                self._session_cwd_cache[sid] = eff_cwd
+                self._last_active_cwd = eff_cwd
+                norm_key = self._normalize_cwd_key(eff_cwd)
+                if norm_key:
+                    self._last_active_session_by_cwd[norm_key] = sid
+
+    def get_last_active_session(self, cwd: str | None = None) -> str | None:
+        with self._cwd_lock:
+            if cwd is not None:
+                norm_key = self._normalize_cwd_key(cwd)
+                if norm_key:
+                    return self._last_active_session_by_cwd.get(norm_key)
+                return None
+            return self._last_active_session_id
+
+    def get_active_sessions_by_cwd(self) -> dict[str, str]:
+        with self._cwd_lock:
+            return dict(self._last_active_session_by_cwd)
 
     def get_last_active_cwd(self) -> str | None:
         with self._cwd_lock:
@@ -508,15 +583,25 @@ class Plugin:
             self.request("ui/toast", {"text": text, "level": level}, timeout=1.5)
 
     def ui_composer(
-        self, text: str, *, session: str | None = None, replace: bool = False
+        self,
+        text: str | None = None,
+        *,
+        session: str | None = None,
+        replace: bool = False,
+        attachments: list[dict[str, Any]] | None = None,
     ) -> bool:
         if not self.engine_connected:
             return False
-        payload: dict[str, Any] = {"text": text, "replace": replace}
+        payload: dict[str, Any] = {"replace": replace}
+        if text is not None:
+            payload["text"] = text
         if session:
             payload["session"] = session
-        self.request("ui/composer", payload, timeout=2.0)
-        return True
+        if attachments is not None:
+            payload["attachments"] = attachments
+        resp = self.request("ui/composer", payload, timeout=2.0)
+        pages = resp.get("pages") if isinstance(resp, dict) else None
+        return not (isinstance(pages, int) and not isinstance(pages, bool) and pages <= 0)
 
     def ui_post(self, message: dict[str, Any]) -> None:
         if not self.engine_connected:
@@ -726,7 +811,13 @@ class Plugin:
             fn = self._rpcs.get(name)
             if fn is None:
                 raise MethodNotFoundError(f"Unknown rpc method: {name}")
-            return True, fn(self._unwrap_rpc_params(params))
+            inner = self._unwrap_rpc_params(params)
+            res = fn(inner)
+            sid = _first_nonempty_str(inner.get("session"), inner.get("sessionId"))
+            if sid:
+                rpc_cwd = _first_nonempty_str(inner.get("cwd"), self.get_cached_session_cwd(sid))
+                self.note_active_session(sid, rpc_cwd)
+            return True, res
 
         if method.startswith("tool/"):
             name = method[5:]

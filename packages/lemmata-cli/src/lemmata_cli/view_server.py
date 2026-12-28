@@ -492,7 +492,11 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
             if isinstance(raw_cids, list)
             else None
         )
-        return send_quote_to_acpira(text, cwd=workspace, claim_ids=claim_ids)
+        raw_quote = params.get("quote")
+        quote_meta = raw_quote if isinstance(raw_quote, dict) else None
+        return send_quote_to_acpira(
+            text, cwd=workspace, claim_ids=claim_ids, quote=quote_meta
+        )
     if method == "acpira.verify":
         prompt = str(params.get("prompt") or "")
         if not prompt.strip():

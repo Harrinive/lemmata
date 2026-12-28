@@ -114,6 +114,20 @@ def validate_plugin_manifest(plugin_dir: Path) -> dict[str, Any]:
                 f"{PLUGIN_METHOD_RE.pattern}"
             )
 
+    style_rel = contributes.get("style")
+    if style_rel is not None:
+        if not isinstance(style_rel, str) or not style_rel.strip():
+            raise ValueError(f"Plugin '{plugin_id}' contributes.style must be a non-empty relative path")
+        style_path_rel = Path(style_rel)
+        if style_path_rel.is_absolute() or ".." in style_path_rel.parts:
+            raise ValueError(
+                f"Plugin '{plugin_id}' contributes.style {style_rel!r} must stay inside the plugin directory"
+            )
+        if not (plugin_dir / style_path_rel).is_file():
+            raise ValueError(
+                f"Plugin '{plugin_id}' contributes.style {style_rel!r} not found in {plugin_dir}"
+            )
+
     hooks = contributes.get("hooks")
     if hooks is not None:
         if not isinstance(hooks, dict):

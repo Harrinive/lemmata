@@ -23,6 +23,7 @@
       }
     },
     "skills": "skills",
+    "style": "style.css",
     "commands": [
       {
         "name": "verify-physics",
@@ -72,6 +73,8 @@
         "acpira.quote",
         "acpira.verify",
         "acpira.focus",
+        "mentions.search",
+        "mentions.resolve",
         "studies.list",
         "studies.progress",
         "studies.detail",

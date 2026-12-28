@@ -190,8 +190,16 @@ class AcpiraLocalBridge:
                         if isinstance(raw_cids, list)
                         else None
                     )
+                    raw_quote = data.get("quote")
+                    quote_meta = raw_quote if isinstance(raw_quote, dict) else None
                     try:
-                        extra = on_quote(text, cwd, claim_ids)
+                        if quote_meta is not None:
+                            try:
+                                extra = on_quote(text, cwd, claim_ids, quote=quote_meta)  # type: ignore[call-arg]
+                            except TypeError:
+                                extra = on_quote(text, cwd, claim_ids)
+                        else:
+                            extra = on_quote(text, cwd, claim_ids)
                     except Exception as exc:
                         self._send_json(
                             {"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR
@@ -424,10 +432,11 @@ def send_quote_to_acpira(
     *,
     cwd: Path | str | None = None,
     claim_ids: list[str] | None = None,
-    timeout: float = 1.5,
+    quote: dict[str, Any] | None = None,
+    timeout: float = 3.0,
     state_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Send a formatted claim quote to the live Acpira composer or return clipboard fallback."""
+    """Send a formatted claim/study/figure quote to the live Acpira composer or return clipboard fallback."""
     if not isinstance(text, str) or not text.strip():
         raise ValueError("Quote text must be a non-empty string")
     resolved_cwd = str(Path(cwd).expanduser().resolve()) if cwd is not None else None
@@ -435,6 +444,8 @@ def send_quote_to_acpira(
     cleaned_claims = [str(c).strip() for c in (claim_ids or []) if str(c).strip()]
     if cleaned_claims:
         payload["claim_ids"] = cleaned_claims
+    if isinstance(quote, dict) and quote:
+        payload["quote"] = quote
     return _post_bridge(
         "/quote",
         payload,
