@@ -58,6 +58,7 @@ from lemmata_cli.mcp_compute import _find_receipt_source_drift
 from lemmata_cli.mcp_schemas import (
     _ARXIV_DATACITE_DOI_RE,
     _BOUNDARY_ERRORS,
+    _DOI_PREFIX_RE,
     _PROPOSE_REFACTOR_HINT,
     ArtifactInput,
     ClaimInput,
@@ -356,11 +357,19 @@ def _normalize_raw_artifact_dict(
     raw_dict.pop("logic_hash", None)
 
     raw_doi_val = raw_dict.get("doi")
-    raw_doi = raw_doi_val.strip() if isinstance(raw_doi_val, str) and raw_doi_val.strip() else None
-    if raw_doi and not raw_dict.get("arxiv_id"):
-        arxiv_match = _ARXIV_DATACITE_DOI_RE.match(raw_doi)
-        if arxiv_match:
-            raw_dict["arxiv_id"] = arxiv_match.group(1).strip()
+    raw_doi = (
+        _DOI_PREFIX_RE.sub("", raw_doi_val.strip()).strip()
+        if isinstance(raw_doi_val, str) and raw_doi_val.strip()
+        else None
+    )
+    if raw_doi:
+        raw_dict["doi"] = raw_doi
+        if not raw_dict.get("arxiv_id"):
+            arxiv_match = _ARXIV_DATACITE_DOI_RE.match(raw_doi)
+            if arxiv_match:
+                raw_dict["arxiv_id"] = arxiv_match.group(1).strip()
+    elif "doi" in raw_dict:
+        raw_dict.pop("doi", None)
 
     # Auto-fill citation label and missing canonical IDs from `ground_citation` cache.
     cached = lookup_cached_citation(
@@ -371,6 +380,8 @@ def _normalize_raw_artifact_dict(
     if cached is not None:
         if not raw_dict.get("arxiv_id") and cached.get("arxiv_id"):
             raw_dict["arxiv_id"] = cached["arxiv_id"]
+        if not raw_dict.get("doi") and cached.get("doi"):
+            raw_dict["doi"] = cached["doi"]
         if not raw_dict.get("zotero_key") and cached.get("zotero_key"):
             raw_dict["zotero_key"] = cached["zotero_key"]
         if not raw_dict.get("label") and cached.get("label"):
@@ -461,18 +472,11 @@ def _diagnose_stripped_artifacts(
             continue
         has_grounding = any(
             getattr(art, fld) is not None
-            for fld in ("run_id", "zotero_key", "arxiv_id", "hdf5_path")
+            for fld in ("run_id", "zotero_key", "arxiv_id", "doi", "hdf5_path")
         )
         if not has_grounding:
-            if raw_doi:
-                label = f"doi:{raw_doi}"
-                reason = (
-                    "claim artifacts ground citations via arxiv_id or zotero_key (no doi field); "
-                    "pass arxiv_id/zotero_key from ground_citation, or cite DOI in statement"
-                )
-            else:
-                label = str(raw_dict.get("label") or "<ungrounded>")
-                reason = "missing grounding pointer (file, run_id, hdf5_path, arxiv_id, or zotero_key)"
+            label = str(raw_dict.get("label") or "<ungrounded>")
+            reason = "missing grounding pointer (file, run_id, hdf5_path, arxiv_id, doi, or zotero_key)"
             key = (label, reason)
             if key not in seen:
                 seen.add(key)
@@ -541,7 +545,7 @@ def _validate_claim_artifacts(
         )
         has_grounding = any(
             getattr(cleaned, fld) is not None
-            for fld in ("file", "run_id", "hdf5_path", "zotero_key", "arxiv_id")
+            for fld in ("file", "run_id", "hdf5_path", "zotero_key", "arxiv_id", "doi")
         )
         if has_grounding:
             key = _artifact_canonical_key(cleaned)

@@ -670,6 +670,7 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
         numerical_params: dict[str, Any] | None = None,
         observables: dict[str, Any] | None = None,
         figures: list[str] | None = None,
+        figure_captions: dict[str, str] | None = None,
         data_files: list[str] | None = None,
         source_files: list[str] | None = None,
         claim_ids: list[str] | None = None,
@@ -1026,16 +1027,46 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 saved.data_files,
                 saved.hdf5_datasets,
             )
+            norm_captions: dict[str, str] = {}
+            for raw_fig_key, raw_cap in (figure_captions or {}).items():
+                if not isinstance(raw_fig_key, str) or not isinstance(raw_cap, str):
+                    continue
+                cap_clean = normalize_prose_escapes(raw_cap).strip()
+                if not cap_clean:
+                    continue
+                key_clean = raw_fig_key.strip()
+                if not key_clean:
+                    continue
+                norm_captions[key_clean] = cap_clean
+                kp = Path(key_clean)
+                rel_key = _rel_workspace_path(kp if kp.is_absolute() else root / kp, root)
+                norm_captions[rel_key] = cap_clean
+                norm_captions.setdefault(kp.name, cap_clean)
+
             for fig in resolved_figures:
                 fpath = Path(fig)
                 abs_fig = fpath if fpath.is_absolute() else root / fpath
-                if abs_fig.is_file() and abs_fig.resolve().is_relative_to(root.resolve()) and not any(
-                    previous.fig_path == _rel_workspace_path(abs_fig, root)
-                    and saved.run_id in previous.run_ids
-                    and previous.used_datasets == scoped_fig_datasets
-                    for previous in store.trace_figure(abs_fig)
-                ):
-                    store.register_figure(abs_fig, [saved.run_id], used_datasets=scoped_fig_datasets)
+                if abs_fig.is_file() and abs_fig.resolve().is_relative_to(root.resolve()):
+                    rel_fig = _rel_workspace_path(abs_fig, root)
+                    cap = (
+                        norm_captions.get(rel_fig)
+                        or norm_captions.get(fig)
+                        or norm_captions.get(abs_fig.name)
+                        or ""
+                    )
+                    if not any(
+                        previous.fig_path == rel_fig
+                        and saved.run_id in previous.run_ids
+                        and previous.used_datasets == scoped_fig_datasets
+                        and (not cap or previous.caption == cap)
+                        for previous in store.trace_figure(abs_fig)
+                    ):
+                        store.register_figure(
+                            abs_fig,
+                            [saved.run_id],
+                            used_datasets=scoped_fig_datasets,
+                            caption=cap,
+                        )
 
             total_h5 = len(saved.hdf5_datasets)
             sample_h5 = saved.hdf5_datasets[:_MAX_RETURNED_HDF5_DATASETS]

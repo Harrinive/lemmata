@@ -1166,7 +1166,7 @@ def _validate_artifacts_for_claim(
         # Drop completely empty ArtifactRefs after stripping hallucinated fields
         has_grounding = any(
             getattr(cleaned, fld) is not None
-            for fld in ("file", "run_id", "zotero_key", "arxiv_id", "sha256")
+            for fld in ("file", "run_id", "zotero_key", "arxiv_id", "doi", "sha256")
         )
         if has_grounding:
             valid.append(cleaned)

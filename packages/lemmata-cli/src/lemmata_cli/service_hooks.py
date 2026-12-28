@@ -117,6 +117,8 @@ def _format_artifact_source_hint(art: ArtifactRef) -> str | None:
         return f"run:{art.run_id.strip()}"
     if art.arxiv_id and art.arxiv_id.strip():
         return f"arXiv:{art.arxiv_id.strip()}"
+    if art.doi and art.doi.strip():
+        return f"doi:{art.doi.strip()}"
     if art.zotero_key and art.zotero_key.strip():
         return f"zotero:{art.zotero_key.strip()}"
     return None

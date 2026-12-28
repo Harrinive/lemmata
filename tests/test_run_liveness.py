@@ -16,6 +16,7 @@ from lemmata_runs import LemmataRunStore
     ("age_minutes", "pid", "host", "active"),
     [
         (31, 24, None, False),
+        (3, 24, None, False),
         (1, 25, None, True),
         (1, 25, "cluster", True),
         (None, 25, "cluster", True),

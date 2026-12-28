@@ -39,6 +39,7 @@ _STATE_SORT_RANK: dict[str, int] = {
 }
 _MAX_LEDGER_ENTRIES = 200
 _DEFAULT_RUNNING_TTL_S = 1800.0
+_DEFAULT_RUN_HEARTBEAT_TTL_S = 120.0
 _DEFAULT_WAITING_TTL_S = 14400.0
 _RUN_STEM_SUFFIX_RE = re.compile(r"[_-]?(?:pt|point|run|step|idx|n)?[_-]?\d+$")
 
@@ -89,14 +90,19 @@ def _is_pid_alive(pid: int) -> bool:
 
 
 def run_progress_is_stale(
-    pid: int | None, updated_at: str | None, *, now: datetime, host: str | None = None
+    pid: int | None,
+    updated_at: str | None,
+    *,
+    now: datetime,
+    host: str | None = None,
+    ttl_s: float = _DEFAULT_RUN_HEARTBEAT_TTL_S,
 ) -> bool:
     """Use elapsed heartbeat time when available and local PID checks only for legacy records."""
     if pid is None:
         return False
     heartbeat = _parse_iso_utc(updated_at)
     if heartbeat is not None:
-        return (now - heartbeat).total_seconds() > _DEFAULT_RUNNING_TTL_S
+        return (now - heartbeat).total_seconds() > ttl_s
     return not host and not _is_pid_alive(pid)
 
 

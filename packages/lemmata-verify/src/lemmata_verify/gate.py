@@ -683,6 +683,13 @@ class PhysicsVerificationGate:
             )
 
         overall_passed = all(r.passed for r in results) if results else True
+        resolved_root = self.workspace_root.resolve()
+        resolved_conv = conv_path.resolve()
+        stored_conventions_file = (
+            resolved_conv.relative_to(resolved_root).as_posix()
+            if resolved_conv.is_relative_to(resolved_root)
+            else str(conv_path)
+        )
         receipt = VerificationReceipt(
             receipt_id=receipt_id,
             contract_id=contract.contract_id,
@@ -691,7 +698,7 @@ class PhysicsVerificationGate:
             run_id=run_id,
             source_sha256=source_hashes,
             metrics_sha256=metrics_sha256,
-            conventions_file=str(conv_path),
+            conventions_file=stored_conventions_file,
             passed=overall_passed,
             results=results,
         )

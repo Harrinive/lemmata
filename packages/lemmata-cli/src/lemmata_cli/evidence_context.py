@@ -130,7 +130,11 @@ def _claim_row(node: ClaimNode) -> dict[str, Any]:
     }
     if ids := sorted({a.run_id for a in node.artifacts if a.run_id}):
         row["run_ids"] = ids[:_LIMIT]
-    citations = [a.arxiv_id or a.zotero_key for a in node.artifacts if a.arxiv_id or a.zotero_key]
+    citations = [
+        a.arxiv_id or a.doi or a.zotero_key
+        for a in node.artifacts
+        if a.arxiv_id or a.doi or a.zotero_key
+    ]
     if citations:
         row["citations"] = citations[:_LIMIT]
     return row

@@ -94,7 +94,21 @@ class VerificationReceipt(BaseModel):
         if not self.conventions_sha256:
             return True
         root = workspace_root.resolve()
-        path = root / self.conventions_file
+        raw_conv = Path(self.conventions_file)
+        if raw_conv.is_absolute():
+            resolved = raw_conv.resolve()
+            if resolved.is_relative_to(root) and resolved.is_file():
+                path = resolved
+            elif raw_conv.name == "conventions.yaml":
+                # Legacy receipts stored an absolute path from the originating host;
+                # validate against this workspace's conventions.yaml hash instead.
+                path = root / "conventions.yaml"
+            else:
+                return False
+        else:
+            path = (root / raw_conv).resolve()
+            if not path.is_relative_to(root):
+                return False
         try:
             if path != root / "conventions.yaml" and not path.is_file():
                 return False
@@ -374,6 +388,7 @@ class ArtifactRef(BaseModel):
     logic_hash: str | None = None
     zotero_key: str | None = None
     arxiv_id: str | None = None
+    doi: str | None = None
     sha256: str | None = None
     role: str | None = None
     label: str | None = None

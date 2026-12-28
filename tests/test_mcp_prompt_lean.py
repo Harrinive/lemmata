@@ -253,7 +253,8 @@ def test_record_claim_and_batch_emit_actionable_stripped_artifact_hints(
     assert saved_ok is not None
     assert any(a.arxiv_id == "2402.06615" for a in saved_ok.artifacts)
 
-    # 2. Stale line_end (exceeds file length), missing file, binary with line range, and non-arXiv DOI
+    # 2. Stale line_end (exceeds file length), missing file, binary with line range, ungrounded label,
+    #    while a Crossref DOI artifact is preserved as a grounded citation.
     bad = tools["record_claims"].fn(
         claims=[
             {
@@ -264,7 +265,8 @@ def test_record_claim_and_batch_emit_actionable_stripped_artifact_hints(
                     {"file": "scripts/sweep.py", "line_start": 1, "line_end": 12, "role": "script"},
                     {"file": "scripts/missing.py", "role": "script"},
                     {"file": "runs/out.h5", "line_start": 1, "line_end": 2, "role": "data"},
-                    {"doi": "10.1103/PhysRevA.76.042319", "label": "Koch et al. (2007)"},
+                    {"doi": "https://doi.org/10.1103/PhysRevA.76.042319", "label": "Koch et al. (2007)"},
+                    {"label": "Orphan note"},
                 ],
             }
         ],
@@ -280,8 +282,14 @@ def test_record_claim_and_batch_emit_actionable_stripped_artifact_hints(
     assert "line_end <= 3" in by_art["scripts/sweep.py"]
     assert "does not exist" in by_art["scripts/missing.py"]
     assert "non-UTF-8" in by_art["runs/out.h5"]
-    assert "arxiv_id or zotero_key" in by_art["doi:10.1103/PhysRevA.76.042319"]
+    assert "missing grounding pointer" in by_art["Orphan note"]
     assert "3 lines" in bad["stripped_artifacts_hint"]
+    saved_bad = eng.get_node("C-BAD")
+    assert saved_bad is not None
+    assert any(
+        a.doi == "10.1103/PhysRevA.76.042319" and a.role == "citation"
+        for a in saved_bad.artifacts
+    )
 
     # 3. Multi-claim path also surfaces actionable warnings and stripped_artifacts_hint
     batch = tools["record_claims"].fn(

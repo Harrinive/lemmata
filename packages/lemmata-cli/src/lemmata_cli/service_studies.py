@@ -735,12 +735,13 @@ class _StudiesMixin(_ServiceBase):
 
     def _load_claim_figure_provenance(
         self,
-    ) -> dict[str, tuple[set[str], set[str], set[str]]]:
-        """Extract figure -> (run_ids, data_files, script_files) co-occurrence from claims."""
+    ) -> tuple[dict[str, tuple[set[str], set[str], set[str]]], dict[str, str]]:
+        """Extract figure -> (run_ids, data_files, script_files) and fallback captions from claims."""
         claims_dir = self.workspace / "knowledge" / "claims"
         if not claims_dir.is_dir():
-            return {}
+            return {}, {}
         prov: dict[str, tuple[set[str], set[str], set[str]]] = {}
+        captions: dict[str, str] = {}
         for path in sorted(claims_dir.glob("*.md")):
             if not path.is_file():
                 continue
@@ -767,6 +768,9 @@ class _StudiesMixin(_ServiceBase):
                     suffix = Path(norm_f).suffix.lower()
                     if suffix in IMAGE_EXTENSIONS or art.role == "figure":
                         fig_paths.append(norm_f)
+                        art_label = str(art.label or "").strip()
+                        if art_label and norm_f not in captions:
+                            captions[norm_f] = art_label
                     elif suffix in _DATA_FORMAT_BY_SUFFIX or art.role == "data":
                         data_paths.add(norm_f)
                     elif suffix in {".py", ".jl", ".m", ".cpp", ".rs"} or art.role == "script":
@@ -778,7 +782,7 @@ class _StudiesMixin(_ServiceBase):
                 r_set.update(run_ids)
                 d_set.update(data_paths)
                 s_set.update(script_paths)
-        return prov
+        return prov, captions
 
     def _compute_study_figure_provenance(
         self,
@@ -866,7 +870,19 @@ class _StudiesMixin(_ServiceBase):
                 script_owner[sp] = sim_matches[0]
 
         figure_registry = self._load_figure_registry()
-        claim_prov = self._load_claim_figure_provenance()
+        claim_prov, claim_captions = self._load_claim_figure_provenance()
+        for fp, cap in claim_captions.items():
+            entry = figure_registry.get(fp)
+            if entry is None:
+                figure_registry[fp] = {
+                    "path": fp,
+                    "title": "",
+                    "caption": cap,
+                    "source_files": [],
+                    "run_ids": [],
+                }
+            elif not str(entry.get("caption") or "").strip():
+                entry["caption"] = cap
 
         # Map each figure path to its originating study (preferring a plotting-only study when present).
         fig_source_study: dict[str, str | None] = {}

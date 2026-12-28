@@ -1821,7 +1821,7 @@ def _is_claim_grounded(root: Path, node: ClaimNode) -> bool:
             has_any_valid_anchor = True
         elif any(
             getattr(art, fld) is not None
-            for fld in ("run_id", "zotero_key", "arxiv_id", "sha256")
+            for fld in ("run_id", "zotero_key", "arxiv_id", "doi", "sha256")
         ):
             has_any_valid_anchor = True
     return has_any_valid_anchor
@@ -2038,7 +2038,7 @@ def _is_stub_or_boilerplate_claim(root: Path, node: ClaimNode) -> bool:
             checked = resolve_workspace_file(root, art.file)
             if checked is not None:
                 local_paths.append(root / checked)
-        elif any(getattr(art, fld) is not None for fld in ("zotero_key", "arxiv_id")):
+        elif any(getattr(art, fld) is not None for fld in ("zotero_key", "arxiv_id", "doi")):
             return False
     if not local_paths:
         return False

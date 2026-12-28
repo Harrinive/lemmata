@@ -338,6 +338,18 @@ class _KnowledgeMixin(_ServiceBase):
                 "thumbnail_data_uri": None,
                 **meta,
             }
+        if art.doi:
+            return {
+                "kind": "paper",
+                "label": f"DOI:{art.doi}",
+                "path": None,
+                "target": f"https://doi.org/{art.doi}",
+                "line_start": None,
+                "full_url": None,
+                "vscode_uri": None,
+                "thumbnail_data_uri": None,
+                **meta,
+            }
         if art.zotero_key:
             return {
                 "kind": "paper",
