@@ -6,12 +6,12 @@ from pathlib import Path
 import h5py
 import numpy as np
 import yaml
-from scipy.stats import beta
 from lemmata_cli.workbench_service import WorkbenchService
 from lemmata_core import load_workspace_receipts
 from lemmata_kg import audit_graph_compact
 from lemmata_runs.dataset_browser import inspect_data_file, slice_data_file
 from lemmata_verify.gate import verify_receipt_integrity
+from scipy.stats import beta, poisson
 
 if not __debug__:
     raise RuntimeError("Run without -O so all checks are active")
@@ -101,9 +101,19 @@ for source, kind, target in [
     assert claims[target]["status"] == ("refuted" if kind == "refutes" else "superseded")
     assert any(e["kind"] == kind and e["target"] == target for e in claims[source]["edges"])
 g = audit_graph_compact(d)
-assert g["total_claims"] == len(claims) == 33 and g["cluster_count"] == 6
-assert g["priority_counts"] == {"core": 8, "supporting": 17, "archived": 8}
+assert g["total_claims"] == len(claims) == 29 and g["total_edges"] == 52 and g["cluster_count"] == 6
+assert g["priority_counts"] == {"core": 8, "supporting": 14, "archived": 7}
 assert g["core_subgraph_connected"] and not g["warnings"] and not g["has_cycles"]
+assert claims["A-07"]["kind"] == "analytic"
+assert claims["A-07"].get("priority") != "archived"
+assert {"C-16", "C-15", "A-07"} <= {
+    e["target"] for e in claims["A-12"]["edges"] if e["kind"] == "depends_on"
+}
+assert all(e["target"] in claims for c in claims.values() for e in c["edges"])
+assert all(
+    set(json.loads(line)["claim_ids"]) <= claims.keys()
+    for line in (d / "runs/runs.jsonl").read_text().splitlines() if line.strip()
+)
 info["graph"] = g
 recs = load_workspace_receipts(d)
 runs = {
@@ -119,7 +129,16 @@ assert all(
     for r in recs
 )
 figures = [json.loads(line) for line in (d / "runs/figures.jsonl").read_text().splitlines()]
-assert len(figures) == len({f["fig_path"] for f in figures}) == 18
+assert len(figures) == len({f["fig_path"] for f in figures}) == 14
+published = {f["fig_path"] for f in figures}
+assert published == {
+    a["file"] for c in claims.values() for a in c["artifacts"]
+    if a["role"] == "figure" and a["file"].startswith("runs/")
+}
+assert published == {
+    fig for line in (d / "runs/runs.jsonl").read_text().splitlines()
+    for fig in json.loads(line)["figures"]
+}
 for fig in figures:
     assert hashlib.sha256((d / fig["fig_path"]).read_bytes()).hexdigest() == fig["sha256"]
     assert set(fig["run_ids"]) <= runs
@@ -149,6 +168,14 @@ def arrays(name):
     with h5py.File(d / "runs" / (name + ".h5")) as h:
         return {k: a[:] for k, a in h["results"].items()}
 
+
+# The coherent-state illustration uses a Fock count, independently of the branch step.
+assert round(100 * poisson.pmf(10, 10), 1) == 12.5
+assert round(100 * poisson.sf(10, 10), 1) == 41.7
+with h5py.File(d / "runs/07_tail.h5") as h:
+    counts = h["axes/cutoff"][:]
+    means = h["axes/mean_photons"][:]
+    np.testing.assert_allclose(h["results/tail_probability"][:], poisson.sf(counts[:, None], means))
 
 # The integer survey and the close-up follow a moving three-photon resonance.
 trace = arrays("17_refinement")
@@ -257,14 +284,22 @@ np.testing.assert_allclose(freq[band], np.arange(7240,7321,5)/1000)
 info["window"] = {}
 for tag in ("charge", "transition"):
     w = {k.removeprefix(tag+"_"): v for k,v in window.items() if k.startswith(tag+"_")}
-    def hits(n):
+    def hits(n, w=w):
         return np.minimum(w[f"first_ground_{n}"], w[f"first_excited_{n}"])
     first = hits(14)
     cumulative = (first[:, :, None] <= steps).mean(axis=1)
     np.testing.assert_array_equal(w["cumulative"], cumulative)
     np.testing.assert_array_equal(w["fraction"], cumulative[:, -1])
+    if tag == "transition":
+        np.testing.assert_array_equal((first[freq == 7.26] <= 10).sum(), 2)
+        np.testing.assert_array_equal((first[freq == 7.00] <= 10).sum(), 1)
     event = first <= 25
     np.testing.assert_array_equal(w["median_separation"], np.median(w["separation_14"], axis=1))
+    # The frequency tradeoff uses the same 17 samples and controls as the charge fractions.
+    separation = np.abs(w["median_separation"])
+    assert separation[freq == 7.0].item() > separation[band].max()
+    assert separation[band].min() > separation[freq == 7.5].item()
+    assert np.all(np.diff(separation[band]) < 0)
     np.testing.assert_array_equal(w["by_occupation_20"], (w["onset_14"] <= 20).mean(axis=1))
     for a,b in (("low","lower"),("high","higher")):
         np.testing.assert_array_equal(w[a+"_threshold"], (w[b+"_14"] <= 25).mean(axis=1))
@@ -291,8 +326,8 @@ for tag in ("charge", "transition"):
     order = np.argsort(np.random.default_rng(124807).uniform(0,.5,4096)).argsort()
     nested = np.array([event[:,order[:n]].mean(axis=1) for n in sizes])
     np.testing.assert_array_equal(w["nested"], nested)
-    info["window"][tag] = dict(counts=k[band].tolist(), controls=k[controls].tolist(),
-                               upper_bound=w["upper_bound"][band].max())
+    info["window"][tag] = {"counts": k[band].tolist(), "controls": k[controls].tolist(),
+                               "upper_bound": w["upper_bound"][band].max()}
 
 # Reconstruct the three representative Floquet gap curves under both calibrations.
 drive = arrays("18_drive")

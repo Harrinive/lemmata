@@ -54,6 +54,16 @@ output{font-variant-numeric:tabular-nums;font-weight:700}
 .cell{font-weight:600;font-variant-numeric:tabular-nums}
 .fig:focus-visible,summary:focus-visible,a:focus-visible{outline:3px solid #bc440a;outline-offset:3px}
 @media(max-width:650px){#C-06 math[display=block]{font-size:.9em;padding-inline:1px}.note{padding:1px 0 12px 10px}math[display=block]{font-size:1.05em}nav{overflow:auto}}
+#answer table{font-variant-numeric:tabular-nums}
+#answer td:nth-child(n+3),#answer th:nth-child(n+3),#limits td,#limits th{text-align:right}
+#limits td:first-child,#limits th:first-child{text-align:left}
+#limits table{margin-top:12px}.choice{align-items:end}
+#allfreq .band{background:#f1f7fa}#allfreq .pick{background:#d9ecf7}
+@media(max-width:550px){
+#answer table{font-size:12px}#answer td,#answer th{padding:8px 3px;overflow-wrap:normal}
+#limits td,#limits th{padding-inline:4px}#limits table{font-size:13px}
+#answer math[display=block]{font-size:1em}
+}
 </style>
 <header><nav aria-label="Contents"><strong>Transmon readout</strong><a href="#answer">Answer</a><a href="#limits">Compare</a><a href="#map">Claims</a><a href="#studies">Studies</a></nav></header>
 <main>
@@ -64,48 +74,35 @@ output{font-variant-numeric:tabular-nums;font-weight:700}
 </section>
 <section id="limits" hidden>
 <p class="eyebrow">Quantized transmon and resonator</p>
-<h1>Where would you place the resonator?</h1>
-<p>At each frequency, add photons one at a time. Count a charge once if the transmon reaches a mean level of two on the ground branch or three on the excited branch. The same 4,096 random charges enter each comparison.</p>
-<label>Meaning of 100 MHz &nbsp;<select id="device"><option value="charge">Charge coefficient</option><option value="transition">Transition coupling</option></select></label>
-<p><label for="step">Photon additions &nbsp;<output id="additions" for="step">25</output></label>
-<input id="step" type="range" min="0" max="25" value="25" step="1"></p>
-<div class="callout" aria-live="polite"><strong id="extent"></strong><span id="meaning"></span></div>
-<table><thead><tr><th>Frequency<br>(GHz)</th><th>Charges reaching<br>threshold</th><th>Fraction of<br>charge range</th></tr></thead><tbody id="landmarks"></tbody></table>
-<p>Each percentage estimates a fraction of the charge period at one fixed frequency. Zero means no sampled charge reached threshold within the selected number of additions. <a href="#fig16">See the sampling uncertainty at 25 additions</a>.</p>
-<details><summary>All 30 frequencies and resonator shifts</summary>
-<p>The last column gives the median difference between the resonator frequencies on the two branches at step ten. It stays fixed as you vary the number of additions above.</p>
-<table><thead><tr><th>Frequency<br>(GHz)</th><th>Fraction of<br>charge range</th><th>Separation<br>(MHz)</th></tr></thead><tbody id="allfreq"></tbody></table></details>
-<h2>Can a grid miss a resonance?</h2>
-<p>For a separate check, choose one of nine frequencies. Here we use a regular grid of 401 charges and a longer sequence of 56 additions. The slider controls the mean occupation of the resonator. It can decrease when the transmon absorbs energy.</p>
-<p>Count a charge once if either <a href="#A-09">branch</a> reaches high excitation at or below this occupation.</p>
+<h1>Compare resonator frequencies</h1>
+<p>Choose a frequency from 7.24 to 7.32 GHz and compare it with 7.00 and 7.50 GHz. All three use the same 4,096 offset charges. Each sequence of photon additions holds the charge fixed.</p>
 <div class="choice">
-<label>Resonator frequency<select id="freq">@FREQUENCIES@</select></label>
+<label>Meaning of 100 MHz<select id="device"><option value="charge">Charge coefficient</option><option value="transition">Transition coupling</option></select></label>
+<label>Candidate frequency<select id="freq"></select></label>
 </div>
-<label for="budget">Mean resonator occupation budget &nbsp; <output id="photons" for="budget">20</output> photons</label>
-<input id="budget" type="range" min="0" max="40" value="20" step="1">
-<div class="callout" aria-live="polite"><strong id="tally"></strong><span id="smaller"></span></div>
-<p>The two bases can give different counts. The uniform grid misses narrow peaks between samples. These fractions describe a finite set of charges and give no readout error probability.</p>
-<h2>What lies between samples?</h2>
-<p>Four photons can couple the ground state to level seven. At addition step ten, compare the mean transmon level at the center of that resonance with the nearest charge on the grid. The ground branch reaches its threshold at level two.</p>
-<table><thead><tr><th>Charge selection</th><th>Offset charge (2e)</th><th>Mean level</th></tr></thead>
-<tbody><tr><td>Nearest grid point</td><td id="near"></td><td id="sampleNt"></td></tr>
-<tr class="pick"><td>Refined resonance</td><td id="center"></td><td id="centerNt"></td></tr></tbody></table>
-<p id="diagnosis"></p>
-<p><a href="#fig10">See all eighteen crossings</a> &nbsp; · &nbsp; <a href="#fig14">Compare assignment rules</a></p>
-<h2>Compare frequencies at the same budget</h2>
-<p>At step ten, subtract the ground-branch frequency from the excited-branch frequency at each charge. The table gives the median difference. This measures <a href="#A-05">readout contrast</a>. The counts use the larger basis. The <a href="#fig15">frequency comparison</a> uses 14 transmon levels and 74 photon states.</p>
-<table><thead><tr><th>Frequency<br>(GHz)</th><th>Affected charges<br>out of 401</th><th>Median difference<br>(MHz)</th></tr></thead><tbody id="sweep"></tbody></table>
+<label for="step">Photon additions &nbsp;<output id="additions" for="step">25</output></label>
+<input id="step" type="range" min="0" max="25" value="25" step="1">
+<p class="muted">Count a charge once if the mean transmon level reaches two on the ground branch or three on the excited branch at any step so far. A short excursion counts.</p>
+<div class="callout" aria-live="polite"><strong id="extent"></strong><span id="meaning"></span></div>
+<table><thead><tr><th>Resonator<br>GHz</th><th>Charges<br>of 4,096</th><th>Charge<br>fraction</th><th>Separation<br>MHz</th></tr></thead><tbody id="landmarks"></tbody></table>
+<p>The last column gives the magnitude of the median frequency difference between qubit states from step ten to eleven. This reference stays fixed as you move the slider.</p>
+<details><summary>All 30 frequencies, including nearby alternatives</summary>
+<p>Shading marks the 17 frequencies sampled at 5 MHz spacing. The darker row is your selection.</p>
+<table><thead><tr><th>Resonator<br>GHz</th><th>Charges<br>of 4,096</th><th>Charge<br>fraction</th><th>Separation<br>MHz</th></tr></thead><tbody id="allfreq"></tbody></table></details>
+<h2>How should I read these fractions?</h2>
+<p>Each value estimates how much of a charge period reaches high excitation at a fixed frequency. Zero means no detection in this sample. A device can still stay near a narrow resonance. <a href="#fig16">See the uncertainty at 25 additions</a>.</p>
+<p>The slider counts steps along a branch of eigenstates. A coherent field at a given power populates <a href="#A-07">a distribution of photon numbers</a>. Neither the slider nor the charge fraction predicts the probability of a transition after readout.</p>
 </section>
 <section id="map" hidden>
 <p class="eyebrow">Knowledge Map</p>
-<h1>Follow the argument by model</h1>
-<p>The first three sections change the physical system being described. Photon addition then tests how to follow the joint eigenstates. Expand a claim for its equations, evidence and connections. Archived claims preserve the reasoning behind earlier decisions.</p>
+<h1>How the resonator band was selected</h1>
+<p>Start with the <a href="#A-12">frequency choice</a> or follow the argument from the isolated transmon to its response to a field. The <a href="#C-16">frequency survey</a> compares high excitation and the <a href="#C-15">frequency separation</a> measures the readout signal. Archived claims explain earlier decisions.</p>
 @CLAIMS@
 </section>
 <section id="studies" hidden>
 <p class="eyebrow">Compute Matrix</p>
 <h1>Figures and studies</h1>
-<p>These 18 figures come from 13 studies. The matched Duffing control shares the driven-transmon plot. Select a figure to enlarge it.</p>
+<p>These figures accompany the claims. Select a figure to enlarge it. The complete calculations and numerical checks are available in the <a href="Guide.md">workspace guide</a>.</p>
 @STUDIES@
 </section>
 </main>
@@ -113,45 +110,35 @@ output{font-variant-numeric:tabular-nums;font-weight:700}
 <script>
 const data = @DATA@
 const el = id => document.getElementById(id)
+const inBand = r => r.f >= 7.24 && r.f <= 7.32
+for (const row of data.window.charge.filter(inBand)) {
+  el("freq").add(new Option(row.f.toFixed(3)+" GHz",row.f,false,row.f===7.28))
+}
 function compare(){
-  const rows = data[el("device").value], i = Number(el("freq").value), b = Number(el("budget").value)
-  const row = rows[i]
   const set = data.window[el("device").value], step = +el("step").value
-  const band = set.filter(r=>r.f>=7.24 && r.f<=7.32)
+  const selected = +el("freq").value
+  const band = set.filter(inBand)
   const values = band.map(r=>r.count[step])
-  const pct = n=>(100*n/4096).toFixed(2)+"%"
+  const pct = n=>(100*n/data.samples).toFixed(2)+"%"
   el("additions").textContent = step
-  el("extent").textContent = pct(Math.min(...values))+" – "+pct(Math.max(...values))+" across the design band"
-  el("meaning").textContent = "Range across 17 frequencies from 7.24 to 7.32 GHz. The highlighted row marks the midpoint."
+  el("extent").textContent = pct(Math.min(...values))+" – "+pct(Math.max(...values))+" across the band"
+  const controls = set.filter(r=>r.f===7 || r.f===7.5)
+  const below = Math.max(...values) < Math.min(...controls.map(r=>r.count[step]))
+  el("meaning").textContent = below
+    ? "All 17 sample fractions are below both comparisons. Only the 25-step comparison includes simultaneous uncertainty intervals."
+    : "The 17 sample fractions do not all fall below both comparisons at this step. A difference of a few charges is inconclusive."
   for (const key of ["allfreq","landmarks"]) {
     const body=el(key)
     body.replaceChildren()
     for(const r of set){
-      const n=r.count[step]
-      if(key==="landmarks" && ![7,7.24,7.28,7.32,7.5].includes(r.f)) continue
+      if(key==="landmarks" && ![7,selected,7.5].includes(r.f)) continue
       const tr=body.insertRow()
-      if(r.f===7.28) tr.className="pick"
-      const cells=key==="landmarks"?[r.f.toFixed(2),n,pct(n)]:[r.f.toFixed(3),pct(n),r.separation.toFixed(3)]
-      for (const v of cells) tr.insertCell().textContent=v
+      if(r.f===selected) tr.className="pick"
+      else if(inBand(r)) tr.className="band"
+      const n=r.count[step]
+      for (const v of [r.f.toFixed(3),n,pct(n),r.separation.toFixed(3)]) tr.insertCell().textContent=v
     }
   }
-  el("photons").textContent = b
-  el("tally").textContent = row.large[b] + " of 401 charges " + (row.large[b]===1?"reaches":"reach") + " the threshold"
-  el("smaller").textContent = "This count uses 18 transmon levels and 88 photon states. Reducing the basis to 14 levels and 74 photon states gives " + row.small[b] + "."
-  el("near").textContent = row.nearest_charge.toFixed(6)
-  el("center").textContent = row.center.toFixed(8)
-  el("sampleNt").textContent = row.nearest_excitation.toFixed(3)
-  el("centerNt").textContent = row.center_excitation.toFixed(3)
-  el("diagnosis").textContent = "At resonance the splitting is " + (1000*row.gap).toFixed(1) +
-    " kHz in frequency units. The first qualifying occupation is " + row.first.toFixed(2) +
-    " photons. The minimum falls to " + row.minimum.toFixed(2) + " under parallel assignment."
-  const table = el("sweep")
-  table.replaceChildren()
-  rows.forEach((r,j)=>{
-    const tr=table.insertRow()
-    if(i===j)tr.className="pick"
-    for(const v of [r.f.toFixed(2),r.large[b],r.contrast.toFixed(3)])tr.insertCell().textContent=v
-  })
 }
 const dialog=document.querySelector("dialog")
 document.querySelectorAll("button.fig").forEach(btn=>btn.addEventListener("click",()=>{

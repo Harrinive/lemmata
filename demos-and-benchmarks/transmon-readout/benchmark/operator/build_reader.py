@@ -15,11 +15,11 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent / "reference"
 ORDER = [
     "C-01 A-01",
-    "A-06 C-02 C-11 C-03 C-17 C-18 H-01",
+    "A-06 C-02 C-11 C-03 C-18 H-01",
     "A-02 C-04 A-05 C-06 A-10 H-02",
-    "A-09 C-08 C-09 C-10 C-13 C-12 C-14 C-15 C-16",
-    "Q-01 A-12 Q-02",
-    "A-03 C-05 A-04 A-07 A-08 C-07",
+    "A-09 C-08 C-14 C-09",
+    "Q-01 C-16 C-15 A-07 A-12 Q-02",
+    "A-03 C-05 A-04 A-08 C-07",
 ]
 
 
@@ -46,53 +46,18 @@ def render(md):
 
 
 def load_data():
-    def read(name):
-        with h5py.File(ROOT / "runs" / (name + ".h5")) as h:
-            return {k: v[:] for k, v in h["results"].items()}, h["axes/frequency"][:]
-
-    small, freqs = read("09_survey")
-    large, repeat = read("12_basis")
-    centers, band = read("10_charges")
-    np.testing.assert_array_equal(freqs, repeat)
-    np.testing.assert_array_equal(freqs[1:], band)
-    with h5py.File(ROOT / "runs/14_order.h5") as h:
-        first = h["results/parallel_first_occupation"][2:].reshape(2, -1)
-        np.testing.assert_array_equal(h["results/frequency"][2:], np.tile(band, 2))
-    out = {}
-    for i, mode in enumerate(("charge", "transition")):
-        rows = []
-        for j, f in enumerate(band):
-            row = {
-                k: centers[mode + "_" + k][j]
-                for k in (
-                    "center",
-                    "nearest_charge",
-                    "nearest_excitation",
-                    "center_excitation",
-                    "gap",
-                )
-            }
-            row.update(
-                f=f,
-                first=first[i, j],
-                minimum=centers[mode + "_onset"][j, -1],
-                contrast=np.median(small[mode + "_frequency_difference_at_10"][1 + j]),
-            )
-            for key, data in (("small", small), ("large", large)):
-                row[key] = np.rint(data[mode + "_fraction"][1 + j] * 401).astype(int).tolist()
-            rows.append(row)
-        out[mode] = rows
-    window, f = read("16_window")
-    comparison = {}
-    for mode in ("charge", "transition"):
-        table = window[mode + "_cumulative"]
-        comparison[mode] = [
-            dict(f=fr, count=np.rint(counts * 4096).astype(int).tolist(),
-                 separation=window[mode + "_median_separation"][i])
-            for i, (fr, counts) in enumerate(zip(f, table))
-        ]
-    out["window"] = comparison
-    return band, out
+    with h5py.File(ROOT / "runs/16_window.h5") as h:
+        freq = h["axes/frequency"][:]
+        n = h["results/charge_first_ground_14"].shape[1]
+        data = {}
+        for mode in ("charge", "transition"):
+            counts = np.rint(h[f"results/{mode}_cumulative"][:] * n).astype(int)
+            separation = np.abs(h[f"results/{mode}_median_separation"][:])
+            data[mode] = [
+                {"f": fr, "count": row.tolist(), "separation": sep}
+                for fr, row, sep in zip(freq, counts, separation, strict=True)
+            ]
+        return {"samples": n, "window": data}
 
 
 def figure(path, alt):
@@ -138,10 +103,11 @@ def make_claims():
             for a in c.get("artifacts", []):
                 if a["role"] == "figure":
                     path = a["file"]
-                    ident = "fig" + cid[2:]
+                    ident = "fig" + (cid[2:] if cid.startswith("C-") else cid.replace("-", ""))
+                    source = "Coherent field · Illustration" if cid == "A-07" else study[path]
                     links.append(f'<a href="#{ident}">Open figure</a>')
                     figures.append(
-                        f'<article id="{ident}"><div class="eyebrow">{escape(study[path])}</div>'
+                        f'<article id="{ident}"><div class="eyebrow">{escape(source)}</div>'
                         f"<h2>{badge}{title}</h2>{figure(path, c['summary'])}"
                         f'{render(c["summary"])}<a href="#{cid}">Read {cid}</a></article>'
                     )
@@ -168,34 +134,29 @@ def build():
 
     # A separate caption keeps the plot clean and gives the figure a text alternative.
     def embed(m):
-        caption, path = m.groups()
+        alt, path, caption = m.groups()
         return (
             "<figure>"
-            + figure(path, caption)
+            + figure(path, alt)
             + "<figcaption>"
             + escape(caption)
             + "</figcaption></figure>"
         )
 
-    md = re.sub(r"!\[(.*?)\]\((runs/\w+.png)\)", embed, md)
+    md = re.sub(r"!\[(.*?)\]\(((?:runs|illustrations)/\w+\.png)\)\n\n\*([^\n]+)\*", embed, md)
     md = re.sub(r"\]\(runs/(\d\d)_\w+\.png\)", r"](#fig\1)", md)
     answer = render(md)
     notes, figures = make_claims()
-    freqs, rows = load_data()
-    options = "".join(
-        f'<option value="{i}"{" selected" if f == 7.26 else ""}>{f:.2f} GHz</option>'
-        for i, f in enumerate(freqs)
-    )
+    rows = load_data()
     template = (HERE / "reader.template.html").read_text()
-    values = dict(
-        ANSWER=answer,
-        FREQUENCIES=options,
-        CLAIMS=notes,
-        STUDIES=figures,
-        DATA=json.dumps(rows, allow_nan=False, separators=(",", ":")),
-    )
+    values = {
+        "ANSWER": answer,
+        "CLAIMS": notes,
+        "STUDIES": figures,
+        "DATA": json.dumps(rows, allow_nan=False, separators=(",", ":")),
+    }
     html = re.sub(r"@([A-Z]+)@", lambda m: values[m.group(1)], template)
-    assert "runs/" not in html
+    assert "runs/" not in html and "illustrations/" not in html
     (ROOT / "Readout.html").write_text(
         "\n".join(line.rstrip() for line in html.splitlines()) + "\n"
     )
