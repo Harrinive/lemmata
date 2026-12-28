@@ -7,7 +7,7 @@ import contextlib
 import re
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from lemmata_core import ClaimPriority, EpistemicStatus, normalize_prose_escapes
 from lemmata_kg import parse_claim_markdown
@@ -18,6 +18,9 @@ from lemmata_cli.service_hooks import (
     _first_paragraph_excerpt,
     _format_artifact_source_hint,
 )
+
+if TYPE_CHECKING:
+    from lemmata_core import ClaimNode, KnowledgeEdge
 
 _MAX_CACHED_CLAIMS = 40
 _MAX_CACHED_STUDIES = 24
@@ -74,6 +77,16 @@ def _format_study_health(study: dict[str, Any]) -> str:
 
 class _MentionsMixin(_ServiceBase):
     """Provides Acpira `@` mention sources (`claims`, `studies`, `figures`) and structured quote drafts."""
+
+    if TYPE_CHECKING:
+        def _load_kg_nodes_and_edges(self) -> tuple[list[ClaimNode], list[KnowledgeEdge]]: ...
+
+        def list_studies(
+            self,
+            *,
+            filter_mode: str = "active",
+            include_thumbnails: bool = True,
+        ) -> dict[str, Any]: ...
 
     def is_lemmata_workspace(self) -> bool:
         """True when this directory has Lemmata knowledge, study, or project markers."""
