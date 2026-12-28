@@ -6426,7 +6426,6 @@ function KnowledgeMapInner({
                   ) : undefined
                 }
                 punchline={slidePunchline || undefined}
-                notesHeading="Speaker Notes"
                 notesContent={
                   slideNotesBlocks.length > 0 ? (
                     <div className="wb-statement">

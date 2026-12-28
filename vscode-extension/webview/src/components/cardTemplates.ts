@@ -83,7 +83,7 @@ export function hasClaimFigure(node: GraphNode): boolean {
  * The primary owner (core before non-core, then lower spine_order, then earlier ID)
  * renders the Figure slide; secondary claims sharing the same file automatically fall
  * back to their non-figure slide layout (Equation / Metric / Statement) while keeping
- * the full figure accessible in Speaker Notes.
+ * the full figure accessible in the claim inspector.
  */
 export function selectUniqueFigureSlideNodeIds(nodes: readonly GraphNode[]): Set<string> {
   const candidates: Array<{ node: GraphNode; key: string }> = [];

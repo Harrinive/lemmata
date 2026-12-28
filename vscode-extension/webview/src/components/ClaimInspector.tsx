@@ -715,8 +715,8 @@ export function ClaimInspector({
         </div>
 
         {node.statement && (
-          <section className="wb-section" aria-label="Speaker notes">
-            <h3 className="wb-section-title">Speaker Notes</h3>
+          <section className="wb-section" aria-label="Notes">
+            <h3 className="wb-section-title">Notes</h3>
             <div className="wb-statement">
               {parseStatementBlocks(node.statement).map((block, idx) => {
                 if (block.kind !== 'paragraph') {

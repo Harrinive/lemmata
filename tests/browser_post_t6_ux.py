@@ -509,7 +509,7 @@ def run() -> int:
                     slide_audit,
                 )
 
-                # 1f. Side Panel = Speaker Notes + 1-click Accept + floating elevated geometry
+                # 1f. Side Panel Notes + 1-click Accept + floating elevated geometry
                 page.locator('[data-claim-id="Q-01"]').click()
                 page.locator('[data-testid="claim-inspector"]').wait_for(timeout=5000)
                 page.wait_for_timeout(180)
@@ -528,26 +528,32 @@ def run() -> int:
 
                 page.locator('[data-claim-id="C-02"]').click()
                 page.wait_for_timeout(200)
-                inspector_text = page.locator('[data-testid="claim-inspector"]').inner_text()
+                inspector = page.locator('[data-testid="claim-inspector"]')
+                inspector_text = inspector.inner_text()
+                inspector_notes = inspector.get_by_role("region", name="Notes", exact=True)
+                inspector_shows_notes = inspector_notes.get_by_role(
+                    "heading", name="Notes", exact=True
+                ).is_visible()
                 c02_accept_btn = page.locator('[data-testid="inspector-accept-btn"]')
                 c02_has_accept = c02_accept_btn.is_visible()
                 if c02_has_accept:
                     c02_accept_btn.click()
                     page.wait_for_timeout(350)
                 check(
-                    "Side Panel is floating elevated, shows Speaker Notes, hides Accept on question, and invokes kg.accept_claim on Working claim",
+                    "Side Panel is floating elevated, shows Notes, hides Accept on question, and invokes kg.accept_claim on Working claim",
                     (not q01_has_accept)
                     and c02_has_accept
                     and inspector_geom["radius"] >= 10
                     and inspector_geom["shadow"] != "none"
                     and inspector_geom["state"] == "open"
-                    and "SPEAKER NOTES" in inspector_text.upper()
+                    and inspector_shows_notes
                     and "Working" in inspector_text
                     and any(c.get("claim_id") == "C-02" for c in accept_calls),
                     {
                         "inspector_geom": inspector_geom,
                         "q01_has_accept": q01_has_accept,
                         "c02_has_accept": c02_has_accept,
+                        "shows_notes": inspector_shows_notes,
                         "accept_calls": accept_calls,
                     },
                 )
@@ -579,10 +585,13 @@ def run() -> int:
                             marginTop: Math.round(rect.top),
                             marginRight: Math.round(window.innerWidth - rect.right),
                             marginBottom: Math.round(window.innerHeight - rect.bottom),
-                            hasSpeakerNotes: (el.textContent || '').includes('Speaker Notes'),
                         };
                     }"""
                 )
+                km_notes = expanded_km.get_by_role("complementary", name="Notes", exact=True)
+                km_slide_shows_notes = km_notes.get_by_role(
+                    "heading", name="Notes", exact=True
+                ).is_visible()
                 page.keyboard.press("Escape")
                 page.wait_for_timeout(200)
                 km_slide_closed = expanded_km.count() == 0
@@ -595,10 +604,10 @@ def run() -> int:
                 page.wait_for_timeout(200)
                 km_slide_closed_scrim = expanded_km.count() == 0
                 check(
-                    "Knowledge Map Expanded Slide view is floating elevated side-by-side and closes cleanly on Escape and scrim click",
+                    "Knowledge Map Expanded Slide view is floating elevated side-by-side, shows Notes, and closes cleanly on Escape and scrim click",
                     inspector_closed_esc
                     and km_slide_layout["sideBySide"]
-                    and km_slide_layout["hasSpeakerNotes"]
+                    and km_slide_shows_notes
                     and km_slide_layout["radius"] >= 12
                     and km_slide_layout["shadow"] != "none"
                     and km_slide_layout["state"] == "open"
@@ -610,6 +619,7 @@ def run() -> int:
                     {
                         "inspector_closed_esc": inspector_closed_esc,
                         "layout": km_slide_layout,
+                        "shows_notes": km_slide_shows_notes,
                         "closed_esc": km_slide_closed,
                         "closed_scrim": km_slide_closed_scrim,
                     },

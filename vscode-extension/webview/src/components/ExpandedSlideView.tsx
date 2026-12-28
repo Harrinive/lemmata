@@ -97,7 +97,7 @@ function splitFirstSentenceBoundary(text: string): { first: string; rest: string
 }
 
 /**
- * Strip a leading paragraph (or leading sentence) from Speaker Notes `statement`
+ * Strip a leading paragraph (or leading sentence) from the notes `statement`
  * when it verbatim duplicates the slide `punchline` shown directly above it.
  * Returns `""` when the statement has only one paragraph identical to `punchline`.
  */
@@ -178,7 +178,7 @@ export interface ExpandedSlideViewProps {
  * - Centered floating rounded surface (`16px` radius, `--shadow-floating`) with GPU-accelerated
  *   enter and exit animations via `usePresenceTransition`.
  * - Left (~64%): spacious lit figure stage on a crisp figure mat with Fit/100%, Split, and New window controls.
- * - Right (~36%): crisp un-dimmed title, badges, punchline, speaker notes / study context, and footer actions.
+ * - Right (~36%): crisp un-dimmed title, badges, punchline, notes / study context, and footer actions.
  */
 export function ExpandedSlideView({
   open,
@@ -190,7 +190,7 @@ export function ExpandedSlideView({
   title,
   badges,
   punchline,
-  notesHeading = 'Speaker Notes',
+  notesHeading = 'Notes',
   notesContent,
   actions,
   transport,
