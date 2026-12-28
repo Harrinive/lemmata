@@ -75,10 +75,10 @@ export const MAP_MAX_ZOOM = 6.0;
 export const DETAILED_FOCUS_ZOOM = 0.96;
 
 export const AUTO_ZOOM_THRESHOLDS = {
-  macroToMeso: 1.48,
-  mesoToMacroMax: 0.3,
-  mesoToMacroFitFactor: 0.78,
-  mesoToMicro: 1.62,
+  macroToMeso: 1.3,
+  mesoToMacroMax: 0.435,
+  mesoToMacroFitFactor: 0.81,
+  mesoToMicro: 1.3,
   microToMeso: 0.54,
   overviewMinFitZoom: 0.5,
   overviewMaxFitZoom: 1.0,

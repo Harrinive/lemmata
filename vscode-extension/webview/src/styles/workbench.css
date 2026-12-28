@@ -7583,7 +7583,7 @@ button.wb-source-row:hover {
   white-space: nowrap;
 }
 
-/* Temporary floating zoom transition tuner */
+/* Archived/hidden dev-only floating zoom transition tuner (Alt+Shift+Z or ?zoomTuner=1) */
 .wb-zoom-tuner {
   position: absolute;
   top: var(--panel-inset);
@@ -7655,6 +7655,11 @@ button.wb-source-row:hover {
   font-size: 10.5px;
   color: var(--fg-2);
   white-space: nowrap;
+}
+.wb-zoom-tuner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
 }
 .wb-zoom-tuner-icon-btn {
   display: inline-flex;

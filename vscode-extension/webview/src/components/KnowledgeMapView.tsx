@@ -116,6 +116,7 @@ import {
 } from './proposalPreview';
 import {
   AUTO_ZOOM_THRESHOLDS,
+  DEFAULT_ZOOM_TRANSITION_COEFFICIENTS,
   DETAILED_FOCUS_ZOOM,
   availableCanvasSize,
   captureViewportAnchor,
@@ -138,8 +139,10 @@ import {
 } from './zoomModel';
 import {
   ZoomTransitionTuner,
+  isZoomTunerInitiallyEnabled,
   loadStoredZoomCoeffs,
   saveStoredZoomCoeffs,
+  saveZoomTunerEnabled,
 } from './ZoomTransitionTuner';
 
 interface KnowledgeMapViewProps {
@@ -1971,9 +1974,11 @@ function KnowledgeMapInner({
 
   const [detailMode, setDetailMode] = useState<DetailMode>('auto');
   const [autoTier, setAutoTier] = useState<ZoomTier>('meso');
+  const [showZoomTuner, setShowZoomTuner] = useState<boolean>(() => isZoomTunerInitiallyEnabled());
   const [zoomCoeffs, setZoomCoeffs] = useState<ZoomTransitionCoefficients>(() =>
     loadStoredZoomCoeffs(),
   );
+  const effectiveZoomCoeffs = showZoomTuner ? zoomCoeffs : DEFAULT_ZOOM_TRANSITION_COEFFICIENTS;
   const [acceptingClaimId, setAcceptingClaimId] = useState<string | null>(null);
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
@@ -2059,7 +2064,7 @@ function KnowledgeMapInner({
   const inspectorOpenRef = useRef<boolean>(false);
   const mapFitAllZoomRef = useRef<number>(0.6);
   const overviewFitAllZoomRef = useRef<number>(0.75);
-  const zoomCoeffsRef = useRef<ZoomTransitionCoefficients>(zoomCoeffs);
+  const zoomCoeffsRef = useRef<ZoomTransitionCoefficients>(effectiveZoomCoeffs);
 
   canvasSizeRef.current = canvasSize;
   detailModeRef.current = detailMode;
@@ -2067,12 +2072,20 @@ function KnowledgeMapInner({
   focusedClusterIdRef.current = focusedClusterId;
   modeLayoutsRef.current = modeLayouts;
   inspectorOpenRef.current = Boolean(selectedNodeId);
-  zoomCoeffsRef.current = zoomCoeffs;
+  zoomCoeffsRef.current = effectiveZoomCoeffs;
 
   const handleChangeZoomCoeffs = useCallback((next: ZoomTransitionCoefficients) => {
     zoomCoeffsRef.current = next;
     setZoomCoeffs(next);
     saveStoredZoomCoeffs(next);
+  }, []);
+
+  const handleToggleZoomTuner = useCallback((force?: boolean) => {
+    setShowZoomTuner((prev) => {
+      const next = typeof force === 'boolean' ? force : !prev;
+      saveZoomTunerEnabled(next);
+      return next;
+    });
   }, []);
 
   useEffect(() => {
@@ -2872,6 +2885,12 @@ function KnowledgeMapInner({
           target.tagName === 'SELECT' ||
           target.isContentEditable);
 
+      if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyZ' && !isEditing) {
+        e.preventDefault();
+        handleToggleZoomTuner();
+        return;
+      }
+
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setLightboxFigure(null);
@@ -2951,6 +2970,7 @@ function KnowledgeMapInner({
     selectedNodeId,
     cancelPendingFocus,
     closePopover,
+    handleToggleZoomTuner,
   ]);
 
   useEffect(() => {
@@ -5999,7 +6019,7 @@ function KnowledgeMapInner({
             </div>
           )}
 
-          {hasVisibleGraph && (
+          {hasVisibleGraph && showZoomTuner && (
             <ZoomTransitionTuner
               coeffs={zoomCoeffs}
               onChangeCoeffs={handleChangeZoomCoeffs}
@@ -6010,6 +6030,7 @@ function KnowledgeMapInner({
               canvasSize={canvasSize}
               transport={transport}
               onEnableAutoMode={handleToggleAutoMode}
+              onClose={() => handleToggleZoomTuner(false)}
             />
           )}
 

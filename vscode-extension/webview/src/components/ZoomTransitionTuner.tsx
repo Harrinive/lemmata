@@ -19,12 +19,20 @@ import {
 } from './zoomModel';
 
 /**
- * TEMPORARY floating tuner for dialing in Knowledge Map auto-zoom transition
- * coefficients. Once comfortable defaults are chosen and baked into
- * `zoomModel.ts`, this component and its call-site can be removed cleanly.
+ * Archived developer tuner for dialing in Knowledge Map auto-zoom transition
+ * coefficients. Hidden by default; summon with Alt+Shift+Z in Knowledge Map,
+ * `?zoomTuner=1` in standalone view, or `localStorage['lemmata.debugZoomTuner'] = '1'`.
  */
 
-const STORAGE_KEY = 'lemmata.tempZoomTransitionCoeffs.v1';
+const LEGACY_STORAGE_KEY = 'lemmata.tempZoomTransitionCoeffs.v1';
+const STORAGE_KEY = 'lemmata.zoomTransitionCoeffs.v2';
+const TUNER_VISIBLE_STORAGE_KEY = 'lemmata.debugZoomTuner';
+
+function formatThreshold(value: number): string {
+  return Math.abs(value * 100 - Math.round(value * 100)) < 1e-6
+    ? value.toFixed(2)
+    : value.toFixed(3);
+}
 
 interface SliderSpec {
   key: keyof ZoomTransitionCoefficients;
@@ -46,7 +54,7 @@ const SLIDER_SPECS: readonly SliderSpec[] = [
     min: 0.3,
     max: 2.0,
     step: 0.01,
-    formula: `k × ${AUTO_ZOOM_THRESHOLDS.macroToMeso.toFixed(2)}`,
+    formula: `k × ${formatThreshold(AUTO_ZOOM_THRESHOLDS.macroToMeso)}`,
     activeInTier: 'macro',
     requiresMacro: true,
   },
@@ -57,7 +65,7 @@ const SLIDER_SPECS: readonly SliderSpec[] = [
     min: 0.3,
     max: 3.0,
     step: 0.01,
-    formula: `k × min(${AUTO_ZOOM_THRESHOLDS.mesoToMacroMax.toFixed(2)}, ${AUTO_ZOOM_THRESHOLDS.mesoToMacroFitFactor.toFixed(2)}·fit)`,
+    formula: `k × min(${formatThreshold(AUTO_ZOOM_THRESHOLDS.mesoToMacroMax)}, ${formatThreshold(AUTO_ZOOM_THRESHOLDS.mesoToMacroFitFactor)}·fit)`,
     activeInTier: 'meso',
     requiresMacro: true,
   },
@@ -68,7 +76,7 @@ const SLIDER_SPECS: readonly SliderSpec[] = [
     min: 0.3,
     max: 2.0,
     step: 0.01,
-    formula: `k × ${AUTO_ZOOM_THRESHOLDS.mesoToMicro.toFixed(2)}`,
+    formula: `k × ${formatThreshold(AUTO_ZOOM_THRESHOLDS.mesoToMicro)}`,
     activeInTier: 'meso',
   },
   {
@@ -78,7 +86,7 @@ const SLIDER_SPECS: readonly SliderSpec[] = [
     min: 0.3,
     max: 2.5,
     step: 0.01,
-    formula: `k × ${AUTO_ZOOM_THRESHOLDS.microToMeso.toFixed(2)}`,
+    formula: `k × ${formatThreshold(AUTO_ZOOM_THRESHOLDS.microToMeso)}`,
     activeInTier: 'micro',
   },
 ];
@@ -96,6 +104,38 @@ function sanitizeCoeff(raw: unknown, key: keyof ZoomTransitionCoefficients): num
   }
   const { min, max } = SLIDER_BOUNDS[key];
   return Math.round(clamp(raw, min, max) * 100) / 100;
+}
+
+export function isZoomTunerInitiallyEnabled(): boolean {
+  try {
+    window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors in restricted webviews.
+  }
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const q = params.get('zoomTuner');
+    if (q === '1' || q === 'true') return true;
+  } catch {
+    // Ignore URL parsing errors.
+  }
+  try {
+    return window.localStorage.getItem(TUNER_VISIBLE_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function saveZoomTunerEnabled(enabled: boolean): void {
+  try {
+    if (enabled) {
+      window.localStorage.setItem(TUNER_VISIBLE_STORAGE_KEY, '1');
+    } else {
+      window.localStorage.removeItem(TUNER_VISIBLE_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted webviews.
+  }
 }
 
 export function loadStoredZoomCoeffs(): ZoomTransitionCoefficients {
@@ -141,6 +181,7 @@ export interface ZoomTransitionTunerProps {
   canvasSize: { width: number; height: number };
   transport: WorkbenchTransport;
   onEnableAutoMode: () => void;
+  onClose: () => void;
 }
 
 export const ZoomTransitionTuner = memo(function ZoomTransitionTuner({
@@ -153,6 +194,7 @@ export const ZoomTransitionTuner = memo(function ZoomTransitionTuner({
   canvasSize,
   transport,
   onEnableAutoMode,
+  onClose,
 }: ZoomTransitionTunerProps) {
   const liveZoom = useStore((s) => s.transform[2]);
   const [collapsed, setCollapsed] = useState(false);
@@ -235,10 +277,10 @@ export const ZoomTransitionTuner = memo(function ZoomTransitionTuner({
   const handleCopy = useCallback(async () => {
     const lines = [
       'Zoom transition coefficients:',
-      `  macroToMeso = ${coeffs.macroToMeso.toFixed(2)}  (effective > ${effective.macroToMeso.toFixed(2)}, base ${AUTO_ZOOM_THRESHOLDS.macroToMeso.toFixed(2)})`,
-      `  mesoToMacro = ${coeffs.mesoToMacro.toFixed(2)}  (effective < ${effective.mesoToMacro.toFixed(2)}, base min(${AUTO_ZOOM_THRESHOLDS.mesoToMacroMax.toFixed(2)}, ${AUTO_ZOOM_THRESHOLDS.mesoToMacroFitFactor.toFixed(2)} * fitAll), fitAll = ${mapFitAllZoom.toFixed(2)})`,
-      `  mesoToMicro = ${coeffs.mesoToMicro.toFixed(2)}  (effective > ${effective.mesoToMicro.toFixed(2)}, base ${AUTO_ZOOM_THRESHOLDS.mesoToMicro.toFixed(2)})`,
-      `  microToMeso = ${coeffs.microToMeso.toFixed(2)}  (effective < ${effective.microToMeso.toFixed(2)}, base ${AUTO_ZOOM_THRESHOLDS.microToMeso.toFixed(2)})`,
+      `  macroToMeso = ${coeffs.macroToMeso.toFixed(2)}  (effective > ${effective.macroToMeso.toFixed(2)}, base ${formatThreshold(AUTO_ZOOM_THRESHOLDS.macroToMeso)})`,
+      `  mesoToMacro = ${coeffs.mesoToMacro.toFixed(2)}  (effective < ${effective.mesoToMacro.toFixed(2)}, base min(${formatThreshold(AUTO_ZOOM_THRESHOLDS.mesoToMacroMax)}, ${formatThreshold(AUTO_ZOOM_THRESHOLDS.mesoToMacroFitFactor)} * fitAll), fitAll = ${mapFitAllZoom.toFixed(2)})`,
+      `  mesoToMicro = ${coeffs.mesoToMicro.toFixed(2)}  (effective > ${effective.mesoToMicro.toFixed(2)}, base ${formatThreshold(AUTO_ZOOM_THRESHOLDS.mesoToMicro)})`,
+      `  microToMeso = ${coeffs.microToMeso.toFixed(2)}  (effective < ${effective.microToMeso.toFixed(2)}, base ${formatThreshold(AUTO_ZOOM_THRESHOLDS.microToMeso)})`,
       `  viewport = ${Math.round(canvasSize.width)}x${Math.round(canvasSize.height)}, dpr = ${typeof window !== 'undefined' ? window.devicePixelRatio : 1}`,
     ];
     const ok = await transport.copyText(lines.join('\n'));
@@ -315,7 +357,7 @@ export const ZoomTransitionTuner = memo(function ZoomTransitionTuner({
       ref={panelRef}
       className={`wb-zoom-tuner ${collapsed ? 'is-collapsed' : ''} ${dragPos ? 'is-dragged' : ''}`}
       style={posStyle}
-      aria-label="Temporary zoom transition tuner"
+      aria-label="Zoom transition tuner"
       data-testid="zoom-transition-tuner"
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
@@ -340,18 +382,29 @@ export const ZoomTransitionTuner = memo(function ZoomTransitionTuner({
               {tierLabel(effectiveMode)} {liveZoom.toFixed(2)}×
             </span>
           ) : (
-            <span className="wb-zoom-tuner-badge">TEMP</span>
+            <span className="wb-zoom-tuner-badge">DEV</span>
           )}
         </div>
-        <button
-          type="button"
-          className="wb-zoom-tuner-icon-btn"
-          aria-label={collapsed ? 'Expand zoom tuner' : 'Collapse zoom tuner'}
-          title={collapsed ? 'Expand' : 'Collapse'}
-          onClick={() => setCollapsed((v) => !v)}
-        >
-          {collapsed ? '+' : '−'}
-        </button>
+        <div className="wb-zoom-tuner-actions">
+          <button
+            type="button"
+            className="wb-zoom-tuner-icon-btn"
+            aria-label={collapsed ? 'Expand zoom tuner' : 'Collapse zoom tuner'}
+            title={collapsed ? 'Expand' : 'Collapse'}
+            onClick={() => setCollapsed((v) => !v)}
+          >
+            {collapsed ? '+' : '−'}
+          </button>
+          <button
+            type="button"
+            className="wb-zoom-tuner-icon-btn"
+            aria-label="Hide zoom tuner"
+            title="Hide tuner (Alt+Shift+Z to reopen)"
+            onClick={onClose}
+          >
+            ×
+          </button>
+        </div>
       </div>
 
       {!collapsed && (
