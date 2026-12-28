@@ -319,6 +319,8 @@ def test_prompts_and_mcp_enforce_slide_prose_canon_and_parent_study_plotting(
 
     for text in (agents, ctx, skill):
         lowered = text.lower()
+        assert "model" in lowered and "diagnostics" in lowered
+        assert "schematics" in lowered and "highlights" in lowered
         assert "stage-by-stage" in lowered
         assert "summary" in lowered
         assert "statement" in lowered
