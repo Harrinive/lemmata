@@ -22,7 +22,9 @@ htmlcov/
 node_modules/
 .pnpm-store/
 
-# Harness local state, caches & soft trash (rebuildable or machine-local)
+# Harness local state, caches & soft trash (rebuildable or machine-local).
+# Note: published snapshot .research/ and .h5 files under demos-and-benchmarks/transmon-readout/
+# are intentionally force-tracked (git add -f); runtime .sqlite/.lock/thumbs files stay ignored.
 .research/
 .sillon/
 .local/
@@ -45,10 +47,4 @@ node_modules/
 *.dmg
 *.vsix
 evals/runs/
-
-# Raw audit evidence dumps (keep markdown/TSV reports tracked)
-docs/audits/*/evidence/
-docs/audits/*/probes/
-docs/audits/*/hillclimb/evidence/
-docs/audits/*/hillclimb/probes/
-docs/audits/*/hillclimb/archive-manifest.json
+evals/transmon-readout-run/

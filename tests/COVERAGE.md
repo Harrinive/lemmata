@@ -66,7 +66,6 @@ The remaining inventory and line-coverage tables record earlier phases. Their co
 | `packages/lemmata-gc/` (Phase 2) | 5 tested / 5 total | 77% line coverage; 5-root reachability, gitignored-binary guard, 2-phase trash/restore, `-pgid` reaper, CLI & MCP (`test_gc.py`, 5 tests + E2E + wire) |
 | `packages/lemmata-hpc/` (Phase 2, M6.3) | 5 tested / 5 total | 89% line coverage; 1-RTT SSH stdin submit, `#SBATCH` preservation, safe `$HOME`/`$SCRATCH` expansion, `execute_selective_pull()`, auth circuit breaker, container quoting, `sbatch` linter (`test_hpc.py`, 16 tests + offline evals + E2E + wire) |
 | `packages/lemmata-kg/` (Phase 2, M6.4, M9) | 6 tested / 6 total | 86% aggregate (`organizer.py` 88% across 1,311 stmts, `curator.py` 84% across 1,026 stmts, `synthesizer.py` 82% across 682 stmts, `engine.py` 87%, `markdown_store.py` 86%); corpus cartography, 12 deterministic KG audits, lenses, Stage-2 Cold Referee, background curator, Markdown/SQLite store (`test_kg.py`, `test_curator.py`, `test_organizer.py`, `test_kg_org_benchmark.py`) |
-| `packages/lemmata-sidechat/` (Phase 2) | 2 tested / 2 total | 86% line coverage; arbitrary-depth tree, 3-mode KV-cache prefix assembly, read-only tool guard, draft-only distill, KG promotion, cascade delete & MCP (`test_sidechat.py`, 7 tests + E2E + wire) |
 | `packages/lemmata-cli/` (Phase 2–9) | 25 modules (`lemmata_cli/*.py`) | Modular `service_*` (including `service_studies.py` and `service_inspectors.py`) and `mcp_*` modules, `view_server.py`, `doctor.py`, `lifecycle.py`, `scaffolder.py`, `plugins_installer.py`; tested via `test_cli.py`, `test_study_inspection.py`, `test_lifecycle.py`, `test_plugins.py`, `test_mcp_wire.py`, `test_organizer.py`, `test_e2e_physics_workflow.py`, and `evals/test_offline_harness.py` |
 | `hooks/`, `plugins/` & `vscode-extension/` (Phase 2–9) | 4 hooks + `lemmata` v0.4.0 + VS Code Webview | Fail-closed Stage-0 hooks (`test_hooks.py`), Acpira v2.2.4 schema-1 zero-symlink `lemmata` v0.4.0 runtime (`test_plugins.py`), VS Code `.vsix` v0.4.0 (`test_vscode_bridge.py`) + `esbuild`/`tsc` 0 errors, Playwright+Chrome+`axe-core` (`132/132` on `fluxonium` & held-out `transmon`, UI Blind Grader `93/94 PASS`) |
 | Automated Evals (`evals/`, M7–M9) | 6 modules + 3 immutable canons | `evals/test_offline_harness.py` (`@pytest.mark.eval_offline`), `evals/ui_hillclimb.py` (I1-I7 + Micro/Priority), `evals/kg_org_benchmark.py` (spoiler-free corpus isolation + hard gates), `evals/run_live_evals.py` (S1-S6) |
@@ -75,7 +74,7 @@ The remaining inventory and line-coverage tables record earlier phases. Their co
 
 ### Historical line coverage snapshot
 
-Run: `uv run pytest tests/ evals/test_offline_harness.py -v --cov=lemmata_core --cov=lemmata_upstream --cov=lemmata_runs --cov=lemmata_verify --cov=lemmata_gc --cov=lemmata_hpc --cov=lemmata_kg --cov=lemmata_sidechat --cov=lemmata_cli --cov-report=term`
+Run: `uv run pytest tests/ evals/test_offline_harness.py -v --cov=lemmata_core --cov=lemmata_upstream --cov=lemmata_runs --cov=lemmata_verify --cov=lemmata_gc --cov=lemmata_hpc --cov=lemmata_kg --cov=lemmata_cli --cov-report=term`
 
 Total: **209 passed**, **14,310 statements**, **2,587 missed**, **82% overall coverage** (`ruff`: 0 issues, `mypy`: 0 issues across 64 source files).
 
@@ -89,7 +88,6 @@ Total: **209 passed**, **14,310 statements**, **2,587 missed**, **82% overall co
 | `lemmata_core/models.py` | 252 | 100% | Full coverage |
 | `lemmata_core/protocols.py` | 26 | 100% | Full coverage |
 | `lemmata_core/runs.py` | 92 | 100% | Full coverage |
-| `lemmata_core/sidechat.py` | 49 | 100% | Full coverage |
 | `lemmata_upstream/__init__.py` | 7 | 100% | Re-exports only |
 | `lemmata_upstream/checker.py` | 247 | 89% | Network/API error edge branches |
 | `lemmata_upstream/cli.py` | 115 | 80% | `sync-audit` live CLI error & interactive branches |
@@ -126,9 +124,6 @@ Total: **209 passed**, **14,310 statements**, **2,587 missed**, **82% overall co
 | `lemmata_kg/mcp_server.py` | 85 | 65% | Subprocess stdio calls verified in `test_mcp_wire.py` |
 | `lemmata_kg/organizer.py` | 1311 | 88% | Token-equalized `scan_research_corpus`, 12 deterministic KG audits (`analyze_knowledge_graph`), `LensSpec`/`project_lens` |
 | `lemmata_kg/synthesizer.py` | 682 | 82% | Multi-stage synthesis & Stage-2 Cold Referee polish |
-| `lemmata_sidechat/__init__.py` | 3 | 100% | Re-exports only |
-| `lemmata_sidechat/mcp_server.py` | 90 | 62% | Subprocess stdio calls verified in `test_mcp_wire.py` |
-| `lemmata_sidechat/tree.py` | 374 | 91% | Defensive validation / missing-parent / anchor-kind fallbacks |
 | `lemmata_cli/__init__.py` | 5 | 100% | Re-exports only |
 | `lemmata_cli/doctor.py` | 179 | 88% | Role-aware checks (`auto`/`laptop`/`server`) & `workspace_bin.json` validation |
 | `lemmata_cli/lifecycle.py` | 278 | 88% | Declarative `stack.yaml` planner, `lemmata setup`/`status`/`update` |
@@ -166,14 +161,13 @@ Total: **209 passed**, **14,310 statements**, **2,587 missed**, **82% overall co
 | `BacktrackEntry`, `load_backtracks`, `append_backtrack` | tested | A |
 | `find_matching_backtracks` | tested | B, D, I |
 
-### `lemmata_core/models.py`, `runs.py`, `sidechat.py`, `protocols.py` — [`test_contracts.py`](test_contracts.py)
+### `lemmata_core/models.py`, `runs.py`, `protocols.py` — [`test_contracts.py`](test_contracts.py)
 
 | Symbol | Status | Pattern |
 |--------|--------|---------|
 | `VerificationContract.contract_sha256`, `VerificationReceipt.compute_digest` | tested | C, D |
 | `ClaimNode.semantic_sha256` | tested | C, D (visual-edit isolation) |
 | `RunCard`, `ParameterSplit`, `ArtifactManifest`, `Hdf5SliceRequest`, `Hdf5SliceResult` | tested | A, D |
-| `SideChatNode`, `SideChatTurn`, `ArtifactAnchor`, `DistillDraft` | tested | A, D |
 | Runtime-checkable `Adapter` protocols | tested | D (conformance across all adapter packages) |
 
 ### `lemmata_core/mcp_compat.py` — [`test_contracts.py`](test_contracts.py), [`test_mcp_wire.py`](test_mcp_wire.py)
@@ -384,26 +378,6 @@ Total: **209 passed**, **14,310 statements**, **2,587 missed**, **82% overall co
 | Symbol | Status | Pattern |
 |--------|--------|---------|
 | `build_mcp_server` (all 11 tools), `main` | tested | G, I (`lemmata-kg-mcp` subprocess handshake + live `list_claims` wire call + clean EOF) |
-
----
-
-## `lemmata-sidechat/`
-
-### `lemmata_sidechat/tree.py` — [`test_sidechat.py`](test_sidechat.py), [`test_e2e_physics_workflow.py`](test_e2e_physics_workflow.py)
-
-| Symbol | Status | Pattern |
-|--------|--------|---------|
-| `validate_tree_id`, `parse_artifact_anchor` | tested | B, D |
-| `SideChatTreeStore.create_root`, `spawn_branch`, `append_turn`, `edit_turn`, `get_tree`, `get_node`, `list_trees` | tested | A, D, I (arbitrary depth + mid-tool & artifact anchors) |
-| `SideChatTreeStore.assemble_prompt_prefix`, `set_context_mode`, `disconnect_ancestor`, `reconnect_ancestor`, `check_branch_staleness` | tested | C, D, I (byte-identical `cache_prefix_sha256` on `PREFIX_FORK`) |
-| `SideChatTreeStore.enforce_tool_access`, `escalate_to_write` | tested | D, I (host-enforced read-only guard without prompt mutation) |
-| `SideChatTreeStore.distill_to_draft`, `promote_to_claim`, `set_fold_state`, `breadcrumbs`, `cascade_delete` | tested | A, C, D, I (XML-escaped draft-only quote + KG promotion + bottom-up deletion) |
-
-### `lemmata_sidechat/mcp_server.py` — [`test_sidechat.py`](test_sidechat.py), [`test_mcp_wire.py`](test_mcp_wire.py)
-
-| Symbol | Status | Pattern |
-|--------|--------|---------|
-| `build_mcp_server` (all 10 tools), `main` | tested | G, I (`lemmata-sidechat-mcp` subprocess handshake + live `get_tree` wire call + clean EOF) |
 
 ---
 
