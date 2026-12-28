@@ -5,11 +5,11 @@ This runbook is written for coding agents (Antigravity, Claude Code, Cursor, Cod
 ## Execution rules for the agent
 
 1. **Run non-interactively.** Do not pause to ask about defaults unless the user asked for a specific profile or an OS installer explicitly requires elevation.
-2. **Choose the lightest profile that matches the user's request:**
-   - Default (already using Antigravity, Claude Code, Cursor, Codex, or OpenCode): `core` + MCP auto-registration (`--client auto`) + optional VS Code extension if VS Code is installed.
-   - Full workbench (user asked for Acpira + VS Code + full stack): `full` + Acpira installation.
+2. **Choose the lightest profile that matches the user's request.**
+   - Default (already using Antigravity, Claude Code, Cursor, Codex, or OpenCode) uses `core`, MCP auto-registration (`--client auto`), and the VS Code extension when VS Code is installed.
+   - Full workbench (user asked for Acpira + VS Code + full stack) uses `full` plus Acpira Desktop installation.
 3. **Never hardcode personal paths or fabricate tokens.**
-4. **End with a concise summary** listing what was installed, the `lemmata doctor` result, and only the unavoidable human clicks (usually 1 to 2 clicks: reload session, confirm Acpira plugin card, or trust the VS Code workspace).
+4. **End with a concise summary.** List what was installed, the `lemmata doctor` result, and only the unavoidable human clicks (usually 1 to 2 clicks to reload the session, confirm the Acpira plugin card, or trust the VS Code workspace).
 
 ---
 
@@ -22,14 +22,14 @@ command -v git
 command -v uv
 ```
 
-If `uv` is missing:
+If `uv` is missing, install it for the user's platform.
 
-- **macOS / Linux:**
+- **macOS / Linux.**
   ```bash
   curl -LsSf https://astral.sh/uv/install.sh | sh
   export PATH="$HOME/.local/bin:$PATH"
   ```
-- **Windows (PowerShell):**
+- **Windows (PowerShell).**
   ```powershell
   powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
   ```
@@ -44,7 +44,7 @@ Install the latest published PyPI release (currently `0.4.0`) as a global `uv` t
 uv tool install --upgrade lemmata
 ```
 
-To install unreleased `main` features and maintenance behavior documented in this guide (or to fall back when PyPI is unreachable), install from GitHub (or use `uv sync` from a local checkout):
+To install unreleased `main` features and maintenance behavior documented in this guide (or to fall back when PyPI is unreachable), install from GitHub or use `uv sync` from a local checkout:
 
 ```bash
 uv tool install --upgrade git+https://github.com/Harrinive/lemmata.git
@@ -73,7 +73,7 @@ lemmata mcp-install --client auto --json
 
 ---
 
-## Step 4. Optional: Install the VS Code Visual Workbench
+## Step 4. Optional VS Code Visual Workbench
 
 Check whether VS Code (`code`) is installed:
 
@@ -81,15 +81,13 @@ Check whether VS Code (`code`) is installed:
 command -v code || test -x "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
 ```
 
-- If the user explicitly asked to install VS Code and it is missing:
-  - **macOS (Homebrew):** `brew install --cask visual-studio-code`
-  - **Linux (Debian/Ubuntu):** install via official Microsoft `.deb` or `snap install --classic code` (only if sudo/snap is available without blocking)
-  - **Windows:** `winget install -e --id Microsoft.VisualStudioCode`
+- If the user explicitly asked to install VS Code and it is missing, install it with the OS package manager (`brew install --cask visual-studio-code` on macOS, the official Microsoft `.deb` or `snap install --classic code` on Debian/Ubuntu when elevation is available without blocking, or `winget install -e --id Microsoft.VisualStudioCode` on Windows).
 - Once `code` is available, install the Lemmata VS Code extension (resolves a versioned GitHub Release `.vsix` or local build automatically):
   ```bash
   lemmata install-vscode-extension --json
   ```
-- The installer also registers Python for all Lemmata workspaces on this machine. For an existing research folder, open the folder containing `lemmata.yaml` and verify that the Knowledge Map and Compute Matrix load. Skip project initialization and `uv sync` when the goal is to view saved results.
+- The installer verifies bridge imports in isolated mode (`-I`) and writes the shared per-user Python interpreter path atomically to `~/.local/share/lemmata/vscode-python`. For an existing research folder, open the folder containing `lemmata.yaml` and verify that the Knowledge Map and Compute Matrix load. Skip project initialization and `uv sync` when the goal is only to view saved results.
+- **Interpreter override (`lemmata.pythonPath`).** If the user sets `lemmata.pythonPath` in VS Code user or workspace settings, the extension tries that interpreter first before falling back to `~/.local/share/lemmata/vscode-python` and the Lemmata `uv` tool. Clear `lemmata.pythonPath` to return to the shared per-user installation.
 - To also install the companion physics VS Code extensions (`hotic.acpira`, `h5web.vscode-h5web`, `marimo-team.vscode-marimo`, `james-yu.latex-workshop`, `mblode.zotero`):
   ```bash
   lemmata setup --profile vscode --json
@@ -98,15 +96,13 @@ command -v code || test -x "/Applications/Visual Studio Code.app/Contents/Resour
 
 ---
 
-## Step 5. Optional: Full Acpira Desktop + plugin stack
+## Step 5. Optional full Acpira Desktop and plugin stack
 
-Only run this step if the user asked for the full Acpira + VS Code setup (or already has Acpira installed):
+Only run this step if the user asked for the full Acpira + VS Code setup or already has Acpira installed.
 
-- **Apple Silicon macOS (if `/Applications/Acpira.app` is missing):**
-  Download the pinned Acpira release (`v2.2.4`) from `https://github.com/hotic/acpira/releases` (or clone Lemmata and run `bash scripts/install_mac.sh`).
-- **Intel macOS / Linux:**
-  Download the matching archive from `https://github.com/hotic/acpira/releases`.
-- **Install the Lemmata Acpira plugin and stack tools (works directly from the `uv tool` install):**
+- **Apple Silicon macOS (if `/Applications/Acpira.app` is missing).** Download the pinned Acpira release (`v2.2.4`) from `https://github.com/hotic/acpira/releases` or clone Lemmata and run `bash scripts/install_mac.sh`.
+- **Intel macOS / Linux.** Download the matching archive from `https://github.com/hotic/acpira/releases`.
+- **Install the Lemmata Acpira plugin and stack tools (works directly from the `uv tool` install).**
   ```bash
   lemmata setup --profile full --client auto --json
   ```
@@ -117,7 +113,7 @@ Only run this step if the user asked for the full Acpira + VS Code setup (or alr
 
 ---
 
-## Step 6. Optional: Initialize a physics workspace
+## Step 6. Optional physics workspace initialization
 
 If the user asked to create or initialize a physics project directory:
 
@@ -138,50 +134,41 @@ Run diagnostics:
 lemmata doctor --json
 ```
 
-Report back to the user with:
-1. Installed components (`lemmata`, `lemmata-mcp`, configured MCP client config paths, VS Code extension / Acpira plugin if installed).
+Report back to the user with three concise items.
+
+1. Installed components (`lemmata`, `lemmata-mcp`, configured MCP client config paths, and the VS Code extension or Acpira plugin if installed).
 2. Any warnings from `lemmata doctor` that matter (ignore optional Zotero or SSH warnings unless requested).
-3. The **human-only actions** that cannot be bypassed programmatically (typically 1 to 2 items):
-   - **Reload / start a new session** in Antigravity, Claude Code, Cursor, Codex, or OpenCode so `lemmata-mcp` loads.
+3. The **human-only actions** that cannot be bypassed programmatically (typically 1 to 2 items).
+   - **Reload or start a new session** in Antigravity, Claude Code, Cursor, Codex, or OpenCode so `lemmata-mcp` loads.
    - **Confirm plugin activation** on the Acpira card (if Acpira was configured).
    - **Trust the workspace** when opening the physics project in VS Code (if VS Code was configured).
 
-Development installer scope support: Claude Code, Cursor, Codex, and OpenCode
-accept `user` and `project`. Antigravity and Acpira accept only `user`; requesting
-`project` returns an error before writing. `--scope user --project PATH` binds the
-MCP server globally to that workspace and is reported as a global binding.
-Acpira does not accept this binding; select its workspace in the host instead.
+---
 
-Development workspace layouts use canonical runtime paths for conventions,
-knowledge/claims, backtracks, events, runs, research state, and trash. Overrides
-of those `paths` fields now fail before the MCP, browser, curator, or graph engine
-reads/writes research data; no automatic migration rewrites existing workspaces.
-`paper_dir`, `notebooks_dir`, and `contracts_dir` remain publication/layout metadata.
+## Operational reference
 
-Development wheel updates require the active interpreter and bundled module to
-match the uv tool directory and its Lemmata receipt. Unknown ownership (including
-pip environments and unsupported receipt formats) stops before upgrades or host
-integrations; use the original installer, then rerun setup. Supported uv upgrades
-start the owned environment's Python in isolated mode to load the new implementation
-and manifest for integrations, retaining the selected profile, role, client, scope,
-and paths. A failed handoff is reported without running old integration code. Missing versioned VSIX assets fail explicitly; the
-installer does not substitute an unversioned Marketplace extension. Live client
-activation and host launch-directory routing still require host-specific checks.
+Keep these constraints in mind when troubleshooting client scopes, upgrades, workspace layouts, or diagnostics on `main`.
 
-Upstream checks with failed commit, release, or license endpoints report an
-incomplete/unreachable observation, preserving individual endpoint errors. A
-release endpoint's HTTP 404 means no release, rather than a failed check. Unified
-status includes `upstream_offline`. Wheels include declared swap playbooks and the
-audit index; an explicit target without a dedicated playbook reports that absence.
+### MCP client scopes and project bindings
 
-Plugin diagnostics distinguish installation integrity from activation state. Clean files with absent, unreadable, or invalid activation state produce a warning that names both facts. Disabled and pending plugins also warn. Only an enabled plugin with a valid installation receives an `ok` plugin check. These offline observations do not establish that a native host loaded the plugin.
-Expired activity observations remain visible with unknown liveness until the
-source reports a terminal state; a live local PID does not expire into completion.
+- Claude Code, Cursor, Codex, and OpenCode accept both `--scope user` and `--scope project`.
+- Antigravity and Acpira accept only `--scope user`; requesting `project` returns an error before writing.
+- Passing `--scope user --project <path>` binds `lemmata-mcp` globally to that workspace and reports it as a global binding. Acpira does not accept this binding; select its workspace in the host instead.
 
-Per-verification `VerificationContract.conventions_file` and explicit curator
-conventions inputs remain supported; the runtime layout restriction applies to
-global `lemmata.yaml` paths overrides.
+### Upgrade ownership and VSIX assets
 
-Custom upstream registries declare `swap_playbook_target: owner/repository` beside
-`swap_playbook`. The target must match exactly (case-insensitive); a playbook
-without target metadata is not assigned to an explicit replacement request.
+- Wheel upgrades via `lemmata update` require the active interpreter and bundled module to match the `uv` tool directory and its Lemmata receipt. Unknown ownership (such as `pip` environments or unsupported receipt formats) stops before upgrading or modifying host integrations; upgrade with the original installer and rerun setup.
+- Supported `uv` upgrades start the owned environment's Python in isolated mode (`-I`) to load the new implementation and manifest while retaining the selected profile, role, client, scope, and paths. A failed handoff reports the failure without executing stale integration code.
+- Missing versioned `.vsix` assets fail explicitly instead of substituting an unversioned Marketplace extension. Live client activation and host launch-directory routing still require host-specific verification.
+
+### Workspace paths and conventions
+
+- Workspaces use canonical runtime paths for `conventions.yaml`, `knowledge/claims/`, `knowledge/BACKTRACKS.md`, `.research/events.jsonl`, `runs/`, `.research/`, and trash. Overrides of those `paths` fields in `lemmata.yaml` fail before the MCP server, browser, curator, or graph engine reads or writes research data, with no automatic migration.
+- `paper_dir`, `notebooks_dir`, and `contracts_dir` remain configurable publication and layout metadata. Per-verification `VerificationContract.conventions_file` and explicit curator conventions inputs remain supported.
+
+### Diagnostics, activity, and upstream checks
+
+- Plugin checks separate installation integrity from activation state. Clean files with absent, unreadable, or invalid activation state emit a warning naming both facts; disabled and pending plugins also warn. Only an enabled plugin with a valid installation receives an `ok` check. Offline checks do not establish that a native host loaded the plugin.
+- Expired activity observations remain visible with unknown liveness until the source reports a terminal state; a live local PID does not expire into completion.
+- Upstream checks with failed commit, release, or license endpoints report an incomplete or unreachable observation while preserving individual endpoint errors (an HTTP 404 on the release endpoint means no release rather than a failed check). Unified `lemmata status` includes `upstream_offline`.
+- Wheels bundle declared swap playbooks and the audit index. Custom upstream registries declare `swap_playbook_target` (`owner/repository`) beside `swap_playbook`; targets must match exactly (case-insensitive), and an explicit replacement request without a matching playbook reports that absence.

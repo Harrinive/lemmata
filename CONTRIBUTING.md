@@ -57,7 +57,7 @@ uv run --with matplotlib python scripts/capture_doc_screenshots.py
 
 - **Add a `--domain` preset.** Define the preset `ConventionLock` in `packages/lemmata-core/src/lemmata_core/conventions.py`, wire the preset name in `packages/lemmata-cli/src/lemmata_cli/scaffolder.py`, and add a unit test in `tests/test_external_release.py` confirming `general-physics` remains unaffected.
 - **Add custom numerical or convention checks.** Implement checks in `packages/lemmata-verify/` and gate subfield-specific rules on `conventions.yaml` keys so unrelated physics projects get zero false positives.
-- **Add project-specific data views or custom inspectors.** Place declarative `StudyViewSpec` YAML or JSON files under `.lemmata/views/` or `studies/views/` to define curves, scatter plots, heatmaps, reference lines, and tables. For specialized diagnostics, place Python scripts defining `inspect(ctx)` or Marimo notebooks under `inspectors/`; discovery uses `ast.parse` with zero execution and scripts run only on explicit click.
+- **Add project-specific data views or custom inspectors.** Pin reusable `StudyViewSpec` views from the workbench UI into `.lemmata/views/` (or place view files under `.lemmata/views/` or `studies/views/`). Per [ADR 0005](docs/decisions/0005-compute-matrix-unified-ui-and-acpira-launchers.md), agents do not author YAML view specs. For specialized diagnostics, place Python scripts defining `inspect(ctx)` or Marimo notebooks under `inspectors/`; discovery uses `ast.parse` with zero execution and scripts run only on explicit click.
 - **Swap a storage, HPC, or literature backend.** Implement the matching `Protocol` in `packages/lemmata-core/src/lemmata_core/protocols.py` and verify offline invariants with `uv run pytest evals/test_offline_harness.py`.
 
 ## Publishing releases (GitHub Releases, PyPI, and VS Code)
@@ -71,5 +71,5 @@ git push origin v0.4.1
 
 The workflow builds and typechecks the frontend and checks tracked-bundle equality, then runs `scripts/check_release_readiness.py --verify-wheels`, packages the unified Python wheel/sdist and `lemmata-<version>.vsix` from those verified bundles, generates `SHA256SUMS`, and creates a GitHub Release with all assets attached.
 
-- **Enable automated PyPI publishing (one-time):** Configure a PyPI Trusted Publisher for this repository (`release.yml`, environment `pypi`) and set the GitHub repository variable `ENABLE_PYPI_PUBLISH=true`.
-- **Enable VS Code Marketplace / Open VSX publishing (one-time):** Create the `vscode-marketplace` GitHub environment, add `VSCE_PAT` and/or `OVSX_PAT` secrets, and set `ENABLE_VSCODE_PUBLISH=true`.
+- **Enable automated PyPI publishing (one-time).** Configure a PyPI Trusted Publisher for this repository (`release.yml`, environment `pypi`) and set the GitHub repository variable `ENABLE_PYPI_PUBLISH=true`.
+- **Enable VS Code Marketplace / Open VSX publishing (one-time).** Create the `vscode-marketplace` GitHub environment, add `VSCE_PAT` and/or `OVSX_PAT` secrets, and set `ENABLE_VSCODE_PUBLISH=true`.

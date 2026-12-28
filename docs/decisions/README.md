@@ -1,8 +1,8 @@
 # Architecture Decision Records
 
-This directory records architectural, schema, and ontology decisions for Lemmata — especially choices that are expensive to reverse or likely to resurface in future discussions and agent sessions.
+This directory records architectural, schema, and ontology decisions for Lemmata, especially choices that are expensive to reverse or likely to resurface in future discussions and agent sessions.
 
-Decisions are **append-only**: once accepted, a record is not rewritten to reflect a change of mind. Instead, add a new numbered record and update the earlier record's `Status` to `Superseded by NNNN`.
+Decisions are **append-only**. Once accepted, a record is not rewritten to reflect a change of mind; instead, add a new numbered record and update the earlier record's `Status` to `Superseded by NNNN`.
 
 ## Index
 
