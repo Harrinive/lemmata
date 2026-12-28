@@ -1,6 +1,6 @@
 # Proposed instructions for the next calibration
 
-The grades in this review use [draft 0.2](../scoring/TRANSMON_DEMO_SCORING.md) unchanged. These changes would apply prospectively. They preserve the 70 + 10 + 10 + 10 split.
+The grades in this review use [draft 0.2](records/TRANSMON_DEMO_SCORING.md) unchanged. These changes would apply prospectively. They preserve the 70 + 10 + 10 + 10 split.
 
 ## Make the scientific comparison reproducible
 

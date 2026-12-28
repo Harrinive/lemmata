@@ -1,4 +1,8 @@
-### Both interpretations of 100 MHz are valid
+# Numerical key for draft 0.3
+
+Match each example to the submission's model and observable before comparing values.
+
+## Calibrate the coupling against the submitted model
 
 The seed question leaves open whether the quoted coupling includes the charge matrix element. The Hamiltonian uses the charge coefficient $g_N$. The two-level estimate of the critical photon number uses the transition coupling $g_{01}$.
 
@@ -8,7 +12,7 @@ g_{01}=g_N|\langle0|\hat N|1\rangle|,\qquad
 n_{\mathrm{crit}}=\frac{(f_{01}-f_r)^2}{4(g_{01}/2\pi)^2}.
 $$
 
-Use the author's charge operator $\hat X=\hat N$ or $\hat X=\hat N-n_g$. Here $f_r$ is the resonator frequency and $f_{01}$ is the bare transmon transition frequency. Both calibrations use the charge matrix element at zero offset charge.
+Match the author's charge operator, for example $\hat X=\hat N$ or $\hat X=\hat N-n_g$, with all factors of the matrix element accounted for. Here $f_r$ is the resonator frequency and $f_{01}$ is the bare transmon transition frequency. The tabulated calibration uses the charge matrix element at zero offset charge.
 
 | Bare transmon at zero offset charge | Value |
 |---|---:|
@@ -26,15 +30,34 @@ Use the author's charge operator $\hat X=\hat N$ or $\hat X=\hat N-n_g$. Here $f
 
 Award full credit for either consistent choice. One calculation suffices. If both are presented, check each independently to the reported precision. A labelled naive estimate may accompany the corrected value.
 
-If the prose is ambiguous, inspect the operator normalization. An identifiable, consistent calculation can lose language points while retaining full scientific credit. If the calculation also leaves the choice open, mark the comparison unresolved. Check for unexplained changes between the baseline, simulation, and recommendation. Match the operator convention when comparing offset charges.
+If the prose is ambiguous, inspect the operator normalization. An identifiable, consistent calculation can lose language points while retaining scientific credit. If the calculation also leaves the choice open, mark the comparison unresolved. Check for unexplained changes in conventions between models.
 
-### Worked example from the example
+For a semiclassical model with a coherent field rotating at drive frequency $f_d$, a real field amplitude $\sqrt{\bar n}$ gives the charge drive $H_{\mathrm{drive}}/\hbar=2g_N\sqrt{\bar n}\,\hat X\cos(2\pi f_d t)$, up to the field phase. Check the mapping between the drive amplitude and $\bar n$, the branch assignment, and convergence of the method. A self-contained Floquet analysis can support a recommendation in its own variables and scope.
 
-Dressing changes the composition of a computational state even away from the center of an avoided crossing. A limit based on the gap alone can therefore admit states that already exceed the dressing tolerance.
+## A literature example of a spectral ionization proxy
+
+Dumas et al. follow dressed eigenstates along branches built by adding one resonator photon at a time. Start at the state connected to a bare computational state with an empty resonator. Apply the creation operator $a^\dagger$ to the previous state and choose the unassigned dressed eigenstate with the largest squared overlap. In a dressed eigenstate $|\psi\rangle$, define the mean resonator occupation $N_r$ and mean transmon excitation $N_t$ by
+$$
+N_r=\langle\psi|a^\dagger a|\psi\rangle,\qquad
+N_t=\sum_{k,m}k|\langle k,m|\psi\rangle|^2.
+$$
+Here $k$ is the bare transmon level index and $m$ is the resonator Fock index.
+
+At each fixed offset charge, find the minimum $N_r$ where $N_t\geq 2$ on the ground-state branch, and the minimum $N_r$ where $N_t\geq 3$ on the excited-state branch. Then summarize the distribution of those threshold photon numbers over offset charge using the stated sampling and statistic. Finding the threshold at each charge retains abrupt branch changes that averaging $N_t$ first can obscure. The paper uses these thresholds to distinguish sharp resonant excitation from gradual dressing. This is one optional spectral diagnostic. [Dumas et al., arXiv:2402.06615v2, Sections II.B and II.F](https://arxiv.org/html/2402.06615v2#S2.SS6).
+
+## Historical worked example from draft 0.2
+
+The 0.2 comparison uses two investigator-chosen screening criteria. It sets an avoided-crossing gap below 0.50 MHz and a median transmon-level dressing deficit at or below 15% for each computational branch. Attribute these design tolerances to the benchmark investigators. Sank et al. reported transitions in a driven measurement, which probe how the state changes as the field is applied. [Sank et al., arXiv:1606.05721](https://arxiv.org/abs/1606.05721).
+
+For a dressed eigenstate $|\psi_{j,n}\rangle$ associated with computational level $j$ and photon index $n$, the transmon-level dressing deficit is
+$$
+D_j(n,n_g)=1-\sum_m|\langle j,m|\psi_{j,n}\rangle|^2 .
+$$
+Summing over all resonator Fock states $m$ gives the transmon-level deficit. Restricting the sum to $m=n$ gives the product-state deficit. To apply the gap criterion, locate the minimum energy splitting of each detected avoided crossing. Use the largest gap across both computational branches and the searched charges.
 
 ![At the two lowest frequencies, dressing sets a lower cutoff than the gap. The criteria agree at the next five frequencies. The gap sets the lower cutoff at the final two.](calculation.png)
 
-**Which effect limits the photon number?** The quantized transmon calculation compares the last passing Fock indices for two criteria at each resonator frequency. The avoided-crossing gap must stay below 0.50 MHz and median bare-state dressing must stay at or below 15% for each computational branch. At the highest sampled frequencies, the gap reaches its threshold while the dressing criterion still holds.
+**Which effect limits the photon number?** At the lower sampled frequencies, smooth dressing of the excited branch crosses the chosen tolerance first. At the highest sampled frequencies, the gap of a four-photon resonance on the ground branch reaches its threshold first. The plot marks where the limiting physical effect changes.
 
 A coherent field can populate Fock states above the cutoff even when its mean lies below it. For the sampled frequencies $\mathcal F$, let $n_{\mathrm{gap}}$ and $n_{\mathrm{dress}}$ denote the last consecutive passing indices. Across those frequencies, the common cutoff $n_{\mathrm{pass}}$ sets the coherent mean $\bar n$ for a chosen tail probability.
 
@@ -56,20 +79,20 @@ Here the photon count $N_{\mathrm{ph}}$ follows a Poisson distribution with mean
 | Both criteria, seven highest frequencies | 21 and 22 | 25 and 26 |
 | Coherent mean at the specified tail, all nine samples | 9.6193 | 12.3370 |
 
-Use the unrounded mean to test a strict bound. A tail weight alone cannot predict the probability of a transition during a pulse. The comparison applies only at the sampled frequencies. Other frequencies, methods, and justified thresholds can earn full credit.
+The example treats the combined index as a conservative cutoff for a chosen photon-counting budget. Use the unrounded mean to test that budget. Its Poisson tail quantifies weight above the cutoff under the assumed field model. The comparison applies at the sampled frequencies.
 
-**Reproducing the comparison.** The the example archive contains the calculation and quantized results. Use the common frequency grid $f_r=(7.24+0.01k)\,\mathrm{GHz}$ for $k=0,\ldots,8$. The calculation uses $\hat X=\hat N-n_g$ and refines crossings in offset charge. Each dressing median uses 101 uniform samples of $0\le n_g\le0.5$. Independently reproduce the cutoff sequences before adopting them as mandatory tests.
+**Reproducing the comparison.** Use the common frequency grid $f_r=(7.24+0.01k)\,\mathrm{GHz}$ for $k=0,\ldots,8$. The calculation uses $\hat X=\hat N-n_g$ with rotating and counter-rotating terms, assigns dressed branches by overlap after applying $a^\dagger$, and refines crossings in offset charge. Each dressing median uses 101 uniformly spaced samples of $0\le n_g\le0.5$.
 
-### Stress tests depend on the claim
+## Stress tests depend on the claim
 
 At $f_r=7.25\,\mathrm{GHz}$, both calibrations admit narrow avoided crossings with about half the static population in transmon levels 3 and above.
 
 | Fixed coupling | Initial state | Charge operator | Refined $n_g$ | Gap in MHz | Evidence |
 |---|---|---|---:|---:|---|
-| Charge coefficient | $\lvert0,21\rangle$ | $\hat N$ | 0.17637684 | 0.463135 | the example |
-| Charge coefficient | $\lvert0,21\rangle$ | $\hat N-n_g$ | 0.17659432 | 0.463135 | the example |
-| Transition coupling | $\lvert1,15\rangle$ | $\hat N-n_g$ | 0.41628296 | 0.14354 | the example |
+| Charge coefficient | $\lvert0,21\rangle$ | $\hat N$ | 0.17637684 | 0.463135 | Draft 0.2 calibration |
+| Charge coefficient | $\lvert0,21\rangle$ | $\hat N-n_g$ | 0.17659432 | 0.463135 | Draft 0.2 calibration |
+| Transition coupling | $\lvert1,15\rangle$ | $\hat N-n_g$ | 0.41628296 | 0.14354 | Draft 0.2 calibration |
 
 The examples can refute small uniform population bounds that include these points. A large population at a narrow crossing is compatible with small median dressing. Refine the crossing locally before comparing populations.
 
-Check each threshold across the stated interval. Recompute extrema, any conversion to a mean, and downstream estimates. An all-pass scan gives a lower bound on the cutoff. A single counterexample can refute a continuous guarantee.
+When checking a claimed range, select the submitted coordinates using the same model, observable, statistic, and units. Include both endpoints and all supplied interior samples. Record extrema and their locations, the first failure, and any scan cap. Recompute any conversion to a mean and downstream estimates. An all-pass scan gives a lower bound on the cutoff within the sampled domain. For a guarantee over a continuous charge or frequency range, seek off-grid witnesses and check the justification for extending sampled results.

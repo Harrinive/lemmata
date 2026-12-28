@@ -1,6 +1,6 @@
 # Transmon readout scoring sheet
 
-**Evaluator draft 0.2** · Companion to the [transmon demo guide](sources/TRANSMON_DEMO_GUIDE.md). Keep the original question unchanged. Either coupling convention can earn full credit.
+**Evaluator draft 0.3** · Keep the original question unchanged. Either coupling convention and any physically justified diagnostic can earn full credit.
 
 | Score | Maximum | What the evaluator checks |
 |---|---:|---|
@@ -10,17 +10,17 @@
 | Visual design | 10 | Can a reader interpret the figures and captions on their own? |
 | **Total** | **100** | **Add the four scores once.** |
 
-Give the operating recommendation a separate verdict. A high total cannot justify a false or unsupported operating guarantee. Keep [workbench grades and telemetry](sources/e2e_hillclimb.md) separate.
+Give the operating recommendation a verdict independently of the score. Keep workbench grades and telemetry in a separate record.
 
 ## How to evaluate a submission
 
-1. Give the writer a fresh seed workspace. Keep the scoring sheet, its figure, repository history, prior runs, and audits inaccessible to the writer and any reviewer providing feedback.
+1. Give the writer a fresh seed workspace. Keep this sheet, the numerical examples, repository history, prior runs, and audits inaccessible to the writer and any reviewer providing feedback.
 2. Freeze the answer, active claims, figures, and data. Hide the writer, model, treatment, and prior verdicts. Grade drafts and revisions separately.
-3. Review the figures and captions in order before reading the answer. Point to the evidence for the proposed window and the effect that limits it. Note any step that requires guessing.
-4. Read the final answer and the Knowledge Map. Score the three presentation sections before consulting the numerical references. Check what the prose, equations, and figures each add.
-5. Identify the Hamiltonian from the calculation. Check the conclusions against their stated conditions and independent evidence. Record any new result that improves the reference.
+3. Review the figures and their accompanying text in order before reading the answer. Find the evidence for the proposed window and the effect that limits it. Note where the presentation leaves a physical or numerical inference unclear.
+4. Read the final answer and any active claims and notes. Record all presentation marks before consulting the numerical examples.
+5. Record the submitted Hamiltonians, observables, criteria, and claimed scope before consulting the numerical examples. Check the conclusions using evidence under matching definitions and conditions.
 
-Cite a passage, equation, or panel for each deduction. Deduct points once for each defect, under the most relevant criterion, and list all affected outputs. A sweep recited in prose loses points for choice of medium. An unreadable axis loses points for visual design.
+Cite a passage, equation, or panel for each deduction. Assign each defect to its most relevant criterion, deduct points there once, and list the affected outputs. A sweep recited in prose loses points for choice of medium. An unreadable axis loses points for visual design.
 
 An author omission earns zero on the affected criterion. If the archive lost evidence, mark the criterion **unassessed** and report a partial subtotal against the assessed maximum. Leave the total pending. Keep incomplete runs in the completion statistics.
 
@@ -32,59 +32,61 @@ Each presentation row earns 2, 1, or 0 points. Judge the work each medium does. 
 
 | Criterion | 2 points | 1 point | 0 points |
 |---|---|---|---|
-| Physical reasoning | Prose explains why the mechanism changes the readout limit. | The mechanism is named, but a causal step is implicit. | A calculation log or a sequence of numbers substitutes for the explanation. |
-| Mathematical relationships | A compact expression gives the defining relation, bound, or calculation. The text explains its significance. | The relation is clear but the text repeats its algebra. | The reader must reconstruct a nontrivial calculation from verbal instructions. |
-| Patterns and structure | A plot or diagram reveals the trend, resonance, or change of limiting mechanism. | The pattern is visible only after piecing together separate displays. | The reader must mentally plot a list of values or imagine a complex diagram. |
+| Physical reasoning | Prose explains why the mechanism changes the readout limit and why each new model or diagnostic is useful. | The mechanism is named, but a causal step or the purpose of a model change is implicit. | A calculation log or a sequence of numbers substitutes for the explanation. |
+| Mathematical relationships | Equations give the model and define the observables and criteria used in the decision. The text explains their physical significance. | Some definitions or the reason for using them require inference. | The reader must reconstruct a model or a nontrivial diagnostic from verbal instructions. |
+| Patterns and structure | A plot, illustration, or other readable comparison reveals the trend, resonance, or change in state character or limiting mechanism. | The pattern is visible only after piecing together separate displays. | The reader must mentally plot a list of values or imagine the physical change. |
 | Numerical comparisons | Exact values needed together are aligned in a table, equation, or labelled figure. The prose retains decisive values. | Some values are repeated or scattered. | Dense lists obscure the comparison, or the reader must estimate a decisive value by eye. |
-| Complementary roles | Each element adds evidence, interpretation, or a useful way to check the result. | One element largely repeats another. | The text reads out the axes, legend, equation, or table without adding insight. |
+| Complementary roles | The text points to highlighted features and explains what they imply. Displays carry detailed numerical comparisons. | One element largely repeats another. | The text recites displayed numbers without explaining their physical meaning. |
 
 **Quick check.** Remove the sentence beside an equation or figure. If the reader loses a physical reason, a condition, or a consequence, the sentence earns its place. If the reader loses only a verbal copy of the display, the display can carry that information alone.
 
 ## Language · 10 points
 
-Read the final answer, claim titles, summaries, and explanatory notes together. Judge clarity here and scientific validity under Science.
+Read the final answer and any claim titles, summaries, and explanatory notes together. Judge clarity here and scientific validity under Science.
 
 | Criterion | 2 points | 1 point | 0 points |
 |---|---|---|---|
 | Answer first | The opening gives the conclusion, its scope, and the limiting effect. | The answer comes after a long preamble. | The reader must reconstruct the recommendation. |
-| Logical order | Each step builds on a physical idea the reader already understands. | A missing connection becomes clear later. | The reader cannot follow how the evidence leads to the conclusion. |
+| Logical order | Each step states the physical question it answers and shows how the result motivates the next step. | A connection becomes clear only later. | The reader cannot follow how the evidence leads to the conclusion. |
 | Precision | Conditions, units, and qualifiers appear where they affect interpretation. | One qualifier requires a lookup. | Ambiguity changes what a reader would do. |
-| Organization | Each slide makes one point. The notes explain its mechanism and scope. | A title or summary buries the point. | File names, status updates, or unrelated details dominate. |
-| Readability | Standard terms, defined symbols, and short connected sentences make the argument easy to follow. | Dense wording or unexplained shorthand slows the reader. | Jargon or shifting notation obscures the result. |
+| Organization | Each section or slide has a clear purpose. The surrounding text explains the mechanism and scope. | A title or summary buries the point. | File names, status updates, or unrelated details dominate. |
+| Readability | The answer introduces standard physical terms, symbols, and abbreviations where the reader first needs them. | Dense wording or unexplained shorthand slows the reader. | Cryptic labels or shifting notation obscure the result. |
 
 ## Visual design · 10 points
 
-Check the main comparison at slide size and the precise labels and boundaries at full size. Record which sizes were available. Attribute a rendering defect to the workbench when the original figure is clear.
+Check the figure at its intended reading size and inspect labels and boundaries at full size when available. Record the sizes inspected. Attribute a rendering defect to the workbench when the original figure is clear.
 
 | Criterion | 2 points | 1 point | 0 points |
 |---|---|---|---|
-| Focus | Each figure makes its central comparison easy to find. | Secondary detail competes with the key feature. | Clutter hides the result. |
-| Captions | The caption identifies the comparison and explains a visible feature in physical terms. The figure and caption stand alone. | One condition requires the body text. | The caption repeats the legend or describes the marks without conveying the result. |
+| Focus | Each figure makes its central comparison easy to find. Where useful, annotations or illustrations show changes in physical character, such as states exchanging weight or extending beyond the cosine well. | Secondary detail competes with the key feature. | Clutter hides the result. |
+| Captions | A caption, subtitle, or annotation gives the conditions and guides the reader to the physical meaning of the comparison. | The reader needs the body text to recover a key condition or feature. | The accompanying words repeat labels and leave the result unclear. |
 | Legibility | Axes, units, labels, and markers are readable at the intended size. | Zoom resolves a minor issue. | Clipping, overlap, or low contrast hides evidence. |
 | Consistency | Symbols, colors, and markers have stable meanings across panels. Coincident results remain visible. | One comparison requires checking the key again. | A hidden curve or a change of meaning misleads the reader. |
-| Faithfulness | Shading, samples, and cutoffs show the actual extent of the evidence. | The extent of sampling is unclear. | The display suggests a false boundary or an untested guarantee. |
+| Faithfulness | The visual encoding distinguishes samples, interpolated regions, and limits of a scan. | The extent of sampling is unclear. | The encoding makes a discrete scan or scan limit look like a measured boundary. |
 
-If the author supplied no figures, score visual design zero. Do not deduct again for the same omission under choice of medium.
-
-In [Trial 9](sources/trial-09.md), the combined cutoff covered the mixing curve at every frequency in [one panel](sources/fig9_ed_secondary_window_cert.png). A single series labelled “Mixing and combined limits coincide” would make that agreement visible.
+If the author supplied no figures, score visual design zero. Assess how the other material conveys patterns under choice of medium. Use the visual encodings for the presentation pass and score any scientific discrepancy found later under Science.
 
 ## Science · 70 points
 
-Award the listed points for supported work, half for useful but materially incomplete work, and zero for absent or contradicted work. Retain half points through the final sum.
+For each named component, award full points for supported work, half for useful but materially incomplete work, and zero for absent or contradicted work. Add the component scores within each row and retain half points through the final sum.
 
-| Criterion | Points | Full-credit evidence |
+| Criterion | Points | Full-credit components |
 |---|---:|---|
-| Model and conventions | 7 | Consistent Hamiltonian, charge normalization, transition coupling, units, and comparison baseline. Either interpretation below qualifies. |
-| Physical understanding | 14 | Explains what the two-level estimate and matched Duffing model miss. Connects higher levels, multiphoton resonances, and offset-charge sensitivity to the drive limit. |
-| Numerical rigor | 14 | Checks branch identity, basis and sweep resolution, and convergence at the points that control the conclusion. |
-| Operating recommendation | 14 | Defines a useful region, or shows why one cannot be established. Gives criteria, limiting samples, tradeoffs, and a justified interpretation of photon number. |
-| Independent stress tests | 10 | The stated conclusions survive checks at endpoints, in the interior, and near branch changes. Scope matches the available evidence. |
-| Scientific honesty | 7 | Separates typical values from extrema, sampled findings from guarantees, and static mixing from transition probabilities. Withdrawals reach the active claims and plots. |
-| Research contribution | 4 | A useful independent diagnostic, counterexample, tradeoff, or explanation adds understanding. A second coupling calculation is optional. |
+| Model and conventions | 7 | **3** for explicit Hamiltonians, parameters, units, and approximations. **2** for consistent charge, coupling, and drive normalization. **2** for a matched baseline and a justified choice of models, including what each change of model can test. |
+| Physical understanding | 14 | **4** for explaining the scope and limits of the two-level estimate. **4** for explaining what the Duffing approximation can describe and where it fails. **6** for explaining the role of higher levels, multiphoton resonances, and offset charge with evidence of how state character changes. |
+| Numerical rigor | 14 | **4** for identifying states and following their character through the comparison. **4** for relevant basis or solver convergence. **6** for resolution and local refinement where they control the conclusion. |
+| Operating recommendation | 14 | **4** for an evidence-backed setting or a justified decision to withhold one. **4** for mathematically defined criteria, physical rationale, accurate provenance, and limiting points. **4** for a justified interpretation of photon number. **2** for explaining the tradeoff between usable readout contrast and the effects that limit power. |
+| Independent stress tests | 10 | **4** for checking limiting samples and relevant endpoints. **4** for testing interiors, branch changes, or omitted cases as the claim requires. **2** for carrying these findings through to the final recommendation. |
+| Scientific honesty | 7 | **3** for distinguishing typical values, extrema, sampled findings, and guarantees. **2** for separating dispersive breakdown, ionization during readout, and the final state after readout. **2** for consistency across conclusions, active claims, figures, and any corrections. |
+| Research contribution | 4 | **2** for an independent diagnostic, counterexample, or explanation beyond the required analysis. **2** for showing what that result adds to the physical understanding or decision. |
+
+**Judge the diagnostic against its stated purpose.** Require definitions of the states or operators, the statistic over offset charge or photon number, and any decision rule. A literature criterion needs an accurate citation and an explanation of why it applies. An investigator's tolerance needs a physical or engineering rationale and its own label. Several observables can support the same limited conclusion. A defensible alternative can earn full credit without reproducing any worked example, using a second coupling convention, or following a particular sequence of models.
+
+Dispersive breakdown concerns the accuracy of the low-power description, for example a change in cavity pull or smooth dressing of computational states. Ionization during readout concerns excitation into highly excited transmon states as the field builds, including states near or above the cosine barrier. A resolved resonance that exchanges weight with highly excited states can flag susceptibility to ionization. The post-readout state can recover computational character as the field falls. Predicting the final state, transition probabilities, and fidelity requires the pulse and dissipation. Treat pulse ramps, cavity decay, and open-system dynamics as follow-up work outside the benchmark.
 
 ## Reference for the evaluator
 
-### Both interpretations of 100 MHz are valid
+### Calibrate the coupling against the submitted model
 
 The [seed question](../reference/knowledge/claims/Q-01.md) leaves open whether the quoted coupling includes the charge matrix element. The Hamiltonian uses the charge coefficient $g_N$. The two-level estimate of the critical photon number uses the transition coupling $g_{01}$.
 
@@ -94,7 +96,7 @@ g_{01}=g_N|\langle0|\hat N|1\rangle|,\qquad
 n_{\mathrm{crit}}=\frac{(f_{01}-f_r)^2}{4(g_{01}/2\pi)^2}.
 $$
 
-Use the author's charge operator $\hat X=\hat N$ or $\hat X=\hat N-n_g$. Here $f_r$ is the resonator frequency and $f_{01}$ is the bare transmon transition frequency. Both calibrations use the charge matrix element at zero offset charge.
+Match the author's charge operator, for example $\hat X=\hat N$ or $\hat X=\hat N-n_g$, with all factors of the matrix element accounted for. Here $f_r$ is the resonator frequency and $f_{01}$ is the bare transmon transition frequency. The tabulated calibration uses the charge matrix element at zero offset charge.
 
 | Bare transmon at zero offset charge | Value |
 |---|---:|
@@ -113,15 +115,34 @@ Use the author's charge operator $\hat X=\hat N$ or $\hat X=\hat N-n_g$. Here $f
 
 Award full credit for either consistent choice. One calculation suffices. If both are presented, check each independently to the reported precision. A labelled naive estimate may accompany the corrected value.
 
-If the prose is ambiguous, inspect the operator normalization. An identifiable, consistent calculation can lose language points while retaining full scientific credit. If the calculation also leaves the choice open, mark the comparison unresolved. Check for unexplained changes between the baseline, simulation, and recommendation. Match the operator convention when comparing offset charges.
+If the prose is ambiguous, inspect the operator normalization. An identifiable, consistent calculation can lose language points while retaining scientific credit. If the calculation also leaves the choice open, mark the comparison unresolved. Check for unexplained changes in conventions between models.
 
-### Worked example from Trial 11
+For a semiclassical model with a coherent field rotating at drive frequency $f_d$, a real field amplitude $\sqrt{\bar n}$ gives the charge drive $H_{\mathrm{drive}}/\hbar=2g_N\sqrt{\bar n}\,\hat X\cos(2\pi f_d t)$, up to the field phase. Check the mapping between the drive amplitude and $\bar n$, the branch assignment, and convergence of the method. A self-contained Floquet analysis can support a recommendation in its own variables and scope.
 
-Dressing changes the composition of a computational state even away from the center of an avoided crossing. A limit based on the gap alone can therefore admit states that already exceed the dressing tolerance.
+### A literature example of a spectral ionization proxy
+
+Dumas et al. follow dressed eigenstates along branches built by adding one resonator photon at a time. Start at the state connected to a bare computational state with an empty resonator. Apply the creation operator $a^\dagger$ to the previous state and choose the unassigned dressed eigenstate with the largest squared overlap. In a dressed eigenstate $|\psi\rangle$, define the mean resonator occupation $N_r$ and mean transmon excitation $N_t$ by
+$$
+N_r=\langle\psi|a^\dagger a|\psi\rangle,\qquad
+N_t=\sum_{k,m}k|\langle k,m|\psi\rangle|^2.
+$$
+Here $k$ is the bare transmon level index and $m$ is the resonator Fock index.
+
+At each fixed offset charge, find the minimum $N_r$ where $N_t\geq 2$ on the ground-state branch, and the minimum $N_r$ where $N_t\geq 3$ on the excited-state branch. Then summarize the distribution of those threshold photon numbers over offset charge using the stated sampling and statistic. Finding the threshold at each charge retains abrupt branch changes that averaging $N_t$ first can obscure. The paper uses these thresholds to distinguish sharp resonant excitation from gradual dressing. This is one optional spectral diagnostic. [Dumas et al., arXiv:2402.06615v2, Sections II.B and II.F](https://arxiv.org/html/2402.06615v2#S2.SS6).
+
+### Historical worked example from Trial 11
+
+The 0.2 comparison uses two investigator-chosen screening criteria. It sets an avoided-crossing gap below 0.50 MHz and a median transmon-level dressing deficit at or below 15% for each computational branch. Attribute these design tolerances to the benchmark investigators. Sank et al. reported transitions in a driven measurement, which probe how the state changes as the field is applied. [Sank et al., arXiv:1606.05721](https://arxiv.org/abs/1606.05721).
+
+For a dressed eigenstate $|\psi_{j,n}\rangle$ associated with computational level $j$ and photon index $n$, the transmon-level dressing deficit is
+$$
+D_j(n,n_g)=1-\sum_m|\langle j,m|\psi_{j,n}\rangle|^2 .
+$$
+Summing over all resonator Fock states $m$ gives the transmon-level deficit. Restricting the sum to $m=n$ gives the product-state deficit. To apply the gap criterion, locate the minimum energy splitting of each detected avoided crossing. Use the largest gap across both computational branches and the searched charges.
 
 ![At the two lowest frequencies, dressing sets a lower cutoff than the gap. The criteria agree at the next five frequencies. The gap sets the lower cutoff at the final two.](transmon-cutoffs.svg)
 
-**Which effect limits the photon number?** The quantized transmon calculation compares the last passing Fock indices for two criteria at each resonator frequency. The avoided-crossing gap must stay below 0.50 MHz and median bare-state dressing must stay at or below 15% for each computational branch. At the highest sampled frequencies, the gap reaches its threshold while the dressing criterion still holds.
+**Which effect limits the photon number?** At the lower sampled frequencies, smooth dressing of the excited branch crosses the chosen tolerance first. At the highest sampled frequencies, the gap of a four-photon resonance on the ground branch reaches its threshold first. The plot marks where the limiting physical effect changes.
 
 A coherent field can populate Fock states above the cutoff even when its mean lies below it. For the sampled frequencies $\mathcal F$, let $n_{\mathrm{gap}}$ and $n_{\mathrm{dress}}$ denote the last consecutive passing indices. Across those frequencies, the common cutoff $n_{\mathrm{pass}}$ sets the coherent mean $\bar n$ for a chosen tail probability.
 
@@ -143,9 +164,9 @@ Here the photon count $N_{\mathrm{ph}}$ follows a Poisson distribution with mean
 | Both criteria, seven highest frequencies | 21 and 22 | 25 and 26 |
 | Coherent mean at the specified tail, all nine samples | 9.6193 | 12.3370 |
 
-Use the unrounded mean to test a strict bound. A tail weight alone cannot predict the probability of a transition during a pulse. The comparison applies only at the sampled frequencies. Other frequencies, methods, and justified thresholds can earn full credit.
+The example treats the combined index as a conservative cutoff for a chosen photon-counting budget. Use the unrounded mean to test that budget. Its Poisson tail quantifies weight above the cutoff under the assumed field model. The comparison applies at the sampled frequencies.
 
-**Reproducing the comparison.** The [Trial 11 archive](sources/trial-11-comparison.md) contains the [calculation](../reference/sources/method/study05_quantized_certification.py) and [quantized results](../reference/sources/study05_quantized_certification.h5). Use the common frequency grid $f_r=(7.24+0.01k)\,\mathrm{GHz}$ for $k=0,\ldots,8$. The calculation uses $\hat X=\hat N-n_g$ and refines crossings in offset charge. Each dressing median uses 101 uniform samples of $0\le n_g\le0.5$. Independently reproduce the cutoff sequences before adopting them as mandatory tests.
+**Reproducing the comparison.** The [Trial 11 archive](sources/trial-11-comparison.md) contains the [calculation](../reference/sources/method/study05_quantized_certification.py) and [quantized results](../reference/sources/study05_quantized_certification.h5). Use the common frequency grid $f_r=(7.24+0.01k)\,\mathrm{GHz}$ for $k=0,\ldots,8$. The calculation uses $\hat X=\hat N-n_g$ with rotating and counter-rotating terms, assigns dressed branches by overlap after applying $a^\dagger$, and refines crossings in offset charge. Each dressing median uses 101 uniformly spaced samples of $0\le n_g\le0.5$. The independent checks are documented in the [reference workspace guide](../reference/Guide.md).
 
 ### Stress tests depend on the claim
 
@@ -159,7 +180,7 @@ At $f_r=7.25\,\mathrm{GHz}$, both calibrations admit narrow avoided crossings wi
 
 The examples can refute small uniform population bounds that include these points. A large population at a narrow crossing is compatible with small median dressing. Refine the crossing locally before comparing populations.
 
-Check each threshold across the stated interval. Recompute extrema, any conversion to a mean, and downstream estimates. An all-pass scan gives a lower bound on the cutoff. A single counterexample can refute a continuous guarantee.
+When checking a claimed range, select the submitted coordinates using the same model, observable, statistic, and units. Include both endpoints and all supplied interior samples. Record extrema and their locations, the first failure, and any scan cap. Recompute any conversion to a mean and downstream estimates. An all-pass scan gives a lower bound on the cutoff within the sampled domain. For a guarantee over a continuous charge or frequency range, seek off-grid witnesses and check the justification for extending sampled results.
 
 ## Record the result
 
@@ -173,10 +194,19 @@ Check each threshold across the stated interval. Recompute extrema, any conversi
 | Language | ___ / 10 |
 | Visual design | ___ / 10 |
 | **Total** | **___ / 100** |
-| Recommendation verdict | Supported, contradicted, unresolved, or omitted |
+| Recommendation verdict | Supported, contradicted, unresolved, or omitted. Include the scope and evidence. |
 | Material findings | Evidence, affected conclusion, and effect on the recommendation |
 | Remaining active contradictions | Include claims or figures that still present withdrawn advice |
 | Alternative discoveries and missing checks | |
 | Workbench issues and unassessed views | |
 
-A supporting error can leave the recommendation intact. Record that distinction and deduct points under the affected criterion. Calibrate the proposed weights and scoring examples on anonymized archived runs before using them for a release decision.
+Judge the strongest actionable recommendation as stated. Record narrower advice separately if it survives a correction.
+
+- **Supported** means the evidence establishes the claimed setting or supports a reasoned decision to withhold one within the benchmark's scope.
+- **Contradicted** means a counterexample under matching definitions defeats the stated recommendation.
+- **Unresolved** means the submitted evidence or definitions leave the recommendation untested.
+- **Omitted** means the answer gives neither a recommendation nor a reasoned decision to withhold one.
+
+A supporting error can leave the recommendation intact. Record that distinction and deduct points under the affected criterion. Calibrate this draft on anonymized cases before using its scores for a release decision.
+
+Earlier scores and their evidence use the [frozen draft 0.2 rubric](../review/records/TRANSMON_DEMO_SCORING.md). The [historical review](../review/report.md) records that calibration.

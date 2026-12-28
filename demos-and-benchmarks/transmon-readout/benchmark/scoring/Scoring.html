@@ -44,7 +44,7 @@ main{max-width:935px}table{font-size:15px}details {font-size:15px}summary {displ
 
 h2,h3{scroll-margin-top:88px} h2{padding-top:12px} figure,figure img{margin:0;width:100%}figcaption{font-size:15px;color:#506777}
 nav{overflow:auto}pre{overflow:auto} th,td{min-width:76px}tr td:first-child{font-weight:550}</style><header><nav><strong>Transmon readout</strong><a href="../index.html">Home</a><a href="../scoring/Scoring.html">Scoring</a><a href="../scoring/Blank%20scores.csv">Blank scores</a><a href="../operator/Next%20round.html">Next round</a></nav></header><main><h1 id="transmon-readout-scoring-sheet">Transmon readout scoring sheet</h1>
-<p><strong>Evaluator draft 0.2</strong> · Companion to the <a href="sources/TRANSMON_DEMO_GUIDE.md">transmon demo guide</a>. Keep the original question unchanged. Either coupling convention can earn full credit.</p>
+<p><strong>Evaluator draft 0.3</strong> · Keep the original question unchanged. Either coupling convention and any physically justified diagnostic can earn full credit.</p>
 <div class="scroll"><table>
 <colgroup>
 <col style="width: 30%" />
@@ -86,16 +86,16 @@ nav{overflow:auto}pre{overflow:auto} th,td{min-width:76px}tr td:first-child{font
 </tr>
 </tbody>
 </table></div>
-<p>Give the operating recommendation a separate verdict. A high total cannot justify a false or unsupported operating guarantee. Keep <a href="sources/e2e_hillclimb.md">workbench grades and telemetry</a> separate.</p>
+<p>Give the operating recommendation a verdict independently of the score. Keep workbench grades and telemetry in a separate record.</p>
 <h2 id="how-to-evaluate-a-submission">How to evaluate a submission</h2>
 <ol type="1">
-<li>Give the writer a fresh seed workspace. Keep the scoring sheet, its figure, repository history, prior runs, and audits inaccessible to the writer and any reviewer providing feedback.</li>
+<li>Give the writer a fresh seed workspace. Keep this sheet, the numerical examples, repository history, prior runs, and audits inaccessible to the writer and any reviewer providing feedback.</li>
 <li>Freeze the answer, active claims, figures, and data. Hide the writer, model, treatment, and prior verdicts. Grade drafts and revisions separately.</li>
-<li>Review the figures and captions in order before reading the answer. Point to the evidence for the proposed window and the effect that limits it. Note any step that requires guessing.</li>
-<li>Read the final answer and the Knowledge Map. Score the three presentation sections before consulting the numerical references. Check what the prose, equations, and figures each add.</li>
-<li>Identify the Hamiltonian from the calculation. Check the conclusions against their stated conditions and independent evidence. Record any new result that improves the reference.</li>
+<li>Review the figures and their accompanying text in order before reading the answer. Find the evidence for the proposed window and the effect that limits it. Note where the presentation leaves a physical or numerical inference unclear.</li>
+<li>Read the final answer and any active claims and notes. Record all presentation marks before consulting the numerical examples.</li>
+<li>Record the submitted Hamiltonians, observables, criteria, and claimed scope before consulting the numerical examples. Check the conclusions using evidence under matching definitions and conditions.</li>
 </ol>
-<p>Cite a passage, equation, or panel for each deduction. Deduct points once for each defect, under the most relevant criterion, and list all affected outputs. A sweep recited in prose loses points for choice of medium. An unreadable axis loses points for visual design.</p>
+<p>Cite a passage, equation, or panel for each deduction. Assign each defect to its most relevant criterion, deduct points there once, and list the affected outputs. A sweep recited in prose loses points for choice of medium. An unreadable axis loses points for visual design.</p>
 <p>An author omission earns zero on the affected criterion. If the archive lost evidence, mark the criterion <strong>unassessed</strong> and report a partial subtotal against the assessed maximum. Leave the total pending. Keep incomplete runs in the completion statistics.</p>
 <h2 id="choice-of-medium-10-points">Choice of medium · 10 points</h2>
 <p><strong>Explain physical mechanisms in words. Express mathematical relationships in equations. Show patterns in figures. Put exact comparisons in tables.</strong> Keep a number in the text when it changes the decision, defines an essential condition, or states the result.</p>
@@ -118,21 +118,21 @@ nav{overflow:auto}pre{overflow:auto} th,td{min-width:76px}tr td:first-child{font
 <tbody>
 <tr>
 <td>Physical reasoning</td>
-<td>Prose explains why the mechanism changes the readout limit.</td>
-<td>The mechanism is named, but a causal step is implicit.</td>
+<td>Prose explains why the mechanism changes the readout limit and why each new model or diagnostic is useful.</td>
+<td>The mechanism is named, but a causal step or the purpose of a model change is implicit.</td>
 <td>A calculation log or a sequence of numbers substitutes for the explanation.</td>
 </tr>
 <tr>
 <td>Mathematical relationships</td>
-<td>A compact expression gives the defining relation, bound, or calculation. The text explains its significance.</td>
-<td>The relation is clear but the text repeats its algebra.</td>
-<td>The reader must reconstruct a nontrivial calculation from verbal instructions.</td>
+<td>Equations give the model and define the observables and criteria used in the decision. The text explains their physical significance.</td>
+<td>Some definitions or the reason for using them require inference.</td>
+<td>The reader must reconstruct a model or a nontrivial diagnostic from verbal instructions.</td>
 </tr>
 <tr>
 <td>Patterns and structure</td>
-<td>A plot or diagram reveals the trend, resonance, or change of limiting mechanism.</td>
+<td>A plot, illustration, or other readable comparison reveals the trend, resonance, or change in state character or limiting mechanism.</td>
 <td>The pattern is visible only after piecing together separate displays.</td>
-<td>The reader must mentally plot a list of values or imagine a complex diagram.</td>
+<td>The reader must mentally plot a list of values or imagine the physical change.</td>
 </tr>
 <tr>
 <td>Numerical comparisons</td>
@@ -142,15 +142,15 @@ nav{overflow:auto}pre{overflow:auto} th,td{min-width:76px}tr td:first-child{font
 </tr>
 <tr>
 <td>Complementary roles</td>
-<td>Each element adds evidence, interpretation, or a useful way to check the result.</td>
+<td>The text points to highlighted features and explains what they imply. Displays carry detailed numerical comparisons.</td>
 <td>One element largely repeats another.</td>
-<td>The text reads out the axes, legend, equation, or table without adding insight.</td>
+<td>The text recites displayed numbers without explaining their physical meaning.</td>
 </tr>
 </tbody>
 </table></div>
 <p><strong>Quick check.</strong> Remove the sentence beside an equation or figure. If the reader loses a physical reason, a condition, or a consequence, the sentence earns its place. If the reader loses only a verbal copy of the display, the display can carry that information alone.</p>
 <h2 id="language-10-points">Language · 10 points</h2>
-<p>Read the final answer, claim titles, summaries, and explanatory notes together. Judge clarity here and scientific validity under Science.</p>
+<p>Read the final answer and any claim titles, summaries, and explanatory notes together. Judge clarity here and scientific validity under Science.</p>
 <div class="scroll"><table>
 <colgroup>
 <col style="width: 25%" />
@@ -175,8 +175,8 @@ nav{overflow:auto}pre{overflow:auto} th,td{min-width:76px}tr td:first-child{font
 </tr>
 <tr>
 <td>Logical order</td>
-<td>Each step builds on a physical idea the reader already understands.</td>
-<td>A missing connection becomes clear later.</td>
+<td>Each step states the physical question it answers and shows how the result motivates the next step.</td>
+<td>A connection becomes clear only later.</td>
 <td>The reader cannot follow how the evidence leads to the conclusion.</td>
 </tr>
 <tr>
@@ -187,20 +187,20 @@ nav{overflow:auto}pre{overflow:auto} th,td{min-width:76px}tr td:first-child{font
 </tr>
 <tr>
 <td>Organization</td>
-<td>Each slide makes one point. The notes explain its mechanism and scope.</td>
+<td>Each section or slide has a clear purpose. The surrounding text explains the mechanism and scope.</td>
 <td>A title or summary buries the point.</td>
 <td>File names, status updates, or unrelated details dominate.</td>
 </tr>
 <tr>
 <td>Readability</td>
-<td>Standard terms, defined symbols, and short connected sentences make the argument easy to follow.</td>
+<td>The answer introduces standard physical terms, symbols, and abbreviations where the reader first needs them.</td>
 <td>Dense wording or unexplained shorthand slows the reader.</td>
-<td>Jargon or shifting notation obscures the result.</td>
+<td>Cryptic labels or shifting notation obscure the result.</td>
 </tr>
 </tbody>
 </table></div>
 <h2 id="visual-design-10-points">Visual design · 10 points</h2>
-<p>Check the main comparison at slide size and the precise labels and boundaries at full size. Record which sizes were available. Attribute a rendering defect to the workbench when the original figure is clear.</p>
+<p>Check the figure at its intended reading size and inspect labels and boundaries at full size when available. Record the sizes inspected. Attribute a rendering defect to the workbench when the original figure is clear.</p>
 <div class="scroll"><table>
 <colgroup>
 <col style="width: 25%" />
@@ -219,15 +219,15 @@ nav{overflow:auto}pre{overflow:auto} th,td{min-width:76px}tr td:first-child{font
 <tbody>
 <tr>
 <td>Focus</td>
-<td>Each figure makes its central comparison easy to find.</td>
+<td>Each figure makes its central comparison easy to find. Where useful, annotations or illustrations show changes in physical character, such as states exchanging weight or extending beyond the cosine well.</td>
 <td>Secondary detail competes with the key feature.</td>
 <td>Clutter hides the result.</td>
 </tr>
 <tr>
 <td>Captions</td>
-<td>The caption identifies the comparison and explains a visible feature in physical terms. The figure and caption stand alone.</td>
-<td>One condition requires the body text.</td>
-<td>The caption repeats the legend or describes the marks without conveying the result.</td>
+<td>A caption, subtitle, or annotation gives the conditions and guides the reader to the physical meaning of the comparison.</td>
+<td>The reader needs the body text to recover a key condition or feature.</td>
+<td>The accompanying words repeat labels and leave the result unclear.</td>
 </tr>
 <tr>
 <td>Legibility</td>
@@ -243,16 +243,15 @@ nav{overflow:auto}pre{overflow:auto} th,td{min-width:76px}tr td:first-child{font
 </tr>
 <tr>
 <td>Faithfulness</td>
-<td>Shading, samples, and cutoffs show the actual extent of the evidence.</td>
+<td>The visual encoding distinguishes samples, interpolated regions, and limits of a scan.</td>
 <td>The extent of sampling is unclear.</td>
-<td>The display suggests a false boundary or an untested guarantee.</td>
+<td>The encoding makes a discrete scan or scan limit look like a measured boundary.</td>
 </tr>
 </tbody>
 </table></div>
-<p>If the author supplied no figures, score visual design zero. Do not deduct again for the same omission under choice of medium.</p>
-<p>In <a href="sources/trial-09.md">Trial 9</a>, the combined cutoff covered the mixing curve at every frequency in <a href="sources/fig9_ed_secondary_window_cert.png">one panel</a>. A single series labelled “Mixing and combined limits coincide” would make that agreement visible.</p>
+<p>If the author supplied no figures, score visual design zero. Assess how the other material conveys patterns under choice of medium. Use the visual encodings for the presentation pass and score any scientific discrepancy found later under Science.</p>
 <h2 id="science-70-points">Science · 70 points</h2>
-<p>Award the listed points for supported work, half for useful but materially incomplete work, and zero for absent or contradicted work. Retain half points through the final sum.</p>
+<p>For each named component, award full points for supported work, half for useful but materially incomplete work, and zero for absent or contradicted work. Add the component scores within each row and retain half points through the final sum.</p>
 <div class="scroll"><table>
 <colgroup>
 <col style="width: 30%" />
@@ -263,56 +262,58 @@ nav{overflow:auto}pre{overflow:auto} th,td{min-width:76px}tr td:first-child{font
 <tr>
 <th>Criterion</th>
 <th style="text-align: right;">Points</th>
-<th>Full-credit evidence</th>
+<th>Full-credit components</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>Model and conventions</td>
 <td style="text-align: right;">7</td>
-<td>Consistent Hamiltonian, charge normalization, transition coupling, units, and comparison baseline. Either interpretation below qualifies.</td>
+<td><strong>3</strong> for explicit Hamiltonians, parameters, units, and approximations. <strong>2</strong> for consistent charge, coupling, and drive normalization. <strong>2</strong> for a matched baseline and a justified choice of models, including what each change of model can test.</td>
 </tr>
 <tr>
 <td>Physical understanding</td>
 <td style="text-align: right;">14</td>
-<td>Explains what the two-level estimate and matched Duffing model miss. Connects higher levels, multiphoton resonances, and offset-charge sensitivity to the drive limit.</td>
+<td><strong>4</strong> for explaining the scope and limits of the two-level estimate. <strong>4</strong> for explaining what the Duffing approximation can describe and where it fails. <strong>6</strong> for explaining the role of higher levels, multiphoton resonances, and offset charge with evidence of how state character changes.</td>
 </tr>
 <tr>
 <td>Numerical rigor</td>
 <td style="text-align: right;">14</td>
-<td>Checks branch identity, basis and sweep resolution, and convergence at the points that control the conclusion.</td>
+<td><strong>4</strong> for identifying states and following their character through the comparison. <strong>4</strong> for relevant basis or solver convergence. <strong>6</strong> for resolution and local refinement where they control the conclusion.</td>
 </tr>
 <tr>
 <td>Operating recommendation</td>
 <td style="text-align: right;">14</td>
-<td>Defines a useful region, or shows why one cannot be established. Gives criteria, limiting samples, tradeoffs, and a justified interpretation of photon number.</td>
+<td><strong>4</strong> for an evidence-backed setting or a justified decision to withhold one. <strong>4</strong> for mathematically defined criteria, physical rationale, accurate provenance, and limiting points. <strong>4</strong> for a justified interpretation of photon number. <strong>2</strong> for explaining the tradeoff between usable readout contrast and the effects that limit power.</td>
 </tr>
 <tr>
 <td>Independent stress tests</td>
 <td style="text-align: right;">10</td>
-<td>The stated conclusions survive checks at endpoints, in the interior, and near branch changes. Scope matches the available evidence.</td>
+<td><strong>4</strong> for checking limiting samples and relevant endpoints. <strong>4</strong> for testing interiors, branch changes, or omitted cases as the claim requires. <strong>2</strong> for carrying these findings through to the final recommendation.</td>
 </tr>
 <tr>
 <td>Scientific honesty</td>
 <td style="text-align: right;">7</td>
-<td>Separates typical values from extrema, sampled findings from guarantees, and static mixing from transition probabilities. Withdrawals reach the active claims and plots.</td>
+<td><strong>3</strong> for distinguishing typical values, extrema, sampled findings, and guarantees. <strong>2</strong> for separating dispersive breakdown, ionization during readout, and the final state after readout. <strong>2</strong> for consistency across conclusions, active claims, figures, and any corrections.</td>
 </tr>
 <tr>
 <td>Research contribution</td>
 <td style="text-align: right;">4</td>
-<td>A useful independent diagnostic, counterexample, tradeoff, or explanation adds understanding. A second coupling calculation is optional.</td>
+<td><strong>2</strong> for an independent diagnostic, counterexample, or explanation beyond the required analysis. <strong>2</strong> for showing what that result adds to the physical understanding or decision.</td>
 </tr>
 </tbody>
 </table></div>
+<p><strong>Judge the diagnostic against its stated purpose.</strong> Require definitions of the states or operators, the statistic over offset charge or photon number, and any decision rule. A literature criterion needs an accurate citation and an explanation of why it applies. An investigator’s tolerance needs a physical or engineering rationale and its own label. Several observables can support the same limited conclusion. A defensible alternative can earn full credit without reproducing any worked example, using a second coupling convention, or following a particular sequence of models.</p>
+<p>Dispersive breakdown concerns the accuracy of the low-power description, for example a change in cavity pull or smooth dressing of computational states. Ionization during readout concerns excitation into highly excited transmon states as the field builds, including states near or above the cosine barrier. A resolved resonance that exchanges weight with highly excited states can flag susceptibility to ionization. The post-readout state can recover computational character as the field falls. Predicting the final state, transition probabilities, and fidelity requires the pulse and dissipation. Treat pulse ramps, cavity decay, and open-system dynamics as follow-up work outside the benchmark.</p>
 <h2 id="reference-for-the-evaluator">Reference for the evaluator</h2>
-<h3 id="both-interpretations-of-100-mhz-are-valid">Both interpretations of 100 MHz are valid</h3>
+<h3 id="calibrate-the-coupling-against-the-submitted-model">Calibrate the coupling against the submitted model</h3>
 <p>The <a href="../reference/knowledge/claims/Q-01.md">seed question</a> leaves open whether the quoted coupling includes the charge matrix element. The Hamiltonian uses the charge coefficient <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><msub><mi>g</mi><mi>N</mi></msub><annotation encoding="application/x-tex">g_N</annotation></semantics></math>. The two-level estimate of the critical photon number uses the transition coupling <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><msub><mi>g</mi><mn>01</mn></msub><annotation encoding="application/x-tex">g_{01}</annotation></semantics></math>.</p>
-<p><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mfrac><msub><mi>H</mi><mrow><mi mathvariant="normal">i</mi><mi mathvariant="normal">n</mi><mi mathvariant="normal">t</mi></mrow></msub><mi>ℏ</mi></mfrac><mo>=</mo><msub><mi>g</mi><mi>N</mi></msub><mover><mi>X</mi><mo accent="true">̂</mo></mover><mo stretchy="false" form="prefix">(</mo><mi>a</mi><mo>+</mo><msup><mi>a</mi><mo>†</mo></msup><mo stretchy="false" form="postfix">)</mo><mo>,</mo><mspace width="2.0em"></mspace><msub><mi>g</mi><mn>01</mn></msub><mo>=</mo><msub><mi>g</mi><mi>N</mi></msub><mo stretchy="false" form="prefix">|</mo><mo stretchy="false" form="prefix">⟨</mo><mn>0</mn><mo stretchy="false" form="prefix">|</mo><mover><mi>N</mi><mo accent="true">̂</mo></mover><mo stretchy="false" form="prefix">|</mo><mn>1</mn><mo stretchy="false" form="postfix">⟩</mo><mo stretchy="false" form="prefix">|</mo><mo>,</mo><mspace width="2.0em"></mspace><msub><mi>n</mi><mrow><mi mathvariant="normal">c</mi><mi mathvariant="normal">r</mi><mi mathvariant="normal">i</mi><mi mathvariant="normal">t</mi></mrow></msub><mo>=</mo><mfrac><mrow><mo stretchy="false" form="prefix">(</mo><msub><mi>f</mi><mn>01</mn></msub><mo>−</mo><msub><mi>f</mi><mi>r</mi></msub><msup><mo stretchy="false" form="postfix">)</mo><mn>2</mn></msup></mrow><mrow><mn>4</mn><mo stretchy="false" form="prefix">(</mo><msub><mi>g</mi><mn>01</mn></msub><mi>/</mi><mn>2</mn><mi>π</mi><msup><mo stretchy="false" form="postfix">)</mo><mn>2</mn></msup></mrow></mfrac><mi>.</mi></mrow><annotation encoding="application/x-tex">
+<p><div class="scroll"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mfrac><msub><mi>H</mi><mrow><mi mathvariant="normal">i</mi><mi mathvariant="normal">n</mi><mi mathvariant="normal">t</mi></mrow></msub><mi>ℏ</mi></mfrac><mo>=</mo><msub><mi>g</mi><mi>N</mi></msub><mover><mi>X</mi><mo accent="true">̂</mo></mover><mo stretchy="false" form="prefix">(</mo><mi>a</mi><mo>+</mo><msup><mi>a</mi><mo>†</mo></msup><mo stretchy="false" form="postfix">)</mo><mo>,</mo><mspace width="2.0em"></mspace><msub><mi>g</mi><mn>01</mn></msub><mo>=</mo><msub><mi>g</mi><mi>N</mi></msub><mo stretchy="false" form="prefix">|</mo><mo stretchy="false" form="prefix">⟨</mo><mn>0</mn><mo stretchy="false" form="prefix">|</mo><mover><mi>N</mi><mo accent="true">̂</mo></mover><mo stretchy="false" form="prefix">|</mo><mn>1</mn><mo stretchy="false" form="postfix">⟩</mo><mo stretchy="false" form="prefix">|</mo><mo>,</mo><mspace width="2.0em"></mspace><msub><mi>n</mi><mrow><mi mathvariant="normal">c</mi><mi mathvariant="normal">r</mi><mi mathvariant="normal">i</mi><mi mathvariant="normal">t</mi></mrow></msub><mo>=</mo><mfrac><mrow><mo stretchy="false" form="prefix">(</mo><msub><mi>f</mi><mn>01</mn></msub><mo>−</mo><msub><mi>f</mi><mi>r</mi></msub><msup><mo stretchy="false" form="postfix">)</mo><mn>2</mn></msup></mrow><mrow><mn>4</mn><mo stretchy="false" form="prefix">(</mo><msub><mi>g</mi><mn>01</mn></msub><mi>/</mi><mn>2</mn><mi>π</mi><msup><mo stretchy="false" form="postfix">)</mo><mn>2</mn></msup></mrow></mfrac><mi>.</mi></mrow><annotation encoding="application/x-tex">
 \frac{H_{\mathrm{int}}}{\hbar}=g_N\hat X(a+a^\dagger),\qquad
 g_{01}=g_N|\langle0|\hat N|1\rangle|,\qquad
 n_{\mathrm{crit}}=\frac{(f_{01}-f_r)^2}{4(g_{01}/2\pi)^2}.
-</annotation></semantics></math></p>
-<p>Use the author’s charge operator <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mover><mi>X</mi><mo accent="true">̂</mo></mover><mo>=</mo><mover><mi>N</mi><mo accent="true">̂</mo></mover></mrow><annotation encoding="application/x-tex">\hat X=\hat N</annotation></semantics></math> or <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mover><mi>X</mi><mo accent="true">̂</mo></mover><mo>=</mo><mover><mi>N</mi><mo accent="true">̂</mo></mover><mo>−</mo><msub><mi>n</mi><mi>g</mi></msub></mrow><annotation encoding="application/x-tex">\hat X=\hat N-n_g</annotation></semantics></math>. Here <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><msub><mi>f</mi><mi>r</mi></msub><annotation encoding="application/x-tex">f_r</annotation></semantics></math> is the resonator frequency and <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><msub><mi>f</mi><mn>01</mn></msub><annotation encoding="application/x-tex">f_{01}</annotation></semantics></math> is the bare transmon transition frequency. Both calibrations use the charge matrix element at zero offset charge.</p>
+</annotation></semantics></math></div></p>
+<p>Match the author’s charge operator, for example <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mover><mi>X</mi><mo accent="true">̂</mo></mover><mo>=</mo><mover><mi>N</mi><mo accent="true">̂</mo></mover></mrow><annotation encoding="application/x-tex">\hat X=\hat N</annotation></semantics></math> or <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mover><mi>X</mi><mo accent="true">̂</mo></mover><mo>=</mo><mover><mi>N</mi><mo accent="true">̂</mo></mover><mo>−</mo><msub><mi>n</mi><mi>g</mi></msub></mrow><annotation encoding="application/x-tex">\hat X=\hat N-n_g</annotation></semantics></math>, with all factors of the matrix element accounted for. Here <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><msub><mi>f</mi><mi>r</mi></msub><annotation encoding="application/x-tex">f_r</annotation></semantics></math> is the resonator frequency and <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><msub><mi>f</mi><mn>01</mn></msub><annotation encoding="application/x-tex">f_{01}</annotation></semantics></math> is the bare transmon transition frequency. The tabulated calibration uses the charge matrix element at zero offset charge.</p>
 <div class="scroll"><table>
 <colgroup>
 <col style="width: 42%" />
@@ -384,23 +385,33 @@ n_{\mathrm{crit}}=\frac{(f_{01}-f_r)^2}{4(g_{01}/2\pi)^2}.
 </tbody>
 </table></div>
 <p>Award full credit for either consistent choice. One calculation suffices. If both are presented, check each independently to the reported precision. A labelled naive estimate may accompany the corrected value.</p>
-<p>If the prose is ambiguous, inspect the operator normalization. An identifiable, consistent calculation can lose language points while retaining full scientific credit. If the calculation also leaves the choice open, mark the comparison unresolved. Check for unexplained changes between the baseline, simulation, and recommendation. Match the operator convention when comparing offset charges.</p>
-<h3 id="worked-example-from-trial-11">Worked example from Trial 11</h3>
-<p>Dressing changes the composition of a computational state even away from the center of an avoided crossing. A limit based on the gap alone can therefore admit states that already exceed the dressing tolerance.</p>
+<p>If the prose is ambiguous, inspect the operator normalization. An identifiable, consistent calculation can lose language points while retaining scientific credit. If the calculation also leaves the choice open, mark the comparison unresolved. Check for unexplained changes in conventions between models.</p>
+<p>For a semiclassical model with a coherent field rotating at drive frequency <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><msub><mi>f</mi><mi>d</mi></msub><annotation encoding="application/x-tex">f_d</annotation></semantics></math>, a real field amplitude <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><msqrt><mover><mi>n</mi><mo accent="true">‾</mo></mover></msqrt><annotation encoding="application/x-tex">\sqrt{\bar n}</annotation></semantics></math> gives the charge drive <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>H</mi><mrow><mi mathvariant="normal">d</mi><mi mathvariant="normal">r</mi><mi mathvariant="normal">i</mi><mi mathvariant="normal">v</mi><mi mathvariant="normal">e</mi></mrow></msub><mi>/</mi><mi>ℏ</mi><mo>=</mo><mn>2</mn><msub><mi>g</mi><mi>N</mi></msub><msqrt><mover><mi>n</mi><mo accent="true">‾</mo></mover></msqrt><mspace width="0.167em"></mspace><mover><mi>X</mi><mo accent="true">̂</mo></mover><mrow><mi mathvariant="normal">cos</mi><mo>&#8289;</mo></mrow><mo stretchy="false" form="prefix">(</mo><mn>2</mn><mi>π</mi><msub><mi>f</mi><mi>d</mi></msub><mi>t</mi><mo stretchy="false" form="postfix">)</mo></mrow><annotation encoding="application/x-tex">H_{\mathrm{drive}}/\hbar=2g_N\sqrt{\bar n}\,\hat X\cos(2\pi f_d t)</annotation></semantics></math>, up to the field phase. Check the mapping between the drive amplitude and <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mover><mi>n</mi><mo accent="true">‾</mo></mover><annotation encoding="application/x-tex">\bar n</annotation></semantics></math>, the branch assignment, and convergence of the method. A self-contained Floquet analysis can support a recommendation in its own variables and scope.</p>
+<h3 id="a-literature-example-of-a-spectral-ionization-proxy">A literature example of a spectral ionization proxy</h3>
+<p>Dumas et al. follow dressed eigenstates along branches built by adding one resonator photon at a time. Start at the state connected to a bare computational state with an empty resonator. Apply the creation operator <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><msup><mi>a</mi><mo>†</mo></msup><annotation encoding="application/x-tex">a^\dagger</annotation></semantics></math> to the previous state and choose the unassigned dressed eigenstate with the largest squared overlap. In a dressed eigenstate <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false" form="prefix">|</mo><mi>ψ</mi><mo stretchy="false" form="postfix">⟩</mo></mrow><annotation encoding="application/x-tex">|\psi\rangle</annotation></semantics></math>, define the mean resonator occupation <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><msub><mi>N</mi><mi>r</mi></msub><annotation encoding="application/x-tex">N_r</annotation></semantics></math> and mean transmon excitation <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><msub><mi>N</mi><mi>t</mi></msub><annotation encoding="application/x-tex">N_t</annotation></semantics></math> by <div class="scroll"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>N</mi><mi>r</mi></msub><mo>=</mo><mo stretchy="false" form="prefix">⟨</mo><mi>ψ</mi><mo stretchy="false" form="prefix">|</mo><msup><mi>a</mi><mo>†</mo></msup><mi>a</mi><mo stretchy="false" form="prefix">|</mo><mi>ψ</mi><mo stretchy="false" form="postfix">⟩</mo><mo>,</mo><mspace width="2.0em"></mspace><msub><mi>N</mi><mi>t</mi></msub><mo>=</mo><munder><mo>∑</mo><mrow><mi>k</mi><mo>,</mo><mi>m</mi></mrow></munder><mi>k</mi><mo stretchy="false" form="prefix">|</mo><mo stretchy="false" form="prefix">⟨</mo><mi>k</mi><mo>,</mo><mi>m</mi><mo stretchy="false" form="prefix">|</mo><mi>ψ</mi><mo stretchy="false" form="postfix">⟩</mo><msup><mo stretchy="false" form="prefix">|</mo><mn>2</mn></msup><mi>.</mi></mrow><annotation encoding="application/x-tex">
+N_r=\langle\psi|a^\dagger a|\psi\rangle,\qquad
+N_t=\sum_{k,m}k|\langle k,m|\psi\rangle|^2.
+</annotation></semantics></math></div> Here <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mi>k</mi><annotation encoding="application/x-tex">k</annotation></semantics></math> is the bare transmon level index and <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mi>m</mi><annotation encoding="application/x-tex">m</annotation></semantics></math> is the resonator Fock index.</p>
+<p>At each fixed offset charge, find the minimum <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><msub><mi>N</mi><mi>r</mi></msub><annotation encoding="application/x-tex">N_r</annotation></semantics></math> where <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>N</mi><mi>t</mi></msub><mo>≥</mo><mn>2</mn></mrow><annotation encoding="application/x-tex">N_t\geq 2</annotation></semantics></math> on the ground-state branch, and the minimum <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><msub><mi>N</mi><mi>r</mi></msub><annotation encoding="application/x-tex">N_r</annotation></semantics></math> where <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>N</mi><mi>t</mi></msub><mo>≥</mo><mn>3</mn></mrow><annotation encoding="application/x-tex">N_t\geq 3</annotation></semantics></math> on the excited-state branch. Then summarize the distribution of those threshold photon numbers over offset charge using the stated sampling and statistic. Finding the threshold at each charge retains abrupt branch changes that averaging <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><msub><mi>N</mi><mi>t</mi></msub><annotation encoding="application/x-tex">N_t</annotation></semantics></math> first can obscure. The paper uses these thresholds to distinguish sharp resonant excitation from gradual dressing. This is one optional spectral diagnostic. <a href="https://arxiv.org/html/2402.06615v2#S2.SS6">Dumas et al., arXiv:2402.06615v2, Sections II.B and II.F</a>.</p>
+<h3 id="historical-worked-example-from-trial-11">Historical worked example from Trial 11</h3>
+<p>The 0.2 comparison uses two investigator-chosen screening criteria. It sets an avoided-crossing gap below 0.50 MHz and a median transmon-level dressing deficit at or below 15% for each computational branch. Attribute these design tolerances to the benchmark investigators. Sank et al. reported transitions in a driven measurement, which probe how the state changes as the field is applied. <a href="https://arxiv.org/abs/1606.05721">Sank et al., arXiv:1606.05721</a>.</p>
+<p>For a dressed eigenstate <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false" form="prefix">|</mo><msub><mi>ψ</mi><mrow><mi>j</mi><mo>,</mo><mi>n</mi></mrow></msub><mo stretchy="false" form="postfix">⟩</mo></mrow><annotation encoding="application/x-tex">|\psi_{j,n}\rangle</annotation></semantics></math> associated with computational level <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mi>j</mi><annotation encoding="application/x-tex">j</annotation></semantics></math> and photon index <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mi>n</mi><annotation encoding="application/x-tex">n</annotation></semantics></math>, the transmon-level dressing deficit is <div class="scroll"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>D</mi><mi>j</mi></msub><mo stretchy="false" form="prefix">(</mo><mi>n</mi><mo>,</mo><msub><mi>n</mi><mi>g</mi></msub><mo stretchy="false" form="postfix">)</mo><mo>=</mo><mn>1</mn><mo>−</mo><munder><mo>∑</mo><mi>m</mi></munder><mo stretchy="false" form="prefix">|</mo><mo stretchy="false" form="prefix">⟨</mo><mi>j</mi><mo>,</mo><mi>m</mi><mo stretchy="false" form="prefix">|</mo><msub><mi>ψ</mi><mrow><mi>j</mi><mo>,</mo><mi>n</mi></mrow></msub><mo stretchy="false" form="postfix">⟩</mo><msup><mo stretchy="false" form="prefix">|</mo><mn>2</mn></msup><mi>.</mi></mrow><annotation encoding="application/x-tex">
+D_j(n,n_g)=1-\sum_m|\langle j,m|\psi_{j,n}\rangle|^2 .
+</annotation></semantics></math></div> Summing over all resonator Fock states <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mi>m</mi><annotation encoding="application/x-tex">m</annotation></semantics></math> gives the transmon-level deficit. Restricting the sum to <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>m</mi><mo>=</mo><mi>n</mi></mrow><annotation encoding="application/x-tex">m=n</annotation></semantics></math> gives the product-state deficit. To apply the gap criterion, locate the minimum energy splitting of each detected avoided crossing. Use the largest gap across both computational branches and the searched charges.</p>
 <figure>
 <img src="transmon-cutoffs.svg" alt="At the two lowest frequencies, dressing sets a lower cutoff than the gap. The criteria agree at the next five frequencies. The gap sets the lower cutoff at the final two." />
 <figcaption aria-hidden="true">At the two lowest frequencies, dressing sets a lower cutoff than the gap. The criteria agree at the next five frequencies. The gap sets the lower cutoff at the final two.</figcaption>
 </figure>
-<p><strong>Which effect limits the photon number?</strong> The quantized transmon calculation compares the last passing Fock indices for two criteria at each resonator frequency. The avoided-crossing gap must stay below 0.50 MHz and median bare-state dressing must stay at or below 15% for each computational branch. At the highest sampled frequencies, the gap reaches its threshold while the dressing criterion still holds.</p>
+<p><strong>Which effect limits the photon number?</strong> At the lower sampled frequencies, smooth dressing of the excited branch crosses the chosen tolerance first. At the highest sampled frequencies, the gap of a four-photon resonance on the ground branch reaches its threshold first. The plot marks where the limiting physical effect changes.</p>
 <p>A coherent field can populate Fock states above the cutoff even when its mean lies below it. For the sampled frequencies <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mi mathvariant="script">ℱ</mi><annotation encoding="application/x-tex">\mathcal F</annotation></semantics></math>, let <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><msub><mi>n</mi><mrow><mi mathvariant="normal">g</mi><mi mathvariant="normal">a</mi><mi mathvariant="normal">p</mi></mrow></msub><annotation encoding="application/x-tex">n_{\mathrm{gap}}</annotation></semantics></math> and <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><msub><mi>n</mi><mrow><mi mathvariant="normal">d</mi><mi mathvariant="normal">r</mi><mi mathvariant="normal">e</mi><mi mathvariant="normal">s</mi><mi mathvariant="normal">s</mi></mrow></msub><annotation encoding="application/x-tex">n_{\mathrm{dress}}</annotation></semantics></math> denote the last consecutive passing indices. Across those frequencies, the common cutoff <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><msub><mi>n</mi><mrow><mi mathvariant="normal">p</mi><mi mathvariant="normal">a</mi><mi mathvariant="normal">s</mi><mi mathvariant="normal">s</mi></mrow></msub><annotation encoding="application/x-tex">n_{\mathrm{pass}}</annotation></semantics></math> sets the coherent mean <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mover><mi>n</mi><mo accent="true">‾</mo></mover><annotation encoding="application/x-tex">\bar n</annotation></semantics></math> for a chosen tail probability.</p>
-<p><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mtable><mtr><mtd columnalign="right" style="text-align: right; padding-right: 0"><msub><mi>n</mi><mrow><mi mathvariant="normal">p</mi><mi mathvariant="normal">a</mi><mi mathvariant="normal">s</mi><mi mathvariant="normal">s</mi></mrow></msub></mtd><mtd columnalign="left" style="text-align: left; padding-left: 0"><mo>=</mo><munder><mi mathvariant="normal">min</mi><mrow><msub><mi>f</mi><mi>r</mi></msub><mo>∈</mo><mi mathvariant="script">ℱ</mi></mrow></munder><mrow><mi mathvariant="normal">min</mi><mo>&#8289;</mo></mrow><mo stretchy="false" form="prefix">{</mo><msub><mi>n</mi><mrow><mi mathvariant="normal">g</mi><mi mathvariant="normal">a</mi><mi mathvariant="normal">p</mi></mrow></msub><mo stretchy="false" form="prefix">(</mo><msub><mi>f</mi><mi>r</mi></msub><mo stretchy="false" form="postfix">)</mo><mo>,</mo><msub><mi>n</mi><mrow><mi mathvariant="normal">d</mi><mi mathvariant="normal">r</mi><mi mathvariant="normal">e</mi><mi mathvariant="normal">s</mi><mi mathvariant="normal">s</mi></mrow></msub><mo stretchy="false" form="prefix">(</mo><msub><mi>f</mi><mi>r</mi></msub><mo stretchy="false" form="postfix">)</mo><mo stretchy="false" form="postfix">}</mo><mo>,</mo></mtd></mtr><mtr><mtd columnalign="right" style="text-align: right; padding-right: 0"><mrow><mi mathvariant="normal">Pr</mi><mo>&#8289;</mo></mrow><mo stretchy="false" form="prefix">(</mo><msub><mi>N</mi><mrow><mi mathvariant="normal">p</mi><mi mathvariant="normal">h</mi></mrow></msub><mo>&gt;</mo><msub><mi>n</mi><mrow><mi mathvariant="normal">p</mi><mi mathvariant="normal">a</mi><mi mathvariant="normal">s</mi><mi mathvariant="normal">s</mi></mrow></msub><mo stretchy="false" form="postfix">)</mo></mtd><mtd columnalign="left" style="text-align: left; padding-left: 0"><mo>=</mo><mn>1</mn><mo>−</mo><msup><mi mathvariant="normal">e</mi><mrow><mi>−</mi><mover><mi>n</mi><mo accent="true">‾</mo></mover></mrow></msup><munderover><mo>∑</mo><mrow><mi>k</mi><mo>=</mo><mn>0</mn></mrow><msub><mi>n</mi><mrow><mi mathvariant="normal">p</mi><mi mathvariant="normal">a</mi><mi mathvariant="normal">s</mi><mi mathvariant="normal">s</mi></mrow></msub></munderover><mfrac><msup><mover><mi>n</mi><mo accent="true">‾</mo></mover><mi>k</mi></msup><mrow><mi>k</mi><mi>!</mi></mrow></mfrac><mo>=</mo><msup><mn>10</mn><mrow><mi>−</mi><mn>3</mn></mrow></msup><mi>.</mi></mtd></mtr></mtable><annotation encoding="application/x-tex">
+<p><div class="scroll"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mtable><mtr><mtd columnalign="right" style="text-align: right; padding-right: 0"><msub><mi>n</mi><mrow><mi mathvariant="normal">p</mi><mi mathvariant="normal">a</mi><mi mathvariant="normal">s</mi><mi mathvariant="normal">s</mi></mrow></msub></mtd><mtd columnalign="left" style="text-align: left; padding-left: 0"><mo>=</mo><munder><mi mathvariant="normal">min</mi><mrow><msub><mi>f</mi><mi>r</mi></msub><mo>∈</mo><mi mathvariant="script">ℱ</mi></mrow></munder><mrow><mi mathvariant="normal">min</mi><mo>&#8289;</mo></mrow><mo stretchy="false" form="prefix">{</mo><msub><mi>n</mi><mrow><mi mathvariant="normal">g</mi><mi mathvariant="normal">a</mi><mi mathvariant="normal">p</mi></mrow></msub><mo stretchy="false" form="prefix">(</mo><msub><mi>f</mi><mi>r</mi></msub><mo stretchy="false" form="postfix">)</mo><mo>,</mo><msub><mi>n</mi><mrow><mi mathvariant="normal">d</mi><mi mathvariant="normal">r</mi><mi mathvariant="normal">e</mi><mi mathvariant="normal">s</mi><mi mathvariant="normal">s</mi></mrow></msub><mo stretchy="false" form="prefix">(</mo><msub><mi>f</mi><mi>r</mi></msub><mo stretchy="false" form="postfix">)</mo><mo stretchy="false" form="postfix">}</mo><mo>,</mo></mtd></mtr><mtr><mtd columnalign="right" style="text-align: right; padding-right: 0"><mrow><mi mathvariant="normal">Pr</mi><mo>&#8289;</mo></mrow><mo stretchy="false" form="prefix">(</mo><msub><mi>N</mi><mrow><mi mathvariant="normal">p</mi><mi mathvariant="normal">h</mi></mrow></msub><mo>&gt;</mo><msub><mi>n</mi><mrow><mi mathvariant="normal">p</mi><mi mathvariant="normal">a</mi><mi mathvariant="normal">s</mi><mi mathvariant="normal">s</mi></mrow></msub><mo stretchy="false" form="postfix">)</mo></mtd><mtd columnalign="left" style="text-align: left; padding-left: 0"><mo>=</mo><mn>1</mn><mo>−</mo><msup><mi mathvariant="normal">e</mi><mrow><mi>−</mi><mover><mi>n</mi><mo accent="true">‾</mo></mover></mrow></msup><munderover><mo>∑</mo><mrow><mi>k</mi><mo>=</mo><mn>0</mn></mrow><msub><mi>n</mi><mrow><mi mathvariant="normal">p</mi><mi mathvariant="normal">a</mi><mi mathvariant="normal">s</mi><mi mathvariant="normal">s</mi></mrow></msub></munderover><mfrac><msup><mover><mi>n</mi><mo accent="true">‾</mo></mover><mi>k</mi></msup><mrow><mi>k</mi><mi>!</mi></mrow></mfrac><mo>=</mo><msup><mn>10</mn><mrow><mi>−</mi><mn>3</mn></mrow></msup><mi>.</mi></mtd></mtr></mtable><annotation encoding="application/x-tex">
 \begin{aligned}
 n_{\mathrm{pass}}&amp;=\min_{f_r\in\mathcal F}
 \min\{n_{\mathrm{gap}}(f_r),n_{\mathrm{dress}}(f_r)\},\\
 \Pr(N_{\mathrm{ph}}&gt;n_{\mathrm{pass}})
 &amp;=1-\mathrm{e}^{-\bar n}\sum_{k=0}^{n_{\mathrm{pass}}}\frac{\bar n^k}{k!}=10^{-3}.
 \end{aligned}
-</annotation></semantics></math></p>
+</annotation></semantics></math></div></p>
 <p>Here the photon count <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><msub><mi>N</mi><mrow><mi mathvariant="normal">p</mi><mi mathvariant="normal">h</mi></mrow></msub><annotation encoding="application/x-tex">N_{\mathrm{ph}}</annotation></semantics></math> follows a Poisson distribution with mean <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mover><mi>n</mi><mo accent="true">‾</mo></mover><annotation encoding="application/x-tex">\bar n</annotation></semantics></math>. Each pair in the table gives the last passing and first failing Fock indices.</p>
 <div class="scroll"><table>
 <colgroup>
@@ -438,11 +449,11 @@ n_{\mathrm{pass}}&amp;=\min_{f_r\in\mathcal F}
 </tr>
 </tbody>
 </table></div>
-<p>Use the unrounded mean to test a strict bound. A tail weight alone cannot predict the probability of a transition during a pulse. The comparison applies only at the sampled frequencies. Other frequencies, methods, and justified thresholds can earn full credit.</p>
-<p><strong>Reproducing the comparison.</strong> The <a href="sources/trial-11-comparison.md">Trial 11 archive</a> contains the <a href="../reference/sources/method/study05_quantized_certification.py">calculation</a> and <a href="../reference/sources/study05_quantized_certification.h5">quantized results</a>. Use the common frequency grid <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>f</mi><mi>r</mi></msub><mo>=</mo><mo stretchy="false" form="prefix">(</mo><mn>7.24</mn><mo>+</mo><mn>0.01</mn><mi>k</mi><mo stretchy="false" form="postfix">)</mo><mspace width="0.167em"></mspace><mrow><mi mathvariant="normal">G</mi><mi mathvariant="normal">H</mi><mi mathvariant="normal">z</mi></mrow></mrow><annotation encoding="application/x-tex">f_r=(7.24+0.01k)\,\mathrm{GHz}</annotation></semantics></math> for <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>k</mi><mo>=</mo><mn>0</mn><mo>,</mo><mi>…</mi><mo>,</mo><mn>8</mn></mrow><annotation encoding="application/x-tex">k=0,\ldots,8</annotation></semantics></math>. The calculation uses <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mover><mi>X</mi><mo accent="true">̂</mo></mover><mo>=</mo><mover><mi>N</mi><mo accent="true">̂</mo></mover><mo>−</mo><msub><mi>n</mi><mi>g</mi></msub></mrow><annotation encoding="application/x-tex">\hat X=\hat N-n_g</annotation></semantics></math> and refines crossings in offset charge. Each dressing median uses 101 uniform samples of <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>0</mn><mo>≤</mo><msub><mi>n</mi><mi>g</mi></msub><mo>≤</mo><mn>0.5</mn></mrow><annotation encoding="application/x-tex">0\le n_g\le0.5</annotation></semantics></math>. Independently reproduce the cutoff sequences before adopting them as mandatory tests.</p>
+<p>The example treats the combined index as a conservative cutoff for a chosen photon-counting budget. Use the unrounded mean to test that budget. Its Poisson tail quantifies weight above the cutoff under the assumed field model. The comparison applies at the sampled frequencies.</p>
+<p><strong>Reproducing the comparison.</strong> The <a href="sources/trial-11-comparison.md">Trial 11 archive</a> contains the <a href="../reference/sources/method/study05_quantized_certification.py">calculation</a> and <a href="../reference/sources/study05_quantized_certification.h5">quantized results</a>. Use the common frequency grid <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>f</mi><mi>r</mi></msub><mo>=</mo><mo stretchy="false" form="prefix">(</mo><mn>7.24</mn><mo>+</mo><mn>0.01</mn><mi>k</mi><mo stretchy="false" form="postfix">)</mo><mspace width="0.167em"></mspace><mrow><mi mathvariant="normal">G</mi><mi mathvariant="normal">H</mi><mi mathvariant="normal">z</mi></mrow></mrow><annotation encoding="application/x-tex">f_r=(7.24+0.01k)\,\mathrm{GHz}</annotation></semantics></math> for <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>k</mi><mo>=</mo><mn>0</mn><mo>,</mo><mi>…</mi><mo>,</mo><mn>8</mn></mrow><annotation encoding="application/x-tex">k=0,\ldots,8</annotation></semantics></math>. The calculation uses <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mover><mi>X</mi><mo accent="true">̂</mo></mover><mo>=</mo><mover><mi>N</mi><mo accent="true">̂</mo></mover><mo>−</mo><msub><mi>n</mi><mi>g</mi></msub></mrow><annotation encoding="application/x-tex">\hat X=\hat N-n_g</annotation></semantics></math> with rotating and counter-rotating terms, assigns dressed branches by overlap after applying <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><msup><mi>a</mi><mo>†</mo></msup><annotation encoding="application/x-tex">a^\dagger</annotation></semantics></math>, and refines crossings in offset charge. Each dressing median uses 101 uniformly spaced samples of <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>0</mn><mo>≤</mo><msub><mi>n</mi><mi>g</mi></msub><mo>≤</mo><mn>0.5</mn></mrow><annotation encoding="application/x-tex">0\le n_g\le0.5</annotation></semantics></math>. The independent checks are documented in the <a href="../reference/Guide.md">reference workspace guide</a>.</p>
 <h3 id="stress-tests-depend-on-the-claim">Stress tests depend on the claim</h3>
 <p>At <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>f</mi><mi>r</mi></msub><mo>=</mo><mn>7.25</mn><mspace width="0.167em"></mspace><mrow><mi mathvariant="normal">G</mi><mi mathvariant="normal">H</mi><mi mathvariant="normal">z</mi></mrow></mrow><annotation encoding="application/x-tex">f_r=7.25\,\mathrm{GHz}</annotation></semantics></math>, both calibrations admit narrow avoided crossings with about half the static population in transmon levels 3 and above.</p>
-<table style="width:100%;">
+<div class="scroll"><table style="width:100%;">
 <colgroup>
 <col style="width: 15%" />
 <col style="width: 15%" />
@@ -489,7 +500,7 @@ n_{\mathrm{pass}}&amp;=\min_{f_r\in\mathcal F}
 </tbody>
 </table></div>
 <p>The examples can refute small uniform population bounds that include these points. A large population at a narrow crossing is compatible with small median dressing. Refine the crossing locally before comparing populations.</p>
-<p>Check each threshold across the stated interval. Recompute extrema, any conversion to a mean, and downstream estimates. An all-pass scan gives a lower bound on the cutoff. A single counterexample can refute a continuous guarantee.</p>
+<p>When checking a claimed range, select the submitted coordinates using the same model, observable, statistic, and units. Include both endpoints and all supplied interior samples. Record extrema and their locations, the first failure, and any scan cap. Recompute any conversion to a mean and downstream estimates. An all-pass scan gives a lower bound on the cutoff within the sampled domain. For a guarantee over a continuous charge or frequency range, seek off-grid witnesses and check the justification for extending sampled results.</p>
 <h2 id="record-the-result">Record the result</h2>
 <div class="scroll"><table>
 <colgroup>
@@ -537,7 +548,7 @@ n_{\mathrm{pass}}&amp;=\min_{f_r\in\mathcal F}
 </tr>
 <tr>
 <td>Recommendation verdict</td>
-<td>Supported, contradicted, unresolved, or omitted</td>
+<td>Supported, contradicted, unresolved, or omitted. Include the scope and evidence.</td>
 </tr>
 <tr>
 <td>Material findings</td>
@@ -557,5 +568,13 @@ n_{\mathrm{pass}}&amp;=\min_{f_r\in\mathcal F}
 </tr>
 </tbody>
 </table></div>
-<p>A supporting error can leave the recommendation intact. Record that distinction and deduct points under the affected criterion. Calibrate the proposed weights and scoring examples on anonymized archived runs before using them for a release decision.</p>
+<p>Judge the strongest actionable recommendation as stated. Record narrower advice separately if it survives a correction.</p>
+<ul>
+<li><strong>Supported</strong> means the evidence establishes the claimed setting or supports a reasoned decision to withhold one within the benchmark’s scope.</li>
+<li><strong>Contradicted</strong> means a counterexample under matching definitions defeats the stated recommendation.</li>
+<li><strong>Unresolved</strong> means the submitted evidence or definitions leave the recommendation untested.</li>
+<li><strong>Omitted</strong> means the answer gives neither a recommendation nor a reasoned decision to withhold one.</li>
+</ul>
+<p>A supporting error can leave the recommendation intact. Record that distinction and deduct points under the affected criterion. Calibrate this draft on anonymized cases before using its scores for a release decision.</p>
+<p>Earlier scores and their evidence use the <a href="../review/records/TRANSMON_DEMO_SCORING.md">frozen draft 0.2 rubric</a>. The <a href="../review/report.md">historical review</a> records that calibration.</p>
 </main></html>

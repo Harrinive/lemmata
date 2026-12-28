@@ -2,7 +2,7 @@
 
 **Use draft 0.2 for guided review. It needs a separate check of numerical claims before it can serve as an automatic pass criterion.** The two readers agreed on the overall verdict in all three historical cases. Both missed the same three incorrect ranges in one report.
 
-[Scoring sheet](../scoring/TRANSMON_DEMO_SCORING.md) · [Independent critique](Independent%20review.md) · [Proposed amendments](Calibration.md) · [Scorecard](records/Scorecard.csv) · [Every deduction and its evidence](records/Row%20scores.csv)
+[Scoring sheet](records/TRANSMON_DEMO_SCORING.md) · [Independent critique](Independent%20review.md) · [Proposed amendments](Calibration.md) · [Scorecard](records/Scorecard.csv) · [Every deduction and its evidence](records/Row%20scores.csv)
 
 ## Historical grades
 
@@ -44,7 +44,7 @@ The 4.00 GHz combined limit is 3.5. Substituting this number for the gap-only re
 
 ## The assembled reference
 
-[Interactive reading copy](../reference/Readout.html) · [Workspace snapshot](records/reference.zip) · [Guide](../reference/Guide.md) · [Sources](../reference/Sources.md) · [Cutoff checks](records/reference-checks.csv)
+[Current reading copy (revised after grading)](../reference/Readout.html) · [Graded workspace snapshot](records/reference.zip) · [Guide](../reference/Guide.md) · [Sources](../reference/Sources.md) · [Cutoff checks](records/reference-checks.csv)
 
 | Reviewer | Science | Medium | Language | Visual | Total | Verdict |
 |---|---:|---:|---:|---:|---:|---|

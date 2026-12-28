@@ -6,7 +6,7 @@ The following is the reviewer’s original assessment. Local links to the review
 
 **Verdict: Suitable with targeted revisions (not yet release-ready as a standalone blind-grading instrument, but structurally sound and worth refining rather than replacing).**
 
-The scoring sheet ([TRANSMON_DEMO_SCORING.md](../scoring/TRANSMON_DEMO_SCORING.md), Evaluator draft 0.2) gets the high-level measurement architecture right: a 70/30 science-to-presentation split, a separate categorical verdict on the operating recommendation that cannot be rescued by presentation polish, sound blinding hygiene, and exact verification of the bare transmon, coupling-convention split, and 7.25 GHz stress tests.
+The scoring sheet ([TRANSMON_DEMO_SCORING.md](records/TRANSMON_DEMO_SCORING.md), Evaluator draft 0.2) gets the high-level measurement architecture right: a 70/30 science-to-presentation split, a separate categorical verdict on the operating recommendation that cannot be rescued by presentation polish, sound blinding hygiene, and exact verification of the bare transmon, coupling-convention split, and 7.25 GHz stress tests.
 
 What prevents immediate blind deployment are four concrete defects uncovered by independent calculation and rubric stress-testing:
 1. **Unreproducible worked example under its own wording**: "bare-state dressing" is never defined mathematically, and the literal definition ($1 - |\langle j,n|\psi\rangle|^2$) fails to reproduce the figure and summary table at $f_r = 7.26\text{ GHz}$ ($g_{01}/2\pi = 100\text{ MHz}$).
