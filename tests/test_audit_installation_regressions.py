@@ -195,10 +195,10 @@ def test_upgrade_reloads_manifest_before_integrations(tmp_path, monkeypatch):
     seen = []
     def run(cmd, cwd):
         if cmd[1:] == ['tool', 'upgrade', 'lemmata']:
-            manifest_path.write_text(initial.replace('0.5.1', '0.5.2'))
+            manifest_path.write_text(initial.replace('0.5.2', '0.5.3'))
             plugin = bundled / 'plugins/lemmata/plugin.json'
             data = json.loads(plugin.read_text())
-            data['version'] = '0.5.2'
+            data['version'] = '0.5.3'
             plugin.write_text(json.dumps(data))
         if cmd[0] == str(tmp_path / 'python'):
             arguments = json.loads(cmd[-1])
@@ -219,8 +219,8 @@ def test_upgrade_reloads_manifest_before_integrations(tmp_path, monkeypatch):
         lemmata_root=bundled, home_dir=tmp_path / 'home', os_name='linux',
         which_fn=lambda name: '/fixture/' + name)
     assert all(a.ok for a in plan.actions)
-    assert seen == ['0.5.2']
-    assert any('0.5.2' in a.command for a in plan.actions if a.category == 'vscode')
+    assert seen == ['0.5.3']
+    assert any('0.5.3' in a.command for a in plan.actions if a.category == 'vscode')
 
 
 @pytest.mark.parametrize('failed_endpoint', ['commits/main', 'releases/latest', 'license'])

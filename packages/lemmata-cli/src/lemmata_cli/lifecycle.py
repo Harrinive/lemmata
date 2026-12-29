@@ -81,7 +81,7 @@ class AcpiraPluginsSpec(BaseModel):
 
 class StackManifest(BaseModel):
     schema_version: int = 1
-    lemmata_version: str = "0.5.1"
+    lemmata_version: str = "0.5.2"
     shell: ShellSpec = Field(default_factory=ShellSpec)
     vscode_extensions: list[VsCodeExtensionSpec] = Field(default_factory=list)
     acp_adapters: list[AcpAdapterSpec] = Field(default_factory=list)

@@ -342,6 +342,54 @@ _RAW_KEBAB_CLUSTER_RE = re.compile(r"[a-z0-9]+-[a-z0-9-]+")
 _STYLE_FILE_SUFFIXES = frozenset({".mplstyle", ".sty", ".cls"})
 _MIN_NON_STUB_BYTES = 180
 _MAX_CORE_TITLE_CHARS = 74
+_MAX_SUPPORTING_TITLE_CHARS = 74
+_COMPOUND_TITLE_MIN_CHARS = 42
+_MAX_EDGE_NOTE_CHARS = 100
+_MAX_EDGE_NOTE_WORDS = 16
+_TITLE_MINOR_WORDS = frozenset(
+    {
+        "a",
+        "an",
+        "the",
+        "and",
+        "or",
+        "nor",
+        "but",
+        "for",
+        "of",
+        "in",
+        "on",
+        "to",
+        "by",
+        "with",
+        "from",
+        "at",
+        "as",
+        "per",
+        "via",
+        "vs",
+        "vs.",
+        "into",
+        "over",
+        "under",
+        "near",
+        "off",
+        "out",
+        "up",
+        "if",
+        "iff",
+    }
+)
+_COMPOUND_AND_RE = re.compile(r"(?:\band\b|&)", re.IGNORECASE)
+_META_VERB_TITLE_RE = re.compile(
+    r"^(?:Prove|Show|Obtain|Compare|Establish|Present|Seek|Analyze|Discuss|"
+    r"Investigate|Examine|Summarize|Explore|Describe|Demonstrate|Verify|"
+    r"Compute|Calculate|Document|Motivate|Define|Derive|Certify|Formulate|"
+    r"Construct|Classify|Evaluate|Identify|Propose|Confirm|Extend)\b"
+)
+_MULTI_SENTENCE_SPLIT_RE = re.compile(
+    r"(?<!\bFig)(?<!\bEq)(?<!\bSec)(?<!\bRef)(?<!\bvs)(?<!\be\.g)(?<!\bi\.e)(?<!\bapprox)[.?!]\s+[A-Z0-9$]"
+)
 _TEX_WRAPPER_CMD_RE = re.compile(
     r"\\(?:mathrm|text|textrm|textbf|textit|mathcal|mathbf|mathit|mathsf|mathtt|"
     r"operatorname|tilde|widetilde|hat|widehat|bar|overline|underline|vec|bm|boldsymbol)\b"
@@ -468,6 +516,10 @@ class GraphStructureAudit(BaseModel):
     cluster_hygiene_issues: list[str] = Field(default_factory=list)
     stub_or_boilerplate_ids: list[str] = Field(default_factory=list)
     long_core_title_ids: list[str] = Field(default_factory=list)
+    long_supporting_title_ids: list[str] = Field(default_factory=list)
+    compound_title_ids: list[str] = Field(default_factory=list)
+    meta_verb_title_ids: list[str] = Field(default_factory=list)
+    verbose_edge_notes: list[str] = Field(default_factory=list)
     epistemic_tension_ids: list[str] = Field(default_factory=list)
     misprioritized_archived_ids: list[str] = Field(default_factory=list)
     archived_stale_ids: list[str] = Field(default_factory=list)
@@ -2011,6 +2063,54 @@ def _plain_title_text(title: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _is_title_case_compound_bundle(title: str) -> bool:
+    """Detect long Title-Case 'X and Y' noun-stack titles that bundle two topics or method+result."""
+    plain = _plain_title_text(title)
+    if len(plain) < _COMPOUND_TITLE_MIN_CHARS or not _COMPOUND_AND_RE.search(plain):
+        return False
+    tokens = plain.split()
+    if len(tokens) < 4:
+        return False
+    content_words: list[str] = []
+    cap_words = 0
+    for raw_tok in tokens[1:]:
+        cleaned = raw_tok.strip("()[]{}.,;:'\"`—–-")
+        if not cleaned or not any(ch.isalpha() for ch in cleaned):
+            continue
+        if cleaned.lower() in _TITLE_MINOR_WORDS:
+            continue
+        letters = [ch for ch in cleaned if ch.isalpha()]
+        if len(letters) >= 2 and all(ch.isupper() for ch in letters):
+            continue
+        content_words.append(cleaned)
+        if cleaned[0].isupper():
+            cap_words += 1
+    if not content_words:
+        return False
+    return cap_words >= 3 and (cap_words / len(content_words)) >= 0.7
+
+
+def _starts_with_meta_verb(title: str) -> bool:
+    """Detect imperative narration openings like 'Prove ...', 'Show ...', 'Define ...'."""
+    plain = _plain_title_text(title)
+    if not plain or len(plain.split()) < 3:
+        return False
+    return bool(_META_VERB_TITLE_RE.match(plain))
+
+
+def _is_verbose_edge_note(note: str) -> bool:
+    """Detect long or multi-sentence edge notes that summarize endpoints instead of short handoffs."""
+    cleaned = note.strip()
+    if not cleaned:
+        return False
+    plain = _plain_title_text(cleaned)
+    if not plain:
+        return False
+    if len(plain) > _MAX_EDGE_NOTE_CHARS or len(plain.split()) > _MAX_EDGE_NOTE_WORDS:
+        return True
+    return bool(_MULTI_SENTENCE_SPLIT_RE.search(plain))
+
+
 def _is_stub_or_style_file(path: Path) -> bool:
     if not path.is_file():
         return False
@@ -2189,6 +2289,28 @@ def analyze_knowledge_graph(
         n.id
         for n in core_nodes
         if len(_plain_title_text(n.title)) > _MAX_CORE_TITLE_CHARS
+    )
+    active_nodes = [n for n in nodes if n.priority != ClaimPriority.ARCHIVED]
+    long_supporting_title_ids = sorted(
+        n.id
+        for n in active_nodes
+        if n.priority != ClaimPriority.CORE
+        and len(_plain_title_text(n.title)) > _MAX_SUPPORTING_TITLE_CHARS
+    )
+    compound_title_ids = sorted(
+        n.id for n in active_nodes if _is_title_case_compound_bundle(n.title)
+    )
+    meta_verb_title_ids = sorted(
+        n.id
+        for n in active_nodes
+        if n.kind != ClaimKind.QUESTION and _starts_with_meta_verb(n.title)
+    )
+    verbose_edge_notes = sorted(
+        f"{edge.source} --{edge.kind.value}--> {edge.target}"
+        for edge in edges
+        if edge.source in nodes_by_id
+        and edge.target in nodes_by_id
+        and _is_verbose_edge_note(edge.note)
     )
 
     # Epistemic tension: stale/refuted/quarantined nodes or proposed claim-like nodes inside core cones
@@ -2370,6 +2492,26 @@ def analyze_knowledge_graph(
             f"Core claim titles exceeding {_MAX_CORE_TITLE_CHARS} plain-text chars ({len(long_core_title_ids)}): "
             f"{', '.join(long_core_title_ids)}. Tighten core titles to <= 68 chars (~6-10 words) so cards never truncate."
         )
+    if long_supporting_title_ids:
+        issues.append(
+            f"Supporting claim titles exceeding {_MAX_SUPPORTING_TITLE_CHARS} plain-text chars ({len(long_supporting_title_ids)}): "
+            f"{', '.join(long_supporting_title_ids)}. Tighten to <= 68 chars in plain sentence case."
+        )
+    if compound_title_ids:
+        issues.append(
+            f"Title-Case 'and' bundle titles ({len(compound_title_ids)}): "
+            f"{', '.join(compound_title_ids)}. Rewrite as plain sentence-case statements (Subject + verb) stating the result or logical role (or split if two independent claims)."
+        )
+    if meta_verb_title_ids:
+        issues.append(
+            f"Titles starting with imperative meta-verbs ({len(meta_verb_title_ids)}): "
+            f"{', '.join(meta_verb_title_ids)}. Rewrite as plain declarative statements ('X causes Y', not 'Prove/Show/Define X')."
+        )
+    if verbose_edge_notes:
+        issues.append(
+            f"Verbose edge notes exceeding {_MAX_EDGE_NOTE_CHARS} chars or 1 sentence ({len(verbose_edge_notes)}): "
+            f"{'; '.join(verbose_edge_notes)}. Leave blank when obvious from titles, or state what passes across the arrow in <= 10 plain words."
+        )
     if epistemic_tension_ids:
         issues.append(
             f"Epistemic tension in core support cone ({len(epistemic_tension_ids)} unresolved/flagged claims): "
@@ -2431,6 +2573,10 @@ def analyze_knowledge_graph(
         cluster_hygiene_issues=cluster_hygiene_issues,
         stub_or_boilerplate_ids=stub_or_boilerplate_ids,
         long_core_title_ids=long_core_title_ids,
+        long_supporting_title_ids=long_supporting_title_ids,
+        compound_title_ids=compound_title_ids,
+        meta_verb_title_ids=meta_verb_title_ids,
+        verbose_edge_notes=verbose_edge_notes,
         epistemic_tension_ids=epistemic_tension_ids,
         misprioritized_archived_ids=misprioritized_archived_ids,
         archived_stale_ids=archived_stale_ids,
@@ -2544,6 +2690,28 @@ def compact_structure_warnings(
             f"Core claim titles exceeding {_MAX_CORE_TITLE_CHARS} plain-text chars "
             f"(tighten to <= 68 chars): {', '.join(audit.long_core_title_ids)}."
         )
+    if audit.long_supporting_title_ids:
+        warnings.append(
+            f"Supporting claim titles exceeding {_MAX_SUPPORTING_TITLE_CHARS} plain-text chars "
+            f"(tighten to <= 68 chars): {', '.join(audit.long_supporting_title_ids)}."
+        )
+    if audit.compound_title_ids:
+        warnings.append(
+            f"Title-Case 'and' bundle titles (rewrite as plain declarative statements, or split): "
+            f"{', '.join(audit.compound_title_ids)}."
+        )
+    if audit.meta_verb_title_ids:
+        preview = ", ".join(audit.meta_verb_title_ids[:6])
+        extra = f" (+{len(audit.meta_verb_title_ids) - 6} more)" if len(audit.meta_verb_title_ids) > 6 else ""
+        warnings.append(
+            f"Imperative meta-verb titles (state 'X does Y', not 'Prove/Show/Define X'): {preview}{extra}."
+        )
+    if audit.verbose_edge_notes:
+        preview = "; ".join(audit.verbose_edge_notes[:5])
+        extra = f" (+{len(audit.verbose_edge_notes) - 5} more)" if len(audit.verbose_edge_notes) > 5 else ""
+        warnings.append(
+            f"Verbose edge notes (omit when obvious or trim to <= 10 plain words): {preview}{extra}."
+        )
     if audit.orphan_claim_ids:
         warnings.append(f"Orphan claims with zero edges: {', '.join(audit.orphan_claim_ids)}.")
     if audit.missing_core_spine and audit.total_claims >= 3:
@@ -2579,6 +2747,10 @@ def audit_graph_compact(
         "core_subgraph_connected": audit.core_subgraph_connected,
         "core_subgraph_disconnected_ids": list(audit.core_subgraph_disconnected_ids),
         "long_core_title_ids": list(audit.long_core_title_ids),
+        "long_supporting_title_ids": list(audit.long_supporting_title_ids),
+        "compound_title_ids": list(audit.compound_title_ids),
+        "meta_verb_title_ids": list(audit.meta_verb_title_ids),
+        "verbose_edge_notes": list(audit.verbose_edge_notes),
         "has_cycles": audit.has_dependency_cycle,
         "section_cycle_labels": list(audit.section_cycle_labels),
         "warnings": compact_structure_warnings(audit, max_warnings=max_warnings),

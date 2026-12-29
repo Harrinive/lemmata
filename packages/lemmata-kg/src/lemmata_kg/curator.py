@@ -129,8 +129,15 @@ Rules:
    answering the central question), `"supporting"` for lemmas, methods, side branches,
    and audits, and `"archived"` for dropped, obsolete, or superseded ideas (with optional
    `priority_rationale` as archive reason).
-5. Physics clarity: Use clean LaTeX ($...$) for physical symbols, units, and equations.
-   Keep claim IDs short and filename-safe ([A-Za-z0-9][A-Za-z0-9._-]*).
+5. Physics clarity: Prioritize plain language over complicated jargon. Write concise,
+   plain sentence-case statements (`Subject + verb`, <= 68 chars) for `title`s so each
+   claim's result or logical role is immediately clear — avoid imperative meta-verbs
+   ("Prove/Show/Define..."), Title-Case noun stacks, and "method and result" bundles
+   glued with "and". Leave edge `note` blank when titles already show the connection;
+   otherwise write <= 10 plain words stating what passes across the arrow (or why it
+   refutes/replaces), never summarizing an endpoint. Use clean LaTeX ($...$) for physical
+   symbols, units, and equations. Keep claim IDs short and filename-safe
+   ([A-Za-z0-9][A-Za-z0-9._-]*).
 6. Output ONLY valid JSON conforming to the CurationDelta schema (no surrounding prose).
 """
 

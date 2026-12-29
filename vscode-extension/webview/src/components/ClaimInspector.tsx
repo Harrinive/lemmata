@@ -5,7 +5,6 @@ import {
   formatClaimKindLabel,
   formatClaimPriorityLabel,
   formatEdgeKind,
-  formatFlowEdgeKind,
   formatNumber,
   formatSourcePathLine,
   formatSourceRoleLabel,
@@ -83,16 +82,31 @@ function buildRegimeEntries(node: GraphNode): RegimeEntry[] {
   return entries;
 }
 
-function upstreamRoleLabel(kind: string, isBackwardDep: boolean): string {
-  if (isSoftReferenceEdgeKind(kind)) return 'soft reference';
-  if (isBackwardDep) return formatEdgeKind(kind);
-  switch (kind) {
+function formatNeighborRelation(edge: GraphEdge): {
+  subjectId: string;
+  verb: string;
+  objectId: string;
+} {
+  if (isSoftReferenceEdgeKind(edge.kind)) {
+    return { subjectId: edge.source, verb: 'references', objectId: edge.target };
+  }
+  switch (edge.kind) {
+    case 'depends_on':
+      return { subjectId: edge.source, verb: 'depends on', objectId: edge.target };
+    case 'assumes':
+      return { subjectId: edge.source, verb: 'assumes', objectId: edge.target };
+    case 'derived_from':
+      return { subjectId: edge.target, verb: 'yields', objectId: edge.source };
+    case 'valid_in':
+      return { subjectId: edge.source, verb: 'is valid in', objectId: edge.target };
     case 'supports':
-      return 'supported by';
+      return { subjectId: edge.source, verb: 'supports', objectId: edge.target };
     case 'refutes':
-      return 'refuted by';
+      return { subjectId: edge.source, verb: 'refutes', objectId: edge.target };
+    case 'supersedes':
+      return { subjectId: edge.source, verb: 'supersedes', objectId: edge.target };
     default:
-      return formatEdgeKind(kind);
+      return { subjectId: edge.source, verb: formatEdgeKind(edge.kind), objectId: edge.target };
   }
 }
 
@@ -280,30 +294,35 @@ export function ClaimInspector({
   const nodeById = useMemo(() => new Map(allNodes.map((n) => [n.id, n])), [allNodes]);
 
   const { upstream, downstream, softRefs } = useMemo(() => {
-    const up: Array<{ edge: GraphEdge; neighbor: GraphNode; roleLabel: string }> = [];
-    const down: Array<{ edge: GraphEdge; neighbor: GraphNode; roleLabel: string }> = [];
-    const soft: Array<{ edge: GraphEdge; neighbor: GraphNode; roleLabel: string }> = [];
+    type NeighborItem = {
+      edge: GraphEdge;
+      neighbor: GraphNode;
+      relation: { subjectId: string; verb: string; objectId: string };
+    };
+    const up: NeighborItem[] = [];
+    const down: NeighborItem[] = [];
+    const soft: NeighborItem[] = [];
     for (const e of edges) {
       if (isSoftReferenceEdgeKind(e.kind)) {
         const otherId = e.source === node.id ? e.target : e.target === node.id ? e.source : null;
         if (otherId) {
           const neighbor = nodeById.get(otherId);
           if (neighbor) {
-            soft.push({ edge: e, neighbor, roleLabel: 'soft reference' });
+            soft.push({ edge: e, neighbor, relation: formatNeighborRelation(e) });
           }
         }
         continue;
       }
-      const { flowSource, flowTarget, reversed } = orientEdgeForFlow(e);
+      const { flowSource, flowTarget } = orientEdgeForFlow(e);
       if (flowTarget === node.id) {
         const src = nodeById.get(flowSource);
         if (src) {
-          up.push({ edge: e, neighbor: src, roleLabel: upstreamRoleLabel(e.kind, reversed) });
+          up.push({ edge: e, neighbor: src, relation: formatNeighborRelation(e) });
         }
       } else if (flowSource === node.id) {
         const dst = nodeById.get(flowTarget);
         if (dst) {
-          down.push({ edge: e, neighbor: dst, roleLabel: formatFlowEdgeKind(e.kind, reversed) });
+          down.push({ edge: e, neighbor: dst, relation: formatNeighborRelation(e) });
         }
       }
     }
@@ -904,89 +923,79 @@ export function ClaimInspector({
 
         {(upstream.length > 0 || downstream.length > 0 || softRefs.length > 0) && (
           <section className="wb-section" aria-label="Causal links">
-            <h3 className="wb-section-title">Causal Neighborhood</h3>
-            {upstream.length > 0 && (
-              <div className="wb-neighbor-group">
-                <div className="wb-neighbor-subhead">
-                  Upstream · Prerequisites &amp; Evidence ({upstream.length})
-                </div>
-                <div className="wb-neighbor-list">
-                  {upstream.map(({ edge, neighbor, roleLabel }) => (
-                    <button
-                      key={edge.id}
-                      type="button"
-                      className="wb-neighbor-btn"
-                      aria-label={`${stripLatexToAccessibleText(neighbor.title)} (${roleLabel})`}
-                      onClick={() => onSelectNode(neighbor.id)}
-                    >
-                      <span
-                        className={`wb-dot wb-dot-${neighbor.status}`}
-                        aria-hidden="true"
-                      />
-                      <span className="wb-neighbor-title">
-                        <MathText text={neighbor.title} inlineOnly />
-                      </span>
-                      <span className="wb-edge-tag">{roleLabel}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {downstream.length > 0 && (
-              <div className="wb-neighbor-group">
-                <div className="wb-neighbor-subhead">
-                  Downstream · Dependents ({downstream.length})
-                </div>
-                <div className="wb-neighbor-list">
-                  {downstream.map(({ edge, neighbor, roleLabel }) => (
-                    <button
-                      key={edge.id}
-                      type="button"
-                      className="wb-neighbor-btn"
-                      aria-label={`${stripLatexToAccessibleText(neighbor.title)} (${roleLabel})`}
-                      onClick={() => onSelectNode(neighbor.id)}
-                    >
-                      <span
-                        className={`wb-dot wb-dot-${neighbor.status}`}
-                        aria-hidden="true"
-                      />
-                      <span className="wb-neighbor-title">
-                        <MathText text={neighbor.title} inlineOnly />
-                      </span>
-                      <span className="wb-edge-tag">{roleLabel}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {softRefs.length > 0 && (
-              <div className="wb-neighbor-group">
-                <div className="wb-neighbor-subhead">
-                  Soft References ({softRefs.length})
-                </div>
-                <div className="wb-neighbor-list">
-                  {softRefs.map(({ edge, neighbor, roleLabel }) => (
-                    <button
-                      key={edge.id}
-                      type="button"
-                      className="wb-neighbor-btn"
-                      aria-label={`${stripLatexToAccessibleText(neighbor.title)} (${roleLabel})`}
-                      onClick={() => onSelectNode(neighbor.id)}
-                    >
-                      <span
-                        className={`wb-dot wb-dot-${neighbor.status}`}
-                        aria-hidden="true"
-                      />
-                      <span className="wb-neighbor-title">
-                        <MathText text={neighbor.title} inlineOnly />
-                      </span>
-                      <span className="wb-edge-tag">{roleLabel}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
+            <h3 className="wb-section-title">Connections</h3>
+            {(
+              [
+                {
+                  key: 'upstream',
+                  heading: `Feeds into ${node.id}`,
+                  items: upstream,
+                },
+                {
+                  key: 'downstream',
+                  heading: `Follows from ${node.id}`,
+                  items: downstream,
+                },
+                {
+                  key: 'soft',
+                  heading: 'Related references',
+                  items: softRefs,
+                },
+              ] as const
+            ).map(
+              (group) =>
+                group.items.length > 0 && (
+                  <div key={group.key} className="wb-neighbor-group">
+                    <div className="wb-neighbor-subhead">
+                      {group.heading} ({group.items.length})
+                    </div>
+                    <div className="wb-neighbor-list">
+                      {group.items.map(({ edge, neighbor, relation }) => {
+                        const relSentence = `${relation.subjectId} ${relation.verb} ${relation.objectId}`;
+                        const edgeNote = (edge.note ?? '').trim();
+                        return (
+                          <button
+                            key={edge.id}
+                            type="button"
+                            className="wb-neighbor-btn"
+                            aria-label={`${relSentence}: ${stripLatexToAccessibleText(neighbor.title)}`}
+                            onClick={() => onSelectNode(neighbor.id)}
+                          >
+                            <span
+                              className={`wb-dot wb-dot-${neighbor.status}`}
+                              aria-hidden="true"
+                            />
+                            <span className="wb-neighbor-body">
+                              <span className="wb-neighbor-rel" data-testid="neighbor-relation">
+                                <span
+                                  className={`wb-num ${relation.subjectId === neighbor.id ? 'wb-neighbor-rel-target' : 'wb-neighbor-rel-self'}`}
+                                >
+                                  {relation.subjectId}
+                                </span>
+                                {' '}
+                                <span className="wb-neighbor-rel-verb">{relation.verb}</span>
+                                {' '}
+                                <span
+                                  className={`wb-num ${relation.objectId === neighbor.id ? 'wb-neighbor-rel-target' : 'wb-neighbor-rel-self'}`}
+                                >
+                                  {relation.objectId}
+                                </span>
+                              </span>
+                              <span className="wb-neighbor-title">
+                                <MathText text={neighbor.title} inlineOnly />
+                              </span>
+                              {edgeNote && (
+                                <span className="wb-neighbor-note">
+                                  <MathText text={edgeNote} inlineOnly />
+                                </span>
+                              )}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ),
             )}
           </section>
         )}

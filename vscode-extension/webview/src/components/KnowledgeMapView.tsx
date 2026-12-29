@@ -44,6 +44,7 @@ import {
   formatClaimKindLabel,
   formatClaimPriorityLabel,
   formatEdgeKind,
+  formatEdgeSentenceVerb,
   formatFlowEdgeKind,
   formatInlineClaimQuote,
   formatInlineEdgeQuote,
@@ -477,10 +478,13 @@ const PREVIEW_ACTION_LABELS: Record<PreviewNodeAction, string> = {
 interface CausalEdgeData extends Record<string, unknown> {
   rawEdgeId: string;
   edge?: GraphEdge;
+  flowSourceId?: string;
+  flowTargetId?: string;
   sourceTitle?: string;
   targetTitle?: string;
   kind: string;
   labelText: string;
+  sentenceVerb?: string;
   bundleHeading?: string;
   tooltipText?: string;
   bundleCount?: number;
@@ -515,6 +519,9 @@ interface EdgeTooltipState {
   edge?: GraphEdge;
   kind: string;
   relationLabel: string;
+  sentenceVerb?: string;
+  sourceId?: string;
+  targetId?: string;
   sourceTitle: string;
   targetTitle: string;
   note?: string;
@@ -1881,10 +1888,22 @@ const EdgeTooltip = memo(function EdgeTooltip({
     return Array.from(groups.values());
   }, [isBundle, visiblePairs]);
 
+  const isCrossClaim = tooltip.role === 'cross-claim';
+  const hasSentenceIds = !isBundle && Boolean(tooltip.sourceId && tooltip.targetId);
+  const sentenceVerb =
+    tooltip.sentenceVerb ||
+    formatEdgeSentenceVerb(tooltip.kind, BACKWARD_DEPENDENCY_KINDS.has(tooltip.kind));
+  const showEndpointRows =
+    !isBundle &&
+    isCrossClaim &&
+    Boolean(tooltip.sourceTitle || tooltip.targetTitle);
+  const isCompactSingleLine =
+    !isBundle && !showEndpointRows && !tooltip.note;
+
   return (
     <div
       ref={tipRef}
-      className={`wb-edge-tooltip ${tooltip.pinned ? 'is-pinned' : ''}`}
+      className={`wb-edge-tooltip ${tooltip.pinned ? 'is-pinned' : ''} ${isCompactSingleLine ? 'is-compact' : ''}`.trim()}
       role={tooltip.pinned ? 'region' : 'tooltip'}
       aria-label={tooltip.pinned ? 'Link details' : undefined}
       data-testid="edge-tooltip"
@@ -1897,20 +1916,50 @@ const EdgeTooltip = memo(function EdgeTooltip({
     >
       <div className="wb-edge-tooltip-head">
         <span className="wb-edge-tooltip-kind">
-          <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true">
-            <line
-              x1="0"
-              y1="4"
-              x2="13"
-              y2="4"
-              stroke={swatchColor}
-              strokeWidth={semanticCat === 'supports' && !isBundle && !isPreviewAdd && !isPreviewRemove ? '1.5' : '1.8'}
-              strokeDasharray={swatchDash}
-              strokeLinecap={swatchLineCap}
-            />
-            <polygon points="12,1.5 18,4 12,6.5" fill={swatchColor} />
-          </svg>
-          <span>{heading}</span>
+          {isBundle ? (
+            <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true">
+              <line
+                x1="0"
+                y1="4"
+                x2="13"
+                y2="4"
+                stroke={swatchColor}
+                strokeWidth="1.8"
+                strokeDasharray={swatchDash}
+                strokeLinecap={swatchLineCap}
+              />
+              <polygon points="12,1.5 18,4 12,6.5" fill={swatchColor} />
+            </svg>
+          ) : (
+            <svg width="14" height="8" viewBox="0 0 14 8" aria-hidden="true">
+              <line
+                x1="0"
+                y1="4"
+                x2="14"
+                y2="4"
+                stroke={swatchColor}
+                strokeWidth={semanticCat === 'supports' && !isPreviewAdd && !isPreviewRemove ? '1.6' : '2'}
+                strokeDasharray={swatchDash}
+                strokeLinecap={swatchLineCap}
+              />
+            </svg>
+          )}
+          {hasSentenceIds ? (
+            <span className="wb-edge-tooltip-sentence" data-testid="edge-tooltip-sentence">
+              {isPreviewAdd ? (
+                <span className="wb-edge-tooltip-prefix">+ </span>
+              ) : isPreviewRemove ? (
+                <span className="wb-edge-tooltip-prefix">− </span>
+              ) : null}
+              <span className="wb-edge-tooltip-id wb-num">{tooltip.sourceId}</span>
+              {' '}
+              <span className="wb-edge-tooltip-rel">{sentenceVerb}</span>
+              {' '}
+              <span className="wb-edge-tooltip-id wb-num">{tooltip.targetId}</span>
+            </span>
+          ) : (
+            <span>{heading}</span>
+          )}
         </span>
         {tooltip.pinned && (
           <button
@@ -1977,13 +2026,34 @@ const EdgeTooltip = memo(function EdgeTooltip({
         )
       ) : (
         <>
-          {(tooltip.sourceTitle || tooltip.targetTitle) && (
-            <div className="wb-edge-tooltip-flow">
-              <MathText text={tooltip.sourceTitle} inlineOnly htmlOnly />
-              <span className="wb-edge-tooltip-arrow" aria-hidden="true">
-                →
-              </span>
-              <MathText text={tooltip.targetTitle} inlineOnly htmlOnly />
+          {showEndpointRows && (
+            <div className="wb-edge-tooltip-endpoints" data-testid="edge-tooltip-endpoints">
+              {tooltip.sourceTitle && (
+                <div className="wb-edge-tooltip-endpoint-row">
+                  {tooltip.sourceId && (
+                    <span className="wb-edge-id-badge wb-num">{tooltip.sourceId}</span>
+                  )}
+                  <span
+                    className="wb-edge-tooltip-singleline"
+                    title={stripLatexToAccessibleText(tooltip.sourceTitle)}
+                  >
+                    <MathText text={tooltip.sourceTitle} inlineOnly htmlOnly />
+                  </span>
+                </div>
+              )}
+              {tooltip.targetTitle && (
+                <div className="wb-edge-tooltip-endpoint-row">
+                  {tooltip.targetId && (
+                    <span className="wb-edge-id-badge wb-num">{tooltip.targetId}</span>
+                  )}
+                  <span
+                    className="wb-edge-tooltip-singleline"
+                    title={stripLatexToAccessibleText(tooltip.targetTitle)}
+                  >
+                    <MathText text={tooltip.targetTitle} inlineOnly htmlOnly />
+                  </span>
+                </div>
+              )}
             </div>
           )}
           {tooltip.note && (
@@ -3446,6 +3516,9 @@ function KnowledgeMapInner({
           edge: edgeData.edge,
           kind: edgeData.kind,
           relationLabel: edgeData.labelText,
+          sentenceVerb: edgeData.sentenceVerb,
+          sourceId: edgeData.flowSourceId,
+          targetId: edgeData.flowTargetId,
           sourceTitle: edgeData.sourceTitle ?? '',
           targetTitle: edgeData.targetTitle ?? '',
           note: note || undefined,
@@ -4855,10 +4928,13 @@ function KnowledgeMapInner({
         data: {
           rawEdgeId: e.id,
           edge: e,
+          flowSourceId: flowSource,
+          flowTargetId: flowTarget,
           sourceTitle: nodeById.get(flowSource)?.title ?? flowSource,
           targetTitle: nodeById.get(flowTarget)?.title ?? flowTarget,
           kind: e.kind,
           labelText: formatFlowEdgeKind(e.kind, reversed),
+          sentenceVerb: formatEdgeSentenceVerb(e.kind, reversed),
           isPreviewRemove,
           role,
           clusterId: isCrossCluster ? null : (sc ?? null),
@@ -4897,10 +4973,13 @@ function KnowledgeMapInner({
           },
           data: {
             rawEdgeId: ae.id,
+            flowSourceId: ae.flowSource,
+            flowTargetId: ae.flowTarget,
             sourceTitle: nodeById.get(ae.flowSource)?.title ?? ae.flowSource,
             targetTitle: nodeById.get(ae.flowTarget)?.title ?? ae.flowTarget,
             kind: ae.kind,
             labelText: ae.labelText,
+            sentenceVerb: formatEdgeSentenceVerb(ae.kind, ae.flowSource !== ae.rawSource),
             tooltipText: ae.note || undefined,
             role: 'preview-add',
             clusterId: sc && sc === tc ? sc : null,

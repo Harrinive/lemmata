@@ -1,5 +1,5 @@
 schema_version: 1
-lemmata_version: "0.5.1"
+lemmata_version: "0.5.2"
 
 shell:
   name: acpira

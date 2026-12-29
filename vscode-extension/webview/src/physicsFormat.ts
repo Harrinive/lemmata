@@ -1666,6 +1666,48 @@ export function formatFlowEdgeKind(kind: string, reversed: boolean): string {
   }
 }
 
+/**
+ * Format a plain-English verb phrase so `flowSource <verb> flowTarget` reads
+ * naturally left-to-right (e.g. `L-02 yields L-03`, `L-01 is required by L-02`).
+ */
+export function formatEdgeSentenceVerb(kind: string, reversed: boolean): string {
+  if (isSoftReferenceEdgeKind(kind)) return 'references';
+  if (reversed) {
+    switch (kind) {
+      case 'depends_on':
+        return 'is required by';
+      case 'assumes':
+        return 'is assumed by';
+      case 'derived_from':
+        return 'yields';
+      case 'valid_in':
+        return 'sets regime for';
+      case 'supersedes':
+        return 'is superseded by';
+      default:
+        return formatEdgeKind(kind);
+    }
+  }
+  switch (kind) {
+    case 'depends_on':
+      return 'depends on';
+    case 'assumes':
+      return 'assumes';
+    case 'derived_from':
+      return 'is derived from';
+    case 'valid_in':
+      return 'is valid in';
+    case 'supports':
+      return 'supports';
+    case 'refutes':
+      return 'refutes';
+    case 'supersedes':
+      return 'supersedes';
+    default:
+      return formatEdgeKind(kind);
+  }
+}
+
 export function basenameOf(filePath: string): string {
   const clean = (filePath ?? '').split('#', 1)[0] ?? '';
   return clean.split(/[\\/]/).pop() ?? clean;

@@ -5,6 +5,15 @@ See [ROADMAP.md](ROADMAP.md) for validation scope, maturity gates, and planned m
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-28
+
+### Changed
+- **Plain-language claim titles, concise arrow handoffs, and clearer Knowledge Map links (`plugins/lemmata`, `lemmata-cli`, `lemmata-kg`, `vscode-extension`).**
+  - Updated live agent context (`physics_context.md`), skills (`SKILL.md`, `corpus.md`), MCP schemas (`record_claims`), background curator, and editorial synthesizer prompts to require plain sentence-case declarative titles (`Subject + verb`, `<= 68` chars) stating each claim's result or logical role — avoiding imperative meta-verbs (`Prove/Show/Define...`), Title-Case noun stacks, and `"method and result"` `"and"` bundles — while keeping arrow notes blank by default or `<= 10` plain words describing what passes across the link.
+  - Extended `GraphStructureAudit` and inline `structural_warnings` in `lemmata-kg` with soft readability checks for long active supporting titles (`long_supporting_title_ids`), Title-Case `"and"` bundles (`compound_title_ids`), imperative meta-verb openings (`meta_verb_title_ids`), and verbose or multi-sentence edge notes (`verbose_edge_notes`).
+  - Redesigned single-edge tooltips on the Knowledge Map to read as plain directional sentences (`L-02 yields L-03`, `L-01 is required by L-02`), collapsing to a compact single-line pill when unannotated, omitting redundant repeated full titles on adjacent intra-section arrows, and displaying compact two-row ID endpoints only on cross-section arrows.
+  - Replaced the inspector's ambiguous Causal Neighborhood badges with a **Connections** section grouped into **Feeds into** and **Follows from**, showing explicit directional relations (`C-05 depends on C-01`, `L-06 yields C-05`) and optional short handoff notes on each neighbor row.
+
 ## [0.5.1] - 2026-12-28
 
 ### Fixed

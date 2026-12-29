@@ -1,28 +1,22 @@
 # Multi-File Corpus & Knowledge Map Reference
 
-Load for multi-file corpus curation (`survey_research_corpus` -> `record_claims`) or detailed graph rules.
+Load for multi-file curation (`survey_research_corpus` -> `record_claims`) or graph rules.
 
-## Survey, Priority & Clusters
-1. Call `survey_research_corpus` before deep reads; preserve derivations, audits, open questions, and retired paths.
-2. Assign `priority` orthogonally to `status` (3 tiers):
-   - `core`: 3–7 pillars (`<= 35%` share, titles `<= 74` chars), linked by core-to-core edges (order auto-derived from DAG).
-   - `supporting` *(default — omit)*: lemmas, methods, numerical checks, open questions, and audits.
-   - `archived`: retired/falsified work (`status="superseded"` or `"refuted"`, never `"stale"`), optional `archive_reason`, incoming `supersedes`/`refutes`.
-3. Use 3–7 Title-Case `cluster`s—always `>= 2` clusters at `>= 6` claims (never one monolithic cluster, singleton, or kebab-case slug; foundations first). Fold empty stubs into parent claims.
-4. Review `structural_warnings` when organizing the map.
+## Priority, Titles & Clusters
+1. Run `survey_research_corpus` first; keep derivations, audits, questions, retired work.
+2. Assign `priority` orthogonally to `status`:
+   - `core`: 3–7 pillars (`<= 35%`), linked core-to-core (order auto-derived).
+   - `supporting` *(default — omit)*: discoveries, lemmas, definitions, checks, questions, audits.
+   - `archived`: retired/falsified (`superseded`/`refuted`, not `stale`), optional `archive_reason`, incoming `supersedes`/`refutes`.
+3. Active titles (`<= 68` chars, cap `74`): sentence-case statements (`Subject+verb`, stating result or logical role — no `Prove/Show/Define` verbs, Title-Case stacks, or `"and"` bundles). Put proof details in `statement`; split only if later claims cite both. Short IDs (`C-01`, `L-01`, `D-01`, `E-01`, `H-01`).
+4. 3–7 Title-Case `cluster`s (Title Case for headers only; `>= 2` at `>= 6` claims; no singletons/kebab-case; foundations first). Fold stubs into parents; fix `structural_warnings`.
 
-## Kinds & Epistemic Calibration
-- `kind`: `assumption` | `analytic` | `numeric` | `question` (never `verified`).
-- `status`: `proposed` | `verified` | `stale` | `refuted` | `superseded` | `quarantined`.
-  A numeric draft stays proposed. Use run_id for its current receipt. Grounded `assumption`/`analytic` may be `verified` under one consistent rubric per cone. Reserve `stale` for active claims only.
+## Kinds, Statements & Artifacts
+- `kind`: `assumption` | `analytic` | `numeric` | `question`. `status`: `proposed` | `verified` | `stale` | `refuted` | `superseded` | `quarantined`. Numeric stays `proposed` with `run_id`; grounded `assumption`/`analytic` may be `verified` per cone; `stale` for active only.
+- `statement`: `summary`/para 1 states takeaway; define symbols/units; `$...$` inline, `$$...$$` display; structured `regime`.
+- `artifacts`: `file`, `anchor` (over lines), `run_id`, `hdf5_path`, `arxiv_id`, `doi`, `zotero_key` (`role`/citation `label` auto-derive). Attach figures directly.
 
-## Statements, Regimes & Artifacts
-- `statement`: Use `summary` or paragraph 1 for the takeaway. Define symbols and units. Use `$...$` in titles and `$$...$$` for key equations.
-- `regime`: Give explicit structured bounds per claim.
-- `artifacts`: `file`, `anchor` (`\label{...}`, heading, `def ...`; preferred over `line_start`/`line_end`), `run_id`, `hdf5_path`, `arxiv_id`, `doi`, `zotero_key`. `role` and citation `label` auto-derive. Attach figures directly.
-
-## Edge Semantics & Refactors
-- Staleness: `depends_on`/`assumes`/`derived_from`/`valid_in` `target -> source`; `supports` `source -> target`; `visualizes` `claim -> figure`.
-- Direction: `new --supersedes--> old`; `counterexample --refutes--> target(status="refuted")`.
-- Forbid antiparallel loops (`depends_on` + reverse `supports`), `supports`-closed cycles, `depends_on`/`derived_from`/`assumes` targeting `question`, and `supports` from `question`.
-- In `propose_knowledge_refactor`, prefer non-destructive `append_statement` and `add_artifacts` on protected claims.
+## Edges & Refactors
+- Staleness: `depends_on`/`assumes`/`derived_from`/`valid_in` `target -> source`; `supports` `source -> target`; `visualizes` `claim -> figure`. `new --supersedes--> old`; `counterexample --refutes--> target(refuted)`.
+- Edge `note`: blank if obvious; else `<= 10` plain words on what crosses the arrow (or why it refutes/replaces), never summarizing an endpoint.
+- No antiparallel loops, `supports`-closed cycles, `question` prerequisites, or `supports` from `question`. Prefer `append_statement`/`add_artifacts` in `propose_knowledge_refactor`.

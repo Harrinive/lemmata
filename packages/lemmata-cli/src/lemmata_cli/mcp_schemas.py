@@ -188,7 +188,10 @@ class InlineEdgeInput(BaseModel):
 
     target: _LinkId = Field(validation_alias=AliasChoices("target", "to"))
     kind: EdgeKindLiteral = Field("depends_on", validation_alias=AliasChoices("kind", "edge_kind"))
-    note: str = ""
+    note: str = Field(
+        "",
+        description="Optional <=10 plain words on what crosses the link (omit if obvious; never summarize an endpoint).",
+    )
 
 
 class EdgeInput(InlineEdgeInput):
@@ -217,7 +220,10 @@ class ClaimInput(BaseModel):
 
     id: _LinkId | None = Field(None, validation_alias=AliasChoices("id", "claim_id"))
     kind: ClaimKindLiteral = "numeric"
-    title: str = Field(min_length=1)
+    title: str = Field(
+        min_length=1,
+        description="Plain sentence-case statement (Subject+verb, <=68 chars): what is true or established; no 'Prove/Show/Define' or Title-Case 'and' bundles.",
+    )
     statement: str
     summary: str = ""
 

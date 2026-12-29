@@ -1866,5 +1866,139 @@ def test_frontier_competing_pictures_ignores_dependent_chain(tmp_path: Path) -> 
     assert q1_comp.reason == "competing_pictures"
 
 
+@pytest.mark.unit
+def test_readability_audit_flags_long_supporting_titles_compound_bundles_and_verbose_edge_notes(
+    tmp_path: Path,
+) -> None:
+    """Audit flags long supporting titles, Title-Case 'and' bundles, and verbose edge notes."""
+    from lemmata_kg.organizer import audit_graph_compact, compact_structure_warnings
+
+    (tmp_path / "notes.tex").write_text("% proof notes\n", encoding="utf-8")
+    eng = KnowledgeGraphEngine(tmp_path)
+    nodes = [
+        ClaimNode(
+            id="C-01",
+            kind=ClaimKind.ANALYTIC,
+            title="Cut-vertices and bridges prevent fractional flux jumps",
+            statement="Main theorem.",
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.CORE,
+            cluster="Core Results",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+        ClaimNode(
+            id="L-01",
+            kind=ClaimKind.ANALYTIC,
+            title="Reciprocity Jump-Size Formula and Current-Division Bounds",
+            statement="Method + result glued in Title Case.",
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.SUPPORTING,
+            cluster="Core Results",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+        ClaimNode(
+            id="L-02",
+            kind=ClaimKind.ANALYTIC,
+            title="Kirchhoff spanning trees and Wheatstone bridges identify zero current shares",
+            statement="Sentence case with proper nouns stays clean despite >74 chars? Wait: check length.",
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.SUPPORTING,
+            cluster="Core Results",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+        ClaimNode(
+            id="L-03",
+            kind=ClaimKind.ANALYTIC,
+            title="Kirchhoff spanning trees and Wheatstone bridges find zero shares",
+            statement="Short sentence-case title with proper nouns and 'and' must NOT be flagged.",
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.SUPPORTING,
+            cluster="Core Results",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+        ClaimNode(
+            id="L-04",
+            kind=ClaimKind.ANALYTIC,
+            title="Prove no large tileable LIL-free 2D lattice exists",
+            statement="Imperative meta-verb opening must be flagged.",
+            status=EpistemicStatus.VERIFIED,
+            priority=ClaimPriority.SUPPORTING,
+            cluster="Core Results",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+        ClaimNode(
+            id="A-01",
+            kind=ClaimKind.ANALYTIC,
+            title="Obsolete Long Archived Title With Many Capitalized Words and Bundles Exceeding Seventy Four Characters",
+            statement="Archived node is ignored by active title readability checks.",
+            status=EpistemicStatus.SUPERSEDED,
+            priority=ClaimPriority.ARCHIVED,
+            priority_rationale="Replaced by C-01.",
+            cluster="Retired",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+    ]
+    for node in nodes:
+        eng.upsert_node(node, actor="agent")
+
+    for edge in (
+        KnowledgeEdge(
+            source="L-02",
+            target="L-01",
+            kind=EdgeKind.DERIVED_FROM,
+            note=(
+                "Classifies vanishing versus fractional current-pattern shares via "
+                "2-connected blocks and Kirchhoff spanning-tree polynomials."
+            ),
+        ),
+        KnowledgeEdge(
+            source="L-03",
+            target="L-02",
+            kind=EdgeKind.DERIVED_FROM,
+            note="Uses L-02 bound. Also repeats the derivation.",
+        ),
+        KnowledgeEdge(
+            source="C-01",
+            target="L-03",
+            kind=EdgeKind.DERIVED_FROM,
+            note="Applies Fig. 2 current-share bound.",
+        ),
+        KnowledgeEdge(
+            source="C-01",
+            target="A-01",
+            kind=EdgeKind.SUPERSEDES,
+            note="",
+        ),
+    ):
+        eng.add_edge(edge)
+
+    audit = analyze_knowledge_graph(tmp_path, include_corpus_coverage=False)
+    assert audit.long_core_title_ids == []
+    assert audit.long_supporting_title_ids == ["L-02"]
+    assert audit.compound_title_ids == ["L-01"]
+    assert audit.meta_verb_title_ids == ["L-04"]
+    assert audit.verbose_edge_notes == [
+        "L-02 --derived_from--> L-01",
+        "L-03 --derived_from--> L-02",
+    ]
+
+    warnings = compact_structure_warnings(audit, max_warnings=12)
+    joined_warnings = "\n".join(warnings)
+    assert "Supporting claim titles exceeding 74" in joined_warnings
+    assert "Title-Case 'and' bundle titles" in joined_warnings
+    assert "Imperative meta-verb titles" in joined_warnings
+    assert "Verbose edge notes" in joined_warnings
+
+    compact = audit_graph_compact(tmp_path, max_warnings=12)
+    assert compact["long_supporting_title_ids"] == ["L-02"]
+    assert compact["compound_title_ids"] == ["L-01"]
+    assert compact["meta_verb_title_ids"] == ["L-04"]
+    assert compact["verbose_edge_notes"] == [
+        "L-02 --derived_from--> L-01",
+        "L-03 --derived_from--> L-02",
+    ]
+
+
+
 
 

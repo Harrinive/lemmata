@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "lemmata-cli"
-version = "0.5.1"
+version = "0.5.2"
 description = "Unified CLI, Visual Workbench viewer, and MCP server for lemmata"
 requires-python = ">=3.11"
 license = "MIT"
@@ -21,13 +21,13 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Physics",
 ]
 dependencies = [
-    "lemmata-core>=0.5.1",
-    "lemmata-upstream>=0.5.1",
-    "lemmata-runs>=0.5.1",
-    "lemmata-verify>=0.5.1",
-    "lemmata-gc>=0.5.1",
-    "lemmata-hpc>=0.5.1",
-    "lemmata-kg>=0.5.1",
+    "lemmata-core>=0.5.2",
+    "lemmata-upstream>=0.5.2",
+    "lemmata-runs>=0.5.2",
+    "lemmata-verify>=0.5.2",
+    "lemmata-gc>=0.5.2",
+    "lemmata-hpc>=0.5.2",
+    "lemmata-kg>=0.5.2",
     "pydantic>=2.9.0",
     "pyyaml>=6.0.2",
     "tomlkit>=0.13.2,<1",
