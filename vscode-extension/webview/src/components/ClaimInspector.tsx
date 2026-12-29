@@ -437,13 +437,17 @@ export function ClaimInspector({
       <div className="wb-inspector-head">
         <div className="wb-inspector-meta-line wb-num">
           <span className={`wb-dot wb-dot-${node.status}`} aria-hidden="true" />
-          <span className="wb-inspector-id">{node.id}</span>
-          <span className="wb-meta-sep" aria-hidden="true">·</span>
-          <span className={`wb-inspector-status wb-status-text-${node.status}`}>
-            {formatStatusLabel(node.status)}
+          <span className="wb-inspector-meta-main">
+            <span className="wb-inspector-id" title={node.id}>
+              {node.id}
+            </span>
+            <span className="wb-meta-sep" aria-hidden="true">·</span>
+            <span className={`wb-inspector-status wb-status-text-${node.status}`}>
+              {formatStatusLabel(node.status)}
+            </span>
+            <span className="wb-meta-sep" aria-hidden="true">·</span>
+            <span className="wb-inspector-kind">{kindLabel}</span>
           </span>
-          <span className="wb-meta-sep" aria-hidden="true">·</span>
-          <span className="wb-inspector-kind">{kindLabel}</span>
           {priority === 'core' && (
             <span className="wb-inspector-prio wb-inspector-prio-core" title={priorityLabel}>
               <span className="wb-core-mark" aria-hidden="true" />

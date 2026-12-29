@@ -218,7 +218,11 @@ class ClaimInput(BaseModel):
                 raise ValueError("Unsupported claim field 'receipt'. Use receipt_id.")
         return value
 
-    id: _LinkId | None = Field(None, validation_alias=AliasChoices("id", "claim_id"))
+    id: _LinkId | None = Field(
+        None,
+        validation_alias=AliasChoices("id", "claim_id"),
+        description="Short ID (<=16 chars, e.g. C-01); omit to auto-generate.",
+    )
     kind: ClaimKindLiteral = "numeric"
     title: str = Field(
         min_length=1,

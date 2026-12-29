@@ -1848,7 +1848,9 @@ body,
   background: var(--surface-card-hover);
 }
 .wb-claim-card:hover:not(.is-selected):not([data-preview-action]) {
-  border-color: var(--brand-border);
+  border-top-color: var(--brand-border);
+  border-right-color: var(--brand-border);
+  border-bottom-color: var(--brand-border);
 }
 
 .wb-claim-card[data-priority="core"]:hover {
@@ -1867,7 +1869,9 @@ body,
   background-color: var(--prio-archived-surface-hover);
 }
 .wb-claim-card[data-priority="archived"]:hover:not(.is-selected):not([data-preview-action]) {
-  border-color: var(--line-strong);
+  border-top-color: var(--line-strong);
+  border-right-color: var(--line-strong);
+  border-bottom-color: var(--line-strong);
 }
 
 .wb-claim-card.is-selected {
@@ -2017,6 +2021,7 @@ body,
   align-items: center;
   gap: 5px;
   min-width: 0;
+  overflow: hidden;
   font-family: var(--font-mono);
   font-size: 10.5px;
   line-height: 1.3;
@@ -2029,11 +2034,23 @@ body,
   margin: 0 1px 0 0;
 }
 
+.wb-claim-meta-main {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
 .wb-claim-meta-id {
   font-weight: 600;
   color: var(--fg-1);
   white-space: nowrap;
-  flex: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 0 1 auto;
 }
 
 .wb-meta-sep {
@@ -2045,13 +2062,12 @@ body,
 .wb-claim-meta-kind {
   color: var(--fg-2);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
+  flex: none;
 }
 
 .wb-claim-meta-right {
   margin-left: auto;
+  padding-left: 6px;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -2485,6 +2501,7 @@ body,
   align-items: center;
   gap: 5px;
   min-width: 0;
+  overflow: hidden;
   font-family: var(--font-mono);
   font-size: 10.5px;
   line-height: 1.3;
@@ -2499,6 +2516,7 @@ body,
 
 .wb-micro-status {
   margin-left: auto;
+  padding-left: 6px;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -2630,16 +2648,9 @@ body,
 .wb-slide-focal-box {
   padding: 7px 9px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--line);
-  border-left: 2.5px solid var(--line-strong);
+  border: 1px solid var(--line-strong);
   background: var(--bg-1);
   color: var(--fg-1);
-}
-.wb-slide-focal-question {
-  border-left-color: var(--brand);
-}
-.wb-slide-focal-assumption {
-  border-left-color: var(--ep-stale);
 }
 
 .wb-micro-artifacts {
@@ -3481,9 +3492,12 @@ body,
 .wb-search-row-meta {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 5px;
+  min-width: 0;
   font-size: 11px;
   color: var(--fg-3);
+  overflow-wrap: anywhere;
 }
 
 .wb-lightbox {
@@ -4177,6 +4191,15 @@ body,
   height: 7px;
 }
 
+.wb-inspector-meta-main {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
 .wb-inspector-status {
   font-weight: 600;
   flex: none;
@@ -4184,13 +4207,13 @@ body,
 
 .wb-inspector-kind {
   color: var(--fg-2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
+  white-space: nowrap;
+  flex: none;
 }
 
 .wb-inspector-prio {
   margin-left: auto;
+  padding-left: 6px;
   font-weight: 600;
   flex: none;
   white-space: nowrap;
@@ -4255,7 +4278,11 @@ body,
   font-size: 11px;
   font-weight: 600;
   color: var(--fg-strong);
-  flex: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 0 1 auto;
 }
 
 .wb-inspector-title {
@@ -4620,6 +4647,7 @@ body,
   font-size: 11px;
   line-height: 1.25;
   color: var(--fg-3);
+  overflow-wrap: anywhere;
 }
 
 .wb-neighbor-rel-target {
@@ -7806,6 +7834,8 @@ button.wb-source-row:hover {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex: 1;
+  min-width: 0;
   flex-wrap: wrap;
 }
 

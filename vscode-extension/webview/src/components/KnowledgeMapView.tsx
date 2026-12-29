@@ -1333,32 +1333,39 @@ const ClaimCardNode = memo(function ClaimCardNode({
       </div>
     ) : null;
 
-  const renderCompactFace = () => (
-    <div className="wb-claim-meso-face">
-      <div className="wb-claim-meta-row wb-num">
-        {statusIndicator}
-        <span className="wb-claim-meta-id">{claim.id}</span>
-        <span className="wb-meta-sep" aria-hidden="true">·</span>
-        <span className={`wb-claim-meta-kind wb-kind-text-${claimKind}`}>{kindLabel}</span>
-        <span className="wb-claim-meta-right">
-          {priority === 'core' ? (
-            <span className="wb-claim-meta-core" title={priorityLabel}>
-              <span className="wb-core-mark" aria-hidden="true" />
-              <span>{coreOrder !== null ? `#${coreOrder}` : 'Core'}</span>
-            </span>
-          ) : priority === 'archived' ? (
-            <span className="wb-claim-meta-archived">Archived</span>
-          ) : claimKind === 'question' ? (
-            <span className="wb-claim-meta-open">○ Open</span>
-          ) : null}
+  const renderCompactFace = () => {
+    const compactRightBadge =
+      priority === 'core' ? (
+        <span className="wb-claim-meta-core" title={priorityLabel}>
+          <span className="wb-core-mark" aria-hidden="true" />
+          <span>{coreOrder !== null ? `#${coreOrder}` : 'Core'}</span>
         </span>
+      ) : priority === 'archived' ? (
+        <span className="wb-claim-meta-archived">Archived</span>
+      ) : claimKind === 'question' ? (
+        <span className="wb-claim-meta-open">○ Open</span>
+      ) : null;
+
+    return (
+      <div className="wb-claim-meso-face">
+        <div className="wb-claim-meta-row wb-num">
+          {statusIndicator}
+          <span className="wb-claim-meta-main">
+            <span className="wb-claim-meta-id" title={claim.id}>
+              {claim.id}
+            </span>
+            <span className="wb-meta-sep" aria-hidden="true">·</span>
+            <span className={`wb-claim-meta-kind wb-kind-text-${claimKind}`}>{kindLabel}</span>
+          </span>
+          {compactRightBadge && <span className="wb-claim-meta-right">{compactRightBadge}</span>}
+        </div>
+        <div className="wb-claim-title">
+          <MathText text={cardTitle} inlineOnly htmlOnly />
+        </div>
+        {liveProgressStrip}
       </div>
-      <div className="wb-claim-title">
-        <MathText text={cardTitle} inlineOnly htmlOnly />
-      </div>
-      {liveProgressStrip}
-    </div>
-  );
+    );
+  };
 
   // Four auto-inferred Micro slide layouts (ADR 0004): figure, equation, metric, statement.
   // Complete short punchlines with zero mid-sentence "..." truncation and snug content-fitted height.
@@ -1368,9 +1375,13 @@ const ClaimCardNode = memo(function ClaimCardNode({
       <div className={`wb-micro-stack wb-unified-card wb-slide-${slide.kind}`}>
         <div className="wb-micro-head wb-num">
           {statusIndicator}
-          <span className="wb-claim-meta-id">{claim.id}</span>
-          <span className="wb-meta-sep" aria-hidden="true">·</span>
-          <span className={`wb-claim-meta-kind wb-kind-text-${claimKind}`}>{kindLabel}</span>
+          <span className="wb-claim-meta-main">
+            <span className="wb-claim-meta-id" title={claim.id}>
+              {claim.id}
+            </span>
+            <span className="wb-meta-sep" aria-hidden="true">·</span>
+            <span className={`wb-claim-meta-kind wb-kind-text-${claimKind}`}>{kindLabel}</span>
+          </span>
           <span className="wb-micro-status wb-num">
             {priority === 'core' && (
               <>
@@ -1480,7 +1491,7 @@ const ClaimCardNode = memo(function ClaimCardNode({
                     title={tooltip}
                     onClick={(e) => e.stopPropagation()}
                   >
-                    {chipText}
+                    <span className="wb-truncate">{chipText}</span>
                   </a>
                 );
               }
@@ -1495,7 +1506,7 @@ const ClaimCardNode = memo(function ClaimCardNode({
                     onOpenSource(art);
                   }}
                 >
-                  {chipText}
+                  <span className="wb-truncate">{chipText}</span>
                 </button>
               );
             })}
@@ -6888,14 +6899,18 @@ function KnowledgeMapInner({
                   liveSlideNode ? (
                     <div className="wb-inspector-meta-line wb-num">
                       <span className={`wb-dot wb-dot-${liveSlideNode.status}`} aria-hidden="true" />
-                      <span className="wb-inspector-id">{liveSlideNode.id}</span>
-                      <span className="wb-meta-sep" aria-hidden="true">·</span>
-                      <span className={`wb-inspector-status wb-status-text-${liveSlideNode.status}`}>
-                        {formatStatusLabel(liveSlideNode.status)}
-                      </span>
-                      <span className="wb-meta-sep" aria-hidden="true">·</span>
-                      <span className="wb-inspector-kind">
-                        {formatClaimKindLabel(liveSlideNode.kind)}
+                      <span className="wb-inspector-meta-main">
+                        <span className="wb-inspector-id" title={liveSlideNode.id}>
+                          {liveSlideNode.id}
+                        </span>
+                        <span className="wb-meta-sep" aria-hidden="true">·</span>
+                        <span className={`wb-inspector-status wb-status-text-${liveSlideNode.status}`}>
+                          {formatStatusLabel(liveSlideNode.status)}
+                        </span>
+                        <span className="wb-meta-sep" aria-hidden="true">·</span>
+                        <span className="wb-inspector-kind">
+                          {formatClaimKindLabel(liveSlideNode.kind)}
+                        </span>
                       </span>
                     </div>
                   ) : undefined

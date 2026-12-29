@@ -137,6 +137,27 @@ def make_workspace(workspace: Path) -> None:
         ),
         actor="human",
     )
+    engine.upsert_node(
+        ClaimNode(
+            id="nm-excited-state-reliability-with-very-long-slug",
+            title="How trustworthy is DMRG for excited states in these chains?",
+            kind=ClaimKind.QUESTION,
+            cluster="Performance",
+            statement="Open question with a long claim filename that must never push the Open badge outside the card.",
+        ),
+        actor="human",
+    )
+    engine.upsert_node(
+        ClaimNode(
+            id="pc-grounded-gap-certificate-long-core-slug",
+            title="A grounded chain preserves a spectral gap at every length",
+            kind=ClaimKind.ANALYTIC,
+            priority=ClaimPriority.CORE,
+            cluster="Performance",
+            statement="Core claim with a long claim filename that must keep its Core badge inside the card and inspector.",
+        ),
+        actor="human",
+    )
     data_path = "runs/sweep.h5"
     with h5py.File(workspace / data_path, "w") as store:
         store.create_dataset(DATASET_PATH, data=[[1.0, 2.0], [3.0, 4.0]])
@@ -213,6 +234,68 @@ def check_map(page: Page, url: str) -> None:
     expect(filename).to_have_attribute("title", f"runs/{FIGURE_NAME}")
     assert_visible_suffix(filename, ".png")
     emit("expanded slide shows the figure extension when the stem is too long", passed=True)
+    page.keyboard.press("Escape")
+    expect(page.locator('[data-testid="expanded-slide-view"]')).to_have_count(0)
+
+    for mode, right_sel in (("meso", ".wb-claim-meta-right"), ("micro", ".wb-micro-status")):
+        page.get_by_role("button", name=mode.capitalize(), exact=True).click()
+        for cid in (
+            "nm-excited-state-reliability-with-very-long-slug",
+            "pc-grounded-gap-certificate-long-core-slug",
+        ):
+            card = page.locator(f'[data-claim-id="{cid}"][data-card-mode="{mode}"]')
+            expect(card).to_have_count(1)
+            ok, detail = card.evaluate(
+                """(cardEl, { cid, rightSel }) => {
+                    const cardRect = cardEl.getBoundingClientRect();
+                    const idEl = cardEl.querySelector('.wb-claim-meta-id');
+                    const kindEl = cardEl.querySelector('.wb-claim-meta-kind');
+                    const rightEl = cardEl.querySelector(rightSel);
+                    if (!idEl || !kindEl || !rightEl) return [false, 'missing meta elements'];
+                    if (idEl.getAttribute('title') !== cid) return [false, 'missing id tooltip'];
+                    if (idEl.scrollWidth <= idEl.clientWidth + 1) return [false, 'long id did not truncate'];
+                    if (kindEl.scrollWidth > kindEl.clientWidth + 1) return [false, 'kind label truncated'];
+                    const rr = rightEl.getBoundingClientRect();
+                    if (rr.width <= 0 || rr.right > cardRect.right - 1) {
+                        return [false, `right badge out of frame: ${rr.right} > ${cardRect.right}`];
+                    }
+                    if (rightEl.scrollWidth > rightEl.clientWidth + 1) return [false, 'right badge clipped'];
+                    return [true, 'ok'];
+                }""",
+                {"cid": cid, "rightSel": right_sel},
+            )
+            assert ok, f"{mode} {cid}: {detail}"
+
+    page.locator('[data-claim-id="pc-grounded-gap-certificate-long-core-slug"]').click()
+    insp_line = page.locator('[data-testid="claim-inspector"] .wb-inspector-meta-line')
+    expect(insp_line).to_be_visible()
+    insp_ok, insp_detail = insp_line.evaluate(
+        """(line) => {
+            const lr = line.getBoundingClientRect();
+            const idEl = line.querySelector('.wb-inspector-id');
+            const stEl = line.querySelector('.wb-inspector-status');
+            const kdEl = line.querySelector('.wb-inspector-kind');
+            const prEl = line.querySelector('.wb-inspector-prio');
+            if (!idEl || !stEl || !kdEl || !prEl) return [false, 'missing inspector header parts'];
+            if (idEl.getAttribute('title') !== 'pc-grounded-gap-certificate-long-core-slug') {
+                return [false, 'missing inspector id tooltip'];
+            }
+            if (idEl.scrollWidth <= idEl.clientWidth + 1) return [false, 'long inspector id did not truncate'];
+            for (const el of [stEl, kdEl, prEl]) {
+                const r = el.getBoundingClientRect();
+                if (r.right > lr.right + 0.5 || el.scrollWidth > el.clientWidth + 1) {
+                    return [false, `clipped ${el.className}`];
+                }
+            }
+            return [true, 'ok'];
+        }"""
+    )
+    assert insp_ok, f"inspector long id: {insp_detail}"
+    page.keyboard.press("Escape")
+    emit(
+        "long claim IDs truncate cleanly while keeping kind, Open, and Core badges inside frame",
+        passed=True,
+    )
 
 
 def check_data_drawer(page: Page, url: str) -> None:

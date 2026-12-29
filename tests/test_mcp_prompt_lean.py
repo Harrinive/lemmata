@@ -60,6 +60,13 @@ def test_prompts_and_mcp_schemas_stay_within_lean_byte_budgets(tmp_path: Path) -
     )
     assert local_bytes <= 16_000
 
+    record_claims_tool = next(t for t in tools_local if t.name == "record_claims")
+    claim_id_schema = (
+        record_claims_tool.input_schema["$defs"]["ClaimInput"]["properties"]["id"]
+    )
+    assert "<=16 chars" in claim_id_schema["description"]
+    assert "omit" in claim_id_schema["description"].lower()
+
     # Invalid calls still return actionable boundary hints
     tools_map: dict[str, Any] = srv_local._tool_manager._tools
     bad_claim = tools_map["record_claims"].fn(
