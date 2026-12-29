@@ -80,6 +80,10 @@ def test_python_regime_formatting_preserves_physics_subscripts_and_abs_bars() ->
     # Existing prose-key behavior stays intact
     assert format_regime_value("incoherent_2pi_jumps") == "incoherent 2π jumps"
     assert format_physics_key("psi_parameter") == "Psi parameter"
+    # Preserve bare summation/product operator indices in regime strings while humanizing English words
+    assert format_regime_value("sum_k |L_jk| << L_jj") == "sum_k |L_jk| << L_jj"
+    assert format_regime_value("sum_total") == "sum total"
+    assert format_regime_value("sum_in") == "sum in"
 
 
 @pytest.mark.unit
@@ -143,6 +147,95 @@ def test_webview_bare_physics_math_comma_subscripts_star_and_operators(tmp_path:
         assert "W_*" not in visible
         assert "&lt;=" not in visible
         assert "&gt;=" not in visible
+
+
+@pytest.mark.unit
+def test_webview_bare_physics_math_sums_unary_minus_products_and_big_o(tmp_path: Path) -> None:
+    math_path = json.dumps(str(WEBVIEW_DIR / "components" / "MathText.tsx"))
+    fmt_path = json.dumps(str(WEBVIEW_DIR / "physicsFormat.ts"))
+    source = "\n".join(
+        [
+            "import React from 'react';",
+            "import { renderToStaticMarkup } from 'react-dom/server';",
+            f"import {{ MathText, promoteBarePhysicsMath }} from {math_path};",
+            f"import {{ humanizeRegimeValue }} from {fmt_path};",
+            "const cases = {",
+            "  psiCard: 'For sum_{k!=j}|L_jk| << L_jj, E_L,j = phi_0^2/L_jj and g_jk = -phi_0^2 L_jk/(L_jj L_kk), with O(rho^2) corrections.',",
+            "  psiCardBraced: 'For sum_{k!=j}|L_{jk}| << L_{jj}, E_{L,j} = phi_0^2/L_{jj} and g_{jk} = -phi_0^2 L_{jk}/(L_{jj} L_{kk}), with O(rho^2) corrections.',",
+            "  psiCardMixedDollar: 'For sum_{k!=j}$|L_{jk}| \\\\ll L_{jj}$, with O(rho) corrections.',",
+            "  doubleSum: 'sum_j sum_{k!=j} |L_jk| <= 0.1 L_jj and prod_{k=1}^N lambda_k',",
+            "  integralsAndLimits: 'int_0^inf f_0(x_1), int_{-inf}^{inf}, lim_{eta->0+} C_par, max_{k!=j} |L_jk|, argmin_{k} |L_jk|',",
+            "  mathFuncs: 'sqrt(8 E_J E_C), exp(-E_J/E_C), cos(phi_ext), Tr(H_eff), P(N_t >= 16)',",
+            "  negFrac: 'g_jk = -(phi_0^2 L_jk)/(L_jj L_kk)',",
+            "  recipAndPm: '1/(L_jj L_kk) and +/-g_jk',",
+            "  hamProd: 'H_int = g_jk n_j n_k and E_k = 1/2 L_k I_k^2',",
+            "  adjacentKets: '|0>|1> and sum_{k!=j}g_jk',",
+            "  subOpComma: 'P_>=3, Q_>=3 <= 10^-5 and P_{>=3} <= 10^{-5}',",
+            "  regimeSum: humanizeRegimeValue('sum_k |L_jk| << L_jj'),",
+            "  regimeSumTotal: humanizeRegimeValue('sum_total'),",
+            "  guards: 'large-chi omega_r, E_J phi-biased, sum_total, sum_in, int_max, max_iter, E_1-E_2, - E_J, a (E_J), e.g.(E_J), pre-alpha, `sum_{k!=j}`',",
+            "};",
+            "const promoted = Object.fromEntries(Object.entries(cases).map(([k, v]) => [k, promoteBarePhysicsMath(v)]));",
+            "const html = Object.fromEntries(Object.entries(cases).map(([k, v]) => [k, renderToStaticMarkup(React.createElement(MathText, { text: v, inlineOnly: true }))]));",
+            "console.log(JSON.stringify({ promoted, html }));",
+        ]
+    )
+    data = _run_ts_harness(tmp_path, "math_sum_neg_bigo", source)
+    promoted = data["promoted"]
+    html = data["html"]
+
+    expected_psi = (
+        r"For $\sum_{k \neq j} |L_{jk}| \ll L_{jj}$, "
+        r"$E_{L,j} = \phi_0^2/L_{jj}$ and "
+        r"$g_{jk} = -\phi_0^2 L_{jk}/(L_{jj} L_{kk})$, "
+        r"with $O(\rho^2)$ corrections."
+    )
+    assert promoted["psiCard"] == expected_psi
+    assert promoted["psiCardBraced"] == expected_psi
+    assert promoted["psiCardMixedDollar"] == r"For $\sum_{k \neq j}$ $|L_{jk}| \ll L_{jj}$, with $O(\rho)$ corrections."
+    assert promoted["doubleSum"] == r"$\sum_j \sum_{k \neq j} |L_{jk}| \leq 0.1 L_{jj}$ and $\prod_{k=1}^N \lambda_k$"
+    assert promoted["integralsAndLimits"] == (
+        r"$\int_0^{\infty} f_0(x_1)$, $\int_{-\infty}^{\infty}$, "
+        r"$\lim_{\eta \to 0^{+}} C_{\text{par}}$, $\max_{k \neq j} |L_{jk}|$, "
+        r"$\operatorname*{arg\,min}_{k} |L_{jk}|$"
+    )
+    assert promoted["mathFuncs"] == (
+        r"$\sqrt{8 E_J E_C}$, $\exp(-E_J/E_C)$, $\cos(\phi_{\text{ext}})$, "
+        r"$\operatorname{Tr}(H_{\text{eff}})$, $P(N_t \geq 16)$"
+    )
+    assert promoted["negFrac"] == r"$g_{jk} = -(\phi_0^2 L_{jk})/(L_{jj} L_{kk})$"
+    assert promoted["recipAndPm"] == r"$1/(L_{jj} L_{kk})$ and $\pm g_{jk}$"
+    assert promoted["hamProd"] == r"$H_{\text{int}} = g_{jk} n_j n_k$ and $E_k = 1/2 L_k I_k^2$"
+    assert promoted["adjacentKets"] == r"$|0\rangle|1\rangle$ and $\sum_{k \neq j} g_{jk}$"
+    assert promoted["subOpComma"] == r"$P_{\geq 3},\; Q_{\geq 3} \leq 10^{-5}$ and $P_{\geq 3} \leq 10^{-5}$"
+    assert promoted["regimeSum"] == r"$\sum_k |L_{jk}| \ll L_{jj}$"
+    assert promoted["regimeSumTotal"] == "sum total"
+    assert promoted["guards"] == (
+        "large-$\\chi$ $\\omega_r$, $E_J$ $\\phi$-biased, sum_total, sum_in, int_max, max_iter, "
+        "$E_1$-$E_2$, - $E_J$, a ($E_J$), e.g.($E_J$), pre-alpha, `sum_{k!=j}`"
+    )
+
+    for key in (
+        "psiCard",
+        "psiCardBraced",
+        "psiCardMixedDollar",
+        "doubleSum",
+        "integralsAndLimits",
+        "mathFuncs",
+        "negFrac",
+        "recipAndPm",
+        "hamProd",
+        "adjacentKets",
+        "subOpComma",
+        "regimeSum",
+    ):
+        rendered = html[key]
+        assert 'class="katex-error"' not in rendered, f"KaTeX error in {key}: {rendered}"
+        assert 'data-math-rendered="true"' in rendered
+        visible = re.sub(r"<annotation[^>]*>.*?</annotation>", "", rendered)
+        assert "sum_{" not in visible
+        assert "!=" not in visible
+        assert "$" not in visible
 
 
 @pytest.mark.unit

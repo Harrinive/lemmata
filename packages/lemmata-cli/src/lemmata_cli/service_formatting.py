@@ -812,12 +812,28 @@ def format_physics_key(
     return rendered if unit_suffix else _attach_hdf5_unit(rendered)
 
 
+_BARE_MATH_OP_HEADS: frozenset[str] = frozenset({"sum", "prod"})
+_OP_INDEX_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "in", "at", "of", "to", "by", "on", "or", "is", "as", "no", "vs", "up", "id",
+        "if", "it", "do", "go", "so", "an", "be", "we", "he", "me", "my", "us", "ok",
+    }
+)
+
+
 def _humanize_snake_token(match: re.Match[str]) -> str:
     tok = match.group(0)
     if tok.lower() in _EXACT_PHYSICS_SYMBOLS:
         return tok
     parts = tok.split("_")
     if len(parts) == 2 and _format_greek_subscript(parts[0], parts[1]) is not None:
+        return tok
+    if (
+        len(parts) == 2
+        and parts[0] in _BARE_MATH_OP_HEADS
+        and re.fullmatch(r"[A-Za-z]{1,2}\d*", parts[1])
+        and parts[1].lower() not in _OP_INDEX_STOPWORDS
+    ):
         return tok
     alpha_parts = [p for p in parts if any(c.isalpha() for c in p)]
     has_lower_word = any(p.islower() and p.isalpha() and len(p) >= 2 for p in parts)

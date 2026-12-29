@@ -508,12 +508,26 @@ export function humanizePhysicsKey(
 
 export const formatPhysicsKey = humanizePhysicsKey;
 
+const BARE_MATH_OP_HEADS = new Set(['sum', 'prod']);
+const OP_INDEX_STOPWORDS = new Set([
+  'in', 'at', 'of', 'to', 'by', 'on', 'or', 'is', 'as', 'no', 'vs', 'up', 'id',
+  'if', 'it', 'do', 'go', 'so', 'an', 'be', 'we', 'he', 'me', 'my', 'us', 'ok',
+]);
+
 function humanizeSnakeToken(tok: string): string {
   if (EXACT_PHYSICS_MAP[tok.toLowerCase()]) {
     return tok;
   }
   const parts = tok.split('_');
   if (parts.length === 2 && formatGreekSubscript(parts[0], parts[1]) !== null) {
+    return tok;
+  }
+  if (
+    parts.length === 2 &&
+    BARE_MATH_OP_HEADS.has(parts[0]) &&
+    /^[A-Za-z]{1,2}\d*$/.test(parts[1]) &&
+    !OP_INDEX_STOPWORDS.has(parts[1].toLowerCase())
+  ) {
     return tok;
   }
   const alphaParts = parts.filter((p) => /[A-Za-z]/.test(p));
