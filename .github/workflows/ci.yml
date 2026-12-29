@@ -3,45 +3,153 @@ name: CI
 on:
   push:
     branches: [main]
+    paths:
+      - "**"
+      - "!**.md"
+      - "!docs/**"
+      # Re-include markdown and metadata files bundled into wheels or tested by CI.
+      - "plugins/lemmata/**"
+      - "templates/**"
+      - "upstream/swap-playbooks/**"
+      - "docs/study/02-repo-audits/_scores_index.json"
   pull_request:
     branches: [main]
+    paths:
+      - "**"
+      - "!**.md"
+      - "!docs/**"
+      # Re-include markdown and metadata files bundled into wheels or tested by CI.
+      - "plugins/lemmata/**"
+      - "templates/**"
+      - "upstream/swap-playbooks/**"
+      - "docs/study/02-repo-audits/_scores_index.json"
+  schedule:
+    # Weekly full compatibility matrix and UI check (Mondays at 06:15 UTC).
+    - cron: "15 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   python-and-packaging:
-    name: Python (${{ matrix.os }}, py${{ matrix.python-version }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-        python-version: ["3.11", "3.12"]
+    name: Python & packaging
+    uses: ./.github/workflows/_python-suite.yml
+    with:
+      full-matrix: ${{ github.event_name != 'push' }}
+
+  changes:
+    name: Detect frontend changes
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    outputs:
+      frontend: ${{ steps.detect.outputs.frontend }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-      - name: Sync workspace
-        run: uv sync --group dev
-      - name: Lint (ruff)
-        run: uv run ruff check .
-      - name: Typecheck (mypy)
-        run: uv run mypy packages
-      - name: Unit and integration tests
-        run: uv run pytest
-      - name: Offline harness evaluations
-        run: uv run pytest evals/test_offline_harness.py
-      - name: Release readiness and wheel install verification
-        run: uv run python scripts/check_release_readiness.py --verify-wheels
+      - name: Check whether frontend, browser, or UI eval paths changed
+        id: detect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+          FORCED: ${{ github.event.forced }}
+        run: |
+          python3 - <<'PY'
+          import fnmatch
+          import json
+          import os
+          import subprocess
+
+          FRONTEND_PATTERNS = (
+              "vscode-extension/*",
+              "plugins/lemmata/ui/*",
+              "plugins/lemmata/style.css",
+              "packages/lemmata-cli/src/lemmata_cli/assets/*",
+              "packages/lemmata-cli/src/lemmata_cli/view_server.py",
+              "packages/lemmata-cli/src/lemmata_cli/acpira_bridge.py",
+              "packages/lemmata-cli/src/lemmata_cli/service_formatting.py",
+              "packages/lemmata-cli/src/lemmata_cli/service_inspectors.py",
+              "packages/lemmata-cli/src/lemmata_cli/workbench_service.py",
+              "scripts/build_canvas_bundle.mjs",
+              "tests/browser_*.py",
+              "evals/ui_hillclimb.py",
+              "evals/fixtures.py",
+              "evals/vendor/*",
+              "pyproject.toml",
+              "uv.lock",
+              ".github/workflows/ci.yml",
+          )
+
+          def write_output(val: bool, reason: str) -> None:
+              out = os.environ["GITHUB_OUTPUT"]
+              with open(out, "a", encoding="utf-8") as fh:
+                  fh.write(f"frontend={'true' if val else 'false'}\n")
+              print(f"frontend={'true' if val else 'false'} ({reason})")
+
+          before = os.environ.get("BEFORE", "")
+          after = os.environ.get("AFTER", "")
+          repo = os.environ["REPO"]
+          forced = os.environ.get("FORCED", "").lower() == "true"
+
+          if forced or not before or set(before) == {"0"}:
+              write_output(True, "force-push or initial push; fail-safe run")
+              raise SystemExit(0)
+
+          proc = subprocess.run(
+              ["gh", "api", f"repos/{repo}/compare/{before}...{after}"],
+              capture_output=True,
+              text=True,
+              check=False,
+          )
+          if proc.returncode != 0:
+              write_output(True, f"compare API failed ({proc.returncode}); fail-safe run")
+              raise SystemExit(0)
+
+          data = json.loads(proc.stdout)
+          files = data.get("files") or []
+          if len(files) >= 300:
+              write_output(True, f"compare returned {len(files)} files (API cap); fail-safe run")
+              raise SystemExit(0)
+
+          changed = []
+          for entry in files:
+              for key in ("filename", "previous_filename"):
+                  path = entry.get(key)
+                  if path:
+                      changed.append(path)
+
+          matched = [
+              path
+              for path in changed
+              if not path.endswith(".md")
+              and any(fnmatch.fnmatchcase(path, pat) for pat in FRONTEND_PATTERNS)
+          ]
+          if matched:
+              write_output(True, f"matched {len(matched)} file(s), e.g. {matched[0]}")
+          else:
+              write_output(False, f"no frontend paths among {len(changed)} changed path(s)")
+          PY
 
   vscode-extension:
     name: Frontend build, typecheck & browser regressions
+    needs: changes
+    if: >-
+      always() && !cancelled() &&
+      (
+        github.event_name != 'push' ||
+        (needs.changes.result == 'success' && needs.changes.outputs.frontend == 'true')
+      )
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "20"
           cache: npm
@@ -71,8 +179,9 @@ jobs:
         run: uv run python -m evals.ui_hillclimb --fixture transmon --out evals/runs/ci-transmon
       - name: Upload browser evaluation reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: frontend-ui-evaluations
           path: evals/runs/ci-*/
+          retention-days: 7
           if-no-files-found: ignore

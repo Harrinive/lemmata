@@ -1,0 +1,40 @@
+name: Python Suite
+
+on:
+  workflow_call:
+    inputs:
+      full-matrix:
+        description: "Run the full OS x Python compatibility matrix instead of the fast Ubuntu/3.12 gate"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Python (${{ matrix.os }}, py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.full-matrix && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
+        python-version: ${{ fromJSON(inputs.full-matrix && '["3.11", "3.12"]' || '["3.12"]') }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Sync workspace
+        run: uv sync --group dev
+      - name: Lint (ruff)
+        run: uv run ruff check .
+      - name: Typecheck (mypy)
+        run: uv run mypy packages
+      - name: Unit and integration tests
+        run: uv run pytest
+      - name: Offline harness evaluations
+        run: uv run pytest evals/test_offline_harness.py
+      - name: Release readiness and wheel install verification
+        run: uv run python scripts/check_release_readiness.py --verify-wheels
