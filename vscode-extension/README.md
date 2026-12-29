@@ -7,12 +7,12 @@ VS Code companion to [Lemmata](../README.md). It adds an offline **Knowledge Map
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../docs/assets/knowledge-map-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="../docs/assets/knowledge-map-light.png">
-  <img alt="Lemmata Knowledge Map in VS Code in dark and light themes showing forward-ordered causal topic sections in Meso zoom, the Auto/Macro/Meso/Micro zoom dock, Working and Accepted badges, and the Claim Inspector with its Notes section and plot." src="../docs/assets/knowledge-map-light.png">
+  <img alt="Lemmata Knowledge Map in VS Code in dark and light themes showing editorial monograph serif typography, centered core diamond badges, sentence-case claim titles, forward-ordered causal topic sections in Meso zoom, the Auto/Macro/Meso/Micro zoom dock, Working and Accepted badges, and the Claim Inspector with its Notes, Figures, and Provenance sections." src="../docs/assets/knowledge-map-light.png">
 </picture>
 
-- **Inferred slide cards and expanded view.** Micro cards automatically infer one of four focused slide layouts (Figure, Equation, Metric/Contrast, or Statement/Question) with snug heights and zero mid-sentence truncation. Clicking a card figure opens a floating side-by-side **Expanded Slide** pairing the full figure with un-dimmed title, punchline, `Notes`, and actions.
-- **Auto-switching semantic zoom and causal flow.** Smooth `Auto | Macro | Meso | Micro` zoom hysteresis shifts between section overviews and individual slides. Topic sections follow forward causal order, bundled edge tooltips group links by source claim, the minimap starts off behind a `?` legend popover, and `Show archived (N)` toggles archived claims.
-- **Claim Inspector and sign-off.** Single-click inspection shows `Notes`, full-DPI plots, offline KaTeX math, soft references, `Working` (YAML `proposed`) and `Accepted` (YAML `verified`) labels with a 1-click `Accept` button, per-file `Reveal in Knowledge Map`, and double-click opens into native VS Code splits (`vscode.open`, `vscode-h5web`).
+- **Editorial monograph cards and expanded view.** Micro cards automatically infer one of four focused slide layouts (Figure, Equation, Metric/Contrast, or Statement/Question) with serif titles, elevated high-contrast core claim cards (`◆ #N` badges), automatic rendering of bare physics math, snug heights, and zero mid-sentence truncation. Clicking a card figure opens a floating side-by-side **Expanded Slide** pairing the full figure with un-dimmed title, punchline, `Notes`, and actions.
+- **Auto-switching semantic zoom and readable links.** Smooth `Auto | Macro | Meso | Micro` zoom hysteresis shifts between section overviews and individual slides, highlighting incoming and outgoing connected sections in Macro view. Topic sections follow forward causal order with hairpin-free cross-section routing, single-edge tooltips read as plain directional sentences (`C-03 supports C-04`), the minimap starts off behind a `?` legend popover, and `Show archived (N)` toggles archived claims.
+- **Claim Inspector, Connections, and sign-off.** Single-click inspection shows `Notes`, full-DPI plots, offline KaTeX math, provenance, a **Connections** section grouped into **Feeds into** and **Follows from** with explicit directional relations and optional short handoff notes, `Working` (YAML `proposed`) and `Accepted` (YAML `verified`) labels with a 1-click `Accept` button, per-file `Reveal in Knowledge Map`, and double-click opens into native VS Code splits (`vscode.open`, `vscode-h5web`).
 - **Safe collaboration.** Plain-physics inline quotes, one-click `Changes` undo history, elapsed-timestamp tracker heartbeats, and `Needs review` triage for Proposed Changes.
 
 ## Compute & Data
@@ -20,18 +20,18 @@ VS Code companion to [Lemmata](../README.md). It adds an offline **Knowledge Map
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../docs/assets/compute-matrix-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="../docs/assets/compute-matrix-light.png">
-  <img alt="Lemmata Compute & Data in VS Code showing a 24-run 2D heatmap inside the Sweep tab with cool converged cells, amber unconverged highlights, contextual tabs, and default-closed floating drawers." src="../docs/assets/compute-matrix-light.png">
+  <img alt="Lemmata Compute & Data in VS Code showing a 24-run 2D heatmap inside the Sweep tab with cool converged cells, diagonal hatching and amber corner markers flagging unconverged points, native VS Code chrome, serif study titles, contextual tabs, and default-closed docked split panes." src="../docs/assets/compute-matrix-light.png">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../docs/assets/compute-data-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="../docs/assets/compute-data-light.png">
-  <img alt="Lemmata Data tab in VS Code slicing a 1D complex128 wavefunction array from wavefunctions.npz alongside anharmonic_sweep.h5, showing the Datasets drawer trigger, Open File action, and complex projection controls." src="../docs/assets/compute-data-light.png">
+  <img alt="Lemmata Data tab in VS Code slicing a 1D complex128 wavefunction array from wavefunctions.npz alongside anharmonic_sweep.h5, showing the Datasets drawer trigger, Open File action, 1D overlay selector, Linear Y and Log Y scale toggle, Pin to Overview, and complex projection controls." src="../docs/assets/compute-data-light.png">
 </picture>
 
-- **Contextual tabs and floating drawers.** Studies show 2 to 4 contextual tabs (`Overview`, `Data`, conditional `Runs` hidden on healthy single-run studies, and conditional `Sweep` with a `1D Curve` / `2D Heatmap` switcher for sweeps with three or more runs). `Studies`, `Datasets`, and the right-edge `Run Details` drawer stay closed by default as floating flyout drawers so plots use the full window width without layout shift.
+- **Native VS Code chrome, contextual tabs, and docked split panes.** Studies open in native VS Code chrome with serif titles onto 2 to 4 contextual tabs (`Overview`, `Data`, conditional `Runs` hidden on healthy single-run studies, and conditional `Sweep` with a compact `1D Curve` / `2D Heatmap` toolbar, diagonal hatching with amber corner markers for unconverged runs, crimson corner markers for failed runs, inline axis swap, linear/log scaling, and `Pin to Overview` for sweeps with three or more runs). `Studies`, `Datasets`, and the right-edge `Run Details` pane stay closed by default as docked resizable split panes (with overlay fallback below 900 px) so plots use the full window width.
 - **Provenance cross-linking and compact popovers.** Figures cross-link back to their parent `.h5` study in `Overview`, with floating side-by-side expanded figure viewing on click. Fixed-parameter chips (`+N more`, `+N numerical`) and the single-run `Passed` / `Converged` badge open compact inline popovers, and each study or figure includes a plain-physics `Quote` button.
-- **Programmatic scientific `Data` tab.** Slice `.h5`, `.hdf5`, `.npz`, `.npy`, `.csv`, `.tsv`, and `.json` files with automatic ranking of 2D and 3D physical observables, `Swap X/Y` transpose, and native `complex128` projections (`|z|`, `Phase`, `Re`, `Im`). An `Open in H5Web` action sits inside `Data` for `.h5` files.
+- **Programmatic scientific `Data` tab.** Slice `.h5`, `.hdf5`, `.npz`, `.npy`, `.csv`, `.tsv`, and `.json` files with automatic ranking of 2D and 3D physical observables, Tufte-style 1D charts with `+ OVERLAY` comparisons and `Linear Y` / `Log Y` scaling, `Swap X/Y` transpose on 2D slices, native `complex128` projections (`|z|`, `Phase`, `Re`, `Im`), and `Pin to Overview`. An `Open in H5Web` action sits inside `Data` for `.h5` files.
 - **Pinned views, custom inspectors, and cluster status.** Pin reusable views from the workbench UI into `lemmata/views/` (rendered under `Pinned Views` in `Overview` alongside `studies/views/`). Copy Marimo launch commands or run AST-discovered `inspectors/*.py` scripts on demand via `Run Script` under `Custom Inspectors` in `Overview`. Live Slurm status appears when configured and hides when idle.
 
 ## Requirements
@@ -55,7 +55,7 @@ The installer verifies bridge imports in isolated mode (`-I`) and writes the int
 If you already downloaded the extension, use the same installer with `--vsix` to register the shared Python interpreter:
 
 ```bash
-lemmata install-vscode-extension --vsix lemmata-0.4.0.vsix
+lemmata install-vscode-extension --vsix lemmata-0.5.2.vsix
 ```
 
 ## Build from source
@@ -68,7 +68,7 @@ npm run typecheck
 npm run build
 npm run package
 cd ..
-uv run lemmata install-vscode-extension --vsix vscode-extension/lemmata-0.4.0.vsix --force
+uv run lemmata install-vscode-extension --vsix vscode-extension/lemmata-0.5.2.vsix --force
 ```
 
 Running `npm run build` compiles `dist/extension.js`, `media/workbench.js`, `media/workbench.css`, `media/workbench.js.LEGAL.txt`, and offline KaTeX fonts into `media/fonts/`.

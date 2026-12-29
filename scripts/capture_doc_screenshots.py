@@ -372,8 +372,8 @@ SCREENSHOT_SPECS: tuple[ScreenshotSpec, ...] = (
         theme="dark",
         select_claim_id="C-04",
         zoom_tier="meso",
-        viewport_width=1320,
-        viewport_height=760,
+        viewport_width=1140,
+        viewport_height=605,
         scale_factor=2,
     ),
     ScreenshotSpec(
@@ -382,8 +382,8 @@ SCREENSHOT_SPECS: tuple[ScreenshotSpec, ...] = (
         theme="light",
         select_claim_id="C-04",
         zoom_tier="meso",
-        viewport_width=1320,
-        viewport_height=760,
+        viewport_width=1140,
+        viewport_height=605,
         scale_factor=2,
     ),
     ScreenshotSpec(
@@ -391,7 +391,8 @@ SCREENSHOT_SPECS: tuple[ScreenshotSpec, ...] = (
         tab="compute",
         theme="dark",
         subview="heatmap",
-        viewport_height=660,
+        viewport_width=1020,
+        viewport_height=410,
         scale_factor=2,
     ),
     ScreenshotSpec(
@@ -399,7 +400,8 @@ SCREENSHOT_SPECS: tuple[ScreenshotSpec, ...] = (
         tab="compute",
         theme="light",
         subview="heatmap",
-        viewport_height=660,
+        viewport_width=1020,
+        viewport_height=410,
         scale_factor=2,
     ),
     ScreenshotSpec(
@@ -410,7 +412,8 @@ SCREENSHOT_SPECS: tuple[ScreenshotSpec, ...] = (
         data_file="wavefunctions.npz",
         data_dataset="psi_t1",
         complex_mode="Re",
-        viewport_height=840,
+        viewport_width=940,
+        viewport_height=684,
         scale_factor=2,
     ),
     ScreenshotSpec(
@@ -421,7 +424,8 @@ SCREENSHOT_SPECS: tuple[ScreenshotSpec, ...] = (
         data_file="wavefunctions.npz",
         data_dataset="psi_t1",
         complex_mode="Re",
-        viewport_height=840,
+        viewport_width=940,
+        viewport_height=684,
         scale_factor=2,
     ),
 )
@@ -1114,7 +1118,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
         ClaimNode(
             id="C-01",
             kind=ClaimKind.ASSUMPTION,
-            title=r"Quartic Hamiltonian ($H = \hat{a}^\dagger \hat{a} + \tfrac{1}{2} + \lambda \hat{x}^4$)",
+            title=r"Quartic oscillator uses $H = \hat{a}^\dagger \hat{a} + \tfrac{1}{2} + \lambda \hat{x}^4$",
             summary=r"In oscillator units ($\hbar = m = \omega = 1$), $H = \hat{a}^\dagger \hat{a} + \tfrac{1}{2} + \lambda \hat{x}^4$ with $\hat{x} = (\hat{a} + \hat{a}^\dagger)/\sqrt{2}$.",
             statement=(
                 "We study the 1D quantum anharmonic oscillator in dimensionless units "
@@ -1147,7 +1151,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
         ClaimNode(
             id="C-02",
             kind=ClaimKind.ANALYTIC,
-            title=r"Linear Perturbation Holds Up to $\lambda = 0.5$",
+            title=r"First-order perturbation holds within 5% up to $\lambda = 0.5$",
             summary=(
                 rf"Refuted: $E_0^{{(1)}}(0.5) = {pt_050.e0_pert1:.4f}$ overshoots exact "
                 rf"$E_0(0.5) = {pt_050.e0:.4f}$ by ${pert_err_050_pct:.2f}\%$."
@@ -1177,7 +1181,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
         ClaimNode(
             id="C-03",
             kind=ClaimKind.NUMERIC,
-            title=r"Ground State Converges Below $10^{-8}$ by $N_{\mathrm{cut}} = 40$",
+            title=r"Ground state converges below $10^{-8}$ by $N_{\mathrm{cut}} = 40$",
             summary=(
                 rf"At $N_{{\mathrm{{cut}}}} = 40$, ground-state truncation error stays below "
                 rf"${max_err_40:.2e}$ across $\lambda \le 1.0$, certified by a signed verification receipt."
@@ -1219,7 +1223,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
         ClaimNode(
             id="C-04",
             kind=ClaimKind.NUMERIC,
-            title=r"Spectrum Bends Sublinearly Above $\lambda = 0.2$",
+            title=r"Spectrum bends sublinearly above $\lambda = 0.2$",
             summary=(
                 rf"Exact diagonalization gives $E_0 = {pt_050.e0:.4f}$ and $\Delta E_{{01}} = {pt_050.gap_01:.4f}$ "
                 rf"at $\lambda = 0.5$, bending strongly below linear perturbation."
@@ -1269,7 +1273,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
         ClaimNode(
             id="C-05",
             kind=ClaimKind.QUESTION,
-            title=r"Does $E_0(\lambda) \propto \lambda^{1/3}$ Hold for $\lambda \ge 10$?",
+            title=r"Does $E_0(\lambda) \propto \lambda^{1/3}$ hold for $\lambda \ge 10$?",
             summary=r"Open question: determine the Fock cutoff needed to verify Symanzik $\lambda^{1/3}$ scaling within $1\%$ for $\lambda \ge 10$.",
             statement=(
                 "Under Symanzik rescaling, the quartic oscillator approaches "
@@ -2974,326 +2978,416 @@ def _hero_exact_curve_points() -> tuple[str, str, list[tuple[float, float]]]:
 def _hero_theme_vars(theme: Literal["dark", "light"]) -> dict[str, str]:
     if theme == "dark":
         return {
-            "outer_bg": "#0d1117",
-            "card_bg": "#161b22",
-            "card_border": "#2b3545",
-            "stage_bg": "#0f141c",
-            "stage_border": "#232d3d",
-            "canvas_dot": "#232f42",
-            "surface": "#1c2431",
-            "surface_2": "#1d2636",
-            "surface_border": "#36445a",
-            "eq_bg": "#121822",
-            "eq_border": "#344259",
-            "fg": "#f0f6fc",
-            "fg_muted": "#9fb0c7",
-            "fg_soft": "#cbd5e1",
-            "fg_dim": "#8b9bb3",
+            "outer_bg": "#181818",
+            "card_bg": "#1f1f1f",
+            "card_border": "#2f2f2f",
+            "stage_bg": "#1a1a1a",
+            "stage_border": "#2b2b2b",
+            "grid_hairline": "rgba(255, 255, 255, 0.036)",
+            "surface": "#252526",
+            "surface_2": "#2b2b2d",
+            "surface_border": "#3c3c3c",
+            "core_surface": "#2e2e30",
+            "core_border": "rgba(96, 165, 250, 0.78)",
+            "core_accent": "#60a5fa",
+            "core_badge_bg": "#60a5fa",
+            "core_badge_fg": "#0a1526",
+            "eq_bg": "#1c1c1d",
+            "eq_border": "#343436",
+            "fg": "#ededed",
+            "fg_soft": "#cccccc",
+            "fg_muted": "#9a9a9a",
+            "fg_dim": "#858585",
             "blue": "#60a5fa",
-            "blue_bg": "#152845",
-            "blue_border": "#294f8a",
-            "green": "#4ade80",
-            "green_bg": "#112c20",
-            "green_border": "#216142",
-            "amber": "#fbbf24",
-            "amber_bg": "#36250c",
-            "amber_border": "#855814",
-            "red": "#f87171",
-            "red_bg": "#36181d",
-            "red_border": "#7c2d35",
-            "purple": "#c084fc",
-            "purple_bg": "#281b3d",
-            "purple_border": "#58378a",
-            "grid_line": "#222d3e",
-            "axis_line": "#38465c",
-            "bar_muted": "#2d3a4f",
-            "shadow": "0 8px 24px rgba(0, 0, 0, 0.36)",
-            "card_shadow": "inset 0 1px 0 rgba(255, 255, 255, 0.045), 0 4px 14px rgba(0, 0, 0, 0.30)",
-            "pill_neutral_bg": "#1e2736",
-            "pill_neutral_fg": "#d0dbe8",
-            "pill_neutral_border": "#3c4c66",
-            "btn_bg": "#222c3c",
-            "btn_fg": "#dbe5f1",
-            "btn_border": "#3f4f68",
-            "btn_primary_bg": "#2563eb",
+            "blue_fg": "#8cc4ff",
+            "blue_bg": "rgba(96, 165, 250, 0.14)",
+            "blue_border": "rgba(96, 165, 250, 0.36)",
+            "green": "#45c486",
+            "green_fg": "#6fe3a9",
+            "green_bg": "rgba(69, 196, 134, 0.14)",
+            "green_border": "rgba(69, 196, 134, 0.30)",
+            "amber": "#e6ac42",
+            "amber_fg": "#f3c670",
+            "amber_bg": "rgba(230, 172, 66, 0.14)",
+            "amber_border": "rgba(230, 172, 66, 0.32)",
+            "red": "#e26d6d",
+            "red_fg": "#f59b9b",
+            "red_bg": "rgba(226, 109, 109, 0.14)",
+            "red_border": "rgba(226, 109, 109, 0.34)",
+            "refuted_hatch": "repeating-linear-gradient(-45deg, transparent 0 6px, rgba(255, 255, 255, 0.025) 6px 7.5px)",
+            "grid_line": "rgba(255, 255, 255, 0.07)",
+            "axis_line": "#525252",
+            "bar_muted": "#363638",
+            "shadow": "none",
+            "card_shadow": "0 2px 8px rgba(0, 0, 0, 0.28)",
+            "core_shadow": "0 4px 14px rgba(0, 0, 0, 0.44)",
+            "chip_bg": "#252526",
+            "chip_fg": "#cccccc",
+            "chip_border": "#3c3c3c",
+            "btn_bg": "#2a2a2c",
+            "btn_fg": "#dedede",
+            "btn_border": "#424245",
+            "btn_primary_bg": "#0078d4",
             "btn_primary_fg": "#ffffff",
-            "code_bg": "#1d2636",
-            "code_fg": "#d2dce9",
-            "code_border": "#3a4a63",
-            "hm_0": "#1b335c",
-            "hm_1": "#1f4e79",
-            "hm_2": "#1f738c",
-            "hm_3": "#359cb8",
-            "hm_warn_border": "#f59e0b",
-            "hm_warn_glow": "rgba(245, 158, 11, 0.25)",
-            "hm_warn_dot_bg": "#fbbf24",
-            "hm_warn_dot_ring": "#0f172a",
+            "code_bg": "#1f1f1f",
+            "code_fg": "#d4d4d4",
+            "code_border": "#383838",
+            "hm_0": "#1c356c",
+            "hm_1": "#245585",
+            "hm_2": "#438ea8",
+            "hm_3": "#8ed8ee",
+            "hm_seam": "#1f1f1f",
+            "hm_warn": "#f59e0b",
+            "hm_hatch": "rgba(245, 158, 11, 0.22)",
         }
     return {
-        "outer_bg": "#f6f8fb",
+        "outer_bg": "#f5f5f5",
         "card_bg": "#ffffff",
-        "card_border": "#e1e7f0",
-        "stage_bg": "#f8fafd",
-        "stage_border": "#e5ecf4",
-        "canvas_dot": "#d9e2ee",
+        "card_border": "#e2e2e2",
+        "stage_bg": "#fafafa",
+        "stage_border": "#e6e6e6",
+        "grid_hairline": "rgba(17, 17, 17, 0.045)",
         "surface": "#ffffff",
-        "surface_2": "#f4f7fb",
-        "surface_border": "#d4deec",
-        "eq_bg": "#f6f9fd",
-        "eq_border": "#dde6f2",
-        "fg": "#0f172a",
-        "fg_muted": "#526075",
-        "fg_soft": "#334155",
-        "fg_dim": "#64748b",
+        "surface_2": "#f4f4f4",
+        "surface_border": "#d4d4d4",
+        "core_surface": "#ffffff",
+        "core_border": "#2563eb",
+        "core_accent": "#2563eb",
+        "core_badge_bg": "#2563eb",
+        "core_badge_fg": "#ffffff",
+        "eq_bg": "#f8f8f8",
+        "eq_border": "#e2e2e2",
+        "fg": "#111111",
+        "fg_soft": "#333333",
+        "fg_muted": "#666666",
+        "fg_dim": "#767676",
         "blue": "#2563eb",
-        "blue_bg": "#eff5ff",
-        "blue_border": "#bfd6ff",
-        "green": "#15803d",
-        "green_bg": "#ecfdf3",
-        "green_border": "#b5e9c9",
-        "amber": "#b45309",
-        "amber_bg": "#fffbeb",
-        "amber_border": "#f3c15f",
-        "red": "#dc2626",
-        "red_bg": "#fef2f2",
-        "red_border": "#fecaca",
-        "purple": "#7e22ce",
-        "purple_bg": "#f5f0ff",
-        "purple_border": "#d8c4fc",
-        "grid_line": "#e6ecf5",
-        "axis_line": "#cbd6e6",
-        "bar_muted": "#e4ebf4",
-        "shadow": "0 6px 20px rgba(15, 23, 42, 0.045)",
-        "card_shadow": "0 3px 10px rgba(15, 23, 42, 0.055)",
-        "pill_neutral_bg": "#f3f6fb",
-        "pill_neutral_fg": "#334155",
-        "pill_neutral_border": "#cfd9e8",
-        "btn_bg": "#f8fafc",
-        "btn_fg": "#334155",
-        "btn_border": "#cbd5e1",
-        "btn_primary_bg": "#2563eb",
+        "blue_fg": "#1d4ed8",
+        "blue_bg": "rgba(37, 99, 235, 0.08)",
+        "blue_border": "rgba(37, 99, 235, 0.28)",
+        "green": "#1d8a55",
+        "green_fg": "#12613a",
+        "green_bg": "rgba(29, 138, 85, 0.10)",
+        "green_border": "rgba(29, 138, 85, 0.28)",
+        "amber": "#b7770b",
+        "amber_fg": "#7f4f00",
+        "amber_bg": "rgba(183, 119, 11, 0.11)",
+        "amber_border": "rgba(183, 119, 11, 0.30)",
+        "red": "#c23b3b",
+        "red_fg": "#991f1f",
+        "red_bg": "rgba(194, 59, 59, 0.08)",
+        "red_border": "rgba(194, 59, 59, 0.30)",
+        "refuted_hatch": "repeating-linear-gradient(-45deg, transparent 0 6px, rgba(17, 17, 17, 0.025) 6px 7.5px)",
+        "grid_line": "rgba(17, 17, 17, 0.07)",
+        "axis_line": "#555555",
+        "bar_muted": "#e5e5e5",
+        "shadow": "none",
+        "card_shadow": "0 1px 3px rgba(17, 17, 17, 0.05)",
+        "core_shadow": "0 3px 10px rgba(37, 99, 235, 0.12)",
+        "chip_bg": "#ffffff",
+        "chip_fg": "#333333",
+        "chip_border": "#d4d4d4",
+        "btn_bg": "#ffffff",
+        "btn_fg": "#333333",
+        "btn_border": "#cccccc",
+        "btn_primary_bg": "#005fb8",
         "btn_primary_fg": "#ffffff",
-        "code_bg": "#f4f7fb",
-        "code_fg": "#334155",
-        "code_border": "#d4deec",
-        "hm_0": "#1d3557",
-        "hm_1": "#255780",
-        "hm_2": "#28829c",
-        "hm_3": "#4db0c9",
-        "hm_warn_border": "#d97706",
-        "hm_warn_glow": "rgba(217, 119, 6, 0.20)",
-        "hm_warn_dot_bg": "#d97706",
-        "hm_warn_dot_ring": "#ffffff",
+        "code_bg": "#f8f8f8",
+        "code_fg": "#333333",
+        "code_border": "#e0e0e0",
+        "hm_0": "#172e5c",
+        "hm_1": "#224d78",
+        "hm_2": "#3f8aa3",
+        "hm_3": "#8bd6ea",
+        "hm_seam": "#ffffff",
+        "hm_warn": "#d97706",
+        "hm_hatch": "rgba(245, 158, 11, 0.22)",
     }
 
 
 def _render_hero_showcase_html(spec: DiagramSpec) -> str:
     t = _hero_theme_vars(spec.theme)
-    line_d, area_d, markers = _hero_exact_curve_points()
+    line_d, _area_d, markers = _hero_exact_curve_points()
     markers_svg = "\n".join(
-        f'              <circle cx="{x:.2f}" cy="{y:.2f}" r="3.6" fill="{t["blue"]}" '
-        f'stroke="{t["stage_bg"]}" stroke-width="1.5" />'
+        f'              <circle cx="{x:.2f}" cy="{y:.2f}" r="3.2" fill="{t["blue"]}" '
+        f'stroke="{t["surface"]}" stroke-width="1.4" />'
         for x, y in markers
     )
     return f"""<!doctype html>
 <html lang="en" data-theme="{spec.theme}">
 <head>
 <meta charset="utf-8" />
-<title>Lemmata: Visual workbench &amp; guardrails for physics research with coding agents</title>
+<title>Lemmata: Workbench &amp; guardrails for physics research with coding agents</title>
 <style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   body {{
     width: {spec.viewport_width}px;
     height: {spec.viewport_height}px;
     overflow: hidden;
-    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
     background: {t['outer_bg']};
     color: {t['fg']};
-    padding: 18px 20px 20px;
+    padding: 16px 20px 18px;
     -webkit-font-smoothing: antialiased;
   }}
-  .mono {{ font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace; }}
+  .serif {{ font-family: "Charter", "Iowan Old Style", "New York", "Palatino Linotype", Georgia, serif; }}
+  .mono {{ font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace; font-variant-numeric: tabular-nums; }}
   .math {{ font-family: "Times New Roman", "STIXGeneral", Georgia, serif; font-style: italic; }}
   .top {{
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-bottom: 14px;
+    margin-bottom: 12px;
     padding: 0 2px;
   }}
   .top-left {{ display: flex; align-items: baseline; gap: 10px; }}
-  .brand {{ font-size: 19px; font-weight: 800; letter-spacing: -0.025em; }}
+  .brand {{
+    font-family: "Charter", "Iowan Old Style", "New York", "Palatino Linotype", Georgia, serif;
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: {t['fg']};
+  }}
   .div {{ color: {t['surface_border']}; }}
-  .tag {{ font-size: 14px; color: {t['fg_muted']}; font-weight: 500; }}
-  .top-pill {{
+  .tag {{ font-size: 13.5px; color: {t['fg_muted']}; font-weight: 450; }}
+  .top-tag {{
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    padding: 5px 12px;
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 600;
-    color: {t['blue']};
-    background: {t['blue_bg']};
-    border: 1px solid {t['blue_border']};
+    padding: 4px 10px;
+    border-radius: 4px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: {t['fg_soft']};
+    background: {t['card_bg']};
+    border: 1px solid {t['surface_border']};
   }}
-  .top-pill .dot {{ width: 6px; height: 6px; border-radius: 50%; background: {t['blue']}; }}
+  .top-tag .dot {{ width: 6px; height: 6px; border-radius: 50%; background: {t['blue']}; }}
   .grid {{
     display: grid;
     grid-template-columns: 1fr 1fr;
     grid-template-rows: 1fr 1fr;
-    gap: 14px;
-    height: {spec.viewport_height - 74}px;
+    gap: 12px;
+    height: {spec.viewport_height - 70}px;
   }}
   .panel {{
     background: {t['card_bg']};
     border: 1px solid {t['card_border']};
-    border-radius: 14px;
+    border-radius: 6px;
     box-shadow: {t['shadow']};
-    padding: 13px 14px 12px;
+    padding: 12px 14px 13px;
     display: flex;
     flex-direction: column;
     gap: 10px;
   }}
   .phead {{ display: flex; align-items: center; gap: 10px; height: 36px; flex: 0 0 36px; }}
   .pnum {{
-    width: 24px; height: 24px; border-radius: 7px; flex: 0 0 24px;
+    width: 22px; height: 22px; border-radius: 4px; flex: 0 0 22px;
     display: flex; align-items: center; justify-content: center;
-    font-size: 12.5px; font-weight: 800;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 11.5px; font-weight: 700;
+    background: {t['blue_bg']};
+    color: {t['blue_fg']};
+    border: 1px solid {t['blue_border']};
   }}
-  .pnum-1 {{ background: {t['blue_bg']}; color: {t['blue']}; border: 1px solid {t['blue_border']}; }}
-  .pnum-2 {{ background: {t['green_bg']}; color: {t['green']}; border: 1px solid {t['green_border']}; }}
-  .pnum-3 {{ background: {t['amber_bg']}; color: {t['amber']}; border: 1px solid {t['amber_border']}; }}
-  .pnum-4 {{ background: {t['purple_bg']}; color: {t['purple']}; border: 1px solid {t['purple_border']}; }}
-  .ptitle {{ font-size: 15px; font-weight: 700; line-height: 1.2; letter-spacing: -0.01em; }}
-  .psub {{ font-size: 12.5px; color: {t['fg_muted']}; margin-top: 1px; }}
+  .ptitle {{
+    font-family: "Charter", "Iowan Old Style", "New York", "Palatino Linotype", Georgia, serif;
+    font-size: 15.5px;
+    font-weight: 700;
+    line-height: 1.18;
+    letter-spacing: -0.015em;
+    color: {t['fg']};
+  }}
+  .psub {{ font-size: 12px; color: {t['fg_muted']}; margin-top: 2px; }}
   .stage {{
     flex: 1;
     background: {t['stage_bg']};
     border: 1px solid {t['stage_border']};
-    border-radius: 10px;
+    border-radius: 5px;
     position: relative;
     overflow: hidden;
     display: flex;
     align-items: center;
     justify-content: center;
   }}
-  .stage-canvas {{
+  .stage-grid {{
     background-color: {t['stage_bg']};
-    background-image: radial-gradient({t['canvas_dot']} 1px, transparent 1px);
-    background-size: 16px 16px;
+    background-image:
+      linear-gradient(to right, {t['grid_hairline']} 1px, transparent 1px),
+      linear-gradient(to bottom, {t['grid_hairline']} 1px, transparent 1px);
+    background-size: 20px 20px;
   }}
-  .pill {{
+  .status-inline {{
     display: inline-flex;
     align-items: center;
     gap: 5px;
     font-size: 11px;
-    font-weight: 700;
-    padding: 2.5px 8px;
-    border-radius: 999px;
+    font-weight: 600;
     line-height: 1.2;
     white-space: nowrap;
   }}
-  .pill-sm {{ font-size: 10.5px; padding: 2px 7px; gap: 4px; }}
-  .pill-dot {{ width: 6px; height: 6px; border-radius: 50%; flex: 0 0 6px; }}
-  .pill-blue {{ background: {t['blue_bg']}; color: {t['blue']}; border: 1px solid {t['blue_border']}; }}
-  .pill-green {{ background: {t['green_bg']}; color: {t['green']}; border: 1px solid {t['green_border']}; }}
-  .pill-red {{ background: {t['red_bg']}; color: {t['red']}; border: 1px solid {t['red_border']}; }}
-  .pill-amber {{ background: {t['amber_bg']}; color: {t['amber']}; border: 1px solid {t['amber_border']}; }}
-  .pill-purple {{ background: {t['purple_bg']}; color: {t['purple']}; border: 1px solid {t['purple_border']}; }}
-  .pill-neutral {{
-    background: {t['pill_neutral_bg']};
-    color: {t['pill_neutral_fg']};
-    border: 1px solid {t['pill_neutral_border']};
+  .sdot {{ width: 6px; height: 6px; border-radius: 50%; flex: 0 0 6px; }}
+  .core-badge {{
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1.5px 6px;
+    border-radius: 3px;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 10px;
+    font-weight: 700;
+    background: {t['core_badge_bg']};
+    color: {t['core_badge_fg']};
+    line-height: 1.3;
+    white-space: nowrap;
   }}
-  .sk-line {{ height: 6px; border-radius: 999px; background: {t['bar_muted']}; }}
-  .p1-wrap {{ width: 521px; height: 201px; position: relative; }}
-  .p1-svg {{ position: absolute; inset: 0; width: 521px; height: 201px; z-index: 6; pointer-events: none; }}
-  .node {{
+  .core-diamond {{
+    display: inline-block;
+    width: 5px;
+    height: 5px;
+    background: currentColor;
+    transform: rotate(45deg);
+    flex: none;
+  }}
+  .chip {{
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 3px;
+    line-height: 1.3;
+    white-space: nowrap;
+    background: {t['chip_bg']};
+    color: {t['chip_fg']};
+    border: 1px solid {t['chip_border']};
+  }}
+  .sk-line {{ height: 5px; border-radius: 2px; background: {t['bar_muted']}; }}
+
+  /* Panel 1: Knowledge Map (Editorial Monograph cards + architectural grid + ELK elbows) */
+  .p1-wrap {{ width: 521px; height: 204px; position: relative; }}
+  .p1-svg {{ position: absolute; inset: 0; width: 521px; height: 204px; z-index: 6; pointer-events: none; }}
+  .knode {{
     position: absolute;
     z-index: 4;
     background: {t['surface']};
-    border: 1.5px solid {t['surface_border']};
-    border-radius: 11px;
-    padding: 10px 11px 11px;
+    border: 1px solid {t['surface_border']};
+    border-radius: 5px;
+    padding: 9px 10px 10px;
     box-shadow: {t['card_shadow']};
-    width: 116px;
-    height: 84px;
+    width: 146px;
+    height: 82px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
   }}
-  .node.active {{ border-color: {t['blue']}; box-shadow: 0 0 0 3px {t['blue_bg']}, {t['card_shadow']}; }}
-  .node.refuted {{ border-color: {t['red_border']}; background: {t['red_bg']}; }}
-  .node-title {{ font-size: 14.5px; font-weight: 750; color: {t['fg']}; letter-spacing: -0.015em; }}
+  .knode.core {{
+    background: {t['core_surface']};
+    border: 1.5px solid {t['core_border']};
+    border-left: 3.5px solid {t['core_accent']};
+    box-shadow: {t['core_shadow']};
+  }}
+  .knode.refuted {{
+    background-color: {t['surface']};
+    background-image: {t['refuted_hatch']};
+    border-color: {t['red_border']};
+    border-left: 3px solid {t['red']};
+  }}
+  .knode-meta {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    font-size: 10px;
+    color: {t['fg_muted']};
+    white-space: nowrap;
+  }}
+  .knode-id {{ display: inline-flex; align-items: center; gap: 4px; }}
+  .knode-title {{
+    font-family: "Charter", "Iowan Old Style", "New York", "Palatino Linotype", Georgia, serif;
+    font-size: 14.5px;
+    font-weight: 700;
+    color: {t['fg']};
+    letter-spacing: -0.015em;
+    line-height: 1.2;
+  }}
+  .knode.refuted .knode-title {{ color: {t['fg_muted']}; }}
   .p1-legend {{
     position: absolute;
-    left: 16px;
-    bottom: 10px;
+    left: 14px;
+    bottom: 9px;
     z-index: 10;
     display: inline-flex;
     align-items: center;
     gap: 12px;
-    padding: 4px 10px;
-    border-radius: 8px;
+    padding: 3.5px 9px;
+    border-radius: 4px;
     border: 1px solid {t['surface_border']};
     background: {t['surface']};
     font-size: 10px;
-    font-weight: 600;
+    font-weight: 500;
     color: {t['fg_muted']};
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
   }}
-  .p1-leg-item {{
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    white-space: nowrap;
-  }}
+  .p1-leg-item {{ display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }}
+
+  /* Panel 2: Math, Plots & Code (Inspector + Tufte 1D chart) */
   .p2-card {{
-    width: calc(100% - 24px);
-    height: calc(100% - 22px);
+    width: calc(100% - 22px);
+    height: calc(100% - 20px);
     background: {t['surface']};
     border: 1px solid {t['surface_border']};
-    border-radius: 11px;
-    box-shadow: {t['card_shadow']};
+    border-radius: 5px;
     padding: 12px 14px;
     display: grid;
-    grid-template-columns: 0.90fr 1.20fr;
+    grid-template-columns: 0.92fr 1.18fr;
     gap: 14px;
-    align-items: center;
+    align-items: stretch;
   }}
-  .p2-left {{ display: flex; flex-direction: column; gap: 10px; }}
-  .p2-badges {{ display: flex; align-items: center; gap: 6px; }}
-  .p2-title {{ font-size: 15.5px; font-weight: 750; letter-spacing: -0.015em; }}
+  .p2-left {{ display: flex; flex-direction: column; justify-content: space-between; gap: 8px; }}
+  .p2-meta-row {{ display: flex; align-items: center; justify-content: space-between; gap: 6px; }}
+  .p2-title {{
+    font-family: "Charter", "Iowan Old Style", "New York", "Palatino Linotype", Georgia, serif;
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    color: {t['fg']};
+  }}
   .p2-eq {{
     background: {t['eq_bg']};
     border: 1px solid {t['eq_border']};
-    border-radius: 8px;
-    padding: 9px 12px;
-    font-size: 18px;
+    border-radius: 4px;
+    padding: 8px 10px;
+    font-size: 17.5px;
     color: {t['fg']};
     text-align: center;
     letter-spacing: 0.01em;
   }}
-  .p2-code {{
+  .p2-prov {{
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    font-size: 11.5px;
-    font-weight: 600;
+    gap: 7px;
+    font-size: 11px;
     color: {t['code_fg']};
     background: {t['code_bg']};
     border: 1px solid {t['code_border']};
-    border-radius: 7px;
-    padding: 4.5px 9px;
+    border-radius: 4px;
+    padding: 4px 8px;
     width: fit-content;
+  }}
+  .p2-prov-tag {{
+    font-size: 9.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: {t['fg_muted']};
+    padding-right: 6px;
+    border-right: 1px solid {t['code_border']};
   }}
   .p2-plot {{
     height: 100%;
-    background: {t['stage_bg']};
-    border: 1px solid {t['eq_border']};
-    border-radius: 9px;
-    padding: 8px 10px 6px;
+    padding: 4px 6px 2px 10px;
+    border-left: 1px solid {t['card_border']};
     display: flex;
     flex-direction: column;
     justify-content: space-between;
@@ -3306,122 +3400,178 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
     color: {t['fg_soft']};
     font-weight: 600;
   }}
-  .p2-leg {{ display: flex; gap: 11px; font-size: 10.5px; font-weight: 600; }}
+  .p2-leg {{ display: flex; gap: 11px; font-size: 10.5px; font-weight: 500; color: {t['fg_muted']}; }}
   .leg-item {{ display: inline-flex; align-items: center; gap: 5px; }}
+
+  /* Panel 3: Compute & Data (Tight hairline-seamed heatmap + hatch/corner warn) */
   .p3-wrap {{
-    width: calc(100% - 24px);
-    height: calc(100% - 22px);
+    width: calc(100% - 22px);
+    height: calc(100% - 20px);
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    gap: 9px;
+    gap: 8px;
   }}
   .p3-top {{ display: flex; align-items: center; justify-content: space-between; gap: 8px; }}
-  .p3-left-pills {{ display: flex; align-items: center; gap: 7px; }}
+  .p3-left-meta {{ display: flex; align-items: center; gap: 10px; }}
+  .p3-fixed-lbl {{
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    color: {t['fg_muted']};
+    text-transform: uppercase;
+  }}
   .p3-grid-box {{
     flex: 1;
     background: {t['surface']};
     border: 1px solid {t['surface_border']};
-    border-radius: 10px;
-    padding: 7px 14px 10px;
-    box-shadow: {t['card_shadow']};
+    border-radius: 5px;
+    padding: 8px 12px 10px;
     display: flex;
     flex-direction: column;
     justify-content: center;
-    gap: 5px;
+    gap: 0;
   }}
-  .hm-axis-top {{
+  .hm-hdr {{
     display: grid;
-    grid-template-columns: 46px 1fr;
-    gap: 7px;
-    font-size: 13.5px;
-    font-weight: 700;
-    color: {t['fg_soft']};
-    line-height: 1;
-  }}
-  .hm-cols {{
-    display: grid;
-    grid-template-columns: 46px repeat(4, 1fr);
-    gap: 7px;
-    font-size: 11.5px;
-    font-weight: 600;
+    grid-template-columns: 56px repeat(4, 1fr);
+    align-items: baseline;
+    padding-bottom: 6px;
+    margin-bottom: 6px;
+    border-bottom: 1px solid {t['card_border']};
+    font-size: 11px;
     color: {t['fg_muted']};
     text-align: center;
-    align-items: baseline;
-    margin-bottom: 1px;
   }}
-  .hm-ncut {{ text-align: right; padding-right: 4px; font-size: 12.5px; color: {t['fg_soft']}; font-weight: 600; }}
-  .hm-ncut sub {{
-    font-size: 9.5px;
-    font-style: normal;
-    font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
-    font-weight: 700;
-    vertical-align: -2px;
+  .hm-corner-lbl {{
+    text-align: left;
+    font-size: 11px;
+    color: {t['fg_muted']};
+    padding-left: 2px;
   }}
-  .hm-row {{ display: grid; grid-template-columns: 46px repeat(4, 1fr); gap: 7px; align-items: center; }}
-  .hm-rlbl {{ font-size: 11.5px; font-weight: 600; color: {t['fg_muted']}; text-align: right; padding-right: 4px; }}
-  .hm-cell {{ height: 27px; border-radius: 6px; position: relative; }}
-  .hm-cell.warn {{ border: 2px solid {t['hm_warn_border']}; box-shadow: 0 0 0 2px {t['hm_warn_glow']}; }}
+  .hm-corner-lbl sub {{ font-size: 8.5px; font-style: normal; vertical-align: -2px; }}
+  .hm-body {{
+    display: grid;
+    grid-template-columns: 56px 1fr;
+    gap: 0;
+    align-items: stretch;
+  }}
+  .hm-ylabels {{
+    display: grid;
+    grid-template-rows: repeat(3, 29px);
+    gap: 1px;
+    padding-right: 10px;
+    border-right: 1px solid {t['card_border']};
+    margin-right: 1px;
+  }}
+  .hm-rlbl {{
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    font-size: 11px;
+    color: {t['fg_muted']};
+  }}
+  .hm-matrix {{
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    grid-template-rows: repeat(3, 29px);
+    gap: 1px;
+    background: {t['hm_seam']};
+    border-radius: 2px;
+    overflow: hidden;
+  }}
+  .hm-cell {{ position: relative; overflow: hidden; }}
+  .hm-cell.warn {{
+    background-image: repeating-linear-gradient(
+      -45deg,
+      transparent 0 5px,
+      {t['hm_hatch']} 5px 6.6px
+    );
+  }}
   .hm-cell.warn::after {{
     content: "";
     position: absolute;
-    top: 4px;
-    right: 5px;
-    width: 6.5px;
-    height: 6.5px;
-    border-radius: 50%;
-    background: {t['hm_warn_dot_bg']};
-    box-shadow: 0 0 0 1.5px {t['hm_warn_dot_ring']};
+    top: 0;
+    right: 0;
+    width: 0;
+    height: 0;
+    border-style: solid;
+    border-width: 0 9px 9px 0;
+    border-color: transparent {t['hm_warn']} transparent transparent;
   }}
+
+  /* Panel 4: Human-in-the-Loop (Monograph Core Card -> Native VS Code Proposal Card) */
   .p4-wrap {{
-    width: calc(100% - 24px);
-    height: calc(100% - 22px);
+    width: calc(100% - 22px);
+    height: calc(100% - 20px);
     display: grid;
-    grid-template-columns: 0.72fr 60px 1.28fr;
+    grid-template-columns: 0.72fr 58px 1.28fr;
     align-items: center;
   }}
   .p4-claim {{
-    background: {t['surface']};
-    border: 1.5px solid {t['blue']};
-    border-radius: 11px;
-    padding: 13px 13px;
-    box-shadow: 0 0 0 3px {t['blue_bg']}, {t['card_shadow']};
+    background: {t['core_surface']};
+    border: 1.5px solid {t['core_border']};
+    border-left: 3.5px solid {t['core_accent']};
+    border-radius: 5px;
+    padding: 11px 12px;
+    box-shadow: {t['core_shadow']};
     display: flex;
     flex-direction: column;
-    gap: 9px;
+    gap: 8px;
+  }}
+  .p4-claim-meta {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
   }}
   .p4-arrow {{ display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }}
+  .p4-agent-lbl {{
+    font-size: 10px;
+    font-weight: 600;
+    color: {t['fg_muted']};
+    background: {t['surface']};
+    border: 1px solid {t['surface_border']};
+    border-radius: 3px;
+    padding: 1px 6px;
+  }}
   .p4-pr {{
     background: {t['surface']};
     border: 1px solid {t['surface_border']};
-    border-radius: 11px;
-    padding: 12px 14px;
+    border-radius: 5px;
+    padding: 11px 13px;
     box-shadow: {t['card_shadow']};
     display: flex;
     flex-direction: column;
     gap: 9px;
   }}
-  .pr-top {{ display: flex; align-items: center; justify-content: space-between; }}
-  .pr-title {{ font-size: 13.5px; font-weight: 700; letter-spacing: -0.01em; }}
+  .pr-top {{ display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }}
+  .pr-title {{
+    font-family: "Charter", "Iowan Old Style", "New York", "Palatino Linotype", Georgia, serif;
+    font-size: 14.5px;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    color: {t['fg']};
+  }}
   .diff-box {{
     background: {t['eq_bg']};
     border: 1px solid {t['eq_border']};
-    border-radius: 7px;
-    padding: 7px 9px;
+    border-radius: 4px;
+    padding: 6px 8px;
     display: flex;
     flex-direction: column;
-    gap: 5px;
-    font-size: 11.5px;
+    gap: 4px;
+    font-size: 11px;
   }}
-  .diff-line {{ display: flex; align-items: center; gap: 7px; padding: 3.5px 6px; border-radius: 5px; font-weight: 600; }}
-  .diff-del {{ background: {t['red_bg']}; color: {t['red']}; }}
-  .diff-add {{ background: {t['green_bg']}; color: {t['green']}; }}
+  .diff-line {{ display: flex; align-items: center; gap: 7px; padding: 3px 6px; border-radius: 3px; font-weight: 500; }}
+  .diff-del {{ background: {t['red_bg']}; color: {t['red_fg']}; }}
+  .diff-add {{ background: {t['green_bg']}; color: {t['green_fg']}; }}
   .pr-actions {{ display: flex; justify-content: flex-end; gap: 7px; }}
   .btn {{
     font-size: 11.5px;
-    font-weight: 700;
-    padding: 5px 11px;
-    border-radius: 7px;
+    font-weight: 600;
+    padding: 4.5px 11px;
+    border-radius: 4px;
     border: 1px solid {t['btn_border']};
     background: {t['btn_bg']};
     color: {t['btn_fg']};
@@ -3436,68 +3586,73 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
       <span class="div">|</span>
       <span class="tag" data-no-clip>Workbench &amp; guardrails for physics research with coding agents</span>
     </div>
-    <div class="top-pill" data-no-clip><span class="dot"></span>VS Code · Any MCP agent · Plain Git</div>
+    <div class="top-tag" data-no-clip><span class="dot"></span>VS Code · Any MCP agent · Plain Git</div>
   </div>
 
   <div class="grid">
     <div class="panel" data-diagram-card="hero-map">
       <div class="phead">
-        <span class="pnum pnum-1">1</span>
+        <span class="pnum">1</span>
         <div>
           <div class="ptitle" data-no-clip>Knowledge Map</div>
           <div class="psub" data-no-clip>Link findings by logic so stale results surface.</div>
         </div>
       </div>
-      <div class="stage stage-canvas">
+      <div class="stage stage-grid">
         <div class="p1-wrap">
-          <svg class="p1-svg" viewBox="0 0 521 201">
+          <svg class="p1-svg" viewBox="0 0 521 204">
             <defs>
-              <marker id="arr-b" markerWidth="8" markerHeight="8" refX="6.5" refY="4" orient="auto">
-                <path d="M0.5,1 L7,4 L0.5,7 z" fill="{t['blue']}" />
+              <marker id="arr-b" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+                <path d="M0.5,0.8 L6.2,3.5 L0.5,6.2 z" fill="{t['blue']}" />
               </marker>
-              <marker id="arr-r" markerWidth="8" markerHeight="8" refX="6.5" refY="4" orient="auto">
-                <path d="M0.5,1 L7,4 L0.5,7 z" fill="{t['red']}" />
+              <marker id="arr-r" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+                <path d="M0.5,0.8 L6.2,3.5 L0.5,6.2 z" fill="{t['red']}" />
               </marker>
             </defs>
-            <path d="M 135 102 C 165 102, 167 74, 196 74" fill="none" stroke="{t['blue']}" stroke-width="2.1" stroke-linecap="round" marker-end="url(#arr-b)" />
-            <circle cx="132" cy="102" r="3.2" fill="{t['surface']}" stroke="{t['blue']}" stroke-width="2" />
-            <path d="M 321 74 C 352 74, 354 102, 384 102" fill="none" stroke="{t['red']}" stroke-width="2.2" stroke-dasharray="5 3.2" stroke-linecap="round" marker-end="url(#arr-r)" />
-            <circle cx="318" cy="74" r="3.2" fill="{t['surface']}" stroke="{t['red']}" stroke-width="2" />
+            <path d="M 154 95 L 165 95 Q 170 95 170 90 L 170 74 Q 170 69 175 69 L 182 69" fill="none" stroke="{t['blue']}" stroke-width="1.8" stroke-linecap="round" marker-end="url(#arr-b)" />
+            <path d="M 333 69 L 345 69 Q 350 69 350 74 L 350 90 Q 350 95 355 95 L 362 95" fill="none" stroke="{t['red']}" stroke-width="1.8" stroke-dasharray="4.5 3" stroke-linecap="round" marker-end="url(#arr-r)" />
           </svg>
-          <div class="node" style="left: 16px; top: 60px;">
-            <div><span class="pill pill-sm pill-blue"><span class="pill-dot" style="background:{t['blue']};"></span>Assumed</span></div>
-            <div class="node-title" data-no-clip>Claim A</div>
+          <div class="knode" style="left: 8px; top: 54px;">
+            <div class="knode-meta" data-no-clip>
+              <span class="knode-id"><span class="sdot" style="background:{t['green']};"></span><span class="mono">A-01</span> · Assumption</span>
+            </div>
+            <div class="knode-title" data-no-clip>Claim A</div>
             <div class="sk-line" style="width: 78%;"></div>
           </div>
-          <div class="node active" style="left: 202px; top: 32px;">
-            <div><span class="pill pill-sm pill-green"><span class="pill-dot" style="background:{t['green']};"></span>Accepted</span></div>
-            <div class="node-title" data-no-clip>Claim B</div>
+          <div class="knode core" style="left: 187px; top: 28px;">
+            <div class="knode-meta" data-no-clip>
+              <span class="knode-id"><span class="sdot" style="background:{t['green']};"></span><span class="mono">C-02</span> · Numeric</span>
+              <span class="core-badge"><span class="core-diamond"></span>#1</span>
+            </div>
+            <div class="knode-title" data-no-clip>Claim B</div>
             <div class="sk-line" style="width: 84%;"></div>
           </div>
-          <div class="node refuted" style="left: 389px; top: 60px;">
-            <div><span class="pill pill-sm pill-red"><span class="pill-dot" style="background:{t['red']};"></span>Refuted</span></div>
-            <div class="node-title" data-no-clip>Claim C</div>
+          <div class="knode refuted" style="left: 367px; top: 54px;">
+            <div class="knode-meta" data-no-clip>
+              <span class="knode-id" style="color:{t['red_fg']};"><span class="sdot" style="background:{t['red']};"></span><span class="mono">C-03</span> · Refuted</span>
+            </div>
+            <div class="knode-title" data-no-clip>Claim C</div>
             <div class="sk-line" style="width: 70%; opacity: 0.65;"></div>
           </div>
           <div class="p1-legend" data-no-clip>
             <span class="p1-leg-item">
-              <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true">
-                <line x1="0" y1="4" x2="13" y2="4" stroke="{t['blue']}" stroke-width="1.8" />
-                <polygon points="12,1.5 18,4 12,6.5" fill="{t['blue']}" />
+              <svg width="16" height="8" viewBox="0 0 16 8" aria-hidden="true">
+                <line x1="0" y1="4" x2="11" y2="4" stroke="{t['blue']}" stroke-width="1.6" />
+                <polygon points="10,1.6 16,4 10,6.4" fill="{t['blue']}" />
               </svg>
               Dependency
             </span>
             <span class="p1-leg-item">
-              <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true">
-                <line x1="0" y1="4" x2="13" y2="4" stroke="{t['fg_dim']}" stroke-width="1.5" stroke-dasharray="2 2.5" stroke-linecap="round" />
-                <polygon points="12,1.5 18,4 12,6.5" fill="{t['fg_dim']}" />
+              <svg width="16" height="8" viewBox="0 0 16 8" aria-hidden="true">
+                <line x1="0" y1="4" x2="11" y2="4" stroke="{t['fg_dim']}" stroke-width="1.4" stroke-dasharray="2 2.2" stroke-linecap="round" />
+                <polygon points="10,1.6 16,4 10,6.4" fill="{t['fg_dim']}" />
               </svg>
               Supports
             </span>
             <span class="p1-leg-item">
-              <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true">
-                <line x1="0" y1="4" x2="13" y2="4" stroke="{t['red']}" stroke-width="1.8" stroke-dasharray="3.5 2.5" />
-                <polygon points="12,1.5 18,4 12,6.5" fill="{t['red']}" />
+              <svg width="16" height="8" viewBox="0 0 16 8" aria-hidden="true">
+                <line x1="0" y1="4" x2="11" y2="4" stroke="{t['red']}" stroke-width="1.6" stroke-dasharray="3.2 2.2" />
+                <polygon points="10,1.6 16,4 10,6.4" fill="{t['red']}" />
               </svg>
               Refutes
             </span>
@@ -3508,7 +3663,7 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
 
     <div class="panel" data-diagram-card="hero-math">
       <div class="phead">
-        <span class="pnum pnum-2">2</span>
+        <span class="pnum">2</span>
         <div>
           <div class="ptitle" data-no-clip>Math, Plots &amp; Code</div>
           <div class="psub" data-no-clip>Bind equations, plots, and code to claims.</div>
@@ -3517,52 +3672,45 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
       <div class="stage">
         <div class="p2-card">
           <div class="p2-left">
-            <div class="p2-badges">
-              <span class="pill pill-green"><span class="pill-dot" style="background:{t['green']};"></span>Accepted</span>
+            <div class="p2-meta-row" data-no-clip>
+              <span class="status-inline" style="color:{t['green_fg']};"><span class="sdot" style="background:{t['green']};"></span><span class="mono" style="color:{t['fg']};">C-02</span> · Accepted</span>
+              <span class="core-badge"><span class="core-diamond"></span>#1 Core</span>
             </div>
             <div class="p2-title" data-no-clip>Claim B</div>
             <div class="p2-eq" data-no-clip>
               <span class="math">H&#x03C8;</span> = <span class="math">E</span>(<span class="math">&#x03BB;</span>)<span class="math">&#x03C8;</span>
             </div>
-            <div class="p2-code mono" data-no-clip>
-              <span style="color:{t['blue']}; font-weight:700;">&lt;/&gt;</span> solver.py:12–28
+            <div class="p2-prov mono" data-no-clip>
+              <span class="p2-prov-tag">Code</span><span>solver.py:12–28</span>
             </div>
           </div>
           <div class="p2-plot">
             <div class="p2-plot-hdr">
               <span><span class="math">E</span>(<span class="math">&#x03BB;</span>)</span>
               <div class="p2-leg">
-                <span class="leg-item" style="color:{t['blue']};">
-                  <svg width="16" height="6" viewBox="0 0 16 6" aria-hidden="true">
-                    <line x1="1" y1="3" x2="15" y2="3" stroke="{t['blue']}" stroke-width="2.4" stroke-linecap="round" />
+                <span class="leg-item" style="color:{t['fg_soft']};">
+                  <svg width="14" height="6" viewBox="0 0 14 6" aria-hidden="true">
+                    <line x1="1" y1="3" x2="13" y2="3" stroke="{t['blue']}" stroke-width="2.2" stroke-linecap="round" />
                   </svg>
                   Exact
                 </span>
-                <span class="leg-item" style="color:{t['amber']};">
-                  <svg width="16" height="6" viewBox="0 0 16 6" aria-hidden="true">
-                    <line x1="1" y1="3" x2="15" y2="3" stroke="{t['amber']}" stroke-width="2.2" stroke-dasharray="4 3" stroke-linecap="round" />
+                <span class="leg-item" style="color:{t['fg_muted']};">
+                  <svg width="14" height="6" viewBox="0 0 14 6" aria-hidden="true">
+                    <line x1="1" y1="3" x2="13" y2="3" stroke="{t['amber']}" stroke-width="2" stroke-dasharray="3.5 2.5" stroke-linecap="round" />
                   </svg>
                   Approx
                 </span>
               </div>
             </div>
             <svg width="100%" height="122" viewBox="0 0 240 122">
-              <defs>
-                <linearGradient id="exact-fill" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stop-color="{t['blue']}" stop-opacity="0.18" />
-                  <stop offset="100%" stop-color="{t['blue']}" stop-opacity="0.0" />
-                </linearGradient>
-              </defs>
-              <line x1="22" y1="22" x2="230" y2="22" stroke="{t['grid_line']}" stroke-width="1" />
-              <line x1="22" y1="54" x2="230" y2="54" stroke="{t['grid_line']}" stroke-width="1" />
-              <line x1="22" y1="86" x2="230" y2="86" stroke="{t['grid_line']}" stroke-width="1" />
-              <line x1="22" y1="12" x2="22" y2="104" stroke="{t['axis_line']}" stroke-width="1.5" />
-              <line x1="22" y1="104" x2="230" y2="104" stroke="{t['axis_line']}" stroke-width="1.5" />
-              <path d="{area_d}" fill="url(#exact-fill)" />
-              <path d="M 28 98 L 222 18" fill="none" stroke="{t['amber']}" stroke-width="2.2" stroke-dasharray="5 4" stroke-linecap="round" />
-              <path d="{line_d}" fill="none" stroke="{t['blue']}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+              <line x1="18" y1="24" x2="228" y2="24" stroke="{t['grid_line']}" stroke-width="1" />
+              <line x1="18" y1="54" x2="228" y2="54" stroke="{t['grid_line']}" stroke-width="1" />
+              <line x1="18" y1="84" x2="228" y2="84" stroke="{t['grid_line']}" stroke-width="1" />
+              <line x1="18" y1="104" x2="228" y2="104" stroke="{t['axis_line']}" stroke-width="1.2" />
+              <path d="M 28 98 L 222 18" fill="none" stroke="{t['amber']}" stroke-width="1.9" stroke-dasharray="4.5 3.5" stroke-linecap="round" />
+              <path d="{line_d}" fill="none" stroke="{t['blue']}" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" />
 {markers_svg}
-              <text x="126" y="118" text-anchor="middle" font-size="11.5" font-style="italic" font-family="Georgia, serif" fill="{t['fg_muted']}">&#x03BB;</text>
+              <text x="123" y="118" text-anchor="middle" font-size="11.5" font-style="italic" font-family="Georgia, serif" fill="{t['fg_muted']}">&#x03BB;</text>
             </svg>
           </div>
         </div>
@@ -3571,7 +3719,7 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
 
     <div class="panel" data-diagram-card="hero-matrix">
       <div class="phead">
-        <span class="pnum pnum-3">3</span>
+        <span class="pnum">3</span>
         <div>
           <div class="ptitle" data-no-clip>Compute &amp; Data</div>
           <div class="psub" data-no-clip>Slice nD sweeps, inspect raw arrays, or pin views to Overview.</div>
@@ -3580,44 +3728,43 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
       <div class="stage">
         <div class="p3-wrap">
           <div class="p3-top">
-            <div class="p3-left-pills">
-              <span class="pill pill-neutral" data-no-clip><span class="math">&#x0127;</span> = 1</span>
-              <span class="pill pill-amber" data-no-clip><span class="pill-dot" style="background:{t['amber']};"></span>2 unconverged</span>
+            <div class="p3-left-meta">
+              <span style="display:inline-flex; align-items:center; gap:6px;">
+                <span class="p3-fixed-lbl" data-no-clip>Fixed</span>
+                <span class="chip" data-no-clip><span class="math">&#x0127;</span> = 1</span>
+              </span>
+              <span class="status-inline" style="color:{t['amber_fg']};" data-no-clip><span class="sdot" style="background:{t['hm_warn']};"></span>2 unconverged</span>
             </div>
-            <span class="pill pill-blue mono" data-no-clip>H5 · NPZ · CSV</span>
+            <span class="chip mono" style="font-size:10.5px; color:{t['fg_muted']};" data-no-clip>H5 · NPZ · CSV</span>
           </div>
           <div class="p3-grid-box">
-            <div class="hm-axis-top">
-              <div></div>
-              <div style="text-align:center;"><span class="math">&#x03BB;</span></div>
+            <div class="hm-hdr">
+              <div class="hm-corner-lbl"><span class="math">N</span><sub>cut</sub> / <span class="math">&#x03BB;</span></div>
+              <div class="mono">0.10</div>
+              <div class="mono">0.30</div>
+              <div class="mono">0.60</div>
+              <div class="mono">1.00</div>
             </div>
-            <div class="hm-cols">
-              <div class="hm-ncut"><span class="math">N</span><sub>cut</sub></div>
-              <div class="mono">0.1</div>
-              <div class="mono">0.3</div>
-              <div class="mono">0.6</div>
-              <div class="mono">1.0</div>
-            </div>
-            <div class="hm-row">
-              <div class="hm-rlbl mono">80</div>
-              <div class="hm-cell" style="background:{t['hm_0']};"></div>
-              <div class="hm-cell" style="background:{t['hm_1']};"></div>
-              <div class="hm-cell" style="background:{t['hm_2']};"></div>
-              <div class="hm-cell" style="background:{t['hm_3']};"></div>
-            </div>
-            <div class="hm-row">
-              <div class="hm-rlbl mono">40</div>
-              <div class="hm-cell" style="background:{t['hm_0']};"></div>
-              <div class="hm-cell" style="background:{t['hm_1']};"></div>
-              <div class="hm-cell" style="background:{t['hm_2']};"></div>
-              <div class="hm-cell" style="background:{t['hm_3']};"></div>
-            </div>
-            <div class="hm-row">
-              <div class="hm-rlbl mono">10</div>
-              <div class="hm-cell" style="background:{t['hm_0']};"></div>
-              <div class="hm-cell" style="background:{t['hm_1']};"></div>
-              <div class="hm-cell warn" style="background:{t['hm_2']};"></div>
-              <div class="hm-cell warn" style="background:{t['hm_3']};"></div>
+            <div class="hm-body">
+              <div class="hm-ylabels mono">
+                <div class="hm-rlbl">80</div>
+                <div class="hm-rlbl">40</div>
+                <div class="hm-rlbl">10</div>
+              </div>
+              <div class="hm-matrix">
+                <div class="hm-cell" style="background:{t['hm_0']};"></div>
+                <div class="hm-cell" style="background:{t['hm_1']};"></div>
+                <div class="hm-cell" style="background:{t['hm_2']};"></div>
+                <div class="hm-cell" style="background:{t['hm_3']};"></div>
+                <div class="hm-cell" style="background:{t['hm_0']};"></div>
+                <div class="hm-cell" style="background:{t['hm_1']};"></div>
+                <div class="hm-cell" style="background:{t['hm_2']};"></div>
+                <div class="hm-cell" style="background:{t['hm_3']};"></div>
+                <div class="hm-cell" style="background:{t['hm_0']};"></div>
+                <div class="hm-cell" style="background:{t['hm_1']};"></div>
+                <div class="hm-cell warn" style="background-color:{t['hm_2']};"></div>
+                <div class="hm-cell warn" style="background-color:{t['hm_3']};"></div>
+              </div>
             </div>
           </div>
         </div>
@@ -3626,7 +3773,7 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
 
     <div class="panel" data-diagram-card="hero-hitl">
       <div class="phead">
-        <span class="pnum pnum-4">4</span>
+        <span class="pnum">4</span>
         <div>
           <div class="ptitle" data-no-clip>Human-in-the-Loop</div>
           <div class="psub" data-no-clip>Approve Proposed Changes interactively with one-click undo.</div>
@@ -3635,23 +3782,24 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
       <div class="stage">
         <div class="p4-wrap">
           <div class="p4-claim">
-            <div>
-              <span class="pill pill-sm pill-green"><span class="pill-dot" style="background:{t['green']};"></span>Accepted</span>
+            <div class="p4-claim-meta" data-no-clip>
+              <span class="status-inline" style="color:{t['green_fg']}; font-size:10.5px;"><span class="sdot" style="background:{t['green']};"></span>Accepted</span>
+              <span class="core-badge"><span class="core-diamond"></span>#1</span>
             </div>
-            <div class="node-title" data-no-clip>Claim B</div>
+            <div class="knode-title" data-no-clip>Claim B</div>
             <div class="sk-line" style="width: 90%;"></div>
             <div class="sk-line" style="width: 68%;"></div>
           </div>
           <div class="p4-arrow">
-            <span class="pill pill-sm pill-purple" style="font-size:10px; padding:1.5px 6.5px;" data-no-clip>Agent</span>
+            <span class="p4-agent-lbl" data-no-clip>Agent</span>
             <svg width="34" height="14" viewBox="0 0 34 14" aria-hidden="true">
-              <path d="M2 7 H28 M23.5 2.5 L29 7 L23.5 11.5" fill="none" stroke="{t['purple']}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M2 7 H28 M23.5 2.8 L29 7 L23.5 11.2" fill="none" stroke="{t['blue']}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
           </div>
           <div class="p4-pr">
             <div class="pr-top">
               <span class="pr-title" data-no-clip>Update Claim B</span>
-              <span class="pill pill-amber" data-no-clip>Human review</span>
+              <span class="status-inline" style="color:{t['amber_fg']}; font-size:10.5px;" data-no-clip><span class="sdot" style="background:{t['hm_warn']};"></span>Human review</span>
             </div>
             <div class="diff-box mono">
               <div class="diff-line diff-del" data-no-clip><span>−</span><span>cutoff N = 10</span></div>

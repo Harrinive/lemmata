@@ -38,7 +38,7 @@ If `uv` is missing, install it for the user's platform.
 
 ## Step 2. Install `lemmata` and `lemmata-mcp`
 
-Install the latest published PyPI release (currently `0.5.0`) as a global `uv` tool (no `git clone` required):
+Install the latest published PyPI release (currently `0.5.2`) as a global `uv` tool (no `git clone` required):
 
 ```bash
 uv tool install --upgrade lemmata

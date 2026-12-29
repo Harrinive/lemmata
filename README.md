@@ -12,7 +12,7 @@ Lemmata is a workbench for computational and theoretical physicists working with
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-overview-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-overview-light.png">
-  <img alt="Overview of Lemmata's four core capabilities, showing the Knowledge Map linking assumptions and findings, math plots and code provenance, Compute & Data sweeps and array inspection with unconverged regimes highlighted in amber, and human-in-the-loop approval for Proposed Changes with one-click undo." src="docs/assets/hero-overview-light.png">
+  <img alt="Overview of Lemmata's four core capabilities, showing the Knowledge Map linking assumptions and findings, math plots and code provenance, Compute & Data sweeps and array inspection with unconverged regimes marked by diagonal hatching and amber corner markers, and human-in-the-loop approval for Proposed Changes with one-click undo." src="docs/assets/hero-overview-light.png">
 </picture>
 
 ## How a research session works
@@ -45,36 +45,36 @@ The VS Code extension ([vscode-extension/README.md](vscode-extension/README.md))
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/knowledge-map-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/knowledge-map-light.png">
-  <img alt="Lemmata Knowledge Map in VS Code showing a 1D quartic anharmonic oscillator example in Meso zoom with forward-ordered causal topic sections, the Auto/Macro/Meso/Micro zoom dock, Working and Accepted badges, and the Claim Inspector with its Notes section and plot." src="docs/assets/knowledge-map-light.png">
+  <img alt="Lemmata Knowledge Map in VS Code showing a 1D quartic anharmonic oscillator example in Meso zoom with editorial monograph serif typography, centered core diamond badges, sentence-case claim titles, forward-ordered causal topic sections, the Auto/Macro/Meso/Micro zoom dock, Working and Accepted badges, and the Claim Inspector with its Notes, Figures, and Provenance sections." src="docs/assets/knowledge-map-light.png">
 </picture>
 
-*Knowledge Map for a 1D quartic anharmonic oscillator (H = a†a + 1/2 + λx⁴). Selecting `C-04` illuminates its causal cone, renders KaTeX equations, and opens its `Notes` section and spectrum plot in the Claim Inspector.*
+*Knowledge Map for a 1D quartic anharmonic oscillator (H = a†a + 1/2 + λx⁴). Selecting `C-04` illuminates its causal cone, renders KaTeX equations, and opens its `Notes`, spectrum plot, provenance, and directional `Connections` in the Claim Inspector.*
 
-- **Slide model with zero extra schema.** Micro cards automatically infer one of four focused slide layouts (Figure, Equation, Metric/Contrast, or Statement/Question) from existing claim content, with snug content-fitted heights and zero mid-sentence truncation. Clicking a slide figure opens a floating side-by-side **Expanded Slide** pairing the full figure with un-dimmed title, punchline, `Notes`, and actions.
-- **Auto-switching semantic zoom and causal flow.** Smooth `Auto | Macro | Meso | Micro` semantic zoom with hysteresis moves from section summaries to individual slides. Topic sections sort in forward causal order, inter-section edge tooltips group relations cleanly, the minimap stays off by default behind a `?` legend popover, and `Show archived (N)` controls archived visibility.
-- **Clear epistemic sign-off and safe editing.** Cards and filters display `Working` (YAML `proposed`) and `Accepted` (YAML `verified`) labels, with a 1-click `Accept` button in the Claim Inspector for reviewed claims. Compact quotes, per-file `Reveal in Knowledge Map`, one-click `Changes` undo, live tracker heartbeats, and `Needs review` triage for Proposed Changes keep edits reversible.
+- **Editorial monograph cards and expanded view.** Micro cards automatically infer one of four focused slide layouts (Figure, Equation, Metric/Contrast, or Statement/Question) with serif titles, elevated high-contrast core cards (`◆ #N` badges), sentence-case declarative titles, automatic rendering of bare physics math, and zero mid-sentence truncation. Clicking a slide figure opens a floating side-by-side **Expanded Slide** pairing the full figure with un-dimmed title, punchline, `Notes`, and actions.
+- **Auto-switching semantic zoom and readable links.** Smooth `Auto | Macro | Meso | Micro` semantic zoom with hysteresis moves from section summaries to individual slides, highlighting incoming and outgoing connected sections in Macro view. Topic sections sort in forward causal order with hairpin-free cross-section routing, single-edge tooltips read as plain directional sentences (`C-03 supports C-04`), the minimap stays off by default behind a `?` legend popover, and `Show archived (N)` toggles archived visibility.
+- **Claim Inspector, Connections, and safe editing.** The Claim Inspector pairs `Notes`, figures, and provenance with a **Connections** section grouped into **Feeds into** and **Follows from** showing explicit directional links and optional short handoff notes. Cards and filters display `Working` (YAML `proposed`) and `Accepted` (YAML `verified`) labels with a 1-click `Accept` button, per-file `Reveal in Knowledge Map`, one-click `Changes` undo, live tracker heartbeats, and `Needs review` triage for Proposed Changes.
 
 ### Compute & Data
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/compute-matrix-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/compute-matrix-light.png">
-  <img alt="Lemmata Compute & Data in VS Code showing a 24-run 2D heatmap of ground-state energy E0 across quartic coupling lambda and Fock cutoff N_cut inside the Sweep tab, with cool converged cells, amber borders marking unconverged low-cutoff runs, contextual tabs, and default-closed floating drawers." src="docs/assets/compute-matrix-light.png">
+  <img alt="Lemmata Compute & Data in VS Code showing a 24-run 2D heatmap of ground-state energy E0 across quartic coupling lambda and Fock cutoff N_cut inside the Sweep tab, with cool converged cells, diagonal hatching and amber corner markers flagging unconverged low-cutoff runs, native VS Code chrome, serif study titles, contextual tabs, and default-closed split panes." src="docs/assets/compute-matrix-light.png">
 </picture>
 
-*Compute & Data for the 24-run anharmonic oscillator sweep (λ × N_cut) inside the `Sweep` tab (`2D Heatmap` mode alongside `1D Curve`). Amber borders flag the three unconverged N_cut = 10 points against a cool converged scale, while `Studies` and `Run Details` stay in default-closed floating flyout drawers.*
+*Compute & Data for the 24-run anharmonic oscillator sweep (λ × N_cut) inside the `Sweep` tab (`2D Heatmap` mode alongside `1D Curve`). Diagonal hatching and amber corner markers flag the three unconverged N_cut = 10 points against a cool converged scale (crimson corner markers flag failed runs), while `Studies` and `Run Details` stay in default-closed docked split panes.*
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/compute-data-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/compute-data-light.png">
-  <img alt="Lemmata Data tab in VS Code slicing a 1D complex128 wavefunction array from wavefunctions.npz alongside anharmonic_sweep.h5, showing the Datasets drawer trigger, Open File action, and magnitude, phase, real, and imaginary projection controls." src="docs/assets/compute-data-light.png">
+  <img alt="Lemmata Data tab in VS Code slicing a 1D complex128 wavefunction array from wavefunctions.npz alongside anharmonic_sweep.h5, showing the Datasets drawer trigger, Open File action, 1D overlay selector, Linear Y and Log Y scale toggle, Pin to Overview, and magnitude, phase, real, and imaginary projection controls." src="docs/assets/compute-data-light.png">
 </picture>
 
-*`Data` tab inspecting a `complex128` wavefunction array in `wavefunctions.npz` next to `anharmonic_sweep.h5`. Switch between `|z|`, `Phase`, `Re`, and `Im` projections, transpose with `Swap X/Y`, or open the `.h5` file in H5Web directly from `Data`.*
+*`Data` tab inspecting a `complex128` wavefunction array in `wavefunctions.npz` next to `anharmonic_sweep.h5`. Switch between `|z|`, `Phase`, `Re`, and `Im` projections, compare curves with `+ OVERLAY`, toggle `Linear Y` or `Log Y`, pin views directly to `Overview`, transpose 2D arrays with `Swap X/Y`, or open `.h5` files in H5Web.*
 
-- **Contextual tabs and default-closed floating drawers.** Studies open onto 2 to 4 contextual tabs (`Overview`, `Data`, conditional `Runs` hidden on healthy single-run studies, and conditional `Sweep` with a `1D Curve` / `2D Heatmap` switcher for sweeps with three or more runs). `Studies`, `Datasets`, and the right-edge `Run Details` drawer float closed by default so plots use the full window width.
+- **Native VS Code chrome, contextual tabs, and docked split panes.** Studies open in native VS Code chrome with serif titles onto 2 to 4 contextual tabs (`Overview`, `Data`, conditional `Runs` hidden on healthy single-run studies, and conditional `Sweep` with a compact `1D Curve` / `2D Heatmap` toolbar, inline axis swap, linear/log scaling, and `Pin to Overview` for sweeps with three or more runs). `Studies`, `Datasets`, and the right-edge `Run Details` pane stay closed by default as docked resizable split panes (with overlay fallback below 900 px) so plots use the full window width.
 - **Provenance cross-linking and inline popovers.** Figures cross-link back to the parent `.h5` study that produced them so plots and numerical data stay together in `Overview`. Fixed-parameter chips (`+N more`, `+N numerical`) and the single-run `Passed` / `Converged` badge open compact inline popovers instead of hijacking a sidebar, and each study or figure provides a plain-physics `Quote` button.
-- **Programmatic scientific `Data` tab.** Slice `.h5`, `.hdf5`, `.npz`, `.npy`, `.csv`, `.tsv`, and `.json` files with automatic ranking of 2D and 3D physical observables ahead of convergence diagnostics, `Swap X/Y` transpose, and native `complex128` projections (`|z|`, `Phase`, `Re`, `Im`). `Open in H5Web` sits inside `Data`, with loopback `lemmata h5serve` (`h5grove`) available for large or remote HDF5 files.
+- **Programmatic scientific `Data` tab.** Slice `.h5`, `.hdf5`, `.npz`, `.npy`, `.csv`, `.tsv`, and `.json` files with automatic ranking of 2D and 3D physical observables ahead of convergence diagnostics, Tufte-style 1D charts with `+ OVERLAY` curve comparisons and `Linear Y` / `Log Y` scaling, `Swap X/Y` transpose on 2D slices, native `complex128` projections (`|z|`, `Phase`, `Re`, `Im`), and direct `Pin to Overview`. `Open in H5Web` sits inside `Data`, with loopback `lemmata h5serve` (`h5grove`) available for large or remote HDF5 files.
 - **Pinned views, custom inspectors, and cluster status.** Pin reusable views from the workbench UI into `lemmata/views/` (rendered under `Pinned Views` in `Overview` alongside `studies/views/` without requiring agents to author YAML specs). AST-discovered `inspectors/*.py` scripts appear under `Custom Inspectors` and run in a bounded subprocess only on click (`Run Script`), alongside Marimo launch cards in `Overview`. Live Slurm status appears when configured and hides when idle.
 
 ## Unattended research loops
@@ -104,7 +104,7 @@ Before any numeric claim is marked Accepted (`status: verified`), a fresh read-o
 | Automatic hooks (`lemmata/BACKTRACKS.md`, binary guard, `NaN` and convention checks) | Automatic via `plugins/lemmata/run_hook.py` (`beforeEdit`, `afterTurn`) and plugin runtime | Wire `lemmata hook` commands manually or call `lemmata-mcp` tools |
 | Background Knowledge Curator and automatic Slurm plot pull-back | Automatic after turns and 2-minute poll | On demand via MCP or `lemmata step` / `run` |
 | Structured `@` mentions (`claims`, `studies`, `figures`) and active-session quote attachments | Live `@` autocomplete and composer attachment routing to active workspace sessions | Clipboard quote or prompt copy |
-| Acpira plugin helpers | 3 adaptive statusbar launchers (`VS Code`, `Knowledge Map`, `Compute & Data`), 2 sidebar tabs (`Compute`, `Knowledge`), and 2 slash commands (`/verify-physics`, `/study-summary`) | Not loaded |
+| Acpira plugin helpers | 3 adaptive statusbar launchers (`VS Code`, `Knowledge Map`, `Compute & Data`), 2 compact 320 px sidebar tabs (`Compute`, `Knowledge`) with grouped hairline lists and inline progress tracks, and 2 slash commands (`/verify-physics`, `/study-summary`) | Not loaded |
 
 ## Quick start
 
@@ -217,7 +217,7 @@ fourier_sign: "exp(-i*omega*t)"
 ```markdown
 ---
 id: C-04
-title: Spectrum Bends Sublinearly Above $\lambda = 0.2$
+title: Spectrum bends sublinearly above $\lambda = 0.2$
 kind: numeric
 status: verified
 priority: core
@@ -322,7 +322,7 @@ See [docs/verification-review.md](docs/verification-review.md) for linking a stu
 ├── upstream/                   # Upstream Repo Radar registry, health dashboard, and swap playbooks
 ├── demos-and-benchmarks/       # Completed research examples and their evaluation materials
 ├── docs/assets/                # Dark and light VS Code screenshots and demonstrative figures
-├── docs/decisions/             # Append-only Architecture Decision Records (ADRs 0001 through 0006)
+├── docs/decisions/             # Append-only Architecture Decision Records (ADRs 0001 through 0007)
 ├── docs/canons/                # Immutable UI/UX, backend workflow, and Knowledge Map evaluation canons
 ├── docs/study/                 # Historical 117-repository architecture study archive
 ├── evals/                      # Offline and live UI and agent evaluation suite
@@ -335,7 +335,7 @@ See [docs/verification-review.md](docs/verification-review.md) for linking a stu
 
 - [docs/install-agent.md](docs/install-agent.md). Non-interactive installation runbook for coding agents (Antigravity, Claude Code, Cursor, Codex, OpenCode).
 - [ARCHITECTURE.md](ARCHITECTURE.md). System design, layer boundaries, closed-loop verification, deployment topology, and security controls.
-- [docs/decisions/README.md](docs/decisions/README.md). Append-only Architecture Decision Records (`0001` claim ontology, `0002` storage and claim ownership, `0003` three-tier data inspection, `0004` Knowledge Map slide model and semantic zoom, `0005` Compute & Data unified UI and Acpira launchers, `0006` consolidated `lemmata/` layout, split receipts, and CLI hooks).
+- [docs/decisions/README.md](docs/decisions/README.md). Append-only Architecture Decision Records (`0001` claim ontology, `0002` storage and claim ownership, `0003` three-tier data inspection, `0004` Knowledge Map slide model and semantic zoom, `0005` Compute & Data unified UI and Acpira launchers, `0006` consolidated `lemmata/` layout, split receipts, and CLI hooks, `0007` host-native VS Code editorial monograph and Pure Acpira Sans sidebar UI).
 - [docs/research-loop.md](docs/research-loop.md) and [docs/verification-review.md](docs/verification-review.md). Terminal loop duration budgets, cluster admission rules, numerical verification receipts, and claim review semantics.
 - [vscode-extension/README.md](vscode-extension/README.md). VS Code extension commands, shortcuts, settings, shared Python setup, and build steps.
 - [ROADMAP.md](ROADMAP.md). Four-gate maturity matrix, validation scope, and planned milestones.

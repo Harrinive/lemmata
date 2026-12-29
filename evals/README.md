@@ -18,9 +18,9 @@ For the transmon readout exercise, see the [demo guide](../demos-and-benchmarks/
 
 | File | Role |
 |---|---|
-| `evals/fixtures.py` | Generates deterministic synthetic superconducting-qubit fixtures (fluxonium and transmon) with high-DPI PNGs, LaTeX math, multi-run studies, `.h5` datasets, knowledge graph claims, Knowledge PRs, and active or idle Slurm cluster states. |
+| `evals/fixtures.py` | Generates deterministic synthetic superconducting-qubit fixtures (fluxonium and transmon) with high-DPI PNGs, LaTeX math, multi-run studies, `.h5` datasets, Knowledge Map claims, Proposed Changes, and active or idle Slurm cluster states. |
 | `evals/test_offline_harness.py` | Fast (`<15 s`, offline) `@pytest.mark.eval_offline` pytest suite verifying Slurm submission and pull safety, thumbnail caching, label humanization, Knowledge Curator non-clobbering, and scheduler latency. |
-| `evals/ui_hillclimb.py` | Playwright, Chrome, and offline `axe-core` runner checking UI and UX invariants across 320x820 Acpira panels (under iframe CSP) and 1440x900 Visual Workbench views in dark and light themes. |
+| `evals/ui_hillclimb.py` | Playwright, Chrome, and offline `axe-core` runner checking UI and UX invariants across 320x820 Acpira panels (under iframe CSP) and 1440x900 Lemmata Workbench views in dark and light themes. |
 | `evals/run_live_evals.py` | Live scenario runner (`S1` through `S6`, `pass^k`) executing headless `claude` or `codex` runs in fresh `lemmata init` workspaces. |
 | `evals/trial10.py` and `evals/trial10_run.py` | [Numerical review and revision](#numerical-review-and-revision) with offline preparation and preview by default. |
 | `evals/kg_org_benchmark.py` | Spoiler-free multi-folder corpus isolation, deterministic knowledge graph structural gates, and Dual-Lens benchmark runner. |
