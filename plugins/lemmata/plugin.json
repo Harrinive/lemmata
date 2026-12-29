@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "lemmata",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "name": "Lemmata Workbench",
   "description": "Slim 320 px physics research rail for Acpira: live Compute study and cluster status, Knowledge proposed-change and alert triage, silent binary guard, and 1-click statusbar launchers (VS Code, Knowledge Map, Compute & Data).",
   "requires": ["python3"],

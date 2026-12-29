@@ -3481,6 +3481,36 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
     overflow: hidden;
   }}
   .hm-cell {{ position: relative; overflow: hidden; }}
+  .hm-cell.running {{
+    background: {t['blue_bg']};
+    box-shadow: inset 0 0 0 1px {t['blue_border']};
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    font-size: 9.5px;
+    font-weight: 600;
+    color: {t['blue_fg']};
+    padding-bottom: 2px;
+  }}
+  .hm-cell.running .sdot {{ width: 5px; height: 5px; flex: 0 0 5px; }}
+  .hm-prog {{
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 2.5px;
+    background: {t['blue']};
+  }}
+  .hm-cell.queued {{
+    background: {t['eq_bg']};
+    border: 1px dashed {t['surface_border']};
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 9.5px;
+    font-weight: 500;
+    color: {t['fg_dim']};
+  }}
   .hm-cell.warn {{
     background-image: repeating-linear-gradient(
       -45deg,
@@ -3722,20 +3752,17 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
         <span class="pnum">3</span>
         <div>
           <div class="ptitle" data-no-clip>Compute &amp; Data</div>
-          <div class="psub" data-no-clip>Slice nD sweeps, inspect raw arrays, or pin views to Overview.</div>
+          <div class="psub" data-no-clip>Monitor live local &amp; Slurm sweeps, progress, and convergence.</div>
         </div>
       </div>
       <div class="stage">
         <div class="p3-wrap">
           <div class="p3-top">
             <div class="p3-left-meta">
-              <span style="display:inline-flex; align-items:center; gap:6px;">
-                <span class="p3-fixed-lbl" data-no-clip>Fixed</span>
-                <span class="chip" data-no-clip><span class="math">&#x0127;</span> = 1</span>
-              </span>
+              <span class="status-inline" style="color:{t['blue_fg']};" data-no-clip><span class="sdot" style="background:{t['blue']};"></span>Running · 10/12</span>
               <span class="status-inline" style="color:{t['amber_fg']};" data-no-clip><span class="sdot" style="background:{t['hm_warn']};"></span>2 unconverged</span>
             </div>
-            <span class="chip mono" style="font-size:10.5px; color:{t['fg_muted']};" data-no-clip>H5 · NPZ · CSV</span>
+            <span class="chip mono" style="font-size:10.5px; color:{t['fg_muted']};" data-no-clip>Local · Slurm</span>
           </div>
           <div class="p3-grid-box">
             <div class="hm-hdr">
@@ -3754,8 +3781,8 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
               <div class="hm-matrix">
                 <div class="hm-cell" style="background:{t['hm_0']};"></div>
                 <div class="hm-cell" style="background:{t['hm_1']};"></div>
-                <div class="hm-cell" style="background:{t['hm_2']};"></div>
-                <div class="hm-cell" style="background:{t['hm_3']};"></div>
+                <div class="hm-cell running mono" data-no-clip><span class="sdot" style="background:{t['blue']};"></span>Running<span class="hm-prog" style="width:64%;"></span></div>
+                <div class="hm-cell queued mono" data-no-clip>Queued</div>
                 <div class="hm-cell" style="background:{t['hm_0']};"></div>
                 <div class="hm-cell" style="background:{t['hm_1']};"></div>
                 <div class="hm-cell" style="background:{t['hm_2']};"></div>

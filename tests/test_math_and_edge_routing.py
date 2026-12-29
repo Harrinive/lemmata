@@ -263,3 +263,33 @@ def test_cross_cluster_edge_routing_has_no_hairpins_or_detached_tails(tmp_path: 
         f"Same-row backward edge overshot left of target container: "
         f"minX={data['minBackAdjX']} <= sec4Left={data['sec4Left']}, pts={data['backAdjPts']}"
     )
+
+
+@pytest.mark.unit
+def test_macro_connected_cluster_directions(tmp_path: Path) -> None:
+    elk_path = json.dumps(str(WEBVIEW_DIR / "components" / "elkLayout.ts"))
+    source = "\n".join(
+        [
+            f"import {{ computeConnectedClusterDirections }} from {elk_path};",
+            "const clusterEdges = [",
+            "  { sourceClusterId: 'c1', targetClusterId: 'c3' },",
+            "  { sourceClusterId: 'c4', targetClusterId: 'c3' },",
+            "  { sourceClusterId: 'c3', targetClusterId: 'c4' },",
+            "  { sourceClusterId: 'c3', targetClusterId: 'c5' },",
+            "  { sourceClusterId: 'c1', targetClusterId: 'c2' },",
+            "  { sourceClusterId: 'c3', targetClusterId: 'c3' },",
+            "];",
+            "const fromC3 = Object.fromEntries(computeConnectedClusterDirections('c3', clusterEdges));",
+            "const fromC2 = Object.fromEntries(computeConnectedClusterDirections('c2', clusterEdges));",
+            "const fromNone = Object.fromEntries(computeConnectedClusterDirections(null, clusterEdges));",
+            "console.log(JSON.stringify({ fromC3, fromC2, fromNone }));",
+        ]
+    )
+    data = _run_ts_harness(tmp_path, "macro_connected_clusters", source)
+    assert data["fromC3"] == {
+        "c1": "incoming",
+        "c4": "both",
+        "c5": "outgoing",
+    }
+    assert data["fromC2"] == {"c1": "incoming"}
+    assert data["fromNone"] == {}

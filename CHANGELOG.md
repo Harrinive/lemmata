@@ -5,6 +5,18 @@ See [ROADMAP.md](ROADMAP.md) for validation scope, maturity gates, and planned m
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-28
+
+### Fixed
+- **Knowledge Map `Auto` semantic zoom toggle (`vscode-extension`, `lemmata-cli`).**
+  - Fixed the zoom dock `Auto` button so clicking it while active turns Auto off and pins the current zoom tier (`Macro`, `Meso`, or `Micro`) in place without moving the camera, while clicking it again re-enables automatic zoom transitions.
+  - Preserved pinned mode when a single-section filter removes `Macro` (falling back to pinned `Meso` instead of silently re-enabling `Auto`).
+
+### Changed
+- **Knowledge Map Macro highlighting, edge tooltips, and docs (`vscode-extension`, `lemmata-cli`, `docs`).**
+  - Added directional connected-section highlighting (`incoming`, `outgoing`, `both`) in Macro view and refined bundled and cross-section edge tooltips with section headings, relation tags, and clean `From` / `To` endpoint rows.
+  - Updated `README.md`, `vscode-extension/README.md`, and hero overview diagrams to highlight live local and Slurm sweep monitoring.
+
 ## [0.5.2] - 2026-12-28
 
 ### Changed

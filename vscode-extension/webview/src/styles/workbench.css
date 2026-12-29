@@ -1375,6 +1375,7 @@ body,
   transition:
     border-color var(--dur-fast) var(--ease-standard),
     background-color var(--dur-fast) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard),
     opacity var(--dur-fast) var(--ease-standard);
 }
 
@@ -1435,6 +1436,19 @@ body,
 .wb-overview-card[data-overview-active="true"] {
   border-color: var(--brand);
   background: var(--surface-card-hover);
+  box-shadow: 0 0 0 1px var(--brand);
+}
+
+.wb-overview-card[data-overview-connected="incoming"] {
+  border-color: color-mix(in srgb, var(--edge-incoming) 72%, var(--surface-macro-border));
+}
+
+.wb-overview-card[data-overview-connected="outgoing"] {
+  border-color: color-mix(in srgb, var(--brand) 78%, var(--surface-macro-border));
+}
+
+.wb-overview-card[data-overview-connected="both"] {
+  border-color: color-mix(in srgb, var(--brand) 50%, var(--edge-incoming) 50%);
 }
 
 .wb-overview-card[data-overview-dimmed="true"] {
@@ -1769,6 +1783,7 @@ body,
   transition:
     border-color var(--dur-fast) var(--ease-standard),
     background-color var(--dur-fast) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard),
     opacity var(--dur-fast) var(--ease-standard);
 }
 
@@ -2811,7 +2826,7 @@ body,
   position: absolute;
   z-index: 55;
   min-width: 220px;
-  max-width: 380px;
+  max-width: 400px;
   padding: 9px 11px;
   border-radius: var(--radius-panel);
   border: 1px solid var(--line-strong);
@@ -2830,9 +2845,16 @@ body,
     transform 130ms var(--ease-out-expo),
     opacity 120ms var(--ease-out-expo);
 }
+.wb-edge-tooltip.is-bundle {
+  min-width: 300px;
+  max-width: min(470px, calc(100vw - 32px));
+  padding: 10px 12px;
+  gap: 8px;
+}
 .wb-edge-tooltip.is-compact {
   min-width: 0;
   width: max-content;
+  max-width: min(440px, calc(100vw - 32px));
   padding: 6px 10px;
   gap: 0;
 }
@@ -2861,19 +2883,34 @@ body,
 }
 .wb-edge-tooltip-kind {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 7px;
+  min-width: 0;
+  flex: 1;
   font-size: 11.5px;
   font-weight: 600;
   color: var(--fg-strong);
-  line-height: 1.25;
+  line-height: 1.3;
 }
 .wb-edge-tooltip-kind svg {
   flex: none;
+  margin-top: 3px;
+}
+.wb-edge-tooltip-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.wb-edge-tooltip-count {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--fg-3);
 }
 .wb-edge-tooltip-sentence {
   display: inline;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .wb-edge-tooltip-prefix {
   font-weight: 600;
@@ -2905,17 +2942,33 @@ body,
 .wb-edge-tooltip-endpoints {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding-top: 5px;
+  gap: 5px;
+  padding-top: 6px;
   border-top: 1px solid var(--line);
 }
 .wb-edge-tooltip-endpoint-row {
   display: flex;
-  align-items: center;
-  gap: 6px;
+  align-items: baseline;
+  gap: 7px;
   min-width: 0;
-  font-size: 11px;
-  color: var(--fg-2);
+  font-size: 11.5px;
+  line-height: 1.38;
+  color: var(--fg-1);
+}
+.wb-edge-tooltip-endpoint-label {
+  flex: none;
+  width: 30px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--fg-3);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.wb-edge-tooltip-endpoint-title {
+  flex: 1;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 .wb-edge-tooltip-flow {
   color: var(--fg-2);
@@ -2966,8 +3019,8 @@ body,
 .wb-edge-tooltip-groups {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding-top: 6px;
+  gap: 9px;
+  padding-top: 7px;
   border-top: 1px solid var(--line);
 }
 .wb-edge-tooltip-group {
@@ -2977,12 +3030,19 @@ body,
 }
 .wb-edge-tooltip-src-head {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 6px;
   min-width: 0;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
+  line-height: 1.35;
   color: var(--fg-strong);
+}
+.wb-edge-tooltip-src-title {
+  flex: 1;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 .wb-edge-id-badge {
   flex: none;
@@ -2998,17 +3058,37 @@ body,
 .wb-edge-tooltip-targets {
   list-style: none;
   margin: 0;
-  padding: 0 0 0 8px;
-  border-left: 2px solid var(--line);
+  padding: 0 0 0 10px;
+  border-left: 2px solid var(--line-strong);
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 .wb-edge-tooltip-target-row {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 6px;
   min-width: 0;
+  line-height: 1.38;
+}
+.wb-edge-rel-tag {
+  flex: none;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 5px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--fg-2);
+  white-space: nowrap;
+}
+.wb-edge-tooltip-target-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--fg-1);
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 .wb-edge-id-pair {
   flex: none;

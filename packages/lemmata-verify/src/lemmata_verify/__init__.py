@@ -32,7 +32,7 @@ from lemmata_verify.literature import (
     parse_literature_source,
 )
 
-__version__ = "0.5.2"
+__version__ = "0.5.3"
 
 __all__ = [
     "CitationAuditReport",

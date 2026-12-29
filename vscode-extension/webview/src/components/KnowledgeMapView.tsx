@@ -102,9 +102,11 @@ import {
   buildClusterSummaries,
   clusterIdForLabel,
   computeAllModeLayouts,
+  computeConnectedClusterDirections,
   computeDerivedCoreOrder,
   getNodeClusterLabel,
   orientEdgeForFlow,
+  type ClusterConnectionDirection,
   type ClusterEdgePair,
   type ClusterSummary,
   type ComputedMapLayout,
@@ -388,6 +390,7 @@ interface FocusConeState {
   selectedNodeId: string | null;
   focusedClusterId: string | null;
   hoveredClusterId: string | null;
+  connectedClusterDirections: ReadonlyMap<string, ClusterConnectionDirection> | null;
   hoveredEdgeId: string | null;
   hoveredEdgeEndpoints: readonly [string, string] | null;
   hoveredClaimEdgeId: string | null;
@@ -405,6 +408,7 @@ const FocusConeContext = createContext<FocusConeState>({
   selectedNodeId: null,
   focusedClusterId: null,
   hoveredClusterId: null,
+  connectedClusterDirections: null,
   hoveredEdgeId: null,
   hoveredEdgeEndpoints: null,
   hoveredClaimEdgeId: null,
@@ -486,6 +490,7 @@ interface CausalEdgeData extends Record<string, unknown> {
   labelText: string;
   sentenceVerb?: string;
   bundleHeading?: string;
+  bundleSummary?: string;
   tooltipText?: string;
   bundleCount?: number;
   bundlePairs?: ReadonlyArray<ClusterEdgePair>;
@@ -519,6 +524,7 @@ interface EdgeTooltipState {
   edge?: GraphEdge;
   kind: string;
   relationLabel: string;
+  bundleSummary?: string;
   sentenceVerb?: string;
   sourceId?: string;
   targetId?: string;
@@ -640,7 +646,7 @@ function formatEdgeRelationHeading(label: string): string {
 function formatSemanticKindCount(kind: string, count: number): string {
   switch (kind) {
     case 'depends_on':
-      return `${count} req`;
+      return formatLinkCount(count);
     case 'assumes':
       return `${count} assumed`;
     case 'derived_from':
@@ -651,7 +657,7 @@ function formatSemanticKindCount(kind: string, count: number): string {
       return `${count} refutes`;
     case 'visualizes':
     case 'cites':
-      return count === 1 ? '1 soft ref' : `${count} soft refs`;
+      return count === 1 ? '1 reference' : `${count} references`;
     case 'valid_in':
       return count === 1 ? '1 regime' : `${count} regimes`;
     case 'supersedes':
@@ -659,6 +665,37 @@ function formatSemanticKindCount(kind: string, count: number): string {
     default:
       return `${count} ${formatEdgeKind(kind)}`;
   }
+}
+
+function formatBundleRelationTag(kind: string): string {
+  const reversed = BACKWARD_DEPENDENCY_KINDS.has(kind);
+  if (reversed) {
+    switch (kind) {
+      case 'depends_on':
+        return 'used by';
+      case 'assumes':
+        return 'assumed by';
+      case 'derived_from':
+        return 'yields';
+      case 'valid_in':
+        return 'regime for';
+      default:
+        return formatFlowEdgeKind(kind, true);
+    }
+  }
+  return formatFlowEdgeKind(kind, false);
+}
+
+function formatBundleCountText(kindCounts: Record<string, number>, totalCount: number): string {
+  const entries = Object.entries(kindCounts).sort((a, b) => {
+    if (b[1] !== a[1]) return b[1] - a[1];
+    return a[0].localeCompare(b[0]);
+  });
+  if (entries.length === 1 && entries[0][0] === 'depends_on') {
+    const n = entries[0][1];
+    return n === 1 ? '1 dependency' : `${n} dependencies`;
+  }
+  return formatBundleKindsSummary(kindCounts, totalCount);
 }
 
 function formatBundleKindsSummary(
@@ -686,17 +723,25 @@ function formatBundleKindsSummary(
 }
 
 function formatBundleHoverHeading(
-  kindCounts: Record<string, number>,
-  totalCount: number,
   srcSectionIdx?: number,
+  srcSectionLabel?: string,
   tgtSectionIdx?: number,
+  tgtSectionLabel?: string,
 ): string {
-  const prefix =
-    typeof srcSectionIdx === 'number' && typeof tgtSectionIdx === 'number'
-      ? `§${srcSectionIdx} → §${tgtSectionIdx} · `
-      : '';
-  const summary = formatBundleKindsSummary(kindCounts, totalCount);
-  return `${prefix}${summary}`;
+  const srcPart =
+    typeof srcSectionIdx === 'number'
+      ? srcSectionLabel
+        ? `§${srcSectionIdx} ${srcSectionLabel}`
+        : `§${srcSectionIdx}`
+      : srcSectionLabel || '';
+  const tgtPart =
+    typeof tgtSectionIdx === 'number'
+      ? tgtSectionLabel
+        ? `§${tgtSectionIdx} ${tgtSectionLabel}`
+        : `§${tgtSectionIdx}`
+      : tgtSectionLabel || '';
+  if (srcPart && tgtPart) return `${srcPart} → ${tgtPart}`;
+  return srcPart || tgtPart || 'Section links';
 }
 
 function formatBundleTooltip(pairs: readonly ClusterEdgePair[], totalCount: number): string {
@@ -943,19 +988,29 @@ const OverviewCardNode = memo(function OverviewCardNode({
     filterHighlight !== null &&
     summary.nodeIds.some((nid) => filterHighlight.nodeIds.has(nid));
   const filterDimmed = filterHighlight !== null && !filterActive;
-  const activeCluster = focus.hoveredClusterId ?? focus.focusedClusterId;
+  const hasHoveredEdge = focus.hoveredEdgeEndpoints !== null;
   const edgeEndpointActive =
-    focus.hoveredEdgeEndpoints !== null &&
-    (focus.hoveredEdgeEndpoints[0] === id || focus.hoveredEdgeEndpoints[1] === id);
+    hasHoveredEdge &&
+    (focus.hoveredEdgeEndpoints![0] === id || focus.hoveredEdgeEndpoints![1] === id);
+  const activeCluster = hasHoveredEdge ? null : (focus.hoveredClusterId ?? focus.focusedClusterId);
+  const connectedDirection =
+    previewOverlay === null &&
+    filterHighlight === null &&
+    !hasHoveredEdge &&
+    activeCluster !== null &&
+    activeCluster !== id
+      ? (focus.connectedClusterDirections?.get(id) ?? null)
+      : null;
   const hasHighlight =
     previewOverlay === null &&
     filterHighlight === null &&
-    (activeCluster !== null || focus.hoveredEdgeEndpoints !== null);
+    (hasHoveredEdge || activeCluster !== null);
   const isActive =
     previewOverlay === null &&
     filterHighlight === null &&
-    (activeCluster === id || edgeEndpointActive);
-  const isDimmed = hasHighlight && !isActive;
+    (hasHoveredEdge ? edgeEndpointActive : activeCluster === id);
+  const isConnected = connectedDirection !== null;
+  const isDimmed = hasHighlight && !isActive && !isConnected;
   const accessibleLabel = stripLatexToAccessibleText(label);
   const linkBadge = formatLinkDirectionBadge(summary.inLinks, summary.outLinks);
 
@@ -967,6 +1022,7 @@ const OverviewCardNode = memo(function OverviewCardNode({
       aria-label={`Open section ${summary.sectionIndex}: ${accessibleLabel} (${formatClaimCount(summary.total)})`}
       data-cluster-id={id}
       data-overview-active={isActive ? 'true' : undefined}
+      data-overview-connected={connectedDirection ?? undefined}
       data-overview-dimmed={isDimmed ? 'true' : undefined}
       data-filter-highlight={filterActive ? filterHighlight!.kind : undefined}
       data-filter-dimmed={filterDimmed ? 'true' : undefined}
@@ -1903,7 +1959,7 @@ const EdgeTooltip = memo(function EdgeTooltip({
   return (
     <div
       ref={tipRef}
-      className={`wb-edge-tooltip ${tooltip.pinned ? 'is-pinned' : ''} ${isCompactSingleLine ? 'is-compact' : ''}`.trim()}
+      className={`wb-edge-tooltip ${tooltip.pinned ? 'is-pinned' : ''} ${isBundle ? 'is-bundle' : ''} ${isCompactSingleLine ? 'is-compact' : ''}`.trim()}
       role={tooltip.pinned ? 'region' : 'tooltip'}
       aria-label={tooltip.pinned ? 'Link details' : undefined}
       data-testid="edge-tooltip"
@@ -1916,34 +1972,18 @@ const EdgeTooltip = memo(function EdgeTooltip({
     >
       <div className="wb-edge-tooltip-head">
         <span className="wb-edge-tooltip-kind">
-          {isBundle ? (
-            <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true">
-              <line
-                x1="0"
-                y1="4"
-                x2="13"
-                y2="4"
-                stroke={swatchColor}
-                strokeWidth="1.8"
-                strokeDasharray={swatchDash}
-                strokeLinecap={swatchLineCap}
-              />
-              <polygon points="12,1.5 18,4 12,6.5" fill={swatchColor} />
-            </svg>
-          ) : (
-            <svg width="14" height="8" viewBox="0 0 14 8" aria-hidden="true">
-              <line
-                x1="0"
-                y1="4"
-                x2="14"
-                y2="4"
-                stroke={swatchColor}
-                strokeWidth={semanticCat === 'supports' && !isPreviewAdd && !isPreviewRemove ? '1.6' : '2'}
-                strokeDasharray={swatchDash}
-                strokeLinecap={swatchLineCap}
-              />
-            </svg>
-          )}
+          <svg width="14" height="8" viewBox="0 0 14 8" aria-hidden="true">
+            <line
+              x1="0"
+              y1="4"
+              x2="14"
+              y2="4"
+              stroke={swatchColor}
+              strokeWidth={semanticCat === 'supports' && !isBundle && !isPreviewAdd && !isPreviewRemove ? '1.6' : '2'}
+              strokeDasharray={swatchDash}
+              strokeLinecap={swatchLineCap}
+            />
+          </svg>
           {hasSentenceIds ? (
             <span className="wb-edge-tooltip-sentence" data-testid="edge-tooltip-sentence">
               {isPreviewAdd ? (
@@ -1958,7 +1998,12 @@ const EdgeTooltip = memo(function EdgeTooltip({
               <span className="wb-edge-tooltip-id wb-num">{tooltip.targetId}</span>
             </span>
           ) : (
-            <span>{heading}</span>
+            <span className="wb-edge-tooltip-heading">
+              <span>{heading}</span>
+              {isBundle && tooltip.bundleSummary && (
+                <span className="wb-edge-tooltip-count">{tooltip.bundleSummary}</span>
+              )}
+            </span>
           )}
         </span>
         {tooltip.pinned && (
@@ -1987,32 +2032,20 @@ const EdgeTooltip = memo(function EdgeTooltip({
             {groupedBySource.map((grp) => (
               <div key={grp.sourceId} className="wb-edge-tooltip-group">
                 <div className="wb-edge-tooltip-src-head">
-                  <span className="wb-edge-id-badge wb-num">{grp.sourceId}</span>
-                  <span
-                    className="wb-edge-tooltip-singleline"
-                    title={stripLatexToAccessibleText(grp.sourceTitle)}
-                  >
+                  <span className="wb-edge-tooltip-src-title">
                     <MathText text={grp.sourceTitle} inlineOnly htmlOnly />
                   </span>
                 </div>
                 <ul className="wb-edge-tooltip-targets">
                   {grp.targets.map((p, idx) => {
-                    const verb = formatFlowEdgeKind(p.kind, BACKWARD_DEPENDENCY_KINDS.has(p.kind));
+                    const verb = formatBundleRelationTag(p.kind);
                     const cat = getEdgeSemanticCategory(p.kind);
                     return (
                       <li key={`${p.sourceId}-${p.targetId}-${idx}`} className="wb-edge-tooltip-target-row">
-                        <span className="wb-edge-id-pair wb-num">
-                          <span>{p.sourceId}</span>
-                          <span className="wb-edge-tooltip-arrow" aria-hidden="true">→</span>
-                          <span>{p.targetId}</span>
-                        </span>
-                        <span
-                          className="wb-edge-tooltip-singleline"
-                          title={stripLatexToAccessibleText(p.targetTitle)}
-                        >
+                        <span className={`wb-edge-rel-tag wb-edge-rel-${cat}`}>{verb}</span>
+                        <span className="wb-edge-tooltip-target-title">
                           <MathText text={p.targetTitle} inlineOnly htmlOnly />
                         </span>
-                        <span className={`wb-edge-rel-pill wb-edge-rel-${cat}`}>{verb}</span>
                       </li>
                     );
                   })}
@@ -2030,26 +2063,16 @@ const EdgeTooltip = memo(function EdgeTooltip({
             <div className="wb-edge-tooltip-endpoints" data-testid="edge-tooltip-endpoints">
               {tooltip.sourceTitle && (
                 <div className="wb-edge-tooltip-endpoint-row">
-                  {tooltip.sourceId && (
-                    <span className="wb-edge-id-badge wb-num">{tooltip.sourceId}</span>
-                  )}
-                  <span
-                    className="wb-edge-tooltip-singleline"
-                    title={stripLatexToAccessibleText(tooltip.sourceTitle)}
-                  >
+                  <span className="wb-edge-tooltip-endpoint-label">From</span>
+                  <span className="wb-edge-tooltip-endpoint-title">
                     <MathText text={tooltip.sourceTitle} inlineOnly htmlOnly />
                   </span>
                 </div>
               )}
               {tooltip.targetTitle && (
                 <div className="wb-edge-tooltip-endpoint-row">
-                  {tooltip.targetId && (
-                    <span className="wb-edge-id-badge wb-num">{tooltip.targetId}</span>
-                  )}
-                  <span
-                    className="wb-edge-tooltip-singleline"
-                    title={stripLatexToAccessibleText(tooltip.targetTitle)}
-                  >
+                  <span className="wb-edge-tooltip-endpoint-label">To</span>
+                  <span className="wb-edge-tooltip-endpoint-title">
                     <MathText text={tooltip.targetTitle} inlineOnly htmlOnly />
                   </span>
                 </div>
@@ -2237,7 +2260,7 @@ function KnowledgeMapInner({
 
   useEffect(() => {
     if (clusterCount < 2 && modeLayouts) {
-      if (detailMode === 'macro') setDetailMode('auto');
+      if (detailMode === 'macro') setDetailMode('meso');
       if (autoTier === 'macro') setAutoTier('meso');
     }
   }, [detailMode, autoTier, clusterCount, modeLayouts]);
@@ -3495,6 +3518,7 @@ function KnowledgeMapInner({
           role: 'meso-bundle',
           kind: edgeData.kind,
           relationLabel: edgeData.bundleHeading || edgeData.labelText,
+          bundleSummary: edgeData.bundleSummary,
           sourceTitle: '',
           targetTitle: '',
           bundlePairs: pairs,
@@ -4609,6 +4633,19 @@ function KnowledgeMapInner({
     return nodeIds.size > 0 ? { kind: hoveredFilter, nodeIds } : null;
   }, [hoveredFilter, effectiveStatusFilter, filteredNodes, activeWorkByClaim]);
 
+  const activeClusterForOverview =
+    effectiveMode === 'macro' && hoveredEdgeState === null
+      ? (hoveredClusterId ?? focusedClusterId)
+      : null;
+
+  const connectedClusterDirections = useMemo<ReadonlyMap<
+    string,
+    ClusterConnectionDirection
+  > | null>(() => {
+    if (!activeClusterForOverview || !activeLayout) return null;
+    return computeConnectedClusterDirections(activeClusterForOverview, activeLayout.clusterEdges);
+  }, [activeClusterForOverview, activeLayout]);
+
   const focusContextValue = useMemo<FocusConeState>(
     () => ({
       activeMode: effectiveMode,
@@ -4616,6 +4653,7 @@ function KnowledgeMapInner({
       selectedNodeId,
       focusedClusterId,
       hoveredClusterId,
+      connectedClusterDirections,
       hoveredEdgeId: hoveredEdgeState?.id ?? null,
       hoveredEdgeEndpoints: hoveredEdgeState?.endpoints ?? null,
       hoveredClaimEdgeId,
@@ -4632,6 +4670,7 @@ function KnowledgeMapInner({
       selectedNodeId,
       focusedClusterId,
       hoveredClusterId,
+      connectedClusterDirections,
       hoveredEdgeState,
       hoveredClaimEdgeId,
       focusCone,
@@ -4841,6 +4880,9 @@ function KnowledgeMapInner({
     const sectionIdxById = new Map(
       activeLayout.containers.map((c) => [c.id, c.summary.sectionIndex]),
     );
+    const sectionLabelById = new Map(
+      activeLayout.containers.map((c) => [c.id, c.label]),
+    );
 
     const items: Edge[] = activeLayout.clusterEdges
       .filter(
@@ -4865,11 +4907,12 @@ function KnowledgeMapInner({
         kind: ce.kinds[0] ?? 'depends_on',
         labelText: formatBundleKindsSummary(ce.kindCounts, ce.count),
         bundleHeading: formatBundleHoverHeading(
-          ce.kindCounts,
-          ce.count,
           sectionIdxById.get(ce.sourceClusterId),
+          sectionLabelById.get(ce.sourceClusterId),
           sectionIdxById.get(ce.targetClusterId),
+          sectionLabelById.get(ce.targetClusterId),
         ),
+        bundleSummary: formatBundleCountText(ce.kindCounts, ce.count),
         tooltipText: formatBundleTooltip(ce.pairs, ce.count),
         bundleCount: ce.count,
         bundlePairs: ce.pairs,
@@ -5074,7 +5117,7 @@ function KnowledgeMapInner({
     ],
   );
 
-  const handleToggleAutoMode = useCallback(() => {
+  const handleEnableAutoMode = useCallback(() => {
     cancelPendingFocus();
     const curTier = effectiveModeRef.current;
     const layouts = modeLayoutsRef.current;
@@ -5090,11 +5133,22 @@ function KnowledgeMapInner({
     }
   }, [cancelPendingFocus, computeFullFitForMode, getZoom, scheduleModeTransition]);
 
+  const handleToggleAutoMode = useCallback(() => {
+    if (detailModeRef.current === 'auto') {
+      cancelPendingFocus();
+      const curTier = effectiveModeRef.current;
+      scheduleModeTransition(curTier, null, curTier);
+      return;
+    }
+    handleEnableAutoMode();
+  }, [cancelPendingFocus, handleEnableAutoMode, scheduleModeTransition]);
+
   const handleSetViewMode = useCallback(
     (nextMode: ZoomTier) => {
       cancelPendingFocus();
       const layouts = modeLayoutsRef.current;
       if (!layouts) {
+        detailModeRef.current = nextMode;
         setDetailMode(nextMode);
         setAutoTier(nextMode);
         return;
@@ -5103,7 +5157,7 @@ function KnowledgeMapInner({
         return;
       }
       if (detailModeRef.current === nextMode) {
-        handleToggleAutoMode();
+        handleEnableAutoMode();
         return;
       }
       if (nextMode === 'macro') {
@@ -5144,7 +5198,7 @@ function KnowledgeMapInner({
       filteredNodes.length,
       getViewport,
       getViewportMetrics,
-      handleToggleAutoMode,
+      handleEnableAutoMode,
       scheduleModeTransition,
       selectedNodeId,
       showMinimap,
@@ -6222,7 +6276,11 @@ function KnowledgeMapInner({
                   data-detail-mode="auto"
                   className={`wb-dock-btn wb-dock-auto ${detailMode === 'auto' ? 'is-active' : ''}`}
                   aria-pressed={detailMode === 'auto'}
-                  title="Automatically switch between Macro, Meso, and Micro when zooming"
+                  title={
+                    detailMode === 'auto'
+                      ? 'Auto zoom is on (click to turn off and pin the current view)'
+                      : 'Automatically switch between Macro, Meso, and Micro when zooming'
+                  }
                   onClick={handleToggleAutoMode}
                 >
                   <span className="wb-auto-dot" aria-hidden="true" />
@@ -6349,7 +6407,7 @@ function KnowledgeMapInner({
               mapFitAllZoom={zoomLimits.mapFitAllZoom}
               canvasSize={canvasSize}
               transport={transport}
-              onEnableAutoMode={handleToggleAutoMode}
+              onEnableAutoMode={handleEnableAutoMode}
               onClose={() => handleToggleZoomTuner(false)}
             />
           )}

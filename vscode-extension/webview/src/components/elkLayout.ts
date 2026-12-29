@@ -701,6 +701,32 @@ export function buildAggregatedClusterEdges(
     }));
 }
 
+export type ClusterConnectionDirection = 'incoming' | 'outgoing' | 'both';
+
+export function computeConnectedClusterDirections(
+  activeClusterId: string | null,
+  clusterEdges: readonly Pick<AggregatedClusterEdge, 'sourceClusterId' | 'targetClusterId'>[],
+): Map<string, ClusterConnectionDirection> {
+  const dirs = new Map<string, ClusterConnectionDirection>();
+  if (!activeClusterId) return dirs;
+  for (const ce of clusterEdges) {
+    if (ce.sourceClusterId === activeClusterId && ce.targetClusterId !== activeClusterId) {
+      const prev = dirs.get(ce.targetClusterId);
+      dirs.set(
+        ce.targetClusterId,
+        prev === 'incoming' || prev === 'both' ? 'both' : 'outgoing',
+      );
+    } else if (ce.targetClusterId === activeClusterId && ce.sourceClusterId !== activeClusterId) {
+      const prev = dirs.get(ce.sourceClusterId);
+      dirs.set(
+        ce.sourceClusterId,
+        prev === 'outgoing' || prev === 'both' ? 'both' : 'incoming',
+      );
+    }
+  }
+  return dirs;
+}
+
 function attachLinkCounts(
   summaries: ClusterSummary[],
   clusterEdges: AggregatedClusterEdge[],

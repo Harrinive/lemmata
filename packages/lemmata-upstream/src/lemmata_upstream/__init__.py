@@ -41,7 +41,7 @@ from lemmata_upstream.swap import (
     build_swap_plan,
 )
 
-__version__ = "0.5.2"
+__version__ = "0.5.3"
 
 __all__ = [
     "CAPABILITY_BOUNDARIES",

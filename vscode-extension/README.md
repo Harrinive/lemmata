@@ -29,10 +29,10 @@ VS Code companion to [Lemmata](../README.md). It adds an offline **Knowledge Map
   <img alt="Lemmata Data tab in VS Code slicing a 1D complex128 wavefunction array from wavefunctions.npz alongside anharmonic_sweep.h5, showing the Datasets drawer trigger, Open File action, 1D overlay selector, Linear Y and Log Y scale toggle, Pin to Overview, and complex projection controls." src="../docs/assets/compute-data-light.png">
 </picture>
 
-- **Native VS Code chrome, contextual tabs, and docked split panes.** Studies open in native VS Code chrome with serif titles onto 2 to 4 contextual tabs (`Overview`, `Data`, conditional `Runs` hidden on healthy single-run studies, and conditional `Sweep` with a compact `1D Curve` / `2D Heatmap` toolbar, diagonal hatching with amber corner markers for unconverged runs, crimson corner markers for failed runs, inline axis swap, linear/log scaling, and `Pin to Overview` for sweeps with three or more runs). `Studies`, `Datasets`, and the right-edge `Run Details` pane stay closed by default as docked resizable split panes (with overlay fallback below 900 px) so plots use the full window width.
-- **Provenance cross-linking and compact popovers.** Figures cross-link back to their parent `.h5` study in `Overview`, with floating side-by-side expanded figure viewing on click. Fixed-parameter chips (`+N more`, `+N numerical`) and the single-run `Passed` / `Converged` badge open compact inline popovers, and each study or figure includes a plain-physics `Quote` button.
-- **Programmatic scientific `Data` tab.** Slice `.h5`, `.hdf5`, `.npz`, `.npy`, `.csv`, `.tsv`, and `.json` files with automatic ranking of 2D and 3D physical observables, Tufte-style 1D charts with `+ OVERLAY` comparisons and `Linear Y` / `Log Y` scaling, `Swap X/Y` transpose on 2D slices, native `complex128` projections (`|z|`, `Phase`, `Re`, `Im`), and `Pin to Overview`. An `Open in H5Web` action sits inside `Data` for `.h5` files.
-- **Pinned views, custom inspectors, and cluster status.** Pin reusable views from the workbench UI into `lemmata/views/` (rendered under `Pinned Views` in `Overview` alongside `studies/views/`). Copy Marimo launch commands or run AST-discovered `inspectors/*.py` scripts on demand via `Run Script` under `Custom Inspectors` in `Overview`. Live Slurm status appears when configured and hides when idle.
+- **Live sweep and cluster monitor.** Track local scripts (`lemmata track`) and Slurm jobs with live progress, run status, and automatic convergence health across parameter sweeps. Diagonal hatching with amber corner markers flags unconverged runs and crimson corner markers flag failed runs in `Sweep` (`1D Curve` / `2D Heatmap`, inline axis swap, linear/log scaling, and `Pin to Overview`), while `Studies`, `Datasets`, and `Run Details` stay closed by default as docked resizable split panes (with overlay fallback below 900 px). Live Slurm status appears when configured and hides when idle.
+- **Contextual study tabs and provenance cross-linking.** Studies open in native VS Code chrome with serif titles onto 2 to 4 contextual tabs (`Overview`, `Data`, conditional `Runs` hidden on healthy single-run studies, and conditional `Sweep` for sweeps with three or more runs). Figures cross-link back to their parent `.h5` study in `Overview` with floating side-by-side expanded viewing on click, fixed-parameter chips and single-run health badges open compact inline popovers, and each study or figure includes a plain-physics `Quote` button.
+- **Integrated array drill-down (`Data` tab).** Inspect the `.h5`, `.hdf5`, `.npz`, `.npy`, `.csv`, `.tsv`, and `.json` outputs attached to any run with automatic ranking of 2D and 3D physical observables, Tufte-style 1D charts (`+ OVERLAY`, `Linear Y` / `Log Y`), `Swap X/Y` transpose on 2D slices, native `complex128` projections (`|z|`, `Phase`, `Re`, `Im`), `Pin to Overview`, and `Open in H5Web` for `.h5` files.
+- **Pinned views and custom inspectors.** Pin reusable views from the workbench UI into `lemmata/views/` (rendered under `Pinned Views` in `Overview` alongside `studies/views/`). Copy Marimo launch commands or run AST-discovered `inspectors/*.py` scripts on demand via `Run Script` under `Custom Inspectors` in `Overview`.
 
 ## Requirements
 
@@ -55,7 +55,7 @@ The installer verifies bridge imports in isolated mode (`-I`) and writes the int
 If you already downloaded the extension, use the same installer with `--vsix` to register the shared Python interpreter:
 
 ```bash
-lemmata install-vscode-extension --vsix lemmata-0.5.2.vsix
+lemmata install-vscode-extension --vsix lemmata-0.5.3.vsix
 ```
 
 ## Build from source
@@ -68,7 +68,7 @@ npm run typecheck
 npm run build
 npm run package
 cd ..
-uv run lemmata install-vscode-extension --vsix vscode-extension/lemmata-0.5.2.vsix --force
+uv run lemmata install-vscode-extension --vsix vscode-extension/lemmata-0.5.3.vsix --force
 ```
 
 Running `npm run build` compiles `dist/extension.js`, `media/workbench.js`, `media/workbench.css`, `media/workbench.js.LEGAL.txt`, and offline KaTeX fonts into `media/fonts/`.

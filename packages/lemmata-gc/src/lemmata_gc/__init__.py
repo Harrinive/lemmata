@@ -14,7 +14,7 @@ from lemmata_gc.reachability import (
 )
 from lemmata_gc.sweeper import ReferenceAwareSweeper, kill_process_group
 
-__version__ = "0.5.2"
+__version__ = "0.5.3"
 
 __all__ = [
     "DEFAULT_SCIENTIFIC_BINARY_GLOBS",

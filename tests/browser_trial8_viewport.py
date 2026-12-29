@@ -1,5 +1,6 @@
 """Run with uv run python tests/browser_trial8_viewport.py."""
 
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -119,6 +120,98 @@ def test_live_fit_and_auto_tier(page: Page, base_url: str, engine: KnowledgeGrap
     all_cards_in_view(page, 19)
 
 
+def current_zoom(page: Page) -> float:
+    return float(
+        page.evaluate(
+            """(sel) => {
+                const style = document.querySelector(sel)?.getAttribute('style') || '';
+                const m = style.match(/scale\\(([\\d.eE+-]+)\\)/);
+                return m ? parseFloat(m[1]) : NaN;
+            }""",
+            VIEWPORT,
+        )
+    )
+
+
+def test_auto_zoom_toggle(page: Page, base_url: str) -> None:
+    page.goto(f"{base_url}/?tab=knowledge", wait_until="networkidle")
+    canvas = page.locator(CANVAS)
+    auto_btn = page.locator('button[data-detail-mode="auto"]')
+    meso_btn = page.locator('button[data-zoom-action="meso"]')
+    micro_btn = page.locator('button[data-zoom-action="micro"]')
+
+    expect(canvas).to_have_attribute("data-detail-mode", "auto")
+    expect(canvas).to_have_attribute("data-zoom-tier", "meso")
+    expect(auto_btn).to_have_attribute("aria-pressed", "true")
+
+    # Turning Auto off pins the current tier without moving the camera.
+    before_camera = page.locator(VIEWPORT).get_attribute("style")
+    auto_btn.click()
+    expect(canvas).to_have_attribute("data-detail-mode", "meso")
+    expect(canvas).to_have_attribute("data-zoom-tier", "meso")
+    expect(auto_btn).to_have_attribute("aria-pressed", "false")
+    expect(meso_btn).to_have_class(re.compile(r"\bis-pinned\b"))
+    expect(page.locator(VIEWPORT)).to_have_attribute("style", before_camera or "")
+
+    # While Auto is off, zooming past auto-switch thresholds stays pinned to Meso.
+    stage_box = page.locator(".wb-tier-stage").bounding_box()
+    assert stage_box is not None
+    cx = stage_box["x"] + stage_box["width"] / 2
+    cy = stage_box["y"] + stage_box["height"] / 2
+    page.mouse.move(cx, cy)
+    for _ in range(16):
+        page.mouse.wheel(0, -120)
+        page.wait_for_timeout(30)
+    page.wait_for_timeout(250)
+    assert current_zoom(page) > 1.5
+    expect(canvas).to_have_attribute("data-detail-mode", "meso")
+    expect(canvas).to_have_attribute("data-zoom-tier", "meso")
+
+    for _ in range(28):
+        page.mouse.wheel(0, 120)
+        page.wait_for_timeout(25)
+    page.wait_for_timeout(250)
+    assert current_zoom(page) < 0.25
+    expect(canvas).to_have_attribute("data-detail-mode", "meso")
+    expect(canvas).to_have_attribute("data-zoom-tier", "meso")
+
+    # Turning Auto back on resumes automatic semantic zoom transitions.
+    auto_btn.click()
+    expect(canvas).to_have_attribute("data-detail-mode", "auto")
+    expect(auto_btn).to_have_attribute("aria-pressed", "true")
+    page.get_by_role("button", name="Fit", exact=True).click()
+    page.wait_for_timeout(450)
+    page.mouse.move(cx, cy)
+    for _ in range(18):
+        page.mouse.wheel(0, -120)
+        page.wait_for_timeout(35)
+    expect(canvas).to_have_attribute("data-zoom-tier", "micro")
+    expect(canvas).to_have_attribute("data-detail-mode", "auto")
+
+    # Turning Auto off while in Micro pins Micro in place and prevents zoom-out switching.
+    micro_camera = page.locator(VIEWPORT).get_attribute("style")
+    auto_btn.click()
+    expect(canvas).to_have_attribute("data-detail-mode", "micro")
+    expect(canvas).to_have_attribute("data-zoom-tier", "micro")
+    expect(auto_btn).to_have_attribute("aria-pressed", "false")
+    expect(micro_btn).to_have_class(re.compile(r"\bis-pinned\b"))
+    expect(page.locator(VIEWPORT)).to_have_attribute("style", micro_camera or "")
+
+    page.mouse.move(cx, cy)
+    for _ in range(20):
+        page.mouse.wheel(0, 120)
+        page.wait_for_timeout(30)
+    page.wait_for_timeout(250)
+    assert current_zoom(page) < 0.4
+    expect(canvas).to_have_attribute("data-detail-mode", "micro")
+    expect(canvas).to_have_attribute("data-zoom-tier", "micro")
+
+    # Clicking the already-pinned Micro button still returns to Auto.
+    micro_btn.click()
+    expect(canvas).to_have_attribute("data-detail-mode", "auto")
+    expect(auto_btn).to_have_attribute("aria-pressed", "true")
+
+
 def run() -> None:
     assert_worktree_source()
     with TemporaryDirectory(prefix="lemmata-trial8-viewport-") as td, sync_playwright() as p:
@@ -135,6 +228,8 @@ def run() -> None:
             page = browser.new_page(viewport={"width": 1440, "height": 900})
             test_live_fit_and_auto_tier(page, url, engine)
             emit("Fit follows growth, manual pan pauses it, and Auto exits tiny Micro", passed=True)
+            test_auto_zoom_toggle(page, url)
+            emit("Auto zoom button toggles off to pin current tier and toggles back on", passed=True)
         browser.close()
 
 
