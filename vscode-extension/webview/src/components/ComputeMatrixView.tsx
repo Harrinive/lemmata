@@ -2068,6 +2068,11 @@ export function ComputeMatrixView({
                                   · {sweepReadout.health === 'warn' ? 'unconverged' : sweepReadout.health}
                                 </span>
                               )}
+                              {sweepReadout.overlapNote && (
+                                <span className="wb-cm-readout-status is-warn">
+                                  · {sweepReadout.overlapNote}
+                                </span>
+                              )}
                             </>
                           ) : (
                             <>

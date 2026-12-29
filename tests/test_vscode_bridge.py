@@ -365,7 +365,11 @@ def test_checkout_installs_shared_python_independent_of_source(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from lemmata_cli.lifecycle import install_lemmata_vscode_extension, run_lifecycle
+    from lemmata_cli.lifecycle import (
+        install_lemmata_vscode_extension,
+        load_stack_manifest,
+        run_lifecycle,
+    )
 
     if not shutil.which("uv"):
         pytest.skip("uv is required to install a checkout")
@@ -396,7 +400,8 @@ def test_checkout_installs_shared_python_independent_of_source(
         "def dispatch_canvas_rpc(ws, method, params): return {'source': 'shared'}\n"
         "def sanitize_json_payload(data): return data\n"
     )
-    vsix = root / "vscode-extension/lemmata-0.4.0.vsix"
+    target_version = load_stack_manifest().lemmata_version
+    vsix = root / f"vscode-extension/lemmata-{target_version}.vsix"
     vsix.parent.mkdir()
     vsix.touch()
     if mode == "update":

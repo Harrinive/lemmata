@@ -107,7 +107,7 @@ with TemporaryDirectory(prefix="lemmata-followup-") as tmp:
                     box = canvas.bounding_box()
                     # Physics Y-up convention: gain=1 (yi=1 of 0..24) sits at visual row 23.
                     canvas.hover(position={"x": box["width"] / 50, "y": box["height"] * 23.5 / 25})
-                    text = page.locator(".wb-hm-canvas-readout").inner_text()
+                    text = page.locator('[data-testid="sweep-live-readout"]').inner_text()
                     check(
                         "dense finite contributors",
                         "1 finite contributor: s1" in text

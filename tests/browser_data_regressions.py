@@ -148,10 +148,14 @@ with TemporaryDirectory(prefix="lemmata-data-ui-") as tmp:
             page.locator(f'[data-study-id="{unchecked_id}"]').click()
             page.locator('[data-testid="studies-sidebar"]').wait_for(state="detached", timeout=4000)
             page.wait_for_timeout(120)
-            unchecked_header_text = page.locator(".wb-study-header-badges").inner_text()
+            unchecked_status = page.locator(
+                '.wb-cm-topbar-actions [data-testid="single-run-provenance-btn"]'
+            )
+            unchecked_header_text = unchecked_status.inner_text()
             check(
                 "unchecked is not converged",
-                page.locator(".wb-study-header-badges .wb-health-unverified").count() == 1
+                unchecked_status.locator(".wb-dot-health-unverified").count() == 1
+                and unchecked_status.locator(".wb-cm-status-text.is-unverified").count() == 1
                 and "Unchecked" in unchecked_header_text
                 and "Converged" not in unchecked_header_text
                 and "Passed" not in unchecked_header_text

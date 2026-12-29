@@ -743,12 +743,15 @@ def test_h5_closed_loop_prompts_stay_within_budget_and_preserve_zero_plumbing() 
     ctx_text = (REPO_ROOT / "plugins" / "lemmata" / "prompts" / "physics_context.md").read_text(
         encoding="utf-8"
     )
+    corpus_text = (REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "corpus.md").read_text(
+        encoding="utf-8"
+    )
     combined = skill_text + ctx_text
     # Tightened lean budget after Tiers 1-3 deduplication (<= 6,500 chars)
     assert len(combined) <= 6_500, f"Combined prompt size grew too large: {len(combined)} chars"
     for required_phrase in (
         "query_knowledge",
-        "frontier",
+        "Turn-1 context",
         "context packets",
         "skip `archive/`, `obsolete/`",
         "expected_event_seq",
@@ -756,7 +759,9 @@ def test_h5_closed_loop_prompts_stay_within_budget_and_preserve_zero_plumbing() 
         "record_claims",
         "safe_cleanup",
         "structural_warnings",
-        "core | supporting",
-        "Physics prose, equations, units, tolerances, and figures only",
+        "corpus.md",
+        "Physics prose, equations, units, tolerances, figures only",
     ):
         assert required_phrase in combined, f"Missing required prompt guidance: {required_phrase!r}"
+    for corpus_phrase in ("`core`", "`supporting`", "`archived`"):
+        assert corpus_phrase in corpus_text, f"Missing required corpus guidance: {corpus_phrase!r}"
