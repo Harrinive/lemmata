@@ -11,9 +11,10 @@ Decisions are **append-only**. Once accepted, a record is not rewritten to refle
 | [0001](0001-keep-four-claim-kinds-no-citation-node.md) | Keep four `ClaimKind` values and omit a dedicated citation or literature node kind | Accepted | 2026-12-23 |
 | [0002](0002-keep-claims-in-git-move-events-to-research.md) | Keep per-claim Markdown in outer Git, move event log to `.research/events.jsonl`, and model automated claim ownership | Superseded by 0006 | 2026-12-23 |
 | [0003](0003-three-tier-data-inspection.md) | Adopt a three-tier physics data inspection architecture (nD built-ins, declarative views, and explicit-run Python or Marimo inspectors) | Accepted | 2026-12-23 |
-| [0004](0004-knowledge-map-slide-model-and-semantic-zoom.md) | Lock Knowledge Map slide model, auto-switching semantic zoom, causal section ordering, `Working`/`Accepted` labels + 1-click Accept, and toolbar filters | Accepted | 2026-12-25 |
-| [0005](0005-compute-matrix-unified-ui-and-acpira-launchers.md) | Lock Compute Matrix figure provenance cross-linking, unified compact UI, collapsible sidebars, single-run popovers, programmatic data ranking, and three Acpira launchers | Accepted | 2026-12-25 |
+| [0004](0004-knowledge-map-slide-model-and-semantic-zoom.md) | Lock Knowledge Map slide model, auto-switching semantic zoom, causal section ordering, `Working`/`Accepted` labels + 1-click Accept, and toolbar filters | Accepted (visual chrome superseded by 0007) | 2026-12-25 |
+| [0005](0005-compute-matrix-unified-ui-and-acpira-launchers.md) | Lock Compute Matrix figure provenance cross-linking, unified compact UI, collapsible sidebars, single-run popovers, programmatic data ranking, and three Acpira launchers | Accepted (drawer/chrome style superseded by 0007) | 2026-12-25 |
 | [0006](0006-consolidate-lemmata-layout-and-cli-hooks.md) | Consolidate tracked state under `lemmata/`, move local state to `.lemmata/`, split verification receipts, replace vendored `hooks/` with CLI and plugin hooks, and stop editing user-owned agent files | Accepted | 2026-12-28 |
+| [0007](0007-native-vscode-editorial-monograph-and-acpira-sidebar-ui.md) | Lock host-native UI design system: native `--vscode-*` chrome + Editorial Monograph system serif, unified `36 px` topbar, docked resizable split panes, scientific data framing, and Pure Acpira Sans flat sidebar | Accepted | 2026-12-28 |
 
 ## Lightweight template
 

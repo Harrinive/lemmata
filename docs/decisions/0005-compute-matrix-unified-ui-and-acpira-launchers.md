@@ -1,6 +1,6 @@
 # 0005: Compute Matrix Studies, Zero-Distraction Programmatic Data, Unified Compact UI & Acpira Launchers
 
-- **Status:** Accepted
+- **Status:** Accepted (floating flyout drawer and subbar chrome clauses superseded by [0007](0007-native-vscode-editorial-monograph-and-acpira-sidebar-ui.md))
 - **Date:** 2026-12-25
 
 ## Context

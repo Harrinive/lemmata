@@ -18,8 +18,24 @@ This canon synthesizes five proven web and scientific-tool design systems tailor
    - Show only changed parameters in comparison tables; keep constant parameters in a single compact header strip.
    - Never drop figures silently because of arbitrary byte caps.
 5. **Strict 2-Window Division of Labor (Zero UI Duplication)**:
-   - **Window 1 — Acpira Right Sidebar (`320 px` Research Manager):** progress, live pulse, and triage ONLY. Two slim tabs (`Compute`, `Knowledge`) plus 3 compact 1-click statusbar launchers (`VS Code`, `Knowledge Map`, `Compute Matrix`). No Side-Chat plugin tab, no cramped `slot: "page"` modal, no manual `Capture Claim` button, no manual `Plan Selective Pull` button or rsync preview box.
-   - **Window 2 — VS Code Full-Width Visual Workbench (`1440 px` Webview; `lemmata view` CLI fallback):** hosts ONLY the 2 cross-file visual surfaces VS Code lacks natively (**Knowledge Map** and **Compute / Sweep Matrix**). Never duplicate VS Code's native `.png`, `.md`, `.tex`, `.py`, or `.h5` (`vscode-h5web`) editors; double-clicking or clicking "Open file" jumps natively into an adjacent VS Code split pane via `vscode.open`.
+   - **Window 1 — Acpira Right Sidebar (`320 px` Research Manager):** progress, live pulse, and triage ONLY. Two slim tabs (`Compute`, `Knowledge`) plus 3 compact 1-click statusbar launchers (`VS Code`, `Knowledge Map`, `Compute & Data`). No Side-Chat plugin tab, no cramped `slot: "page"` modal, no manual `Capture Claim` button, no manual `Plan Selective Pull` button or rsync preview box.
+   - **Window 2 — VS Code Full-Width Visual Workbench (`1440 px` Webview; `lemmata view` CLI fallback):** hosts ONLY the 2 cross-file visual surfaces VS Code lacks natively (**Knowledge Map** and **Compute & Data**). Never duplicate VS Code's native `.png`, `.md`, `.tex`, `.py`, or `.h5` (`vscode-h5web`) editors; double-clicking or clicking "Open file" jumps natively into an adjacent VS Code split pane via `vscode.open`.
+
+### 1.1 Host-Native Visual System & Anti-Slop Constraints ([ADR 0007](../decisions/0007-native-vscode-editorial-monograph-and-acpira-sidebar-ui.md))
+
+Each window strictly follows its own host aesthetic while enforcing explicit anti-slop rules so iterative UI edits never drift back into generic SaaS templates:
+
+- **VS Code Workbench (Editorial Monograph + Native VS Code Chrome):**
+  - Bind all workbench surfaces, borders, text, focus rings, and sashes to `--vscode-*` CSS tokens with Dark Modern (`#1f1f1f`/`#181818`/`#2b2b2b`) and Light Modern (`#ffffff`/`#f8f8f8`/`#e5e5e5`) fallbacks for standalone `lemmata view`; zero hardcoded cool blue-slate surfaces.
+  - Enforce tight VS Code geometry (`2 px`/`4 px`/`6 px` max radii), flat surfaces with `1 px` hairlines, zero resting card drop shadows, zero `backdrop-filter` blur on topbars or docked panes, zero `translateY` card hover-lift bounce, and zero `99 px` pill soup on cards or headers (circular status dots only).
+  - Use system editorial serifs (`"Charter", "Iowan Old Style", "New York", "Palatino Linotype", Georgia, serif` — zero external web fonts) for **Knowledge Map cards and section titles**, **Claim Inspector titles and Notes**, **Expanded Slide titles and notes**, and **Compute & Data study and run titles** so KaTeX serif math blends seamlessly into prose; keep all chrome, IDs, paths, and tabular telemetry in VS Code sans and monospace.
+  - Consolidate top chrome into a **single unified `36 px` flat bar** with inline ghost filters and `2 px` underline sub-tabs (no stacked `.wb-topbar` + `.wb-subbar` double bars).
+  - Dock `ClaimInspector`, `Studies`, `Datasets`, and `RunInspectorDrawer` as **default-closed, flush VS Code split panes** with draggable `var(--vscode-sash-hoverBorder)` sashes (`< 900 px` responsive overlay fallback), leaving `ExpandedSlideView` as the centered side-by-side reading modal.
+  - Limit Sweep controls to at most **two rows** above the data with strictly **one** `⇄` Swap control; frame 2D heatmaps as flush `1 px`-grout (`0 px` radius) grids with subtle diagonal hatching + amber/crimson corner dog-ears for unconverged/failed cells (`>= 4.5:1` WCAG AA contrast) and `0 ms` pinned crosshair readouts; frame 1D curves with unboxed Tufte range-frame axes and a vertical crosshair.
+- **Acpira `320 px` Sidebar (Pure Acpira Sans Native Style):**
+  - Use Acpira's injected skin tokens exclusively (`--bg-0`, `--bg-1`, `--line`, `--brand`, `--hover`, `--r-sm`, `--r-md`, `--frame-lead`, `--frame-trail`) and **Pure Acpira Sans** (`var(--font, inherit)` — no serif in Acpira).
+  - Collapse header counts and the `Knowledge Map ↗` / `Compute & Data ↗` launcher into one compact top line.
+  - Render claims and studies as quiet grouped flat hairlined rows inside subtle `--bg-1` containers with `2 px` inset left brand bars on `Core` claims and actively `Running` studies (zero card-per-row shadows, hover lift, or duplicate dot + `99 px` status pills); reserve flat subtle-tinted attention cards strictly for active proposals, stale/refuted alerts, and live Slurm jobs.
 
 ---
 
@@ -42,8 +58,8 @@ The Knowledge Map MUST look and feel like a crisp, calm cartographic overview of
 5. **Focus-Cone Quiet Edges**:
    - Default view keeps edge labels hidden and edges subtle so structure reads cleanly at a glance.
    - Hovering or selecting any node dims unrelated nodes/edges to ~`0.25` opacity and illuminates the direct upstream/downstream causal cone plus edge kind labels (`supports`, `depends on`, `refutes`, etc.).
-6. **Single-Click Side Inspector & Double-Click Native Split-Pane Jump**:
-   - Single-clicking a node opens a clean right-hand Side Inspector showing full KaTeX `Notes`, full-DPI `webview.asWebviewUri` (or `/api/file`) figures, parameter regime table, 1-click `Accept` (`kg.accept_claim`), clickable causal neighbors, and Knowledge PR diffs.
+6. **Single-Click Docked Split Inspector & Double-Click Native Split-Pane Jump**:
+   - Single-clicking a node opens a flush right-hand docked VS Code split inspector (with draggable resize sash and zero canvas occlusion) showing full editorial-serif KaTeX `Notes`, full-DPI `webview.asWebviewUri` (or `/api/file`) figures, parameter regime table, 1-click `Accept` (`kg.accept_claim`), clickable `Connections` (`Feeds into` / `Follows from`), and Proposed Change diffs.
    - Double-clicking a node or clicking an attached artifact opens the backing `.md`, `.tex`, `.py`, `.png`, or `.h5` file natively in an adjacent VS Code split pane (`vscode.open` / `vscode-h5web`).
 
 ---

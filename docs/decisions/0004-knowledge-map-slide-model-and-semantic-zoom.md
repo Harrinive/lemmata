@@ -1,6 +1,6 @@
 # 0004: Knowledge Map Slide Model, Semantic Zoom, Epistemic Labels, Causal Ordering & Filters
 
-- **Status:** Accepted
+- **Status:** Accepted (frosted-glass floating inspector and overlay chrome superseded by [0007](0007-native-vscode-editorial-monograph-and-acpira-sidebar-ui.md))
 - **Date:** 2026-12-25
 
 ## Context
