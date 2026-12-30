@@ -100,7 +100,7 @@ import {
   ClaimInspector,
   CrosscheckStrip,
   parseStatementBlocks,
-  renderStatementList,
+  renderStatementBlocks,
 } from './ClaimInspector';
 import { ExpandedSlideView, deduplicateStatementForNotes } from './ExpandedSlideView';
 import {
@@ -9415,16 +9415,7 @@ function KnowledgeMapInner({
                 notesContent={
                   slideNotesBlocks.length > 0 ? (
                     <div className="wb-statement">
-                      {slideNotesBlocks.map((block, idx) => {
-                        if (block.kind !== 'paragraph') {
-                          return renderStatementList(block, idx, false);
-                        }
-                        return (
-                          <p key={idx} className="wb-statement-para">
-                            <MathText text={block.text} />
-                          </p>
-                        );
-                      })}
+                      {renderStatementBlocks(slideNotesBlocks, { htmlOnly: false })}
                     </div>
                   ) : undefined
                 }

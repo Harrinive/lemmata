@@ -21,6 +21,7 @@ from typing import Any
 
 from lemmata_core import (
     load_lemmata_config,
+    normalize_prose_escapes,
 )
 
 THUMBNAIL_MAX_WIDTH = 480
@@ -429,6 +430,51 @@ def _scan_inline_code_spans(
             continue
         i += 1
     return spans
+
+
+_ATX_HEADING_LINE_RE = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+(.*)$")
+
+
+def _strip_atx_heading_text(raw_line: str) -> str | None:
+    """Return heading text if `raw_line` is a non-empty ATX Markdown heading, else None."""
+    m = _ATX_HEADING_LINE_RE.match(raw_line)
+    if not m:
+        return None
+    text = re.sub(r"(?:^|[ \t]+)#+[ \t]*$", "", m.group(1)).strip()
+    return text or None
+
+
+def _extract_first_prose_paragraph(statement: str) -> str:
+    """Extract the first non-heading prose paragraph from a Markdown claim statement.
+
+    Skips leading ATX headings (e.g. ``### Overview``) so card takeaways and
+    mention previews lead with substance rather than a section label, falling
+    back to the first heading text only if the statement has no prose lines.
+    """
+    raw = normalize_prose_escapes(statement or "").strip()
+    if not raw:
+        return ""
+    heading_fallback = ""
+    for block in re.split(r"\n\s*\n", raw):
+        block = block.strip()
+        if not block:
+            continue
+        prose_lines: list[str] = []
+        for line in block.splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            heading_text = _strip_atx_heading_text(stripped)
+            if heading_text is not None:
+                if not heading_fallback:
+                    heading_fallback = heading_text
+                continue
+            cleaned = re.sub(r"^[-*+•]\s+", "", stripped).strip()
+            if cleaned:
+                prose_lines.append(cleaned)
+        if prose_lines:
+            return re.sub(r"\s+", " ", " ".join(prose_lines)).strip()
+    return re.sub(r"\s+", " ", heading_fallback).strip()
 
 
 def truncate_word_boundary(text: str, max_chars: int = 72) -> str:

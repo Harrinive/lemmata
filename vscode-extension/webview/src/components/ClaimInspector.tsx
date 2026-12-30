@@ -148,20 +148,28 @@ function cleanActivityTitle(
   return stripped;
 }
 
-interface StatementListItem {
+export interface StatementListItem {
   text: string;
   children?: StatementListBlock[];
 }
 
-interface StatementListBlock {
+export interface StatementListBlock {
   kind: 'ul' | 'ol';
   items: StatementListItem[];
 }
 
-type StatementBlock =
+export interface StatementHeadingBlock {
+  kind: 'heading';
+  level: 1 | 2 | 3 | 4 | 5 | 6;
+  text: string;
+}
+
+export type StatementBlock =
   | { kind: 'paragraph'; text: string }
+  | StatementHeadingBlock
   | StatementListBlock;
 
+const HEADING_LINE_RE = /^[ \t]{0,3}(#{1,6})[ \t]+(.*)$/;
 const BULLET_LINE_RE = /^([ \t]*)[-*•]\s+(.+)$/;
 const ORDERED_LINE_RE = /^([ \t]*)\d+[.)]\s+(.+)$/;
 
@@ -176,6 +184,8 @@ export function parseStatementBlocks(rawStatement: string): StatementBlock[] {
   const blocks: StatementBlock[] = [];
   let paraLines: string[] = [];
   const listStack: Array<{ indent: number; block: StatementListBlock }> = [];
+  let inFence = false;
+  let inDisplayMath = false;
 
   const flushPara = () => {
     if (paraLines.length > 0) {
@@ -227,28 +237,60 @@ export function parseStatementBlocks(rawStatement: string): StatementBlock[] {
   for (const rawLine of normalized.split('\n')) {
     const trimmed = rawLine.trim();
     if (!trimmed) {
-      flushPara();
+      if (!inFence && !inDisplayMath) {
+        flushPara();
+        flushLists();
+      } else {
+        paraLines.push('');
+      }
+      continue;
+    }
+    if (trimmed.startsWith('```')) {
+      inFence = !inFence;
       flushLists();
+      paraLines.push(trimmed);
       continue;
     }
-    const ulMatch = BULLET_LINE_RE.exec(rawLine);
-    if (ulMatch) {
-      pushListItem('ul', indentWidth(ulMatch[1]), ulMatch[2].trim());
+    if (!inFence && trimmed === '$$') {
+      inDisplayMath = !inDisplayMath;
+      flushLists();
+      paraLines.push(trimmed);
       continue;
     }
-    const olMatch = ORDERED_LINE_RE.exec(rawLine);
-    if (olMatch) {
-      pushListItem('ol', indentWidth(olMatch[1]), olMatch[2].trim());
-      continue;
-    }
-    const leadingWs = /^([ \t]*)/.exec(rawLine)?.[1] ?? '';
-    const lineIndent = indentWidth(leadingWs);
-    if (listStack.length > 0 && lineIndent > listStack[listStack.length - 1].indent) {
-      const top = listStack[listStack.length - 1];
-      const lastItem = top.block.items[top.block.items.length - 1];
-      if (lastItem) {
-        lastItem.text = `${lastItem.text} ${trimmed}`;
+    if (!inFence && !inDisplayMath) {
+      const headingMatch = HEADING_LINE_RE.exec(rawLine);
+      if (headingMatch) {
+        const headingText = headingMatch[2].replace(/(?:^|[ \t]+)#+[ \t]*$/, '').trim();
+        if (headingText) {
+          flushPara();
+          flushLists();
+          blocks.push({
+            kind: 'heading',
+            level: headingMatch[1].length as 1 | 2 | 3 | 4 | 5 | 6,
+            text: headingText,
+          });
+          continue;
+        }
+      }
+      const ulMatch = BULLET_LINE_RE.exec(rawLine);
+      if (ulMatch) {
+        pushListItem('ul', indentWidth(ulMatch[1]), ulMatch[2].trim());
         continue;
+      }
+      const olMatch = ORDERED_LINE_RE.exec(rawLine);
+      if (olMatch) {
+        pushListItem('ol', indentWidth(olMatch[1]), olMatch[2].trim());
+        continue;
+      }
+      const leadingWs = /^([ \t]*)/.exec(rawLine)?.[1] ?? '';
+      const lineIndent = indentWidth(leadingWs);
+      if (listStack.length > 0 && lineIndent > listStack[listStack.length - 1].indent) {
+        const top = listStack[listStack.length - 1];
+        const lastItem = top.block.items[top.block.items.length - 1];
+        if (lastItem) {
+          lastItem.text = `${lastItem.text} ${trimmed}`;
+          continue;
+        }
       }
     }
     flushLists();
@@ -263,6 +305,7 @@ export function renderStatementList(
   block: StatementListBlock,
   key: number | string,
   nested = false,
+  htmlOnly = true,
 ) {
   const Tag = block.kind;
   const cls = nested ? 'wb-statement-list wb-statement-sublist' : 'wb-statement-list';
@@ -270,14 +313,64 @@ export function renderStatementList(
     <Tag key={key} className={cls}>
       {block.items.map((item, itemIdx) => (
         <li key={itemIdx}>
-          <MathText text={item.text} htmlOnly />
+          <MathText text={item.text} htmlOnly={htmlOnly} />
           {item.children?.map((child, childIdx) =>
-            renderStatementList(child, `${key}-${itemIdx}-${childIdx}`, true),
+            renderStatementList(child, `${key}-${itemIdx}-${childIdx}`, true, htmlOnly),
           )}
         </li>
       ))}
     </Tag>
   );
+}
+
+/**
+ * Render parsed claim statement blocks (paragraphs, nested lists, and ATX headings).
+ * Headings inside Notes (`<h3>Notes</h3>`) are monotonically mapped into `<h4>`–`<h6>`
+ * so `axe-core` heading order is always valid regardless of raw `#` depth.
+ */
+export function renderStatementBlocks(
+  blocks: readonly StatementBlock[],
+  options?: { htmlOnly?: boolean },
+) {
+  const htmlOnly = options?.htmlOnly ?? true;
+  const headingStack: Array<{ mdLevel: number; htmlLevel: 4 | 5 | 6 }> = [];
+
+  const resolveHeadingHtmlLevel = (mdLevel: number): 4 | 5 | 6 => {
+    while (
+      headingStack.length > 0 &&
+      headingStack[headingStack.length - 1].mdLevel >= mdLevel
+    ) {
+      headingStack.pop();
+    }
+    const parent = headingStack[headingStack.length - 1];
+    const htmlLevel = (parent ? Math.min(6, parent.htmlLevel + 1) : 4) as 4 | 5 | 6;
+    headingStack.push({ mdLevel, htmlLevel });
+    return htmlLevel;
+  };
+
+  return blocks.map((block, idx) => {
+    if (block.kind === 'heading') {
+      const htmlLevel = resolveHeadingHtmlLevel(block.level);
+      const HeadingTag = (`h${htmlLevel}`) as 'h4' | 'h5' | 'h6';
+      const tier = htmlLevel - 3;
+      return (
+        <HeadingTag
+          key={idx}
+          className={`wb-statement-heading wb-statement-heading-${tier}`}
+        >
+          <MathText text={block.text} inlineOnly htmlOnly={htmlOnly} />
+        </HeadingTag>
+      );
+    }
+    if (block.kind !== 'paragraph') {
+      return renderStatementList(block, idx, false, htmlOnly);
+    }
+    return (
+      <p key={idx} className="wb-statement-para">
+        <MathText text={block.text} htmlOnly={htmlOnly} />
+      </p>
+    );
+  });
 }
 
 function renderDriftCauseContent(
@@ -1133,16 +1226,7 @@ export const ClaimInspector = memo(function ClaimInspector({
           <section className="wb-section" aria-label="Notes">
             <h3 className="wb-section-title">Notes</h3>
             <div className="wb-statement">
-              {parseStatementBlocks(node.statement).map((block, idx) => {
-                if (block.kind !== 'paragraph') {
-                  return renderStatementList(block, idx, false);
-                }
-                return (
-                  <p key={idx} className="wb-statement-para">
-                    <MathText text={block.text} htmlOnly />
-                  </p>
-                );
-              })}
+              {renderStatementBlocks(parseStatementBlocks(node.statement), { htmlOnly: true })}
             </div>
             <div className="wb-statement-actions">
               <button

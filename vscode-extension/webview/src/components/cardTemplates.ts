@@ -215,6 +215,15 @@ function splitCompleteSentences(text: string): string[] {
   return sentences;
 }
 
+const ATX_HEADING_LINE_RE = /^[ \t]{0,3}(#{1,6})[ \t]+(.*)$/;
+
+function extractAtxHeadingText(rawLine: string): string | null {
+  const m = ATX_HEADING_LINE_RE.exec(rawLine);
+  if (!m) return null;
+  const text = m[2].replace(/(?:^|[ \t]+)#+[ \t]*$/, '').trim();
+  return text || null;
+}
+
 function extractFirstParagraph(rawText: string): string {
   const normalized = normalizeProseEscapes(rawText).trim();
   if (!normalized) return '';
@@ -222,17 +231,24 @@ function extractFirstParagraph(rawText: string): string {
     .split(/\n{2,}/)
     .map((b) => b.trim())
     .filter(Boolean);
+  let headingFallback = '';
   for (const block of blocks) {
-    const cleaned = block
-      .split('\n')
-      .map((line) => line.trim().replace(/^#{1,6}\s+/, '').replace(/^[-*•]\s+/, ''))
-      .filter(Boolean)
-      .join(' ')
-      .replace(/\s+/g, ' ')
-      .trim();
+    const proseLines: string[] = [];
+    for (const rawLine of block.split('\n')) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) continue;
+      const headingText = extractAtxHeadingText(trimmed);
+      if (headingText !== null) {
+        if (!headingFallback) headingFallback = headingText;
+        continue;
+      }
+      const cleanedLine = trimmed.replace(/^[-*•]\s+/, '').trim();
+      if (cleanedLine) proseLines.push(cleanedLine);
+    }
+    const cleaned = proseLines.join(' ').replace(/\s+/g, ' ').trim();
     if (cleaned) return cleaned;
   }
-  return '';
+  return headingFallback;
 }
 
 function visibleTextLength(text: string): number {

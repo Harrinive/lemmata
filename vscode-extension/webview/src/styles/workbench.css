@@ -4878,6 +4878,33 @@ body,
   margin-bottom: 0;
 }
 
+.wb-statement-heading {
+  margin: 14px 0 5px 0;
+  font-family: var(--font-serif);
+  font-weight: 600;
+  line-height: 1.36;
+  letter-spacing: -0.005em;
+  color: var(--fg-strong);
+}
+.wb-statement-heading:first-child {
+  margin-top: 0;
+}
+.wb-statement-heading:last-child {
+  margin-bottom: 0;
+}
+.wb-statement-heading-1 {
+  font-size: 14.5px;
+}
+.wb-statement-heading-2 {
+  margin-top: 11px;
+  font-size: 13.5px;
+}
+.wb-statement-heading-3 {
+  margin-top: 9px;
+  font-size: 12.5px;
+  color: var(--fg-2);
+}
+
 .wb-statement-list {
   margin: 0 0 8px 0;
   padding-left: 18px;

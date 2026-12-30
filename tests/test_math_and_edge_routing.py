@@ -382,3 +382,150 @@ def test_macro_connected_cluster_ids(tmp_path: Path) -> None:
     assert data["fromC3"] == ["c1", "c4", "c5"]
     assert data["fromC2"] == ["c1"]
     assert data["fromNone"] == []
+
+
+@pytest.mark.unit
+def test_webview_statement_headings_rendering_takeaway_and_dedupe(tmp_path: Path) -> None:
+    inspector_path = json.dumps(str(WEBVIEW_DIR / "components" / "ClaimInspector.tsx"))
+    cards_path = json.dumps(str(WEBVIEW_DIR / "components" / "cardTemplates.ts"))
+    slide_path = json.dumps(str(WEBVIEW_DIR / "components" / "ExpandedSlideView.tsx"))
+    source = "\n".join(
+        [
+            "import React from 'react';",
+            "import { renderToStaticMarkup } from 'react-dom/server';",
+            f"import {{ parseStatementBlocks, renderStatementBlocks }} from {inspector_path};",
+            f"import {{ selectCardTakeawayText }} from {cards_path};",
+            f"import {{ deduplicateStatementForNotes }} from {slide_path};",
+            "const sampleStmt = [",
+            "  'Our simulator compares three ways habits can change.',",
+            "  '',",
+            "  'Fast learners often become *too* greedy.',",
+            "  '',",
+            "  '### Technical details',",
+            "  '',",
+            "  '**Core question:** Under `innate_params` and $E_J/E_C = 50$, which wins?',",
+            "].join('\\n');",
+            "const hierarchyStmt = [",
+            "  '## Section $E_J$',",
+            "  'Intro line.',",
+            "  '#### Skipped deeper ###',",
+            "  '- Item 1',",
+            "  '##### Deepest C# metric #1',",
+            "  '### Sibling `innate_params`',",
+            "  '#1 priority stays prose, not heading.',",
+            "  '### ###',",
+            "  '```python',",
+            "  '# comment inside fence stays prose',",
+            "  '```',",
+            "].join('\\n');",
+            "const deeperFirstStmt = '#### Starts deep\\n\\nBody\\n\\n## Shallower later';",
+            "const renderStmt = (s: string) => renderToStaticMarkup(",
+            "  React.createElement('div', null, renderStatementBlocks(parseStatementBlocks(s), { htmlOnly: true }))",
+            ");",
+            "const makeNode = (statement: string, summary = '') => ({",
+            "  id: 'C-1', kind: 'question', title: 'Test', status: 'working',",
+            "  summary, statement, regime: {}, artifacts: [],",
+            "}) as any;",
+            "const leadingHeadingStmt = '### Intuition\\n\\nReward learning speeds reciprocity.\\n\\n### Technical details\\n\\nFormal bound.';",
+            "const leadingSingleNewlineStmt = '### Intuition\\nReward learning speeds reciprocity.\\n\\nMore detail.';",
+            "const leadingTwoParaStmt = '### Intuition\\n\\nReward learning speeds reciprocity.\\n\\nSecond intuition paragraph.\\n\\n### Technical details\\n\\nFormal bound.';",
+            "const headingOnlyStmt = '### Standalone heading';",
+            "console.log(JSON.stringify({",
+            "  sampleBlocks: parseStatementBlocks(sampleStmt),",
+            "  sampleHtml: renderStmt(sampleStmt),",
+            "  hierarchyBlocks: parseStatementBlocks(hierarchyStmt),",
+            "  hierarchyHtml: renderStmt(hierarchyStmt),",
+            "  deeperFirstHtml: renderStmt(deeperFirstStmt),",
+            "  takeawayLeading: selectCardTakeawayText(makeNode(leadingHeadingStmt)),",
+            "  takeawaySingleNl: selectCardTakeawayText(makeNode(leadingSingleNewlineStmt)),",
+            "  takeawayHeadingOnly: selectCardTakeawayText(makeNode(headingOnlyStmt)),",
+            "  dedupeSample: deduplicateStatementForNotes(sampleStmt, 'Our simulator compares three ways habits can change.'),",
+            "  dedupeLeadingOrphan: deduplicateStatementForNotes(leadingHeadingStmt, 'Reward learning speeds reciprocity.'),",
+            "  dedupeLeadingKeep: deduplicateStatementForNotes(leadingTwoParaStmt, 'Reward learning speeds reciprocity.'),",
+            "  dedupeLeadingSingleNl: deduplicateStatementForNotes(leadingSingleNewlineStmt, 'Reward learning speeds reciprocity.'),",
+            "  dedupeHeadingOnly: deduplicateStatementForNotes(headingOnlyStmt, 'Standalone heading'),",
+            "}));",
+        ]
+    )
+    data = _run_ts_harness(tmp_path, "statement_headings", source)
+
+    # 1. Exact screenshot pattern: ### Technical details renders as quiet h4 without raw ###
+    assert any(
+        b == {"kind": "heading", "level": 3, "text": "Technical details"}
+        for b in data["sampleBlocks"]
+    )
+    sample_html = data["sampleHtml"]
+    assert '<h4 class="wb-statement-heading wb-statement-heading-1">' in sample_html
+    assert "Technical details" in sample_html
+    assert "###" not in sample_html
+    assert "<strong>" in sample_html and "Core question:" in sample_html
+    assert '<code class="wb-inline-code">innate_params</code>' in sample_html
+
+    # 2. Monotonic heading-level normalization (h4 -> h5 -> h6, never skipping levels under h3 Notes)
+    hierarchy_html = data["hierarchyHtml"]
+    heading_tags = re.findall(r"<(h[1-6])\b[^>]*class=\"wb-statement-heading wb-statement-heading-(\d)\"", hierarchy_html)
+    # ## -> h4 (1), #### -> h5 (2, no skip!), ##### -> h6 (3), ### -> h5 (2, child of ##)
+    assert heading_tags == [("h4", "1"), ("h5", "2"), ("h6", "3"), ("h5", "2")], heading_tags
+    # Trailing closing ### stripped; C# and #1 preserved; #1 prose, empty ### ###, and fenced # comment stay non-heading
+    heading_blocks = [b for b in data["hierarchyBlocks"] if b["kind"] == "heading"]
+    assert [b["text"] for b in heading_blocks] == [
+        "Section $E_J$",
+        "Skipped deeper",
+        "Deepest C# metric #1",
+        "Sibling `innate_params`",
+    ]
+    assert "#1 priority stays prose, not heading." in hierarchy_html
+    assert "# comment inside fence stays prose" in hierarchy_html
+
+    # Deeper heading first still starts at h4 (never skips h3 -> h5)
+    deeper_tags = re.findall(r"<(h[1-6])\b", data["deeperFirstHtml"])
+    assert deeper_tags == ["h4", "h4"], deeper_tags
+
+    # 3. Card takeaway skips leading heading-only lines; falls back to heading text if no prose
+    assert data["takeawayLeading"] == "Reward learning speeds reciprocity."
+    assert data["takeawaySingleNl"] == "Reward learning speeds reciprocity."
+    assert data["takeawayHeadingOnly"] == "Standalone heading"
+
+    # 4. Slide notes deduplication preserves mid-statement headings and avoids orphaned leading headings
+    assert data["dedupeSample"] == (
+        "Fast learners often become *too* greedy.\n\n"
+        "### Technical details\n\n"
+        "**Core question:** Under `innate_params` and $E_J/E_C = 50$, which wins?"
+    )
+    assert data["dedupeLeadingOrphan"] == "### Technical details\n\nFormal bound."
+    assert data["dedupeLeadingKeep"] == (
+        "### Intuition\n\nSecond intuition paragraph.\n\n### Technical details\n\nFormal bound."
+    )
+    assert data["dedupeLeadingSingleNl"] == "### Intuition\n\nMore detail."
+    assert data["dedupeHeadingOnly"] == ""
+
+
+@pytest.mark.unit
+def test_backend_takeaway_and_excerpt_skip_leading_markdown_headings() -> None:
+    from lemmata_cli.service_hooks import _first_paragraph_excerpt
+    from lemmata_cli.service_knowledge import _derive_takeaway
+
+    leading_heading = (
+        "### Overview\n\n"
+        "Reward-gradient learning accelerates reciprocity.\n\n"
+        "### Technical details\n\n"
+        "Formal specification here."
+    )
+    assert _derive_takeaway(leading_heading) == "Reward-gradient learning accelerates reciprocity."
+    assert _first_paragraph_excerpt(leading_heading) == "Reward-gradient learning accelerates reciprocity."
+
+    single_nl = "### Overview ###\nReward-gradient learning accelerates reciprocity."
+    assert _derive_takeaway(single_nl) == "Reward-gradient learning accelerates reciprocity."
+    assert _first_paragraph_excerpt(single_nl) == "Reward-gradient learning accelerates reciprocity."
+
+    heading_only = "### Standalone section"
+    assert _derive_takeaway(heading_only) == "Standalone section"
+    assert _first_paragraph_excerpt(heading_only) == "Standalone section"
+
+    prose_first = (
+        "Our simulator compares three ways habits can change.\n\n"
+        "### Technical details\n\n"
+        "Core question details."
+    )
+    assert _derive_takeaway(prose_first) == "Our simulator compares three ways habits can change."
+    assert _first_paragraph_excerpt(prose_first) == "Our simulator compares three ways habits can change."

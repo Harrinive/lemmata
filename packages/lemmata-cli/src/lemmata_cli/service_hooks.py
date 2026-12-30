@@ -34,6 +34,7 @@ from lemmata_kg.review_findings import review_findings
 from lemmata_cli.service_base import _ServiceBase
 from lemmata_cli.service_formatting import (
     _STOPWORDS,
+    _extract_first_prose_paragraph,
     _read_json_safe,
     _write_json_safe,
     truncate_word_boundary,
@@ -71,14 +72,9 @@ _CORE_CONVENTION_KEYS: tuple[str, ...] = (
 
 
 def _first_paragraph_excerpt(statement: str, legacy_summary: str = "") -> str:
-    raw = (statement or "").strip()
-    if raw:
-        paragraphs = [p.strip() for p in re.split(r"\n\s*\n", raw) if p.strip()]
-        if paragraphs:
-            first = re.sub(r"^(?:#{1,6}\s+|[-*+]\s+)", "", paragraphs[0]).strip()
-            first = re.sub(r"\s+", " ", first).strip()
-            if first:
-                return first
+    first = _extract_first_prose_paragraph(statement)
+    if first:
+        return first
     return re.sub(r"\s+", " ", (legacy_summary or "").strip())
 
 

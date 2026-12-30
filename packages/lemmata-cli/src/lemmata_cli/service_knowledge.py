@@ -50,6 +50,7 @@ from lemmata_cli.service_formatting import (
     IMAGE_EXTENSIONS,
     RASTER_PREVIEW_EXTENSIONS,
     _clean_proposal_text,
+    _extract_first_prose_paragraph,
     _is_numeric,
     _read_json_safe,
     _summarize_proposal_changes,
@@ -203,14 +204,9 @@ def _derive_takeaway(statement: str, legacy_summary: str = "") -> str:
                 return clean_summary
             return _cap_takeaway_latex_safe(clean_summary, max_chars=_EXPLICIT_SUMMARY_MAX_CHARS)
 
-    raw_stmt = (statement or "").strip()
-    if raw_stmt:
-        paragraphs = [p.strip() for p in re.split(r"\n\s*\n", raw_stmt) if p.strip()]
-        if paragraphs:
-            first = re.sub(r"^(?:#{1,6}\s+|[-*+]\s+)", "", paragraphs[0]).strip()
-            first = re.sub(r"\s+", " ", first).strip()
-            if first:
-                return _cap_takeaway_latex_safe(normalize_prose_escapes(first, single_line=True))
+    first = _extract_first_prose_paragraph(statement)
+    if first:
+        return _cap_takeaway_latex_safe(first)
     return ""
 
 

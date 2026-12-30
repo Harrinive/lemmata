@@ -96,10 +96,29 @@ function splitFirstSentenceBoundary(text: string): { first: string; rest: string
   return { first: clean, rest: '' };
 }
 
+const ATX_HEADING_LINE_RE = /^[ \t]{0,3}(#{1,6})[ \t]+(.*)$/;
+
+function extractAtxHeadingText(rawLine: string): string | null {
+  const m = ATX_HEADING_LINE_RE.exec(rawLine);
+  if (!m) return null;
+  const text = m[2].replace(/(?:^|[ \t]+)#+[ \t]*$/, '').trim();
+  return text || null;
+}
+
+function startsWithAtxHeading(block: string): boolean {
+  const firstLine = block
+    .split('\n')
+    .map((l) => l.trim())
+    .find(Boolean);
+  return firstLine !== undefined && extractAtxHeadingText(firstLine) !== null;
+}
+
 /**
  * Strip a leading paragraph (or leading sentence) from the notes `statement`
  * when it verbatim duplicates the slide `punchline` shown directly above it.
- * Returns `""` when the statement has only one paragraph identical to `punchline`.
+ * Leading ATX headings above a duplicated opening paragraph are preserved only
+ * when non-heading prose remains directly beneath them; returns `""` when nothing
+ * distinct remains.
  */
 export function deduplicateStatementForNotes(statement: string, punchline?: string | null): string {
   const normalizedStmt = normalizeProseEscapes(statement ?? '').trim();
@@ -110,26 +129,78 @@ export function deduplicateStatementForNotes(statement: string, punchline?: stri
   const normPunch = normalizeTextForDedupe(normalizedPunch);
   if (!normPunch) return normalizedStmt;
 
-  const blocks = normalizedStmt
+  const rawBlocks = normalizedStmt
     .split(/\n{2,}/)
     .map((b) => b.trim())
     .filter(Boolean);
-  if (blocks.length === 0) return '';
+  if (rawBlocks.length === 0) return '';
 
-  const firstBlock = blocks[0];
-  const restBlocks = blocks.slice(1);
+  // Peel off leading ATX heading lines so statements starting with e.g. `### Overview`
+  // still deduplicate their opening prose paragraph cleanly.
+  const leadingHeadings: string[] = [];
+  const proseBlocks: string[] = [];
+  let peeling = true;
+  for (const block of rawBlocks) {
+    if (!peeling) {
+      proseBlocks.push(block);
+      continue;
+    }
+    const lines = block.split('\n');
+    let idx = 0;
+    while (idx < lines.length) {
+      const trimmed = lines[idx].trim();
+      if (!trimmed) {
+        idx += 1;
+        continue;
+      }
+      if (extractAtxHeadingText(trimmed) !== null) {
+        leadingHeadings.push(trimmed);
+        idx += 1;
+        continue;
+      }
+      break;
+    }
+    const remaining = lines.slice(idx).join('\n').trim();
+    if (remaining) {
+      peeling = false;
+      proseBlocks.push(remaining);
+    }
+  }
+
+  if (proseBlocks.length === 0) {
+    if (leadingHeadings.length === 1) {
+      const headingText = extractAtxHeadingText(leadingHeadings[0]) ?? '';
+      if (normalizeTextForDedupe(headingText) === normPunch) {
+        return '';
+      }
+    }
+    return normalizedStmt;
+  }
+
+  const firstBlock = proseBlocks[0];
+  const restBlocks = proseBlocks.slice(1);
   const normFirst = normalizeTextForDedupe(firstBlock);
 
+  const finalize = (afterBlocks: string[], firstConsumed: boolean): string => {
+    if (afterBlocks.length === 0) return '';
+    if (leadingHeadings.length === 0) return afterBlocks.join('\n\n');
+    if (firstConsumed && startsWithAtxHeading(afterBlocks[0])) {
+      return afterBlocks.join('\n\n');
+    }
+    return [...leadingHeadings, ...afterBlocks].join('\n\n');
+  };
+
   if (normFirst === normPunch) {
-    return restBlocks.join('\n\n');
+    return finalize(restBlocks, true);
   }
 
   // Handle punchline covering the first two short paragraphs verbatim.
   if (
     restBlocks.length > 0 &&
+    !startsWithAtxHeading(restBlocks[0]) &&
     normalizeTextForDedupe(`${firstBlock} ${restBlocks[0]}`) === normPunch
   ) {
-    return restBlocks.slice(1).join('\n\n');
+    return finalize(restBlocks.slice(1), true);
   }
 
   // Handle single-paragraph multi-sentence statements where punchline is the opening sentence(s).
@@ -139,13 +210,13 @@ export function deduplicateStatementForNotes(statement: string, punchline?: stri
     const trailing = flatFirst.slice(flatPunch.length);
     if (!trailing || /^[\s.,;:!?]/.test(trailing)) {
       const rem = trailing.replace(/^[\s]+/, '').trim();
-      return [rem, ...restBlocks].filter(Boolean).join('\n\n');
+      return finalize([rem, ...restBlocks].filter(Boolean), !rem);
     }
   }
 
   const split = splitFirstSentenceBoundary(firstBlock);
   if (split && split.first && normalizeTextForDedupe(split.first) === normPunch) {
-    return [split.rest, ...restBlocks].filter(Boolean).join('\n\n');
+    return finalize([split.rest, ...restBlocks].filter(Boolean), !split.rest);
   }
 
   return normalizedStmt;
