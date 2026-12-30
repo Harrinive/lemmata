@@ -421,6 +421,8 @@ body,
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 .wb-topbar::-webkit-scrollbar {
   display: none;
@@ -1363,6 +1365,8 @@ body,
   width: 100%;
   height: 100%;
   position: relative;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .wb-map-canvas .react-flow__pane {
@@ -3264,6 +3268,8 @@ body,
   box-shadow: var(--shadow-popover);
   font-size: 10.5px;
   color: var(--fg-2);
+  -webkit-user-select: none;
+  user-select: none;
   opacity: 1;
   transform: translate3d(0, 0, 0);
   transition:
@@ -3373,6 +3379,8 @@ body,
   background: var(--bg-1);
   box-shadow: var(--shadow-dock);
   flex: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .wb-zoom-dock-floating {
@@ -5194,6 +5202,8 @@ button.wb-source-row:hover {
   display: flex;
   flex-direction: column;
   gap: 1px;
+  -webkit-user-select: none;
+  user-select: none;
   opacity: 1;
   transform: translate3d(0, 0, 0);
   transform-origin: top left;
@@ -5476,6 +5486,8 @@ button.wb-source-row:hover {
   font-weight: 500;
   line-height: 1.35;
   pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -8833,6 +8845,8 @@ button.wb-source-row:hover {
   background: var(--bg-2);
   color: var(--fg-1);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .wb-selection-count {

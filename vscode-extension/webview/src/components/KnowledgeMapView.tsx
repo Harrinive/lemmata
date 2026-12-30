@@ -2940,6 +2940,7 @@ function KnowledgeMapInner({
   const legendBtnRef = useRef<HTMLButtonElement | null>(null);
   const legendPopoverRef = useRef<HTMLElement | null>(null);
   const snapCooldownUntilRef = useRef<number>(0);
+  const suppressSelectAllUntilRef = useRef<number>(0);
   const lastPointerClientRef = useRef<{ clientX: number; clientY: number } | null>(null);
 
   const canvasSizeRef = useRef(canvasSize);
@@ -3909,23 +3910,40 @@ function KnowledgeMapInner({
   }, []);
 
   useEffect(() => {
+    const isEditableElement = (el: EventTarget | null): boolean =>
+      el instanceof HTMLElement &&
+      (el.tagName === 'INPUT' ||
+        el.tagName === 'TEXTAREA' ||
+        el.tagName === 'SELECT' ||
+        el.isContentEditable);
+
+    // Clear any delayed host/Electron Edit -> Select All text highlight right after Cmd/Ctrl+A.
+    const onSelectionChange = () => {
+      if (performance.now() > suppressSelectAllUntilRef.current) return;
+      if (isEditableElement(document.activeElement)) return;
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed) {
+        sel.removeAllRanges();
+      }
+    };
+    const clearSelectAllSuppression = () => {
+      suppressSelectAllUntilRef.current = 0;
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
       const isEditing =
-        target !== null &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable);
+        isEditableElement(e.target) || isEditableElement(document.activeElement);
 
       if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyZ' && !isEditing) {
         e.preventDefault();
+        e.stopPropagation();
         handleToggleZoomTuner();
         return;
       }
 
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        e.stopPropagation();
         setLightboxFigure(null);
         closePopover();
         setSearchOpen((prev) => !prev);
@@ -3935,6 +3953,7 @@ function KnowledgeMapInner({
 
       if (e.key === '/' && !isEditing && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
+        e.stopPropagation();
         setLightboxFigure(null);
         closePopover();
         setSearchOpen(true);
@@ -3951,6 +3970,7 @@ function KnowledgeMapInner({
           !searchOpen
         ) {
           e.preventDefault();
+          e.stopPropagation();
           if (!e.repeat) setSpacePanning(true);
         }
         return;
@@ -3970,11 +3990,13 @@ function KnowledgeMapInner({
         const lowerKey = e.key.toLowerCase();
         if (lowerKey === 'v') {
           e.preventDefault();
+          e.stopPropagation();
           handleSetDragMode('select');
           return;
         }
         if (lowerKey === 'h') {
           e.preventDefault();
+          e.stopPropagation();
           handleSetDragMode('pan');
           return;
         }
@@ -3982,6 +4004,8 @@ function KnowledgeMapInner({
 
       if (
         (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
         e.key.toLowerCase() === 'a' &&
         !isEditing &&
         confirmDelete === null &&
@@ -3992,6 +4016,9 @@ function KnowledgeMapInner({
         activePopover === 'none'
       ) {
         e.preventDefault();
+        e.stopPropagation();
+        suppressSelectAllUntilRef.current = performance.now() + 250;
+        window.getSelection()?.removeAllRanges();
         setContextMenu(null);
         setEdgeTooltip(null);
         const curLayout = modeLayoutsRef.current?.[effectiveModeRef.current];
@@ -4073,11 +4100,18 @@ function KnowledgeMapInner({
     const onWindowBlur = () => {
       setSpacePanning(false);
     };
-    window.addEventListener('keydown', onKeyDown);
+    // Listen on document capture so handled shortcuts (e.g. Cmd/Ctrl+A) stop before
+    // VS Code's window bubble listener relays `did-keydown` -> `execCommand('selectAll')`,
+    // while still yielding to window-capture overlays (ContextMenu, MapSelectionBar, Lightbox).
+    document.addEventListener('keydown', onKeyDown, true);
+    document.addEventListener('selectionchange', onSelectionChange);
+    document.addEventListener('pointerdown', clearSelectAllSuppression, true);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onWindowBlur);
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('keydown', onKeyDown, true);
+      document.removeEventListener('selectionchange', onSelectionChange);
+      document.removeEventListener('pointerdown', clearSelectAllSuppression, true);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onWindowBlur);
     };

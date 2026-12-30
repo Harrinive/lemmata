@@ -289,10 +289,108 @@ def verify_knowledge_map(page: Page, base: str, ws: Path) -> None:
     assert eng.get_node("C-01").status == EpistemicStatus.ACCEPTED  # type: ignore[union-attr]
     assert eng.get_node("C-02").status == EpistemicStatus.ACCEPTED  # type: ignore[union-attr]
 
-    # Macro section multi-select and merge (also verify marquee drag starting on a macro card)
+    # Cmd/Ctrl+A selects all claims without selecting page text or leaking to window bubble listeners
+    page.keyboard.press("Escape")
+    expect(bar).to_be_hidden()
+    page.evaluate(
+        """() => {
+          window.__leakedSelectAllKeydown = 0;
+          window.__onBubbleKeydown = (e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+              window.__leakedSelectAllKeydown += 1;
+            }
+          };
+          window.addEventListener('keydown', window.__onBubbleKeydown);
+        }"""
+    )
+    page.keyboard.press("ControlOrMeta+a")
+    expect(bar).to_be_visible()
+    expect(bar).to_have_attribute("data-selection-kind", "claims")
+    expect(page.get_by_test_id("selection-count")).to_contain_text("4 selected")
+    select_all_state = page.evaluate(
+        """() => new Promise((resolve) => {
+          const initialText = window.getSelection()?.toString() ?? '';
+          // Simulate a delayed Electron/macOS Edit -> Select All command firing right after Cmd+A.
+          document.execCommand('selectAll');
+          const afterExecText = window.getSelection()?.toString() ?? '';
+          // Also simulate a host selectAll reaching a selectable banner/inspector text node.
+          const probe = document.createElement('div');
+          probe.textContent = 'Host selectAll probe';
+          document.body.appendChild(probe);
+          const range = document.createRange();
+          range.selectNodeContents(probe);
+          window.getSelection()?.addRange(range);
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              const afterGuardText = window.getSelection()?.toString() ?? '';
+              probe.remove();
+              window.removeEventListener('keydown', window.__onBubbleKeydown);
+              resolve({
+                leaked: window.__leakedSelectAllKeydown,
+                initialText,
+                afterExecText,
+                afterGuardText,
+              });
+            });
+          });
+        })"""
+    )
+    assert select_all_state["leaked"] == 0, f"Cmd/Ctrl+A leaked to window bubble: {select_all_state}"
+    assert select_all_state["initialText"] == "", f"Unexpected text selection: {select_all_state}"
+    assert select_all_state["afterExecText"] == "", f"Delayed execCommand selected text: {select_all_state}"
+    assert select_all_state["afterGuardText"] == "", f"Selection guard failed to clear text: {select_all_state}"
+    page.keyboard.press("Escape")
+    expect(bar).to_be_hidden()
+
+    # Cmd/Ctrl+A inside an input (search dialog) still selects input text normally
+    page.keyboard.press("ControlOrMeta+k")
+    search_input = page.locator(".wb-search-input")
+    expect(search_input).to_be_visible()
+    search_input.fill("Purcell")
+    page.keyboard.press("ControlOrMeta+a")
+    selected_in_input = page.evaluate(
+        """() => {
+          const el = document.querySelector('.wb-search-input');
+          return el ? el.value.slice(el.selectionStart ?? 0, el.selectionEnd ?? 0) : '';
+        }"""
+    )
+    assert selected_in_input == "Purcell", f"Expected input text selected, got {selected_in_input!r}"
+    expect(bar).to_be_hidden()
+    page.keyboard.press("Escape")
+    expect(search_input).to_be_hidden()
+
+    # Single-claim inspector prose remains selectable
+    page.locator("[data-claim-id='C-01']").click()
+    expect(page.locator(".wb-inspector")).to_be_visible()
+    inspector_selectable = page.evaluate(
+        """() => {
+          const el = document.querySelector('.wb-inspector .wb-inspector-title');
+          if (!el) return '';
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const sel = window.getSelection();
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+          const txt = sel?.toString() ?? '';
+          sel?.removeAllRanges();
+          return txt.trim();
+        }"""
+    )
+    assert "Bare qubit frequency" in inspector_selectable, (
+        f"Expected inspector title to remain selectable, got {inspector_selectable!r}"
+    )
+    page.keyboard.press("Escape")
+
+    # Macro section multi-select and merge (also verify marquee drag and Cmd/Ctrl+A)
     page.locator("[data-zoom-action='macro']").click()
     macro_cards = page.locator(".wb-overview-card")
     expect(macro_cards).to_have_count(2, timeout=10000)
+    page.keyboard.press("ControlOrMeta+a")
+    expect(page.get_by_test_id("map-selection-bar")).to_have_attribute("data-selection-kind", "sections")
+    expect(page.get_by_test_id("selection-count")).to_contain_text("2 sections")
+    assert (page.evaluate("() => window.getSelection()?.toString() ?? ''")) == ""
+    page.keyboard.press("Escape")
+    expect(bar).to_be_hidden()
     mc0 = macro_cards.nth(0).bounding_box()
     mc1 = macro_cards.nth(1).bounding_box()
     assert mc0 and mc1
