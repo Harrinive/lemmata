@@ -5,6 +5,12 @@
   "version": "0.6.1",
   "publisher": "lemmata",
   "license": "MIT",
+  "extensionKind": [
+    "workspace"
+  ],
+  "extensionPack": [
+    "lemmata.lemmata-bridge"
+  ],
   "homepage": "https://github.com/Harrinive/lemmata",
   "repository": {
     "type": "git",
@@ -124,6 +130,7 @@
   "scripts": {
     "build": "node ../scripts/build_canvas_bundle.mjs",
     "package": "npx --yes @vscode/vsce package --no-dependencies",
+    "test": "node -e \"const cp=require('node:child_process'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lemmata-ext-test-'));const out=path.join(dir,'acpiraRelay.test.cjs');try{cp.execFileSync(path.join('node_modules','.bin',process.platform==='win32'?'esbuild.cmd':'esbuild'),['src/acpiraRelay.test.ts','--bundle','--platform=node','--format=cjs','--target=node18','--outfile='+out],{stdio:'inherit'});cp.execFileSync(process.execPath,['--test',out],{stdio:'inherit'});}finally{fs.rmSync(dir,{recursive:true,force:true});}\"",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.webview.json --noEmit"
   },
   "dependencies": {

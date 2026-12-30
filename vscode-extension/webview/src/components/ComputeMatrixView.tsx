@@ -513,14 +513,41 @@ export function ComputeMatrixView({
     [],
   );
 
+  const formatAcpiraFallbackToast = useCallback((baseMessage: string, reason?: string): string => {
+    const cleanReason = (reason ?? '').trim();
+    if (!cleanReason) return baseMessage;
+    let prefix: string | null = null;
+    if (/no matching.*session/i.test(cleanReason)) {
+      prefix = 'No open Acpira session for this workspace';
+    } else if (
+      /bridge.*not installed|not installed.*bridge|lemmata acpira bridge.*(?:not installed|missing|unavailable)/i.test(
+        cleanReason,
+      )
+    ) {
+      prefix = 'Install Lemmata Acpira Bridge locally';
+    }
+    if (!prefix) return baseMessage;
+    if (baseMessage.startsWith('Acpira offline · ')) {
+      return `${prefix} · ${baseMessage.slice('Acpira offline · '.length)}`;
+    }
+    return `${prefix} · ${baseMessage}`;
+  }, []);
+
   const deliverQuote = useCallback(
     async (text: string, label: string, quoteMeta?: Record<string, unknown>) => {
       let delivered = false;
+      let failureReason: string | undefined;
       try {
         const params: Record<string, unknown> = { text };
         if (quoteMeta) params.quote = quoteMeta;
-        const res = await transport.call<{ delivered?: boolean }>('acpira.quote', params);
+        const res = await transport.call<{ delivered?: boolean; reason?: string }>(
+          'acpira.quote',
+          params,
+        );
         delivered = Boolean(res?.delivered);
+        if (!delivered && typeof res?.reason === 'string') {
+          failureReason = res.reason;
+        }
       } catch {
         delivered = false;
       }
@@ -529,12 +556,15 @@ export function ComputeMatrixView({
         return;
       }
       const copied = await transport.copyText(text);
+      const baseMessage = copied
+        ? 'Acpira offline · copied quote to clipboard'
+        : 'Acpira offline · unable to copy quote';
       showToast(
-        copied ? 'Acpira offline · copied quote to clipboard' : 'Acpira offline · unable to copy quote',
+        formatAcpiraFallbackToast(baseMessage, failureReason),
         copied ? 'neutral' : 'warn',
       );
     },
-    [transport, showToast],
+    [transport, showToast, formatAcpiraFallbackToast],
   );
 
   const studyAxes = useMemo(() => deriveStudyAxes(studyDetail), [studyDetail]);
@@ -1253,7 +1283,11 @@ export function ComputeMatrixView({
     if (intent && intent !== title) {
       parts.push(`— ${stripLatexToAccessibleText(intent)}`);
     }
-    void deliverQuote(parts.join(' '), title);
+    void deliverQuote(parts.join(' '), title, {
+      kind: 'study',
+      study_id: studyDetail.study_id,
+      title,
+    });
   }, [studyDetail, visiblePhysicalConstants, paramLabels, deliverQuote]);
 
   const handleQuoteFigure = useCallback(
@@ -1263,7 +1297,15 @@ export function ComputeMatrixView({
       const ref = studyTitle
         ? `Figure "${figTitle}" (${fig.path}) from study "${studyTitle}"`
         : `Figure "${figTitle}" (${fig.path})`;
-      void deliverQuote(ref, figTitle);
+      const quoteMeta: Record<string, unknown> = {
+        kind: 'figure',
+        path: fig.path,
+        title: figTitle,
+      };
+      if (studyDetail?.study_id) {
+        quoteMeta.study_id = studyDetail.study_id;
+      }
+      void deliverQuote(ref, figTitle, quoteMeta);
     },
     [studyDetail, deliverQuote],
   );

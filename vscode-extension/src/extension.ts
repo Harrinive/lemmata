@@ -4,6 +4,11 @@ import path from 'node:path';
 import * as vscode from 'vscode';
 
 import {
+  ACPIRA_BRIDGE_REQUEST_COMMAND,
+  AcpiraRelayController,
+  isAcpiraRelayMethod,
+} from './acpiraRelay';
+import {
   buildClaimFileIndex,
   lookupClaimsForPath,
   resolveCanonicalPath,
@@ -594,6 +599,7 @@ class WorkbenchPanelManager implements vscode.Disposable {
     knowledge: null,
     compute: null,
   };
+  private readonly acpiraRelay: AcpiraRelayController;
   private bridge: PythonWorkbenchBridge | null = null;
   private watchers: vscode.FileSystemWatcher[] = [];
   private refreshTimer: NodeJS.Timeout | null = null;
@@ -603,6 +609,25 @@ class WorkbenchPanelManager implements vscode.Disposable {
   private disposables: vscode.Disposable[] = [];
 
   constructor(private readonly context: vscode.ExtensionContext) {
+    this.acpiraRelay = new AcpiraRelayController({
+      getRemoteName: () => vscode.env.remoteName,
+      executeBridgeRequest: (workspacePath, req) =>
+        vscode.commands.executeCommand(
+          ACPIRA_BRIDGE_REQUEST_COMMAND,
+          vscode.Uri.file(workspacePath),
+          req,
+        ),
+      showMissingCompanionHint: (message, copyActionLabel, commandText) => {
+        void vscode.window.showInformationMessage(message, copyActionLabel).then(
+          (selection) => {
+            if (selection === copyActionLabel) {
+              void vscode.env.clipboard.writeText(commandText);
+            }
+          },
+          () => undefined,
+        );
+      },
+    });
     this.disposables.push(
       vscode.window.onDidChangeActiveColorTheme(() => {
         const theme = getThemeKind();
@@ -1080,6 +1105,21 @@ class WorkbenchPanelManager implements vscode.Disposable {
             type: 'rpc:result',
             id: msg.id,
             result: { ok: true },
+          });
+          return;
+        }
+
+        if (isAcpiraRelayMethod(msg.method)) {
+          const result = await this.acpiraRelay.handle(
+            msg.method,
+            msg.params ?? {},
+            ws,
+            this.bridge,
+          );
+          void webview.postMessage({
+            type: 'rpc:result',
+            id: msg.id,
+            result,
           });
           return;
         }

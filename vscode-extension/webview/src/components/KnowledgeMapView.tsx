@@ -4518,6 +4518,26 @@ function KnowledgeMapInner({
     [handleOpenSource],
   );
 
+  const formatAcpiraFallbackToast = useCallback((baseMessage: string, reason?: string): string => {
+    const cleanReason = (reason ?? '').trim();
+    if (!cleanReason) return baseMessage;
+    let prefix: string | null = null;
+    if (/no matching.*session/i.test(cleanReason)) {
+      prefix = 'No open Acpira session for this workspace';
+    } else if (
+      /bridge.*not installed|not installed.*bridge|lemmata acpira bridge.*(?:not installed|missing|unavailable)/i.test(
+        cleanReason,
+      )
+    ) {
+      prefix = 'Install Lemmata Acpira Bridge locally';
+    }
+    if (!prefix) return baseMessage;
+    if (baseMessage.startsWith('Acpira offline · ')) {
+      return `${prefix} · ${baseMessage.slice('Acpira offline · '.length)}`;
+    }
+    return `${prefix} · ${baseMessage}`;
+  }, []);
+
   const deliverToAcpiraOrCopy = useCallback(
     async (
       method: 'acpira.quote' | 'acpira.crosscheck',
@@ -4526,9 +4546,13 @@ function KnowledgeMapInner({
       messages: { delivered: string; copied: string; failed: string },
     ) => {
       let delivered = false;
+      let failureReason: string | undefined;
       try {
-        const res = await transport.call<{ delivered?: boolean }>(method, params);
+        const res = await transport.call<{ delivered?: boolean; reason?: string }>(method, params);
         delivered = Boolean(res?.delivered);
+        if (!delivered && typeof res?.reason === 'string') {
+          failureReason = res.reason;
+        }
       } catch {
         delivered = false;
       }
@@ -4537,9 +4561,13 @@ function KnowledgeMapInner({
         return;
       }
       const copied = await transport.copyText(fallbackText);
-      showToast(copied ? messages.copied : messages.failed, copied ? 'neutral' : 'warn');
+      const baseMessage = copied ? messages.copied : messages.failed;
+      showToast(
+        formatAcpiraFallbackToast(baseMessage, failureReason),
+        copied ? 'neutral' : 'warn',
+      );
     },
-    [transport, showToast],
+    [transport, showToast, formatAcpiraFallbackToast],
   );
 
   const revertChangeByIdRef = useRef<
@@ -4571,7 +4599,10 @@ function KnowledgeMapInner({
 
   const handleQuoteClaim = useCallback(
     (claim: GraphNode) => {
-      handleQuoteText(formatInlineClaimQuote(claim), claim.id, [claim.id]);
+      handleQuoteText(formatInlineClaimQuote(claim), claim.id, [claim.id], {
+        kind: 'claim',
+        id: claim.id,
+      });
     },
     [handleQuoteText],
   );
@@ -4820,6 +4851,11 @@ function KnowledgeMapInner({
         formatInlineSectionQuote(label, sectionIndex),
         `§${sectionIndex} ${label}`,
         claimIds,
+        {
+          kind: 'section',
+          index: String(sectionIndex),
+          label,
+        },
       );
     },
     [handleQuoteText],
@@ -4883,6 +4919,12 @@ function KnowledgeMapInner({
         formatInlineEdgeQuote(flowSource, flowTarget, relationLabel),
         `link ${flowSource} → ${flowTarget}`,
         [flowSource, flowTarget],
+        {
+          kind: 'edge',
+          source: flowSource,
+          target: flowTarget,
+          relation: relationLabel,
+        },
       );
     },
     [handleQuoteText],
