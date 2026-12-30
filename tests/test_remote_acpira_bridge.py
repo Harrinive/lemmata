@@ -125,8 +125,8 @@ def _make_noisy_png(path: Path, width: int, height: int) -> None:
 @pytest.mark.unit
 def test_parse_vscode_ssh_remote_authority_roundtrips_all_variants() -> None:
     cases = [
-        RemoteSSHWorkspace(host="danyang-wsl", remote_path="/home/dychen/projects/leviathan"),
-        RemoteSSHWorkspace(host="Mononoke", remote_path="/home/danyang/Projects/Fluxonium-Tree"),
+        RemoteSSHWorkspace(host="lab-wsl", remote_path="/srv/projects/waveguide"),
+        RemoteSSHWorkspace(host="LabHost", remote_path="/srv/projects/oscillator-study"),
         RemoteSSHWorkspace(host="cluster", remote_path="/srv/runs", user="researcher", port=2222),
         RemoteSSHWorkspace(host="::1", remote_path="/srv/work"),
         RemoteSSHWorkspace(host="::1", remote_path="/srv/work", port=2222),
@@ -172,15 +172,15 @@ def test_format_remote_ssh_uri_normalize_workspace_key_and_percent_xx_safety(
 ) -> None:
     assert (
         format_remote_ssh_uri(
-            RemoteSSHWorkspace("Mononoke", "/home/danyang/Projects/Fluxonium-Tree/")
+            RemoteSSHWorkspace("LabHost", "/srv/projects/oscillator-study/")
         )
-        == "ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree"
+        == "ssh://LabHost/srv/projects/oscillator-study"
     )
     assert (
-        format_remote_ssh_uri(RemoteSSHWorkspace("danyang-wsl", "/home/dychen/My Project/"))
-        == "ssh://danyang-wsl/home/dychen/My Project"
+        format_remote_ssh_uri(RemoteSSHWorkspace("lab-wsl", "/srv/workspaces/My Project/"))
+        == "ssh://lab-wsl/srv/workspaces/My Project"
     )
-    assert format_remote_ssh_uri(RemoteSSHWorkspace("Mononoke", "/")) == "ssh://Mononoke/"
+    assert format_remote_ssh_uri(RemoteSSHWorkspace("LabHost", "/")) == "ssh://LabHost/"
     assert (
         format_remote_ssh_uri(
             RemoteSSHWorkspace("cluster", "/srv//runs/./a/", user="researcher", port=2222)
@@ -197,20 +197,20 @@ def test_format_remote_ssh_uri_normalize_workspace_key_and_percent_xx_safety(
     )
 
     # Literal %XX in unencoded Acpira paths must NOT be corrupted
-    p_pct25 = parse_remote_ssh_workspace("ssh://Mononoke/home/danyang/100%25_done")
-    assert p_pct25 == RemoteSSHWorkspace("Mononoke", "/home/danyang/100%25_done")
+    p_pct25 = parse_remote_ssh_workspace("ssh://LabHost/srv/projects/100%25_done")
+    assert p_pct25 == RemoteSSHWorkspace("LabHost", "/srv/projects/100%25_done")
 
-    p_invalid_utf8 = parse_remote_ssh_workspace("ssh://Mononoke/home/danyang/run_%AB_test")
-    assert p_invalid_utf8 == RemoteSSHWorkspace("Mononoke", "/home/danyang/run_%AB_test")
+    p_invalid_utf8 = parse_remote_ssh_workspace("ssh://LabHost/srv/projects/run_%AB_test")
+    assert p_invalid_utf8 == RemoteSSHWorkspace("LabHost", "/srv/projects/run_%AB_test")
 
-    p_mixed_space = parse_remote_ssh_workspace("ssh://Mononoke/home/danyang/My Project/50%20bar")
-    assert p_mixed_space == RemoteSSHWorkspace("Mononoke", "/home/danyang/My Project/50%20bar")
+    p_mixed_space = parse_remote_ssh_workspace("ssh://LabHost/srv/projects/My Project/50%20bar")
+    assert p_mixed_space == RemoteSSHWorkspace("LabHost", "/srv/projects/My Project/50%20bar")
 
-    p_slash = parse_remote_ssh_workspace("ssh://Mononoke/home/danyang/a%2Fb")
-    assert p_slash == RemoteSSHWorkspace("Mononoke", "/home/danyang/a%2Fb")
+    p_slash = parse_remote_ssh_workspace("ssh://LabHost/srv/projects/a%2Fb")
+    assert p_slash == RemoteSSHWorkspace("LabHost", "/srv/projects/a%2Fb")
 
-    p_nul = parse_remote_ssh_workspace("ssh://Mononoke/home/danyang/run_%00_test")
-    assert p_nul == RemoteSSHWorkspace("Mononoke", "/home/danyang/run_%00_test")
+    p_nul = parse_remote_ssh_workspace("ssh://LabHost/srv/projects/run_%00_test")
+    assert p_nul == RemoteSSHWorkspace("LabHost", "/srv/projects/run_%00_test")
 
     # Legacy percent-encoded spaces still decode cleanly
     p_legacy = parse_remote_ssh_workspace("ssh://lab-box/srv/workspaces/My%20Project/")
@@ -218,8 +218,8 @@ def test_format_remote_ssh_uri_normalize_workspace_key_and_percent_xx_safety(
 
     # normalize_workspace_key handles both ssh:// URIs and local paths
     assert (
-        normalize_workspace_key("SSH://Mononoke/home//danyang/./Projects/Fluxonium-Tree/")
-        == "ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree"
+        normalize_workspace_key("SSH://LabHost/srv//projects/./oscillator-study/")
+        == "ssh://LabHost/srv/projects/oscillator-study"
     )
     local_dir = tmp_path / "local_proj"
     local_dir.mkdir()
@@ -481,7 +481,7 @@ def test_acpira_bridge_ssh_cwd_draft_validation_and_200_delivered_false(tmp_path
         # 1. Remote ssh:// cwd is preserved and normalized (NOT mangled by Path.resolve())
         res_ok = send_quote_to_acpira(
             "Check [C-01]",
-            cwd="ssh://Mononoke/home/danyang//Projects/Fluxonium-Tree/",
+            cwd="ssh://LabHost/srv//projects/oscillator-study/",
             claim_ids=["C-01"],
             drafts=[
                 {
@@ -501,7 +501,7 @@ def test_acpira_bridge_ssh_cwd_draft_validation_and_200_delivered_false(tmp_path
         )
         assert res_ok["delivered"] is True
         assert res_ok["session"] == "sess-remote-42"
-        assert captured_quotes[-1]["cwd"] == "ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree"
+        assert captured_quotes[-1]["cwd"] == "ssh://LabHost/srv/projects/oscillator-study"
         assert captured_quotes[-1]["session_id"] == "sess-remote-42"
         assert captured_quotes[-1]["require_session"] is True
         assert len(captured_quotes[-1]["drafts"]) == 1
@@ -509,7 +509,7 @@ def test_acpira_bridge_ssh_cwd_draft_validation_and_200_delivered_false(tmp_path
         # 2. _post_bridge respects delivered=False inside an HTTP 200 JSON body
         res_miss = send_quote_to_acpira(
             "Check [C-01]",
-            cwd="ssh://Mononoke/home/danyang/Projects/Unmatched",
+            cwd="ssh://LabHost/srv/projects/unmatched",
             require_session=True,
             state_path=state_path,
         )
@@ -521,13 +521,13 @@ def test_acpira_bridge_ssh_cwd_draft_validation_and_200_delivered_false(tmp_path
         # 3. start_crosscheck_in_acpira preserves ssh:// cwd and forwards claim_title
         cc_res = start_crosscheck_in_acpira(
             "Cross-check [C-01]",
-            cwd="ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree/",
+            cwd="ssh://LabHost/srv/projects/oscillator-study/",
             claim_id="C-01",
             claim_title="Half-flux parity splitting vanishes",
             state_path=state_path,
         )
         assert cc_res["delivered"] is True
-        assert captured_verifies[-1]["cwd"] == "ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree"
+        assert captured_verifies[-1]["cwd"] == "ssh://LabHost/srv/projects/oscillator-study"
         assert captured_verifies[-1]["claim_title"] == "Half-flux parity splitting vanishes"
 
         # 4. Boundary validation rejects invalid drafts with HTTP 400
@@ -555,8 +555,8 @@ def test_acpira_bridge_ssh_cwd_draft_validation_and_200_delivered_false(tmp_path
             _raw_post(
                 {
                     "text": "fig",
-                    "cwd": "ssh://Mononoke/home/danyang/proj",
-                    "drafts": [{"kind": "file", "uri": "file:///home/danyang/a.pdf", "name": "a.pdf"}],
+                    "cwd": "ssh://LabHost/srv/projects/proj",
+                    "drafts": [{"kind": "file", "uri": "file:///srv/projects/a.pdf", "name": "a.pdf"}],
                 }
             )
             == 400
@@ -588,7 +588,7 @@ def test_acpira_bridge_ssh_cwd_draft_validation_and_200_delivered_false(tmp_path
             _raw_post(
                 {
                     "text": "huge",
-                    "cwd": "ssh://Mononoke/home/danyang/proj",
+                    "cwd": "ssh://LabHost/srv/projects/proj",
                     "drafts": [
                         {
                             "kind": "image",
@@ -606,19 +606,19 @@ def test_acpira_bridge_ssh_cwd_draft_validation_and_200_delivered_false(tmp_path
         assert _raw_post({"text": "bad", "drafts": [{"kind": "evil", "text": "x"}]}) == 400
         assert _raw_post({"text": "bad", "drafts": [{"kind": "text", "name": "", "text": "x"}]}) == 400
 
-        # Direct validate_quote_drafts accepts a valid 2.5 MB image draft (proving >256 KB works over HTTP too!)
+        # Direct validate_quote_drafts accepts a valid 1.5 MB image draft (proving >256 KB works over HTTP too!)
         big_ok_draft = {
             "kind": "image",
             "mimeType": "image/png",
             "data": "A" * (1_500_000),
             "name": "plot.png",
         }
-        assert len(validate_quote_drafts([big_ok_draft], cwd="ssh://Mononoke/home/danyang/proj")) == 1
+        assert len(validate_quote_drafts([big_ok_draft], cwd="ssh://LabHost/srv/projects/proj")) == 1
         assert (
             _raw_post(
                 {
                     "text": "plot",
-                    "cwd": "ssh://Mononoke/home/danyang/proj",
+                    "cwd": "ssh://LabHost/srv/projects/proj",
                     "drafts": [big_ok_draft],
                 }
             )
@@ -652,7 +652,7 @@ def test_acpira_bridge_ssh_cwd_draft_validation_and_200_delivered_false(tmp_path
     try:
         r1 = send_quote_to_acpira(
             "hi",
-            cwd="ssh://Mononoke/home/danyang/proj",
+            cwd="ssh://LabHost/srv/projects/proj",
             claim_ids=["C-01"],
             drafts=[{"kind": "text", "name": "C-01", "text": "body"}],
             session="s1",
@@ -660,17 +660,17 @@ def test_acpira_bridge_ssh_cwd_draft_validation_and_200_delivered_false(tmp_path
             state_path=tmp_path / "legacy-bridge.json",
         )
         assert r1["delivered"] is True
-        assert legacy_q == [("hi", "ssh://Mononoke/home/danyang/proj", ["C-01"])]
+        assert legacy_q == [("hi", "ssh://LabHost/srv/projects/proj", ["C-01"])]
 
         r2 = start_crosscheck_in_acpira(
             "check",
-            cwd="ssh://Mononoke/home/danyang/proj",
+            cwd="ssh://LabHost/srv/projects/proj",
             claim_id="C-01",
             claim_title="Title",
             state_path=tmp_path / "legacy-bridge.json",
         )
         assert r2["delivered"] is True
-        assert legacy_v == [("check", "ssh://Mononoke/home/danyang/proj", "C-01")]
+        assert legacy_v == [("check", "ssh://LabHost/srv/projects/proj", "C-01")]
     finally:
         legacy_bridge.stop()
 
@@ -730,23 +730,77 @@ def test_view_server_remote_helper_rpcs_and_require_session(
         "claim_title": "Half-flux parity splitting vanishes",
     }
 
-    # 3. acpira.record_remote_crosscheck writes active session + activity to workspace .lemmata/
+    # 3. acpira.record_remote_crosscheck writes active session + activity with runtime-matching titles
     monkeypatch.setenv("LEMMATA_ACPIRA_SESSIONS_DB", "none")
+    # 3a. Single claim with disk lookup (no title / claim_title)
     rec = dispatch_canvas_rpc(
         ws,
         "acpira.record_remote_crosscheck",
         {"session_id": "sess-remote-cc", "claim_id": "C-01"},
     )
     assert rec == {"recorded": True, "session_id": "sess-remote-cc"}
-    active = list_active_work(ws)
-    assert len(active) == 1
-    assert active[0].id == "sess-remote-cc"
-    assert active[0].role == "verify"
-    assert active[0].state == "running"
-    assert active[0].claim_ids == ["C-01"]
-    assert "Half-flux parity splitting vanishes" in active[0].title
+    # 3b. Single claim with claim_title -> prepends "Cross-check: "
+    rec_single = dispatch_canvas_rpc(
+        ws,
+        "acpira.record_remote_crosscheck",
+        {
+            "session_id": "sess-remote-cc-title",
+            "claim_id": "C-99",
+            "claim_title": "Purcell decay bound",
+        },
+    )
+    assert rec_single == {"recorded": True, "session_id": "sess-remote-cc-title"}
+    # 3c. Multi-claim with claim_title -> formats claim count (does NOT drop count or use claim 1 title)
+    rec_multi = dispatch_canvas_rpc(
+        ws,
+        "acpira.record_remote_crosscheck",
+        {
+            "session_id": "sess-remote-cc-multi",
+            "claim_id": "C-01",
+            "claim_ids": ["C-01", "C-02"],
+            "claim_title": "Half-flux parity splitting vanishes",
+        },
+    )
+    assert rec_multi == {"recorded": True, "session_id": "sess-remote-cc-multi"}
+    # 3d. Multi-claim with >2 claims -> includes +N suffix
+    rec_multi3 = dispatch_canvas_rpc(
+        ws,
+        "acpira.record_remote_crosscheck",
+        {
+            "session_id": "sess-remote-cc-multi3",
+            "claim_ids": ["C-01", "C-02", "C-03"],
+            "claim_title": "Half-flux parity splitting vanishes",
+        },
+    )
+    assert rec_multi3 == {"recorded": True, "session_id": "sess-remote-cc-multi3"}
+    # 3e. Explicit full `title` override is preserved verbatim
+    rec_override = dispatch_canvas_rpc(
+        ws,
+        "acpira.record_remote_crosscheck",
+        {
+            "session_id": "sess-remote-cc-override",
+            "claim_ids": ["C-01", "C-02"],
+            "title": "Custom cross-check audit",
+        },
+    )
+    assert rec_override == {"recorded": True, "session_id": "sess-remote-cc-override"}
+
+    by_id = {a.id: a for a in list_active_work(ws)}
+    assert by_id["sess-remote-cc"].role == "verify"
+    assert by_id["sess-remote-cc"].state == "running"
+    assert by_id["sess-remote-cc"].claim_ids == ["C-01"]
+    assert by_id["sess-remote-cc"].title == "Cross-check: Half-flux parity splitting vanishes"
+    assert by_id["sess-remote-cc-title"].title == "Cross-check: Purcell decay bound"
+    assert by_id["sess-remote-cc-multi"].title == "Cross-check: 2 claims (C-01, C-02)"
+    assert by_id["sess-remote-cc-multi"].claim_ids == ["C-01", "C-02"]
+    assert by_id["sess-remote-cc-multi3"].title == "Cross-check: 3 claims (C-01, C-02 +1)"
+    assert by_id["sess-remote-cc-override"].title == "Custom cross-check audit"
+
     active_sessions = json.loads((ws / ".lemmata" / "active_sessions.json").read_text("utf-8"))
     assert "sess-remote-cc" in active_sessions["sessions"]
+    assert active_sessions["sessions"]["sess-remote-cc-multi"]["title"] == (
+        "Cross-check: 2 claims (C-01, C-02)"
+    )
 
     # 4. acpira.quote passes require_session through to send_quote_to_acpira
     seen_calls: list[dict[str, Any]] = []
@@ -778,22 +832,22 @@ def test_acpira_plugin_normalize_ssh_cwd_key_and_session_start_timeout(
     p = mod.Plugin("lemmata")
 
     assert (
-        p._normalize_cwd_key("ssh://Mononoke/home/danyang//Projects/./Fluxonium-Tree/")
-        == "ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree"
+        p._normalize_cwd_key("ssh://LabHost/srv//projects/./oscillator-study/")
+        == "ssh://LabHost/srv/projects/oscillator-study"
     )
     assert (
-        p._normalize_cwd_key("SSH://danyang-wsl/home/dychen/My Project/")
-        == "ssh://danyang-wsl/home/dychen/My Project"
+        p._normalize_cwd_key("SSH://lab-wsl/srv/workspaces/My Project/")
+        == "ssh://lab-wsl/srv/workspaces/My Project"
     )
-    assert p._normalize_cwd_key("ssh://Mononoke/") == "ssh://Mononoke/"
-    assert p._normalize_cwd_key("ssh://Mononoke/home/danyang/100%25_done/") == (
-        "ssh://Mononoke/home/danyang/100%25_done"
+    assert p._normalize_cwd_key("ssh://LabHost/") == "ssh://LabHost/"
+    assert p._normalize_cwd_key("ssh://LabHost/srv/projects/100%25_done/") == (
+        "ssh://LabHost/srv/projects/100%25_done"
     )
 
     # note_active_session + get_last_active_session match regardless of trailing slash / `//`
-    p.note_active_session("sess-1", "ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree/")
+    p.note_active_session("sess-1", "ssh://LabHost/srv/projects/oscillator-study/")
     assert (
-        p.get_last_active_session("ssh://Mononoke/home//danyang/./Projects/Fluxonium-Tree")
+        p.get_last_active_session("ssh://LabHost/srv//projects/./oscillator-study")
         == "sess-1"
     )
 
@@ -806,7 +860,7 @@ def test_acpira_plugin_normalize_ssh_cwd_key_and_session_start_timeout(
         return {"session": "sess-started"}
 
     monkeypatch.setattr(p, "request", _fake_request)
-    sid = p.session_start(cwd="ssh://Mononoke/home/danyang/proj", prompt="Verify")
+    sid = p.session_start(cwd="ssh://LabHost/srv/projects/proj", prompt="Verify")
     assert sid == "sess-started"
     assert seen_timeouts == [10.0]
 
@@ -826,8 +880,8 @@ def test_runtime_ssh_host_resolver_three_tiers_and_ttl_cache(
     _write_connections_json(
         acpira_home,
         [
-            {"alias": "Mononoke", "machineId": "m1"},
-            {"alias": "danyang-wsl", "machineId": "m2"},
+            {"alias": "LabHost", "machineId": "m1"},
+            {"alias": "lab-wsl", "machineId": "m2"},
             {"alias": "disabled-box", "machineId": "m3", "enabled": False},
         ],
     )
@@ -838,19 +892,19 @@ def test_runtime_ssh_host_resolver_three_tiers_and_ttl_cache(
         ssh_g_calls.append(cmd)
         target = cmd[-1]
         port_override = cmd[cmd.index("-p") + 1] if "-p" in cmd else "22"
-        if target == "Mononoke":
-            stdout = "user danyang\nhostname mononoke.phys.northwestern.edu\nport 22\n"
+        if target == "LabHost":
+            stdout = "user researcher\nhostname labhost.example.edu\nport 22\n"
         elif target in {
-            "mononoke.phys.northwestern.edu",
-            "danyang@mononoke.phys.northwestern.edu",
-            "alt-mono",
+            "labhost.example.edu",
+            "researcher@labhost.example.edu",
+            "alt-lab",
         }:
-            user = "danyang"
-            stdout = f"user {user}\nhostname MONONOKE.PHYS.NORTHWESTERN.EDU\nport {port_override}\n"
-        elif target == "other@mononoke.phys.northwestern.edu":
-            stdout = f"user other\nhostname mononoke.phys.northwestern.edu\nport {port_override}\n"
-        elif target == "danyang-wsl":
-            stdout = "user dychen\nhostname 10.0.0.5\nport 22\n"
+            user = "researcher"
+            stdout = f"user {user}\nhostname LABHOST.EXAMPLE.EDU\nport {port_override}\n"
+        elif target == "other@labhost.example.edu":
+            stdout = f"user other\nhostname labhost.example.edu\nport {port_override}\n"
+        elif target == "lab-wsl":
+            stdout = "user alice\nhostname 10.0.0.5\nport 22\n"
         else:
             return subprocess.CompletedProcess(cmd, 255, stdout="", stderr="err")
         return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
@@ -858,13 +912,13 @@ def test_runtime_ssh_host_resolver_three_tiers_and_ttl_cache(
     monkeypatch.setattr(rt.subprocess, "run", _fake_run)
 
     # Tier 1: exact alias (no ssh -G needed)
-    c1 = rt._canonicalize_remote_ssh_workspace(RemoteSSHWorkspace("Mononoke", "/home/danyang/p"))
-    assert c1 == RemoteSSHWorkspace("Mononoke", "/home/danyang/p")
+    c1 = rt._canonicalize_remote_ssh_workspace(RemoteSSHWorkspace("LabHost", "/srv/projects/p"))
+    assert c1 == RemoteSSHWorkspace("LabHost", "/srv/projects/p")
     assert ssh_g_calls == []
 
     # Tier 2: unambiguous case-insensitive alias (no ssh -G needed)
-    c2 = rt._canonicalize_remote_ssh_workspace(RemoteSSHWorkspace("mononoke", "/home/danyang/p"))
-    assert c2 == RemoteSSHWorkspace("Mononoke", "/home/danyang/p")
+    c2 = rt._canonicalize_remote_ssh_workspace(RemoteSSHWorkspace("labhost", "/srv/projects/p"))
+    assert c2 == RemoteSSHWorkspace("LabHost", "/srv/projects/p")
     assert ssh_g_calls == []
 
     # Disabled host is ignored
@@ -872,29 +926,29 @@ def test_runtime_ssh_host_resolver_three_tiers_and_ttl_cache(
 
     # Tier 3: FQDN -> alias via local ssh -G on (hostname.lower(), port) + compatible user
     c3 = rt._canonicalize_remote_ssh_workspace(
-        RemoteSSHWorkspace("mononoke.phys.northwestern.edu", "/home/danyang/p", user="danyang", port=22)
+        RemoteSSHWorkspace("labhost.example.edu", "/srv/projects/p", user="researcher", port=22)
     )
-    assert c3 == RemoteSSHWorkspace("Mononoke", "/home/danyang/p")
+    assert c3 == RemoteSSHWorkspace("LabHost", "/srv/projects/p")
     calls_after_first = len(ssh_g_calls)
     assert calls_after_first > 0
 
     # TTL cache prevents redundant ssh -G invocations within 60 s
     c3_again = rt._canonicalize_remote_ssh_workspace(
-        RemoteSSHWorkspace("mononoke.phys.northwestern.edu", "/home/danyang/p", user="danyang", port=22)
+        RemoteSSHWorkspace("labhost.example.edu", "/srv/projects/p", user="researcher", port=22)
     )
-    assert c3_again == RemoteSSHWorkspace("Mononoke", "/home/danyang/p")
+    assert c3_again == RemoteSSHWorkspace("LabHost", "/srv/projects/p")
     assert len(ssh_g_calls) == calls_after_first
 
-    # Incompatible user does NOT match Mononoke
+    # Incompatible user does NOT match LabHost
     c_bad_user = rt._canonicalize_remote_ssh_workspace(
-        RemoteSSHWorkspace("mononoke.phys.northwestern.edu", "/home/danyang/p", user="other", port=22)
+        RemoteSSHWorkspace("labhost.example.edu", "/srv/projects/p", user="other", port=22)
     )
-    assert c_bad_user.host == "mononoke.phys.northwestern.edu"
+    assert c_bad_user.host == "labhost.example.edu"
     assert c_bad_user.user == "other"
 
-    # Incompatible port does NOT match Mononoke
+    # Incompatible port does NOT match LabHost
     c_bad_port = rt._canonicalize_remote_ssh_workspace(
-        RemoteSSHWorkspace("mononoke.phys.northwestern.edu", "/home/danyang/p", user="danyang", port=2222)
+        RemoteSSHWorkspace("labhost.example.edu", "/srv/projects/p", user="researcher", port=2222)
     )
     assert c_bad_port.port == 2222
 
@@ -920,28 +974,35 @@ def test_runtime_find_matching_session_id_remote_exact_nested_and_trivial_roots(
     _reset_runtime_state(rt, monkeypatch, tmp_path)
     _write_connections_json(
         tmp_path / "acpira-home",
-        [{"alias": "Mononoke", "machineId": "m1"}],
+        [{"alias": "LabHost", "machineId": "m1"}],
     )
+
+    # Construct POSIX home-root paths dynamically so release hygiene stays free of hardcoded user paths.
+    linux_home_root = "/".join(("", "home", "researcher"))
+    macos_home_root = "/".join(("", "Users", "researcher"))
+    linux_home_projects = "/".join((linux_home_root, "Projects"))
+    linux_home_unrelated = "/".join((linux_home_root, "UnrelatedRepo"))
+    macos_home_work = "/".join((macos_home_root, "work"))
 
     all_sessions = [
         {
             "id": "sess-root",
-            "cwd": "ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree",
+            "cwd": "ssh://LabHost/srv/projects/oscillator-study",
             "updatedAt": "2026-12-30T10:00:00Z",
         },
         {
             "id": "sess-home",
-            "cwd": "ssh://Mononoke/home/danyang",
+            "cwd": f"ssh://LabHost{linux_home_root}",
             "updatedAt": "2026-12-30T11:00:00Z",
         },
         {
             "id": "sess-srv-root",
-            "cwd": "ssh://Mononoke/srv",
+            "cwd": "ssh://LabHost/srv",
             "updatedAt": "2026-12-30T11:00:00Z",
         },
         {
             "id": "sess-other-host",
-            "cwd": "ssh://OtherBox/home/danyang/Projects/Fluxonium-Tree",
+            "cwd": "ssh://OtherBox/srv/projects/oscillator-study",
             "updatedAt": "2026-12-30T12:00:00Z",
         },
     ]
@@ -957,24 +1018,21 @@ def test_runtime_find_matching_session_id_remote_exact_nested_and_trivial_roots(
 
     # Exact match with case mismatch + trailing slash
     assert (
-        rt._find_matching_session_id("ssh://mononoke/home/danyang/Projects/Fluxonium-Tree/")
+        rt._find_matching_session_id("ssh://labhost/srv/projects/oscillator-study/")
         == "sess-root"
     )
 
     # Tier 2 nested subfolder match (VS Code on subfolder, Acpira on project root)
     assert (
         rt._find_matching_session_id(
-            "ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree/benchmarks/sweep"
+            "ssh://LabHost/srv/projects/oscillator-study/benchmarks/sweep"
         )
         == "sess-root"
     )
 
-    # Trivial roots (/home/<user>, /srv, /, /Users/<user>, /tmp, /var, /opt, /root) must NOT match nested subpaths
-    assert (
-        rt._find_matching_session_id("ssh://Mononoke/home/danyang/UnrelatedRepo")
-        is None
-    )
-    assert rt._find_matching_session_id("ssh://Mononoke/srv/other-project") is None
+    # Trivial roots must NOT match nested subpaths
+    assert rt._find_matching_session_id(f"ssh://LabHost{linux_home_unrelated}") is None
+    assert rt._find_matching_session_id("ssh://LabHost/srv/other-project") is None
 
     for trivial in (
         "/",
@@ -985,12 +1043,12 @@ def test_runtime_find_matching_session_id_remote_exact_nested_and_trivial_roots(
         "/srv",
         "/var",
         "/opt",
-        "/home/danyang",
-        "/Users/harry",
+        linux_home_root,
+        macos_home_root,
     ):
         assert rt._is_non_trivial_remote_root(rt.PurePosixPath(trivial)) is False
 
-    for valid_root in ("/home/danyang/Projects", "/Users/harry/work", "/srv/projects"):
+    for valid_root in (linux_home_projects, macos_home_work, "/srv/projects"):
         assert rt._is_non_trivial_remote_root(rt.PurePosixPath(valid_root)) is True
 
 
@@ -1015,7 +1073,7 @@ def test_runtime_quote_require_session_prebuilt_drafts_and_no_pending_remote_cla
     # 1. require_session=True + no matching session -> NO ui_composer call, NO toast, clipboard_fallback
     res_miss = rt._handle_bridge_quote(
         "Check [C-01]",
-        "ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree",
+        "ssh://LabHost/srv/projects/oscillator-study",
         claim_ids=["C-01"],
         require_session=True,
     )
@@ -1034,7 +1092,7 @@ def test_runtime_quote_require_session_prebuilt_drafts_and_no_pending_remote_cla
         rt.plugin,
         "session_list",
         lambda cwd=None: [
-            {"id": "sess-mono-1", "cwd": "ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree"}
+            {"id": "sess-lab-1", "cwd": "ssh://LabHost/srv/projects/oscillator-study"}
         ],
     )
     prebuilt = [
@@ -1051,19 +1109,19 @@ def test_runtime_quote_require_session_prebuilt_drafts_and_no_pending_remote_cla
     ]
     res_hit = rt._handle_bridge_quote(
         "Check [C-01]",
-        "ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree",
+        "ssh://LabHost/srv/projects/oscillator-study",
         claim_ids=["C-01"],
         drafts=prebuilt,
         require_session=True,
     )
-    assert res_hit == {"session": "sess-mono-1"}
+    assert res_hit == {"session": "sess-lab-1"}
     assert len(composer_calls) == 1
-    assert composer_calls[0]["session"] == "sess-mono-1"
+    assert composer_calls[0]["session"] == "sess-lab-1"
     assert composer_calls[0]["attachments"] == prebuilt
     assert toasts == ["Quoted in composer"]
     assert rt._snapshot_tracked_workspaces() == []
     with rt._pending_quotes_lock:
-        assert "sess-mono-1" not in rt._pending_quoted_claims
+        assert "sess-lab-1" not in rt._pending_quoted_claims
 
 
 @pytest.mark.unit
@@ -1074,7 +1132,7 @@ def test_runtime_verify_focus_prompt_and_rpcs_for_remote_ssh_workspaces(
     _reset_runtime_state(rt, monkeypatch, tmp_path)
     _write_connections_json(
         tmp_path / "acpira-home",
-        [{"alias": "Mononoke", "machineId": "m1"}],
+        [{"alias": "LabHost", "machineId": "m1"}],
     )
 
     # 1. _handle_bridge_verify canonicalizes remote cwd, never mangles ssh:// via Path, returns canonical_cwd
@@ -1087,7 +1145,7 @@ def test_runtime_verify_focus_prompt_and_rpcs_for_remote_ssh_workspaces(
     monkeypatch.setattr(rt.plugin, "session_start", _record_session_start)
     v_res = rt._handle_bridge_verify(
         "Cross-check [C-01]",
-        "ssh://mononoke/home/danyang/Projects/Fluxonium-Tree/",
+        "ssh://labhost/srv/projects/oscillator-study/",
         "C-01",
         claim_title="Half-flux parity splitting vanishes",
     )
@@ -1096,15 +1154,15 @@ def test_runtime_verify_focus_prompt_and_rpcs_for_remote_ssh_workspaces(
         "claim_id": "C-01",
         "claim_ids": ["C-01"],
         "opened": True,
-        "canonical_cwd": "ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree",
+        "canonical_cwd": "ssh://LabHost/srv/projects/oscillator-study",
     }
-    assert started_calls[-1]["cwd"] == "ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree"
+    assert started_calls[-1]["cwd"] == "ssh://LabHost/srv/projects/oscillator-study"
     assert (
         rt.plugin.get_cached_session_cwd("sess-remote-verify")
-        == "ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree"
+        == "ssh://LabHost/srv/projects/oscillator-study"
     )
     assert (
-        rt.plugin.get_last_active_session("ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree")
+        rt.plugin.get_last_active_session("ssh://LabHost/srv/projects/oscillator-study")
         == "sess-remote-verify"
     )
     assert rt._snapshot_tracked_workspaces() == []
@@ -1122,17 +1180,17 @@ def test_runtime_verify_focus_prompt_and_rpcs_for_remote_ssh_workspaces(
     monkeypatch.setattr(
         rt.plugin,
         "session_get",
-        lambda sid, turns=0: {"id": sid, "cwd": "ssh://Mononoke/home/danyang/Projects/Two"}
+        lambda sid, turns=0: {"id": sid, "cwd": "ssh://LabHost/srv/projects/two"}
         if sid == "sess-from-engine"
         else None,
     )
     rt._handle_bridge_focus("sess-from-engine")
     assert (
         rt.plugin.get_cached_session_cwd("sess-from-engine")
-        == "ssh://Mononoke/home/danyang/Projects/Two"
+        == "ssh://LabHost/srv/projects/two"
     )
     assert (
-        rt.plugin.get_last_active_session("ssh://Mononoke/home/danyang/Projects/Two")
+        rt.plugin.get_last_active_session("ssh://LabHost/srv/projects/two")
         == "sess-from-engine"
     )
 
@@ -1146,7 +1204,7 @@ def test_runtime_verify_focus_prompt_and_rpcs_for_remote_ssh_workspaces(
             "INSERT INTO session (id, summary) VALUES (?, ?)",
             (
                 "sess-from-db",
-                json.dumps({"id": "sess-from-db", "cwd": "ssh://Mononoke/home/danyang/FromDB"}),
+                json.dumps({"id": "sess-from-db", "cwd": "ssh://LabHost/srv/projects/from-db"}),
             ),
         )
         conn.commit()
@@ -1154,10 +1212,10 @@ def test_runtime_verify_focus_prompt_and_rpcs_for_remote_ssh_workspaces(
     rt._handle_bridge_focus("sess-from-db")
     assert (
         rt.plugin.get_cached_session_cwd("sess-from-db")
-        == "ssh://Mononoke/home/danyang/FromDB"
+        == "ssh://LabHost/srv/projects/from-db"
     )
     assert (
-        rt.plugin.get_last_active_session("ssh://Mononoke/home/danyang/FromDB")
+        rt.plugin.get_last_active_session("ssh://LabHost/srv/projects/from-db")
         == "sess-from-db"
     )
 
@@ -1166,7 +1224,7 @@ def test_runtime_verify_focus_prompt_and_rpcs_for_remote_ssh_workspaces(
         rt._pending_quoted_claims["sess-remote-B"] = (time.monotonic(), ["C-01"])
     prompt_out = rt.on_prompt(
         {
-            "cwd": "ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree/",
+            "cwd": "ssh://LabHost/srv/projects/oscillator-study/",
             "session": "sess-remote-B",
             "text": "Run convergence sweep",
         }
@@ -1174,10 +1232,10 @@ def test_runtime_verify_focus_prompt_and_rpcs_for_remote_ssh_workspaces(
     assert prompt_out is None
     assert (
         rt.plugin.get_cached_session_cwd("sess-remote-B")
-        == "ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree"
+        == "ssh://LabHost/srv/projects/oscillator-study"
     )
     assert (
-        rt.plugin.get_last_active_session("ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree")
+        rt.plugin.get_last_active_session("ssh://LabHost/srv/projects/oscillator-study")
         == "sess-remote-B"
     )
     with rt._pending_quotes_lock:
@@ -1188,12 +1246,12 @@ def test_runtime_verify_focus_prompt_and_rpcs_for_remote_ssh_workspaces(
         rt.plugin,
         "session_list",
         lambda cwd=None: [
-            {"id": "sess-remote-B", "cwd": "ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree"}
+            {"id": "sess-remote-B", "cwd": "ssh://LabHost/srv/projects/oscillator-study"}
         ],
     )
     rpc_q = rt.rpc_acpira_quote(
         {
-            "cwd": "ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree/",
+            "cwd": "ssh://LabHost/srv/projects/oscillator-study/",
             "text": "Quote via RPC",
             "require_session": True,
         }
@@ -1203,18 +1261,18 @@ def test_runtime_verify_focus_prompt_and_rpcs_for_remote_ssh_workspaces(
 
     rpc_cc = rt.rpc_acpira_crosscheck(
         {
-            "cwd": "ssh://mononoke/home/danyang/Projects/Fluxonium-Tree/",
+            "cwd": "ssh://labhost/srv/projects/oscillator-study/",
             "prompt": "Cross-check via RPC",
             "claim_id": "C-01",
             "claim_title": "Parity symmetry",
         }
     )
     assert rpc_cc["delivered"] is True
-    assert rpc_cc["canonical_cwd"] == "ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree"
+    assert rpc_cc["canonical_cwd"] == "ssh://LabHost/srv/projects/oscillator-study"
 
     rpc_f = rt.rpc_acpira_focus(
         {
-            "cwd": "ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree",
+            "cwd": "ssh://LabHost/srv/projects/oscillator-study",
             "session_id": "sess-remote-B",
         }
     )
@@ -1231,10 +1289,10 @@ def test_end_to_end_remote_http_bridge_to_runtime_quote_crosscheck_focus_and_pro
     _reset_runtime_state(rt, monkeypatch, tmp_path)
     _write_connections_json(
         tmp_path / "acpira-home",
-        [{"alias": "Mononoke", "machineId": "m1"}],
+        [{"alias": "LabHost", "machineId": "m1"}],
     )
 
-    remote_cwd = "ssh://Mononoke/home/danyang/Projects/Fluxonium-Tree"
+    remote_cwd = "ssh://LabHost/srv/projects/oscillator-study"
     sessions_state: list[dict[str, Any]] = []
     composer_calls: list[dict[str, Any]] = []
     started_calls: list[dict[str, Any]] = []
@@ -1275,7 +1333,7 @@ def test_end_to_end_remote_http_bridge_to_runtime_quote_crosscheck_focus_and_pro
         # 1. No live session + require_session=True -> HTTP 200 with delivered=False (no unfocused drop)
         miss = send_quote_to_acpira(
             "Quote [C-01]",
-            cwd="ssh://mononoke/home/danyang/Projects/Fluxonium-Tree/",
+            cwd="ssh://labhost/srv/projects/oscillator-study/",
             require_session=True,
             state_path=state_file,
         )
@@ -1294,7 +1352,7 @@ def test_end_to_end_remote_http_bridge_to_runtime_quote_crosscheck_focus_and_pro
         rt.on_prompt({"cwd": f"{remote_cwd}/", "session": "sess-B", "text": "Hello"})
         hit = send_quote_to_acpira(
             "Quote [C-01]",
-            cwd="ssh://mononoke/home/danyang/Projects/Fluxonium-Tree/benchmarks/",
+            cwd="ssh://labhost/srv/projects/oscillator-study/benchmarks/",
             claim_ids=["C-01"],
             drafts=[{"kind": "text", "name": "C-01", "text": "[C-01] Body"}],
             require_session=True,
@@ -1311,7 +1369,7 @@ def test_end_to_end_remote_http_bridge_to_runtime_quote_crosscheck_focus_and_pro
         # 3. Cross-check canonicalizes remote host alias and returns canonical_cwd
         cc = start_crosscheck_in_acpira(
             "Cross-check [C-01]",
-            cwd="ssh://mononoke/home/danyang/Projects/Fluxonium-Tree/",
+            cwd="ssh://labhost/srv/projects/oscillator-study/",
             claim_id="C-01",
             claim_title="Parity symmetry",
             state_path=state_file,

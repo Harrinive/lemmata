@@ -726,6 +726,7 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
         elif cleaned_ids and not primary_id:
             primary_id = cleaned_ids[0]
         raw_title = params.get("title")
+        raw_claim_title = params.get("claim_title")
         if isinstance(raw_title, str) and raw_title.strip():
             title = raw_title.strip()
         elif len(cleaned_ids) > 1:
@@ -734,15 +735,18 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
             suffix = f" +{extra_n}" if extra_n > 0 else ""
             title = f"Cross-check: {len(cleaned_ids)} claims ({preview}{suffix})"
         elif primary_id:
-            looked_title = primary_id
-            claim_md = workspace / "lemmata" / "claims" / f"{primary_id}.md"
-            if claim_md.is_file():
-                with contextlib.suppress(Exception):
-                    node, _ = parse_claim_markdown(
-                        claim_md.read_text(encoding="utf-8"), default_id=primary_id
-                    )
-                    if node.title.strip():
-                        looked_title = node.title.strip()
+            if isinstance(raw_claim_title, str) and raw_claim_title.strip():
+                looked_title = raw_claim_title.strip()
+            else:
+                looked_title = primary_id
+                claim_md = workspace / "lemmata" / "claims" / f"{primary_id}.md"
+                if claim_md.is_file():
+                    with contextlib.suppress(Exception):
+                        node, _ = parse_claim_markdown(
+                            claim_md.read_text(encoding="utf-8"), default_id=primary_id
+                        )
+                        if node.title.strip():
+                            looked_title = node.title.strip()
             title = f"Cross-check: {looked_title}"
         else:
             title = "Cross-check chat"
