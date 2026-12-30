@@ -1,8 +1,8 @@
 # Numerical checks and claim review
 
-A passing numerical receipt records the configured checks on the supplied inputs. It does not establish that a claim uses the same observable or regime. Automated numeric writes through MCP, curator, or engine remain proposed, retaining the selected receipt and convention pin. Proposed numeric claims remain verification obligations in the frontier. The existing independent review loop can publish verified after a complete affirmative assessment of that statement and regime.
+A passing numerical receipt records the configured checks on the supplied inputs. It does not establish that a claim uses the same observable or regime. Lemmata uses canonical `working` and `accepted` claim statuses across YAML, MCP, CLI, and Workbench views, while silently accepting legacy `proposed` and `verified` aliases at read and write boundaries. Interactive agent auto-acceptance is blocked across all four claim kinds (`assumption`, `analytic`, `numeric`, and `question`). Automated writes through MCP, curator, or engine remain `working`, retaining the selected receipt and convention pin. Working numeric claims remain verification obligations in the frontier until a researcher accepts them directly (`kg.accept_claim` or `kg.accept_claims`) or the independent review loop publishes `accepted` after a complete affirmative assessment of that statement and regime.
 
-Review results record the reviewer actor, rationale, claim revision, evidence revisions, and cycle. Publication compares those revisions again. A changed source, receipt, convention, or canonical claim prevents publication. A rejecting or incomplete re-review downgrades an unchanged verified target while preserving concurrent edits. Review is an attributable assessment, not a machine proof of a theorem.
+Review results record the reviewer actor, rationale, claim revision, evidence revisions, and cycle. Publication compares those revisions again. A changed source, receipt, convention, or canonical claim prevents publication. A rejecting or incomplete re-review downgrades an unchanged `accepted` target while preserving concurrent edits. Review is an attributable assessment, not a machine proof of a theorem.
 
 The four claim kinds are unchanged. Canonical human decisions remain readable. Local analytical and assumption recording retains the established artifact-grounding contract; this is not a guarantee that the software assessed the proposition. MCP rejects bare citation pointers as automatic verification evidence, and supplied line ranges must exist. The independent reviewer needs readable local evidence. External citation resolution and attributable source-passage assessment are not yet uniformly enforced across all write paths.
 
@@ -10,9 +10,26 @@ Receipt-producing checks copy inputs before evaluation and bind consumed source 
 
 Cooperating graph writers use the mutation lock before the review-cycle lock. Guarded publication additionally compares exact raw Markdown. Arbitrary external file edits are not a filesystem transaction; an editor saving after the final check remains outside this boundary. The review owner uses PID liveness; PID reuse and malformed-marker recovery remain limitations.
 
-Review prompts identify the selected conventions file (`lemmata/conventions.yaml` by default, or contract-specific paths). Excerpts disclose omitted text and require the reviewer to read the full file before assessing the claim. Automatic staleness propagation preserves archived, refuted, superseded, and quarantined claims while following their causal links to active descendants.
+Review prompts identify the selected conventions file (`lemmata/conventions.yaml` by default, or contract-specific paths). Excerpts disclose omitted text and require the reviewer to read the full file before assessing the claim.
 
-Use `lemmata kg recover --inspect` to inspect an interrupted claim update. It lists completed, remaining and conflicting changes. Use `lemmata kg recover` to resume the saved plan. Recovery preserves the planned claims, proposals, events and undo entry. It refuses conflicting human edits. A pending undo must finish first. The next recording also checks for an interrupted update before writing.
+## Revision-pinned cross-checks
+
+Agents and tools record independent consistency checks as `ClaimCrosscheck` entries in gitignored `.lemmata/crosschecks.json` rather than promoting claim status directly. Each record stores an outcome (`clean` or `discrepancy`), an optional note, actor metadata, and a revision digest binding both the target claim and its effective upstream context. Cross-check state is orthogonal to claim status (`working` or `accepted`), so a claim can hold a `clean` or `discrepancy` cross-check without changing human sign-off, and any edit to the claim or its upstream boundary invalidates the prior revision digest.
+
+Cross-checks are written through `record_claims` (supplying `crosscheck={"outcome": ..., "note": ...}` on an existing claim) or the Workbench RPC `kg.record_crosscheck`, and triggered from the Knowledge Map via `acpira.crosscheck` (with `acpira.verify` kept as a compatibility alias).
+
+## Derived 1-hop staleness
+
+Staleness is derived in memory from verified upstream baselines (`staleness.py`) instead of eagerly flipping every transitive descendant to `stale`. Each claim resolves to a `ClaimStaleness` level of `fresh`, `direct`, or `indirect` alongside a severity tier (`none`, `soft`, or `hard`).
+
+- **`direct` staleness** flags a claim whose own conventions, logic hash, receipt, or immediate 1-hop upstream dependency drifted or became invalid.
+- **`indirect` staleness** marks downstream claims behind a directly stale upstream node and populates `waiting_on` with the blocking roots so re-checking stops at the first unchanged boundary (early cutoff).
+- **Editorial edits.** Passing `editorial=True` on wording or layout refinements updates prose without triggering cascading staleness across downstream claims.
+- **Terminal statuses preserved.** Staleness evaluation leaves `archived`, `refuted`, `superseded`, and `quarantined` claims in their recorded states while still propagating drift signals from invalidating upstream nodes to active descendants.
+
+## Interrupted batch recovery
+
+Use `lemmata kg recover --inspect` to inspect an interrupted claim update. It lists completed, remaining, and conflicting changes. Use `lemmata kg recover` to resume the saved plan. Recovery preserves the planned claims, proposals, events, and undo entry. It refuses conflicting human edits. A pending undo must finish first. The next recording also checks for an interrupted update before writing.
 
 If a cycle ends with an interrupted batch, its owner remains in a closing state until recovery completes. A closing cycle cannot publish results, and a successor cannot replace it while the batch remains pending. Recovery retains the original cycle identity and refuses conflicting human edits; it does not manufacture an independent review or promote recovered numerical claims.
 
@@ -28,6 +45,6 @@ Saving a study returns related work with its own run IDs and status. Treat match
 
 The range covers stored points inside the closed interval and reports the limiting samples. It cannot establish a continuous bound or infer a statistic from prose. Select the array for the intended model and statistic. Integer comparisons are exact. Floating-point comparisons allow a relative difference of 1e-10. A range warning calls for investigation and never changes publication status.
 
-With `record_claims`, a numeric draft can use a single run ID or a current receipt. An output path can identify a run only when ownership is unambiguous. On a correction put `edges=[{"kind":"supersedes","target":"OLD"}]` on the new claim. The saved effects include the old claim's retirement, newly stale dependents and the evidence retained by each numeric draft. Withdrawn figures remain on disk. Human-protected claims require a reviewed change. A correction in chat alone cannot revise the board.
+With `record_claims`, a numeric draft can use a single run ID or a current receipt. An output path can identify a run only when ownership is unambiguous. On a correction put `edges=[{"kind":"supersedes","target":"OLD"}]` on the new claim. The saved effects include the old claim's retirement, newly stale dependents, and the evidence retained by each numeric draft. Withdrawn figures remain on disk. Human-protected claims require a reviewed change. A correction in chat alone cannot revise the board.
 
 Independent findings apply to the reviewed revision. The Knowledge Map surfaces open objections even when the overall answer passed review. In the comparison harness, `reviewed-answer.md` includes these objections alongside the answer. The original answer and review remain separate.

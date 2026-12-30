@@ -16,10 +16,12 @@ import math
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -45,12 +47,15 @@ from lemmata_core import (
     RunStatus,
     ToleranceCheck,
     VerificationContract,
+    WorkActivity,
     append_backtrack,
     hash_python_file,
     promote_receipt_to_tracked,
     save_conventions,
 )
 from lemmata_kg import KnowledgeGraphEngine
+from lemmata_kg.activity import record_activity, remove_activity
+from lemmata_kg.crosscheck import record_crosscheck
 from lemmata_runs import LemmataRunStore
 from lemmata_verify import PhysicsVerificationGate
 from PIL import Image, ImageDraw, ImageFont
@@ -65,10 +70,14 @@ VSCODE_WORKBENCH_CSS = VSCODE_MEDIA_DIR / "workbench.css"
 WORKBENCH_SRC_CSS = REPO_ROOT / "vscode-extension" / "webview" / "src" / "styles" / "workbench.css"
 VIEWPORT_WIDTH = 1440
 VIEWPORT_HEIGHT = 860
-DIAGRAM_SCALE_FACTOR = 1
+DIAGRAM_SCALE_FACTOR = 2
+GIF_VIEWPORT_WIDTH = 960
+GIF_VIEWPORT_HEIGHT = 580
+GIF_MAX_BYTES = 1200 * 1024
 FORBIDDEN_DIAGRAM_JARGON_RE = re.compile(
     r"\b(?:stale_root|ready_core_leaf|ContextPacket|expected_event_seq|VerificationReceipt|KG)\b"
 )
+FORBIDDEN_DIAGRAM_DASH_RE = re.compile(r"[—–]")
 
 COUPLINGS: tuple[float, ...] = (0.0, 0.05, 0.1, 0.25, 0.5, 1.0)
 FOCK_CUTOFFS: tuple[int, ...] = (10, 20, 40, 80)
@@ -346,10 +355,10 @@ class DiagramSpec:
     """Declarative specification for one demonstrative documentation diagram."""
 
     filename: str
-    kind: Literal["hero", "workflow", "frontier"]
+    kind: Literal["hero", "guardrails"]
     theme: Literal["dark", "light"]
     viewport_height: int
-    viewport_width: int = VIEWPORT_WIDTH
+    viewport_width: int = 1160
     scale_factor: int = DIAGRAM_SCALE_FACTOR
 
 
@@ -365,6 +374,31 @@ class DiagramCaptureResult:
     kind: str
 
 
+@dataclass(frozen=True)
+class GifSpec:
+    """Declarative specification for one real-UI animated walkthrough GIF."""
+
+    filename: str
+    kind: Literal["knowledge_tour", "compute_tour"]
+    theme: Literal["dark", "light"]
+    viewport_width: int = GIF_VIEWPORT_WIDTH
+    viewport_height: int = GIF_VIEWPORT_HEIGHT
+
+
+@dataclass(frozen=True)
+class GifCaptureResult:
+    """Summary of one verified captured animated GIF."""
+
+    path: Path
+    size_bytes: int
+    width: int
+    height: int
+    theme: str
+    kind: str
+    frame_count: int
+    duration_ms: int
+
+
 SCREENSHOT_SPECS: tuple[ScreenshotSpec, ...] = (
     ScreenshotSpec(
         filename="knowledge-map-dark.png",
@@ -372,8 +406,8 @@ SCREENSHOT_SPECS: tuple[ScreenshotSpec, ...] = (
         theme="dark",
         select_claim_id="C-04",
         zoom_tier="meso",
-        viewport_width=1140,
-        viewport_height=605,
+        viewport_width=1120,
+        viewport_height=560,
         scale_factor=2,
     ),
     ScreenshotSpec(
@@ -382,8 +416,8 @@ SCREENSHOT_SPECS: tuple[ScreenshotSpec, ...] = (
         theme="light",
         select_claim_id="C-04",
         zoom_tier="meso",
-        viewport_width=1140,
-        viewport_height=605,
+        viewport_width=1120,
+        viewport_height=560,
         scale_factor=2,
     ),
     ScreenshotSpec(
@@ -435,41 +469,64 @@ DIAGRAM_SPECS: tuple[DiagramSpec, ...] = (
         filename="hero-overview-dark.png",
         kind="hero",
         theme="dark",
-        viewport_height=640,
         viewport_width=1160,
+        viewport_height=600,
         scale_factor=2,
     ),
     DiagramSpec(
         filename="hero-overview-light.png",
         kind="hero",
         theme="light",
-        viewport_height=640,
         viewport_width=1160,
+        viewport_height=600,
         scale_factor=2,
     ),
     DiagramSpec(
-        filename="workflow-overview-dark.png",
-        kind="workflow",
+        filename="guardrails-loop-dark.png",
+        kind="guardrails",
         theme="dark",
-        viewport_height=400,
+        viewport_width=1160,
+        viewport_height=420,
+        scale_factor=2,
     ),
     DiagramSpec(
-        filename="workflow-overview-light.png",
-        kind="workflow",
+        filename="guardrails-loop-light.png",
+        kind="guardrails",
         theme="light",
-        viewport_height=400,
+        viewport_width=1160,
+        viewport_height=420,
+        scale_factor=2,
     ),
-    DiagramSpec(
-        filename="frontier-loop-dark.png",
-        kind="frontier",
+)
+
+GIF_SPECS: tuple[GifSpec, ...] = (
+    GifSpec(
+        filename="knowledge-map-tour-dark.gif",
+        kind="knowledge_tour",
         theme="dark",
-        viewport_height=420,
+        viewport_width=960,
+        viewport_height=580,
     ),
-    DiagramSpec(
-        filename="frontier-loop-light.png",
-        kind="frontier",
+    GifSpec(
+        filename="knowledge-map-tour-light.gif",
+        kind="knowledge_tour",
         theme="light",
-        viewport_height=420,
+        viewport_width=960,
+        viewport_height=580,
+    ),
+    GifSpec(
+        filename="compute-monitor-tour-dark.gif",
+        kind="compute_tour",
+        theme="dark",
+        viewport_width=960,
+        viewport_height=650,
+    ),
+    GifSpec(
+        filename="compute-monitor-tour-light.gif",
+        kind="compute_tour",
+        theme="light",
+        viewport_width=960,
+        viewport_height=650,
     ),
 )
 
@@ -921,7 +978,9 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
     x_grid = np.linspace(-4.0, 4.0, 128)
     psi_ground = np.exp(-0.5 * x_grid**2) * (1.0 - 0.04 * x_grid**2)
     psi_ground /= np.sqrt(np.trapezoid(np.abs(psi_ground) ** 2, x_grid))
-    psi_t1 = (psi_ground * np.exp(1j * (1.35 * x_grid - 0.28 * x_grid**2))).astype(np.complex128)
+    psi_t1_env = np.exp(-0.34 * (x_grid - 0.72) ** 2) * (1.0 + 0.06 * x_grid**2)
+    psi_t1_env /= np.sqrt(np.trapezoid(np.abs(psi_t1_env) ** 2, x_grid))
+    psi_t1 = (psi_t1_env * np.exp(1j * (1.25 * x_grid - 0.24 * x_grid**2))).astype(np.complex128)
     np.savez(
         root / "runs" / "wavefunctions.npz",
         psi_t1=psi_t1,
@@ -1127,7 +1186,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
                 "\\qquad \\hat{x} = \\frac{\\hat{a} + \\hat{a}^\\dagger}{\\sqrt{2}}$$\n\n"
                 "Matrix elements of $\\hat{x}^4$ are projected exactly onto the first $N_{\\mathrm{cut}}$ Fock states."
             ),
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.CORE,
             spine_order=1,
             priority_rationale="Fixes the dimensionless quartic Hamiltonian and unit conventions shared across all numerical and analytic claims.",
@@ -1191,7 +1250,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
                 f"$|E_0(40) - E_0(80)| = {err_40_lam05:.2e}$ at $\\lambda = 0.5$ and "
                 f"${err_40_lam10:.2e}$ at $\\lambda = 1.0$, confirming $< 10^{{-8}}$ convergence over the full sweep."
             ),
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.CORE,
             spine_order=2,
             priority_rationale="Certifies numerical basis truncation accuracy before interpreting nonperturbative energies.",
@@ -1229,13 +1288,11 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
                 rf"at $\lambda = 0.5$, bending strongly below linear perturbation."
             ),
             statement=(
-                "Exact diagonalization ($N_{\\mathrm{cut}} = 80$) shows strong sublinear bending of "
-                "$E_0(\\lambda)$ and $\\Delta E_{01}(\\lambda)$ above $\\lambda = 0.2$:\n\n"
-                f"$$E_0(0.5) = {pt_050.e0:.6f}, \\qquad \\Delta E_{{01}}(0.5) = {pt_050.gap_01:.6f}$$\n\n"
-                f"At $\\lambda = 1.0$, $E_0 = {pt_100.e0:.6f}$ and $\\Delta E_{{01}} = {pt_100.gap_01:.6f}$, "
-                "far below linear perturbation theory."
+                "Exact diagonalization ($N_{\\mathrm{cut}} = 80$) bends strongly below "
+                "linear perturbation above $\\lambda = 0.2$:\n\n"
+                f"$$E_0(0.5) = {pt_050.e0:.6f}, \\qquad \\Delta E_{{01}}(0.5) = {pt_050.gap_01:.6f}$$"
             ),
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.CORE,
             spine_order=3,
             priority_rationale="Core benchmark quantifying nonperturbative bending and refuting linear perturbation.",
@@ -1280,7 +1337,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
                 "$E_0(\\lambda) \\approx c_0 \\lambda^{1/3}$ at large coupling. Quantify the Fock "
                 "dimension $N_{\\mathrm{cut}}$ required to verify $c_0 \\approx 0.66799$ within $1\\%$ for $\\lambda \\ge 10$."
             ),
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             priority=ClaimPriority.SUPPORTING,
             priority_rationale="Next strong-coupling asymptotic benchmark extending the current sweep.",
             regime={"coupling": {"min": 10.0}},
@@ -1303,6 +1360,22 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
     ]
     for edge in edges:
         kg.add_edge(edge, actor="agent")
+    record_crosscheck(
+        root,
+        "C-03",
+        outcome="clean",
+        note="Fock truncation stays below 1e-8 by N_cut = 40.",
+        actor="acpira",
+        engine=kg,
+    )
+    record_crosscheck(
+        root,
+        "C-04",
+        outcome="clean",
+        note="Reproduces E0(0.5) and gap within 1e-8.",
+        actor="acpira",
+        engine=kg,
+    )
     seen_state = kg.mark_changes_seen()
     if int(seen_state.get("unseen_agent_changes", -1)) != 0:
         raise RuntimeError(f"Expected 0 unseen agent changes after mark_changes_seen, got: {seen_state}")
@@ -1682,1268 +1755,6 @@ def _load_workbench_tokens_css() -> str:
     return tokens_css
 
 
-def _diagram_styles_css() -> str:
-    return """
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
-}
-
-:root[data-theme="dark"] {
-  --dg-inner: var(--surface-card);
-  --dg-chip: var(--bg-2);
-  --dg-row: var(--bg-2);
-  --dg-core-pill: var(--surface-card);
-}
-
-:root[data-theme="light"] {
-  --dg-inner: var(--bg-0);
-  --dg-chip: var(--bg-1);
-  --dg-row: var(--bg-0);
-  --dg-core-pill: var(--bg-1);
-}
-
-html,
-body {
-  margin: 0;
-  padding: 0;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-  background: var(--bg-0);
-  color: var(--fg-1);
-  font-family: var(--font);
-  font-size: 14px;
-  line-height: 1.42;
-  -webkit-font-smoothing: antialiased;
-}
-
-code {
-  font-family: var(--font-mono);
-  font-size: 0.92em;
-  background: var(--bg-code);
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  padding: 1px 5px;
-  color: var(--fg-strong);
-}
-
-sup {
-  font-size: 0.72em;
-  line-height: 0;
-  vertical-align: baseline;
-  position: relative;
-  top: -0.38em;
-}
-
-.dg-canvas {
-  width: 100%;
-  height: 100%;
-  padding: 22px 32px;
-  display: flex;
-  flex-direction: column;
-  gap: 15px;
-}
-
-.dg-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  flex: none;
-}
-
-.dg-header-left {
-  display: flex;
-  align-items: baseline;
-  gap: 14px;
-  min-width: 0;
-}
-
-.dg-title {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  color: var(--fg-strong);
-  white-space: nowrap;
-}
-
-.dg-divider {
-  width: 1px;
-  height: 16px;
-  background: var(--line-strong);
-  align-self: center;
-  flex: none;
-}
-
-.dg-subtitle {
-  margin: 0;
-  font-size: 14px;
-  color: var(--fg-3);
-  white-space: nowrap;
-}
-
-.dg-header-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 4px 11px;
-  border-radius: 999px;
-  background: var(--bg-1);
-  border: 1px solid var(--line-strong);
-  color: var(--fg-2);
-  font-size: 12.5px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.dg-tag-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--brand);
-  flex: none;
-}
-
-.dg-step-badge {
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  background: var(--brand-soft);
-  border: 1px solid var(--brand-border);
-  color: var(--prio-core-fg);
-  font-size: 12.5px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-}
-
-.dg-col-head {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  flex: none;
-}
-
-.dg-col-title {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 700;
-  letter-spacing: -0.015em;
-  color: var(--fg-strong);
-  white-space: nowrap;
-}
-
-.dg-col-sub {
-  font-size: 13px;
-  color: var(--fg-3);
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.dg-panel {
-  border-radius: 13px;
-  background: var(--bg-1);
-  border: 1px solid var(--line-strong);
-  box-shadow: var(--shadow-card);
-  padding: 17px 19px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-width: 0;
-}
-
-.dg-panel-anchor {
-  border: 1.5px solid var(--brand-border);
-  box-shadow: var(--shadow-core);
-}
-
-.dg-panel-core {
-  background: var(--prio-core-surface);
-  border: 1.5px solid var(--prio-core-border);
-  box-shadow: var(--shadow-core);
-}
-
-.dg-connector {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 0;
-}
-
-.dg-workflow-grid {
-  flex: 1;
-  display: grid;
-  grid-template-columns: 422px 42px 456px 42px 414px;
-  align-items: stretch;
-  min-height: 0;
-}
-
-.dg-wf-panel {
-  border-radius: 14px;
-  background: var(--bg-1);
-  border: 1px solid var(--line-strong);
-  box-shadow: var(--shadow-card);
-  padding: 18px 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  min-width: 0;
-}
-
-.dg-wf-panel-anchor {
-  border: 1.5px solid var(--brand-border);
-  box-shadow: var(--shadow-core);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--brand-soft) 36%, var(--bg-1)) 0%,
-    var(--bg-1) 42%
-  );
-}
-
-.dg-wf-title {
-  margin: 0;
-  font-size: 17.5px;
-  font-weight: 700;
-  letter-spacing: -0.015em;
-  color: var(--fg-strong);
-  white-space: nowrap;
-}
-
-.dg-wf-sub {
-  font-size: 13.5px;
-  color: var(--fg-3);
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.dg-wf-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 11px;
-  border-radius: 999px;
-  font-size: 13px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.dg-wf-prompt {
-  flex: 1;
-  border-radius: 11px;
-  background: var(--prio-core-surface);
-  border: 1px solid var(--prio-core-border);
-  padding: 14px 16px;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 6px;
-}
-
-.dg-wf-prompt-text {
-  margin: 0;
-  font-size: 15.5px;
-  font-weight: 500;
-  line-height: 1.45;
-  color: var(--fg-strong);
-}
-
-.dg-wf-note-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 13px;
-  border-radius: 10px;
-  background: var(--dg-row);
-  border: 1px solid var(--line);
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--fg-1);
-  white-space: nowrap;
-}
-
-.dg-wf-hood-list {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 9px;
-}
-
-.dg-wf-hood-row {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 9px 13px;
-  border-radius: 10px;
-  background: var(--dg-inner);
-  border: 1px solid var(--line);
-}
-
-.dg-wf-hood-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 9px;
-  font-size: 14.2px;
-  font-weight: 650;
-  color: var(--fg-strong);
-  white-space: nowrap;
-}
-
-.dg-wf-hood-right {
-  font-size: 13.2px;
-  color: var(--fg-3);
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.dg-wf-chip-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 9px;
-}
-
-.dg-wf-chip {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--dg-inner);
-  border: 1px solid var(--line-strong);
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--fg-1);
-  white-space: nowrap;
-}
-
-.dg-wf-chip svg {
-  flex: none;
-  color: var(--brand);
-}
-
-.dg-wf-own-box {
-  flex: 1;
-  border-radius: 11px;
-  background: var(--dg-inner);
-  border: 1px solid var(--line);
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 10px;
-}
-
-.dg-wf-own-row {
-  display: grid;
-  grid-template-columns: 136px 20px minmax(0, 1fr);
-  align-items: center;
-  gap: 8px;
-}
-
-.dg-wf-own-src {
-  padding: 7px 9px;
-  border-radius: 8px;
-  background: var(--dg-chip);
-  border: 1px solid var(--line-strong);
-  font-size: 13.2px;
-  font-weight: 600;
-  color: var(--fg-1);
-  text-align: center;
-  white-space: nowrap;
-}
-
-.dg-wf-own-dst {
-  padding: 7px 10px;
-  border-radius: 8px;
-  font-size: 13.2px;
-  font-weight: 650;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  white-space: nowrap;
-}
-
-.dg-hero-canvas {
-  width: 100%;
-  height: 100%;
-  padding: 24px 28px 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-  background: var(--bg-0);
-}
-
-.dg-hero-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  flex: none;
-}
-
-.dg-hero-brand {
-  display: flex;
-  align-items: baseline;
-  gap: 14px;
-  min-width: 0;
-}
-
-.dg-hero-title {
-  margin: 0;
-  font-size: 25px;
-  font-weight: 800;
-  letter-spacing: -0.025em;
-  color: var(--fg-strong);
-  white-space: nowrap;
-}
-
-.dg-hero-tagline {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 500;
-  color: var(--fg-2);
-  white-space: nowrap;
-}
-
-.dg-hero-grid {
-  flex: 1;
-  display: grid;
-  grid-template-columns: 356px 34px minmax(0, 1fr);
-  align-items: stretch;
-  min-height: 0;
-}
-
-.dg-hero-problem {
-  border-radius: 15px;
-  background: var(--bg-1);
-  border: 1px solid var(--line-strong);
-  box-shadow: var(--shadow-card);
-  padding: 18px 19px;
-  display: flex;
-  flex-direction: column;
-  gap: 13px;
-  min-width: 0;
-}
-
-.dg-hero-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.dg-hero-section-title {
-  margin: 0;
-  font-size: 16.5px;
-  font-weight: 750;
-  letter-spacing: -0.015em;
-  color: var(--fg-strong);
-  white-space: nowrap;
-}
-
-.dg-hero-problem-list {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.dg-hero-pain {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  padding: 10px 12px;
-  border-radius: 11px;
-  background: var(--dg-inner);
-  border: 1px solid var(--line);
-}
-
-.dg-hero-x {
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  background: var(--ep-stale-bg);
-  border: 1px solid color-mix(in srgb, var(--ep-stale) 45%, transparent);
-  color: var(--ep-stale-fg);
-  font-size: 14px;
-  font-weight: 800;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-}
-
-.dg-hero-pain-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.dg-hero-pain-title {
-  font-size: 14.8px;
-  font-weight: 700;
-  color: var(--fg-strong);
-  line-height: 1.25;
-  white-space: nowrap;
-}
-
-.dg-hero-pain-sub {
-  font-size: 13.4px;
-  color: var(--fg-3);
-  line-height: 1.25;
-  white-space: nowrap;
-}
-
-.dg-hero-solution {
-  border-radius: 15px;
-  border: 1.5px solid var(--brand-border);
-  box-shadow: var(--shadow-core);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--brand-soft) 32%, var(--bg-1)) 0%,
-    var(--bg-1) 34%
-  );
-  padding: 18px 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 13px;
-  min-width: 0;
-}
-
-.dg-hero-pillars {
-  flex: 1;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  grid-template-rows: 1fr 1fr;
-  gap: 12px;
-  min-height: 0;
-}
-
-.dg-hero-card {
-  border-radius: 12px;
-  background: var(--dg-inner);
-  border: 1px solid var(--line-strong);
-  padding: 13px 15px;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 9px;
-  min-width: 0;
-}
-
-.dg-hero-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.dg-hero-card-title {
-  margin: 0;
-  font-size: 16.5px;
-  font-weight: 750;
-  letter-spacing: -0.015em;
-  color: var(--fg-strong);
-  white-space: nowrap;
-}
-
-.dg-hero-card-tag {
-  padding: 2px 9px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 650;
-  white-space: nowrap;
-}
-
-.dg-hero-card-tag-brand {
-  background: var(--brand-soft);
-  border: 1px solid var(--brand-border);
-  color: var(--prio-core-fg);
-}
-
-.dg-hero-card-tag-verified {
-  background: var(--ep-verified-bg);
-  border: 1px solid color-mix(in srgb, var(--ep-verified) 42%, transparent);
-  color: var(--ep-verified-fg);
-}
-
-.dg-hero-card-tag-neutral {
-  background: var(--dg-chip);
-  border: 1px solid var(--line-strong);
-  color: var(--fg-2);
-}
-
-.dg-hero-visual {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 44px;
-}
-
-.dg-hero-mini-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  border-radius: 8px;
-  background: var(--dg-chip);
-  border: 1px solid var(--line-strong);
-  font-size: 13px;
-  font-weight: 650;
-  color: var(--fg-1);
-  white-space: nowrap;
-}
-
-.dg-hero-mini-pill-verified {
-  background: var(--ep-verified-bg);
-  border-color: color-mix(in srgb, var(--ep-verified) 44%, transparent);
-  color: var(--ep-verified-fg);
-}
-
-.dg-hero-mini-pill-stale {
-  background: var(--ep-stale-bg);
-  border-color: color-mix(in srgb, var(--ep-stale) 48%, transparent);
-  color: var(--ep-stale-fg);
-}
-
-.dg-hero-card-desc {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 1.35;
-  color: var(--fg-2);
-}
-
-.dg-pill-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: nowrap;
-}
-
-.dg-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 10px;
-  border-radius: 999px;
-  font-size: 12.5px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.dg-pill-brand {
-  background: var(--brand-soft);
-  border: 1px solid var(--brand-border);
-  color: var(--brand);
-}
-
-.dg-pill-neutral {
-  background: var(--chip);
-  border: 1px solid var(--line);
-  color: var(--fg-2);
-  font-weight: 500;
-}
-
-.dg-pill-verified {
-  background: var(--ep-verified-bg);
-  border: 1px solid color-mix(in srgb, var(--ep-verified) 40%, transparent);
-  color: var(--ep-verified-fg);
-}
-
-.dg-pill-stale {
-  background: var(--ep-stale-bg);
-  border: 1px solid color-mix(in srgb, var(--ep-stale) 52%, transparent);
-  color: var(--ep-stale-fg);
-}
-
-.dg-pill-proposed {
-  background: var(--ep-proposed-bg);
-  border: 1px solid color-mix(in srgb, var(--ep-proposed) 42%, transparent);
-  color: var(--ep-proposed-fg);
-}
-
-.dg-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  flex: none;
-}
-
-.dg-dot-verified {
-  background: var(--ep-verified);
-}
-
-.dg-dot-stale {
-  background: var(--ep-stale);
-}
-
-.dg-dot-proposed {
-  background: var(--ep-proposed);
-}
-
-.dg-prompt-card {
-  border-radius: 10px;
-  background: var(--prio-core-surface);
-  border: 1px solid var(--prio-core-border);
-  padding: 11px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.dg-eyebrow {
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--prio-core-fg);
-  opacity: 0.9;
-}
-
-.dg-eyebrow-muted {
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--fg-3);
-}
-
-.dg-prompt-text {
-  margin: 0;
-  font-size: 13.8px;
-  font-weight: 500;
-  line-height: 1.4;
-  color: var(--fg-strong);
-}
-
-.dg-check-list {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 10px;
-}
-
-.dg-check-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 11px;
-  border-radius: 8px;
-  background: var(--dg-row);
-  border: 1px solid var(--line);
-  font-size: 13.2px;
-  color: var(--fg-1);
-}
-
-.dg-check-icon {
-  width: 19px;
-  height: 19px;
-  border-radius: 50%;
-  background: var(--ep-verified-bg);
-  border: 1px solid color-mix(in srgb, var(--ep-verified) 48%, transparent);
-  color: var(--ep-verified-fg);
-  font-size: 11.5px;
-  font-weight: 700;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-}
-
-.dg-muted {
-  color: var(--fg-3);
-  font-style: italic;
-}
-
-.dg-ws-stack {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-height: 0;
-}
-
-.dg-subbox {
-  border-radius: 10px;
-  background: var(--dg-inner);
-  border: 1px solid var(--line-strong);
-  padding: 11px 13px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.dg-subbox-git {
-  border-color: color-mix(in srgb, var(--ep-verified) 44%, transparent);
-}
-
-.dg-subbox-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.dg-subbox-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--fg-strong);
-}
-
-.dg-subbox-label-git {
-  color: var(--ep-verified-fg);
-}
-
-.dg-subbox-meta {
-  font-size: 11.5px;
-  color: var(--fg-3);
-}
-
-.dg-file-list {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.dg-file-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  font-size: 12.6px;
-}
-
-.dg-cap-name {
-  font-size: 12.6px;
-  color: var(--fg-1);
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.dg-file-note {
-  font-size: 12px;
-  color: var(--fg-3);
-  white-space: nowrap;
-}
-
-.dg-footer-pill {
-  border-radius: 8px;
-  background: var(--bg-2);
-  border: 1px solid var(--line);
-  padding: 7px 11px;
-  font-size: 12px;
-  color: var(--fg-2);
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  white-space: nowrap;
-}
-
-.dg-footer-pill code {
-  font-size: 11.5px;
-  padding: 0 4px;
-}
-
-.dg-right-stack {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-height: 0;
-}
-
-.dg-inspect-card {
-  flex: 1;
-  border-radius: 10px;
-  background: var(--dg-inner);
-  border: 1px solid var(--line);
-  padding: 14px 15px;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 13px;
-}
-
-.dg-card-head-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.dg-card-title {
-  margin: 0;
-  font-size: 14.5px;
-  font-weight: 700;
-  color: var(--fg-strong);
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.dg-card-sub {
-  font-size: 12px;
-  color: var(--fg-3);
-  white-space: nowrap;
-}
-
-.dg-card-sub code {
-  font-size: 11.5px;
-  padding: 0 4px;
-}
-
-.dg-chip-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
-.dg-tool-chip {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 9px 11px;
-  border-radius: 8px;
-  background: var(--dg-chip);
-  border: 1px solid var(--line-strong);
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--fg-1);
-  white-space: nowrap;
-}
-
-.dg-tool-chip svg {
-  flex: none;
-  color: var(--brand);
-}
-
-.dg-safe-flows {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.dg-safe-row {
-  display: grid;
-  grid-template-columns: 142px 20px minmax(0, 1fr);
-  align-items: center;
-  gap: 6px;
-}
-
-.dg-safe-src {
-  padding: 7px 8px;
-  border-radius: 8px;
-  background: var(--dg-chip);
-  border: 1px solid var(--line-strong);
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--fg-1);
-  text-align: center;
-  white-space: nowrap;
-}
-
-.dg-safe-dst {
-  padding: 7px 8px;
-  border-radius: 8px;
-  font-size: 12px;
-  font-weight: 600;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  white-space: nowrap;
-  min-width: 0;
-}
-
-.dg-safe-dst-direct {
-  background: var(--ep-verified-bg);
-  border: 1px solid color-mix(in srgb, var(--ep-verified) 44%, transparent);
-  color: var(--ep-verified-fg);
-}
-
-.dg-safe-dst-pr {
-  background: var(--ep-stale-bg);
-  border: 1.5px solid var(--ep-stale);
-  color: var(--ep-stale-fg);
-}
-
-.dg-safe-dst-note {
-  font-weight: 500;
-  font-size: 11.4px;
-  color: var(--fg-2);
-}
-
-.dg-frontier-grid {
-  flex: 1;
-  display: grid;
-  grid-template-columns: 266px 32px 310px 32px 362px 32px 342px;
-  align-items: stretch;
-  min-height: 0;
-}
-
-.dg-stage-card {
-  padding: 15px 17px;
-  gap: 11px;
-  justify-content: flex-start;
-}
-
-.dg-stage-body {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 11px;
-}
-
-.dg-stage-cmd {
-  font-family: var(--font-mono);
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--fg-strong);
-  white-space: nowrap;
-}
-
-.dg-cmd-sep {
-  color: var(--fg-3);
-  font-weight: 500;
-  margin: 0 2px;
-}
-
-.dg-mini-map {
-  border-radius: 9px;
-  background: var(--dg-inner);
-  border: 1px solid var(--line);
-  padding: 8px 10px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.dg-status-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.dg-status-pill-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 5px 10px;
-  border-radius: 8px;
-  font-size: 12.8px;
-  font-weight: 600;
-}
-
-.dg-status-pill-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.dg-priority-list {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 9px;
-}
-
-.dg-priority-item {
-  border-radius: 9px;
-  background: var(--dg-inner);
-  border: 1px solid var(--line-strong);
-  padding: 11px 12px;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  font-size: 13.3px;
-  font-weight: 500;
-  line-height: 1.38;
-  color: var(--fg-1);
-}
-
-.dg-priority-item-stale {
-  border-color: color-mix(in srgb, var(--ep-stale) 46%, transparent);
-}
-
-.dg-goal-row {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.dg-goal-pill {
-  flex: 1;
-  padding: 6px 8px;
-  border-radius: 8px;
-  font-size: 12.4px;
-  font-weight: 600;
-  text-align: center;
-  white-space: nowrap;
-}
-
-.dg-goal-primary {
-  background: var(--brand-soft);
-  border: 1px solid var(--brand-border);
-  color: var(--prio-core-fg);
-}
-
-.dg-goal-secondary {
-  background: var(--dg-core-pill);
-  border: 1px solid var(--line-strong);
-  color: var(--fg-1);
-}
-
-.dg-or-label {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  color: var(--fg-3);
-  flex: none;
-}
-
-.dg-budget-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 7px;
-}
-
-.dg-budget-pill {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 7px 10px;
-  border-radius: 8px;
-  background: var(--dg-core-pill);
-  border: 1px solid var(--line-strong);
-  font-size: 12.4px;
-  font-weight: 600;
-  color: var(--fg-1);
-  white-space: nowrap;
-}
-
-.dg-budget-pill svg {
-  flex: none;
-  color: var(--brand);
-}
-
-.dg-guard-strip {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 11px;
-  border-radius: 8px;
-  background: var(--dg-core-pill);
-  border: 1px solid var(--line-strong);
-  font-size: 12.3px;
-  font-weight: 500;
-  color: var(--fg-2);
-  white-space: nowrap;
-}
-
-.dg-guard-strip svg {
-  flex: none;
-  color: var(--ep-verified);
-}
-
-.dg-verifier-sub {
-  margin: 0;
-  font-size: 12.7px;
-  line-height: 1.4;
-  color: var(--fg-2);
-  font-style: italic;
-}
-
-.dg-outcomes {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.dg-outcome-card {
-  border-radius: 9px;
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.dg-outcome-pass {
-  background: var(--ep-verified-bg);
-  border: 1px solid color-mix(in srgb, var(--ep-verified) 48%, transparent);
-}
-
-.dg-outcome-draft {
-  background: var(--ep-stale-bg);
-  border: 1px solid color-mix(in srgb, var(--ep-stale) 48%, transparent);
-}
-
-.dg-outcome-title {
-  font-size: 13.4px;
-  font-weight: 700;
-}
-
-.dg-outcome-pass .dg-outcome-title {
-  color: var(--ep-verified-fg);
-}
-
-.dg-outcome-draft .dg-outcome-title {
-  color: var(--ep-stale-fg);
-}
-
-.dg-outcome-note {
-  font-size: 12.2px;
-  color: var(--fg-2);
-}
-
-.dg-loop-track {
-  position: relative;
-  height: 28px;
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.dg-loop-track svg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-}
-
-.dg-loop-label {
-  position: relative;
-  z-index: 1;
-  background: var(--bg-0);
-  padding: 2px 12px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--fg-3);
-  border-radius: 999px;
-  border: 1px solid var(--line);
-}
-"""
-
-
 def _svg_arrow_right(width: int, color_var: str) -> str:
     tip_x = width - 4
     shaft_end = width - 11
@@ -3266,18 +2077,18 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
   .sk-line {{ height: 5px; border-radius: 2px; background: {t['bar_muted']}; }}
 
   /* Panel 1: Knowledge Map (Editorial Monograph cards + architectural grid + ELK elbows) */
-  .p1-wrap {{ width: 521px; height: 204px; position: relative; }}
-  .p1-svg {{ position: absolute; inset: 0; width: 521px; height: 204px; z-index: 6; pointer-events: none; }}
+  .p1-wrap {{ width: 521px; height: 184px; position: relative; }}
+  .p1-svg {{ position: absolute; inset: 0; width: 521px; height: 184px; z-index: 6; pointer-events: none; }}
   .knode {{
     position: absolute;
     z-index: 4;
     background: {t['surface']};
     border: 1px solid {t['surface_border']};
     border-radius: 5px;
-    padding: 9px 10px 10px;
+    padding: 8px 10px 9px;
     box-shadow: {t['card_shadow']};
     width: 146px;
-    height: 82px;
+    height: 78px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
@@ -3316,12 +2127,12 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
   .p1-legend {{
     position: absolute;
     left: 14px;
-    bottom: 9px;
+    bottom: 7px;
     z-index: 10;
     display: inline-flex;
     align-items: center;
     gap: 12px;
-    padding: 3.5px 9px;
+    padding: 3px 9px;
     border-radius: 4px;
     border: 1px solid {t['surface_border']};
     background: {t['surface']};
@@ -3334,21 +2145,21 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
   /* Panel 2: Math, Plots & Code (Inspector + Tufte 1D chart) */
   .p2-card {{
     width: calc(100% - 22px);
-    height: calc(100% - 20px);
+    height: calc(100% - 18px);
     background: {t['surface']};
     border: 1px solid {t['surface_border']};
     border-radius: 5px;
-    padding: 12px 14px;
+    padding: 10px 13px;
     display: grid;
-    grid-template-columns: 0.92fr 1.18fr;
-    gap: 14px;
+    grid-template-columns: 1.06fr 1.04fr;
+    gap: 12px;
     align-items: stretch;
   }}
-  .p2-left {{ display: flex; flex-direction: column; justify-content: space-between; gap: 8px; }}
+  .p2-left {{ display: flex; flex-direction: column; justify-content: space-between; gap: 6px; min-width: 0; }}
   .p2-meta-row {{ display: flex; align-items: center; justify-content: space-between; gap: 6px; }}
   .p2-title {{
     font-family: "Charter", "Iowan Old Style", "New York", "Palatino Linotype", Georgia, serif;
-    font-size: 16px;
+    font-size: 15.5px;
     font-weight: 700;
     letter-spacing: -0.015em;
     color: {t['fg']};
@@ -3357,31 +2168,39 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
     background: {t['eq_bg']};
     border: 1px solid {t['eq_border']};
     border-radius: 4px;
-    padding: 8px 10px;
-    font-size: 17.5px;
+    padding: 7px 10px;
+    font-size: 17px;
     color: {t['fg']};
     text-align: center;
     letter-spacing: 0.01em;
   }}
+  .p2-prov-row {{
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: nowrap;
+    min-width: 0;
+  }}
   .p2-prov {{
     display: inline-flex;
     align-items: center;
-    gap: 7px;
-    font-size: 11px;
+    gap: 5px;
+    font-size: 10px;
     color: {t['code_fg']};
     background: {t['code_bg']};
     border: 1px solid {t['code_border']};
     border-radius: 4px;
-    padding: 4px 8px;
+    padding: 3.5px 6.5px;
     width: fit-content;
+    white-space: nowrap;
   }}
   .p2-prov-tag {{
-    font-size: 9.5px;
+    font-size: 9px;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.04em;
     color: {t['fg_muted']};
-    padding-right: 6px;
+    padding-right: 5px;
     border-right: 1px solid {t['code_border']};
   }}
   .p2-plot {{
@@ -3458,7 +2277,7 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
   }}
   .hm-ylabels {{
     display: grid;
-    grid-template-rows: repeat(3, 29px);
+    grid-template-rows: repeat(3, 26px);
     gap: 1px;
     padding-right: 10px;
     border-right: 1px solid {t['card_border']};
@@ -3474,7 +2293,7 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
   .hm-matrix {{
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    grid-template-rows: repeat(3, 29px);
+    grid-template-rows: repeat(3, 26px);
     gap: 1px;
     background: {t['hm_seam']};
     border-radius: 2px;
@@ -3543,17 +2362,31 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
     border: 1.5px solid {t['core_border']};
     border-left: 3.5px solid {t['core_accent']};
     border-radius: 5px;
-    padding: 11px 12px;
+    padding: 10px 11px;
     box-shadow: {t['core_shadow']};
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 7px;
   }}
   .p4-claim-meta {{
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 4px;
+  }}
+  .p4-xcheck {{
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    width: fit-content;
+    padding: 2px 7px;
+    border-radius: 3px;
+    font-size: 10px;
+    font-weight: 600;
+    background: {t['green_bg']};
+    border: 1px solid {t['green_border']};
+    color: {t['green_fg']};
+    white-space: nowrap;
   }}
   .p4-arrow {{ display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }}
   .p4-agent-lbl {{
@@ -3614,7 +2447,7 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
     <div class="top-left">
       <span class="brand" data-no-clip>Lemmata</span>
       <span class="div">|</span>
-      <span class="tag" data-no-clip>Workbench &amp; guardrails for physics research with coding agents</span>
+      <span class="tag" data-no-clip>Workbench for autonomous research and human learning</span>
     </div>
     <div class="top-tag" data-no-clip><span class="dot"></span>VS Code · Any MCP agent · Plain Git</div>
   </div>
@@ -3630,7 +2463,7 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
       </div>
       <div class="stage stage-grid">
         <div class="p1-wrap">
-          <svg class="p1-svg" viewBox="0 0 521 204">
+          <svg class="p1-svg" viewBox="0 0 521 184">
             <defs>
               <marker id="arr-b" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
                 <path d="M0.5,0.8 L6.2,3.5 L0.5,6.2 z" fill="{t['blue']}" />
@@ -3639,17 +2472,17 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
                 <path d="M0.5,0.8 L6.2,3.5 L0.5,6.2 z" fill="{t['red']}" />
               </marker>
             </defs>
-            <path d="M 154 95 L 165 95 Q 170 95 170 90 L 170 74 Q 170 69 175 69 L 182 69" fill="none" stroke="{t['blue']}" stroke-width="1.8" stroke-linecap="round" marker-end="url(#arr-b)" />
-            <path d="M 333 69 L 345 69 Q 350 69 350 74 L 350 90 Q 350 95 355 95 L 362 95" fill="none" stroke="{t['red']}" stroke-width="1.8" stroke-dasharray="4.5 3" stroke-linecap="round" marker-end="url(#arr-r)" />
+            <path d="M 154 83 L 165 83 Q 170 83 170 78 L 170 64 Q 170 59 175 59 L 182 59" fill="none" stroke="{t['blue']}" stroke-width="1.8" stroke-linecap="round" marker-end="url(#arr-b)" />
+            <path d="M 333 59 L 345 59 Q 350 59 350 64 L 350 78 Q 350 83 355 83 L 362 83" fill="none" stroke="{t['red']}" stroke-width="1.8" stroke-dasharray="4.5 3" stroke-linecap="round" marker-end="url(#arr-r)" />
           </svg>
-          <div class="knode" style="left: 8px; top: 54px;">
+          <div class="knode" style="left: 8px; top: 44px;">
             <div class="knode-meta" data-no-clip>
               <span class="knode-id"><span class="sdot" style="background:{t['green']};"></span><span class="mono">A-01</span> · Assumption</span>
             </div>
             <div class="knode-title" data-no-clip>Claim A</div>
             <div class="sk-line" style="width: 78%;"></div>
           </div>
-          <div class="knode core" style="left: 187px; top: 28px;">
+          <div class="knode core" style="left: 187px; top: 20px;">
             <div class="knode-meta" data-no-clip>
               <span class="knode-id"><span class="sdot" style="background:{t['green']};"></span><span class="mono">C-02</span> · Numeric</span>
               <span class="core-badge"><span class="core-diamond"></span>#1</span>
@@ -3657,7 +2490,7 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
             <div class="knode-title" data-no-clip>Claim B</div>
             <div class="sk-line" style="width: 84%;"></div>
           </div>
-          <div class="knode refuted" style="left: 367px; top: 54px;">
+          <div class="knode refuted" style="left: 367px; top: 44px;">
             <div class="knode-meta" data-no-clip>
               <span class="knode-id" style="color:{t['red_fg']};"><span class="sdot" style="background:{t['red']};"></span><span class="mono">C-03</span> · Refuted</span>
             </div>
@@ -3696,7 +2529,7 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
         <span class="pnum">2</span>
         <div>
           <div class="ptitle" data-no-clip>Math, Plots &amp; Code</div>
-          <div class="psub" data-no-clip>Bind equations, plots, and code to claims.</div>
+          <div class="psub" data-no-clip>Bind equations, plots, TeX, and code to claims.</div>
         </div>
       </div>
       <div class="stage">
@@ -3710,8 +2543,13 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
             <div class="p2-eq" data-no-clip>
               <span class="math">H&#x03C8;</span> = <span class="math">E</span>(<span class="math">&#x03BB;</span>)<span class="math">&#x03C8;</span>
             </div>
-            <div class="p2-prov mono" data-no-clip>
-              <span class="p2-prov-tag">Code</span><span>solver.py:12–28</span>
+            <div class="p2-prov-row">
+              <div class="p2-prov mono" data-no-clip>
+                <span class="p2-prov-tag">Code</span><span>solver.py:12-28</span>
+              </div>
+              <div class="p2-prov mono" data-no-clip>
+                <span class="p2-prov-tag">TeX</span><span>spectrum.tex</span>
+              </div>
             </div>
           </div>
           <div class="p2-plot">
@@ -3732,7 +2570,7 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
                 </span>
               </div>
             </div>
-            <svg width="100%" height="122" viewBox="0 0 240 122">
+            <svg width="100%" height="114" viewBox="0 0 240 122">
               <line x1="18" y1="24" x2="228" y2="24" stroke="{t['grid_line']}" stroke-width="1" />
               <line x1="18" y1="54" x2="228" y2="54" stroke="{t['grid_line']}" stroke-width="1" />
               <line x1="18" y1="84" x2="228" y2="84" stroke="{t['grid_line']}" stroke-width="1" />
@@ -3814,8 +2652,8 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
               <span class="core-badge"><span class="core-diamond"></span>#1</span>
             </div>
             <div class="knode-title" data-no-clip>Claim B</div>
-            <div class="sk-line" style="width: 90%;"></div>
-            <div class="sk-line" style="width: 68%;"></div>
+            <div class="p4-xcheck" data-no-clip><span>Cross-checked &#x2713;</span></div>
+            <div class="sk-line" style="width: 82%;"></div>
           </div>
           <div class="p4-arrow">
             <span class="p4-agent-lbl" data-no-clip>Agent</span>
@@ -3846,341 +2684,535 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
 """
 
 
-def _render_workflow_diagram_body() -> str:
-    arrow_primary = _svg_arrow_right(42, "--edge-active")
-    arrow_secondary = _svg_arrow_right(42, "--edge-quiet")
-    mini_arrow_quiet = _svg_arrow_right(20, "--edge-quiet")
-    mini_arrow_active = _svg_arrow_right(20, "--edge-active")
-    icon_graph = (
-        '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
-        'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'
-        '<circle cx="3.5" cy="8" r="2"/><circle cx="12.5" cy="4" r="2"/><circle cx="12.5" cy="12" r="2"/>'
-        '<path d="M5.4 7.2 10.6 4.8M5.4 8.8 10.6 11.2"/></svg>'
-    )
-    icon_grid = (
-        '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
-        'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'
-        '<rect x="2.2" y="2.2" width="4.8" height="4.8" rx="1"/>'
-        '<rect x="9" y="2.2" width="4.8" height="4.8" rx="1"/>'
-        '<rect x="2.2" y="9" width="4.8" height="4.8" rx="1"/>'
-        '<rect x="9" y="9" width="4.8" height="4.8" rx="1"/></svg>'
-    )
-    icon_layers = (
-        '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
-        'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'
-        '<polygon points="8,2 14,5.3 8,8.6 2,5.3"/>'
-        '<path d="M2 8.7 8 12l6-3.3M2 11.5 8 14.5l6-3"/></svg>'
-    )
-    icon_undo = (
-        '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
-        'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'
-        '<path d="M4.5 6.5H10a3.5 3.5 0 1 1 0 7H6"/>'
-        '<polyline points="7 4 4.5 6.5 7 9"/></svg>'
-    )
-    return f"""
-<div class="dg-canvas">
-  <header class="dg-header">
-    <div class="dg-header-left">
-      <h1 class="dg-title" data-no-clip>How a research session works</h1>
-      <span class="dg-divider"></span>
-      <p class="dg-subtitle" data-no-clip>Focus on physics while Lemmata handles checks, provenance, and safety quietly</p>
-    </div>
-    <span class="dg-header-tag" data-no-clip><span class="dg-tag-dot"></span>Plain text · Your tools</span>
-  </header>
-
-  <main class="dg-workflow-grid">
-    <section class="dg-wf-panel" data-diagram-card="col-chat">
-      <div class="dg-col-head">
-        <span class="dg-step-badge">1</span>
-        <h2 class="dg-wf-title" data-no-clip>Ask in chat</h2>
-        <span class="dg-wf-sub" data-no-clip>your coding agent</span>
-      </div>
-
-      <div class="dg-pill-row">
-        <span class="dg-wf-pill dg-pill-brand" data-no-clip>Acpira</span>
-        <span class="dg-wf-pill dg-pill-neutral" data-no-clip>Claude · Codex · Cursor · Antigravity</span>
-      </div>
-
-      <div class="dg-wf-prompt" data-diagram-card="prompt-card">
-        <span class="dg-eyebrow">Your prompt</span>
-        <p class="dg-wf-prompt-text">“Verify Fock cutoff convergence for λ ∈ [0, 1] and compare with perturbation theory.”</p>
-      </div>
-
-      <div class="dg-wf-note-row" data-no-clip>
-        <span class="dg-check-icon">✓</span>
-        <span>Talk in physics: equations, units, and plots</span>
-      </div>
-    </section>
-
-    <div class="dg-connector">{arrow_primary}</div>
-
-    <section class="dg-wf-panel dg-wf-panel-anchor" data-diagram-card="col-under-hood">
-      <div class="dg-col-head">
-        <span class="dg-step-badge">2</span>
-        <h2 class="dg-wf-title" data-no-clip>Under the hood</h2>
-        <span class="dg-wf-sub" data-no-clip>automatic</span>
-      </div>
-
-      <div class="dg-wf-hood-list">
-        <div class="dg-wf-hood-row" data-no-clip>
-          <span class="dg-wf-hood-left"><span class="dg-dot dg-dot-verified"></span>Units &amp; dead ends</span>
-          <span class="dg-wf-hood-right">checked before runs</span>
-        </div>
-        <div class="dg-wf-hood-row" data-no-clip>
-          <span class="dg-wf-hood-left"><span class="dg-dot dg-dot-verified"></span>Numerical checks</span>
-          <span class="dg-wf-hood-right">NaN, Hermiticity, cutoffs</span>
-        </div>
-        <div class="dg-wf-hood-row" data-no-clip>
-          <span class="dg-wf-hood-left"><span class="dg-dot dg-dot-proposed"></span>Grounded provenance</span>
-          <span class="dg-wf-hood-right">linked to code &amp; plots</span>
-        </div>
-        <div class="dg-wf-hood-row" data-no-clip>
-          <span class="dg-wf-hood-left"><span class="dg-dot dg-dot-proposed"></span>Data &amp; Git safety</span>
-          <span class="dg-wf-hood-right">guards .h5, gitignores logs</span>
-        </div>
-      </div>
-    </section>
-
-    <div class="dg-connector">{arrow_secondary}</div>
-
-    <section class="dg-wf-panel" data-diagram-card="col-inspect">
-      <div class="dg-col-head">
-        <span class="dg-step-badge">3</span>
-        <h2 class="dg-wf-title" data-no-clip>Inspect &amp; own</h2>
-        <span class="dg-wf-sub" data-no-clip>VS Code or browser</span>
-      </div>
-
-      <div class="dg-wf-chip-grid">
-        <div class="dg-wf-chip" data-no-clip>{icon_graph}<span>Knowledge Map</span></div>
-        <div class="dg-wf-chip" data-no-clip>{icon_grid}<span>Compute &amp; Data</span></div>
-        <div class="dg-wf-chip" data-no-clip>{icon_layers}<span>Pinned Views</span></div>
-        <div class="dg-wf-chip" data-no-clip>{icon_undo}<span>One-Click Undo</span></div>
-      </div>
-
-      <div class="dg-wf-own-box" data-diagram-card="card-safety">
-        <div class="dg-wf-own-row">
-          <span class="dg-wf-own-src" data-no-clip>Working draft</span>
-          <span class="dg-connector">{mini_arrow_quiet}</span>
-          <span class="dg-wf-own-dst dg-safe-dst-direct" data-no-clip>
-            <span class="dg-dot dg-dot-verified"></span>Direct update
-          </span>
-        </div>
-        <div class="dg-wf-own-row">
-          <span class="dg-wf-own-src" data-no-clip>Accepted note</span>
-          <span class="dg-connector">{mini_arrow_active}</span>
-          <span class="dg-wf-own-dst dg-safe-dst-pr" data-no-clip>
-            <span class="dg-dot dg-dot-stale"></span>Proposed Change
-          </span>
-        </div>
-      </div>
-    </section>
-  </main>
-</div>
-"""
-
-
-def _render_frontier_diagram_body() -> str:
-    arrow_12 = _svg_arrow_right(32, "--edge-quiet")
-    arrow_23 = _svg_arrow_right(32, "--edge-active")
-    arrow_34 = _svg_arrow_right(32, "--edge-active")
+def _render_guardrails_loop_html(spec: DiagramSpec, tokens_css: str) -> str:
+    t = _hero_theme_vars(spec.theme)
+    arrow_quiet = _svg_arrow_right(22, "--edge-quiet")
+    arrow_active = _svg_arrow_right(22, "--edge-active")
     icon_steps = (
-        '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+        '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
         'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'
         '<path d="M3 12h3V9h3V6h4"/></svg>'
     )
     icon_clock = (
-        '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+        '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
         'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'
         '<circle cx="8" cy="8" r="5.8"/><polyline points="8 4.8 8 8.2 10.4 9.6"/></svg>'
     )
     icon_stop = (
-        '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+        '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
         'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'
         '<circle cx="8" cy="8" r="5.8"/><path d="M6 6l4 4M10 6l-4 4"/></svg>'
     )
     icon_cluster = (
-        '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+        '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
         'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'
         '<rect x="2.2" y="2.8" width="11.6" height="4" rx="1"/>'
         '<rect x="2.2" y="9.2" width="11.6" height="4" rx="1"/></svg>'
     )
     icon_lock = (
-        '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+        '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
         'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'
         '<rect x="3.2" y="7.2" width="9.6" height="6.6" rx="1.5"/>'
         '<path d="M5.4 7.2V5.3a2.6 2.6 0 1 1 5.2 0v1.9"/></svg>'
     )
     mini_map_svg = (
-        '<svg width="212" height="68" viewBox="0 0 212 68" fill="none" aria-hidden="true">'
-        '<path d="M26 34 L76 18 L130 18" stroke="var(--edge-active)" stroke-width="1.7" stroke-linecap="round"/>'
-        '<path d="M26 34 L76 50 L130 50" stroke="var(--edge-quiet)" stroke-width="1.6" stroke-linecap="round"/>'
-        '<path d="M130 18 L184 34" stroke="var(--edge-quiet)" stroke-width="1.5" stroke-dasharray="3.5 3" stroke-linecap="round"/>'
-        '<circle cx="26" cy="34" r="7" fill="var(--dg-inner)"/>'
-        '<circle cx="26" cy="34" r="6.2" fill="var(--ep-verified-bg)" stroke="var(--ep-verified)" stroke-width="1.8"/>'
-        '<circle cx="76" cy="18" r="7" fill="var(--dg-inner)"/>'
-        '<circle cx="76" cy="18" r="6.2" fill="var(--ep-verified-bg)" stroke="var(--ep-verified)" stroke-width="1.8"/>'
-        '<circle cx="130" cy="18" r="7" fill="var(--dg-inner)"/>'
-        '<circle cx="130" cy="18" r="6.2" fill="var(--ep-verified-bg)" stroke="var(--ep-verified)" stroke-width="1.8"/>'
-        '<circle cx="76" cy="50" r="7" fill="var(--dg-inner)"/>'
-        '<circle cx="76" cy="50" r="6.2" fill="var(--ep-verified-bg)" stroke="var(--ep-verified)" stroke-width="1.8"/>'
-        '<circle cx="130" cy="50" r="7.5" fill="var(--dg-inner)"/>'
-        '<circle cx="130" cy="50" r="6.6" fill="var(--ep-stale-bg)" stroke="var(--ep-stale)" stroke-width="1.9"/>'
-        '<circle cx="184" cy="34" r="7.5" fill="var(--dg-inner)"/>'
-        '<circle cx="184" cy="34" r="6.6" fill="var(--ep-proposed-bg)" stroke="var(--ep-proposed)" stroke-width="1.9"/>'
+        '<svg width="194" height="58" viewBox="0 0 194 58" fill="none" aria-hidden="true">'
+        f'<path d="M22 29 L68 15 L118 15" stroke="{t["blue"]}" stroke-width="1.6" stroke-linecap="round"/>'
+        f'<path d="M22 29 L68 43 L118 43" stroke="{t["fg_dim"]}" stroke-width="1.4" stroke-linecap="round"/>'
+        f'<path d="M118 15 L170 29" stroke="{t["fg_dim"]}" stroke-width="1.4" stroke-dasharray="3.5 3" stroke-linecap="round"/>'
+        f'<circle cx="22" cy="29" r="6" fill="{t["green_bg"]}" stroke="{t["green"]}" stroke-width="1.7"/>'
+        f'<circle cx="68" cy="15" r="6" fill="{t["green_bg"]}" stroke="{t["green"]}" stroke-width="1.7"/>'
+        f'<circle cx="118" cy="15" r="6" fill="{t["green_bg"]}" stroke="{t["green"]}" stroke-width="1.7"/>'
+        f'<circle cx="68" cy="43" r="6" fill="{t["green_bg"]}" stroke="{t["green"]}" stroke-width="1.7"/>'
+        f'<circle cx="118" cy="43" r="6.3" fill="{t["amber_bg"]}" stroke="{t["amber"]}" stroke-width="1.8"/>'
+        f'<circle cx="170" cy="29" r="6.3" fill="{t["blue_bg"]}" stroke="{t["blue"]}" stroke-width="1.8"/>'
         "</svg>"
     )
     loop_return_svg = (
-        '<svg viewBox="0 0 1376 28" fill="none" preserveAspectRatio="none" aria-hidden="true">'
-        '<path d="M 1205 1 L 1205 10 Q 1205 15 1198 15 L 140 15 Q 133 15 133 10 L 133 5" '
-        'stroke="var(--edge-quiet)" stroke-width="1.6" stroke-dasharray="4 4" stroke-linecap="round"/>'
-        '<polygon points="128,8 133,1 138,8 133,6.2" fill="var(--edge-quiet)"/>'
+        '<svg viewBox="0 0 1120 22" fill="none" preserveAspectRatio="none" aria-hidden="true">'
+        '<path d="M 995 0 L 995 9 Q 995 14 988 14 L 122 14 Q 115 14 115 9 L 115 4" '
+        f'stroke="{t["fg_dim"]}" stroke-width="1.5" stroke-dasharray="4 3.5" stroke-linecap="round"/>'
+        f'<polygon points="110.5,7.5 115,0.5 119.5,7.5 115,5.8" fill="{t["fg_dim"]}"/>'
         "</svg>"
     )
-    return f"""
-<div class="dg-canvas">
-  <header class="dg-header">
-    <div class="dg-header-left">
-      <h1 class="dg-title" data-no-clip>Bounded unattended research loops</h1>
-      <span class="dg-divider"></span>
-      <p class="dg-subtitle" data-no-clip>Deterministic next-step ranking, hard execution budgets, and independent file-based verification</p>
+    return f"""<!doctype html>
+<html lang="en" data-theme="{spec.theme}">
+<head>
+<meta charset="utf-8" />
+<title>Guardrails &amp; bounded research loops</title>
+<style>
+{tokens_css}
+*, *::before, *::after {{ box-sizing: border-box; margin: 0; padding: 0; }}
+html, body {{
+  width: {spec.viewport_width}px;
+  height: {spec.viewport_height}px;
+  overflow: hidden;
+  background: {t['outer_bg']};
+  color: {t['fg']};
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}}
+.mono {{ font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace; font-variant-numeric: tabular-nums; }}
+sup {{ font-size: 0.72em; line-height: 0; vertical-align: baseline; position: relative; top: -0.36em; }}
+.gl-canvas {{
+  width: 100%;
+  height: 100%;
+  padding: 15px 20px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}}
+.gl-header {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex: none;
+  padding: 0 2px;
+}}
+.gl-header-left {{ display: flex; align-items: baseline; gap: 10px; min-width: 0; }}
+.gl-title {{
+  font-family: "Charter", "Iowan Old Style", "New York", "Palatino Linotype", Georgia, serif;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: {t['fg']};
+  white-space: nowrap;
+}}
+.gl-div {{ color: {t['surface_border']}; }}
+.gl-sub {{ font-size: 13px; color: {t['fg_muted']}; white-space: nowrap; }}
+.gl-header-tag {{
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3.5px 10px;
+  border-radius: 4px;
+  background: {t['card_bg']};
+  border: 1px solid {t['surface_border']};
+  color: {t['fg_soft']};
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}}
+.gl-tag-dot {{ width: 6px; height: 6px; border-radius: 50%; background: {t['blue']}; flex: none; }}
+
+.gl-top-band {{
+  flex: 1;
+  display: grid;
+  grid-template-columns: 230px 22px 268px 22px 306px 22px 250px;
+  align-items: stretch;
+  min-height: 0;
+}}
+.gl-conn {{ display: flex; align-items: center; justify-content: center; }}
+.gl-stage {{
+  background: {t['card_bg']};
+  border: 1px solid {t['card_border']};
+  border-radius: 6px;
+  padding: 11px 13px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+}}
+.gl-stage-core {{
+  background: linear-gradient(180deg, color-mix(in srgb, {t['blue_bg']} 70%, {t['card_bg']}) 0%, {t['card_bg']} 44%);
+  border: 1.5px solid {t['core_border']};
+  box-shadow: {t['core_shadow']};
+}}
+.gl-head {{ display: flex; align-items: center; gap: 8px; flex: none; }}
+.gl-num {{
+  width: 21px;
+  height: 21px;
+  border-radius: 4px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  background: {t['blue_bg']};
+  color: {t['blue_fg']};
+  border: 1px solid {t['blue_border']};
+}}
+.gl-stage-title {{
+  font-family: "Charter", "Iowan Old Style", "New York", "Palatino Linotype", Georgia, serif;
+  font-size: 14.5px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: {t['fg']};
+  white-space: nowrap;
+}}
+.gl-stage-cmd {{
+  font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+  font-size: 12.8px;
+  font-weight: 700;
+  color: {t['fg']};
+  white-space: nowrap;
+}}
+.gl-cmd-sep {{ color: {t['fg_dim']}; font-weight: 500; margin: 0 2px; }}
+.gl-body {{
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 7px;
+  min-height: 0;
+}}
+.gl-mini-map {{
+  border-radius: 5px;
+  background: {t['stage_bg']};
+  border: 1px solid {t['stage_border']};
+  padding: 5px 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}}
+.gl-status-stack {{ display: flex; flex-direction: column; gap: 5px; }}
+.gl-status-row {{
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 11.2px;
+  font-weight: 600;
+  white-space: nowrap;
+}}
+.gl-dot {{ width: 6px; height: 6px; border-radius: 50%; flex: none; }}
+.gl-dot-g {{ background: {t['green']}; }}
+.gl-dot-a {{ background: {t['amber']}; }}
+.gl-dot-b {{ background: {t['blue']}; }}
+.gl-pill-g {{ background: {t['green_bg']}; border: 1px solid {t['green_border']}; color: {t['green_fg']}; }}
+.gl-pill-a {{ background: {t['amber_bg']}; border: 1px solid {t['amber_border']}; color: {t['amber_fg']}; }}
+.gl-pill-b {{ background: {t['blue_bg']}; border: 1px solid {t['blue_border']}; color: {t['blue_fg']}; }}
+
+.gl-badge-row {{ display: flex; align-items: center; gap: 8px; }}
+.gl-zero-badge {{
+  display: inline-flex;
+  align-items: center;
+  padding: 2.5px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: {t['green_bg']};
+  border: 1px solid {t['green_border']};
+  color: {t['green_fg']};
+  white-space: nowrap;
+}}
+.gl-muted-lbl {{ font-size: 11.5px; color: {t['fg_muted']}; font-weight: 500; white-space: nowrap; }}
+.gl-eyebrow {{
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: {t['fg_dim']};
+}}
+.gl-q-list {{ display: flex; flex-direction: column; gap: 6px; }}
+.gl-q-item {{
+  border-radius: 5px;
+  background: {t['surface']};
+  border: 1px solid {t['surface_border']};
+  padding: 7px 9px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: {t['fg_soft']};
+  white-space: nowrap;
+}}
+.gl-q-item-stale {{ border-color: {t['amber_border']}; }}
+
+.gl-goal-row {{ display: flex; align-items: center; gap: 6px; }}
+.gl-goal-pill {{
+  flex: 1;
+  padding: 5px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+  white-space: nowrap;
+}}
+.gl-goal-primary {{ background: {t['blue_bg']}; border: 1px solid {t['blue_border']}; color: {t['blue_fg']}; }}
+.gl-goal-secondary {{ background: {t['surface']}; border: 1px solid {t['surface_border']}; color: {t['fg_soft']}; }}
+.gl-or {{ font-size: 9.5px; font-weight: 700; letter-spacing: 0.05em; color: {t['fg_dim']}; flex: none; }}
+.gl-cap-grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }}
+.gl-cap {{
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: {t['surface']};
+  border: 1px solid {t['surface_border']};
+  font-size: 11.2px;
+  font-weight: 600;
+  color: {t['fg_soft']};
+  white-space: nowrap;
+}}
+.gl-cap svg {{ flex: none; color: {t['blue']}; }}
+.gl-lock-strip {{
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: {t['eq_bg']};
+  border: 1px solid {t['eq_border']};
+  font-size: 11px;
+  font-weight: 500;
+  color: {t['fg_muted']};
+  white-space: nowrap;
+}}
+.gl-lock-strip svg {{ flex: none; color: {t['green']}; }}
+
+.gl-check-note {{
+  font-size: 11.2px;
+  line-height: 1.35;
+  color: {t['fg_muted']};
+  font-style: italic;
+}}
+.gl-outcomes {{ display: flex; flex-direction: column; gap: 6px; }}
+.gl-outcome {{
+  border-radius: 5px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}}
+.gl-outcome-ok {{ background: {t['green_bg']}; border: 1px solid {t['green_border']}; }}
+.gl-outcome-warn {{ background: {t['amber_bg']}; border: 1px solid {t['amber_border']}; }}
+.gl-outcome-t {{ font-size: 11.4px; font-weight: 700; white-space: nowrap; }}
+.gl-outcome-ok .gl-outcome-t {{ color: {t['green_fg']}; }}
+.gl-outcome-warn .gl-outcome-t {{ color: {t['amber_fg']}; }}
+.gl-outcome-s {{ font-size: 10.6px; color: {t['fg_muted']}; white-space: nowrap; }}
+
+.gl-loop-track {{
+  position: relative;
+  height: 22px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}}
+.gl-loop-track svg {{ position: absolute; inset: 0; width: 100%; height: 100%; }}
+.gl-loop-label {{
+  position: relative;
+  z-index: 1;
+  background: {t['outer_bg']};
+  padding: 1.5px 11px;
+  font-size: 10.8px;
+  font-weight: 500;
+  color: {t['fg_muted']};
+  border-radius: 999px;
+  border: 1px solid {t['surface_border']};
+  white-space: nowrap;
+}}
+
+.gl-rail {{
+  flex: none;
+  background: {t['card_bg']};
+  border: 1px solid {t['card_border']};
+  border-radius: 6px;
+  padding: 8px 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}}
+.gl-rail-head {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}}
+.gl-rail-title {{
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: {t['fg_muted']};
+  white-space: nowrap;
+}}
+.gl-rail-sub {{
+  font-size: 10.8px;
+  color: {t['fg_dim']};
+  white-space: nowrap;
+}}
+.gl-rail-grid {{
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 9px;
+}}
+.gl-chip {{
+  background: {t['surface']};
+  border: 1px solid {t['surface_border']};
+  border-radius: 5px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}}
+.gl-chip-top {{
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.8px;
+  font-weight: 650;
+  color: {t['fg']};
+  white-space: nowrap;
+}}
+.gl-chip-sub {{
+  font-size: 10.8px;
+  color: {t['fg_muted']};
+  padding-left: 12px;
+  white-space: nowrap;
+}}
+</style>
+</head>
+<body>
+  <div class="gl-canvas">
+    <header class="gl-header">
+      <div class="gl-header-left">
+        <span class="gl-title" data-no-clip>Guardrails &amp; bounded research loops</span>
+        <span class="gl-div">|</span>
+        <span class="gl-sub" data-no-clip>Automatic session checks, zero-token triage, and independent verification</span>
+      </div>
+      <span class="gl-header-tag" data-no-clip><span class="gl-tag-dot"></span>Plain text · Hard limits</span>
+    </header>
+
+    <main class="gl-top-band">
+      <section class="gl-stage" data-diagram-card="stage-map">
+        <div class="gl-head">
+          <span class="gl-num">1</span>
+          <span class="gl-stage-title" data-no-clip>Knowledge Map</span>
+        </div>
+        <div class="gl-body">
+          <div class="gl-mini-map">{mini_map_svg}</div>
+          <div class="gl-status-stack">
+            <div class="gl-status-row gl-pill-g" data-no-clip><span class="gl-dot gl-dot-g"></span>4 Accepted</div>
+            <div class="gl-status-row gl-pill-a" data-no-clip><span class="gl-dot gl-dot-a"></span>1 Stale · Waiting on</div>
+            <div class="gl-status-row gl-pill-b" data-no-clip><span class="gl-dot gl-dot-b"></span>1 Open Question</div>
+          </div>
+        </div>
+      </section>
+
+      <div class="gl-conn">{arrow_quiet}</div>
+
+      <section class="gl-stage" data-diagram-card="stage-frontier">
+        <div class="gl-head">
+          <span class="gl-num">2</span>
+          <span class="gl-stage-cmd" data-no-clip>lemmata frontier</span>
+        </div>
+        <div class="gl-body">
+          <div class="gl-badge-row">
+            <span class="gl-zero-badge" data-no-clip>0 tokens</span>
+            <span class="gl-muted-lbl" data-no-clip>Next priority work</span>
+          </div>
+          <p class="gl-check-note">Deterministic priority from graph state on disk.</p>
+          <div class="gl-q-list">
+            <span class="gl-eyebrow" data-no-clip>Queued from disk</span>
+            <div class="gl-q-item gl-q-item-stale" data-no-clip>
+              <span class="gl-dot gl-dot-a"></span>
+              <span>Re-check stale gap scaling</span>
+            </div>
+            <div class="gl-q-item" data-no-clip>
+              <span class="gl-dot gl-dot-b"></span>
+              <span>Test &#x03BB;<sup>1/3</sup> strong coupling</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <div class="gl-conn">{arrow_active}</div>
+
+      <section class="gl-stage gl-stage-core" data-diagram-card="stage-run">
+        <div class="gl-head">
+          <span class="gl-num">3</span>
+          <span class="gl-stage-cmd" data-no-clip>lemmata step<span class="gl-cmd-sep">/</span>run</span>
+        </div>
+        <div class="gl-body">
+          <div class="gl-goal-row">
+            <span class="gl-goal-pill gl-goal-primary" data-no-clip>Verify core claims</span>
+            <span class="gl-or">OR</span>
+            <span class="gl-goal-pill gl-goal-secondary" data-no-clip>Explore question</span>
+          </div>
+          <div class="gl-cap-grid">
+            <div class="gl-cap" data-no-clip>{icon_steps}<span>Max steps</span></div>
+            <div class="gl-cap" data-no-clip>{icon_clock}<span>Max time</span></div>
+            <div class="gl-cap" data-no-clip>{icon_stop}<span>Max failures</span></div>
+            <div class="gl-cap" data-no-clip>{icon_cluster}<span>Max Slurm jobs</span></div>
+          </div>
+          <div class="gl-lock-strip" data-no-clip>
+            {icon_lock}
+            <span>Stops automatically on any budget limit</span>
+          </div>
+        </div>
+      </section>
+
+      <div class="gl-conn">{arrow_active}</div>
+
+      <section class="gl-stage" data-diagram-card="stage-check">
+        <div class="gl-head">
+          <span class="gl-num">4</span>
+          <span class="gl-stage-title" data-no-clip>Fresh Read-Only Check</span>
+        </div>
+        <div class="gl-body">
+          <p class="gl-check-note">Reads workspace files only. Never sees worker chat.</p>
+          <div class="gl-outcomes">
+            <div class="gl-outcome gl-outcome-ok" data-diagram-card="outcome-verified">
+              <span class="gl-outcome-t" data-no-clip>Accepted · Cross-check clean &#x2713;</span>
+              <span class="gl-outcome-s" data-no-clip>Files back up claim</span>
+            </div>
+            <div class="gl-outcome gl-outcome-warn" data-diagram-card="outcome-draft">
+              <span class="gl-outcome-t" data-no-clip>Working draft / Proposed Change</span>
+              <span class="gl-outcome-s" data-no-clip>Missing checks or protected note</span>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <div class="gl-loop-track">
+      {loop_return_svg}
+      <span class="gl-loop-label" data-no-clip>Updates Knowledge Map for next bounded step</span>
     </div>
-    <span class="dg-header-tag" data-no-clip><span class="dg-tag-dot"></span>Zero-token triage · Hard limits</span>
-  </header>
 
-  <main class="dg-frontier-grid">
-    <section class="dg-panel dg-stage-card" data-diagram-card="stage-map">
-      <div class="dg-col-head">
-        <span class="dg-step-badge">1</span>
-        <h2 class="dg-col-title" data-no-clip>Knowledge Map</h2>
+    <footer class="gl-rail" data-diagram-card="guardrails-rail">
+      <div class="gl-rail-head">
+        <span class="gl-rail-title" data-no-clip>Always-on guardrails</span>
+        <span class="gl-rail-sub" data-no-clip>Active in every interactive &amp; unattended session</span>
       </div>
-
-      <div class="dg-stage-body">
-        <div class="dg-mini-map">{mini_map_svg}</div>
-
-        <div class="dg-status-stack">
-          <div class="dg-status-pill-row dg-pill-verified" data-no-clip>
-            <span class="dg-status-pill-left"><span class="dg-dot dg-dot-verified"></span>4 Accepted</span>
-          </div>
-          <div class="dg-status-pill-row dg-pill-stale" data-no-clip>
-            <span class="dg-status-pill-left"><span class="dg-dot dg-dot-stale"></span>1 Stale</span>
-          </div>
-          <div class="dg-status-pill-row dg-pill-proposed" data-no-clip>
-            <span class="dg-status-pill-left"><span class="dg-dot dg-dot-proposed"></span>1 Open Question</span>
-          </div>
+      <div class="gl-rail-grid">
+        <div class="gl-chip" data-diagram-card="rail-units">
+          <span class="gl-chip-top" data-no-clip><span class="gl-dot gl-dot-g"></span>Units &amp; dead ends</span>
+          <span class="gl-chip-sub" data-no-clip>Checked pre-run</span>
+        </div>
+        <div class="gl-chip" data-diagram-card="rail-numerics">
+          <span class="gl-chip-top" data-no-clip><span class="gl-dot gl-dot-g"></span>Numerical checks</span>
+          <span class="gl-chip-sub" data-no-clip>NaN, Hermiticity, cutoffs</span>
+        </div>
+        <div class="gl-chip" data-diagram-card="rail-locks">
+          <span class="gl-chip-top" data-no-clip><span class="gl-dot gl-dot-b"></span>Contract &amp; data locks</span>
+          <span class="gl-chip-sub" data-no-clip>Read-only contracts, safe .h5</span>
+        </div>
+        <div class="gl-chip" data-diagram-card="rail-ownership">
+          <span class="gl-chip-top" data-no-clip><span class="gl-dot gl-dot-a"></span>Human ownership</span>
+          <span class="gl-chip-sub" data-no-clip>Working direct · Proposed Change</span>
         </div>
       </div>
-    </section>
-
-    <div class="dg-connector">{arrow_12}</div>
-
-    <section class="dg-panel dg-stage-card" data-diagram-card="stage-frontier">
-      <div class="dg-col-head">
-        <span class="dg-step-badge">2</span>
-        <span class="dg-stage-cmd" data-no-clip>lemmata frontier</span>
-      </div>
-
-      <div class="dg-stage-body">
-        <div class="dg-pill-row">
-          <span class="dg-pill dg-pill-verified" data-no-clip>0 tokens</span>
-          <span class="dg-col-sub" data-no-clip>Next priority work</span>
-        </div>
-
-        <div class="dg-priority-list">
-          <span class="dg-eyebrow-muted">Queued from disk</span>
-          <div class="dg-priority-item dg-priority-item-stale" data-no-clip>
-            <span class="dg-dot dg-dot-stale"></span>
-            <span>Re-check outdated gap scaling</span>
-          </div>
-          <div class="dg-priority-item" data-no-clip>
-            <span class="dg-dot dg-dot-proposed"></span>
-            <span>Test λ<sup>1/3</sup> strong-coupling question</span>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <div class="dg-connector">{arrow_23}</div>
-
-    <section class="dg-panel dg-panel-core dg-stage-card" data-diagram-card="stage-run">
-      <div class="dg-col-head">
-        <span class="dg-step-badge">3</span>
-        <span class="dg-stage-cmd" data-no-clip>lemmata step <span class="dg-cmd-sep">/</span> lemmata run</span>
-      </div>
-
-      <div class="dg-stage-body">
-        <div class="dg-goal-row">
-          <span class="dg-goal-pill dg-goal-primary" data-no-clip>Verify main results</span>
-          <span class="dg-or-label">OR</span>
-          <span class="dg-goal-pill dg-goal-secondary" data-no-clip>Explore one question</span>
-        </div>
-
-        <div class="dg-budget-grid">
-          <div class="dg-budget-pill" data-no-clip>{icon_steps}<span>Max steps</span></div>
-          <div class="dg-budget-pill" data-no-clip>{icon_clock}<span>Max time</span></div>
-          <div class="dg-budget-pill" data-no-clip>{icon_stop}<span>Max failures</span></div>
-          <div class="dg-budget-pill" data-no-clip>{icon_cluster}<span>Max cluster jobs</span></div>
-        </div>
-
-        <div class="dg-guard-strip" data-no-clip>
-          {icon_lock}
-          <span>Read-only contracts &amp; protected binaries</span>
-        </div>
-      </div>
-    </section>
-
-    <div class="dg-connector">{arrow_34}</div>
-
-    <section class="dg-panel dg-stage-card" data-diagram-card="stage-check">
-      <div class="dg-col-head">
-        <span class="dg-step-badge">4</span>
-        <h2 class="dg-col-title" data-no-clip>Fresh Read-Only Check</h2>
-      </div>
-
-      <div class="dg-stage-body">
-        <p class="dg-verifier-sub">Reads files &amp; check results only. Never sees worker chat.</p>
-
-        <div class="dg-outcomes">
-          <div class="dg-outcome-card dg-outcome-pass" data-diagram-card="outcome-verified">
-            <span class="dg-outcome-title" data-no-clip>Accepted ✓</span>
-            <span class="dg-outcome-note" data-no-clip>Files back up claim</span>
-          </div>
-          <div class="dg-outcome-card dg-outcome-draft" data-diagram-card="outcome-draft">
-            <span class="dg-outcome-title" data-no-clip>Draft + missing checks</span>
-            <span class="dg-outcome-note" data-no-clip>or Proposed Change for protected notes</span>
-          </div>
-        </div>
-      </div>
-    </section>
-  </main>
-
-  <div class="dg-loop-track">
-    {loop_return_svg}
-    <span class="dg-loop-label" data-no-clip>Updates Knowledge Map for next bounded step</span>
+    </footer>
   </div>
-</div>
+</body>
+</html>
 """
 
 
 def _render_diagram_html(spec: DiagramSpec, tokens_css: str) -> str:
     if spec.kind == "hero":
         return _render_hero_showcase_html(spec)
-    if spec.kind == "workflow":
-        body = _render_workflow_diagram_body()
-        title = "How a research session works"
-    else:
-        body = _render_frontier_diagram_body()
-        title = "Bounded unattended research loops"
-    return (
-        "<!doctype html>\n"
-        f'<html lang="en" data-theme="{spec.theme}">\n'
-        "<head>\n"
-        '  <meta charset="utf-8" />\n'
-        f"  <title>{title}</title>\n"
-        f"  <style>\n{tokens_css}\n{_diagram_styles_css()}\n  </style>\n"
-        "</head>\n"
-        f"<body>{body}</body>\n"
-        "</html>\n"
-    )
+    return _render_guardrails_loop_html(spec, tokens_css)
 
 
 def _capture_diagram(
@@ -4217,6 +3249,11 @@ def _capture_diagram(
     jargon_hits = sorted(set(FORBIDDEN_DIAGRAM_JARGON_RE.findall(joined_text)))
     if jargon_hits:
         errors.append(f"forbidden internal jargon in diagram DOM: {jargon_hits}")
+    if spec.kind == "guardrails":
+        if FORBIDDEN_DIAGRAM_DASH_RE.search(joined_text):
+            errors.append("forbidden em/en dash found in guardrails-loop diagram DOM")
+        if ":" in joined_text:
+            errors.append("forbidden colon found in guardrails-loop diagram DOM")
 
     overlaps = list(audit.get("cardOverlaps", []))
     if overlaps:
@@ -4256,12 +3293,1077 @@ def _capture_diagram(
     )
 
 
+def _inject_demo_cursor(page: Page, theme: Literal["dark", "light"]) -> None:
+    fill = "#f8fafc" if theme == "dark" else "#0f172a"
+    stroke = "#0f172a" if theme == "dark" else "#ffffff"
+    ring = "#60a5fa" if theme == "dark" else "#2563eb"
+    banner_bg = "#16191f" if theme == "dark" else "#f6f8fb"
+    banner_border = "#2d333f" if theme == "dark" else "#d8e0ea"
+    banner_fg = "#e6ebf3" if theme == "dark" else "#16202e"
+    banner_muted = "#94a3b8" if theme == "dark" else "#64748b"
+    pill_bg = "rgba(96, 165, 250, 0.16)" if theme == "dark" else "rgba(37, 99, 235, 0.10)"
+    pill_border = "rgba(96, 165, 250, 0.40)" if theme == "dark" else "rgba(37, 99, 235, 0.28)"
+    pill_fg = "#93c5fd" if theme == "dark" else "#1d4ed8"
+    page.evaluate(
+        """({ fill, stroke, ring, bannerBg, bannerBorder, bannerFg, bannerMuted, pillBg, pillBorder, pillFg }) => {
+            let style = document.getElementById('lemmata-demo-layout-style');
+            if (style) style.remove();
+            style = document.createElement('style');
+            style.id = 'lemmata-demo-layout-style';
+            style.textContent = `
+                html, body {
+                    margin: 0 !important;
+                    padding: 0 !important;
+                    overflow: hidden !important;
+                }
+                #root {
+                    height: calc(100vh - 38px) !important;
+                    max-height: calc(100vh - 38px) !important;
+                    overflow: hidden !important;
+                }
+            `;
+            document.head.appendChild(style);
+
+            for (const id of ['lemmata-demo-spotlight', 'lemmata-demo-banner', 'lemmata-demo-cursor']) {
+                const old = document.getElementById(id);
+                if (old) old.remove();
+            }
+
+            const spot = document.createElement('div');
+            spot.id = 'lemmata-demo-spotlight';
+            spot.style.cssText = `
+                position: fixed;
+                left: 0px;
+                top: 0px;
+                width: 0px;
+                height: 0px;
+                border-radius: 8px;
+                border: 2px solid ${ring};
+                box-shadow: 0 0 0 4px ${ring}2b;
+                pointer-events: none;
+                z-index: 2147483645;
+                display: none;
+                box-sizing: border-box;
+            `;
+            document.body.appendChild(spot);
+
+            const banner = document.createElement('div');
+            banner.id = 'lemmata-demo-banner';
+            banner.style.cssText = `
+                position: fixed;
+                left: 0;
+                right: 0;
+                bottom: 0;
+                height: 38px;
+                background: ${bannerBg};
+                border-top: 1px solid ${bannerBorder};
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                padding: 0 16px;
+                box-sizing: border-box;
+                z-index: 2147483646;
+                pointer-events: none;
+                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            `;
+            banner.innerHTML = `
+                <div id="lemmata-demo-progress" style="
+                    position: absolute;
+                    left: 0;
+                    top: -1px;
+                    height: 2px;
+                    width: 0%;
+                    background: ${ring};
+                "></div>
+                <div style="display:flex; align-items:center; gap:10px; min-width:0;">
+                    <span id="lemmata-demo-step-pill" style="
+                        display: inline-flex;
+                        align-items: center;
+                        padding: 2px 8px;
+                        border-radius: 4px;
+                        font-size: 11px;
+                        font-weight: 600;
+                        letter-spacing: 0.04em;
+                        background: ${pillBg};
+                        border: 1px solid ${pillBorder};
+                        color: ${pillFg};
+                        white-space: nowrap;
+                    ">STEP 1 / 3</span>
+                    <span id="lemmata-demo-step-text" style="
+                        font-size: 13px;
+                        font-weight: 500;
+                        color: ${bannerFg};
+                        white-space: nowrap;
+                        overflow: hidden;
+                        text-overflow: ellipsis;
+                    "></span>
+                </div>
+                <div id="lemmata-demo-dots" style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+                    <span data-dot="1" style="width:7px; height:7px; border-radius:50%; background:${ring};"></span>
+                    <span data-dot="2" style="width:7px; height:7px; border-radius:50%; background:${bannerMuted}; opacity:0.35;"></span>
+                    <span data-dot="3" style="width:7px; height:7px; border-radius:50%; background:${bannerMuted}; opacity:0.35;"></span>
+                </div>
+            `;
+            document.body.appendChild(banner);
+
+            const root = document.createElement('div');
+            root.id = 'lemmata-demo-cursor';
+            root.style.position = 'fixed';
+            root.style.left = '0px';
+            root.style.top = '0px';
+            root.style.zIndex = '2147483647';
+            root.style.pointerEvents = 'none';
+            root.style.display = 'none';
+            root.innerHTML = `
+                <div id="lemmata-demo-ripple" style="
+                    position: absolute;
+                    left: -13px;
+                    top: -13px;
+                    width: 26px;
+                    height: 26px;
+                    border-radius: 50%;
+                    border: 2.5px solid ${ring};
+                    background: ${ring}30;
+                    display: none;
+                "></div>
+                <div id="lemmata-demo-ripple-outer" style="
+                    position: absolute;
+                    left: -18px;
+                    top: -18px;
+                    width: 36px;
+                    height: 36px;
+                    border-radius: 50%;
+                    border: 2px solid ${ring};
+                    background: transparent;
+                    display: none;
+                "></div>
+                <svg id="lemmata-demo-arrow" width="21" height="25" viewBox="0 0 18 22" style="
+                    position: absolute;
+                    left: -2px;
+                    top: -2px;
+                    transform-origin: 2px 2px;
+                    filter: drop-shadow(0 2px 3.5px rgba(0, 0, 0, 0.42));
+                " aria-hidden="true">
+                    <path d="M2 1.5 L2 17.5 L6.2 13.6 L9.3 20 L11.8 18.8 L8.7 12.4 L14.8 12.4 Z"
+                          fill="${fill}" stroke="${stroke}" stroke-width="1.4" stroke-linejoin="round" />
+                </svg>
+            `;
+            document.body.appendChild(root);
+        }""",
+        {
+            "fill": fill,
+            "stroke": stroke,
+            "ring": ring,
+            "bannerBg": banner_bg,
+            "bannerBorder": banner_border,
+            "bannerFg": banner_fg,
+            "bannerMuted": banner_muted,
+            "pillBg": pill_bg,
+            "pillBorder": pill_border,
+            "pillFg": pill_fg,
+        },
+    )
+
+
+def _set_demo_step(
+    page: Page,
+    step: int,
+    total: int,
+    caption: str,
+    *,
+    progress: float = 0.0,
+    theme: Literal["dark", "light"] = "light",
+) -> None:
+    ring = "#60a5fa" if theme == "dark" else "#2563eb"
+    muted = "#94a3b8" if theme == "dark" else "#64748b"
+    pct = max(0.0, min(100.0, progress * 100.0))
+    page.evaluate(
+        """({ step, total, caption, pct, ring, muted }) => {
+            const pill = document.getElementById('lemmata-demo-step-pill');
+            if (pill) pill.textContent = `STEP ${step} / ${total}`;
+            const txt = document.getElementById('lemmata-demo-step-text');
+            if (txt) txt.textContent = caption;
+            const prog = document.getElementById('lemmata-demo-progress');
+            if (prog) prog.style.width = `${pct.toFixed(1)}%`;
+            const dotsHost = document.getElementById('lemmata-demo-dots');
+            if (dotsHost) {
+                dotsHost.innerHTML = '';
+                for (let idx = 1; idx <= total; idx += 1) {
+                    const dot = document.createElement('span');
+                    const active = idx === step;
+                    dot.setAttribute('data-dot', String(idx));
+                    dot.style.cssText = `
+                        display: inline-block;
+                        height: 7px;
+                        width: ${active ? '18px' : '7px'};
+                        border-radius: 999px;
+                        background: ${active ? ring : muted};
+                        opacity: ${active ? '1' : '0.32'};
+                    `;
+                    dotsHost.appendChild(dot);
+                }
+            }
+        }""",
+        {"step": step, "total": total, "caption": caption, "pct": pct, "ring": ring, "muted": muted},
+    )
+
+
+def _set_demo_spotlight(
+    page: Page,
+    box: dict[str, float] | None = None,
+    *,
+    pad: float = 4.0,
+    radius: float = 8.0,
+) -> None:
+    page.evaluate(
+        """({ box, pad, radius }) => {
+            const spot = document.getElementById('lemmata-demo-spotlight');
+            if (!spot) return;
+            if (!box) {
+                spot.style.display = 'none';
+                return;
+            }
+            spot.style.display = 'block';
+            spot.style.left = `${Math.round(box.x - pad)}px`;
+            spot.style.top = `${Math.round(box.y - pad)}px`;
+            spot.style.width = `${Math.round(box.width + pad * 2)}px`;
+            spot.style.height = `${Math.round(box.height + pad * 2)}px`;
+            spot.style.borderRadius = `${radius}px`;
+        }""",
+        {"box": box, "pad": pad, "radius": radius},
+    )
+
+
+def _set_demo_cursor(
+    page: Page,
+    x: float = 0.0,
+    y: float = 0.0,
+    *,
+    visible: bool,
+    ripple_scale: float = 0.0,
+    pressed: bool = False,
+    opacity: float = 1.0,
+) -> None:
+    page.evaluate(
+        """({ x, y, visible, rippleScale, pressed, opacity }) => {
+            const root = document.getElementById('lemmata-demo-cursor');
+            if (!root) return;
+            root.style.display = visible ? 'block' : 'none';
+            if (visible) {
+                root.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+                root.style.opacity = String(opacity);
+            }
+            const arrow = document.getElementById('lemmata-demo-arrow');
+            if (arrow) {
+                arrow.style.transform = pressed ? 'scale(0.84)' : 'scale(1)';
+            }
+            const ring = document.getElementById('lemmata-demo-ripple');
+            const outer = document.getElementById('lemmata-demo-ripple-outer');
+            if (ring) {
+                if (visible && rippleScale > 0) {
+                    const size = Math.round(24 * rippleScale);
+                    const half = Math.round(size / 2);
+                    ring.style.display = 'block';
+                    ring.style.width = `${size}px`;
+                    ring.style.height = `${size}px`;
+                    ring.style.left = `${-half}px`;
+                    ring.style.top = `${-half}px`;
+                    ring.style.opacity = String(Math.max(0.18, 1.15 - 0.50 * rippleScale));
+                } else {
+                    ring.style.display = 'none';
+                }
+            }
+            if (outer) {
+                if (visible && rippleScale >= 1.0) {
+                    const oSize = Math.round(34 * rippleScale);
+                    const oHalf = Math.round(oSize / 2);
+                    outer.style.display = 'block';
+                    outer.style.width = `${oSize}px`;
+                    outer.style.height = `${oSize}px`;
+                    outer.style.left = `${-oHalf}px`;
+                    outer.style.top = `${-oHalf}px`;
+                    outer.style.opacity = String(Math.max(0.12, 1.05 - 0.52 * rippleScale));
+                } else {
+                    outer.style.display = 'none';
+                }
+            }
+        }""",
+        {
+            "x": x,
+            "y": y,
+            "visible": visible,
+            "rippleScale": ripple_scale,
+            "pressed": pressed,
+            "opacity": opacity,
+        },
+    )
+
+
+def _locator_box(page: Page, selector: str, *, use_last: bool = False) -> dict[str, float]:
+    loc = page.locator(selector).last if use_last else page.locator(selector).first
+    box = loc.bounding_box(timeout=5000)
+    if box is None:
+        raise RuntimeError(f"Could not determine bounding box for selector: {selector}")
+    return {
+        "x": float(box["x"]),
+        "y": float(box["y"]),
+        "width": float(box["width"]),
+        "height": float(box["height"]),
+    }
+
+
+def _box_center(box: dict[str, float]) -> tuple[float, float]:
+    return (box["x"] + box["width"] / 2.0, box["y"] + box["height"] / 2.0)
+
+
+def _ease_in_out_cubic(t: float) -> float:
+    return 4 * t * t * t if t < 0.5 else 1 - ((-2 * t + 2) ** 3) / 2
+
+
+def _glide_demo_cursor(
+    page: Page,
+    snap_fn: Callable[[int, str | None], None],
+    start: tuple[float, float],
+    end: tuple[float, float],
+    *,
+    steps: int = 9,
+    frame_ms: int = 50,
+    arc_px: float = -16.0,
+) -> tuple[float, float]:
+    sx, sy = start
+    ex, ey = end
+    for i in range(1, steps + 1):
+        t = _ease_in_out_cubic(i / steps)
+        arc = math.sin(math.pi * (i / steps)) * arc_px
+        cx = sx + (ex - sx) * t
+        cy = sy + (ey - sy) * t + arc
+        _set_demo_cursor(page, cx, cy, visible=True)
+        snap_fn(frame_ms, None)
+    return end
+
+
+def _click_ripple_frames(
+    page: Page,
+    snap_fn: Callable[[int, str | None], None],
+    pos: tuple[float, float],
+    target_box: dict[str, float] | None = None,
+    *,
+    dwell_ms: int = 260,
+) -> None:
+    if target_box is not None:
+        _set_demo_spotlight(page, target_box)
+    _set_demo_cursor(page, pos[0], pos[1], visible=True, ripple_scale=0.0, pressed=False)
+    snap_fn(dwell_ms, None)
+    # Physical click press + bold expanding double concentric ripple so every transition reads unmistakably as a click.
+    for scale, is_pressed in ((0.72, True), (1.15, True), (1.55, False), (1.92, False)):
+        _set_demo_cursor(page, pos[0], pos[1], visible=True, ripple_scale=scale, pressed=is_pressed)
+        snap_fn(65, None)
+    _set_demo_spotlight(page, None)
+    _set_demo_cursor(page, pos[0], pos[1], visible=True, ripple_scale=0.0, pressed=False)
+
+
+def _smooth_scroll(
+    page: Page,
+    snap_fn: Callable[[int, str | None], None],
+    selector: str,
+    target_scroll_top: float,
+    *,
+    steps: int = 6,
+    frame_ms: int = 55,
+) -> None:
+    start_top = float(
+        page.evaluate(
+            "(sel) => { const el = document.querySelector(sel); return el ? el.scrollTop : 0; }",
+            selector,
+        )
+    )
+    if abs(target_scroll_top - start_top) < 2.0:
+        return
+    for i in range(1, steps + 1):
+        t = _ease_in_out_cubic(i / steps)
+        val = start_top + (target_scroll_top - start_top) * t
+        page.evaluate(
+            "({ sel, top }) => { const el = document.querySelector(sel); if (el) el.scrollTop = top; }",
+            {"sel": selector, "top": val},
+        )
+        page.wait_for_timeout(15)
+        snap_fn(frame_ms, None)
+
+
+def _audit_gif_beat(
+    page: Page,
+    beat_label: str,
+    theme: str,
+    console_errs: list[str],
+    page_errs: list[str],
+    failed_reqs: list[str],
+) -> None:
+    _wait_for_render_settled(page)
+    audit = dict(page.evaluate(VISIBLE_TEXT_AUDIT_JS))
+    errors: list[str] = []
+    if console_errs:
+        errors.append(f"console errors: {console_errs}")
+    if page_errs:
+        errors.append(f"page errors: {page_errs}")
+    if failed_reqs:
+        errors.append(f"failed requests: {failed_reqs}")
+    if audit.get("theme") != theme:
+        errors.append(f"expected theme={theme!r}, got {audit.get('theme')!r}")
+    if int(audit.get("navTabsCount", -1)) != 0:
+        errors.append(f"unexpected standalone nav tabs: {audit.get('navTabsCount')}")
+    visible_texts = [str(t) for t in audit.get("visibleTexts", [])]
+    raw_leaks = find_raw_latex_leaks(visible_texts)
+    if raw_leaks:
+        errors.append(f"raw LaTeX leaks: {raw_leaks[:4]}")
+    joined = "\n".join(visible_texts)
+    for forbidden in ("/Users/", "/home/", "/var/folders/"):
+        if forbidden in joined:
+            errors.append(f"host path leak {forbidden!r}")
+    if re.search(r"\bKG\b", joined):
+        errors.append("forbidden uppercase 'KG' in visible DOM")
+    images = list(audit.get("images", []))
+    broken = [img for img in images if not (img.get("complete") and int(img.get("naturalWidth", 0)) > 0)]
+    if broken:
+        errors.append(f"broken images: {broken}")
+    overlaps = list(audit.get("cardOverlaps", []))
+    if overlaps:
+        errors.append(f"overlapping claim cards: {overlaps[:3]}")
+    if errors:
+        raise RuntimeError(f"GIF beat audit failed ({beat_label}): " + "; ".join(errors))
+
+
+def _encode_gif_ffmpeg(
+    frames: Sequence[tuple[Path, int]],
+    out_path: Path,
+) -> tuple[int, int, int]:
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        raise FileNotFoundError("ffmpeg executable is required to encode documentation GIFs.")
+    if not frames:
+        raise ValueError("Cannot encode GIF from empty frame list.")
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="lemmata-gif-enc-") as td:
+        work = Path(td)
+        concat_path = work / "frames.txt"
+        palette_path = work / "palette.png"
+        tmp_gif = out_path.with_name(f".{out_path.name}.{os.getpid()}.tmp.gif")
+
+        lines: list[str] = []
+        for frame_path, dur_ms in frames:
+            escaped = str(frame_path.resolve()).replace("'", "'\\''")
+            lines.append(f"file '{escaped}'")
+            lines.append(f"duration {dur_ms / 1000.0:.3f}")
+        last_escaped = str(frames[-1][0].resolve()).replace("'", "'\\''")
+        lines.append(f"file '{last_escaped}'")
+        concat_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        try:
+            subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-f",
+                    "concat",
+                    "-safe",
+                    "0",
+                    "-i",
+                    str(concat_path),
+                    "-vf",
+                    "palettegen=max_colors=128:stats_mode=diff",
+                    str(palette_path),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-f",
+                    "concat",
+                    "-safe",
+                    "0",
+                    "-i",
+                    str(concat_path),
+                    "-i",
+                    str(palette_path),
+                    "-lavfi",
+                    "paletteuse=dither=sierra2_4a:diff_mode=rectangle",
+                    "-loop",
+                    "0",
+                    str(tmp_gif),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            os.replace(tmp_gif, out_path)
+        finally:
+            if tmp_gif.exists():
+                tmp_gif.unlink(missing_ok=True)
+
+    size_bytes = out_path.stat().st_size
+    if size_bytes > GIF_MAX_BYTES:
+        raise RuntimeError(
+            f"Encoded GIF {out_path.name} is {size_bytes:,} bytes, exceeding {GIF_MAX_BYTES:,} byte budget."
+        )
+    with Image.open(out_path) as img:
+        width, height = img.size
+    return size_bytes, width, height
+
+
+def _mount_vscode_preview(
+    page: Page,
+    base_url: str,
+    *,
+    tab: Literal["knowledge", "compute"],
+    theme: Literal["dark", "light"],
+    workbench_js: bytes,
+    workbench_css: bytes,
+) -> tuple[list[str], list[str], list[str]]:
+    console_errs, page_errs, failed_reqs = _attach_page_monitors(page)
+    preview_html = _render_vscode_preview_html(
+        ScreenshotSpec(filename="gif.png", tab=tab, theme=theme)
+    )
+
+    page.route(
+        f"{base_url}/vscode-preview",
+        lambda route: route.fulfill(
+            status=200, content_type="text/html; charset=utf-8", body=preview_html
+        ),
+    )
+    page.route(
+        f"{base_url}/assets/workbench.css",
+        lambda route: route.fulfill(
+            status=200, content_type="text/css; charset=utf-8", body=workbench_css
+        ),
+    )
+    page.route(
+        f"{base_url}/assets/workbench.js",
+        lambda route: route.fulfill(
+            status=200, content_type="application/javascript; charset=utf-8", body=workbench_js
+        ),
+    )
+    page.goto(f"{base_url}/vscode-preview", wait_until="networkidle")
+    _inject_demo_cursor(page, theme)
+    return console_errs, page_errs, failed_reqs
+
+
+def _capture_knowledge_map_gif(
+    page: Page,
+    base_url: str,
+    workspace_dir: Path,
+    spec: GifSpec,
+    out_dir: Path,
+    *,
+    workbench_js: bytes,
+    workbench_css: bytes,
+    keyframes_dir: Path | None = None,
+) -> GifCaptureResult:
+    console_errs, page_errs, failed_reqs = _mount_vscode_preview(
+        page,
+        base_url,
+        tab="knowledge",
+        theme=spec.theme,
+        workbench_js=workbench_js,
+        workbench_css=workbench_css,
+    )
+
+    demo_activity_id = f"act-demo-crosscheck-{spec.theme}"
+
+    def _fulfill_crosscheck(route: Route) -> None:
+        record_activity(
+            workspace_dir,
+            WorkActivity(
+                id=demo_activity_id,
+                kind="agent",
+                role="verify",
+                state="running",
+                claim_ids=["C-04"],
+                title="Cross-checking C-04",
+                summary="Checking spectrum bending against Fock diagonalization",
+                source="acpira",
+                session_id="demo-acpira-session",
+            ),
+            replace_claims=True,
+        )
+        route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(
+                {
+                    "ok": True,
+                    "result": {
+                        "delivered": True,
+                        "session_id": "demo-acpira-session",
+                    },
+                }
+            ),
+        )
+
+    page.route(f"{base_url}/api/rpc/acpira.crosscheck", _fulfill_crosscheck)
+    page.route(f"{base_url}/api/rpc/acpira.verify", _fulfill_crosscheck)
+
+    page.locator(".wb-claim-card").first.wait_for(state="visible", timeout=8000)
+    page.locator("button[data-zoom-action='macro']").first.click(timeout=2500)
+    page.wait_for_timeout(550)
+
+    home_pos = (165.0, 420.0)
+    frames: list[tuple[Path, int]] = []
+    try:
+        with tempfile.TemporaryDirectory(prefix="lemmata-km-gif-") as td:
+            frame_dir = Path(td)
+
+            def snap(dur_ms: int, key_tag: str | None = None) -> None:
+                idx = len(frames)
+                f_path = frame_dir / f"frame_{idx:03d}.png"
+                page.screenshot(path=str(f_path), full_page=False)
+                frames.append((f_path, dur_ms))
+                if key_tag and keyframes_dir is not None:
+                    keyframes_dir.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(f_path, keyframes_dir / f"{Path(spec.filename).stem}_{key_tag}.png")
+
+            # Frame 0 (Step 1 / 3): Macro section overview (exact match to final frame for seamless loop).
+            _set_demo_step(
+                page,
+                1,
+                3,
+                "Zoom across Macro sections, Meso claims, and Micro slides",
+                progress=0.33,
+                theme=spec.theme,
+            )
+            _set_demo_spotlight(page, None)
+            _set_demo_cursor(page, home_pos[0], home_pos[1], visible=True)
+            _audit_gif_beat(page, f"{spec.filename}:step1-macro", spec.theme, console_errs, page_errs, failed_reqs)
+            snap(1450, "step1_macro")
+
+            # Click 1: Macro -> Meso
+            meso_box = _locator_box(page, "button[data-zoom-action='meso']")
+            cursor_pos = _glide_demo_cursor(page, snap, home_pos, _box_center(meso_box), steps=8, frame_ms=50, arc_px=12.0)
+            _click_ripple_frames(page, snap, cursor_pos, meso_box, dwell_ms=220)
+
+            page.locator("button[data-zoom-action='meso']").first.click(timeout=2500)
+            page.locator(".wb-claim-card").first.wait_for(state="visible", timeout=5000)
+            page.wait_for_timeout(600)
+            _set_demo_cursor(page, cursor_pos[0], cursor_pos[1], visible=True)
+            _audit_gif_beat(page, f"{spec.filename}:step1-meso", spec.theme, console_errs, page_errs, failed_reqs)
+            snap(1650, "step1_meso")
+
+            # Click 2: Meso -> Micro
+            micro_box = _locator_box(page, "button[data-zoom-action='micro']")
+            cursor_pos = _glide_demo_cursor(page, snap, cursor_pos, _box_center(micro_box), steps=6, frame_ms=50, arc_px=-8.0)
+            _click_ripple_frames(page, snap, cursor_pos, micro_box, dwell_ms=220)
+
+            page.locator("button[data-zoom-action='micro']").first.click(timeout=2500)
+            page.wait_for_timeout(650)
+            _set_demo_cursor(page, cursor_pos[0], cursor_pos[1], visible=True)
+            _audit_gif_beat(page, f"{spec.filename}:step1-micro", spec.theme, console_errs, page_errs, failed_reqs)
+            snap(2050, "step1_micro")
+
+            # Click 3 (Step 2 / 3): Click C-04's header/title directly in Micro to open Claim Inspector (no Meso backtrack).
+            _set_demo_step(
+                page,
+                2,
+                3,
+                "Click a claim directly to inspect proof and notes",
+                progress=0.66,
+                theme=spec.theme,
+            )
+            c4_card_box = _locator_box(page, "[data-claim-id='C-04']")
+            # Click the top title band of the Micro card (clicking the center figure opens Expanded Slide).
+            c4_click_pos = (c4_card_box["x"] + c4_card_box["width"] * 0.45, c4_card_box["y"] + 26.0)
+            cursor_pos = _glide_demo_cursor(page, snap, cursor_pos, c4_click_pos, steps=9, frame_ms=50, arc_px=-18.0)
+            _click_ripple_frames(page, snap, cursor_pos, c4_card_box, dwell_ms=240)
+
+            page.mouse.click(c4_click_pos[0], c4_click_pos[1])
+            page.locator("[data-testid='claim-inspector']").wait_for(state="visible", timeout=5000)
+            page.wait_for_timeout(450)
+            _set_demo_cursor(page, cursor_pos[0], cursor_pos[1], visible=True)
+            _audit_gif_beat(page, f"{spec.filename}:step2-inspector", spec.theme, console_errs, page_errs, failed_reqs)
+            snap(1900, "step2_inspector")
+
+            # Click 4 (Step 3 / 3): Click Cross-check in Acpira -> shows live Running state.
+            _set_demo_step(
+                page,
+                3,
+                3,
+                "Launch a live cross-check in Acpira",
+                progress=1.0,
+                theme=spec.theme,
+            )
+            cc_btn_sel = "[data-testid='inspector-crosscheck'] button.wb-crosscheck-btn"
+            cc_box = _locator_box(page, cc_btn_sel)
+            cursor_pos = _glide_demo_cursor(page, snap, cursor_pos, _box_center(cc_box), steps=9, frame_ms=50, arc_px=-16.0)
+            _click_ripple_frames(page, snap, cursor_pos, cc_box, dwell_ms=260)
+
+            page.locator(cc_btn_sel).first.click(timeout=3000)
+            page.wait_for_timeout(200)
+            page.locator("button.wb-refresh-btn").first.click(timeout=2500)
+            page.locator("[data-testid='inspector-crosscheck'][data-crosscheck-state='running']").wait_for(
+                state="visible", timeout=5000
+            )
+            page.wait_for_timeout(250)
+            _set_demo_cursor(page, cursor_pos[0], cursor_pos[1], visible=True)
+            running_box = _locator_box(page, "[data-testid='inspector-crosscheck']")
+            _set_demo_spotlight(page, running_box, pad=3.0, radius=8.0)
+            _audit_gif_beat(page, f"{spec.filename}:step3-running", spec.theme, console_errs, page_errs, failed_reqs)
+            snap(520, "step3_running_spot")
+            _set_demo_spotlight(page, None)
+            snap(2150, "step3_running")
+
+            # Seamless Loop Closure: Unlink running activity -> Close Inspector -> Macro -> glide to home_pos.
+            unlink_sel = "[data-testid='inspector-crosscheck'] button[aria-label='Unlink from claim']"
+            unlink_box = _locator_box(page, unlink_sel)
+            cursor_pos = _glide_demo_cursor(page, snap, cursor_pos, _box_center(unlink_box), steps=6, frame_ms=50, arc_px=-8.0)
+            _click_ripple_frames(page, snap, cursor_pos, unlink_box, dwell_ms=200)
+
+            page.locator(unlink_sel).first.click(timeout=2500)
+            page.locator("[data-testid='inspector-crosscheck'][data-crosscheck-state='clean']").wait_for(
+                state="visible", timeout=5000
+            )
+            page.wait_for_timeout(220)
+            _set_demo_cursor(page, cursor_pos[0], cursor_pos[1], visible=True)
+            snap(260)
+
+            close_box = _locator_box(page, "button[aria-label='Close inspector']")
+            cursor_pos = _glide_demo_cursor(page, snap, cursor_pos, _box_center(close_box), steps=7, frame_ms=50, arc_px=-10.0)
+            _click_ripple_frames(page, snap, cursor_pos, close_box, dwell_ms=200)
+
+            page.locator("button[aria-label='Close inspector']").first.click(timeout=2500)
+            page.locator("[data-testid='claim-inspector']").wait_for(state="hidden", timeout=3000)
+            page.wait_for_timeout(320)
+            _set_demo_cursor(page, cursor_pos[0], cursor_pos[1], visible=True)
+            snap(280)
+
+            macro_box = _locator_box(page, "button[data-zoom-action='macro']")
+            cursor_pos = _glide_demo_cursor(page, snap, cursor_pos, _box_center(macro_box), steps=10, frame_ms=50, arc_px=16.0)
+            _click_ripple_frames(page, snap, cursor_pos, macro_box, dwell_ms=200)
+
+            page.locator("button[data-zoom-action='macro']").first.click(timeout=2500)
+            page.wait_for_timeout(550)
+            _set_demo_step(
+                page,
+                1,
+                3,
+                "Zoom across Macro sections, Meso claims, and Micro slides",
+                progress=0.33,
+                theme=spec.theme,
+            )
+            _glide_demo_cursor(page, snap, cursor_pos, home_pos, steps=7, frame_ms=50, arc_px=-10.0)
+
+            dest = out_dir / spec.filename
+            size_bytes, width, height = _encode_gif_ffmpeg(frames, dest)
+            total_ms = sum(d for _, d in frames)
+    finally:
+        remove_activity(workspace_dir, demo_activity_id)
+
+    return GifCaptureResult(
+        path=dest,
+        size_bytes=size_bytes,
+        width=width,
+        height=height,
+        theme=spec.theme,
+        kind=spec.kind,
+        frame_count=len(frames),
+        duration_ms=total_ms,
+    )
+
+
+def _seed_extra_demo_studies(workspace_dir: Path) -> None:
+    """Add one active running study and one finished green study for the Compute & Data GIF Studies drawer."""
+    marker = workspace_dir / ".lemmata" / ".extra_demo_studies_seeded"
+    if marker.exists():
+        return
+    run_store = LemmataRunStore(workspace_dir)
+    now_iso = datetime.now(UTC).isoformat(timespec="seconds")
+    solver_path = workspace_dir / "scripts" / "solve_anharmonic.py"
+    solver_version = hash_python_file(solver_path)
+    existing_runs = run_store.list_runs(limit=1)
+    conv_sha = existing_runs[0].conventions_sha256 if existing_runs else ""
+
+    # Study A: Running strong-coupling sweep (2 finished + 1 live running on Slurm with progress bar)
+    for idx, (lam, status, e0_val) in enumerate(
+        (
+            (10.0, RunStatus.SUCCESS, 1.50497),
+            (20.0, RunStatus.SUCCESS, 1.86569),
+            (50.0, RunStatus.RUNNING, None),
+        ),
+        start=1,
+    ):
+        rid = f"run-strong-{idx:02d}"
+        is_running = status == RunStatus.RUNNING
+        run_store.log_run(
+            RunCard(
+                run_id=rid,
+                name=f"strong_coupling_lam_{int(lam)}",
+                status=status,
+                scientific_intent=r"Test Symanzik $\lambda^{1/3}$ ground-state scaling for $\lambda \ge 10$.",
+                claim_ids=["C-05"],
+                logic_hash=solver_version.logic_hash,
+                ast_hash=solver_version.ast_hash,
+                source_hash=solver_version.source_hash,
+                conventions_sha256=conv_sha,
+                parameters=ParameterSplit(
+                    physical={"coupling": lam, "hbar": 1.0, "omega": 1.0},
+                    numerical={"fock_cutoff": 160},
+                ),
+                observables={} if is_running else {"e0": e0_val},
+                primary_observable="e0",
+                source_files=["scripts/solve_anharmonic.py"],
+                health_checks=[],
+                overall_health=HealthStatus.UNVERIFIED if is_running else HealthStatus.PASS,
+                coverage=RegimeCoverage(total_points=1, converged_points=0 if is_running else 1),
+                tags=[r"study:Strong-Coupling Asymptotics ($\lambda \ge 10$)", "strong-coupling"],
+                host="slurm:quest" if is_running else "local",
+                started_at=now_iso if is_running else f"2026-06-02T09:00:{idx:02d}+00:00",
+                runtime_seconds=None if is_running else 1.4,
+            )
+        )
+
+    prog_dir = workspace_dir / ".lemmata" / "progress"
+    prog_dir.mkdir(parents=True, exist_ok=True)
+    (prog_dir / "run-strong-03.json").write_text(
+        json.dumps(
+            {
+                "run_id": "run-strong-03",
+                "state": "running",
+                "pct": 64.0,
+                "step": 64,
+                "total": 100,
+                "message": "Diagonalizing N_cut = 160",
+                "pid": os.getpid(),
+                "updated_at": now_iso,
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    # Study B: Finished green perturbative benchmark (all converged)
+    for idx, lam in enumerate((0.01, 0.02, 0.05, 0.10), start=1):
+        run_store.log_run(
+            RunCard(
+                run_id=f"run-pert-{idx:02d}",
+                name=f"pert_bench_lam_{lam:.2f}",
+                status=RunStatus.SUCCESS,
+                scientific_intent=r"Verify linear perturbation accuracy in the weak-coupling regime $\lambda \le 0.1$.",
+                claim_ids=["C-01"],
+                logic_hash=solver_version.logic_hash,
+                ast_hash=solver_version.ast_hash,
+                source_hash=solver_version.source_hash,
+                conventions_sha256=conv_sha,
+                parameters=ParameterSplit(
+                    physical={"coupling": lam, "hbar": 1.0, "omega": 1.0},
+                    numerical={"fock_cutoff": 60},
+                ),
+                observables={"e0": round(0.5 + 0.75 * lam, 6)},
+                primary_observable="e0",
+                source_files=["scripts/solve_anharmonic.py"],
+                health_checks=[],
+                overall_health=HealthStatus.PASS,
+                coverage=RegimeCoverage(total_points=1, converged_points=1),
+                tags=[r"study:Weak-Coupling Benchmark ($\lambda \le 0.1$)", "benchmark"],
+                host="local",
+                started_at=f"2026-06-01T10:00:{idx:02d}+00:00",
+                runtime_seconds=0.08,
+            )
+        )
+
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("seeded\n", encoding="utf-8")
+
+
+def _capture_compute_monitor_gif(
+    page: Page,
+    base_url: str,
+    workspace_dir: Path,
+    spec: GifSpec,
+    out_dir: Path,
+    *,
+    workbench_js: bytes,
+    workbench_css: bytes,
+    keyframes_dir: Path | None = None,
+) -> GifCaptureResult:
+    _seed_extra_demo_studies(workspace_dir)
+    console_errs, page_errs, failed_reqs = _mount_vscode_preview(
+        page,
+        base_url,
+        tab="compute",
+        theme=spec.theme,
+        workbench_js=workbench_js,
+        workbench_css=workbench_css,
+    )
+    page.locator(".wb-study-title").first.wait_for(state="visible", timeout=8000)
+
+    # Ensure the Quartic Oscillator 2D sweep study is selected as our starting Frame 0 study.
+    studies_btn_sel = "button[title='Browse Studies'], button[title='Close Studies panel']"
+    if "Quartic Oscillator" not in (page.locator(".wb-study-title").first.inner_text() or ""):
+        page.locator(studies_btn_sel).first.click(timeout=3000)
+        page.locator(".wb-study-list").first.wait_for(state="visible", timeout=4000)
+        page.locator(".wb-study-list button:has-text('Quartic Oscillator')").first.click(timeout=3000)
+        page.wait_for_timeout(350)
+        if page.locator("button[title='Close Studies panel']").count() > 0:
+            page.locator("button[title='Close Studies panel']").first.click(timeout=2500)
+            page.wait_for_timeout(250)
+
+    page.locator("button[role='tab'][data-subview='sweep']").first.click(timeout=2500)
+    page.locator("button.wb-segmented-btn:text-is('2D Heatmap')").first.click(timeout=2500)
+    page.locator("[data-heatmap-cell]").first.wait_for(state="visible", timeout=5000)
+    page.evaluate("() => { const el = document.querySelector('.wb-study-main'); if (el) el.scrollTop = 0; }")
+    page.mouse.move(0, 0)
+    page.wait_for_timeout(350)
+
+    home_pos = (450.0, 155.0)
+    frames: list[tuple[Path, int]] = []
+    with tempfile.TemporaryDirectory(prefix="lemmata-cm-gif-") as td:
+        frame_dir = Path(td)
+
+        def snap(dur_ms: int, key_tag: str | None = None) -> None:
+            idx = len(frames)
+            f_path = frame_dir / f"frame_{idx:03d}.png"
+            page.screenshot(path=str(f_path), full_page=False)
+            frames.append((f_path, dur_ms))
+            if key_tag and keyframes_dir is not None:
+                keyframes_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f_path, keyframes_dir / f"{Path(spec.filename).stem}_{key_tag}.png")
+
+        # Frame 0 (Step 1 / 2): Monitor running and finished studies + sweeps (matches final frame seamlessly).
+        _set_demo_step(
+            page,
+            1,
+            2,
+            "Monitor running and finished studies across parameter sweeps",
+            progress=0.50,
+            theme=spec.theme,
+        )
+        _set_demo_spotlight(page, None)
+        _set_demo_cursor(page, home_pos[0], home_pos[1], visible=True)
+        _audit_gif_beat(page, f"{spec.filename}:step1-heatmap", spec.theme, console_errs, page_errs, failed_reqs)
+        snap(1200, "step1_heatmap")
+
+        # Click 1: Open Studies panel to show live Running + Finished studies side by side.
+        studies_box = _locator_box(page, studies_btn_sel)
+        cursor_pos = _glide_demo_cursor(page, snap, home_pos, _box_center(studies_box), steps=8, frame_ms=50, arc_px=-12.0)
+        _click_ripple_frames(page, snap, cursor_pos, studies_box, dwell_ms=220)
+
+        page.locator(studies_btn_sel).first.click(timeout=3000)
+        page.locator(".wb-study-list").first.wait_for(state="visible", timeout=4000)
+        page.wait_for_timeout(320)
+        _set_demo_cursor(page, cursor_pos[0], cursor_pos[1], visible=True)
+        _audit_gif_beat(page, f"{spec.filename}:step1-studies", spec.theme, console_errs, page_errs, failed_reqs)
+        snap(2350, "step1_studies")
+
+        # Click 2: Close Studies panel cleanly before inspecting an unconverged cell.
+        studies_close_box = _locator_box(page, studies_btn_sel)
+        _click_ripple_frames(page, snap, cursor_pos, studies_close_box, dwell_ms=180)
+        page.locator(studies_btn_sel).first.click(timeout=3000)
+        page.wait_for_timeout(280)
+        _set_demo_cursor(page, cursor_pos[0], cursor_pos[1], visible=True)
+        snap(320)
+
+        # Click 3: Glide -> unconverged cell -> hover live readout -> strong click -> Run Details opens.
+        warn_sel = "[data-heatmap-cell='true'][data-cell-health='warn']"
+        warn_box = _locator_box(page, warn_sel, use_last=True)
+        cursor_pos = _glide_demo_cursor(page, snap, cursor_pos, _box_center(warn_box), steps=10, frame_ms=50, arc_px=16.0)
+        page.locator(warn_sel).last.hover(timeout=3000)
+        page.wait_for_timeout(150)
+        _click_ripple_frames(page, snap, cursor_pos, warn_box, dwell_ms=260)
+
+        page.locator(warn_sel).last.click(timeout=3000)
+        page.locator("[data-testid='run-inspector']").wait_for(state="visible", timeout=4000)
+        page.wait_for_timeout(320)
+        _set_demo_cursor(page, cursor_pos[0], cursor_pos[1], visible=True)
+        _audit_gif_beat(page, f"{spec.filename}:step1-drawer", spec.theme, console_errs, page_errs, failed_reqs)
+        snap(2300, "step1_drawer")
+
+        # Click 4: Close Run Details cleanly.
+        close_box = _locator_box(page, "button[aria-label='Close run details']")
+        cursor_pos = _glide_demo_cursor(page, snap, cursor_pos, _box_center(close_box), steps=9, frame_ms=50, arc_px=-16.0)
+        _click_ripple_frames(page, snap, cursor_pos, close_box, dwell_ms=200)
+
+        page.locator("button[aria-label='Close run details']").first.click(timeout=2500)
+        page.locator("[data-testid='run-inspector']").wait_for(state="hidden", timeout=3000)
+        page.wait_for_timeout(250)
+        _set_demo_cursor(page, cursor_pos[0], cursor_pos[1], visible=True)
+        snap(320)
+
+        # Click 5 (Step 2 / 2): Explore Data — click Data tab -> shows anharmonic_sweep.h5 3D array with zero scroll.
+        _set_demo_step(
+            page,
+            2,
+            2,
+            "Explore and slice raw HDF5 arrays in place",
+            progress=1.0,
+            theme=spec.theme,
+        )
+        data_box = _locator_box(page, "button[role='tab'][data-subview='data']")
+        cursor_pos = _glide_demo_cursor(page, snap, cursor_pos, _box_center(data_box), steps=9, frame_ms=50, arc_px=-12.0)
+        _click_ripple_frames(page, snap, cursor_pos, data_box, dwell_ms=220)
+
+        page.locator("button[role='tab'][data-subview='data']").first.click(timeout=2500)
+        page.locator(".wb-data-filebar").first.wait_for(state="visible", timeout=5000)
+        page.wait_for_timeout(400)
+        _set_demo_cursor(page, cursor_pos[0], cursor_pos[1], visible=True)
+        _audit_gif_beat(page, f"{spec.filename}:step2-data-h5", spec.theme, console_errs, page_errs, failed_reqs)
+        snap(1400, "step2_data_h5")
+
+        # Click 6: One clean slice click — switch FOCK CUTOFFS slice from 10 -> 80.
+        cut80_sel = "button:text-is('80')"
+        cut80_box = _locator_box(page, cut80_sel)
+        cursor_pos = _glide_demo_cursor(page, snap, cursor_pos, _box_center(cut80_box), steps=8, frame_ms=50, arc_px=12.0)
+        _click_ripple_frames(page, snap, cursor_pos, cut80_box, dwell_ms=220)
+
+        page.locator(cut80_sel).first.click(timeout=3000)
+        page.wait_for_timeout(350)
+        _set_demo_cursor(page, cursor_pos[0], cursor_pos[1], visible=True)
+        _audit_gif_beat(page, f"{spec.filename}:step2-data-slice80", spec.theme, console_errs, page_errs, failed_reqs)
+        snap(2300, "step2_data_slice80")
+
+        # Seamless Loop Closure: Click Sweep tab -> returns straight to Sweep 2D Heatmap -> glide back to home_pos.
+        sweep_box = _locator_box(page, "button[role='tab'][data-subview='sweep']")
+        cursor_pos = _glide_demo_cursor(page, snap, cursor_pos, _box_center(sweep_box), steps=9, frame_ms=50, arc_px=-14.0)
+        _click_ripple_frames(page, snap, cursor_pos, sweep_box, dwell_ms=200)
+
+        page.locator("button[role='tab'][data-subview='sweep']").first.click(timeout=2500)
+        page.locator("[data-heatmap-cell]").first.wait_for(state="visible", timeout=5000)
+        page.mouse.move(0, 0)
+        page.wait_for_timeout(320)
+        _set_demo_step(
+            page,
+            1,
+            2,
+            "Monitor running and finished studies across parameter sweeps",
+            progress=0.50,
+            theme=spec.theme,
+        )
+        _glide_demo_cursor(page, snap, cursor_pos, home_pos, steps=7, frame_ms=50, arc_px=-8.0)
+
+        dest = out_dir / spec.filename
+        size_bytes, width, height = _encode_gif_ffmpeg(frames, dest)
+        total_ms = sum(d for _, d in frames)
+
+    return GifCaptureResult(
+        path=dest,
+        size_bytes=size_bytes,
+        width=width,
+        height=height,
+        theme=spec.theme,
+        kind=spec.kind,
+        frame_count=len(frames),
+        duration_ms=total_ms,
+    )
+
+
 def capture_doc_screenshots(
     *,
     out_dir: Path = DEFAULT_OUT_DIR,
     keep_workspace: Path | None = None,
     specs: Sequence[ScreenshotSpec] = SCREENSHOT_SPECS,
     diagram_specs: Sequence[DiagramSpec] = DIAGRAM_SPECS,
+    gif_specs: Sequence[GifSpec] = GIF_SPECS,
+    keyframes_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Build the demo workspace, start `create_view_server`, and capture all documentation assets."""
     workbench_js, workbench_css = _load_vscode_bundles()
@@ -4280,6 +4382,7 @@ def capture_doc_screenshots(
 
         results: list[CaptureResult] = []
         diagram_results: list[DiagramCaptureResult] = []
+        gif_results: list[GifCaptureResult] = []
         try:
             launch_kwargs: dict[str, Any] = {"headless": True}
             if chrome_bin is not None:
@@ -4326,6 +4429,44 @@ def capture_doc_screenshots(
                             )
                         finally:
                             ctx.close()
+                    for gif_spec in gif_specs:
+                        ctx = browser.new_context(
+                            viewport={
+                                "width": gif_spec.viewport_width,
+                                "height": gif_spec.viewport_height,
+                            },
+                            device_scale_factor=1,
+                        )
+                        try:
+                            page = ctx.new_page()
+                            if gif_spec.kind == "knowledge_tour":
+                                gif_results.append(
+                                    _capture_knowledge_map_gif(
+                                        page,
+                                        base_url,
+                                        workspace_dir,
+                                        gif_spec,
+                                        resolved_out,
+                                        workbench_js=workbench_js,
+                                        workbench_css=workbench_css,
+                                        keyframes_dir=keyframes_dir,
+                                    )
+                                )
+                            else:
+                                gif_results.append(
+                                    _capture_compute_monitor_gif(
+                                        page,
+                                        base_url,
+                                        workspace_dir,
+                                        gif_spec,
+                                        resolved_out,
+                                        workbench_js=workbench_js,
+                                        workbench_css=workbench_css,
+                                        keyframes_dir=keyframes_dir,
+                                    )
+                                )
+                        finally:
+                            ctx.close()
                 finally:
                     browser.close()
         finally:
@@ -4363,6 +4504,19 @@ def capture_doc_screenshots(
                 }
                 for d in diagram_results
             ],
+            "gifs": [
+                {
+                    "path": str(g.path),
+                    "bytes": g.size_bytes,
+                    "width": g.width,
+                    "height": g.height,
+                    "theme": g.theme,
+                    "kind": g.kind,
+                    "frames": g.frame_count,
+                    "duration_ms": g.duration_ms,
+                }
+                for g in gif_results
+            ],
         }
 
     if keep_workspace is not None:
@@ -4378,13 +4532,13 @@ def capture_doc_screenshots(
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Build the 1D quartic anharmonic oscillator demo workspace and capture Visual Workbench screenshots."
+        description="Build the 1D quartic anharmonic oscillator demo workspace and capture documentation assets."
     )
     parser.add_argument(
         "--out-dir",
         type=Path,
         default=DEFAULT_OUT_DIR,
-        help="Destination directory for rendered PNG screenshots (default: docs/assets).",
+        help="Destination directory for rendered PNG screenshots and GIFs (default: docs/assets).",
     )
     parser.add_argument(
         "--keep-workspace",
@@ -4392,8 +4546,27 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="Optional directory to persist the generated example workspace instead of a TemporaryDirectory.",
     )
+    parser.add_argument(
+        "--only",
+        choices=("all", "screenshots", "diagrams", "gifs"),
+        default="all",
+        help="Optional subset of asset groups to capture (default: all).",
+    )
+    parser.add_argument(
+        "--keyframes-dir",
+        type=Path,
+        default=None,
+        help="Optional directory where settled GIF beat keyframes are copied for visual inspection.",
+    )
     args = parser.parse_args(argv)
-    summary = capture_doc_screenshots(out_dir=args.out_dir, keep_workspace=args.keep_workspace)
+    summary = capture_doc_screenshots(
+        out_dir=args.out_dir,
+        keep_workspace=args.keep_workspace,
+        specs=SCREENSHOT_SPECS if args.only in ("all", "screenshots") else (),
+        diagram_specs=DIAGRAM_SPECS if args.only in ("all", "diagrams") else (),
+        gif_specs=GIF_SPECS if args.only in ("all", "gifs") else (),
+        keyframes_dir=args.keyframes_dir,
+    )
     print(json.dumps(summary, indent=2))
     return 0
 
