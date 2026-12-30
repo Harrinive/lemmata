@@ -214,7 +214,7 @@ uv run --with matplotlib python scripts/capture_doc_screenshots.py
 ├── templates/                  # Project starter templates (`config.yaml`, `conventions.yaml`, `BACKTRACKS.md`, LaTeX, Marimo)
 ├── scripts/                    # Installers, bundle builder, `h5grove`, doc screenshot generator, release gate
 ├── upstream/                   # Upstream Repo Radar registry, health dashboard, and swap playbooks
-├── demos-and-benchmarks/       # Completed research examples and their evaluation materials
+├── demos-and-benchmarks/       # Completed superconducting-transmon demo workspace
 ├── docs/assets/                # Dark and light VS Code screenshots, diagrams, and animated GIF tours
 ├── docs/decisions/             # Append-only Architecture Decision Records (ADRs 0001 through 0008)
 ├── docs/canons/                # Immutable UI/UX, backend workflow, and Knowledge Map evaluation canons

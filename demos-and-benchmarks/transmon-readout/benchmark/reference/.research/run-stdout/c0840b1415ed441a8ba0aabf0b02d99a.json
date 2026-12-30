@@ -1,7 +1,0 @@
-{
-  "run_id": "run-baa4c46d",
-  "started_at": "2026-12-28T04:10:44.975358+00:00",
-  "exit_code": 0,
-  "truncated": false,
-  "stdout": "CONVERGENCE: {\"convergence_cutoffs\": [512.0, 1024.0, 2048.0, 4096.0], \"convergence_values\": [0.03012521435617211, 0.019012521157382636, 0.012078991453256326, 0.007648441484675826], \"convergence_tol\": 0.005}\nMETRICS_JSON: {\"charge_band_min\": 0.001953125, \"charge_band_max\": 0.0048828125, \"charge_upper_max\": 0.009684283624181608, \"charge_control_7\": 0.02490234375, \"charge_control_7p5\": 0.0302734375, \"charge_weighted_max\": 0.0055201037897689926, \"charge_basis_14_16\": 0.00390625, \"charge_basis_16_18\": 0.0, \"transition_band_min\": 0.0009765625, \"transition_band_max\": 0.004638671875, \"transition_upper_max\": 0.009351522087964786, \"transition_control_7\": 0.01513671875, \"transition_control_7p5\": 0.023193359375, \"transition_weighted_max\": 0.00684660375151326, \"transition_basis_14_16\": 0.001953125, \"transition_basis_16_18\": 0.0, \"max_band_change_1024\": 0.00390625, \"max_band_change_2048\": 0.00341796875, \"max_band_change_4096\": 0.002197265625, \"max_band_uncertainty_span\": 0.007648441484675826, \"charge_matched_change_1024\": 0.001953125, \"charge_band_union\": 0.052001953125, \"transition_matched_change_1024\": 0.0009765625, \"transition_band_union\": 0.04296875}\n"
-}

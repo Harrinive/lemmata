@@ -1,7 +1,0 @@
-{
-  "run_id": "run-1cb3bc30",
-  "started_at": "2026-12-28T02:01:09.753008+00:00",
-  "exit_code": 0,
-  "truncated": false,
-  "stdout": "means [ 9.61925843 12.33695264] choices [ 9. 12.] tails [0.00043925 0.00068563] restricted [10.288146776034015, 13.03253854297695]\nCONVERGENCE: {\"convergence_cutoffs\": [36.0, 44.0, 52.0, 60.0], \"convergence_values\": [0.0009999888792892957, 0.000999999999364558, 0.0009999999999999974, 0.0010000000000000063], \"convergence_tol\": 1e-12}\nMETRICS_JSON: {\"charge_mean\": 9.619258434470257, \"transition_mean\": 12.336952635938637, \"charge_tail\": 0.0004392518577292991, \"transition_tail\": 0.0006856332013882274, \"max_series_error\": 1.2793585635328952e-17}\n"
-}

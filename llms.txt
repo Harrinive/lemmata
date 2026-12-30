@@ -23,7 +23,7 @@ Core workflows cover semantic-zoom Knowledge Map reading and multi-select triage
 
 ## Examples and Releases
 
-- [Transmon Readout Demo and Benchmark](demos-and-benchmarks/transmon-readout/README.md): Completed Trial 8 superconducting-transmon workspace, curated reference solution, and 100-point rubric.
+- [Transmon Readout Demo](demos-and-benchmarks/transmon-readout/README.md): Completed superconducting-transmon readout workspace and fresh-run guide.
 - [Roadmap](ROADMAP.md): Maturity matrix, validation scope, completed milestones, and planned releases.
 - [Changelog](CHANGELOG.md): Release history including v0.6.0 multi-select, unified status, cross-checks, and performance updates.
 - [Evaluation Suite](evals/README.md): Offline harness tests, browser accessibility checks, and live benchmark runners.

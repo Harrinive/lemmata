@@ -1,5 +1,0 @@
-# Preserve the exact submission bytes checked by the four grading manifests.
-review/evidence/** -text
-review/evidence/**/*.md whitespace=-blank-at-eol,-blank-at-eof
-# Verification records also bind these files to their original bytes.
-reference/** -text

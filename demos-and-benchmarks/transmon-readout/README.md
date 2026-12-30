@@ -1,11 +1,6 @@
 # Transmon readout
 
-How hard can a fixed-frequency transmon be driven before dispersive readout becomes unreliable? The same [starting question](demo/lemmata/claims/Q-01.md) underlies both workspaces.
-
-| Start here | What you can explore |
-|---|---|
-| [Demo](demo/) | A completed research session from Trial 8. Follow 19 claims through four studies and inspect the seven figures and their numerical data. |
-| [Benchmark](benchmark/README.md) | A curated [reference solution](benchmark/reference/Guide.md), a [100-point scoring sheet](benchmark/scoring/TRANSMON_DEMO_SCORING.md), and [independent reviews](benchmark/review/report.md). |
+How hard can a fixed-frequency transmon be driven before dispersive readout becomes unreliable? Follow 19 claims through four studies and inspect seven figures and their numerical data starting from [Q-01](demo/lemmata/claims/Q-01.md) in [`demo/`](demo/).
 
 ## Explore the completed research
 
@@ -15,23 +10,13 @@ Open [`demo/`](demo/) as a project in Acpira or VS Code with Lemmata. To open th
 uv run lemmata view demos-and-benchmarks/transmon-readout/demo
 ```
 
-Start at **Q-01** in the Knowledge Map. Follow the links from the bare spectrum to the driven resonances, then inspect the operating map and the quantized calculation in **Compute & Data**. Each study links to the scripts, figures and saved arrays.
+Start at **Q-01** in the Knowledge Map. Follow the links from the bare spectrum to the driven resonances, then inspect the operating map and the quantized calculation in **Compute & Data**. Each study links to the scripts, figures, and saved arrays.
 
-The demo preserves the investigation as it was completed. The [Trial 8 audit](../../docs/audits/trials/trial-08.md) explains where a coarse offset-charge grid missed narrow avoided crossings. Read the audit before relying on the reported worst-case mixing bound.
-
-## Compare with the reference
-
-The [benchmark reference](benchmark/reference/) combines results from Trials 9 and 11 with independent calculations. It covers both interpretations of the quoted 100 MHz coupling. The rubric accepts either consistent interpretation.
-
-```sh
-uv run lemmata view demos-and-benchmarks/transmon-readout/benchmark/reference
-```
-
-For an offline view, open [Readout.html](benchmark/reference/Readout.html) locally. For a new evaluation, follow the [operator checklist](benchmark/operator/Next%20round.md).
+The demo preserves the investigation as it was completed. Note that its coarse offset-charge grid missed narrow avoided crossings, so treat the workspace as a walkthrough rather than a definitive worst-case mixing bound.
 
 ## Run a fresh investigation
 
-Keep the completed workspaces intact. From the repository root, prepare a separate working copy. **Running the first command again resets that copy and removes its generated results.** Archive any results you want to keep before resetting.
+Keep the completed workspace intact. From the repository root, prepare a separate working copy. **Running the first command again resets that copy and removes its generated results.** Archive any results you want to keep before resetting.
 
 ```sh
 uv run python scripts/reset_demo_seed.py --verify
@@ -40,7 +25,7 @@ uv sync --frozen --project evals/transmon-readout-run
 
 Open `evals/transmon-readout-run/` as a standalone project. Check that the Knowledge Map contains only **Q-01** and **Compute & Data** is empty. The seed fixes $E_J/h=14.0\,\mathrm{GHz}$, $E_C/h=0.28\,\mathrm{GHz}$ and $g/(2\pi)=0.10\,\mathrm{GHz}$. The [conventions](demo/lemmata/conventions.yaml) define the units and signs.
 
-Give the researcher only the fresh workspace and the prompt below. Keep earlier results, the benchmark and this guide outside the session.
+Give the researcher only the fresh workspace and the prompt below. Keep earlier results and this guide outside the session.
 
 ### Original prompt
 
@@ -56,5 +41,3 @@ Let the researcher choose the methods, stages and stopping point. Leave the ques
 - **Presentation.** Check that the final answer explains the mechanism and its limitations. Figures should carry numerical comparisons and equations should express the mathematical relationships.
 
 To inspect open questions and pending reviews, run `uv run lemmata frontier -w evals/transmon-readout-run` from the repository root.
-
-See the [evaluation playbook](../../evals/e2e_hillclimb.md) for the complete procedure and the [trial history](../../evals/e2e_history.jsonl) for earlier scores.

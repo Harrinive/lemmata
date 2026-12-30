@@ -1,7 +1,0 @@
-{
-  "run_id": "run-1f88ef27",
-  "started_at": "2026-12-28T02:36:10.541116+00:00",
-  "exit_code": 0,
-  "truncated": false,
-  "stdout": "CONVERGENCE: {\"convergence_cutoffs\": [51.0, 101.0, 201.0, 401.0], \"convergence_values\": [2.2644422301780764, 2.2644422301780764, 2.264442603333805, 2.2644422301780764], \"convergence_tol\": 0.0001}\nMETRICS_JSON: {\"charge_at_7p26_MHz\": -2.2285265607493443, \"charge_min_MHz\": -2.2644422301780764, \"charge_max_MHz\": -2.1260690112825387, \"charge_last_mesh_change_MHz\": 1.8966019865729322e-06, \"transition_at_7p26_MHz\": -1.891169993562869, \"transition_min_MHz\": -1.9218446359872132, \"transition_max_MHz\": -1.8036909093979148, \"transition_last_mesh_change_MHz\": 6.7840133510799205e-06}\n"
-}

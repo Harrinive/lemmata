@@ -113,5 +113,5 @@ You can also open `demos-and-benchmarks/transmon-readout/demo` directly in VS Co
 | [docs/research-loop.md](docs/research-loop.md) | Bounded terminal loops, wall-clock and cycle budgets, and Slurm admission rules |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | System layers, storage contracts, verification flow, security controls, and [ADRs](docs/decisions/README.md) |
 | [ROADMAP.md](ROADMAP.md) & [CHANGELOG.md](CHANGELOG.md) | Maturity gates, completed releases, and planned milestones |
-| [demos-and-benchmarks/transmon-readout/README.md](demos-and-benchmarks/transmon-readout/README.md) | Completed Trial 8 transmon readout workspace, curated reference benchmark, and 100-point rubric |
+| [demos-and-benchmarks/transmon-readout/README.md](demos-and-benchmarks/transmon-readout/README.md) | Completed superconducting-transmon readout demo workspace and fresh-run guide |
 | [CONTRIBUTING.md](CONTRIBUTING.md) & [SECURITY.md](SECURITY.md) | Offline tests, CI checks, security boundaries, and [MIT license](LICENSE) |
