@@ -55,10 +55,14 @@ The Knowledge Map MUST look and feel like a crisp, calm cartographic overview of
 4. **Calm Epistemic Color Semantics ONLY**:
    - Colors communicate scientific epistemic status exclusively: muted emerald (`Accepted` / `verified`), warm amber (`stale`), restrained crimson (`refuted`), neutral slate (`Working` / `proposed`), dim muted gray (`superseded`/`quarantined`).
    - Never use decorative rainbow borders, glowing neon halos, or per-category bright color riots.
-5. **Focus-Cone Quiet Edges**:
+5. **Focus-Cone Quiet Edges & Uniform Macro Highlighting ([ADR 0008](../decisions/0008-compact-knowledge-map-legend-and-uniform-macro-edges.md))**:
    - Default view keeps edge labels hidden and edges subtle so structure reads cleanly at a glance.
    - Hovering or selecting any node dims unrelated nodes/edges to ~`0.25` opacity and illuminates the direct upstream/downstream causal cone plus edge kind labels (`supports`, `depends on`, `refutes`, etc.).
-6. **Single-Click Docked Split Inspector & Double-Click Native Split-Pane Jump**:
+   - In Macro view, highlight all incident cross-section edges and connected neighbor section cards uniformly in brand accent color—never split outgoing vs. incoming Macro edges into separate hues (arrowheads already show direction).
+6. **Compact Wrapping `?` Legend Popover ([ADR 0008](../decisions/0008-compact-knowledge-map-legend-and-uniform-macro-edges.md))**:
+   - Keep the `?` legend closed by default and render it as a compact, wrapping category popover (`Card`, `Cross-check`, and `Edges` in Meso/Micro only) that fits narrow panes (`<= 360 px`) with zero horizontal overflow or clipping.
+   - Never repeat top-bar `Status` filters, dock `Controls` hints, or Macro `Outgoing`/`Incoming` edge entries inside the legend.
+7. **Single-Click Docked Split Inspector & Double-Click Native Split-Pane Jump**:
    - Single-clicking a node opens a flush right-hand docked VS Code split inspector (with draggable resize sash and zero canvas occlusion) showing full editorial-serif KaTeX `Notes`, full-DPI `webview.asWebviewUri` (or `/api/file`) figures, parameter regime table, 1-click `Accept` (`kg.accept_claim`), clickable `Connections` (`Feeds into` / `Follows from`), and Proposed Change diffs.
    - Double-clicking a node or clicking an attached artifact opens the backing `.md`, `.tex`, `.py`, `.png`, or `.h5` file natively in an adjacent VS Code split pane (`vscode.open` / `vscode-h5web`).
 

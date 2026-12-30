@@ -19,7 +19,7 @@ Core workflows cover semantic-zoom Knowledge Map reading and multi-select triage
 - [Verification and Review](docs/verification-review.md): Numerical receipts, canonical `working` and `accepted` semantics, revision-pinned cross-checks, derived staleness, and batch recovery.
 - [Terminal Research Loops](docs/research-loop.md): `lemmata frontier`, `step`, and `run` wall-clock budgets, Slurm admission rules, and isolated read-only review.
 - [Architecture](ARCHITECTURE.md): Eight-package layer boundaries, protocol interfaces, storage contracts, and security controls.
-- [Architecture Decision Records](docs/decisions/README.md): Append-only ADRs `0001` through `0007` covering claim ontology, storage, inspection tiers, and UI design.
+- [Architecture Decision Records](docs/decisions/README.md): Append-only ADRs `0001` through `0008` covering claim ontology, storage, inspection tiers, and UI design.
 
 ## Examples and Releases
 
