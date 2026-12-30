@@ -368,6 +368,10 @@ def test_ci_and_release_workflows_cover_bridge_companion() -> None:
     ci_raw = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     ci_yaml = yaml.safe_load(ci_raw)
     vs_steps = ci_yaml["jobs"]["vscode-extension"]["steps"]
+    assert any(
+        s.get("working-directory") == "vscode-extension" and "npm test" in str(s.get("run", ""))
+        for s in vs_steps
+    )
     bridge_ci_steps = [
         s for s in vs_steps if s.get("working-directory") == "vscode-extension/bridge"
     ]

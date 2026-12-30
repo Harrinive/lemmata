@@ -167,6 +167,9 @@ jobs:
       - name: Build bundles
         working-directory: vscode-extension
         run: npm run build
+      - name: Unit tests
+        working-directory: vscode-extension
+        run: npm test
       - name: Typecheck, build & test VS Code Acpira Bridge companion
         working-directory: vscode-extension/bridge
         run: |
