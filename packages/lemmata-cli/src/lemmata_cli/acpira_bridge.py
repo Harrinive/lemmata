@@ -228,8 +228,24 @@ class AcpiraLocalBridge:
                     claim_id = (
                         str(cid_raw).strip() if isinstance(cid_raw, str) and cid_raw.strip() else None
                     )
+                    raw_cids = data.get("claim_ids")
+                    claim_ids = (
+                        [str(c).strip() for c in raw_cids if isinstance(c, str) and c.strip()]
+                        if isinstance(raw_cids, list)
+                        else None
+                    )
+                    if claim_id and claim_ids is None:
+                        claim_ids = [claim_id]
+                    elif claim_ids and not claim_id:
+                        claim_id = claim_ids[0]
                     try:
-                        extra = on_verify(prompt, cwd_raw.strip(), claim_id)
+                        if claim_ids:
+                            try:
+                                extra = on_verify(prompt, cwd_raw.strip(), claim_id, claim_ids=claim_ids)  # type: ignore[call-arg]
+                            except TypeError:
+                                extra = on_verify(prompt, cwd_raw.strip(), claim_id)
+                        else:
+                            extra = on_verify(prompt, cwd_raw.strip(), claim_id)
                     except Exception as exc:
                         self._send_json(
                             {"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR
@@ -459,6 +475,7 @@ def start_crosscheck_in_acpira(
     *,
     cwd: Path | str,
     claim_id: str | None = None,
+    claim_ids: list[str] | None = None,
     timeout: float = 3.0,
     state_path: Path | None = None,
 ) -> dict[str, Any]:
@@ -466,7 +483,13 @@ def start_crosscheck_in_acpira(
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("Cross-check prompt must be a non-empty string")
     resolved_cwd = str(Path(cwd).expanduser().resolve())
-    payload = {"prompt": prompt, "cwd": resolved_cwd, "claim_id": claim_id}
+    cleaned_ids = list(dict.fromkeys(str(c).strip() for c in (claim_ids or []) if str(c).strip()))
+    primary_id = (claim_id or "").strip() or (cleaned_ids[0] if cleaned_ids else None)
+    if primary_id and primary_id not in cleaned_ids:
+        cleaned_ids.insert(0, primary_id)
+    payload: dict[str, Any] = {"prompt": prompt, "cwd": resolved_cwd, "claim_id": primary_id}
+    if cleaned_ids:
+        payload["claim_ids"] = cleaned_ids
     res = _post_bridge(
         "/crosscheck",
         payload,
@@ -488,6 +511,7 @@ def start_verify_in_acpira(
     *,
     cwd: Path | str,
     claim_id: str | None = None,
+    claim_ids: list[str] | None = None,
     timeout: float = 3.0,
     state_path: Path | None = None,
 ) -> dict[str, Any]:
@@ -496,6 +520,7 @@ def start_verify_in_acpira(
         prompt,
         cwd=cwd,
         claim_id=claim_id,
+        claim_ids=claim_ids,
         timeout=timeout,
         state_path=state_path,
     )

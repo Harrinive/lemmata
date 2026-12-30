@@ -1,4 +1,4 @@
-"""Unified Acpira v2.2.4 resident runtime for `lemmata` (v0.5.3).
+"""Unified Acpira v2.2.4 resident runtime for `lemmata` (v0.6.0).
 
 Re-execs into the workspace `.venv/bin/python` via `workspace_bin.json` WITHOUT
 dereferencing the interpreter symlink so `.venv/pyvenv.cfg` and `.venv` site-packages
@@ -122,7 +122,7 @@ from lemmata_kg import (  # noqa: E402
 )
 from lemmata_kg.activity import default_acpira_sessions_db_path, has_active_local_runs  # noqa: E402
 
-plugin = Plugin("lemmata", version="0.5.3")
+plugin = Plugin("lemmata", version="0.6.0")
 _bridge_lock = threading.Lock()
 _acpira_bridge: AcpiraLocalBridge | None = None
 _tracked_workspaces_lock = threading.Lock()
@@ -663,7 +663,13 @@ def _handle_bridge_quote(
     return {"session": sid}
 
 
-def _handle_bridge_verify(prompt: str, cwd: str, claim_id: str | None) -> dict[str, Any]:
+def _handle_bridge_verify(
+    prompt: str,
+    cwd: str,
+    claim_id: str | None,
+    *,
+    claim_ids: list[str] | None = None,
+) -> dict[str, Any]:
     if not plugin.engine_connected:
         raise RuntimeError("Acpira engine is not connected")
     sid = plugin.session_start(cwd=str(cwd), prompt=prompt, category="verify")
@@ -673,11 +679,29 @@ def _handle_bridge_verify(prompt: str, cwd: str, claim_id: str | None) -> dict[s
     plugin.set_cached_session_cwd(sid, str(ws_path))
     plugin.set_last_active_cwd(str(ws_path))
     plugin.note_active_session(sid, str(ws_path))
+    cleaned_ids = list(
+        dict.fromkeys(
+            [
+                *(
+                    [claim_id.strip()]
+                    if isinstance(claim_id, str) and claim_id.strip()
+                    else []
+                ),
+                *[str(c).strip() for c in (claim_ids or []) if isinstance(c, str) and str(c).strip()],
+            ]
+        )
+    )
+    primary_id = cleaned_ids[0] if cleaned_ids else None
     with contextlib.suppress(Exception):
         if ws_path.is_dir():
             _remember_activity_workspace(ws_path)
-            if claim_id:
-                claim_title = _claim_title_or_default(ws_path, claim_id, claim_id)
+            if len(cleaned_ids) > 1:
+                preview = ", ".join(cleaned_ids[:2])
+                extra_n = len(cleaned_ids) - 2
+                suffix = f" +{extra_n}" if extra_n > 0 else ""
+                title = f"Cross-check: {len(cleaned_ids)} claims ({preview}{suffix})"
+            elif primary_id:
+                claim_title = _claim_title_or_default(ws_path, primary_id, primary_id)
                 title = f"Cross-check: {claim_title}"
             else:
                 title = "Cross-check chat"
@@ -689,9 +713,13 @@ def _handle_bridge_verify(prompt: str, cwd: str, claim_id: str | None) -> dict[s
                     kind="agent",
                     role="verify",
                     state="running",
-                    claim_ids=[claim_id] if claim_id else [],
+                    claim_ids=cleaned_ids,
                     title=title,
-                    summary="Cross-check chat started",
+                    summary=(
+                        f"Cross-check chat started for {len(cleaned_ids)} claims"
+                        if len(cleaned_ids) > 1
+                        else "Cross-check chat started"
+                    ),
                     source="acpira",
                     session_id=sid,
                 ),
@@ -707,10 +735,17 @@ def _handle_bridge_verify(prompt: str, cwd: str, claim_id: str | None) -> dict[s
             level="warn",
         )
     plugin.ui_post({"kind": "refresh", "source": "acpira.crosscheck"})
-    plugin.ui_toast(
-        f"Opened cross-check chat for {claim_id}" if claim_id else "Opened cross-check chat"
+    toast_msg = (
+        f"Opened cross-check chat for {len(cleaned_ids)} claims"
+        if len(cleaned_ids) > 1
+        else (
+            f"Opened cross-check chat for {primary_id}"
+            if primary_id
+            else "Opened cross-check chat"
+        )
     )
-    return {"session": sid, "claim_id": claim_id, "opened": opened}
+    plugin.ui_toast(toast_msg)
+    return {"session": sid, "claim_id": primary_id, "claim_ids": cleaned_ids, "opened": opened}
 
 
 def _handle_bridge_focus(session_id: str) -> dict[str, Any]:
@@ -1572,14 +1607,29 @@ def rpc_kg_move_claim_section(params: dict[str, Any]) -> dict[str, Any]:
     return _dispatch_and_refresh("kg.move_claim_section", params)
 
 
+@plugin.rpc("kg.move_claims_section")
+def rpc_kg_move_claims_section(params: dict[str, Any]) -> dict[str, Any]:
+    return _dispatch_and_refresh("kg.move_claims_section", params)
+
+
 @plugin.rpc("kg.set_claim_role")
 def rpc_kg_set_claim_role(params: dict[str, Any]) -> dict[str, Any]:
     return _dispatch_and_refresh("kg.set_claim_role", params)
 
 
+@plugin.rpc("kg.set_claims_role")
+def rpc_kg_set_claims_role(params: dict[str, Any]) -> dict[str, Any]:
+    return _dispatch_and_refresh("kg.set_claims_role", params)
+
+
 @plugin.rpc("kg.mark_claim_stale")
 def rpc_kg_mark_claim_stale(params: dict[str, Any]) -> dict[str, Any]:
     return _dispatch_and_refresh("kg.mark_claim_stale", params, toast="Marked claim stale")
+
+
+@plugin.rpc("kg.mark_claims_stale")
+def rpc_kg_mark_claims_stale(params: dict[str, Any]) -> dict[str, Any]:
+    return _dispatch_and_refresh("kg.mark_claims_stale", params, toast="Marked claims stale")
 
 
 @plugin.rpc("kg.accept_claim")
@@ -1610,9 +1660,24 @@ def rpc_kg_delete_claim(params: dict[str, Any]) -> dict[str, Any]:
     return _dispatch_and_refresh("kg.delete_claim", params, toast="Deleted claim")
 
 
+@plugin.rpc("kg.delete_claims")
+def rpc_kg_delete_claims(params: dict[str, Any]) -> dict[str, Any]:
+    return _dispatch_and_refresh("kg.delete_claims", params, toast="Deleted claims")
+
+
+@plugin.rpc("kg.add_edge")
+def rpc_kg_add_edge(params: dict[str, Any]) -> dict[str, Any]:
+    return _dispatch_and_refresh("kg.add_edge", params, toast="Added link")
+
+
 @plugin.rpc("kg.remove_edge")
 def rpc_kg_remove_edge(params: dict[str, Any]) -> dict[str, Any]:
     return _dispatch_and_refresh("kg.remove_edge", params, toast="Removed link")
+
+
+@plugin.rpc("kg.remove_edges")
+def rpc_kg_remove_edges(params: dict[str, Any]) -> dict[str, Any]:
+    return _dispatch_and_refresh("kg.remove_edges", params, toast="Removed links")
 
 
 @plugin.rpc("kg.changes")
@@ -1648,6 +1713,11 @@ def rpc_activity_unlink(params: dict[str, Any]) -> dict[str, Any]:
 @plugin.rpc("kg.rename_section")
 def rpc_kg_rename_section(params: dict[str, Any]) -> dict[str, Any]:
     return _dispatch_and_refresh("kg.rename_section", params)
+
+
+@plugin.rpc("kg.merge_sections")
+def rpc_kg_merge_sections(params: dict[str, Any]) -> dict[str, Any]:
+    return _dispatch_and_refresh("kg.merge_sections", params, toast="Merged sections")
 
 
 @plugin.rpc("acpira.quote")
@@ -1710,7 +1780,13 @@ def _handle_rpc_crosscheck(params: dict[str, Any], method: str) -> dict[str, Any
         raise ValueError("Missing prompt")
     raw_cid = params.get("claim_id")
     claim_id = str(raw_cid).strip() if isinstance(raw_cid, str) and raw_cid.strip() else None
-    extra = _handle_bridge_verify(prompt, str(svc.workspace), claim_id)
+    raw_cids = params.get("claim_ids")
+    claim_ids = (
+        [str(c).strip() for c in raw_cids if isinstance(c, str) and c.strip()]
+        if isinstance(raw_cids, list)
+        else None
+    )
+    extra = _handle_bridge_verify(prompt, str(svc.workspace), claim_id, claim_ids=claim_ids)
     return {"delivered": True, "via": "acpira", **extra}
 
 
@@ -1777,6 +1853,27 @@ def rpc_studies_archive(params: dict[str, Any]) -> dict[str, Any]:
     if not study_id:
         raise ValueError("Missing study_id")
     return _svc(params).toggle_study_archive(study_id)
+
+
+@plugin.rpc("studies.batch_pin")
+def rpc_studies_batch_pin(params: dict[str, Any]) -> dict[str, Any]:
+    return _dispatch_and_refresh("studies.batch_pin", params)
+
+
+@plugin.rpc("studies.batch_archive")
+def rpc_studies_batch_archive(params: dict[str, Any]) -> dict[str, Any]:
+    return _dispatch_and_refresh("studies.batch_archive", params)
+
+
+@plugin.rpc("runs.set_pinned")
+def rpc_runs_set_pinned(params: dict[str, Any]) -> dict[str, Any]:
+    return _dispatch_and_refresh("runs.set_pinned", params)
+
+
+@plugin.rpc("runs.diff")
+def rpc_runs_diff(params: dict[str, Any]) -> dict[str, Any]:
+    res: dict[str, Any] = dispatch_canvas_rpc(plugin.resolve_cwd(params), "runs.diff", params)
+    return res
 
 
 @plugin.rpc("cluster.status")

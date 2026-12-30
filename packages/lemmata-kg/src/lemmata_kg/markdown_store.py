@@ -12,6 +12,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,14 @@ from pydantic import BaseModel, Field
 
 GENESIS_HASH = "0" * 64
 _SAFE_CLAIM_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_YAML_LOADER: Any = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+_YAML_DUMPER: Any = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
+_PARSE_CACHE_MAX_ENTRIES = 2048
+_PARSE_CACHE_LOCK = threading.Lock()
+_PARSE_CACHE: dict[
+    tuple[str, int, int, int, str | None],
+    tuple[ClaimNode, tuple[KnowledgeEdge, ...]],
+] = {}
 
 
 class ChainVerificationResult(BaseModel):
@@ -140,8 +149,9 @@ def render_claim_markdown(
         }
     )
 
-    yaml_text = yaml.safe_dump(
+    yaml_text = yaml.dump(
         frontmatter,
+        Dumper=_YAML_DUMPER,
         sort_keys=False,
         allow_unicode=True,
         default_flow_style=False,
@@ -184,7 +194,7 @@ def parse_claim_markdown(
         rest = rest[1:]
     statement = rest.rstrip("\n")
 
-    meta = yaml.safe_load(raw_yaml)
+    meta = yaml.load(raw_yaml, Loader=_YAML_LOADER)
     if not isinstance(meta, dict):
         raise ValueError("Claim YAML frontmatter must deserialize to a mapping")
 
@@ -259,6 +269,29 @@ def parse_claim_markdown(
     return node, edges
 
 
+def parse_claim_file(
+    path: Path, *, default_id: str | None = None
+) -> tuple[ClaimNode, list[KnowledgeEdge]]:
+    """Parse a claim Markdown file using a thread-safe, bounded stat-keyed cache."""
+    resolved = path.resolve()
+    st = resolved.stat()
+    key = (str(resolved), st.st_mtime_ns, st.st_size, st.st_ino, default_id)
+    with _PARSE_CACHE_LOCK:
+        cached = _PARSE_CACHE.get(key)
+    if cached is not None:
+        cached_node, cached_edges = cached
+        return cached_node, list(cached_edges)
+
+    text = resolved.read_text(encoding="utf-8")
+    node, edges = parse_claim_markdown(text, default_id=default_id)
+    entry = (node, tuple(edges))
+    with _PARSE_CACHE_LOCK:
+        if key not in _PARSE_CACHE and len(_PARSE_CACHE) >= _PARSE_CACHE_MAX_ENTRIES:
+            _PARSE_CACHE.pop(next(iter(_PARSE_CACHE)))
+        _PARSE_CACHE[key] = entry
+    return node, list(edges)
+
+
 def _atomic_write_text(path: Path, content: str) -> None:
     """Write text atomically via a temporary file in the same directory."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -299,9 +332,7 @@ class MarkdownClaimStore:
         path = self.claim_path(claim_id)
         if not path.exists():
             return None
-        return parse_claim_markdown(
-            path.read_text(encoding="utf-8"), default_id=claim_id
-        )
+        return parse_claim_file(path, default_id=claim_id)
 
     def read_raw_markdown(self, claim_id: str) -> str:
         path = self.claim_path(claim_id)
@@ -329,9 +360,7 @@ class MarkdownClaimStore:
             return []
         results: list[tuple[ClaimNode, list[KnowledgeEdge]]] = []
         for md_path in sorted(self.claims_dir.glob("*.md")):
-            node, edges = parse_claim_markdown(
-                md_path.read_text(encoding="utf-8"), default_id=md_path.stem
-            )
+            node, edges = parse_claim_file(md_path, default_id=md_path.stem)
             results.append((node, edges))
         return results
 

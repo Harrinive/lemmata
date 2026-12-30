@@ -663,6 +663,39 @@ export interface StudyComparisonResult {
   only_in_b: string[];
 }
 
+export interface RunDiffEntry {
+  run_id: string;
+  name: string;
+  status: string;
+  health: string;
+  pinned: boolean;
+  logic_hash?: string | null;
+  runtime_seconds?: number | null;
+  host?: string | null;
+  params: Record<string, unknown>;
+  numerical: Record<string, unknown>;
+  observables: Record<string, unknown>;
+  health_checks?: ToleranceCheck[];
+}
+
+export interface RunDiffResult {
+  study_id: string;
+  study_title: string;
+  runs: RunDiffEntry[];
+  constant_physical: Record<string, unknown>;
+  diff_physical_keys: string[];
+  constant_numerical: Record<string, unknown>;
+  diff_numerical_keys: string[];
+  observable_keys: string[];
+  observable_deltas: Record<
+    string,
+    { a: unknown; b: unknown; delta?: number | null; rel_diff?: number | null }
+  >;
+  unique_logic_hashes: string[];
+  parameter_labels?: Record<string, string>;
+  observable_labels?: Record<string, string>;
+}
+
 export interface StudyDetail extends StudySummary {
   constant_params: Record<string, unknown>;
   varying_params: Record<string, unknown[]>;

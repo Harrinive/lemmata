@@ -280,7 +280,10 @@ class ClaimInput(BaseModel):
     edges: list[InlineEdgeInput] = Field(default_factory=list)
     receipt_id: _LinkId | None = None
     run_id: _LinkId | None = None
-    crosscheck: CrosscheckInput | None = None
+    crosscheck: CrosscheckInput | None = Field(
+        None,
+        description="Independent check on existing claim (ignored on creation).",
+    )
     editorial: bool = Field(
         False,
         description="Wording edit; skips staleness.",

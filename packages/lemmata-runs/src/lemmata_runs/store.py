@@ -15,6 +15,7 @@ import math
 import os
 import sqlite3
 import tempfile
+import threading
 import uuid
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -289,6 +290,11 @@ CREATE INDEX IF NOT EXISTS ix_figures_path ON figures(fig_path);
 """
 
 
+_INITIALIZED_DB_LOCK = threading.Lock()
+_INITIALIZED_DB_INODES: set[tuple[str, int]] = set()
+_INITIALIZED_DB_INODES_MAX = 512
+
+
 class LemmataRunStore:
     """Physics-native WAL SQLite + JSONL simulation provenance store.
 
@@ -319,6 +325,16 @@ class LemmataRunStore:
         return connect_wal_sqlite(self.db_path)
 
     def _init_db(self) -> None:
+        try:
+            st = self.db_path.stat()
+        except OSError:
+            st = None
+        if st is not None and st.st_size > 0:
+            key = (str(self.db_path.resolve()), st.st_ino)
+            with _INITIALIZED_DB_LOCK:
+                if key in _INITIALIZED_DB_INODES:
+                    return
+
         enforce_sqlite_wal(self.db_path)
         conn = self._connect()
         try:
@@ -326,6 +342,16 @@ class LemmataRunStore:
             conn.commit()
         finally:
             conn.close()
+
+        try:
+            st = self.db_path.stat()
+            key = (str(self.db_path.resolve()), st.st_ino)
+        except OSError:
+            return
+        with _INITIALIZED_DB_LOCK:
+            if len(_INITIALIZED_DB_INODES) >= _INITIALIZED_DB_INODES_MAX:
+                _INITIALIZED_DB_INODES.clear()
+            _INITIALIZED_DB_INODES.add(key)
 
     def _sync_runs_jsonl(self, conn: sqlite3.Connection) -> None:
         rows = conn.execute(

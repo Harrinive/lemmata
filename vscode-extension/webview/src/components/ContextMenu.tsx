@@ -7,6 +7,7 @@ import {
   canCrosscheckClaim,
   canMarkClaimStale,
   formatClaimCount,
+  formatLinkCount,
   formatSourcePathLine,
   normalizeClaimPriority,
   resolveClaimCrosscheck,
@@ -19,6 +20,7 @@ import type {
   WorkActivityItem,
 } from '../types';
 import { clusterIdForLabel, getNodeClusterLabel } from './elkLayout';
+import type { SelectedEdgeSummary, SelectedSectionSummary } from './MapSelectionBar';
 
 export type ContextMenuTarget =
   | {
@@ -26,6 +28,11 @@ export type ContextMenuTarget =
       claim: GraphNode;
       primarySource: ArtifactChip | null;
       activeWork?: WorkActivityItem[];
+      upstreamCrosscheckClaims?: GraphNode[];
+    }
+  | {
+      kind: 'claims-batch';
+      claims: GraphNode[];
     }
   | {
       kind: 'macro-section';
@@ -33,6 +40,7 @@ export type ContextMenuTarget =
       label: string;
       sectionIndex: number;
       claimIds: string[];
+      uncheckedClaims?: GraphNode[];
     }
   | {
       kind: 'section-header';
@@ -40,7 +48,14 @@ export type ContextMenuTarget =
       label: string;
       sectionIndex: number;
       claimIds: string[];
+      uncheckedClaims?: GraphNode[];
       collapsed: boolean;
+    }
+  | {
+      kind: 'sections-batch';
+      sections: SelectedSectionSummary[];
+      isMacro: boolean;
+      uncheckedClaims?: GraphNode[];
     }
   | {
       kind: 'edge';
@@ -48,6 +63,10 @@ export type ContextMenuTarget =
       sourceTitle: string;
       targetTitle: string;
       relationLabel: string;
+    }
+  | {
+      kind: 'edges-batch';
+      edges: SelectedEdgeSummary[];
     };
 
 export interface ContextMenuState {
@@ -66,6 +85,7 @@ export interface ContextMenuActions {
   onQuoteClaim: (claim: GraphNode) => void;
   onAcceptClaim?: (claim: GraphNode) => void;
   onCrosscheckClaim: (claim: GraphNode) => void;
+  onCrosscheckUpstreamClaims?: (claim: GraphNode, claims: GraphNode[]) => void;
   onFocusAcpiraSession: (sessionId: string) => void;
   onOpenComputeView: (studyId?: string | null) => void;
   onMarkClaimStale: (claim: GraphNode) => void;
@@ -80,6 +100,7 @@ export interface ContextMenuActions {
     sectionIndex: number,
     claimIds: string[],
   ) => void;
+  onCrosscheckSectionClaims?: (label: string, claims: GraphNode[]) => void;
   onCopySectionIds: (label: string, claimIds: string[]) => void;
   onOpenSectionInDetailed: (clusterId: string) => void;
   onToggleCollapseSection: (clusterId: string) => void;
@@ -94,6 +115,25 @@ export interface ContextMenuActions {
     targetTitle: string,
     relationLabel: string,
   ) => void;
+  onSelectAllInSection?: (claimIds: string[], isMacro: boolean) => void;
+  // Batch actions
+  onQuoteClaims?: (claims: GraphNode[]) => void;
+  onAcceptClaims?: (claims: GraphNode[]) => void;
+  onMarkClaimsStale?: (claims: GraphNode[]) => void;
+  onCrosscheckClaims?: (claims: GraphNode[], mode?: 'crosscheck' | 'revise') => void;
+  onMoveClaimsSection?: (claims: GraphNode[], cluster: string) => void;
+  onPromptNewSectionForClaims?: (claims: GraphNode[]) => void;
+  onSetClaimsRole?: (claims: GraphNode[], priority: ClaimPriority) => void;
+  onLinkTwoClaims?: (source: GraphNode, target: GraphNode) => void;
+  onCopyClaimIds?: (claims: GraphNode[]) => void;
+  onDeleteClaims?: (claims: GraphNode[]) => void;
+  onQuoteSections?: (sections: SelectedSectionSummary[]) => void;
+  onMergeSections?: (sections: SelectedSectionSummary[]) => void;
+  onSelectSectionClaims?: (sections: SelectedSectionSummary[]) => void;
+  onToggleCollapseSections?: (sections: SelectedSectionSummary[], collapse: boolean) => void;
+  onCopySectionIdsBatch?: (sections: SelectedSectionSummary[]) => void;
+  onQuoteEdges?: (edges: SelectedEdgeSummary[]) => void;
+  onRemoveEdges?: (edges: SelectedEdgeSummary[]) => void;
 }
 
 interface ContextMenuProps {
@@ -300,13 +340,16 @@ export function ContextMenu({
     const { target } = menu;
 
     if (target.kind === 'claim') {
-      const { claim, primarySource, activeWork = [] } = target;
+      const { claim, primarySource, activeWork = [], upstreamCrosscheckClaims = [] } = target;
       const currentPriority = normalizeClaimPriority(claim.priority);
       const currentClusterId = clusterIdForLabel(getNodeClusterLabel(claim));
       const showAccept = Boolean(actions.onAcceptClaim) && canAcceptClaim(claim);
       const showMarkStale = canMarkClaimStale(claim);
       const showCrosscheck = canCrosscheckClaim(claim);
-      const hasStatusGroup = showAccept || showMarkStale || showCrosscheck;
+      const showCrosscheckUpstream =
+        Boolean(actions.onCrosscheckUpstreamClaims) && upstreamCrosscheckClaims.length > 0;
+      const hasStatusGroup =
+        showAccept || showMarkStale || showCrosscheck || showCrosscheckUpstream;
       const crosscheck = showCrosscheck ? resolveClaimCrosscheck(claim) : null;
       const sourceHint = primarySource ? formatSourcePathLine(primarySource) : '';
       const activeCrosscheckSession =
@@ -378,6 +421,25 @@ export function ContextMenu({
                     </span>
                   </button>
                 )
+              )}
+
+              {showCrosscheckUpstream && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="wb-context-item"
+                  onMouseEnter={() => setOpenSubmenu(null)}
+                  onClick={() =>
+                    runAndClose(() =>
+                      actions.onCrosscheckUpstreamClaims?.(claim, upstreamCrosscheckClaims),
+                    )
+                  }
+                >
+                  <span className="wb-context-label">Cross-check upstream claims</span>
+                  <span className="wb-context-hint wb-num">
+                    {upstreamCrosscheckClaims.length}
+                  </span>
+                </button>
               )}
 
               <div className="wb-context-divider" role="separator" />
@@ -550,9 +612,367 @@ export function ContextMenu({
       );
     }
 
-    if (target.kind === 'macro-section' || target.kind === 'section-header') {
+    if (target.kind === 'claims-batch') {
+      const { claims } = target;
+      const total = claims.length;
+      const acceptable = claims.filter((c) => canAcceptClaim(c));
+      const staleable = claims.filter((c) => canMarkClaimStale(c));
+      const crosscheckable = claims.filter((c) => canCrosscheckClaim(c));
+      const allDiscrepancy =
+        crosscheckable.length > 0 &&
+        crosscheckable.every((c) => resolveClaimCrosscheck(c)?.outcome === 'discrepancy');
+      const hasStatusGroup =
+        acceptable.length > 0 || staleable.length > 0 || crosscheckable.length > 0;
+      const clusterIds = new Set(claims.map((c) => clusterIdForLabel(getNodeClusterLabel(c))));
+      const commonClusterId = clusterIds.size === 1 ? Array.from(clusterIds)[0] : null;
+      const priorities = new Set(claims.map((c) => normalizeClaimPriority(c.priority)));
+      const commonPriority = priorities.size === 1 ? Array.from(priorities)[0] : null;
+
       return (
         <>
+          <div className="wb-context-header wb-num">{formatClaimCount(total)} selected</div>
+          {hasStatusGroup && (
+            <>
+              {acceptable.length > 0 && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="wb-context-item"
+                  onMouseEnter={() => setOpenSubmenu(null)}
+                  onClick={() => runAndClose(() => actions.onAcceptClaims?.(acceptable))}
+                >
+                  <span className="wb-context-label">Accept</span>
+                  <span className="wb-context-hint wb-num">
+                    {acceptable.length < total ? `${acceptable.length}/${total}` : `${acceptable.length}`}
+                  </span>
+                </button>
+              )}
+
+              {staleable.length > 0 && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="wb-context-item"
+                  onMouseEnter={() => setOpenSubmenu(null)}
+                  onClick={() => runAndClose(() => actions.onMarkClaimsStale?.(staleable))}
+                >
+                  <span className="wb-context-label">Mark stale</span>
+                  {staleable.length < total && (
+                    <span className="wb-context-hint wb-num">
+                      {staleable.length}/{total}
+                    </span>
+                  )}
+                </button>
+              )}
+
+              {crosscheckable.length > 0 && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="wb-context-item"
+                  onMouseEnter={() => setOpenSubmenu(null)}
+                  onClick={() =>
+                    runAndClose(() =>
+                      actions.onCrosscheckClaims?.(
+                        crosscheckable,
+                        allDiscrepancy ? 'revise' : 'crosscheck',
+                      ),
+                    )
+                  }
+                >
+                  <span className="wb-context-label">
+                    {allDiscrepancy ? 'Revise in Acpira' : 'Cross-check in Acpira'}
+                  </span>
+                  <span className="wb-context-hint wb-num">{crosscheckable.length}</span>
+                </button>
+              )}
+
+              <div className="wb-context-divider" role="separator" />
+            </>
+          )}
+
+          {total === 2 && actions.onLinkTwoClaims && (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                className="wb-context-item"
+                onMouseEnter={() => setOpenSubmenu(null)}
+                onClick={() => runAndClose(() => actions.onLinkTwoClaims?.(claims[0], claims[1]))}
+              >
+                <span className="wb-context-label">Link claims…</span>
+                <span className="wb-context-hint wb-num">
+                  {claims[0].id} → {claims[1].id}
+                </span>
+              </button>
+              <div className="wb-context-divider" role="separator" />
+            </>
+          )}
+
+          <button
+            type="button"
+            role="menuitem"
+            className="wb-context-item"
+            onMouseEnter={() => setOpenSubmenu(null)}
+            onClick={() => runAndClose(() => actions.onQuoteClaims?.(claims))}
+          >
+            <span className="wb-context-label">Quote in Acpira</span>
+            <span className="wb-context-hint wb-num">{formatClaimCount(total)}</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="wb-context-item"
+            onMouseEnter={() => setOpenSubmenu(null)}
+            onClick={() => runAndClose(() => actions.onCopyClaimIds?.(claims))}
+          >
+            <span className="wb-context-label">Copy IDs</span>
+            <span className="wb-context-hint wb-num">{total}</span>
+          </button>
+
+          <div className="wb-context-divider" role="separator" />
+
+          <ContextSubmenu
+            label="Move to section"
+            ariaLabel="Move selected claims to section"
+            isOpen={openSubmenu === 'move'}
+            flipLeft={pos.flipLeft}
+            defaultFlipUp={pos.flipUp}
+            menuTop={pos.top}
+            boundsHeight={bounds.height}
+            onOpen={() => setOpenSubmenu('move')}
+            onCloseSubmenu={() => setOpenSubmenu((cur) => (cur === 'move' ? null : cur))}
+            onToggle={() => setOpenSubmenu((cur) => (cur === 'move' ? null : 'move'))}
+          >
+            {sections.map((sec) => {
+              const isAll = commonClusterId === sec.clusterId;
+              const isSome = !isAll && clusterIds.has(sec.clusterId);
+              return (
+                <button
+                  key={sec.clusterId}
+                  type="button"
+                  role="menuitem"
+                  className="wb-context-item"
+                  onClick={() => {
+                    if (isAll) {
+                      onClose();
+                      return;
+                    }
+                    runAndClose(() => actions.onMoveClaimsSection?.(claims, sec.label));
+                  }}
+                >
+                  <span className="wb-context-check" aria-hidden="true">
+                    {isAll ? '✓' : isSome ? '–' : ''}
+                  </span>
+                  <span className="wb-context-label wb-truncate">{sec.label}</span>
+                  <span className="wb-context-hint wb-num">§{sec.sectionIndex}</span>
+                </button>
+              );
+            })}
+            {sections.length > 0 && <div className="wb-context-divider" role="separator" />}
+            <button
+              type="button"
+              role="menuitem"
+              className="wb-context-item"
+              onClick={() => runAndClose(() => actions.onPromptNewSectionForClaims?.(claims))}
+            >
+              <span className="wb-context-check" aria-hidden="true" />
+              <span className="wb-context-label">New section…</span>
+            </button>
+          </ContextSubmenu>
+
+          <ContextSubmenu
+            label="Set role"
+            ariaLabel="Set role for selected claims"
+            isOpen={openSubmenu === 'role'}
+            flipLeft={pos.flipLeft}
+            defaultFlipUp={pos.flipUp}
+            menuTop={pos.top}
+            boundsHeight={bounds.height}
+            onOpen={() => setOpenSubmenu('role')}
+            onCloseSubmenu={() => setOpenSubmenu((cur) => (cur === 'role' ? null : cur))}
+            onToggle={() => setOpenSubmenu((cur) => (cur === 'role' ? null : 'role'))}
+          >
+            {ROLE_OPTIONS.map((opt) => {
+              const isAll = commonPriority === opt.value;
+              const isSome = !isAll && priorities.has(opt.value);
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="menuitem"
+                  className="wb-context-item"
+                  onClick={() => {
+                    if (isAll) {
+                      onClose();
+                      return;
+                    }
+                    runAndClose(() => actions.onSetClaimsRole?.(claims, opt.value));
+                  }}
+                >
+                  <span className="wb-context-check" aria-hidden="true">
+                    {isAll ? '✓' : isSome ? '–' : ''}
+                  </span>
+                  <span className="wb-context-label">{opt.label}</span>
+                </button>
+              );
+            })}
+          </ContextSubmenu>
+
+          <div className="wb-context-divider" role="separator" />
+
+          <button
+            type="button"
+            role="menuitem"
+            className="wb-context-item is-danger"
+            onMouseEnter={() => setOpenSubmenu(null)}
+            onClick={() => runAndClose(() => actions.onDeleteClaims?.(claims))}
+          >
+            <span className="wb-context-label">Delete {formatClaimCount(total)}…</span>
+          </button>
+        </>
+      );
+    }
+
+    if (target.kind === 'sections-batch') {
+      const { sections: selSections, isMacro, uncheckedClaims = [] } = target;
+      const memberIds = Array.from(new Set(selSections.flatMap((s) => s.claimIds)));
+      const anyExpanded = selSections.some((s) => !s.collapsed);
+      const batchLabel =
+        selSections.length === 1
+          ? selSections[0].label
+          : `${selSections.length} sections`;
+      return (
+        <>
+          <div className="wb-context-header wb-num">{selSections.length} sections selected</div>
+          {actions.onCrosscheckSectionClaims && uncheckedClaims.length > 0 && (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                className="wb-context-item"
+                onClick={() =>
+                  runAndClose(() =>
+                    actions.onCrosscheckSectionClaims?.(batchLabel, uncheckedClaims),
+                  )
+                }
+              >
+                <span className="wb-context-label">Cross-check unchecked claims</span>
+                <span className="wb-context-hint wb-num">{uncheckedClaims.length}</span>
+              </button>
+              <div className="wb-context-divider" role="separator" />
+            </>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            className="wb-context-item"
+            onClick={() => runAndClose(() => actions.onQuoteSections?.(selSections))}
+          >
+            <span className="wb-context-label">Quote sections in Acpira</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="wb-context-item"
+            onClick={() => runAndClose(() => actions.onMergeSections?.(selSections))}
+          >
+            <span className="wb-context-label">Merge sections into…</span>
+          </button>
+
+          {memberIds.length > 0 && (
+            <button
+              type="button"
+              role="menuitem"
+              className="wb-context-item"
+              onClick={() => runAndClose(() => actions.onSelectSectionClaims?.(selSections))}
+            >
+              <span className="wb-context-label">Select member claims</span>
+              <span className="wb-context-hint wb-num">{formatClaimCount(memberIds.length)}</span>
+            </button>
+          )}
+
+          {!isMacro && (
+            <button
+              type="button"
+              role="menuitem"
+              className="wb-context-item"
+              onClick={() =>
+                runAndClose(() => actions.onToggleCollapseSections?.(selSections, anyExpanded))
+              }
+            >
+              <span className="wb-context-label">
+                {anyExpanded ? 'Collapse selected sections' : 'Expand selected sections'}
+              </span>
+            </button>
+          )}
+
+          <div className="wb-context-divider" role="separator" />
+
+          <button
+            type="button"
+            role="menuitem"
+            className="wb-context-item"
+            onClick={() => runAndClose(() => actions.onCopySectionIdsBatch?.(selSections))}
+          >
+            <span className="wb-context-label">Copy all claim IDs</span>
+            <span className="wb-context-hint wb-num">{memberIds.length}</span>
+          </button>
+        </>
+      );
+    }
+
+    if (target.kind === 'edges-batch') {
+      const { edges: selEdges } = target;
+      return (
+        <>
+          <div className="wb-context-header wb-num">{formatLinkCount(selEdges.length)} selected</div>
+          <button
+            type="button"
+            role="menuitem"
+            className="wb-context-item"
+            onClick={() => runAndClose(() => actions.onQuoteEdges?.(selEdges))}
+          >
+            <span className="wb-context-label">Quote links in Acpira</span>
+          </button>
+          <div className="wb-context-divider" role="separator" />
+          <button
+            type="button"
+            role="menuitem"
+            className="wb-context-item is-danger"
+            onClick={() => runAndClose(() => actions.onRemoveEdges?.(selEdges))}
+          >
+            <span className="wb-context-label">Remove {formatLinkCount(selEdges.length)}…</span>
+          </button>
+        </>
+      );
+    }
+
+    if (target.kind === 'macro-section' || target.kind === 'section-header') {
+      const uncheckedClaims = target.uncheckedClaims ?? [];
+      return (
+        <>
+          {actions.onCrosscheckSectionClaims && uncheckedClaims.length > 0 && (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                className="wb-context-item"
+                onClick={() =>
+                  runAndClose(() =>
+                    actions.onCrosscheckSectionClaims?.(target.label, uncheckedClaims),
+                  )
+                }
+              >
+                <span className="wb-context-label">Cross-check unchecked claims</span>
+                <span className="wb-context-hint wb-num">{uncheckedClaims.length}</span>
+              </button>
+              <div className="wb-context-divider" role="separator" />
+            </>
+          )}
+
           <button
             type="button"
             role="menuitem"
@@ -569,6 +989,27 @@ export function ContextMenu({
           >
             <span className="wb-context-label">Quote section in Acpira</span>
           </button>
+
+          {actions.onSelectAllInSection && target.claimIds.length > 0 && (
+            <button
+              type="button"
+              role="menuitem"
+              className="wb-context-item"
+              onClick={() =>
+                runAndClose(() =>
+                  actions.onSelectAllInSection?.(
+                    target.claimIds,
+                    target.kind === 'macro-section',
+                  ),
+                )
+              }
+            >
+              <span className="wb-context-label">Select all claims in section</span>
+              <span className="wb-context-hint wb-num">
+                {formatClaimCount(target.claimIds.length)}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"

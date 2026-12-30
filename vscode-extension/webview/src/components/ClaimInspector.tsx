@@ -1,4 +1,4 @@
-import { useMemo, type CSSProperties } from 'react';
+import { memo, useMemo, type CSSProperties } from 'react';
 
 import {
   basenameOf,
@@ -30,6 +30,7 @@ import {
 } from '../physicsFormat';
 import type {
   ArtifactChip,
+  DriftCause,
   GraphEdge,
   GraphNode,
   ProposalItem,
@@ -56,6 +57,7 @@ interface ClaimInspectorProps {
   onAcceptClaim?: (node: GraphNode) => void;
   acceptingClaim?: boolean;
   onCrosscheckClaim: (node: GraphNode) => void;
+  onReviseClaim?: (node: GraphNode) => void;
   onFocusAcpiraSession?: (sessionId: string) => void;
   onOpenComputeView?: (studyId?: string | null) => void;
   onUnlinkActivity?: (activityId: string, claimId: string) => void;
@@ -268,7 +270,7 @@ export function renderStatementList(
     <Tag key={key} className={cls}>
       {block.items.map((item, itemIdx) => (
         <li key={itemIdx}>
-          <MathText text={item.text} />
+          <MathText text={item.text} htmlOnly />
           {item.children?.map((child, childIdx) =>
             renderStatementList(child, `${key}-${itemIdx}-${childIdx}`, true),
           )}
@@ -278,10 +280,43 @@ export function renderStatementList(
   );
 }
 
+function renderDriftCauseContent(
+  cause: DriftCause,
+  nodeById?: ReadonlyMap<string, GraphNode>,
+  onSelectNode?: (nodeId: string) => void,
+) {
+  const srcId = (cause.source_id ?? '').trim();
+  const predicate = formatDriftCausePredicate(cause);
+  if (srcId && predicate) {
+    const srcNode = nodeById?.get(srcId);
+    return (
+      <>
+        {srcNode && onSelectNode ? (
+          <button
+            type="button"
+            className="wb-drift-chip wb-num"
+            title={stripLatexToAccessibleText(srcNode.title)}
+            onClick={() => onSelectNode(srcId)}
+          >
+            {srcId}
+          </button>
+        ) : (
+          <span className="wb-drift-chip is-static wb-num">{srcId}</span>
+        )}{' '}
+        {predicate}
+      </>
+    );
+  }
+  return formatDriftCause(cause);
+}
+
 export interface CrosscheckStripProps {
   node: GraphNode;
+  nodeById?: ReadonlyMap<string, GraphNode>;
   activeCrosscheckWork?: WorkActivityItem | null;
+  onSelectNode?: (nodeId: string) => void;
   onCrosscheckClaim: (node: GraphNode) => void;
+  onReviseClaim?: (node: GraphNode) => void;
   onFocusAcpiraSession?: (sessionId: string) => void;
   onUnlinkActivity?: (activityId: string, claimId: string) => void;
   testId?: string;
@@ -289,8 +324,11 @@ export interface CrosscheckStripProps {
 
 export function CrosscheckStrip({
   node,
+  nodeById,
   activeCrosscheckWork = null,
+  onSelectNode,
   onCrosscheckClaim,
+  onReviseClaim,
   onFocusAcpiraSession,
   onUnlinkActivity,
   testId = 'inspector-crosscheck',
@@ -298,7 +336,30 @@ export function CrosscheckStrip({
   if (!canCrosscheckClaim(node)) return null;
 
   const directStale = isDirectStale(node);
+  const softStale = isSoftStale(node);
+  const driftCauses = node.staleness?.causes ?? [];
   const crosscheck = resolveClaimCrosscheck(node);
+  const handleRevise = onReviseClaim ?? onCrosscheckClaim;
+
+  const causesBlock =
+    directStale && driftCauses.length > 0 ? (
+      driftCauses.length === 1 ? (
+        <p className="wb-crosscheck-cause" title={driftCauses[0].detail || undefined}>
+          {renderDriftCauseContent(driftCauses[0], nodeById, onSelectNode)}
+        </p>
+      ) : (
+        <ul className="wb-drift-causes">
+          {driftCauses.map((cause, idx) => (
+            <li
+              key={`${cause.kind}-${(cause.source_id ?? '').trim()}-${idx}`}
+              title={cause.detail || undefined}
+            >
+              {renderDriftCauseContent(cause, nodeById, onSelectNode)}
+            </li>
+          ))}
+        </ul>
+      )
+    ) : null;
 
   if (activeCrosscheckWork) {
     return (
@@ -307,19 +368,31 @@ export function CrosscheckStrip({
         aria-label="Cross-check"
         data-testid={testId}
         data-crosscheck-state="running"
+        data-staleness-level={directStale ? 'direct' : undefined}
+        data-staleness-severity={directStale ? (softStale ? 'soft' : 'hard') : undefined}
       >
         <div className="wb-crosscheck-row">
           <span className="wb-crosscheck-lead">
             <span className="wb-crosscheck-glyph is-running" aria-hidden="true">
               ◌
             </span>
-            <span className="wb-crosscheck-label">Cross-checking in Acpira…</span>
+            {directStale ? (
+              <>
+                <span className={`wb-crosscheck-stale-label ${softStale ? 'is-soft' : 'is-hard'}`}>
+                  Stale
+                </span>
+                <span className="wb-meta-sep" aria-hidden="true">·</span>
+                <span className="wb-crosscheck-label">Cross-checking in Acpira…</span>
+              </>
+            ) : (
+              <span className="wb-crosscheck-label">Cross-checking in Acpira…</span>
+            )}
           </span>
           <span className="wb-crosscheck-actions">
             {activeCrosscheckWork.session_id && onFocusAcpiraSession && (
               <button
                 type="button"
-                className="wb-btn wb-btn-subtle wb-btn-compact wb-crosscheck-btn"
+                className="wb-link-btn wb-crosscheck-btn"
                 onClick={() => onFocusAcpiraSession(activeCrosscheckWork.session_id!)}
               >
                 Open chat
@@ -338,6 +411,7 @@ export function CrosscheckStrip({
             )}
           </span>
         </div>
+        {causesBlock}
       </section>
     );
   }
@@ -345,34 +419,49 @@ export function CrosscheckStrip({
   if (crosscheck?.outcome === 'clean') {
     return (
       <section
-        className="wb-crosscheck-strip is-clean"
+        className={`wb-crosscheck-strip is-clean${directStale ? ` is-stale ${softStale ? 'is-soft' : 'is-hard'}` : ''}`}
         aria-label="Cross-check"
         data-testid={testId}
         data-crosscheck-state="clean"
+        data-staleness-level={directStale ? 'direct' : undefined}
+        data-staleness-severity={directStale ? (softStale ? 'soft' : 'hard') : undefined}
       >
         <div className="wb-crosscheck-row">
           <span className="wb-crosscheck-lead">
             <span className="wb-crosscheck-glyph is-clean" aria-hidden="true">
               ✓
             </span>
-            <span className="wb-crosscheck-label">Cross-check</span>
-            <span className="wb-meta-sep" aria-hidden="true">·</span>
-            <span className="wb-crosscheck-outcome is-clean">clean</span>
+            {directStale ? (
+              <>
+                <span className={`wb-crosscheck-stale-label ${softStale ? 'is-soft' : 'is-hard'}`}>
+                  Stale
+                </span>
+                <span className="wb-meta-sep" aria-hidden="true">·</span>
+                <span className="wb-crosscheck-outcome is-clean">cross-check clean</span>
+              </>
+            ) : (
+              <>
+                <span className="wb-crosscheck-label">Cross-check</span>
+                <span className="wb-meta-sep" aria-hidden="true">·</span>
+                <span className="wb-crosscheck-outcome is-clean">clean</span>
+              </>
+            )}
           </span>
           <button
             type="button"
-            className="wb-btn wb-btn-subtle wb-btn-compact wb-crosscheck-btn"
+            className="wb-link-btn wb-crosscheck-btn"
             onClick={() => onCrosscheckClaim(node)}
           >
             Cross-check again
           </button>
         </div>
+        {causesBlock}
         {crosscheck.note && (
           <p
             className="wb-crosscheck-note is-one-line wb-truncate"
             title={stripLatexToAccessibleText(crosscheck.note)}
           >
-            <MathText text={crosscheck.note} inlineOnly />
+            <MathText text={crosscheck.note} inlineOnly htmlOnly />
           </p>
         )}
       </section>
@@ -386,29 +475,75 @@ export function CrosscheckStrip({
         aria-label="Cross-check"
         data-testid={testId}
         data-crosscheck-state="discrepancy"
+        data-staleness-level={directStale ? 'direct' : undefined}
+        data-staleness-severity={directStale ? (softStale ? 'soft' : 'hard') : undefined}
       >
         <div className="wb-crosscheck-row">
           <span className="wb-crosscheck-lead">
             <span className="wb-crosscheck-glyph is-discrepancy" aria-hidden="true">
               △
             </span>
-            <span className="wb-crosscheck-label">Cross-check</span>
+            {directStale ? (
+              <span className={`wb-crosscheck-stale-label ${softStale ? 'is-soft' : 'is-hard'}`}>
+                Stale
+              </span>
+            ) : (
+              <span className="wb-crosscheck-label">Cross-check</span>
+            )}
             <span className="wb-meta-sep" aria-hidden="true">·</span>
             <span className="wb-crosscheck-outcome is-discrepancy">discrepancy</span>
           </span>
           <button
             type="button"
-            className="wb-btn wb-btn-subtle wb-btn-compact wb-crosscheck-btn"
+            className="wb-link-btn wb-crosscheck-btn"
+            onClick={() => handleRevise(node)}
+          >
+            Revise claim in Acpira
+          </button>
+        </div>
+        {causesBlock}
+        {crosscheck.note && (
+          <div className="wb-crosscheck-note is-prose">
+            <MathText text={crosscheck.note} htmlOnly />
+          </div>
+        )}
+      </section>
+    );
+  }
+
+  if (directStale) {
+    return (
+      <section
+        className={`wb-crosscheck-strip is-stale ${softStale ? 'is-soft' : 'is-hard'}`}
+        aria-label="Cross-check"
+        data-testid={testId}
+        data-crosscheck-state="stale"
+        data-staleness-level="direct"
+        data-staleness-severity={softStale ? 'soft' : 'hard'}
+      >
+        <div className="wb-crosscheck-row">
+          <span className="wb-crosscheck-lead">
+            <span
+              className={`wb-dot wb-dot-stale${softStale ? ' wb-dot-stale-soft' : ''}`}
+              aria-hidden="true"
+            />
+            <span className={`wb-crosscheck-stale-label ${softStale ? 'is-soft' : 'is-hard'}`}>
+              Stale
+            </span>
+            <span className="wb-meta-sep" aria-hidden="true">·</span>
+            <span className="wb-crosscheck-outcome is-stale">
+              {softStale ? 'upstream changed' : 'needs cross-check'}
+            </span>
+          </span>
+          <button
+            type="button"
+            className="wb-link-btn wb-crosscheck-btn"
             onClick={() => onCrosscheckClaim(node)}
           >
             Cross-check again
           </button>
         </div>
-        {crosscheck.note && (
-          <div className="wb-crosscheck-note is-prose">
-            <MathText text={crosscheck.note} />
-          </div>
-        )}
+        {causesBlock}
       </section>
     );
   }
@@ -424,13 +559,11 @@ export function CrosscheckStrip({
         <span className="wb-crosscheck-lead">
           <span className="wb-crosscheck-label">Cross-check</span>
           <span className="wb-meta-sep" aria-hidden="true">·</span>
-          <span className="wb-crosscheck-outcome is-not-run">
-            {directStale ? 'not run since change' : 'not run'}
-          </span>
+          <span className="wb-crosscheck-outcome is-not-run">not run</span>
         </span>
         <button
           type="button"
-          className="wb-btn wb-btn-subtle wb-btn-compact wb-crosscheck-btn"
+          className="wb-link-btn wb-crosscheck-btn"
           onClick={() => onCrosscheckClaim(node)}
         >
           Cross-check in Acpira
@@ -440,7 +573,7 @@ export function CrosscheckStrip({
   );
 }
 
-export function ClaimInspector({
+export const ClaimInspector = memo(function ClaimInspector({
   node,
   coreOrder = null,
   state = 'open',
@@ -457,6 +590,7 @@ export function ClaimInspector({
   onAcceptClaim,
   acceptingClaim = false,
   onCrosscheckClaim,
+  onReviseClaim,
   onFocusAcpiraSession,
   onOpenComputeView,
   onUnlinkActivity,
@@ -602,7 +736,7 @@ export function ClaimInspector({
   };
 
   const primaryRoleLabel = primarySource
-    ? formatSourceRoleLabel(primarySource.role, primarySource.path ?? primarySource.target, primarySource.kind)
+    ? formatSourceRoleLabel(primarySource.role, primarySource.kind)
     : '';
   const primaryActionLabel = primaryRoleLabel
     ? `Open ${primaryRoleLabel === 'HDF5' ? 'HDF5' : primaryRoleLabel.toLowerCase()}`
@@ -672,18 +806,18 @@ export function ClaimInspector({
             <span>{node.cluster || node.topic || 'General'}</span>
           </div>
           <h2 className="wb-inspector-title">
-            <MathText text={node.title} />
+            <MathText text={node.title} htmlOnly />
           </h2>
         </div>
 
         {archiveReason && (
           <p className="wb-archive-note">
             <span className="wb-archive-note-label">Archived:</span>{' '}
-            <MathText text={archiveReason} inlineOnly />
+            <MathText text={archiveReason} inlineOnly htmlOnly />
           </p>
         )}
 
-        {directStale && (
+        {directStale && !canCrosscheck && (
           <div
             className={`wb-drift-notice is-direct ${softStale ? 'is-soft' : 'is-hard'}`}
             role="status"
@@ -696,37 +830,14 @@ export function ClaimInspector({
             </div>
             {driftCauses.length > 0 && (
               <ul className="wb-drift-causes">
-                {driftCauses.map((cause, idx) => {
-                  const srcId = (cause.source_id ?? '').trim();
-                  const predicate = formatDriftCausePredicate(cause);
-                  const srcNode = srcId ? nodeById.get(srcId) : undefined;
-                  return (
-                    <li
-                      key={`${cause.kind}-${srcId}-${idx}`}
-                      title={cause.detail || undefined}
-                    >
-                      {srcId && predicate ? (
-                        <>
-                          {srcNode ? (
-                            <button
-                              type="button"
-                              className="wb-drift-chip wb-num"
-                              title={stripLatexToAccessibleText(srcNode.title)}
-                              onClick={() => onSelectNode(srcId)}
-                            >
-                              {srcId}
-                            </button>
-                          ) : (
-                            <span className="wb-drift-chip is-static wb-num">{srcId}</span>
-                          )}{' '}
-                          {predicate}
-                        </>
-                      ) : (
-                        formatDriftCause(cause)
-                      )}
-                    </li>
-                  );
-                })}
+                {driftCauses.map((cause, idx) => (
+                  <li
+                    key={`${cause.kind}-${(cause.source_id ?? '').trim()}-${idx}`}
+                    title={cause.detail || undefined}
+                  >
+                    {renderDriftCauseContent(cause, nodeById, onSelectNode)}
+                  </li>
+                ))}
               </ul>
             )}
           </div>
@@ -770,8 +881,11 @@ export function ClaimInspector({
         {canCrosscheck && (
           <CrosscheckStrip
             node={node}
+            nodeById={nodeById}
             activeCrosscheckWork={activeCrosscheckWork}
+            onSelectNode={onSelectNode}
             onCrosscheckClaim={onCrosscheckClaim}
+            onReviseClaim={onReviseClaim}
             onFocusAcpiraSession={onFocusAcpiraSession}
             onUnlinkActivity={onUnlinkActivity}
             testId="inspector-crosscheck"
@@ -1025,7 +1139,7 @@ export function ClaimInspector({
                 }
                 return (
                   <p key={idx} className="wb-statement-para">
-                    <MathText text={block.text} />
+                    <MathText text={block.text} htmlOnly />
                   </p>
                 );
               })}
@@ -1105,11 +1219,7 @@ export function ClaimInspector({
                 const isHdf5 = art.kind === 'hdf5';
                 const isFile = art.kind === 'file';
                 const isPaper = art.kind === 'paper';
-                const roleLabel = formatSourceRoleLabel(
-                  art.role,
-                  art.path ?? art.target,
-                  art.kind,
-                );
+                const roleLabel = formatSourceRoleLabel(art.role, art.kind);
                 const humanLabel = (art.human_label ?? '').trim()
                   ? sanitizeDisplayText(art.human_label ?? '')
                   : '';
@@ -1121,7 +1231,7 @@ export function ClaimInspector({
                     {humanLabel ? (
                       <>
                         <span className="wb-source-label">
-                          <MathText text={humanLabel} inlineOnly />
+                          <MathText text={humanLabel} inlineOnly htmlOnly />
                         </span>
                         <span className="wb-source-loc wb-num">{pathLine}</span>
                       </>
@@ -1182,10 +1292,10 @@ export function ClaimInspector({
               {regimeEntries.map((entry, idx) => (
                 <div key={`${entry.label}-${idx}`} className="wb-regime-row">
                   <dt className="wb-regime-key">
-                    <MathText text={entry.label} inlineOnly />
+                    <MathText text={entry.label} inlineOnly htmlOnly />
                   </dt>
                   <dd className="wb-regime-val wb-num">
-                    <MathText text={entry.value} inlineOnly />
+                    <MathText text={entry.value} inlineOnly htmlOnly />
                   </dd>
                 </div>
               ))}
@@ -1254,11 +1364,11 @@ export function ClaimInspector({
                                 </span>
                               </span>
                               <span className="wb-neighbor-title">
-                                <MathText text={neighbor.title} inlineOnly />
+                                <MathText text={neighbor.title} inlineOnly htmlOnly />
                               </span>
                               {edgeNote && (
                                 <span className="wb-neighbor-note">
-                                  <MathText text={edgeNote} inlineOnly />
+                                  <MathText text={edgeNote} inlineOnly htmlOnly />
                                 </span>
                               )}
                             </span>
@@ -1274,4 +1384,4 @@ export function ClaimInspector({
       </div>
     </aside>
   );
-}
+});

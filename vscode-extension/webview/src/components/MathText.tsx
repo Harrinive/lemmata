@@ -6,6 +6,40 @@ export interface MathSegment {
   content: string;
 }
 
+const MATH_CACHE_LIMIT = 2048;
+const PARSE_SEGMENTS_CACHE = new Map<string, readonly MathSegment[]>();
+const KATEX_HTML_CACHE = new Map<string, string>();
+const ACCESSIBLE_TEXT_CACHE = new Map<string, string>();
+
+function cacheSetBounded<V>(cache: Map<string, V>, key: string, value: V): V {
+  if (cache.size >= MATH_CACHE_LIMIT) {
+    const oldest = cache.keys().next();
+    if (!oldest.done) {
+      cache.delete(oldest.value);
+    }
+  }
+  cache.set(key, value);
+  return value;
+}
+
+function renderKatexCached(
+  content: string,
+  displayMode: boolean,
+  htmlOnly: boolean,
+): string {
+  const key = `${displayMode ? 1 : 0}|${htmlOnly ? 1 : 0}|${content}`;
+  const cached = KATEX_HTML_CACHE.get(key);
+  if (cached !== undefined) return cached;
+  const html = katex.renderToString(content, {
+    displayMode,
+    throwOnError: false,
+    strict: 'ignore',
+    trust: false,
+    output: htmlOnly ? 'html' : 'htmlAndMathml',
+  });
+  return cacheSetBounded(KATEX_HTML_CACHE, key, html);
+}
+
 const MATH_CONTENT_HINT_RE = /[\\_^={}|<>+\-*/~≈≠≤≥±×·∈∀∃∞∂∇α-ωΑ-Ω]/;
 const CURRENCY_SPAN_RE =
   /^\d[\d,.]*\s+(?:and|or|to|per|vs|for|in|at|of|with|is|was|are|were|from|by)\b/i;
@@ -822,9 +856,13 @@ function findInlineCodeEnd(text: string, openIdx: number, tickRun: number): numb
  * inline Markdown `` `code` `` spans outside math mode while cleanly preserving
  * escaped `\$`, escaped `` \` ``, and bare currency amounts like `$100`.
  */
-export function parseMathSegments(input: string): MathSegment[] {
+export function parseMathSegments(input: string): readonly MathSegment[] {
+  const cacheKey = input ?? '';
+  const cached = PARSE_SEGMENTS_CACHE.get(cacheKey);
+  if (cached !== undefined) return cached;
+
   const segments: MathSegment[] = [];
-  const text = promoteBarePhysicsMath(normalizeProseEscapes(input ?? ''));
+  const text = promoteBarePhysicsMath(normalizeProseEscapes(cacheKey));
   let i = 0;
   let textBuf = '';
 
@@ -931,7 +969,7 @@ export function parseMathSegments(input: string): MathSegment[] {
   }
 
   flushText();
-  return segments;
+  return cacheSetBounded(PARSE_SEGMENTS_CACHE, cacheKey, segments);
 }
 
 const LATEX_MACRO_SPEECH: ReadonlyArray<readonly [RegExp, string]> = [
@@ -1037,6 +1075,9 @@ function latexExprToAccessibleText(expr: string): string {
  */
 export function stripLatexToAccessibleText(input?: string | null): string {
   if (!input) return '';
+  const cached = ACCESSIBLE_TEXT_CACHE.get(input);
+  if (cached !== undefined) return cached;
+
   const segments = parseMathSegments(input);
   let out = '';
   for (const seg of segments) {
@@ -1049,11 +1090,12 @@ export function stripLatexToAccessibleText(input?: string | null): string {
       }
     }
   }
-  return out
+  const result = out
     .replace(/\s+/g, ' ')
     .replace(/\s+([,.;:?!)\]])/g, '$1')
     .replace(/([(\[])\s+/g, '$1')
     .trim();
+  return cacheSetBounded(ACCESSIBLE_TEXT_CACHE, input, result);
 }
 
 export interface MathTextProps {
@@ -1341,13 +1383,7 @@ export const MathText = memo(function MathText({
       }
       anyMath = true;
       const displayMode = !inlineOnly && seg.kind === 'display';
-      const html = katex.renderToString(seg.content, {
-        displayMode,
-        throwOnError: false,
-        strict: 'ignore',
-        trust: false,
-        output: htmlOnly ? 'html' : 'htmlAndMathml',
-      });
+      const html = renderKatexCached(seg.content, displayMode, htmlOnly);
       if (displayMode) {
         flushInlineRun();
         out.push({ kind: 'display', html });

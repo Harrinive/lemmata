@@ -24,7 +24,7 @@ from lemmata_core.models import (
     parse_claim_status,
 )
 
-from .markdown_store import _atomic_write_text, parse_claim_markdown
+from .markdown_store import _atomic_write_text, parse_claim_file
 from .staleness import (
     INVALIDATING_STATUS_VALUES,
     claim_causal_pairs,
@@ -314,8 +314,7 @@ def _read_disk_graph(
             cid = path.stem
             if override_id is not None and cid == override_id:
                 continue
-            raw = path.read_text(encoding="utf-8")
-            node, edges = parse_claim_markdown(raw, default_id=cid)
+            node, edges = parse_claim_file(path, default_id=cid)
             nodes[node.id] = node
             edges_by_id[node.id] = list(edges)
             all_edges.extend(edges)
@@ -460,6 +459,8 @@ def record_intended(
     change_severity: str | None = None,
     change_reason: str = "",
     refresh_baseline: bool = False,
+    nodes: Mapping[str, ClaimNode] | None = None,
+    all_edges: Sequence[KnowledgeEdge] | None = None,
 ) -> None:
     """Acknowledge supplied postimage only, never the potentially newer disk contents."""
     state, _ = _read_state_file(_path(engine))
@@ -491,14 +492,19 @@ def record_intended(
     if not is_active_verified(node):
         state["verified_baselines"].pop(claim_id, None)
     elif refresh_baseline or claim_id not in state["verified_baselines"]:
-        nodes, _, all_edges = _read_disk_graph(
-            engine,
-            override_id=claim_id,
-            override_node=node,
-            override_edges=node_edges,
-        )
+        if nodes is not None and all_edges is not None:
+            eff_nodes = dict(nodes)
+            eff_nodes[claim_id] = node
+            eff_edges = list(all_edges)
+        else:
+            eff_nodes, _, eff_edges = _read_disk_graph(
+                engine,
+                override_id=claim_id,
+                override_node=node,
+                override_edges=node_edges,
+            )
         state["verified_baselines"][claim_id] = _build_verified_baseline(
-            claim_id, nodes, all_edges, state
+            claim_id, eff_nodes, eff_edges, state
         )
     _save(engine, state)
 

@@ -662,7 +662,21 @@ class _MentionsMixin(_ServiceBase):
         meta = quote if isinstance(quote, dict) else {}
         kind = str(meta.get("kind") or "").strip().lower()
 
-        # 1. Explicit structured figure or parsed Figure "..." (<path>)
+        # 1. Explicit structured figure(s) or parsed Figure "..." (<path>)
+        if kind == "figures" and isinstance(meta.get("paths"), list):
+            fig_drafts: list[dict[str, Any]] = []
+            seen_figs: set[str] = set()
+            for raw_p in meta["paths"]:
+                p_str = str(raw_p).strip()
+                if not p_str or p_str in seen_figs:
+                    continue
+                seen_figs.add(p_str)
+                fd = self._build_figure_draft(p_str)
+                if fd is not None:
+                    fig_drafts.append(fd)
+            if fig_drafts:
+                return fig_drafts
+
         fig_path = str(meta.get("path") or "").strip() if kind == "figure" else ""
         if not fig_path:
             m_fig = _FIGURE_QUOTE_RE.match(clean_text)
@@ -673,7 +687,24 @@ class _MentionsMixin(_ServiceBase):
             if fig_draft is not None:
                 return [fig_draft]
 
-        # 2. Section quote (§N: Label) — check before claim_ids so quoting a section stages one section chip
+        # 2. Section quote(s) (§N: Label) — check before claim_ids so quoting sections stages section chips
+        if kind == "sections" and isinstance(meta.get("sections"), list):
+            sec_drafts: list[dict[str, Any]] = []
+            for entry in meta["sections"]:
+                if not isinstance(entry, dict):
+                    continue
+                sec_cids = entry.get("claim_ids") if isinstance(entry.get("claim_ids"), list) else None
+                sec_drafts.append(
+                    self._build_section_draft(
+                        str(entry.get("index") or "1"),
+                        str(entry.get("label") or ""),
+                        clean_text,
+                        claim_ids=sec_cids,
+                    )
+                )
+            if sec_drafts:
+                return sec_drafts
+
         if kind == "section":
             return [
                 self._build_section_draft(
@@ -694,7 +725,27 @@ class _MentionsMixin(_ServiceBase):
                 )
             ]
 
-        # 3. Edge / link quote (SRC → TGT, relation)
+        # 3. Edge / link quote(s) (SRC → TGT, relation)
+        if kind == "edges" and isinstance(meta.get("edges"), list):
+            edge_drafts: list[dict[str, Any]] = []
+            for entry in meta["edges"]:
+                if not isinstance(entry, dict):
+                    continue
+                src_s = str(entry.get("source") or "").strip()
+                tgt_s = str(entry.get("target") or "").strip()
+                if not src_s or not tgt_s:
+                    continue
+                edge_drafts.append(
+                    self._build_edge_draft(
+                        src_s,
+                        tgt_s,
+                        str(entry.get("relation") or ""),
+                        clean_text,
+                    )
+                )
+            if edge_drafts:
+                return edge_drafts
+
         if kind == "edge" and meta.get("source") and meta.get("target"):
             return [
                 self._build_edge_draft(
@@ -734,7 +785,21 @@ class _MentionsMixin(_ServiceBase):
             if claim_drafts:
                 return claim_drafts
 
-        # 5. Study quote (explicit or parsed Study "...")
+        # 5. Study quote(s) (explicit or parsed Study "...")
+        if kind == "studies" and isinstance(meta.get("study_ids"), list):
+            st_drafts: list[dict[str, Any]] = []
+            seen_sids: set[str] = set()
+            for raw_sid in meta["study_ids"]:
+                sid_str = str(raw_sid).strip()
+                if not sid_str or sid_str in seen_sids:
+                    continue
+                seen_sids.add(sid_str)
+                sd = self._build_study_draft(study_id=sid_str)
+                if sd is not None:
+                    st_drafts.append(sd)
+            if st_drafts:
+                return st_drafts
+
         if kind == "study":
             st_draft = self._build_study_draft(
                 study_id=str(meta.get("study_id") or "").strip() or None,

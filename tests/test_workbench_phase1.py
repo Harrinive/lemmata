@@ -2348,7 +2348,12 @@ def test_runtime_verify_ui_open_failure_strict_mentions_quote_cap_and_hooks_wate
     monkeypatch.setattr(rt.plugin, "ui_post", lambda *args, **kwargs: None)
 
     v_res = rt._handle_bridge_verify("Verify C-01", str(tmp_path), "C-01")
-    assert v_res == {"session": "sess-v-unopened", "claim_id": "C-01", "opened": False}
+    assert v_res == {
+        "session": "sess-v-unopened",
+        "claim_id": "C-01",
+        "claim_ids": ["C-01"],
+        "opened": False,
+    }
     assert any(a.id == "sess-v-unopened" for a in list_active_work(tmp_path))
 
     # _pending_quoted_claims caps at 64 entries.

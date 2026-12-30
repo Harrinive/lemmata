@@ -23,7 +23,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
 
-from lemmata_core import CrosscheckOutcome, EdgeKind, load_lemmata_config, parse_claim_priority
+from lemmata_core import (
+    CrosscheckOutcome,
+    EdgeKind,
+    KnowledgeEdge,
+    load_lemmata_config,
+    parse_claim_priority,
+)
 from lemmata_hpc import AuthCircuitBreaker
 from lemmata_kg import (
     KnowledgeGraphEngine,
@@ -402,6 +408,18 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
             "cluster": updated.cluster,
             "semantic_sha256": updated.semantic_sha256(),
         }
+    if method == "kg.move_claims_section":
+        raw_ids = params.get("claim_ids")
+        if not isinstance(raw_ids, list):
+            raise ValueError("Missing claim_ids list")
+        claim_ids = [str(c).strip() for c in raw_ids if isinstance(c, str) and c.strip()]
+        raw_cluster = params.get("cluster")
+        if raw_cluster is not None and not isinstance(raw_cluster, str):
+            raise ValueError("cluster must be a string or null")
+        cluster_val = raw_cluster.strip() if isinstance(raw_cluster, str) and raw_cluster.strip() else None
+        return KnowledgeGraphEngine(workspace).move_claims_cluster(
+            claim_ids, cluster_val, actor="researcher"
+        )
     if method == "kg.set_claim_role":
         cid = str(params.get("claim_id") or "").strip()
         if not cid:
@@ -414,6 +432,16 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
             "priority": updated.priority.value,
             "spine_order": updated.spine_order,
         }
+    if method == "kg.set_claims_role":
+        raw_ids = params.get("claim_ids")
+        if not isinstance(raw_ids, list):
+            raise ValueError("Missing claim_ids list")
+        claim_ids = [str(c).strip() for c in raw_ids if isinstance(c, str) and c.strip()]
+        raw_prio = str(params.get("priority") or "").strip().lower()
+        prio = parse_claim_priority(raw_prio)
+        return KnowledgeGraphEngine(workspace).set_claims_priority(
+            claim_ids, prio, actor="researcher"
+        )
     if method == "kg.mark_claim_stale":
         cid = str(params.get("claim_id") or "").strip()
         if not cid:
@@ -423,6 +451,15 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
             cid, reason=reason, actor="researcher"
         )
         return dict(report.model_dump(mode="json"))
+    if method == "kg.mark_claims_stale":
+        raw_ids = params.get("claim_ids")
+        if not isinstance(raw_ids, list):
+            raise ValueError("Missing claim_ids list")
+        claim_ids = [str(c).strip() for c in raw_ids if isinstance(c, str) and c.strip()]
+        reason = str(params.get("reason") or "").strip() or "Marked stale by researcher"
+        return KnowledgeGraphEngine(workspace).mark_claims_stale(
+            claim_ids, reason=reason, actor="researcher"
+        )
     if method == "kg.accept_claim":
         cid = str(params.get("claim_id") or "").strip()
         if not cid:
@@ -461,6 +498,39 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
         if not cid:
             raise ValueError("Missing claim_id")
         return KnowledgeGraphEngine(workspace).delete_claim(cid, actor="researcher")
+    if method == "kg.delete_claims":
+        raw_ids = params.get("claim_ids")
+        if not isinstance(raw_ids, list):
+            raise ValueError("Missing claim_ids list")
+        claim_ids = [str(c).strip() for c in raw_ids if isinstance(c, str) and c.strip()]
+        return KnowledgeGraphEngine(workspace).delete_claims(claim_ids, actor="researcher")
+    if method == "kg.add_edge":
+        src = str(params.get("source") or "").strip()
+        tgt = str(params.get("target") or "").strip()
+        raw_kind = str(params.get("kind") or "").strip()
+        note = str(params.get("note") or "").strip()
+        if not src or not tgt or not raw_kind:
+            raise ValueError("Missing source, target, or kind")
+        if src == tgt:
+            raise ValueError("Cannot link a claim to itself")
+        try:
+            ekind = EdgeKind(raw_kind)
+        except ValueError as exc:
+            valid = ", ".join(k.value for k in EdgeKind)
+            raise ValueError(f"Invalid edge kind {raw_kind!r}; expected one of: {valid}") from exc
+        eng = KnowledgeGraphEngine(workspace)
+        saved_edge = eng.add_edge(
+            KnowledgeEdge(source=src, target=tgt, kind=ekind, note=note),
+            actor="researcher",
+        )
+        return {
+            "added": True,
+            "source": saved_edge.source,
+            "target": saved_edge.target,
+            "kind": saved_edge.kind.value,
+            "note": saved_edge.note,
+            "change_id": eng.last_change_id,
+        }
     if method == "kg.remove_edge":
         src = str(params.get("source") or "").strip()
         tgt = str(params.get("target") or "").strip()
@@ -475,6 +545,26 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
         return KnowledgeGraphEngine(workspace).remove_edge(
             src, tgt, ekind, actor="researcher"
         )
+    if method == "kg.remove_edges":
+        raw_edges = params.get("edges")
+        if not isinstance(raw_edges, list):
+            raise ValueError("Missing edges list")
+        parsed_edges: list[tuple[str, str, EdgeKind]] = []
+        for item in raw_edges:
+            if not isinstance(item, dict):
+                continue
+            src = str(item.get("source") or "").strip()
+            tgt = str(item.get("target") or "").strip()
+            raw_kind = str(item.get("kind") or "").strip()
+            if not src or not tgt or not raw_kind:
+                raise ValueError("Each edge requires source, target, and kind")
+            try:
+                ekind = EdgeKind(raw_kind)
+            except ValueError as exc:
+                valid = ", ".join(k.value for k in EdgeKind)
+                raise ValueError(f"Invalid edge kind {raw_kind!r}; expected one of: {valid}") from exc
+            parsed_edges.append((src, tgt, ekind))
+        return KnowledgeGraphEngine(workspace).remove_edges(parsed_edges, actor="researcher")
     if method == "kg.changes":
         raw_limit = params.get("limit", 40)
         limit = max(1, min(100, int(raw_limit if raw_limit is not None else 40)))
@@ -520,6 +610,15 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
             "updated_ids": updated_ids,
             "updated_count": len(updated_ids),
         }
+    if method == "kg.merge_sections":
+        raw_sources = params.get("source_clusters")
+        target_cluster = str(params.get("target_cluster") or "").strip()
+        if not isinstance(raw_sources, list) or not target_cluster:
+            raise ValueError("Missing source_clusters list or target_cluster")
+        sources = [str(s).strip() for s in raw_sources if isinstance(s, str) and s.strip()]
+        return KnowledgeGraphEngine(workspace).merge_clusters(
+            sources, target_cluster, actor="researcher"
+        )
     if method == "acpira.quote":
         text = str(params.get("text") or "")
         if not text.strip():
@@ -543,7 +642,18 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
         crosscheck_claim_id: str | None = (
             str(raw_cid).strip() if isinstance(raw_cid, str) and raw_cid.strip() else None
         )
-        return start_crosscheck_in_acpira(prompt, cwd=workspace, claim_id=crosscheck_claim_id)
+        raw_cids = params.get("claim_ids")
+        crosscheck_claim_ids = (
+            [str(c).strip() for c in raw_cids if isinstance(c, str) and c.strip()]
+            if isinstance(raw_cids, list)
+            else None
+        )
+        return start_crosscheck_in_acpira(
+            prompt,
+            cwd=workspace,
+            claim_id=crosscheck_claim_id,
+            claim_ids=crosscheck_claim_ids,
+        )
     if method == "acpira.focus":
         sid = str(params.get("session_id") or "").strip()
         if not sid:
@@ -571,6 +681,31 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
         if not sid:
             raise ValueError("Missing study_id")
         return _svc().toggle_study_archive(sid)
+    if method == "studies.batch_pin":
+        raw_sids = params.get("study_ids")
+        if not isinstance(raw_sids, list):
+            raise ValueError("Missing study_ids list")
+        study_ids = [str(s).strip() for s in raw_sids if isinstance(s, str) and s.strip()]
+        return _svc().set_studies_pinned(study_ids, bool(params.get("pinned", True)))
+    if method == "studies.batch_archive":
+        raw_sids = params.get("study_ids")
+        if not isinstance(raw_sids, list):
+            raise ValueError("Missing study_ids list")
+        study_ids = [str(s).strip() for s in raw_sids if isinstance(s, str) and s.strip()]
+        return _svc().set_studies_archived(study_ids, bool(params.get("archived", True)))
+    if method == "runs.set_pinned":
+        raw_rids = params.get("run_ids")
+        if not isinstance(raw_rids, list):
+            raise ValueError("Missing run_ids list")
+        run_ids = [str(r).strip() for r in raw_rids if isinstance(r, str) and r.strip()]
+        return _svc().set_runs_pinned(run_ids, bool(params.get("pinned", True)))
+    if method == "runs.diff":
+        sid = str(params.get("study_id") or "").strip()
+        raw_rids = params.get("run_ids")
+        if not sid or not isinstance(raw_rids, list):
+            raise ValueError("Missing study_id or run_ids list")
+        run_ids = [str(r).strip() for r in raw_rids if isinstance(r, str) and r.strip()]
+        return _svc().diff_study_runs(sid, run_ids)
     if method == "studies.compare":
         raw_match_keys = params.get("match_keys")
         match_keys = (

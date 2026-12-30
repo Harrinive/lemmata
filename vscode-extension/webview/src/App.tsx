@@ -7,7 +7,12 @@ import {
   type ComponentType,
 } from 'react';
 
-import { formatClaimCount } from './physicsFormat';
+import {
+  effectiveStatusOf,
+  formatClaimCount,
+  normalizeClaimKind,
+  resolveClaimCrosscheck,
+} from './physicsFormat';
 import type {
   ClusterStatusData,
   FocusRequest,
@@ -32,6 +37,112 @@ type UnifiedComputeProps = ComponentProps<typeof ComputeMatrixView> & {
 };
 
 const UnifiedComputeMatrixView: ComponentType<UnifiedComputeProps> = ComputeMatrixView;
+
+function patchGraphForAcceptedClaims(
+  prev: GraphData,
+  acceptedSet: ReadonlySet<string>,
+  clearedSet: ReadonlySet<string>,
+): { graph: GraphData; staleCount: number } | null {
+  let changed = false;
+  const nextNodes = prev.nodes.map((node) => {
+    if (acceptedSet.has(node.id)) {
+      changed = true;
+      return {
+        ...node,
+        status: 'accepted',
+        effective_status: 'accepted',
+        ...(node.staleness
+          ? {
+              staleness: {
+                ...node.staleness,
+                level: 'fresh' as const,
+                severity: 'none' as const,
+                causes: [],
+                waiting_on: [],
+                direct_root_ids: [],
+              },
+            }
+          : {}),
+      };
+    }
+    if (clearedSet.has(node.id)) {
+      changed = true;
+      return {
+        ...node,
+        ...(node.status === 'accepted' ? { effective_status: 'accepted' } : {}),
+        ...(node.staleness
+          ? {
+              staleness: {
+                ...node.staleness,
+                level: 'fresh' as const,
+                severity: 'none' as const,
+                causes: [],
+                waiting_on: [],
+                direct_root_ids: [],
+              },
+            }
+          : {}),
+      };
+    }
+    return node;
+  });
+  if (!changed) return null;
+
+  let accepted = 0;
+  let working = 0;
+  let cleanWorking = 0;
+  let stale = 0;
+  let staleHard = 0;
+  let staleSoft = 0;
+  let staleIndirect = 0;
+  for (const n of nextNodes) {
+    const eff = effectiveStatusOf(n);
+    if (eff === 'accepted') {
+      accepted += 1;
+    } else if (eff === 'working') {
+      working += 1;
+      if (
+        normalizeClaimKind(n.kind) !== 'question' &&
+        resolveClaimCrosscheck(n)?.outcome === 'clean'
+      ) {
+        cleanWorking += 1;
+      }
+    }
+    if (n.staleness) {
+      if (n.staleness.level === 'direct') {
+        stale += 1;
+        if (n.staleness.severity === 'hard') staleHard += 1;
+        else if (n.staleness.severity === 'soft') staleSoft += 1;
+      } else if (n.staleness.level === 'indirect') {
+        staleIndirect += 1;
+      }
+    } else if (eff === 'stale') {
+      stale += 1;
+    }
+  }
+
+  return {
+    graph: {
+      ...prev,
+      nodes: nextNodes,
+      ...(prev.counts
+        ? {
+            counts: {
+              ...prev.counts,
+              accepted,
+              working,
+              clean_working: cleanWorking,
+              stale,
+              stale_hard: staleHard,
+              stale_soft: staleSoft,
+              stale_indirect: staleIndirect,
+            },
+          }
+        : {}),
+    },
+    staleCount: stale,
+  };
+}
 
 export interface WorkbenchAppProps {
   transport: WorkbenchTransport;
@@ -60,6 +171,8 @@ export function WorkbenchApp({
   const [theme, setTheme] = useState<ThemeMode>(initialTheme);
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [graph, setGraph] = useState<GraphData | null>(null);
+  const graphRef = useRef<GraphData | null>(graph);
+  graphRef.current = graph;
   const focusSeqRef = useRef(initialFocusId?.trim() ? 1 : 0);
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(() => {
     const trimmed = initialFocusId?.trim();
@@ -144,6 +257,67 @@ export function WorkbenchApp({
       }
     }
   }, [transport]);
+
+  const refreshGraphOnly = useCallback(async () => {
+    const seq = ++graphSeq.current;
+    try {
+      setError(null);
+      const gr = await transport.call<GraphData>('kg.graph');
+      if (seq !== graphSeq.current) return;
+      setGraph(gr);
+      const claimsCount = gr.counts?.total ?? gr.total_nodes ?? gr.nodes.length;
+      const staleClaims =
+        gr.counts?.stale ??
+        gr.nodes.filter((n) =>
+          n.staleness ? n.staleness.level === 'direct' : (n.effective_status ?? n.status) === 'stale',
+        ).length;
+      const edgesCount = gr.counts?.edges ?? gr.total_edges ?? gr.edges.length;
+      setOverview((prev) =>
+        prev
+          ? {
+              ...prev,
+              claims_count: claimsCount,
+              stale_claims: staleClaims,
+              edges_count: edgesCount,
+            }
+          : prev,
+      );
+    } catch (err) {
+      if (seq !== graphSeq.current) return;
+      setError(err instanceof Error ? err.message : 'Unable to load workspace data');
+    } finally {
+      if (seq === graphSeq.current) {
+        setInitialLoading(false);
+      }
+    }
+  }, [transport]);
+
+  const patchAcceptedClaims = useCallback(
+    (acceptedIds: string[], clearedIndirect: string[] = []) => {
+      const acceptedSet = new Set(acceptedIds);
+      const clearedSet = new Set(clearedIndirect);
+      if (acceptedSet.size === 0 && clearedSet.size === 0) return;
+
+      const cur = graphRef.current;
+      const previewPatched = cur ? patchGraphForAcceptedClaims(cur, acceptedSet, clearedSet) : null;
+      if (previewPatched) {
+        graphRef.current = previewPatched.graph;
+      }
+
+      setGraph((prev) =>
+        prev ? (patchGraphForAcceptedClaims(prev, acceptedSet, clearedSet)?.graph ?? prev) : prev,
+      );
+
+      if (previewPatched) {
+        setOverview((prev) =>
+          prev && prev.stale_claims !== previewPatched.staleCount
+            ? { ...prev, stale_claims: previewPatched.staleCount }
+            : prev,
+        );
+      }
+    },
+    [],
+  );
 
   const loadComputeOverviewAndCluster = useCallback(async () => {
     const seq = ++computeMetaSeq.current;
@@ -794,7 +968,8 @@ export function WorkbenchApp({
               theme={theme}
               focusRequest={focusRequest}
               onConsumeFocusRequest={handleConsumeFocusRequest}
-              onRefreshGraph={loadGraphAndOverview}
+              onPatchAcceptedClaims={patchAcceptedClaims}
+              onRefreshGraph={refreshGraphOnly}
               onOpenComputeView={handleOpenComputeView}
             />
           ) : (

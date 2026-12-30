@@ -352,6 +352,9 @@ export default function ComputePanel() {
   const [polling, setPolling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busyCluster, setBusyCluster] = useState(false);
+  const [selectedStudyIds, setSelectedStudyIds] = useState<string[]>([]);
+  const [quotingStudies, setQuotingStudies] = useState(false);
+  const lastStudyAnchorRef = useRef<string | null>(null);
   const reqSeq = useRef(0);
 
   const loadAll = useCallback(async () => {
@@ -392,6 +395,72 @@ export default function ComputePanel() {
 
   const studies = studiesData?.studies ?? [];
   const hasActiveLocalRuns = studies.some(isStudyRunning);
+
+  useEffect(() => {
+    if (selectedStudyIds.length === 0) return;
+    const valid = new Set(studies.map((s) => s.study_id));
+    setSelectedStudyIds((prev) => {
+      const kept = prev.filter((id) => valid.has(id));
+      return kept.length === prev.length ? prev : kept;
+    });
+  }, [studies, selectedStudyIds.length]);
+
+  useEffect(() => {
+    if (selectedStudyIds.length === 0) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setSelectedStudyIds([]);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedStudyIds.length]);
+
+  const selectedStudies = studies.filter((s) => selectedStudyIds.includes(s.study_id));
+
+  const toggleSelectStudy = (studyId: string, shiftKey = false) => {
+    setSelectedStudyIds((prev) => {
+      if (shiftKey && lastStudyAnchorRef.current) {
+        const anchorIdx = studies.findIndex((s) => s.study_id === lastStudyAnchorRef.current);
+        const targetIdx = studies.findIndex((s) => s.study_id === studyId);
+        if (anchorIdx >= 0 && targetIdx >= 0) {
+          const [lo, hi] =
+            anchorIdx <= targetIdx ? [anchorIdx, targetIdx] : [targetIdx, anchorIdx];
+          const range = studies.slice(lo, hi + 1).map((s) => s.study_id);
+          return Array.from(new Set([...prev, ...range]));
+        }
+      }
+      lastStudyAnchorRef.current = studyId;
+      return prev.includes(studyId) ? prev.filter((id) => id !== studyId) : [...prev, studyId];
+    });
+  };
+
+  const handleQuoteSelectedStudies = async () => {
+    if (selectedStudies.length === 0 || quotingStudies) return;
+    setQuotingStudies(true);
+    setError(null);
+    try {
+      const lines = selectedStudies.map((st) => {
+        const title = stripLatexToAccessibleText(st.title.replace(/\.{3}$/, '\u2026'));
+        const status = resolveStudyStatus(st);
+        return `- Study "${title}" (${pluralize(st.run_count, 'run')}, ${status.label})`;
+      });
+      const text =
+        selectedStudies.length === 1
+          ? lines[0].replace(/^- /, '')
+          : `Studies (${selectedStudies.length}):\n${lines.join('\n')}`;
+      await call('acpira.quote', {
+        ...(sessionId ? { session: sessionId } : {}),
+        text,
+        quote: { kind: 'studies', study_ids: selectedStudies.map((s) => s.study_id) },
+      });
+      setSelectedStudyIds([]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not quote selected studies');
+    } finally {
+      setQuotingStudies(false);
+    }
+  };
 
   // Lightweight in-place progress polling ONLY while a local run is active.
   useEffect(() => {
@@ -556,6 +625,53 @@ export default function ComputePanel() {
         <div role="alert" className="lemmata-attention-card">
           <Card style={attentionCardStyle('danger', { padding: '7px 9px' })}>
             <Text style={{ color: 'var(--fg-1)', fontSize: 11.5 }}>{error}</Text>
+          </Card>
+        </div>
+      )}
+
+      {selectedStudies.length > 0 && (
+        <div data-sidebar-selection-bar="compute">
+          <Card
+            className="lemmata-attention-card"
+            style={attentionCardStyle('brand', {
+              padding: '5px 8px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 6,
+            })}
+          >
+            <span
+              style={{
+                fontSize: 11,
+                fontWeight: 600,
+                color: 'var(--fg-1)',
+                ...TABULAR_NUMS,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {selectedStudies.length} selected
+            </span>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flex: 'none' }}>
+              <Button
+                className="lemmata-action-btn"
+                disabled={quotingStudies}
+                style={{ height: 22, padding: '0 8px', fontSize: 10.5 }}
+                onClick={() => void handleQuoteSelectedStudies()}
+              >
+                Quote
+              </Button>
+              <Button
+                variant="icon"
+                className="lemmata-icon-btn"
+                aria-label="Clear selection"
+                title="Clear selection (Esc)"
+                style={{ height: 22, width: 22, fontSize: 11, color: 'var(--fg-2)' }}
+                onClick={() => setSelectedStudyIds([])}
+              >
+                ×
+              </Button>
+            </div>
           </Card>
         </div>
       )}
@@ -799,11 +915,14 @@ export default function ComputePanel() {
                 ? elapsedStr || pluralize(st.run_count, 'run')
                 : pluralize(st.run_count, 'run');
 
+              const isRowSelected = selectedStudyIds.includes(st.study_id);
+
               return (
                 <article
                   key={st.study_id}
                   className="lemmata-list-item"
                   data-study-card={st.study_id}
+                  data-selected={isRowSelected ? 'true' : undefined}
                   style={{ '--item-idx': idx } as CSSProperties}
                 >
                   <button
@@ -811,9 +930,29 @@ export default function ComputePanel() {
                     className="lemmata-study-row"
                     data-running={running ? 'true' : 'false'}
                     aria-label={`Open ${stripLatexToAccessibleText(cleanTitle)} in Compute & Data`}
-                    title={`${status.label} · Open in VS Code Compute & Data`}
-                    onClick={() => void handleOpenComputeMatrix()}
-                    style={FLAT_ROW_STYLE}
+                    aria-pressed={isRowSelected || undefined}
+                    title={`${status.label} · Click to open Compute & Data · ⌘/Ctrl+click to multi-select`}
+                    onClick={(ev) => {
+                      if (ev.metaKey || ev.ctrlKey || ev.shiftKey) {
+                        ev.preventDefault();
+                        toggleSelectStudy(st.study_id, ev.shiftKey);
+                        return;
+                      }
+                      if (selectedStudyIds.length > 0) {
+                        setSelectedStudyIds([]);
+                      }
+                      lastStudyAnchorRef.current = st.study_id;
+                      void handleOpenComputeMatrix();
+                    }}
+                    style={{
+                      ...FLAT_ROW_STYLE,
+                      ...(isRowSelected
+                        ? {
+                            background: 'color-mix(in srgb, var(--brand) 12%, transparent)',
+                            boxShadow: 'inset 2px 0 0 var(--brand)',
+                          }
+                        : {}),
+                    }}
                   >
                     {/* Top Metadata Line: Dot + Status on left, tabular mono metadata + pin on right */}
                     <div

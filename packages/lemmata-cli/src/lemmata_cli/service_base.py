@@ -28,9 +28,11 @@ from lemmata_cli.service_formatting import (
 
 class _ServiceBase:
     workspace: Path
+    _norm_path_cache: dict[str, str | None]
 
     def __init__(self, workspace: Path) -> None:
         self.workspace = workspace.expanduser().resolve()
+        self._norm_path_cache = {}
         load_lemmata_config(workspace_config_path(self.workspace))
 
     @property
@@ -59,14 +61,24 @@ class _ServiceBase:
             return {}
 
     def _normalize_rel_path(self, rel_or_abs: str | Path) -> str | None:
+        key = str(rel_or_abs)
+        cache = self._norm_path_cache
+        if key in cache:
+            return cache[key]
         try:
             p = Path(rel_or_abs)
             full = p.expanduser().resolve() if p.is_absolute() else (self.workspace / p).resolve()
-            if not full.is_relative_to(self.workspace):
-                return None
-            return full.relative_to(self.workspace).as_posix()
+            result = (
+                full.relative_to(self.workspace).as_posix()
+                if full.is_relative_to(self.workspace)
+                else None
+            )
         except OSError:
-            return None
+            result = None
+        if len(cache) >= 4096:
+            cache.clear()
+        cache[key] = result
+        return result
 
     @staticmethod
     def _api_file_url(rel_path: str, *, width: int | None = None) -> str:

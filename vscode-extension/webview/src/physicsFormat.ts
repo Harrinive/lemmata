@@ -6,6 +6,7 @@ import type {
   ClaimStatus,
   CrosscheckOutcome,
   DriftCause,
+  GraphEdge,
   GraphNode,
   H5FileEntry,
   ProposalChangeRow,
@@ -900,7 +901,6 @@ export function isCodeArtifact(art: ArtifactChip): boolean {
 
 export function formatSourceRoleLabel(
   role?: string | null,
-  filePath?: string | null,
   artifactKind?: string | null,
 ): string {
   const kindLow = (artifactKind ?? '').trim().toLowerCase();
@@ -909,13 +909,8 @@ export function formatSourceRoleLabel(
   if (kindLow === 'run') return 'Run';
 
   const roleLow = (role ?? '').trim().toLowerCase();
-  const cleanPath = (filePath ?? '').split('#', 1)[0]?.trim().toLowerCase() ?? '';
   if (roleLow === 'derivation') return 'Derivation';
-  if (roleLow === 'canonical') {
-    if (cleanPath.endsWith('.tex')) return 'Manuscript';
-    if (cleanPath.endsWith('.md')) return 'Note';
-    return 'Source';
-  }
+  if (roleLow === 'canonical') return 'Source';
   if (roleLow === 'script') return 'Code';
   if (roleLow === 'data') return 'Data';
   if (roleLow === 'audit_log') return 'Audit';
@@ -1128,6 +1123,212 @@ export function canCrosscheckClaim(
   node: Pick<GraphNode, 'kind' | 'status' | 'effective_status' | 'staleness'>,
 ): boolean {
   return isActiveClaim(node);
+}
+
+const UPSTREAM_TARGET_TO_SOURCE_KINDS = new Set([
+  'depends_on',
+  'assumes',
+  'derived_from',
+  'valid_in',
+  'visualizes',
+]);
+
+const CROSSCHECK_KIND_ORDER: Record<string, number> = {
+  assumption: 0,
+  analytic: 1,
+  numeric: 2,
+  question: 3,
+};
+
+export function claimNeedsCrosscheck(
+  node: Pick<
+    GraphNode,
+    'kind' | 'status' | 'effective_status' | 'priority' | 'staleness' | 'crosscheck' | 'review_finding'
+  >,
+): boolean {
+  if (!canCrosscheckClaim(node)) return false;
+  if (normalizeClaimPriority(node.priority) === 'archived') return false;
+  if (isDirectStale(node)) return true;
+  return resolveClaimCrosscheck(node)?.outcome !== 'clean';
+}
+
+function causalEdgePair(
+  edge: Pick<GraphEdge, 'source' | 'target' | 'kind'>,
+): { upstream: string; downstream: string } | null {
+  if (edge.source === edge.target) return null;
+  if (UPSTREAM_TARGET_TO_SOURCE_KINDS.has(edge.kind)) {
+    return { upstream: edge.target, downstream: edge.source };
+  }
+  if (edge.kind === 'supports') {
+    return { upstream: edge.source, downstream: edge.target };
+  }
+  return null;
+}
+
+export function sortClaimsFoundationFirst(
+  claims: readonly GraphNode[],
+  edges: readonly GraphEdge[],
+  anchorLastId?: string,
+): GraphNode[] {
+  if (claims.length <= 1) return [...claims];
+  const byId = new Map<string, GraphNode>();
+  for (const c of claims) byId.set(c.id, c);
+
+  const inDegree = new Map<string, number>();
+  const outgoing = new Map<string, Set<string>>();
+  for (const c of claims) {
+    inDegree.set(c.id, 0);
+    outgoing.set(c.id, new Set());
+  }
+
+  for (const e of edges) {
+    const pair = causalEdgePair(e);
+    if (!pair) continue;
+    if (!byId.has(pair.upstream) || !byId.has(pair.downstream)) continue;
+    const outs = outgoing.get(pair.upstream)!;
+    if (!outs.has(pair.downstream)) {
+      outs.add(pair.downstream);
+      inDegree.set(pair.downstream, (inDegree.get(pair.downstream) ?? 0) + 1);
+    }
+  }
+
+  const compareIds = (a: string, b: string): number => {
+    if (anchorLastId) {
+      if (a === anchorLastId && b !== anchorLastId) return 1;
+      if (b === anchorLastId && a !== anchorLastId) return -1;
+    }
+    const na = byId.get(a);
+    const nb = byId.get(b);
+    const ka = CROSSCHECK_KIND_ORDER[normalizeClaimKind(na?.kind)] ?? 9;
+    const kb = CROSSCHECK_KIND_ORDER[normalizeClaimKind(nb?.kind)] ?? 9;
+    if (ka !== kb) return ka - kb;
+    return a.localeCompare(b);
+  };
+
+  const ready: string[] = [];
+  for (const [id, deg] of inDegree.entries()) {
+    if (deg === 0) ready.push(id);
+  }
+  ready.sort(compareIds);
+
+  const ordered: GraphNode[] = [];
+  const placed = new Set<string>();
+  while (ready.length > 0) {
+    const cur = ready.shift()!;
+    if (placed.has(cur)) continue;
+    placed.add(cur);
+    const node = byId.get(cur);
+    if (node) ordered.push(node);
+    for (const nxt of outgoing.get(cur) ?? []) {
+      const nextDeg = (inDegree.get(nxt) ?? 0) - 1;
+      inDegree.set(nxt, nextDeg);
+      if (nextDeg === 0 && !placed.has(nxt)) {
+        ready.push(nxt);
+        ready.sort(compareIds);
+      }
+    }
+  }
+
+  if (placed.size < byId.size) {
+    const remaining = Array.from(byId.keys())
+      .filter((id) => !placed.has(id))
+      .sort(compareIds);
+    for (const id of remaining) {
+      const node = byId.get(id);
+      if (node) ordered.push(node);
+    }
+  }
+
+  return ordered;
+}
+
+/**
+ * Collect unchecked active transitive upstream prerequisites plus the clicked claim itself
+ * (when unchecked), ordered foundation -> downstream.
+ *
+ * Returns `[]` when no upstream prerequisite needs a cross-check (single-claim cross-check
+ * already covers the clicked claim alone).
+ */
+export function collectUpstreamCrosscheckClaims(
+  claimId: string,
+  nodes: readonly GraphNode[],
+  edges: readonly GraphEdge[],
+): GraphNode[] {
+  const byId = new Map<string, GraphNode>();
+  for (const n of nodes) byId.set(n.id, n);
+  const clicked = byId.get(claimId);
+  if (!clicked || !canCrosscheckClaim(clicked)) return [];
+
+  const upstreamOf = new Map<string, Set<string>>();
+  for (const e of edges) {
+    const pair = causalEdgePair(e);
+    if (!pair) continue;
+    if (!byId.has(pair.upstream) || !byId.has(pair.downstream)) continue;
+    let set = upstreamOf.get(pair.downstream);
+    if (!set) {
+      set = new Set();
+      upstreamOf.set(pair.downstream, set);
+    }
+    set.add(pair.upstream);
+  }
+
+  const visited = new Set<string>([claimId]);
+  const queue: string[] = [claimId];
+  const uncheckedUpstream: GraphNode[] = [];
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    for (const upId of upstreamOf.get(cur) ?? []) {
+      if (visited.has(upId)) continue;
+      visited.add(upId);
+      const upNode = byId.get(upId);
+      if (!upNode) continue;
+      const rawStatus = normalizeClaimStatus(upNode.status);
+      const effStatus = effectiveStatusOf(upNode);
+      const isRetired =
+        rawStatus === 'refuted' ||
+        rawStatus === 'superseded' ||
+        rawStatus === 'quarantined' ||
+        effStatus === 'refuted' ||
+        effStatus === 'superseded' ||
+        effStatus === 'quarantined';
+      if (isRetired) continue;
+      if (claimNeedsCrosscheck(upNode)) {
+        uncheckedUpstream.push(upNode);
+      }
+      queue.push(upId);
+    }
+  }
+
+  if (uncheckedUpstream.length === 0) return [];
+  const selected = claimNeedsCrosscheck(clicked)
+    ? [...uncheckedUpstream, clicked]
+    : uncheckedUpstream;
+  return sortClaimsFoundationFirst(selected, edges, claimId);
+}
+
+/**
+ * Collect unchecked active claims belonging to a set of claim IDs (e.g. a section),
+ * ordered foundation -> downstream.
+ */
+export function collectUncheckedClaimsByIds(
+  claimIds: readonly string[],
+  nodes: readonly GraphNode[],
+  edges: readonly GraphEdge[],
+): GraphNode[] {
+  const byId = new Map<string, GraphNode>();
+  for (const n of nodes) byId.set(n.id, n);
+  const seen = new Set<string>();
+  const unchecked: GraphNode[] = [];
+  for (const id of claimIds) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const node = byId.get(id);
+    if (node && claimNeedsCrosscheck(node)) {
+      unchecked.push(node);
+    }
+  }
+  return sortClaimsFoundationFirst(unchecked, edges);
 }
 
 export function canMarkClaimStale(node: EligibilityBearingNode): boolean {

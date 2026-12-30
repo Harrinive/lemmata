@@ -346,6 +346,14 @@ export function ComputeMatrixView({
   const [mutatingStudy, setMutatingStudy] = useState(false);
 
   const [compareFigPaths, setCompareFigPaths] = useState<string[]>([]);
+  const [compareGalleryOpen, setCompareGalleryOpen] = useState(false);
+  const [selectedStudyIds, setSelectedStudyIds] = useState<string[]>([]);
+  const lastStudyAnchorRef = useRef<string | null>(null);
+  const [compareStudyRequest, setCompareStudyRequest] = useState<{
+    studyId: string;
+    seq: number;
+  } | null>(null);
+  const compareStudySeqRef = useRef(0);
   const [lightboxFig, setLightboxFig] = useState<{
     path: string;
     name: string;
@@ -363,7 +371,12 @@ export function ComputeMatrixView({
   const provenanceBtnRef = useRef<HTMLButtonElement | null>(null);
   const provenancePopoverRef = useRef<HTMLDivElement | null>(null);
 
-  const [toast, setToast] = useState<{ id: number; message: string; tone: 'neutral' | 'ok' | 'warn' } | null>(null);
+  const [toast, setToast] = useState<{
+    id: number;
+    message: string;
+    tone: 'neutral' | 'ok' | 'warn';
+    action?: { label: string; onClick: () => void | Promise<void> };
+  } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const toastSeqRef = useRef(0);
 
@@ -481,23 +494,32 @@ export function ComputeMatrixView({
     };
   }, []);
 
-  const showToast = useCallback((message: string, tone: 'neutral' | 'ok' | 'warn' = 'neutral') => {
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    const id = ++toastSeqRef.current;
-    setToast({ id, message, tone });
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast((cur) => (cur && cur.id === id ? null : cur));
-      toastTimerRef.current = null;
-    }, 3200);
-  }, []);
+  const showToast = useCallback(
+    (
+      message: string,
+      tone: 'neutral' | 'ok' | 'warn' = 'neutral',
+      action?: { label: string; onClick: () => void | Promise<void> },
+    ) => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      const id = ++toastSeqRef.current;
+      setToast({ id, message, tone, action });
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast((cur) => (cur && cur.id === id ? null : cur));
+        toastTimerRef.current = null;
+      }, action ? 6000 : 3200);
+    },
+    [],
+  );
 
   const deliverQuote = useCallback(
-    async (text: string, label: string) => {
+    async (text: string, label: string, quoteMeta?: Record<string, unknown>) => {
       let delivered = false;
       try {
-        const res = await transport.call<{ delivered?: boolean }>('acpira.quote', { text });
+        const params: Record<string, unknown> = { text };
+        if (quoteMeta) params.quote = quoteMeta;
+        const res = await transport.call<{ delivered?: boolean }>('acpira.quote', params);
         delivered = Boolean(res?.delivered);
       } catch {
         delivered = false;
@@ -532,6 +554,7 @@ export function ComputeMatrixView({
     setSweepMode('curve');
     setSweepReadout(null);
     setCompareFigPaths([]);
+    setCompareGalleryOpen(false);
     setLightboxFig(null);
     setInspectedRunId(null);
     setBrowseDataPath(null);
@@ -549,6 +572,15 @@ export function ComputeMatrixView({
     setExploreYKeys(rankedObservables[0] ? [rankedObservables[0]] : []);
     setExploreColorBy(defaultSeries?.key ?? '');
   }, [studyDetail?.study_id, studyAxes, rankedObservables]);
+
+  useEffect(() => {
+    setSelectedStudyIds((prev) => {
+      if (prev.length === 0) return prev;
+      const valid = new Set(studies.map((s) => s.study_id));
+      const kept = prev.filter((id) => valid.has(id));
+      return kept.length === prev.length ? prev : kept;
+    });
+  }, [studies]);
 
   useEffect(() => {
     setSweepReadout(null);
@@ -686,6 +718,7 @@ export function ComputeMatrixView({
   const compareGalleryPair = useMemo(
     () =>
       compareFigPaths
+        .slice(0, 4)
         .map((p) => galleryItems.find((g) => g.path === p))
         .filter(
           (g): g is { path: string; name: string; displayTitle: string; runCount: number; src: string } =>
@@ -693,6 +726,180 @@ export function ComputeMatrixView({
         ),
     [compareFigPaths, galleryItems],
   );
+
+  const selectedGalleryItems = useMemo(
+    () =>
+      compareFigPaths
+        .map((p) => galleryItems.find((g) => g.path === p))
+        .filter(
+          (g): g is { path: string; name: string; displayTitle: string; runCount: number; src: string } =>
+            Boolean(g),
+        ),
+    [compareFigPaths, galleryItems],
+  );
+
+  const selectedStudies = useMemo(() => {
+    if (selectedStudyIds.length === 0) return [];
+    const byId = new Map(studies.map((s) => [s.study_id, s]));
+    return selectedStudyIds
+      .map((id) => byId.get(id))
+      .filter((s): s is StudySummary => Boolean(s));
+  }, [selectedStudyIds, studies]);
+
+  const handleToggleStudyMultiSelect = useCallback(
+    (studyId: string, shiftKey = false) => {
+      setSelectedStudyIds((prev) => {
+        if (shiftKey && lastStudyAnchorRef.current) {
+          const anchorIdx = studies.findIndex((s) => s.study_id === lastStudyAnchorRef.current);
+          const targetIdx = studies.findIndex((s) => s.study_id === studyId);
+          if (anchorIdx >= 0 && targetIdx >= 0) {
+            const [lo, hi] = anchorIdx <= targetIdx ? [anchorIdx, targetIdx] : [targetIdx, anchorIdx];
+            const sliceIds = studies.slice(lo, hi + 1).map((s) => s.study_id);
+            return Array.from(new Set([...prev, ...sliceIds]));
+          }
+        }
+        lastStudyAnchorRef.current = studyId;
+        return prev.includes(studyId) ? prev.filter((id) => id !== studyId) : [...prev, studyId];
+      });
+    },
+    [studies],
+  );
+
+  const handleQuoteStudiesBatch = useCallback(() => {
+    if (selectedStudies.length === 0) return;
+    const lines = selectedStudies.map((s) => {
+      const title = stripLatexToAccessibleText(cleanStudyTitle(s));
+      const badge = resolveStudyBadge(s);
+      return `- Study "${title}" (${formatRunCount(computeEffectiveRunCount(s) || s.run_count)}, ${badge.label})`;
+    });
+    const text =
+      selectedStudies.length === 1
+        ? lines[0].replace(/^- /, '')
+        : `Studies (${selectedStudies.length}):\n${lines.join('\n')}`;
+    void deliverQuote(
+      text,
+      `${selectedStudies.length} ${selectedStudies.length === 1 ? 'study' : 'studies'}`,
+      { kind: 'studies', study_ids: selectedStudies.map((s) => s.study_id) },
+    );
+  }, [selectedStudies, deliverQuote]);
+
+  const handleCopyStudiesSummary = useCallback(async () => {
+    if (selectedStudies.length === 0) return;
+    const lines = [
+      '| Study | Runs | Status |',
+      '|---|---:|---|',
+      ...selectedStudies.map((s) => {
+        const title = stripLatexToAccessibleText(cleanStudyTitle(s)).replace(/\|/g, '\\|');
+        const badge = resolveStudyBadge(s);
+        return `| ${title} | ${computeEffectiveRunCount(s) || s.run_count} | ${badge.label} |`;
+      }),
+    ];
+    const ok = await transport.copyText(lines.join('\n'));
+    showToast(
+      ok ? `Copied summary for ${selectedStudies.length} studies` : 'Unable to copy summary',
+      ok ? 'ok' : 'warn',
+    );
+  }, [selectedStudies, transport, showToast]);
+
+  const handleBatchPinStudies = useCallback(async () => {
+    if (selectedStudies.length === 0 || mutatingStudy) return;
+    const nextPinned = selectedStudies.some((s) => !s.pinned);
+    const ids = selectedStudies.map((s) => s.study_id);
+    setMutatingStudy(true);
+    try {
+      await transport.call('studies.batch_pin', { study_ids: ids, pinned: nextPinned });
+      await onRefreshAll();
+      showToast(
+        `${nextPinned ? 'Pinned' : 'Unpinned'} ${ids.length} ${ids.length === 1 ? 'study' : 'studies'}`,
+        'ok',
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to update pin state', 'warn');
+    } finally {
+      setMutatingStudy(false);
+    }
+  }, [selectedStudies, mutatingStudy, transport, onRefreshAll, showToast]);
+
+  const handleBatchArchiveStudies = useCallback(async () => {
+    if (selectedStudies.length === 0 || mutatingStudy) return;
+    const nextArchived = selectedStudies.some((s) => !s.archived);
+    const ids = selectedStudies.map((s) => s.study_id);
+    setMutatingStudy(true);
+    try {
+      await transport.call('studies.batch_archive', { study_ids: ids, archived: nextArchived });
+      setSelectedStudyIds([]);
+      await onRefreshAll();
+      showToast(
+        `${nextArchived ? 'Archived' : 'Restored'} ${ids.length} ${ids.length === 1 ? 'study' : 'studies'}`,
+        'ok',
+        {
+          label: 'Undo',
+          onClick: async () => {
+            await transport.call('studies.batch_archive', {
+              study_ids: ids,
+              archived: !nextArchived,
+            });
+            await onRefreshAll();
+            showToast(
+              `${nextArchived ? 'Restored' : 'Re-archived'} ${ids.length} ${ids.length === 1 ? 'study' : 'studies'}`,
+              'ok',
+            );
+          },
+        },
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to archive studies', 'warn');
+    } finally {
+      setMutatingStudy(false);
+    }
+  }, [selectedStudies, mutatingStudy, transport, onRefreshAll, showToast]);
+
+  const handleCompareTwoSelectedStudies = useCallback(() => {
+    if (selectedStudies.length !== 2) return;
+    const [studyA, studyB] = selectedStudies;
+    compareStudySeqRef.current += 1;
+    setCompareStudyRequest({ studyId: studyB.study_id, seq: compareStudySeqRef.current });
+    onSelectStudy(studyA.study_id);
+    setSubTab('runs');
+    setSelectedStudyIds([]);
+    setStudiesOpen(false);
+  }, [selectedStudies, onSelectStudy]);
+
+  const handleQuoteFiguresBatch = useCallback(() => {
+    if (selectedGalleryItems.length === 0) return;
+    const studyTitle = studyDetail ? stripLatexToAccessibleText(cleanStudyTitle(studyDetail)) : '';
+    const lines = selectedGalleryItems.map((fig) => {
+      const ft = stripLatexToAccessibleText(fig.displayTitle);
+      return `- Figure "${ft}" (${fig.path})`;
+    });
+    const header = studyTitle
+      ? `Figures (${selectedGalleryItems.length}) from study "${studyTitle}":`
+      : `Figures (${selectedGalleryItems.length}):`;
+    void deliverQuote(`${header}\n${lines.join('\n')}`, `${selectedGalleryItems.length} figures`, {
+      kind: 'figures',
+      paths: selectedGalleryItems.map((g) => g.path),
+    });
+  }, [selectedGalleryItems, studyDetail, deliverQuote]);
+
+  const handleCopyFigurePathsBatch = useCallback(async () => {
+    if (selectedGalleryItems.length === 0) return;
+    const ok = await transport.copyText(selectedGalleryItems.map((g) => g.path).join('\n'));
+    showToast(
+      ok
+        ? `Copied ${selectedGalleryItems.length} figure ${selectedGalleryItems.length === 1 ? 'path' : 'paths'}`
+        : 'Unable to copy paths',
+      ok ? 'ok' : 'warn',
+    );
+  }, [selectedGalleryItems, transport, showToast]);
+
+  const handleOpenFiguresSplitBatch = useCallback(() => {
+    const targets = selectedGalleryItems.slice(0, 4);
+    if (targets.length === 0) return;
+    for (const fig of targets) {
+      void transport.openFile(fig.path, undefined, { target: 'split' }).catch(() => undefined);
+    }
+    showToast(`Opened ${targets.length} figures in split`, 'ok');
+  }, [selectedGalleryItems, transport, showToast]);
 
   const effectiveRunCount = useMemo(
     () => (studyDetail ? computeEffectiveRunCount(studyDetail) : 0),
@@ -946,7 +1153,7 @@ export function ComputeMatrixView({
       { key: 'overview', label: 'Overview', count: galleryItems.length + customViews.length },
       { key: 'data', label: 'Data', count: allDataFiles.length },
     ];
-    if (!isHealthySingleRun) {
+    if (!isHealthySingleRun || compareStudyRequest !== null) {
       tabs.push({ key: 'runs', label: 'Runs', count: studyDetail?.runs.length ?? 0 });
     }
     if (isMultiRunSweep) {
@@ -958,6 +1165,7 @@ export function ComputeMatrixView({
     customViews.length,
     allDataFiles.length,
     isHealthySingleRun,
+    compareStudyRequest,
     studyDetail?.runs.length,
     isMultiRunSweep,
     studyAxes.length,
@@ -987,6 +1195,10 @@ export function ComputeMatrixView({
     }
     if (lastDefaultedStudyIdRef.current === studyDetail.study_id) return;
     lastDefaultedStudyIdRef.current = studyDetail.study_id;
+    if (compareStudyRequest !== null) {
+      setSubTab('runs');
+      return;
+    }
     const isDataOnly =
       galleryItems.length === 0 &&
       customViews.length === 0 &&
@@ -996,6 +1208,7 @@ export function ComputeMatrixView({
   }, [
     studyDetail,
     selectedStudyId,
+    compareStudyRequest,
     galleryItems.length,
     customViews.length,
     inspectors.length,
@@ -1664,7 +1877,79 @@ export function ComputeMatrixView({
                 </div>
               )}
 
-              <div className="wb-study-list">
+              {selectedStudies.length > 0 && (
+                <div
+                  className="wb-cm-rail-selbar"
+                  role="toolbar"
+                  aria-label="Selected studies actions"
+                  data-testid="studies-selection-bar"
+                >
+                  <div className="wb-cm-rail-selbar-top">
+                    <span className="wb-cm-rail-sel-count wb-num">
+                      {selectedStudies.length} selected
+                    </span>
+                    <button
+                      type="button"
+                      className="wb-icon-btn wb-cm-close-btn"
+                      aria-label="Clear study selection"
+                      title="Clear selection"
+                      onClick={() => setSelectedStudyIds([])}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  <div className="wb-cm-rail-selbar-actions">
+                    <button
+                      type="button"
+                      className="wb-btn wb-btn-subtle wb-btn-xs"
+                      disabled={mutatingStudy}
+                      data-testid="studies-sel-quote-btn"
+                      onClick={handleQuoteStudiesBatch}
+                    >
+                      Quote
+                    </button>
+                    {selectedStudies.length === 2 && (
+                      <button
+                        type="button"
+                        className="wb-btn wb-btn-accent wb-btn-xs"
+                        disabled={mutatingStudy}
+                        data-testid="studies-sel-compare-btn"
+                        onClick={handleCompareTwoSelectedStudies}
+                      >
+                        Compare
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="wb-btn wb-btn-subtle wb-btn-xs"
+                      disabled={mutatingStudy}
+                      data-testid="studies-sel-pin-btn"
+                      onClick={() => void handleBatchPinStudies()}
+                    >
+                      {selectedStudies.some((s) => !s.pinned) ? 'Pin' : 'Unpin'}
+                    </button>
+                    <button
+                      type="button"
+                      className="wb-btn wb-btn-subtle wb-btn-xs"
+                      disabled={mutatingStudy}
+                      data-testid="studies-sel-archive-btn"
+                      onClick={() => void handleBatchArchiveStudies()}
+                    >
+                      {selectedStudies.some((s) => !s.archived) ? 'Archive' : 'Restore'}
+                    </button>
+                    <button
+                      type="button"
+                      className="wb-btn wb-btn-subtle wb-btn-xs"
+                      disabled={mutatingStudy}
+                      onClick={() => void handleCopyStudiesSummary()}
+                    >
+                      Copy
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className={`wb-study-list ${selectedStudyIds.length > 0 ? 'has-multi-select' : ''}`}>
                 {studies.length === 0 ? (
                   <div className="wb-empty wb-empty-compact">
                     <p className="wb-empty-title">No studies in this view</p>
@@ -1673,6 +1958,7 @@ export function ComputeMatrixView({
                 ) : (
                   studies.map((s) => {
                     const isSelected = s.study_id === selectedStudyId;
+                    const isMultiChecked = selectedStudyIds.includes(s.study_id);
                     const displayTitle = cleanStudyTitle(s);
                     const badge = resolveStudyBadge(s);
                     const isRunning = (s.running_count ?? 0) > 0;
@@ -1703,20 +1989,56 @@ export function ComputeMatrixView({
                             : badge.label;
 
                     return (
-                      <button
+                      <div
                         key={s.study_id}
-                        type="button"
+                        role="button"
+                        tabIndex={0}
                         className={`wb-study-card ${isSelected ? 'is-selected' : ''} ${
-                          isRunning ? 'is-running' : isPlannedOnly ? 'is-planned' : ''
-                        }`}
+                          isMultiChecked ? 'is-multi-checked' : ''
+                        } ${isRunning ? 'is-running' : isPlannedOnly ? 'is-planned' : ''}`}
                         data-study-id={s.study_id}
+                        data-multi-checked={isMultiChecked ? 'true' : undefined}
                         aria-pressed={isSelected}
-                        onClick={() => {
+                        onClick={(ev) => {
+                          if (ev.metaKey || ev.ctrlKey || ev.shiftKey) {
+                            ev.preventDefault();
+                            handleToggleStudyMultiSelect(s.study_id, ev.shiftKey);
+                            return;
+                          }
+                          lastStudyAnchorRef.current = s.study_id;
+                          setSelectedStudyIds([]);
                           onSelectStudy(s.study_id);
                           setStudiesOpen(false);
                         }}
+                        onKeyDown={(ev) => {
+                          if (ev.key === 'Enter' || ev.key === ' ') {
+                            ev.preventDefault();
+                            lastStudyAnchorRef.current = s.study_id;
+                            setSelectedStudyIds([]);
+                            onSelectStudy(s.study_id);
+                            setStudiesOpen(false);
+                          }
+                        }}
                       >
                         <div className="wb-study-card-top">
+                          <label
+                            className="wb-cm-row-check-wrap"
+                            title="Select study for batch actions"
+                            onClick={(ev) => ev.stopPropagation()}
+                          >
+                            <input
+                              type="checkbox"
+                              className="wb-cm-row-check"
+                              aria-label={`Select ${stripLatexToAccessibleText(displayTitle)}`}
+                              checked={isMultiChecked}
+                              onChange={(ev) =>
+                                handleToggleStudyMultiSelect(
+                                  s.study_id,
+                                  (ev.nativeEvent as MouseEvent | undefined)?.shiftKey ?? false,
+                                )
+                              }
+                            />
+                          </label>
                           {badge.spinning ? (
                             <span className="wb-live-ring wb-live-ring-running" aria-hidden="true" />
                           ) : (
@@ -1783,7 +2105,7 @@ export function ComputeMatrixView({
                             </div>
                           </div>
                         )}
-                      </button>
+                      </div>
                     );
                   })
                 )}
@@ -2145,19 +2467,85 @@ export function ComputeMatrixView({
                         </div>
                       )}
 
-                      {compareGalleryPair.length === 2 && (
-                        <section className="wb-gallery-compare" aria-label="Side-by-side plot comparison">
-                          <div className="wb-pane-toolbar">
-                            <span className="wb-section-heading">Side-by-Side Comparison</span>
+                      {selectedGalleryItems.length >= 2 && (
+                        <div
+                          className="wb-cm-inline-selbar"
+                          role="toolbar"
+                          aria-label="Selected figures actions"
+                          data-testid="gallery-selection-bar"
+                        >
+                          <span className="wb-cm-rail-sel-count wb-num">
+                            {selectedGalleryItems.length} figures selected
+                          </span>
+                          <div className="wb-cm-inline-selbar-actions">
+                            <button
+                              type="button"
+                              className={`wb-btn wb-btn-sm ${compareGalleryOpen ? 'wb-btn-accent' : 'wb-btn-subtle'}`}
+                              data-testid="gallery-sel-compare-btn"
+                              onClick={() => setCompareGalleryOpen((v) => !v)}
+                            >
+                              {compareGalleryOpen
+                                ? 'Hide comparison'
+                                : `Compare (${Math.min(4, selectedGalleryItems.length)})`}
+                            </button>
                             <button
                               type="button"
                               className="wb-btn wb-btn-subtle wb-btn-sm"
-                              onClick={() => setCompareFigPaths([])}
+                              data-testid="gallery-sel-quote-btn"
+                              onClick={handleQuoteFiguresBatch}
+                            >
+                              Quote
+                            </button>
+                            <button
+                              type="button"
+                              className="wb-btn wb-btn-subtle wb-btn-sm"
+                              onClick={handleOpenFiguresSplitBatch}
+                            >
+                              Open Split ({Math.min(4, selectedGalleryItems.length)})
+                            </button>
+                            <button
+                              type="button"
+                              className="wb-btn wb-btn-subtle wb-btn-sm"
+                              onClick={() => void handleCopyFigurePathsBatch()}
+                            >
+                              Copy paths
+                            </button>
+                            <button
+                              type="button"
+                              className="wb-btn wb-btn-subtle wb-btn-sm"
+                              onClick={() => {
+                                setCompareFigPaths([]);
+                                setCompareGalleryOpen(false);
+                              }}
+                            >
+                              Clear
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {compareGalleryOpen && compareGalleryPair.length >= 2 && (
+                        <section className="wb-gallery-compare" aria-label="Side-by-side plot comparison">
+                          <div className="wb-pane-toolbar">
+                            <span className="wb-section-heading">
+                              Side-by-Side Comparison ({compareGalleryPair.length})
+                            </span>
+                            <button
+                              type="button"
+                              className="wb-btn wb-btn-subtle wb-btn-sm"
+                              onClick={() => {
+                                setCompareFigPaths([]);
+                                setCompareGalleryOpen(false);
+                              }}
                             >
                               Clear comparison
                             </button>
                           </div>
-                          <div className="wb-gallery-compare-grid">
+                          <div
+                            className={`wb-gallery-compare-grid ${
+                              compareGalleryPair.length === 3 ? 'is-three-up' : ''
+                            }`}
+                          >
                             {compareGalleryPair.map((fig) => (
                               <figure key={`cmp:${fig.path}`} className="wb-gallery-card">
                                 <div className="wb-gallery-img-wrap">
@@ -2244,17 +2632,61 @@ export function ComputeMatrixView({
                       ) : (
                         <>
                           {galleryItems.length > 0 && (
-                            <div className={`wb-gallery-grid ${galleryItems.length === 1 ? 'is-single' : ''}`}>
+                            <div
+                              className={`wb-gallery-grid ${galleryItems.length === 1 ? 'is-single' : ''} ${
+                                compareFigPaths.length > 0 ? 'has-multi-select' : ''
+                              }`}
+                            >
                               {galleryItems.map((fig) => {
-                                const isCompared = compareFigPaths.includes(fig.path);
+                                const isSelectedFig = compareFigPaths.includes(fig.path);
+                                const toggleFigSelection = (openCompareIfPair = false) => {
+                                  setCompareFigPaths((prev) => {
+                                    const next = prev.includes(fig.path)
+                                      ? prev.filter((p) => p !== fig.path)
+                                      : [...prev, fig.path];
+                                    if (next.length < 2) {
+                                      setCompareGalleryOpen(false);
+                                    } else if (openCompareIfPair) {
+                                      setCompareGalleryOpen(true);
+                                    }
+                                    return next;
+                                  });
+                                };
                                 return (
-                                  <figure key={fig.path} className="wb-gallery-card">
+                                  <figure
+                                    key={fig.path}
+                                    className={`wb-gallery-card ${isSelectedFig ? 'is-multi-checked' : ''}`}
+                                    data-figure-path={fig.path}
+                                    data-multi-checked={isSelectedFig ? 'true' : undefined}
+                                  >
                                     <div className="wb-gallery-img-wrap">
+                                      {galleryItems.length >= 2 && (
+                                        <label
+                                          className="wb-gallery-select-check"
+                                          title="Select figure for batch actions"
+                                          onClick={(ev) => ev.stopPropagation()}
+                                        >
+                                          <input
+                                            type="checkbox"
+                                            className="wb-cm-row-check"
+                                            aria-label={`Select ${fig.displayTitle}`}
+                                            checked={isSelectedFig}
+                                            onChange={() => toggleFigSelection(false)}
+                                          />
+                                        </label>
+                                      )}
                                       <button
                                         type="button"
                                         className="wb-figure-zoom-trigger"
                                         aria-label={`Inspect ${fig.displayTitle}`}
-                                        onClick={() => setLightboxFig(fig)}
+                                        onClick={(ev) => {
+                                          if ((ev.metaKey || ev.ctrlKey || ev.shiftKey) && galleryItems.length >= 2) {
+                                            ev.preventDefault();
+                                            toggleFigSelection(false);
+                                            return;
+                                          }
+                                          setLightboxFig(fig);
+                                        }}
                                       >
                                         <div className="wb-figure-mat">
                                           <img
@@ -2288,20 +2720,11 @@ export function ComputeMatrixView({
                                         {galleryItems.length >= 2 && (
                                           <button
                                             type="button"
-                                            className={`wb-btn wb-btn-subtle wb-btn-xs ${isCompared ? 'is-active' : ''}`}
-                                            aria-pressed={isCompared}
-                                            onClick={() =>
-                                              setCompareFigPaths((prev) => {
-                                                if (prev.includes(fig.path)) {
-                                                  return prev.filter((p) => p !== fig.path);
-                                                }
-                                                return prev.length >= 2
-                                                  ? [prev[1], fig.path]
-                                                  : [...prev, fig.path];
-                                              })
-                                            }
+                                            className={`wb-btn wb-btn-subtle wb-btn-xs ${isSelectedFig ? 'is-active' : ''}`}
+                                            aria-pressed={isSelectedFig}
+                                            onClick={() => toggleFigSelection(true)}
                                           >
-                                            {isCompared ? 'Comparing' : 'Compare'}
+                                            {isSelectedFig ? 'Selected' : 'Compare'}
                                           </button>
                                         )}
                                         <button
@@ -2381,6 +2804,8 @@ export function ComputeMatrixView({
                       transport={transport}
                       initialFilePath={browseDataPath}
                       onRefreshStudy={onRefreshAll}
+                      onDeliverQuote={(text, label) => void deliverQuote(text, label)}
+                      onShowToast={(msg, tone) => showToast(msg, tone)}
                     />
                   )}
 
@@ -2391,6 +2816,11 @@ export function ComputeMatrixView({
                       studies={studies}
                       transport={transport}
                       onSelectRunId={handleInspectRun}
+                      initialCompareStudyB={compareStudyRequest}
+                      onConsumeCompareStudyB={() => setCompareStudyRequest(null)}
+                      onRefreshStudy={onRefreshAll}
+                      onDeliverQuote={(text, label, meta) => void deliverQuote(text, label, meta)}
+                      onShowToast={(msg, tone) => showToast(msg, tone)}
                     />
                   )}
 
@@ -2609,8 +3039,27 @@ export function ComputeMatrixView({
           role="status"
           aria-live="polite"
           data-testid="compute-toast"
+          style={
+            toast.action
+              ? { pointerEvents: 'auto', display: 'inline-flex', alignItems: 'center', gap: 10 }
+              : undefined
+          }
         >
           <span>{toast.message}</span>
+          {toast.action && (
+            <button
+              type="button"
+              className="wb-link-btn"
+              style={{ flex: 'none', fontWeight: 600 }}
+              onClick={() => {
+                const act = toast.action;
+                setToast(null);
+                if (act) void act.onClick();
+              }}
+            >
+              {toast.action.label}
+            </button>
+          )}
         </div>
       )}
 

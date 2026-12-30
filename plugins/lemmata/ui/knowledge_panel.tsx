@@ -436,6 +436,9 @@ export default function KnowledgePanel() {
   const [revertingRuling, setRevertingRuling] = useState(false);
   const [lastRuling, setLastRuling] = useState<LastProposalRuling | null>(null);
   const [refreshNotices, setRefreshNotices] = useState<Record<string, ProposalRefreshNotice>>({});
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const lastSelectedAnchorRef = useRef<string | null>(null);
   const reqSeq = useRef(0);
 
   const loadFeed = useCallback(
@@ -661,6 +664,112 @@ export default function KnowledgePanel() {
     return { activeGroups: groups, archivedItems: archived };
   }, [feed]);
 
+  useEffect(() => {
+    if (selectedIds.length === 0) return;
+    const valid = new Set(allItems.map((it) => it.id));
+    setSelectedIds((prev) => {
+      const kept = prev.filter((id) => valid.has(id));
+      return kept.length === prev.length ? prev : kept;
+    });
+  }, [allItems, selectedIds.length]);
+
+  useEffect(() => {
+    if (selectedIds.length === 0) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setSelectedIds([]);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedIds.length]);
+
+  const orderedVisibleItems = useMemo(() => {
+    const groups = activeGroups.flatMap((g) => g.items);
+    return showArchived ? [...groups, ...archivedItems] : groups;
+  }, [activeGroups, archivedItems, showArchived]);
+
+  const selectedItems = useMemo(() => {
+    if (selectedIds.length === 0) return [] as ClaimItem[];
+    const byId = new Map(allItems.map((it) => [it.id, it]));
+    return selectedIds.map((id) => byId.get(id)).filter((x): x is ClaimItem => Boolean(x));
+  }, [selectedIds, allItems]);
+
+  const acceptableSelectedIds = useMemo(
+    () => selectedItems.filter((it) => canAcceptClaimItem(it)).map((it) => it.id),
+    [selectedItems],
+  );
+
+  const toggleSelectClaim = useCallback(
+    (claimId: string, shiftKey = false) => {
+      setSelectedIds((prev) => {
+        if (shiftKey && lastSelectedAnchorRef.current) {
+          const anchorIdx = orderedVisibleItems.findIndex(
+            (it) => it.id === lastSelectedAnchorRef.current,
+          );
+          const targetIdx = orderedVisibleItems.findIndex((it) => it.id === claimId);
+          if (anchorIdx >= 0 && targetIdx >= 0) {
+            const [lo, hi] =
+              anchorIdx <= targetIdx ? [anchorIdx, targetIdx] : [targetIdx, anchorIdx];
+            const range = orderedVisibleItems.slice(lo, hi + 1).map((it) => it.id);
+            return Array.from(new Set([...prev, ...range]));
+          }
+        }
+        lastSelectedAnchorRef.current = claimId;
+        return prev.includes(claimId) ? prev.filter((id) => id !== claimId) : [...prev, claimId];
+      });
+    },
+    [orderedVisibleItems],
+  );
+
+  const handleQuoteSelectedClaims = async () => {
+    if (selectedItems.length === 0 || batchBusy) return;
+    setBatchBusy(true);
+    setError(null);
+    try {
+      const text = selectedItems
+        .map((it) => `(${stripLatexToAccessibleText(it.title)} [${it.id}])`)
+        .join(', ');
+      await call('acpira.quote', {
+        ...(sessionId ? { session: sessionId } : {}),
+        text,
+        claim_ids: selectedItems.map((it) => it.id),
+      });
+      setSelectedIds([]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not quote selected claims');
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleAcceptSelectedClaims = async () => {
+    if (acceptableSelectedIds.length === 0 || batchBusy) return;
+    setBatchBusy(true);
+    setError(null);
+    try {
+      const res = await call<{ accepted_ids?: string[]; change_id?: string | null }>(
+        'kg.accept_claims',
+        { session: sessionId, claim_ids: acceptableSelectedIds },
+      );
+      if (res?.change_id) {
+        const n = Array.isArray(res.accepted_ids)
+          ? res.accepted_ids.length
+          : acceptableSelectedIds.length;
+        setLastRuling({
+          change_id: res.change_id,
+          label: `Accepted ${pluralize(n, 'claim')}`,
+        });
+      }
+      setSelectedIds([]);
+      await loadFeed();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not accept selected claims');
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
   const counts = feed?.counts;
   const hasAttention =
     proposals.length > 0 ||
@@ -688,11 +797,14 @@ export default function KnowledgePanel() {
         : `Cross-check ${crosscheck.outcome}`
       : '';
 
+    const isRowSelected = selectedIds.includes(item.id);
+
     return (
       <article
         key={item.id}
         className="lemmata-list-item"
         data-claim-card={item.id}
+        data-selected={isRowSelected ? 'true' : undefined}
         data-priority={priority}
         data-status={effStatus}
         data-staleness-level={item.staleness?.level ?? (directStale ? 'direct' : 'fresh')}
@@ -702,10 +814,30 @@ export default function KnowledgePanel() {
         <button
           type="button"
           className="lemmata-claim-row"
-          title={`${statusLabel} · Open in VS Code Knowledge Map`}
+          title={`${statusLabel} · Click to open Knowledge Map · ⌘/Ctrl+click to multi-select`}
           aria-label={`${item.id} (${statusLabel}): ${accessibleTitle} — Open in Knowledge Map`}
-          style={FLAT_ROW_STYLE}
-          onClick={() => void handleOpenKnowledgeMap()}
+          aria-pressed={isRowSelected || undefined}
+          style={{
+            ...FLAT_ROW_STYLE,
+            ...(isRowSelected
+              ? {
+                  background: 'color-mix(in srgb, var(--brand) 12%, transparent)',
+                  boxShadow: 'inset 2px 0 0 var(--brand)',
+                }
+              : {}),
+          }}
+          onClick={(ev) => {
+            if (ev.metaKey || ev.ctrlKey || ev.shiftKey) {
+              ev.preventDefault();
+              toggleSelectClaim(item.id, ev.shiftKey);
+              return;
+            }
+            if (selectedIds.length > 0) {
+              setSelectedIds([]);
+            }
+            lastSelectedAnchorRef.current = item.id;
+            void handleOpenKnowledgeMap();
+          }}
         >
           <div
             style={{
@@ -920,6 +1052,63 @@ export default function KnowledgePanel() {
         <div role="alert" className="lemmata-attention-card">
           <Card style={attentionCardStyle('danger', { padding: '7px 9px' })}>
             <Text style={{ color: 'var(--fg-1)', fontSize: 11.5 }}>{error}</Text>
+          </Card>
+        </div>
+      )}
+
+      {selectedItems.length > 0 && (
+        <div data-sidebar-selection-bar="knowledge">
+          <Card
+            className="lemmata-attention-card"
+            style={attentionCardStyle('brand', {
+              padding: '5px 8px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 6,
+            })}
+          >
+            <span
+              style={{
+                fontSize: 11,
+                fontWeight: 600,
+                color: 'var(--fg-1)',
+                ...TABULAR_NUMS,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {selectedItems.length} selected
+            </span>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flex: 'none' }}>
+              <Button
+                className="lemmata-action-btn"
+                disabled={batchBusy}
+                style={{ height: 22, padding: '0 8px', fontSize: 10.5 }}
+                onClick={() => void handleQuoteSelectedClaims()}
+              >
+                Quote
+              </Button>
+              {acceptableSelectedIds.length > 0 && (
+                <Button
+                  className="lemmata-action-btn"
+                  disabled={batchBusy}
+                  style={{ height: 22, padding: '0 8px', fontSize: 10.5 }}
+                  onClick={() => void handleAcceptSelectedClaims()}
+                >
+                  Accept ({acceptableSelectedIds.length})
+                </Button>
+              )}
+              <Button
+                variant="icon"
+                className="lemmata-icon-btn"
+                aria-label="Clear selection"
+                title="Clear selection (Esc)"
+                style={{ height: 22, width: 22, fontSize: 11, color: 'var(--fg-2)' }}
+                onClick={() => setSelectedIds([])}
+              >
+                ×
+              </Button>
+            </div>
           </Card>
         </div>
       )}

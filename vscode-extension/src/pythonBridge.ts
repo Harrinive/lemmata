@@ -28,6 +28,7 @@ const INTERACTIVE_READ_METHODS = new Set([
   'data.inspect_file',
   'studies.compare',
   'studies.run_inspector',
+  'runs.diff',
 ]);
 
 const BACKGROUND_READ_METHODS = new Set([

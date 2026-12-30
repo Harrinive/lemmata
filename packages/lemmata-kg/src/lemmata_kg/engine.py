@@ -595,6 +595,8 @@ class KnowledgeGraphEngine:
         change_severity: str | None = None,
         change_reason: str = "",
         refresh_baseline: bool = False,
+        nodes: Mapping[str, ClaimNode] | None = None,
+        all_edges: Sequence[KnowledgeEdge] | None = None,
     ) -> Path:
         from .observation import record_intended
 
@@ -608,6 +610,8 @@ class KnowledgeGraphEngine:
             change_severity=change_severity,
             change_reason=change_reason,
             refresh_baseline=refresh_baseline,
+            nodes=nodes,
+            all_edges=all_edges,
         )
         return path
 
@@ -1757,6 +1761,50 @@ class KnowledgeGraphEngine:
                     )
                 return saved
 
+    def move_claims_cluster(
+        self,
+        claim_ids: Sequence[str],
+        cluster: str | None,
+        *,
+        actor: str = "researcher",
+    ) -> dict[str, Any]:
+        """Move multiple claims to one visual section in a single reversible `change_batch`."""
+        ordered_ids: list[str] = []
+        seen: set[str] = set()
+        for raw_cid in claim_ids:
+            cid = validate_claim_id(str(raw_cid).strip())
+            if cid not in seen:
+                seen.add(cid)
+                ordered_ids.append(cid)
+        cluster_val = cluster.strip() if isinstance(cluster, str) and cluster.strip() else None
+        if not ordered_ids:
+            return {"updated_ids": [], "cluster": cluster_val, "change_id": None}
+
+        with self.mutation_lock():
+            for cid in ordered_ids:
+                if self._read_claim_for_mutation(cid) is None:
+                    raise KeyError(f"Claim '{cid}' does not exist")
+
+            updated_ids: list[str] = []
+            target_label = cluster_val or "General"
+            with self.change_batch(actor=actor, action="move_section") as batch:
+                for cid in ordered_ids:
+                    existing = self._read_claim_for_mutation(cid)
+                    if existing is None:
+                        continue
+                    if existing[0].cluster != cluster_val:
+                        self.update_visual_layout(cid, cluster=cluster_val, actor=actor)
+                        updated_ids.append(cid)
+                noun = "claim" if len(updated_ids) == 1 else "claims"
+                batch["summary"] = f"Moved {len(updated_ids)} {noun} to section '{target_label}'"
+                batch["affected_nodes"] = list(updated_ids)
+
+            return {
+                "updated_ids": updated_ids,
+                "cluster": cluster_val,
+                "change_id": self.last_change_id if updated_ids else None,
+            }
+
     def mark_claim_stale(
         self,
         claim_id: str,
@@ -1857,6 +1905,80 @@ class KnowledgeGraphEngine:
                         batch_effects=obs_effects,
                     )
                 return report
+
+    def mark_claims_stale(
+        self,
+        claim_ids: Sequence[str],
+        *,
+        reason: str = "Marked stale by researcher",
+        actor: str = "researcher",
+    ) -> dict[str, Any]:
+        """Mark multiple eligible claims stale in one reversible `change_batch`."""
+        ordered_ids: list[str] = []
+        seen: set[str] = set()
+        for raw_cid in claim_ids:
+            cid = validate_claim_id(str(raw_cid).strip())
+            if cid not in seen:
+                seen.add(cid)
+                ordered_ids.append(cid)
+        if not ordered_ids:
+            return {
+                "marked_ids": [],
+                "skipped_ids": [],
+                "directly_affected": [],
+                "indirectly_affected": [],
+                "change_id": None,
+            }
+
+        with self.mutation_lock():
+            eligible_ids: list[str] = []
+            skipped_ids: list[str] = []
+            for cid in ordered_ids:
+                existing = self._read_claim_for_mutation(cid)
+                if existing is None:
+                    raise KeyError(f"Claim '{cid}' does not exist")
+                node, _ = existing
+                if node.priority == ClaimPriority.ARCHIVED or node.status in {
+                    EpistemicStatus.REFUTED,
+                    EpistemicStatus.SUPERSEDED,
+                    EpistemicStatus.QUARANTINED,
+                }:
+                    skipped_ids.append(cid)
+                else:
+                    eligible_ids.append(cid)
+
+            if not eligible_ids:
+                return {
+                    "marked_ids": [],
+                    "skipped_ids": skipped_ids,
+                    "directly_affected": [],
+                    "indirectly_affected": [],
+                    "change_id": None,
+                }
+
+            direct_all: set[str] = set()
+            indirect_all: set[str] = set()
+            with self.change_batch(actor=actor, action="mark_stale") as batch:
+                before_obs = self._obs_json_snapshot()
+                for cid in eligible_ids:
+                    rep = self.mark_claim_stale(cid, reason=reason, actor=actor)
+                    direct_all.update(rep.directly_affected)
+                    indirect_all.update(rep.indirectly_affected)
+                obs_effects = self._build_obs_batch_effect(before_obs)
+                noun = "claim" if len(eligible_ids) == 1 else "claims"
+                downstream = (direct_all | indirect_all) - set(eligible_ids)
+                suffix = f" ({len(downstream)} downstream flagged)" if downstream else ""
+                batch["summary"] = f"Marked {len(eligible_ids)} {noun} stale{suffix}"
+                batch["affected_nodes"] = list(dict.fromkeys([*eligible_ids, *sorted(downstream)]))
+                batch["batch_effects"] = obs_effects
+
+            return {
+                "marked_ids": eligible_ids,
+                "skipped_ids": skipped_ids,
+                "directly_affected": sorted(direct_all),
+                "indirectly_affected": sorted(indirect_all - direct_all),
+                "change_id": self.last_change_id,
+            }
 
     def accept_claim(
         self,
@@ -1959,11 +2081,22 @@ class KnowledgeGraphEngine:
                 updated = node.model_copy(
                     update={"status": EpistemicStatus.ACCEPTED, "updated_at": now}
                 )
-                self._write_claim(updated, edges, refresh_baseline=False)
+                nodes_after = {**nodes_before, claim_id: updated}
+                edges_after = edges_before
+                self._write_claim(
+                    updated,
+                    edges,
+                    refresh_baseline=False,
+                    nodes=nodes_after,
+                    all_edges=edges_after,
+                )
                 with self._connect() as conn:
                     self._index_claim(conn, updated, edges)
+                    conn.execute(
+                        "INSERT OR REPLACE INTO meta (key, value) VALUES ('claims_fingerprint', ?)",
+                        (self._claims_dir_fingerprint(),),
+                    )
                 clear_own_drift(self, claim_id)
-                nodes_after, _, edges_after = self._load_graph_snapshot_unlocked()
                 refresh_verified_baseline(
                     self, claim_id, nodes=nodes_after, all_edges=edges_after
                 )
@@ -2039,12 +2172,14 @@ class KnowledgeGraphEngine:
             }
 
         with self.mutation_lock():
+            initial_claims: dict[str, tuple[ClaimNode, list[KnowledgeEdge]]] = {}
             for cid in ordered_ids:
                 existing = self.store.read_claim(cid)
                 if existing is None:
                     raise ValueError(f"Claim '{cid}' does not exist")
                 if existing[0].kind == ClaimKind.QUESTION:
                     raise ValueError(f"Question claim '{cid}' cannot be accepted")
+                initial_claims[cid] = existing
 
             accepted_ids: list[str] = []
             skipped_ids: list[str] = []
@@ -2053,8 +2188,7 @@ class KnowledgeGraphEngine:
             with self.change_batch(actor=actor, action="accept_claim") as batch:
                 before_obs = self._obs_json_snapshot()
                 for cid in ordered_ids:
-                    before_pair = self.store.read_claim(cid)
-                    before_status = before_pair[0].status if before_pair else None
+                    before_status = initial_claims[cid][0].status
                     res = self.accept_claim(cid, actor=actor)
                     did_change = (
                         before_status != EpistemicStatus.ACCEPTED
@@ -2134,6 +2268,51 @@ class KnowledgeGraphEngine:
                     )
                 return updated
 
+    def set_claims_priority(
+        self,
+        claim_ids: Sequence[str],
+        priority: ClaimPriority | str,
+        *,
+        actor: str = "researcher",
+    ) -> dict[str, Any]:
+        """Set narrative priority for multiple claims in one reversible `change_batch`."""
+        parsed_priority = parse_claim_priority(priority)
+        ordered_ids: list[str] = []
+        seen: set[str] = set()
+        for raw_cid in claim_ids:
+            cid = validate_claim_id(str(raw_cid).strip())
+            if cid not in seen:
+                seen.add(cid)
+                ordered_ids.append(cid)
+        if not ordered_ids:
+            return {"updated_ids": [], "priority": parsed_priority.value, "change_id": None}
+
+        with self.mutation_lock():
+            for cid in ordered_ids:
+                if self._read_claim_for_mutation(cid) is None:
+                    raise KeyError(f"Claim '{cid}' does not exist")
+
+            updated_ids: list[str] = []
+            with self.change_batch(actor=actor, action="set_role") as batch:
+                for cid in ordered_ids:
+                    before = self._read_claim_for_mutation(cid)
+                    if before is None:
+                        continue
+                    prev_prio = before[0].priority
+                    prev_spine = before[0].spine_order
+                    saved = self.set_claim_priority(cid, parsed_priority, actor=actor)
+                    if saved.priority != prev_prio or saved.spine_order != prev_spine:
+                        updated_ids.append(cid)
+                noun = "claim" if len(updated_ids) == 1 else "claims"
+                batch["summary"] = f"Set {len(updated_ids)} {noun} role to {parsed_priority.value}"
+                batch["affected_nodes"] = list(updated_ids)
+
+            return {
+                "updated_ids": updated_ids,
+                "priority": parsed_priority.value,
+                "change_id": self.last_change_id if updated_ids else None,
+            }
+
     def rename_cluster(
         self,
         old_cluster: str,
@@ -2188,6 +2367,68 @@ class KnowledgeGraphEngine:
                         before_files=before_files,
                     )
             return matching
+
+    def merge_clusters(
+        self,
+        source_clusters: Sequence[str],
+        target_cluster: str,
+        *,
+        actor: str = "researcher",
+    ) -> dict[str, Any]:
+        """Merge claims from one or more visual sections into `target_cluster` in one `change_batch`."""
+        new_name = target_cluster.strip()
+        if not new_name:
+            raise ValueError("target_cluster must be a non-empty string")
+        cleaned_sources = [str(s).strip() for s in source_clusters if isinstance(s, str) and str(s).strip()]
+        if not cleaned_sources:
+            return {"updated_ids": [], "updated_count": 0, "target_cluster": new_name, "change_id": None}
+
+        source_keys = {_normalize_section_key(s) for s in cleaned_sources}
+        source_slugs = {slug for s in cleaned_sources if (slug := _section_slug(s))}
+
+        with self.mutation_lock():
+            all_nodes = self.list_nodes()
+            matching = sorted(
+                n.id
+                for n in all_nodes
+                if (
+                    _normalize_section_key(_effective_section_label(n)) in source_keys
+                    or (_section_slug(_effective_section_label(n)) in source_slugs)
+                )
+            )
+            updated_ids: list[str] = []
+            with self.change_batch(actor=actor, action="merge_sections") as batch:
+                for cid in matching:
+                    existing = self._read_claim_for_mutation(cid)
+                    if existing is None:
+                        continue
+                    if existing[0].cluster != new_name:
+                        self.update_visual_layout(cid, cluster=new_name, actor=actor)
+                        updated_ids.append(cid)
+                if updated_ids:
+                    self.store.append_event(
+                        action="merge_clusters",
+                        actor=actor,
+                        payload={
+                            "source_clusters": cleaned_sources,
+                            "target_cluster": new_name,
+                            "claim_ids": updated_ids,
+                        },
+                    )
+                sec_noun = "section" if len(cleaned_sources) == 1 else "sections"
+                noun = "claim" if len(updated_ids) == 1 else "claims"
+                batch["summary"] = (
+                    f"Merged {len(cleaned_sources)} {sec_noun} into '{new_name}' "
+                    f"({len(updated_ids)} {noun})"
+                )
+                batch["affected_nodes"] = list(updated_ids)
+
+            return {
+                "updated_ids": updated_ids,
+                "updated_count": len(updated_ids),
+                "target_cluster": new_name,
+                "change_id": self.last_change_id if updated_ids else None,
+            }
 
     def add_edge(self, edge: KnowledgeEdge, *, actor: str = "agent", expected_markdown_sha256: str | None = None) -> KnowledgeEdge:
         """Add or update a directed typed edge on `edge.source`'s canonical Markdown file."""
@@ -2314,6 +2555,47 @@ class KnowledgeGraphEngine:
                 "change_id": change_id,
             }
 
+    def remove_edges(
+        self,
+        edges: Sequence[tuple[str, str, EdgeKind | str]],
+        *,
+        actor: str = "researcher",
+    ) -> dict[str, Any]:
+        """Remove multiple directed edges in one reversible `change_batch`."""
+        normalized: list[tuple[str, str, EdgeKind]] = []
+        seen: set[tuple[str, str, str]] = set()
+        for src_raw, tgt_raw, kind_raw in edges:
+            src = validate_claim_id(str(src_raw).strip())
+            tgt = validate_claim_id(str(tgt_raw).strip())
+            ekind = kind_raw if isinstance(kind_raw, EdgeKind) else EdgeKind(str(kind_raw).strip())
+            key = (src, tgt, ekind.value)
+            if key not in seen:
+                seen.add(key)
+                normalized.append((src, tgt, ekind))
+        if not normalized:
+            return {"removed_count": 0, "edges": [], "change_id": None}
+
+        with self.mutation_lock():
+            removed_list: list[dict[str, str]] = []
+            affected_nodes: list[str] = []
+            with self.change_batch(actor=actor, action="remove_edge") as batch:
+                before_obs = self._obs_json_snapshot()
+                for src, tgt, ekind in normalized:
+                    self.remove_edge(src, tgt, ekind, actor=actor)
+                    removed_list.append({"source": src, "target": tgt, "kind": ekind.value})
+                    affected_nodes.extend([src, tgt])
+                obs_effects = self._build_obs_batch_effect(before_obs)
+                noun = "link" if len(removed_list) == 1 else "links"
+                batch["summary"] = f"Removed {len(removed_list)} {noun}"
+                batch["affected_nodes"] = list(dict.fromkeys(affected_nodes))
+                batch["batch_effects"] = obs_effects
+
+            return {
+                "removed_count": len(removed_list),
+                "edges": removed_list,
+                "change_id": self.last_change_id if removed_list else None,
+            }
+
     def delete_claim(
         self,
         claim_id: str,
@@ -2381,6 +2663,51 @@ class KnowledgeGraphEngine:
                 "deleted_id": claim_id,
                 "removed_edges": removed_edges,
                 "change_id": change_id,
+            }
+
+    def delete_claims(
+        self,
+        claim_ids: Sequence[str],
+        *,
+        actor: str = "researcher",
+    ) -> dict[str, Any]:
+        """Delete multiple claims and their incident edges in one reversible `change_batch`."""
+        ordered_ids: list[str] = []
+        seen: set[str] = set()
+        for raw_cid in claim_ids:
+            cid = validate_claim_id(str(raw_cid).strip())
+            if cid not in seen:
+                seen.add(cid)
+                ordered_ids.append(cid)
+        if not ordered_ids:
+            return {"deleted_ids": [], "removed_edges": 0, "change_id": None}
+
+        with self.mutation_lock():
+            nodes_by_id, _, _ = self._load_graph_snapshot()
+            for cid in ordered_ids:
+                if cid not in nodes_by_id:
+                    raise KeyError(f"Claim '{cid}' does not exist")
+
+            total_removed_edges = 0
+            deleted_ids: list[str] = []
+            with self.change_batch(actor=actor, action="delete_claim") as batch:
+                for cid in ordered_ids:
+                    res = self.delete_claim(cid, actor=actor)
+                    deleted_ids.append(cid)
+                    total_removed_edges += int(res.get("removed_edges") or 0)
+                noun = "claim" if len(deleted_ids) == 1 else "claims"
+                link_suffix = (
+                    f" and {total_removed_edges} link{'s' if total_removed_edges != 1 else ''}"
+                    if total_removed_edges > 0
+                    else ""
+                )
+                batch["summary"] = f"Deleted {len(deleted_ids)} {noun}{link_suffix}"
+                batch["affected_nodes"] = list(deleted_ids)
+
+            return {
+                "deleted_ids": deleted_ids,
+                "removed_edges": total_removed_edges,
+                "change_id": self.last_change_id if deleted_ids else None,
             }
 
     def list_change_history(self, *, limit: int = 40) -> dict[str, Any]:

@@ -5,6 +5,25 @@ See [ROADMAP.md](ROADMAP.md) for validation scope, maturity gates, and planned m
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-29
+
+### Added
+- **Multi-select and batch operations across Knowledge Map and Compute & Data (`vscode-extension`, `lemmata-cli`, `lemmata-kg`, `plugins/lemmata`).**
+  - Added Select (`V`) and Hand (`H` / `Space` pan) canvas drag modes, rubber-band marquee selection, a floating batch selection bar (`MapSelectionBar`), and a two-claim manual linking modal (`LinkClaimsModal`) supporting batch accept, stale marking, section moves, role updates, deletion, cross-checking, and Macro section merges.
+  - Added multi-select workflows in Compute & Data for 3-up figure gallery comparisons, run diffs and batch pinning, multi-dataset 1D overlays, and study-vs-study comparisons with batch pin and archive actions.
+- **Unified claim status, cross-check tracking, derived staleness, and standalone TeX figure rendering (`lemmata-kg`, `lemmata-cli`, `vscode-extension`, `plugins/lemmata`).**
+  - Unified claim status and cross-check states, derived direct and indirect waiting-on staleness propagation, and added standalone TikZ `.tex` figure rendering.
+
+### Fixed
+- **Knowledge Map marquee drag smoothness and drag-start handling (`vscode-extension`, `lemmata-cli`).**
+  - Decoupled live marquee preview from committed selection and stabilized React Flow node and edge references across selection changes so edges, section boxes, claim cards, and the Claim Inspector no longer flash or unmount mid-drag.
+  - Enabled starting a marquee drag directly from any clickable canvas item (edges, edge labels, section headers and buttons, claim cards, micro figures, and macro cards) while suppressing post-drag clicks and native drag-starts and preserving normal short clicks.
+
+### Performance
+- **Knowledge Map responsiveness and fast claim acceptance (`lemmata-kg`, `lemmata-runs`, `lemmata-cli`, `vscode-extension`).**
+  - Switched claim Markdown YAML parsing and dumping to `CSafeLoader` / `CSafeDumper` with stat-keyed `parse_claim_file` caching, kept `accept_claim` in-memory with synchronized SQLite fingerprints, cached initialized `LemmataRunStore` SQLite WAL inodes, and cached normalized artifact paths.
+  - Skipped redundant `workbench.overview` fetches on Knowledge Map mutations, applied server-confirmed accept state and toast feedback immediately while syncing `kg.graph` in the background, skipped ELK.js re-layouts when layout geometry is unchanged, moved hover and focus state to selective `useSyncExternalStore` subscriptions (`FocusConeStore`), stabilized React Flow callbacks, and cached `MathText` parsing and KaTeX output.
+
 ## [0.5.3] - 2026-12-28
 
 ### Fixed

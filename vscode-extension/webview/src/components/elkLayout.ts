@@ -348,6 +348,7 @@ export interface ComputedMapLayout {
   nodeToCluster: Map<string, string>;
   edgeRoutes: Map<string, RoutedEdgePath>;
   bounds: LayoutBounds | null;
+  geometryKey?: string;
 }
 
 interface BoxRect {
@@ -1776,6 +1777,50 @@ function buildSectionsOverviewLayout(
   };
 }
 
+function clusterSummariesEqual(a: ClusterSummary, b: ClusterSummary): boolean {
+  if (a === b) return true;
+  if (
+    a.id !== b.id ||
+    a.label !== b.label ||
+    a.sectionIndex !== b.sectionIndex ||
+    a.total !== b.total ||
+    a.minCoreOrder !== b.minCoreOrder ||
+    a.inLinks !== b.inLinks ||
+    a.outLinks !== b.outLinks ||
+    a.counts.accepted !== b.counts.accepted ||
+    a.counts.stale !== b.counts.stale ||
+    a.counts.refuted !== b.counts.refuted ||
+    a.counts.working !== b.counts.working ||
+    a.counts.superseded !== b.counts.superseded ||
+    a.counts.other !== b.counts.other ||
+    a.priorityCounts.core !== b.priorityCounts.core ||
+    a.priorityCounts.supporting !== b.priorityCounts.supporting ||
+    a.priorityCounts.archived !== b.priorityCounts.archived ||
+    a.nodeIds.length !== b.nodeIds.length ||
+    a.highlights.length !== b.highlights.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.nodeIds.length; i++) {
+    if (a.nodeIds[i] !== b.nodeIds[i]) return false;
+  }
+  for (let i = 0; i < a.highlights.length; i++) {
+    const ha = a.highlights[i];
+    const hb = b.highlights[i];
+    if (
+      ha.id !== hb.id ||
+      ha.title !== hb.title ||
+      ha.priority !== hb.priority ||
+      ha.status !== hb.status ||
+      Boolean(ha.softStale) !== Boolean(hb.softStale) ||
+      ha.coreOrder !== hb.coreOrder
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 async function buildClaimModeLayout(
   mode: 'meso' | 'micro',
   nodes: GraphNode[],
@@ -1785,6 +1830,7 @@ async function buildClaimModeLayout(
   nodeToCluster: Map<string, string>,
   collapsedClusters: ReadonlySet<string>,
   filterKey: string,
+  previousLayout?: ComputedMapLayout | null,
 ): Promise<ComputedMapLayout> {
   const edgeRoutes = new Map<string, RoutedEdgePath>();
   if (nodes.length === 0) {
@@ -1799,6 +1845,7 @@ async function buildClaimModeLayout(
       nodeToCluster,
       edgeRoutes,
       bounds: null,
+      geometryKey: `${mode}\n${filterKey}\nempty`,
     };
   }
 
@@ -1827,6 +1874,66 @@ async function buildClaimModeLayout(
         ? estimateCompactCardSize(n)
         : estimateDetailedCardSize(n, figureSlideOwners?.has(n.id) ?? false),
     );
+  }
+
+  const minHeaderWByCluster = new Map<string, number>();
+  const summaryKeyParts: string[] = [];
+  for (const summary of summaries) {
+    let maxClaimWidth = defaultCardW;
+    for (const nid of summary.nodeIds) {
+      const w = nodeSizeById.get(nid)?.width ?? defaultCardW;
+      if (w > maxClaimWidth) maxClaimWidth = w;
+    }
+    const minHeaderW = showContainers
+      ? minContainerWidthForHeader(summary, maxClaimWidth, mode)
+      : 0;
+    minHeaderWByCluster.set(summary.id, minHeaderW);
+    const sortedMemberIds = [...summary.nodeIds].sort().join(',');
+    summaryKeyParts.push(
+      `${summary.id}\t${summary.label}\t${summary.sectionIndex}\t${minHeaderW}\t${sortedMemberIds}`,
+    );
+  }
+
+  const claimKeyParts = [...nodes]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((n) => {
+      const sz = nodeSizeById.get(n.id);
+      const cid = nodeToCluster.get(n.id) ?? '';
+      return `${n.id}\t${cid}\t${sz?.width ?? defaultCardW}\t${sz?.cardHeight ?? 0}\t${sz?.slotHeight ?? defaultSlotH}\t${sz?.figureHeight ?? 0}\t${sz?.hasFigure ? 1 : 0}\t${sz?.slideKind ?? ''}`;
+    });
+
+  const edgeKeyParts: string[] = [];
+  for (const e of sortedEdges) {
+    if (e.source === e.target || !nodeById.has(e.source) || !nodeById.has(e.target)) continue;
+    edgeKeyParts.push(`${e.id}\t${e.source}\t${e.target}\t${e.kind}`);
+  }
+
+  const geometryKey = [
+    mode,
+    filterKey,
+    showContainers ? '1' : '0',
+    Array.from(collapsedClusters).sort().join(','),
+    summaryKeyParts.join(';'),
+    claimKeyParts.join(';'),
+    edgeKeyParts.join(';'),
+  ].join('\n');
+
+  if (previousLayout && previousLayout.geometryKey === geometryKey) {
+    const summaryById = new Map(summaries.map((s) => [s.id, s]));
+    let anyContainerChanged = false;
+    const updatedContainers = previousLayout.containers.map((c) => {
+      const nextSummary = summaryById.get(c.id) ?? c.summary;
+      if (clusterSummariesEqual(c.summary, nextSummary)) {
+        return c;
+      }
+      anyContainerChanged = true;
+      return { ...c, summary: nextSummary };
+    });
+    return {
+      ...previousLayout,
+      containers: anyContainerChanged ? updatedContainers : previousLayout.containers,
+      clusterEdges,
+    };
   }
 
   const intraLayouts = new Map<
@@ -1861,7 +1968,7 @@ async function buildClaimModeLayout(
       defaultSlotH,
       ...summary.nodeIds.map((nid) => nodeSizeById.get(nid)?.slotHeight ?? defaultSlotH),
     );
-    const minHeaderW = showContainers ? minContainerWidthForHeader(summary, maxClaimWidth, mode) : 0;
+    const minHeaderW = minHeaderWByCluster.get(summary.id) ?? 0;
 
     if (acyclicIntraEdges.length === 0 && summary.nodeIds.length >= 3) {
       const cols = summary.nodeIds.length >= 7 ? 3 : 2;
@@ -2119,6 +2226,7 @@ async function buildClaimModeLayout(
       nodeToCluster,
       edgeRoutes,
       bounds: computeLayoutBounds([], claims, edgeRoutes),
+      geometryKey,
     };
   }
 
@@ -2319,6 +2427,7 @@ async function buildClaimModeLayout(
     nodeToCluster,
     edgeRoutes,
     bounds: computeLayoutBounds(containers, claims, edgeRoutes),
+    geometryKey,
   };
 }
 
@@ -2334,6 +2443,7 @@ export async function computeAllModeLayouts(
     filterKey?: string;
     activeClaimIds?: ReadonlySet<string>;
     coreOrderById?: ReadonlyMap<string, number>;
+    previousLayouts?: Record<ZoomTier, ComputedMapLayout> | null;
   },
 ): Promise<Record<ZoomTier, ComputedMapLayout>> {
   const filterKey = options.filterKey ?? 'all|all';
@@ -2360,6 +2470,7 @@ export async function computeAllModeLayouts(
     nodeToCluster,
     options.collapsedClusters,
     filterKey,
+    options.previousLayouts?.meso ?? null,
   );
   const micro = await buildClaimModeLayout(
     'micro',
@@ -2370,6 +2481,7 @@ export async function computeAllModeLayouts(
     nodeToCluster,
     options.collapsedClusters,
     filterKey,
+    options.previousLayouts?.micro ?? null,
   );
 
   return { macro, meso, micro };

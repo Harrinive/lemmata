@@ -16,6 +16,7 @@ import {
   type EdgeProps,
   type Node,
   type NodeProps,
+  type OnMove,
 } from '@xyflow/react';
 import {
   createContext,
@@ -27,6 +28,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -42,6 +44,8 @@ import {
   basenameOf,
   canAcceptClaim,
   canCrosscheckClaim,
+  collectUncheckedClaimsByIds,
+  collectUpstreamCrosscheckClaims,
   effectiveStatusOf,
   formatClaimCount,
   formatClaimKindLabel,
@@ -106,6 +110,13 @@ import {
   type ContextMenuState,
   type ContextMenuTarget,
 } from './ContextMenu';
+import { LinkClaimsModal, type LinkEdgeKind } from './LinkClaimsModal';
+import {
+  MapSelectionBar,
+  type MapSelectionPayload,
+  type SelectedEdgeSummary,
+  type SelectedSectionSummary,
+} from './MapSelectionBar';
 import {
   BACKWARD_DEPENDENCY_KINDS,
   buildClusterSummaries,
@@ -171,17 +182,43 @@ interface KnowledgeMapViewProps {
   theme: ThemeMode;
   focusRequest?: FocusRequest | null;
   onConsumeFocusRequest?: (seq: number) => void;
+  onPatchAcceptedClaims?: (acceptedIds: string[], clearedIndirect?: string[]) => void;
   onRefreshGraph: () => Promise<void>;
   onOpenComputeView?: (studyId?: string | null) => void;
 }
 
+type CanvasDragMode = 'select' | 'pan';
+
+const MAP_DRAG_MODE_STORAGE_KEY = 'lemmata-map-drag-mode';
+
+function loadStoredDragMode(): CanvasDragMode {
+  try {
+    const raw = localStorage.getItem(MAP_DRAG_MODE_STORAGE_KEY);
+    if (raw === 'pan' || raw === 'select') return raw;
+  } catch {
+    // Ignore restricted storage.
+  }
+  return 'select';
+}
+
+function saveStoredDragMode(mode: CanvasDragMode): void {
+  try {
+    localStorage.setItem(MAP_DRAG_MODE_STORAGE_KEY, mode);
+  } catch {
+    // Ignore restricted storage.
+  }
+}
+
 type SectionDialogState =
   | { kind: 'new-section'; claim: GraphNode }
+  | { kind: 'new-section-batch'; claims: GraphNode[] }
   | { kind: 'rename-section'; oldCluster: string; sectionIndex: number }
+  | { kind: 'merge-sections'; sourceLabels: string[]; claimCount: number; defaultTarget: string }
   | null;
 
 type ConfirmDeleteState =
   | { kind: 'claim'; claim: GraphNode; connectedEdgeCount: number }
+  | { kind: 'claims-batch'; claims: GraphNode[]; connectedEdgeCount: number }
   | {
       kind: 'edge';
       edge: GraphEdge;
@@ -189,7 +226,10 @@ type ConfirmDeleteState =
       targetTitle: string;
       relationLabel: string;
     }
+  | { kind: 'edges-batch'; edges: SelectedEdgeSummary[] }
   | null;
+
+type LinkDialogState = { source: GraphNode; target: GraphNode } | null;
 
 type ChangesPreviewTarget =
   | { kind: 'proposal'; proposalId: string }
@@ -200,6 +240,52 @@ type LiveWorkState = 'running' | 'waiting_input';
 
 const EMPTY_ACTIVE_WORK_MAP: ReadonlyMap<string, WorkActivityItem[]> = new Map();
 const EMPTY_PULSING_SET: ReadonlySet<string> = new Set();
+const EMPTY_NODES: GraphNode[] = [];
+const EMPTY_EDGES: GraphEdge[] = [];
+const EMPTY_WORK_ITEMS: WorkActivityItem[] = [];
+
+const CLAIM_RENDER_SIG_CACHE = new WeakMap<GraphNode, string>();
+
+function claimRenderSignature(claim: GraphNode): string {
+  const cached = CLAIM_RENDER_SIG_CACHE.get(claim);
+  if (cached !== undefined) return cached;
+  const st = claim.staleness;
+  const cc = claim.crosscheck;
+  const rf = claim.review_finding;
+  const sig = JSON.stringify([
+    claim.id,
+    claim.title,
+    claim.kind,
+    claim.status,
+    claim.effective_status ?? '',
+    claim.priority ?? '',
+    claim.priority_rationale ?? '',
+    claim.topic,
+    claim.cluster ?? '',
+    claim.file ?? '',
+    claim.summary ?? '',
+    claim.takeaway ?? '',
+    claim.statement,
+    claim.plot_thumbnail ?? '',
+    st ? [st.level, st.severity, st.waiting_on, st.causes] : null,
+    cc ? [cc.outcome, cc.note, cc.revision] : null,
+    rf ? [rf.outcome, rf.evidence] : null,
+    claim.artifacts,
+    claim.figure_previews ?? null,
+  ]);
+  CLAIM_RENDER_SIG_CACHE.set(claim, sig);
+  return sig;
+}
+
+const CLUSTER_SUMMARY_SIG_CACHE = new WeakMap<ClusterSummary, string>();
+
+function clusterSummarySignature(summary: ClusterSummary): string {
+  const cached = CLUSTER_SUMMARY_SIG_CACHE.get(summary);
+  if (cached !== undefined) return cached;
+  const sig = JSON.stringify(summary);
+  CLUSTER_SUMMARY_SIG_CACHE.set(summary, sig);
+  return sig;
+}
 
 function isActiveWorkItem(item: WorkActivityItem): boolean {
   return item.state === 'running' || item.state === 'queued' || item.state === 'waiting_input';
@@ -393,10 +479,37 @@ interface FilterHighlightState {
   nodeIds: ReadonlySet<string>;
 }
 
+const EMPTY_SELECTED_SET: ReadonlySet<string> = new Set();
+
+interface MarqueeSelection {
+  kind: 'claims' | 'sections';
+  ids: ReadonlySet<string>;
+}
+
+function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const item of a) {
+    if (!b.has(item)) return false;
+  }
+  return true;
+}
+
+function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 interface FocusConeState {
   activeMode: ZoomTier;
   activeFocusId: string | null;
   selectedNodeId: string | null;
+  selectedClaimIds: ReadonlySet<string>;
+  selectedSectionIds: ReadonlySet<string>;
+  selectedEdgeIds: ReadonlySet<string>;
+  marqueeSelection: MarqueeSelection | null;
   focusedClusterId: string | null;
   hoveredClusterId: string | null;
   connectedClusterDirections: ReadonlyMap<string, ClusterConnectionDirection> | null;
@@ -411,10 +524,154 @@ interface FocusConeState {
   pulsingNodeIds: ReadonlySet<string>;
 }
 
-const FocusConeContext = createContext<FocusConeState>({
+type HoveredEdgeState = {
+  id: string;
+  endpoints: readonly [string, string];
+} | null;
+
+function hoveredEdgeStatesEqual(a: HoveredEdgeState, b: HoveredEdgeState): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.id === b.id && a.endpoints[0] === b.endpoints[0] && a.endpoints[1] === b.endpoints[1];
+}
+
+interface FocusConeBase {
+  activeMode: ZoomTier;
+  selectedNodeId: string | null;
+  selectedClaimIds: readonly string[];
+  selectedClaimIdSet: ReadonlySet<string>;
+  selectedSectionIds: ReadonlySet<string>;
+  selectedEdgeIds: readonly string[];
+  selectedEdgeIdSet: ReadonlySet<string>;
+  marqueeSelection: MarqueeSelection | null;
+  focusedClusterId: string | null;
+  hoveredClaimEdgeId: string | null;
+  contextMenuEdge: GraphEdge | null;
+  pinnedTooltipEdge: GraphEdge | null;
+  filteredEdges: readonly GraphEdge[];
+  activeLayout: ComputedMapLayout | null;
+  filterHighlight: FilterHighlightState | null;
+  previewOverlay: ProposalPreviewOverlay | null;
+  activeWorkByClaim: ReadonlyMap<string, WorkActivityItem[]>;
+  pulsingNodeIds: ReadonlySet<string>;
+}
+
+interface FocusConeHover {
+  hoveredNodeId: string | null;
+  hoveredClusterId: string | null;
+  hoveredEdgeState: HoveredEdgeState;
+}
+
+function buildFocusConeState(base: FocusConeBase, hover: FocusConeHover): FocusConeState {
+  const activeFocusId =
+    base.activeMode === 'macro' ||
+    base.selectedClaimIds.length >= 2 ||
+    base.selectedEdgeIds.length >= 2
+      ? null
+      : (base.selectedNodeId ?? hover.hoveredNodeId);
+
+  let nodeIds: Set<string> | null = null;
+  let edgeIds: Set<string> | null = null;
+
+  if (base.marqueeSelection === null) {
+    const hasMultiClaims = base.activeMode !== 'macro' && base.selectedClaimIds.length >= 2;
+    const hasMultiEdges = base.activeMode !== 'macro' && base.selectedEdgeIds.length >= 2;
+    if (
+      hasMultiClaims ||
+      hasMultiEdges ||
+      activeFocusId ||
+      base.contextMenuEdge ||
+      base.pinnedTooltipEdge
+    ) {
+      nodeIds = new Set<string>();
+      edgeIds = new Set<string>();
+      if (hasMultiClaims) {
+        for (const id of base.selectedClaimIds) nodeIds.add(id);
+        for (const e of base.filteredEdges) {
+          if (base.selectedClaimIdSet.has(e.source) && base.selectedClaimIdSet.has(e.target)) {
+            edgeIds.add(e.id);
+          }
+        }
+      }
+      if (hasMultiEdges) {
+        for (const e of base.filteredEdges) {
+          if (base.selectedEdgeIdSet.has(e.id)) {
+            edgeIds.add(e.id);
+            nodeIds.add(e.source);
+            nodeIds.add(e.target);
+          }
+        }
+      }
+      if (activeFocusId) {
+        nodeIds.add(activeFocusId);
+        for (const e of base.filteredEdges) {
+          if (e.source === activeFocusId || e.target === activeFocusId) {
+            nodeIds.add(e.source);
+            nodeIds.add(e.target);
+            edgeIds.add(e.id);
+          }
+        }
+      }
+      if (base.contextMenuEdge) {
+        nodeIds.add(base.contextMenuEdge.source);
+        nodeIds.add(base.contextMenuEdge.target);
+        edgeIds.add(base.contextMenuEdge.id);
+      }
+      if (base.pinnedTooltipEdge) {
+        nodeIds.add(base.pinnedTooltipEdge.source);
+        nodeIds.add(base.pinnedTooltipEdge.target);
+        edgeIds.add(base.pinnedTooltipEdge.id);
+      }
+    }
+  }
+
+  const activeClusterForOverview =
+    base.activeMode === 'macro' && hover.hoveredEdgeState === null
+      ? (hover.hoveredClusterId ?? base.focusedClusterId)
+      : null;
+
+  const connectedClusterDirections =
+    activeClusterForOverview && base.activeLayout
+      ? computeConnectedClusterDirections(activeClusterForOverview, base.activeLayout.clusterEdges)
+      : null;
+
+  return {
+    activeMode: base.activeMode,
+    activeFocusId,
+    selectedNodeId: base.selectedNodeId,
+    selectedClaimIds: base.selectedClaimIdSet,
+    selectedSectionIds: base.selectedSectionIds,
+    selectedEdgeIds: base.selectedEdgeIdSet,
+    marqueeSelection: base.marqueeSelection,
+    focusedClusterId: base.focusedClusterId,
+    hoveredClusterId: hover.hoveredClusterId,
+    connectedClusterDirections,
+    hoveredEdgeId: hover.hoveredEdgeState?.id ?? null,
+    hoveredEdgeEndpoints: hover.hoveredEdgeState?.endpoints ?? null,
+    hoveredClaimEdgeId: base.hoveredClaimEdgeId,
+    nodeIds,
+    edgeIds,
+    filterHighlight: base.filterHighlight,
+    previewOverlay: base.previewOverlay,
+    activeWorkByClaim: base.activeWorkByClaim,
+    pulsingNodeIds: base.pulsingNodeIds,
+  };
+}
+
+interface FocusConeStore {
+  getSnapshot: () => FocusConeState;
+  subscribe: (listener: () => void) => () => void;
+  setState: (next: FocusConeState) => void;
+}
+
+const DEFAULT_FOCUS_CONE_STATE: FocusConeState = {
   activeMode: 'meso',
   activeFocusId: null,
   selectedNodeId: null,
+  selectedClaimIds: EMPTY_SELECTED_SET,
+  selectedSectionIds: EMPTY_SELECTED_SET,
+  selectedEdgeIds: EMPTY_SELECTED_SET,
+  marqueeSelection: null,
   focusedClusterId: null,
   hoveredClusterId: null,
   connectedClusterDirections: null,
@@ -427,12 +684,45 @@ const FocusConeContext = createContext<FocusConeState>({
   previewOverlay: null,
   activeWorkByClaim: EMPTY_ACTIVE_WORK_MAP,
   pulsingNodeIds: EMPTY_PULSING_SET,
-});
+};
+
+function createFocusConeStore(initial: FocusConeState): FocusConeStore {
+  let state = initial;
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => state,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    setState: (next) => {
+      if (Object.is(state, next)) return;
+      state = next;
+      for (const listener of listeners) {
+        listener();
+      }
+    },
+  };
+}
+
+const DEFAULT_FOCUS_CONE_STORE = createFocusConeStore(DEFAULT_FOCUS_CONE_STATE);
+const FocusConeStoreContext = createContext<FocusConeStore>(DEFAULT_FOCUS_CONE_STORE);
+
+function useFocusSelector(selector: (state: FocusConeState) => string): string {
+  const store = useContext(FocusConeStoreContext);
+  return useSyncExternalStore(
+    store.subscribe,
+    () => selector(store.getSnapshot()),
+    () => selector(store.getSnapshot()),
+  );
+}
 
 interface OverviewCardData extends Record<string, unknown> {
   label: string;
   summary: ClusterSummary;
-  onOpenSection: (clusterId: string) => void;
+  onOpenSection: (clusterId: string, ev?: ReactMouseEvent) => void;
   onHoverCluster: (clusterId: string | null) => void;
   onContextMenuSection: (
     ev: ReactMouseEvent,
@@ -447,7 +737,7 @@ interface TopicContainerData extends Record<string, unknown> {
   summary: ClusterSummary;
   collapsed: boolean;
   onToggleCollapse: (clusterId: string) => void;
-  onFocusContainer: (clusterId: string) => void;
+  onFocusContainer: (clusterId: string, ev?: ReactMouseEvent) => void;
   onHoverCluster: (clusterId: string | null) => void;
   onContextMenuSectionHeader: (
     ev: ReactMouseEvent,
@@ -469,7 +759,7 @@ interface ClaimCardData extends Record<string, unknown> {
   fullSrc: string | null;
   figureName: string;
   figurePath: string;
-  onSelectClaim: (claimId: string) => void;
+  onSelectClaim: (claimId: string, ev?: ReactMouseEvent) => void;
   onHoverClaim: (claimId: string | null) => void;
   onOpenPrimarySource: (claim: GraphNode) => void;
   onOpenSource: (art: ArtifactChip) => void;
@@ -919,8 +1209,16 @@ const TopicStatusPills = memo(function TopicStatusPills({
   summary: ClusterSummary;
   className?: string;
 }) {
-  const focus = useContext(FocusConeContext);
-  const activeSummary = summarizeClusterActiveWork(summary.nodeIds, focus.activeWorkByClaim);
+  const activeKey = useFocusSelector((focus) => {
+    const active = summarizeClusterActiveWork(summary.nodeIds, focus.activeWorkByClaim);
+    return active ? `${active.count}\0${active.state}` : '';
+  });
+  const activeSummary = activeKey
+    ? {
+        count: Number(activeKey.slice(0, activeKey.indexOf('\0'))),
+        state: activeKey.slice(activeKey.indexOf('\0') + 1) as LiveWorkState,
+      }
+    : null;
 
   return (
     <div className={`wb-topic-pills ${className}`.trim()}>
@@ -986,60 +1284,84 @@ const OverviewCardNode = memo(function OverviewCardNode({
   data,
 }: NodeProps<Node<OverviewCardData, 'overviewCard'>>) {
   const { label, summary, onOpenSection, onHoverCluster, onContextMenuSection } = data;
-  const focus = useContext(FocusConeContext);
-  const previewOverlay = focus.previewOverlay;
-  const previewAffected =
-    previewOverlay !== null &&
-    summary.nodeIds.some((nid) => previewOverlay.affectedNodeIds.has(nid));
-  const previewDimmed = previewOverlay !== null && !previewAffected;
-  const filterHighlight = previewOverlay === null ? focus.filterHighlight : null;
-  const filterActive =
-    filterHighlight !== null &&
-    summary.nodeIds.some((nid) => filterHighlight.nodeIds.has(nid));
-  const filterDimmed = filterHighlight !== null && !filterActive;
-  const hasHoveredEdge = focus.hoveredEdgeEndpoints !== null;
-  const edgeEndpointActive =
-    hasHoveredEdge &&
-    (focus.hoveredEdgeEndpoints![0] === id || focus.hoveredEdgeEndpoints![1] === id);
-  const activeCluster = hasHoveredEdge ? null : (focus.hoveredClusterId ?? focus.focusedClusterId);
-  const connectedDirection =
-    previewOverlay === null &&
-    filterHighlight === null &&
-    !hasHoveredEdge &&
-    activeCluster !== null &&
-    activeCluster !== id
-      ? (focus.connectedClusterDirections?.get(id) ?? null)
-      : null;
-  const hasHighlight =
-    previewOverlay === null &&
-    filterHighlight === null &&
-    (hasHoveredEdge || activeCluster !== null);
-  const isActive =
-    previewOverlay === null &&
-    filterHighlight === null &&
-    (hasHoveredEdge ? edgeEndpointActive : activeCluster === id);
-  const isConnected = connectedDirection !== null;
-  const isDimmed = hasHighlight && !isActive && !isConnected;
+  const focusKey = useFocusSelector((focus) => {
+    const previewOverlay = focus.previewOverlay;
+    const previewAffected =
+      previewOverlay !== null &&
+      summary.nodeIds.some((nid) => previewOverlay.affectedNodeIds.has(nid));
+    const previewDimmed = previewOverlay !== null && !previewAffected;
+    const filterHighlight = previewOverlay === null ? focus.filterHighlight : null;
+    const filterActive =
+      filterHighlight !== null &&
+      summary.nodeIds.some((nid) => filterHighlight.nodeIds.has(nid));
+    const filterDimmed = filterHighlight !== null && !filterActive;
+    const isMarquee = focus.marqueeSelection !== null;
+    const hasHoveredEdge = focus.hoveredEdgeEndpoints !== null;
+    const edgeEndpointActive =
+      hasHoveredEdge &&
+      (focus.hoveredEdgeEndpoints![0] === id || focus.hoveredEdgeEndpoints![1] === id);
+    const activeCluster = hasHoveredEdge ? null : (focus.hoveredClusterId ?? focus.focusedClusterId);
+    const connectedDirection =
+      !isMarquee &&
+      previewOverlay === null &&
+      filterHighlight === null &&
+      !hasHoveredEdge &&
+      activeCluster !== null &&
+      activeCluster !== id
+        ? (focus.connectedClusterDirections?.get(id) ?? null)
+        : null;
+    const hasHighlight =
+      previewOverlay === null &&
+      filterHighlight === null &&
+      (hasHoveredEdge || activeCluster !== null);
+    const isSectionSelected = isMarquee
+      ? focus.marqueeSelection!.kind === 'sections' && focus.marqueeSelection!.ids.has(id)
+      : focus.selectedSectionIds.has(id);
+    const hasSectionMultiSelect = !isMarquee && focus.selectedSectionIds.size > 0;
+    const isActive =
+      previewOverlay === null &&
+      filterHighlight === null &&
+      (isMarquee
+        ? isSectionSelected
+        : isSectionSelected || (hasHoveredEdge ? edgeEndpointActive : activeCluster === id));
+    const isConnected = connectedDirection !== null;
+    const isDimmed = isMarquee
+      ? false
+      : (hasSectionMultiSelect && !isSectionSelected) ||
+        (!hasSectionMultiSelect && hasHighlight && !isActive && !isConnected);
+    const filterKind = filterActive ? filterHighlight!.kind : '';
+    return `${isSectionSelected ? 1 : 0}\0${isActive ? 1 : 0}\0${connectedDirection ?? ''}\0${isDimmed ? 1 : 0}\0${filterKind}\0${filterDimmed ? 1 : 0}\0${previewAffected ? 1 : 0}\0${previewDimmed ? 1 : 0}`;
+  });
+  const focusParts = focusKey.split('\0');
+  const isSectionSelected = focusParts[0] === '1';
+  const isActive = focusParts[1] === '1';
+  const connectedDirection = (focusParts[2] || null) as ClusterConnectionDirection | null;
+  const isDimmed = focusParts[3] === '1';
+  const filterHighlightKind = focusParts[4] || undefined;
+  const filterDimmed = focusParts[5] === '1';
+  const previewAffected = focusParts[6] === '1';
+  const previewDimmed = focusParts[7] === '1';
   const accessibleLabel = stripLatexToAccessibleText(label);
   const linkBadge = formatLinkDirectionBadge(summary.inLinks, summary.outLinks);
 
   return (
     <div
-      className="wb-topic-container wb-overview-card nodrag"
+      className={`wb-topic-container wb-overview-card nodrag ${isSectionSelected ? 'is-selected' : ''}`}
       role="button"
       tabIndex={0}
       aria-label={`Open section ${summary.sectionIndex}: ${accessibleLabel} (${formatClaimCount(summary.total)})`}
       data-cluster-id={id}
+      data-section-selected={isSectionSelected ? 'true' : undefined}
       data-overview-active={isActive ? 'true' : undefined}
       data-overview-connected={connectedDirection ?? undefined}
       data-overview-dimmed={isDimmed ? 'true' : undefined}
-      data-filter-highlight={filterActive ? filterHighlight!.kind : undefined}
+      data-filter-highlight={filterHighlightKind}
       data-filter-dimmed={filterDimmed ? 'true' : undefined}
       data-preview-affected={previewAffected ? 'true' : undefined}
       data-preview-dimmed={previewDimmed ? 'true' : undefined}
       onClick={(e) => {
         e.stopPropagation();
-        onOpenSection(id);
+        onOpenSection(id, e);
       }}
       onContextMenu={(e) => {
         e.preventDefault();
@@ -1115,40 +1437,60 @@ const TopicContainerNode = memo(function TopicContainerNode({
     onHoverCluster,
     onContextMenuSectionHeader,
   } = data;
-  const focus = useContext(FocusConeContext);
-  const previewOverlay = focus.previewOverlay;
-  const previewDimmed =
-    previewOverlay !== null &&
-    !summary.nodeIds.some((nid) => previewOverlay.affectedNodeIds.has(nid));
-  const filterHighlight = previewOverlay === null ? focus.filterHighlight : null;
-  const filterHasMatch =
-    filterHighlight !== null &&
-    summary.nodeIds.some((nid) => filterHighlight.nodeIds.has(nid));
-  const filterDimmed = filterHighlight !== null && !filterHasMatch;
-  const focusDimmed =
-    previewOverlay === null &&
-    filterHighlight === null &&
-    focus.nodeIds !== null &&
-    !summary.nodeIds.some((nid) => focus.nodeIds!.has(nid));
-  const sectionFocused =
-    previewOverlay === null && filterHighlight === null && focus.focusedClusterId === id;
-  const sectionDimmed =
-    previewOverlay === null &&
-    filterHighlight === null &&
-    focus.nodeIds === null &&
-    focus.focusedClusterId !== null &&
-    focus.focusedClusterId !== id;
+  const focusKey = useFocusSelector((focus) => {
+    const previewOverlay = focus.previewOverlay;
+    const previewDimmed =
+      previewOverlay !== null &&
+      !summary.nodeIds.some((nid) => previewOverlay.affectedNodeIds.has(nid));
+    const filterHighlight = previewOverlay === null ? focus.filterHighlight : null;
+    const filterHasMatch =
+      filterHighlight !== null &&
+      summary.nodeIds.some((nid) => filterHighlight.nodeIds.has(nid));
+    const filterDimmed = filterHighlight !== null && !filterHasMatch;
+    const focusDimmed =
+      previewOverlay === null &&
+      filterHighlight === null &&
+      focus.nodeIds !== null &&
+      !summary.nodeIds.some((nid) => focus.nodeIds!.has(nid));
+    const isMarquee = focus.marqueeSelection !== null;
+    const isSectionSelected = isMarquee ? false : focus.selectedSectionIds.has(id);
+    const sectionFocused =
+      !isMarquee &&
+      previewOverlay === null &&
+      filterHighlight === null &&
+      (focus.focusedClusterId === id || isSectionSelected);
+    const sectionDimmed =
+      !isMarquee &&
+      previewOverlay === null &&
+      filterHighlight === null &&
+      focus.nodeIds === null &&
+      ((focus.selectedSectionIds.size > 0 && !isSectionSelected) ||
+        (focus.selectedSectionIds.size === 0 &&
+          focus.focusedClusterId !== null &&
+          focus.focusedClusterId !== id));
+    const filterHighlightKind = collapsed && filterHasMatch ? filterHighlight!.kind : '';
+    return `${isSectionSelected ? 1 : 0}\0${sectionFocused ? 1 : 0}\0${sectionDimmed ? 1 : 0}\0${focusDimmed ? 1 : 0}\0${filterHighlightKind}\0${filterDimmed ? 1 : 0}\0${previewDimmed ? 1 : 0}`;
+  });
+  const focusParts = focusKey.split('\0');
+  const isSectionSelected = focusParts[0] === '1';
+  const sectionFocused = focusParts[1] === '1';
+  const sectionDimmed = focusParts[2] === '1';
+  const focusDimmed = focusParts[3] === '1';
+  const filterHighlightKind = focusParts[4] || undefined;
+  const filterDimmed = focusParts[5] === '1';
+  const previewDimmed = focusParts[6] === '1';
   const accessibleLabel = stripLatexToAccessibleText(label);
 
   return (
     <div
-      className={`wb-topic-container ${collapsed ? 'wb-topic-compact' : 'wb-topic-expanded'}`}
+      className={`wb-topic-container ${collapsed ? 'wb-topic-compact' : 'wb-topic-expanded'} ${isSectionSelected ? 'is-section-selected' : ''}`}
       data-cluster-id={id}
       data-collapsed={collapsed ? 'true' : undefined}
+      data-section-selected={isSectionSelected ? 'true' : undefined}
       data-focus-dimmed={focusDimmed ? 'true' : undefined}
       data-section-focused={sectionFocused ? 'true' : undefined}
       data-section-dimmed={sectionDimmed ? 'true' : undefined}
-      data-filter-highlight={collapsed && filterHasMatch ? filterHighlight!.kind : undefined}
+      data-filter-highlight={filterHighlightKind}
       data-filter-dimmed={filterDimmed ? 'true' : undefined}
       data-preview-dimmed={previewDimmed ? 'true' : undefined}
       onDoubleClick={(e) => {
@@ -1196,10 +1538,10 @@ const TopicContainerNode = memo(function TopicContainerNode({
           type="button"
           className="wb-topic-title-btn nodrag"
           aria-label={`Focus section ${summary.sectionIndex}: ${accessibleLabel}`}
-          title={`Focus section: ${accessibleLabel}`}
+          title={`Focus section: ${accessibleLabel} (⌘/Ctrl+click to select section, Shift+click to select all claims)`}
           onClick={(e) => {
             e.stopPropagation();
-            onFocusContainer(id);
+            onFocusContainer(id, e);
           }}
         >
           <span className="wb-topic-title">
@@ -1219,67 +1561,48 @@ const TopicContainerNode = memo(function TopicContainerNode({
   );
 });
 
-const ClaimCardNode = memo(function ClaimCardNode({
-  data,
-}: NodeProps<Node<ClaimCardData, 'claimCard'>>) {
-  const {
-    claim,
-    coreOrder,
-    mode,
-    clusterId,
-    width,
-    figureHeight,
-    previewSrc,
-    fullSrc,
-    figureName,
-    figurePath,
-    onSelectClaim,
-    onHoverClaim,
-    onOpenPrimarySource,
-    onOpenSource,
-    onOpenLightbox,
-    onContextMenuClaim,
-  } = data;
+interface ClaimCardFaceProps {
+  claim: GraphNode;
+  coreOrder: number | null;
+  mode: 'meso' | 'micro';
+  slideSpec: ReturnType<typeof classifyClaimSlide> | null;
+  figureHeight: number;
+  previewSrc: string | null;
+  fullSrc: string | null;
+  figureName: string;
+  figurePath: string;
+  liveState: LiveWorkState | null;
+  liveProgress: ClaimLiveProgressInfo | null;
+  liveTooltip: string;
+  hasActiveCrosscheck: boolean;
+  onOpenSource: (art: ArtifactChip) => void;
+  onOpenLightbox: (fig: LightboxFigure) => void;
+}
 
-  const focus = useContext(FocusConeContext);
-  const previewOverlay = focus.previewOverlay;
-  const previewAction = previewOverlay?.nodeActionById.get(claim.id) ?? null;
-  const previewDimmed = previewOverlay !== null && previewAction === null;
-  const filterHighlight = previewOverlay === null ? focus.filterHighlight : null;
-  const filterActive = filterHighlight !== null && filterHighlight.nodeIds.has(claim.id);
-  const filterDimmed = filterHighlight !== null && !filterActive;
-  const selected = focus.selectedNodeId === claim.id;
-  const focusActive =
-    previewOverlay === null &&
-    filterHighlight === null &&
-    focus.nodeIds !== null &&
-    focus.nodeIds.has(claim.id);
-  const focusDimmed =
-    previewOverlay === null &&
-    filterHighlight === null &&
-    focus.nodeIds !== null &&
-    !focusActive;
-  const sectionDimmed =
-    previewOverlay === null &&
-    filterHighlight === null &&
-    focus.nodeIds === null &&
-    focus.focusedClusterId !== null &&
-    clusterId !== focus.focusedClusterId;
-  const claimActiveWork = focus.activeWorkByClaim.get(claim.id);
-  const liveState = resolveClaimLiveState(claimActiveWork);
-  const liveProgress = summarizeClaimLiveProgress(claimActiveWork);
-  const liveTooltip = liveState && claimActiveWork ? formatLiveWorkTooltip(claimActiveWork) : '';
-  const isJustChanged = focus.pulsingNodeIds.has(claim.id);
+const ClaimCardFace = memo(function ClaimCardFace({
+  claim,
+  coreOrder,
+  mode,
+  slideSpec,
+  figureHeight,
+  previewSrc,
+  fullSrc,
+  figureName,
+  figurePath,
+  liveState,
+  liveProgress,
+  liveTooltip,
+  hasActiveCrosscheck,
+  onOpenSource,
+  onOpenLightbox,
+}: ClaimCardFaceProps) {
   const priority = normalizeClaimPriority(claim.priority);
   const priorityLabel = formatClaimPriorityLabel(priority, coreOrder);
   const claimKind = normalizeClaimKind(claim.kind);
   const kindLabel = formatClaimKindLabel(claimKind);
   const effStatus = effectiveStatusOf(claim);
-  const directStale = isDirectStale(claim);
   const softStale = isSoftStale(claim);
   const indirectWaiting = isIndirectWaiting(claim);
-  const stalenessLevel = claim.staleness?.level ?? (directStale ? 'direct' : 'fresh');
-  const stalenessSeverity = claim.staleness?.severity ?? (directStale ? 'hard' : 'none');
   const statusText = formatNodeStatusLabel(claim);
   const waitingLabel = indirectWaiting
     ? formatWaitingOnSummary(claim.staleness?.waiting_on)
@@ -1288,55 +1611,49 @@ const ClaimCardNode = memo(function ClaimCardNode({
     ? `Waiting on ${((claim.staleness?.waiting_on ?? []).join(', '))}`
     : '';
   const showCrosscheck = canCrosscheckClaim(claim);
-  const hasActiveCrosscheck =
-    showCrosscheck &&
-    Boolean(claimActiveWork?.some((w) => w.kind === 'agent' && w.role === 'verify'));
   const claimCrosscheck = showCrosscheck ? resolveClaimCrosscheck(claim) : null;
-  const crosscheckCornerIcon = hasActiveCrosscheck ? (
-    <span
-      className="wb-card-cc-icon is-running"
-      data-testid="card-crosscheck-icon"
-      data-crosscheck="running"
-      title="Cross-checking in Acpira…"
-      aria-label="Cross-checking in Acpira"
-    >
-      ◌
-    </span>
-  ) : claimCrosscheck?.outcome === 'clean' ? (
-    <span
-      className="wb-card-cc-icon is-clean"
-      data-testid="card-crosscheck-icon"
-      data-crosscheck="clean"
-      title={
-        claimCrosscheck.note
-          ? `Cross-check clean · ${stripLatexToAccessibleText(claimCrosscheck.note)}`
-          : 'Cross-check clean'
-      }
-      aria-label="Cross-check clean"
-    >
-      ✓
-    </span>
-  ) : claimCrosscheck?.outcome === 'discrepancy' ? (
-    <span
-      className="wb-card-cc-icon is-discrepancy"
-      data-testid="card-crosscheck-icon"
-      data-crosscheck="discrepancy"
-      title={
-        claimCrosscheck.note
-          ? `Cross-check discrepancy · ${stripLatexToAccessibleText(claimCrosscheck.note)}`
-          : 'Cross-check discrepancy'
-      }
-      aria-label="Cross-check discrepancy"
-    >
-      △
-    </span>
-  ) : null;
+  const crosscheckCornerIcon =
+    showCrosscheck && hasActiveCrosscheck ? (
+      <span
+        className="wb-card-cc-icon is-running"
+        data-testid="card-crosscheck-icon"
+        data-crosscheck="running"
+        title="Cross-checking in Acpira…"
+        aria-label="Cross-checking in Acpira"
+      >
+        ◌
+      </span>
+    ) : claimCrosscheck?.outcome === 'clean' ? (
+      <span
+        className="wb-card-cc-icon is-clean"
+        data-testid="card-crosscheck-icon"
+        data-crosscheck="clean"
+        title={
+          claimCrosscheck.note
+            ? `Cross-check clean · ${stripLatexToAccessibleText(claimCrosscheck.note)}`
+            : 'Cross-check clean'
+        }
+        aria-label="Cross-check clean"
+      >
+        ✓
+      </span>
+    ) : claimCrosscheck?.outcome === 'discrepancy' ? (
+      <span
+        className="wb-card-cc-icon is-discrepancy"
+        data-testid="card-crosscheck-icon"
+        data-crosscheck="discrepancy"
+        title={
+          claimCrosscheck.note
+            ? `Cross-check discrepancy · ${stripLatexToAccessibleText(claimCrosscheck.note)}`
+            : 'Cross-check discrepancy'
+        }
+        aria-label="Cross-check discrepancy"
+      >
+        △
+      </span>
+    ) : null;
 
   const cardTitle = claim.title.trim();
-  const slideSpec = useMemo(
-    () => (mode === 'micro' ? classifyClaimSlide(claim, Boolean(previewSrc)) : null),
-    [mode, claim, previewSrc],
-  );
   const detailedSourceChips = useMemo(
     () => (mode === 'micro' ? extractCardSourceArtifacts(claim, MAX_CARD_SOURCES) : []),
     [mode, claim],
@@ -1405,7 +1722,7 @@ const ClaimCardNode = memo(function ClaimCardNode({
       </div>
     ) : null;
 
-  const renderCompactFace = () => {
+  if (mode === 'meso') {
     const compactRightBadge =
       priority === 'core' ? (
         <span className="wb-claim-meta-core" title={priorityLabel}>
@@ -1452,173 +1769,288 @@ const ClaimCardNode = memo(function ClaimCardNode({
         {liveProgressStrip}
       </div>
     );
-  };
+  }
 
   // Four auto-inferred Micro slide layouts (ADR 0004): figure, equation, metric, statement.
   // Complete short punchlines with zero mid-sentence "..." truncation and snug content-fitted height.
-  const renderDetailedFace = () => {
-    const slide = slideSpec ?? classifyClaimSlide(claim, Boolean(previewSrc));
-    return (
-      <div className={`wb-micro-stack wb-unified-card wb-slide-${slide.kind}`}>
-        <div className="wb-micro-head wb-num">
-          {statusIndicator}
-          <span className="wb-claim-meta-main">
-            <span className="wb-claim-meta-id" title={claim.id}>
-              {claim.id}
-            </span>
-            <span className="wb-meta-sep" aria-hidden="true">·</span>
-            <span className={`wb-claim-meta-kind wb-kind-text-${claimKind}`}>{kindLabel}</span>
+  const slide = slideSpec ?? classifyClaimSlide(claim, Boolean(previewSrc));
+  return (
+    <div className={`wb-micro-stack wb-unified-card wb-slide-${slide.kind}`}>
+      <div className="wb-micro-head wb-num">
+        {statusIndicator}
+        <span className="wb-claim-meta-main">
+          <span className="wb-claim-meta-id" title={claim.id}>
+            {claim.id}
           </span>
-          <span className="wb-micro-status wb-num">
-            {priority === 'core' && (
-              <>
-                <span className="wb-claim-meta-core" title={priorityLabel}>
-                  <span className="wb-core-mark" aria-hidden="true" />
-                  <span>{coreOrder !== null ? `#${coreOrder}` : 'Core'}</span>
-                </span>
-                <span className="wb-meta-sep" aria-hidden="true">·</span>
-              </>
-            )}
-            {priority === 'archived' && (
-              <>
-                <span className="wb-claim-meta-archived">Archived</span>
-                <span className="wb-meta-sep" aria-hidden="true">·</span>
-              </>
-            )}
-            {priority !== 'core' && priority !== 'archived' && claimKind === 'question' && (
-              <>
-                <span className="wb-claim-meta-open">○ Open</span>
-                <span className="wb-meta-sep" aria-hidden="true">·</span>
-              </>
-            )}
-            <span
-              className={`wb-micro-status-ep wb-status-text-${effStatus}${softStale ? ' wb-status-text-stale-soft' : ''}`}
-            >
-              {statusText}
-            </span>
-            {crosscheckCornerIcon}
+          <span className="wb-meta-sep" aria-hidden="true">·</span>
+          <span className={`wb-claim-meta-kind wb-kind-text-${claimKind}`}>{kindLabel}</span>
+        </span>
+        <span className="wb-micro-status wb-num">
+          {priority === 'core' && (
+            <>
+              <span className="wb-claim-meta-core" title={priorityLabel}>
+                <span className="wb-core-mark" aria-hidden="true" />
+                <span>{coreOrder !== null ? `#${coreOrder}` : 'Core'}</span>
+              </span>
+              <span className="wb-meta-sep" aria-hidden="true">·</span>
+            </>
+          )}
+          {priority === 'archived' && (
+            <>
+              <span className="wb-claim-meta-archived">Archived</span>
+              <span className="wb-meta-sep" aria-hidden="true">·</span>
+            </>
+          )}
+          {priority !== 'core' && priority !== 'archived' && claimKind === 'question' && (
+            <>
+              <span className="wb-claim-meta-open">○ Open</span>
+              <span className="wb-meta-sep" aria-hidden="true">·</span>
+            </>
+          )}
+          <span
+            className={`wb-micro-status-ep wb-status-text-${effStatus}${softStale ? ' wb-status-text-stale-soft' : ''}`}
+          >
+            {statusText}
           </span>
+          {crosscheckCornerIcon}
+        </span>
+      </div>
+      {waitingLabel && (
+        <div
+          className="wb-waiting-meta wb-num"
+          title={waitingTitle}
+          data-testid="waiting-on-pill"
+        >
+          <span className="wb-waiting-dot" aria-hidden="true" />
+          <span className="wb-truncate">{waitingLabel}</span>
         </div>
-        {waitingLabel && (
-          <div
-            className="wb-waiting-meta wb-num"
-            title={waitingTitle}
-            data-testid="waiting-on-pill"
-          >
-            <span className="wb-waiting-dot" aria-hidden="true" />
-            <span className="wb-truncate">{waitingLabel}</span>
-          </div>
-        )}
-        {liveProgressStrip}
-        <div className="wb-micro-title">
-          <MathText text={cardTitle} inlineOnly htmlOnly />
+      )}
+      {liveProgressStrip}
+      <div className="wb-micro-title">
+        <MathText text={cardTitle} inlineOnly htmlOnly />
+      </div>
+
+      {slide.kind === 'figure' && previewSrc && (
+        <button
+          type="button"
+          className="wb-micro-fig-mat wb-micro-fig-btn wb-micro-fig-unified nodrag"
+          style={figureHeight > 0 ? { height: figureHeight } : undefined}
+          aria-label={`Inspect full-resolution figure: ${figureName || stripLatexToAccessibleText(claim.title)}`}
+          title="Click to open expanded slide view"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenLightbox({
+              src: fullSrc || previewSrc,
+              title: claim.title,
+              name: figureName,
+              path: figurePath,
+              node: claim,
+            });
+          }}
+        >
+          <img
+            src={previewSrc}
+            alt={stripLatexToAccessibleText(`Figure for ${claim.title}`)}
+            className="wb-micro-fig-img"
+            decoding="async"
+          />
+        </button>
+      )}
+
+      {slide.kind === 'equation' && slide.equation && (
+        <div className="wb-slide-equation-box" data-testid="slide-equation-box">
+          <MathText text={slide.equation} />
         </div>
+      )}
 
-        {slide.kind === 'figure' && previewSrc && (
-          <button
-            type="button"
-            className="wb-micro-fig-mat wb-micro-fig-btn wb-micro-fig-unified nodrag"
-            style={figureHeight > 0 ? { height: figureHeight } : undefined}
-            aria-label={`Inspect full-resolution figure: ${figureName || stripLatexToAccessibleText(claim.title)}`}
-            title="Click to open expanded slide view"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenLightbox({
-                src: fullSrc || previewSrc,
-                title: claim.title,
-                name: figureName,
-                path: figurePath,
-                node: claim,
-              });
-            }}
-          >
-            <img
-              src={previewSrc}
-              alt={stripLatexToAccessibleText(`Figure for ${claim.title}`)}
-              className="wb-micro-fig-img"
-              decoding="async"
-            />
-          </button>
-        )}
+      {slide.kind === 'metric' && slide.metric && (
+        <div
+          className={`wb-slide-metric-strip wb-num ${slide.metric.isContrast ? 'is-contrast' : ''}`}
+          data-testid="slide-metric-strip"
+        >
+          <span className="wb-slide-metric-val">
+            <MathText text={slide.metric.primary} inlineOnly htmlOnly />
+          </span>
+          {slide.metric.secondary && (
+            <span className="wb-slide-metric-sub">{slide.metric.secondary}</span>
+          )}
+        </div>
+      )}
 
-        {slide.kind === 'equation' && slide.equation && (
-          <div className="wb-slide-equation-box" data-testid="slide-equation-box">
-            <MathText text={slide.equation} />
-          </div>
-        )}
+      {slide.punchline && (
+        <div
+          className={
+            slide.kind === 'statement'
+              ? `wb-claim-micro-text wb-slide-focal-box wb-slide-focal-${claimKind}`
+              : 'wb-claim-micro-text'
+          }
+        >
+          <MathText text={slide.punchline} inlineOnly htmlOnly />
+        </div>
+      )}
 
-        {slide.kind === 'metric' && slide.metric && (
-          <div
-            className={`wb-slide-metric-strip wb-num ${slide.metric.isContrast ? 'is-contrast' : ''}`}
-            data-testid="slide-metric-strip"
-          >
-            <span className="wb-slide-metric-val">
-              <MathText text={slide.metric.primary} inlineOnly htmlOnly />
-            </span>
-            {slide.metric.secondary && (
-              <span className="wb-slide-metric-sub">{slide.metric.secondary}</span>
-            )}
-          </div>
-        )}
-
-        {slide.punchline && (
-          <div
-            className={
-              slide.kind === 'statement'
-                ? `wb-claim-micro-text wb-slide-focal-box wb-slide-focal-${claimKind}`
-                : 'wb-claim-micro-text'
-            }
-          >
-            <MathText text={slide.punchline} inlineOnly htmlOnly />
-          </div>
-        )}
-
-        {detailedSourceChips.length > 0 && (
-          <div className="wb-micro-artifacts">
-            {detailedSourceChips.map((art, idx) => {
-              const chipText = formatSourceLocation(art);
-              const roleLabel = formatSourceRoleLabel(art.role, art.path ?? art.target, art.kind);
-              const locHint = formatSourcePathLine(art);
-              const tooltip = `${roleLabel} · ${locHint}`;
-              if (art.kind === 'paper' && art.target.startsWith('http')) {
-                return (
-                  <a
-                    key={`a-${idx}`}
-                    href={art.target}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="wb-micro-artifact-btn nodrag"
-                    title={tooltip}
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <span className="wb-truncate">{chipText}</span>
-                  </a>
-                );
-              }
+      {detailedSourceChips.length > 0 && (
+        <div className="wb-micro-artifacts">
+          {detailedSourceChips.map((art, idx) => {
+            const chipText = formatSourceLocation(art);
+            const roleLabel = formatSourceRoleLabel(art.role, art.kind);
+            const locHint = formatSourcePathLine(art);
+            const tooltip = `${roleLabel} · ${locHint}`;
+            if (art.kind === 'paper' && art.target.startsWith('http')) {
               return (
-                <button
+                <a
                   key={`a-${idx}`}
-                  type="button"
+                  href={art.target}
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className="wb-micro-artifact-btn nodrag"
                   title={tooltip}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpenSource(art);
-                  }}
+                  onClick={(e) => e.stopPropagation()}
                 >
                   <span className="wb-truncate">{chipText}</span>
-                </button>
+                </a>
               );
-            })}
-          </div>
-        )}
-      </div>
-    );
-  };
+            }
+            return (
+              <button
+                key={`a-${idx}`}
+                type="button"
+                className="wb-micro-artifact-btn nodrag"
+                title={tooltip}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenSource(art);
+                }}
+              >
+                <span className="wb-truncate">{chipText}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+});
+
+const ClaimCardNode = memo(function ClaimCardNode({
+  data,
+}: NodeProps<Node<ClaimCardData, 'claimCard'>>) {
+  const {
+    claim,
+    coreOrder,
+    mode,
+    clusterId,
+    width,
+    figureHeight,
+    previewSrc,
+    fullSrc,
+    figureName,
+    figurePath,
+    onSelectClaim,
+    onHoverClaim,
+    onOpenPrimarySource,
+    onOpenSource,
+    onOpenLightbox,
+    onContextMenuClaim,
+  } = data;
+
+  const focusStore = useContext(FocusConeStoreContext);
+  const focusKey = useFocusSelector((focus) => {
+    const previewOverlay = focus.previewOverlay;
+    const previewAction = previewOverlay?.nodeActionById.get(claim.id) ?? '';
+    const previewDimmed = previewOverlay !== null && previewAction === '';
+    const filterHighlight = previewOverlay === null ? focus.filterHighlight : null;
+    const filterActiveKind =
+      filterHighlight !== null && filterHighlight.nodeIds.has(claim.id)
+        ? filterHighlight.kind
+        : '';
+    const filterDimmed = filterHighlight !== null && filterActiveKind === '';
+    const isMarquee = focus.marqueeSelection !== null;
+    const activeClaimSelection = isMarquee
+      ? focus.marqueeSelection!.kind === 'claims'
+        ? focus.marqueeSelection!.ids
+        : EMPTY_SELECTED_SET
+      : focus.selectedClaimIds;
+    const selected = isMarquee
+      ? activeClaimSelection.has(claim.id)
+      : focus.selectedNodeId === claim.id || activeClaimSelection.has(claim.id);
+    const multiSelected = activeClaimSelection.size >= 2 && activeClaimSelection.has(claim.id);
+    const focusActive =
+      previewOverlay === null &&
+      filterHighlight === null &&
+      focus.nodeIds !== null &&
+      focus.nodeIds.has(claim.id);
+    const focusDimmed =
+      previewOverlay === null &&
+      filterHighlight === null &&
+      focus.nodeIds !== null &&
+      !focusActive;
+    const sectionDimmed =
+      !isMarquee &&
+      previewOverlay === null &&
+      filterHighlight === null &&
+      focus.nodeIds === null &&
+      focus.focusedClusterId !== null &&
+      clusterId !== focus.focusedClusterId;
+    const isJustChanged = focus.pulsingNodeIds.has(claim.id);
+    const claimActiveWork = focus.activeWorkByClaim.get(claim.id);
+    const liveState = resolveClaimLiveState(claimActiveWork) ?? '';
+    let liveProgKey = '';
+    if (liveState && claimActiveWork) {
+      const prog = summarizeClaimLiveProgress(claimActiveWork);
+      const hasVerify = claimActiveWork.some((w) => w.kind === 'agent' && w.role === 'verify')
+        ? '1'
+        : '0';
+      const tip = formatLiveWorkTooltip(claimActiveWork);
+      liveProgKey = prog
+        ? `${hasVerify}:${prog.pct ?? ''}:${prog.countLabel ?? ''}:${prog.stage}:${prog.elapsedLabel ?? ''}:${tip}`
+        : `${hasVerify}:::::${tip}`;
+    }
+    return `${selected ? 1 : 0}\0${multiSelected ? 1 : 0}\0${focusActive ? 1 : 0}\0${focusDimmed ? 1 : 0}\0${sectionDimmed ? 1 : 0}\0${filterActiveKind}\0${filterDimmed ? 1 : 0}\0${previewAction}\0${previewDimmed ? 1 : 0}\0${isJustChanged ? 1 : 0}\0${liveState}\0${liveProgKey}`;
+  });
+
+  const focusParts = focusKey.split('\0');
+  const selected = focusParts[0] === '1';
+  const multiSelected = focusParts[1] === '1';
+  const focusActive = focusParts[2] === '1';
+  const focusDimmed = focusParts[3] === '1';
+  const sectionDimmed = focusParts[4] === '1';
+  const filterActiveKind = focusParts[5] || undefined;
+  const filterDimmed = focusParts[6] === '1';
+  const previewAction = (focusParts[7] || null) as PreviewNodeAction | null;
+  const previewDimmed = focusParts[8] === '1';
+  const isJustChanged = focusParts[9] === '1';
+  const liveState = (focusParts[10] || null) as LiveWorkState | null;
+  const liveProgKey = focusParts[11] ?? '';
+
+  const { liveProgress, liveTooltip, hasActiveCrosscheck } = useMemo(() => {
+    if (!liveState) {
+      return { liveProgress: null, liveTooltip: '', hasActiveCrosscheck: false };
+    }
+    const claimActiveWork = focusStore.getSnapshot().activeWorkByClaim.get(claim.id);
+    return {
+      liveProgress: summarizeClaimLiveProgress(claimActiveWork),
+      liveTooltip: claimActiveWork ? formatLiveWorkTooltip(claimActiveWork) : '',
+      hasActiveCrosscheck: Boolean(
+        claimActiveWork?.some((w) => w.kind === 'agent' && w.role === 'verify'),
+      ),
+    };
+  }, [liveState, liveProgKey, focusStore, claim.id]);
+
+  const priority = normalizeClaimPriority(claim.priority);
+  const claimKind = normalizeClaimKind(claim.kind);
+  const effStatus = effectiveStatusOf(claim);
+  const directStale = isDirectStale(claim);
+  const stalenessLevel = claim.staleness?.level ?? (directStale ? 'direct' : 'fresh');
+  const stalenessSeverity = claim.staleness?.severity ?? (directStale ? 'hard' : 'none');
+  const slideSpec = useMemo(
+    () => (mode === 'micro' ? classifyClaimSlide(claim, Boolean(previewSrc)) : null),
+    [mode, claim, previewSrc],
+  );
 
   return (
     <div
-      className={`wb-claim-card nodrag wb-claim-mode-${mode} ${selected ? 'is-selected' : ''} ${previewSrc && mode === 'micro' ? 'has-thumb' : 'no-thumb'}`}
+      className={`wb-claim-card nodrag wb-claim-mode-${mode} ${selected ? 'is-selected' : ''} ${multiSelected ? 'is-multi-selected' : ''} ${previewSrc && mode === 'micro' ? 'has-thumb' : 'no-thumb'}`}
       data-claim-id={claim.id}
       data-card-mode={mode}
       data-slide-kind={mode === 'micro' ? (slideSpec?.kind ?? 'statement') : undefined}
@@ -1627,10 +2059,11 @@ const ClaimCardNode = memo(function ClaimCardNode({
       data-staleness-severity={stalenessSeverity}
       data-priority={priority}
       data-kind={claimKind}
+      data-multi-selected={multiSelected ? 'true' : undefined}
       data-focus-active={focusActive ? 'true' : undefined}
       data-focus-dimmed={focusDimmed ? 'true' : undefined}
       data-section-dimmed={sectionDimmed ? 'true' : undefined}
-      data-filter-highlight={filterActive ? filterHighlight!.kind : undefined}
+      data-filter-highlight={filterActiveKind}
       data-filter-dimmed={filterDimmed ? 'true' : undefined}
       data-preview-action={previewAction ?? undefined}
       data-preview-dimmed={previewDimmed ? 'true' : undefined}
@@ -1639,7 +2072,7 @@ const ClaimCardNode = memo(function ClaimCardNode({
       style={{ width }}
       onClick={(e) => {
         e.stopPropagation();
-        onSelectClaim(claim.id);
+        onSelectClaim(claim.id, e);
       }}
       onContextMenu={(e) => {
         e.preventDefault();
@@ -1660,7 +2093,23 @@ const ClaimCardNode = memo(function ClaimCardNode({
           {PREVIEW_ACTION_LABELS[previewAction]}
         </span>
       )}
-      {mode === 'meso' ? renderCompactFace() : renderDetailedFace()}
+      <ClaimCardFace
+        claim={claim}
+        coreOrder={coreOrder}
+        mode={mode}
+        slideSpec={slideSpec}
+        figureHeight={figureHeight}
+        previewSrc={previewSrc}
+        fullSrc={fullSrc}
+        figureName={figureName}
+        figurePath={figurePath}
+        liveState={liveState}
+        liveProgress={liveProgress}
+        liveTooltip={liveTooltip}
+        hasActiveCrosscheck={hasActiveCrosscheck}
+        onOpenSource={onOpenSource}
+        onOpenLightbox={onOpenLightbox}
+      />
     </div>
   );
 });
@@ -1676,81 +2125,111 @@ const CausalEdge = memo(function CausalEdge({
   markerEnd,
   data,
 }: EdgeProps<Edge<CausalEdgeData, 'causalEdge'>>) {
-  const focus = useContext(FocusConeContext);
   const role: EdgeRole = data?.role ?? 'intra-claim';
   const isMesoBundle = role === 'meso-bundle';
   const isPreviewAdd = role === 'preview-add';
-  const isSections = focus.activeMode === 'macro';
   const rawEdgeId = data?.rawEdgeId ?? id;
-  const hasPreview = focus.previewOverlay !== null;
-  const isPreviewRemove =
-    !isMesoBundle && !isPreviewAdd && Boolean(focus.previewOverlay?.removedEdgeIds.has(rawEdgeId));
-  const previewDimmed = hasPreview && !isPreviewAdd && !isPreviewRemove;
-  const filterHighlight = !hasPreview ? focus.filterHighlight : null;
-  const filterDimmed =
-    filterHighlight !== null &&
-    (isMesoBundle
-      ? true
-      : !data?.edge ||
-        !filterHighlight.nodeIds.has(data.edge.source) ||
-        !filterHighlight.nodeIds.has(data.edge.target));
-  const hasClaimFocus = !hasPreview && focus.edgeIds !== null;
-  const focusActive = !isMesoBundle && !isPreviewAdd && hasClaimFocus && focus.edgeIds!.has(rawEdgeId);
-  const focusDimmed = hasClaimFocus && (isMesoBundle || !focusActive);
 
-  const activeCluster = focus.hoveredClusterId ?? focus.focusedClusterId;
-  const isHoveredEdge = isMesoBundle && !hasPreview && focus.hoveredEdgeId === rawEdgeId;
-  const bundleIncident =
-    isMesoBundle &&
-    !hasPreview &&
-    (isHoveredEdge ||
-      (focus.hoveredEdgeId === null &&
-        activeCluster !== null &&
-        (data?.sourceClusterId === activeCluster || data?.targetClusterId === activeCluster)));
-  const bundleDimmedByCluster =
-    isMesoBundle &&
-    !hasPreview &&
-    ((focus.hoveredEdgeId !== null && !isHoveredEdge) ||
-      (focus.hoveredEdgeId === null && activeCluster !== null && !bundleIncident));
-  const bundleIncoming =
-    bundleIncident &&
-    !isHoveredEdge &&
-    activeCluster !== null &&
-    data?.targetClusterId === activeCluster &&
-    data?.sourceClusterId !== activeCluster;
-
-  const sectionDimmed =
-    !hasPreview &&
-    !hasClaimFocus &&
-    !isSections &&
-    focus.focusedClusterId !== null &&
-    (isMesoBundle
-      ? data?.sourceClusterId !== focus.focusedClusterId &&
-        data?.targetClusterId !== focus.focusedClusterId
-      : data?.clusterId !== focus.focusedClusterId);
-
-  if (role === 'cross-claim' && !focusActive && !isPreviewRemove) {
-    return null;
-  }
-
-  let edgePath: string;
-  let labelX: number;
-  let labelY: number;
-
-  if (data?.route && data.route.points.length >= 2) {
-    const built = buildRoundedOrthogonalPath(
-      data.route,
-      sourceX,
-      sourceY,
-      targetX,
-      targetY,
-      12,
+  const focusFlags = useFocusSelector((focus) => {
+    const isSections = focus.activeMode === 'macro';
+    const hasPreview = focus.previewOverlay !== null;
+    const isPreviewRemove =
+      !isMesoBundle && !isPreviewAdd && Boolean(focus.previewOverlay?.removedEdgeIds.has(rawEdgeId));
+    const previewDimmed = hasPreview && !isPreviewAdd && !isPreviewRemove;
+    const filterHighlight = !hasPreview ? focus.filterHighlight : null;
+    const filterDimmed =
+      filterHighlight !== null &&
+      (isMesoBundle
+        ? true
+        : !data?.edge ||
+          !filterHighlight.nodeIds.has(data.edge.source) ||
+          !filterHighlight.nodeIds.has(data.edge.target));
+    const isMarquee = focus.marqueeSelection !== null;
+    const isEdgeSelected =
+      !isMarquee && !isMesoBundle && !isPreviewAdd && focus.selectedEdgeIds.has(rawEdgeId);
+    const hasClaimFocus = !hasPreview && focus.edgeIds !== null;
+    const focusActive =
+      !isMesoBundle && !isPreviewAdd && (isEdgeSelected || (hasClaimFocus && focus.edgeIds!.has(rawEdgeId)));
+    const focusDimmed = hasClaimFocus && (isMesoBundle || !focusActive);
+    const activeCluster = isMarquee ? null : (focus.hoveredClusterId ?? focus.focusedClusterId);
+    const isHoveredEdge =
+      !isMarquee && isMesoBundle && !hasPreview && focus.hoveredEdgeId === rawEdgeId;
+    const bundleIncident =
+      isMesoBundle &&
+      !hasPreview &&
+      (isHoveredEdge ||
+        (focus.hoveredEdgeId === null &&
+          activeCluster !== null &&
+          (data?.sourceClusterId === activeCluster || data?.targetClusterId === activeCluster)));
+    const bundleDimmedByCluster =
+      isMesoBundle &&
+      !hasPreview &&
+      ((!isMarquee && focus.hoveredEdgeId !== null && !isHoveredEdge) ||
+        (focus.hoveredEdgeId === null && activeCluster !== null && !bundleIncident));
+    const bundleIncoming =
+      bundleIncident &&
+      !isHoveredEdge &&
+      activeCluster !== null &&
+      data?.targetClusterId === activeCluster &&
+      data?.sourceClusterId !== activeCluster;
+    const sectionDimmed =
+      !isMarquee &&
+      !hasPreview &&
+      !hasClaimFocus &&
+      !isSections &&
+      focus.focusedClusterId !== null &&
+      (isMesoBundle
+        ? data?.sourceClusterId !== focus.focusedClusterId &&
+          data?.targetClusterId !== focus.focusedClusterId
+        : data?.clusterId !== focus.focusedClusterId);
+    const isClaimEdgeHovered = !isMesoBundle && focus.hoveredClaimEdgeId === rawEdgeId;
+    return (
+      (isEdgeSelected ? '1' : '0') +
+      (focusActive ? '1' : '0') +
+      (focusDimmed ? '1' : '0') +
+      (isHoveredEdge ? '1' : '0') +
+      (bundleIncident ? '1' : '0') +
+      (bundleDimmedByCluster ? '1' : '0') +
+      (bundleIncoming ? '1' : '0') +
+      (sectionDimmed ? '1' : '0') +
+      (isClaimEdgeHovered ? '1' : '0') +
+      (isPreviewRemove ? '1' : '0') +
+      (previewDimmed ? '1' : '0') +
+      (filterDimmed ? '1' : '0') +
+      (isSections ? '1' : '0')
     );
-    edgePath = built.path;
-    labelX = built.labelX;
-    labelY = built.labelY;
-  } else {
-    [edgePath, labelX, labelY] = getSmoothStepPath({
+  });
+
+  const isEdgeSelected = focusFlags[0] === '1';
+  const focusActive = focusFlags[1] === '1';
+  const focusDimmed = focusFlags[2] === '1';
+  const bundleIncident = focusFlags[4] === '1';
+  const bundleDimmedByCluster = focusFlags[5] === '1';
+  const bundleIncoming = focusFlags[6] === '1';
+  const sectionDimmed = focusFlags[7] === '1';
+  const isClaimEdgeHovered = focusFlags[8] === '1';
+  const isPreviewRemove = focusFlags[9] === '1';
+  const previewDimmed = focusFlags[10] === '1';
+  const filterDimmed = focusFlags[11] === '1';
+
+  const isHiddenCrossClaim = role === 'cross-claim' && !focusActive && !isPreviewRemove;
+
+  const { edgePath, labelX, labelY } = useMemo(() => {
+    if (isHiddenCrossClaim) {
+      return { edgePath: '', labelX: 0, labelY: 0 };
+    }
+    if (data?.route && data.route.points.length >= 2) {
+      const built = buildRoundedOrthogonalPath(
+        data.route,
+        sourceX,
+        sourceY,
+        targetX,
+        targetY,
+        12,
+      );
+      return { edgePath: built.path, labelX: built.labelX, labelY: built.labelY };
+    }
+    const [path, lx, ly] = getSmoothStepPath({
       sourceX,
       sourceY,
       targetX,
@@ -1760,31 +2239,42 @@ const CausalEdge = memo(function CausalEdge({
       borderRadius: 12,
       offset: 24,
     });
-  }
+    return { edgePath: path, labelX: lx, labelY: ly };
+  }, [
+    isHiddenCrossClaim,
+    data?.route,
+    sourceX,
+    sourceY,
+    targetX,
+    targetY,
+    sourcePosition,
+    targetPosition,
+  ]);
 
   const kind = data?.kind ?? 'depends_on';
   const semanticCategory = getEdgeSemanticCategory(kind);
   const bundleCount = data?.bundleCount ?? 1;
-  const bundleHighlighted = isMesoBundle && !hasClaimFocus && !hasPreview && bundleIncident;
-  const isClaimEdgeHovered = !isMesoBundle && focus.hoveredClaimEdgeId === rawEdgeId;
+  const bundleHighlighted = isMesoBundle && !focusDimmed && !previewDimmed && bundleIncident;
 
   const strokeColor = isPreviewAdd
     ? 'var(--ep-verified)'
     : isPreviewRemove
       ? 'var(--ep-refuted)'
-      : isMesoBundle
-        ? bundleHighlighted
-          ? bundleIncoming
-            ? 'var(--edge-incoming)'
-            : 'var(--brand)'
-          : 'var(--edge-macro)'
-        : activeEdgeColor(kind);
+      : isEdgeSelected
+        ? 'var(--brand)'
+        : isMesoBundle
+          ? bundleHighlighted
+            ? bundleIncoming
+              ? 'var(--edge-incoming)'
+              : 'var(--brand)'
+            : 'var(--edge-macro)'
+          : activeEdgeColor(kind);
 
   const resolvedMarkerEnd = isPreviewAdd
     ? 'url(#wb-arrow-verified)'
     : isPreviewRemove
       ? 'url(#wb-arrow-refuted)'
-      : isMesoBundle && hasClaimFocus
+      : isMesoBundle && focusDimmed
         ? undefined
         : edgeArrowMarkerForColor(strokeColor) ??
           (isMesoBundle ? 'url(#wb-arrow-macro)' : markerEnd);
@@ -1793,15 +2283,17 @@ const CausalEdge = memo(function CausalEdge({
     ? 2.5
     : isPreviewRemove
       ? 2.4
-      : isMesoBundle
-        ? bundleHighlighted
-          ? bundleCount >= 3
-            ? 2.6
-            : 2.0
-          : bundleCount >= 3
-            ? 2.0
-            : 1.3
-        : undefined;
+      : isEdgeSelected
+        ? 2.6
+        : isMesoBundle
+          ? bundleHighlighted
+            ? bundleCount >= 3
+              ? 2.6
+              : 2.0
+            : bundleCount >= 3
+              ? 2.0
+              : 1.3
+          : undefined;
 
   const strokeDasharray = isPreviewAdd
     ? '7 4'
@@ -1812,8 +2304,22 @@ const CausalEdge = memo(function CausalEdge({
         : edgeStrokeDasharray(kind);
   const strokeLinecap =
     !isMesoBundle && !isPreviewAdd && !isPreviewRemove && semanticCategory === 'supports'
-      ? 'round'
+      ? ('round' as const)
       : undefined;
+
+  const edgeStyle = useMemo(
+    () => ({
+      stroke: strokeColor,
+      strokeDasharray,
+      ...(strokeLinecap ? { strokeLinecap } : {}),
+      ...(strokeWidth !== undefined ? { strokeWidth } : {}),
+    }),
+    [strokeColor, strokeDasharray, strokeLinecap, strokeWidth],
+  );
+
+  if (isHiddenCrossClaim) {
+    return null;
+  }
 
   const rawLabelText = data?.labelText ?? '';
   const resolvedLabelText = isPreviewAdd
@@ -1828,9 +2334,7 @@ const CausalEdge = memo(function CausalEdge({
 
   const showLabel =
     Boolean(resolvedLabelText) &&
-    (isPreviewAdd ||
-      isPreviewRemove ||
-      (isMesoBundle && !hasClaimFocus && !hasPreview && bundleIncident));
+    (isPreviewAdd || isPreviewRemove || bundleHighlighted);
   const labelClass = isPreviewAdd
     ? 'is-preview-add'
     : isPreviewRemove
@@ -1851,6 +2355,7 @@ const CausalEdge = memo(function CausalEdge({
     bundleHighlighted ? 'is-bundle-active' : '',
     bundleDimmedByCluster ? 'is-bundle-dimmed' : '',
     focusActive ? 'is-focus-active' : '',
+    isEdgeSelected ? 'is-edge-selected' : '',
     isClaimEdgeHovered ? 'is-edge-hovered' : '',
     focusDimmed && !isClaimEdgeHovered ? 'is-focus-dimmed' : '',
     sectionDimmed && !isClaimEdgeHovered ? 'is-section-dimmed' : '',
@@ -1890,12 +2395,7 @@ const CausalEdge = memo(function CausalEdge({
         className={edgeClasses}
         markerEnd={resolvedMarkerEnd}
         interactionWidth={isContextClaimEdge ? 26 : isMesoBundle || isPreviewAdd ? 20 : 0}
-        style={{
-          stroke: strokeColor,
-          strokeDasharray,
-          ...(strokeLinecap ? { strokeLinecap } : {}),
-          ...(strokeWidth !== undefined ? { strokeWidth } : {}),
-        }}
+        style={edgeStyle}
       />
       {showLabel && (
         <EdgeLabelRenderer>
@@ -2215,6 +2715,9 @@ const EDGE_TYPES = {
 
 const MINIMAP_STYLE = { width: 136, height: 84 } as const;
 const MINIMAP_NODE_THRESHOLD = 15;
+const PAN_ON_DRAG_PAN = [0, 1];
+const PAN_ON_DRAG_SELECT = [1];
+const FLOW_PRO_OPTIONS = { hideAttribution: true } as const;
 
 function KnowledgeMapInner({
   graph,
@@ -2227,6 +2730,7 @@ function KnowledgeMapInner({
   theme,
   focusRequest,
   onConsumeFocusRequest,
+  onPatchAcceptedClaims,
   onRefreshGraph,
   onOpenComputeView,
 }: KnowledgeMapViewProps) {
@@ -2258,14 +2762,129 @@ function KnowledgeMapInner({
   const [acceptingClaimId, setAcceptingClaimId] = useState<string | null>(null);
   const [acceptingCleanBatch, setAcceptingCleanBatch] = useState(false);
 
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
-  const [focusedClusterId, setFocusedClusterId] = useState<string | null>(null);
-  const [hoveredClusterId, setHoveredClusterId] = useState<string | null>(null);
-  const [hoveredEdgeState, setHoveredEdgeState] = useState<{
-    id: string;
-    endpoints: readonly [string, string];
+  const [selectedClaimIds, setSelectedClaimIds] = useState<string[]>([]);
+  const [selectedSectionIds, setSelectedSectionIds] = useState<string[]>([]);
+  const [selectedEdgeIds, setSelectedEdgeIds] = useState<string[]>([]);
+  const selectedNodeId = selectedClaimIds.length === 1 ? selectedClaimIds[0] : null;
+  const setSelectedNodeId = useCallback((id: string | null) => {
+    setSelectedSectionIds([]);
+    setSelectedEdgeIds([]);
+    setSelectedClaimIds(id ? [id] : []);
+  }, []);
+  const clearAllSelections = useCallback(() => {
+    setSelectedClaimIds([]);
+    setSelectedSectionIds([]);
+    setSelectedEdgeIds([]);
+  }, []);
+  const selectedClaimIdSet = useMemo(() => new Set(selectedClaimIds), [selectedClaimIds]);
+  const selectedSectionIdSet = useMemo(() => new Set(selectedSectionIds), [selectedSectionIds]);
+  const selectedEdgeIdSet = useMemo(() => new Set(selectedEdgeIds), [selectedEdgeIds]);
+
+  const [dragMode, setDragMode] = useState<CanvasDragMode>(() => loadStoredDragMode());
+  const [spacePanning, setSpacePanning] = useState(false);
+  const effectiveDragMode: CanvasDragMode = spacePanning ? 'pan' : dragMode;
+  const handleSetDragMode = useCallback((next: CanvasDragMode) => {
+    setDragMode(next);
+    saveStoredDragMode(next);
+  }, []);
+  const [marqueeSelection, setMarqueeSelection] = useState<MarqueeSelection | null>(null);
+  const isMarqueeDraggingRef = useRef(false);
+  const marqueeBoxRef = useRef<HTMLDivElement | null>(null);
+  const marqueeRectRef = useRef<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
   } | null>(null);
+  const justFinishedMarqueeRef = useRef<number>(0);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [linkDialog, setLinkDialog] = useState<LinkDialogState>(null);
+  const [linkDialogBusy, setLinkDialogBusy] = useState(false);
+  const [linkDialogError, setLinkDialogError] = useState<string | null>(null);
+
+  const hoveredNodeIdRef = useRef<string | null>(null);
+  const [focusedClusterId, setFocusedClusterId] = useState<string | null>(null);
+  const hoveredClusterIdRef = useRef<string | null>(null);
+  const hoveredEdgeStateRef = useRef<HoveredEdgeState>(null);
+  const focusStoreRef = useRef<FocusConeStore | null>(null);
+  if (focusStoreRef.current === null) {
+    focusStoreRef.current = createFocusConeStore(DEFAULT_FOCUS_CONE_STATE);
+  }
+  const focusStore = focusStoreRef.current;
+  const focusBaseRef = useRef<FocusConeBase | null>(null);
+
+  const syncFocusStoreFromHover = useCallback(() => {
+    const base = focusBaseRef.current;
+    if (!base) return;
+    focusStore.setState(
+      buildFocusConeState(base, {
+        hoveredNodeId: hoveredNodeIdRef.current,
+        hoveredClusterId: hoveredClusterIdRef.current,
+        hoveredEdgeState: hoveredEdgeStateRef.current,
+      }),
+    );
+  }, [focusStore]);
+
+  const setHoveredNode = useCallback(
+    (next: string | null) => {
+      if (hoveredNodeIdRef.current === next) return;
+      hoveredNodeIdRef.current = next;
+      const base = focusBaseRef.current;
+      if (
+        base &&
+        base.activeMode !== 'macro' &&
+        base.selectedNodeId === null &&
+        base.selectedClaimIds.length < 2 &&
+        base.selectedEdgeIds.length < 2
+      ) {
+        syncFocusStoreFromHover();
+      }
+    },
+    [syncFocusStoreFromHover],
+  );
+
+  const setHoveredCluster = useCallback(
+    (next: string | null) => {
+      if (hoveredClusterIdRef.current === next) return;
+      hoveredClusterIdRef.current = next;
+      syncFocusStoreFromHover();
+    },
+    [syncFocusStoreFromHover],
+  );
+
+  const setHoveredEdge = useCallback(
+    (next: HoveredEdgeState) => {
+      if (hoveredEdgeStatesEqual(hoveredEdgeStateRef.current, next)) return;
+      hoveredEdgeStateRef.current = next;
+      syncFocusStoreFromHover();
+    },
+    [syncFocusStoreFromHover],
+  );
+
+  const clearHoverState = useCallback(
+    (opts?: { node?: boolean; cluster?: boolean; edge?: boolean }) => {
+      const clearNode = opts?.node ?? true;
+      const clearCluster = opts?.cluster ?? true;
+      const clearEdge = opts?.edge ?? true;
+      let changed = false;
+      if (clearNode && hoveredNodeIdRef.current !== null) {
+        hoveredNodeIdRef.current = null;
+        changed = true;
+      }
+      if (clearCluster && hoveredClusterIdRef.current !== null) {
+        hoveredClusterIdRef.current = null;
+        changed = true;
+      }
+      if (clearEdge && hoveredEdgeStateRef.current !== null) {
+        hoveredEdgeStateRef.current = null;
+        changed = true;
+      }
+      if (changed) {
+        syncFocusStoreFromHover();
+      }
+    },
+    [syncFocusStoreFromHover],
+  );
   const [edgeTooltip, setEdgeTooltip] = useState<EdgeTooltipState | null>(null);
   const [showArchived, setShowArchived] = useState<boolean>(false);
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -2586,9 +3205,7 @@ function KnowledgeMapInner({
           hoverClearTimerRef.current = null;
         }
         setContextMenu(null);
-        setHoveredClusterId(null);
-        setHoveredEdgeState(null);
-        setHoveredNodeId(null);
+        clearHoverState();
         snapCooldownUntilRef.current = Date.now() + SNAP_COOLDOWN_MS;
         if (nextCam) {
           pendingCameraRef.current = { cam: nextCam, duration: 0 };
@@ -2597,7 +3214,7 @@ function KnowledgeMapInner({
         commitCamera(nextCam, 240);
       }
     },
-    [commitCamera],
+    [commitCamera, clearHoverState],
   );
 
   const evaluateAutoZoomTransition = useCallback(
@@ -2713,6 +3330,10 @@ function KnowledgeMapInner({
     () => Array.from(activeWorkByClaim.keys()).sort().join(','),
     [activeWorkByClaim],
   );
+  const graphRef = useRef<GraphData | null>(graph);
+  graphRef.current = graph;
+  const activeWorkByClaimRef = useRef<ReadonlyMap<string, WorkActivityItem[]>>(activeWorkByClaim);
+  activeWorkByClaimRef.current = activeWorkByClaim;
   const activeClaimIds = useMemo<ReadonlySet<string>>(
     () => (activeClaimIdsKey ? new Set(activeClaimIdsKey.split(',')) : EMPTY_PULSING_SET),
     [activeClaimIdsKey],
@@ -2791,30 +3412,40 @@ function KnowledgeMapInner({
 
   const handleHoverClaim = useCallback(
     (claimId: string | null) => {
+      if (isMarqueeDraggingRef.current) return;
       cancelHoverClear();
       if (claimId !== null) {
-        setHoveredNodeId(claimId);
+        setHoveredNode(claimId);
         return;
       }
       hoverClearTimerRef.current = window.setTimeout(() => {
         hoverClearTimerRef.current = null;
-        setHoveredNodeId(null);
+        setHoveredNode(null);
       }, 160);
     },
-    [cancelHoverClear],
+    [cancelHoverClear, setHoveredNode],
+  );
+
+  const handleHoverCluster = useCallback(
+    (clusterId: string | null) => {
+      if (isMarqueeDraggingRef.current) return;
+      setHoveredCluster(clusterId);
+    },
+    [setHoveredCluster],
   );
 
   const handleHoverClaimEdge = useCallback(
     (entering: boolean) => {
+      if (isMarqueeDraggingRef.current) return;
       cancelHoverClear();
       if (!entering) {
         hoverClearTimerRef.current = window.setTimeout(() => {
           hoverClearTimerRef.current = null;
-          setHoveredNodeId(null);
+          setHoveredNode(null);
         }, 160);
       }
     },
-    [cancelHoverClear],
+    [cancelHoverClear, setHoveredNode],
   );
 
   const coreOrderById = useMemo(() => {
@@ -2970,14 +3601,21 @@ function KnowledgeMapInner({
   }, [priorityScopedNodes, effectiveStatusFilter, activeWorkByClaim]);
 
   useEffect(() => {
-    if (!selectedNodeId) return;
-    if (!filteredNodes.some((n) => n.id === selectedNodeId)) {
-      setSelectedNodeId(null);
-      if (focusRequest && preparedFocusSeqRef.current === focusRequest.seq) {
+    if (selectedClaimIds.length === 0) return;
+    const valid = new Set(filteredNodes.map((n) => n.id));
+    const kept = selectedClaimIds.filter((id) => valid.has(id));
+    if (kept.length !== selectedClaimIds.length) {
+      setSelectedClaimIds(kept);
+      if (
+        selectedClaimIds.length === 1 &&
+        kept.length === 0 &&
+        focusRequest &&
+        preparedFocusSeqRef.current === focusRequest.seq
+      ) {
         onConsumeFocusRequest?.(focusRequest.seq);
       }
     }
-  }, [filteredNodes, selectedNodeId, focusRequest, onConsumeFocusRequest]);
+  }, [filteredNodes, selectedClaimIds, focusRequest, onConsumeFocusRequest]);
 
   const filteredNodeIdSet = useMemo(
     () => new Set(filteredNodes.map((n) => n.id)),
@@ -3006,6 +3644,7 @@ function KnowledgeMapInner({
       filterKey: activeFilterKey,
       activeClaimIds,
       coreOrderById,
+      previousLayouts: modeLayoutsRef.current,
     })
       .then((res) => {
         if (!cancelled) {
@@ -3320,7 +3959,77 @@ function KnowledgeMapInner({
         return;
       }
 
+      if (e.code === 'Space' && !isEditing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (
+          confirmDelete === null &&
+          sectionDialog === null &&
+          linkDialog === null &&
+          lightboxFigure === null &&
+          !searchOpen
+        ) {
+          e.preventDefault();
+          if (!e.repeat) setSpacePanning(true);
+        }
+        return;
+      }
+
+      if (
+        !isEditing &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        confirmDelete === null &&
+        sectionDialog === null &&
+        linkDialog === null &&
+        lightboxFigure === null &&
+        !searchOpen
+      ) {
+        const lowerKey = e.key.toLowerCase();
+        if (lowerKey === 'v') {
+          e.preventDefault();
+          handleSetDragMode('select');
+          return;
+        }
+        if (lowerKey === 'h') {
+          e.preventDefault();
+          handleSetDragMode('pan');
+          return;
+        }
+      }
+
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        e.key.toLowerCase() === 'a' &&
+        !isEditing &&
+        confirmDelete === null &&
+        sectionDialog === null &&
+        linkDialog === null &&
+        lightboxFigure === null &&
+        !searchOpen &&
+        activePopover === 'none'
+      ) {
+        e.preventDefault();
+        setContextMenu(null);
+        setEdgeTooltip(null);
+        const curLayout = modeLayoutsRef.current?.[effectiveModeRef.current];
+        if (effectiveModeRef.current === 'macro' && curLayout) {
+          setSelectedClaimIds([]);
+          setSelectedEdgeIds([]);
+          setSelectedSectionIds(curLayout.containers.map((c) => c.id));
+        } else if (curLayout) {
+          setSelectedSectionIds([]);
+          setSelectedEdgeIds([]);
+          setSelectedClaimIds(curLayout.claims.map((c) => c.id));
+        }
+        return;
+      }
+
       if (e.key === 'Escape') {
+        if (linkDialog !== null) {
+          e.preventDefault();
+          if (!linkDialogBusy) setLinkDialog(null);
+          return;
+        }
         if (confirmDelete !== null) {
           e.preventDefault();
           if (!confirmDeleteBusy) setConfirmDelete(null);
@@ -3351,24 +4060,47 @@ function KnowledgeMapInner({
           setShowLegend(false);
           return;
         }
-        if (edgeTooltip !== null) {
+        if (edgeTooltip?.pinned) {
           e.preventDefault();
           setEdgeTooltip(null);
           return;
         }
+        if (edgeTooltip !== null) {
+          setEdgeTooltip(null);
+        }
         if (isEditing) return;
-        if (selectedNodeId !== null) {
+        if (
+          selectedClaimIds.length > 0 ||
+          selectedSectionIds.length > 0 ||
+          selectedEdgeIds.length > 0
+        ) {
           cancelPendingFocus();
-          setSelectedNodeId(null);
+          clearAllSelections();
         } else if (focusedClusterIdRef.current !== null) {
           focusedClusterIdRef.current = null;
           setFocusedClusterId(null);
         }
       }
     };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        setSpacePanning(false);
+      }
+    };
+    const onWindowBlur = () => {
+      setSpacePanning(false);
+    };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onWindowBlur);
+    };
   }, [
+    linkDialog,
+    linkDialogBusy,
     confirmDelete,
     confirmDeleteBusy,
     sectionDialog,
@@ -3378,7 +4110,11 @@ function KnowledgeMapInner({
     activePopover,
     showLegend,
     edgeTooltip,
-    selectedNodeId,
+    selectedClaimIds.length,
+    selectedSectionIds.length,
+    selectedEdgeIds.length,
+    clearAllSelections,
+    handleSetDragMode,
     cancelPendingFocus,
     closePopover,
     handleToggleZoomTuner,
@@ -3457,37 +4193,6 @@ function KnowledgeMapInner({
     setEdgeTooltip(null);
   }, [effectiveMode, activeFilterKey]);
 
-  const activeFocusId = effectiveMode === 'macro' ? null : (selectedNodeId ?? hoveredNodeId);
-  const contextMenuEdge = contextMenu?.target.kind === 'edge' ? contextMenu.target.edge : null;
-  const pinnedTooltipEdge =
-    edgeTooltip?.pinned && edgeTooltip.role !== 'meso-bundle' ? (edgeTooltip.edge ?? null) : null;
-  const focusCone = useMemo(() => {
-    if (!activeFocusId && !contextMenuEdge && !pinnedTooltipEdge) return null;
-    const nodeIds = new Set<string>();
-    const edgeIds = new Set<string>();
-    if (activeFocusId) {
-      nodeIds.add(activeFocusId);
-      for (const e of filteredEdges) {
-        if (e.source === activeFocusId || e.target === activeFocusId) {
-          nodeIds.add(e.source);
-          nodeIds.add(e.target);
-          edgeIds.add(e.id);
-        }
-      }
-    }
-    if (contextMenuEdge) {
-      nodeIds.add(contextMenuEdge.source);
-      nodeIds.add(contextMenuEdge.target);
-      edgeIds.add(contextMenuEdge.id);
-    }
-    if (pinnedTooltipEdge) {
-      nodeIds.add(pinnedTooltipEdge.source);
-      nodeIds.add(pinnedTooltipEdge.target);
-      edgeIds.add(pinnedTooltipEdge.id);
-    }
-    return { nodeIds, edgeIds };
-  }, [activeFocusId, contextMenuEdge, pinnedTooltipEdge, filteredEdges]);
-
   const handleToggleCollapse = useCallback(
     (clusterId: string) => {
       cancelPendingFocus();
@@ -3502,10 +4207,42 @@ function KnowledgeMapInner({
   );
 
   const handleFocusContainer = useCallback(
-    (clusterId: string) => {
+    (clusterId: string, ev?: ReactMouseEvent) => {
       cancelPendingFocus();
       const layouts = modeLayoutsRef.current;
       if (!layouts) return;
+
+      const isModifier = Boolean(ev && (ev.metaKey || ev.ctrlKey));
+      const isShift = Boolean(ev && ev.shiftKey);
+
+      if (isModifier) {
+        closePopover();
+        setContextMenu(null);
+        setEdgeTooltip(null);
+        setSelectedClaimIds([]);
+        setSelectedEdgeIds([]);
+        setSelectedSectionIds((prev) =>
+          prev.includes(clusterId) ? prev.filter((id) => id !== clusterId) : [...prev, clusterId],
+        );
+        return;
+      }
+
+      if (isShift && effectiveModeRef.current !== 'macro') {
+        closePopover();
+        setContextMenu(null);
+        setEdgeTooltip(null);
+        const curLayout = layouts[effectiveModeRef.current];
+        const container = curLayout.containers.find((c) => c.id === clusterId);
+        const memberIds = container ? container.summary.nodeIds : [];
+        if (memberIds.length > 0) {
+          setSelectedSectionIds([]);
+          setSelectedEdgeIds([]);
+          setSelectedClaimIds((prev) => Array.from(new Set([...prev, ...memberIds])));
+        }
+        return;
+      }
+
+      clearAllSelections();
 
       const targetMode: ZoomTier =
         effectiveModeRef.current === 'macro' ? 'meso' : effectiveModeRef.current;
@@ -3515,7 +4252,7 @@ function KnowledgeMapInner({
 
       focusedClusterIdRef.current = clusterId;
       setFocusedClusterId(clusterId);
-      setHoveredClusterId(null);
+      setHoveredCluster(null);
 
       if (container.collapsed) {
         pendingFitClusterRef.current = clusterId;
@@ -3539,14 +4276,34 @@ function KnowledgeMapInner({
         commitCamera(cam, 260);
       }
     },
-    [cancelPendingFocus, commitCamera, getViewportMetrics, scheduleModeTransition],
+    [
+      cancelPendingFocus,
+      clearAllSelections,
+      closePopover,
+      commitCamera,
+      getViewportMetrics,
+      scheduleModeTransition,
+      setHoveredCluster,
+    ],
   );
 
   const handleClickClaimCard = useCallback(
-    (claimId: string) => {
+    (claimId: string, ev?: ReactMouseEvent) => {
       cancelPendingFocus();
       closePopover();
+      setContextMenu(null);
       setEdgeTooltip(null);
+
+      const isMultiToggle = Boolean(ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey));
+      if (isMultiToggle) {
+        setSelectedSectionIds([]);
+        setSelectedEdgeIds([]);
+        setSelectedClaimIds((prev) =>
+          prev.includes(claimId) ? prev.filter((id) => id !== claimId) : [...prev, claimId],
+        );
+        return;
+      }
+
       setSelectedNodeId(claimId);
 
       const layouts = modeLayoutsRef.current;
@@ -3588,6 +4345,7 @@ function KnowledgeMapInner({
       commitCamera,
       getViewport,
       resolveClampedInspectorWidth,
+      setSelectedNodeId,
     ],
   );
 
@@ -3684,6 +4442,7 @@ function KnowledgeMapInner({
 
   const handleEdgeTooltipEnter = useCallback(
     (ev: ReactMouseEvent, edgeData: CausalEdgeData) => {
+      if (isMarqueeDraggingRef.current) return;
       const coords = getCanvasPointerCoords(ev);
       const next = buildEdgeTooltipPayload(edgeData, coords, false);
       if (!next) return;
@@ -3694,6 +4453,7 @@ function KnowledgeMapInner({
 
   const handleEdgeTooltipMove = useCallback(
     (ev: ReactMouseEvent, edgeData: CausalEdgeData) => {
+      if (isMarqueeDraggingRef.current) return;
       const coords = getCanvasPointerCoords(ev);
       setEdgeTooltip((prev) => {
         if (!prev || prev.pinned || prev.edgeId !== edgeData.rawEdgeId) return prev;
@@ -3765,11 +4525,23 @@ function KnowledgeMapInner({
     [transport, showToast],
   );
 
+  const revertChangeByIdRef = useRef<
+    ((changeId: string, successMessage: string) => Promise<void>) | null
+  >(null);
+
   const handleQuoteText = useCallback(
-    (text: string, subjectLabel: string, claimIds?: string[]) => {
+    (
+      text: string,
+      subjectLabel: string,
+      claimIds?: string[],
+      quoteMeta?: Record<string, unknown>,
+    ) => {
       const params: Record<string, unknown> = { text };
       if (claimIds && claimIds.length > 0) {
         params.claim_ids = claimIds;
+      }
+      if (quoteMeta) {
+        params.quote = quoteMeta;
       }
       void deliverToAcpiraOrCopy('acpira.quote', params, text, {
         delivered: `Quoted ${subjectLabel} in Acpira`,
@@ -3839,14 +4611,21 @@ function KnowledgeMapInner({
   );
 
   const handleCrosscheckClaim = useCallback(
-    async (claim: GraphNode) => {
+    async (claim: GraphNode, mode: 'crosscheck' | 'revise' = 'crosscheck') => {
+      const existingCc = resolveClaimCrosscheck(claim);
+      const isRevise = mode === 'revise';
       const lines = [
-        `Cross-check claim [${claim.id}]: ${claim.title}`,
+        isRevise
+          ? `Revise claim [${claim.id}] to resolve cross-check discrepancy: ${claim.title}`
+          : `Cross-check claim [${claim.id}]: ${claim.title}`,
         `Kind: ${formatClaimKindLabel(claim.kind)} | Status: ${formatNodeStatusLabel(claim)} | Section: ${getNodeClusterLabel(claim)}`,
       ];
       const summary = selectCardTakeawayText(claim);
       if (summary) {
         lines.push(`Summary: ${summary}`);
+      }
+      if (isRevise && existingCc?.note) {
+        lines.push(`Discrepancy: ${existingCc.note}`);
       }
       const sources = selectSourceArtifacts(claim.artifacts ?? []).filter((art) =>
         Boolean(resolveArtifactOpenTarget(art)),
@@ -3866,7 +4645,9 @@ function KnowledgeMapInner({
         }
       }
       lines.push(
-        `Independently cross-check the underlying derivation, code, or data against the claim statement and parameter regime. Record the result with record_claims(claims=[{"id": "${claim.id}", "crosscheck": {"outcome": "clean"|"discrepancy", "note": "..."}}]). Cross-checking does not auto-accept the claim; if wording or data needs fixing, also record or propose the correction.`,
+        isRevise
+          ? `Investigate the cross-check discrepancy above and improve or correct claim [${claim.id}] (and its underlying derivation, code, or data if needed). Update the claim via record_claims(...) — or propose_knowledge_refactor if it is accepted/protected — and record the updated crosscheck outcome once resolved.`
+          : `Independently cross-check the underlying derivation, code, or data against the claim statement, units/conventions, and parameter regime (re-derive, test a limiting case, or spot-check numerically rather than trusting prose). Record the result with record_claims(claims=[{"id": "${claim.id}", "crosscheck": {"outcome": "clean"|"discrepancy", "note": "..."}}]). Cross-checking does not auto-accept the claim; if wording or data needs fixing, also record or propose the correction.`,
       );
       const prompt = lines.join('\n');
 
@@ -3874,11 +4655,17 @@ function KnowledgeMapInner({
         'acpira.crosscheck',
         { prompt, claim_id: claim.id },
         prompt,
-        {
-          delivered: `Opened cross-check chat for ${claim.id} in Acpira`,
-          copied: 'Acpira offline · copied cross-check prompt',
-          failed: 'Acpira offline · unable to copy cross-check prompt',
-        },
+        isRevise
+          ? {
+              delivered: `Opened revision chat for ${claim.id} in Acpira`,
+              copied: 'Acpira offline · copied revision prompt',
+              failed: 'Acpira offline · unable to copy revision prompt',
+            }
+          : {
+              delivered: `Opened cross-check chat for ${claim.id} in Acpira`,
+              copied: 'Acpira offline · copied cross-check prompt',
+              failed: 'Acpira offline · unable to copy cross-check prompt',
+            },
       );
     },
     [deliverToAcpiraOrCopy],
@@ -3897,9 +4684,9 @@ function KnowledgeMapInner({
           confirmed_staleness?: boolean;
           cleared_indirect?: string[];
         }>('kg.accept_claim', { claim_id: claim.id });
-        await onRefreshGraph();
+        const cleared = Array.isArray(res?.cleared_indirect) ? res.cleared_indirect : [];
+        onPatchAcceptedClaims?.([claim.id], cleared);
         if (res?.confirmed_staleness) {
-          const cleared = Array.isArray(res.cleared_indirect) ? res.cleared_indirect : [];
           showToast(
             cleared.length > 0
               ? `Accepted ${claim.id} (${cleared.length} downstream ${cleared.length === 1 ? 'claim' : 'claims'} kept accepted)`
@@ -3909,13 +4696,14 @@ function KnowledgeMapInner({
         } else {
           showToast(`Accepted ${claim.id}`, 'ok');
         }
+        void onRefreshGraph();
       } catch (err) {
         showToast(err instanceof Error ? err.message : `Unable to accept ${claim.id}`, 'warn');
       } finally {
         setAcceptingClaimId(null);
       }
     },
-    [acceptingClaimId, transport, onRefreshGraph, showToast],
+    [acceptingClaimId, transport, onPatchAcceptedClaims, onRefreshGraph, showToast],
   );
 
   const handleMarkClaimStale = useCallback(
@@ -4041,8 +4829,7 @@ function KnowledgeMapInner({
 
       focusedClusterIdRef.current = clusterId;
       setFocusedClusterId(clusterId);
-      setHoveredClusterId(null);
-      setHoveredEdgeState(null);
+      clearHoverState({ node: false, cluster: true, edge: true });
 
       if (collapsedClusters.has(clusterId)) {
         pendingDetailedFocusClusterRef.current = clusterId;
@@ -4062,7 +4849,14 @@ function KnowledgeMapInner({
         : computeModeFitCamera('micro', layouts.micro, metrics, { showMinimap: minimapVisible });
       scheduleModeTransition('micro', cam);
     },
-    [cancelPendingFocus, collapsedClusters, getViewportMetrics, minimapVisible, scheduleModeTransition],
+    [
+      cancelPendingFocus,
+      clearHoverState,
+      collapsedClusters,
+      getViewportMetrics,
+      minimapVisible,
+      scheduleModeTransition,
+    ],
   );
 
   const handleQuoteEdge = useCallback(
@@ -4091,32 +4885,120 @@ function KnowledgeMapInner({
     setConfirmDeleteError(null);
     try {
       if (confirmDelete.kind === 'claim') {
-        await transport.call<{ deleted_id?: string; removed_edges?: number; change_id?: string }>(
-          'kg.delete_claim',
-          { claim_id: confirmDelete.claim.id },
-        );
+        const res = await transport.call<{
+          deleted_id?: string;
+          removed_edges?: number;
+          change_id?: string;
+        }>('kg.delete_claim', { claim_id: confirmDelete.claim.id });
         if (selectedNodeId === confirmDelete.claim.id) {
           setSelectedNodeId(null);
         }
         await onRefreshGraph();
         setConfirmDelete(null);
-        showToast(`Deleted ${confirmDelete.claim.id} · Undo in Changes`, 'ok');
+        const cid = res?.change_id;
+        showToast(
+          `Deleted ${confirmDelete.claim.id}`,
+          'ok',
+          cid
+            ? {
+                label: 'Undo',
+                onClick: () =>
+                  void revertChangeByIdRef.current?.(cid, `Restored ${confirmDelete.claim.id}`),
+              }
+            : undefined,
+        );
+      } else if (confirmDelete.kind === 'claims-batch') {
+        const ids = confirmDelete.claims.map((c) => c.id);
+        const res = await transport.call<{
+          deleted_ids?: string[];
+          removed_edges?: number;
+          change_id?: string;
+        }>('kg.delete_claims', { claim_ids: ids });
+        clearAllSelections();
+        await onRefreshGraph();
+        setConfirmDelete(null);
+        const count = Array.isArray(res?.deleted_ids) ? res.deleted_ids.length : ids.length;
+        const cid = res?.change_id;
+        showToast(
+          `Deleted ${formatClaimCount(count)}`,
+          'ok',
+          cid
+            ? {
+                label: 'Undo',
+                onClick: () =>
+                  void revertChangeByIdRef.current?.(
+                    cid,
+                    `Restored ${formatClaimCount(count)}`,
+                  ),
+              }
+            : undefined,
+        );
+      } else if (confirmDelete.kind === 'edges-batch') {
+        const edgePayload = confirmDelete.edges.map((item) => ({
+          source: item.edge.source,
+          target: item.edge.target,
+          kind: item.edge.kind,
+        }));
+        const res = await transport.call<{ removed_count?: number; change_id?: string }>(
+          'kg.remove_edges',
+          { edges: edgePayload },
+        );
+        clearAllSelections();
+        await onRefreshGraph();
+        setConfirmDelete(null);
+        const count =
+          typeof res?.removed_count === 'number' ? res.removed_count : edgePayload.length;
+        const cid = res?.change_id;
+        showToast(
+          `Removed ${formatLinkCount(count)}`,
+          'ok',
+          cid
+            ? {
+                label: 'Undo',
+                onClick: () =>
+                  void revertChangeByIdRef.current?.(
+                    cid,
+                    `Restored ${formatLinkCount(count)}`,
+                  ),
+              }
+            : undefined,
+        );
       } else {
-        await transport.call<{ change_id?: string }>('kg.remove_edge', {
+        const res = await transport.call<{ change_id?: string }>('kg.remove_edge', {
           source: confirmDelete.edge.source,
           target: confirmDelete.edge.target,
           kind: confirmDelete.edge.kind,
         });
         await onRefreshGraph();
         setConfirmDelete(null);
-        showToast(`Removed ${confirmDelete.relationLabel} link · Undo in Changes`, 'ok');
+        const cid = res?.change_id;
+        showToast(
+          `Removed ${confirmDelete.relationLabel} link`,
+          'ok',
+          cid
+            ? {
+                label: 'Undo',
+                onClick: () =>
+                  void revertChangeByIdRef.current?.(cid, 'Restored link'),
+              }
+            : undefined,
+        );
       }
     } catch (err) {
       setConfirmDeleteError(err instanceof Error ? err.message : 'Unable to complete deletion');
     } finally {
       setConfirmDeleteBusy(false);
     }
-  }, [confirmDelete, confirmDeleteBusy, transport, selectedNodeId, onRefreshGraph, showToast]);
+  }, [
+    confirmDelete,
+    confirmDeleteBusy,
+    transport,
+    selectedNodeId,
+    setSelectedNodeId,
+    clearAllSelections,
+    onRefreshGraph,
+    showToast,
+  ]);
 
   const handleOpenNewSectionDialog = useCallback((claim: GraphNode) => {
     setSectionDialogError(null);
@@ -4124,10 +5006,31 @@ function KnowledgeMapInner({
     setSectionDialog({ kind: 'new-section', claim });
   }, []);
 
+  const handleOpenNewSectionBatchDialog = useCallback((claims: GraphNode[]) => {
+    if (claims.length === 0) return;
+    setSectionDialogError(null);
+    setSectionDialogInput('');
+    setSectionDialog({ kind: 'new-section-batch', claims });
+  }, []);
+
   const handleOpenRenameSectionDialog = useCallback((oldCluster: string, sectionIndex: number) => {
     setSectionDialogError(null);
     setSectionDialogInput(oldCluster);
     setSectionDialog({ kind: 'rename-section', oldCluster, sectionIndex });
+  }, []);
+
+  const handleOpenMergeSectionsDialog = useCallback((selSections: SelectedSectionSummary[]) => {
+    if (selSections.length < 2) return;
+    const defaultTarget = selSections[0]?.label ?? '';
+    const claimCount = new Set(selSections.flatMap((s) => s.claimIds)).size;
+    setSectionDialogError(null);
+    setSectionDialogInput(defaultTarget);
+    setSectionDialog({
+      kind: 'merge-sections',
+      sourceLabels: selSections.map((s) => s.label),
+      claimCount,
+      defaultTarget,
+    });
   }, []);
 
   const handleSubmitSectionDialog = useCallback(async () => {
@@ -4152,6 +5055,51 @@ function KnowledgeMapInner({
         await onRefreshGraph();
         setSectionDialog(null);
         showToast(`Moved ${sectionDialog.claim.id} to ${trimmed}`, 'ok');
+      } else if (sectionDialog.kind === 'new-section-batch') {
+        const ids = sectionDialog.claims.map((c) => c.id);
+        const res = await transport.call<{ updated_ids?: string[]; change_id?: string | null }>(
+          'kg.move_claims_section',
+          { claim_ids: ids, cluster: trimmed },
+        );
+        await onRefreshGraph();
+        setSectionDialog(null);
+        const count = Array.isArray(res?.updated_ids) ? res.updated_ids.length : ids.length;
+        const cid = res?.change_id;
+        showToast(
+          `Moved ${formatClaimCount(count)} to ${trimmed}`,
+          'ok',
+          cid
+            ? {
+                label: 'Undo',
+                onClick: () =>
+                  void revertChangeByIdRef.current?.(
+                    cid,
+                    `Reverted move of ${formatClaimCount(count)}`,
+                  ),
+              }
+            : undefined,
+        );
+      } else if (sectionDialog.kind === 'merge-sections') {
+        const res = await transport.call<{ updated_count?: number; change_id?: string | null }>(
+          'kg.merge_sections',
+          { source_clusters: sectionDialog.sourceLabels, target_cluster: trimmed },
+        );
+        clearAllSelections();
+        await onRefreshGraph();
+        setSectionDialog(null);
+        const count = typeof res?.updated_count === 'number' ? res.updated_count : 0;
+        const cid = res?.change_id;
+        showToast(
+          `Merged ${sectionDialog.sourceLabels.length} sections into ${trimmed} (${formatClaimCount(count)})`,
+          'ok',
+          cid
+            ? {
+                label: 'Undo',
+                onClick: () =>
+                  void revertChangeByIdRef.current?.(cid, 'Reverted section merge'),
+              }
+            : undefined,
+        );
       } else {
         const res = await transport.call<{ updated_count?: number }>('kg.rename_section', {
           old_cluster: sectionDialog.oldCluster,
@@ -4179,7 +5127,9 @@ function KnowledgeMapInner({
             focusedClusterIdRef.current = newClusterId;
             setFocusedClusterId(newClusterId);
           }
-          setHoveredClusterId((cur) => (cur === oldClusterId ? newClusterId : cur));
+          if (hoveredClusterIdRef.current === oldClusterId) {
+            setHoveredCluster(newClusterId);
+          }
         }
         setSectionDialog(null);
         showToast(`Renamed section to ${trimmed}`, 'ok');
@@ -4189,28 +5139,635 @@ function KnowledgeMapInner({
     } finally {
       setSectionDialogBusy(false);
     }
-  }, [sectionDialog, sectionDialogBusy, sectionDialogInput, transport, onRefreshGraph, showToast]);
+  }, [
+    sectionDialog,
+    sectionDialogBusy,
+    sectionDialogInput,
+    transport,
+    clearAllSelections,
+    onRefreshGraph,
+    setHoveredCluster,
+    showToast,
+  ]);
+
+  // ── Batch claim, section, and edge handlers ──
+  const handleQuoteClaimsBatch = useCallback(
+    (claims: GraphNode[]) => {
+      if (claims.length === 0) return;
+      if (claims.length === 1) {
+        handleQuoteClaim(claims[0]);
+        return;
+      }
+      const inlineList = claims.map((c) => formatInlineClaimQuote(c)).join(', ');
+      handleQuoteText(
+        inlineList,
+        formatClaimCount(claims.length),
+        claims.map((c) => c.id),
+      );
+    },
+    [handleQuoteClaim, handleQuoteText],
+  );
+
+  const handleCrosscheckClaimsBatch = useCallback(
+    async (
+      claims: GraphNode[],
+      mode: 'crosscheck' | 'revise' = 'crosscheck',
+      options?: { heading?: string; foundationFirst?: boolean },
+    ) => {
+      if (claims.length === 0) return;
+      if (claims.length === 1 && !options?.heading) {
+        await handleCrosscheckClaim(claims[0], mode);
+        return;
+      }
+      const isRevise = mode === 'revise';
+      const lines: string[] = [
+        options?.heading ??
+          (isRevise
+            ? `Revise ${claims.length} claims to resolve cross-check discrepancies:`
+            : `Cross-check ${claims.length} claims:`),
+      ];
+      claims.forEach((claim, idx) => {
+        const existingCc = resolveClaimCrosscheck(claim);
+        lines.push('');
+        lines.push(`${idx + 1}. [${claim.id}] ${claim.title}`);
+        lines.push(
+          `   Kind: ${formatClaimKindLabel(claim.kind)} | Status: ${formatNodeStatusLabel(claim)} | Section: ${getNodeClusterLabel(claim)}`,
+        );
+        const summary = selectCardTakeawayText(claim);
+        if (summary) {
+          lines.push(`   Summary: ${summary}`);
+        }
+        if (isRevise && existingCc?.note) {
+          lines.push(`   Discrepancy: ${existingCc.note}`);
+        }
+        const sources = selectSourceArtifacts(claim.artifacts ?? []).filter((art) =>
+          Boolean(resolveArtifactOpenTarget(art)),
+        );
+        if (sources.length > 0) {
+          lines.push('   Sources:');
+          for (const art of sources) {
+            const rawPath = resolveArtifactOpenTarget(art);
+            const range =
+              art.line_start && art.line_start > 0
+                ? art.line_end && art.line_end > art.line_start
+                  ? `:${art.line_start}-${art.line_end}`
+                  : `:${art.line_start}`
+                : '';
+            const anchor = (art.anchor ?? '').trim() ? ` (${art.anchor!.trim()})` : '';
+            lines.push(`   - ${rawPath}${range}${anchor}`);
+          }
+        }
+      });
+      lines.push('');
+      lines.push(
+        isRevise
+          ? `Investigate the cross-check discrepancies above and improve or correct each claim (and its underlying derivation, code, or data if needed). Where your environment supports subagents, consider spawning parallel subagents (for example, one per independent claim or closely related group) to divide the work efficiently, though you may handle tightly coupled or quick claims sequentially. Update each claim via record_claims(...) — or propose_knowledge_refactor for accepted/protected claims — and record the updated crosscheck outcome once resolved.`
+          : options?.foundationFirst
+            ? `Independently cross-check each claim above in foundation-to-downstream order against its underlying derivation, code, or data, verifying the exact statement, units/conventions, and parameter regime (re-derive, test a limiting case, or spot-check numerically rather than trusting prose). Where your environment supports subagents, consider spawning parallel subagents for independent claims at the same layer while checking prerequisites before claims that rely on them. Record each result individually with record_claims(claims=[{"id": "<claim_id>", "crosscheck": {"outcome": "clean"|"discrepancy", "note": "..."}}]). Cross-checking does not auto-accept claims; if wording or data needs fixing, also record or propose the correction.`
+            : `Independently cross-check each claim above against its underlying derivation, code, or data, verifying the exact statement, units/conventions, and parameter regime (re-derive, test a limiting case, or spot-check numerically rather than trusting prose). Where your environment supports subagents, consider spawning parallel subagents (for example, one per claim or closely related group) to divide the verification work efficiently, though you may verify tightly coupled or quick claims sequentially. Record each result individually with record_claims(claims=[{"id": "<claim_id>", "crosscheck": {"outcome": "clean"|"discrepancy", "note": "..."}}]). Cross-checking does not auto-accept claims; if wording or data needs fixing, also record or propose the correction.`,
+      );
+      const prompt = lines.join('\n');
+      const ids = claims.map((c) => c.id);
+
+      await deliverToAcpiraOrCopy(
+        'acpira.crosscheck',
+        { prompt, claim_id: ids[0], claim_ids: ids },
+        prompt,
+        isRevise
+          ? {
+              delivered: `Opened revision chat for ${formatClaimCount(ids.length)} in Acpira`,
+              copied: 'Acpira offline · copied revision prompt',
+              failed: 'Acpira offline · unable to copy revision prompt',
+            }
+          : {
+              delivered: `Opened cross-check chat for ${formatClaimCount(ids.length)} in Acpira`,
+              copied: 'Acpira offline · copied cross-check prompt',
+              failed: 'Acpira offline · unable to copy cross-check prompt',
+            },
+      );
+    },
+    [handleCrosscheckClaim, deliverToAcpiraOrCopy],
+  );
+
+  const handleCrosscheckUpstreamClaims = useCallback(
+    async (claim: GraphNode, upstreamClaims: GraphNode[]) => {
+      if (upstreamClaims.length === 0) return;
+      await handleCrosscheckClaimsBatch(upstreamClaims, 'crosscheck', {
+        heading: `Cross-check ${formatClaimCount(upstreamClaims.length)} for [${claim.id}] ${claim.title} (ordered foundation → downstream):`,
+        foundationFirst: true,
+      });
+    },
+    [handleCrosscheckClaimsBatch],
+  );
+
+  const handleCrosscheckSectionClaims = useCallback(
+    async (label: string, uncheckedClaims: GraphNode[]) => {
+      if (uncheckedClaims.length === 0) return;
+      if (uncheckedClaims.length === 1) {
+        await handleCrosscheckClaim(uncheckedClaims[0], 'crosscheck');
+        return;
+      }
+      await handleCrosscheckClaimsBatch(uncheckedClaims, 'crosscheck', {
+        heading: `Cross-check ${formatClaimCount(uncheckedClaims.length)} unchecked in section "${label}" (ordered foundation → downstream):`,
+        foundationFirst: true,
+      });
+    },
+    [handleCrosscheckClaim, handleCrosscheckClaimsBatch],
+  );
+
+  const handleCrosscheckSectionsUnchecked = useCallback(
+    async (selSections: SelectedSectionSummary[], uncheckedClaims: GraphNode[]) => {
+      if (uncheckedClaims.length === 0) return;
+      const label =
+        selSections.length === 1
+          ? selSections[0].label
+          : `${selSections.length} sections`;
+      await handleCrosscheckSectionClaims(label, uncheckedClaims);
+    },
+    [handleCrosscheckSectionClaims],
+  );
+
+  const handleAcceptClaimsBatch = useCallback(
+    async (claims: GraphNode[]) => {
+      if (batchBusy || claims.length === 0) return;
+      const ids = claims.map((c) => c.id);
+      setBatchBusy(true);
+      try {
+        const res = await transport.call<{
+          accepted_ids?: string[];
+          cleared_indirect?: string[];
+          change_id?: string | null;
+        }>('kg.accept_claims', { claim_ids: ids });
+        const acceptedIds = Array.isArray(res?.accepted_ids) ? res.accepted_ids : ids;
+        const clearedIndirect = Array.isArray(res?.cleared_indirect) ? res.cleared_indirect : [];
+        onPatchAcceptedClaims?.(acceptedIds, clearedIndirect);
+        const count = acceptedIds.length;
+        const cid = res?.change_id;
+        showToast(
+          `Accepted ${formatClaimCount(count)}`,
+          'ok',
+          cid
+            ? {
+                label: 'Undo',
+                onClick: () =>
+                  void revertChangeByIdRef.current?.(
+                    cid,
+                    `Reverted accept (${formatClaimCount(count)})`,
+                  ),
+              }
+            : undefined,
+        );
+        void onRefreshGraph();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Unable to accept selected claims', 'warn');
+      } finally {
+        setBatchBusy(false);
+      }
+    },
+    [batchBusy, transport, onPatchAcceptedClaims, onRefreshGraph, showToast],
+  );
+
+  const handleMarkClaimsStaleBatch = useCallback(
+    async (claims: GraphNode[]) => {
+      if (batchBusy || claims.length === 0) return;
+      const ids = claims.map((c) => c.id);
+      setBatchBusy(true);
+      try {
+        const res = await transport.call<{
+          marked_ids?: string[];
+          directly_affected?: string[];
+          indirectly_affected?: string[];
+          change_id?: string | null;
+        }>('kg.mark_claims_stale', { claim_ids: ids });
+        await onRefreshGraph();
+        const marked = Array.isArray(res?.marked_ids) ? res.marked_ids : ids;
+        const markedSet = new Set(marked);
+        const downstream = new Set([
+          ...(res?.directly_affected ?? []),
+          ...(res?.indirectly_affected ?? []),
+        ]);
+        for (const m of markedSet) downstream.delete(m);
+        const suffix = downstream.size > 0 ? ` (${downstream.size} downstream flagged)` : '';
+        const cid = res?.change_id;
+        showToast(
+          `Marked ${formatClaimCount(marked.length)} stale${suffix}`,
+          'warn',
+          cid
+            ? {
+                label: 'Undo',
+                onClick: () =>
+                  void revertChangeByIdRef.current?.(
+                    cid,
+                    `Reverted mark stale (${formatClaimCount(marked.length)})`,
+                  ),
+              }
+            : undefined,
+        );
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Unable to mark selected claims stale',
+          'warn',
+        );
+      } finally {
+        setBatchBusy(false);
+      }
+    },
+    [batchBusy, transport, onRefreshGraph, showToast],
+  );
+
+  const handleMoveClaimsSectionBatch = useCallback(
+    async (claims: GraphNode[], cluster: string) => {
+      if (batchBusy || claims.length === 0) return;
+      const ids = claims.map((c) => c.id);
+      setBatchBusy(true);
+      try {
+        const res = await transport.call<{ updated_ids?: string[]; change_id?: string | null }>(
+          'kg.move_claims_section',
+          { claim_ids: ids, cluster },
+        );
+        await onRefreshGraph();
+        const count = Array.isArray(res?.updated_ids) ? res.updated_ids.length : ids.length;
+        const cid = res?.change_id;
+        showToast(
+          `Moved ${formatClaimCount(count)} to ${cluster}`,
+          'ok',
+          cid
+            ? {
+                label: 'Undo',
+                onClick: () =>
+                  void revertChangeByIdRef.current?.(
+                    cid,
+                    `Reverted move of ${formatClaimCount(count)}`,
+                  ),
+              }
+            : undefined,
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Unable to move selected claims', 'warn');
+      } finally {
+        setBatchBusy(false);
+      }
+    },
+    [batchBusy, transport, onRefreshGraph, showToast],
+  );
+
+  const handleSetClaimsRoleBatch = useCallback(
+    async (claims: GraphNode[], priority: ClaimPriority) => {
+      if (batchBusy || claims.length === 0) return;
+      const ids = claims.map((c) => c.id);
+      setBatchBusy(true);
+      try {
+        const res = await transport.call<{ updated_ids?: string[]; change_id?: string | null }>(
+          'kg.set_claims_role',
+          { claim_ids: ids, priority },
+        );
+        await onRefreshGraph();
+        const count = Array.isArray(res?.updated_ids) ? res.updated_ids.length : ids.length;
+        const cid = res?.change_id;
+        showToast(
+          `Set ${formatClaimCount(count)} role to ${formatClaimPriorityLabel(priority)}`,
+          'ok',
+          cid
+            ? {
+                label: 'Undo',
+                onClick: () =>
+                  void revertChangeByIdRef.current?.(
+                    cid,
+                    `Reverted role update (${formatClaimCount(count)})`,
+                  ),
+              }
+            : undefined,
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Unable to update role', 'warn');
+      } finally {
+        setBatchBusy(false);
+      }
+    },
+    [batchBusy, transport, onRefreshGraph, showToast],
+  );
+
+  const handleCopyClaimIdsBatch = useCallback(
+    async (claims: GraphNode[]) => {
+      const ids = claims.map((c) => c.id);
+      const ok = await transport.copyText(ids.join(', '));
+      showToast(
+        ok ? `Copied ${ids.length} claim ${ids.length === 1 ? 'ID' : 'IDs'}` : 'Unable to copy IDs',
+        ok ? 'ok' : 'warn',
+      );
+    },
+    [transport, showToast],
+  );
+
+  const handleRequestDeleteClaimsBatch = useCallback(
+    (claims: GraphNode[]) => {
+      if (claims.length === 0) return;
+      if (claims.length === 1) {
+        handleRequestDeleteClaim(claims[0]);
+        return;
+      }
+      const idSet = new Set(claims.map((c) => c.id));
+      const connectedEdgeCount = (graph?.edges ?? []).filter(
+        (e) => idSet.has(e.source) || idSet.has(e.target),
+      ).length;
+      setConfirmDeleteError(null);
+      setConfirmDelete({ kind: 'claims-batch', claims, connectedEdgeCount });
+    },
+    [graph?.edges, handleRequestDeleteClaim],
+  );
+
+  const handleOpenLinkClaimsDialog = useCallback((source: GraphNode, target: GraphNode) => {
+    setLinkDialogError(null);
+    setLinkDialog({ source, target });
+  }, []);
+
+  const handleSubmitLinkDialog = useCallback(
+    async (payload: { sourceId: string; targetId: string; kind: LinkEdgeKind; note: string }) => {
+      if (linkDialogBusy) return;
+      setLinkDialogBusy(true);
+      setLinkDialogError(null);
+      try {
+        const res = await transport.call<{ change_id?: string | null }>('kg.add_edge', {
+          source: payload.sourceId,
+          target: payload.targetId,
+          kind: payload.kind,
+          note: payload.note,
+        });
+        await onRefreshGraph();
+        setLinkDialog(null);
+        const cid = res?.change_id;
+        showToast(
+          `Linked ${payload.sourceId} (${formatEdgeKind(payload.kind)}) ${payload.targetId}`,
+          'ok',
+          cid
+            ? {
+                label: 'Undo',
+                onClick: () => void revertChangeByIdRef.current?.(cid, 'Removed added link'),
+              }
+            : undefined,
+        );
+      } catch (err) {
+        setLinkDialogError(err instanceof Error ? err.message : 'Unable to create link');
+      } finally {
+        setLinkDialogBusy(false);
+      }
+    },
+    [linkDialogBusy, transport, onRefreshGraph, showToast],
+  );
+
+  const handleSelectAllInSection = useCallback(
+    (claimIds: string[], isMacro: boolean) => {
+      if (claimIds.length === 0) return;
+      cancelPendingFocus();
+      setContextMenu(null);
+      setEdgeTooltip(null);
+      setSelectedSectionIds([]);
+      setSelectedEdgeIds([]);
+      setSelectedClaimIds(Array.from(new Set(claimIds)));
+      if (isMacro) {
+        scheduleModeTransition('meso', null);
+      }
+    },
+    [cancelPendingFocus, scheduleModeTransition],
+  );
+
+  const handleQuoteSectionsBatch = useCallback(
+    (selSections: SelectedSectionSummary[]) => {
+      if (selSections.length === 0) return;
+      const text = selSections
+        .map((s) => formatInlineSectionQuote(s.label, s.sectionIndex))
+        .join(', ');
+      const claimIds = Array.from(new Set(selSections.flatMap((s) => s.claimIds)));
+      handleQuoteText(
+        text,
+        `${selSections.length} ${selSections.length === 1 ? 'section' : 'sections'}`,
+        claimIds,
+        {
+          kind: 'sections',
+          sections: selSections.map((s) => ({
+            index: String(s.sectionIndex),
+            label: s.label,
+            claim_ids: s.claimIds,
+          })),
+        },
+      );
+    },
+    [handleQuoteText],
+  );
+
+  const handleSelectSectionClaimsBatch = useCallback(
+    (selSections: SelectedSectionSummary[]) => {
+      const claimIds = Array.from(new Set(selSections.flatMap((s) => s.claimIds)));
+      handleSelectAllInSection(claimIds, effectiveModeRef.current === 'macro');
+    },
+    [handleSelectAllInSection],
+  );
+
+  const handleToggleCollapseSectionsBatch = useCallback(
+    (selSections: SelectedSectionSummary[], collapse: boolean) => {
+      cancelPendingFocus();
+      setCollapsedClusters((prev) => {
+        const next = new Set(prev);
+        for (const s of selSections) {
+          if (collapse) next.add(s.clusterId);
+          else next.delete(s.clusterId);
+        }
+        return next;
+      });
+    },
+    [cancelPendingFocus],
+  );
+
+  const handleCopySectionIdsBatch = useCallback(
+    async (selSections: SelectedSectionSummary[]) => {
+      const ids = Array.from(new Set(selSections.flatMap((s) => s.claimIds)));
+      const ok = await transport.copyText(ids.join(', '));
+      showToast(
+        ok ? `Copied ${ids.length} claim ${ids.length === 1 ? 'ID' : 'IDs'}` : 'Unable to copy IDs',
+        ok ? 'ok' : 'warn',
+      );
+    },
+    [transport, showToast],
+  );
+
+  const handleQuoteEdgesBatch = useCallback(
+    (selEdges: SelectedEdgeSummary[]) => {
+      if (selEdges.length === 0) return;
+      const parts: string[] = [];
+      const endpointIds = new Set<string>();
+      const edgeMeta: Array<{ source: string; target: string; relation: string }> = [];
+      for (const item of selEdges) {
+        const { flowSource, flowTarget } = orientEdgeForFlow(item.edge);
+        parts.push(formatInlineEdgeQuote(flowSource, flowTarget, item.relationLabel));
+        endpointIds.add(flowSource);
+        endpointIds.add(flowTarget);
+        edgeMeta.push({ source: flowSource, target: flowTarget, relation: item.relationLabel });
+      }
+      handleQuoteText(
+        parts.join(', '),
+        formatLinkCount(selEdges.length),
+        Array.from(endpointIds),
+        { kind: 'edges', edges: edgeMeta },
+      );
+    },
+    [handleQuoteText],
+  );
+
+  const handleRequestRemoveEdgesBatch = useCallback((selEdges: SelectedEdgeSummary[]) => {
+    if (selEdges.length === 0) return;
+    setConfirmDeleteError(null);
+    setConfirmDelete({ kind: 'edges-batch', edges: selEdges });
+  }, []);
+
+  const selectedClaimNodes = useMemo(() => {
+    if (selectedClaimIds.length === 0 || !graph) return [];
+    const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+    return selectedClaimIds
+      .map((id) => byId.get(id))
+      .filter((n): n is GraphNode => Boolean(n));
+  }, [selectedClaimIds, graph]);
+
+  const selectedSectionSummaries = useMemo<SelectedSectionSummary[]>(() => {
+    if (selectedSectionIds.length === 0 || !activeLayout) return [];
+    const byId = new Map(activeLayout.containers.map((c) => [c.id, c]));
+    return selectedSectionIds
+      .map((cid) => byId.get(cid))
+      .filter((c): c is NonNullable<typeof c> => Boolean(c))
+      .map((c) => ({
+        clusterId: c.id,
+        label: c.label,
+        sectionIndex: c.summary.sectionIndex,
+        claimIds: c.summary.nodeIds,
+        collapsed: c.collapsed,
+      }));
+  }, [selectedSectionIds, activeLayout]);
+
+  const selectedEdgeSummaries = useMemo<SelectedEdgeSummary[]>(() => {
+    if (selectedEdgeIds.length === 0) return [];
+    const edgeById = new Map(filteredEdges.map((e) => [e.id, e]));
+    const nById = new Map((graph?.nodes ?? []).map((n) => [n.id, n]));
+    return selectedEdgeIds
+      .map((eid) => edgeById.get(eid))
+      .filter((e): e is GraphEdge => Boolean(e))
+      .map((e) => {
+        const { flowSource, flowTarget, reversed } = orientEdgeForFlow(e);
+        return {
+          edge: e,
+          sourceTitle: nById.get(flowSource)?.title ?? flowSource,
+          targetTitle: nById.get(flowTarget)?.title ?? flowTarget,
+          relationLabel: formatFlowEdgeKind(e.kind, reversed),
+        };
+      });
+  }, [selectedEdgeIds, filteredEdges, graph?.nodes]);
+
+  const selectedSectionsUncheckedClaims = useMemo(() => {
+    if (selectedSectionSummaries.length === 0 || !graph) return [];
+    const memberIds = Array.from(
+      new Set(selectedSectionSummaries.flatMap((s) => s.claimIds)),
+    );
+    return collectUncheckedClaimsByIds(memberIds, graph.nodes, graph.edges);
+  }, [selectedSectionSummaries, graph]);
+
+  const selectionSnapshotRef = useRef({
+    claimIds: selectedClaimIds,
+    claimIdSet: selectedClaimIdSet,
+    claimNodes: selectedClaimNodes,
+    sectionIds: selectedSectionIds,
+    sectionIdSet: selectedSectionIdSet,
+    sectionSummaries: selectedSectionSummaries,
+    sectionsUncheckedClaims: selectedSectionsUncheckedClaims,
+    edgeIds: selectedEdgeIds,
+    edgeIdSet: selectedEdgeIdSet,
+    edgeSummaries: selectedEdgeSummaries,
+  });
+  selectionSnapshotRef.current = {
+    claimIds: selectedClaimIds,
+    claimIdSet: selectedClaimIdSet,
+    claimNodes: selectedClaimNodes,
+    sectionIds: selectedSectionIds,
+    sectionIdSet: selectedSectionIdSet,
+    sectionSummaries: selectedSectionSummaries,
+    sectionsUncheckedClaims: selectedSectionsUncheckedClaims,
+    edgeIds: selectedEdgeIds,
+    edgeIdSet: selectedEdgeIdSet,
+    edgeSummaries: selectedEdgeSummaries,
+  };
+
+  const activeMultiSelection = useMemo<MapSelectionPayload | null>(() => {
+    if (effectiveMode !== 'macro' && selectedClaimNodes.length >= 2) {
+      return { kind: 'claims', claims: selectedClaimNodes };
+    }
+    if (selectedSectionSummaries.length >= 2) {
+      return {
+        kind: 'sections',
+        sections: selectedSectionSummaries,
+        isMacro: effectiveMode === 'macro',
+        uncheckedClaims: selectedSectionsUncheckedClaims,
+      };
+    }
+    if (effectiveMode !== 'macro' && selectedEdgeSummaries.length >= 2) {
+      return { kind: 'edges', edges: selectedEdgeSummaries };
+    }
+    return null;
+  }, [
+    selectedClaimNodes,
+    selectedSectionSummaries,
+    selectedSectionsUncheckedClaims,
+    selectedEdgeSummaries,
+    effectiveMode,
+  ]);
 
   const handleContextMenuClaim = useCallback(
     (ev: ReactMouseEvent, claim: GraphNode) => {
+      const sel = selectionSnapshotRef.current;
+      if (sel.claimNodes.length >= 2 && sel.claimIdSet.has(claim.id)) {
+        openContextMenuAt(ev, {
+          kind: 'claims-batch',
+          claims: sel.claimNodes,
+        });
+        return;
+      }
+      if (sel.claimNodes.length >= 2 || sel.sectionIds.length > 0 || sel.edgeIds.length > 0) {
+        setSelectedNodeId(claim.id);
+      }
+      const curGraph = graphRef.current;
+      const upstreamCrosscheckClaims = curGraph
+        ? collectUpstreamCrosscheckClaims(claim.id, curGraph.nodes, curGraph.edges)
+        : [];
       openContextMenuAt(ev, {
         kind: 'claim',
         claim,
         primarySource: selectPrimarySourceArtifact(claim.artifacts ?? []),
-        activeWork: activeWorkByClaim.get(claim.id) ?? [],
+        activeWork: activeWorkByClaimRef.current.get(claim.id) ?? [],
+        upstreamCrosscheckClaims,
       });
     },
-    [openContextMenuAt, activeWorkByClaim],
+    [openContextMenuAt, setSelectedNodeId],
   );
 
   const handleContextMenuSection = useCallback(
     (ev: ReactMouseEvent, clusterId: string, label: string, summary: ClusterSummary) => {
+      const sel = selectionSnapshotRef.current;
+      if (sel.sectionSummaries.length >= 2 && sel.sectionIdSet.has(clusterId)) {
+        openContextMenuAt(ev, {
+          kind: 'sections-batch',
+          sections: sel.sectionSummaries,
+          isMacro: true,
+          uncheckedClaims: sel.sectionsUncheckedClaims,
+        });
+        return;
+      }
+      const curGraph = graphRef.current;
+      const uncheckedClaims = curGraph
+        ? collectUncheckedClaimsByIds(summary.nodeIds, curGraph.nodes, curGraph.edges)
+        : [];
       openContextMenuAt(ev, {
         kind: 'macro-section',
         clusterId,
         label,
         sectionIndex: summary.sectionIndex,
         claimIds: summary.nodeIds,
+        uncheckedClaims,
       });
     },
     [openContextMenuAt],
@@ -4224,12 +5781,27 @@ function KnowledgeMapInner({
       summary: ClusterSummary,
       collapsed: boolean,
     ) => {
+      const sel = selectionSnapshotRef.current;
+      if (sel.sectionSummaries.length >= 2 && sel.sectionIdSet.has(clusterId)) {
+        openContextMenuAt(ev, {
+          kind: 'sections-batch',
+          sections: sel.sectionSummaries,
+          isMacro: false,
+          uncheckedClaims: sel.sectionsUncheckedClaims,
+        });
+        return;
+      }
+      const curGraph = graphRef.current;
+      const uncheckedClaims = curGraph
+        ? collectUncheckedClaimsByIds(summary.nodeIds, curGraph.nodes, curGraph.edges)
+        : [];
       openContextMenuAt(ev, {
         kind: 'section-header',
         clusterId,
         label,
         sectionIndex: summary.sectionIndex,
         claimIds: summary.nodeIds,
+        uncheckedClaims,
         collapsed,
       });
     },
@@ -4244,6 +5816,14 @@ function KnowledgeMapInner({
       targetTitle: string,
       relationLabel: string,
     ) => {
+      const sel = selectionSnapshotRef.current;
+      if (sel.edgeSummaries.length >= 2 && sel.edgeIdSet.has(edge.id)) {
+        openContextMenuAt(ev, {
+          kind: 'edges-batch',
+          edges: sel.edgeSummaries,
+        });
+        return;
+      }
       openContextMenuAt(ev, {
         kind: 'edge',
         edge,
@@ -4273,6 +5853,8 @@ function KnowledgeMapInner({
       onQuoteClaim: handleQuoteClaim,
       onAcceptClaim: (claim) => void handleAcceptClaim(claim),
       onCrosscheckClaim: (claim) => void handleCrosscheckClaim(claim),
+      onCrosscheckUpstreamClaims: (claim, claims) =>
+        void handleCrosscheckUpstreamClaims(claim, claims),
       onFocusAcpiraSession: (sessionId) => void handleFocusAcpiraSession(sessionId),
       onOpenComputeView: handleOpenComputeJob,
       onMarkClaimStale: (claim) => void handleMarkClaimStale(claim),
@@ -4283,17 +5865,38 @@ function KnowledgeMapInner({
       onSetClaimRole: (claim, priority) => void handleSetClaimRole(claim, priority),
       onDeleteClaim: handleRequestDeleteClaim,
       onQuoteSection: handleQuoteSection,
+      onCrosscheckSectionClaims: (label, claims) =>
+        void handleCrosscheckSectionClaims(label, claims),
       onCopySectionIds: (label, claimIds) => void handleCopySectionIds(label, claimIds),
       onOpenSectionInDetailed: handleOpenSectionInDetailed,
       onToggleCollapseSection: handleToggleCollapse,
       onPromptRenameSection: handleOpenRenameSectionDialog,
       onQuoteEdge: handleQuoteEdge,
       onRemoveEdge: handleRequestRemoveEdge,
+      onSelectAllInSection: handleSelectAllInSection,
+      onQuoteClaims: handleQuoteClaimsBatch,
+      onAcceptClaims: (claims) => void handleAcceptClaimsBatch(claims),
+      onMarkClaimsStale: (claims) => void handleMarkClaimsStaleBatch(claims),
+      onCrosscheckClaims: (claims, mode) => void handleCrosscheckClaimsBatch(claims, mode),
+      onMoveClaimsSection: (claims, cluster) => void handleMoveClaimsSectionBatch(claims, cluster),
+      onPromptNewSectionForClaims: handleOpenNewSectionBatchDialog,
+      onSetClaimsRole: (claims, priority) => void handleSetClaimsRoleBatch(claims, priority),
+      onLinkTwoClaims: handleOpenLinkClaimsDialog,
+      onCopyClaimIds: (claims) => void handleCopyClaimIdsBatch(claims),
+      onDeleteClaims: handleRequestDeleteClaimsBatch,
+      onQuoteSections: handleQuoteSectionsBatch,
+      onMergeSections: handleOpenMergeSectionsDialog,
+      onSelectSectionClaims: handleSelectSectionClaimsBatch,
+      onToggleCollapseSections: handleToggleCollapseSectionsBatch,
+      onCopySectionIdsBatch: (secs) => void handleCopySectionIdsBatch(secs),
+      onQuoteEdges: handleQuoteEdgesBatch,
+      onRemoveEdges: handleRequestRemoveEdgesBatch,
     }),
     [
       handleQuoteClaim,
       handleAcceptClaim,
       handleCrosscheckClaim,
+      handleCrosscheckUpstreamClaims,
       handleFocusAcpiraSession,
       handleOpenComputeJob,
       handleMarkClaimStale,
@@ -4304,12 +5907,31 @@ function KnowledgeMapInner({
       handleSetClaimRole,
       handleRequestDeleteClaim,
       handleQuoteSection,
+      handleCrosscheckSectionClaims,
       handleCopySectionIds,
       handleOpenSectionInDetailed,
       handleToggleCollapse,
       handleOpenRenameSectionDialog,
       handleQuoteEdge,
       handleRequestRemoveEdge,
+      handleSelectAllInSection,
+      handleQuoteClaimsBatch,
+      handleAcceptClaimsBatch,
+      handleMarkClaimsStaleBatch,
+      handleCrosscheckClaimsBatch,
+      handleMoveClaimsSectionBatch,
+      handleOpenNewSectionBatchDialog,
+      handleSetClaimsRoleBatch,
+      handleOpenLinkClaimsDialog,
+      handleCopyClaimIdsBatch,
+      handleRequestDeleteClaimsBatch,
+      handleQuoteSectionsBatch,
+      handleOpenMergeSectionsDialog,
+      handleSelectSectionClaimsBatch,
+      handleToggleCollapseSectionsBatch,
+      handleCopySectionIdsBatch,
+      handleQuoteEdgesBatch,
+      handleRequestRemoveEdgesBatch,
     ],
   );
 
@@ -4319,9 +5941,10 @@ function KnowledgeMapInner({
 
   const handleHoverEdge = useCallback(
     (edgeId: string | null, endpoints: readonly [string, string] | null) => {
-      setHoveredEdgeState(edgeId && endpoints ? { id: edgeId, endpoints } : null);
+      if (isMarqueeDraggingRef.current) return;
+      setHoveredEdge(edgeId && endpoints ? { id: edgeId, endpoints } : null);
     },
-    [],
+    [setHoveredEdge],
   );
 
   const handleToggleLegend = useCallback(() => {
@@ -4422,6 +6045,223 @@ function KnowledgeMapInner({
     };
   }, [getViewport, setViewport, hasVisibleGraph, evaluateAutoZoomTransition]);
 
+  useEffect(() => {
+    const stageEl = flowStageRef.current;
+    if (!stageEl || !hasVisibleGraph || effectiveDragMode !== 'select') {
+      isMarqueeDraggingRef.current = false;
+      marqueeRectRef.current = null;
+      setMarqueeSelection(null);
+      return;
+    }
+
+    const MARQUEE_BLOCKED_SEL = [
+      '.react-flow__minimap',
+      '.wb-zoom-dock',
+      '.wb-selection-bar',
+      '.wb-popover',
+      '.wb-context-menu',
+      '.wb-edge-tooltip',
+      '.wb-zoom-tuner',
+      'input',
+      'select',
+      'textarea',
+    ].join(', ');
+
+    const setEmptyIfNonEmpty = (prev: string[]) => (prev.length === 0 ? prev : []);
+
+    let cancelActiveDrag: (() => void) | null = null;
+    let clearClickSuppression: (() => void) | null = null;
+
+    const armClickSuppression = () => {
+      clearClickSuppression?.();
+      const suppressClick = (ev: MouseEvent) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        clearClickSuppression?.();
+      };
+      const timer = window.setTimeout(() => {
+        clearClickSuppression?.();
+      }, 0);
+      clearClickSuppression = () => {
+        window.clearTimeout(timer);
+        window.removeEventListener('click', suppressClick, true);
+        clearClickSuppression = null;
+      };
+      window.addEventListener('click', suppressClick, true);
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      clearClickSuppression?.();
+      if (e.button !== 0 || e.altKey) return;
+      const target = e.target instanceof Element ? e.target : null;
+      if (!target || target.closest(MARQUEE_BLOCKED_SEL)) return;
+
+      const curMode = effectiveModeRef.current;
+      const curLayout = modeLayoutsRef.current?.[curMode];
+      if (!curLayout) return;
+
+      cancelActiveDrag?.();
+
+      const pointerId = e.pointerId;
+      const startClientX = e.clientX;
+      const startClientY = e.clientY;
+      const additive = e.shiftKey || e.metaKey || e.ctrlKey;
+      const selSnap = selectionSnapshotRef.current;
+      const baseClaimIds = additive ? [...selSnap.claimIds] : [];
+      const baseSectionIds = additive ? [...selSnap.sectionIds] : [];
+      const marqueeKind: 'claims' | 'sections' = curMode === 'macro' ? 'sections' : 'claims';
+      let dragging = false;
+      let latestIds: string[] = [];
+      let latestIdSet: Set<string> | null = null;
+      const prevUserSelect = document.body.style.userSelect;
+
+      const containerById = new Map(curLayout.containers.map((c) => [c.id, c]));
+
+      const onDragStart = (ev: DragEvent) => {
+        ev.preventDefault();
+      };
+
+      const cleanupListeners = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onCancel);
+        window.removeEventListener('dragstart', onDragStart);
+        if (dragging) {
+          document.body.style.userSelect = prevUserSelect;
+          isMarqueeDraggingRef.current = false;
+        }
+        cancelActiveDrag = null;
+      };
+
+      const onMove = (mv: PointerEvent) => {
+        if (mv.pointerId !== pointerId) return;
+        const dx = mv.clientX - startClientX;
+        const dy = mv.clientY - startClientY;
+        if (!dragging) {
+          if (Math.hypot(dx, dy) < 5) return;
+          dragging = true;
+          isMarqueeDraggingRef.current = true;
+          cancelHoverClear();
+          clearHoverState();
+          setEdgeTooltip(null);
+          setContextMenu(null);
+          document.body.style.userSelect = 'none';
+          window.getSelection()?.removeAllRanges();
+        }
+
+        const stageRect = stageEl.getBoundingClientRect();
+        const rawLeft = Math.min(startClientX, mv.clientX) - stageRect.left;
+        const rawTop = Math.min(startClientY, mv.clientY) - stageRect.top;
+        const rawRight = Math.max(startClientX, mv.clientX) - stageRect.left;
+        const rawBottom = Math.max(startClientY, mv.clientY) - stageRect.top;
+        const left = clamp(rawLeft, 0, stageRect.width);
+        const top = clamp(rawTop, 0, stageRect.height);
+        const right = clamp(rawRight, 0, stageRect.width);
+        const bottom = clamp(rawBottom, 0, stageRect.height);
+        const width = Math.max(0, right - left);
+        const height = Math.max(0, bottom - top);
+
+        marqueeRectRef.current = { left, top, width, height };
+        const boxEl = marqueeBoxRef.current;
+        if (boxEl) {
+          boxEl.style.left = `${left}px`;
+          boxEl.style.top = `${top}px`;
+          boxEl.style.width = `${width}px`;
+          boxEl.style.height = `${height}px`;
+        }
+
+        const vp = getViewport();
+        const worldMinX = (left - vp.x) / vp.zoom;
+        const worldMaxX = (left + width - vp.x) / vp.zoom;
+        const worldMinY = (top - vp.y) / vp.zoom;
+        const worldMaxY = (top + height - vp.y) / vp.zoom;
+
+        let merged: string[];
+        if (marqueeKind === 'sections') {
+          const hit: string[] = [];
+          for (const c of curLayout.containers) {
+            if (
+              c.x + c.width >= worldMinX &&
+              c.x <= worldMaxX &&
+              c.y + c.height >= worldMinY &&
+              c.y <= worldMaxY
+            ) {
+              hit.push(c.id);
+            }
+          }
+          merged = additive ? Array.from(new Set([...baseSectionIds, ...hit])) : hit;
+        } else {
+          const hit: string[] = [];
+          for (const pos of curLayout.claims) {
+            const parent = pos.parentId ? containerById.get(pos.parentId) : undefined;
+            const absX = (parent?.x ?? 0) + pos.x;
+            const absY = (parent?.y ?? 0) + pos.y;
+            if (
+              absX + pos.width >= worldMinX &&
+              absX <= worldMaxX &&
+              absY + pos.height >= worldMinY &&
+              absY <= worldMaxY
+            ) {
+              hit.push(pos.id);
+            }
+          }
+          merged = additive ? Array.from(new Set([...baseClaimIds, ...hit])) : hit;
+        }
+
+        latestIds = merged;
+        const nextIdSet = new Set(merged);
+        if (latestIdSet === null || !setsEqual(latestIdSet, nextIdSet)) {
+          latestIdSet = nextIdSet;
+          setMarqueeSelection({ kind: marqueeKind, ids: nextIdSet });
+        }
+      };
+
+      const onUp = (up: PointerEvent) => {
+        if (up.pointerId !== pointerId) return;
+        cleanupListeners();
+        if (dragging) {
+          justFinishedMarqueeRef.current = performance.now();
+          armClickSuppression();
+          marqueeRectRef.current = null;
+          setMarqueeSelection(null);
+          setEdgeTooltip(null);
+          if (marqueeKind === 'sections') {
+            setSelectedClaimIds(setEmptyIfNonEmpty);
+            setSelectedEdgeIds(setEmptyIfNonEmpty);
+            setSelectedSectionIds((prev) => (arraysEqual(prev, latestIds) ? prev : latestIds));
+          } else {
+            setSelectedSectionIds(setEmptyIfNonEmpty);
+            setSelectedEdgeIds(setEmptyIfNonEmpty);
+            setSelectedClaimIds((prev) => (arraysEqual(prev, latestIds) ? prev : latestIds));
+          }
+        }
+      };
+
+      const onCancel = (ev?: PointerEvent) => {
+        if (ev && ev.pointerId !== pointerId) return;
+        cleanupListeners();
+        if (dragging) {
+          marqueeRectRef.current = null;
+          setMarqueeSelection(null);
+        }
+      };
+
+      cancelActiveDrag = () => onCancel();
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onCancel);
+      window.addEventListener('dragstart', onDragStart);
+    };
+
+    stageEl.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      cancelActiveDrag?.();
+      clearClickSuppression?.();
+      stageEl.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [hasVisibleGraph, effectiveDragMode, getViewport, cancelHoverClear, clearHoverState]);
+
   const proposals = graph?.proposals ?? [];
   const changeHistory = graph?.change_history ?? [];
   const hasAnyChanges = proposals.length > 0 || changeHistory.length > 0;
@@ -4453,12 +6293,16 @@ function KnowledgeMapInner({
   );
   const confirmDeletePresence = useRetainedPresence(confirmDelete, MODAL_TRANSITION_MS);
   const sectionDialogPresence = useRetainedPresence(sectionDialog, MODAL_TRANSITION_MS);
+  const linkDialogPresence = useRetainedPresence(linkDialog, MODAL_TRANSITION_MS);
 
   useEffect(() => {
     if (!sectionDialog || !sectionDialogPresence.mounted) return;
     const raf = requestAnimationFrame(() => {
       sectionDialogInputRef.current?.focus();
-      if (sectionDialog.kind === 'rename-section') {
+      if (
+        sectionDialog.kind === 'rename-section' ||
+        sectionDialog.kind === 'merge-sections'
+      ) {
         sectionDialogInputRef.current?.select();
       }
     });
@@ -4563,6 +6407,7 @@ function KnowledgeMapInner({
     },
     [revertingChangeId, transport, onRefreshGraph, showToast],
   );
+  revertChangeByIdRef.current = handleRevertChangeById;
 
   const handleRevertChange = useCallback(
     async (entry: ChangeHistoryEntry) => {
@@ -4578,12 +6423,13 @@ function KnowledgeMapInner({
     try {
       const res = await transport.call<{
         accepted_ids?: string[];
+        cleared_indirect?: string[];
         change_id?: string | null;
       }>('kg.accept_claims', { claim_ids: cleanWorkingIds });
-      await onRefreshGraph();
-      const acceptedCount = Array.isArray(res?.accepted_ids)
-        ? res.accepted_ids.length
-        : cleanWorkingIds.length;
+      const acceptedIds = Array.isArray(res?.accepted_ids) ? res.accepted_ids : cleanWorkingIds;
+      const clearedIndirect = Array.isArray(res?.cleared_indirect) ? res.cleared_indirect : [];
+      onPatchAcceptedClaims?.(acceptedIds, clearedIndirect);
+      const acceptedCount = acceptedIds.length;
       const changeId = res?.change_id;
       showToast(
         `Accepted ${acceptedCount} clean ${acceptedCount === 1 ? 'claim' : 'claims'}`,
@@ -4599,6 +6445,7 @@ function KnowledgeMapInner({
             }
           : undefined,
       );
+      void onRefreshGraph();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to accept clean claims', 'warn');
     } finally {
@@ -4609,6 +6456,7 @@ function KnowledgeMapInner({
     acceptingClaimId,
     cleanWorkingIds,
     transport,
+    onPatchAcceptedClaims,
     onRefreshGraph,
     showToast,
     handleRevertChangeById,
@@ -4891,32 +6739,26 @@ function KnowledgeMapInner({
     return nodeIds.size > 0 ? { kind: hoveredFilter, nodeIds } : null;
   }, [hoveredFilter, effectiveStatusFilter, filteredNodes, activeWorkByClaim]);
 
-  const activeClusterForOverview =
-    effectiveMode === 'macro' && hoveredEdgeState === null
-      ? (hoveredClusterId ?? focusedClusterId)
-      : null;
+  const contextMenuEdge = contextMenu?.target.kind === 'edge' ? contextMenu.target.edge : null;
+  const pinnedTooltipEdge =
+    edgeTooltip?.pinned && edgeTooltip.role !== 'meso-bundle' ? (edgeTooltip.edge ?? null) : null;
 
-  const connectedClusterDirections = useMemo<ReadonlyMap<
-    string,
-    ClusterConnectionDirection
-  > | null>(() => {
-    if (!activeClusterForOverview || !activeLayout) return null;
-    return computeConnectedClusterDirections(activeClusterForOverview, activeLayout.clusterEdges);
-  }, [activeClusterForOverview, activeLayout]);
-
-  const focusContextValue = useMemo<FocusConeState>(
+  const focusBase = useMemo<FocusConeBase>(
     () => ({
       activeMode: effectiveMode,
-      activeFocusId,
       selectedNodeId,
+      selectedClaimIds,
+      selectedClaimIdSet,
+      selectedSectionIds: selectedSectionIdSet,
+      selectedEdgeIds,
+      selectedEdgeIdSet,
+      marqueeSelection,
       focusedClusterId,
-      hoveredClusterId,
-      connectedClusterDirections,
-      hoveredEdgeId: hoveredEdgeState?.id ?? null,
-      hoveredEdgeEndpoints: hoveredEdgeState?.endpoints ?? null,
       hoveredClaimEdgeId,
-      nodeIds: focusCone?.nodeIds ?? null,
-      edgeIds: focusCone?.edgeIds ?? null,
+      contextMenuEdge,
+      pinnedTooltipEdge,
+      filteredEdges,
+      activeLayout,
       filterHighlight,
       previewOverlay: activeProposalPreview,
       activeWorkByClaim,
@@ -4924,14 +6766,19 @@ function KnowledgeMapInner({
     }),
     [
       effectiveMode,
-      activeFocusId,
       selectedNodeId,
+      selectedClaimIds,
+      selectedClaimIdSet,
+      selectedSectionIdSet,
+      selectedEdgeIds,
+      selectedEdgeIdSet,
+      marqueeSelection,
       focusedClusterId,
-      hoveredClusterId,
-      connectedClusterDirections,
-      hoveredEdgeState,
       hoveredClaimEdgeId,
-      focusCone,
+      contextMenuEdge,
+      pinnedTooltipEdge,
+      filteredEdges,
+      activeLayout,
       filterHighlight,
       activeProposalPreview,
       activeWorkByClaim,
@@ -4939,13 +6786,182 @@ function KnowledgeMapInner({
     ],
   );
 
+  useLayoutEffect(() => {
+    focusBaseRef.current = focusBase;
+    focusStore.setState(
+      buildFocusConeState(focusBase, {
+        hoveredNodeId: hoveredNodeIdRef.current,
+        hoveredClusterId: hoveredClusterIdRef.current,
+        hoveredEdgeState: hoveredEdgeStateRef.current,
+      }),
+    );
+  }, [focusStore, focusBase]);
+
+  const cancelPendingFocusRef = useRef(cancelPendingFocus);
+  cancelPendingFocusRef.current = cancelPendingFocus;
+  const evaluateAutoZoomTransitionRef = useRef(evaluateAutoZoomTransition);
+  evaluateAutoZoomTransitionRef.current = evaluateAutoZoomTransition;
+
+  const handleFlowMoveStart = useCallback(() => {
+    setEdgeTooltip(null);
+  }, []);
+
+  const handleFlowMove = useCallback<OnMove>((event, vp) => {
+    if (event) userMovedViewportRef.current = true;
+    evaluateAutoZoomTransitionRef.current(vp);
+  }, []);
+
+  const handleFlowPaneClick = useCallback(() => {
+    if (performance.now() - justFinishedMarqueeRef.current < 140) {
+      return;
+    }
+    cancelPendingFocusRef.current();
+    closePopover();
+    setShowLegend(false);
+    setContextMenu(null);
+    setEdgeTooltip(null);
+    clearAllSelections();
+    clearHoverState({ node: false, cluster: true, edge: true });
+    focusedClusterIdRef.current = null;
+    setFocusedClusterId(null);
+  }, [closePopover, clearAllSelections, clearHoverState]);
+
+  const handleFlowPaneContextMenu = useCallback((e: ReactMouseEvent | MouseEvent) => {
+    e.preventDefault();
+    setContextMenu(null);
+    setEdgeTooltip(null);
+  }, []);
+
+  const handleFlowEdgeClick = useCallback(
+    (e: ReactMouseEvent, edge: Edge) => {
+      const edgeData = edge.data as CausalEdgeData | undefined;
+      if (!edgeData) return;
+      e.stopPropagation();
+      if (
+        (e.metaKey || e.ctrlKey || e.shiftKey) &&
+        (edgeData.role === 'intra-claim' || edgeData.role === 'cross-claim') &&
+        edgeData.edge
+      ) {
+        setContextMenu(null);
+        setEdgeTooltip(null);
+        setSelectedClaimIds([]);
+        setSelectedSectionIds([]);
+        setSelectedEdgeIds((prev) =>
+          prev.includes(edgeData.edge!.id)
+            ? prev.filter((id) => id !== edgeData.edge!.id)
+            : [...prev, edgeData.edge!.id],
+        );
+        return;
+      }
+      handleEdgeTooltipClick(e, edgeData);
+    },
+    [handleEdgeTooltipClick],
+  );
+
+  const handleFlowEdgeContextMenu = useCallback(
+    (e: ReactMouseEvent, edge: Edge) => {
+      const edgeData = edge.data as CausalEdgeData | undefined;
+      if (
+        edgeData &&
+        (edgeData.role === 'intra-claim' || edgeData.role === 'cross-claim') &&
+        edgeData.edge
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleContextMenuEdge(
+          e,
+          edgeData.edge,
+          edgeData.sourceTitle ?? '',
+          edgeData.targetTitle ?? '',
+          edgeData.labelText ?? '',
+        );
+        return;
+      }
+      if (edgeData?.role === 'meso-bundle') {
+        e.preventDefault();
+        e.stopPropagation();
+        setContextMenu(null);
+        setEdgeTooltip(null);
+      }
+    },
+    [handleContextMenuEdge],
+  );
+
+  const handleFlowEdgeMouseEnter = useCallback(
+    (e: ReactMouseEvent, edge: Edge) => {
+      const edgeData = edge.data as CausalEdgeData | undefined;
+      if (!edgeData) return;
+      if (edgeData.role === 'intra-claim' || edgeData.role === 'cross-claim') {
+        handleHoverClaimEdge(true);
+      } else if (
+        edgeData.role === 'meso-bundle' &&
+        edgeData.sourceClusterId &&
+        edgeData.targetClusterId
+      ) {
+        handleHoverEdge(edgeData.rawEdgeId, [edgeData.sourceClusterId, edgeData.targetClusterId]);
+      }
+      handleEdgeTooltipEnter(e, edgeData);
+    },
+    [handleHoverClaimEdge, handleHoverEdge, handleEdgeTooltipEnter],
+  );
+
+  const handleFlowEdgeMouseMove = useCallback(
+    (e: ReactMouseEvent, edge: Edge) => {
+      const edgeData = edge.data as CausalEdgeData | undefined;
+      if (!edgeData) return;
+      handleEdgeTooltipMove(e, edgeData);
+    },
+    [handleEdgeTooltipMove],
+  );
+
+  const handleFlowEdgeMouseLeave = useCallback(
+    (_e: ReactMouseEvent, edge: Edge) => {
+      const edgeData = edge.data as CausalEdgeData | undefined;
+      if (!edgeData) return;
+      if (edgeData.role === 'intra-claim' || edgeData.role === 'cross-claim') {
+        handleHoverClaimEdge(false);
+      } else if (edgeData.role === 'meso-bundle') {
+        handleHoverEdge(null, null);
+      }
+      handleEdgeTooltipLeave(edgeData);
+    },
+    [handleHoverClaimEdge, handleHoverEdge, handleEdgeTooltipLeave],
+  );
+
+  const prevRfNodesByIdRef = useRef<Map<string, Node>>(new Map());
+
   const rfNodes = useMemo<Node[]>(() => {
-    if (!activeLayout) return [];
+    if (!activeLayout) {
+      prevRfNodesByIdRef.current = new Map();
+      return [];
+    }
+    const prevById = prevRfNodesByIdRef.current;
+    const nextById = new Map<string, Node>();
     const items: Node[] = [];
 
     if (effectiveMode === 'macro') {
       for (const c of activeLayout.containers) {
-        items.push({
+        const prev = prevById.get(c.id);
+        const prevData = prev?.type === 'overviewCard' ? (prev.data as OverviewCardData) : null;
+        if (
+          prev &&
+          prevData &&
+          prev.position.x === c.x &&
+          prev.position.y === c.y &&
+          prev.width === c.width &&
+          prev.height === c.height &&
+          prevData.label === c.label &&
+          (prevData.summary === c.summary ||
+            clusterSummarySignature(prevData.summary) === clusterSummarySignature(c.summary)) &&
+          prevData.onOpenSection === handleFocusContainer &&
+          prevData.onHoverCluster === handleHoverCluster &&
+          prevData.onContextMenuSection === handleContextMenuSection
+        ) {
+          items.push(prev);
+          nextById.set(c.id, prev);
+          continue;
+        }
+        const nextNode: Node = {
           id: c.id,
           type: 'overviewCard',
           position: { x: c.x, y: c.y },
@@ -4961,17 +6977,42 @@ function KnowledgeMapInner({
             label: c.label,
             summary: c.summary,
             onOpenSection: handleFocusContainer,
-            onHoverCluster: setHoveredClusterId,
+            onHoverCluster: handleHoverCluster,
             onContextMenuSection: handleContextMenuSection,
           } satisfies OverviewCardData,
-        });
+        };
+        items.push(nextNode);
+        nextById.set(c.id, nextNode);
       }
+      prevRfNodesByIdRef.current = nextById;
       return items;
     }
 
     if (activeLayout.showContainers) {
       for (const c of activeLayout.containers) {
-        items.push({
+        const prev = prevById.get(c.id);
+        const prevData = prev?.type === 'topicContainer' ? (prev.data as TopicContainerData) : null;
+        if (
+          prev &&
+          prevData &&
+          prev.position.x === c.x &&
+          prev.position.y === c.y &&
+          prev.width === c.width &&
+          prev.height === c.height &&
+          prevData.label === c.label &&
+          prevData.collapsed === c.collapsed &&
+          (prevData.summary === c.summary ||
+            clusterSummarySignature(prevData.summary) === clusterSummarySignature(c.summary)) &&
+          prevData.onToggleCollapse === handleToggleCollapse &&
+          prevData.onFocusContainer === handleFocusContainer &&
+          prevData.onHoverCluster === handleHoverCluster &&
+          prevData.onContextMenuSectionHeader === handleContextMenuSectionHeader
+        ) {
+          items.push(prev);
+          nextById.set(c.id, prev);
+          continue;
+        }
+        const nextNode: Node = {
           id: c.id,
           type: 'topicContainer',
           position: { x: c.x, y: c.y },
@@ -4989,14 +7030,17 @@ function KnowledgeMapInner({
             collapsed: c.collapsed,
             onToggleCollapse: handleToggleCollapse,
             onFocusContainer: handleFocusContainer,
-            onHoverCluster: setHoveredClusterId,
+            onHoverCluster: handleHoverCluster,
             onContextMenuSectionHeader: handleContextMenuSectionHeader,
           } satisfies TopicContainerData,
-        });
+        };
+        items.push(nextNode);
+        nextById.set(c.id, nextNode);
       }
     }
 
     const isDetailed = effectiveMode === 'micro';
+    const nextMode: 'meso' | 'micro' = isDetailed ? 'micro' : 'meso';
     const figureSlideOwners = isDetailed
       ? selectUniqueFigureSlideNodeIds(
           activeLayout.claims
@@ -5037,11 +7081,50 @@ function KnowledgeMapInner({
         figureName = preview?.name || (relPath ? basenameOf(relPath) : 'Claim figure');
       }
 
-      items.push({
+      const nextParentId = pos.parentId ?? undefined;
+      const nextExtent = pos.parentId ? ('parent' as const) : undefined;
+      const nextCoreOrder = coreOrderById.get(claim.id) ?? null;
+      const nextFigureHeight = previewSrc ? pos.figureHeight : 0;
+      const prev = prevById.get(claim.id);
+      const prevData = prev?.type === 'claimCard' ? (prev.data as ClaimCardData) : null;
+      if (
+        prev &&
+        prevData &&
+        prev.parentId === nextParentId &&
+        prev.extent === nextExtent &&
+        prev.position.x === pos.x &&
+        prev.position.y === pos.y &&
+        prev.width === pos.width &&
+        prev.initialWidth === pos.width &&
+        prev.initialHeight === pos.height &&
+        prevData.coreOrder === nextCoreOrder &&
+        prevData.mode === nextMode &&
+        prevData.clusterId === pos.parentId &&
+        prevData.width === pos.width &&
+        prevData.figureHeight === nextFigureHeight &&
+        prevData.previewSrc === previewSrc &&
+        prevData.fullSrc === fullSrc &&
+        prevData.figureName === figureName &&
+        prevData.figurePath === figurePath &&
+        prevData.onSelectClaim === handleClickClaimCard &&
+        prevData.onHoverClaim === handleHoverClaim &&
+        prevData.onOpenPrimarySource === handleOpenPrimarySource &&
+        prevData.onOpenSource === handleOpenSource &&
+        prevData.onOpenLightbox === handleOpenLightbox &&
+        prevData.onContextMenuClaim === handleContextMenuClaim &&
+        (prevData.claim === claim ||
+          claimRenderSignature(prevData.claim) === claimRenderSignature(claim))
+      ) {
+        items.push(prev);
+        nextById.set(claim.id, prev);
+        continue;
+      }
+
+      const nextNode: Node = {
         id: claim.id,
         type: 'claimCard',
-        parentId: pos.parentId ?? undefined,
-        extent: pos.parentId ? 'parent' : undefined,
+        parentId: nextParentId,
+        extent: nextExtent,
         position: { x: pos.x, y: pos.y },
         width: pos.width,
         initialWidth: pos.width,
@@ -5051,11 +7134,11 @@ function KnowledgeMapInner({
         zIndex: 2,
         data: {
           claim,
-          coreOrder: coreOrderById.get(claim.id) ?? null,
-          mode: isDetailed ? 'micro' : 'meso',
+          coreOrder: nextCoreOrder,
+          mode: nextMode,
           clusterId: pos.parentId,
           width: pos.width,
-          figureHeight: previewSrc ? pos.figureHeight : 0,
+          figureHeight: nextFigureHeight,
           previewSrc,
           fullSrc,
           figureName,
@@ -5067,9 +7150,12 @@ function KnowledgeMapInner({
           onOpenLightbox: handleOpenLightbox,
           onContextMenuClaim: handleContextMenuClaim,
         } satisfies ClaimCardData,
-      });
+      };
+      items.push(nextNode);
+      nextById.set(claim.id, nextNode);
     }
 
+    prevRfNodesByIdRef.current = nextById;
     return items;
   }, [
     activeLayout,
@@ -5079,6 +7165,7 @@ function KnowledgeMapInner({
     transport,
     handleToggleCollapse,
     handleFocusContainer,
+    handleHoverCluster,
     handleClickClaimCard,
     handleHoverClaim,
     handleOpenPrimarySource,
@@ -5306,6 +7393,45 @@ function KnowledgeMapInner({
     nodeById,
     activeProposalPreview,
   ]);
+
+  const inspectorStyle = useMemo(
+    () => ({ width: `${effectiveInspectorWidth}px` }),
+    [effectiveInspectorWidth],
+  );
+  const handleCloseInspector = useCallback(() => {
+    cancelPendingFocus();
+    setSelectedNodeId(null);
+  }, [cancelPendingFocus, setSelectedNodeId]);
+  const handleInspectorAcceptClaim = useCallback(
+    (claim: GraphNode) => {
+      void handleAcceptClaim(claim);
+    },
+    [handleAcceptClaim],
+  );
+  const handleInspectorCrosscheckClaim = useCallback(
+    (claim: GraphNode) => {
+      void handleCrosscheckClaim(claim);
+    },
+    [handleCrosscheckClaim],
+  );
+  const handleInspectorReviseClaim = useCallback(
+    (claim: GraphNode) => {
+      void handleCrosscheckClaim(claim, 'revise');
+    },
+    [handleCrosscheckClaim],
+  );
+  const handleInspectorFocusAcpiraSession = useCallback(
+    (sessionId: string) => {
+      void handleFocusAcpiraSession(sessionId);
+    },
+    [handleFocusAcpiraSession],
+  );
+  const handleInspectorUnlinkActivity = useCallback(
+    (activityId: string, claimId: string) => {
+      void handleUnlinkActivity(activityId, claimId);
+    },
+    [handleUnlinkActivity],
+  );
 
   const handleSelectNode = useCallback(
     (nodeId: string) => {
@@ -5833,8 +7959,14 @@ function KnowledgeMapInner({
               <p className="wb-empty-title">Arranging Knowledge Map…</p>
             </div>
           ) : (
-            <div ref={flowStageRef} className="wb-tier-stage">
-              <FocusConeContext.Provider value={focusContextValue}>
+            <div
+              ref={flowStageRef}
+              className="wb-tier-stage"
+              data-drag-mode={effectiveDragMode}
+              data-space-panning={spacePanning ? 'true' : undefined}
+              data-marquee-dragging={marqueeSelection !== null ? 'true' : undefined}
+            >
+              <FocusConeStoreContext.Provider value={focusStore}>
                 <ReactFlow
                   nodes={rfNodes}
                   edges={rfEdges}
@@ -5845,100 +7977,23 @@ function KnowledgeMapInner({
                   panOnScroll={false}
                   zoomOnScroll={false}
                   zoomOnPinch={false}
-                  panOnDrag
+                  panOnDrag={effectiveDragMode === 'pan' ? PAN_ON_DRAG_PAN : PAN_ON_DRAG_SELECT}
+                  selectionKeyCode={null}
                   paneClickDistance={6}
                   zoomOnDoubleClick={false}
                   nodesDraggable={false}
                   nodesConnectable={false}
                   elementsSelectable
-                  proOptions={{ hideAttribution: true }}
-                  onMoveStart={() => {
-                    setEdgeTooltip(null);
-                  }}
-                  onMove={(event, vp) => {
-                    if (event) userMovedViewportRef.current = true;
-                    evaluateAutoZoomTransition(vp);
-                  }}
-                  onPaneClick={() => {
-                    cancelPendingFocus();
-                    closePopover();
-                    setShowLegend(false);
-                    setContextMenu(null);
-                    setEdgeTooltip(null);
-                    setSelectedNodeId(null);
-                    setHoveredClusterId(null);
-                    setHoveredEdgeState(null);
-                    focusedClusterIdRef.current = null;
-                    setFocusedClusterId(null);
-                  }}
-                  onPaneContextMenu={(e) => {
-                    e.preventDefault();
-                    setContextMenu(null);
-                    setEdgeTooltip(null);
-                  }}
-                  onEdgeClick={(e, edge) => {
-                    const edgeData = edge.data as CausalEdgeData | undefined;
-                    if (!edgeData) return;
-                    e.stopPropagation();
-                    handleEdgeTooltipClick(e, edgeData);
-                  }}
-                  onEdgeContextMenu={(e, edge) => {
-                    const edgeData = edge.data as CausalEdgeData | undefined;
-                    if (
-                      edgeData &&
-                      (edgeData.role === 'intra-claim' || edgeData.role === 'cross-claim') &&
-                      edgeData.edge
-                    ) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      handleContextMenuEdge(
-                        e,
-                        edgeData.edge,
-                        edgeData.sourceTitle ?? '',
-                        edgeData.targetTitle ?? '',
-                        edgeData.labelText ?? '',
-                      );
-                      return;
-                    }
-                    if (edgeData?.role === 'meso-bundle') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setContextMenu(null);
-                      setEdgeTooltip(null);
-                    }
-                  }}
-                  onEdgeMouseEnter={(e, edge) => {
-                    const edgeData = edge.data as CausalEdgeData | undefined;
-                    if (!edgeData) return;
-                    if (edgeData.role === 'intra-claim' || edgeData.role === 'cross-claim') {
-                      handleHoverClaimEdge(true);
-                    } else if (
-                      edgeData.role === 'meso-bundle' &&
-                      edgeData.sourceClusterId &&
-                      edgeData.targetClusterId
-                    ) {
-                      handleHoverEdge(edgeData.rawEdgeId, [
-                        edgeData.sourceClusterId,
-                        edgeData.targetClusterId,
-                      ]);
-                    }
-                    handleEdgeTooltipEnter(e, edgeData);
-                  }}
-                  onEdgeMouseMove={(e, edge) => {
-                    const edgeData = edge.data as CausalEdgeData | undefined;
-                    if (!edgeData) return;
-                    handleEdgeTooltipMove(e, edgeData);
-                  }}
-                  onEdgeMouseLeave={(_e, edge) => {
-                    const edgeData = edge.data as CausalEdgeData | undefined;
-                    if (!edgeData) return;
-                    if (edgeData.role === 'intra-claim' || edgeData.role === 'cross-claim') {
-                      handleHoverClaimEdge(false);
-                    } else if (edgeData.role === 'meso-bundle') {
-                      handleHoverEdge(null, null);
-                    }
-                    handleEdgeTooltipLeave(edgeData);
-                  }}
+                  proOptions={FLOW_PRO_OPTIONS}
+                  onMoveStart={handleFlowMoveStart}
+                  onMove={handleFlowMove}
+                  onPaneClick={handleFlowPaneClick}
+                  onPaneContextMenu={handleFlowPaneContextMenu}
+                  onEdgeClick={handleFlowEdgeClick}
+                  onEdgeContextMenu={handleFlowEdgeContextMenu}
+                  onEdgeMouseEnter={handleFlowEdgeMouseEnter}
+                  onEdgeMouseMove={handleFlowEdgeMouseMove}
+                  onEdgeMouseLeave={handleFlowEdgeMouseLeave}
                 >
                   <svg className="wb-arrow-defs" aria-hidden="true">
                     <defs>
@@ -6001,7 +8056,21 @@ function KnowledgeMapInner({
                     />
                   )}
                 </ReactFlow>
-              </FocusConeContext.Provider>
+              </FocusConeStoreContext.Provider>
+              {marqueeSelection !== null && marqueeRectRef.current && (
+                <div
+                  ref={marqueeBoxRef}
+                  className="wb-marquee-box"
+                  data-testid="map-marquee-box"
+                  style={{
+                    left: `${marqueeRectRef.current.left}px`,
+                    top: `${marqueeRectRef.current.top}px`,
+                    width: `${marqueeRectRef.current.width}px`,
+                    height: `${marqueeRectRef.current.height}px`,
+                  }}
+                  aria-hidden="true"
+                />
+              )}
             </div>
           )}
 
@@ -6536,6 +8605,19 @@ function KnowledgeMapInner({
                     </>
                   )}
                 </span>
+                <span className="wb-map-legend-sep" aria-hidden="true" />
+                <span className="wb-map-legend-group" aria-label="Canvas controls">
+                  <span className="wb-map-legend-heading">Controls</span>
+                  <span className="wb-map-legend-item wb-num">
+                    Drag: {effectiveDragMode === 'select' ? 'box select' : 'pan'}
+                  </span>
+                  <span className="wb-map-legend-item wb-num">
+                    Space+drag / Middle-drag / 2-finger: pan
+                  </span>
+                  <span className="wb-map-legend-item wb-num">
+                    V/H: Select/Pan · {isMac ? '⌘' : 'Ctrl'}+click: multi-select
+                  </span>
+                </span>
               </div>
               <button
                 type="button"
@@ -6556,8 +8638,79 @@ function KnowledgeMapInner({
             </aside>
           )}
 
+          {hasVisibleGraph && activeMultiSelection && (
+            <MapSelectionBar
+              selection={activeMultiSelection}
+              sections={allSections}
+              busy={batchBusy}
+              onClear={clearAllSelections}
+              onQuoteClaims={handleQuoteClaimsBatch}
+              onAcceptClaims={(claims) => void handleAcceptClaimsBatch(claims)}
+              onMarkClaimsStale={(claims) => void handleMarkClaimsStaleBatch(claims)}
+              onCrosscheckClaims={(claims, mode) => void handleCrosscheckClaimsBatch(claims, mode)}
+              onMoveClaimsSection={(claims, cluster) =>
+                void handleMoveClaimsSectionBatch(claims, cluster)
+              }
+              onPromptNewSectionForClaims={handleOpenNewSectionBatchDialog}
+              onSetClaimsRole={(claims, priority) => void handleSetClaimsRoleBatch(claims, priority)}
+              onLinkTwoClaims={handleOpenLinkClaimsDialog}
+              onCopyClaimIds={(claims) => void handleCopyClaimIdsBatch(claims)}
+              onDeleteClaims={handleRequestDeleteClaimsBatch}
+              onQuoteSections={handleQuoteSectionsBatch}
+              onCrosscheckSectionsUnchecked={(secs, claims) =>
+                void handleCrosscheckSectionsUnchecked(secs, claims)
+              }
+              onMergeSections={handleOpenMergeSectionsDialog}
+              onSelectSectionClaims={handleSelectSectionClaimsBatch}
+              onToggleCollapseSections={handleToggleCollapseSectionsBatch}
+              onCopySectionIds={(secs) => void handleCopySectionIdsBatch(secs)}
+              onQuoteEdges={handleQuoteEdgesBatch}
+              onRemoveEdges={handleRequestRemoveEdgesBatch}
+            />
+          )}
+
           {hasVisibleGraph && (
             <div className="wb-zoom-dock wb-zoom-dock-floating" role="toolbar" aria-label="Map view and zoom controls">
+              <div className="wb-tier-group wb-drag-mode-group" role="group" aria-label="Canvas drag tool">
+                <button
+                  type="button"
+                  data-drag-tool="select"
+                  className={`wb-dock-btn wb-dock-tool-btn ${effectiveDragMode === 'select' ? 'is-active' : ''}`}
+                  aria-pressed={effectiveDragMode === 'select'}
+                  aria-label="Select tool (V)"
+                  title="Select tool (V) — drag to marquee-select, Space+drag or middle-drag to pan"
+                  onClick={() => handleSetDragMode('select')}
+                >
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path
+                      d="M3.2 2.4L12.6 8.3L8.2 9.4L6.1 13.4L3.2 2.4Z"
+                      stroke="currentColor"
+                      strokeWidth="1.4"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  data-drag-tool="pan"
+                  className={`wb-dock-btn wb-dock-tool-btn ${effectiveDragMode === 'pan' ? 'is-active' : ''}`}
+                  aria-pressed={effectiveDragMode === 'pan'}
+                  aria-label="Hand pan tool (H)"
+                  title="Hand tool (H) — drag to pan (or hold Space anytime)"
+                  onClick={() => handleSetDragMode('pan')}
+                >
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path
+                      d="M5.2 8.2V3.8C5.2 3.25 5.65 2.8 6.2 2.8C6.75 2.8 7.2 3.25 7.2 3.8V7.4M7.2 7.2V2.9C7.2 2.35 7.65 1.9 8.2 1.9C8.75 1.9 9.2 2.35 9.2 2.9V7.4M9.2 7.2V3.7C9.2 3.15 9.65 2.7 10.2 2.7C10.75 2.7 11.2 3.15 11.2 3.7V7.6M11.2 7.6V5.1C11.2 4.55 11.65 4.1 12.2 4.1C12.75 4.1 13.2 4.55 13.2 5.1V9.5C13.2 12 11.4 13.9 8.9 13.9H7.4C5.7 13.9 4.5 13 3.7 11.6L2.4 9.2C2.1 8.65 2.3 7.95 2.85 7.65C3.35 7.38 4 7.55 4.35 8.05L5.2 9.2"
+                      stroke="currentColor"
+                      strokeWidth="1.25"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </button>
+              </div>
+              <span className="wb-dock-sep" aria-hidden="true" />
               <div className="wb-tier-group" role="group" aria-label="View detail mode">
                 <button
                   type="button"
@@ -6720,9 +8873,33 @@ function KnowledgeMapInner({
             />
           )}
 
+          {linkDialogPresence.mounted && linkDialogPresence.presented && (
+            <LinkClaimsModal
+              source={linkDialogPresence.presented.source}
+              target={linkDialogPresence.presented.target}
+              state={linkDialogPresence.phase as Exclude<PresencePhase, 'hidden'>}
+              busy={linkDialogBusy}
+              error={linkDialogError}
+              onClose={() => {
+                if (!linkDialogBusy) setLinkDialog(null);
+              }}
+              onSubmit={(payload) => void handleSubmitLinkDialog(payload)}
+            />
+          )}
+
           {confirmDeletePresence.mounted && confirmDeletePresence.presented && (() => {
             const activeConfirmDelete = confirmDeletePresence.presented;
             const confirmPhase = confirmDeletePresence.phase;
+            const isClaimsDelete =
+              activeConfirmDelete.kind === 'claim' || activeConfirmDelete.kind === 'claims-batch';
+            const modalTitle =
+              activeConfirmDelete.kind === 'claim'
+                ? 'Delete claim'
+                : activeConfirmDelete.kind === 'claims-batch'
+                  ? `Delete ${formatClaimCount(activeConfirmDelete.claims.length)}`
+                  : activeConfirmDelete.kind === 'edges-batch'
+                    ? `Remove ${formatLinkCount(activeConfirmDelete.edges.length)}`
+                    : 'Remove link';
             return (
               <div
                 className="wb-modal-backdrop"
@@ -6736,15 +8913,13 @@ function KnowledgeMapInner({
                   className="wb-modal wb-modal-dialog"
                   role="dialog"
                   aria-modal="true"
-                  aria-label={activeConfirmDelete.kind === 'claim' ? 'Delete claim' : 'Remove link'}
+                  aria-label={modalTitle}
                   data-testid="confirm-delete-modal"
                   data-state={confirmPhase}
                   onClick={(e) => e.stopPropagation()}
                 >
                   <div className="wb-modal-head">
-                    <strong className="wb-modal-title">
-                      {activeConfirmDelete.kind === 'claim' ? 'Delete claim' : 'Remove link'}
-                    </strong>
+                    <strong className="wb-modal-title">{modalTitle}</strong>
                     <button
                       type="button"
                       className="wb-icon-btn"
@@ -6779,6 +8954,37 @@ function KnowledgeMapInner({
                           can undo this later in Changes.
                         </>
                       )
+                    ) : activeConfirmDelete.kind === 'claims-batch' ? (
+                      <>
+                        Delete{' '}
+                        <span className="wb-num">
+                          {activeConfirmDelete.claims
+                            .slice(0, 5)
+                            .map((c) => c.id)
+                            .join(', ')}
+                          {activeConfirmDelete.claims.length > 5
+                            ? ` +${activeConfirmDelete.claims.length - 5} more`
+                            : ''}
+                        </span>
+                        {activeConfirmDelete.connectedEdgeCount > 0 ? (
+                          <>
+                            {' '}
+                            and remove{' '}
+                            <span className="wb-num">
+                              {formatLinkCount(activeConfirmDelete.connectedEdgeCount)}
+                            </span>
+                          </>
+                        ) : null}
+                        ? You can undo this as one step in Changes.
+                      </>
+                    ) : activeConfirmDelete.kind === 'edges-batch' ? (
+                      <>
+                        Remove{' '}
+                        <span className="wb-num">
+                          {formatLinkCount(activeConfirmDelete.edges.length)}
+                        </span>{' '}
+                        from the Knowledge Map? You can undo this as one step in Changes.
+                      </>
                     ) : (
                       <>
                         Remove <strong>{activeConfirmDelete.relationLabel}</strong> link between{' '}
@@ -6816,10 +9022,10 @@ function KnowledgeMapInner({
                       onClick={() => void handleSubmitConfirmDelete()}
                     >
                       {confirmDeleteBusy
-                        ? activeConfirmDelete.kind === 'claim'
+                        ? isClaimsDelete
                           ? 'Deleting…'
                           : 'Removing…'
-                        : activeConfirmDelete.kind === 'claim'
+                        : isClaimsDelete
                           ? 'Delete'
                           : 'Remove'}
                     </button>
@@ -6832,6 +9038,20 @@ function KnowledgeMapInner({
           {sectionDialogPresence.mounted && sectionDialogPresence.presented && (() => {
             const activeSectionDialog = sectionDialogPresence.presented;
             const sectionPhase = sectionDialogPresence.phase;
+            const dialogHeading =
+              activeSectionDialog.kind === 'new-section' ||
+              activeSectionDialog.kind === 'new-section-batch'
+                ? 'Move to new section'
+                : activeSectionDialog.kind === 'merge-sections'
+                  ? 'Merge sections'
+                  : 'Rename section';
+            const submitLabel =
+              activeSectionDialog.kind === 'new-section' ||
+              activeSectionDialog.kind === 'new-section-batch'
+                ? 'Move'
+                : activeSectionDialog.kind === 'merge-sections'
+                  ? 'Merge'
+                  : 'Rename';
             return (
               <div
                 className="wb-modal-backdrop"
@@ -6845,9 +9065,7 @@ function KnowledgeMapInner({
                   className="wb-modal-dialog"
                   role="dialog"
                   aria-modal="true"
-                  aria-label={
-                    activeSectionDialog.kind === 'new-section' ? 'Move claim to new section' : 'Rename section'
-                  }
+                  aria-label={dialogHeading}
                   data-testid="section-modal-dialog"
                   data-state={sectionPhase}
                   onClick={(e) => e.stopPropagation()}
@@ -6857,9 +9075,7 @@ function KnowledgeMapInner({
                   }}
                 >
                   <div className="wb-modal-head">
-                    <strong className="wb-modal-title">
-                      {activeSectionDialog.kind === 'new-section' ? 'Move to new section' : 'Rename section'}
-                    </strong>
+                    <strong className="wb-modal-title">{dialogHeading}</strong>
                     <button
                       type="button"
                       className="wb-icon-btn"
@@ -6882,6 +9098,26 @@ function KnowledgeMapInner({
                       <>
                         Assign <span className="wb-num">{activeSectionDialog.claim.id}</span> to a new map
                         section.
+                      </>
+                    ) : activeSectionDialog.kind === 'new-section-batch' ? (
+                      <>
+                        Move{' '}
+                        <span className="wb-num">
+                          {formatClaimCount(activeSectionDialog.claims.length)}
+                        </span>{' '}
+                        to a new map section.
+                      </>
+                    ) : activeSectionDialog.kind === 'merge-sections' ? (
+                      <>
+                        Merge{' '}
+                        <span className="wb-num">
+                          {activeSectionDialog.sourceLabels.length} sections
+                        </span>{' '}
+                        (
+                        <span className="wb-num">
+                          {formatClaimCount(activeSectionDialog.claimCount)}
+                        </span>
+                        ) into one section name.
                       </>
                     ) : (
                       <>
@@ -6918,11 +9154,7 @@ function KnowledgeMapInner({
                       className="wb-btn wb-btn-accent wb-btn-compact"
                       disabled={sectionDialogBusy || !sectionDialogInput.trim()}
                     >
-                      {sectionDialogBusy
-                        ? 'Saving…'
-                        : activeSectionDialog.kind === 'new-section'
-                          ? 'Move'
-                          : 'Rename'}
+                      {sectionDialogBusy ? 'Saving…' : submitLabel}
                     </button>
                   </div>
                 </form>
@@ -7110,28 +9342,24 @@ function KnowledgeMapInner({
               node={selectedNode}
               coreOrder={coreOrderById.get(selectedNode.id) ?? null}
               state="open"
-              style={{ width: `${effectiveInspectorWidth}px` }}
-              allNodes={graph?.nodes ?? []}
-              edges={graph?.edges ?? []}
+              style={inspectorStyle}
+              allNodes={graph?.nodes ?? EMPTY_NODES}
+              edges={graph?.edges ?? EMPTY_EDGES}
               proposals={proposals}
-              activeWork={activeWorkByClaim.get(selectedNode.id) ?? []}
+              activeWork={activeWorkByClaim.get(selectedNode.id) ?? EMPTY_WORK_ITEMS}
               transport={transport}
               onSelectNode={handleSelectNode}
-              onClose={() => {
-                cancelPendingFocus();
-                setSelectedNodeId(null);
-              }}
-              onOpenProposals={(proposalId) => openChangesPopover(proposalId)}
+              onClose={handleCloseInspector}
+              onOpenProposals={openChangesPopover}
               onQuoteClaim={handleQuoteClaim}
-              onAcceptClaim={(claim) => void handleAcceptClaim(claim)}
+              onAcceptClaim={handleInspectorAcceptClaim}
               acceptingClaim={acceptingClaimId === selectedNode.id}
-              onCrosscheckClaim={(claim) => void handleCrosscheckClaim(claim)}
-              onFocusAcpiraSession={(sessionId) => void handleFocusAcpiraSession(sessionId)}
+              onCrosscheckClaim={handleInspectorCrosscheckClaim}
+              onReviseClaim={handleInspectorReviseClaim}
+              onFocusAcpiraSession={handleInspectorFocusAcpiraSession}
               onOpenComputeView={handleOpenComputeJob}
-              onUnlinkActivity={(activityId, claimId) =>
-                void handleUnlinkActivity(activityId, claimId)
-              }
-              onZoomFigure={(fig) => setLightboxFigure(fig)}
+              onUnlinkActivity={handleInspectorUnlinkActivity}
+              onZoomFigure={handleOpenLightbox}
             />
           </>
         )}
@@ -7207,8 +9435,11 @@ function KnowledgeMapInner({
                   liveSlideNode && canCrosscheckSlide ? (
                     <CrosscheckStrip
                       node={liveSlideNode}
+                      nodeById={nodeById}
                       activeCrosscheckWork={slideActiveCrosscheck}
+                      onSelectNode={handleSelectNode}
                       onCrosscheckClaim={(claim) => void handleCrosscheckClaim(claim)}
+                      onReviseClaim={(claim) => void handleCrosscheckClaim(claim, 'revise')}
                       onFocusAcpiraSession={(sessionId) => void handleFocusAcpiraSession(sessionId)}
                       testId="expanded-slide-crosscheck"
                     />

@@ -201,6 +201,8 @@ export interface DatasetBrowserPaneProps {
   initialFilePath?: string | null;
   modeFilter?: DatasetModeFilter;
   onRefreshStudy?: () => Promise<void>;
+  onDeliverQuote?: (text: string, label: string) => void;
+  onShowToast?: (message: string, tone?: 'neutral' | 'ok' | 'warn') => void;
 }
 
 const DATASETS_WIDTH_STORAGE_KEY = 'lemmata-cm-datasets-width';
@@ -228,6 +230,8 @@ export function DatasetBrowserPane({
   initialFilePath,
   modeFilter: initialModeFilter = 'all',
   onRefreshStudy,
+  onDeliverQuote,
+  onShowToast,
 }: DatasetBrowserPaneProps) {
   const paneRef = useRef<HTMLDivElement | null>(null);
   const [datasetsOpen, setDatasetsOpen] = useState(false);
@@ -359,12 +363,14 @@ export function DatasetBrowserPane({
 
   const [overlays, setOverlays] = useState<OverlayEntry[]>([]);
   const [overlayBusy, setOverlayBusy] = useState(false);
+  const [selectedDatasetPaths, setSelectedDatasetPaths] = useState<string[]>([]);
   const [pinNotice, setPinNotice] = useState<string | null>(null);
   const [pinning, setPinning] = useState(false);
 
   useEffect(() => {
     setDimFilter(initialModeFilter);
     setOverlays([]);
+    setSelectedDatasetPaths([]);
     setPinNotice(null);
   }, [studyDetail.study_id, initialModeFilter]);
 
@@ -410,6 +416,7 @@ export function DatasetBrowserPane({
     setInspection(null);
     setSlicePayload(null);
     setOverlays([]);
+    setSelectedDatasetPaths([]);
     setDimFilter('all');
     setCoordCache({});
     coordRequestedRef.current = new Set();
@@ -563,6 +570,99 @@ export function DatasetBrowserPane({
       return e.ndim === 1 || (e.ndim === 2 && (e.shape[0] ?? 0) <= 8);
     });
   }, [inspection, activeEntry, slicePayload?.view_kind, overlays]);
+
+  const selectedDatasetEntries = useMemo(() => {
+    if (!inspection || selectedDatasetPaths.length === 0) return [];
+    const byPath = new Map(inspection.entries.map((e) => [e.path, e]));
+    return selectedDatasetPaths
+      .map((p) => byPath.get(p))
+      .filter((e): e is DataEntryInfo => Boolean(e));
+  }, [inspection, selectedDatasetPaths]);
+
+  const compatible1DSelected = useMemo(
+    () =>
+      selectedDatasetEntries.filter(
+        (e) =>
+          e.kind === 'array' &&
+          !e.is_coordinate &&
+          (e.ndim === 1 || (e.ndim === 2 && (e.shape[0] ?? 0) <= 8)),
+      ),
+    [selectedDatasetEntries],
+  );
+
+  const handleToggleDatasetSelection = useCallback((datasetPath: string) => {
+    setSelectedDatasetPaths((prev) =>
+      prev.includes(datasetPath) ? prev.filter((p) => p !== datasetPath) : [...prev, datasetPath],
+    );
+  }, []);
+
+  const handleOverlaySelected1D = useCallback(async () => {
+    if (!activeFile || compatible1DSelected.length < 2) return;
+    const [primary, ...rest] = compatible1DSelected;
+    const primarySel = primary.ndim === 2 ? '0, :' : ':';
+    const primaryPins: Record<number, number> = primary.ndim === 2 ? { 0: 0 } : {};
+    setSelectedEntryPath(primary.path);
+    setPinnedAxes(primaryPins);
+    setSelectionExpr(primarySel);
+    setOverlays([]);
+    setOverlayBusy(true);
+    try {
+      await loadSlice(activeFile.path, primary.path, primarySel, complexMode);
+      const nextOverlays: OverlayEntry[] = [];
+      for (const entry of rest) {
+        const sel = entry.ndim === 2 ? '0, :' : ':';
+        try {
+          const payload = await transport.call<DatasetSlicePayload>('data.slice', {
+            path: activeFile.path,
+            dataset: entry.path,
+            selection: sel,
+            complex_mode: complexMode,
+            max_points_1d: 1024,
+            max_grid_2d: 256,
+          });
+          if (payload.view_kind === '1d') {
+            nextOverlays.push({
+              datasetPath: entry.path,
+              selection: payload.selection,
+              label: formatDatasetValueLabel(payload, studyDetail.observable_labels),
+              payload,
+            });
+          }
+        } catch {
+          // Skip incompatible entry.
+        }
+      }
+      setOverlays(nextOverlays);
+      setSelectedDatasetPaths([]);
+      setDatasetsOpen(false);
+    } finally {
+      setOverlayBusy(false);
+    }
+  }, [activeFile, compatible1DSelected, complexMode, loadSlice, transport, studyDetail.observable_labels]);
+
+  const handleQuoteSelectedDatasets = useCallback(() => {
+    if (!activeFile || selectedDatasetEntries.length === 0) return;
+    const lines = selectedDatasetEntries.map(
+      (e) =>
+        `- ${activeFile.path}::${e.path} (${e.shape.length > 0 ? e.shape.join('×') : e.kind}, ${e.dtype})`,
+    );
+    const text = `Datasets (${selectedDatasetEntries.length}) in ${activeFile.path}:\n${lines.join('\n')}`;
+    if (onDeliverQuote) {
+      onDeliverQuote(text, `${selectedDatasetEntries.length} datasets`);
+      return;
+    }
+    void transport.copyText(text);
+  }, [activeFile, selectedDatasetEntries, onDeliverQuote, transport]);
+
+  const handleCopySelectedDatasetSpecs = useCallback(async () => {
+    if (!activeFile || selectedDatasetEntries.length === 0) return;
+    const text = selectedDatasetEntries.map((e) => `${activeFile.path}::${e.path}`).join('\n');
+    const ok = await transport.copyText(text);
+    onShowToast?.(
+      ok ? `Copied ${selectedDatasetEntries.length} dataset specs` : 'Unable to copy specs',
+      ok ? 'ok' : 'warn',
+    );
+  }, [activeFile, selectedDatasetEntries, transport, onShowToast]);
 
   const handleAddOverlay = async (datasetPath: string) => {
     if (!activeFile || !datasetPath || !inspection) return;
@@ -913,22 +1013,88 @@ export function DatasetBrowserPane({
                     ))}
                 </div>
               )}
+              {selectedDatasetEntries.length >= 2 && (
+                <div
+                  className="wb-cm-rail-selbar"
+                  role="toolbar"
+                  aria-label="Selected datasets actions"
+                  data-testid="datasets-selection-bar"
+                >
+                  <div className="wb-cm-rail-selbar-top">
+                    <span className="wb-cm-rail-sel-count wb-num">
+                      {selectedDatasetEntries.length} selected
+                    </span>
+                    <button
+                      type="button"
+                      className="wb-icon-btn wb-cm-close-btn"
+                      aria-label="Clear dataset selection"
+                      onClick={() => setSelectedDatasetPaths([])}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  <div className="wb-cm-rail-selbar-actions">
+                    {compatible1DSelected.length >= 2 && (
+                      <button
+                        type="button"
+                        className="wb-btn wb-btn-accent wb-btn-xs"
+                        disabled={overlayBusy}
+                        data-testid="datasets-sel-overlay-btn"
+                        onClick={() => void handleOverlaySelected1D()}
+                      >
+                        Overlay ({compatible1DSelected.length})
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="wb-btn wb-btn-subtle wb-btn-xs"
+                      data-testid="datasets-sel-quote-btn"
+                      onClick={handleQuoteSelectedDatasets}
+                    >
+                      Quote
+                    </button>
+                    <button
+                      type="button"
+                      className="wb-btn wb-btn-subtle wb-btn-xs"
+                      onClick={() => void handleCopySelectedDatasetSpecs()}
+                    >
+                      Copy
+                    </button>
+                  </div>
+                </div>
+              )}
               {inspectLoading ? (
                 <div className="wb-data-tree-empty wb-muted">Inspecting file…</div>
               ) : !inspection || displayedEntries.length === 0 ? (
                 <div className="wb-data-tree-empty wb-muted">No matching datasets in this filter.</div>
               ) : (
-                <div className="wb-data-entry-list">
+                <div
+                  className={`wb-data-entry-list ${
+                    selectedDatasetPaths.length > 0 ? 'has-multi-select' : ''
+                  }`}
+                >
                   {displayedEntries.map((entry) => {
                     const isSelected = entry.path === selectedEntryPath;
+                    const isMultiChecked = selectedDatasetPaths.includes(entry.path);
                     const resolvedAxes = (entry.axis_labels ?? []).filter(Boolean);
                     return (
-                      <button
+                      <div
                         key={entry.path}
-                        type="button"
-                        className={`wb-data-entry-btn ${isSelected ? 'is-selected' : ''}`}
+                        role="button"
+                        tabIndex={0}
+                        className={`wb-data-entry-btn ${isSelected ? 'is-selected' : ''} ${
+                          isMultiChecked ? 'is-multi-checked' : ''
+                        }`}
+                        data-dataset-path={entry.path}
+                        data-multi-checked={isMultiChecked ? 'true' : undefined}
                         aria-pressed={isSelected}
-                        onClick={() => {
+                        onClick={(ev) => {
+                          if (ev.metaKey || ev.ctrlKey || ev.shiftKey) {
+                            ev.preventDefault();
+                            handleToggleDatasetSelection(entry.path);
+                            return;
+                          }
+                          setSelectedDatasetPaths([]);
                           setSelectedEntryPath(entry.path);
                           setOverlays([]);
                           const defPins = defaultPinnedAxesForEntry(entry, dimFilter);
@@ -940,8 +1106,37 @@ export function DatasetBrowserPane({
                             void loadSlice(activeFile.path, entry.path, defSel, complexMode);
                           }
                         }}
+                        onKeyDown={(ev) => {
+                          if (ev.key === 'Enter' || ev.key === ' ') {
+                            ev.preventDefault();
+                            setSelectedDatasetPaths([]);
+                            setSelectedEntryPath(entry.path);
+                            setOverlays([]);
+                            const defPins = defaultPinnedAxesForEntry(entry, dimFilter);
+                            const defSel = buildSelectionExpr(entry.ndim, defPins);
+                            setPinnedAxes(defPins);
+                            setSelectionExpr(defSel);
+                            setDatasetsOpen(false);
+                            if (activeFile) {
+                              void loadSlice(activeFile.path, entry.path, defSel, complexMode);
+                            }
+                          }
+                        }}
                       >
                         <div className="wb-data-entry-top">
+                          <label
+                            className="wb-cm-row-check-wrap"
+                            title="Select dataset"
+                            onClick={(ev) => ev.stopPropagation()}
+                          >
+                            <input
+                              type="checkbox"
+                              className="wb-cm-row-check"
+                              aria-label={`Select dataset ${entry.path}`}
+                              checked={isMultiChecked}
+                              onChange={() => handleToggleDatasetSelection(entry.path)}
+                            />
+                          </label>
                           <DatasetPath
                             path={entry.path}
                             className="wb-data-entry-path"
@@ -968,7 +1163,7 @@ export function DatasetBrowserPane({
                             {entry.columns.length === 1 ? 'column' : 'columns'}
                           </div>
                         )}
-                      </button>
+                      </div>
                     );
                   })}
                 </div>

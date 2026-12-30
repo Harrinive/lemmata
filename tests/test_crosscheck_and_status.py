@@ -418,6 +418,59 @@ def test_crosscheck_orthogonal_lifecycle_isolation_and_protected_claims(tmp_path
         assert "error" in bad_mcp
         assert bad_mcp["error_type"] == "ValueError"
 
+    # 4. Self-crosscheck guard: creating a brand-new claim with crosscheck in the same
+    #    record_claims call (or as a second entry in the same batch) creates the claim as
+    #    working, skips recording the crosscheck, and emits a clear warning.
+    self_cc = tools["record_claims"](
+        claims=[
+            {
+                "id": "C-NEW-1",
+                "kind": "analytic",
+                "title": "New derivation cannot self-crosscheck",
+                "statement": "Derived inline.",
+                "crosscheck": {"outcome": "clean", "note": "Self-checked inline."},
+            },
+            {
+                "id": "C-NEW-2",
+                "kind": "analytic",
+                "title": "Second new derivation",
+                "statement": "Also derived inline.",
+            },
+            {
+                "id": "C-NEW-2",
+                "crosscheck": {"outcome": "clean", "note": "Second entry in same batch."},
+            },
+        ],
+        workspace=str(tmp_path),
+    )
+    assert "error" not in self_cc
+    assert set(self_cc["created"]) == {"C-NEW-1", "C-NEW-2"}
+    assert "crosschecked" not in self_cc
+    assert any("C-NEW-1" in w and "skipped crosscheck" in w for w in self_cc["warnings"])
+    assert any("C-NEW-2" in w and "skipped crosscheck" in w for w in self_cc["warnings"])
+    nodes_after_new = {n.id: n for n in eng.list_nodes()}
+    cc_after_new = load_crosschecks(
+        tmp_path, nodes_after_new, eng.list_edges(), load_obs_state(tmp_path)
+    )
+    assert "C-NEW-1" not in cc_after_new
+    assert "C-NEW-2" not in cc_after_new
+
+    # Subsequent independent call on the now-existing claim succeeds normally
+    indep_cc = tools["record_claims"](
+        claims=[
+            {
+                "id": "C-NEW-1",
+                "crosscheck": {"outcome": "clean", "note": "Fresh subagent verified derivation."},
+            }
+        ],
+        workspace=str(tmp_path),
+    )
+    assert indep_cc["crosschecked"] == ["C-NEW-1"]
+    cc_after_indep = load_crosschecks(
+        tmp_path, nodes_after_new, eng.list_edges(), load_obs_state(tmp_path)
+    )
+    assert cc_after_indep["C-NEW-1"].outcome == "clean"
+
 
 @pytest.mark.unit
 def test_crosscheck_revision_pinning_accept_preservation_and_legacy_fallback(tmp_path: Path) -> None:

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   cleanStudyTitle,
@@ -11,6 +11,7 @@ import {
   sanitizeDisplayText,
 } from '../../physicsFormat';
 import type {
+  RunDiffResult,
   StudyComparisonResult,
   StudyDetail,
   StudyRunRow,
@@ -19,7 +20,7 @@ import type {
 } from '../../types';
 import { MathText, stripLatexToAccessibleText } from '../MathText';
 import { axisValueKey, deriveStudyAxes } from './HeatmapExplorer';
-import { cleanRunDisplayName, resolveRunRowStatus } from './RunInspectorDrawer';
+import { cleanRunDisplayName, healthLabel, resolveRunRowStatus } from './RunInspectorDrawer';
 
 type CompareSubMode = 'table' | 'compare';
 type IntersectionKind = 'slice' | 'studies';
@@ -43,6 +44,11 @@ export interface ComparisonPaneProps {
   studies: StudySummary[];
   transport: WorkbenchTransport;
   onSelectRunId?: (runId: string) => void;
+  initialCompareStudyB?: { studyId: string; seq: number } | null;
+  onConsumeCompareStudyB?: () => void;
+  onRefreshStudy?: () => Promise<void>;
+  onDeliverQuote?: (text: string, label: string, quoteMeta?: Record<string, unknown>) => void;
+  onShowToast?: (message: string, tone?: 'neutral' | 'ok' | 'warn') => void;
 }
 
 export function ComparisonPane({
@@ -50,13 +56,28 @@ export function ComparisonPane({
   studies,
   transport,
   onSelectRunId,
+  initialCompareStudyB = null,
+  onConsumeCompareStudyB,
+  onRefreshStudy,
+  onDeliverQuote,
+  onShowToast,
 }: ComparisonPaneProps) {
-  const [mode, setMode] = useState<CompareSubMode>('table');
+  const [mode, setMode] = useState<CompareSubMode>(() =>
+    initialCompareStudyB ? 'compare' : 'table',
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [healthFilter, setHealthFilter] = useState<'all' | 'pass' | 'warn' | 'fail'>('all');
   const [showFailedAttempts, setShowFailedAttempts] = useState(false);
   const [sortCol, setSortCol] = useState<string>('');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+
+  const [selectedRunIds, setSelectedRunIds] = useState<string[]>([]);
+  const lastRunAnchorRef = useRef<string | null>(null);
+  const [runDiffOpen, setRunDiffOpen] = useState(false);
+  const [runDiffData, setRunDiffData] = useState<RunDiffResult | null>(null);
+  const [runDiffLoading, setRunDiffLoading] = useState(false);
+  const [runDiffError, setRunDiffError] = useState<string | null>(null);
+  const [pinningRuns, setPinningRuns] = useState(false);
 
   const axes = useMemo(() => deriveStudyAxes(studyDetail), [studyDetail]);
   const otherStudies = useMemo(
@@ -65,12 +86,14 @@ export function ComparisonPane({
   );
 
   const [intersectionKind, setIntersectionKind] = useState<IntersectionKind>(() =>
-    axes.length === 0 && otherStudies.length > 0 ? 'studies' : 'slice',
+    initialCompareStudyB || (axes.length === 0 && otherStudies.length > 0) ? 'studies' : 'slice',
   );
   const [sliceAxisKey, setSliceAxisKey] = useState<string>(axes[0]?.key ?? '');
   const [sliceValA, setSliceValA] = useState<string>('');
   const [sliceValB, setSliceValB] = useState<string>('');
-  const [studyBId, setStudyBId] = useState<string>(otherStudies[0]?.study_id ?? '');
+  const [studyBId, setStudyBId] = useState<string>(
+    () => initialCompareStudyB?.studyId ?? otherStudies[0]?.study_id ?? '',
+  );
 
   const [compareResult, setCompareResult] = useState<StudyComparisonResult | null>(null);
   const [compareLoading, setCompareLoading] = useState(false);
@@ -79,33 +102,43 @@ export function ComparisonPane({
   const paramLabels = studyDetail.parameter_labels;
   const obsLabels = studyDetail.observable_labels;
 
-  const canCompare = studyDetail.runs.length >= 2;
+  const canCompare = studyDetail.runs.length >= 2 || otherStudies.length > 0;
   const showTableFilters = studyDetail.runs.length > 5;
 
   useEffect(() => {
     const firstAx = axes[0] ?? null;
     setSliceAxisKey(firstAx?.key ?? '');
-    if (firstAx && firstAx.values.length >= 2) {
+    if (initialCompareStudyB && otherStudies.some((s) => s.study_id === initialCompareStudyB.studyId)) {
+      setIntersectionKind('studies');
+      setStudyBId(initialCompareStudyB.studyId);
+      setMode('compare');
+      onConsumeCompareStudyB?.();
+    } else if (firstAx && firstAx.values.length >= 2) {
       setIntersectionKind('slice');
       setSliceValA(axisValueKey(firstAx.values[0]));
       setSliceValB(axisValueKey(firstAx.values[firstAx.values.length - 1]));
+      setStudyBId(otherStudies[0]?.study_id ?? '');
     } else {
       setSliceValA('');
       setSliceValB('');
       if (otherStudies.length > 0) {
         setIntersectionKind('studies');
       }
+      setStudyBId(otherStudies[0]?.study_id ?? '');
     }
-    setStudyBId(otherStudies[0]?.study_id ?? '');
     setShowFailedAttempts(false);
     setSearchQuery('');
     setHealthFilter('all');
+    setSelectedRunIds([]);
+    setRunDiffOpen(false);
+    setRunDiffData(null);
+    setRunDiffError(null);
     setCompareResult(null);
     setCompareError(null);
-    if (studyDetail.runs.length < 2) {
+    if (!initialCompareStudyB && studyDetail.runs.length < 2 && otherStudies.length === 0) {
       setMode('table');
     }
-  }, [studyDetail.study_id, studyDetail.runs.length, axes, otherStudies]);
+  }, [studyDetail.study_id, studyDetail.runs.length, axes, otherStudies, initialCompareStudyB, onConsumeCompareStudyB]);
 
   const activeSliceAxis = axes.find((a) => a.key === sliceAxisKey) ?? axes[0] ?? null;
 
@@ -302,6 +335,173 @@ export function ComparisonPane({
     return rankObservableKeys(raw);
   }, [compareResult]);
 
+  const selectedRunEntries = useMemo(() => {
+    if (selectedRunIds.length === 0) return [];
+    const byId = new Map(filteredSortedRuns.map((item) => [item.row.run_id, item]));
+    const fallbackById = new Map(studyDetail.runs.map((row, idx) => [row.run_id, { row, idx }]));
+    return selectedRunIds
+      .map((id) => byId.get(id) ?? fallbackById.get(id))
+      .filter((x): x is { row: StudyRunRow; idx: number } => Boolean(x));
+  }, [selectedRunIds, filteredSortedRuns, studyDetail.runs]);
+
+  const selectedRunIdSet = useMemo(() => new Set(selectedRunIds), [selectedRunIds]);
+
+  const allVisibleSelected =
+    filteredSortedRuns.length > 0 &&
+    filteredSortedRuns.every(({ row }) => selectedRunIdSet.has(row.run_id));
+  const someVisibleSelected =
+    !allVisibleSelected && filteredSortedRuns.some(({ row }) => selectedRunIdSet.has(row.run_id));
+
+  const toggleRunRowSelection = useCallback(
+    (runId: string, shiftKey = false) => {
+      setSelectedRunIds((prev) => {
+        if (shiftKey && lastRunAnchorRef.current) {
+          const anchorIdx = filteredSortedRuns.findIndex(
+            (item) => item.row.run_id === lastRunAnchorRef.current,
+          );
+          const targetIdx = filteredSortedRuns.findIndex((item) => item.row.run_id === runId);
+          if (anchorIdx >= 0 && targetIdx >= 0) {
+            const [lo, hi] =
+              anchorIdx <= targetIdx ? [anchorIdx, targetIdx] : [targetIdx, anchorIdx];
+            const rangeIds = filteredSortedRuns.slice(lo, hi + 1).map((i) => i.row.run_id);
+            return Array.from(new Set([...prev, ...rangeIds]));
+          }
+        }
+        lastRunAnchorRef.current = runId;
+        return prev.includes(runId) ? prev.filter((id) => id !== runId) : [...prev, runId];
+      });
+    },
+    [filteredSortedRuns],
+  );
+
+  const toggleSelectAllVisible = useCallback(() => {
+    if (allVisibleSelected) {
+      const visibleSet = new Set(filteredSortedRuns.map((i) => i.row.run_id));
+      setSelectedRunIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+    } else {
+      setSelectedRunIds((prev) =>
+        Array.from(new Set([...prev, ...filteredSortedRuns.map((i) => i.row.run_id)])),
+      );
+    }
+  }, [allVisibleSelected, filteredSortedRuns]);
+
+  const linkedClaimsForSelectedRuns = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const { row } of selectedRunEntries) {
+      for (const cid of row.claim_ids ?? []) {
+        if (cid && !seen.has(cid)) {
+          seen.add(cid);
+          out.push(cid);
+        }
+      }
+    }
+    return out;
+  }, [selectedRunEntries]);
+
+  const buildSelectedRunsTableText = useCallback(
+    (format: 'markdown' | 'csv') => {
+      const physCols = studyDetail.changed_columns.physical;
+      const numCols = studyDetail.changed_columns.numerical;
+      const headers = [
+        'Run',
+        'Health',
+        ...physCols.map((k) => stripLatexToAccessibleText(humanizePhysicsKey(k, paramLabels)) || k),
+        ...numCols.map((k) => stripLatexToAccessibleText(humanizePhysicsKey(`num.${k}`, paramLabels)) || k),
+        ...rankedObsColumns.map((k) => stripLatexToAccessibleText(humanizePhysicsKey(k, obsLabels)) || k),
+      ];
+      const rows = selectedRunEntries.map(({ row, idx }) => {
+        const st = resolveRunRowStatus(row);
+        return [
+          stripLatexToAccessibleText(cleanRunDisplayName(row.name, idx)),
+          st.label,
+          ...physCols.map((k) => humanizeRegimeValue(row.params[k])),
+          ...numCols.map((k) => humanizeRegimeValue(row.numerical[k])),
+          ...rankedObsColumns.map((k) => formatNumber(row.observables[k])),
+        ];
+      });
+      if (format === 'csv') {
+        const esc = (cell: string) =>
+          /[",\n]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell;
+        return [headers.map(esc).join(','), ...rows.map((r) => r.map(esc).join(','))].join('\n');
+      }
+      const escMd = (cell: string) => cell.replace(/\|/g, '\\|');
+      return [
+        `| ${headers.map(escMd).join(' | ')} |`,
+        `| ${headers.map(() => '---').join(' | ')} |`,
+        ...rows.map((r) => `| ${r.map(escMd).join(' | ')} |`),
+      ].join('\n');
+    },
+    [selectedRunEntries, studyDetail.changed_columns, rankedObsColumns, paramLabels, obsLabels],
+  );
+
+  const handleQuoteSelectedRuns = useCallback(() => {
+    if (selectedRunEntries.length === 0) return;
+    const studyTitle = stripLatexToAccessibleText(cleanStudyTitle(studyDetail));
+    const mdTable = buildSelectedRunsTableText('markdown');
+    const text = `Selected runs (${selectedRunEntries.length}) from study "${studyTitle}":\n\n${mdTable}`;
+    if (onDeliverQuote) {
+      onDeliverQuote(
+        text,
+        `${selectedRunEntries.length} ${selectedRunEntries.length === 1 ? 'run' : 'runs'}`,
+      );
+      return;
+    }
+    void transport.copyText(text);
+  }, [selectedRunEntries, studyDetail, buildSelectedRunsTableText, onDeliverQuote, transport]);
+
+  const handleCopySelectedRuns = useCallback(
+    async (format: 'markdown' | 'csv') => {
+      if (selectedRunEntries.length === 0) return;
+      const ok = await transport.copyText(buildSelectedRunsTableText(format));
+      onShowToast?.(
+        ok
+          ? `Copied ${selectedRunEntries.length} runs as ${format === 'csv' ? 'CSV' : 'Markdown'}`
+          : 'Unable to copy selected runs',
+        ok ? 'ok' : 'warn',
+      );
+    },
+    [selectedRunEntries.length, buildSelectedRunsTableText, transport, onShowToast],
+  );
+
+  const handleCompareSelectedRuns = useCallback(async () => {
+    if (selectedRunEntries.length < 2) return;
+    setRunDiffOpen(true);
+    setRunDiffLoading(true);
+    setRunDiffError(null);
+    try {
+      const res = await transport.call<RunDiffResult>('runs.diff', {
+        study_id: studyDetail.study_id,
+        run_ids: selectedRunEntries.map((e) => e.row.run_id),
+      });
+      setRunDiffData(res);
+    } catch (err) {
+      setRunDiffError(sanitizeDisplayText(err instanceof Error ? err.message : 'Unable to diff runs'));
+      setRunDiffData(null);
+    } finally {
+      setRunDiffLoading(false);
+    }
+  }, [selectedRunEntries, studyDetail.study_id, transport]);
+
+  const handlePinSelectedRuns = useCallback(async () => {
+    if (selectedRunEntries.length === 0 || pinningRuns) return;
+    const nextPinned = selectedRunEntries.some((e) => !e.row.pinned);
+    const ids = selectedRunEntries.map((e) => e.row.run_id);
+    setPinningRuns(true);
+    try {
+      await transport.call('runs.set_pinned', { run_ids: ids, pinned: nextPinned });
+      await onRefreshStudy?.();
+      onShowToast?.(
+        `${nextPinned ? 'Pinned' : 'Unpinned'} ${ids.length} ${ids.length === 1 ? 'run' : 'runs'}`,
+        'ok',
+      );
+    } catch (err) {
+      onShowToast?.(err instanceof Error ? err.message : 'Unable to update run pins', 'warn');
+    } finally {
+      setPinningRuns(false);
+    }
+  }, [selectedRunEntries, pinningRuns, transport, onRefreshStudy, onShowToast]);
+
   const effectiveMode: CompareSubMode = canCompare ? mode : 'table';
 
   return (
@@ -366,24 +566,320 @@ export function ComparisonPane({
 
       {effectiveMode === 'table' ? (
         <div key="runs-table-view" className="wb-compare-view-enter">
-          <div
-            className="wb-diff-scroll"
-            tabIndex={0}
-            role="region"
-            aria-label="Changed-only run comparison"
-          >
-            <table className="wb-diff-table">
-              <thead>
-                <tr>
-                  <th scope="col">
-                    <button
-                      type="button"
-                      className="wb-th-sort-btn"
-                      onClick={() => toggleSort('__run')}
+          {selectedRunEntries.length > 0 && (
+            <div
+              className="wb-cm-inline-selbar"
+              role="toolbar"
+              aria-label="Selected runs actions"
+              data-testid="runs-selection-bar"
+            >
+              <span className="wb-cm-rail-sel-count wb-num">
+                {selectedRunEntries.length} {selectedRunEntries.length === 1 ? 'run' : 'runs'} selected
+              </span>
+              <div className="wb-cm-inline-selbar-actions">
+                <button
+                  type="button"
+                  className="wb-btn wb-btn-subtle wb-btn-sm"
+                  data-testid="runs-sel-quote-btn"
+                  onClick={handleQuoteSelectedRuns}
+                >
+                  Quote
+                </button>
+                {selectedRunEntries.length >= 2 && (
+                  <button
+                    type="button"
+                    className={`wb-btn wb-btn-sm ${runDiffOpen ? 'wb-btn-accent' : 'wb-btn-subtle'}`}
+                    data-testid="runs-sel-compare-btn"
+                    onClick={() => {
+                      if (runDiffOpen) {
+                        setRunDiffOpen(false);
+                      } else {
+                        void handleCompareSelectedRuns();
+                      }
+                    }}
+                  >
+                    {runDiffOpen ? 'Back to table' : `Compare (${selectedRunEntries.length})`}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="wb-btn wb-btn-subtle wb-btn-sm"
+                  disabled={pinningRuns}
+                  data-testid="runs-sel-pin-btn"
+                  title="Pinned runs are protected from safe cleanup"
+                  onClick={() => void handlePinSelectedRuns()}
+                >
+                  {selectedRunEntries.some((e) => !e.row.pinned) ? 'Pin' : 'Unpin'}
+                </button>
+                <button
+                  type="button"
+                  className="wb-btn wb-btn-subtle wb-btn-sm"
+                  onClick={() => void handleCopySelectedRuns('csv')}
+                >
+                  Copy CSV
+                </button>
+                <button
+                  type="button"
+                  className="wb-btn wb-btn-subtle wb-btn-sm"
+                  onClick={() => void handleCopySelectedRuns('markdown')}
+                >
+                  Copy MD
+                </button>
+                {linkedClaimsForSelectedRuns.length > 0 && transport.openView && (
+                  <button
+                    type="button"
+                    className="wb-btn wb-btn-subtle wb-btn-sm"
+                    onClick={() =>
+                      void transport.openView?.('knowledge', {
+                        focusId: linkedClaimsForSelectedRuns[0],
+                      })
+                    }
+                  >
+                    Linked claims ({linkedClaimsForSelectedRuns.length})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="wb-btn wb-btn-subtle wb-btn-sm"
+                  onClick={() => {
+                    setSelectedRunIds([]);
+                    setRunDiffOpen(false);
+                    setRunDiffData(null);
+                  }}
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+          )}
+
+          {runDiffOpen ? (
+            <section
+              className="wb-run-diff-panel"
+              aria-label="Selected runs comparison"
+              data-testid="runs-diff-panel"
+            >
+              {runDiffError && (
+                <div className="wb-overlap-warning" role="alert">
+                  {runDiffError}
+                </div>
+              )}
+              {runDiffLoading && !runDiffData && (
+                <div className="wb-empty wb-empty-compact">
+                  <p className="wb-muted">Comparing selected runs…</p>
+                </div>
+              )}
+              {runDiffData && (() => {
+                const dParamLabels = runDiffData.parameter_labels ?? paramLabels;
+                const dObsLabels = runDiffData.observable_labels ?? obsLabels;
+                const isPair = runDiffData.runs.length === 2;
+                const constEntries = [
+                  ...Object.entries(runDiffData.constant_physical ?? {}),
+                  ...Object.entries(runDiffData.constant_numerical ?? {}).map(
+                    ([k, v]) => [`num.${k}`, v] as [string, unknown],
+                  ),
+                ];
+                return (
+                  <>
+                    {constEntries.length > 0 && (
+                      <div className="wb-run-diff-const">
+                        <span className="wb-const-label">Shared</span>
+                        <div className="wb-const-chips">
+                          {constEntries.slice(0, 8).map(([k, v]) => (
+                            <span key={k} className="wb-const-chip wb-num">
+                              <MathText text={humanizePhysicsKey(k, dParamLabels)} inlineOnly />
+                              <span className="wb-const-eq">=</span>
+                              <span>{humanizeRegimeValue(v)}</span>
+                            </span>
+                          ))}
+                          {constEntries.length > 8 && (
+                            <span className="wb-muted wb-num">+{constEntries.length - 8} more</span>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                    <div
+                      className="wb-diff-scroll"
+                      tabIndex={0}
+                      role="region"
+                      aria-label="Side-by-side run differences"
                     >
-                      Run {sortCol === '__run' ? (sortDir === 'asc' ? '↑' : '↓') : ''}
-                    </button>
-                  </th>
+                      <table className="wb-diff-table wb-run-diff-table">
+                        <thead>
+                          <tr>
+                            <th scope="col">Field</th>
+                            {runDiffData.runs.map((r, rIdx) => (
+                              <th key={r.run_id} scope="col" className="wb-th-num">
+                                <button
+                                  type="button"
+                                  className="wb-th-sort-btn"
+                                  onClick={() => onSelectRunId?.(r.run_id)}
+                                >
+                                  <MathText text={cleanRunDisplayName(r.name, rIdx)} inlineOnly />
+                                </button>
+                              </th>
+                            ))}
+                            {isPair && (
+                              <th scope="col" className="wb-th-num wb-th-obs">
+                                Δ (B − A)
+                              </th>
+                            )}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <tr>
+                            <td className="wb-td-run">Health</td>
+                            {runDiffData.runs.map((r) => {
+                              const st = resolveRunRowStatus(r);
+                              return (
+                                <td key={r.run_id} className="wb-td-num">
+                                  <span className={`wb-td-health wb-td-health-${st.tone}`}>
+                                    <span
+                                      className={`wb-dot wb-dot-health-${st.tone}`}
+                                      aria-hidden="true"
+                                    />
+                                    <span>{st.label}</span>
+                                  </span>
+                                </td>
+                              );
+                            })}
+                            {isPair && <td className="wb-td-num wb-muted">—</td>}
+                          </tr>
+                          {runDiffData.unique_logic_hashes.length > 1 && (
+                            <tr>
+                              <td className="wb-td-run">Solver hash</td>
+                              {runDiffData.runs.map((r) => (
+                                <td key={r.run_id} className="wb-td-num wb-num">
+                                  {r.logic_hash ? r.logic_hash.slice(0, 10) : '—'}
+                                </td>
+                              ))}
+                              {isPair && <td className="wb-td-num wb-health-text-warn">Differs</td>}
+                            </tr>
+                          )}
+                          {runDiffData.diff_physical_keys.map((k) => (
+                            <tr key={`dp:${k}`}>
+                              <td className="wb-td-run">
+                                <MathText text={humanizePhysicsKey(k, dParamLabels)} inlineOnly />
+                              </td>
+                              {runDiffData.runs.map((r) => (
+                                <td key={r.run_id} className="wb-td-num wb-num">
+                                  {humanizeRegimeValue(r.params[k])}
+                                </td>
+                              ))}
+                              {isPair && <td className="wb-td-num wb-muted">—</td>}
+                            </tr>
+                          ))}
+                          {runDiffData.diff_numerical_keys.map((k) => (
+                            <tr key={`dn:${k}`}>
+                              <td className="wb-td-run">
+                                <MathText
+                                  text={humanizePhysicsKey(`num.${k}`, dParamLabels)}
+                                  inlineOnly
+                                />
+                              </td>
+                              {runDiffData.runs.map((r) => (
+                                <td key={r.run_id} className="wb-td-num wb-num">
+                                  {humanizeRegimeValue(r.numerical[k])}
+                                </td>
+                              ))}
+                              {isPair && <td className="wb-td-num wb-muted">—</td>}
+                            </tr>
+                          ))}
+                          {runDiffData.observable_keys.map((ok) => {
+                            const delta = isPair ? runDiffData.observable_deltas?.[ok] : undefined;
+                            const dVal =
+                              typeof delta?.delta === 'number' && Number.isFinite(delta.delta)
+                                ? delta.delta
+                                : null;
+                            const relPct =
+                              typeof delta?.rel_diff === 'number' && Number.isFinite(delta.rel_diff)
+                                ? Math.abs(delta.rel_diff) < 1e-4
+                                  ? delta.rel_diff.toExponential(1)
+                                  : `${(delta.rel_diff * 100).toFixed(2)}%`
+                                : null;
+                            return (
+                              <tr key={`do:${ok}`}>
+                                <td className="wb-td-run wb-td-obs">
+                                  <MathText text={humanizePhysicsKey(ok, dObsLabels)} inlineOnly />
+                                </td>
+                                {runDiffData.runs.map((r) => (
+                                  <td key={r.run_id} className="wb-td-num wb-td-obs wb-num">
+                                    {formatNumber(r.observables[ok])}
+                                  </td>
+                                ))}
+                                {isPair && (
+                                  <td className="wb-td-num wb-td-obs wb-num">
+                                    {dVal !== null ? (
+                                      <span className="wb-compare-delta">
+                                        {dVal >= 0 ? '+' : ''}
+                                        {formatNumber(dVal)}
+                                        {relPct ? ` (${relPct})` : ''}
+                                      </span>
+                                    ) : (
+                                      '—'
+                                    )}
+                                  </td>
+                                )}
+                              </tr>
+                            );
+                          })}
+                          {runDiffData.runs.some((r) => (r.health_checks?.length ?? 0) > 0) && (
+                            <tr>
+                              <td className="wb-td-run">Checks</td>
+                              {runDiffData.runs.map((r) => {
+                                const chks = r.health_checks ?? [];
+                                const passed = chks.filter(
+                                  (c) => (c.status || '').toLowerCase() === 'pass',
+                                ).length;
+                                return (
+                                  <td key={r.run_id} className="wb-td-num wb-num">
+                                    {chks.length > 0
+                                      ? `${passed}/${chks.length} ${healthLabel(r.health)}`
+                                      : '—'}
+                                  </td>
+                                );
+                              })}
+                              {isPair && <td className="wb-td-num wb-muted">—</td>}
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                );
+              })()}
+            </section>
+          ) : (
+            <div
+              className="wb-diff-scroll"
+              tabIndex={0}
+              role="region"
+              aria-label="Changed-only run comparison"
+            >
+              <table className="wb-diff-table">
+                <thead>
+                  <tr>
+                    <th scope="col" className="wb-th-check">
+                      <input
+                        type="checkbox"
+                        className="wb-cm-row-check"
+                        aria-label="Select all visible runs"
+                        checked={allVisibleSelected}
+                        ref={(el) => {
+                          if (el) el.indeterminate = someVisibleSelected;
+                        }}
+                        onChange={toggleSelectAllVisible}
+                      />
+                    </th>
+                    <th scope="col">
+                      <button
+                        type="button"
+                        className="wb-th-sort-btn"
+                        onClick={() => toggleSort('__run')}
+                      >
+                        Run {sortCol === '__run' ? (sortDir === 'asc' ? '↑' : '↓') : ''}
+                      </button>
+                    </th>
                   <th scope="col">
                     <button
                       type="button"
@@ -451,14 +947,55 @@ export function ComparisonPane({
               <tbody>
                 {filteredSortedRuns.map(({ row, idx }) => {
                   const rowStatus = resolveRunRowStatus(row);
+                  const isRowChecked = selectedRunIdSet.has(row.run_id);
                   return (
                     <tr
                       key={row.run_id}
-                      className={onSelectRunId ? 'wb-tr-clickable' : undefined}
-                      onClick={onSelectRunId ? () => onSelectRunId(row.run_id) : undefined}
+                      className={`${onSelectRunId ? 'wb-tr-clickable' : ''} ${
+                        isRowChecked ? 'is-multi-checked' : ''
+                      }`.trim()}
+                      data-run-id={row.run_id}
+                      data-multi-checked={isRowChecked ? 'true' : undefined}
+                      onClick={(ev) => {
+                        if (ev.metaKey || ev.ctrlKey || ev.shiftKey) {
+                          ev.preventDefault();
+                          toggleRunRowSelection(row.run_id, ev.shiftKey);
+                          return;
+                        }
+                        lastRunAnchorRef.current = row.run_id;
+                        onSelectRunId?.(row.run_id);
+                      }}
                     >
+                      <td
+                        className="wb-td-check"
+                        onClick={(ev) => ev.stopPropagation()}
+                      >
+                        <input
+                          type="checkbox"
+                          className="wb-cm-row-check"
+                          aria-label={`Select ${stripLatexToAccessibleText(cleanRunDisplayName(row.name, idx))}`}
+                          checked={isRowChecked}
+                          onChange={(ev) =>
+                            toggleRunRowSelection(
+                              row.run_id,
+                              (ev.nativeEvent as MouseEvent | undefined)?.shiftKey ?? false,
+                            )
+                          }
+                        />
+                      </td>
                       <td className="wb-td-run">
-                        <MathText text={cleanRunDisplayName(row.name, idx)} inlineOnly />
+                        <span className="wb-run-name-cell">
+                          <MathText text={cleanRunDisplayName(row.name, idx)} inlineOnly />
+                          {row.pinned && (
+                            <span
+                              className="wb-run-pin-mark"
+                              title="Pinned run (protected from cleanup)"
+                              aria-label="Pinned"
+                            >
+                              ★
+                            </span>
+                          )}
+                        </span>
                       </td>
                       <td>
                         <span className={`wb-td-health wb-td-health-${rowStatus.tone}`}>
@@ -505,10 +1042,11 @@ export function ComparisonPane({
                     </tr>
                   );
                 })}
-              </tbody>
-            </table>
-          </div>
-          {collapsedFailedCount > 0 && (
+                </tbody>
+              </table>
+            </div>
+          )}
+          {!runDiffOpen && collapsedFailedCount > 0 && (
             <div className="wb-failed-toggle-bar">
               <button
                 type="button"

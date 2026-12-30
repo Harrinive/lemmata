@@ -277,7 +277,7 @@ def check_map(page: Page, url: str) -> None:
     )
     expect(crosscheck_box).to_contain_text("discrepancy")
     expect(crosscheck_box).to_contain_text("Check the lower endpoint.")
-    expect(crosscheck_box.get_by_role("button", name="Cross-check again")).to_be_visible()
+    expect(crosscheck_box.get_by_role("button", name="Revise claim in Acpira")).to_be_visible()
     expect(page.get_by_label("Parameter regime")).to_contain_text("7.2–7.375 ∪ 7.95–8.3")
     page.keyboard.press("Escape")
     emit(
@@ -434,14 +434,17 @@ def check_map(page: Page, url: str) -> None:
     expect(disc_icon).to_have_text("△")
 
     # Stale claim: displays "Stale" (never "Needs check"), single "Accept" (never "Confirm valid"),
-    # and "not run since change" in the Cross-check strip.
+    # and a single unified stale card explaining why with "Cross-check again".
     page.locator('[data-claim-id="M-STALE"][data-card-mode="micro"]').click()
     insp = page.locator('[data-testid="claim-inspector"]')
     expect(insp.locator(".wb-inspector-status")).to_have_text("Stale")
     expect(insp.locator('[data-testid="inspector-accept-btn"]')).to_have_text("Accept")
-    expect(insp.locator('[data-testid="inspector-crosscheck"]')).to_contain_text(
-        "not run since change"
-    )
+    stale_card = insp.locator('[data-testid="inspector-crosscheck"]')
+    expect(stale_card).to_have_attribute("data-crosscheck-state", "stale")
+    expect(stale_card).to_contain_text("Stale")
+    expect(stale_card).to_contain_text("Marked stale")
+    expect(stale_card.get_by_role("button", name="Cross-check again")).to_be_visible()
+    expect(insp.locator('[data-testid="inspector-drift-notice"]')).to_have_count(0)
     page.keyboard.press("Escape")
 
     # Refuted & Question claims hide Cross-check strip, hide Accept, and omit Group 1 in context menu.
@@ -459,14 +462,62 @@ def check_map(page: Page, url: str) -> None:
         assert not any("Cross-check" in it for it in menu_items), (retired_id, menu_items)
         assert "Mark stale" not in menu_items, (retired_id, menu_items)
         page.keyboard.press("Escape")
+        expect(menu).to_have_count(0)
 
-    # Accepted claim context menu shows Mark stale + Cross-check in Acpira (no Accept).
+    # Accepted claim context menu shows Mark stale + Cross-check in Acpira (no Accept, no upstream item on root).
     assumption_card.click(button="right")
     acc_menu = page.locator('[data-testid="map-context-menu"]')
+    expect(acc_menu).to_be_visible()
     acc_items = [t.strip() for t in acc_menu.locator('[role="menuitem"]').all_inner_texts()]
     assert "Mark stale" in acc_items and "Cross-check in Acpira" in acc_items, acc_items
     assert "Accept" not in acc_items, acc_items
+    assert not any("Cross-check upstream claims" in it for it in acc_items), acc_items
     page.keyboard.press("Escape")
+    expect(acc_menu).to_have_count(0)
+
+    # Downstream claim context menu offers "Cross-check upstream claims" (upstream + clicked, foundation-first)
+    # Intercept /api/rpc/acpira.crosscheck so browser tests never hit a live local Acpira bridge.
+    captured_crosschecks: list[dict] = []
+
+    def _intercept_crosscheck(route) -> None:
+        body = route.request.post_data_json
+        if isinstance(body, dict):
+            captured_crosschecks.append(body)
+        route.fulfill(
+            status=200,
+            content_type="application/json",
+            body='{"result":{"delivered":true,"via":"test-mock"}}',
+        )
+
+    page.route("**/api/rpc/acpira.crosscheck", _intercept_crosscheck)
+    page.locator('[data-claim-id="M-STALE"][data-card-mode="micro"]').click(button="right")
+    stale_menu = page.locator('[data-testid="map-context-menu"]')
+    upstream_item = stale_menu.get_by_role("menuitem", name="Cross-check upstream claims")
+    expect(upstream_item).to_be_visible()
+    expect(upstream_item).to_contain_text("2")
+    upstream_item.click()
+    page.wait_for_timeout(150)
+    assert captured_crosschecks, "clicking Cross-check upstream claims should send acpira.crosscheck"
+    assert captured_crosschecks[-1].get("claim_ids") == ["fw-circuit-model", "M-STALE"], (
+        captured_crosschecks[-1]
+    )
+    assert "foundation → downstream" in str(captured_crosschecks[-1].get("prompt") or "")
+
+    # Section context menu (Macro view) offers "Cross-check unchecked claims" for a section.
+    page.get_by_role("button", name="Macro", exact=True).click()
+    zeta_btn = page.get_by_role("button", name="Zeta foundation", exact=False)
+    expect(zeta_btn).to_be_visible()
+    zeta_btn.click(button="right")
+    sec_menu = page.locator('[data-testid="map-context-menu"]')
+    sec_cc_item = sec_menu.get_by_role("menuitem", name="Cross-check unchecked claims")
+    expect(sec_cc_item).to_be_visible()
+    expect(sec_cc_item).to_contain_text("2")
+    sec_cc_item.click()
+    page.wait_for_timeout(150)
+    assert captured_crosschecks[-1].get("claim_ids") == ["R-02", "R-04"], captured_crosschecks[-1]
+    assert 'section "Zeta foundation"' in str(captured_crosschecks[-1].get("prompt") or "")
+    page.unroute("**/api/rpc/acpira.crosscheck", _intercept_crosscheck)
+    page.get_by_role("button", name="Micro", exact=True).click()
 
     # ? Legend shows Status and Cross-check mini-sections.
     page.get_by_role("button", name="Map legend").click()

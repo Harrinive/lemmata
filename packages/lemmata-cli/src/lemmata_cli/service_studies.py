@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 from collections import defaultdict
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -20,9 +21,10 @@ from lemmata_core import (
     VerificationReceipt,
     load_workspace_receipts,
 )
-from lemmata_kg import parse_claim_markdown
+from lemmata_kg import parse_claim_file
 from lemmata_kg.activity import run_progress_timed_out
 from lemmata_runs import (
+    LemmataRunStore,
     compare_runcards_intersection,
     extract_hdf5_dataset_labels,
     extract_hdf5_dataset_units,
@@ -650,9 +652,7 @@ class _StudiesMixin(_ServiceBase):
             if not path.is_file():
                 continue
             try:
-                node, _ = parse_claim_markdown(
-                    path.read_text(encoding="utf-8"), default_id=path.stem
-                )
+                node, _ = parse_claim_file(path, default_id=path.stem)
             except Exception:
                 continue
             for art in node.artifacts:
@@ -746,9 +746,7 @@ class _StudiesMixin(_ServiceBase):
             if not path.is_file():
                 continue
             try:
-                node, _ = parse_claim_markdown(
-                    path.read_text(encoding="utf-8"), default_id=path.stem
-                )
+                node, _ = parse_claim_file(path, default_id=path.stem)
             except Exception:
                 continue
             fig_paths: list[str] = []
@@ -1921,6 +1919,163 @@ class _StudiesMixin(_ServiceBase):
         state[study_id] = entry
         self._save_study_state(state)
         return {"study_id": study_id, "archived": entry["archived"]}
+
+    def set_studies_pinned(self, study_ids: Sequence[str], pinned: bool) -> dict[str, Any]:
+        cleaned = list(dict.fromkeys(str(s).strip() for s in study_ids if isinstance(s, str) and str(s).strip()))
+        if not cleaned:
+            return {"study_ids": [], "pinned": bool(pinned), "previous": {}}
+        state = self._load_study_state()
+        previous: dict[str, bool] = {}
+        run_cards = self._load_run_cards()
+        for sid in cleaned:
+            entry = dict(state.get(sid, {}))
+            if "pinned" in entry:
+                previous[sid] = bool(entry["pinned"])
+            else:
+                previous[sid] = any(r.pinned for r in run_cards if self._study_key_for_run(r)[0] == sid)
+            entry["pinned"] = bool(pinned)
+            state[sid] = entry
+        self._save_study_state(state)
+        return {"study_ids": cleaned, "pinned": bool(pinned), "previous": previous}
+
+    def set_studies_archived(self, study_ids: Sequence[str], archived: bool) -> dict[str, Any]:
+        cleaned = list(dict.fromkeys(str(s).strip() for s in study_ids if isinstance(s, str) and str(s).strip()))
+        if not cleaned:
+            return {"study_ids": [], "archived": bool(archived), "previous": {}}
+        state = self._load_study_state()
+        previous: dict[str, bool] = {}
+        for sid in cleaned:
+            entry = dict(state.get(sid, {}))
+            previous[sid] = bool(entry.get("archived", False))
+            entry["archived"] = bool(archived)
+            state[sid] = entry
+        self._save_study_state(state)
+        return {"study_ids": cleaned, "archived": bool(archived), "previous": previous}
+
+    def set_runs_pinned(self, run_ids: Sequence[str], pinned: bool) -> dict[str, Any]:
+        cleaned = list(dict.fromkeys(str(r).strip() for r in run_ids if isinstance(r, str) and str(r).strip()))
+        if not cleaned:
+            return {"run_ids": [], "pinned": bool(pinned), "previous": {}}
+        store = LemmataRunStore(self.workspace)
+        fallback_by_id: dict[str, RunCard] | None = None
+        updated_ids: list[str] = []
+        previous: dict[str, bool] = {}
+        for rid in cleaned:
+            card = store.get_run(rid)
+            if card is None:
+                if fallback_by_id is None:
+                    fallback_by_id = {c.run_id: c for c in self._load_run_cards()}
+                fallback_card = fallback_by_id.get(rid)
+                if fallback_card is None:
+                    raise KeyError(f"Run not found: {rid!r}")
+                store.log_run(fallback_card)
+                card = fallback_card
+            previous[rid] = bool(card.pinned)
+            store.set_pinned(rid, bool(pinned))
+            updated_ids.append(rid)
+        return {"run_ids": updated_ids, "pinned": bool(pinned), "previous": previous}
+
+    def diff_study_runs(self, study_id: str, run_ids: Sequence[str]) -> dict[str, Any]:
+        """Compute a focused diff across selected runs in a study (varying vs constant params + observables)."""
+        cleaned = list(dict.fromkeys(str(r).strip() for r in run_ids if isinstance(r, str) and str(r).strip()))
+        if len(cleaned) < 2:
+            raise ValueError("Select at least 2 runs to compare")
+        detail = self.get_study_detail(study_id, include_thumbnails=False)
+        if detail is None:
+            raise KeyError(f"Study not found: {study_id}")
+        rows_by_id = {str(r["run_id"]): r for r in (detail.get("runs") or [])}
+        selected_rows: list[dict[str, Any]] = []
+        missing: list[str] = []
+        for rid in cleaned:
+            row = rows_by_id.get(rid)
+            if row is None:
+                missing.append(rid)
+            else:
+                selected_rows.append(row)
+        if missing:
+            raise KeyError(f"Run(s) not found in study {study_id}: {', '.join(missing)}")
+
+        def _canon(val: Any) -> str:
+            return json.dumps(val, sort_keys=True, separators=(",", ":"), default=str)
+
+        def _partition(dicts: list[dict[str, Any]]) -> tuple[dict[str, Any], list[str]]:
+            all_keys = sorted({k for d in dicts for k in d})
+            const: dict[str, Any] = {}
+            diff_keys: list[str] = []
+            for k in all_keys:
+                present_all = all(k in d for d in dicts)
+                vals = [d.get(k) for d in dicts]
+                if present_all and len({_canon(v) for v in vals}) == 1:
+                    const[k] = vals[0]
+                else:
+                    diff_keys.append(k)
+            return const, diff_keys
+
+        phys_dicts = [dict(r.get("all_params") or r.get("params") or {}) for r in selected_rows]
+        num_dicts = [dict(r.get("all_numerical") or r.get("numerical") or {}) for r in selected_rows]
+        obs_dicts = [dict(r.get("all_observables") or r.get("observables") or {}) for r in selected_rows]
+
+        const_phys, diff_phys = _partition(phys_dicts)
+        const_num, diff_num = _partition(num_dicts)
+        all_obs_keys = sorted(
+            {k for d in obs_dicts for k in d},
+            key=lambda k: (rank_observable_key(k), k.lower()),
+        )
+
+        observable_deltas: dict[str, dict[str, Any]] = {}
+        if len(selected_rows) == 2:
+            a_obs, b_obs = obs_dicts[0], obs_dicts[1]
+            for ok in all_obs_keys:
+                va = a_obs.get(ok)
+                vb = b_obs.get(ok)
+                delta = None
+                rel_diff = None
+                if isinstance(va, (int, float)) and not isinstance(va, bool) and isinstance(vb, (int, float)) and not isinstance(vb, bool):
+                    fa, fb = float(va), float(vb)
+                    delta = fb - fa
+                    denom = max(abs(fa), abs(fb))
+                    rel_diff = (delta / denom) if denom > 0 else (0.0 if delta == 0 else None)
+                observable_deltas[ok] = {
+                    "a": va,
+                    "b": vb,
+                    "delta": delta,
+                    "rel_diff": rel_diff,
+                }
+
+        unique_hashes = list(
+            dict.fromkeys(str(r.get("logic_hash")) for r in selected_rows if r.get("logic_hash"))
+        )
+
+        return {
+            "study_id": study_id,
+            "study_title": detail.get("title") or study_id,
+            "runs": [
+                {
+                    "run_id": r["run_id"],
+                    "name": r.get("name") or r["run_id"],
+                    "status": r.get("status") or "success",
+                    "health": r.get("health") or "unverified",
+                    "pinned": bool(r.get("pinned", False)),
+                    "logic_hash": r.get("logic_hash"),
+                    "runtime_seconds": r.get("runtime_seconds"),
+                    "host": r.get("host"),
+                    "params": phys_dicts[idx],
+                    "numerical": num_dicts[idx],
+                    "observables": obs_dicts[idx],
+                    "health_checks": r.get("health_checks") or [],
+                }
+                for idx, r in enumerate(selected_rows)
+            ],
+            "constant_physical": const_phys,
+            "diff_physical_keys": diff_phys,
+            "constant_numerical": const_num,
+            "diff_numerical_keys": diff_num,
+            "observable_keys": all_obs_keys,
+            "observable_deltas": observable_deltas,
+            "unique_logic_hashes": unique_hashes,
+            "parameter_labels": detail.get("parameter_labels") or {},
+            "observable_labels": detail.get("observable_labels") or {},
+        }
 
     def compare_studies_or_slices(
         self,

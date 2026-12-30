@@ -57,7 +57,7 @@ export function usePresenceTransition(
         setPhase('open');
         return;
       }
-      if (phaseRef.current === 'hidden') {
+      if (phaseRef.current === 'hidden' || phaseRef.current === 'closing') {
         setPhase('entering');
       }
       let raf2 = 0;

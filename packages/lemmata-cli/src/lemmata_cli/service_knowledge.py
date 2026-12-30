@@ -35,7 +35,7 @@ from lemmata_kg import (
     evaluate_graph_staleness,
     list_active_work,
     load_crosschecks,
-    parse_claim_markdown,
+    parse_claim_file,
 )
 from lemmata_kg.observation import load_state
 from lemmata_kg.review_findings import review_findings
@@ -279,8 +279,7 @@ class _KnowledgeMixin(_ServiceBase):
         parse_errors: list[dict[str, str]] = []
         for md_path in sorted(claims_dir.glob("*.md")):
             try:
-                text = md_path.read_text(encoding="utf-8")
-                node, node_edges = parse_claim_markdown(text, default_id=md_path.stem)
+                node, node_edges = parse_claim_file(md_path, default_id=md_path.stem)
                 nodes.append(node)
                 edges.extend(node_edges)
             except (ValueError, yaml.YAMLError, OSError) as exc:

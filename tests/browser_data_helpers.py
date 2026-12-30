@@ -75,14 +75,22 @@ def assert_worktree_source() -> None:
 @contextmanager
 def serve(workspace: Path):
     assert workspace.resolve().is_relative_to(Path(gettempdir()).resolve()), workspace
-    with view_server.create_view_server(workspace, port=0) as server:
-        worker = threading.Thread(target=server.serve_forever, daemon=True)
-        worker.start()
-        try:
-            yield f"http://127.0.0.1:{server.server_port}"
-        finally:
-            server.shutdown()
-            worker.join()
+    prev_acpira_home = os.environ.get("ACPIRA_HOME")
+    os.environ["ACPIRA_HOME"] = str(workspace / ".acpira-isolated")
+    try:
+        with view_server.create_view_server(workspace, port=0) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                yield f"http://127.0.0.1:{server.server_port}"
+            finally:
+                server.shutdown()
+                worker.join()
+    finally:
+        if prev_acpira_home is None:
+            os.environ.pop("ACPIRA_HOME", None)
+        else:
+            os.environ["ACPIRA_HOME"] = prev_acpira_home
 
 
 def rpc(base: str, method: str, **params):

@@ -1412,6 +1412,12 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                                 and not edit_keys
                                 and not inline_raw_edges
                             ):
+                                if cid_str in created:
+                                    warnings.append(
+                                        f"Claim '{cid_str}': skipped crosscheck on newly created claim "
+                                        "(run an independent cross-check in a fresh subagent or separate session)."
+                                    )
+                                    continue
                                 existing_cc_pair = eng.store.read_claim(cid_str)
                                 if existing_cc_pair is None:
                                     raise ValueError(
@@ -1461,8 +1467,15 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                             )
 
                             eff_id = str(res.get("id") or res.get("claim_id") or "")
+                            action = res.get("action")
                             if isinstance(raw_cc, Mapping) and eff_id:
-                                pending_crosschecks.append((eff_id, raw_cc))
+                                if action == "created" or eff_id in created or existing_pair_pre is None:
+                                    warnings.append(
+                                        f"Claim '{eff_id}': skipped crosscheck on newly created claim "
+                                        "(run an independent cross-check in a fresh subagent or separate session)."
+                                    )
+                                else:
+                                    pending_crosschecks.append((eff_id, raw_cc))
                             claim_details = res.get("stripped_artifact_details", [])
                             reason_by_art = {
                                 str(d["artifact"]): str(d["reason"])
@@ -1505,7 +1518,6 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                                 warnings.append(dw)
                                 receipt_drift_warnings.append(dw)
 
-                            action = res.get("action")
                             if action == "created":
                                 created.append(eff_id)
                                 pending_edges.extend(_parse_edge_specs(eff_id, inline_raw_edges))
