@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import io
+import json
 import re
 from collections.abc import Sequence
 from pathlib import Path
@@ -27,6 +29,88 @@ _MAX_CACHED_STUDIES = 24
 _MAX_CACHED_FIGURES = 24
 _MAX_SEARCH_ITEMS = 64
 _MAX_INLINE_IMAGE_BYTES = 2 * 1024 * 1024  # stays well under Acpira's 4 MB ui/composer cap
+_MAX_QUOTE_DRAFTS = 16
+_MAX_INLINE_TOTAL_BYTES = 3_500_000
+_INLINE_DOWNSCALE_WIDTHS: tuple[int, ...] = (1600, 1200, 800)
+
+
+def _draft_serialized_bytes(draft: dict[str, Any]) -> int:
+    return len(json.dumps(draft, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+
+
+def _downscale_raster_bytes(target: Path, max_width: int) -> tuple[bytes, str] | None:
+    with contextlib.suppress(Exception):
+        from lemmata_cli.view_server import _downscale_raster_preview
+
+        preview = _downscale_raster_preview(target, max_width)
+        if preview is not None:
+            return preview
+    suffix = target.suffix.lower()
+    if suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
+        return None
+    try:
+        from PIL import Image
+
+        with Image.open(target) as opened:
+            if opened.width <= max_width:
+                return None
+            new_height = max(1, round(opened.height * (max_width / opened.width)))
+            has_alpha = "A" in opened.getbands() or "transparency" in opened.info
+            is_palette = opened.mode == "P"
+            work = (
+                opened
+                if opened.mode in {"RGB", "RGBA", "L", "LA"}
+                else opened.convert("RGBA" if has_alpha else "RGB")
+            )
+            resized = work.resize((max_width, new_height), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            if suffix == ".png" or has_alpha or is_palette:
+                resized.save(buf, format="PNG", optimize=True)
+                return buf.getvalue(), "image/png"
+            if suffix == ".webp":
+                try:
+                    resized.save(buf, format="WEBP", quality=88)
+                    return buf.getvalue(), "image/webp"
+                except Exception:
+                    buf = io.BytesIO()
+                    resized.save(buf, format="PNG", optimize=True)
+                    return buf.getvalue(), "image/png"
+            rgb = resized if resized.mode == "RGB" else resized.convert("RGB")
+            rgb.save(buf, format="JPEG", quality=88, optimize=True)
+            return buf.getvalue(), "image/jpeg"
+    except Exception:
+        return None
+
+
+def _trim_drafts_to_budget(
+    drafts: list[dict[str, Any]],
+    *,
+    max_drafts: int,
+    max_total_bytes: int,
+) -> list[dict[str, Any]]:
+    cap_items = max(1, int(max_drafts))
+    cap_bytes = max(0, int(max_total_bytes))
+    out: list[dict[str, Any]] = []
+    used = 2  # JSON array brackets `[]`
+    for draft in drafts:
+        if len(out) >= cap_items:
+            break
+        item_bytes = _draft_serialized_bytes(draft)
+        sep = 1 if out else 0
+        if used + sep + item_bytes <= cap_bytes:
+            out.append(draft)
+            used += sep + item_bytes
+        elif not out and draft.get("kind") == "text":
+            raw_text = str(draft.get("text") or "")
+            overhead = max(0, item_bytes - len(raw_text.encode("utf-8")))
+            avail = max(32, cap_bytes - 2 - overhead)
+            shrunk = dict(draft)
+            shrunk["text"] = truncate_word_boundary(raw_text, avail)
+            out.append(shrunk)
+            break
+        else:
+            break
+    return out
 
 _IMAGE_MIME_BY_EXT: dict[str, str] = {
     ".png": "image/png",
@@ -529,7 +613,115 @@ class _MentionsMixin(_ServiceBase):
             },
         }
 
-    def _build_figure_draft(self, raw_path: str) -> dict[str, Any] | None:
+    def _lookup_figure_metadata(
+        self,
+        rel_path: str,
+        *,
+        study_cache: list[dict[str, Any]] | None = None,
+        study_id: str | None = None,
+    ) -> tuple[str, str, str]:
+        """Look up `(title, study_title, caption)` for `rel_path` from studies or claims."""
+        studies = study_cache
+        if studies is None:
+            studies = []
+            with contextlib.suppress(Exception):
+                listing = self.list_studies(filter_mode="all", include_thumbnails=False)
+                raw_studies = listing.get("studies")
+                if isinstance(raw_studies, list):
+                    studies = [s for s in raw_studies if isinstance(s, dict)]
+
+        matched_study_title = ""
+        for st in studies:
+            st_title = normalize_prose_escapes(str(st.get("title") or ""), single_line=True)
+            if study_id and str(st.get("study_id") or "") == study_id and st_title:
+                matched_study_title = st_title
+            for fig in st.get("figure_items") or []:
+                if not isinstance(fig, dict):
+                    continue
+                raw_fp = str(fig.get("path") or "").strip()
+                if not raw_fp:
+                    continue
+                confined = self._confine_workspace_file(raw_fp)
+                if confined is None or confined[1] != rel_path:
+                    continue
+                title = normalize_prose_escapes(
+                    str(fig.get("title") or fig.get("name") or ""), single_line=True
+                )
+                caption = normalize_prose_escapes(str(fig.get("caption") or ""), single_line=True)
+                return title, st_title or matched_study_title, caption
+
+        with contextlib.suppress(Exception):
+            nodes, _ = self._load_kg_nodes_and_edges()
+            for node in nodes:
+                for art in node.artifacts:
+                    if not art.file:
+                        continue
+                    confined = self._confine_workspace_file(art.file)
+                    if confined is None or confined[1] != rel_path:
+                        continue
+                    title = normalize_prose_escapes(art.anchor or "", single_line=True)
+                    return title, matched_study_title or f"Claim {node.id}", ""
+
+        return "", matched_study_title, ""
+
+    def _build_portable_figure_text_draft(
+        self,
+        rel_path: str,
+        *,
+        title: str = "",
+        study_title: str = "",
+        caption: str = "",
+        study_id: str | None = None,
+        study_cache: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        clean_title = normalize_prose_escapes(title, single_line=True)
+        clean_study = normalize_prose_escapes(study_title, single_line=True)
+        clean_caption = normalize_prose_escapes(caption, single_line=True)
+        if not clean_title or not clean_study or not clean_caption:
+            looked_title, looked_study, looked_caption = self._lookup_figure_metadata(
+                rel_path,
+                study_cache=study_cache,
+                study_id=study_id,
+            )
+            clean_title = clean_title or looked_title
+            clean_study = clean_study or looked_study
+            clean_caption = clean_caption or looked_caption
+
+        fig_title = clean_title or Path(rel_path).name
+        lines = [
+            f"Figure: {fig_title}",
+            f"Path: {rel_path}",
+        ]
+        if clean_study:
+            lines.append(f"Study: {clean_study}")
+        if clean_caption:
+            lines.append("")
+            lines.append(truncate_word_boundary(clean_caption, 1200))
+
+        return {
+            "kind": "text",
+            "name": _compact_label(fig_title, 36),
+            "text": "\n".join(lines),
+            "context": {
+                "sourceId": "plugin:lemmata:figures",
+                "sourceName": "Lemmata · Figure",
+                "uri": rel_path,
+                "comment": truncate_word_boundary(fig_title, 120),
+            },
+        }
+
+    def _build_figure_draft(
+        self,
+        raw_path: str,
+        *,
+        portable: bool = False,
+        max_bytes: int | None = None,
+        title: str = "",
+        study_title: str = "",
+        caption: str = "",
+        study_id: str | None = None,
+        study_cache: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any] | None:
         confined = self._confine_workspace_file(raw_path)
         if confined is None:
             return None
@@ -540,13 +732,41 @@ class _MentionsMixin(_ServiceBase):
                 raw_bytes = resolved.read_bytes()
             except OSError:
                 raw_bytes = b""
-            if raw_bytes and len(raw_bytes) <= _MAX_INLINE_IMAGE_BYTES:
-                return {
-                    "kind": "image",
-                    "mimeType": mime,
-                    "data": base64.b64encode(raw_bytes).decode("ascii"),
-                    "name": resolved.name,
-                }
+            if raw_bytes:
+                if len(raw_bytes) <= _MAX_INLINE_IMAGE_BYTES:
+                    candidate = {
+                        "kind": "image",
+                        "mimeType": mime,
+                        "data": base64.b64encode(raw_bytes).decode("ascii"),
+                        "name": resolved.name,
+                    }
+                    if max_bytes is None or _draft_serialized_bytes(candidate) <= max_bytes:
+                        return candidate
+                # Exceeds per-image cap or remaining batch budget: try downscaling raster preview.
+                for width in _INLINE_DOWNSCALE_WIDTHS:
+                    scaled = _downscale_raster_bytes(resolved, width)
+                    if scaled is None:
+                        continue
+                    scaled_bytes, scaled_mime = scaled
+                    if not scaled_bytes or len(scaled_bytes) > _MAX_INLINE_IMAGE_BYTES:
+                        continue
+                    candidate = {
+                        "kind": "image",
+                        "mimeType": scaled_mime,
+                        "data": base64.b64encode(scaled_bytes).decode("ascii"),
+                        "name": resolved.name,
+                    }
+                    if max_bytes is None or _draft_serialized_bytes(candidate) <= max_bytes:
+                        return candidate
+        if portable:
+            return self._build_portable_figure_text_draft(
+                rel_path,
+                title=title,
+                study_title=study_title,
+                caption=caption,
+                study_id=study_id,
+                study_cache=study_cache,
+            )
         return {
             "kind": "file",
             "uri": resolved.as_uri(),
@@ -656,41 +876,104 @@ class _MentionsMixin(_ServiceBase):
         *,
         claim_ids: Sequence[str] | None = None,
         quote: dict[str, Any] | None = None,
+        portable: bool = False,
+        max_drafts: int = _MAX_QUOTE_DRAFTS,
+        max_inline_total_bytes: int = _MAX_INLINE_TOTAL_BYTES,
     ) -> list[dict[str, Any]]:
         """Build structured Acpira `Draft` attachment(s) for an external workbench quote."""
         clean_text = (text or "").strip()
         meta = quote if isinstance(quote, dict) else {}
         kind = str(meta.get("kind") or "").strip().lower()
+        draft_cap = max(1, int(max_drafts))
+        byte_cap = max(0, int(max_inline_total_bytes))
 
         # 1. Explicit structured figure(s) or parsed Figure "..." (<path>)
         if kind == "figures" and isinstance(meta.get("paths"), list):
             fig_drafts: list[dict[str, Any]] = []
             seen_figs: set[str] = set()
+            study_cache: list[dict[str, Any]] | None = None
+            raw_items = meta.get("items") if isinstance(meta.get("items"), list) else None
+            item_meta_by_path: dict[str, dict[str, Any]] = {}
+            if raw_items:
+                for entry in raw_items:
+                    if isinstance(entry, dict) and isinstance(entry.get("path"), str):
+                        item_meta_by_path[entry["path"].strip()] = entry
+            used_bytes = 2
             for raw_p in meta["paths"]:
+                if len(fig_drafts) >= draft_cap:
+                    break
                 p_str = str(raw_p).strip()
                 if not p_str or p_str in seen_figs:
                     continue
                 seen_figs.add(p_str)
-                fd = self._build_figure_draft(p_str)
-                if fd is not None:
+                if portable and study_cache is None:
+                    study_cache = []
+                    with contextlib.suppress(Exception):
+                        listing = self.list_studies(filter_mode="all", include_thumbnails=False)
+                        raw_studies = listing.get("studies")
+                        if isinstance(raw_studies, list):
+                            study_cache = [s for s in raw_studies if isinstance(s, dict)]
+                entry_meta = item_meta_by_path.get(p_str) or {}
+                sep = 1 if fig_drafts else 0
+                remaining = max(0, byte_cap - used_bytes - sep)
+                fd = self._build_figure_draft(
+                    p_str,
+                    portable=portable,
+                    max_bytes=remaining,
+                    title=str(entry_meta.get("title") or ""),
+                    study_title=str(entry_meta.get("study") or entry_meta.get("study_title") or ""),
+                    caption=str(entry_meta.get("caption") or ""),
+                    study_id=str(entry_meta.get("study_id") or meta.get("study_id") or "").strip() or None,
+                    study_cache=study_cache,
+                )
+                if fd is None:
+                    continue
+                fd_bytes = _draft_serialized_bytes(fd)
+                if used_bytes + sep + fd_bytes <= byte_cap:
                     fig_drafts.append(fd)
+                    used_bytes += sep + fd_bytes
+                elif not fig_drafts:
+                    fig_drafts.extend(
+                        _trim_drafts_to_budget([fd], max_drafts=1, max_total_bytes=byte_cap)
+                    )
+                    break
+                else:
+                    break
             if fig_drafts:
                 return fig_drafts
 
         fig_path = str(meta.get("path") or "").strip() if kind == "figure" else ""
+        fig_title = str(meta.get("title") or "").strip() if kind == "figure" else ""
+        fig_study = str(meta.get("study") or meta.get("study_title") or "").strip() if kind == "figure" else ""
+        fig_caption = str(meta.get("caption") or "").strip() if kind == "figure" else ""
+        fig_study_id = str(meta.get("study_id") or "").strip() if kind == "figure" else ""
         if not fig_path:
             m_fig = _FIGURE_QUOTE_RE.match(clean_text)
             if m_fig:
                 fig_path = m_fig.group("path").strip()
+                fig_title = fig_title or (m_fig.group("title") or "").strip()
+                fig_study = fig_study or (m_fig.group("study") or "").strip()
         if fig_path:
-            fig_draft = self._build_figure_draft(fig_path)
+            fig_draft = self._build_figure_draft(
+                fig_path,
+                portable=portable,
+                max_bytes=max(0, byte_cap - 2),
+                title=fig_title,
+                study_title=fig_study,
+                caption=fig_caption,
+                study_id=fig_study_id or None,
+            )
             if fig_draft is not None:
-                return [fig_draft]
+                return _trim_drafts_to_budget(
+                    [fig_draft], max_drafts=draft_cap, max_total_bytes=byte_cap
+                )
 
         # 2. Section quote(s) (§N: Label) — check before claim_ids so quoting sections stages section chips
         if kind == "sections" and isinstance(meta.get("sections"), list):
             sec_drafts: list[dict[str, Any]] = []
             for entry in meta["sections"]:
+                if len(sec_drafts) >= draft_cap:
+                    break
                 if not isinstance(entry, dict):
                     continue
                 sec_cids = entry.get("claim_ids") if isinstance(entry.get("claim_ids"), list) else None
@@ -703,32 +986,44 @@ class _MentionsMixin(_ServiceBase):
                     )
                 )
             if sec_drafts:
-                return sec_drafts
+                return _trim_drafts_to_budget(
+                    sec_drafts, max_drafts=draft_cap, max_total_bytes=byte_cap
+                )
 
         if kind == "section":
-            return [
-                self._build_section_draft(
-                    str(meta.get("index") or "1"),
-                    str(meta.get("label") or ""),
-                    clean_text,
-                    claim_ids=claim_ids,
-                )
-            ]
+            return _trim_drafts_to_budget(
+                [
+                    self._build_section_draft(
+                        str(meta.get("index") or "1"),
+                        str(meta.get("label") or ""),
+                        clean_text,
+                        claim_ids=claim_ids,
+                    )
+                ],
+                max_drafts=draft_cap,
+                max_total_bytes=byte_cap,
+            )
         m_sec = _SECTION_QUOTE_RE.match(clean_text)
         if m_sec:
-            return [
-                self._build_section_draft(
-                    m_sec.group("index"),
-                    m_sec.group("label") or "",
-                    clean_text,
-                    claim_ids=claim_ids,
-                )
-            ]
+            return _trim_drafts_to_budget(
+                [
+                    self._build_section_draft(
+                        m_sec.group("index"),
+                        m_sec.group("label") or "",
+                        clean_text,
+                        claim_ids=claim_ids,
+                    )
+                ],
+                max_drafts=draft_cap,
+                max_total_bytes=byte_cap,
+            )
 
         # 3. Edge / link quote(s) (SRC → TGT, relation)
         if kind == "edges" and isinstance(meta.get("edges"), list):
             edge_drafts: list[dict[str, Any]] = []
             for entry in meta["edges"]:
+                if len(edge_drafts) >= draft_cap:
+                    break
                 if not isinstance(entry, dict):
                     continue
                 src_s = str(entry.get("source") or "").strip()
@@ -744,27 +1039,37 @@ class _MentionsMixin(_ServiceBase):
                     )
                 )
             if edge_drafts:
-                return edge_drafts
+                return _trim_drafts_to_budget(
+                    edge_drafts, max_drafts=draft_cap, max_total_bytes=byte_cap
+                )
 
         if kind == "edge" and meta.get("source") and meta.get("target"):
-            return [
-                self._build_edge_draft(
-                    str(meta["source"]).strip(),
-                    str(meta["target"]).strip(),
-                    str(meta.get("relation") or ""),
-                    clean_text,
-                )
-            ]
+            return _trim_drafts_to_budget(
+                [
+                    self._build_edge_draft(
+                        str(meta["source"]).strip(),
+                        str(meta["target"]).strip(),
+                        str(meta.get("relation") or ""),
+                        clean_text,
+                    )
+                ],
+                max_drafts=draft_cap,
+                max_total_bytes=byte_cap,
+            )
         m_edge = _EDGE_QUOTE_RE.match(clean_text)
         if m_edge:
-            return [
-                self._build_edge_draft(
-                    m_edge.group("src"),
-                    m_edge.group("tgt"),
-                    m_edge.group("rel") or "",
-                    clean_text,
-                )
-            ]
+            return _trim_drafts_to_budget(
+                [
+                    self._build_edge_draft(
+                        m_edge.group("src"),
+                        m_edge.group("tgt"),
+                        m_edge.group("rel") or "",
+                        clean_text,
+                    )
+                ],
+                max_drafts=draft_cap,
+                max_total_bytes=byte_cap,
+            )
 
         # 4. Explicit or claim_ids-tagged Knowledge Map claim(s)
         cleaned_cids = [str(c).strip() for c in (claim_ids or []) if isinstance(c, str) and str(c).strip()]
@@ -776,6 +1081,8 @@ class _MentionsMixin(_ServiceBase):
             claim_drafts: list[dict[str, Any]] = []
             seen_cids: set[str] = set()
             for cid in cleaned_cids:
+                if len(claim_drafts) >= draft_cap:
+                    break
                 if cid in seen_cids:
                     continue
                 seen_cids.add(cid)
@@ -783,13 +1090,17 @@ class _MentionsMixin(_ServiceBase):
                 if cd is not None:
                     claim_drafts.append(cd)
             if claim_drafts:
-                return claim_drafts
+                return _trim_drafts_to_budget(
+                    claim_drafts, max_drafts=draft_cap, max_total_bytes=byte_cap
+                )
 
         # 5. Study quote(s) (explicit or parsed Study "...")
         if kind == "studies" and isinstance(meta.get("study_ids"), list):
             st_drafts: list[dict[str, Any]] = []
             seen_sids: set[str] = set()
             for raw_sid in meta["study_ids"]:
+                if len(st_drafts) >= draft_cap:
+                    break
                 sid_str = str(raw_sid).strip()
                 if not sid_str or sid_str in seen_sids:
                     continue
@@ -798,7 +1109,9 @@ class _MentionsMixin(_ServiceBase):
                 if sd is not None:
                     st_drafts.append(sd)
             if st_drafts:
-                return st_drafts
+                return _trim_drafts_to_budget(
+                    st_drafts, max_drafts=draft_cap, max_total_bytes=byte_cap
+                )
 
         if kind == "study":
             st_draft = self._build_study_draft(
@@ -807,7 +1120,9 @@ class _MentionsMixin(_ServiceBase):
                 fallback_text=clean_text,
             )
             if st_draft is not None:
-                return [st_draft]
+                return _trim_drafts_to_budget(
+                    [st_draft], max_drafts=draft_cap, max_total_bytes=byte_cap
+                )
         else:
             m_study = _STUDY_QUOTE_RE.match(clean_text)
             if m_study:
@@ -816,17 +1131,23 @@ class _MentionsMixin(_ServiceBase):
                     fallback_text=clean_text,
                 )
                 if st_draft is not None:
-                    return [st_draft]
+                    return _trim_drafts_to_budget(
+                        [st_draft], max_drafts=draft_cap, max_total_bytes=byte_cap
+                    )
 
         # 6. Generic structured quote draft
-        return [
-            {
-                "kind": "text",
-                "name": _compact_label(clean_text.strip("()"), 32),
-                "text": clean_text,
-                "context": {
-                    "sourceId": "plugin:lemmata:quote",
-                    "sourceName": "Lemmata · Quote",
-                },
-            }
-        ]
+        return _trim_drafts_to_budget(
+            [
+                {
+                    "kind": "text",
+                    "name": _compact_label(clean_text.strip("()"), 32),
+                    "text": clean_text,
+                    "context": {
+                        "sourceId": "plugin:lemmata:quote",
+                        "sourceName": "Lemmata · Quote",
+                    },
+                }
+            ],
+            max_drafts=draft_cap,
+            max_total_bytes=byte_cap,
+        )

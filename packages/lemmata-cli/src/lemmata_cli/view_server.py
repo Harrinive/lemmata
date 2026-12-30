@@ -9,6 +9,7 @@ and URL-controlled `?tab=knowledge|compute` & `?theme=dark|light` support.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import html as _html
 import io
@@ -27,6 +28,7 @@ from lemmata_core import (
     CrosscheckOutcome,
     EdgeKind,
     KnowledgeEdge,
+    WorkActivity,
     load_lemmata_config,
     parse_claim_priority,
 )
@@ -34,6 +36,9 @@ from lemmata_hpc import AuthCircuitBreaker
 from lemmata_kg import (
     KnowledgeGraphEngine,
     list_active_work,
+    mark_active_session,
+    parse_claim_markdown,
+    record_activity,
     record_crosscheck,
     unlink_activity_claim,
 )
@@ -631,9 +636,136 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
         )
         raw_quote = params.get("quote")
         quote_meta = raw_quote if isinstance(raw_quote, dict) else None
+        raw_sess = params.get("session") or params.get("session_id")
+        quote_session = str(raw_sess).strip() if isinstance(raw_sess, str) and raw_sess.strip() else None
+        require_session = bool(params.get("require_session", False))
         return send_quote_to_acpira(
-            text, cwd=workspace, claim_ids=quote_claim_ids, quote=quote_meta
+            text,
+            cwd=workspace,
+            claim_ids=quote_claim_ids,
+            quote=quote_meta,
+            session=quote_session,
+            require_session=require_session,
         )
+    if method == "acpira.prepare_quote":
+        text = str(params.get("text") or "")
+        if not text.strip():
+            raise ValueError("Missing text")
+        raw_cids = params.get("claim_ids")
+        prep_claim_ids = (
+            [str(c).strip() for c in raw_cids if isinstance(c, str) and c.strip()]
+            if isinstance(raw_cids, list)
+            else []
+        )
+        raw_quote = params.get("quote")
+        quote_meta = raw_quote if isinstance(raw_quote, dict) else None
+        drafts = _svc().build_quote_drafts(
+            text,
+            claim_ids=prep_claim_ids or None,
+            quote=quote_meta,
+            portable=True,
+            max_drafts=16,
+            max_inline_total_bytes=3_500_000,
+        )
+        return {
+            "text": text,
+            "claim_ids": prep_claim_ids,
+            "quote": quote_meta,
+            "drafts": drafts,
+        }
+    if method == "acpira.prepare_crosscheck":
+        prompt = str(params.get("prompt") or "")
+        if not prompt.strip():
+            raise ValueError("Missing prompt")
+        raw_cid = params.get("claim_id")
+        primary_id = (
+            str(raw_cid).strip() if isinstance(raw_cid, str) and raw_cid.strip() else None
+        )
+        raw_cids = params.get("claim_ids")
+        cleaned_ids = (
+            list(dict.fromkeys(str(c).strip() for c in raw_cids if isinstance(c, str) and c.strip()))
+            if isinstance(raw_cids, list)
+            else []
+        )
+        if primary_id and primary_id not in cleaned_ids:
+            cleaned_ids.insert(0, primary_id)
+        elif cleaned_ids and not primary_id:
+            primary_id = cleaned_ids[0]
+        claim_title: str | None = None
+        if primary_id:
+            claim_md = workspace / "lemmata" / "claims" / f"{primary_id}.md"
+            if claim_md.is_file():
+                with contextlib.suppress(Exception):
+                    node, _ = parse_claim_markdown(
+                        claim_md.read_text(encoding="utf-8"), default_id=primary_id
+                    )
+                    if node.title.strip():
+                        claim_title = node.title.strip()
+        return {
+            "prompt": prompt,
+            "claim_id": primary_id,
+            "claim_ids": cleaned_ids,
+            "claim_title": claim_title,
+        }
+    if method == "acpira.record_remote_crosscheck":
+        sid = str(params.get("session_id") or "").strip()
+        if not sid:
+            raise ValueError("Missing session_id")
+        raw_cid = params.get("claim_id")
+        primary_id = (
+            str(raw_cid).strip() if isinstance(raw_cid, str) and raw_cid.strip() else None
+        )
+        raw_cids = params.get("claim_ids")
+        cleaned_ids = (
+            list(dict.fromkeys(str(c).strip() for c in raw_cids if isinstance(c, str) and c.strip()))
+            if isinstance(raw_cids, list)
+            else []
+        )
+        if primary_id and primary_id not in cleaned_ids:
+            cleaned_ids.insert(0, primary_id)
+        elif cleaned_ids and not primary_id:
+            primary_id = cleaned_ids[0]
+        raw_title = params.get("title")
+        if isinstance(raw_title, str) and raw_title.strip():
+            title = raw_title.strip()
+        elif len(cleaned_ids) > 1:
+            preview = ", ".join(cleaned_ids[:2])
+            extra_n = len(cleaned_ids) - 2
+            suffix = f" +{extra_n}" if extra_n > 0 else ""
+            title = f"Cross-check: {len(cleaned_ids)} claims ({preview}{suffix})"
+        elif primary_id:
+            looked_title = primary_id
+            claim_md = workspace / "lemmata" / "claims" / f"{primary_id}.md"
+            if claim_md.is_file():
+                with contextlib.suppress(Exception):
+                    node, _ = parse_claim_markdown(
+                        claim_md.read_text(encoding="utf-8"), default_id=primary_id
+                    )
+                    if node.title.strip():
+                        looked_title = node.title.strip()
+            title = f"Cross-check: {looked_title}"
+        else:
+            title = "Cross-check chat"
+        mark_active_session(workspace, sid, role="verify", title=title)
+        record_activity(
+            workspace,
+            WorkActivity(
+                id=sid,
+                kind="agent",
+                role="verify",
+                state="running",
+                claim_ids=cleaned_ids,
+                title=title,
+                summary=(
+                    f"Cross-check chat started for {len(cleaned_ids)} claims"
+                    if len(cleaned_ids) > 1
+                    else "Cross-check chat started"
+                ),
+                source="acpira",
+                session_id=sid,
+            ),
+        )
+        return {"recorded": True, "session_id": sid}
     if method in {"acpira.crosscheck", "acpira.verify"}:
         prompt = str(params.get("prompt") or "")
         if not prompt.strip():

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import hmac
+import inspect
 import json
 import os
 import secrets
@@ -19,12 +20,142 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
-MAX_BRIDGE_BODY_BYTES = 256 * 1024
+from lemmata_cli.vscode_workspace import normalize_workspace_key, parse_remote_ssh_workspace
 
-QuoteHandler = Callable[[str, str | None, list[str] | None], dict[str, Any] | None]
-VerifyHandler = Callable[[str, str, str | None], dict[str, Any] | None]
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+MAX_BRIDGE_BODY_BYTES = 6 * 1024 * 1024
+MAX_QUOTE_DRAFTS = 16
+MAX_QUOTE_DRAFTS_BYTES = 4 * 1024 * 1024
+_VALID_DRAFT_KINDS = frozenset({"text", "image", "file", "selection", "quote"})
+
+QuoteHandler = Callable[..., dict[str, Any] | None]
+VerifyHandler = Callable[..., dict[str, Any] | None]
 FocusHandler = Callable[[str], dict[str, Any] | None]
+
+
+def validate_quote_drafts(drafts: Any, *, cwd: str | None = None) -> list[dict[str, Any]]:
+    """Validate prebuilt Acpira composer drafts at the bridge/runtime boundary."""
+    if not isinstance(drafts, list):
+        raise ValueError("'drafts' must be a list of draft objects")
+    if len(drafts) > MAX_QUOTE_DRAFTS:
+        raise ValueError(f"'drafts' exceeds maximum of {MAX_QUOTE_DRAFTS} items")
+
+    is_remote_ssh = bool(
+        isinstance(cwd, str)
+        and (
+            cwd.strip().lower().startswith("ssh://")
+            or parse_remote_ssh_workspace(cwd) is not None
+        )
+    )
+
+    validated: list[dict[str, Any]] = []
+    for idx, entry in enumerate(drafts):
+        if not isinstance(entry, dict):
+            raise ValueError(f"drafts[{idx}] must be an object")
+        kind = entry.get("kind")
+        if not isinstance(kind, str) or kind not in _VALID_DRAFT_KINDS:
+            raise ValueError(f"drafts[{idx}] has unsupported kind {kind!r}")
+        if kind == "text":
+            name = entry.get("name")
+            body = entry.get("text")
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError(f"drafts[{idx}] ('text') requires non-empty 'name'")
+            if not isinstance(body, str) or not body.strip():
+                raise ValueError(f"drafts[{idx}] ('text') requires non-empty 'text'")
+            ctx = entry.get("context")
+            if ctx is not None:
+                if not isinstance(ctx, dict):
+                    raise ValueError(f"drafts[{idx}].context must be an object")
+                for ck in ("sourceId", "sourceName", "uri", "comment"):
+                    cv = ctx.get(ck)
+                    if cv is not None and not isinstance(cv, str):
+                        raise ValueError(f"drafts[{idx}].context.{ck} must be a string")
+        elif kind == "image":
+            mime = entry.get("mimeType")
+            b64_data = entry.get("data")
+            if not isinstance(mime, str) or not mime.strip().startswith("image/"):
+                raise ValueError(f"drafts[{idx}] ('image') requires valid 'mimeType'")
+            if not isinstance(b64_data, str) or not b64_data.strip():
+                raise ValueError(f"drafts[{idx}] ('image') requires non-empty base64 'data'")
+            img_name = entry.get("name")
+            if img_name is not None and not isinstance(img_name, str):
+                raise ValueError(f"drafts[{idx}] ('image') 'name' must be a string")
+        elif kind == "file":
+            if is_remote_ssh:
+                raise ValueError(
+                    f"drafts[{idx}] ('file') is not permitted for remote ssh:// workspaces"
+                )
+            uri = entry.get("uri")
+            name = entry.get("name")
+            if not isinstance(uri, str) or not uri.strip():
+                raise ValueError(f"drafts[{idx}] ('file') requires non-empty 'uri'")
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError(f"drafts[{idx}] ('file') requires non-empty 'name'")
+        elif kind == "selection":
+            uri = entry.get("uri")
+            body = entry.get("text")
+            if not isinstance(uri, str) or not uri.strip():
+                raise ValueError(f"drafts[{idx}] ('selection') requires non-empty 'uri'")
+            if not isinstance(body, str) or not body.strip():
+                raise ValueError(f"drafts[{idx}] ('selection') requires non-empty 'text'")
+        elif kind == "quote":
+            body = entry.get("text")
+            if not isinstance(body, str) or not body.strip():
+                raise ValueError(f"drafts[{idx}] ('quote') requires non-empty 'text'")
+        validated.append(dict(entry))
+
+    try:
+        serialized = json.dumps(validated, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid JSON value in 'drafts': {exc}") from exc
+    if len(serialized) > MAX_QUOTE_DRAFTS_BYTES:
+        raise ValueError(
+            f"'drafts' serialized payload exceeds {MAX_QUOTE_DRAFTS_BYTES} bytes limit"
+        )
+    return validated
+
+
+def _call_with_supported_kwargs(
+    fn: Callable[..., Any],
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    *,
+    session_value: str | None = None,
+) -> Any:
+    """Invoke `fn(*args, ...)` forwarding only keyword arguments accepted by `fn`'s signature."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return fn(*args)
+    params = sig.parameters
+    accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    filtered: dict[str, Any] = {}
+    for key, val in kwargs.items():
+        if accepts_var_kw or (
+            key in params
+            and params[key].kind
+            in (
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.KEYWORD_ONLY,
+            )
+        ):
+            filtered[key] = val
+    if session_value is not None:
+        if "session_id" in params and params["session_id"].kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        ):
+            filtered["session_id"] = session_value
+        elif (
+            "session" in params
+            and params["session"].kind
+            in (
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.KEYWORD_ONLY,
+            )
+        ) or accepts_var_kw:
+            filtered["session"] = session_value
+    return fn(*args, **filtered)
 
 
 def bridge_state_path() -> Path:
@@ -192,14 +323,40 @@ class AcpiraLocalBridge:
                     )
                     raw_quote = data.get("quote")
                     quote_meta = raw_quote if isinstance(raw_quote, dict) else None
+                    raw_drafts = data.get("drafts")
+                    validated_drafts: list[dict[str, Any]] | None = None
+                    if raw_drafts is not None:
+                        try:
+                            validated_drafts = validate_quote_drafts(raw_drafts, cwd=cwd)
+                        except ValueError as exc:
+                            self._send_json(
+                                {"error": str(exc)}, status=HTTPStatus.BAD_REQUEST
+                            )
+                            return
+                    raw_sess = (
+                        data.get("session")
+                        if data.get("session") is not None
+                        else data.get("session_id")
+                    )
+                    explicit_session = (
+                        str(raw_sess).strip()
+                        if isinstance(raw_sess, str) and raw_sess.strip()
+                        else None
+                    )
+                    opt_quote_kwargs: dict[str, Any] = {}
+                    if quote_meta is not None:
+                        opt_quote_kwargs["quote"] = quote_meta
+                    if validated_drafts is not None:
+                        opt_quote_kwargs["drafts"] = validated_drafts
+                    if "require_session" in data:
+                        opt_quote_kwargs["require_session"] = bool(data.get("require_session"))
                     try:
-                        if quote_meta is not None:
-                            try:
-                                extra = on_quote(text, cwd, claim_ids, quote=quote_meta)  # type: ignore[call-arg]
-                            except TypeError:
-                                extra = on_quote(text, cwd, claim_ids)
-                        else:
-                            extra = on_quote(text, cwd, claim_ids)
+                        extra = _call_with_supported_kwargs(
+                            on_quote,
+                            (text, cwd, claim_ids),
+                            opt_quote_kwargs,
+                            session_value=explicit_session,
+                        )
                     except Exception as exc:
                         self._send_json(
                             {"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR
@@ -238,14 +395,23 @@ class AcpiraLocalBridge:
                         claim_ids = [claim_id]
                     elif claim_ids and not claim_id:
                         claim_id = claim_ids[0]
+                    raw_title = data.get("claim_title")
+                    claim_title = (
+                        str(raw_title).strip()
+                        if isinstance(raw_title, str) and raw_title.strip()
+                        else None
+                    )
+                    opt_verify_kwargs: dict[str, Any] = {}
+                    if claim_ids:
+                        opt_verify_kwargs["claim_ids"] = claim_ids
+                    if claim_title is not None:
+                        opt_verify_kwargs["claim_title"] = claim_title
                     try:
-                        if claim_ids:
-                            try:
-                                extra = on_verify(prompt, cwd_raw.strip(), claim_id, claim_ids=claim_ids)  # type: ignore[call-arg]
-                            except TypeError:
-                                extra = on_verify(prompt, cwd_raw.strip(), claim_id)
-                        else:
-                            extra = on_verify(prompt, cwd_raw.strip(), claim_id)
+                        extra = _call_with_supported_kwargs(
+                            on_verify,
+                            (prompt, cwd_raw.strip(), claim_id),
+                            opt_verify_kwargs,
+                        )
                     except Exception as exc:
                         self._send_json(
                             {"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR
@@ -449,19 +615,28 @@ def send_quote_to_acpira(
     cwd: Path | str | None = None,
     claim_ids: list[str] | None = None,
     quote: dict[str, Any] | None = None,
-    timeout: float = 3.0,
+    drafts: list[dict[str, Any]] | None = None,
+    session: str | None = None,
+    require_session: bool = False,
+    timeout: float = 3.5,
     state_path: Path | None = None,
 ) -> dict[str, Any]:
     """Send a formatted claim/study/figure quote to the live Acpira composer or return clipboard fallback."""
     if not isinstance(text, str) or not text.strip():
         raise ValueError("Quote text must be a non-empty string")
-    resolved_cwd = str(Path(cwd).expanduser().resolve()) if cwd is not None else None
+    resolved_cwd = normalize_workspace_key(cwd)
     payload: dict[str, Any] = {"text": text, "cwd": resolved_cwd}
     cleaned_claims = [str(c).strip() for c in (claim_ids or []) if str(c).strip()]
     if cleaned_claims:
         payload["claim_ids"] = cleaned_claims
     if isinstance(quote, dict) and quote:
         payload["quote"] = quote
+    if drafts is not None:
+        payload["drafts"] = drafts
+    if isinstance(session, str) and session.strip():
+        payload["session"] = session.strip()
+    if require_session:
+        payload["require_session"] = True
     return _post_bridge(
         "/quote",
         payload,
@@ -476,13 +651,16 @@ def start_crosscheck_in_acpira(
     cwd: Path | str,
     claim_id: str | None = None,
     claim_ids: list[str] | None = None,
-    timeout: float = 3.0,
+    claim_title: str | None = None,
+    timeout: float = 12.0,
     state_path: Path | None = None,
 ) -> dict[str, Any]:
     """Start a cross-check chat in Acpira or return clipboard fallback."""
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("Cross-check prompt must be a non-empty string")
-    resolved_cwd = str(Path(cwd).expanduser().resolve())
+    resolved_cwd = normalize_workspace_key(cwd)
+    if not resolved_cwd:
+        raise ValueError("Cross-check cwd must be a non-empty path or ssh:// URI")
     cleaned_ids = list(dict.fromkeys(str(c).strip() for c in (claim_ids or []) if str(c).strip()))
     primary_id = (claim_id or "").strip() or (cleaned_ids[0] if cleaned_ids else None)
     if primary_id and primary_id not in cleaned_ids:
@@ -490,6 +668,8 @@ def start_crosscheck_in_acpira(
     payload: dict[str, Any] = {"prompt": prompt, "cwd": resolved_cwd, "claim_id": primary_id}
     if cleaned_ids:
         payload["claim_ids"] = cleaned_ids
+    if isinstance(claim_title, str) and claim_title.strip():
+        payload["claim_title"] = claim_title.strip()
     res = _post_bridge(
         "/crosscheck",
         payload,
@@ -512,7 +692,8 @@ def start_verify_in_acpira(
     cwd: Path | str,
     claim_id: str | None = None,
     claim_ids: list[str] | None = None,
-    timeout: float = 3.0,
+    claim_title: str | None = None,
+    timeout: float = 12.0,
     state_path: Path | None = None,
 ) -> dict[str, Any]:
     """Backward-compatible alias for `start_crosscheck_in_acpira`."""
@@ -521,6 +702,7 @@ def start_verify_in_acpira(
         cwd=cwd,
         claim_id=claim_id,
         claim_ids=claim_ids,
+        claim_title=claim_title,
         timeout=timeout,
         state_path=state_path,
     )
@@ -549,6 +731,9 @@ def focus_session_in_acpira(
 
 __all__ = [
     "LOOPBACK_HOSTS",
+    "MAX_BRIDGE_BODY_BYTES",
+    "MAX_QUOTE_DRAFTS",
+    "MAX_QUOTE_DRAFTS_BYTES",
     "AcpiraLocalBridge",
     "FocusHandler",
     "QuoteHandler",
@@ -560,4 +745,5 @@ __all__ = [
     "send_quote_to_acpira",
     "start_crosscheck_in_acpira",
     "start_verify_in_acpira",
+    "validate_quote_drafts",
 ]

@@ -21,11 +21,12 @@ import contextlib
 import json
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
@@ -98,11 +99,16 @@ def _bootstrap_workspace_python() -> None:
 
 _bootstrap_workspace_python()
 
-from acpira_plugin import Plugin  # noqa: E402
-from lemmata_cli.acpira_bridge import AcpiraLocalBridge, bridge_state_path  # noqa: E402
+from acpira_plugin import Plugin, _lookup_session_cwd_in_db  # noqa: E402
+from lemmata_cli.acpira_bridge import (  # noqa: E402
+    AcpiraLocalBridge,
+    bridge_state_path,
+    validate_quote_drafts,
+)
 from lemmata_cli.view_server import dispatch_canvas_rpc  # noqa: E402
 from lemmata_cli.vscode_workspace import (  # noqa: E402
     RemoteSSHWorkspace,
+    format_remote_ssh_uri,
     open_remote_vscode,
     parse_remote_ssh_workspace,
 )
@@ -373,11 +379,237 @@ class _SessionsDbArchiveWatcher:
             self._stop_event.wait(timeout=self._poll_interval)
 
 
+_SSH_G_CACHE_LOCK = threading.Lock()
+_SSH_G_CACHE_TTL_SECONDS = 60.0
+_SSH_G_CACHE_MAX_ENTRIES = 256
+_SSH_G_CACHE: dict[tuple[str, str, int], tuple[float, tuple[str, int, str] | None]] = {}
+_TRIVIAL_REMOTE_TOP_DIRS = frozenset({"home", "Users", "root", "tmp", "srv", "var", "opt"})
+_TRIVIAL_REMOTE_HOME_PARENTS = frozenset({"home", "Users"})
+
+
+def _acpira_connections_path() -> Path:
+    raw_home = os.environ.get("ACPIRA_HOME", "").strip()
+    if raw_home:
+        return Path(raw_home).expanduser() / "connections.json"
+    return Path.home() / ".acpira" / "connections.json"
+
+
+def _load_acpira_connection_hosts() -> list[str]:
+    """Read enabled SSH host aliases from `~/.acpira/connections.json` (preserving exact case)."""
+    path = _acpira_connections_path()
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, ValueError):
+        return []
+
+    raw_entries: list[Any] = []
+    if isinstance(data, dict):
+        for key in ("hosts", "connections"):
+            val = data.get(key)
+            if isinstance(val, list):
+                raw_entries.extend(val)
+            elif isinstance(val, dict):
+                for alias_k, alias_v in val.items():
+                    if isinstance(alias_v, dict):
+                        entry_copy = dict(alias_v)
+                        entry_copy.setdefault("alias", alias_k)
+                        raw_entries.append(entry_copy)
+                    elif isinstance(alias_k, str) and alias_k.strip():
+                        raw_entries.append(alias_k)
+    elif isinstance(data, list):
+        raw_entries.extend(data)
+
+    aliases: list[str] = []
+    seen: set[str] = set()
+    for entry in raw_entries:
+        alias: str | None = None
+        if isinstance(entry, str):
+            alias = entry.strip() or None
+        elif isinstance(entry, dict):
+            if entry.get("enabled") is False or entry.get("disabled") is True:
+                continue
+            for field in ("alias", "host", "hostName", "name"):
+                val = entry.get(field)
+                if isinstance(val, str) and val.strip():
+                    alias = val.strip()
+                    break
+        if alias and alias not in seen:
+            seen.add(alias)
+            aliases.append(alias)
+    return aliases
+
+
+def _query_ssh_g_endpoint(
+    host: str,
+    *,
+    user: str | None = None,
+    port: int | None = None,
+) -> tuple[str, int, str] | None:
+    """Resolve `(hostname.lower(), port, user)` via local `ssh -G` with 60 s TTL cache."""
+    clean_host = (host or "").strip()
+    if not clean_host or clean_host.startswith("-"):
+        return None
+    clean_user = (user or "").strip()
+    clean_port = int(port) if port is not None else 0
+    cache_key = (clean_host, clean_user, clean_port)
+    now = time.monotonic()
+
+    with _SSH_G_CACHE_LOCK:
+        cached = _SSH_G_CACHE.get(cache_key)
+        if cached is not None and (now - cached[0]) < _SSH_G_CACHE_TTL_SECONDS:
+            return cached[1]
+
+    target_spec = f"{clean_user}@{clean_host}" if clean_user else clean_host
+    cmd = ["ssh", "-G"]
+    if clean_port > 0:
+        cmd.extend(["-p", str(clean_port)])
+    cmd.extend(["--", target_spec])
+
+    result: tuple[str, int, str] | None = None
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            resolved_hostname = ""
+            resolved_port = 22
+            resolved_user = ""
+            for line in proc.stdout.splitlines():
+                parts = line.strip().split(None, 1)
+                if len(parts) != 2:
+                    continue
+                key_l = parts[0].lower()
+                val = parts[1].strip()
+                if key_l == "hostname" and not resolved_hostname:
+                    resolved_hostname = val.lower()
+                elif key_l == "port":
+                    with contextlib.suppress(ValueError):
+                        resolved_port = int(val)
+                elif key_l == "user" and not resolved_user:
+                    resolved_user = val
+            if resolved_hostname:
+                result = (resolved_hostname, resolved_port, resolved_user)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        result = None
+
+    with _SSH_G_CACHE_LOCK:
+        if len(_SSH_G_CACHE) >= _SSH_G_CACHE_MAX_ENTRIES:
+            expired = [
+                k for k, (ts, _) in _SSH_G_CACHE.items() if (now - ts) >= _SSH_G_CACHE_TTL_SECONDS
+            ]
+            for k in expired:
+                _SSH_G_CACHE.pop(k, None)
+            if len(_SSH_G_CACHE) >= _SSH_G_CACHE_MAX_ENTRIES:
+                _SSH_G_CACHE.clear()
+        _SSH_G_CACHE[cache_key] = (now, result)
+    return result
+
+
+def _resolve_ssh_host_alias(
+    remote: RemoteSSHWorkspace,
+    candidate_hosts: Sequence[str],
+) -> str | None:
+    """Resolve `remote` against candidate Acpira SSH aliases across 3 tiers.
+
+    Tier 1: Exact alias match (when no explicit `user`/`port` disambiguates).
+    Tier 2: Unambiguous case-insensitive alias match (when no explicit `user`/`port`).
+    Tier 3: TTL-cached (60 s) local `ssh -G` match on `(hostname.lower(), port)` + compatible `user`.
+    """
+    deduped = list(dict.fromkeys(h.strip() for h in candidate_hosts if isinstance(h, str) and h.strip()))
+    if not deduped:
+        return None
+
+    has_explicit_user_or_port = remote.user is not None or remote.port is not None
+
+    if not has_explicit_user_or_port:
+        # Tier 1: exact alias
+        if remote.host in deduped:
+            return remote.host
+        # Tier 2: unambiguous case-insensitive alias
+        ci_matches = [c for c in deduped if c.lower() == remote.host.lower()]
+        if len(ci_matches) == 1:
+            return ci_matches[0]
+
+    # Tier 3: local `ssh -G` endpoint match on `(hostname.lower(), port)` + compatible `user`
+    target_ep = _query_ssh_g_endpoint(remote.host, user=remote.user, port=remote.port)
+    if target_ep is None:
+        return None
+    target_hn, target_port, target_user = target_ep
+    ep_matches: list[str] = []
+    for cand in deduped:
+        cand_ep = _query_ssh_g_endpoint(cand)
+        if cand_ep is None:
+            continue
+        cand_hn, cand_port, cand_user = cand_ep
+        if cand_hn != target_hn or cand_port != target_port:
+            continue
+        if target_user and cand_user and target_user != cand_user:
+            continue
+        ep_matches.append(cand)
+
+    if len(ep_matches) == 1:
+        return ep_matches[0]
+    if len(ep_matches) > 1:
+        if remote.host in ep_matches:
+            return remote.host
+        ci_ep = [m for m in ep_matches if m.lower() == remote.host.lower()]
+        if len(ci_ep) == 1:
+            return ci_ep[0]
+    return None
+
+
+def _canonicalize_remote_ssh_workspace(
+    remote: RemoteSSHWorkspace,
+    *,
+    live_hosts: Sequence[str] = (),
+) -> RemoteSSHWorkspace:
+    """Canonicalize a remote SSH workspace host against `connections.json` and live sessions."""
+    conn_hosts = _load_acpira_connection_hosts()
+    matched = _resolve_ssh_host_alias(remote, conn_hosts) if conn_hosts else None
+    if matched is None and live_hosts:
+        matched = _resolve_ssh_host_alias(remote, [*conn_hosts, *live_hosts])
+    if matched is not None:
+        return RemoteSSHWorkspace(host=matched, remote_path=remote.remote_path)
+    return remote
+
+
+def _collect_live_remote_hosts(sessions: list[dict[str, Any]] | None = None) -> list[str]:
+    source = sessions if sessions is not None else (plugin.session_list() if plugin.engine_connected else None)
+    if not source:
+        return []
+    hosts: list[str] = []
+    seen: set[str] = set()
+    for sess in source:
+        scwd = sess.get("cwd")
+        if not isinstance(scwd, str):
+            continue
+        sremote = parse_remote_ssh_workspace(scwd)
+        if sremote is not None and sremote.host not in seen:
+            seen.add(sremote.host)
+            hosts.append(sremote.host)
+    return hosts
+
+
+def _is_non_trivial_remote_root(path: PurePosixPath) -> bool:
+    parts = path.parts
+    if len(parts) <= 1:
+        return False
+    if len(parts) == 2 and parts[1] in _TRIVIAL_REMOTE_TOP_DIRS:
+        return False
+    return not (len(parts) == 3 and parts[1] in _TRIVIAL_REMOTE_HOME_PARENTS)
+
+
 def _resolve_local_path(raw: str | None) -> Path | None:
     if not isinstance(raw, str) or not raw.strip():
         return None
     cleaned = raw.strip()
-    if cleaned.startswith("ssh://"):
+    if cleaned.lower().startswith("ssh://") or parse_remote_ssh_workspace(cleaned) is not None:
         return None
     try:
         return Path(cleaned).expanduser().resolve()
@@ -405,15 +637,22 @@ def _session_recency_key(sess: dict[str, Any]) -> str:
 def _find_matching_session_id(cwd: str | None) -> str | None:
     if not plugin.engine_connected:
         return None
-    target_path = _resolve_local_path(cwd)
-    target_cwd = str(target_path) if target_path is not None else (
-        cwd.strip() if isinstance(cwd, str) and cwd.strip() else None
-    )
+    target_remote = parse_remote_ssh_workspace(cwd)
+    target_path = None if target_remote is not None else _resolve_local_path(cwd)
+    if target_remote is not None:
+        preflight_remote = _canonicalize_remote_ssh_workspace(target_remote)
+        target_cwd: str | None = format_remote_ssh_uri(preflight_remote)
+    elif target_path is not None:
+        target_cwd = str(target_path)
+    else:
+        target_cwd = cwd.strip() if isinstance(cwd, str) and cwd.strip() else None
 
     def _collect_live(
         raw_sessions: list[dict[str, Any]] | None,
-    ) -> list[tuple[int, str, dict[str, Any], Path | None, str | None]]:
-        out: list[tuple[int, str, dict[str, Any], Path | None, str | None]] = []
+    ) -> list[tuple[int, str, dict[str, Any], Path | None, str | None, RemoteSSHWorkspace | None]]:
+        out: list[
+            tuple[int, str, dict[str, Any], Path | None, str | None, RemoteSSHWorkspace | None]
+        ] = []
         if not raw_sessions:
             return out
         for idx, sess in enumerate(raw_sessions):
@@ -424,13 +663,21 @@ def _find_matching_session_id(cwd: str | None) -> str | None:
                 plugin.forget_session(sid)
                 continue
             scwd_raw = sess.get("cwd")
-            spath = _resolve_local_path(scwd_raw) if isinstance(scwd_raw, str) else None
-            cwd_key = (
-                str(spath)
-                if spath is not None
-                else (scwd_raw.strip() if isinstance(scwd_raw, str) and scwd_raw.strip() else None)
+            sremote = parse_remote_ssh_workspace(scwd_raw) if isinstance(scwd_raw, str) else None
+            spath = (
+                None
+                if sremote is not None
+                else (_resolve_local_path(scwd_raw) if isinstance(scwd_raw, str) else None)
             )
-            out.append((idx, sid, sess, spath, cwd_key))
+            if sremote is not None:
+                cwd_key: str | None = format_remote_ssh_uri(sremote)
+            elif spath is not None:
+                cwd_key = str(spath)
+            else:
+                cwd_key = (
+                    scwd_raw.strip() if isinstance(scwd_raw, str) and scwd_raw.strip() else None
+                )
+            out.append((idx, sid, sess, spath, cwd_key, sremote))
         return out
 
     sessions = plugin.session_list(cwd=target_cwd) if target_cwd else plugin.session_list()
@@ -444,9 +691,9 @@ def _find_matching_session_id(cwd: str | None) -> str | None:
     active_by_cwd = plugin.get_active_sessions_by_cwd()
 
     def _recency_rank(
-        entry: tuple[int, str, dict[str, Any], Path | None, str | None],
+        entry: tuple[int, str, dict[str, Any], Path | None, str | None, RemoteSSHWorkspace | None],
     ) -> tuple[int, int, str, int]:
-        idx, sid, sess, _, cwd_key = entry
+        idx, sid, sess, _, cwd_key, _ = entry
         is_global = 1 if (global_active and sid == global_active) else 0
         is_cwd = 1 if (cwd_key and active_by_cwd.get(cwd_key) == sid) else 0
         return (is_global, is_cwd, _session_recency_key(sess), -idx)
@@ -454,8 +701,63 @@ def _find_matching_session_id(cwd: str | None) -> str | None:
     if target_cwd is None:
         return max(live, key=_recency_rank)[1]
 
-    # Tier 1: exact workspace match (prefer currently viewed session, then most recently updated —
-    # never let a stale pinned session hijack quotes from an active session).
+    if target_remote is not None:
+        live_hosts = list(
+            dict.fromkeys(entry[5].host for entry in live if entry[5] is not None)
+        )
+        resolved_target = _canonicalize_remote_ssh_workspace(target_remote, live_hosts=live_hosts)
+        target_posix = PurePosixPath(resolved_target.remote_path)
+
+        def _same_remote_host(sremote: RemoteSSHWorkspace) -> bool:
+            if (
+                sremote.host == resolved_target.host
+                and sremote.user == resolved_target.user
+                and sremote.port == resolved_target.port
+            ):
+                return True
+            s_canon = _canonicalize_remote_ssh_workspace(sremote, live_hosts=live_hosts)
+            return (
+                s_canon.host == resolved_target.host
+                and s_canon.user == resolved_target.user
+                and s_canon.port == resolved_target.port
+            )
+
+        # Tier 1: exact remote workspace match
+        exact_remote = [
+            entry
+            for entry in live
+            if entry[5] is not None
+            and _same_remote_host(entry[5])
+            and PurePosixPath(entry[5].remote_path) == target_posix
+        ]
+        if exact_remote:
+            return max(exact_remote, key=_recency_rank)[1]
+
+        # Tier 2: nested remote subfolder match (guarding trivial remote roots)
+        nested_remote: list[tuple[tuple[int, int, int, int, str, int], str]] = []
+        for entry in live:
+            idx, sid, sess, _, cwd_key, sremote = entry
+            if sremote is None or not _same_remote_host(sremote):
+                continue
+            sess_posix = PurePosixPath(sremote.remote_path)
+            if _is_non_trivial_remote_root(sess_posix) and target_posix.is_relative_to(sess_posix):
+                is_ancestor = 1
+                depth_score = len(sess_posix.parts)
+            elif _is_non_trivial_remote_root(target_posix) and sess_posix.is_relative_to(target_posix):
+                is_ancestor = 0
+                depth_score = -len(sess_posix.parts)
+            else:
+                continue
+            is_global = 1 if (global_active and sid == global_active) else 0
+            is_cwd = 1 if (cwd_key and active_by_cwd.get(cwd_key) == sid) else 0
+            rank = (is_global, is_ancestor, depth_score, is_cwd, _session_recency_key(sess), -idx)
+            nested_remote.append((rank, sid))
+        if nested_remote:
+            return max(nested_remote, key=lambda item: item[0])[1]
+        return None
+
+    # Tier 1: exact local workspace match (prefer currently viewed session, then most recently
+    # updated — never let a stale pinned session hijack quotes from an active session).
     exact = [
         entry
         for entry in live
@@ -470,7 +772,7 @@ def _find_matching_session_id(cwd: str | None) -> str | None:
     if target_path is not None:
         nested: list[tuple[tuple[int, int, int, int, str, int], str]] = []
         for entry in live:
-            idx, sid, sess, spath, cwd_key = entry
+            idx, sid, sess, spath, cwd_key, _ = entry
             if spath is None:
                 continue
             is_ancestor = 0
@@ -638,17 +940,40 @@ def _handle_bridge_quote(
     *,
     session_id: str | None = None,
     quote: dict[str, Any] | None = None,
+    drafts: list[dict[str, Any]] | None = None,
+    require_session: bool = False,
 ) -> dict[str, Any]:
-    if cwd and cwd.strip():
-        _remember_activity_workspace(Path(cwd.strip()))
+    local_ws = _local_dir_if_exists(cwd)
+    if local_ws is not None:
+        _remember_activity_workspace(local_ws)
     sid = (
         session_id.strip()
         if isinstance(session_id, str) and session_id.strip()
         else _find_matching_session_id(cwd)
     )
-    drafts = _build_structured_quote_drafts(text, cwd, claim_ids=claim_ids, quote=quote)
-    _deliver_composer_quote(text, sid=sid, drafts=drafts)
-    if sid and claim_ids:
+    if require_session and sid is None:
+        return {
+            "delivered": False,
+            "via": "clipboard_fallback",
+            "session": None,
+            "reason": "No matching Acpira session for workspace",
+        }
+    if drafts is not None:
+        validated = validate_quote_drafts(drafts, cwd=cwd)
+        resolved_drafts = (
+            validated
+            if validated
+            else _build_structured_quote_drafts(text, cwd, claim_ids=claim_ids, quote=quote)
+        )
+    else:
+        resolved_drafts = _build_structured_quote_drafts(
+            text, cwd, claim_ids=claim_ids, quote=quote
+        )
+    _deliver_composer_quote(text, sid=sid, drafts=resolved_drafts)
+    is_remote_session = parse_remote_ssh_workspace(cwd) is not None or (
+        sid is not None and parse_remote_ssh_workspace(plugin.get_cached_session_cwd(sid)) is not None
+    )
+    if sid and claim_ids and not is_remote_session:
         cleaned = [str(c).strip() for c in claim_ids if isinstance(c, str) and c.strip()]
         if cleaned:
             now = time.monotonic()
@@ -669,16 +994,32 @@ def _handle_bridge_verify(
     claim_id: str | None,
     *,
     claim_ids: list[str] | None = None,
+    claim_title: str | None = None,
 ) -> dict[str, Any]:
     if not plugin.engine_connected:
         raise RuntimeError("Acpira engine is not connected")
-    sid = plugin.session_start(cwd=str(cwd), prompt=prompt, category="verify")
+    raw_cwd = str(cwd).strip()
+    remote = parse_remote_ssh_workspace(raw_cwd)
+    if remote is not None:
+        conn_hosts = _load_acpira_connection_hosts()
+        matched_alias = _resolve_ssh_host_alias(remote, conn_hosts) if conn_hosts else None
+        if matched_alias is None:
+            live_hosts = _collect_live_remote_hosts()
+            canonical_remote = _canonicalize_remote_ssh_workspace(remote, live_hosts=live_hosts)
+        else:
+            canonical_remote = RemoteSSHWorkspace(
+                host=matched_alias, remote_path=remote.remote_path
+            )
+        canonical_cwd = format_remote_ssh_uri(canonical_remote)
+    else:
+        canonical_cwd = raw_cwd
+
+    sid = plugin.session_start(cwd=canonical_cwd, prompt=prompt, category="verify")
     if not sid:
         raise RuntimeError("Acpira did not return a session id for cross-check chat")
-    ws_path = Path(cwd)
-    plugin.set_cached_session_cwd(sid, str(ws_path))
-    plugin.set_last_active_cwd(str(ws_path))
-    plugin.note_active_session(sid, str(ws_path))
+    plugin.set_cached_session_cwd(sid, canonical_cwd)
+    plugin.set_last_active_cwd(canonical_cwd)
+    plugin.note_active_session(sid, canonical_cwd)
     cleaned_ids = list(
         dict.fromkeys(
             [
@@ -692,8 +1033,9 @@ def _handle_bridge_verify(
         )
     )
     primary_id = cleaned_ids[0] if cleaned_ids else None
+    ws_path = _local_dir_if_exists(canonical_cwd)
     with contextlib.suppress(Exception):
-        if ws_path.is_dir():
+        if ws_path is not None:
             _remember_activity_workspace(ws_path)
             if len(cleaned_ids) > 1:
                 preview = ", ".join(cleaned_ids[:2])
@@ -701,8 +1043,12 @@ def _handle_bridge_verify(
                 suffix = f" +{extra_n}" if extra_n > 0 else ""
                 title = f"Cross-check: {len(cleaned_ids)} claims ({preview}{suffix})"
             elif primary_id:
-                claim_title = _claim_title_or_default(ws_path, primary_id, primary_id)
-                title = f"Cross-check: {claim_title}"
+                resolved_title = (
+                    claim_title.strip()
+                    if isinstance(claim_title, str) and claim_title.strip()
+                    else _claim_title_or_default(ws_path, primary_id, primary_id)
+                )
+                title = f"Cross-check: {resolved_title}"
             else:
                 title = "Cross-check chat"
             mark_active_session(ws_path, sid, role="verify", title=title)
@@ -741,21 +1087,53 @@ def _handle_bridge_verify(
         else (
             f"Opened cross-check chat for {primary_id}"
             if primary_id
-            else "Opened cross-check chat"
+            else (
+                f"Opened cross-check chat for {claim_title.strip()}"
+                if isinstance(claim_title, str) and claim_title.strip()
+                else "Opened cross-check chat"
+            )
         )
     )
     plugin.ui_toast(toast_msg)
-    return {"session": sid, "claim_id": primary_id, "claim_ids": cleaned_ids, "opened": opened}
+    return {
+        "session": sid,
+        "claim_id": primary_id,
+        "claim_ids": cleaned_ids,
+        "opened": opened,
+        "canonical_cwd": canonical_cwd,
+    }
+
+
+def _resolve_session_cwd_strict(session_id: str) -> str | None:
+    sid = session_id.strip()
+    if not sid:
+        return None
+    cached = plugin.get_cached_session_cwd(sid)
+    if cached:
+        return cached
+    sess_obj = plugin.session_get(sid, turns=0)
+    if isinstance(sess_obj, dict):
+        raw_cwd = sess_obj.get("cwd")
+        if isinstance(raw_cwd, str) and raw_cwd.strip():
+            cwd_val = raw_cwd.strip()
+            plugin.set_cached_session_cwd(sid, cwd_val)
+            return cwd_val
+    db_cwd = _lookup_session_cwd_in_db(sid)
+    if db_cwd:
+        plugin.set_cached_session_cwd(sid, db_cwd)
+        return db_cwd
+    return None
 
 
 def _handle_bridge_focus(session_id: str) -> dict[str, Any]:
     sid = session_id.strip()
     if not sid:
         raise ValueError("Missing session_id")
-    cwd = plugin.get_cached_session_cwd(sid) or plugin.get_last_active_cwd()
-    if cwd:
+    cwd = _resolve_session_cwd_strict(sid)
+    local_ws = _local_dir_if_exists(cwd)
+    if local_ws is not None:
         with contextlib.suppress(Exception):
-            _reconcile_workspace_activities(Path(cwd))
+            _reconcile_workspace_activities(local_ws)
     if not plugin.ui_open(sid):
         raise RuntimeError("Acpira engine is not connected")
     plugin.note_active_session(sid, cwd)
@@ -1096,11 +1474,18 @@ curator_scheduler = CuratorScheduler(debounce_seconds=12.0)
 @plugin.hook("prompt")
 def on_prompt(params: dict[str, Any]) -> dict[str, Any] | None:
     workspace = _resolve_workspace(params)
+    session_id = str(params.get("session") or "").strip() or None
     if isinstance(workspace, RemoteSSHWorkspace):
+        if session_id:
+            norm_cwd = format_remote_ssh_uri(workspace)
+            plugin.set_cached_session_cwd(session_id, norm_cwd)
+            plugin.note_active_session(session_id, norm_cwd)
+            with _pending_quotes_lock:
+                _prune_pending_quotes_locked(time.monotonic())
+                _pending_quoted_claims.pop(session_id, None)
         return None
     svc = WorkbenchService(workspace)
     prompt_text = str(params.get("text") or params.get("prompt") or "")
-    session_id = str(params.get("session") or "").strip() or None
     is_first = bool(params.get("first", False))
 
     matched_ids: list[str] = []
@@ -1722,9 +2107,9 @@ def rpc_kg_merge_sections(params: dict[str, Any]) -> dict[str, Any]:
 
 @plugin.rpc("acpira.quote")
 def rpc_acpira_quote(params: dict[str, Any]) -> dict[str, Any]:
-    svc = _svc(params)
+    raw_cwd = plugin.resolve_cwd_raw(params)
     if not plugin.engine_connected:
-        res: dict[str, Any] = dispatch_canvas_rpc(svc.workspace, "acpira.quote", params)
+        res: dict[str, Any] = dispatch_canvas_rpc(Path(raw_cwd), "acpira.quote", params)
         return res
     text = str(params.get("text") or "")
     if not text.strip():
@@ -1739,14 +2124,21 @@ def rpc_acpira_quote(params: dict[str, Any]) -> dict[str, Any]:
     explicit_sid = raw_sess.strip() if isinstance(raw_sess, str) and raw_sess.strip() else None
     raw_quote = params.get("quote")
     quote_meta = raw_quote if isinstance(raw_quote, dict) else None
+    raw_drafts = params.get("drafts")
+    drafts = raw_drafts if isinstance(raw_drafts, list) else None
+    require_session = bool(params.get("require_session", False))
     extra = _handle_bridge_quote(
         text,
-        str(svc.workspace),
+        raw_cwd,
         claim_ids=claim_ids or None,
         session_id=explicit_sid,
         quote=quote_meta,
+        drafts=drafts,
+        require_session=require_session,
     )
-    return {"delivered": True, "via": "acpira", **extra}
+    out: dict[str, Any] = {"delivered": True, "via": "acpira"}
+    out.update(extra)
+    return out
 
 
 @plugin.rpc("mentions.search")
@@ -1771,9 +2163,9 @@ def rpc_mentions_resolve(params: dict[str, Any]) -> dict[str, Any]:
 
 
 def _handle_rpc_crosscheck(params: dict[str, Any], method: str) -> dict[str, Any]:
-    svc = _svc(params)
+    raw_cwd = plugin.resolve_cwd_raw(params)
     if not plugin.engine_connected:
-        res: dict[str, Any] = dispatch_canvas_rpc(svc.workspace, method, params)
+        res: dict[str, Any] = dispatch_canvas_rpc(Path(raw_cwd), method, params)
         return res
     prompt = str(params.get("prompt") or "")
     if not prompt.strip():
@@ -1786,7 +2178,17 @@ def _handle_rpc_crosscheck(params: dict[str, Any], method: str) -> dict[str, Any
         if isinstance(raw_cids, list)
         else None
     )
-    extra = _handle_bridge_verify(prompt, str(svc.workspace), claim_id, claim_ids=claim_ids)
+    raw_title = params.get("claim_title")
+    claim_title = (
+        raw_title.strip() if isinstance(raw_title, str) and raw_title.strip() else None
+    )
+    extra = _handle_bridge_verify(
+        prompt,
+        raw_cwd,
+        claim_id,
+        claim_ids=claim_ids,
+        claim_title=claim_title,
+    )
     return {"delivered": True, "via": "acpira", **extra}
 
 
@@ -1802,9 +2204,9 @@ def rpc_acpira_verify(params: dict[str, Any]) -> dict[str, Any]:
 
 @plugin.rpc("acpira.focus")
 def rpc_acpira_focus(params: dict[str, Any]) -> dict[str, Any]:
-    svc = _svc(params)
+    raw_cwd = plugin.resolve_cwd_raw(params)
     if not plugin.engine_connected:
-        res: dict[str, Any] = dispatch_canvas_rpc(svc.workspace, "acpira.focus", params)
+        res: dict[str, Any] = dispatch_canvas_rpc(Path(raw_cwd), "acpira.focus", params)
         return res
     sid = str(params.get("session_id") or "").strip()
     if not sid:

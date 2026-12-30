@@ -2353,6 +2353,7 @@ def test_runtime_verify_ui_open_failure_strict_mentions_quote_cap_and_hooks_wate
         "claim_id": "C-01",
         "claim_ids": ["C-01"],
         "opened": False,
+        "canonical_cwd": str(tmp_path),
     }
     assert any(a.id == "sess-v-unopened" for a in list_active_work(tmp_path))
 

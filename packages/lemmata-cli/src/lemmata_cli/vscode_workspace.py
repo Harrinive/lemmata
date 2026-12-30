@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import posixpath
+import re
 import secrets
 import shutil
 import subprocess
@@ -517,19 +518,28 @@ class RemoteSSHWorkspace:
     port: int | None = None
 
 
-def parse_remote_ssh_workspace(raw: str | None) -> RemoteSSHWorkspace | None:
-    """Parse an Acpira SSH workspace URI (`ssh://[user@]host[:port]/path`) preserving host case."""
-    if not raw:
-        return None
-    text = raw.strip()
-    if not text:
-        return None
-    parsed = urllib.parse.urlsplit(text)
-    if parsed.scheme.lower() != "ssh" or not parsed.netloc:
-        return None
+_HEX_STRING_RE = re.compile(r"^[0-9a-fA-F]+$")
+_PERCENT_TOKEN_RE = re.compile(r"%([0-9a-fA-F]{2})?")
+_UNENCODED_URI_PATH_CHARS = frozenset(' \t\r\n<>"\\^`{|}')
 
-    # Parse `parsed.netloc` directly because `parsed.hostname` lowercases SSH host aliases.
-    netloc = parsed.netloc
+
+def _validate_ssh_host_user_port(
+    host: str, user: str | None, port: int | None
+) -> tuple[str, str | None, int | None] | None:
+    if not host or host.startswith("-"):
+        return None
+    if any(ch.isspace() or ord(ch) < 32 for ch in host):
+        return None
+    if user is not None and any(ch.isspace() or ord(ch) < 32 for ch in user):
+        return None
+    if port is not None and not (1 <= port <= 65535):
+        return None
+    return host, user, port
+
+
+def _parse_ssh_netloc(netloc: str) -> tuple[str, str | None, int | None] | None:
+    if not netloc:
+        return None
     if "@" in netloc:
         raw_user, hostport = netloc.rsplit("@", 1)
         user_part = raw_user.split(":", 1)[0]
@@ -552,7 +562,7 @@ def parse_remote_ssh_workspace(raw: str | None) -> RemoteSSHWorkspace | None:
             port = int(remainder[1:])
     elif ":" in hostport:
         left, right = hostport.rsplit(":", 1)
-        if not _is_ascii_digits(right):
+        if ":" in left or not _is_ascii_digits(right):
             return None
         raw_host = left
         port = int(right)
@@ -560,21 +570,159 @@ def parse_remote_ssh_workspace(raw: str | None) -> RemoteSSHWorkspace | None:
         raw_host = hostport
 
     host = urllib.parse.unquote(raw_host).strip()
-    if not host or host.startswith("-"):
+    return _validate_ssh_host_user_port(host, user, port)
+
+
+def _decode_ssh_uri_path(raw_path: str, *, unquote_path: bool | None = None) -> str:
+    """Decode a remote SSH URI path without corrupting literal `%XX` in unencoded Acpira paths.
+
+    Acpira stores remote `ssh://` paths unencoded (literal spaces and literal `%XX` preserved).
+    When `unquote_path` is `None` (default), only strictly percent-encoded `%20` spaces (with no
+    unencoded whitespace, non-ASCII, bare `%`, or other `%XX` sequences) are decoded so legacy
+    percent-encoded URIs like `ssh://host/My%20Project` still work without corrupting unencoded
+    Acpira paths containing literal `%25`, `%AB`, `%2F`, or mixed spaces + `%20`.
+    """
+    if not raw_path or "%" not in raw_path or unquote_path is False:
+        return raw_path
+    if unquote_path is True:
+        try:
+            return urllib.parse.unquote(raw_path, errors="strict")
+        except UnicodeDecodeError:
+            return raw_path
+
+    if any(ord(ch) > 127 or ch in _UNENCODED_URI_PATH_CHARS for ch in raw_path):
+        return raw_path
+
+    tokens = list(_PERCENT_TOKEN_RE.finditer(raw_path))
+    if not tokens:
+        return raw_path
+    if any(m.group(1) is None for m in tokens):
+        return raw_path
+    if all(m.group(1) == "20" for m in tokens):
+        return raw_path.replace("%20", " ")
+    return raw_path
+
+
+def parse_remote_ssh_workspace(
+    raw: str | None, *, unquote_path: bool | None = None
+) -> RemoteSSHWorkspace | None:
+    """Parse an Acpira SSH workspace URI (`ssh://[user@]host[:port]/path`) preserving host case."""
+    if not raw:
         return None
-    if any(ch.isspace() or ord(ch) < 32 for ch in host):
+    text = raw.strip()
+    if not text:
         return None
-    if user is not None and any(ch.isspace() or ord(ch) < 32 for ch in user):
-        return None
-    if port is not None and not (1 <= port <= 65535):
+    parsed = urllib.parse.urlsplit(text)
+    if parsed.scheme.lower() != "ssh" or not parsed.netloc:
         return None
 
-    decoded_path = urllib.parse.unquote(parsed.path)
+    # Parse `parsed.netloc` directly because `parsed.hostname` lowercases SSH host aliases.
+    netloc_parts = _parse_ssh_netloc(parsed.netloc)
+    if netloc_parts is None:
+        return None
+    host, user, port = netloc_parts
+
+    decoded_path = _decode_ssh_uri_path(parsed.path, unquote_path=unquote_path)
     if any(ch in ("\x00", "\r", "\n") for ch in decoded_path):
         return None
     remote_path = _normalize_remote_posix_path(decoded_path)
 
     return RemoteSSHWorkspace(host=host, remote_path=remote_path, user=user, port=port)
+
+
+def format_remote_ssh_uri(remote: RemoteSSHWorkspace) -> str:
+    """Format an Acpira canonical `ssh://[user@]<host>[:port]<norm_posix_path>` URI.
+
+    Preserves exact host alias case and literal spaces (no percent-encoding), and strips
+    trailing slashes except for `/`.
+    """
+    norm_path = _normalize_remote_posix_path(remote.remote_path)
+    host = remote.host.strip()
+    if ":" in host and not (host.startswith("[") and host.endswith("]")):
+        host_part = f"[{host}]"
+    else:
+        host_part = host
+    user_prefix = f"{remote.user}@" if remote.user else ""
+    port_suffix = f":{remote.port}" if remote.port is not None else ""
+    return f"ssh://{user_prefix}{host_part}{port_suffix}{norm_path}"
+
+
+def normalize_workspace_key(raw: Path | str | None) -> str | None:
+    """Return canonical `ssh://...` for SSH URIs or resolved local path string for local paths."""
+    if raw is None:
+        return None
+    if isinstance(raw, Path):
+        with contextlib.suppress(OSError):
+            return str(raw.expanduser().resolve())
+        return str(raw)
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    remote = parse_remote_ssh_workspace(cleaned)
+    if remote is not None:
+        return format_remote_ssh_uri(remote)
+    if cleaned.lower().startswith("ssh://"):
+        return cleaned
+    with contextlib.suppress(OSError):
+        return str(Path(cleaned).expanduser().resolve())
+    return cleaned
+
+
+def parse_vscode_ssh_remote_authority(
+    authority: str,
+) -> tuple[str, str | None, int | None] | None:
+    """Exact inverse of `format_vscode_ssh_remote_authority`.
+
+    Accepts `ssh-remote+<host>`, `ssh-remote+[user@]host[:port]` (including IPv6 `[...]`),
+    or `ssh-remote+<hex-encoded JSON {hostName, user?, port?}>` and returns `(host, user, port)`.
+    """
+    if not isinstance(authority, str):
+        return None
+    text = authority.strip()
+    prefix = "ssh-remote+"
+    if not text.lower().startswith(prefix):
+        return None
+    raw_auth = text[len(prefix) :].strip()
+    if not raw_auth:
+        return None
+
+    if len(raw_auth) % 2 == 0 and _HEX_STRING_RE.match(raw_auth):
+        decoded_json: Any = None
+        is_json_dict = False
+        try:
+            decoded_text = bytes.fromhex(raw_auth).decode("utf-8")
+            decoded_json = json.loads(decoded_text)
+            is_json_dict = isinstance(decoded_json, dict)
+        except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
+            is_json_dict = False
+        if is_json_dict:
+            raw_host = decoded_json.get("hostName")
+            if not isinstance(raw_host, str):
+                return None
+            host = raw_host.strip()
+            raw_user = decoded_json.get("user")
+            user: str | None = None
+            if raw_user is not None:
+                if not isinstance(raw_user, str):
+                    return None
+                user = raw_user.strip() or None
+            raw_port = decoded_json.get("port")
+            port: int | None = None
+            if raw_port is not None:
+                if isinstance(raw_port, bool):
+                    return None
+                if isinstance(raw_port, int):
+                    port = raw_port
+                elif isinstance(raw_port, str) and _is_ascii_digits(raw_port.strip()):
+                    port = int(raw_port.strip())
+                else:
+                    return None
+            return _validate_ssh_host_user_port(host, user, port)
+
+    candidate = urllib.parse.unquote(raw_auth) if "%" in raw_auth else raw_auth
+    return _parse_ssh_netloc(candidate)
 
 
 def format_vscode_ssh_remote_authority(remote: RemoteSSHWorkspace) -> str:

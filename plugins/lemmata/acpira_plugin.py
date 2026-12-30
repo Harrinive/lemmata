@@ -9,6 +9,7 @@ import importlib.util
 import json
 import math
 import os
+import posixpath
 import shutil
 import sqlite3
 import subprocess
@@ -357,7 +358,13 @@ class Plugin:
         if not isinstance(cwd, str) or not cwd.strip():
             return None
         cleaned = cwd.strip()
-        if cleaned.startswith("ssh://"):
+        if cleaned.lower().startswith("ssh://"):
+            parsed = urllib.parse.urlsplit(cleaned)
+            if parsed.scheme.lower() == "ssh" and parsed.netloc:
+                raw_path = parsed.path or "/"
+                collapsed = "/" + raw_path.lstrip("/") if raw_path else "/"
+                norm_path = posixpath.normpath(collapsed)
+                return f"ssh://{parsed.netloc}{norm_path}"
             return cleaned
         with contextlib.suppress(OSError):
             return str(Path(cleaned).expanduser().resolve())
@@ -558,7 +565,7 @@ class Plugin:
             payload["agent"] = agent
         if category:
             payload["category"] = category
-        resp = self.request("session/start", payload, timeout=8.0)
+        resp = self.request("session/start", payload, timeout=10.0)
         if isinstance(resp, dict):
             session_val = resp.get("session")
             if isinstance(session_val, str) and session_val:
