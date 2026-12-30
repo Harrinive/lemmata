@@ -517,16 +517,41 @@ def check_map(page: Page, url: str) -> None:
     assert captured_crosschecks[-1].get("claim_ids") == ["R-02", "R-04"], captured_crosschecks[-1]
     assert 'section "Zeta foundation"' in str(captured_crosschecks[-1].get("prompt") or "")
     page.unroute("**/api/rpc/acpira.crosscheck", _intercept_crosscheck)
-    page.get_by_role("button", name="Micro", exact=True).click()
 
-    # ? Legend shows Status and Cross-check mini-sections.
+    # Macro hover highlights all incident edges uniformly (no outgoing/incoming split)
+    # and ? Legend stays compact without Status, Controls, or Outgoing/Incoming entries.
+    page.mouse.move(10, 10)
+    zeta_btn.hover()
+    expect(
+        page.locator(".wb-edge-path.wb-edge-meso-bundle.is-bundle-active").first
+    ).to_be_visible()
+    macro_edge_markers = page.evaluate(
+        """() => Array.from(
+            document.querySelectorAll('.wb-edge-path.wb-edge-meso-bundle.is-bundle-active')
+        ).map((el) => el.getAttribute('marker-end'))"""
+    )
+    assert macro_edge_markers and set(macro_edge_markers) == {"url(#wb-arrow-brand)"}, (
+        macro_edge_markers
+    )
+    assert page.locator(".wb-edge-label.is-incoming").count() == 0
     page.get_by_role("button", name="Map legend").click()
     legend = page.locator('[data-testid="map-legend"]')
-    expect(legend.get_by_label("Status")).to_contain_text("Working")
-    expect(legend.get_by_label("Status")).to_contain_text("Accepted")
-    expect(legend.get_by_label("Status")).to_contain_text("Stale")
+    expect(legend).not_to_contain_text("Controls")
+    expect(legend).not_to_contain_text("Outgoing")
+    expect(legend).not_to_contain_text("Incoming")
+    page.keyboard.press("Escape")
+
+    page.get_by_role("button", name="Micro", exact=True).click()
+
+    # ? Legend shows Card, Cross-check, and Edges (no Status or Controls).
+    page.get_by_role("button", name="Map legend").click()
+    expect(legend.get_by_label("Card")).to_contain_text("Core")
+    expect(legend.get_by_label("Card")).to_contain_text("Supporting")
     expect(legend.get_by_label("Cross-check")).to_contain_text("Clean")
     expect(legend.get_by_label("Cross-check")).to_contain_text("Discrepancy")
+    expect(legend.get_by_label("Edges")).to_contain_text("Dependency")
+    expect(legend).not_to_contain_text("Status")
+    expect(legend).not_to_contain_text("Controls")
     page.keyboard.press("Escape")
 
     # Quiet "Accept clean (2)" toolbar button batch-accepts M-01 and M-03 in one click.

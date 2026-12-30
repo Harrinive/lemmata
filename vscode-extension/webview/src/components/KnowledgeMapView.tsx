@@ -122,11 +122,10 @@ import {
   buildClusterSummaries,
   clusterIdForLabel,
   computeAllModeLayouts,
-  computeConnectedClusterDirections,
+  computeConnectedClusterIds,
   computeDerivedCoreOrder,
   getNodeClusterLabel,
   orientEdgeForFlow,
-  type ClusterConnectionDirection,
   type ClusterEdgePair,
   type ClusterSummary,
   type ComputedMapLayout,
@@ -512,7 +511,7 @@ interface FocusConeState {
   marqueeSelection: MarqueeSelection | null;
   focusedClusterId: string | null;
   hoveredClusterId: string | null;
-  connectedClusterDirections: ReadonlyMap<string, ClusterConnectionDirection> | null;
+  connectedClusterIds: ReadonlySet<string> | null;
   hoveredEdgeId: string | null;
   hoveredEdgeEndpoints: readonly [string, string] | null;
   hoveredClaimEdgeId: string | null;
@@ -630,9 +629,9 @@ function buildFocusConeState(base: FocusConeBase, hover: FocusConeHover): FocusC
       ? (hover.hoveredClusterId ?? base.focusedClusterId)
       : null;
 
-  const connectedClusterDirections =
+  const connectedClusterIds =
     activeClusterForOverview && base.activeLayout
-      ? computeConnectedClusterDirections(activeClusterForOverview, base.activeLayout.clusterEdges)
+      ? computeConnectedClusterIds(activeClusterForOverview, base.activeLayout.clusterEdges)
       : null;
 
   return {
@@ -645,7 +644,7 @@ function buildFocusConeState(base: FocusConeBase, hover: FocusConeHover): FocusC
     marqueeSelection: base.marqueeSelection,
     focusedClusterId: base.focusedClusterId,
     hoveredClusterId: hover.hoveredClusterId,
-    connectedClusterDirections,
+    connectedClusterIds,
     hoveredEdgeId: hover.hoveredEdgeState?.id ?? null,
     hoveredEdgeEndpoints: hover.hoveredEdgeState?.endpoints ?? null,
     hoveredClaimEdgeId: base.hoveredClaimEdgeId,
@@ -674,7 +673,7 @@ const DEFAULT_FOCUS_CONE_STATE: FocusConeState = {
   marqueeSelection: null,
   focusedClusterId: null,
   hoveredClusterId: null,
-  connectedClusterDirections: null,
+  connectedClusterIds: null,
   hoveredEdgeId: null,
   hoveredEdgeEndpoints: null,
   hoveredClaimEdgeId: null,
@@ -917,8 +916,6 @@ function edgeArrowMarkerForColor(color: string): string | undefined {
   switch (color) {
     case 'var(--brand)':
       return 'url(#wb-arrow-brand)';
-    case 'var(--edge-incoming)':
-      return 'url(#wb-arrow-incoming)';
     case 'var(--ep-verified)':
       return 'url(#wb-arrow-verified)';
     case 'var(--edge-supports)':
@@ -1301,15 +1298,14 @@ const OverviewCardNode = memo(function OverviewCardNode({
       hasHoveredEdge &&
       (focus.hoveredEdgeEndpoints![0] === id || focus.hoveredEdgeEndpoints![1] === id);
     const activeCluster = hasHoveredEdge ? null : (focus.hoveredClusterId ?? focus.focusedClusterId);
-    const connectedDirection =
+    const isConnected =
       !isMarquee &&
       previewOverlay === null &&
       filterHighlight === null &&
       !hasHoveredEdge &&
       activeCluster !== null &&
-      activeCluster !== id
-        ? (focus.connectedClusterDirections?.get(id) ?? null)
-        : null;
+      activeCluster !== id &&
+      Boolean(focus.connectedClusterIds?.has(id));
     const hasHighlight =
       previewOverlay === null &&
       filterHighlight === null &&
@@ -1324,18 +1320,17 @@ const OverviewCardNode = memo(function OverviewCardNode({
       (isMarquee
         ? isSectionSelected
         : isSectionSelected || (hasHoveredEdge ? edgeEndpointActive : activeCluster === id));
-    const isConnected = connectedDirection !== null;
     const isDimmed = isMarquee
       ? false
       : (hasSectionMultiSelect && !isSectionSelected) ||
         (!hasSectionMultiSelect && hasHighlight && !isActive && !isConnected);
     const filterKind = filterActive ? filterHighlight!.kind : '';
-    return `${isSectionSelected ? 1 : 0}\0${isActive ? 1 : 0}\0${connectedDirection ?? ''}\0${isDimmed ? 1 : 0}\0${filterKind}\0${filterDimmed ? 1 : 0}\0${previewAffected ? 1 : 0}\0${previewDimmed ? 1 : 0}`;
+    return `${isSectionSelected ? 1 : 0}\0${isActive ? 1 : 0}\0${isConnected ? 1 : 0}\0${isDimmed ? 1 : 0}\0${filterKind}\0${filterDimmed ? 1 : 0}\0${previewAffected ? 1 : 0}\0${previewDimmed ? 1 : 0}`;
   });
   const focusParts = focusKey.split('\0');
   const isSectionSelected = focusParts[0] === '1';
   const isActive = focusParts[1] === '1';
-  const connectedDirection = (focusParts[2] || null) as ClusterConnectionDirection | null;
+  const isConnected = focusParts[2] === '1';
   const isDimmed = focusParts[3] === '1';
   const filterHighlightKind = focusParts[4] || undefined;
   const filterDimmed = focusParts[5] === '1';
@@ -1353,7 +1348,7 @@ const OverviewCardNode = memo(function OverviewCardNode({
       data-cluster-id={id}
       data-section-selected={isSectionSelected ? 'true' : undefined}
       data-overview-active={isActive ? 'true' : undefined}
-      data-overview-connected={connectedDirection ?? undefined}
+      data-overview-connected={isConnected ? 'true' : undefined}
       data-overview-dimmed={isDimmed ? 'true' : undefined}
       data-filter-highlight={filterHighlightKind}
       data-filter-dimmed={filterDimmed ? 'true' : undefined}
@@ -2166,12 +2161,6 @@ const CausalEdge = memo(function CausalEdge({
       !hasPreview &&
       ((!isMarquee && focus.hoveredEdgeId !== null && !isHoveredEdge) ||
         (focus.hoveredEdgeId === null && activeCluster !== null && !bundleIncident));
-    const bundleIncoming =
-      bundleIncident &&
-      !isHoveredEdge &&
-      activeCluster !== null &&
-      data?.targetClusterId === activeCluster &&
-      data?.sourceClusterId !== activeCluster;
     const sectionDimmed =
       !isMarquee &&
       !hasPreview &&
@@ -2190,7 +2179,6 @@ const CausalEdge = memo(function CausalEdge({
       (isHoveredEdge ? '1' : '0') +
       (bundleIncident ? '1' : '0') +
       (bundleDimmedByCluster ? '1' : '0') +
-      (bundleIncoming ? '1' : '0') +
       (sectionDimmed ? '1' : '0') +
       (isClaimEdgeHovered ? '1' : '0') +
       (isPreviewRemove ? '1' : '0') +
@@ -2205,12 +2193,11 @@ const CausalEdge = memo(function CausalEdge({
   const focusDimmed = focusFlags[2] === '1';
   const bundleIncident = focusFlags[4] === '1';
   const bundleDimmedByCluster = focusFlags[5] === '1';
-  const bundleIncoming = focusFlags[6] === '1';
-  const sectionDimmed = focusFlags[7] === '1';
-  const isClaimEdgeHovered = focusFlags[8] === '1';
-  const isPreviewRemove = focusFlags[9] === '1';
-  const previewDimmed = focusFlags[10] === '1';
-  const filterDimmed = focusFlags[11] === '1';
+  const sectionDimmed = focusFlags[6] === '1';
+  const isClaimEdgeHovered = focusFlags[7] === '1';
+  const isPreviewRemove = focusFlags[8] === '1';
+  const previewDimmed = focusFlags[9] === '1';
+  const filterDimmed = focusFlags[10] === '1';
 
   const isHiddenCrossClaim = role === 'cross-claim' && !focusActive && !isPreviewRemove;
 
@@ -2264,9 +2251,7 @@ const CausalEdge = memo(function CausalEdge({
         ? 'var(--brand)'
         : isMesoBundle
           ? bundleHighlighted
-            ? bundleIncoming
-              ? 'var(--edge-incoming)'
-              : 'var(--brand)'
+            ? 'var(--brand)'
             : 'var(--edge-macro)'
           : activeEdgeColor(kind);
 
@@ -2340,9 +2325,7 @@ const CausalEdge = memo(function CausalEdge({
     : isPreviewRemove
       ? 'is-preview-remove'
       : isMesoBundle
-        ? bundleIncoming
-          ? 'is-bundle is-incoming'
-          : 'is-bundle'
+        ? 'is-bundle'
         : 'is-active';
 
   const edgeClasses = [
@@ -8001,7 +7984,6 @@ function KnowledgeMapInner({
                         [
                           ['wb-arrow-macro', 'var(--edge-macro)'],
                           ['wb-arrow-brand', 'var(--brand)'],
-                          ['wb-arrow-incoming', 'var(--edge-incoming)'],
                           ['wb-arrow-active', 'var(--edge-active)'],
                           ['wb-arrow-supports', 'var(--edge-supports)'],
                           ['wb-arrow-verified', 'var(--ep-verified)'],
@@ -8492,79 +8474,42 @@ function KnowledgeMapInner({
               data-testid="map-legend"
             >
               <div className="wb-map-legend-groups">
-                <span className="wb-map-legend-group">
-                  <span className="wb-map-legend-item">
-                    <span className="wb-map-legend-swatch wb-map-legend-swatch-core" aria-hidden="true" />
-                    Core
-                  </span>
-                  <span className="wb-map-legend-item">
-                    <span className="wb-map-legend-swatch wb-map-legend-swatch-supporting" aria-hidden="true" />
-                    Supporting
-                  </span>
-                  {showArchived && (
+                <div className="wb-map-legend-group" role="group" aria-label="Card">
+                  <span className="wb-map-legend-heading">Card</span>
+                  <span className="wb-map-legend-items">
                     <span className="wb-map-legend-item">
-                      <span className="wb-map-legend-swatch wb-map-legend-swatch-archived" aria-hidden="true" />
-                      Archived
+                      <span className="wb-map-legend-swatch wb-map-legend-swatch-core" aria-hidden="true" />
+                      Core
                     </span>
-                  )}
-                </span>
-                <span className="wb-map-legend-sep" aria-hidden="true" />
-                <span className="wb-map-legend-group" aria-label="Status">
-                  <span className="wb-map-legend-heading">Status</span>
-                  <span className="wb-map-legend-item">
-                    <span className="wb-dot wb-dot-working" aria-hidden="true" />
-                    Working
+                    <span className="wb-map-legend-item">
+                      <span className="wb-map-legend-swatch wb-map-legend-swatch-supporting" aria-hidden="true" />
+                      Supporting
+                    </span>
+                    {showArchived && (
+                      <span className="wb-map-legend-item">
+                        <span className="wb-map-legend-swatch wb-map-legend-swatch-archived" aria-hidden="true" />
+                        Archived
+                      </span>
+                    )}
                   </span>
-                  <span className="wb-map-legend-item">
-                    <span className="wb-dot wb-dot-accepted" aria-hidden="true" />
-                    Accepted
-                  </span>
-                  <span className="wb-map-legend-item">
-                    <span className="wb-dot wb-dot-stale" aria-hidden="true" />
-                    Stale
-                  </span>
-                  <span className="wb-map-legend-item">
-                    <span className="wb-dot wb-dot-refuted" aria-hidden="true" />
-                    Refuted
-                  </span>
-                  <span className="wb-map-legend-item">
-                    <span className="wb-dot wb-dot-superseded" aria-hidden="true" />
-                    Superseded
-                  </span>
-                </span>
-                <span className="wb-map-legend-sep" aria-hidden="true" />
-                <span className="wb-map-legend-group" aria-label="Cross-check">
+                </div>
+                <div className="wb-map-legend-group" role="group" aria-label="Cross-check">
                   <span className="wb-map-legend-heading">Cross-check</span>
-                  <span className="wb-map-legend-item">
-                    <span className="wb-card-cc-icon is-clean" aria-hidden="true">✓</span>
-                    Clean
+                  <span className="wb-map-legend-items">
+                    <span className="wb-map-legend-item">
+                      <span className="wb-card-cc-icon is-clean" aria-hidden="true">✓</span>
+                      Clean
+                    </span>
+                    <span className="wb-map-legend-item">
+                      <span className="wb-card-cc-icon is-discrepancy" aria-hidden="true">△</span>
+                      Discrepancy
+                    </span>
                   </span>
-                  <span className="wb-map-legend-item">
-                    <span className="wb-card-cc-icon is-discrepancy" aria-hidden="true">△</span>
-                    Discrepancy
-                  </span>
-                </span>
-                <span className="wb-map-legend-sep" aria-hidden="true" />
-                <span className="wb-map-legend-group">
-                  {effectiveMode === 'macro' ? (
-                    <>
-                      <span className="wb-map-legend-item">
-                        <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true">
-                          <line x1="0" y1="4" x2="13" y2="4" stroke="var(--brand)" strokeWidth="1.8" />
-                          <polygon points="12,1.5 18,4 12,6.5" fill="var(--brand)" />
-                        </svg>
-                        Outgoing
-                      </span>
-                      <span className="wb-map-legend-item">
-                        <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true">
-                          <line x1="0" y1="4" x2="13" y2="4" stroke="var(--edge-incoming)" strokeWidth="1.8" />
-                          <polygon points="12,1.5 18,4 12,6.5" fill="var(--edge-incoming)" />
-                        </svg>
-                        Incoming
-                      </span>
-                    </>
-                  ) : (
-                    <>
+                </div>
+                {effectiveMode !== 'macro' && (
+                  <div className="wb-map-legend-group" role="group" aria-label="Edges">
+                    <span className="wb-map-legend-heading">Edges</span>
+                    <span className="wb-map-legend-items">
                       <span className="wb-map-legend-item">
                         <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true">
                           <line x1="0" y1="4" x2="13" y2="4" stroke="var(--edge-active)" strokeWidth="1.8" />
@@ -8602,22 +8547,9 @@ function KnowledgeMapInner({
                         </svg>
                         Supersedes
                       </span>
-                    </>
-                  )}
-                </span>
-                <span className="wb-map-legend-sep" aria-hidden="true" />
-                <span className="wb-map-legend-group" aria-label="Canvas controls">
-                  <span className="wb-map-legend-heading">Controls</span>
-                  <span className="wb-map-legend-item wb-num">
-                    Drag: {effectiveDragMode === 'select' ? 'box select' : 'pan'}
-                  </span>
-                  <span className="wb-map-legend-item wb-num">
-                    Space+drag / Middle-drag / 2-finger: pan
-                  </span>
-                  <span className="wb-map-legend-item wb-num">
-                    V/H: Select/Pan · {isMac ? '⌘' : 'Ctrl'}+click: multi-select
-                  </span>
-                </span>
+                    </span>
+                  </div>
+                )}
               </div>
               <button
                 type="button"

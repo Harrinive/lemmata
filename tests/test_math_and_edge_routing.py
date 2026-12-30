@@ -359,11 +359,11 @@ def test_cross_cluster_edge_routing_has_no_hairpins_or_detached_tails(tmp_path: 
 
 
 @pytest.mark.unit
-def test_macro_connected_cluster_directions(tmp_path: Path) -> None:
+def test_macro_connected_cluster_ids(tmp_path: Path) -> None:
     elk_path = json.dumps(str(WEBVIEW_DIR / "components" / "elkLayout.ts"))
     source = "\n".join(
         [
-            f"import {{ computeConnectedClusterDirections }} from {elk_path};",
+            f"import {{ computeConnectedClusterIds }} from {elk_path};",
             "const clusterEdges = [",
             "  { sourceClusterId: 'c1', targetClusterId: 'c3' },",
             "  { sourceClusterId: 'c4', targetClusterId: 'c3' },",
@@ -372,17 +372,13 @@ def test_macro_connected_cluster_directions(tmp_path: Path) -> None:
             "  { sourceClusterId: 'c1', targetClusterId: 'c2' },",
             "  { sourceClusterId: 'c3', targetClusterId: 'c3' },",
             "];",
-            "const fromC3 = Object.fromEntries(computeConnectedClusterDirections('c3', clusterEdges));",
-            "const fromC2 = Object.fromEntries(computeConnectedClusterDirections('c2', clusterEdges));",
-            "const fromNone = Object.fromEntries(computeConnectedClusterDirections(null, clusterEdges));",
+            "const fromC3 = Array.from(computeConnectedClusterIds('c3', clusterEdges)).sort();",
+            "const fromC2 = Array.from(computeConnectedClusterIds('c2', clusterEdges)).sort();",
+            "const fromNone = Array.from(computeConnectedClusterIds(null, clusterEdges)).sort();",
             "console.log(JSON.stringify({ fromC3, fromC2, fromNone }));",
         ]
     )
     data = _run_ts_harness(tmp_path, "macro_connected_clusters", source)
-    assert data["fromC3"] == {
-        "c1": "incoming",
-        "c4": "both",
-        "c5": "outgoing",
-    }
-    assert data["fromC2"] == {"c1": "incoming"}
-    assert data["fromNone"] == {}
+    assert data["fromC3"] == ["c1", "c4", "c5"]
+    assert data["fromC2"] == ["c1"]
+    assert data["fromNone"] == []

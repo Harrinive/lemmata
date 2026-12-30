@@ -5,6 +5,13 @@ See [ROADMAP.md](ROADMAP.md) for validation scope, maturity gates, and planned m
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-30
+
+### Changed
+- **Compact Knowledge Map legend and unified Macro edge highlighting (`vscode-extension`, `lemmata-cli`).**
+  - Redesigned the Knowledge Map `?` legend into a compact, wrapping popover card that fits cleanly in narrow panes without horizontal clipping, removing the redundant `Controls` and `Status` sections (already shown in the dock tooltips and top status filter bar).
+  - Removed the outgoing vs. incoming edge color split in Macro view so all incident cross-section edges and connected neighbor section cards highlight uniformly in brand accent color, and removed the `Outgoing`/`Incoming` entries from the Macro legend.
+
 ## [0.6.0] - 2026-12-29
 
 ### Added
