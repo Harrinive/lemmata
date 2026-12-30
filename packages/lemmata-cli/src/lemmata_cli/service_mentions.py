@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from lemmata_core import ClaimPriority, EpistemicStatus, normalize_prose_escapes
-from lemmata_kg import parse_claim_markdown
+from lemmata_kg import effective_claim_status, parse_claim_markdown
 
 from lemmata_cli.service_base import _ServiceBase
 from lemmata_cli.service_formatting import truncate_word_boundary
@@ -20,7 +20,7 @@ from lemmata_cli.service_hooks import (
 )
 
 if TYPE_CHECKING:
-    from lemmata_core import ClaimNode, KnowledgeEdge
+    from lemmata_core import ClaimNode, ClaimStaleness, KnowledgeEdge
 
 _MAX_CACHED_CLAIMS = 40
 _MAX_CACHED_STUDIES = 24
@@ -54,7 +54,7 @@ def _compact_label(raw: str, max_chars: int = 36) -> str:
 
 
 def _format_claim_status(status: str) -> str:
-    clean = (status or "proposed").strip().lower()
+    clean = (status or "working").strip().lower()
     if clean == "verified":
         return "accepted"
     if clean == "proposed":
@@ -80,6 +80,10 @@ class _MentionsMixin(_ServiceBase):
 
     if TYPE_CHECKING:
         def _load_kg_nodes_and_edges(self) -> tuple[list[ClaimNode], list[KnowledgeEdge]]: ...
+
+        def _evaluate_staleness(
+            self, nodes: list[ClaimNode], edges: list[KnowledgeEdge]
+        ) -> dict[str, ClaimStaleness]: ...
 
         def list_studies(
             self,
@@ -121,28 +125,43 @@ class _MentionsMixin(_ServiceBase):
     def _collect_claim_entries(
         self, *, include_archived: bool = False, query: str = "", limit: int = _MAX_SEARCH_ITEMS
     ) -> list[dict[str, Any]]:
-        nodes, _ = self._load_kg_nodes_and_edges()
+        nodes, edges = self._load_kg_nodes_and_edges()
         if not nodes:
             return []
+        staleness_by_id = self._evaluate_staleness(nodes, edges)
         q = query.strip().lower()
-        ordered = sorted(
-            nodes,
-            key=lambda n: (
-                0 if n.priority == ClaimPriority.CORE else (1 if n.priority == ClaimPriority.SUPPORTING else 2),
-                0 if n.status == EpistemicStatus.VERIFIED else (1 if n.status == EpistemicStatus.STALE else 2),
-                n.id.lower(),
-            ),
-        )
+
+        def _entry_sort_key(n: ClaimNode) -> tuple[int, int, int, str]:
+            st = staleness_by_id.get(n.id)
+            eff = effective_claim_status(n, st)
+            if eff == EpistemicStatus.STALE:
+                status_rank = 0
+                sev_rank = 0 if (st is None or st.severity == "hard") else 1
+            elif eff == EpistemicStatus.ACCEPTED:
+                status_rank = 1
+                sev_rank = 2
+            else:
+                status_rank = 2
+                sev_rank = 2
+            prio_rank = (
+                0
+                if n.priority == ClaimPriority.CORE
+                else (1 if n.priority == ClaimPriority.SUPPORTING else 2)
+            )
+            return (prio_rank, status_rank, sev_rank, n.id.lower())
+
+        ordered = sorted(nodes, key=_entry_sort_key)
         out: list[dict[str, Any]] = []
         for node in ordered:
             if not include_archived and node.priority == ClaimPriority.ARCHIVED and not q:
                 continue
+            eff_status = effective_claim_status(node, staleness_by_id.get(node.id))
             title = normalize_prose_escapes(node.title, single_line=True) or node.id
             summary = _first_paragraph_excerpt(node.statement, node.summary)
             cluster = (node.cluster or "").strip()
             tags_str = " ".join(node.tags)
             if q:
-                hay = f"{node.id} {title} {summary} {cluster} {tags_str} {node.kind.value} {node.status.value}".lower()
+                hay = f"{node.id} {title} {summary} {cluster} {tags_str} {node.kind.value} {eff_status.value} {node.status.value}".lower()
                 if q not in hay:
                     continue
             sources: list[str] = []
@@ -152,7 +171,7 @@ class _MentionsMixin(_ServiceBase):
                     sources.append(hint)
                     if len(sources) >= 3:
                         break
-            detail_parts = [node.kind.value, _format_claim_status(node.status.value)]
+            detail_parts = [node.kind.value, _format_claim_status(eff_status.value)]
             if cluster:
                 detail_parts.append(cluster)
             preview_lines: list[str] = []
@@ -166,7 +185,7 @@ class _MentionsMixin(_ServiceBase):
                 "id": node.id,
                 "label": label[:120],
                 "detail": " · ".join(detail_parts)[:160],
-                "icon": "check-circle" if node.status == EpistemicStatus.VERIFIED else "bookmark",
+                "icon": "check-circle" if eff_status == EpistemicStatus.ACCEPTED else "bookmark",
             }
             if preview_lines:
                 item["preview"] = "\n".join(preview_lines)[:1000]
@@ -391,10 +410,13 @@ class _MentionsMixin(_ServiceBase):
         except Exception:
             return None
 
+        all_nodes, all_edges = self._load_kg_nodes_and_edges()
+        staleness_by_id = self._evaluate_staleness(all_nodes, all_edges)
+        eff_status = effective_claim_status(node, staleness_by_id.get(node.id))
         title = normalize_prose_escapes(node.title, single_line=True) or node.id
         lines = [
             f"[{node.id}] {title}",
-            f"Kind: {node.kind.value} | Status: {node.status.value} | File: lemmata/claims/{node.id}.md",
+            f"Kind: {node.kind.value} | Status: {eff_status.value} | File: lemmata/claims/{node.id}.md",
         ]
         if node.cluster and node.cluster.strip():
             lines.append(f"Section: {node.cluster.strip()}")
@@ -543,7 +565,8 @@ class _MentionsMixin(_ServiceBase):
         lines = [f"Knowledge Map Section {name}"]
         explicit_ids = [str(c).strip() for c in (claim_ids or []) if isinstance(c, str) and str(c).strip()]
         with contextlib.suppress(Exception):
-            nodes, _ = self._load_kg_nodes_and_edges()
+            nodes, edges = self._load_kg_nodes_and_edges()
+            staleness_by_id = self._evaluate_staleness(nodes, edges)
             by_id = {n.id: n for n in nodes}
             matched = [by_id[cid] for cid in dict.fromkeys(explicit_ids) if cid in by_id]
             if not matched and clean_label:
@@ -561,8 +584,9 @@ class _MentionsMixin(_ServiceBase):
                 lines.append("")
                 for n in matched[:12]:
                     t = normalize_prose_escapes(n.title, single_line=True) or n.id
+                    eff_st = effective_claim_status(n, staleness_by_id.get(n.id))
                     lines.append(
-                        f"- [{n.id}] {t} ({n.kind.value}, {n.status.value}) — lemmata/claims/{n.id}.md"
+                        f"- [{n.id}] {t} ({n.kind.value}, {eff_st.value}) — lemmata/claims/{n.id}.md"
                     )
         if len(lines) == 1:
             lines.append(fallback_text.strip())
@@ -585,13 +609,15 @@ class _MentionsMixin(_ServiceBase):
         lines = [f"Knowledge Map Link: {src_id} → {tgt_id}" + (f" ({clean_rel})" if clean_rel else "")]
         with contextlib.suppress(Exception):
             nodes, edges = self._load_kg_nodes_and_edges()
+            staleness_by_id = self._evaluate_staleness(nodes, edges)
             by_id = {n.id: n for n in nodes}
             for cid in (src_id, tgt_id):
                 n = by_id.get(cid)
                 if n is not None:
                     t = normalize_prose_escapes(n.title, single_line=True) or n.id
+                    eff_st = effective_claim_status(n, staleness_by_id.get(n.id))
                     lines.append(
-                        f"- [{n.id}] {t} ({n.kind.value}, {n.status.value}) — lemmata/claims/{n.id}.md"
+                        f"- [{n.id}] {t} ({n.kind.value}, {eff_st.value}) — lemmata/claims/{n.id}.md"
                     )
             for e in edges:
                 if e.source == src_id and e.target == tgt_id and (e.note or "").strip():

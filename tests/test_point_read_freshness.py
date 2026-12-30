@@ -22,7 +22,7 @@ def test_point_reads_refresh_canonical_changes_without_semantic_drift(tmp_path, 
             node = node.model_copy(update={'card_template': None})
         elif change == 'status':
             from lemmata_core import EpistemicStatus
-            node = node.model_copy(update={'status': EpistemicStatus.VERIFIED})
+            node = node.model_copy(update={'status': EpistemicStatus.ACCEPTED})
         elif change == 'citation':
             edges = [KnowledgeEdge(source='A', target='B', kind='cites')]
         else:

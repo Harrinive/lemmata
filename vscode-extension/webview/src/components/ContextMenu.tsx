@@ -3,9 +3,13 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { usePresenceTransition, type PresencePhase } from '../hooks/usePresenceTransition';
 
 import {
+  canAcceptClaim,
+  canCrosscheckClaim,
+  canMarkClaimStale,
   formatClaimCount,
   formatSourcePathLine,
   normalizeClaimPriority,
+  resolveClaimCrosscheck,
 } from '../physicsFormat';
 import type {
   ArtifactChip,
@@ -60,7 +64,8 @@ export interface ContextMenuSectionOption {
 
 export interface ContextMenuActions {
   onQuoteClaim: (claim: GraphNode) => void;
-  onVerifyClaim: (claim: GraphNode) => void;
+  onAcceptClaim?: (claim: GraphNode) => void;
+  onCrosscheckClaim: (claim: GraphNode) => void;
   onFocusAcpiraSession: (sessionId: string) => void;
   onOpenComputeView: (studyId?: string | null) => void;
   onMarkClaimStale: (claim: GraphNode) => void;
@@ -298,24 +303,87 @@ export function ContextMenu({
       const { claim, primarySource, activeWork = [] } = target;
       const currentPriority = normalizeClaimPriority(claim.priority);
       const currentClusterId = clusterIdForLabel(getNodeClusterLabel(claim));
-      const showVerify = claim.status === 'proposed' || claim.status === 'stale';
-      const showMarkStale = claim.status === 'verified' && currentPriority !== 'archived';
+      const showAccept = Boolean(actions.onAcceptClaim) && canAcceptClaim(claim);
+      const showMarkStale = canMarkClaimStale(claim);
+      const showCrosscheck = canCrosscheckClaim(claim);
+      const hasStatusGroup = showAccept || showMarkStale || showCrosscheck;
+      const crosscheck = showCrosscheck ? resolveClaimCrosscheck(claim) : null;
       const sourceHint = primarySource ? formatSourcePathLine(primarySource) : '';
-      const activeVerifySession =
+      const activeCrosscheckSession =
         activeWork.find((w) => w.kind === 'agent' && w.role === 'verify' && Boolean(w.session_id)) ??
         null;
-      const replaceVerifyWithActive = showVerify && Boolean(activeVerifySession?.session_id);
+      const useActiveCrosscheck = showCrosscheck && Boolean(activeCrosscheckSession?.session_id);
       const activeChatSession =
         activeWork.find(
           (w) =>
             w.kind === 'agent' &&
             Boolean(w.session_id) &&
-            (!replaceVerifyWithActive || w !== activeVerifySession),
+            (!useActiveCrosscheck || w !== activeCrosscheckSession),
         ) ?? null;
       const activeComputeJob = activeWork.find((w) => w.kind === 'compute') ?? null;
 
       return (
         <>
+          {hasStatusGroup && (
+            <>
+              {showAccept && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="wb-context-item"
+                  onMouseEnter={() => setOpenSubmenu(null)}
+                  onClick={() => runAndClose(() => actions.onAcceptClaim?.(claim))}
+                >
+                  <span className="wb-context-label">Accept</span>
+                </button>
+              )}
+
+              {showMarkStale && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="wb-context-item"
+                  onMouseEnter={() => setOpenSubmenu(null)}
+                  onClick={() => runAndClose(() => actions.onMarkClaimStale(claim))}
+                >
+                  <span className="wb-context-label">Mark stale</span>
+                </button>
+              )}
+
+              {useActiveCrosscheck ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="wb-context-item"
+                  onMouseEnter={() => setOpenSubmenu(null)}
+                  onClick={() =>
+                    runAndClose(() =>
+                      actions.onFocusAcpiraSession(activeCrosscheckSession!.session_id!),
+                    )
+                  }
+                >
+                  <span className="wb-context-label">Open active cross-check</span>
+                </button>
+              ) : (
+                showCrosscheck && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="wb-context-item"
+                    onMouseEnter={() => setOpenSubmenu(null)}
+                    onClick={() => runAndClose(() => actions.onCrosscheckClaim(claim))}
+                  >
+                    <span className="wb-context-label">
+                      {crosscheck ? 'Cross-check again' : 'Cross-check in Acpira'}
+                    </span>
+                  </button>
+                )
+              )}
+
+              <div className="wb-context-divider" role="separator" />
+            </>
+          )}
+
           <button
             type="button"
             role="menuitem"
@@ -340,30 +408,17 @@ export function ContextMenu({
             </button>
           )}
 
-          {replaceVerifyWithActive ? (
+          {primarySource && (
             <button
               type="button"
               role="menuitem"
               className="wb-context-item"
               onMouseEnter={() => setOpenSubmenu(null)}
-              onClick={() =>
-                runAndClose(() => actions.onFocusAcpiraSession(activeVerifySession!.session_id!))
-              }
+              onClick={() => runAndClose(() => actions.onOpenSource(primarySource))}
             >
-              <span className="wb-context-label">Open active verification in Acpira</span>
+              <span className="wb-context-label">Open source</span>
+              <span className="wb-context-hint wb-num">{sourceHint}</span>
             </button>
-          ) : (
-            showVerify && (
-              <button
-                type="button"
-                role="menuitem"
-                className="wb-context-item"
-                onMouseEnter={() => setOpenSubmenu(null)}
-                onClick={() => runAndClose(() => actions.onVerifyClaim(claim))}
-              >
-                <span className="wb-context-label">Verify in Acpira</span>
-              </button>
-            )
           )}
 
           {activeComputeJob && (
@@ -376,19 +431,7 @@ export function ContextMenu({
                 runAndClose(() => actions.onOpenComputeView(activeComputeJob.study_id))
               }
             >
-              <span className="wb-context-label">View active job in Compute Matrix</span>
-            </button>
-          )}
-
-          {showMarkStale && (
-            <button
-              type="button"
-              role="menuitem"
-              className="wb-context-item"
-              onMouseEnter={() => setOpenSubmenu(null)}
-              onClick={() => runAndClose(() => actions.onMarkClaimStale(claim))}
-            >
-              <span className="wb-context-label">Mark stale</span>
+              <span className="wb-context-label">View active job in Compute &amp; Data</span>
             </button>
           )}
 
@@ -402,19 +445,6 @@ export function ContextMenu({
             <span className="wb-context-label">Copy ID</span>
             <span className="wb-context-hint wb-num">{claim.id}</span>
           </button>
-
-          {primarySource && (
-            <button
-              type="button"
-              role="menuitem"
-              className="wb-context-item"
-              onMouseEnter={() => setOpenSubmenu(null)}
-              onClick={() => runAndClose(() => actions.onOpenSource(primarySource))}
-            >
-              <span className="wb-context-label">Open source</span>
-              <span className="wb-context-hint wb-num">{sourceHint}</span>
-            </button>
-          )}
 
           <div className="wb-context-divider" role="separator" />
 

@@ -7,6 +7,55 @@ export type MapViewMode = ZoomTier;
 export type SlideKind = 'figure' | 'equation' | 'metric' | 'statement';
 export type ClaimKind = 'assumption' | 'analytic' | 'numeric' | 'question';
 export type ClaimPriority = 'core' | 'supporting' | 'archived';
+export type ClaimStatus =
+  | 'working'
+  | 'accepted'
+  | 'stale'
+  | 'refuted'
+  | 'superseded'
+  | 'quarantined';
+export type CrosscheckOutcome = 'clean' | 'discrepancy';
+
+export interface ClaimCrosscheck {
+  outcome: CrosscheckOutcome;
+  note: string;
+  revision: string;
+  actor?: string;
+  session_id?: string | null;
+  updated_at?: string;
+}
+
+export type StalenessLevel = 'fresh' | 'direct' | 'indirect';
+export type StalenessSeverity = 'none' | 'soft' | 'hard';
+
+export type DriftCauseKind =
+  | 'explicit_stale'
+  | 'conventions_drift'
+  | 'logic_hash_drift'
+  | 'receipt_drift'
+  | 'upstream_edited'
+  | 'upstream_refuted'
+  | 'upstream_superseded'
+  | 'upstream_quarantined'
+  | 'upstream_stale'
+  | 'upstream_deleted'
+  | 'causal_edge_changed';
+
+export interface DriftCause {
+  kind: DriftCauseKind;
+  severity: 'soft' | 'hard';
+  source_id?: string | null;
+  detail: string;
+}
+
+export interface ClaimStaleness {
+  claim_id: string;
+  level: StalenessLevel;
+  severity: StalenessSeverity;
+  causes: DriftCause[];
+  waiting_on: string[];
+  direct_root_ids: string[];
+}
 
 export interface PriorityCounts {
   core: number;
@@ -17,8 +66,14 @@ export interface PriorityCounts {
 
 export interface GraphCounts {
   total?: number;
+  accepted?: number;
+  working?: number;
+  clean_working?: number;
   verified?: number;
   stale?: number;
+  stale_hard?: number;
+  stale_soft?: number;
+  stale_indirect?: number;
   proposed?: number;
   refuted?: number;
   superseded?: number;
@@ -65,11 +120,14 @@ export interface FigurePreviewItem {
 }
 
 export interface GraphNode {
+  crosscheck?: ClaimCrosscheck | null;
   review_finding?: { outcome: 'error' | 'unresolved'; evidence: string };
   id: string;
   title: string;
   kind: ClaimKind | string;
   status: string;
+  effective_status?: string;
+  staleness?: ClaimStaleness;
   priority?: ClaimPriority | string;
   priority_rationale?: string;
   core_order?: number | null;
@@ -146,6 +204,7 @@ export interface ProposalItem {
   affected_count?: number;
   change_summaries?: ProposalChangeRow[];
   operations?: ProposalOperation[];
+  outdated?: boolean;
   concurrency_conflict?: boolean;
   stale_claims?: string[];
   stale_reason?: string;

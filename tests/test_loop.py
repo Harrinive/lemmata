@@ -47,10 +47,11 @@ def _seed_loop_workspace(root: Path) -> KnowledgeGraphEngine:
             kind=ClaimKind.ASSUMPTION,
             title="Harmonic cutoff regime",
             statement="Valid for $N_{\\text{cut}} \\ge 60$.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.SUPPORTING,
             artifacts=[ArtifactRef(file="solver.py")],
         ),
+        actor="human",
         auto_propagate=False,
     )
     eng.upsert_node(
@@ -72,7 +73,7 @@ def _seed_loop_workspace(root: Path) -> KnowledgeGraphEngine:
             kind=ClaimKind.NUMERIC,
             title="Core sweet-spot frequency",
             statement="Numerical gap $f_{01} = 0.487$ GHz.",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             priority=ClaimPriority.CORE,
             priority_rationale="Headline result.",
             spine_order=1,
@@ -87,7 +88,7 @@ def _seed_loop_workspace(root: Path) -> KnowledgeGraphEngine:
             kind=ClaimKind.QUESTION,
             title="Source of strong-drive shift",
             statement="Bloch-Siegert vs array mode hybridization?",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             priority=ClaimPriority.SUPPORTING,
         ),
         auto_propagate=False,
@@ -167,7 +168,7 @@ def test_stripped_context_verifier_blocks_unauthorized_verified_promotion(tmp_pa
     ) -> AgentInvocationResult:
         node = eng.get_node("C-01")
         assert node is not None
-        eng.upsert_node(node.model_copy(update={"status": EpistemicStatus.VERIFIED}), actor="worker")
+        eng.upsert_node(node.model_copy(update={"status": EpistemicStatus.ACCEPTED}), actor="worker")
         return AgentInvocationResult(
             exit_code=0,
             stdout="SECRET_WORKER_HISTORY: stamped verified prematurely.",
@@ -207,7 +208,7 @@ def test_stripped_context_verifier_blocks_unauthorized_verified_promotion(tmp_pa
     assert outcome.verifier_verdict == "needs_revision"
     reloaded = eng.get_node("C-01")
     assert reloaded is not None
-    assert reloaded.status == EpistemicStatus.PROPOSED
+    assert reloaded.status == EpistemicStatus.WORKING
     assert "SECRET_WORKER_HISTORY" not in reloaded.statement
 
 
@@ -225,7 +226,7 @@ def test_crash_restart_idempotency_and_hard_caps(tmp_path: Path) -> None:
                 node = eng.get_node(cid)
                 assert node is not None
                 eng.upsert_node(
-                    node.model_copy(update={"status": EpistemicStatus.VERIFIED}),
+                    node.model_copy(update={"status": EpistemicStatus.ACCEPTED}),
                     actor="worker",
                     auto_propagate=False,
                 )

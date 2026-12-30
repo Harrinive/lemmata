@@ -79,7 +79,7 @@ def test_accept_claim_engine_rpc_preserves_fields_reverts_and_rejects_questions(
             kind=ClaimKind.ASSUMPTION,
             title="Closed-system Hamiltonian assumption",
             statement="Neglects external bath dissipation during drive pulse.",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             user_locked=True,
         ),
         actor="agent",
@@ -91,7 +91,7 @@ def test_accept_claim_engine_rpc_preserves_fields_reverts_and_rejects_questions(
             title="Dispersive breakdown threshold",
             summary="Ionization begins near 18 photons.",
             statement="Floquet diagonalization locates the onset at n_bar = 18.",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             priority=ClaimPriority.CORE,
             regime={"coupling_ghz": 0.1},
             artifacts=[ArtifactRef(file="runs/sweep.h5", role="data")],
@@ -116,7 +116,7 @@ def test_accept_claim_engine_rpc_preserves_fields_reverts_and_rejects_questions(
             kind=ClaimKind.QUESTION,
             title="Open research question",
             statement="What sets the upper operating ceiling?",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
         ),
         actor="agent",
     )
@@ -125,22 +125,22 @@ def test_accept_claim_engine_rpc_preserves_fields_reverts_and_rejects_questions(
     with pytest.raises(ValueError, match="does not exist"):
         eng.accept_claim("C-MISSING")
 
-    # Question claim cannot be accepted as verified
-    with pytest.raises(ValueError, match="Question claims cannot be accepted as verified"):
+    # Question claim cannot be accepted
+    with pytest.raises(ValueError, match="Question claims cannot be accepted"):
         eng.accept_claim("Q-OPEN")
-    with pytest.raises(ValueError, match="Question claims cannot be accepted as verified"):
+    with pytest.raises(ValueError, match="Question claims cannot be accepted"):
         dispatch_canvas_rpc(tmp_path, "kg.accept_claim", {"claim_id": "Q-OPEN"})
 
     # Accept numeric claim via view_server RPC
     res_num = dispatch_canvas_rpc(tmp_path, "kg.accept_claim", {"claim_id": "C-NUM"})
     assert res_num["claim_id"] == "C-NUM"
-    assert res_num["status"] == "verified"
+    assert res_num["status"] == "accepted"
     assert isinstance(res_num["change_id"], str) and res_num["change_id"].startswith("chg-")
 
     loaded_num = eng.store.read_claim("C-NUM")
     assert loaded_num is not None
     node_num, edges_num = loaded_num
-    assert node_num.status == EpistemicStatus.VERIFIED
+    assert node_num.status == EpistemicStatus.ACCEPTED
     assert node_num.statement == "Floquet diagonalization locates the onset at n_bar = 18."
     assert node_num.regime == {"coupling_ghz": 0.1}
     assert len(node_num.artifacts) == 1 and node_num.artifacts[0].file == "runs/sweep.h5"
@@ -151,13 +151,13 @@ def test_accept_claim_engine_rpc_preserves_fields_reverts_and_rejects_questions(
     eng.revert_change(res_num["change_id"], actor="researcher")
     reverted_num = eng.get_node("C-NUM")
     assert reverted_num is not None
-    assert reverted_num.status == EpistemicStatus.PROPOSED
+    assert reverted_num.status == EpistemicStatus.WORKING
 
     # Accept analytic and assumption (preserving user_locked=True)
     res_ana = eng.accept_claim("C-ANA", actor="researcher")
-    assert res_ana["status"] == "verified"
+    assert res_ana["status"] == "accepted"
     res_dep = eng.accept_claim("C-DEP", actor="researcher")
-    assert res_dep["status"] == "verified"
+    assert res_dep["status"] == "accepted"
     dep_after = eng.get_node("C-DEP")
     assert dep_after is not None and dep_after.user_locked is True
 
@@ -187,7 +187,7 @@ def test_accept_claim_engine_rpc_preserves_fields_reverts_and_rejects_questions(
     assert proc.returncode == 0, proc.stderr
     by_id = {r["id"]: r["result"] for r in (json.loads(ln) for ln in proc.stdout.splitlines() if ln.strip())}
     assert by_id[2]["claim_id"] == "C-NUM"
-    assert by_id[2]["status"] == "verified"
+    assert by_id[2]["status"] == "accepted"
 
 
 # ---------------------------------------------------------------------------

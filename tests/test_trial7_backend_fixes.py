@@ -123,7 +123,7 @@ def test_merge_linked_run_regime_deduplicates_case_unit_and_base_aliases(tmp_pat
             id="C-REG",
             title="Regime dedup claim",
             statement="Verified parameter regime.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             regime={
                 "E_C_GHz": 0.28,
                 "E_J_GHz": 14,
@@ -369,7 +369,7 @@ def test_audit_graph_compact_backtrack_hygiene_reminder(tmp_path: Path) -> None:
                 id=f"C-0{i}",
                 title=f"Verified claim {i}",
                 statement=f"Result {i} holds cleanly.",
-                status=EpistemicStatus.VERIFIED,
+                status=EpistemicStatus.ACCEPTED,
                 priority=ClaimPriority.CORE if i == 1 else ClaimPriority.SUPPORTING,
                 cluster="Results" if i <= 3 else "Methods",
                 artifacts=[ArtifactRef(file="note.md")],

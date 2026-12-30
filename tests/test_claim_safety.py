@@ -76,10 +76,11 @@ def test_correction_is_one_reversible_batch(tmp_path, record, inline):
     record(claims=[dict(OLD, priority="core", artifacts=[{"file": "old.png"}])])
     graph = KnowledgeGraphEngine(tmp_path)
     graph.upsert_node(
-        ClaimNode(id="D", title="Dependent", status=EpistemicStatus.VERIFIED),
+        ClaimNode(id="D", title="Dependent", status=EpistemicStatus.ACCEPTED),
         actor="human",
         edges=[KnowledgeEdge(source="D", target="OLD", kind=EdgeKind.DEPENDS_ON)],
     )
+    d_before = graph.store.claim_path("D").read_bytes()
     request = (
         {"claims": [dict(NEW, edges=[LINK])]}
         if inline
@@ -92,7 +93,11 @@ def test_correction_is_one_reversible_batch(tmp_path, record, inline):
     assert "NEW" in graph.get_node("OLD").priority_rationale
     assert graph.get_node("OLD").statement == OLD["statement"]
     assert graph.get_node("OLD").artifacts[0].file == "old.png"
-    assert graph.get_node("D").status == EpistemicStatus.STALE
+    assert graph.get_node("D").status == EpistemicStatus.ACCEPTED
+    assert graph.store.claim_path("D").read_bytes() == d_before
+    d_staleness = graph.get_claim_staleness("D")
+    assert d_staleness.level == "direct"
+    assert d_staleness.severity == "hard"
     assert [(e.kind.value, e.target) for e in graph.list_edges()] == [
         ("depends_on", "OLD"),
         ("supersedes", "OLD"),
@@ -100,14 +105,18 @@ def test_correction_is_one_reversible_batch(tmp_path, record, inline):
     assert result["claim_effects"]["OLD"]["status"] == "superseded"
     assert result["claim_effects"]["NEW"]["supersedes"] == ["OLD"]
     assert result["claim_effects"]["D"]["status"] == "stale"
+    assert result["claim_effects"]["D"]["stored_status"] == "accepted"
+    assert result["claim_effects"]["D"]["staleness_level"] == "direct"
+    assert result["claim_effects"]["D"]["staleness_severity"] == "hard"
     assert result["withdrawn_figures"] == ["old.png"]
     change = graph.list_change_history()["changes"][0]
-    assert set(change["affected_nodes"]) == {"OLD", "NEW", "D"}
+    assert set(change["affected_nodes"]) == {"OLD", "NEW"}
     assert record(**request)["edges_added"] == 0
     graph.revert_change(change["change_id"])
     assert graph.get_node("NEW") is None
-    assert graph.get_node("OLD").status == EpistemicStatus.PROPOSED
-    assert graph.get_node("D").status == EpistemicStatus.VERIFIED
+    assert graph.get_node("OLD").status == EpistemicStatus.WORKING
+    assert graph.get_node("D").status == EpistemicStatus.ACCEPTED
+    assert graph.get_claim_staleness("D").level == "fresh"
     assert graph.get_node("OLD").priority == ClaimPriority.CORE
 
 
@@ -163,7 +172,7 @@ def test_draft_binds_current_evidence(tmp_path, record, receipt, link):
     }
     result = record(claims=[dict(NEW, **evidence[link])])
     saved = KnowledgeGraphEngine(tmp_path).get_node("NEW")
-    assert saved.status == EpistemicStatus.PROPOSED
+    assert saved.status == EpistemicStatus.WORKING
     assert [a.file for a in saved.artifacts if a.role == "verification_receipt"] == [
         f"lemmata/receipts/{receipt.receipt_id}.json"
     ]
@@ -194,7 +203,7 @@ def test_correction_cannot_reactivate_by_omission_or_form_a_cycle(tmp_path, reco
     cycle = record(claims=[dict(OLD, status="proposed", edges=[dict(LINK, target="NEW")])])
     assert "cycle" in cycle["error"]
     graph = KnowledgeGraphEngine(tmp_path)
-    assert graph.get_node("NEW").status == EpistemicStatus.PROPOSED
+    assert graph.get_node("NEW").status == EpistemicStatus.WORKING
     assert graph.get_node("OLD").status == EpistemicStatus.SUPERSEDED
 
 
@@ -204,7 +213,7 @@ def test_protected_source_proposal_retires_target_only_after_approval(tmp_path, 
     graph.upsert_node(ClaimNode(**NEW), actor="human")
     result = record(claims=[dict(NEW, edges=[LINK])])
     assert result["edges_added"] == 0
-    assert graph.get_node("OLD").status == EpistemicStatus.PROPOSED
+    assert graph.get_node("OLD").status == EpistemicStatus.WORKING
     graph.apply_proposal(result["routed_to_proposals"][0]["proposal_id"])
     assert graph.get_node("OLD").status == EpistemicStatus.SUPERSEDED
     assert graph.get_claim("NEW")[1][0].target == "OLD"

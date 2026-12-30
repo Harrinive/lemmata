@@ -43,7 +43,7 @@ def test_artifact_role_round_trip_and_priority_staleness_isolation(tmp_path: Pat
         id="C_UP",
         title="Foundational bound",
         statement="Exact algebraic bound on coupling degree.",
-        status=EpistemicStatus.VERIFIED,
+        status=EpistemicStatus.ACCEPTED,
         priority=ClaimPriority.SUPPORTING,
         artifacts=[ArtifactRef(file="notes/bound.tex", role="canonical")],
     )
@@ -59,7 +59,7 @@ def test_artifact_role_round_trip_and_priority_staleness_isolation(tmp_path: Pat
             id="C_DOWN",
             title="Downstream consequence",
             statement="Follows from foundational bound.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
         ), actor="human"
     )
     engine.add_edge(KnowledgeEdge(source="C_DOWN", target="C_UP", kind=EdgeKind.DEPENDS_ON))
@@ -79,7 +79,7 @@ def test_artifact_role_round_trip_and_priority_staleness_isolation(tmp_path: Pat
     assert promoted.semantic_sha256() != sem_before
     down = engine.get_node("C_DOWN")
     assert down is not None
-    assert down.status == EpistemicStatus.VERIFIED
+    assert down.status == EpistemicStatus.ACCEPTED
 
     # Priority-only Knowledge PR also triggers zero false staleness on downstream claims
     pr = engine.propose_refactor(
@@ -96,7 +96,7 @@ def test_artifact_role_round_trip_and_priority_staleness_isolation(tmp_path: Pat
     engine.apply_proposal(pr.proposal_id, actor="human")
     down_after_pr = engine.get_node("C_DOWN")
     assert down_after_pr is not None
-    assert down_after_pr.status == EpistemicStatus.VERIFIED
+    assert down_after_pr.status == EpistemicStatus.ACCEPTED
 
 
 @pytest.mark.unit
@@ -311,7 +311,7 @@ def test_audit_detects_priority_inflation_disconnected_core_cycles_and_grounding
         ClaimNode(
             id="C1",
             title="Core 1",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.CORE,
             priority_rationale="Pillar 1",
             spine_order=1,
@@ -322,7 +322,7 @@ def test_audit_detects_priority_inflation_disconnected_core_cycles_and_grounding
         ClaimNode(
             id="C2",
             title="Core 2",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.CORE,
             priority_rationale="",  # missing rationale!
             spine_order=2,
@@ -333,7 +333,7 @@ def test_audit_detects_priority_inflation_disconnected_core_cycles_and_grounding
         ClaimNode(
             id="C3_DISC",
             title="Disconnected Core 3",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.CORE,
             priority_rationale="Isolated pillar",
             spine_order=3,
@@ -355,7 +355,7 @@ def test_audit_detects_priority_inflation_disconnected_core_cycles_and_grounding
         ClaimNode(
             id="S1",
             title="Supporting Cycle Node",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.SUPPORTING,
             artifacts=[ArtifactRef(file="real_note.tex")],
         ), actor="human"
@@ -416,7 +416,7 @@ def test_audit_epistemic_tension_and_corpus_family_coverage(tmp_path: Path) -> N
         ClaimNode(
             id="C_CORE",
             title="Core theorem",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.CORE,
             priority_rationale="Main theorem",
             spine_order=1,
@@ -427,7 +427,7 @@ def test_audit_epistemic_tension_and_corpus_family_coverage(tmp_path: Path) -> N
         ClaimNode(
             id="L_VER",
             title="Verified lemma",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.SUPPORTING,
             artifacts=[ArtifactRef(file="alpha.tex")],
         ), actor="human"
@@ -445,7 +445,7 @@ def test_audit_epistemic_tension_and_corpus_family_coverage(tmp_path: Path) -> N
         ClaimNode(
             id="E_PROP",
             title="Pending finite-size check",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             priority=ClaimPriority.SUPPORTING,
             artifacts=[ArtifactRef(file="alpha.tex")],
         )
@@ -454,7 +454,7 @@ def test_audit_epistemic_tension_and_corpus_family_coverage(tmp_path: Path) -> N
         ClaimNode(
             id="X_PROP",
             title="Exploratory beta extension",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             priority=ClaimPriority.SUPPORTING,
             artifacts=[ArtifactRef(file="Exploration/Beta/beta.md")],
         )
@@ -501,7 +501,7 @@ def test_narrative_lenses_load_save_and_non_mutating_projection(tmp_path: Path) 
         ClaimNode(
             id="C1",
             title="Main pillar 1",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.CORE,
             priority_rationale="Spine 1",
             spine_order=1,
@@ -510,7 +510,7 @@ def test_narrative_lenses_load_save_and_non_mutating_projection(tmp_path: Path) 
         ClaimNode(
             id="C2",
             title="Main pillar 2",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             priority=ClaimPriority.CORE,
             priority_rationale="Spine 2",
             spine_order=2,
@@ -519,7 +519,7 @@ def test_narrative_lenses_load_save_and_non_mutating_projection(tmp_path: Path) 
         ClaimNode(
             id="L1",
             title="Verified proof lemma",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.SUPPORTING,
             cluster="theory",
         ),
@@ -533,7 +533,7 @@ def test_narrative_lenses_load_save_and_non_mutating_projection(tmp_path: Path) 
         ClaimNode(
             id="E1",
             title="Open application",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             priority=ClaimPriority.SUPPORTING,
             cluster="applications",
         ),
@@ -548,7 +548,7 @@ def test_narrative_lenses_load_save_and_non_mutating_projection(tmp_path: Path) 
         ClaimNode(
             id="OTHER1",
             title="Second-paper theorem",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.SUPPORTING,
             cluster="companion",
         ),
@@ -643,7 +643,7 @@ def test_mcp_record_claims_batch_grounding_protection_and_organizer_tools(tmp_pa
             id="C_CUR",
             title="Curator draft",
             statement="Initial curator summary.",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             priority=ClaimPriority.SUPPORTING,
             curated_by="curator",
             user_locked=False,
@@ -661,7 +661,7 @@ def test_mcp_record_claims_batch_grounding_protection_and_organizer_tools(tmp_pa
             id="C_HUMAN",
             title="Human annotated theorem",
             statement="Original human statement.\n\nKeep my derivation caveat verbatim.",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             priority=ClaimPriority.CORE,
             priority_rationale="Human-selected core pillar",
             spine_order=1,
@@ -735,7 +735,7 @@ def test_mcp_record_claims_batch_grounding_protection_and_organizer_tools(tmp_pa
     eng.rebuild_index()
     c_new = eng.get_node("C_NEW_CORE")
     assert c_new is not None
-    assert c_new.status == EpistemicStatus.PROPOSED
+    assert c_new.status == EpistemicStatus.WORKING
     assert c_new.priority == ClaimPriority.CORE
     assert [a.file for a in c_new.artifacts] == ["notes/main_v2.tex"]
     assert c_new.artifacts[0].role == "canonical"
@@ -890,7 +890,7 @@ def test_workbench_mcp_advertises_self_contained_typed_schemas(tmp_path: Path) -
         ClaimNode(
             id="C_CLR",
             title="Ordered core claim",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             priority=ClaimPriority.CORE,
         )
     )
@@ -993,7 +993,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
             id="C1",
             kind=ClaimKind.NUMERIC,
             title="Core theorem 1",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.CORE,
             priority_rationale="First spine pillar.",
             spine_order=1,
@@ -1004,7 +1004,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
             id="C2",
             kind=ClaimKind.NUMERIC,
             title="Core theorem 2",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.CORE,
             priority_rationale="Second spine pillar.",
             spine_order=2,
@@ -1015,7 +1015,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
             id="S_BRIDGE",
             kind=ClaimKind.ANALYTIC,
             title="Supporting bridge derivation",
-            status=EpistemicStatus.PROPOSED,  # PROPOSED derivation -> SHOULD trigger epistemic tension
+            status=EpistemicStatus.WORKING,  # PROPOSED derivation -> SHOULD trigger epistemic tension
             priority=ClaimPriority.SUPPORTING,
             cluster="Foundations",
             artifacts=[ArtifactRef(file="main_theory.tex")],
@@ -1025,7 +1025,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
             id="A_PROP",
             kind=ClaimKind.ASSUMPTION,
             title="Proposed physical assumption",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             priority=ClaimPriority.SUPPORTING,
             cluster="Foundations",
             artifacts=[ArtifactRef(file="main_theory.tex")],
@@ -1045,7 +1045,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
             id="Q_OPEN",
             kind=ClaimKind.QUESTION,
             title="Open scaling question",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             priority=ClaimPriority.SUPPORTING,
             cluster="raw-folder-slug",  # raw kebab-case + singleton!
             artifacts=[ArtifactRef(file="main_theory.tex")],
@@ -1054,7 +1054,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
             id="NEG_CAVEAT",
             kind=ClaimKind.ANALYTIC,
             title="Counterexample to naive ansatz",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.SUPPORTING,
             cluster="Counterexamples",
             artifacts=[ArtifactRef(file="main_theory.tex")],
@@ -1064,7 +1064,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
             id="OLD_UNMARKED_REF",
             kind=ClaimKind.NUMERIC,
             title="Falsified naive ansatz",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             priority=ClaimPriority.ARCHIVED,
             priority_rationale="Refuted by counterexample.",
             cluster="Counterexamples",
@@ -1097,7 +1097,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
             id="S_INV",
             kind=ClaimKind.ANALYTIC,
             title="Helper lemma only for archived draft",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             priority=ClaimPriority.SUPPORTING,
             cluster="Extensions",
             artifacts=[ArtifactRef(file="main_theory.tex")],
@@ -1106,7 +1106,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
             id="E_INV",
             kind=ClaimKind.NUMERIC,
             title="Supporting claim depending on question",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             priority=ClaimPriority.SUPPORTING,
             cluster="Extensions",
             artifacts=[ArtifactRef(file="main_theory.tex")],
@@ -1126,7 +1126,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
             id="STUB_STYLE",
             kind=ClaimKind.ASSUMPTION,
             title="Matplotlib style config",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             priority=ClaimPriority.SUPPORTING,
             cluster="Extensions",
             artifacts=[
@@ -1139,7 +1139,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
             id="MIXED_OK",
             kind=ClaimKind.NUMERIC,
             title="Substantive note plus stub",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             priority=ClaimPriority.SUPPORTING,
             cluster="Extensions",
             artifacts=[
@@ -1271,10 +1271,10 @@ def test_mcp_calibrated_verified_gate_and_batch_edge_warnings(tmp_path: Path) ->
             ],
             workspace=str(tmp_path),
         )
-        assert eng_gate.get_node(cid).status == EpistemicStatus.PROPOSED
+        assert eng_gate.get_node(cid).status == EpistemicStatus.WORKING
         assert any("downgraded" in w for w in res["warnings"])
 
-    # 2. Grounded analytical/definitional kinds unlock status="verified" with >= 1 valid artifact
+    # 2. Under unified no-auto-accept, even grounded analytical/definitional kinds are downgraded to working
     for analytical_kind in ("assumption", "analytic"):
         cid = f"ANA-{analytical_kind.upper()}"
         res = tools["record_claims"].fn(
@@ -1290,8 +1290,8 @@ def test_mcp_calibrated_verified_gate_and_batch_edge_warnings(tmp_path: Path) ->
             ],
             workspace=str(tmp_path),
         )
-        assert eng_gate.get_node(cid).status == EpistemicStatus.VERIFIED
-        assert not any("downgraded" in w for w in res["warnings"])
+        assert eng_gate.get_node(cid).status == EpistemicStatus.WORKING
+        assert any("downgraded" in w for w in res["warnings"])
 
     # 3. Ungrounded analytical kind (hallucinated file stripped -> 0 artifacts) is still downgraded
     ungrounded_ana = tools["record_claims"].fn(
@@ -1307,7 +1307,7 @@ def test_mcp_calibrated_verified_gate_and_batch_edge_warnings(tmp_path: Path) ->
         ],
         workspace=str(tmp_path),
     )
-    assert eng_gate.get_node("ANA-UNGROUNDED").status == EpistemicStatus.PROPOSED
+    assert eng_gate.get_node("ANA-UNGROUNDED").status == EpistemicStatus.WORKING
     assert any("downgraded" in w for w in ungrounded_ana["warnings"])
 
     # 4. record_claims returns immediate warnings + inline structural_warnings for bad edge semantics
@@ -1495,7 +1495,7 @@ def test_audit_r2_checks_archived_stale_lineage_antiparallel_and_core_title_leng
             kind=ClaimKind.ANALYTIC,
             title="A" * 74,
             statement="Dispersion relation holds in the continuum limit.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.CORE,
             priority_rationale="First core pillar.",
             spine_order=1,
@@ -1511,7 +1511,7 @@ def test_audit_r2_checks_archived_stale_lineage_antiparallel_and_core_title_leng
                 "M_{\\mathrm{eff}}}$ holds"
             ),
             statement="Effective mode frequency scales as the square root of stiffness over inertia.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.CORE,
             priority_rationale="Second core pillar.",
             spine_order=2,
@@ -1524,7 +1524,7 @@ def test_audit_r2_checks_archived_stale_lineage_antiparallel_and_core_title_leng
             kind=ClaimKind.NUMERIC,
             title="B" * 75,
             statement="Asymptotic gap converges across boundary conditions.",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             priority=ClaimPriority.CORE,
             priority_rationale="Third core pillar.",
             spine_order=3,
@@ -1547,7 +1547,7 @@ def test_audit_r2_checks_archived_stale_lineage_antiparallel_and_core_title_leng
             kind=ClaimKind.ASSUMPTION,
             title="Continuum boundary assumption",
             statement="Local coupling remains short-range.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.SUPPORTING,
             cluster="Methods",
             artifacts=[ArtifactRef(file="notes.tex")],
@@ -1557,7 +1557,7 @@ def test_audit_r2_checks_archived_stale_lineage_antiparallel_and_core_title_leng
             kind=ClaimKind.ANALYTIC,
             title="Bulk curvature identity",
             statement="Bulk curvature equals summed local stiffness.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.SUPPORTING,
             cluster="Methods",
             artifacts=[ArtifactRef(file="notes.tex")],
@@ -1567,7 +1567,7 @@ def test_audit_r2_checks_archived_stale_lineage_antiparallel_and_core_title_leng
             kind=ClaimKind.ANALYTIC,
             title="Counterexample to naive scaling",
             statement="Boundary mode breaks the naive power law.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.SUPPORTING,
             cluster="Audits",
             artifacts=[ArtifactRef(file="notes.tex")],
@@ -1696,7 +1696,7 @@ def test_audit_exempts_receipt_backed_proposed_numeric_claims_from_epistemic_ten
             kind=ClaimKind.NUMERIC,
             title="Receipt-backed core numeric result",
             statement="Bare spectrum converged to 3e-13 GHz.",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             priority=ClaimPriority.CORE,
             priority_rationale="Primary numerical finding.",
             spine_order=1,
@@ -1710,7 +1710,7 @@ def test_audit_exempts_receipt_backed_proposed_numeric_claims_from_epistemic_ten
             kind=ClaimKind.NUMERIC,
             title="Unverified numeric claim",
             statement="Unchecked numerical estimate.",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             priority=ClaimPriority.SUPPORTING,
             artifacts=[ArtifactRef(file="solver.py")],
         ),
@@ -1810,7 +1810,7 @@ def test_frontier_competing_pictures_ignores_dependent_chain(tmp_path: Path) -> 
             kind=ClaimKind.QUESTION,
             title="Readout stability limit",
             statement="Where does dispersive readout break down?",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             priority=ClaimPriority.SUPPORTING,
         ),
         actor="agent",
@@ -1821,7 +1821,7 @@ def test_frontier_competing_pictures_ignores_dependent_chain(tmp_path: Path) -> 
             kind=ClaimKind.ASSUMPTION,
             title="Full cosine model",
             statement="Hamiltonian definition.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.CORE,
         ),
         actor="human",
@@ -1833,7 +1833,7 @@ def test_frontier_competing_pictures_ignores_dependent_chain(tmp_path: Path) -> 
                 kind=ClaimKind.NUMERIC,
                 title=f"Sequential stage {cid}",
                 statement=f"Result {cid}.",
-                status=EpistemicStatus.PROPOSED,
+                status=EpistemicStatus.WORKING,
                 priority=ClaimPriority.CORE,
             ),
             actor="agent",
@@ -1855,7 +1855,7 @@ def test_frontier_competing_pictures_ignores_dependent_chain(tmp_path: Path) -> 
             kind=ClaimKind.NUMERIC,
             title="Alternative parasitic-mode picture",
             statement="Independent explanation.",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             priority=ClaimPriority.SUPPORTING,
         ),
         edges=[KnowledgeEdge(source="P-ALT", target="Q-01", kind=EdgeKind.SUPPORTS)],
@@ -1881,7 +1881,7 @@ def test_readability_audit_flags_long_supporting_titles_compound_bundles_and_ver
             kind=ClaimKind.ANALYTIC,
             title="Cut-vertices and bridges prevent fractional flux jumps",
             statement="Main theorem.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.CORE,
             cluster="Core Results",
             artifacts=[ArtifactRef(file="notes.tex")],
@@ -1891,7 +1891,7 @@ def test_readability_audit_flags_long_supporting_titles_compound_bundles_and_ver
             kind=ClaimKind.ANALYTIC,
             title="Reciprocity Jump-Size Formula and Current-Division Bounds",
             statement="Method + result glued in Title Case.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.SUPPORTING,
             cluster="Core Results",
             artifacts=[ArtifactRef(file="notes.tex")],
@@ -1901,7 +1901,7 @@ def test_readability_audit_flags_long_supporting_titles_compound_bundles_and_ver
             kind=ClaimKind.ANALYTIC,
             title="Kirchhoff spanning trees and Wheatstone bridges identify zero current shares",
             statement="Sentence case with proper nouns stays clean despite >74 chars? Wait: check length.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.SUPPORTING,
             cluster="Core Results",
             artifacts=[ArtifactRef(file="notes.tex")],
@@ -1911,7 +1911,7 @@ def test_readability_audit_flags_long_supporting_titles_compound_bundles_and_ver
             kind=ClaimKind.ANALYTIC,
             title="Kirchhoff spanning trees and Wheatstone bridges find zero shares",
             statement="Short sentence-case title with proper nouns and 'and' must NOT be flagged.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.SUPPORTING,
             cluster="Core Results",
             artifacts=[ArtifactRef(file="notes.tex")],
@@ -1921,7 +1921,7 @@ def test_readability_audit_flags_long_supporting_titles_compound_bundles_and_ver
             kind=ClaimKind.ANALYTIC,
             title="Prove no large tileable LIL-free 2D lattice exists",
             statement="Imperative meta-verb opening must be flagged.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.SUPPORTING,
             cluster="Core Results",
             artifacts=[ArtifactRef(file="notes.tex")],
@@ -1997,6 +1997,206 @@ def test_readability_audit_flags_long_supporting_titles_compound_bundles_and_ver
         "L-02 --derived_from--> L-01",
         "L-03 --derived_from--> L-02",
     ]
+
+
+@pytest.mark.unit
+def test_scan_and_survey_surface_figure_files_including_latex_out(tmp_path: Path) -> None:
+    """`scan_research_corpus` and `survey_research_corpus` surface `.png`/`.svg` figures,
+    including compiled `.latex-out/` previews inside figure folders, without exposing `.tex`/`.pdf` noise."""
+    from lemmata_cli.workbench_mcp import build_workbench_mcp_server
+
+    # 1. Standalone TikZ figure whose rendered PNG lives in `.latex-out/`
+    fig1 = tmp_path / "Figures" / "fig1-overview"
+    (fig1 / ".latex-out").mkdir(parents=True)
+    (fig1 / "fig1-overview.tex").write_text("\\begin{tikzpicture}\\end{tikzpicture}\n", encoding="utf-8")
+    (fig1 / ".latex-out" / "fig1-overview.png").write_bytes(b"\x89PNG\r\n\x1a\nfig1")
+    (fig1 / ".latex-out" / "fig1-overview.pdf").write_bytes(b"%PDF-1.4\n")
+    (fig1 / ".latex-out" / "noise.tex").write_text("build noise", encoding="utf-8")
+
+    # 2. Study folder with > 8 audit/check files PLUS rendered plots (ensuring figure_files survives truncation)
+    study = tmp_path / "Exploration" / "SweepStudy"
+    (study / "output").mkdir(parents=True)
+    (study / "README.md").write_text("# Sweep study\nSummary.\n", encoding="utf-8")
+    for idx in range(10):
+        (study / f"check_{idx:02d}.py").write_text("assert True\n", encoding="utf-8")
+    (study / "output" / "spectrum.png").write_bytes(b"\x89PNG\r\n\x1a\nspectrum")
+    (study / "output" / "spectrum.svg").write_text("<svg/>", encoding="utf-8")
+    (study / "drafts").mkdir(parents=True)
+    (study / "drafts" / "draft_plot.png").write_bytes(b"\x89PNG\r\n\x1a\ndraft")
+
+    inv = scan_research_corpus(tmp_path, max_families=40)
+    by_id = {f.family_id: f for f in inv.families}
+
+    assert "figures/fig1-overview" in by_id
+    fig1_fam = by_id["figures/fig1-overview"]
+    assert fig1_fam.figure_files == ["Figures/fig1-overview/.latex-out/fig1-overview.png"]
+    assert not any("noise.tex" in p for p in (*fig1_fam.canonical_files, *fig1_fam.supporting_files))
+
+    assert "exploration/sweepstudy" in by_id
+    study_fam = by_id["exploration/sweepstudy"]
+    # Final output PNG deduplicates sibling SVG and ranks ahead of drafts/
+    assert study_fam.figure_files == [
+        "Exploration/SweepStudy/output/spectrum.png",
+        "Exploration/SweepStudy/drafts/draft_plot.png",
+    ]
+
+    # MCP survey preserves `figure_files` even though `supporting_files` is capped at 8 check/audit files
+    srv = build_workbench_mcp_server(tmp_path, include_cluster_tool=False)
+    survey = srv._tool_manager._tools["survey_research_corpus"].fn(workspace=str(tmp_path))
+    survey_by_id = {f["family_id"]: f for f in survey["families"]}
+    assert survey_by_id["figures/fig1-overview"]["figure_files"] == [
+        "Figures/fig1-overview/.latex-out/fig1-overview.png"
+    ]
+    assert survey_by_id["exploration/sweepstudy"]["figure_files"] == [
+        "Exploration/SweepStudy/output/spectrum.png",
+        "Exploration/SweepStudy/drafts/draft_plot.png",
+    ]
+
+    # Truncated families still expose their renderable figure paths at the top level
+    inv_trunc = scan_research_corpus(tmp_path, max_families=1)
+    assert inv_trunc.truncated_families >= 1
+    assert "Figures/fig1-overview/.latex-out/fig1-overview.png" in inv_trunc.truncated_figure_files
+
+
+@pytest.mark.unit
+def test_audit_flags_figure_sources_without_rendered_images_and_unillustrated_workspace(
+    tmp_path: Path,
+) -> None:
+    """Audit flags claims citing figure captions/folders without renderable figures,
+    accepts standalone TikZ `.tex` figures natively, and flags >=6 unillustrated active claims."""
+    from lemmata_kg.organizer import compact_structure_warnings
+
+    (tmp_path / "notes.tex").write_text("\\section{Notes}\nMain text.\n", encoding="utf-8")
+    fig_dir = tmp_path / "Figures" / "fig1-model"
+    (fig_dir / ".latex-out").mkdir(parents=True)
+    (fig_dir / "caption.tex").write_text("\\caption{Model schematic.}\n", encoding="utf-8")
+    (fig_dir / "fig1-model.tex").write_text(
+        "\\documentclass[border=0pt]{standalone}\n\\begin{document}\nHi\n\\end{document}\n",
+        encoding="utf-8",
+    )
+    (fig_dir / ".latex-out" / "fig1-model.png").write_bytes(b"\x89PNG\r\n\x1a\nfig1")
+
+    eng = KnowledgeGraphEngine(tmp_path)
+    # 1. Citing caption.tex (not standalone) instead of the image/standalone figure -> flagged
+    eng.upsert_node(
+        ClaimNode(
+            id="C-01",
+            kind=ClaimKind.ANALYTIC,
+            title="Coupling matrix fixes pairwise interaction strength",
+            statement="Main statement.",
+            status=EpistemicStatus.ACCEPTED,
+            priority=ClaimPriority.CORE,
+            cluster="Framework",
+            artifacts=[
+                ArtifactRef(file="notes.tex"),
+                ArtifactRef(file="Figures/fig1-model/caption.tex"),
+            ],
+        ),
+        actor="agent",
+    )
+
+    audit1 = analyze_knowledge_graph(tmp_path, include_corpus_coverage=False)
+    assert audit1.figure_source_without_image_ids == ["C-01"]
+    assert audit1.figure_source_suggestions == {
+        "C-01": "Figures/fig1-model/.latex-out/fig1-model.png"
+    }
+    assert any(
+        "Figures/fig1-model/.latex-out/fig1-model.png" in w
+        for w in compact_structure_warnings(audit1)
+    )
+
+    # 2. Attaching a standalone TikZ .tex figure is accepted cleanly (rendered on the fly by map)
+    eng.upsert_node(
+        ClaimNode(
+            id="C-01",
+            kind=ClaimKind.ANALYTIC,
+            title="Coupling matrix fixes pairwise interaction strength",
+            statement="Main statement.",
+            status=EpistemicStatus.ACCEPTED,
+            priority=ClaimPriority.CORE,
+            cluster="Framework",
+            artifacts=[
+                ArtifactRef(file="notes.tex"),
+                ArtifactRef(file="Figures/fig1-model/fig1-model.tex"),
+            ],
+        ),
+        actor="agent",
+    )
+    audit_tex = analyze_knowledge_graph(tmp_path, include_corpus_coverage=False)
+    assert audit_tex.figure_source_without_image_ids == []
+    assert audit_tex.attached_figure_claim_count == 1
+    assert audit_tex.unillustrated_workspace_figures is False
+
+    # 3. Attaching the rendered PNG also clears the warning
+    eng.upsert_node(
+        ClaimNode(
+            id="C-01",
+            kind=ClaimKind.ANALYTIC,
+            title="Coupling matrix fixes pairwise interaction strength",
+            statement="Main statement.",
+            status=EpistemicStatus.ACCEPTED,
+            priority=ClaimPriority.CORE,
+            cluster="Framework",
+            artifacts=[
+                ArtifactRef(file="notes.tex"),
+                ArtifactRef(file="Figures/fig1-model/.latex-out/fig1-model.png", role="figure"),
+            ],
+        ),
+        actor="agent",
+    )
+    audit2 = analyze_knowledge_graph(tmp_path, include_corpus_coverage=False)
+    assert audit2.figure_source_without_image_ids == []
+    assert audit2.attached_figure_claim_count == 1
+    assert audit2.unillustrated_workspace_figures is False
+
+    # 4. Graph with >= 6 active claims, none citing Figures/, zero attached figures -> warns
+    ws2 = tmp_path / "ws_zero_figs"
+    ws2.mkdir()
+    (ws2 / "notes.tex").write_text("Main derivation text.\n", encoding="utf-8")
+    (ws2 / "Figures").mkdir()
+    (ws2 / "Figures" / "overview.png").write_bytes(b"\x89PNG\r\n\x1a\noverview")
+    eng2 = KnowledgeGraphEngine(ws2)
+    for idx in range(1, 7):
+        eng2.upsert_node(
+            ClaimNode(
+                id=f"C-0{idx}",
+                kind=ClaimKind.ANALYTIC,
+                title=f"Scaling bound {idx} constrains mode gap",
+                statement=f"Statement {idx}.",
+                status=EpistemicStatus.ACCEPTED,
+                priority=ClaimPriority.CORE if idx <= 2 else ClaimPriority.SUPPORTING,
+                cluster="Framework" if idx <= 3 else "Results",
+                artifacts=[ArtifactRef(file="notes.tex")],
+            ),
+            actor="agent",
+        )
+    audit3 = analyze_knowledge_graph(ws2, include_corpus_coverage=False)
+    assert audit3.figure_source_without_image_ids == []
+    assert audit3.unillustrated_workspace_figures is True
+    assert any("renderable figures" in w for w in compact_structure_warnings(audit3, max_warnings=12))
+
+    # 5. Theory-only workspace with zero figures on disk -> zero false positive
+    ws3 = tmp_path / "ws_theory_only"
+    ws3.mkdir()
+    (ws3 / "notes.tex").write_text("Pure theory note.\n", encoding="utf-8")
+    eng3 = KnowledgeGraphEngine(ws3)
+    for idx in range(1, 7):
+        eng3.upsert_node(
+            ClaimNode(
+                id=f"T-0{idx}",
+                kind=ClaimKind.ANALYTIC,
+                title=f"Theorem {idx} constrains graph degree",
+                statement=f"Statement {idx}.",
+                status=EpistemicStatus.ACCEPTED,
+                priority=ClaimPriority.CORE if idx <= 2 else ClaimPriority.SUPPORTING,
+                cluster="Framework" if idx <= 3 else "Results",
+                artifacts=[ArtifactRef(file="notes.tex")],
+            ),
+            actor="agent",
+        )
+    audit4 = analyze_knowledge_graph(ws3, include_corpus_coverage=False)
+    assert audit4.unillustrated_workspace_figures is False
+
 
 
 

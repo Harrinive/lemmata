@@ -656,9 +656,10 @@ def test_fluxonium_e2e_research_workflow(tmp_path: Path) -> None:
             kind=ClaimKind.ASSUMPTION,
             title="Weak-drive rotating-wave approximation",
             statement="Drive amplitude satisfies Omega / omega_01 << 0.1 so counter-rotating terms vanish.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             conventions_sha256=conv_sha,
-        )
+        ),
+        actor="human",
     )
     kg.upsert_node(
         ClaimNode(
@@ -666,7 +667,7 @@ def test_fluxonium_e2e_research_workflow(tmp_path: Path) -> None:
             kind=ClaimKind.ANALYTIC,
             title="Second-order dispersive shift formula",
             statement="chi_01 = -3.204 MHz relative to |0> with Lamb shift booked separately.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             artifacts=[
                 ArtifactRef(
                     file="runs/fluxonium_ncut_50.h5",
@@ -676,7 +677,8 @@ def test_fluxonium_e2e_research_workflow(tmp_path: Path) -> None:
                 )
             ],
             conventions_sha256=conv_sha,
-        )
+        ),
+        actor="human",
     )
     kg.upsert_node(
         ClaimNode(
@@ -684,7 +686,7 @@ def test_fluxonium_e2e_research_workflow(tmp_path: Path) -> None:
             kind=ClaimKind.NUMERIC,
             title="High-contrast dispersive readout at phi_ext=0.25",
             statement="Readout contrast exceeds threshold under converged N_cut=50 fluxonium spectrum.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             artifacts=[ArtifactRef(file="paper/main.tex", line_start=36, line_end=48)],
             conventions_sha256=conv_sha,
         ), actor="human"
@@ -695,7 +697,7 @@ def test_fluxonium_e2e_research_workflow(tmp_path: Path) -> None:
             kind=ClaimKind.NUMERIC,
             title="Fluxonium cutoff convergence figure",
             statement="Shows f01 and chi01 convergence across N_cut = 15, 30, 50.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             artifacts=[
                 ArtifactRef(file="paper/figs/fluxonium_convergence.pdf", sha256=fig_prov.sha256),
                 ArtifactRef(file="paper/main.tex", line_start=45, line_end=50),
@@ -722,22 +724,32 @@ def test_fluxonium_e2e_research_workflow(tmp_path: Path) -> None:
     assert moved.semantic_sha256() == sem_hash_before
     for cid in ("L-dispersive-chi", "C-sweet-spot-readout", "F-convergence-fig"):
         node = kg.get_node(cid)
-        assert node is not None and node.status == EpistemicStatus.VERIFIED
+        assert node is not None and node.status == EpistemicStatus.ACCEPTED
 
-    # Refuting Assumption MUST transitively mark Lemma, Claim, Figure STALE and flag paper/main.tex
+    # Refuting Assumption MUST derive 1-hop direct staleness on Lemma, indirect on Claim/Figure, and flag paper/main.tex
     refute_report = kg.refute_claim(
         "A-rwa-weak-drive",
         "Strong readout drive Omega/omega_01 = 0.25 violates RWA (BT-RWA-01)",
     )
+    assert refute_report.severity == "hard"
+    assert refute_report.directly_affected == ["L-dispersive-chi"]
+    assert refute_report.indirectly_affected == ["C-sweet-spot-readout", "F-convergence-fig"]
     assert set(refute_report.transitively_affected) == {
         "L-dispersive-chi",
         "C-sweet-spot-readout",
         "F-convergence-fig",
     }
     assert "paper/main.tex" in refute_report.affected_manuscript_files
+    smap = kg.get_staleness_map()
+    assert smap["L-dispersive-chi"].level == "direct"
+    assert smap["L-dispersive-chi"].severity == "hard"
+    for cid in ("C-sweet-spot-readout", "F-convergence-fig"):
+        assert smap[cid].level == "indirect"
+        assert smap[cid].severity == "hard"
+        assert smap[cid].waiting_on == ["L-dispersive-chi"]
     for cid in ("L-dispersive-chi", "C-sweet-spot-readout", "F-convergence-fig"):
-        stale_node = kg.get_node(cid)
-        assert stale_node is not None and stale_node.status == EpistemicStatus.STALE
+        node = kg.get_node(cid)
+        assert node is not None and node.status == EpistemicStatus.ACCEPTED
 
     # Propose + apply Knowledge PR unified diff superseding RWA with Floquet exact assumption
     proposal = kg.propose_refactor(
@@ -906,7 +918,7 @@ def test_kg_to_gc_hdf5_protection_integration(tmp_path: Path) -> None:
             kind=ClaimKind.NUMERIC,
             title="Floquet quasienergies recover strong-drive dispersive shift",
             statement="Verified against runs/floquet_scan.h5#/quasienergies.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             artifacts=[ArtifactRef(file="runs/floquet_scan.h5", hdf5_path="/quasienergies")],
         ), actor="human"
     )

@@ -1,7 +1,12 @@
 import type {
   ArtifactChip,
+  ClaimCrosscheck,
   ClaimKind,
   ClaimPriority,
+  ClaimStatus,
+  CrosscheckOutcome,
+  DriftCause,
+  GraphNode,
   H5FileEntry,
   ProposalChangeRow,
   StudyDetail,
@@ -1039,11 +1044,184 @@ export async function openSourceArtifact(
   });
 }
 
+const CLAIM_STATUS_LABELS: Record<ClaimStatus, string> = {
+  working: 'Working',
+  accepted: 'Accepted',
+  stale: 'Stale',
+  refuted: 'Refuted',
+  superseded: 'Superseded',
+  quarantined: 'Quarantined',
+};
+
+export function normalizeClaimStatus(status?: string | null): ClaimStatus {
+  const clean = (status ?? '').trim().toLowerCase();
+  if (!clean || clean === 'working' || clean === 'proposed') return 'working';
+  if (clean === 'accepted' || clean === 'verified') return 'accepted';
+  if (clean === 'stale') return 'stale';
+  if (clean === 'refuted') return 'refuted';
+  if (clean === 'superseded') return 'superseded';
+  if (clean === 'quarantined') return 'quarantined';
+  return 'working';
+}
+
+export const normalizeStatusKey = normalizeClaimStatus;
+
 export function formatStatusLabel(status?: string | null): string {
-  const clean = (status ?? 'proposed').trim().toLowerCase();
-  if (!clean || clean === 'proposed') return 'Working';
-  if (clean === 'verified') return 'Accepted';
-  return clean.charAt(0).toUpperCase() + clean.slice(1);
+  return CLAIM_STATUS_LABELS[normalizeClaimStatus(status)];
+}
+
+export type StatusBearingNode = Pick<GraphNode, 'status' | 'effective_status' | 'staleness'>;
+export type EligibilityBearingNode = Pick<
+  GraphNode,
+  'kind' | 'status' | 'effective_status' | 'staleness' | 'priority'
+>;
+
+export function effectiveStatusOf(node: StatusBearingNode): ClaimStatus {
+  if (node.effective_status && node.effective_status.trim()) {
+    return normalizeClaimStatus(node.effective_status);
+  }
+  if (node.staleness?.level === 'direct') return 'stale';
+  return normalizeClaimStatus(node.status);
+}
+
+export function isDirectStale(node: StatusBearingNode): boolean {
+  return node.staleness?.level === 'direct' || normalizeClaimStatus(node.status) === 'stale';
+}
+
+export function isSoftStale(node: StatusBearingNode): boolean {
+  return isDirectStale(node) && node.staleness?.severity === 'soft';
+}
+
+export function isIndirectWaiting(node: StatusBearingNode): boolean {
+  return node.staleness?.level === 'indirect' && (node.staleness.waiting_on?.length ?? 0) > 0;
+}
+
+export function formatNodeStatusLabel(node: StatusBearingNode): string {
+  return formatStatusLabel(effectiveStatusOf(node));
+}
+
+export function isActiveClaim(
+  node: Pick<GraphNode, 'kind' | 'status' | 'effective_status' | 'staleness'>,
+): boolean {
+  if (normalizeClaimKind(node.kind) === 'question') return false;
+  const raw = normalizeClaimStatus(node.status);
+  const eff = effectiveStatusOf(node);
+  return (
+    raw !== 'refuted' &&
+    raw !== 'superseded' &&
+    raw !== 'quarantined' &&
+    eff !== 'refuted' &&
+    eff !== 'superseded' &&
+    eff !== 'quarantined'
+  );
+}
+
+export function canAcceptClaim(
+  node: Pick<GraphNode, 'kind' | 'status' | 'effective_status' | 'staleness'>,
+): boolean {
+  if (!isActiveClaim(node)) return false;
+  const eff = effectiveStatusOf(node);
+  return eff === 'working' || isDirectStale(node);
+}
+
+export function canCrosscheckClaim(
+  node: Pick<GraphNode, 'kind' | 'status' | 'effective_status' | 'staleness'>,
+): boolean {
+  return isActiveClaim(node);
+}
+
+export function canMarkClaimStale(node: EligibilityBearingNode): boolean {
+  return (
+    normalizeClaimStatus(node.status) === 'accepted' &&
+    !isDirectStale(node) &&
+    normalizeClaimPriority(node.priority) !== 'archived' &&
+    normalizeClaimKind(node.kind) !== 'question'
+  );
+}
+
+export interface ResolvedClaimCrosscheck {
+  outcome: CrosscheckOutcome;
+  note: string;
+  revision?: string;
+  actor?: string;
+  session_id?: string | null;
+  updated_at?: string;
+  fromLegacyReview?: boolean;
+}
+
+export function resolveClaimCrosscheck(
+  node: Pick<GraphNode, 'crosscheck' | 'review_finding'>,
+): ResolvedClaimCrosscheck | null {
+  const cc: ClaimCrosscheck | null | undefined = node.crosscheck;
+  if (cc && (cc.outcome === 'clean' || cc.outcome === 'discrepancy')) {
+    return {
+      outcome: cc.outcome,
+      note: (cc.note ?? '').trim(),
+      revision: cc.revision,
+      actor: cc.actor,
+      session_id: cc.session_id,
+      updated_at: cc.updated_at,
+    };
+  }
+  const legacy = node.review_finding;
+  if (legacy) {
+    const fallbackNote =
+      (legacy.evidence ?? '').trim() ||
+      (legacy.outcome === 'error' ? 'Review found a contradiction' : 'Review unresolved');
+    return {
+      outcome: 'discrepancy',
+      note: fallbackNote,
+      fromLegacyReview: true,
+    };
+  }
+  return null;
+}
+
+export function formatWaitingOnSummary(waitingOn?: readonly string[] | null): string {
+  if (!waitingOn || waitingOn.length === 0) return '';
+  if (waitingOn.length === 1) return `Waiting on ${waitingOn[0]}`;
+  return `Waiting on ${waitingOn[0]} +${waitingOn.length - 1}`;
+}
+
+export function formatDriftCausePredicate(cause: DriftCause): string | null {
+  switch (cause.kind) {
+    case 'upstream_edited':
+      return 'was edited';
+    case 'upstream_refuted':
+      return 'was refuted';
+    case 'upstream_superseded':
+      return 'was superseded';
+    case 'upstream_quarantined':
+      return 'was quarantined';
+    case 'upstream_stale':
+      return 'is stale';
+    case 'upstream_deleted':
+      return 'was removed';
+    default:
+      return null;
+  }
+}
+
+export function formatDriftCause(cause: DriftCause): string {
+  const src = (cause.source_id ?? '').trim();
+  const predicate = formatDriftCausePredicate(cause);
+  if (predicate) {
+    return src ? `${src} ${predicate}` : `Upstream claim ${predicate}`;
+  }
+  switch (cause.kind) {
+    case 'explicit_stale':
+      return 'Marked stale';
+    case 'conventions_drift':
+      return 'Conventions changed';
+    case 'logic_hash_drift':
+      return 'Solver code changed';
+    case 'receipt_drift':
+      return 'Linked run changed';
+    case 'causal_edge_changed':
+      return 'Dependencies changed';
+    default:
+      return cause.detail?.trim() || 'Upstream changed';
+  }
 }
 
 /**

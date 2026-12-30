@@ -335,12 +335,104 @@ class EdgeKind(StrEnum):
 
 
 class EpistemicStatus(StrEnum):
-    PROPOSED = "proposed"
-    VERIFIED = "verified"
+    WORKING = "working"
+    ACCEPTED = "accepted"
     STALE = "stale"
     REFUTED = "refuted"
     SUPERSEDED = "superseded"
     QUARANTINED = "quarantined"
+
+
+_LEGACY_STATUS_MAP: dict[str, EpistemicStatus] = {
+    "proposed": EpistemicStatus.WORKING,
+    "verified": EpistemicStatus.ACCEPTED,
+}
+
+
+def parse_claim_status(value: Any, *, field_name: str = "status") -> EpistemicStatus:
+    """Parse an `EpistemicStatus`, silently mapping legacy `'proposed'`/`'verified'`."""
+    if value is None:
+        return EpistemicStatus.WORKING
+    if isinstance(value, EpistemicStatus):
+        return value
+    if not isinstance(value, str):
+        valid = ", ".join(s.value for s in EpistemicStatus)
+        raise ValueError(f"Invalid {field_name}={value!r}. Valid options: {valid}")
+    cleaned = value.strip().lower()
+    if not cleaned:
+        return EpistemicStatus.WORKING
+    if cleaned in _LEGACY_STATUS_MAP:
+        return _LEGACY_STATUS_MAP[cleaned]
+    try:
+        return EpistemicStatus(cleaned)
+    except ValueError as exc:
+        valid = ", ".join(s.value for s in EpistemicStatus)
+        raise ValueError(f"Invalid {field_name}={value!r}. Valid options: {valid}") from exc
+
+
+CrosscheckOutcome = Literal["clean", "discrepancy"]
+
+
+class ClaimCrosscheck(BaseModel):
+    """Revision-pinned agent cross-check record orthogonal to claim epistemic status."""
+
+    outcome: CrosscheckOutcome
+    note: str = ""
+    revision: str = ""
+    actor: str = "acpira"
+    session_id: str | None = None
+    updated_at: str = Field(
+        default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds")
+    )
+
+
+StalenessLevel = Literal["fresh", "direct", "indirect"]
+StalenessSeverity = Literal["none", "soft", "hard"]
+DriftCauseKind = Literal[
+    "explicit_stale",
+    "conventions_drift",
+    "logic_hash_drift",
+    "receipt_drift",
+    "upstream_edited",
+    "upstream_refuted",
+    "upstream_superseded",
+    "upstream_quarantined",
+    "upstream_stale",
+    "upstream_deleted",
+    "causal_edge_changed",
+]
+
+
+class DriftCause(BaseModel):
+    """Specific cause explaining why a claim drifted or was flagged stale."""
+
+    kind: DriftCauseKind
+    severity: Literal["soft", "hard"]
+    source_id: str | None = None
+    detail: str = ""
+
+
+class ClaimStaleness(BaseModel):
+    """Derived staleness state for a claim, evaluated from verified upstream baselines."""
+
+    claim_id: str
+    level: StalenessLevel = "fresh"
+    severity: StalenessSeverity = "none"
+    causes: list[DriftCause] = Field(default_factory=list)
+    waiting_on: list[str] = Field(default_factory=list)
+    direct_root_ids: list[str] = Field(default_factory=list)
+
+    @property
+    def is_direct(self) -> bool:
+        return self.level == "direct"
+
+    @property
+    def is_indirect(self) -> bool:
+        return self.level == "indirect"
+
+    @property
+    def is_stale(self) -> bool:
+        return self.level == "direct"
 
 
 class ClaimPriority(StrEnum):
@@ -465,7 +557,7 @@ class ClaimNode(BaseModel):
     title: str
     summary: str = ""
     statement: str = ""
-    status: EpistemicStatus = EpistemicStatus.PROPOSED
+    status: EpistemicStatus = EpistemicStatus.WORKING
     priority: ClaimPriority = ClaimPriority.SUPPORTING
     priority_rationale: str = ""
     spine_order: int | None = None
@@ -488,6 +580,11 @@ class ClaimNode(BaseModel):
     updated_at: str = Field(
         default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds")
     )
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def _normalize_status(cls, value: Any) -> EpistemicStatus:
+        return parse_claim_status(value)
 
     @field_validator("priority", mode="before")
     @classmethod
@@ -536,7 +633,9 @@ class KnowledgeEvent(BaseModel):
 class StalenessReport(BaseModel):
     trigger_id: str
     reason: str
+    severity: StalenessSeverity = "soft"
     directly_affected: list[str] = Field(default_factory=list)
+    indirectly_affected: list[str] = Field(default_factory=list)
     transitively_affected: list[str] = Field(default_factory=list)
     affected_manuscript_files: list[str] = Field(default_factory=list)
 
@@ -619,6 +718,13 @@ class FrontierItem(BaseModel):
     blast_radius: int = 0
     dependencies_verified: bool = True
     suggested_action: str = ""
+    staleness_severity: StalenessSeverity = "none"
+    drift_causes: list[DriftCause] = Field(default_factory=list)
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def _normalize_status(cls, value: Any) -> EpistemicStatus:
+        return parse_claim_status(value)
 
     @field_validator("priority", mode="before")
     @classmethod
@@ -694,7 +800,9 @@ class CycleOutcome(BaseModel):
     queue: Literal["verify", "explore"]
     read_event_seq: int
     worker_summary: str
-    verifier_verdict: Literal["verified", "proposed", "refuted", "needs_revision", "brief_only"]
+    verifier_verdict: Literal[
+        "verified", "accepted", "proposed", "working", "refuted", "needs_revision", "brief_only"
+    ]
     commit_action: Literal["direct", "knowledge_pr", "conflict_deferred", "no_op"]
     brief_path: str | None = None
     proposal_id: str | None = None

@@ -47,7 +47,7 @@ def test_sampled_results_keep_run_model_and_limits_separate(tmp_path: Path) -> N
     assert saved["related_runs"][0]["run_id"] == "quantum"
     assert saved["related_runs"][0]["observables"]["limit"] == {"min": 4, "max": 5}
     assert saved["related_claims"][0]["id"] == "C-01"
-    assert saved["related_claims"][0]["status"] == "proposed"
+    assert saved["related_claims"][0]["status"] == "working"
 
 
 def test_interval_includes_endpoints_and_skips_incomplete_data(tmp_path: Path) -> None:
@@ -95,7 +95,7 @@ def test_correction_returns_direct_evidence_and_stale_dependents(tmp_path: Path)
     record = build_workbench_mcp_server(tmp_path)._tool_manager._tools["record_claims"].fn
     record(claims=[{"id": "C-01", "title": "Grid", "statement": "Sampled."}])
     KnowledgeGraphEngine(tmp_path).upsert_node(
-        ClaimNode(id="C-02", title="Advice", status=EpistemicStatus.VERIFIED),
+        ClaimNode(id="C-02", title="Advice", status=EpistemicStatus.ACCEPTED),
         actor="human",
         edges=[KnowledgeEdge(source="C-02", target="C-01", kind=EdgeKind.DEPENDS_ON)],
     )
@@ -138,7 +138,7 @@ def test_claim_reports_its_linked_run_and_uncertain_range(tmp_path: Path) -> Non
     (linked,) = result["linked_runs"]
     assert linked["run_id"] == "driven" and linked["claim_ids"] == ["C-01"]
     assert linked["range_warnings"] == saved["range_warnings"]
-    assert result["claim_effects"]["C-01"]["status"] == "proposed"
+    assert result["claim_effects"]["C-01"]["status"] == "working"
 
 
 def test_advisory_lookup_failure_does_not_undo_or_repeat_a_save(

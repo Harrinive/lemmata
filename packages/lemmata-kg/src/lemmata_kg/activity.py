@@ -90,7 +90,7 @@ def _is_pid_alive(pid: int) -> bool:
         return False
 
 
-def run_progress_is_stale(
+def run_progress_timed_out(
     pid: int | None,
     updated_at: str | None,
     *,
@@ -190,7 +190,7 @@ def _claim_title_from_disk(root: Path, claim_id: str) -> str:
     return claim_id
 
 
-_SETTLED_CLAIM_STATUSES: frozenset[str] = frozenset({"verified", "refuted", "superseded"})
+_SETTLED_CLAIM_STATUSES: frozenset[str] = frozenset({"accepted", "verified", "refuted", "superseded"})
 
 
 def _claim_status_from_disk(root: Path, claim_id: str) -> str | None:
@@ -875,7 +875,7 @@ def _extract_activity_progress(
     pid = int(pid_raw) if isinstance(pid_raw, int) and not isinstance(pid_raw, bool) else None
     updated_raw = raw.get("updated_at")
     updated_at = str(updated_raw).strip() if isinstance(updated_raw, str) and updated_raw.strip() else None
-    if state == "running" and run_progress_is_stale(pid, updated_at, now=now_dt, host=host):
+    if state == "running" and run_progress_timed_out(pid, updated_at, now=now_dt, host=host):
         state = "stale"
 
     pct_raw = raw.get("pct")
@@ -1227,7 +1227,7 @@ __all__ = [
     "reconcile_archived_acpira_activities",
     "record_activity",
     "remove_activity",
-    "run_progress_is_stale",
+    "run_progress_timed_out",
     "serialize_activity_with_progress",
     "unlink_activity_claim",
     "update_activity_state",

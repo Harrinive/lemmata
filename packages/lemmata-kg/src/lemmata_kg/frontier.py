@@ -15,6 +15,7 @@ from lemmata_core.models import (
     ClaimKind,
     ClaimNode,
     ClaimPriority,
+    ClaimStaleness,
     ContextPacket,
     EdgeKind,
     EpistemicStatus,
@@ -30,7 +31,9 @@ from lemmata_kg.engine import (
     _downstream_targets_for_edge,
     is_claim_protected,
 )
+from lemmata_kg.observation import load_state
 from lemmata_kg.organizer import LensSpec, _find_cycle_nodes, derive_core_order, load_lenses
+from lemmata_kg.staleness import effective_claim_status, evaluate_graph_staleness
 
 _TOKEN_RE = re.compile(r"[a-z0-9_]{3,}")
 _STOPWORDS = frozenset(
@@ -165,10 +168,22 @@ def _upstream_cone_ids(start_id: str, upstream_of: dict[str, set[str]]) -> set[s
     return visited
 
 
+def _is_direct_stale(
+    cid: str,
+    node: ClaimNode,
+    staleness_map: Mapping[str, ClaimStaleness] | None,
+) -> bool:
+    if node.status == EpistemicStatus.STALE:
+        return True
+    st = staleness_map.get(cid) if staleness_map is not None else None
+    return st is not None and st.level == "direct"
+
+
 def _compute_parallel_groups(
     candidate_ids: list[str],
     upstream_of: dict[str, set[str]],
     nodes_by_id: dict[str, ClaimNode],
+    staleness_map: Mapping[str, ClaimStaleness] | None = None,
 ) -> list[list[str]]:
     """Partition ready obligations into groups whose mutable upstream cones do not intersect."""
     cones: dict[str, set[str]] = {}
@@ -177,7 +192,12 @@ def _compute_parallel_groups(
         cones[cid] = {
             nid
             for nid in raw_cone
-            if nid in nodes_by_id and nodes_by_id[nid].status != EpistemicStatus.VERIFIED
+            if nid in nodes_by_id
+            and effective_claim_status(
+                nodes_by_id[nid],
+                staleness_map.get(nid) if staleness_map is not None else None,
+            )
+            != EpistemicStatus.ACCEPTED
         } | {cid}
 
     groups: list[list[str]] = []
@@ -203,46 +223,64 @@ def _build_verify_queue(
     blast_by_id: dict[str, int],
     spine_set: set[str],
     lens_cone_ids: set[str],
+    staleness_map: Mapping[str, ClaimStaleness] | None = None,
 ) -> list[FrontierItem]:
     verify_items: list[FrontierItem] = []
     seen_verify: set[str] = set()
+    smap = staleness_map or {}
 
     stale_candidates = [
         cid
         for cid, node in nodes_by_id.items()
-        if node.status == EpistemicStatus.STALE and node.priority != ClaimPriority.ARCHIVED
+        if _is_direct_stale(cid, node, smap) and node.priority != ClaimPriority.ARCHIVED
     ]
     stale_roots = [
         cid
         for cid in stale_candidates
         if not any(
-            nodes_by_id[p].status == EpistemicStatus.STALE
+            _is_direct_stale(p, nodes_by_id[p], smap)
             for p in upstream_of.get(cid, ())
             if p in nodes_by_id
         )
     ]
-    stale_roots.sort(key=lambda c: (0 if c in lens_cone_ids else 1, -blast_by_id[c], c))
+
+    def _stale_sev_rank(cid: str) -> int:
+        st = smap.get(cid)
+        sev = st.severity if st is not None else ("hard" if nodes_by_id[cid].status == EpistemicStatus.STALE else "none")
+        return 0 if sev == "hard" else 1
+
+    stale_roots.sort(
+        key=lambda c: (0 if c in lens_cone_ids else 1, _stale_sev_rank(c), -blast_by_id[c], c)
+    )
     for cid in stale_roots:
         node = nodes_by_id[cid]
+        st = smap.get(cid)
         seen_verify.add(cid)
         verify_items.append(
             FrontierItem(
                 claim_id=cid,
                 title=node.title,
                 kind=node.kind,
-                status=node.status,
+                status=effective_claim_status(node, st),
                 priority=node.priority,
                 queue="verify",
                 reason="stale_root",
                 blast_radius=blast_by_id[cid],
                 dependencies_verified=all(
-                    nodes_by_id[p].status == EpistemicStatus.VERIFIED
+                    effective_claim_status(nodes_by_id[p], smap.get(p))
+                    == EpistemicStatus.ACCEPTED
                     for p in upstream_of.get(cid, ())
                     if p in nodes_by_id and nodes_by_id[p].status not in _RETIRED_STATUSES
                 ),
                 suggested_action=(
                     f"Re-verify stale root '{cid}' after upstream drift before re-checking downstream claims."
                 ),
+                staleness_severity=(
+                    st.severity
+                    if st is not None
+                    else ("hard" if node.status == EpistemicStatus.STALE else "none")
+                ),
+                drift_causes=list(st.causes) if st is not None else [],
             )
         )
 
@@ -256,7 +294,7 @@ def _build_verify_queue(
         if cid in seen_verify:
             continue
         node = nodes_by_id[cid]
-        if node.status != EpistemicStatus.PROPOSED:
+        if node.status != EpistemicStatus.WORKING:
             continue
         if node.kind == ClaimKind.QUESTION:
             continue
@@ -265,7 +303,10 @@ def _build_verify_queue(
             for p in upstream_of.get(cid, ())
             if p in nodes_by_id and nodes_by_id[p].status not in _RETIRED_STATUSES
         ]
-        if all(nodes_by_id[p].status == EpistemicStatus.VERIFIED for p in active_prereqs):
+        if all(
+            effective_claim_status(nodes_by_id[p], smap.get(p)) == EpistemicStatus.ACCEPTED
+            for p in active_prereqs
+        ):
             ready_leaves.append(cid)
 
     ready_leaves.sort(key=lambda c: (0 if c not in spine_set else 1, -blast_by_id[c], c))
@@ -299,7 +340,7 @@ def _question_hypotheses(
                    and edge.kind in {EdgeKind.SUPPORTS, EdgeKind.REFUTES}
                    and edge.source in nodes
                    and nodes[edge.source].kind != ClaimKind.QUESTION
-                   and nodes[edge.source].status == EpistemicStatus.PROPOSED
+                   and nodes[edge.source].status == EpistemicStatus.WORKING
                    and nodes[edge.source].priority != ClaimPriority.ARCHIVED),
                   key=lambda edge: (edge.source, edge.kind.value))
 
@@ -363,7 +404,7 @@ def _build_explore_queue(
             if other is None or other.kind == ClaimKind.QUESTION:
                 continue
             if (
-                other.status == EpistemicStatus.VERIFIED
+                other.status == EpistemicStatus.ACCEPTED
                 and edge.source == other_id
                 and edge.target == cid
                 and edge.kind in _QUESTION_RESOLVING_EDGE_KINDS
@@ -414,7 +455,7 @@ def _build_explore_queue(
             for cid, node in nodes_by_id.items()
             if node.kind == ClaimKind.ASSUMPTION
             and node.priority != ClaimPriority.ARCHIVED
-            and node.status == EpistemicStatus.PROPOSED
+            and node.status == EpistemicStatus.WORKING
             and blast_by_id[cid] > 0
         ),
         key=lambda t: (-t[0], t[1]),
@@ -451,6 +492,7 @@ def _evaluate_lens_readiness(
     lens_cone_ids: set[str],
     nodes_by_id: dict[str, ClaimNode],
     all_edges: list[KnowledgeEdge],
+    staleness_map: Mapping[str, ClaimStaleness] | None = None,
 ) -> tuple[bool, list[str]]:
     blocking_reasons: list[str] = []
     if not spine_ids:
@@ -463,7 +505,7 @@ def _evaluate_lens_readiness(
         blocking_reasons.append(f"Dependency cycle inside lens cone: {', '.join(cycle_nodes)}.")
 
     stale_in_lens = sorted(
-        cid for cid in lens_cone_ids if nodes_by_id[cid].status == EpistemicStatus.STALE
+        cid for cid in lens_cone_ids if _is_direct_stale(cid, nodes_by_id[cid], staleness_map)
     )
     if stale_in_lens:
         blocking_reasons.append(f"Stale claims in lens cone: {', '.join(stale_in_lens[:5])}.")
@@ -478,15 +520,15 @@ def _evaluate_lens_readiness(
             f"Refuted or quarantined claims in lens cone: {', '.join(broken_in_lens[:5])}."
         )
 
-    proposed_in_lens = sorted(
+    working_in_lens = sorted(
         cid
         for cid in lens_cone_ids
-        if nodes_by_id[cid].status == EpistemicStatus.PROPOSED
+        if nodes_by_id[cid].status == EpistemicStatus.WORKING
         and nodes_by_id[cid].kind != ClaimKind.QUESTION
     )
-    if proposed_in_lens:
+    if working_in_lens:
         blocking_reasons.append(
-            f"Unverified proposed claims in lens cone ({len(proposed_in_lens)}): {', '.join(proposed_in_lens[:5])}."
+            f"Unaccepted working claims in lens cone ({len(working_in_lens)}): {', '.join(working_in_lens[:5])}."
         )
 
     return bool(spine_ids) and not blocking_reasons, blocking_reasons
@@ -503,6 +545,7 @@ def compute_research_frontier(
     root = Path(workspace_root).expanduser().resolve()
     eng = engine or KnowledgeGraphEngine(root)
     nodes_by_id, _, all_edges = eng._load_graph_snapshot()
+    staleness_map = evaluate_graph_staleness(nodes_by_id, all_edges, load_state(root))
     event_seq = eng.latest_event_seq()
 
     lens = _select_active_lens(root, lens_id, nodes_by_id, all_edges)
@@ -518,16 +561,17 @@ def compute_research_frontier(
 
     blast_by_id = {cid: _transitive_count(cid, downstream_of) for cid in nodes_by_id}
     verify_items = _build_verify_queue(
-        nodes_by_id, upstream_of, blast_by_id, set(spine_ids), lens_cone_ids
+        nodes_by_id, upstream_of, blast_by_id, set(spine_ids), lens_cone_ids, staleness_map
     )
     explore_items = _build_explore_queue(nodes_by_id, all_edges, blast_by_id, max_explore)
     lens_ready, blocking_reasons = _evaluate_lens_readiness(
-        spine_ids, lens_cone_ids, nodes_by_id, all_edges
+        spine_ids, lens_cone_ids, nodes_by_id, all_edges, staleness_map
     )
     parallel_groups = _compute_parallel_groups(
         [item.claim_id for item in verify_items],
         upstream_of,
         nodes_by_id,
+        staleness_map,
     )
 
     return ResearchFrontier(
@@ -550,29 +594,38 @@ def match_relevant_claims(
     limit: int = 5,
     engine: KnowledgeGraphEngine | None = None,
     nodes: list[ClaimNode] | None = None,
+    staleness_map: Mapping[str, ClaimStaleness] | None = None,
 ) -> list[dict[str, Any]]:
     """Return top matching `verified`, `stale`, or `refuted` claims for preflight and context packets."""
+    root = Path(workspace_root).expanduser().resolve()
+    eng = engine
     if nodes is None:
-        root = Path(workspace_root).expanduser().resolve()
-        eng = engine or KnowledgeGraphEngine(root)
-        nodes = eng.list_nodes()
+        eng = eng or KnowledgeGraphEngine(root)
+        nodes_by_id, _, all_edges = eng._load_graph_snapshot()
+        nodes = list(nodes_by_id.values())
+        if staleness_map is None:
+            staleness_map = evaluate_graph_staleness(nodes_by_id, all_edges, load_state(root))
+    elif staleness_map is None and eng is not None:
+        staleness_map = eng.get_staleness_map()
     if not nodes:
         return []
 
+    smap = staleness_map or {}
     query_tokens = _extract_tokens(text)
     excluded = exclude_ids or set()
     query_lower = text.lower()
-    scored: list[tuple[int, int, str, ClaimNode]] = []
+    scored: list[tuple[int, int, str, ClaimNode, EpistemicStatus]] = []
     status_weight = {
         EpistemicStatus.REFUTED: 3,
         EpistemicStatus.STALE: 2,
-        EpistemicStatus.VERIFIED: 1,
-        EpistemicStatus.PROPOSED: 0,
+        EpistemicStatus.ACCEPTED: 1,
+        EpistemicStatus.WORKING: 0,
     }
 
     for node in nodes:
         if node.id in excluded or node.status == EpistemicStatus.SUPERSEDED:
             continue
+        eff_status = effective_claim_status(node, smap.get(node.id))
         score = 5 if (node.id.lower() in query_lower and len(node.id) >= 3) else 0
         hay_tokens = _extract_tokens(
             f"{node.title} {node.summary} {node.statement[:500]} {' '.join(node.tags)} {node.cluster or ''}"
@@ -585,9 +638,9 @@ def match_relevant_claims(
         if score >= 2 or (
             not query_tokens
             and not regime
-            and node.status in {EpistemicStatus.STALE, EpistemicStatus.REFUTED}
+            and eff_status in {EpistemicStatus.STALE, EpistemicStatus.REFUTED}
         ):
-            scored.append((score, status_weight.get(node.status, 0), node.id, node))
+            scored.append((score, status_weight.get(eff_status, 0), node.id, node, eff_status))
 
     scored.sort(key=lambda t: (-t[0], -t[1], t[2]))
     return [
@@ -596,13 +649,13 @@ def match_relevant_claims(
             "kind": node.kind.value,
             "title": node.title,
             "summary": node.summary,
-            "status": node.status.value,
+            "status": eff_status.value,
             "priority": node.priority.value,
             "regime": node.regime,
             "artifacts": [a.model_dump(mode="json", exclude_none=True) for a in node.artifacts],
             "statement_excerpt": node.statement[:300],
         }
-        for _, _, _, node in scored[:limit]
+        for _, _, _, node, eff_status in scored[:limit]
     ]
 
 
@@ -689,6 +742,7 @@ def build_context_packet(
     eng = engine or KnowledgeGraphEngine(root)
     snapshot = eng._load_graph_snapshot()
     nodes_by_id, _, all_edges = snapshot
+    staleness_map = evaluate_graph_staleness(nodes_by_id, all_edges, load_state(root))
     event_seq = eng.latest_event_seq()
     curator_state, _ = load_curator_state(root / DEFAULT_STATE_REL)
 
@@ -699,7 +753,7 @@ def build_context_packet(
             "id": nodes_by_id[cid].id,
             "title": nodes_by_id[cid].title,
             "kind": nodes_by_id[cid].kind.value,
-            "status": nodes_by_id[cid].status.value,
+            "status": effective_claim_status(nodes_by_id[cid], staleness_map.get(cid)).value,
             "priority": nodes_by_id[cid].priority.value,
             "core_order": idx + 1,
             "cluster": nodes_by_id[cid].cluster,
@@ -735,7 +789,7 @@ def build_context_packet(
                     "title": node.title,
                     "summary": node.summary,
                     "statement": node.statement,
-                    "status": node.status.value,
+                    "status": effective_claim_status(node, staleness_map.get(node.id)).value,
                     "priority": node.priority.value,
                     "regime": node.regime,
                     "artifacts": [
@@ -762,6 +816,7 @@ def build_context_packet(
         limit=5,
         engine=eng,
         nodes=list(nodes_by_id.values()),
+        staleness_map=staleness_map,
     )
     for item in matching_claims:
         cid = item["id"]

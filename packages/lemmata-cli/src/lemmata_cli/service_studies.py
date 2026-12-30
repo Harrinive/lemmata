@@ -21,7 +21,7 @@ from lemmata_core import (
     load_workspace_receipts,
 )
 from lemmata_kg import parse_claim_markdown
-from lemmata_kg.activity import run_progress_is_stale
+from lemmata_kg.activity import run_progress_timed_out
 from lemmata_runs import (
     compare_runcards_intersection,
     extract_hdf5_dataset_labels,
@@ -353,7 +353,7 @@ def _resolve_run_progress(
     progress = live_progress or run.progress
     runtime = run.runtime_seconds
     if progress is not None and status in {RunStatus.PLANNED, RunStatus.RUNNING}:
-        if progress.state == "running" and run_progress_is_stale(
+        if progress.state == "running" and run_progress_timed_out(
             progress.pid, progress.updated_at, now=now, host=run.host
         ):
             progress = progress.model_copy(update={"state": "stale"})

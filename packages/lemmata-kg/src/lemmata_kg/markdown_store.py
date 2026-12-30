@@ -29,6 +29,7 @@ from lemmata_core.models import (
     KnowledgeEvent,
     parse_card_template,
     parse_claim_priority,
+    parse_claim_status,
 )
 from lemmata_core.paths import file_lock
 from pydantic import BaseModel, Field
@@ -224,9 +225,7 @@ def parse_claim_markdown(
         "title": str(meta.get("title", claim_id)),
         "summary": str(meta.get("summary") or "").strip(),
         "statement": statement,
-        "status": EpistemicStatus(
-            str(meta.get("status", EpistemicStatus.PROPOSED.value))
-        ),
+        "status": parse_claim_status(meta.get("status")),
         "priority": parse_claim_priority(meta.get("priority")),
         "priority_rationale": str(meta.get("priority_rationale") or ""),
         "spine_order": (

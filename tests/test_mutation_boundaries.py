@@ -231,7 +231,7 @@ def test_stage_a_receipt_revalidation_serializes_human_writer(graph, monkeypatch
         VerificationContract(contract_id='c', title='C'), metrics={'x': 0.5}, source_files=[source])
     assert receipt.has_non_vacuous_pass()
     graph.upsert_node(graph.get_node('A').model_copy(update={
-        'status': EpistemicStatus.VERIFIED,
+        'status': EpistemicStatus.ACCEPTED,
         'artifacts': [ArtifactRef(file=f'.lemmata/receipts/{receipt.receipt_id}.json', role='verification_receipt')],
     }), actor='human')
     human = graph.get_node('A').model_copy(update={'statement': 'Human correction', 'user_locked': True})

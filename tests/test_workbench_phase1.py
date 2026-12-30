@@ -155,8 +155,8 @@ def test_four_value_claim_kind_validation_and_fail_closed_verified_gate(tmp_path
             workspace=str(tmp_path),
         )
         assert res_ok["created"] == [cid_ok]
-        assert eng_gate.get_node(cid_ok).status == EpistemicStatus.VERIFIED
-        assert not any("downgraded" in w for w in res_ok["warnings"])
+        assert eng_gate.get_node(cid_ok).status == EpistemicStatus.WORKING
+        assert any("downgraded" in w for w in res_ok["warnings"])
 
         cid_noart = f"NOART-{ok_kind.upper()}"
         res_ungrounded = tools["record_claims"].fn(
@@ -173,7 +173,7 @@ def test_four_value_claim_kind_validation_and_fail_closed_verified_gate(tmp_path
             workspace=str(tmp_path),
         )
         assert res_ungrounded["created"] == [cid_noart]
-        assert eng_gate.get_node(cid_noart).status == EpistemicStatus.PROPOSED
+        assert eng_gate.get_node(cid_noart).status == EpistemicStatus.WORKING
         assert any("downgraded" in w for w in res_ungrounded["warnings"])
 
     num_no_rcpt = tools["record_claims"].fn(
@@ -191,7 +191,7 @@ def test_four_value_claim_kind_validation_and_fail_closed_verified_gate(tmp_path
     n_norcpt = eng_gate.get_node("NUM-NORCPT")
     assert n_norcpt is not None
     assert n_norcpt.kind == ClaimKind.NUMERIC
-    assert n_norcpt.status == EpistemicStatus.PROPOSED
+    assert n_norcpt.status == EpistemicStatus.WORKING
     assert any("downgraded" in w for w in num_no_rcpt["warnings"])
 
     _write_passing_receipt(tmp_path, run_id="run-pass-1")
@@ -209,7 +209,7 @@ def test_four_value_claim_kind_validation_and_fail_closed_verified_gate(tmp_path
         ],
         workspace=str(tmp_path),
     )
-    assert eng_gate.get_node("NUM-RCPT").status == EpistemicStatus.PROPOSED
+    assert eng_gate.get_node("NUM-RCPT").status == EpistemicStatus.WORKING
     assert any("downgraded" in w for w in num_with_rcpt["warnings"])
 
     q_even_with_rcpt = tools["record_claims"].fn(
@@ -225,7 +225,7 @@ def test_four_value_claim_kind_validation_and_fail_closed_verified_gate(tmp_path
         ],
         workspace=str(tmp_path),
     )
-    assert eng_gate.get_node("Q-NEVER-VER").status == EpistemicStatus.PROPOSED
+    assert eng_gate.get_node("Q-NEVER-VER").status == EpistemicStatus.WORKING
     assert any("downgraded" in w for w in q_even_with_rcpt["warnings"])
 
 
@@ -239,7 +239,7 @@ def test_summary_roundtrip_staleness_migration_and_verbatim_takeaway(tmp_path: P
             "Curvature vanishes quadratically with rail length $L^{-2}$.\n\n"
             "Full multi-sentence proof setup follows."
         ),
-        status=EpistemicStatus.VERIFIED,
+        status=EpistemicStatus.ACCEPTED,
     )
     rendered = render_claim_markdown(node)
     # New writes omit redundant `summary:` frontmatter; paragraph 1 of `statement` serves as takeaway
@@ -261,7 +261,7 @@ def test_summary_roundtrip_staleness_migration_and_verbatim_takeaway(tmp_path: P
     assert "summary:" not in render_claim_markdown(empty_node)
 
     eng = KnowledgeGraphEngine(tmp_path)
-    eng.upsert_node(node)
+    eng.upsert_node(node, actor="human")
     eng.upsert_node(empty_node)
     eng.store.claim_path("C-LEGSUM").write_text(legacy_md, encoding="utf-8")
     eng.rebuild_index()
@@ -271,7 +271,7 @@ def test_summary_roundtrip_staleness_migration_and_verbatim_takeaway(tmp_path: P
             kind=ClaimKind.NUMERIC,
             title="Downstream numerical check",
             statement="Matches analytic scaling.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
         ),
         actor="human",
     )
@@ -286,13 +286,19 @@ def test_summary_roundtrip_staleness_migration_and_verbatim_takeaway(tmp_path: P
         }
     )
     assert changed.semantic_sha256() != node.semantic_sha256()
-    eng.upsert_node(changed)
+    child_before = eng.store.claim_path("C-CHILD").read_bytes()
+    eng.upsert_node(changed, actor="human")
     child = eng.get_node("C-CHILD")
-    assert child is not None and child.status is EpistemicStatus.STALE
+    assert child is not None and child.status is EpistemicStatus.ACCEPTED
+    assert eng.store.claim_path("C-CHILD").read_bytes() == child_before
+    assert eng.get_claim_staleness("C-CHILD").level == "direct"
 
     svc = WorkbenchService(tmp_path)
     graph = svc.get_knowledge_graph()
     nodes_by_id = {n["id"]: n for n in graph["nodes"]}
+    assert nodes_by_id["C-CHILD"]["status"] == "accepted"
+    assert nodes_by_id["C-CHILD"]["effective_status"] == "stale"
+    assert nodes_by_id["C-CHILD"]["staleness"]["level"] == "direct"
     assert nodes_by_id["C-SUM"]["takeaway"] == "Curvature scales as $L^{-3}$ under pinned rails."
     assert nodes_by_id["C-SUM"]["summary"] == "Curvature scales as $L^{-3}$ under pinned rails."
     assert nodes_by_id["C-LEGSUM"]["takeaway"] == "Legacy explicit summary."
@@ -302,6 +308,9 @@ def test_summary_roundtrip_staleness_migration_and_verbatim_takeaway(tmp_path: P
     feed = svc.get_knowledge_feed()
     assert "items" not in feed
     feed_by_id = {it["id"]: it for grp in feed["groups"] for it in grp["items"]}
+    assert feed_by_id["C-CHILD"]["status"] == "accepted"
+    assert feed_by_id["C-CHILD"]["effective_status"] == "stale"
+    assert feed_by_id["C-CHILD"]["is_stale"] is True
     assert feed_by_id["C-SUM"]["takeaway"] == "Curvature scales as $L^{-3}$ under pinned rails."
     assert feed_by_id["C-LEGSUM"]["takeaway"] == "Legacy explicit summary."
     assert feed_by_id["C-NOSUM"]["summary"] == ""
@@ -363,7 +372,7 @@ def test_artifact_ref_label_anchor_role_and_line_end_preservation(tmp_path: Path
         title="Grounded proposition with anchors",
         summary="Proposition 2 bounds the spectral gap.",
         statement="See Proposition 2 and numerical cross-check.",
-        status=EpistemicStatus.VERIFIED,
+        status=EpistemicStatus.ACCEPTED,
         artifacts=[
             ArtifactRef(
                 file="theory/proofs.tex",
@@ -437,7 +446,7 @@ def test_delete_node_proposal_diff_apply_and_mcp_input(tmp_path: Path) -> None:
                 title=f"Node {cid}",
                 summary=f"Summary for {cid}.",
                 statement=f"Statement {cid}.",
-                status=EpistemicStatus.VERIFIED,
+                status=EpistemicStatus.ACCEPTED,
             )
         )
     eng.add_edge(KnowledgeEdge(source="A", target="B", kind=EdgeKind.DEPENDS_ON))
@@ -502,7 +511,7 @@ def test_curation_rpcs_via_dispatch_and_http_status_mapping(tmp_path: Path) -> N
             kind=ClaimKind.ASSUMPTION,
             title="Base premise",
             summary="Base premise holds.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.CORE,
             spine_order=1,
             cluster="Old Section",
@@ -514,7 +523,7 @@ def test_curation_rpcs_via_dispatch_and_http_status_mapping(tmp_path: Path) -> N
             kind=ClaimKind.NUMERIC,
             title="Derived sweep",
             summary="Depends on C-1.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.SUPPORTING,
             cluster="Old Section",
         ),
@@ -541,7 +550,7 @@ def test_curation_rpcs_via_dispatch_and_http_status_mapping(tmp_path: Path) -> N
         {"claim_id": "C-2", "cluster": "Moved Section"},
     )
     assert moved["cluster"] == "Moved Section"
-    assert eng.get_node("C-2").status is EpistemicStatus.VERIFIED  # type: ignore[union-attr]
+    assert eng.get_node("C-2").status is EpistemicStatus.ACCEPTED  # type: ignore[union-attr]
 
     renamed = dispatch_canvas_rpc(
         tmp_path,
@@ -560,7 +569,7 @@ def test_curation_rpcs_via_dispatch_and_http_status_mapping(tmp_path: Path) -> N
     )
     assert promoted["priority"] == "core"
     assert promoted["spine_order"] is None
-    assert eng.get_node("C-2").status is EpistemicStatus.VERIFIED  # type: ignore[union-attr]
+    assert eng.get_node("C-2").status is EpistemicStatus.ACCEPTED  # type: ignore[union-attr]
 
     # Legacy `exploratory` normalizes silently to `supporting`
     demoted = dispatch_canvas_rpc(
@@ -580,9 +589,14 @@ def test_curation_rpcs_via_dispatch_and_http_status_mapping(tmp_path: Path) -> N
         {"claim_id": "C-1", "reason": "Need re-check after convention edit"},
     )
     assert stale_res["trigger_id"] == "C-1"
+    assert stale_res["severity"] == "hard"
+    assert "C-2" in stale_res["directly_affected"]
     assert "C-2" in stale_res["transitively_affected"]
     assert eng.get_node("C-1").status is EpistemicStatus.STALE  # type: ignore[union-attr]
-    assert eng.get_node("C-2").status is EpistemicStatus.STALE  # type: ignore[union-attr]
+    assert eng.get_node("C-2").status is EpistemicStatus.ACCEPTED  # type: ignore[union-attr]
+    c2_stale = eng.get_claim_staleness("C-2")
+    assert c2_stale.level == "direct"
+    assert c2_stale.severity == "hard"
     assert eng.get_node("C-ARCH").status is EpistemicStatus.SUPERSEDED  # type: ignore[union-attr]
 
     with pytest.raises(ValueError):
@@ -929,10 +943,11 @@ def test_rename_cluster_matches_general_tag_derived_mixed_case_and_slug(tmp_path
             kind=ClaimKind.ASSUMPTION,
             title="Untagged baseline",
             summary="Falls back to General.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             cluster=None,
             tags=[],
-        )
+        ),
+        actor="human",
     )
     # Write legacy Markdown with `tags:` directly on disk so tag-derived section fallback is exercised
     eng.store.claim_path("C-TAG").write_text(
@@ -947,9 +962,10 @@ def test_rename_cluster_matches_general_tag_derived_mixed_case_and_slug(tmp_path
             kind=ClaimKind.ANALYTIC,
             title="Mixed case one",
             summary="Explicit cluster title case.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             cluster="Old Section",
-        )
+        ),
+        actor="human",
     )
     eng.upsert_node(
         ClaimNode(
@@ -957,9 +973,10 @@ def test_rename_cluster_matches_general_tag_derived_mixed_case_and_slug(tmp_path
             kind=ClaimKind.ANALYTIC,
             title="Mixed case two",
             summary="Explicit cluster extra spaces.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             cluster="old   section",
-        )
+        ),
+        actor="human",
     )
     eng.upsert_node(
         ClaimNode(
@@ -967,10 +984,11 @@ def test_rename_cluster_matches_general_tag_derived_mixed_case_and_slug(tmp_path
             kind=ClaimKind.ANALYTIC,
             title="Explicit other cluster",
             summary="Has tag Spectroscopy but explicit cluster Keep Me.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             cluster="Keep Me",
             tags=["Spectroscopy"],
-        )
+        ),
+        actor="human",
     )
 
     gen_sha = eng.get_node("C-GEN").semantic_sha256()  # type: ignore[union-attr]
@@ -980,7 +998,7 @@ def test_rename_cluster_matches_general_tag_derived_mixed_case_and_slug(tmp_path
     c_gen = eng.get_node("C-GEN")
     assert c_gen is not None
     assert c_gen.cluster == "Core Theory"
-    assert c_gen.status is EpistemicStatus.VERIFIED
+    assert c_gen.status is EpistemicStatus.ACCEPTED
     assert c_gen.semantic_sha256() == gen_sha
 
     tag_updated = eng.rename_cluster("spectroscopy", "Experimental Data")
@@ -1113,7 +1131,7 @@ def test_sqlite_schema_mismatch_repopulates_all_columns_from_markdown(tmp_path: 
             kind=ClaimKind.ASSUMPTION,
             title="Upstream premise",
             summary="Upstream summary.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
         )
     )
     # Write legacy Markdown with summary/spine_order/card_template on disk to verify full legacy schema reload
@@ -1212,24 +1230,26 @@ def test_reversible_change_history_delete_remove_edge_seen_and_revert(tmp_path: 
         kind=ClaimKind.ASSUMPTION,
         title="Base assumption",
         summary="Weak coupling regime.",
-        status=EpistemicStatus.VERIFIED,
+        status=EpistemicStatus.ACCEPTED,
     )
     c_mid = ClaimNode(
         id="C-MID",
         kind=ClaimKind.ANALYTIC,
         title="Intermediate lemma",
         summary="Follows from weak coupling.",
-        status=EpistemicStatus.VERIFIED,
+        status=EpistemicStatus.ACCEPTED,
     )
     c_leaf = ClaimNode(
         id="C-LEAF",
         kind=ClaimKind.NUMERIC,
         title="Leaf numerical check",
         summary="Converged spectrum.",
-        status=EpistemicStatus.VERIFIED,
+        status=EpistemicStatus.ACCEPTED,
     )
     eng.upsert_node(c_base, actor="agent")
     eng.upsert_node(c_mid, actor="agent")
+    eng.accept_claim("C-BASE", actor="researcher")
+    eng.accept_claim("C-MID", actor="researcher")
     eng.upsert_node(c_leaf, actor="human")
     eng.add_edge(
         KnowledgeEdge(source="C-MID", target="C-BASE", kind=EdgeKind.DEPENDS_ON), actor="agent"
@@ -1299,19 +1319,26 @@ def test_reversible_change_history_delete_remove_edge_seen_and_revert(tmp_path: 
         for e in eng.list_edges(node_id="C-MID")
     )
 
-    # Mark stale cascades to C-MID and C-LEAF; reverting restores all three to VERIFIED
+    # Mark stale derives direct/indirect staleness on C-MID and C-LEAF; reverting restores all three to fresh
     dispatch_canvas_rpc(
         tmp_path, "kg.mark_claim_stale", {"claim_id": "C-BASE", "reason": "Check sign"}
     )
     assert eng.get_node("C-BASE").status is EpistemicStatus.STALE  # type: ignore[union-attr]
-    assert eng.get_node("C-MID").status is EpistemicStatus.STALE  # type: ignore[union-attr]
-    assert eng.get_node("C-LEAF").status is EpistemicStatus.STALE  # type: ignore[union-attr]
+    assert eng.get_node("C-MID").status is EpistemicStatus.ACCEPTED  # type: ignore[union-attr]
+    assert eng.get_node("C-LEAF").status is EpistemicStatus.ACCEPTED  # type: ignore[union-attr]
+    smap_marked = eng.get_staleness_map()
+    assert smap_marked["C-MID"].level == "direct"
+    assert smap_marked["C-MID"].severity == "hard"
+    assert smap_marked["C-LEAF"].level == "indirect"
+    assert smap_marked["C-LEAF"].waiting_on == ["C-MID"]
     stale_entry = eng.list_change_history(limit=1)["changes"][0]
     assert stale_entry["action"] == "mark_stale"
     eng.revert_change(stale_entry["change_id"], actor="researcher")
-    assert eng.get_node("C-BASE").status is EpistemicStatus.VERIFIED  # type: ignore[union-attr]
-    assert eng.get_node("C-MID").status is EpistemicStatus.VERIFIED  # type: ignore[union-attr]
-    assert eng.get_node("C-LEAF").status is EpistemicStatus.VERIFIED  # type: ignore[union-attr]
+    assert eng.get_node("C-BASE").status is EpistemicStatus.ACCEPTED  # type: ignore[union-attr]
+    assert eng.get_node("C-MID").status is EpistemicStatus.ACCEPTED  # type: ignore[union-attr]
+    assert eng.get_node("C-LEAF").status is EpistemicStatus.ACCEPTED  # type: ignore[union-attr]
+    for cid in ("C-BASE", "C-MID", "C-LEAF"):
+        assert eng.get_claim_staleness(cid).level == "fresh"
 
     # Agent creates a new claim -> unseen_agent_changes increments; reverting deletes the created file
     eng.upsert_node(
@@ -1842,7 +1869,7 @@ def test_loop_single_cycle_tracks_live_activity_and_cluster_mcp_forwards_claim_i
             kind=ClaimKind.ANALYTIC,
             title="Loop verification target",
             summary="Pending analytic check.",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             priority=ClaimPriority.CORE,
             artifacts=[ArtifactRef(file="notes.md")],
         ),
@@ -1941,7 +1968,7 @@ def test_revert_change_atomicity_dangling_edge_cleanup_and_neighbor_edit_preserv
             kind=ClaimKind.ASSUMPTION,
             title="Base assumption",
             summary="Weak coupling.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
         ),
         actor="agent",
     )
@@ -1951,7 +1978,7 @@ def test_revert_change_atomicity_dangling_edge_cleanup_and_neighbor_edit_preserv
             kind=ClaimKind.ANALYTIC,
             title="Middle theorem",
             summary="Depends on base.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
         ),
         actor="agent",
     )
@@ -1962,7 +1989,7 @@ def test_revert_change_atomicity_dangling_edge_cleanup_and_neighbor_edit_preserv
             title="Child sweep",
             summary="Original child summary.",
             statement="Original child statement.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
         ),
         actor="human",
     )
@@ -2076,7 +2103,7 @@ def test_scoped_conventions_and_logic_hash_revert_stale_accuracy_and_malformed_h
             id="C-TRIG",
             kind=ClaimKind.NUMERIC,
             title="Convention-pinned root",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             conventions_sha256="conv-old",
             artifacts=[ArtifactRef(file="sim.py", logic_hash="hash-v1")],
         ),
@@ -2087,7 +2114,7 @@ def test_scoped_conventions_and_logic_hash_revert_stale_accuracy_and_malformed_h
             id="C-DOWN",
             kind=ClaimKind.NUMERIC,
             title="Downstream derived claim",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
         ),
         actor="human",
     )
@@ -2095,41 +2122,51 @@ def test_scoped_conventions_and_logic_hash_revert_stale_accuracy_and_malformed_h
         KnowledgeEdge(source="C-DOWN", target="C-TRIG", kind=EdgeKind.DEPENDS_ON), actor="agent"
     )
 
-    # Conventions change flags BOTH C-TRIG and C-DOWN under ONE atomic change entry.
+    # Conventions change flags C-TRIG on disk and derives direct/hard staleness on C-DOWN under ONE atomic change entry.
     before_len = len(eng.list_change_history(limit=50)["changes"])
     eng.flag_conventions_change("conv-new", actor="agent")
     after_changes = eng.list_change_history(limit=50)["changes"]
     assert len(after_changes) == before_len + 1
     conv_entry = after_changes[0]
-    assert set(conv_entry["affected_nodes"]) == {"C-TRIG", "C-DOWN"}
+    assert set(conv_entry["affected_nodes"]) == {"C-TRIG"}
     assert eng.get_node("C-TRIG").status is EpistemicStatus.STALE  # type: ignore[union-attr]
-    assert eng.get_node("C-DOWN").status is EpistemicStatus.STALE  # type: ignore[union-attr]
+    assert eng.get_node("C-DOWN").status is EpistemicStatus.ACCEPTED  # type: ignore[union-attr]
+    assert eng.get_claim_staleness("C-DOWN").level == "direct"
+    assert eng.get_claim_staleness("C-DOWN").severity == "hard"
 
     eng.revert_change(conv_entry["change_id"], actor="researcher")
-    assert eng.get_node("C-TRIG").status is EpistemicStatus.VERIFIED  # type: ignore[union-attr]
-    assert eng.get_node("C-DOWN").status is EpistemicStatus.VERIFIED  # type: ignore[union-attr]
+    assert eng.get_node("C-TRIG").status is EpistemicStatus.ACCEPTED  # type: ignore[union-attr]
+    assert eng.get_node("C-DOWN").status is EpistemicStatus.ACCEPTED  # type: ignore[union-attr]
+    assert eng.get_claim_staleness("C-TRIG").level == "fresh"
+    assert eng.get_claim_staleness("C-DOWN").level == "fresh"
 
-    # Logic hash change also snapshots trigger + downstream atomically.
+    # Logic hash change also snapshots trigger + derived observation state atomically.
     before_logic_len = len(eng.list_change_history(limit=50)["changes"])
     eng.flag_logic_hash_change("hash-v1", "hash-v2", actor="agent")
     logic_changes = eng.list_change_history(limit=50)["changes"]
     assert len(logic_changes) == before_logic_len + 1
     logic_entry = logic_changes[0]
-    assert set(logic_entry["affected_nodes"]) == {"C-TRIG", "C-DOWN"}
+    assert set(logic_entry["affected_nodes"]) == {"C-TRIG"}
+    assert eng.get_claim_staleness("C-DOWN").level == "direct"
+    assert eng.get_claim_staleness("C-DOWN").severity == "hard"
     eng.revert_change(logic_entry["change_id"], actor="researcher")
-    assert eng.get_node("C-TRIG").status is EpistemicStatus.VERIFIED  # type: ignore[union-attr]
-    assert eng.get_node("C-DOWN").status is EpistemicStatus.VERIFIED  # type: ignore[union-attr]
+    assert eng.get_node("C-TRIG").status is EpistemicStatus.ACCEPTED  # type: ignore[union-attr]
+    assert eng.get_node("C-DOWN").status is EpistemicStatus.ACCEPTED  # type: ignore[union-attr]
+    assert eng.get_claim_staleness("C-TRIG").level == "fresh"
+    assert eng.get_claim_staleness("C-DOWN").level == "fresh"
 
-    # mark_claim_stale on an ALREADY-stale root records only the newly modified downstream claim.
+    # mark_claim_stale on an ALREADY-stale root records own_drift on C-TRIG without rewriting C-DOWN.md.
     eng.upsert_node(
         eng.get_node("C-TRIG").model_copy(update={"status": EpistemicStatus.STALE}),  # type: ignore[union-attr]
         auto_propagate=False,
         actor="agent",
     )
-    eng.mark_claim_stale("C-TRIG", reason="Re-propagate", actor="researcher")
+    rep_already = eng.mark_claim_stale("C-TRIG", reason="Re-propagate", actor="researcher")
+    assert "C-DOWN" in rep_already.directly_affected
+    assert eng.get_claim_staleness("C-DOWN").level == "direct"
     stale_entry = eng.list_change_history(limit=1)["changes"][0]
-    assert stale_entry["affected_nodes"] == ["C-DOWN"]
-    assert list(stale_entry["node_actions"].keys()) == ["C-DOWN"]
+    assert stale_entry["affected_nodes"] == ["C-TRIG"]
+    assert list(stale_entry["node_actions"].keys()) == ["C-TRIG"]
 
     # No-op churn: identical upsert_node, identical set_claim_priority, and missing remove_edge op
     # do NOT append new events or rewrite files.
@@ -2494,7 +2531,7 @@ def test_prompt_hooks_inject_quoted_claim_context_and_dedupe_stale(
             kind=ClaimKind.ANALYTIC,
             title="Fluxonium parity splitting",
             statement="Parity splitting vanishes at half-flux sweet spot when offset charge is symmetric.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             artifacts=[
                 ArtifactRef(
                     file="notes/parity.tex",
@@ -2505,7 +2542,7 @@ def test_prompt_hooks_inject_quoted_claim_context_and_dedupe_stale(
                 ArtifactRef(run_id="run-007"),
             ],
         ),
-        actor="agent",
+        actor="human",
     )
     eng.upsert_node(
         ClaimNode(
@@ -2566,7 +2603,7 @@ def test_prompt_hooks_inject_quoted_claim_context_and_dedupe_stale(
     ctx = hook_out["context"]
     assert "Referenced Knowledge Map claims (quoted in this prompt):" in ctx
     assert (
-        "[C-01] Fluxonium parity splitting (analytic, verified) — lemmata/claims/C-01.md" in ctx
+        "[C-01] Fluxonium parity splitting (analytic, accepted) — lemmata/claims/C-01.md" in ctx
     )
     assert "Parity splitting vanishes at half-flux sweet spot" in ctx
     assert "Sources: notes/parity.tex:42-58 (Eq. 3), run:run-007" in ctx
@@ -2742,7 +2779,7 @@ def test_mention_sources_search_resolve_and_structured_quotes(
         ClaimNode(
             id="C-01",
             kind=ClaimKind.ANALYTIC,
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.CORE,
             cluster="Dispersive Readout",
             title="Half-flux parity splitting vanishes",
@@ -2758,7 +2795,7 @@ def test_mention_sources_search_resolve_and_structured_quotes(
         ClaimNode(
             id="C-02",
             kind=ClaimKind.NUMERIC,
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             cluster="Dispersive Readout",
             title="Purcell decay ceiling",
             summary="Numerical upper bound across cavity detuning.",

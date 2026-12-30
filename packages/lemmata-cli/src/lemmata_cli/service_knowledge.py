@@ -12,9 +12,11 @@ from typing import Any
 import yaml
 from lemmata_core import (
     ArtifactRef,
+    ClaimCrosscheck,
     ClaimKind,
     ClaimNode,
     ClaimPriority,
+    ClaimStaleness,
     EdgeKind,
     EpistemicStatus,
     KnowledgeEdge,
@@ -23,16 +25,22 @@ from lemmata_core import (
     normalize_regime_values,
     parse_card_template,
     parse_claim_priority,
+    parse_claim_status,
 )
 from lemmata_kg import (
     KnowledgeGraphEngine,
     compute_research_frontier,
     derive_core_order_map,
+    effective_claim_status,
+    evaluate_graph_staleness,
     list_active_work,
+    load_crosschecks,
     parse_claim_markdown,
 )
+from lemmata_kg.observation import load_state
 from lemmata_kg.review_findings import review_findings
 
+from lemmata_cli.figure_render import resolve_rendered_figure_path, warm_rendered_figures
 from lemmata_cli.service_base import _ServiceBase
 from lemmata_cli.service_formatting import (
     _PRIORITY_SORT_ORDER,
@@ -400,37 +408,78 @@ class _KnowledgeMixin(_ServiceBase):
         except Exception:
             return None, None
 
+    @staticmethod
+    def _logical_figure_key(rel_path: str) -> tuple[str, str]:
+        p = Path(rel_path)
+        parent_parts = [
+            part.lower()
+            for part in p.parts[:-1]
+            if part.lower() not in {".latex-out", "output", "outputs", "manuscript_panels"}
+        ]
+        return ("/".join(parent_parts), p.stem.lower())
+
     def _build_figure_previews(self, artifacts: list[ArtifactRef]) -> list[dict[str, Any]]:
         previews: list[dict[str, Any]] = []
-        seen: set[str] = set()
+        seen_paths: set[str] = set()
+        seen_logical: dict[tuple[str, str], int] = {}
         for art in artifacts:
             if not art.file:
                 continue
             rel_path = self._normalize_rel_path(art.file)
-            if not rel_path or rel_path in seen:
+            if not rel_path:
                 continue
             suffix = Path(rel_path).suffix.lower()
-            if suffix not in IMAGE_EXTENSIONS:
+            render_rel: str | None = None
+            source_path: str | None = None
+            if suffix in IMAGE_EXTENSIONS:
+                render_rel = rel_path
+            elif suffix in {".tex", ".pdf"}:
+                rendered = resolve_rendered_figure_path(
+                    self.workspace, rel_path, allow_compile=True
+                )
+                if rendered is not None:
+                    render_rel = self._normalize_rel_path(rendered)
+                    source_path = rel_path
+            if not render_rel or render_rel in seen_paths:
                 continue
-            seen.add(rel_path)
-            width, height = self._read_image_dimensions(self.workspace / rel_path)
-            full_url = self._api_file_url(rel_path)
+            logical_key = self._logical_figure_key(source_path or render_rel)
+            if logical_key in seen_logical:
+                existing_idx = seen_logical[logical_key]
+                existing_is_cached_render = previews[existing_idx]["path"].startswith(
+                    ".lemmata/rendered_figures/"
+                )
+                new_is_cached_render = render_rel.startswith(".lemmata/rendered_figures/")
+                if not (new_is_cached_render and not existing_is_cached_render):
+                    continue
+                replace_idx: int | None = existing_idx
+            else:
+                replace_idx = None
+
+            seen_paths.add(render_rel)
+            render_suffix = Path(render_rel).suffix.lower()
+            width, height = self._read_image_dimensions(self.workspace / render_rel)
+            full_url = self._api_file_url(render_rel)
             preview_url = (
-                self._api_file_url(rel_path, width=CARD_PREVIEW_WIDTH)
-                if suffix in RASTER_PREVIEW_EXTENSIONS
+                self._api_file_url(render_rel, width=CARD_PREVIEW_WIDTH)
+                if render_suffix in RASTER_PREVIEW_EXTENSIONS
                 else full_url
             )
-            previews.append(
-                {
-                    "path": rel_path,
-                    "name": Path(rel_path).name,
-                    "data_uri": self._cached_thumbnail_data_uri(rel_path),
-                    "preview_url": preview_url,
-                    "full_url": full_url,
-                    "width": width,
-                    "height": height,
-                }
-            )
+            entry: dict[str, Any] = {
+                "path": render_rel,
+                "name": Path(source_path or render_rel).name,
+                "data_uri": self._cached_thumbnail_data_uri(render_rel),
+                "preview_url": preview_url,
+                "full_url": full_url,
+                "width": width,
+                "height": height,
+            }
+            if source_path is not None:
+                entry["source_path"] = source_path
+            if replace_idx is not None:
+                previews[replace_idx] = entry
+            else:
+                seen_logical[logical_key] = len(previews)
+                previews.append(entry)
         return previews
 
     @staticmethod
@@ -531,32 +580,97 @@ class _KnowledgeMixin(_ServiceBase):
         }
         return clean_regime, regime_labels
 
+    def _load_obs_state_safe(self) -> dict[str, Any] | None:
+        try:
+            return load_state(self.workspace)
+        except (OSError, ValueError):
+            return None
+
+    def _evaluate_staleness(
+        self,
+        nodes: list[ClaimNode],
+        edges: list[KnowledgeEdge],
+        *,
+        obs_state: dict[str, Any] | None = None,
+    ) -> dict[str, ClaimStaleness]:
+        state = obs_state if obs_state is not None else self._load_obs_state_safe()
+        nodes_by_id = {n.id: n for n in nodes}
+        return evaluate_graph_staleness(nodes_by_id, edges, state)
+
+    def _load_crosschecks(
+        self,
+        nodes: list[ClaimNode],
+        edges: list[KnowledgeEdge],
+        *,
+        obs_state: dict[str, Any] | None = None,
+    ) -> dict[str, ClaimCrosscheck]:
+        state = obs_state if obs_state is not None else self._load_obs_state_safe()
+        nodes_by_id = {n.id: n for n in nodes}
+        return load_crosschecks(self.workspace, nodes_by_id, edges, state)
+
     @staticmethod
     def _claim_sort_key(
         node: ClaimNode,
         core_order_map: dict[str, int] | None = None,
-    ) -> tuple[int, int, int, str, str]:
+        staleness: ClaimStaleness | None = None,
+    ) -> tuple[int, int, int, int, str, str]:
         derived_order = (core_order_map or {}).get(node.id)
+        eff_status = effective_claim_status(node, staleness)
+        if eff_status == EpistemicStatus.STALE:
+            sev = staleness.severity if staleness is not None else "hard"
+            stale_sev_rank = 0 if sev == "hard" else 1
+        else:
+            stale_sev_rank = 2
         return (
             _PRIORITY_SORT_ORDER.get(node.priority.value, 1),
             derived_order if derived_order is not None else 10**9,
-            _STATUS_SORT_ORDER.get(node.status.value, 9),
+            _STATUS_SORT_ORDER.get(eff_status.value, 9),
+            stale_sev_rank,
             node.title.lower(),
             node.id,
         )
 
     @staticmethod
     def _knowledge_counts(
-        nodes: list[ClaimNode], edges: list[KnowledgeEdge], pending_proposals: int
+        nodes: list[ClaimNode],
+        edges: list[KnowledgeEdge],
+        pending_proposals: int,
+        staleness_by_id: dict[str, ClaimStaleness] | None = None,
+        crosschecks_by_id: dict[str, ClaimCrosscheck] | None = None,
     ) -> dict[str, Any]:
+        smap = staleness_by_id or {}
+        cc_map = crosschecks_by_id or {}
+
+        def _st(node: ClaimNode) -> ClaimStaleness:
+            if node.id in smap:
+                return smap[node.id]
+            if node.status == EpistemicStatus.STALE:
+                return ClaimStaleness(claim_id=node.id, level="direct", severity="hard")
+            return ClaimStaleness(claim_id=node.id)
+
+        rows = [(n, (st := _st(n)), effective_claim_status(n, st)) for n in nodes]
         return {
             "total": len(nodes),
-            "verified": sum(1 for n in nodes if n.status == EpistemicStatus.VERIFIED),
-            "stale": sum(1 for n in nodes if n.status == EpistemicStatus.STALE),
-            "proposed": sum(1 for n in nodes if n.status == EpistemicStatus.PROPOSED),
-            "refuted": sum(1 for n in nodes if n.status == EpistemicStatus.REFUTED),
-            "superseded": sum(1 for n in nodes if n.status == EpistemicStatus.SUPERSEDED),
-            "quarantined": sum(1 for n in nodes if n.status == EpistemicStatus.QUARANTINED),
+            "accepted": sum(1 for _, _, eff in rows if eff == EpistemicStatus.ACCEPTED),
+            "working": sum(1 for _, _, eff in rows if eff == EpistemicStatus.WORKING),
+            "clean_working": sum(
+                1
+                for n, _, eff in rows
+                if eff == EpistemicStatus.WORKING
+                and (cc := cc_map.get(n.id)) is not None
+                and cc.outcome == "clean"
+            ),
+            "stale": sum(1 for _, st, _ in rows if st.level == "direct"),
+            "stale_hard": sum(
+                1 for _, st, _ in rows if st.level == "direct" and st.severity == "hard"
+            ),
+            "stale_soft": sum(
+                1 for _, st, _ in rows if st.level == "direct" and st.severity == "soft"
+            ),
+            "stale_indirect": sum(1 for _, st, _ in rows if st.level == "indirect"),
+            "refuted": sum(1 for _, _, eff in rows if eff == EpistemicStatus.REFUTED),
+            "superseded": sum(1 for _, _, eff in rows if eff == EpistemicStatus.SUPERSEDED),
+            "quarantined": sum(1 for _, _, eff in rows if eff == EpistemicStatus.QUARANTINED),
             "priority_counts": {
                 "core": sum(1 for n in nodes if n.priority == ClaimPriority.CORE),
                 "supporting": sum(1 for n in nodes if n.priority == ClaimPriority.SUPPORTING),
@@ -569,9 +683,33 @@ class _KnowledgeMixin(_ServiceBase):
     def get_knowledge_overview_counts(self) -> dict[str, int]:
         """Fast claim & edge counts for `workbench.overview` (zero thumbnails/PIL/proposals)."""
         nodes, edges = self._load_kg_nodes_and_edges()
+        staleness_by_id = self._evaluate_staleness(nodes, edges)
         return {
             "total": len(nodes),
-            "stale": sum(1 for n in nodes if n.status == EpistemicStatus.STALE),
+            "stale": sum(
+                1
+                for n in nodes
+                if (st := staleness_by_id.get(n.id)) is not None and st.level == "direct"
+            ),
+            "stale_hard": sum(
+                1
+                for n in nodes
+                if (st := staleness_by_id.get(n.id)) is not None
+                and st.level == "direct"
+                and st.severity == "hard"
+            ),
+            "stale_soft": sum(
+                1
+                for n in nodes
+                if (st := staleness_by_id.get(n.id)) is not None
+                and st.level == "direct"
+                and st.severity == "soft"
+            ),
+            "stale_indirect": sum(
+                1
+                for n in nodes
+                if (st := staleness_by_id.get(n.id)) is not None and st.level == "indirect"
+            ),
             "edges": len(edges),
         }
 
@@ -585,6 +723,9 @@ class _KnowledgeMixin(_ServiceBase):
     ) -> dict[str, Any]:
         """Return scannable, lightweight Knowledge Feed for the slim 320 px Acpira Knowledge tab."""
         nodes, edges = self._load_kg_nodes_and_edges()
+        obs_state = self._load_obs_state_safe()
+        staleness_by_id = self._evaluate_staleness(nodes, edges, obs_state=obs_state)
+        crosschecks_by_id = self._load_crosschecks(nodes, edges, obs_state=obs_state)
         core_order_map = derive_core_order_map(nodes, edges)
         outgoing_map: dict[str, list[KnowledgeEdge]] = defaultdict(list)
         incoming_map: dict[str, list[KnowledgeEdge]] = defaultdict(list)
@@ -596,10 +737,23 @@ class _KnowledgeMixin(_ServiceBase):
         p_filter = (priority_filter or "").strip().lower()
         if p_filter == "exploratory":
             p_filter = "supporting"
+        normalized_status_filter: str | None = None
+        if status_filter and status_filter != "all":
+            try:
+                normalized_status_filter = parse_claim_status(status_filter).value
+            except ValueError:
+                normalized_status_filter = status_filter.strip().lower()
         findings = review_findings(self.workspace, nodes)
         items: list[dict[str, Any]] = []
-        for n in sorted(nodes, key=lambda node: self._claim_sort_key(node, core_order_map)):
-            if status_filter and status_filter != "all" and n.status.value != status_filter:
+        for n in sorted(
+            nodes,
+            key=lambda node: self._claim_sort_key(
+                node, core_order_map, staleness_by_id.get(node.id)
+            ),
+        ):
+            st = staleness_by_id.get(n.id, ClaimStaleness(claim_id=n.id))
+            eff_status = effective_claim_status(n, st)
+            if normalized_status_filter and eff_status.value != normalized_status_filter:
                 continue
             if p_filter and p_filter != "all":
                 if p_filter == "main":
@@ -617,16 +771,23 @@ class _KnowledgeMixin(_ServiceBase):
                 {
                     "id": n.id,
                     **({"review_finding": findings[n.id]} if n.id in findings else {}),
+                    **(
+                        {"crosscheck": crosschecks_by_id[n.id].model_dump(mode="json")}
+                        if n.id in crosschecks_by_id
+                        else {}
+                    ),
                     "title": normalize_prose_escapes(n.title, single_line=True),
                     "kind": n.kind.value,
                     "status": n.status.value,
+                    "effective_status": eff_status.value,
+                    "staleness": st.model_dump(mode="json"),
                     "priority": n.priority.value,
                     "priority_rationale": normalize_prose_escapes(
                         n.priority_rationale, single_line=True
                     ),
                     "core_order": derived_order,
                     "spine_order": derived_order,
-                    "is_stale": n.status == EpistemicStatus.STALE,
+                    "is_stale": st.level == "direct",
                     "is_refuted": n.status == EpistemicStatus.REFUTED,
                     "cluster": n.cluster,
                     "topic": n.cluster or (n.tags[0] if n.tags else "General"),
@@ -641,12 +802,20 @@ class _KnowledgeMixin(_ServiceBase):
                 }
             )
 
-        def _item_sort_key(item: dict[str, Any]) -> tuple[int, int, int, str, str]:
+        def _item_sort_key(item: dict[str, Any]) -> tuple[int, int, int, int, str, str]:
             spine = item.get("core_order")
+            eff_st = str(item.get("effective_status") or item.get("status") or "working")
+            st_raw = item.get("staleness")
+            if eff_st == "stale":
+                sev = st_raw.get("severity") if isinstance(st_raw, dict) else "hard"
+                stale_sev_rank = 0 if sev == "hard" else 1
+            else:
+                stale_sev_rank = 2
             return (
                 _PRIORITY_SORT_ORDER.get(str(item.get("priority") or "supporting"), 1),
                 int(spine) if isinstance(spine, int) else 10**9,
-                _STATUS_SORT_ORDER.get(str(item.get("status") or "proposed"), 9),
+                _STATUS_SORT_ORDER.get(eff_st, 9),
+                stale_sev_rank,
                 str(item.get("title") or "").lower(),
                 str(item.get("id") or ""),
             )
@@ -654,7 +823,8 @@ class _KnowledgeMixin(_ServiceBase):
         items.sort(key=_item_sort_key)
         groups_dict: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for item in items:
-            gkey = item["status"].capitalize() if group_by == "status" else str(item["topic"])
+            eff_st = str(item.get("effective_status") or item.get("status") or "working")
+            gkey = eff_st.capitalize() if group_by == "status" else str(item["topic"])
             groups_dict[gkey].append(item)
 
         def _group_sort_key(kv: tuple[str, list[dict[str, Any]]]) -> tuple[int, int, int, int, str]:
@@ -683,7 +853,13 @@ class _KnowledgeMixin(_ServiceBase):
             gitems.sort(key=_item_sort_key)
             groups.append({"label": gname, "count": len(gitems), "items": gitems})
 
-        counts = self._knowledge_counts(nodes, edges, len(self.list_knowledge_proposals()))
+        counts = self._knowledge_counts(
+            nodes,
+            edges,
+            len(self.list_knowledge_proposals()),
+            staleness_by_id,
+            crosschecks_by_id,
+        )
         return {
             "groups": groups,
             "counts": counts,
@@ -698,6 +874,9 @@ class _KnowledgeMixin(_ServiceBase):
     ) -> dict[str, Any]:
         """Return full interactive DAG nodes, typed edges, figure previews, curator fields, counts, and proposals."""
         nodes, edges = self._load_kg_nodes_and_edges()
+        obs_state = self._load_obs_state_safe()
+        staleness_by_id = self._evaluate_staleness(nodes, edges, obs_state=obs_state)
+        crosschecks_by_id = self._load_crosschecks(nodes, edges, obs_state=obs_state)
         conv_labels = self._load_convention_labels()
         runs_by_id = {r.run_id: r for r in self._load_run_cards()}
         claims_by_run = {run.run_id: set(run.claim_ids) for run in runs_by_id.values()}
@@ -728,12 +907,25 @@ class _KnowledgeMixin(_ServiceBase):
 
         filtered_nodes = sorted(
             (n for n in nodes if visible_ids is None or n.id in visible_ids),
-            key=lambda node: self._claim_sort_key(node, core_order_map),
+            key=lambda node: self._claim_sort_key(
+                node, core_order_map, staleness_by_id.get(node.id)
+            ),
         )
         filtered_id_set = {n.id for n in filtered_nodes}
         filtered_edges = [e for e in edges if e.source in filtered_id_set and e.target in filtered_id_set]
 
         findings = review_findings(self.workspace, filtered_nodes)
+        warm_rendered_figures(
+            self.workspace,
+            (
+                rel
+                for n in filtered_nodes
+                for a in n.artifacts
+                if a.file
+                and Path(a.file).suffix.lower() in {".tex", ".pdf"}
+                and (rel := self._normalize_rel_path(a.file)) is not None
+            ),
+        )
         graph_nodes: list[dict[str, Any]] = []
         for n in filtered_nodes:
             figure_previews = self._build_figure_previews(n.artifacts)
@@ -752,13 +944,22 @@ class _KnowledgeMixin(_ServiceBase):
             )
             takeaway = _derive_takeaway(n.statement, n.summary)
             derived_order = core_order_map.get(n.id)
+            st = staleness_by_id.get(n.id, ClaimStaleness(claim_id=n.id))
+            eff_status = effective_claim_status(n, st)
             graph_nodes.append(
                 {
                     "id": n.id,
                     **({"review_finding": findings[n.id]} if n.id in findings else {}),
+                    **(
+                        {"crosscheck": crosschecks_by_id[n.id].model_dump(mode="json")}
+                        if n.id in crosschecks_by_id
+                        else {}
+                    ),
                     "title": normalize_prose_escapes(n.title, single_line=True),
                     "kind": n.kind.value,
                     "status": n.status.value,
+                    "effective_status": eff_status.value,
+                    "staleness": st.model_dump(mode="json"),
                     "priority": n.priority.value,
                     "priority_rationale": normalize_prose_escapes(
                         n.priority_rationale, single_line=True
@@ -797,7 +998,9 @@ class _KnowledgeMixin(_ServiceBase):
         ]
 
         proposals = self.list_knowledge_proposals()
-        counts = self._knowledge_counts(nodes, edges, len(proposals))
+        counts = self._knowledge_counts(
+            nodes, edges, len(proposals), staleness_by_id, crosschecks_by_id
+        )
         active_work = [item.model_dump(mode="json") for item in list_active_work(self.workspace)]
         history_path = self.workspace / ".lemmata" / "change_history.json"
         if history_path.is_file():
@@ -863,8 +1066,9 @@ class _KnowledgeMixin(_ServiceBase):
                 continue
             if proposal is None:
                 continue
-            is_stale, stale_claims, stale_reason = engine.inspect_proposal_staleness(proposal)
-            data["concurrency_conflict"] = proposal.concurrency_conflict or is_stale
+            is_outdated, stale_claims, stale_reason = engine.inspect_proposal_staleness(proposal)
+            data["outdated"] = is_outdated
+            data["concurrency_conflict"] = proposal.concurrency_conflict or is_outdated
             data["stale_claims"] = stale_claims
             data["stale_reason"] = stale_reason
             proposals.append(
@@ -879,7 +1083,7 @@ class _KnowledgeMixin(_ServiceBase):
         statement: str,
         summary: str = "",
         kind: str = "numeric",
-        status: str = "proposed",
+        status: str = "working",
         priority: str = "supporting",
         priority_rationale: str = "",
         spine_order: int | None = None,
@@ -897,11 +1101,7 @@ class _KnowledgeMixin(_ServiceBase):
         except ValueError as exc:
             valid = ", ".join(k.value for k in ClaimKind)
             raise ValueError(f"Invalid claim kind {kind!r}; expected one of: {valid}") from exc
-        try:
-            parsed_status = EpistemicStatus(status)
-        except ValueError as exc:
-            valid = ", ".join(s.value for s in EpistemicStatus)
-            raise ValueError(f"Invalid claim status {status!r}; expected one of: {valid}") from exc
+        parsed_status = parse_claim_status(status)
         parsed_priority = parse_claim_priority(priority)
         parsed_card_template = parse_card_template(card_template)
 

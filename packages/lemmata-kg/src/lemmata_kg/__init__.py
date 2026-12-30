@@ -15,6 +15,11 @@ from lemmata_kg.activity import (
     update_activity_state,
 )
 from lemmata_kg.batch_recovery import auto_recover
+from lemmata_kg.crosscheck import (
+    crosscheck_context_sha256,
+    load_crosschecks,
+    record_crosscheck,
+)
 from lemmata_kg.curator import (
     BackgroundKnowledgeCurator,
     ClaimProposalDelta,
@@ -79,6 +84,13 @@ from lemmata_kg.organizer import (
     project_lens,
     save_lens,
     scan_research_corpus,
+)
+from lemmata_kg.staleness import (
+    compute_effective_upstream_boundary,
+    compute_propagation_buckets,
+    effective_claim_status,
+    evaluate_graph_staleness,
+    is_claim_staleness_eligible,
 )
 from lemmata_kg.synthesizer import (
     AgentBackend,
@@ -150,19 +162,26 @@ __all__ = [
     "check_edge_semantics",
     "clear_active_session",
     "compact_structure_warnings",
+    "compute_effective_upstream_boundary",
     "compute_event_hash",
+    "compute_propagation_buckets",
     "compute_research_frontier",
     "count_invalid_claim_files",
     "count_mcp_tool_errors",
     "count_plugin_source_dives",
+    "crosscheck_context_sha256",
     "derive_core_order",
     "derive_core_order_map",
+    "effective_claim_status",
     "ensure_main_paper_lens",
+    "evaluate_graph_staleness",
     "extract_curation_delta",
     "extract_dossiers_from_text",
     "is_claim_protected",
+    "is_claim_staleness_eligible",
     "isolated_worktree",
     "list_active_work",
+    "load_crosschecks",
     "load_lenses",
     "load_workbench_system_context",
     "lookup_acpira_session_statuses",
@@ -174,6 +193,7 @@ __all__ = [
     "project_lens",
     "reconcile_archived_acpira_activities",
     "record_activity",
+    "record_crosscheck",
     "remove_activity",
     "render_claim_markdown",
     "resolve_workbench_mcp_spec",

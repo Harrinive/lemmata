@@ -9,8 +9,8 @@
 - Plot 1 focused panel/claim (no mosaics/shared PNGs) in parent --study (--plot-only, no "Make Figures" study).
 
 ## Claims
-- record_claims stage-by-stage; check evidence/related claims. Link new --supersedes--> old; recheck affected conclusions. Protected claims use propose_knowledge_refactor.
-- Link headline/core claims. Sentence-case statements (Subject+verb, <= 74 chars, target <= 68) stating result or role — no "Prove/Show/Define..." verbs, Title-Case stacks, or "and" bundles. Edge notes: blank if obvious; else <= 10 plain words on what crosses the arrow, never summarizing an endpoint.
-- Reuse ground_citation; never invent citations. Keep numeric proposed with run_id; never verify questions.
-- Standard physics terms; define symbols. Summary states the takeaway. Omit plot filenames; don't recite plotted numbers. Explain mechanism in statement.
-- Physics prose, equations, units, tolerances, figures only (no tools, .lemmata/, UUIDs, narration). Name model, explain switches, define diagnostics, justify cutoffs, cite highlights, label changes/schematics.
+- record_claims stage-by-stage; check evidence/related claims. Link new --supersedes--> old; recheck conclusions. Protected claims use propose_knowledge_refactor.
+- Link headline/core claims. Sentence-case statements (Subject+verb, <= 74 chars, target <= 68) stating result/role — no Prove/Show/Define verbs, Title-Case stacks, or "and" bundles. Edge notes: blank if obvious; else <= 10 words on what crosses the arrow, never endpoint summaries.
+- Reuse ground_citation; never invent citations. Claims stay working (record crosscheck; human accepts); attach .png/.svg or standalone TikZ .tex figures.
+- Standard physics terms; define symbols. Summary states the takeaway; statement explains mechanism. Omit plot filenames; don't recite plotted numbers.
+- Physics prose, equations, units, tolerances, figures only (no tools, .lemmata/, UUIDs, narration). Name model, switches, diagnostics, cutoffs, highlights, labeled schematics.

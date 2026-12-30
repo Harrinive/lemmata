@@ -67,7 +67,7 @@ def answer(verdict="verified"):
     )
 
 
-def node(cid="A", status=S.PROPOSED):
+def node(cid="A", status=S.WORKING):
     return ClaimNode(
         id=cid,
         title=cid,
@@ -86,7 +86,7 @@ def test_custom_contract_conventions_survive_stage_a(ws):
     )
     rec = record(ws, run_id="r", receipt_id=r.receipt_id)
     assert rec["created"] == ["N"]
-    assert KnowledgeGraphEngine(ws).get_node("N").status == S.PROPOSED
+    assert KnowledgeGraphEngine(ws).get_node("N").status == S.WORKING
     run_single_cycle(
         ws,
         LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, target_id="N"),
@@ -95,13 +95,13 @@ def test_custom_contract_conventions_survive_stage_a(ws):
         system_context="",
     )
     run_stage_a(ws)
-    assert KnowledgeGraphEngine(ws).get_node("N").status == S.VERIFIED
+    assert KnowledgeGraphEngine(ws).get_node("N").status == S.ACCEPTED
 
 
 @pytest.mark.parametrize("verdict", ["refuted", "needs_revision"])
 def test_existing_verified_target_rejected_without_worker_write(ws, verdict):
     eng = KnowledgeGraphEngine(ws)
-    eng.upsert_node(node(status=S.VERIFIED), actor="human")
+    eng.upsert_node(node(status=S.ACCEPTED), actor="human")
     out = run_single_cycle(
         ws,
         LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, target_id="A"),
@@ -110,7 +110,7 @@ def test_existing_verified_target_rejected_without_worker_write(ws, verdict):
         system_context="",
     )
     assert out.verifier_verdict == verdict
-    assert eng.get_node("A").status != S.VERIFIED
+    assert eng.get_node("A").status != S.ACCEPTED
 
 
 def test_cycle_cleanup_after_worker_exception(ws):
@@ -152,7 +152,7 @@ def test_source_edit_inside_reviewer_blocks_publication(ws, kind):
         eng.upsert_node(node())
 
     def worker(*args):
-        eng.upsert_node(eng.get_node("A").model_copy(update={"status": S.VERIFIED}))
+        eng.upsert_node(eng.get_node("A").model_copy(update={"status": S.ACCEPTED}))
         return AgentInvocationResult(0, "Done", "", 0)
 
     def reviewer(*args):
@@ -162,7 +162,7 @@ def test_source_edit_inside_reviewer_blocks_publication(ws, kind):
     outcome = run_single_cycle(
         ws, LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, target_id="A"), runner=worker, verifier_runner=reviewer, system_context=""
     )
-    assert eng.get_node("A").status != S.VERIFIED
+    assert eng.get_node("A").status != S.ACCEPTED
     assert outcome.verifier_verdict == "needs_revision"
 
 
@@ -190,7 +190,7 @@ def test_checks_remain_proposed_until_attributable_review(ws):
     assert result["created"] == ["N"]
     eng = KnowledgeGraphEngine(ws)
     saved = eng.get_node("N")
-    assert saved.status == S.PROPOSED
+    assert saved.status == S.WORKING
     assert any(a.role == "verification_receipt" for a in saved.artifacts)
     outcome = run_single_cycle(
         ws,
@@ -200,7 +200,7 @@ def test_checks_remain_proposed_until_attributable_review(ws):
         system_context="",
     )
     assert outcome.verifier_verdict == "verified"
-    assert eng.get_node("N").status == S.VERIFIED
+    assert eng.get_node("N").status == S.ACCEPTED
 
 
 def test_bare_citation_does_not_automatically_verify(ws):
@@ -222,7 +222,7 @@ def test_bare_citation_does_not_automatically_verify(ws):
         )
     )
     assert result["created"] == ["C"]
-    assert KnowledgeGraphEngine(ws).get_node("C").status == S.PROPOSED
+    assert KnowledgeGraphEngine(ws).get_node("C").status == S.WORKING
 
 
 @pytest.mark.parametrize("bounds", [(0, 1), (1, 90), (2, 1)])
@@ -245,7 +245,7 @@ def test_analytic_locator_bounds_reject(ws, bounds):
         )
     )
     assert result["created"] == ["L"]
-    assert KnowledgeGraphEngine(ws).get_node("L").status == S.PROPOSED
+    assert KnowledgeGraphEngine(ws).get_node("L").status == S.WORKING
 
 
 @pytest.mark.parametrize(
@@ -262,7 +262,7 @@ def test_standalone_invariant_records_observations(check_name):
 
 def test_rejected_review_preserves_raw_editor_change(ws):
     eng = KnowledgeGraphEngine(ws)
-    eng.upsert_node(node(status=S.VERIFIED), actor="human")
+    eng.upsert_node(node(status=S.ACCEPTED), actor="human")
     claim = eng.store.claim_path("A")
 
     def reviewer(*args):
@@ -303,11 +303,11 @@ def test_imported_verified_question_remains_open(ws):
     from lemmata_kg import compute_research_frontier
 
     eng = KnowledgeGraphEngine(ws)
-    question = ClaimNode(id="Q", title="Open question", kind=ClaimKind.QUESTION, status=S.VERIFIED)
+    question = ClaimNode(id="Q", title="Open question", kind=ClaimKind.QUESTION, status=S.ACCEPTED)
     eng.store.write_claim(question, [])
     frontier = compute_research_frontier(ws, engine=eng)
     assert any(item.claim_id == "Q" for item in frontier.explore_queue)
-    assert eng.store.read_claim("Q")[0].status == S.VERIFIED
+    assert eng.store.read_claim("Q")[0].status == S.ACCEPTED
 
 
 @pytest.mark.parametrize("route", ["mcp", "curator", "engine"])
@@ -328,7 +328,7 @@ def test_receipt_only_selection_reaches_review(ws, route):
                         title="Scoped numeric result",
                         statement="Observed value",
                         kind=ClaimKind.NUMERIC,
-                        status=S.VERIFIED,
+                        status=S.ACCEPTED,
                         receipt_id=r.receipt_id,
                     )
                 ]
@@ -341,12 +341,12 @@ def test_receipt_only_selection_reaches_review(ws, route):
                 id="N",
                 title="Numeric result",
                 kind=ClaimKind.NUMERIC,
-                status=S.VERIFIED,
+                status=S.ACCEPTED,
                 artifacts=[ArtifactRef(file=f".lemmata/receipts/{r.receipt_id}.json")],
             )
         )
     saved = eng.get_node("N")
-    assert saved.status == S.PROPOSED
+    assert saved.status == S.WORKING
     assert any(a.role == "verification_receipt" and r.receipt_id in a.file for a in saved.artifacts)
     outcome = run_single_cycle(
         ws,
@@ -356,7 +356,7 @@ def test_receipt_only_selection_reaches_review(ws, route):
         system_context="",
     )
     assert outcome.verifier_verdict == "verified"
-    assert eng.get_node("N").status == S.VERIFIED
+    assert eng.get_node("N").status == S.ACCEPTED
 
 
 def test_curator_bare_citation_stays_proposed(ws):
@@ -372,14 +372,14 @@ def test_curator_bare_citation_stays_proposed(ws):
                     title="External claim",
                     statement="Unassessed proposition",
                     kind=ClaimKind.ANALYTIC,
-                    status=S.VERIFIED,
+                    status=S.ACCEPTED,
                     artifacts=[ArtifactRef(arxiv_id="1234.5678")],
                 )
             ]
         ),
         engine=eng,
     )
-    assert eng.get_node("C").status == S.PROPOSED
+    assert eng.get_node("C").status == S.WORKING
 
 
 def test_branch_overlap_records_observed_states():

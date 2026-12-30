@@ -5,10 +5,39 @@ import json
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-from lemmata_core import ClaimNode
+from lemmata_core import VISUAL_LAYOUT_FIELDS, ClaimNode, EpistemicStatus
 from lemmata_core.config import LOCAL_STATE_DIR
 
 from .markdown_store import MarkdownClaimStore, _atomic_write_text
+
+
+def _matches_published_sha(node: ClaimNode, published_sha: object) -> bool:
+    if not isinstance(published_sha, str) or not published_sha:
+        return False
+    if published_sha == node.semantic_sha256():
+        return True
+    legacy = {
+        EpistemicStatus.WORKING: "proposed",
+        EpistemicStatus.ACCEPTED: "verified",
+    }.get(node.status)
+    if legacy is None:
+        return False
+    semantic = node.model_dump(
+        mode="json",
+        exclude={
+            *VISUAL_LAYOUT_FIELDS,
+            "summary",
+            "spine_order",
+            "tags",
+            "curated_by",
+            "user_locked",
+            "created_at",
+            "updated_at",
+        },
+    )
+    semantic["status"] = legacy
+    payload = json.dumps(semantic, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return published_sha == hashlib.sha256(payload).hexdigest()
 
 
 def save_review_findings(
@@ -55,15 +84,15 @@ def review_findings(root: Path, nodes: Iterable[ClaimNode]) -> dict[str, dict[st
                     if not isinstance(data, dict):
                         continue
                     node = by_id.get(str(data.get("claim_id")))
-                    if not node or data.get("published_sha256") != node.semantic_sha256():
+                    if not node or not _matches_published_sha(node, data.get("published_sha256")):
                         continue
                     verdict = data.get("verdict")
-                    if verdict in ("proposed", "refuted"):
+                    if verdict in ("working", "proposed", "refuted"):
                         result[node.id] = {
                             "outcome": "error" if verdict == "refuted" else "unresolved",
                             "evidence": str(data.get("rationale") or "Recheck the evidence.")[:1200],
                         }
-                    elif verdict == "verified":
+                    elif verdict in ("accepted", "verified"):
                         result.pop(node.id, None)
         except (OSError, ValueError, RecursionError):
             pass

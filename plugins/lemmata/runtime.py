@@ -668,7 +668,7 @@ def _handle_bridge_verify(prompt: str, cwd: str, claim_id: str | None) -> dict[s
         raise RuntimeError("Acpira engine is not connected")
     sid = plugin.session_start(cwd=str(cwd), prompt=prompt, category="verify")
     if not sid:
-        raise RuntimeError("Acpira did not return a session id for verification chat")
+        raise RuntimeError("Acpira did not return a session id for cross-check chat")
     ws_path = Path(cwd)
     plugin.set_cached_session_cwd(sid, str(ws_path))
     plugin.set_last_active_cwd(str(ws_path))
@@ -678,9 +678,9 @@ def _handle_bridge_verify(prompt: str, cwd: str, claim_id: str | None) -> dict[s
             _remember_activity_workspace(ws_path)
             if claim_id:
                 claim_title = _claim_title_or_default(ws_path, claim_id, claim_id)
-                title = f"Verify: {claim_title}"
+                title = f"Cross-check: {claim_title}"
             else:
-                title = "Verification chat"
+                title = "Cross-check chat"
             mark_active_session(ws_path, sid, role="verify", title=title)
             record_activity(
                 ws_path,
@@ -691,7 +691,7 @@ def _handle_bridge_verify(prompt: str, cwd: str, claim_id: str | None) -> dict[s
                     state="running",
                     claim_ids=[claim_id] if claim_id else [],
                     title=title,
-                    summary="Verification chat started",
+                    summary="Cross-check chat started",
                     source="acpira",
                     session_id=sid,
                 ),
@@ -700,15 +700,15 @@ def _handle_bridge_verify(prompt: str, cwd: str, claim_id: str | None) -> dict[s
     try:
         opened = bool(plugin.ui_open(sid))
     except Exception as exc:
-        plugin.log(f"ui/open failed for verification session {sid}: {exc}", level="warn")
+        plugin.log(f"ui/open failed for cross-check session {sid}: {exc}", level="warn")
     if not opened:
         plugin.log(
-            f"Verification session {sid} started but could not be focused in UI",
+            f"Cross-check session {sid} started but could not be focused in UI",
             level="warn",
         )
-    plugin.ui_post({"kind": "refresh", "source": "acpira.verify"})
+    plugin.ui_post({"kind": "refresh", "source": "acpira.crosscheck"})
     plugin.ui_toast(
-        f"Opened verification chat for {claim_id}" if claim_id else "Opened verification chat"
+        f"Opened cross-check chat for {claim_id}" if claim_id else "Opened cross-check chat"
     )
     return {"session": sid, "claim_id": claim_id, "opened": opened}
 
@@ -1587,6 +1587,24 @@ def rpc_kg_accept_claim(params: dict[str, Any]) -> dict[str, Any]:
     return _dispatch_and_refresh("kg.accept_claim", params, toast="Accepted claim")
 
 
+@plugin.rpc("kg.accept_claims")
+def rpc_kg_accept_claims(params: dict[str, Any]) -> dict[str, Any]:
+    ws = plugin.resolve_cwd(params)
+    res: dict[str, Any] = dispatch_canvas_rpc(ws, "kg.accept_claims", params)
+    accepted = res.get("accepted_ids") or []
+    if accepted:
+        noun = "claim" if len(accepted) == 1 else "claims"
+        plugin.ui_toast(f"Accepted {len(accepted)} {noun}")
+    plugin.ui_post({"kind": "refresh", "source": "kg.accept_claims"})
+    _refresh_mentions_for_workspace(ws)
+    return res
+
+
+@plugin.rpc("kg.record_crosscheck")
+def rpc_kg_record_crosscheck(params: dict[str, Any]) -> dict[str, Any]:
+    return _dispatch_and_refresh("kg.record_crosscheck", params)
+
+
 @plugin.rpc("kg.delete_claim")
 def rpc_kg_delete_claim(params: dict[str, Any]) -> dict[str, Any]:
     return _dispatch_and_refresh("kg.delete_claim", params, toast="Deleted claim")
@@ -1682,11 +1700,10 @@ def rpc_mentions_resolve(params: dict[str, Any]) -> dict[str, Any]:
     return {"draft": draft} if draft is not None else {}
 
 
-@plugin.rpc("acpira.verify")
-def rpc_acpira_verify(params: dict[str, Any]) -> dict[str, Any]:
+def _handle_rpc_crosscheck(params: dict[str, Any], method: str) -> dict[str, Any]:
     svc = _svc(params)
     if not plugin.engine_connected:
-        res: dict[str, Any] = dispatch_canvas_rpc(svc.workspace, "acpira.verify", params)
+        res: dict[str, Any] = dispatch_canvas_rpc(svc.workspace, method, params)
         return res
     prompt = str(params.get("prompt") or "")
     if not prompt.strip():
@@ -1695,6 +1712,16 @@ def rpc_acpira_verify(params: dict[str, Any]) -> dict[str, Any]:
     claim_id = str(raw_cid).strip() if isinstance(raw_cid, str) and raw_cid.strip() else None
     extra = _handle_bridge_verify(prompt, str(svc.workspace), claim_id)
     return {"delivered": True, "via": "acpira", **extra}
+
+
+@plugin.rpc("acpira.crosscheck")
+def rpc_acpira_crosscheck(params: dict[str, Any]) -> dict[str, Any]:
+    return _handle_rpc_crosscheck(params, "acpira.crosscheck")
+
+
+@plugin.rpc("acpira.verify")
+def rpc_acpira_verify(params: dict[str, Any]) -> dict[str, Any]:
+    return _handle_rpc_crosscheck(params, "acpira.verify")
 
 
 @plugin.rpc("acpira.focus")

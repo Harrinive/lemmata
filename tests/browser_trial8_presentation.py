@@ -11,10 +11,11 @@ from lemmata_core import (
     ClaimNode,
     ClaimPriority,
     EdgeKind,
+    EpistemicStatus,
     KnowledgeEdge,
     RunCard,
 )
-from lemmata_kg import KnowledgeGraphEngine
+from lemmata_kg import KnowledgeGraphEngine, record_crosscheck
 from lemmata_kg.review_findings import save_review_findings
 from lemmata_runs import LemmataRunStore
 from PIL import Image
@@ -122,6 +123,18 @@ def make_workspace(workspace: Path) -> None:
         {"M-02": (workspace / "lemmata/claims/M-02.md").read_text()},
         {"M-02": ("error", "Check the lower endpoint.")},
     )
+    record_crosscheck(
+        workspace,
+        "M-01",
+        outcome="clean",
+        note="Verified red-detuned power collapse independently.",
+    )
+    record_crosscheck(
+        workspace,
+        "M-03",
+        outcome="clean",
+        note="Slope matches linearized derivation.",
+    )
     runs = workspace / "runs"
     runs.mkdir()
     fig_path = f"runs/{FIGURE_NAME}"
@@ -158,6 +171,44 @@ def make_workspace(workspace: Path) -> None:
         ),
         actor="human",
     )
+    engine.upsert_node(
+        ClaimNode(
+            id="fw-circuit-model",
+            title="One connected inductive network defines the circuit model",
+            kind=ClaimKind.ASSUMPTION,
+            status=EpistemicStatus.ACCEPTED,
+            cluster="Performance",
+            summary="All linear inductors form one connected multi-port network with junctions across port nodes.",
+        ),
+        actor="human",
+    )
+    engine.upsert_node(
+        ClaimNode(
+            id="M-REF",
+            title="Refuted approximation at strong drive",
+            kind=ClaimKind.NUMERIC,
+            status=EpistemicStatus.REFUTED,
+            cluster="Performance",
+            statement="Ruled out by exact diagonalization.",
+        ),
+        actor="human",
+    )
+    engine.upsert_node(
+        ClaimNode(
+            id="M-STALE",
+            title="Downstream claim depending on edited prerequisite",
+            kind=ClaimKind.ANALYTIC,
+            status=EpistemicStatus.ACCEPTED,
+            cluster="Performance",
+            statement="Depends on the circuit model assumption.",
+        ),
+        actor="human",
+    )
+    engine.add_edge(
+        KnowledgeEdge(source="M-STALE", target="fw-circuit-model", kind=EdgeKind.DEPENDS_ON),
+        actor="human",
+    )
+    engine.mark_claim_stale("M-STALE", reason="Upstream edited", actor="human")
     data_path = "runs/sweep.h5"
     with h5py.File(workspace / data_path, "w") as store:
         store.create_dataset(DATASET_PATH, data=[[1.0, 2.0], [3.0, 4.0]])
@@ -221,11 +272,16 @@ def check_map(page: Page, url: str) -> None:
     )
 
     page.locator('[data-claim-id="M-02"][data-card-mode="micro"]').click()
-    expect(page.get_by_label("Independent review")).to_contain_text("Check the lower endpoint.")
+    crosscheck_box = page.locator('[data-testid="claim-inspector"]').get_by_label(
+        "Cross-check", exact=True
+    )
+    expect(crosscheck_box).to_contain_text("discrepancy")
+    expect(crosscheck_box).to_contain_text("Check the lower endpoint.")
+    expect(crosscheck_box.get_by_role("button", name="Cross-check again")).to_be_visible()
     expect(page.get_by_label("Parameter regime")).to_contain_text("7.2–7.375 ∪ 7.95–8.3")
     page.keyboard.press("Escape")
     emit(
-        "metric badges preserve results, ranges and lists, and inspector shows disjoint bands",
+        "metric badges preserve results, ranges and lists, and inspector shows Cross-check discrepancy and disjoint bands",
         passed=True,
     )
 
@@ -233,7 +289,14 @@ def check_map(page: Page, url: str) -> None:
     filename = page.locator(".wb-expanded-slide-filename")
     expect(filename).to_have_attribute("title", f"runs/{FIGURE_NAME}")
     assert_visible_suffix(filename, ".png")
-    emit("expanded slide shows the figure extension when the stem is too long", passed=True)
+    slide_cc = page.locator('[data-testid="expanded-slide-crosscheck"]')
+    expect(slide_cc).to_contain_text("not run")
+    expect(slide_cc.get_by_role("button", name="Cross-check in Acpira")).to_be_visible()
+    expect(page.locator('[data-testid="expanded-slide-accept-btn"]')).to_have_text("Accept")
+    emit(
+        "expanded slide shows the figure extension, hairline Cross-check strip, and single Accept button",
+        passed=True,
+    )
     page.keyboard.press("Escape")
     expect(page.locator('[data-testid="expanded-slide-view"]')).to_have_count(0)
 
@@ -294,6 +357,136 @@ def check_map(page: Page, url: str) -> None:
     page.keyboard.press("Escape")
     emit(
         "long claim IDs truncate cleanly while keeping kind, Open, and Core badges inside frame",
+        passed=True,
+    )
+
+    assumption_card = page.locator('[data-claim-id="fw-circuit-model"][data-card-mode="micro"]')
+    expect(assumption_card).to_have_count(1)
+    focal_ok, focal_detail = assumption_card.evaluate(
+        """(cardEl) => {
+            const box = cardEl.querySelector('.wb-slide-focal-box');
+            if (!box) return [false, 'missing focal box'];
+            const probe = document.createElement('div');
+            probe.style.color = 'var(--ep-stale)';
+            probe.style.backgroundColor = 'var(--ep-verified)';
+            cardEl.appendChild(probe);
+            const probeStyle = getComputedStyle(probe);
+            const staleColor = probeStyle.color;
+            const verifiedColor = probeStyle.backgroundColor;
+            probe.remove();
+
+            const cardStyle = getComputedStyle(cardEl);
+            const boxStyle = getComputedStyle(box);
+            if (cardStyle.borderLeftColor !== verifiedColor) {
+                return [false, `card left border ${cardStyle.borderLeftColor} !== ${verifiedColor}`];
+            }
+            if (boxStyle.borderLeftColor === staleColor) {
+                return [false, `focal box uses stale color ${staleColor}`];
+            }
+            if (boxStyle.borderLeftColor !== boxStyle.borderTopColor) {
+                return [false, `focal box has mismatched left border: ${boxStyle.borderLeftColor} vs ${boxStyle.borderTopColor}`];
+            }
+            if (parseFloat(boxStyle.borderLeftWidth) > 1.25) {
+                return [false, `focal box left border too thick: ${boxStyle.borderLeftWidth}`];
+            }
+            return [true, 'ok'];
+        }"""
+    )
+    assert focal_ok, f"assumption focal box: {focal_detail}"
+    assumption_card.hover()
+    hover_ok, hover_detail = assumption_card.evaluate(
+        """(cardEl) => {
+            const probe = document.createElement('div');
+            probe.style.color = 'var(--ep-verified)';
+            cardEl.appendChild(probe);
+            const verifiedColor = getComputedStyle(probe).color;
+            probe.remove();
+            const left = getComputedStyle(cardEl).borderLeftColor;
+            return left === verifiedColor
+                ? [true, 'ok']
+                : [false, `hover clobbered epistemic border: ${left} !== ${verifiedColor}`];
+        }"""
+    )
+    assert hover_ok, f"assumption hover: {hover_detail}"
+    emit(
+        "assumption focal box stays neutral inside accepted cards and hover keeps epistemic left border",
+        passed=True,
+    )
+
+    # Option 1 (status + Cross-check) checks: corner icons, monochrome ✓, Stale/Accept copy,
+    # Refuted/Question omission, 3-group context menu, ? Legend, and Accept clean (N).
+    clean_icon = page.locator('[data-claim-id="M-01"] [data-testid="card-crosscheck-icon"]')
+    expect(clean_icon).to_have_attribute("data-crosscheck", "clean")
+    expect(clean_icon).to_have_text("✓")
+    is_monochrome = clean_icon.evaluate(
+        """(el) => {
+            const probe = document.createElement('span');
+            probe.style.color = 'var(--ep-verified)';
+            el.parentElement.appendChild(probe);
+            const green = getComputedStyle(probe).color;
+            probe.remove();
+            return getComputedStyle(el).color !== green;
+        }"""
+    )
+    assert is_monochrome, "clean cross-check ✓ icon must stay monochrome, never emerald green"
+    disc_icon = page.locator('[data-claim-id="M-02"] [data-testid="card-crosscheck-icon"]')
+    expect(disc_icon).to_have_attribute("data-crosscheck", "discrepancy")
+    expect(disc_icon).to_have_text("△")
+
+    # Stale claim: displays "Stale" (never "Needs check"), single "Accept" (never "Confirm valid"),
+    # and "not run since change" in the Cross-check strip.
+    page.locator('[data-claim-id="M-STALE"][data-card-mode="micro"]').click()
+    insp = page.locator('[data-testid="claim-inspector"]')
+    expect(insp.locator(".wb-inspector-status")).to_have_text("Stale")
+    expect(insp.locator('[data-testid="inspector-accept-btn"]')).to_have_text("Accept")
+    expect(insp.locator('[data-testid="inspector-crosscheck"]')).to_contain_text(
+        "not run since change"
+    )
+    page.keyboard.press("Escape")
+
+    # Refuted & Question claims hide Cross-check strip, hide Accept, and omit Group 1 in context menu.
+    for retired_id in ("M-REF", "nm-excited-state-reliability-with-very-long-slug"):
+        card = page.locator(f'[data-claim-id="{retired_id}"][data-card-mode="micro"]')
+        card.click()
+        expect(page.locator('[data-testid="inspector-crosscheck"]')).to_have_count(0)
+        expect(page.locator('[data-testid="inspector-accept-btn"]')).to_have_count(0)
+        page.keyboard.press("Escape")
+        card.click(button="right")
+        menu = page.locator('[data-testid="map-context-menu"]')
+        expect(menu).to_be_visible()
+        menu_items = [t.strip() for t in menu.locator('[role="menuitem"]').all_inner_texts()]
+        assert "Accept" not in menu_items, (retired_id, menu_items)
+        assert not any("Cross-check" in it for it in menu_items), (retired_id, menu_items)
+        assert "Mark stale" not in menu_items, (retired_id, menu_items)
+        page.keyboard.press("Escape")
+
+    # Accepted claim context menu shows Mark stale + Cross-check in Acpira (no Accept).
+    assumption_card.click(button="right")
+    acc_menu = page.locator('[data-testid="map-context-menu"]')
+    acc_items = [t.strip() for t in acc_menu.locator('[role="menuitem"]').all_inner_texts()]
+    assert "Mark stale" in acc_items and "Cross-check in Acpira" in acc_items, acc_items
+    assert "Accept" not in acc_items, acc_items
+    page.keyboard.press("Escape")
+
+    # ? Legend shows Status and Cross-check mini-sections.
+    page.get_by_role("button", name="Map legend").click()
+    legend = page.locator('[data-testid="map-legend"]')
+    expect(legend.get_by_label("Status")).to_contain_text("Working")
+    expect(legend.get_by_label("Status")).to_contain_text("Accepted")
+    expect(legend.get_by_label("Status")).to_contain_text("Stale")
+    expect(legend.get_by_label("Cross-check")).to_contain_text("Clean")
+    expect(legend.get_by_label("Cross-check")).to_contain_text("Discrepancy")
+    page.keyboard.press("Escape")
+
+    # Quiet "Accept clean (2)" toolbar button batch-accepts M-01 and M-03 in one click.
+    accept_clean_btn = page.locator('[data-testid="accept-clean-btn"]')
+    expect(accept_clean_btn).to_have_text("Accept clean (2)")
+    accept_clean_btn.click()
+    expect(accept_clean_btn).to_have_count(0)
+    expect(page.locator('[data-claim-id="M-01"][data-status="accepted"]')).to_have_count(1)
+    expect(page.locator('[data-claim-id="M-03"][data-status="accepted"]')).to_have_count(1)
+    emit(
+        "Option 1 status + Cross-check UI (monochrome corner icons, hairline strip, context menus, legend, Accept clean) passes",
         passed=True,
     )
 

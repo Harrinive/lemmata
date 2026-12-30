@@ -202,7 +202,7 @@ def test_citation_and_file_artifact_deduplication_updates_label_in_place(tmp_pat
         ClaimNode(
             id="C-LOCKED-CITE",
             kind=ClaimKind.ANALYTIC,
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             title="Locked citation claim",
             statement="Verified analytical baseline.",
             artifacts=list(node.artifacts),
@@ -310,8 +310,8 @@ def test_receipt_source_sha256_drift_warnings_on_verify_and_claim_recording(tmp_
         ],
         workspace=str(tmp_path),
     )
-    assert KnowledgeGraphEngine(tmp_path).get_node("C-01").status == EpistemicStatus.PROPOSED
-    assert any("downgraded verified -> proposed" in w for w in c1_drifted["warnings"])
+    assert KnowledgeGraphEngine(tmp_path).get_node("C-01").status == EpistemicStatus.WORKING
+    assert any("downgraded accepted -> working" in w for w in c1_drifted["warnings"])
     assert "receipt_drift_warning" in c1_drifted
     assert "scripts/shared_models.py" in c1_drifted["receipt_drift_warning"]
     assert rcpt1_id in c1_drifted["receipt_drift_warning"]

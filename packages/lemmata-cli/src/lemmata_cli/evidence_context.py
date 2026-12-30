@@ -5,8 +5,14 @@ import math
 from pathlib import Path
 from typing import Any
 
-from lemmata_core import ClaimNode, RunCard, RunStatus, resolve_workspace_file
-from lemmata_kg import MarkdownClaimStore, match_relevant_claims
+from lemmata_core import ClaimNode, ClaimStaleness, RunCard, RunStatus, resolve_workspace_file
+from lemmata_kg import (
+    MarkdownClaimStore,
+    effective_claim_status,
+    evaluate_graph_staleness,
+    match_relevant_claims,
+)
+from lemmata_kg.observation import load_state
 from lemmata_kg.organizer import _is_retired_node
 from lemmata_kg.review_findings import review_findings
 from lemmata_runs import LemmataRunStore
@@ -121,13 +127,21 @@ def _related_runs(store: LemmataRunStore, saved: RunCard) -> list[dict[str, Any]
     return rows
 
 
-def _claim_row(node: ClaimNode) -> dict[str, Any]:
+def _claim_row(
+    node: ClaimNode,
+    *,
+    staleness: ClaimStaleness | None = None,
+) -> dict[str, Any]:
+    eff_status = effective_claim_status(node, staleness)
     row: dict[str, Any] = {
         "id": node.id,
         "title": node.title,
-        "status": node.status.value,
+        "status": eff_status.value,
         "summary": (node.summary or node.statement)[:220],
     }
+    if staleness is not None and staleness.level != "fresh":
+        row["staleness_level"] = staleness.level
+        row["staleness_severity"] = staleness.severity
     if ids := sorted({a.run_id for a in node.artifacts if a.run_id}):
         row["run_ids"] = ids[:_LIMIT]
     citations = [
@@ -166,6 +180,13 @@ def add_evidence_context(
             return
 
         rows = MarkdownClaimStore(root).list_claims()
+        all_nodes = {node.id: node for node, _ in rows}
+        all_edges = [edge for _, edges in rows for edge in edges]
+        try:
+            obs_state = load_state(root)
+        except (OSError, ValueError):
+            obs_state = None
+        staleness_by_id = evaluate_graph_staleness(all_nodes, all_edges, obs_state)
         nodes = {node.id: node for node, _ in rows if not _is_retired_node(node)}
         if saved is not None:
             query = " ".join([saved.name, saved.scientific_intent, *saved.observables])
@@ -174,7 +195,15 @@ def add_evidence_context(
             touched = [node for node, _ in rows if node.id in seeds]
             query = " ".join(node.title for node in touched)
             linked_runs.update(a.run_id for node in touched for a in node.artifacts if a.run_id)
-            direct = [cid for cid, effect in effects.items() if effect["status"] == "stale"]
+            direct = [
+                cid
+                for cid, effect in effects.items()
+                if effect["status"] == "stale"
+                or (
+                    cid in staleness_by_id
+                    and staleness_by_id[cid].level == "direct"
+                )
+            ]
             if linked_runs:
                 cards = WorkbenchService(root)._load_run_cards()
                 evidence = []
@@ -203,12 +232,21 @@ def add_evidence_context(
                 a.run_id in linked_runs for a in node.artifacts
             ):
                 adjacent.add(node.id)
-        direct.extend(sorted(adjacent - seeds))
+        direct.extend(
+            sorted(
+                adjacent - seeds,
+                key=lambda cid: (
+                    0 if (cid in staleness_by_id and staleness_by_id[cid].level == "direct") else 1,
+                    cid,
+                ),
+            )
+        )
         if query.strip() and len(direct) < _LIMIT:
             matches = match_relevant_claims(
                 root,
                 query,
                 nodes=list(nodes.values()),
+                staleness_map=staleness_by_id,
                 exclude_ids=seeds.union(direct),
                 limit=_LIMIT,
             )
@@ -218,7 +256,7 @@ def add_evidence_context(
             findings = review_findings(root, selected)
             result = []
             for node in selected:
-                row = _claim_row(node)
+                row = _claim_row(node, staleness=staleness_by_id.get(node.id))
                 if node.id in findings:
                     row["review"] = findings[node.id]["outcome"]
                 result.append(row)

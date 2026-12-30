@@ -116,7 +116,7 @@ def test_stage_a_zero_token_chitchat_skip_and_watermark(tmp_path: Path) -> None:
                     id="C_FREQ",
                     title="Fluxonium half-flux transition frequency",
                     statement="At half-flux, $f_{01} = 0.42$ GHz.",
-                    status=EpistemicStatus.PROPOSED,
+                    status=EpistemicStatus.WORKING,
                 )
             ]
         ).model_dump_json()
@@ -167,7 +167,7 @@ def test_stage_a_conventions_and_logic_hash_staleness_sweeps_zero_tokens(tmp_pat
             id="C_CONV",
             title="Convention-bound spectrum claim",
             statement="Derived with exp(-i*omega*t).",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             conventions_sha256=sha_v1,
         ),
         actor="human",
@@ -176,7 +176,7 @@ def test_stage_a_conventions_and_logic_hash_staleness_sweeps_zero_tokens(tmp_pat
         ClaimNode(
             id="C_DOWN_CONV",
             title="Downstream claim depending on C_CONV",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
         ),
         actor="human",
     )
@@ -186,7 +186,7 @@ def test_stage_a_conventions_and_logic_hash_staleness_sweeps_zero_tokens(tmp_pat
         ClaimNode(
             id="C_LOGIC",
             title="Solver-backed numerical evidence",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             artifacts=[ArtifactRef(file="scripts/solver.py", logic_hash=lh_v1)],
         ),
         actor="human",
@@ -195,7 +195,7 @@ def test_stage_a_conventions_and_logic_hash_staleness_sweeps_zero_tokens(tmp_pat
         ClaimNode(
             id="C_DOWN_LOGIC",
             title="Claim derived from C_LOGIC",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
         ),
         actor="human",
     )
@@ -227,10 +227,18 @@ def test_stage_a_conventions_and_logic_hash_staleness_sweeps_zero_tokens(tmp_pat
     assert backend_called is False
     assert set(report.stale_flagged) == {"C_CONV", "C_DOWN_CONV", "C_LOGIC", "C_DOWN_LOGIC"}
 
-    for cid in ("C_CONV", "C_DOWN_CONV", "C_LOGIC", "C_DOWN_LOGIC"):
+    for cid in ("C_CONV", "C_LOGIC"):
         node = engine.get_node(cid)
         assert node is not None
         assert node.status == EpistemicStatus.STALE
+    smap = engine.get_staleness_map()
+    for cid in ("C_CONV", "C_DOWN_CONV", "C_LOGIC", "C_DOWN_LOGIC"):
+        assert smap[cid].level == "direct"
+        assert smap[cid].severity == "hard"
+    for cid in ("C_DOWN_CONV", "C_DOWN_LOGIC"):
+        node = engine.get_node(cid)
+        assert node is not None
+        assert node.status == EpistemicStatus.ACCEPTED
 
     # Subsequent unchanged chitchat run does NOT redundantly re-flag already-stale claims
     report2 = curator.curate(session_turns=["sounds good"])
@@ -468,7 +476,7 @@ def test_stage_c_hallucinated_artifact_stripping_and_receipt_gated_verified(tmp_
                 id="C_VERIFIED_OK",
                 title="Fluxonium sweet-spot frequency verified by convergence receipt",
                 statement="Converged to $f_{01} = 0.421$ GHz.",
-                status=EpistemicStatus.VERIFIED,
+                status=EpistemicStatus.ACCEPTED,
                 artifacts=[
                     ArtifactRef(file="figs/spectrum.png", run_id="run-good"),
                     ArtifactRef(file="figs/does_not_exist.png"),
@@ -481,7 +489,7 @@ def test_stage_c_hallucinated_artifact_stripping_and_receipt_gated_verified(tmp_
                 id="C_UNVERIFIED_DOWNGRADE",
                 title="Speculative dispersive shift estimate",
                 statement="Estimated $\\chi_{01}/2\\pi \\approx -1.4$ MHz.",
-                status=EpistemicStatus.VERIFIED,
+                status=EpistemicStatus.ACCEPTED,
                 artifacts=[ArtifactRef(file="figs/spectrum.png")],
             ),
             # 3. Claim referencing FAILED receipt -> downgraded to PROPOSED
@@ -489,7 +497,7 @@ def test_stage_c_hallucinated_artifact_stripping_and_receipt_gated_verified(tmp_
                 id="C_FAILED_RECEIPT",
                 title="Unconverged low-cutoff sweep",
                 statement="Cutoff N=20 failed tolerance.",
-                status=EpistemicStatus.VERIFIED,
+                status=EpistemicStatus.ACCEPTED,
                 artifacts=[ArtifactRef(run_id="run-fail")],
             ),
             # 4. Claim referencing TAMPERED receipt -> downgraded to PROPOSED
@@ -497,7 +505,7 @@ def test_stage_c_hallucinated_artifact_stripping_and_receipt_gated_verified(tmp_
                 id="C_TAMPERED_RECEIPT",
                 title="Tampered receipt claim",
                 statement="Must not be trusted.",
-                status=EpistemicStatus.VERIFIED,
+                status=EpistemicStatus.ACCEPTED,
                 artifacts=[ArtifactRef(run_id="run-tamper")],
             ),
         ],
@@ -538,7 +546,7 @@ def test_stage_c_hallucinated_artifact_stripping_and_receipt_gated_verified(tmp_
 
     ok_node = curator.engine.get_node("C_VERIFIED_OK")
     assert ok_node is not None
-    assert ok_node.status == EpistemicStatus.PROPOSED
+    assert ok_node.status == EpistemicStatus.WORKING
     assert ok_node.curated_by == "curator"
     assert len(ok_node.artifacts) == 2
     assert ok_node.artifacts[1].role == "verification_receipt"
@@ -548,7 +556,7 @@ def test_stage_c_hallucinated_artifact_stripping_and_receipt_gated_verified(tmp_
     for downgraded_id in ("C_UNVERIFIED_DOWNGRADE", "C_FAILED_RECEIPT", "C_TAMPERED_RECEIPT"):
         node = curator.engine.get_node(downgraded_id)
         assert node is not None
-        assert node.status == EpistemicStatus.PROPOSED
+        assert node.status == EpistemicStatus.WORKING
 
 
 @pytest.mark.unit
@@ -559,7 +567,7 @@ def test_stage_c_jaccard_dedup_prevents_duplicate_spam_and_remaps_edges(tmp_path
             id="C_EXISTING",
             title="Fluxonium sweet spot first order flux noise vanishes",
             statement="At half-flux $\\Phi_{\\mathrm{ext}} = 0.5 \\Phi_0$, first-order flux noise vanishes.",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             curated_by="curator",
         )
     )
@@ -692,7 +700,7 @@ def test_human_edit_semantic_drift_and_protected_claims_emit_knowledge_pr(tmp_pa
             id="C_VERIFIED",
             title="Verified sweet-spot frequency",
             statement="Verified $f_{01} = 0.420$ GHz.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             curated_by="curator",
         ),
         actor="human",
@@ -703,7 +711,7 @@ def test_human_edit_semantic_drift_and_protected_claims_emit_knowledge_pr(tmp_pa
             id="C_LOCKED",
             title="Locked theoretical assumption",
             statement="Assumes $T < 15$ mK.",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             curated_by="curator",
             user_locked=True,
         )
@@ -714,7 +722,7 @@ def test_human_edit_semantic_drift_and_protected_claims_emit_knowledge_pr(tmp_pa
             id="C_HUMAN",
             title="Researcher note on flux bias",
             statement="Hand-written physics note.",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             curated_by=None,
         )
     )
@@ -740,7 +748,7 @@ def test_human_edit_semantic_drift_and_protected_claims_emit_knowledge_pr(tmp_pa
                 id="C_VERIFIED",
                 title="Verified sweet-spot frequency",
                 statement="Curator wants to change verified claim to 0.430 GHz.",
-                status=EpistemicStatus.PROPOSED,
+                status=EpistemicStatus.WORKING,
             ),
             ClaimProposalDelta(
                 id="C_LOCKED",
@@ -873,7 +881,7 @@ def test_stage_a_collects_runs_receipts_figures_backtracks_and_acpira_blocks(
         ClaimNode(
             id="C_OLD_SOLVER",
             title="Old solver spectrum",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             artifacts=[ArtifactRef(file="scripts/flux.py", logic_hash="logic-v1")],
         ),
         actor="human",
@@ -902,7 +910,7 @@ def test_stage_a_collects_runs_receipts_figures_backtracks_and_acpira_blocks(
                 id="C_VIA_RECEIPT_ID",
                 title="Verified directly via receipt_id",
                 statement="Passed convergence check.",
-                status=EpistemicStatus.VERIFIED,
+                status=EpistemicStatus.ACCEPTED,
                 receipt_id=rcpt.receipt_id,
                 artifacts=[ArtifactRef(file="figs/sweep.png")],
             )
@@ -914,7 +922,7 @@ def test_stage_a_collects_runs_receipts_figures_backtracks_and_acpira_blocks(
     assert rep.created_claims == ["C_VIA_RECEIPT_ID"]
     created = engine.get_node("C_VIA_RECEIPT_ID")
     assert created is not None
-    assert created.status == EpistemicStatus.PROPOSED
+    assert created.status == EpistemicStatus.WORKING
     assert any(a.role == "verification_receipt" for a in created.artifacts)
 
     # Second Stage A with no new changes skips; touching figure mtime triggers again
@@ -942,7 +950,7 @@ def test_stage_b_claude_error_envelope_triggers_codex_fallback_and_new_claim_id_
             id="C_PROTECTED",
             title="Human protected claim",
             statement="Do not overwrite even if proposed in new_claims.",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             curated_by="human",
         )
     )
@@ -1023,7 +1031,7 @@ def test_curator_digest_and_protected_pr_preserve_human_notes_beyond_240_chars(
             id="C_LONG_HUMAN",
             title="Long fluxonium sweet-spot claim",
             statement=f"{long_base}\n\n{human_tail}",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             curated_by="human",
         ),
         actor="human",
@@ -1080,7 +1088,7 @@ def test_curator_jaccard_dedup_routes_new_evidence_to_existing_claim(tmp_path: P
             id="C_PROT_DUP",
             title="Fluxonium sweet spot transition frequency converges cleanly",
             statement="At half-flux $\\Phi_{\\mathrm{ext}} = 0.5\\,\\Phi_0$, $f_{01} = 0.487$ GHz.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             curated_by="human",
         ),
         actor="human",
@@ -1098,7 +1106,7 @@ def test_curator_jaccard_dedup_routes_new_evidence_to_existing_claim(tmp_path: P
                     id="C_CUR_DUP",
                     title="Purcell decay rate scales inversely with resonator detuning",
                     statement="Readout Purcell decay scales as $(g/\\Delta)^2 \\kappa$.",
-                    status=EpistemicStatus.PROPOSED,
+                    status=EpistemicStatus.WORKING,
                 )
             ]
         ).model_dump_json(),

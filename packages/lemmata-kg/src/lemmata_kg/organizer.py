@@ -35,13 +35,14 @@ from lemmata_core.models import (
     ClaimKind,
     ClaimNode,
     ClaimPriority,
+    ClaimStaleness,
     EdgeKind,
     EpistemicStatus,
     KnowledgeEdge,
     is_receipt_artifact_path,
     select_claim_receipt,
 )
-from lemmata_core.paths import resolve_workspace_file
+from lemmata_core.paths import is_standalone_tex_figure, resolve_workspace_file
 from pydantic import BaseModel, Field
 
 from lemmata_kg.engine import KnowledgeGraphEngine
@@ -92,8 +93,25 @@ _SKIP_DIRS = frozenset(
 
 _PROSE_SUFFIXES = frozenset({".tex", ".md", ".txt"})
 _SCRIPT_SUFFIXES = frozenset({".py", ".ipynb"})
-_FIGURE_SUFFIXES = frozenset({".png", ".pdf", ".svg"})
+_RENDERABLE_IMAGE_SUFFIXES = frozenset({".png", ".svg", ".jpg", ".jpeg", ".webp"})
+_FIGURE_SUFFIXES = _RENDERABLE_IMAGE_SUFFIXES | {".pdf"}
 _SCANNED_SUFFIXES = _PROSE_SUFFIXES | _SCRIPT_SUFFIXES | _FIGURE_SUFFIXES
+_FIGURE_BUILD_DIRS = frozenset({".latex-out"})
+_FIGURE_OUTPUT_DIRS = frozenset(
+    {".latex-out", "output", "outputs", "manuscript_panels", "final", "figures", "figs", "plots"}
+)
+_IMAGE_EXT_PREFERENCE: dict[str, int] = {
+    ".png": 0,
+    ".svg": 1,
+    ".webp": 2,
+    ".jpg": 3,
+    ".jpeg": 4,
+    ".tex": 5,
+}
+_FIGURE_DRAFT_RE = re.compile(
+    r"(?:^|[/_\-\s])(drafts?|placeholder|scratch|tmp|temp|old|bak|backup|archive|wip)(?:$|[/_\-\s\.])",
+    re.IGNORECASE,
+)
 
 _EXPLORATION_DIRS = frozenset(
     {"exploration", "explorations", "experiments", "studies", "side_projects", "side-projects"}
@@ -455,6 +473,7 @@ class CorpusFamily(BaseModel):
     total_files: int = 0
     total_kb: float = 0.0
     figure_count: int = 0
+    figure_files: list[str] = Field(default_factory=list)
     script_count: int = 0
     has_audit_or_validation: bool = False
     cross_family_in_degree: int = 0
@@ -470,6 +489,7 @@ class CorpusInventory(BaseModel):
     total_scanned_files: int = 0
     total_families: int = 0
     truncated_families: int = 0
+    truncated_figure_files: list[str] = Field(default_factory=list)
     skipped_dirs: list[str] = Field(default_factory=list)
     lineage_counts: dict[str, int] = Field(default_factory=dict)
     families: list[CorpusFamily] = Field(default_factory=list)
@@ -520,6 +540,10 @@ class GraphStructureAudit(BaseModel):
     compound_title_ids: list[str] = Field(default_factory=list)
     meta_verb_title_ids: list[str] = Field(default_factory=list)
     verbose_edge_notes: list[str] = Field(default_factory=list)
+    figure_source_without_image_ids: list[str] = Field(default_factory=list)
+    figure_source_suggestions: dict[str, str] = Field(default_factory=dict)
+    attached_figure_claim_count: int = 0
+    unillustrated_workspace_figures: bool = False
     epistemic_tension_ids: list[str] = Field(default_factory=list)
     misprioritized_archived_ids: list[str] = Field(default_factory=list)
     archived_stale_ids: list[str] = Field(default_factory=list)
@@ -1044,6 +1068,63 @@ def _select_canonical_and_superseded(
 # ---------------------------------------------------------------------------
 
 
+def _select_renderable_figure_files(files: Sequence[_ScannedFile]) -> list[str]:
+    """Return deduplicated, priority-sorted renderable figure paths (images + standalone TeX/TikZ)."""
+    best_by_key: dict[tuple[str, str], _ScannedFile] = {}
+    for sf in files:
+        is_renderable = sf.ext in _RENDERABLE_IMAGE_SUFFIXES or (
+            sf.ext == ".tex" and is_standalone_tex_figure(sf.abs_path)
+        )
+        if not is_renderable:
+            continue
+        p = Path(sf.rel_posix)
+        parent_parts = tuple(part.lower() for part in p.parts[:-1] if part not in _FIGURE_BUILD_DIRS)
+        key = ("/".join(parent_parts), p.stem.lower())
+        prev = best_by_key.get(key)
+        if prev is None or _IMAGE_EXT_PREFERENCE.get(sf.ext, 9) < _IMAGE_EXT_PREFERENCE.get(prev.ext, 9):
+            best_by_key[key] = sf
+
+    ordered = sorted(
+        best_by_key.values(),
+        key=lambda sf: (
+            1 if _FIGURE_DRAFT_RE.search(sf.rel_posix) else 0,
+            0 if any(part.lower() in _FIGURE_OUTPUT_DIRS for part in sf.parts[:-1]) else 1,
+            sf.rel_posix.count("/"),
+            sf.rel_posix,
+        ),
+    )
+    return [sf.rel_posix for sf in ordered]
+
+
+def _scan_latex_build_figure_images(
+    build_dir: Path,
+    root: Path,
+    *,
+    in_figure_subtree: bool,
+    sibling_tex_stems: set[str],
+) -> list[tuple[Path, str, int]]:
+    """Collect compiled renderable image outputs (`.png`/`.svg`/etc.) 1 level inside `.latex-out/`."""
+    found: list[tuple[Path, str, int]] = []
+    try:
+        entries = sorted(build_dir.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return found
+    for entry in entries:
+        if entry.name.startswith(".") or entry.is_symlink() or not entry.is_file():
+            continue
+        ext = entry.suffix.lower()
+        if ext not in _RENDERABLE_IMAGE_SUFFIXES:
+            continue
+        if not in_figure_subtree and entry.stem.lower() not in sibling_tex_stems:
+            continue
+        try:
+            size_bytes = entry.stat().st_size
+        except OSError:
+            continue
+        found.append((entry, entry.relative_to(root).as_posix(), size_bytes))
+    return found
+
+
 def scan_research_corpus(
     workspace_root: Path | str,
     *,
@@ -1070,12 +1151,28 @@ def scan_research_corpus(
         curr_dir = Path(dirpath)
         rel_dir = curr_dir.relative_to(root)
         rel_dir_parts = rel_dir.parts
+        in_figure_subtree = any(part.lower() in _FIGURE_DIRS for part in rel_dir_parts)
+        curr_tex_stems = {
+            Path(fn).stem.lower()
+            for fn in filenames
+            if not fn.startswith(".") and Path(fn).suffix.lower() == ".tex"
+        }
 
         kept_dirs: list[str] = []
         for d in sorted(dirnames):
-            # Skip hidden/build/Lemmata-state directories
+            # Skip hidden/build/Lemmata-state directories; still harvest compiled figure images
+            # (`.png`/`.svg`, never `.tex`/`.pdf`/build clutter) from direct `.latex-out/` dirs.
             if d in _SKIP_DIRS or d.startswith("."):
                 skipped_dirs_seen.add(d)
+                if d in _FIGURE_BUILD_DIRS and (in_figure_subtree or curr_tex_stems):
+                    raw_paths.extend(
+                        _scan_latex_build_figure_images(
+                            curr_dir / d,
+                            root,
+                            in_figure_subtree=in_figure_subtree,
+                            sibling_tex_stems=curr_tex_stems,
+                        )
+                    )
                 continue
             kept_dirs.append(d)
         dirnames[:] = kept_dirs
@@ -1153,7 +1250,7 @@ def scan_research_corpus(
     loose_root_figures: list[_ScannedFile] = []
 
     for sf in scanned_files:
-        parts = sf.parts
+        parts = tuple(p for p in sf.parts if p not in _FIGURE_BUILD_DIRS) or sf.parts
         if len(parts) == 1:
             if sf.is_script:
                 role = _classify_script_role(Path(sf.rel_posix).stem)
@@ -1484,6 +1581,7 @@ def scan_research_corpus(
         total_bytes = sum(f.size_bytes for f in bucket.files)
         total_kb = round(total_bytes / 1024.0, 2)
         figure_count = sum(1 for f in bucket.files if f.is_figure)
+        figure_files = _select_renderable_figure_files(bucket.files)
         script_count = sum(1 for f in bucket.files if f.is_script)
         has_audit = any(
             f.series.is_audit or bool(_AUDIT_TOKEN_RE.search(f.rel_posix))
@@ -1520,6 +1618,7 @@ def scan_research_corpus(
                 total_files=len(bucket.files),
                 total_kb=total_kb,
                 figure_count=figure_count,
+                figure_files=figure_files,
                 script_count=script_count,
                 has_audit_or_validation=has_audit,
                 cross_family_in_degree=in_degree,
@@ -1543,12 +1642,25 @@ def scan_research_corpus(
 
     shown = all_families[:max_families]
     truncated = max(0, len(all_families) - len(shown))
+    truncated_figure_files: list[str] = []
+    if truncated > 0:
+        seen_trunc_figs: set[str] = set()
+        for fam in all_families[max_families:]:
+            for fpath in fam.figure_files:
+                if fpath not in seen_trunc_figs:
+                    seen_trunc_figs.add(fpath)
+                    truncated_figure_files.append(fpath)
+                    if len(truncated_figure_files) >= 24:
+                        break
+            if len(truncated_figure_files) >= 24:
+                break
 
     return CorpusInventory(
         workspace_root=str(root),
         total_scanned_files=len(scanned_files),
         total_families=len(all_families),
         truncated_families=truncated,
+        truncated_figure_files=truncated_figure_files,
         skipped_dirs=sorted(skipped_dirs_seen),
         lineage_counts=lineage_counts,
         families=shown,
@@ -2111,6 +2223,145 @@ def _is_verbose_edge_note(note: str) -> bool:
     return bool(_MULTI_SENTENCE_SPLIT_RE.search(plain))
 
 
+def _has_renderable_image_artifact(root: Path, node: ClaimNode) -> bool:
+    """Return True iff the claim attaches a valid on-disk figure image or standalone TeX/TikZ figure."""
+    for art in node.artifacts:
+        if not art.file:
+            continue
+        checked = resolve_workspace_file(root, art.file)
+        if checked is None:
+            continue
+        target = root / checked
+        ext = target.suffix.lower()
+        if ext in _RENDERABLE_IMAGE_SUFFIXES:
+            return True
+        if ext == ".tex" and is_standalone_tex_figure(target):
+            return True
+    return False
+
+
+def _find_sibling_renderable_image(root: Path, art_file: str) -> str | None:
+    """When `art_file` points to a non-standalone figure note/dir/PDF, return a nearby renderable figure."""
+    cleaned = art_file.strip().replace("\\", "/")
+    if not cleaned or cleaned.startswith("/") or ".." in Path(cleaned).parts:
+        return None
+    try:
+        target = (root / cleaned).resolve()
+        rel_path = target.relative_to(root.resolve())
+    except (OSError, ValueError):
+        return None
+    if not target.exists():
+        return None
+    if target.is_file() and (
+        target.suffix.lower() in _RENDERABLE_IMAGE_SUFFIXES or is_standalone_tex_figure(target)
+    ):
+        return None
+
+    parts_lower = [p.lower() for p in rel_path.parts]
+    is_fig_dir = (
+        any(p in _FIGURE_DIRS for p in parts_lower[:-1])
+        or (target.is_dir() and any(p in _FIGURE_DIRS for p in parts_lower))
+    )
+    is_pdf = target.is_file() and target.suffix.lower() == ".pdf"
+    if not (is_fig_dir or is_pdf):
+        return None
+
+    base_dir = target if target.is_dir() else target.parent
+    candidate_dirs: list[Path] = [base_dir]
+    for sub_name in sorted(_FIGURE_OUTPUT_DIRS):
+        sub_dir = base_dir / sub_name
+        if sub_dir.is_dir() and not sub_dir.is_symlink():
+            candidate_dirs.append(sub_dir)
+
+    target_stem = target.stem.lower() if target.is_file() else ""
+    dir_stem = base_dir.name.lower()
+    candidates: list[tuple[int, int, int, str]] = []
+    seen_rel: set[str] = set()
+    for cdir in candidate_dirs:
+        try:
+            entries = sorted(cdir.iterdir(), key=lambda p: p.name)
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.name.startswith(".") or entry.is_symlink() or not entry.is_file():
+                continue
+            ext = entry.suffix.lower()
+            is_renderable = ext in _RENDERABLE_IMAGE_SUFFIXES or (
+                ext == ".tex" and is_standalone_tex_figure(entry)
+            )
+            if not is_renderable:
+                continue
+            estem = entry.stem.lower()
+            if is_pdf and not is_fig_dir and estem != target_stem:
+                continue
+            try:
+                rel_posix = entry.resolve().relative_to(root.resolve()).as_posix()
+            except (OSError, ValueError):
+                continue
+            if rel_posix in seen_rel:
+                continue
+            seen_rel.add(rel_posix)
+            if (target_stem and estem == target_stem) or estem == dir_stem:
+                match_rank = 0
+            elif (target_stem and estem.startswith(target_stem)) or estem.startswith(dir_stem):
+                match_rank = 1
+            else:
+                match_rank = 2
+            draft_rank = 1 if _FIGURE_DRAFT_RE.search(rel_posix) else 0
+            ext_rank = _IMAGE_EXT_PREFERENCE.get(ext, 9)
+            candidates.append((match_rank, draft_rank, ext_rank, rel_posix))
+
+    if not candidates:
+        return None
+    candidates.sort()
+    return candidates[0][3]
+
+
+def _workspace_has_renderable_figures(root: Path, *, max_entries: int = 500) -> bool:
+    """Fast bounded check for whether the workspace contains any renderable figure images."""
+    visited = 0
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        curr_dir = Path(dirpath)
+        rel_parts = curr_dir.relative_to(root).parts
+        in_fig_subtree = any(part.lower() in _FIGURE_DIRS for part in rel_parts)
+        curr_tex_stems = {
+            Path(fn).stem.lower()
+            for fn in filenames
+            if not fn.startswith(".") and Path(fn).suffix.lower() == ".tex"
+        }
+
+        kept: list[str] = []
+        for d in sorted(dirnames):
+            if d in _SKIP_DIRS or d.startswith("."):
+                if (
+                    d in _FIGURE_BUILD_DIRS
+                    and (in_fig_subtree or curr_tex_stems)
+                    and _scan_latex_build_figure_images(
+                        curr_dir / d,
+                        root,
+                        in_figure_subtree=in_fig_subtree,
+                        sibling_tex_stems=curr_tex_stems,
+                    )
+                ):
+                    return True
+                continue
+            kept.append(d)
+        dirnames[:] = kept
+
+        for fn in filenames:
+            visited += 1
+            if fn.startswith("."):
+                continue
+            ext = Path(fn).suffix.lower()
+            if ext in _RENDERABLE_IMAGE_SUFFIXES:
+                return True
+            if ext == ".tex" and in_fig_subtree and is_standalone_tex_figure(curr_dir / fn):
+                return True
+            if visited >= max_entries:
+                return False
+    return False
+
+
 def _is_stub_or_style_file(path: Path) -> bool:
     if not path.is_file():
         return False
@@ -2158,10 +2409,17 @@ def _has_passing_verification_receipt(root: Path, node: ClaimNode) -> bool:
     return select_claim_receipt(root, node.artifacts) is not None
 
 
-def _has_epistemic_tension(node: ClaimNode, *, root: Path | None = None) -> bool:
+def _has_epistemic_tension(
+    node: ClaimNode,
+    *,
+    root: Path | None = None,
+    staleness: ClaimStaleness | None = None,
+) -> bool:
     if node.status in _SEVERE_TENSION_STATUSES:
         return True
-    if node.status != EpistemicStatus.PROPOSED or node.kind not in _PROPOSED_TENSION_KINDS:
+    if staleness is not None and staleness.level == "direct":
+        return True
+    if node.status != EpistemicStatus.WORKING or node.kind not in _PROPOSED_TENSION_KINDS:
         return False
     return not (
         node.kind == ClaimKind.NUMERIC
@@ -2175,6 +2433,7 @@ def analyze_knowledge_graph(
     *,
     include_corpus_coverage: bool = True,
     corpus: CorpusInventory | None = None,
+    staleness_by_id: Mapping[str, ClaimStaleness] | None = None,
 ) -> GraphStructureAudit:
     """Audit Knowledge Graph priority balance, spine connectivity, epistemic tension, grounding, and coverage."""
     root = Path(workspace_root).expanduser().resolve()
@@ -2183,6 +2442,7 @@ def analyze_knowledge_graph(
 
     nodes = engine.list_nodes()
     edges = engine.list_edges()
+    staleness_map = staleness_by_id if staleness_by_id is not None else engine.get_staleness_map()
     nodes_by_id = {n.id: n for n in nodes}
     total_claims = len(nodes)
     total_edges = len(edges)
@@ -2312,6 +2572,20 @@ def analyze_knowledge_graph(
         and edge.target in nodes_by_id
         and _is_verbose_edge_note(edge.note)
     )
+    attached_figure_claim_count = 0
+    figure_source_suggestions: dict[str, str] = {}
+    for node in active_nodes:
+        if _has_renderable_image_artifact(root, node):
+            attached_figure_claim_count += 1
+            continue
+        for art in node.artifacts:
+            if not art.file:
+                continue
+            suggested = _find_sibling_renderable_image(root, art.file)
+            if suggested is not None:
+                figure_source_suggestions[node.id] = suggested
+                break
+    figure_source_without_image_ids = sorted(figure_source_suggestions)
 
     # Epistemic tension: stale/refuted/quarantined nodes or proposed claim-like nodes inside core cones
     core_cone_ids: set[str] = set()
@@ -2320,7 +2594,11 @@ def analyze_knowledge_graph(
         for cn in cone.nodes:
             core_cone_ids.add(cn.id)
     epistemic_tension_ids = sorted(
-        cid for cid in core_cone_ids if _has_epistemic_tension(nodes_by_id[cid], root=root)
+        cid
+        for cid in core_cone_ids
+        if _has_epistemic_tension(
+            nodes_by_id[cid], root=root, staleness=staleness_map.get(cid)
+        )
     )
 
     misprioritized_archived_ids = sorted(
@@ -2367,6 +2645,7 @@ def analyze_knowledge_graph(
     covered_families: list[str] = []
     uncovered_families: list[str] = []
     coverage_rows: list[CorpusFamilyCoverage] = []
+    inventory: CorpusInventory | None = None
 
     if include_corpus_coverage:
         inventory = corpus if corpus is not None else scan_research_corpus(root, max_families=500)
@@ -2420,6 +2699,20 @@ def analyze_knowledge_graph(
         family_coverage_rate = (
             round(len(covered_families) / len(eligible), 4) if eligible else 1.0
         )
+
+    unillustrated_workspace_figures = False
+    if (
+        len(active_nodes) >= 6
+        and attached_figure_claim_count == 0
+        and not figure_source_without_image_ids
+    ):
+        if inventory is not None:
+            unillustrated_workspace_figures = bool(
+                inventory.truncated_figure_files
+                or any(fam.figure_files for fam in inventory.families)
+            )
+        else:
+            unillustrated_workspace_figures = _workspace_has_renderable_figures(root)
 
     issues: list[str] = []
     if missing_core_spine:
@@ -2512,6 +2805,25 @@ def analyze_knowledge_graph(
             f"Verbose edge notes exceeding {_MAX_EDGE_NOTE_CHARS} chars or 1 sentence ({len(verbose_edge_notes)}): "
             f"{'; '.join(verbose_edge_notes)}. Leave blank when obvious from titles, or state what passes across the arrow in <= 10 plain words."
         )
+    if figure_source_without_image_ids:
+        pairs = [
+            f"{cid} -> {figure_source_suggestions[cid]}"
+            for cid in figure_source_without_image_ids[:6]
+        ]
+        suffix = (
+            f" (+{len(figure_source_without_image_ids) - 6} more)"
+            if len(figure_source_without_image_ids) > 6
+            else ""
+        )
+        issues.append(
+            f"Claims citing figure captions/scripts/folders without renderable figures ({len(figure_source_without_image_ids)}): "
+            f"{'; '.join(pairs)}{suffix}. Attach the .png/.svg image or standalone TikZ .tex figure so it previews on the Knowledge Map."
+        )
+    elif unillustrated_workspace_figures:
+        issues.append(
+            "Zero claims attach renderable figures (.png/.svg or standalone TikZ .tex) even though figures exist "
+            "in the workspace. Attach key plots/schematics directly to the claims they illustrate."
+        )
     if epistemic_tension_ids:
         issues.append(
             f"Epistemic tension in core support cone ({len(epistemic_tension_ids)} unresolved/flagged claims): "
@@ -2577,6 +2889,10 @@ def analyze_knowledge_graph(
         compound_title_ids=compound_title_ids,
         meta_verb_title_ids=meta_verb_title_ids,
         verbose_edge_notes=verbose_edge_notes,
+        figure_source_without_image_ids=figure_source_without_image_ids,
+        figure_source_suggestions=figure_source_suggestions,
+        attached_figure_claim_count=attached_figure_claim_count,
+        unillustrated_workspace_figures=unillustrated_workspace_figures,
         epistemic_tension_ids=epistemic_tension_ids,
         misprioritized_archived_ids=misprioritized_archived_ids,
         archived_stale_ids=archived_stale_ids,
@@ -2712,6 +3028,26 @@ def compact_structure_warnings(
         warnings.append(
             f"Verbose edge notes (omit when obvious or trim to <= 10 plain words): {preview}{extra}."
         )
+    if audit.figure_source_without_image_ids:
+        pairs = [
+            f"{cid} -> {audit.figure_source_suggestions[cid]}"
+            for cid in audit.figure_source_without_image_ids[:5]
+            if cid in audit.figure_source_suggestions
+        ]
+        extra = (
+            f" (+{len(audit.figure_source_without_image_ids) - 5} more)"
+            if len(audit.figure_source_without_image_ids) > 5
+            else ""
+        )
+        warnings.append(
+            f"Figure notes/folders attached without renderable figures (attach .png/.svg or standalone .tex): "
+            f"{'; '.join(pairs)}{extra}."
+        )
+    elif audit.unillustrated_workspace_figures:
+        warnings.append(
+            "No claims attach renderable figures (.png/.svg or standalone .tex) despite figures on disk; "
+            "attach key plots/schematics from figure_files directly to the claims they illustrate."
+        )
     if audit.orphan_claim_ids:
         warnings.append(f"Orphan claims with zero edges: {', '.join(audit.orphan_claim_ids)}.")
     if audit.missing_core_spine and audit.total_claims >= 3:
@@ -2751,6 +3087,9 @@ def audit_graph_compact(
         "compound_title_ids": list(audit.compound_title_ids),
         "meta_verb_title_ids": list(audit.meta_verb_title_ids),
         "verbose_edge_notes": list(audit.verbose_edge_notes),
+        "figure_source_without_image_ids": list(audit.figure_source_without_image_ids),
+        "attached_figure_claim_count": audit.attached_figure_claim_count,
+        "unillustrated_workspace_figures": audit.unillustrated_workspace_figures,
         "has_cycles": audit.has_dependency_cycle,
         "section_cycle_labels": list(audit.section_cycle_labels),
         "warnings": compact_structure_warnings(audit, max_warnings=max_warnings),
@@ -2863,11 +3202,17 @@ def load_lenses(
     return loaded
 
 
-def project_lens(engine: KnowledgeGraphEngine, lens: LensSpec) -> LensProjection:
+def project_lens(
+    engine: KnowledgeGraphEngine,
+    lens: LensSpec,
+    *,
+    staleness_by_id: Mapping[str, ClaimStaleness] | None = None,
+) -> LensProjection:
     """Project all claims into `{core, supporting, audit_blocked, exploratory, archived, out_of_lens}` without mutating disk."""
     nodes = engine.list_nodes()
     edges = engine.list_edges()
     nodes_by_id = {n.id: n for n in nodes}
+    staleness_map = staleness_by_id if staleness_by_id is not None else engine.get_staleness_map()
 
     spine_ordered: list[str] = []
     missing_ids: list[str] = []
@@ -2925,8 +3270,11 @@ def project_lens(engine: KnowledgeGraphEngine, lens: LensSpec) -> LensProjection
             node.priority == ClaimPriority.ARCHIVED
             or node.status == EpistemicStatus.SUPERSEDED
         )
+        st = staleness_map.get(cid)
         is_blocked = (
-            node.status in _BLOCKING_LENS_STATUSES or cid in actively_refuted
+            node.status in _BLOCKING_LENS_STATUSES
+            or (st is not None and st.level == "direct")
+            or cid in actively_refuted
         )
 
         if cid in spine_set:

@@ -6,7 +6,11 @@ import re
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from lemmata_core import ANALYTICAL_GROUNDED_VERIFIED_KINDS
+from lemmata_core import (
+    ANALYTICAL_GROUNDED_VERIFIED_KINDS,
+    CrosscheckOutcome,
+    parse_claim_status,
+)
 from pydantic import (
     AliasChoices,
     BaseModel,
@@ -41,13 +45,23 @@ ClaimKindLiteral = Literal[
     "question",
 ]
 EpistemicStatusLiteral = Literal[
-    "proposed",
-    "verified",
+    "working",
+    "accepted",
     "stale",
     "refuted",
     "superseded",
     "quarantined",
 ]
+
+
+def _normalize_status_literal(value: Any, *, allow_none: bool = False) -> Any:
+    if value is None and allow_none:
+        return None
+    if isinstance(value, str):
+        cleaned = value.strip().lower()
+        if cleaned in {"proposed", "verified", "working", "accepted", "stale", "refuted", "superseded", "quarantined"}:
+            return parse_claim_status(cleaned).value
+    return value
 ClaimPriorityLiteral = Literal["core", "supporting", "archived"]
 EdgeKindLiteral = Literal[
     "supports",
@@ -157,7 +171,7 @@ _LinkId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 class ArtifactInput(BaseModel):
-    """Grounded pointer (prefer `anchor` over line numbers; `role` and citation `label` auto-derive)."""
+    """Pointer (anchor over lines; .png/.svg/standalone .tex figs; role/label auto)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -182,26 +196,29 @@ class ArtifactInput(BaseModel):
 
 
 class InlineEdgeInput(BaseModel):
-    """Outgoing edge (`new --supersedes--> old`)."""
-
     model_config = ConfigDict(extra="forbid")
 
     target: _LinkId = Field(validation_alias=AliasChoices("target", "to"))
     kind: EdgeKindLiteral = Field("depends_on", validation_alias=AliasChoices("kind", "edge_kind"))
     note: str = Field(
         "",
-        description="Optional <=10 plain words on what crosses the link (omit if obvious; never summarize an endpoint).",
+        description="<=10 words if non-obvious.",
     )
 
 
 class EdgeInput(InlineEdgeInput):
-    """Directed edge (`new --supersedes--> old`)."""
-
     source: _LinkId = Field(validation_alias=AliasChoices("source", "from"))
 
 
+class CrosscheckInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    outcome: CrosscheckOutcome
+    note: str = ""
+
+
 class ClaimInput(BaseModel):
-    """Omit kind to retain it on updates."""
+    """Omit kind on updates."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -221,25 +238,38 @@ class ClaimInput(BaseModel):
     id: _LinkId | None = Field(
         None,
         validation_alias=AliasChoices("id", "claim_id"),
-        description="Short ID (<=16 chars, e.g. C-01); omit to auto-generate.",
+        description="ID (<=16 chars, e.g. C-01); omit to auto-gen.",
     )
     kind: ClaimKindLiteral = "numeric"
-    title: str = Field(
-        min_length=1,
-        description="Plain sentence-case statement (Subject+verb, <=68 chars): what is true or established; no 'Prove/Show/Define' or Title-Case 'and' bundles.",
+    title: str | None = Field(
+        None,
+        description="Sentence-case result/role (<=68 chars); omit only if crosscheck-only.",
     )
-    statement: str
+    statement: str | None = None
     summary: str = ""
 
-    @field_validator("title")
+    @field_validator("status", mode="before")
     @classmethod
-    def _validate_non_empty_title(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("Claim title must be a non-empty string.")
-        return cleaned
+    def _normalize_claim_status(cls, value: Any) -> Any:
+        return _normalize_status_literal(value, allow_none=False)
 
-    status: EpistemicStatusLiteral = "proposed"
+    @model_validator(mode="after")
+    def _validate_title_and_statement(self) -> ClaimInput:
+        allow_omit = self.crosscheck is not None and bool(self.id)
+        if self.title is not None:
+            cleaned = self.title.strip()
+            if not cleaned:
+                raise ValueError("Claim title must be a non-empty string.")
+            self.title = cleaned
+        elif not allow_omit:
+            raise ValueError("Claim title must be a non-empty string.")
+        if self.statement is None and not allow_omit:
+            raise ValueError(
+                "Claim statement is required unless recording a crosscheck on an existing id."
+            )
+        return self
+
+    status: EpistemicStatusLiteral = "working"
     priority: ClaimPriorityLiteral = "supporting"
     archive_reason: str = Field(
         "", validation_alias=AliasChoices("archive_reason", "priority_rationale")
@@ -250,13 +280,16 @@ class ClaimInput(BaseModel):
     edges: list[InlineEdgeInput] = Field(default_factory=list)
     receipt_id: _LinkId | None = None
     run_id: _LinkId | None = None
+    crosscheck: CrosscheckInput | None = None
+    editorial: bool = Field(
+        False,
+        description="Wording edit; skips staleness.",
+    )
     expected_event_seq: int | None = None
     expected_semantic_sha256: str | None = None
 
 
 class UpdateNodeFieldsInput(BaseModel):
-    """Allowed `fields` for `update_node`."""
-
     title: str | None = None
     statement: str | None = None
 
@@ -269,6 +302,11 @@ class UpdateNodeFieldsInput(BaseModel):
                 raise ValueError("Replacement claim title must be a non-empty string.")
             return cleaned
         return None
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def _normalize_update_status(cls, value: Any) -> Any:
+        return _normalize_status_literal(value, allow_none=True)
 
     @field_validator("artifacts", "add_artifacts", mode="before")
     @classmethod
@@ -291,11 +329,10 @@ class UpdateNodeFieldsInput(BaseModel):
     artifacts: list[dict[str, Any]] | None = None
     add_artifacts: list[dict[str, Any]] | None = None
     receipt_id: str | None = None
+    editorial: bool = False
 
 
 class RefactorOperationInput(BaseModel):
-    """One Knowledge PR refactor operation."""
-
     model_config = ConfigDict(extra="allow")
 
     op: Literal[
@@ -310,6 +347,7 @@ class RefactorOperationInput(BaseModel):
     ]
     node_id: str | None = None
     fields: UpdateNodeFieldsInput | None = None
+    editorial: bool = False
     source: str | None = None
     target: str | None = None
     kind: EdgeKindLiteral | None = None

@@ -150,7 +150,7 @@ def test_live_producers_recover_exact_scope(tmp_path, monkeypatch, boundary, whe
     assert result['created'] == ['C-A', 'C-B']
     assert restarted.recover_pending_batch() == {'status': 'no_pending_batch'}
     saved_a, saved_b = restarted.get_node('C-A'), restarted.get_node('C-B')
-    assert saved_a.status.value == saved_b.status.value == 'proposed'
+    assert saved_a.status.value == saved_b.status.value == 'working'
     assert any(a.role == 'verification_receipt' for a in saved_a.artifacts)
     assert restarted.pending_review_claims(cycle_id) == {
         'C-A': saved_a.semantic_sha256(), 'C-B': saved_b.semantic_sha256(), 'C-human': 'human'}

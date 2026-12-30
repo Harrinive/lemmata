@@ -29,7 +29,7 @@ import sqlite3
 import threading
 import uuid
 from collections import deque
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -53,15 +53,20 @@ from lemmata_core.models import (
     ClaimKind,
     ClaimNode,
     ClaimPriority,
+    ClaimStaleness,
+    DriftCause,
+    DriftCauseKind,
     EdgeKind,
     EpistemicStatus,
     GraphChangeEntry,
     KnowledgeEdge,
     KnowledgePRProposal,
     StalenessReport,
+    StalenessSeverity,
     is_receipt_artifact_path,
     parse_card_template,
     parse_claim_priority,
+    parse_claim_status,
     promote_receipt_to_tracked,
     select_claim_receipt,
 )
@@ -77,6 +82,15 @@ from lemmata_kg.markdown_store import (
     parse_claim_markdown,
     render_claim_markdown,
     validate_claim_id,
+)
+from lemmata_kg.staleness import (
+    INVALIDATING_STATUSES,
+    claim_content_sha256,
+    compute_propagation_buckets,
+    evaluate_graph_staleness,
+    is_active_verified,
+    is_claim_staleness_eligible,
+    propagation_edge_pair,
 )
 
 _UNSET: Any = object()
@@ -129,16 +143,6 @@ def _parse_iso_utc(raw: str | None) -> datetime | None:
 
 _MANUSCRIPT_SUFFIXES = frozenset({".tex", ".ltx", ".bib", ".sty", ".cls"})
 _MANUSCRIPT_DIRS = ("paper/", "manuscript/", "manuscripts/", "figs/", "figures/")
-
-# Edges where `source` relies on `target`, so staleness flows `target -> source`.
-_REVERSE_PROPAGATION_EDGES = frozenset(
-    {
-        EdgeKind.DEPENDS_ON,
-        EdgeKind.ASSUMES,
-        EdgeKind.DERIVED_FROM,
-        EdgeKind.VALID_IN,
-    }
-)
 
 
 class BottleneckAssumption(BaseModel):
@@ -236,35 +240,61 @@ _UPDATE_NODE_FIELD_KEYS = (
     "card_template",
     "user_locked",
     "conventions_sha256",
+    "editorial",
 )
 
 
-def _content_sha256(node: ClaimNode) -> str:
-    """Hash scientific content excluding visual layout, bibliographic citations, stripped legacy metadata, priority, ownership, timestamps, and status."""
-    data = node.model_dump(
-        mode="json",
-        exclude={
-            *VISUAL_LAYOUT_FIELDS,
-            "summary",
-            "tags",
-            "status",
-            "priority",
-            "priority_rationale",
-            "spine_order",
-            "curated_by",
-            "user_locked",
-            "created_at",
-            "updated_at",
-        },
-    )
-    if isinstance(data.get("artifacts"), list):
-        data["artifacts"] = [
-            art
-            for art in data["artifacts"]
-            if not (isinstance(art, dict) and art.get("role") == "citation")
-        ]
-    encoded = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
+_content_sha256 = claim_content_sha256
+
+
+def _extract_editorial_only_update_ids(operations: Iterable[Mapping[str, Any]]) -> set[str]:
+    editorial_ids: set[str] = set()
+    non_editorial_ids: set[str] = set()
+    for op_spec in operations:
+        if not isinstance(op_spec, Mapping):
+            continue
+        op = str(op_spec.get("op", "")).strip().lower()
+        if op == "update_node":
+            raw_nid = op_spec.get("node_id") or op_spec.get("claim_id") or op_spec.get("id")
+            if not raw_nid:
+                continue
+            nid = str(raw_nid)
+            is_ed = bool(op_spec.get("editorial", False))
+            if not is_ed:
+                for alias in ("fields", "updates", "changes", "patch"):
+                    sub = op_spec.get(alias)
+                    if isinstance(sub, Mapping) and sub.get("editorial"):
+                        is_ed = True
+                        break
+            if is_ed:
+                editorial_ids.add(nid)
+            else:
+                non_editorial_ids.add(nid)
+        elif op in {"add_edge", "remove_edge"}:
+            raw_src = op_spec.get("source") or op_spec.get("from")
+            if raw_src:
+                non_editorial_ids.add(str(raw_src))
+        elif op == "delete_node":
+            raw_nid = op_spec.get("node_id") or op_spec.get("claim_id") or op_spec.get("id")
+            if raw_nid:
+                non_editorial_ids.add(str(raw_nid))
+        elif op == "supersede":
+            for k in ("old_id", "new_id"):
+                if op_spec.get(k):
+                    non_editorial_ids.add(str(op_spec[k]))
+        elif op == "split":
+            raw_src = op_spec.get("source_id") or op_spec.get("node_id")
+            if raw_src:
+                non_editorial_ids.add(str(raw_src))
+            for spec in op_spec.get("new_nodes", []) or []:
+                if isinstance(spec, Mapping) and spec.get("id"):
+                    non_editorial_ids.add(str(spec["id"]))
+        elif op == "merge":
+            for sid in op_spec.get("source_ids", []) or []:
+                non_editorial_ids.add(str(sid))
+            if op_spec.get("target_id"):
+                non_editorial_ids.add(str(op_spec["target_id"]))
+    return editorial_ids - non_editorial_ids
 
 
 _EXPECTED_NODE_COLS = frozenset(
@@ -335,13 +365,7 @@ def _downstream_targets_for_edge(
     include_supports: bool = True,
 ) -> tuple[str, str] | None:
     """Return `(upstream, downstream)` propagation pair for an edge, or None if non-propagating."""
-    if edge.kind in _REVERSE_PROPAGATION_EDGES:
-        return (edge.target, edge.source)
-    if include_supports and edge.kind == EdgeKind.SUPPORTS:
-        return (edge.source, edge.target)
-    if edge.kind == EdgeKind.VISUALIZES:
-        return (edge.target, edge.source)
-    return None
+    return propagation_edge_pair(edge, include_supports=include_supports)
 
 
 AUTOMATED_CURATORS: frozenset[str] = frozenset({"curator", "agent"})
@@ -397,32 +421,32 @@ def _raw_md_sha256(raw: str | None) -> str | None:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def is_claim_staleness_eligible(node: ClaimNode) -> bool:
-    """Return True if automated staleness propagation may mark `node` stale.
-
-    Excludes archived/retired claims, uncomputed/unverified `PROPOSED` drafts,
-    and `QUESTION` nodes; causal traversal remains independent of eligibility.
-    """
-    return (
-        node.priority != ClaimPriority.ARCHIVED
-        and node.kind != ClaimKind.QUESTION
-        and node.status
-        not in {
-            EpistemicStatus.PROPOSED,
-            EpistemicStatus.REFUTED,
-            EpistemicStatus.SUPERSEDED,
-            EpistemicStatus.QUARANTINED,
-        }
+def _semantic_sha256_with_status_literal(node: ClaimNode, raw_status: str) -> str:
+    semantic = node.model_dump(
+        mode="json",
+        exclude={
+            *VISUAL_LAYOUT_FIELDS,
+            "summary",
+            "spine_order",
+            "tags",
+            "curated_by",
+            "user_locked",
+            "created_at",
+            "updated_at",
+        },
     )
+    semantic["status"] = raw_status
+    payload = json.dumps(semantic, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
 
 
 def is_claim_protected(
     existing: ClaimNode,
     curator_watermarks: Mapping[str, str] | None = None,
 ) -> tuple[bool, str]:
-    """Return `(protected, reason)` enforcing the verified and human-edit trust boundary."""
-    if existing.status == EpistemicStatus.VERIFIED:
-        return True, "claim is verified"
+    """Return `(protected, reason)` enforcing the accepted and human-edit trust boundary."""
+    if existing.status == EpistemicStatus.ACCEPTED:
+        return True, "claim is accepted"
     if existing.user_locked:
         return True, "claim is user_locked"
     if existing.curated_by not in AUTOMATED_CURATORS:
@@ -435,13 +459,18 @@ def is_claim_protected(
         return True, "human edit detected (semantic_sha256 drifted from curator watermark)"
     if existing.semantic_sha256() == recorded_sha:
         return False, ""
+    if (
+        existing.status == EpistemicStatus.WORKING
+        and _semantic_sha256_with_status_literal(existing, "proposed") == recorded_sha
+    ):
+        return False, ""
     if existing.status == EpistemicStatus.STALE:
         # Automated staleness transitions (or a researcher marking a claim stale for
         # re-verification) mutate only `status` while leaving all scientific content and
-        # metadata intact. Recognize a pre-flip watermark so a stale in-memory snapshot
-        # never fabricates a false-positive human-edit Knowledge PR on an agent claim.
-        for prior_status in (EpistemicStatus.PROPOSED, EpistemicStatus.VERIFIED):
-            if existing.model_copy(update={"status": prior_status}).semantic_sha256() == recorded_sha:
+        # metadata intact. Recognize a pre-flip watermark (canonical or legacy literal)
+        # so a stale snapshot never fabricates a false-positive human-edit Knowledge PR.
+        for prior_status in ("working", "accepted", "proposed", "verified"):
+            if _semantic_sha256_with_status_literal(existing, prior_status) == recorded_sha:
                 return False, ""
     return True, "human edit detected (semantic_sha256 drifted from curator watermark)"
 
@@ -487,7 +516,7 @@ class KnowledgeGraphEngine:
         self._active_before_files: dict[str, str | None] | None = None
         self._active_before_watermarks: dict[str, str] = {}
         self._defer_staleness_depth: int = 0
-        self._deferred_staleness_triggers: list[tuple[str, str, str]] = []
+        self._deferred_staleness_triggers: list[tuple[str, str, str, StalenessSeverity]] = []
         self._batch_written_ids: set[str] = set()
         self._last_change_id: str | None = None
         self._ensure_schema()
@@ -496,6 +525,45 @@ class KnowledgeGraphEngine:
     def last_change_id(self) -> str | None:
         """Return the most recent change-history ID recorded by this engine instance."""
         return self._last_change_id
+
+    def _obs_json_snapshot(self) -> dict[str, Any]:
+        obs_path = self.project_root / LOCAL_STATE_DIR / "claim_observations.json"
+        if not obs_path.is_file():
+            return {}
+        try:
+            raw = json.loads(obs_path.read_text(encoding="utf-8"))
+            return raw if isinstance(raw, dict) else {}
+        except (OSError, json.JSONDecodeError):
+            return {}
+
+    def _build_obs_batch_effect(self, before_obs: dict[str, Any]) -> list[dict[str, Any]]:
+        from .batch_recovery import json_delta
+
+        after_obs = self._obs_json_snapshot()
+        changes = json_delta(before_obs, after_obs)
+        if not changes:
+            return []
+        return [
+            {
+                "kind": "json",
+                "path": f"{LOCAL_STATE_DIR}/claim_observations.json",
+                "changes": changes,
+            }
+        ]
+
+    def get_staleness_map(self) -> dict[str, ClaimStaleness]:
+        """Derive per-claim staleness across the graph from live Markdown and observation baselines."""
+        from .observation import load_state
+
+        with self.mutation_lock():
+            nodes_by_id, _, all_edges = self._load_graph_snapshot()
+            obs_state = load_state(self.project_root)
+            return evaluate_graph_staleness(nodes_by_id, all_edges, obs_state)
+
+    def get_claim_staleness(self, claim_id: str) -> ClaimStaleness:
+        """Return the derived `ClaimStaleness` for a single claim ID."""
+        validate_claim_id(claim_id)
+        return self.get_staleness_map().get(claim_id, ClaimStaleness(claim_id=claim_id))
 
     def reconcile_claims(self) -> dict[str, Any]:
         """Observe external semantic revisions before curation or a new mutation."""
@@ -518,10 +586,29 @@ class KnowledgeGraphEngine:
         if expected is not None and (self._current_disk_hashes([claim_id])[claim_id] or "absent") != expected:
             raise ClaimWriteConflict(f"Claim '{claim_id}' changed before write; read current state and retry.")
 
-    def _write_claim(self, node: ClaimNode, edges: list[KnowledgeEdge]) -> Path:
+    def _write_claim(
+        self,
+        node: ClaimNode,
+        edges: list[KnowledgeEdge],
+        *,
+        editorial: bool = False,
+        change_severity: str | None = None,
+        change_reason: str = "",
+        refresh_baseline: bool = False,
+    ) -> Path:
         from .observation import record_intended
+
         path = self.store.write_claim(node, edges)
-        record_intended(self, node.id, node, edges)
+        record_intended(
+            self,
+            node.id,
+            node,
+            edges,
+            editorial=editorial,
+            change_severity=change_severity,
+            change_reason=change_reason,
+            refresh_baseline=refresh_baseline,
+        )
         return path
 
     def _delete_claim(self, claim_id: str) -> bool:
@@ -650,26 +737,44 @@ class KnowledgeGraphEngine:
                 else:
                     pending_triggers = []
                     written_in_batch = set()
+            if succeeded and written_in_batch:
+                from .observation import refresh_verified_baseline
+
+                nodes_now, _, edges_now = self._load_graph_snapshot_unlocked()
+                for cid in sorted(written_in_batch):
+                    node_now = nodes_now.get(cid)
+                    if node_now is not None and is_active_verified(node_now):
+                        refresh_verified_baseline(self, cid, nodes=nodes_now, all_edges=edges_now)
             if succeeded and pending_triggers:
-                dedup: dict[str, tuple[str, str]] = {}
-                for trig_id, trig_reason, trig_actor in pending_triggers:
-                    dedup[trig_id] = (trig_reason, trig_actor)
-                for trig_id, (trig_reason, trig_actor) in dedup.items():
+                dedup: dict[str, tuple[str, str, StalenessSeverity]] = {}
+                for trig_id, trig_reason, trig_actor, trig_sev in pending_triggers:
+                    prev = dedup.get(trig_id)
+                    eff_sev: StalenessSeverity = (
+                        "hard"
+                        if (prev is not None and prev[2] == "hard") or trig_sev == "hard"
+                        else trig_sev
+                    )
+                    dedup[trig_id] = (trig_reason, trig_actor, eff_sev)
+                for trig_id, (trig_reason, trig_actor, trig_sev) in dedup.items():
                     if self.store.read_claim(trig_id) is not None:
                         self.propagate_staleness(
                             trig_id,
                             reason=trig_reason,
                             actor=trig_actor,
                             exclude_ids=written_in_batch,
+                            severity=trig_sev,
                         )
-            if is_outer and before_files:
+            extra_effects = list(ctx.get("batch_effects") or [])
+            if is_outer and (before_files or extra_effects):
                 affected = sorted(before_files.keys())
+                if not affected and isinstance(ctx.get("affected_nodes"), list):
+                    affected = list(dict.fromkeys(str(c) for c in ctx["affected_nodes"] if c))
                 node_actions: dict[str, Literal["added", "updated", "removed", "linked"]] = {}
                 affected_titles: list[str] = []
                 for cid in affected:
-                    prev_raw = before_files[cid]
+                    prev_raw = before_files.get(cid)
                     live = self.store.read_claim(cid)
-                    if prev_raw is None:
+                    if cid in before_files and prev_raw is None:
                         node_actions[cid] = "added"
                     elif live is None:
                         node_actions[cid] = "removed"
@@ -693,6 +798,7 @@ class KnowledgeGraphEngine:
                     affected_titles=affected_titles,
                     node_actions=node_actions,
                     before_files=before_files,
+                    batch_effects=extra_effects,
                 )
 
     def _read_ownership_watermarks(self) -> dict[str, str]:
@@ -1014,7 +1120,7 @@ class KnowledgeGraphEngine:
             title=row["title"],
             summary=str(row["summary"] or ""),
             statement=row["statement"],
-            status=EpistemicStatus(row["status"]),
+            status=parse_claim_status(row["status"]),
             priority=parse_claim_priority(row["priority"]),
             priority_rationale=str(row["priority_rationale"] or ""),
             spine_order=row["spine_order"],
@@ -1250,7 +1356,7 @@ class KnowledgeGraphEngine:
         return {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
                 if path.is_file() else "absent" for path in paths}
 
-    def publish_reviewed_claim(self, claim_id: str, expected_hash: str, cycle_id: str, *, rationale: str = "", status: EpistemicStatus = EpistemicStatus.VERIFIED, evidence: dict[str, str] | None = None, expected_markdown_sha256: str | None = None) -> bool:
+    def publish_reviewed_claim(self, claim_id: str, expected_hash: str, cycle_id: str, *, rationale: str = "", status: EpistemicStatus = EpistemicStatus.ACCEPTED, evidence: dict[str, str] | None = None, expected_markdown_sha256: str | None = None) -> bool:
         path = self.project_root / LOCAL_STATE_DIR / "review_cycle.json"
         with self.mutation_lock(), self.review_cycle_lock():
             if not path.exists():
@@ -1263,9 +1369,9 @@ class KnowledgeGraphEngine:
                 return False
             if current.kind == ClaimKind.QUESTION:
                 return False
-            if status == EpistemicStatus.VERIFIED and evidence is not None and self.review_evidence_snapshot(current) != evidence:
+            if status == EpistemicStatus.ACCEPTED and evidence is not None and self.review_evidence_snapshot(current) != evidence:
                 return False
-            if status == EpistemicStatus.VERIFIED and not rationale.strip():
+            if status == EpistemicStatus.ACCEPTED and not rationale.strip():
                 return False
             try:
                 saved = self._upsert_node(current.model_copy(update={"status": status}),
@@ -1273,6 +1379,29 @@ class KnowledgeGraphEngine:
                                   expected_markdown_sha256=expected_markdown_sha256)
             except ClaimWriteConflict:
                 return False
+            if status == EpistemicStatus.ACCEPTED:
+                from .observation import clear_own_drift, refresh_verified_baseline
+
+                clear_own_drift(self, claim_id)
+                refresh_verified_baseline(self, claim_id)
+            if status in {EpistemicStatus.ACCEPTED, EpistemicStatus.WORKING, EpistemicStatus.REFUTED}:
+                from .crosscheck import record_crosscheck
+
+                cc_outcome: Literal["clean", "discrepancy"] = (
+                    "clean" if status == EpistemicStatus.ACCEPTED else "discrepancy"
+                )
+                cc_note = rationale.strip() or (
+                    "" if cc_outcome == "clean" else "Recheck the evidence."
+                )
+                record_crosscheck(
+                    self.project_root,
+                    claim_id,
+                    outcome=cc_outcome,
+                    note=cc_note,
+                    actor="lemmata-verifier",
+                    engine=self,
+                    allow_retired=True,
+                )
             self.store.append_event(action="independent_review", actor="lemmata-verifier",
                 payload={"claim_id": claim_id, "reviewed_sha256": expected_hash,
                          "published_sha256": saved.semantic_sha256(), "cycle_id": cycle_id,
@@ -1282,22 +1411,23 @@ class KnowledgeGraphEngine:
     def upsert_node(self, node: ClaimNode, *, actor: str = "agent",
                     edges: list[KnowledgeEdge] | None = None, auto_propagate: bool = True,
                     preserve_visual_layout: bool = True, clear_card_template: bool = False,
-                    expected_markdown_sha256: str | None = None) -> ClaimNode:
-        """Keep automated promotions proposed while a workspace review cycle is active.
+                    expected_markdown_sha256: str | None = None,
+                    editorial: bool = False) -> ClaimNode:
+        """Keep interactive non-researcher writes `working` across all claim kinds.
 
         The lock coordinates engine writers, including subprocess MCP servers. Raw Markdown
         edits remain human-owned input, not a sandboxed write interface.
         """
         path = self.project_root / LOCAL_STATE_DIR / "review_cycle.json"
         with self.mutation_lock(), self.review_cycle_lock():
-            pending = (path.exists() and node.status == EpistemicStatus.VERIFIED
-                       and actor not in {"human", "researcher", "user"})
-            if node.kind == ClaimKind.QUESTION and node.status == EpistemicStatus.VERIFIED:
-                node = node.model_copy(update={"status": EpistemicStatus.PROPOSED})
+            pending = (path.exists() and node.status == EpistemicStatus.ACCEPTED
+                       and actor not in _RESEARCHER_ACTORS)
+            if node.kind == ClaimKind.QUESTION and node.status == EpistemicStatus.ACCEPTED:
+                node = node.model_copy(update={"status": EpistemicStatus.WORKING})
             if node.kind == ClaimKind.NUMERIC:
                 receipt = select_claim_receipt(self.evidence_root, node.artifacts)
                 if receipt is not None and (
-                    actor not in {"human", "researcher", "user"}
+                    actor not in _RESEARCHER_ACTORS
                     or any(
                         a.role == "verification_receipt"
                         or (a.file and is_receipt_artifact_path(a.file))
@@ -1328,14 +1458,15 @@ class KnowledgeGraphEngine:
                             "conventions_sha256": receipt.conventions_sha256,
                         }
                     )
-            if node.status == EpistemicStatus.VERIFIED and actor not in _RESEARCHER_ACTORS and (pending or node.kind == ClaimKind.NUMERIC):
+            if node.status == EpistemicStatus.ACCEPTED and actor not in _RESEARCHER_ACTORS:
                 current = self.get_node(node.id)
                 if pending or current is None or current.semantic_sha256() != node.semantic_sha256():
-                    node = node.model_copy(update={"status": EpistemicStatus.PROPOSED})
+                    node = node.model_copy(update={"status": EpistemicStatus.WORKING})
             saved = self._upsert_node(node, actor=actor, edges=edges, auto_propagate=auto_propagate,
                                       preserve_visual_layout=preserve_visual_layout,
                                       clear_card_template=clear_card_template,
-                                      expected_markdown_sha256=expected_markdown_sha256)
+                                      expected_markdown_sha256=expected_markdown_sha256,
+                                      editorial=editorial)
             if pending:
                 data = ReviewCycleState.model_validate_json(path.read_text())
                 data.pending[saved.id] = saved.semantic_sha256()
@@ -1352,8 +1483,8 @@ class KnowledgeGraphEngine:
         preserve_visual_layout: bool = True,
         clear_card_template: bool = False,
         expected_markdown_sha256: str | None = None,
+        editorial: bool = False,
     ) -> ClaimNode:
-        """Create or update a claim in Markdown + SQLite with visual-edit staleness isolation."""
         validate_claim_id(node.id)
         now = datetime.now(UTC).isoformat(timespec="seconds")
 
@@ -1399,10 +1530,43 @@ class KnowledgeGraphEngine:
                         self._batch_written_ids.add(old_node.id)
                     return old_node
 
+                before_obs = self._obs_json_snapshot() if is_outer else {}
                 self._snapshot_claim_before_write(saved_node.id)
 
+                content_changed = _content_sha256(old_node) != _content_sha256(saved_node)
+                invalidating_status = saved_node.status in INVALIDATING_STATUSES
+                effective_editorial = bool(editorial and not invalidating_status)
+                if invalidating_status:
+                    chg_sev: str | None = "hard"
+                    chg_reason = f"status_changed:{saved_node.status.value}"
+                elif content_changed and not effective_editorial:
+                    chg_sev = "soft"
+                    chg_reason = f"semantic_change:{saved_node.id}"
+                else:
+                    chg_sev = None
+                    chg_reason = ""
+
+                became_verified = (
+                    saved_node.status == EpistemicStatus.ACCEPTED
+                    and old_node.status != EpistemicStatus.ACCEPTED
+                )
+                refresh_own_baseline = is_active_verified(saved_node) and (
+                    became_verified or (content_changed and not effective_editorial)
+                )
+
                 self._check_claim_preimage(node.id, expected_markdown_sha256)
-                self._write_claim(saved_node, final_edges)
+                if became_verified or (content_changed and not effective_editorial and is_active_verified(saved_node)):
+                    from .observation import clear_own_drift
+
+                    clear_own_drift(self, saved_node.id)
+                self._write_claim(
+                    saved_node,
+                    final_edges,
+                    editorial=effective_editorial,
+                    change_severity=chg_sev,
+                    change_reason=chg_reason,
+                    refresh_baseline=refresh_own_baseline,
+                )
                 if self._defer_staleness_depth > 0:
                     self._batch_written_ids.add(saved_node.id)
                 with self._connect() as conn:
@@ -1448,28 +1612,35 @@ class KnowledgeGraphEngine:
                         "prev_semantic_sha256": old_sem,
                         "semantic_sha256": new_sem,
                         "status": saved_node.status.value,
+                        "editorial": effective_editorial,
                     },
                 )
 
-                content_changed = _content_sha256(old_node) != _content_sha256(saved_node)
-                invalidating_status = saved_node.status in {
-                    EpistemicStatus.REFUTED,
-                    EpistemicStatus.STALE,
-                    EpistemicStatus.SUPERSEDED,
-                    EpistemicStatus.QUARANTINED,
-                }
-                if auto_propagate and (content_changed or invalidating_status):
+                should_propagate = auto_propagate and (
+                    (content_changed and not effective_editorial) or invalidating_status
+                )
+                if should_propagate:
+                    prop_sev: StalenessSeverity = "hard" if invalidating_status else "soft"
                     reason = (
-                        f"semantic_change:{saved_node.id}"
-                        if content_changed
-                        else f"status_changed:{saved_node.status.value}"
+                        f"status_changed:{saved_node.status.value}"
+                        if invalidating_status
+                        else f"semantic_change:{saved_node.id}"
                     )
                     if self._defer_staleness_depth > 0:
-                        self._deferred_staleness_triggers.append((saved_node.id, reason, actor))
+                        self._deferred_staleness_triggers.append(
+                            (saved_node.id, reason, actor, prop_sev)
+                        )
                     else:
-                        self.propagate_staleness(saved_node.id, reason=reason, actor=actor)
+                        self.propagate_staleness(
+                            saved_node.id, reason=reason, actor=actor, severity=prop_sev
+                        )
 
                 if is_outer and before_files:
+                    obs_effects = (
+                        self._build_obs_batch_effect(before_obs)
+                        if effective_editorial or became_verified
+                        else []
+                    )
                     affected = [saved_node.id] + [
                         cid for cid in before_files if cid != saved_node.id
                     ]
@@ -1488,6 +1659,7 @@ class KnowledgeGraphEngine:
                         affected_titles=titles,
                         node_actions=node_actions,
                         before_files=before_files,
+                        batch_effects=obs_effects,
                     )
                 return saved_node
 
@@ -1495,7 +1667,11 @@ class KnowledgeGraphEngine:
             saved_node = node.model_copy(update={"updated_at": now})
             self._snapshot_claim_before_write(saved_node.id)
             self._check_claim_preimage(node.id, expected_markdown_sha256)
-            self._write_claim(saved_node, final_edges)
+            self._write_claim(
+                saved_node,
+                final_edges,
+                refresh_baseline=is_active_verified(saved_node),
+            )
             if self._defer_staleness_depth > 0:
                 self._batch_written_ids.add(saved_node.id)
             with self._connect() as conn:
@@ -1606,6 +1782,7 @@ class KnowledgeGraphEngine:
 
             previous_status = node.status
             with self._change_scope() as (before_files, is_outer):
+                before_obs = self._obs_json_snapshot() if is_outer else {}
                 if node.status != EpistemicStatus.STALE:
                     self._snapshot_claim_before_write(claim_id)
                     pre_flip_sha = node.semantic_sha256()
@@ -1613,12 +1790,31 @@ class KnowledgeGraphEngine:
                     stale_node = node.model_copy(
                         update={"status": EpistemicStatus.STALE, "updated_at": now}
                     )
-                    self._write_claim(stale_node, edges)
+                    self._write_claim(
+                        stale_node,
+                        edges,
+                        change_severity="hard",
+                        change_reason=reason,
+                        refresh_baseline=False,
+                    )
                     with self._connect() as conn:
                         self._index_claim(conn, stale_node, edges)
                     self._preserve_curator_watermarks_for_status_flips(
                         {claim_id: (pre_flip_sha, stale_node)}
                     )
+
+                from .observation import record_own_drift
+
+                record_own_drift(
+                    self,
+                    claim_id,
+                    DriftCause(
+                        kind="explicit_stale",
+                        severity="hard",
+                        source_id=claim_id,
+                        detail=reason,
+                    ),
+                )
 
                 self.store.append_event(
                     action="mark_claim_stale",
@@ -1629,16 +1825,19 @@ class KnowledgeGraphEngine:
                         "reason": reason,
                     },
                 )
-                report = self.propagate_staleness(claim_id, reason=reason, actor=actor)
-                if is_outer and before_files:
+                report = self.propagate_staleness(
+                    claim_id, reason=reason, actor=actor, severity="hard"
+                )
+                obs_effects = self._build_obs_batch_effect(before_obs) if is_outer else []
+                if is_outer and (before_files or obs_effects):
                     affected = (
-                        [claim_id] if claim_id in before_files else []
+                        [claim_id] if claim_id in before_files or obs_effects else []
                     ) + sorted(cid for cid in before_files if cid != claim_id)
                     titles = [
                         node.title if cid == claim_id else self._title_for_claim(cid)
                         for cid in affected
                     ]
-                    downstream_n = sum(1 for cid in affected if cid != claim_id)
+                    downstream_n = len(set(report.directly_affected) | set(report.indirectly_affected))
                     if claim_id in before_files:
                         suffix = f" ({downstream_n} downstream flagged)" if downstream_n > 0 else ""
                         summary = f"Marked '{node.title}' stale{suffix}"
@@ -1655,6 +1854,7 @@ class KnowledgeGraphEngine:
                         affected_titles=titles,
                         node_actions={cid: "updated" for cid in affected},
                         before_files=before_files,
+                        batch_effects=obs_effects,
                     )
                 return report
 
@@ -1664,33 +1864,127 @@ class KnowledgeGraphEngine:
         *,
         actor: str = "researcher",
     ) -> dict[str, Any]:
-        """Accept a reviewed non-question claim as `VERIFIED` with reversible change history."""
+        """Accept a reviewed non-question claim as `ACCEPTED`, or confirm a derived-stale claim without rewriting Markdown."""
         with self.mutation_lock():
             validate_claim_id(claim_id)
-            existing = self._read_claim_for_mutation(claim_id)
-            if existing is None:
-                raise ValueError(f"Claim '{claim_id}' does not exist")
-            node, edges = existing
-            if node.kind == ClaimKind.QUESTION:
-                raise ValueError("Question claims cannot be accepted as verified")
-
-            if node.status == EpistemicStatus.VERIFIED:
-                return {
-                    "claim_id": node.id,
-                    "status": node.status.value,
-                    "change_id": self.last_change_id,
-                }
-
-            previous_status = node.status
             with self._change_scope() as (before_files, is_outer):
+                existing = self.store.read_claim(claim_id)
+                if existing is None:
+                    raise ValueError(f"Claim '{claim_id}' does not exist")
+                node, edges = existing
+                if node.kind == ClaimKind.QUESTION:
+                    raise ValueError("Question claims cannot be accepted")
+
+                from .crosscheck import (
+                    crosscheck_context_sha256,
+                    repin_clean_crosscheck_if_matching,
+                )
+                from .observation import clear_own_drift, load_state, refresh_verified_baseline
+
+                nodes_before, _, edges_before = self._load_graph_snapshot_unlocked()
+                obs_before = load_state(self.project_root)
+                before_map = evaluate_graph_staleness(nodes_before, edges_before, obs_before)
+                before_st = before_map.get(claim_id, ClaimStaleness(claim_id=claim_id))
+                pre_ctx_sha = crosscheck_context_sha256(
+                    claim_id, nodes_before, edges_before, obs_before
+                )
+
+                if node.status == EpistemicStatus.ACCEPTED and before_st.level != "direct":
+                    return {
+                        "claim_id": node.id,
+                        "status": node.status.value,
+                        "confirmed_staleness": False,
+                        "cleared_indirect": [],
+                        "change_id": self.last_change_id,
+                    }
+
+                before_obs = self._obs_json_snapshot() if is_outer else {}
+
+                if node.status == EpistemicStatus.ACCEPTED and before_st.level == "direct":
+                    clear_own_drift(self, claim_id)
+                    refresh_verified_baseline(
+                        self, claim_id, nodes=nodes_before, all_edges=edges_before
+                    )
+                    obs_after = load_state(self.project_root)
+                    post_ctx_sha = crosscheck_context_sha256(
+                        claim_id, nodes_before, edges_before, obs_after
+                    )
+                    repin_clean_crosscheck_if_matching(
+                        self.project_root,
+                        claim_id,
+                        old_revision=pre_ctx_sha,
+                        new_revision=post_ctx_sha,
+                    )
+                    after_map = evaluate_graph_staleness(nodes_before, edges_before, obs_after)
+                    cleared_indirect = sorted(
+                        cid
+                        for cid, st in before_map.items()
+                        if st.level == "indirect"
+                        and after_map.get(cid, ClaimStaleness(claim_id=cid)).level == "fresh"
+                    )
+                    self.store.append_event(
+                        action="accept_claim",
+                        actor=actor,
+                        payload={
+                            "claim_id": claim_id,
+                            "previous_status": node.status.value,
+                            "status": EpistemicStatus.ACCEPTED.value,
+                            "confirmed_staleness": True,
+                            "cleared_indirect": cleared_indirect,
+                        },
+                    )
+                    obs_effects = self._build_obs_batch_effect(before_obs) if is_outer else []
+                    if is_outer and obs_effects:
+                        self._record_change(
+                            actor=actor,
+                            action="accept_claim",
+                            summary=f"Confirmed '{node.title}'",
+                            affected_nodes=[claim_id],
+                            affected_titles=[node.title],
+                            node_actions={claim_id: "updated"},
+                            before_files={},
+                            batch_effects=obs_effects,
+                        )
+                    return {
+                        "claim_id": node.id,
+                        "status": node.status.value,
+                        "confirmed_staleness": True,
+                        "cleared_indirect": cleared_indirect,
+                        "change_id": self.last_change_id,
+                    }
+
+                previous_status = node.status
                 self._snapshot_claim_before_write(claim_id)
                 now = datetime.now(UTC).isoformat(timespec="seconds")
                 updated = node.model_copy(
-                    update={"status": EpistemicStatus.VERIFIED, "updated_at": now}
+                    update={"status": EpistemicStatus.ACCEPTED, "updated_at": now}
                 )
-                self._write_claim(updated, edges)
+                self._write_claim(updated, edges, refresh_baseline=False)
                 with self._connect() as conn:
                     self._index_claim(conn, updated, edges)
+                clear_own_drift(self, claim_id)
+                nodes_after, _, edges_after = self._load_graph_snapshot_unlocked()
+                refresh_verified_baseline(
+                    self, claim_id, nodes=nodes_after, all_edges=edges_after
+                )
+                obs_after = load_state(self.project_root)
+                post_ctx_sha = crosscheck_context_sha256(
+                    claim_id, nodes_after, edges_after, obs_after
+                )
+                repin_clean_crosscheck_if_matching(
+                    self.project_root,
+                    claim_id,
+                    old_revision=pre_ctx_sha,
+                    new_revision=post_ctx_sha,
+                )
+                after_map = evaluate_graph_staleness(nodes_after, edges_after, obs_after)
+                cleared_indirect = sorted(
+                    cid
+                    for cid, st in before_map.items()
+                    if st.level == "indirect"
+                    and after_map.get(cid, ClaimStaleness(claim_id=cid)).level == "fresh"
+                )
+                confirmed = bool(previous_status == EpistemicStatus.STALE)
                 self.store.append_event(
                     action="accept_claim",
                     actor=actor,
@@ -1698,9 +1992,12 @@ class KnowledgeGraphEngine:
                         "claim_id": claim_id,
                         "previous_status": previous_status.value,
                         "status": updated.status.value,
+                        "confirmed_staleness": confirmed,
+                        "cleared_indirect": cleared_indirect,
                     },
                 )
-                if is_outer and before_files:
+                obs_effects = self._build_obs_batch_effect(before_obs) if is_outer else []
+                if is_outer and (before_files or obs_effects):
                     self._record_change(
                         actor=actor,
                         action="accept_claim",
@@ -1709,12 +2006,77 @@ class KnowledgeGraphEngine:
                         affected_titles=[updated.title],
                         node_actions={claim_id: "updated"},
                         before_files=before_files,
+                        batch_effects=obs_effects,
                     )
                 return {
                     "claim_id": updated.id,
                     "status": updated.status.value,
+                    "confirmed_staleness": confirmed,
+                    "cleared_indirect": cleared_indirect,
                     "change_id": self.last_change_id,
                 }
+
+    def accept_claims(
+        self,
+        claim_ids: Sequence[str],
+        *,
+        actor: str = "researcher",
+    ) -> dict[str, Any]:
+        """Batch-accept multiple non-question claims in one reversible `change_batch` entry."""
+        ordered_ids: list[str] = []
+        seen: set[str] = set()
+        for raw_cid in claim_ids:
+            cid = validate_claim_id(str(raw_cid).strip())
+            if cid not in seen:
+                seen.add(cid)
+                ordered_ids.append(cid)
+        if not ordered_ids:
+            return {
+                "accepted_ids": [],
+                "skipped_ids": [],
+                "cleared_indirect": [],
+                "change_id": None,
+            }
+
+        with self.mutation_lock():
+            for cid in ordered_ids:
+                existing = self.store.read_claim(cid)
+                if existing is None:
+                    raise ValueError(f"Claim '{cid}' does not exist")
+                if existing[0].kind == ClaimKind.QUESTION:
+                    raise ValueError(f"Question claim '{cid}' cannot be accepted")
+
+            accepted_ids: list[str] = []
+            skipped_ids: list[str] = []
+            cleared_indirect: set[str] = set()
+
+            with self.change_batch(actor=actor, action="accept_claim") as batch:
+                before_obs = self._obs_json_snapshot()
+                for cid in ordered_ids:
+                    before_pair = self.store.read_claim(cid)
+                    before_status = before_pair[0].status if before_pair else None
+                    res = self.accept_claim(cid, actor=actor)
+                    did_change = (
+                        before_status != EpistemicStatus.ACCEPTED
+                        or bool(res.get("confirmed_staleness"))
+                    )
+                    if did_change:
+                        accepted_ids.append(cid)
+                        cleared_indirect.update(res.get("cleared_indirect") or [])
+                    else:
+                        skipped_ids.append(cid)
+                obs_effects = self._build_obs_batch_effect(before_obs)
+                noun = "claim" if len(accepted_ids) == 1 else "claims"
+                batch["summary"] = f"Accepted {len(accepted_ids)} {noun}"
+                batch["affected_nodes"] = list(accepted_ids)
+                batch["batch_effects"] = obs_effects
+
+            return {
+                "accepted_ids": accepted_ids,
+                "skipped_ids": skipped_ids,
+                "cleared_indirect": sorted(cleared_indirect),
+                "change_id": self.last_change_id if accepted_ids else None,
+            }
 
     def set_claim_priority(
         self,
@@ -1859,9 +2221,13 @@ class KnowledgeGraphEngine:
             ]
             filtered.append(edge)
             with self._change_scope() as (before_files, is_outer):
+                before_obs = self._obs_json_snapshot() if is_outer else {}
                 self._snapshot_claim_before_write(edge.source)
                 self._check_claim_preimage(edge.source, expected_markdown_sha256)
-                self._write_claim(node, filtered)
+                from .observation import record_edge_addition
+
+                self.store.write_claim(node, filtered)
+                record_edge_addition(self, node.id, node, filtered)
                 with self._connect() as conn:
                     self._index_claim(conn, node, filtered)
                 self.store.append_event(
@@ -1869,6 +2235,7 @@ class KnowledgeGraphEngine:
                     actor=actor,
                     payload=edge.model_dump(mode="json"),
                 )
+                obs_effects = self._build_obs_batch_effect(before_obs) if is_outer else []
                 if is_outer and before_files:
                     tgt_title = self._title_for_claim(edge.target)
                     self._record_change(
@@ -1879,6 +2246,7 @@ class KnowledgeGraphEngine:
                         affected_titles=[node.title, tgt_title],
                         node_actions={edge.source: "linked", edge.target: "linked"},
                         before_files=before_files,
+                        batch_effects=obs_effects,
                     )
             return edge
 
@@ -1909,14 +2277,19 @@ class KnowledgeGraphEngine:
 
             change_id = ""
             with self._change_scope() as (before_files, is_outer):
+                before_obs = self._obs_json_snapshot() if is_outer else {}
                 self._snapshot_claim_before_write(source)
-                self._write_claim(node, remaining)
+                from .observation import record_edge_removal
+
+                self.store.write_claim(node, remaining)
+                record_edge_removal(self, node.id, node, remaining)
                 self.store.append_event(
                     action="remove_edge",
                     actor=actor,
                     payload={"source": source, "target": target, "kind": ekind.value},
                 )
                 self.rebuild_index()
+                obs_effects = self._build_obs_batch_effect(before_obs) if is_outer else []
                 if is_outer and before_files:
                     tgt_title = self._title_for_claim(target)
                     entry = self._record_change(
@@ -1930,6 +2303,7 @@ class KnowledgeGraphEngine:
                         affected_titles=[node.title, tgt_title],
                         node_actions={source: "updated", target: "linked"},
                         before_files=before_files,
+                        batch_effects=obs_effects,
                     )
                     change_id = entry.change_id
             return {
@@ -2108,6 +2482,10 @@ class KnowledgeGraphEngine:
         conflicts = [cid for cid in after if current[cid] not in (before[cid], after[cid])]
         if conflicts:
             raise ValueError(f"Interrupted undo conflict: modified claims {', '.join(conflicts)}")
+        has_obs_effect = any(
+            e.get("kind") == "json" and str(e.get("path", "")).endswith("claim_observations.json")
+            for e in plan.get("batch_effects", [])
+        )
         try:
             for cid, raw in after.items():
                 if current[cid] == raw:
@@ -2117,10 +2495,10 @@ class KnowledgeGraphEngine:
                 if live != current[cid]:
                     raise ValueError(f"Interrupted undo conflict: modified claim {cid}")
                 if raw is None:
-                    self._delete_claim(cid)
+                    self.store.delete_claim(cid)
                 else:
                     node, edges = parse_claim_markdown(raw, default_id=cid)
-                    self._write_claim(node, edges)
+                    self.store.write_claim(node, edges)
             for effect in plan.get("batch_effects", []):
                 apply(self, effect, review_locked=True)
             self._sync_curator_state_after_revert(
@@ -2145,10 +2523,23 @@ class KnowledgeGraphEngine:
                     payload={**plan["result"], "operation_id": plan["operation_id"]},
                 )
             self.rebuild_index()
-            from .observation import record_intended
-            for cid, raw in after.items():
-                intended_node, intended_edges = parse_claim_markdown(raw, default_id=cid) if raw is not None else (None, [])
-                record_intended(self, cid, intended_node, intended_edges)
+            if not has_obs_effect:
+                from .observation import clear_own_drift, record_intended
+
+                for cid, raw in after.items():
+                    if raw is None:
+                        record_intended(self, cid, None)
+                    else:
+                        intended_node, intended_edges = parse_claim_markdown(raw, default_id=cid)
+                        if intended_node.status != EpistemicStatus.STALE:
+                            clear_own_drift(self, cid)
+                        record_intended(
+                            self,
+                            cid,
+                            intended_node,
+                            intended_edges,
+                            refresh_baseline=False,
+                        )
             self._pending_revert_path.unlink()
             result: dict[str, Any] = plan["result"]
             return result
@@ -2194,7 +2585,7 @@ class KnowledgeGraphEngine:
 
             from .batch_recovery import reverse_effects
 
-            batch_effects = reverse_effects(self, target.get("batch_effects", []))
+            batch_effects = reverse_effects(self, target.get("batch_effects", []), force=force)
             before_files = target.get("before_files")
             if not isinstance(before_files, dict) or (not before_files and not batch_effects):
                 raise ValueError(f"Change '{cid_clean}' has no restorable snapshot")
@@ -2487,6 +2878,50 @@ class KnowledgeGraphEngine:
 
         return sorted(direct), sorted(all_affected)
 
+    def _refresh_peer_baselines(
+        self,
+        peer_ids: Iterable[str],
+        nodes_by_id: Mapping[str, ClaimNode],
+        all_edges: Sequence[KnowledgeEdge],
+    ) -> None:
+        from .observation import refresh_verified_baseline
+
+        for cid in sorted(peer_ids):
+            peer_node = nodes_by_id.get(cid)
+            if peer_node is not None and is_active_verified(peer_node):
+                refresh_verified_baseline(self, cid, nodes=nodes_by_id, all_edges=all_edges)
+
+    def _record_explicit_upstream_drift(
+        self,
+        trigger_id: str,
+        reason: str,
+        severity: StalenessSeverity,
+        direct_checkpoints: Sequence[str],
+        nodes_by_id: Mapping[str, ClaimNode],
+        all_edges: Sequence[KnowledgeEdge],
+    ) -> None:
+        from .observation import load_state, record_own_drift
+
+        if not direct_checkpoints:
+            return
+        cur_staleness = evaluate_graph_staleness(
+            nodes_by_id, all_edges, load_state(self.project_root)
+        )
+        cause_sev: Literal["soft", "hard"] = "hard" if severity == "hard" else "soft"
+        for cid in direct_checkpoints:
+            st = cur_staleness.get(cid)
+            if st is None or st.level != "direct":
+                record_own_drift(
+                    self,
+                    cid,
+                    DriftCause(
+                        kind="upstream_edited",
+                        severity=cause_sev,
+                        source_id=trigger_id,
+                        detail=reason,
+                    ),
+                )
+
     def propagate_staleness(
         self,
         trigger_id: str,
@@ -2494,68 +2929,60 @@ class KnowledgeGraphEngine:
         *,
         actor: str = "agent",
         exclude_ids: Iterable[str] | None = None,
+        severity: StalenessSeverity | None = None,
     ) -> StalenessReport:
-        """Transitively mark downstream dependent nodes `STALE` (cycle-safe BFS).
+        """Compute 1-hop early-cutoff staleness blast radius WITHOUT rewriting downstream Markdown.
 
-        Only hard dependency/visualization edges propagate staleness (excluding soft
-        `supports` corroboration edges so `C-04 -> C-05 --supports--> C-03 -> C-04`
-        cannot ping-pong). `PROPOSED` drafts and `QUESTION` nodes are skipped by
-        `is_claim_staleness_eligible`, and `exclude_ids` prevents peers written in the
-        same batch from re-staling one another.
-
-        - `directly_affected`: immediate 1-hop downstream dependents (excluding `exclude_ids`).
-        - `transitively_affected`: full transitive downstream closure (excluding `exclude_ids`).
-        - `affected_manuscript_files`: sorted LaTeX/figure artifact paths touched by the blast radius.
+        Only hard dependency/visualization edges propagate (`include_supports=False`).
+        First eligible verified checkpoints (traversing through ineligible bridges and
+        `exclude_ids`) become `directly_affected`; eligible descendants strictly behind
+        those checkpoints become `indirectly_affected`; `transitively_affected` records
+        the full hard downstream closure for manuscript impact and concurrency checks.
         """
         with self.mutation_lock():
-            nodes_by_id, edges_by_source, all_edges = self._load_graph_snapshot()
+            nodes_by_id, _, all_edges = self._load_graph_snapshot()
             if trigger_id not in nodes_by_id:
                 raise KeyError(f"Trigger claim '{trigger_id}' does not exist")
 
+            trigger_node = nodes_by_id[trigger_id]
             excluded = {str(cid) for cid in (exclude_ids or ())}
-            adj = self._build_downstream_adjacency(
-                nodes_by_id, all_edges, include_supports=False
+
+            if severity is not None:
+                eff_severity: StalenessSeverity = severity
+            elif trigger_node.status in INVALIDATING_STATUSES or reason.startswith(
+                (
+                    "refuted:",
+                    "conventions_",
+                    "logic_hash_",
+                    "verification_receipt",
+                    "status_changed:",
+                    "Marked stale",
+                )
+            ):
+                eff_severity = "hard"
+            else:
+                eff_severity = "soft"
+
+            self._refresh_peer_baselines(excluded, nodes_by_id, all_edges)
+
+            direct_checkpoints, indirect_descendants, all_transitive = compute_propagation_buckets(
+                trigger_id,
+                nodes_by_id,
+                all_edges,
+                exclude_ids=excluded,
             )
-            raw_direct, raw_transitive = self._collect_downstream_bfs(trigger_id, adj)
-            direct = [cid for cid in raw_direct if cid not in excluded]
-            transitive = [cid for cid in raw_transitive if cid not in excluded]
 
-            now = datetime.now(UTC).isoformat(timespec="seconds")
-            flipped_nodes: dict[str, tuple[str, ClaimNode]] = {}
-            with self._change_scope() as (before_files, is_outer):
-                with self._connect() as conn:
-                    for cid in transitive:
-                        node = nodes_by_id[cid]
-                        if is_claim_staleness_eligible(node) and node.status != EpistemicStatus.STALE:
-                            self._snapshot_claim_before_write(cid)
-                            pre_flip_sha = node.semantic_sha256()
-                            updated = node.model_copy(
-                                update={"status": EpistemicStatus.STALE, "updated_at": now}
-                            )
-                            nodes_by_id[cid] = updated
-                            edges = edges_by_source.get(cid, [])
-                            self._write_claim(updated, edges)
-                            self._index_claim(conn, updated, edges)
-                            flipped_nodes[cid] = (pre_flip_sha, updated)
-
-                self._preserve_curator_watermarks_for_status_flips(flipped_nodes)
-
-                if is_outer and before_files:
-                    affected = sorted(before_files.keys())
-                    trigger_title = nodes_by_id[trigger_id].title
-                    noun = "claim" if len(affected) == 1 else "claims"
-                    self._record_change(
-                        actor=actor,
-                        action="mark_stale",
-                        summary=f"Propagated staleness from '{trigger_title}' ({len(affected)} {noun})",
-                        affected_nodes=affected,
-                        affected_titles=[nodes_by_id[cid].title for cid in affected],
-                        node_actions={cid: "updated" for cid in affected},
-                        before_files=before_files,
-                    )
+            self._record_explicit_upstream_drift(
+                trigger_id,
+                reason,
+                eff_severity,
+                direct_checkpoints,
+                nodes_by_id,
+                all_edges,
+            )
 
             manuscript_files: set[str] = set()
-            for cid in [trigger_id, *transitive]:
+            for cid in [trigger_id, *all_transitive]:
                 affected_node = nodes_by_id.get(cid)
                 if affected_node is None:
                     continue
@@ -2566,11 +2993,13 @@ class KnowledgeGraphEngine:
             report = StalenessReport(
                 trigger_id=trigger_id,
                 reason=reason,
-                directly_affected=direct,
-                transitively_affected=transitive,
+                severity=eff_severity,
+                directly_affected=direct_checkpoints,
+                indirectly_affected=indirect_descendants,
+                transitively_affected=all_transitive,
                 affected_manuscript_files=sorted(manuscript_files),
             )
-            if direct or transitive:
+            if direct_checkpoints or all_transitive:
                 self.store.append_event(
                     action="propagate_staleness",
                     actor=actor,
@@ -2630,11 +3059,21 @@ class KnowledgeGraphEngine:
             node, edges = existing
             now = datetime.now(UTC).isoformat(timespec="seconds")
             with self._change_scope() as (before_files, is_outer):
+                before_obs = self._obs_json_snapshot() if is_outer else {}
                 self._snapshot_claim_before_write(claim_id)
                 refuted_node = node.model_copy(
                     update={"status": EpistemicStatus.REFUTED, "updated_at": now}
                 )
-                self._write_claim(refuted_node, edges)
+                from .observation import clear_own_drift
+
+                clear_own_drift(self, claim_id)
+                self._write_claim(
+                    refuted_node,
+                    edges,
+                    change_severity="hard",
+                    change_reason=f"refuted: {reason}",
+                    refresh_baseline=False,
+                )
                 with self._connect() as conn:
                     self._index_claim(conn, refuted_node, edges)
 
@@ -2651,7 +3090,7 @@ class KnowledgeGraphEngine:
                     )
 
                 staleness = self.propagate_staleness(
-                    claim_id, reason=f"refuted: {reason}", actor=actor
+                    claim_id, reason=f"refuted: {reason}", actor=actor, severity="hard"
                 )
                 affected_scope = set(staleness.transitively_affected) | {claim_id}
                 bottlenecks = self.bottleneck_assumptions(subset_ids=affected_scope)
@@ -2663,11 +3102,14 @@ class KnowledgeGraphEngine:
                         "claim_id": claim_id,
                         "reason": reason,
                         "evidence_id": evidence_id,
+                        "directly_affected": staleness.directly_affected,
+                        "indirectly_affected": staleness.indirectly_affected,
                         "transitively_affected": staleness.transitively_affected,
                         "affected_manuscript_files": staleness.affected_manuscript_files,
                     },
                 )
-                if is_outer and before_files:
+                obs_effects = self._build_obs_batch_effect(before_obs) if is_outer else []
+                if is_outer and (before_files or obs_effects):
                     affected = [claim_id] + [cid for cid in before_files if cid != claim_id]
                     self._record_change(
                         actor=actor,
@@ -2680,63 +3122,89 @@ class KnowledgeGraphEngine:
                         ],
                         node_actions={cid: "updated" for cid in affected},
                         before_files=before_files,
+                        batch_effects=obs_effects,
                     )
             return RefutationReport(
                 refuted_id=claim_id,
                 trigger_id=staleness.trigger_id,
                 reason=staleness.reason,
+                severity=staleness.severity,
                 directly_affected=staleness.directly_affected,
+                indirectly_affected=staleness.indirectly_affected,
                 transitively_affected=staleness.transitively_affected,
                 affected_manuscript_files=staleness.affected_manuscript_files,
                 bottleneck_assumptions=bottlenecks,
             )
 
-    def flag_conventions_change(
-        self, new_conventions_sha256: str, *, actor: str = "agent"
+    def _apply_intrinsic_drift_flags(
+        self,
+        *,
+        predicate: Callable[[ClaimNode], bool],
+        drift_kind: DriftCauseKind,
+        detail: str,
+        change_reason_label: str,
+        actor: str,
     ) -> list[StalenessReport]:
-        """Flag all claims pinned to an outdated `conventions_sha256` and propagate staleness."""
+        from .observation import record_own_drift
+
         with self.mutation_lock():
             nodes_by_id, edges_by_source, _ = self._load_graph_snapshot()
             now = datetime.now(UTC).isoformat(timespec="seconds")
             triggers: list[str] = []
             flipped_nodes: dict[str, tuple[str, ClaimNode]] = {}
             with self._change_scope() as (before_files, is_outer):
+                before_obs = self._obs_json_snapshot() if is_outer else {}
                 with self._connect() as conn:
                     for cid, node in nodes_by_id.items():
-                        if (
-                            node.conventions_sha256
-                            and not any(a.role == "verification_receipt" and a.file for a in node.artifacts)
-                            and node.conventions_sha256 != new_conventions_sha256
-                        ):
-                            if is_claim_staleness_eligible(node) and node.status != EpistemicStatus.STALE:
-                                self._snapshot_claim_before_write(cid)
-                                pre_flip_sha = node.semantic_sha256()
-                                updated = node.model_copy(
-                                    update={"status": EpistemicStatus.STALE, "updated_at": now}
-                                )
-                                nodes_by_id[cid] = updated
-                                self._write_claim(updated, edges_by_source.get(cid, []))
-                                self._index_claim(conn, updated, edges_by_source.get(cid, []))
-                                flipped_nodes[cid] = (pre_flip_sha, updated)
-                            triggers.append(cid)
+                        if not predicate(node):
+                            continue
+                        if is_claim_staleness_eligible(node) and node.status != EpistemicStatus.STALE:
+                            self._snapshot_claim_before_write(cid)
+                            pre_flip_sha = node.semantic_sha256()
+                            updated = node.model_copy(
+                                update={"status": EpistemicStatus.STALE, "updated_at": now}
+                            )
+                            nodes_by_id[cid] = updated
+                            self._write_claim(
+                                updated,
+                                edges_by_source.get(cid, []),
+                                change_severity="hard",
+                                change_reason=detail,
+                                refresh_baseline=False,
+                            )
+                            self._index_claim(conn, updated, edges_by_source.get(cid, []))
+                            flipped_nodes[cid] = (pre_flip_sha, updated)
+                        record_own_drift(
+                            self,
+                            cid,
+                            DriftCause(
+                                kind=drift_kind,
+                                severity="hard",
+                                source_id=cid,
+                                detail=detail,
+                            ),
+                        )
+                        triggers.append(cid)
 
                 self._preserve_curator_watermarks_for_status_flips(flipped_nodes)
 
                 reports = [
                     self.propagate_staleness(
                         cid,
-                        reason=f"conventions_sha256_changed:{new_conventions_sha256[:12]}",
+                        reason=detail,
                         actor=actor,
+                        severity="hard",
                     )
                     for cid in triggers
                 ]
-                if is_outer and before_files:
-                    affected = sorted(before_files.keys())
+                obs_effects = self._build_obs_batch_effect(before_obs) if is_outer else []
+                if is_outer and (before_files or obs_effects):
+                    affected = sorted(set(before_files.keys()) | set(triggers))
                     noun = "claim" if len(affected) == 1 else "claims"
                     self._record_change(
                         actor=actor,
                         action="mark_stale",
-                        summary=f"Flagged {len(affected)} {noun} stale after conventions change",
+                        summary=f"Flagged {len(affected)} {noun} stale after {change_reason_label}",
                         affected_nodes=affected,
                         affected_titles=[
                             nodes_by_id[cid].title if cid in nodes_by_id else self._title_for_claim(cid)
@@ -2744,63 +3212,37 @@ class KnowledgeGraphEngine:
                         ],
                         node_actions={cid: "updated" for cid in affected},
                         before_files=before_files,
+                        batch_effects=obs_effects,
                     )
                 return reports
+
+    def flag_conventions_change(
+        self, new_conventions_sha256: str, *, actor: str = "agent"
+    ) -> list[StalenessReport]:
+        """Flag claims pinned to an outdated `conventions_sha256` without rewriting downstream Markdown."""
+        return self._apply_intrinsic_drift_flags(
+            predicate=lambda node: bool(
+                node.conventions_sha256
+                and not any(a.role == "verification_receipt" and a.file for a in node.artifacts)
+                and node.conventions_sha256 != new_conventions_sha256
+            ),
+            drift_kind="conventions_drift",
+            detail=f"conventions_sha256_changed:{new_conventions_sha256[:12]}",
+            change_reason_label="conventions change",
+            actor=actor,
+        )
 
     def flag_logic_hash_change(
         self, old_logic_hash: str, new_logic_hash: str, *, actor: str = "agent"
     ) -> list[StalenessReport]:
-        """Flag claims grounded in code whose AST `logic_hash` changed and propagate staleness."""
-        with self.mutation_lock():
-            nodes_by_id, edges_by_source, _ = self._load_graph_snapshot()
-            now = datetime.now(UTC).isoformat(timespec="seconds")
-            triggers: list[str] = []
-            flipped_nodes: dict[str, tuple[str, ClaimNode]] = {}
-            with self._change_scope() as (before_files, is_outer):
-                with self._connect() as conn:
-                    for cid, node in nodes_by_id.items():
-                        has_match = any(
-                            art.logic_hash == old_logic_hash for art in node.artifacts
-                        )
-                        if has_match:
-                            if is_claim_staleness_eligible(node) and node.status != EpistemicStatus.STALE:
-                                self._snapshot_claim_before_write(cid)
-                                pre_flip_sha = node.semantic_sha256()
-                                updated = node.model_copy(
-                                    update={"status": EpistemicStatus.STALE, "updated_at": now}
-                                )
-                                nodes_by_id[cid] = updated
-                                self._write_claim(updated, edges_by_source.get(cid, []))
-                                self._index_claim(conn, updated, edges_by_source.get(cid, []))
-                                flipped_nodes[cid] = (pre_flip_sha, updated)
-                            triggers.append(cid)
-
-                self._preserve_curator_watermarks_for_status_flips(flipped_nodes)
-
-                reports = [
-                    self.propagate_staleness(
-                        cid,
-                        reason=f"logic_hash_changed:{old_logic_hash[:12]}->{new_logic_hash[:12]}",
-                        actor=actor,
-                    )
-                    for cid in triggers
-                ]
-                if is_outer and before_files:
-                    affected = sorted(before_files.keys())
-                    noun = "claim" if len(affected) == 1 else "claims"
-                    self._record_change(
-                        actor=actor,
-                        action="mark_stale",
-                        summary=f"Flagged {len(affected)} {noun} stale after code logic change",
-                        affected_nodes=affected,
-                        affected_titles=[
-                            nodes_by_id[cid].title if cid in nodes_by_id else self._title_for_claim(cid)
-                            for cid in affected
-                        ],
-                        node_actions={cid: "updated" for cid in affected},
-                        before_files=before_files,
-                    )
-                return reports
+        """Flag claims grounded in code whose AST `logic_hash` changed without rewriting downstream Markdown."""
+        return self._apply_intrinsic_drift_flags(
+            predicate=lambda node: any(art.logic_hash == old_logic_hash for art in node.artifacts),
+            drift_kind="logic_hash_drift",
+            detail=f"logic_hash_changed:{old_logic_hash[:12]}->{new_logic_hash[:12]}",
+            change_reason_label="code logic change",
+            actor=actor,
+        )
 
     def slice_cone(
         self,
@@ -2954,8 +3396,8 @@ class KnowledgeGraphEngine:
                     statement=normalize_prose_escapes(
                         str(op_spec.get("statement", "\n\n".join(statements)))
                     ),
-                    status=EpistemicStatus(
-                        str(op_spec.get("status", EpistemicStatus.PROPOSED.value))
+                    status=parse_claim_status(
+                        op_spec.get("status", EpistemicStatus.WORKING.value)
                     ),
                     priority=parse_claim_priority(
                         op_spec.get("priority", first.priority.value)
@@ -3057,8 +3499,8 @@ class KnowledgeGraphEngine:
                         title=normalize_prose_escapes(str(spec.get("title", nid)), single_line=True),
                         summary=normalize_prose_escapes(str(spec.get("summary", "")), single_line=True),
                         statement=normalize_prose_escapes(str(spec.get("statement", ""))),
-                        status=EpistemicStatus(
-                            str(spec.get("status", EpistemicStatus.PROPOSED.value))
+                        status=parse_claim_status(
+                            spec.get("status", EpistemicStatus.WORKING.value)
                         ),
                         priority=parse_claim_priority(
                             spec.get("priority", src_node.priority.value)
@@ -3266,6 +3708,7 @@ class KnowledgeGraphEngine:
                     )
                 if "regime" in fields and isinstance(fields["regime"], Mapping):
                     fields["regime"] = normalize_regime_values(dict(fields["regime"]))
+                fields.pop("editorial", None)
 
                 merged_payload.update(fields)
                 merged_payload["id"] = nid
@@ -3438,7 +3881,7 @@ class KnowledgeGraphEngine:
         if not path.exists():
             return None
         proposal = KnowledgePRProposal.model_validate_json(path.read_text(encoding="utf-8"))
-        proposal.concurrency_conflict = proposal.concurrency_conflict or self.proposal_is_stale(proposal)
+        proposal.concurrency_conflict = proposal.concurrency_conflict or self.proposal_is_outdated(proposal)
         return proposal
 
     def _proposal_dependency_ids(self, operations: list[dict[str, Any]]) -> set[str]:
@@ -3578,8 +4021,10 @@ class KnowledgeGraphEngine:
         )
         return True, stale_claims, reason
 
-    def proposal_is_stale(self, proposal: KnowledgePRProposal) -> bool:
+    def proposal_is_outdated(self, proposal: KnowledgePRProposal) -> bool:
         return self.inspect_proposal_staleness(proposal)[0]
+
+    proposal_is_stale = proposal_is_outdated
 
     def refresh_proposal(self, proposal_id: str) -> dict[str, Any]:
         """Re-simulate a pending proposal against the live graph and refresh its preview in place."""
@@ -3653,8 +4098,8 @@ class KnowledgeGraphEngine:
             else:
                 proposal_obj = proposal
 
-            if self.proposal_is_stale(proposal_obj):
-                raise ValueError("Proposal is stale: graph changed since preview. Generate a new proposal for review.")
+            if self.proposal_is_outdated(proposal_obj):
+                raise ValueError("Proposal is outdated: graph changed since preview. Generate a new proposal for review.")
 
             nodes_by_id, edges_by_source, _ = self._load_graph_snapshot()
             sim_nodes, sim_edges, touched, deleted = self._simulate_operations(
@@ -3662,13 +4107,16 @@ class KnowledgeGraphEngine:
             )
 
             now = datetime.now(UTC).isoformat(timespec="seconds")
-            semantically_changed: list[str] = []
+            semantically_changed: list[tuple[str, StalenessSeverity]] = []
             applied: list[str] = []
+            editorial_ids = _extract_editorial_only_update_ids(proposal_obj.operations)
+            editorial_applied_ids: set[str] = set()
             prop_file = self.proposals_dir / f"{proposal_obj.proposal_id}.json"
 
             with self._change_scope() as (before_files, is_outer):
-                if self.proposal_is_stale(proposal_obj):
-                    raise ValueError("Proposal is stale: graph changed before apply. Generate a new proposal for review.")
+                before_obs = self._obs_json_snapshot() if is_outer else {}
+                if self.proposal_is_outdated(proposal_obj):
+                    raise ValueError("Proposal is outdated: graph changed before apply. Generate a new proposal for review.")
                 raw_proposal = prop_file.read_text(encoding="utf-8") if prop_file.is_file() else None
                 expected_hashes = dict(proposal_obj.preview_hashes or {})
                 for cid in sorted(touched):
@@ -3715,24 +4163,41 @@ class KnowledgeGraphEngine:
                             )
                             new_node = new_node.model_copy(update={"artifacts": norm_arts})
                     new_edges = sim_edges.get(cid, [])
-                    self._write_claim(new_node, new_edges)
-                    expected_hashes[cid] = hashlib.sha256(render_claim_markdown(new_node, new_edges).encode()).hexdigest()
-                    applied.append(cid)
 
+                    is_editorial_write = False
+                    chg_sev: str | None = None
+                    chg_reason = ""
                     if old_node is not None:
                         content_changed = _content_sha256(old_node) != _content_sha256(new_node)
                         invalidating_status = (
                             new_node.status != old_node.status
-                            and new_node.status
-                            in {
-                                EpistemicStatus.REFUTED,
-                                EpistemicStatus.STALE,
-                                EpistemicStatus.SUPERSEDED,
-                                EpistemicStatus.QUARANTINED,
-                            }
+                            and new_node.status in INVALIDATING_STATUSES
                         )
-                        if content_changed or invalidating_status:
-                            semantically_changed.append(cid)
+                        if invalidating_status:
+                            chg_sev = "hard"
+                            chg_reason = f"knowledge_pr:{proposal_obj.proposal_id}"
+                            semantically_changed.append((cid, "hard"))
+                        elif content_changed:
+                            if not propagate_staleness or cid in editorial_ids:
+                                is_editorial_write = True
+                                editorial_applied_ids.add(cid)
+                            else:
+                                chg_sev = "soft"
+                                chg_reason = f"knowledge_pr:{proposal_obj.proposal_id}"
+                                semantically_changed.append((cid, "soft"))
+                        elif cid in editorial_ids:
+                            editorial_applied_ids.add(cid)
+
+                    self._write_claim(
+                        new_node,
+                        new_edges,
+                        editorial=is_editorial_write,
+                        change_severity=chg_sev,
+                        change_reason=chg_reason,
+                        refresh_baseline=False,
+                    )
+                    expected_hashes[cid] = hashlib.sha256(render_claim_markdown(new_node, new_edges).encode()).hexdigest()
+                    applied.append(cid)
 
                 self.store.append_event(
                     action="apply_knowledge_pr",
@@ -3747,13 +4212,28 @@ class KnowledgeGraphEngine:
 
                 self.rebuild_index()
 
+                from .observation import clear_own_drift, refresh_verified_baseline
+
+                nodes_after, _, edges_after = self._load_graph_snapshot_unlocked()
+                for cid in sorted(touched):
+                    if cid in deleted or cid not in nodes_after or cid in editorial_applied_ids:
+                        continue
+                    node_after = nodes_after[cid]
+                    if is_active_verified(node_after):
+                        clear_own_drift(self, cid)
+                        refresh_verified_baseline(
+                            self, cid, nodes=nodes_after, all_edges=edges_after
+                        )
+
                 if propagate_staleness:
-                    for cid in semantically_changed:
+                    for cid, sev in semantically_changed:
                         if cid not in deleted and cid in sim_nodes:
                             self.propagate_staleness(
                                 cid,
                                 reason=f"knowledge_pr:{proposal_obj.proposal_id}",
                                 actor=actor,
+                                exclude_ids=touched,
+                                severity=sev,
                             )
 
                 proposal_batch_effects: list[dict[str, Any]] = []
@@ -3768,6 +4248,8 @@ class KnowledgeGraphEngine:
                             "after": None,
                         }
                     )
+                if is_outer:
+                    proposal_batch_effects.extend(self._build_obs_batch_effect(before_obs))
 
                 if is_outer and (before_files or proposal_batch_effects):
                     affected = sorted(before_files.keys())

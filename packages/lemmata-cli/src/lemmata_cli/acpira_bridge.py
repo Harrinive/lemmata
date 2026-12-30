@@ -211,7 +211,7 @@ class AcpiraLocalBridge:
                     self._send_json(resp, status=HTTPStatus.OK)
                     return
 
-                if path == "/verify":
+                if path in {"/crosscheck", "/verify"}:
                     prompt = data.get("prompt")
                     cwd_raw = data.get("cwd")
                     if not isinstance(prompt, str) or not prompt.strip():
@@ -454,6 +454,35 @@ def send_quote_to_acpira(
     )
 
 
+def start_crosscheck_in_acpira(
+    prompt: str,
+    *,
+    cwd: Path | str,
+    claim_id: str | None = None,
+    timeout: float = 3.0,
+    state_path: Path | None = None,
+) -> dict[str, Any]:
+    """Start a cross-check chat in Acpira or return clipboard fallback."""
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError("Cross-check prompt must be a non-empty string")
+    resolved_cwd = str(Path(cwd).expanduser().resolve())
+    payload = {"prompt": prompt, "cwd": resolved_cwd, "claim_id": claim_id}
+    res = _post_bridge(
+        "/crosscheck",
+        payload,
+        timeout=timeout,
+        state_path=state_path,
+    )
+    if not res.get("delivered") and "HTTP 404" in str(res.get("reason") or ""):
+        return _post_bridge(
+            "/verify",
+            payload,
+            timeout=timeout,
+            state_path=state_path,
+        )
+    return res
+
+
 def start_verify_in_acpira(
     prompt: str,
     *,
@@ -462,13 +491,11 @@ def start_verify_in_acpira(
     timeout: float = 3.0,
     state_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Start a verification chat in Acpira (`category='verify'`) or return clipboard fallback."""
-    if not isinstance(prompt, str) or not prompt.strip():
-        raise ValueError("Verification prompt must be a non-empty string")
-    resolved_cwd = str(Path(cwd).expanduser().resolve())
-    return _post_bridge(
-        "/verify",
-        {"prompt": prompt, "cwd": resolved_cwd, "claim_id": claim_id},
+    """Backward-compatible alias for `start_crosscheck_in_acpira`."""
+    return start_crosscheck_in_acpira(
+        prompt,
+        cwd=cwd,
+        claim_id=claim_id,
         timeout=timeout,
         state_path=state_path,
     )
@@ -506,5 +533,6 @@ __all__ = [
     "focus_session_in_acpira",
     "is_loopback_host_header",
     "send_quote_to_acpira",
+    "start_crosscheck_in_acpira",
     "start_verify_in_acpira",
 ]

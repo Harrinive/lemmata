@@ -637,6 +637,7 @@ def _build_stage2_map_prompt(batch: Sequence[CorpusFamily], batch_index: int) ->
                 "size_normalized_centrality": fam.size_normalized_centrality,
                 "canonical_files": fam.canonical_files[:15],
                 "supporting_files": fam.supporting_files[:15],
+                "figure_files": fam.figure_files[:8],
                 "superseded_files": fam.superseded_files[:6],
                 "excerpt": fam.excerpt,
             }
@@ -810,10 +811,14 @@ def _list_figure_files(inventory: CorpusInventory) -> list[str]:
     figure_files: list[str] = []
     seen: set[str] = set()
     for fam in inventory.families:
-        for path in (*fam.canonical_files, *fam.supporting_files, *fam.superseded_files):
-            if path not in seen and Path(path).suffix.lower() in {".png", ".svg"}:
+        for path in (*fam.figure_files, *fam.canonical_files, *fam.supporting_files, *fam.superseded_files):
+            if path not in seen and Path(path).suffix.lower() in {".png", ".svg", ".jpg", ".jpeg", ".webp"}:
                 seen.add(path)
                 figure_files.append(path)
+    for path in inventory.truncated_figure_files:
+        if path not in seen:
+            seen.add(path)
+            figure_files.append(path)
     return sorted(figure_files)[:60]
 
 
@@ -906,6 +911,8 @@ def _build_cold_referee_prompt(
         "'Prove/Show/Define', Title-Case noun stacks, or 'method and result' bundles glued with 'and').\n"
         "   - `verbose_edge_notes`: omit edge `note` when titles already show the link, or trim to `<= 10` plain "
         "words stating what crosses the arrow (never summarize an endpoint).\n"
+        "   - `figure_source_without_image_ids` & `unillustrated_workspace_figures`: attach `.png`/`.svg`/`.jpg` "
+        "images or standalone TikZ `.tex` figures (not `caption.tex`/READMEs) directly to the claims they illustrate.\n"
         "   - `cluster_hygiene_issues`: consolidate into 3-7 concise Title-Case conceptual themes "
         "(zero singletons, zero raw kebab-case folder slugs, shared foundations in the earliest cluster).\n"
         "   - `stub_or_boilerplate_ids`: fold tiny empty stubs (< 180 B) or pure style files into a "

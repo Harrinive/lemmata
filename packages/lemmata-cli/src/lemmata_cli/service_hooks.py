@@ -6,13 +6,14 @@ import contextlib
 import re
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from lemmata_core import (
     ArtifactRef,
     ClaimKind,
     ClaimNode,
     ClaimPriority,
+    ClaimStaleness,
     EpistemicStatus,
     KnowledgeEdge,
     evaluate_write_request,
@@ -24,6 +25,7 @@ from lemmata_kg import (
     KnowledgeGraphEngine,
     compute_research_frontier,
     derive_core_order,
+    effective_claim_status,
     match_relevant_claims,
     parse_claim_markdown,
 )
@@ -125,6 +127,13 @@ def _format_artifact_source_hint(art: ArtifactRef) -> str | None:
 
 
 class _HooksMixin(_ServiceBase):
+    if TYPE_CHECKING:
+        def _load_kg_nodes_and_edges(self) -> tuple[list[ClaimNode], list[KnowledgeEdge]]: ...
+
+        def _evaluate_staleness(
+            self, nodes: list[ClaimNode], edges: list[KnowledgeEdge]
+        ) -> dict[str, ClaimStaleness]: ...
+
     def check_permission_guard(
         self,
         *,
@@ -241,21 +250,27 @@ class _HooksMixin(_ServiceBase):
         if not ordered_valid:
             return None, set()
 
+        all_nodes, all_edges = self._load_kg_nodes_and_edges()
+        nodes_by_id = {n.id: n for n in all_nodes}
+        staleness_by_id = self._evaluate_staleness(all_nodes, all_edges)
+
         blocks: list[str] = []
         injected_ids: set[str] = set()
         for cid in ordered_valid[:_MAX_QUOTED_CLAIMS_IN_CONTEXT]:
-            claim_md = claims_dir / f"{cid}.md"
-            node = None
-            with contextlib.suppress(Exception):
-                node, _ = parse_claim_markdown(
-                    claim_md.read_text(encoding="utf-8"), default_id=cid
-                )
+            node = nodes_by_id.get(cid)
+            if node is None:
+                claim_md = claims_dir / f"{cid}.md"
+                with contextlib.suppress(Exception):
+                    node, _ = parse_claim_markdown(
+                        claim_md.read_text(encoding="utf-8"), default_id=cid
+                    )
             if node is None:
                 continue
             injected_ids.add(node.id)
+            eff_status = effective_claim_status(node, staleness_by_id.get(node.id))
             title = re.sub(r"\s+", " ", node.title).strip() or node.id
             lines = [
-                f"- [{node.id}] {title} ({node.kind.value}, {node.status.value})"
+                f"- [{node.id}] {title} ({node.kind.value}, {eff_status.value})"
                 f" — lemmata/claims/{node.id}.md"
             ]
             raw_summary = _first_paragraph_excerpt(node.statement, node.summary)
@@ -400,6 +415,7 @@ class _HooksMixin(_ServiceBase):
                                 lines.append(f"  * [{qnode.id}] {qtitle}{reg_prefix}")
 
                     nodes_by_id = {n.id: n for n in parsed_nodes}
+                    staleness_by_id = self._evaluate_staleness(parsed_nodes, parsed_edges)
                     core_ids = derive_core_order(parsed_nodes, parsed_edges)
                     headline_nodes = [nodes_by_id[cid] for cid in core_ids[:5]]
                     if not headline_nodes:
@@ -413,6 +429,9 @@ class _HooksMixin(_ServiceBase):
                         heading_lbl = "Core claims" if core_ids else "Key claims"
                         lines.append(f"- {heading_lbl}:")
                         for cnode in headline_nodes:
+                            eff_status = effective_claim_status(
+                                cnode, staleness_by_id.get(cnode.id)
+                            )
                             ctitle = re.sub(r"\s+", " ", cnode.title).strip() or cnode.id
                             cex = _first_paragraph_excerpt(cnode.statement, cnode.summary)
                             if cex:
@@ -420,10 +439,10 @@ class _HooksMixin(_ServiceBase):
                                     cex, _MAX_FIRST_TURN_CLAIM_EXCERPT_CHARS
                                 )
                                 lines.append(
-                                    f"  * [{cnode.id}] ({cnode.status.value}) {ctitle} — {cex_short}"
+                                    f"  * [{cnode.id}] ({eff_status.value}) {ctitle} — {cex_short}"
                                 )
                             else:
-                                lines.append(f"  * [{cnode.id}] ({cnode.status.value}) {ctitle}")
+                                lines.append(f"  * [{cnode.id}] ({eff_status.value}) {ctitle}")
                 elif lines:
                     lines.append("- Frontier: 0 claims")
 

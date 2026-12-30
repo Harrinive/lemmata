@@ -285,7 +285,7 @@ def test_wire_payload_deduplication_and_takeaway_cap(tmp_path: Path) -> None:
             id="C-WIRE",
             title="Wire dedup claim",
             statement=long_paragraph,
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.CORE,
             cluster="Results",
             artifacts=[ArtifactRef(file="figs/result.png", role="figure")],
@@ -427,7 +427,7 @@ def test_citation_only_attachment_does_not_trigger_staleness(tmp_path: Path) -> 
             id="C-UP",
             title="Upstream physical result",
             statement="Verified bare spectrum.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             artifacts=[ArtifactRef(file="runs/stage1.h5", role="canonical")],
         ),
         actor="human",
@@ -437,7 +437,7 @@ def test_citation_only_attachment_does_not_trigger_staleness(tmp_path: Path) -> 
             id="C-DOWN",
             title="Downstream dependent claim",
             statement="Uses upstream bare spectrum.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
         ),
         actor="human",
     )
@@ -458,7 +458,8 @@ def test_citation_only_attachment_does_not_trigger_staleness(tmp_path: Path) -> 
 
     down_after_cite = eng.get_node("C-DOWN")
     assert down_after_cite is not None
-    assert down_after_cite.status == EpistemicStatus.VERIFIED
+    assert down_after_cite.status == EpistemicStatus.ACCEPTED
+    assert eng.get_claim_staleness("C-DOWN").level == "fresh"
     events_before = [
         json.loads(line)
         for line in (tmp_path / ".lemmata" / "events.jsonl").read_text(encoding="utf-8").splitlines()
@@ -466,12 +467,17 @@ def test_citation_only_attachment_does_not_trigger_staleness(tmp_path: Path) -> 
     ]
     assert not any(ev.get("action") == "propagate_staleness" for ev in events_before)
 
-    # Changing a canonical artifact or statement STILL propagates staleness
+    # Changing a canonical artifact or statement STILL derives direct staleness without rewriting C-DOWN.md
+    down_before_edit = eng.store.claim_path("C-DOWN").read_bytes()
     changed_stmt = with_cite.model_copy(update={"statement": "Revised bare spectrum."})
     eng.upsert_node(changed_stmt, actor="human")
     down_after_edit = eng.get_node("C-DOWN")
     assert down_after_edit is not None
-    assert down_after_edit.status == EpistemicStatus.STALE
+    assert down_after_edit.status == EpistemicStatus.ACCEPTED
+    assert eng.store.claim_path("C-DOWN").read_bytes() == down_before_edit
+    st_down = eng.get_claim_staleness("C-DOWN")
+    assert st_down.level == "direct"
+    assert st_down.severity == "soft"
 
 
 @pytest.mark.unit
@@ -502,7 +508,7 @@ def test_scalar_only_regime_inheritance_and_no_double_equals_chips(tmp_path: Pat
             id="C-WIN",
             title="Single window result",
             statement="Clean window at 7.24-7.30 GHz.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             regime={
                 "Coupling": r"$g / 2\pi = 0.10\text{ GHz}$",
                 "omega_r_GHz": [7.24, 7.30],
@@ -537,7 +543,7 @@ def test_compact_structure_warnings_surfaces_disconnected_core_subgraph_and_long
             id="C-1",
             title="Short core claim one",
             statement="Foundational claim.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.CORE,
             cluster="Foundations",
             artifacts=[ArtifactRef(file="note.md")],
@@ -549,7 +555,7 @@ def test_compact_structure_warnings_surfaces_disconnected_core_subgraph_and_long
             id="C-BRIDGE",
             title="Supporting bridge lemma",
             statement="Connects C-1 and C-2 indirectly.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.SUPPORTING,
             cluster="Foundations",
             artifacts=[ArtifactRef(file="note.md")],
@@ -564,7 +570,7 @@ def test_compact_structure_warnings_surfaces_disconnected_core_subgraph_and_long
                 "plain-text characters and truncates on cards"
             ),
             statement="Second core claim.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.CORE,
             cluster="Results",
             artifacts=[ArtifactRef(file="note.md")],
@@ -636,7 +642,7 @@ def test_turn1_hook_injects_full_conventions_seed_question_backtracks_and_tracke
         ClaimNode(
             id="Q-01",
             kind=ClaimKind.QUESTION,
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             title="High-Power Dispersive Limit",
             statement=seed_body,
             regime={"Coupling": "g/2pi = 0.10 GHz", "Ratio": "R = 50"},

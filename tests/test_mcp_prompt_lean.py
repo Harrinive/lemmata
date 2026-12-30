@@ -170,7 +170,7 @@ def test_record_claim_and_batch_warn_when_mutating_claim_with_pending_proposal(
         ClaimNode(
             id="A-LOCKED",
             kind=ClaimKind.ASSUMPTION,
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             title="Locked Hamiltonian",
             statement="Verified transmon Hamiltonian.",
             user_locked=True,

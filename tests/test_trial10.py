@@ -455,7 +455,7 @@ def test_objection_on_a_claim_is_visible_even_if_answer_passes(
         return next(n for n in service.get_knowledge_graph()["nodes"] if n["id"] == "C-01")
 
     assert node()["review_finding"]["outcome"] == "error"
-    assert node()["status"] == "proposed"
+    assert node()["status"] == "working"
     item = next(i for g in service.get_knowledge_feed()["groups"] for i in g["items"] if i["id"] == "C-01")
     assert item["review_finding"] == node()["review_finding"]
     claim = ws / "lemmata/claims/C-01.md"
@@ -475,7 +475,7 @@ def test_published_review_follows_claim_revision(tmp_path: Path) -> None:
     cycle = engine.begin_review_cycle()
     assert engine.publish_reviewed_claim(
         claim.id, claim.semantic_sha256(), cycle,
-        status=EpistemicStatus.PROPOSED, rationale="Missing lower endpoint.",
+        status=EpistemicStatus.WORKING, rationale="Missing lower endpoint.",
     )
     engine.finish_review_cycle(cycle)
     service = WorkbenchService(tmp_path)

@@ -2,7 +2,6 @@ import tempfile
 from pathlib import Path
 
 import pytest
-from lemmata_cli.mcp_knowledge import _check_verified_claim_gate
 from lemmata_core import (
     AgentInvocationResult,
     ArtifactRef,
@@ -13,6 +12,7 @@ from lemmata_core import (
     VerificationContract,
     save_conventions,
 )
+from lemmata_core.models import select_claim_receipt
 from lemmata_kg.loop import run_independent_verifier
 from lemmata_verify import PhysicsVerificationGate, check_convergence_ladder
 
@@ -54,17 +54,19 @@ def test_receipt_selection_requires_matching_run(workspace, selection):
     receipt = gate.verify_contract(contract, metrics={"gap": 0.5}, run_id="osc")
     if selection == "conflicting":
         gate.verify_contract(contract, metrics={"gap": float("nan")}, run_id="osc")
-    ok, _ = _check_verified_claim_gate(
-        workspace,
-        receipt_id=receipt.receipt_id if selection in {"unrelated", "matching"} else None,
-        run_id="box"
+    run_id = (
+        "box"
         if selection == "unrelated"
         else "osc"
         if selection in {"matching", "conflicting"}
-        else None,
-        validated_artifacts=[],
+        else None
     )
-    assert ok == (selection == "matching")
+    selected = select_claim_receipt(
+        workspace,
+        [ArtifactRef(run_id=run_id)] if run_id else [],
+        receipt_id=receipt.receipt_id if selection in {"unrelated", "matching"} else None,
+    )
+    assert (selected is not None) == (selection == "matching")
 
 
 @pytest.mark.parametrize(
@@ -123,7 +125,7 @@ import sys
 eng=KnowledgeGraphEngine(sys.argv[1])
 for cid in ('A','B'):
  n=eng.get_node(cid)
- eng.upsert_node(n.model_copy(update={'status':EpistemicStatus.VERIFIED}),actor='worker')
+ eng.upsert_node(n.model_copy(update={'status':EpistemicStatus.ACCEPTED}),actor='worker')
 """
         subprocess.run([sys.executable, "-c", code, str(workspace)], check=True)
         return AgentInvocationResult(0, "Done", "", 0)
@@ -132,7 +134,7 @@ for cid in ('A','B'):
 
     def reviewer(*args):
         seen.append(True)
-        assert all(eng.get_node(cid).status == EpistemicStatus.PROPOSED for cid in ("A", "B"))
+        assert all(eng.get_node(cid).status == EpistemicStatus.WORKING for cid in ("A", "B"))
         return AgentInvocationResult(
             0,
             json.dumps(
@@ -156,7 +158,7 @@ for cid in ('A','B'):
     assert len(seen) == 2
     assert all(
         eng.get_node(cid).status
-        == (EpistemicStatus.VERIFIED if review_ok else EpistemicStatus.PROPOSED)
+        == (EpistemicStatus.ACCEPTED if review_ok else EpistemicStatus.WORKING)
         for cid in ("A", "B")
     )
 
@@ -170,14 +172,14 @@ def test_review_rejects_intervening_edit_and_cycle_replacement(workspace):
     with pytest.raises(RuntimeError):
         eng.begin_review_cycle()
     saved = eng.upsert_node(
-        ClaimNode(id="A", title="A", kind=ClaimKind.ANALYTIC, status=EpistemicStatus.VERIFIED)
+        ClaimNode(id="A", title="A", kind=ClaimKind.ANALYTIC, status=EpistemicStatus.ACCEPTED)
     )
     eng.upsert_node(saved.model_copy(update={"statement": "Human correction"}), actor="human")
     assert not eng.publish_reviewed_claim("A", saved.semantic_sha256(), cycle)
     eng.finish_review_cycle("unrelated")
     assert "A" in eng.pending_review_claims(cycle)
     eng.finish_review_cycle(cycle)
-    assert eng.get_node("A").status == EpistemicStatus.PROPOSED
+    assert eng.get_node("A").status == EpistemicStatus.WORKING
 
 
 def test_interrupted_cycle_recovers_without_old_verdict(workspace):
@@ -216,11 +218,11 @@ def test_persisted_numeric_evidence_becomes_stale(workspace, drift):
             id="N",
             title="Gap",
             kind=ClaimKind.NUMERIC,
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             artifacts=[ArtifactRef(run_id="osc")],
         )
     )
-    assert saved.status == EpistemicStatus.PROPOSED
+    assert saved.status == EpistemicStatus.WORKING
     import json
 
     from lemmata_kg import run_single_cycle
@@ -243,7 +245,7 @@ def test_persisted_numeric_evidence_becomes_stale(workspace, drift):
         ),
         system_context="",
     )
-    assert eng.get_node("N").status == EpistemicStatus.VERIFIED
+    assert eng.get_node("N").status == EpistemicStatus.ACCEPTED
     assert any(a.file and receipt.receipt_id in a.file for a in saved.artifacts)
     if drift == "source":
         source.write_text("value = 0.9\n")
@@ -265,10 +267,10 @@ def test_later_success_recovers_failed_run(workspace):
     contract = VerificationContract(contract_id="gap", title="Gap")
     gate.verify_contract(contract, metrics={"gap": float("nan")}, run_id="osc")
     good = gate.verify_contract(contract, metrics={"gap": 0.5}, run_id="osc")
-    ok, _ = _check_verified_claim_gate(
-        workspace, receipt_id=good.receipt_id, run_id="osc", validated_artifacts=[]
+    selected = select_claim_receipt(
+        workspace, [ArtifactRef(run_id="osc")], receipt_id=good.receipt_id
     )
-    assert ok
+    assert selected is not None
 
 
 @pytest.mark.parametrize("contents", [None, "bad: [yaml"])
@@ -280,7 +282,7 @@ def test_invalid_conventions_invalidate_evidence(workspace, contents):
         (workspace / "lemmata/conventions.yaml").unlink()
     else:
         (workspace / "lemmata/conventions.yaml").write_text(contents)
-    ok, _ = _check_verified_claim_gate(
-        workspace, receipt_id=receipt.receipt_id, run_id="osc", validated_artifacts=[]
+    selected = select_claim_receipt(
+        workspace, [ArtifactRef(run_id="osc")], receipt_id=receipt.receipt_id
     )
-    assert not ok
+    assert selected is None

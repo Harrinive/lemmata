@@ -15,6 +15,13 @@ from typing import Any
 
 DEFAULT_BACKTRACKS_REL = "lemmata/BACKTRACKS.md"
 DEFAULT_CLAIMS_REL = "lemmata/claims"
+DEFAULT_OBSERVATIONS_REL = ".lemmata/claim_observations.json"
+
+_INVALIDATING_STATUSES = frozenset({"refuted", "stale", "superseded", "quarantined"})
+_LEGACY_STATUS_NORMALIZATION = {"proposed": "working", "verified": "accepted"}
+_PROPAGATED_OWN_DRIFT_KINDS = frozenset(
+    {"conventions_drift", "logic_hash_drift", "receipt_drift"}
+)
 
 _ENTRY_BLOCK_RE = re.compile(r"```yaml\s+backtrack\n(.*?)```", re.DOTALL)
 _KV_RE = re.compile(
@@ -168,7 +175,7 @@ def match_backtracks_for_prompt(
     return matched
 
 
-def _parse_claim_frontmatter(path: Path) -> dict[str, Any] | None:
+def _parse_claim_frontmatter_all(path: Path) -> dict[str, Any] | None:
     try:
         raw = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -190,22 +197,129 @@ def _parse_claim_frontmatter(path: Path) -> dict[str, Any] | None:
         key = k.strip()
         if key in {"id", "title", "status", "kind", "priority"}:
             meta[key] = v.strip().strip("'\"")
-    status = str(meta.get("status", "")).lower()
-    if status not in {"stale", "refuted"} or not meta.get("id"):
+    if not meta.get("id") or not meta.get("status"):
         return None
+    raw_status = str(meta["status"]).lower()
+    meta["status"] = _LEGACY_STATUS_NORMALIZATION.get(raw_status, raw_status)
+    if "kind" in meta:
+        meta["kind"] = str(meta["kind"]).lower()
+    if "priority" in meta:
+        meta["priority"] = str(meta["priority"]).lower()
     body = raw[end + 4 :].strip()
     meta["excerpt"] = body[:240].replace("\n", " ")
     return meta
 
 
-def _scan_warn_claims(claims_dir: Path) -> list[dict[str, Any]]:
+def _parse_claim_frontmatter(path: Path) -> dict[str, Any] | None:
+    meta = _parse_claim_frontmatter_all(path)
+    if meta is None or meta.get("status") not in {"stale", "refuted"}:
+        return None
+    return meta
+
+
+def _load_observations_v2(obs_path: Path) -> dict[str, Any] | None:
+    if not obs_path.is_file():
+        return None
+    try:
+        raw = json.loads(obs_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict) or raw.get("version") != 2:
+        return None
+    return raw
+
+
+def _own_drift_signature(raw_causes: Any) -> str:
+    if not isinstance(raw_causes, list):
+        return ""
+    tokens = sorted(
+        {
+            f"{c.get('kind', '')}:{c.get('severity', '')}:{c.get('source_id') or ''}:{c.get('detail', '')}"
+            for c in raw_causes
+            if isinstance(c, dict) and c.get("kind") in _PROPAGATED_OWN_DRIFT_KINDS
+        }
+    )
+    return "|".join(tokens)
+
+
+def _is_derived_direct_stale(
+    cid: str,
+    all_claims: dict[str, dict[str, Any]],
+    obs: dict[str, Any],
+) -> bool:
+    meta = all_claims[cid]
+    if meta.get("status") != "accepted":
+        return False
+    if meta.get("priority") == "archived" or meta.get("kind") == "question":
+        return False
+
+    own_drifts = obs.get("own_drifts")
+    if isinstance(own_drifts, dict) and own_drifts.get(cid):
+        return True
+
+    baselines = obs.get("verified_baselines")
+    claims_rec = obs.get("claims")
+    if not isinstance(baselines, dict):
+        return False
+    bl = baselines.get(cid)
+    if not isinstance(bl, dict):
+        return False
+
+    if isinstance(claims_rec, dict):
+        c_rec = claims_rec.get(cid)
+        if isinstance(c_rec, dict) and bl.get("causal", []) != c_rec.get("causal", []):
+            return True
+
+    up_revs = bl.get("upstream_revs")
+    if not isinstance(up_revs, dict):
+        return False
+    for uid, expected_snap in up_revs.items():
+        if not isinstance(expected_snap, dict):
+            continue
+        if uid not in all_claims:
+            return True
+        cur_status = str(all_claims[uid].get("status", ""))
+        raw_exp_status = str(expected_snap.get("status", "")).lower()
+        exp_status = _LEGACY_STATUS_NORMALIZATION.get(raw_exp_status, raw_exp_status)
+        if cur_status != exp_status and cur_status in _INVALIDATING_STATUSES:
+            return True
+        if isinstance(own_drifts, dict):
+            cur_drift_sig = _own_drift_signature(own_drifts.get(uid))
+            if cur_drift_sig != str(expected_snap.get("own_drift_sig", "")) and cur_drift_sig:
+                return True
+        if isinstance(claims_rec, dict):
+            u_rec = claims_rec.get(uid)
+            if isinstance(u_rec, dict):
+                cur_rev = str(u_rec.get("substantive_rev", u_rec.get("content", "")))
+                exp_rev = str(expected_snap.get("substantive_rev", ""))
+                if cur_rev != exp_rev:
+                    return True
+    return False
+
+
+def _scan_warn_claims(claims_dir: Path, *, obs_path: Path | None = None) -> list[dict[str, Any]]:
     if not claims_dir.is_dir():
         return []
-    claims: list[dict[str, Any]] = []
+    ordered_metas: list[dict[str, Any]] = []
+    all_claims: dict[str, dict[str, Any]] = {}
     for path in sorted(claims_dir.glob("*.md")):
-        meta = _parse_claim_frontmatter(path)
+        meta = _parse_claim_frontmatter_all(path)
         if meta is not None:
+            ordered_metas.append(meta)
+            all_claims[str(meta["id"])] = meta
+
+    resolved_obs = (
+        obs_path if obs_path is not None else (claims_dir.parent.parent / DEFAULT_OBSERVATIONS_REL)
+    )
+    obs_v2 = _load_observations_v2(resolved_obs)
+
+    claims: list[dict[str, Any]] = []
+    for meta in ordered_metas:
+        cid = str(meta["id"])
+        if meta.get("status") in {"stale", "refuted"}:
             claims.append(meta)
+        elif obs_v2 is not None and _is_derived_direct_stale(cid, all_claims, obs_v2):
+            claims.append({**meta, "status": "stale"})
     return claims
 
 
@@ -323,7 +437,11 @@ def main(argv: list[str] | None = None, *, stdin_text: str | None = None) -> int
     entries = parse_backtrack_blocks(bt_path)
     matches = match_backtracks_for_prompt(entries, prompt)
     claim_matches = match_warn_claims_for_prompt(
-        _scan_warn_claims(cwd / DEFAULT_CLAIMS_REL), prompt
+        _scan_warn_claims(
+            cwd / DEFAULT_CLAIMS_REL,
+            obs_path=cwd / DEFAULT_OBSERVATIONS_REL,
+        ),
+        prompt,
     )
     if not matches and not claim_matches:
         return 0

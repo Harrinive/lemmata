@@ -118,7 +118,7 @@ def test_card_template_is_visual_only_and_triggers_zero_staleness(tmp_path: Path
             kind=ClaimKind.ASSUMPTION,
             title="Dispersive regime bound",
             statement="Valid when $g / \\Delta \\ll 1$.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             layout_x=120.0,
             layout_y=240.0,
             cluster="Dispersive readout",
@@ -133,7 +133,7 @@ def test_card_template_is_visual_only_and_triggers_zero_staleness(tmp_path: Path
             kind=ClaimKind.NUMERIC,
             title="Chi scaling",
             statement="Dispersive shift scales quadratically with $g$.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
         ), actor="human"
     )
     eng.add_edge(KnowledgeEdge(source="C01", target="A01", kind=EdgeKind.ASSUMES))
@@ -150,7 +150,7 @@ def test_card_template_is_visual_only_and_triggers_zero_staleness(tmp_path: Path
             kind=ClaimKind.ASSUMPTION,
             title="Dispersive regime bound",
             statement="Valid when $g / \\Delta \\ll 1$.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             card_template=CardTemplate.REGIME_SUMMARY,
         )
     )
@@ -161,18 +161,23 @@ def test_card_template_is_visual_only_and_triggers_zero_staleness(tmp_path: Path
     assert changed.pinned_layout is True
     assert changed.semantic_sha256() == baseline_sha
     c1 = eng.get_node("C01")
-    assert c1 is not None and c1.status is EpistemicStatus.VERIFIED
+    assert c1 is not None and c1.status is EpistemicStatus.ACCEPTED
 
     vis_updated = eng.update_visual_layout("A01", card_template=CardTemplate.FIGURE_FOCUS)
     assert vis_updated.semantic_sha256() == baseline_sha
     c1_after_vis = eng.get_node("C01")
-    assert c1_after_vis is not None and c1_after_vis.status is EpistemicStatus.VERIFIED
+    assert c1_after_vis is not None and c1_after_vis.status is EpistemicStatus.ACCEPTED
 
+    c1_before = eng.store.claim_path("C01").read_bytes()
     eng.upsert_node(
         vis_updated.model_copy(update={"statement": "Valid only for $g / \\Delta < 0.05$."})
     )
-    c1_stale = eng.get_node("C01")
-    assert c1_stale is not None and c1_stale.status is EpistemicStatus.STALE
+    c1_after = eng.get_node("C01")
+    assert c1_after is not None and c1_after.status is EpistemicStatus.ACCEPTED
+    assert eng.store.claim_path("C01").read_bytes() == c1_before
+    c1_stale = eng.get_claim_staleness("C01")
+    assert c1_stale.level == "direct"
+    assert c1_stale.severity == "soft"
 
 
 @pytest.mark.unit

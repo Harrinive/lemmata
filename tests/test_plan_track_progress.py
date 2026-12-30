@@ -257,7 +257,7 @@ def test_verified_claim_does_not_stay_running_under_discuss_session(
         ClaimNode(
             id="Q-01",
             kind=ClaimKind.QUESTION,
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             title="Open question",
         ),
         actor="agent",
@@ -266,10 +266,10 @@ def test_verified_claim_does_not_stay_running_under_discuss_session(
         ClaimNode(
             id="A-01",
             kind=ClaimKind.ASSUMPTION,
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             title="Verified Hamiltonian assumption",
         ),
-        actor="agent",
+        actor="human",
     )
 
     mark_active_session(tmp_path, "sess-discuss", role="discuss")
@@ -283,7 +283,7 @@ def test_verified_claim_does_not_stay_running_under_discuss_session(
         ClaimNode(
             id="A-02",
             kind=ClaimKind.ASSUMPTION,
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             title="Draft assumption",
         ),
         actor="agent",
@@ -295,10 +295,10 @@ def test_verified_claim_does_not_stay_running_under_discuss_session(
         ClaimNode(
             id="A-02",
             kind=ClaimKind.ASSUMPTION,
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             title="Draft assumption",
         ),
-        actor="agent",
+        actor="human",
     )
     attach_claims_to_active_session(tmp_path, ["A-02"], session_id="sess-discuss")
     assert "A-02" not in list_active_work(tmp_path)[0].claim_ids

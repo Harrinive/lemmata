@@ -3,9 +3,16 @@
 from __future__ import annotations
 
 import contextlib
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+
+_TEX_COMMENT_RE = re.compile(r"(?<!\\)%[^\n]*")
+_TEX_STANDALONE_CLASS_RE = re.compile(r"\\documentclass(?:\s*\[[^\]]*\])?\s*\{\s*standalone\s*\}")
+_TEX_BEGIN_DOC_RE = re.compile(r"\\begin\s*\{\s*document\s*\}")
+_NON_FIGURE_TEX_STEMS = frozenset({"caption", "captions", "macros", "preamble", "palette", "style"})
+_MAX_TEX_INSPECT_BYTES = 262_144
 
 fcntl: Any
 try:
@@ -62,3 +69,22 @@ def resolve_workspace_file(workspace_root: Path, raw_path: str, *,
         if not 1 <= first <= last <= count:
             return None
     return resolved.relative_to(root_resolved).as_posix()
+
+
+def is_standalone_tex_figure(path: Path) -> bool:
+    """Return True iff `path` is a standalone LaTeX/TikZ figure (`\\documentclass[...]{standalone}`)."""
+    if path.suffix.lower() != ".tex" or not path.is_file():
+        return False
+    stem = path.stem.lower()
+    if stem in _NON_FIGURE_TEX_STEMS or stem.endswith(("-style", "_style")):
+        return False
+    try:
+        with path.open("rb") as fh:
+            raw = fh.read(_MAX_TEX_INSPECT_BYTES)
+    except OSError:
+        return False
+    text = raw.decode("utf-8", errors="ignore")
+    stripped = _TEX_COMMENT_RE.sub("", text)
+    return bool(
+        _TEX_STANDALONE_CLASS_RE.search(stripped) and _TEX_BEGIN_DOC_RE.search(stripped)
+    )

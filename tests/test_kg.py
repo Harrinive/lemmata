@@ -33,7 +33,7 @@ def test_markdown_round_trip_and_horizontal_rule_in_body() -> None:
             "---\n\n"
             "Second-order curvature dominates $T_\\phi$."
         ),
-        status=EpistemicStatus.VERIFIED,
+        status=EpistemicStatus.ACCEPTED,
         regime={"E_J_GHz": 4.0, "E_C_GHz": 1.0, "E_L_GHz": 0.5},
         artifacts=[
             ArtifactRef(
@@ -176,7 +176,7 @@ def test_visual_edit_isolation_triggers_zero_staleness(tmp_path: Path) -> None:
             kind=ClaimKind.ASSUMPTION,
             title="Low-flux limit",
             statement="Valid for phi_ext near 0.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             layout_x=0.0,
             layout_y=0.0,
             color="#64748b",
@@ -189,7 +189,7 @@ def test_visual_edit_isolation_triggers_zero_staleness(tmp_path: Path) -> None:
             kind=ClaimKind.NUMERIC,
             title="Transition frequency",
             statement="f_01 = 4.2 GHz.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
         ),
         actor="human",
     )
@@ -209,7 +209,7 @@ def test_visual_edit_isolation_triggers_zero_staleness(tmp_path: Path) -> None:
     assert moved.semantic_sha256() == hash_before
     c1 = engine.get_node("C01")
     assert c1 is not None
-    assert c1.status == EpistemicStatus.VERIFIED
+    assert c1.status == EpistemicStatus.ACCEPTED
 
     # Visual-only edit via full upsert_node
     moved_again = moved.model_copy(update={"layout_x": 999.0, "color": "#22c55e"})
@@ -217,17 +217,22 @@ def test_visual_edit_isolation_triggers_zero_staleness(tmp_path: Path) -> None:
     assert saved_again.semantic_sha256() == hash_before
     c1_after = engine.get_node("C01")
     assert c1_after is not None
-    assert c1_after.status == EpistemicStatus.VERIFIED
+    assert c1_after.status == EpistemicStatus.ACCEPTED
 
-    # Semantic edit DOES change semantic_sha256 and marks downstream C01 STALE
+    # Semantic edit DOES change semantic_sha256 and derives direct staleness on C01 without rewriting C01.md
+    c1_before = engine.store.claim_path("C01").read_bytes()
     semantic_edit = saved_again.model_copy(
         update={"statement": "Updated validity: phi_ext near 0.5."}
     )
     saved_semantic = engine.upsert_node(semantic_edit)
     assert saved_semantic.semantic_sha256() != hash_before
-    c1_stale = engine.get_node("C01")
-    assert c1_stale is not None
-    assert c1_stale.status == EpistemicStatus.STALE
+    c1_after = engine.get_node("C01")
+    assert c1_after is not None
+    assert c1_after.status == EpistemicStatus.ACCEPTED
+    assert engine.store.claim_path("C01").read_bytes() == c1_before
+    c1_stale = engine.get_claim_staleness("C01")
+    assert c1_stale.level == "direct"
+    assert c1_stale.severity == "soft"
 
 
 @pytest.mark.unit
@@ -242,16 +247,17 @@ def test_cycle_safe_staleness_refutation_blast_radius_and_manuscript_files(
             id="A01",
             kind=ClaimKind.ASSUMPTION,
             title="Harmonic cutoff N=40",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             conventions_sha256="conv-v1",
-        )
+        ),
+        actor="human",
     )
     engine.upsert_node(
         ClaimNode(
             id="E01",
             kind=ClaimKind.NUMERIC,
             title="Sweep run 01",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             artifacts=[ArtifactRef(run_id="run-1", logic_hash="logic-v1")],
         ),
         actor="human",
@@ -261,23 +267,25 @@ def test_cycle_safe_staleness_refutation_blast_radius_and_manuscript_files(
             id="L01",
             kind=ClaimKind.ANALYTIC,
             title="Dressed spectrum lemma",
-            status=EpistemicStatus.VERIFIED,
-        )
+            status=EpistemicStatus.ACCEPTED,
+        ),
+        actor="human",
     )
     engine.upsert_node(
         ClaimNode(
             id="L02",
             kind=ClaimKind.ANALYTIC,
             title="Mutual consistency lemma",
-            status=EpistemicStatus.VERIFIED,
-        )
+            status=EpistemicStatus.ACCEPTED,
+        ),
+        actor="human",
     )
     engine.upsert_node(
         ClaimNode(
             id="C01",
             kind=ClaimKind.NUMERIC,
             title="Main chi shift claim",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             artifacts=[ArtifactRef(file="paper/main.tex", line_start=88)],
         ),
         actor="human",
@@ -287,7 +295,7 @@ def test_cycle_safe_staleness_refutation_blast_radius_and_manuscript_files(
             id="F01",
             kind=ClaimKind.NUMERIC,
             title="Figure 1 spectrum",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             artifacts=[ArtifactRef(file="paper/figs/spectrum.pdf")],
         ),
         actor="human",
@@ -297,7 +305,7 @@ def test_cycle_safe_staleness_refutation_blast_radius_and_manuscript_files(
             id="X01",
             kind=ClaimKind.NUMERIC,
             title="Unrelated readout claim",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
         ),
         actor="human",
     )
@@ -306,7 +314,7 @@ def test_cycle_safe_staleness_refutation_blast_radius_and_manuscript_files(
             id="E_REF",
             kind=ClaimKind.NUMERIC,
             title="N=100 convergence test failed N=40",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
         ),
         actor="human",
     )
@@ -319,10 +327,12 @@ def test_cycle_safe_staleness_refutation_blast_radius_and_manuscript_files(
     engine.add_edge(KnowledgeEdge(source="C01", target="L02", kind=EdgeKind.DERIVED_FROM))
     engine.add_edge(KnowledgeEdge(source="F01", target="C01", kind=EdgeKind.VISUALIZES))
 
-    # Refute A01 -> cycle-safe BFS should reach L01 -> L02 -> C01 -> F01, leaving X01 verified
+    # Refute A01 -> cycle-safe BFS should reach L01 -> L02 -> C01 -> F01, leaving X01 fresh
     report = engine.refute_claim("A01", reason="Fails convergence at N=100", evidence_id="E_REF")
     assert report.refuted_id == "A01"
+    assert report.severity == "hard"
     assert report.directly_affected == ["L01"]
+    assert report.indirectly_affected == ["C01", "F01", "L02"]
     assert report.transitively_affected == ["C01", "F01", "L01", "L02"]
     assert report.affected_manuscript_files == ["paper/figs/spectrum.pdf", "paper/main.tex"]
     assert len(report.bottleneck_assumptions) >= 1
@@ -330,36 +340,39 @@ def test_cycle_safe_staleness_refutation_blast_radius_and_manuscript_files(
     assert report.bottleneck_assumptions[0].downstream_count == 4
 
     assert engine.get_node("A01").status == EpistemicStatus.REFUTED  # type: ignore[union-attr]
+    smap = engine.get_staleness_map()
+    assert smap["L01"].level == "direct"
+    assert smap["L01"].severity == "hard"
+    for cid in ("L02", "C01", "F01"):
+        assert smap[cid].level == "indirect"
+        assert smap[cid].severity == "hard"
+        assert smap[cid].waiting_on == ["L01"]
     for cid in ("L01", "L02", "C01", "F01"):
-        assert engine.get_node(cid).status == EpistemicStatus.STALE  # type: ignore[union-attr]
-    assert engine.get_node("X01").status == EpistemicStatus.VERIFIED  # type: ignore[union-attr]
+        assert engine.get_node(cid).status == EpistemicStatus.ACCEPTED  # type: ignore[union-attr]
+    assert smap["X01"].level == "fresh"
+
+    # Confirming 1-hop checkpoint L01 clears L01 and its indirect descendants L02, C01, F01.
+    accept_res = engine.accept_claim("L01", actor="researcher")
+    assert accept_res["confirmed_staleness"] is True
+    assert accept_res["cleared_indirect"] == ["C01", "F01", "L02"]
 
     # Soft `supports` edges must NOT propagate staleness (prevents corroboration ping-pong cycles).
-    for cid in ("L01", "L02", "C01", "F01"):
-        node = engine.get_node(cid)
-        assert node is not None
-        engine.upsert_node(
-            node.model_copy(update={"status": EpistemicStatus.VERIFIED}),
-            actor="human",
-            auto_propagate=False,
-        )
     soft_logic_reports = engine.flag_logic_hash_change("logic-v1", "logic-v2")
     assert len(soft_logic_reports) == 1
     assert soft_logic_reports[0].trigger_id == "E01"
     assert soft_logic_reports[0].transitively_affected == []
-    assert engine.get_node("L01").status == EpistemicStatus.VERIFIED  # type: ignore[union-attr]
+    assert engine.get_claim_staleness("L01").level == "fresh"
 
     # Hard dependency edge (`L01 --derived_from--> E01`) DOES propagate logic_hash staleness.
-    engine.upsert_node(
-        engine.get_node("E01").model_copy(update={"status": EpistemicStatus.VERIFIED}),  # type: ignore[union-attr]
-        actor="human",
-        auto_propagate=False,
-    )
+    engine.accept_claim("E01", actor="researcher")
     engine.add_edge(KnowledgeEdge(source="L01", target="E01", kind=EdgeKind.DERIVED_FROM))
     logic_reports = engine.flag_logic_hash_change("logic-v1", "logic-v2")
     assert len(logic_reports) == 1
     assert logic_reports[0].trigger_id == "E01"
+    assert logic_reports[0].directly_affected == ["L01"]
     assert set(logic_reports[0].transitively_affected) == {"L01", "L02", "C01", "F01"}
+    assert engine.get_claim_staleness("L01").level == "direct"
+    assert engine.get_claim_staleness("C01").level == "indirect"
 
     # Verify conventions_sha256 drift check
     engine.upsert_node(
@@ -367,7 +380,7 @@ def test_cycle_safe_staleness_refutation_blast_radius_and_manuscript_files(
             id="C_CONV",
             kind=ClaimKind.NUMERIC,
             title="Conventions-pinned claim",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             conventions_sha256="conv-old",
         ),
         actor="human",
@@ -415,7 +428,7 @@ def test_knowledge_pr_propose_diff_non_mutating_then_apply(tmp_path: Path) -> No
             kind=ClaimKind.NUMERIC,
             title="Duplicate claim A",
             statement="Statement A.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             cluster="old",
         ),
         actor="human",
@@ -426,7 +439,7 @@ def test_knowledge_pr_propose_diff_non_mutating_then_apply(tmp_path: Path) -> No
             kind=ClaimKind.NUMERIC,
             title="Duplicate claim B",
             statement="Statement B.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             cluster="old",
         ),
         actor="human",
@@ -437,7 +450,7 @@ def test_knowledge_pr_propose_diff_non_mutating_then_apply(tmp_path: Path) -> No
             kind=ClaimKind.NUMERIC,
             title="Downstream claim",
             statement="Uses C01.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
         ),
         actor="human",
     )
@@ -493,7 +506,7 @@ def test_knowledge_pr_propose_diff_non_mutating_then_apply(tmp_path: Path) -> No
 
     # Pure recluster PR triggers ZERO staleness on verified claims
     engine.upsert_node(
-        merged.model_copy(update={"status": EpistemicStatus.VERIFIED}),
+        merged.model_copy(update={"status": EpistemicStatus.ACCEPTED}),
         actor="human",
         auto_propagate=False,
     )
@@ -503,7 +516,7 @@ def test_knowledge_pr_propose_diff_non_mutating_then_apply(tmp_path: Path) -> No
         operations=[{"op": "recluster", "node_ids": ["C_MERGED"], "cluster": "final"}],
     )
     engine.apply_proposal(recluster_pr)
-    assert engine.get_node("C_MERGED").status == EpistemicStatus.VERIFIED  # type: ignore[union-attr]
+    assert engine.get_node("C_MERGED").status == EpistemicStatus.ACCEPTED  # type: ignore[union-attr]
     assert engine.verify_event_log().valid is True
 
 
@@ -516,7 +529,7 @@ def test_knowledge_pr_split_and_supersede(tmp_path: Path) -> None:
             kind=ClaimKind.ASSUMPTION,
             title="Base assumption",
             statement="Valid at T < 20 mK.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
         )
     )
     engine.upsert_node(
@@ -525,7 +538,7 @@ def test_knowledge_pr_split_and_supersede(tmp_path: Path) -> None:
             kind=ClaimKind.NUMERIC,
             title="Broad claim covering two regimes",
             statement="Applies to both low-flux and half-flux.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
         ),
         actor="human",
     )
@@ -582,7 +595,7 @@ def test_knowledge_pr_split_and_supersede(tmp_path: Path) -> None:
     )
     engine.apply_proposal(sup_pr)
     assert engine.get_node("C10b").status == EpistemicStatus.SUPERSEDED  # type: ignore[union-attr]
-    assert engine.get_node("C10b_v2").status == EpistemicStatus.VERIFIED  # type: ignore[union-attr]
+    assert engine.get_node("C10b_v2").status == EpistemicStatus.ACCEPTED  # type: ignore[union-attr]
 
 
 @pytest.mark.unit
@@ -638,7 +651,7 @@ def test_curated_by_and_user_locked_round_trip_and_backward_compat(tmp_path: Pat
         ClaimNode(
             id="C_DOWN",
             title="Downstream claim",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
         ),
         actor="human",
     )
@@ -648,7 +661,7 @@ def test_curated_by_and_user_locked_round_trip_and_backward_compat(tmp_path: Pat
     engine.upsert_node(toggled)
     downstream = engine.get_node("C_DOWN")
     assert downstream is not None
-    assert downstream.status == EpistemicStatus.VERIFIED
+    assert downstream.status == EpistemicStatus.ACCEPTED
 
 
 @pytest.mark.unit
@@ -698,7 +711,7 @@ def test_knowledge_pr_update_node_coerces_json_artifacts_and_status(tmp_path: Pa
             id="C_PR",
             title="Original claim",
             statement="Initial statement.",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             layout_x=100.0,
             layout_y=200.0,
             pinned_layout=True,
@@ -724,7 +737,7 @@ def test_knowledge_pr_update_node_coerces_json_artifacts_and_status(tmp_path: Pa
     assert applied == ["C_PR"]
     node = engine.get_node("C_PR")
     assert node is not None
-    assert node.status == EpistemicStatus.VERIFIED
+    assert node.status == EpistemicStatus.ACCEPTED
     assert len(node.artifacts) == 1
     assert node.artifacts[0].file == "figs/spectrum.png"
     assert node.layout_x == 100.0
@@ -789,7 +802,7 @@ def test_propose_and_apply_rebuild_sqlite_index_and_support_non_destructive_alia
             id="C_VSC",
             title="Half-flux transition frequency",
             statement="Initial estimate: $f_{01} = 0.487$ GHz at $N_{\\mathrm{cut}} = 60$.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             artifacts=[ArtifactRef(file="runs/old.h5", run_id="run-0")],
             tags=["fluxonium"],
         ),
@@ -829,7 +842,7 @@ def test_propose_and_apply_rebuild_sqlite_index_and_support_non_destructive_alia
     second_note = "\nFollow-up human note: keep for Fig. 1b.\n"
     md_path.write_text(md_path.read_text(encoding="utf-8") + second_note, encoding="utf-8")
 
-    with pytest.raises(ValueError, match="stale"):
+    with pytest.raises(ValueError, match="outdated"):
         engine.apply_proposal(proposal.proposal_id, actor="human")
     proposal = engine.propose_refactor(proposal.title, proposal.rationale, proposal.operations)
     applied = engine.apply_proposal(proposal.proposal_id, actor="human")
@@ -883,7 +896,7 @@ def test_claim_priority_round_trip_sqlite_rebuild_and_pr_update(tmp_path: Path) 
         id="C_CORE",
         title="Topological 2D LIL-free bottleneck no-go",
         statement="A LIL-free 2D lattice forces a $\\sqrt{N}$ degree bottleneck.",
-        status=EpistemicStatus.VERIFIED,
+        status=EpistemicStatus.ACCEPTED,
         priority=ClaimPriority.CORE,
         priority_rationale="Main-text scaling obstruction.",
     )
@@ -941,7 +954,7 @@ def test_dismiss_proposal_and_canvas_rpc_leave_claims_untouched(tmp_path: Path) 
             kind=ClaimKind.NUMERIC,
             title="Original verified claim",
             statement="Canonical claim text stays untouched on proposal dismissal.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
         ),
         actor="human",
     )
@@ -1030,7 +1043,7 @@ def test_automated_staleness_preserves_curator_watermarks_without_unprotecting_h
             kind=ClaimKind.NUMERIC,
             title="Upstream claim",
             statement="Initial upstream value.",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             conventions_sha256="conv-v1",
             artifacts=[ArtifactRef(file="solver.py", logic_hash="logic-v1")],
             curated_by="agent",
@@ -1043,7 +1056,7 @@ def test_automated_staleness_preserves_curator_watermarks_without_unprotecting_h
             kind=ClaimKind.NUMERIC,
             title="Agent downstream claim",
             statement="Depends on C-UP.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             conventions_sha256="conv-v1",
             artifacts=[ArtifactRef(file="solver.py", logic_hash="logic-v1")],
             curated_by="agent",
@@ -1056,7 +1069,7 @@ def test_automated_staleness_preserves_curator_watermarks_without_unprotecting_h
             kind=ClaimKind.NUMERIC,
             title="Human-edited downstream claim",
             statement="Initial draft.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             conventions_sha256="conv-v1",
             artifacts=[ArtifactRef(file="solver.py", logic_hash="logic-v1")],
             curated_by="agent",
@@ -1082,31 +1095,26 @@ def test_automated_staleness_preserves_curator_watermarks_without_unprotecting_h
     )
     engine.rebuild_index()
 
-    # 1. propagate_staleness via upstream update must NOT fabricate a human edit on C-AGENT.
+    # 1. Upstream update derives direct staleness WITHOUT rewriting C-AGENT.md / C-HUMAN.md or drifting watermarks.
+    agent_before = engine.store.claim_path("C-AGENT").read_bytes()
+    human_before = engine.store.claim_path("C-HUMAN").read_bytes()
     engine.upsert_node(
         engine.get_node("C-UP").model_copy(update={"statement": "Updated upstream value."}),  # type: ignore[union-attr]
         actor="agent",
     )
-    marks = engine._read_ownership_watermarks()
-    agent_after = engine.get_node("C-AGENT")
-    human_after = engine.get_node("C-HUMAN")
-    assert agent_after is not None and agent_after.status == EpistemicStatus.STALE
-    assert human_after is not None and human_after.status == EpistemicStatus.STALE
-    assert is_claim_protected(agent_after, marks) == (False, "")
-    assert is_claim_protected(human_after, marks)[0] is True
+    assert engine.store.claim_path("C-AGENT").read_bytes() == agent_before
+    assert engine.store.claim_path("C-HUMAN").read_bytes() == human_before
+    assert engine.get_claim_staleness("C-AGENT").level == "direct"
+    assert engine.get_claim_staleness("C-HUMAN").level == "direct"
 
-    # Reset C-AGENT and C-HUMAN back to verified (updating only C-AGENT watermark) for conventions/logic/reconcile checks.
+    # 2. Trigger-level status flips (conventions/logic) preserve C-AGENT watermark while keeping C-HUMAN protected,
+    #    and external reconcile derives direct staleness without rewriting downstream files.
     for trigger_mode in ("conventions", "logic", "reconcile"):
-        re_agent = engine.upsert_node(
-            engine.get_node("C-AGENT").model_copy(update={"status": EpistemicStatus.VERIFIED}),  # type: ignore[union-attr]
-            actor="human",
-            auto_propagate=False,
-        )
-        re_human = engine.upsert_node(
-            engine.get_node("C-HUMAN").model_copy(update={"status": EpistemicStatus.VERIFIED}),  # type: ignore[union-attr]
-            actor="human",
-            auto_propagate=False,
-        )
+        engine.accept_claim("C-AGENT", actor="researcher")
+        engine.accept_claim("C-HUMAN", actor="researcher")
+        re_agent = engine.get_node("C-AGENT")
+        re_human = engine.get_node("C-HUMAN")
+        assert re_agent is not None and re_human is not None
         update_curator_watermarks(
             tmp_path,
             updates={"C-AGENT": re_agent.semantic_sha256()},
@@ -1115,14 +1123,28 @@ def test_automated_staleness_preserves_curator_watermarks_without_unprotecting_h
         # Verified claims are protected until invalidated to stale.
         assert is_claim_protected(re_agent, engine._read_ownership_watermarks()) == (
             True,
-            "claim is verified",
+            "claim is accepted",
         )
         assert is_claim_protected(re_human, engine._read_ownership_watermarks())[0] is True
 
         if trigger_mode == "conventions":
             engine.flag_conventions_change("conv-v2", actor="curator")
+            marks_now = engine._read_ownership_watermarks()
+            live_agent = engine.get_node("C-AGENT")
+            live_human = engine.get_node("C-HUMAN")
+            assert live_agent is not None and live_agent.status == EpistemicStatus.STALE
+            assert live_human is not None and live_human.status == EpistemicStatus.STALE
+            assert is_claim_protected(live_agent, marks_now) == (False, "")
+            assert is_claim_protected(live_human, marks_now)[0] is True
         elif trigger_mode == "logic":
             engine.flag_logic_hash_change("logic-v1", "logic-v2", actor="curator")
+            marks_now = engine._read_ownership_watermarks()
+            live_agent = engine.get_node("C-AGENT")
+            live_human = engine.get_node("C-HUMAN")
+            assert live_agent is not None and live_agent.status == EpistemicStatus.STALE
+            assert live_human is not None and live_human.status == EpistemicStatus.STALE
+            assert is_claim_protected(live_agent, marks_now) == (False, "")
+            assert is_claim_protected(live_human, marks_now)[0] is True
         else:
             engine.reconcile_claims()  # ensure baseline exists
             up_path = engine.store.claim_path("C-UP")
@@ -1135,14 +1157,10 @@ def test_automated_staleness_preserves_curator_watermarks_without_unprotecting_h
             reconciled = engine.reconcile_claims()
             assert "C-AGENT" in reconciled["stale_claim_ids"]
             assert "C-HUMAN" in reconciled["stale_claim_ids"]
-
-        marks_now = engine._read_ownership_watermarks()
-        live_agent = engine.get_node("C-AGENT")
-        live_human = engine.get_node("C-HUMAN")
-        assert live_agent is not None and live_agent.status == EpistemicStatus.STALE
-        assert live_human is not None and live_human.status == EpistemicStatus.STALE
-        assert is_claim_protected(live_agent, marks_now) == (False, "")
-        assert is_claim_protected(live_human, marks_now)[0] is True
+            assert engine.get_claim_staleness("C-AGENT").level == "direct"
+            assert engine.get_claim_staleness("C-HUMAN").level == "direct"
+            assert engine.get_node("C-AGENT").status == EpistemicStatus.ACCEPTED  # type: ignore[union-attr]
+            assert engine.get_node("C-HUMAN").status == EpistemicStatus.ACCEPTED  # type: ignore[union-attr]
 
 
 @pytest.mark.unit
@@ -1248,7 +1266,7 @@ def test_proposal_dependency_scope_ignores_unrelated_claims_across_all_ops(
         [{"op": "delete_node", "node_id": "Z-DEL"}],
     )
     engine.upsert_node(ClaimNode(id="U-UNREL", title="Unrelated", statement="No edge to Z-DEL."))
-    assert engine.proposal_is_stale(pr_del) is False
+    assert engine.proposal_is_outdated(pr_del) is False
 
     # Adding a new incoming neighbor trips staleness and names the neighbor.
     engine.upsert_node(ClaimNode(id="N-NEW", title="New incoming", statement="Points to Z-DEL."))
@@ -1283,7 +1301,7 @@ def test_proposal_dependency_scope_ignores_unrelated_claims_across_all_ops(
         [{"op": "merge", "source_ids": ["M-1", "M-2"], "target_id": "M-MERGED", "delete_sources": True}],
     )
     engine.upsert_node(ClaimNode(id="U-UNREL2", title="Unrelated 2", statement="Independent."))
-    assert engine.proposal_is_stale(pr_merge) is False
+    assert engine.proposal_is_outdated(pr_merge) is False
     engine.apply_proposal(pr_merge.proposal_id, actor="researcher")
     assert engine.get_node("M-MERGED") is not None
     assert engine.get_node("M-1") is None
@@ -1318,7 +1336,7 @@ def test_refresh_proposal_rebases_drifted_target_and_handles_already_applied_and
 
     # Creating an unrelated claim S-01 leaves pr_edge fresh.
     engine.upsert_node(ClaimNode(id="S-01", title="Floquet validation", statement="Side claim."))
-    assert engine.proposal_is_stale(pr_edge) is False
+    assert engine.proposal_is_outdated(pr_edge) is False
 
     # Approving pr_update legitimately changes C-03.md, making pr_edge stale on C-03.
     apply_res = dispatch_canvas_rpc(
@@ -1334,7 +1352,7 @@ def test_refresh_proposal_rebases_drifted_target_and_handles_already_applied_and
     assert "C-03" in edge_item["stale_reason"]
 
     # Direct apply stays strictly bound to reviewed preview_hashes.
-    with pytest.raises(ValueError, match="stale"):
+    with pytest.raises(ValueError, match="outdated"):
         engine.apply_proposal(pr_edge.proposal_id, actor="researcher")
 
     # Refresh rebases pr_edge in place onto the updated C-03 without changing proposal_id.
@@ -1402,7 +1420,7 @@ def test_dismiss_and_apply_proposal_are_fully_reversible_via_change_history(
             id="C-04",
             title="Stage 4",
             statement="Depends on C-03.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
         ),
         actor="human",
     )
@@ -1445,7 +1463,7 @@ def test_dismiss_and_apply_proposal_are_fully_reversible_via_change_history(
     engine.reopen_proposal(pr.proposal_id, actor="researcher")
     assert prop_file.read_text(encoding="utf-8") == raw_before
 
-    # 2. Apply -> revert_change restores BOTH claims (including downstream staleness) AND the pending proposal.
+    # 2. Apply -> derives staleness on C-04 without rewriting C-04.md; revert_change restores C-03, fresh C-04, and proposal.
     c3_before = engine.store.read_raw_markdown("C-03")
     c4_before = engine.store.read_raw_markdown("C-04")
     apply_res = dispatch_canvas_rpc(
@@ -1455,11 +1473,13 @@ def test_dismiss_and_apply_proposal_are_fully_reversible_via_change_history(
     assert isinstance(apply_chg, str) and apply_chg
     assert not prop_file.exists()
     assert engine.get_node("C-03").statement == "Updated C-03."  # type: ignore[union-attr]
-    assert engine.get_node("C-04").status == EpistemicStatus.STALE  # type: ignore[union-attr]
+    assert engine.store.read_raw_markdown("C-04") == c4_before
+    assert engine.get_claim_staleness("C-04").level == "direct"
 
     dispatch_canvas_rpc(tmp_path, "kg.revert_change", {"change_id": apply_chg})
     assert engine.store.read_raw_markdown("C-03") == c3_before
     assert engine.store.read_raw_markdown("C-04") == c4_before
+    assert engine.get_claim_staleness("C-04").level == "fresh"
     assert prop_file.is_file()
     assert prop_file.read_text(encoding="utf-8") == raw_before
     re_listed = WorkbenchService(tmp_path).list_knowledge_proposals()
@@ -1477,19 +1497,19 @@ def test_proposed_drafts_and_question_nodes_exempt_from_staleness_propagation(
 
     engine = KnowledgeGraphEngine(tmp_path)
     engine.upsert_node(
-        ClaimNode(id="C-01", kind=ClaimKind.ASSUMPTION, title="Base", statement="v1", status=EpistemicStatus.VERIFIED),
+        ClaimNode(id="C-01", kind=ClaimKind.ASSUMPTION, title="Base", statement="v1", status=EpistemicStatus.ACCEPTED),
         actor="human",
     )
     c_draft = engine.upsert_node(
-        ClaimNode(id="C-DRAFT", kind=ClaimKind.NUMERIC, title="Uncomputed draft", statement="Planned", status=EpistemicStatus.PROPOSED),
+        ClaimNode(id="C-DRAFT", kind=ClaimKind.NUMERIC, title="Uncomputed draft", statement="Planned", status=EpistemicStatus.WORKING),
         actor="agent",
     )
     q_open = engine.upsert_node(
-        ClaimNode(id="Q-01", kind=ClaimKind.QUESTION, title="Open follow-up", statement="How does kappa act?", status=EpistemicStatus.PROPOSED),
+        ClaimNode(id="Q-01", kind=ClaimKind.QUESTION, title="Open follow-up", statement="How does kappa act?", status=EpistemicStatus.WORKING),
         actor="agent",
     )
     c_ver = engine.upsert_node(
-        ClaimNode(id="C-VER", kind=ClaimKind.NUMERIC, title="Verified downstream", statement="Measured", status=EpistemicStatus.VERIFIED),
+        ClaimNode(id="C-VER", kind=ClaimKind.NUMERIC, title="Verified downstream", statement="Measured", status=EpistemicStatus.ACCEPTED),
         actor="human",
     )
     assert is_claim_staleness_eligible(c_draft) is False
@@ -1500,14 +1520,19 @@ def test_proposed_drafts_and_question_nodes_exempt_from_staleness_propagation(
     engine.add_edge(KnowledgeEdge(source="Q-01", target="C-01", kind=EdgeKind.DEPENDS_ON))
     engine.add_edge(KnowledgeEdge(source="C-VER", target="C-DRAFT", kind=EdgeKind.DEPENDS_ON))
 
+    c_ver_before = engine.store.claim_path("C-VER").read_bytes()
     engine.upsert_node(
         engine.get_node("C-01").model_copy(update={"statement": "v2"}),  # type: ignore[union-attr]
         actor="human",
     )
-    assert engine.get_node("C-DRAFT").status == EpistemicStatus.PROPOSED  # type: ignore[union-attr]
-    assert engine.get_node("Q-01").status == EpistemicStatus.PROPOSED  # type: ignore[union-attr]
-    # Causal traversal passed through C-DRAFT to invalidate downstream VERIFIED claim C-VER.
-    assert engine.get_node("C-VER").status == EpistemicStatus.STALE  # type: ignore[union-attr]
+    assert engine.get_node("C-DRAFT").status == EpistemicStatus.WORKING  # type: ignore[union-attr]
+    assert engine.get_node("Q-01").status == EpistemicStatus.WORKING  # type: ignore[union-attr]
+    assert engine.get_claim_staleness("C-DRAFT").level == "fresh"
+    assert engine.get_claim_staleness("Q-01").level == "fresh"
+    # Causal traversal passed through C-DRAFT to derive direct staleness on C-VER without rewriting C-VER.md.
+    assert engine.store.claim_path("C-VER").read_bytes() == c_ver_before
+    assert engine.get_node("C-VER").status == EpistemicStatus.ACCEPTED  # type: ignore[union-attr]
+    assert engine.get_claim_staleness("C-VER").level == "direct"
 
 
 @pytest.mark.unit
@@ -1521,7 +1546,7 @@ def test_supports_edge_does_not_create_staleness_ping_pong_cycle(tmp_path: Path)
                 kind=ClaimKind.NUMERIC,
                 title=f"Stage {cid}",
                 statement=f"Initial {cid}.",
-                status=EpistemicStatus.VERIFIED,
+                status=EpistemicStatus.ACCEPTED,
             ),
             actor="human",
         )
@@ -1530,24 +1555,24 @@ def test_supports_edge_does_not_create_staleness_ping_pong_cycle(tmp_path: Path)
     engine.add_edge(KnowledgeEdge(source="C-05", target="C-04", kind=EdgeKind.DEPENDS_ON))
     engine.add_edge(KnowledgeEdge(source="C-05", target="C-03", kind=EdgeKind.SUPPORTS))
 
-    # Updating C-04 stales C-05 (hard dependent) but must NOT walk C-05 --supports--> C-03!
+    # Updating C-04 derives direct staleness on C-05 (hard dependent) without walking C-05 --supports--> C-03!
     engine.upsert_node(
         engine.get_node("C-04").model_copy(update={"statement": "Updated C-04."}),  # type: ignore[union-attr]
         actor="human",
     )
-    assert engine.get_node("C-05").status == EpistemicStatus.STALE  # type: ignore[union-attr]
-    assert engine.get_node("C-03").status == EpistemicStatus.VERIFIED  # type: ignore[union-attr]
+    assert engine.get_claim_staleness("C-05").level == "direct"
+    assert engine.get_claim_staleness("C-03").level == "fresh"
 
     # Updating C-05 back to verified must NOT walk C-05 --supports--> C-03 -> C-04!
     engine.upsert_node(
         engine.get_node("C-05").model_copy(
-            update={"statement": "Updated C-05.", "status": EpistemicStatus.VERIFIED}
+            update={"statement": "Updated C-05.", "status": EpistemicStatus.ACCEPTED}
         ),  # type: ignore[union-attr]
         actor="human",
     )
-    assert engine.get_node("C-03").status == EpistemicStatus.VERIFIED  # type: ignore[union-attr]
-    assert engine.get_node("C-04").status == EpistemicStatus.VERIFIED  # type: ignore[union-attr]
-    assert engine.get_node("C-05").status == EpistemicStatus.VERIFIED  # type: ignore[union-attr]
+    assert engine.get_claim_staleness("C-03").level == "fresh"
+    assert engine.get_claim_staleness("C-04").level == "fresh"
+    assert engine.get_claim_staleness("C-05").level == "fresh"
 
 
 @pytest.mark.unit
@@ -1559,11 +1584,11 @@ def test_change_batch_defers_staleness_excludes_peers_and_avoids_false_human_edi
 
     engine = KnowledgeGraphEngine(tmp_path)
     for cid, status, actor in (
-        ("C-02", EpistemicStatus.VERIFIED, "human"),
-        ("C-03", EpistemicStatus.VERIFIED, "human"),
-        ("C-04", EpistemicStatus.VERIFIED, "human"),
-        ("C-OUTSIDE", EpistemicStatus.VERIFIED, "human"),
-        ("C-05", EpistemicStatus.PROPOSED, "agent"),
+        ("C-02", EpistemicStatus.ACCEPTED, "human"),
+        ("C-03", EpistemicStatus.ACCEPTED, "human"),
+        ("C-04", EpistemicStatus.ACCEPTED, "human"),
+        ("C-OUTSIDE", EpistemicStatus.ACCEPTED, "human"),
+        ("C-05", EpistemicStatus.WORKING, "agent"),
     ):
         engine.upsert_node(
             ClaimNode(
@@ -1587,14 +1612,16 @@ def test_change_batch_defers_staleness_excludes_peers_and_avoids_false_human_edi
             node = engine.get_node(cid)
             assert node is not None
             engine.upsert_node(
-                node.model_copy(update={"statement": f"v2 {cid}", "status": EpistemicStatus.VERIFIED}),
+                node.model_copy(update={"statement": f"v2 {cid}", "status": EpistemicStatus.ACCEPTED}),
                 actor="human",
             )
-    assert engine.get_node("C-02").status == EpistemicStatus.VERIFIED  # type: ignore[union-attr]
-    assert engine.get_node("C-03").status == EpistemicStatus.VERIFIED  # type: ignore[union-attr]
-    assert engine.get_node("C-04").status == EpistemicStatus.VERIFIED  # type: ignore[union-attr]
-    assert engine.get_node("C-OUTSIDE").status == EpistemicStatus.STALE  # type: ignore[union-attr]
-    assert engine.get_node("C-05").status == EpistemicStatus.PROPOSED  # type: ignore[union-attr]
+    assert engine.get_claim_staleness("C-02").level == "fresh"
+    assert engine.get_claim_staleness("C-03").level == "fresh"
+    assert engine.get_claim_staleness("C-04").level == "fresh"
+    assert engine.get_node("C-OUTSIDE").status == EpistemicStatus.ACCEPTED  # type: ignore[union-attr]
+    assert engine.get_claim_staleness("C-OUTSIDE").level == "direct"
+    assert engine.get_node("C-05").status == EpistemicStatus.WORKING  # type: ignore[union-attr]
+    assert engine.get_claim_staleness("C-05").level == "fresh"
 
     # 2. Stale in-memory watermark loaded before a status-only STALE flip must NOT trigger human-edit PR,
     # while an actual human content edit MUST remain protected.

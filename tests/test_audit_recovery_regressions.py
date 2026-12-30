@@ -29,10 +29,11 @@ def test_proposal_listing_isolates_bad_cache(tmp_path: Path, bad: str, stale: bo
     service = WorkbenchService(tmp_path)
     listed = service.list_knowledge_proposals()
     valid = next(p for p in listed if p.get('proposal_id') == proposal.proposal_id)
+    assert valid['outdated'] is stale
     assert valid['concurrency_conflict'] is stale
     assert service.get_knowledge_graph()['nodes']
     if stale:
-        with pytest.raises(ValueError, match='stale'):
+        with pytest.raises(ValueError, match='outdated'):
             engine.apply_proposal(proposal.proposal_id)
     else:
         engine.apply_proposal(proposal.proposal_id)

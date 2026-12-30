@@ -244,7 +244,7 @@ export function parseClaimFrontmatter(
   const priority = normalizePriority(meta.priority);
   const spineOrder = parseSpineOrder(meta.spine_order);
   const status =
-    typeof meta.status === 'string' && meta.status.trim() ? meta.status.trim() : 'proposed';
+    typeof meta.status === 'string' && meta.status.trim() ? meta.status.trim() : 'working';
   const cluster = typeof meta.cluster === 'string' && meta.cluster.trim() ? meta.cluster.trim() : null;
 
   const artifactPaths: ParsedClaimArtifactPath[] = [];

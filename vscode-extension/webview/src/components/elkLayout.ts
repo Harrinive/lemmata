@@ -1,7 +1,12 @@
 import ELK, { type ElkEdgeSection, type ElkExtendedEdge, type ElkNode } from 'elkjs/lib/elk.bundled.js';
 
-import { normalizeClaimKind, normalizeClaimPriority } from '../physicsFormat';
-import type { ClaimPriority, GraphEdge, GraphNode, SlideKind, ZoomTier } from '../types';
+import {
+  effectiveStatusOf,
+  isSoftStale,
+  normalizeClaimKind,
+  normalizeClaimPriority,
+} from '../physicsFormat';
+import type { ClaimPriority, ClaimStatus, GraphEdge, GraphNode, SlideKind, ZoomTier } from '../types';
 import {
   COMPACT_CARD_WIDTH,
   COMPACT_SLOT_BUFFER_PX,
@@ -259,7 +264,8 @@ export interface ClusterHighlight {
   id: string;
   title: string;
   priority: ClaimPriority;
-  status: string;
+  status: ClaimStatus;
+  softStale?: boolean;
   coreOrder: number | null;
 }
 
@@ -270,10 +276,10 @@ export interface ClusterSummary {
   nodeIds: string[];
   total: number;
   counts: {
-    verified: number;
+    accepted: number;
     stale: number;
     refuted: number;
-    proposed: number;
+    working: number;
     superseded: number;
     other: number;
   };
@@ -363,10 +369,10 @@ const PRIORITY_SORT_ORDER: Record<ClaimPriority, number> = {
   archived: 2,
 };
 
-const STATUS_SORT_ORDER: Record<string, number> = {
-  verified: 0,
+const STATUS_SORT_ORDER: Record<ClaimStatus, number> = {
+  accepted: 0,
   stale: 1,
-  proposed: 2,
+  working: 2,
   refuted: 3,
   superseded: 4,
   quarantined: 5,
@@ -563,8 +569,8 @@ export function buildClusterSummaries(
     const spa = coreRankOf(a);
     const spb = coreRankOf(b);
     if (spa !== spb) return spa - spb;
-    const sa = STATUS_SORT_ORDER[a.status] ?? 9;
-    const sb = STATUS_SORT_ORDER[b.status] ?? 9;
+    const sa = STATUS_SORT_ORDER[effectiveStatusOf(a)] ?? 9;
+    const sb = STATUS_SORT_ORDER[effectiveStatusOf(b)] ?? 9;
     if (sa !== sb) return sa - sb;
     const ta = a.title.toLowerCase();
     const tb = b.title.toLowerCase();
@@ -586,15 +592,16 @@ export function buildClusterSummaries(
 
   const summaries: ClusterSummary[] = Array.from(byCluster.entries())
     .map(([id, bucket]) => {
-      const counts = { verified: 0, stale: 0, refuted: 0, proposed: 0, superseded: 0, other: 0 };
+      const counts = { accepted: 0, stale: 0, refuted: 0, working: 0, superseded: 0, other: 0 };
       const priorityCounts = { core: 0, supporting: 0, archived: 0 };
       let minCoreOrder: number | null = null;
       for (const n of bucket.nodes) {
-        if (n.status === 'verified') counts.verified++;
-        else if (n.status === 'stale') counts.stale++;
-        else if (n.status === 'refuted') counts.refuted++;
-        else if (n.status === 'proposed') counts.proposed++;
-        else if (n.status === 'superseded') counts.superseded++;
+        const effStatus = effectiveStatusOf(n);
+        if (effStatus === 'accepted') counts.accepted++;
+        else if (effStatus === 'stale') counts.stale++;
+        else if (effStatus === 'refuted') counts.refuted++;
+        else if (effStatus === 'working') counts.working++;
+        else if (effStatus === 'superseded') counts.superseded++;
         else counts.other++;
 
         const prio = normalizeClaimPriority(n.priority);
@@ -611,7 +618,8 @@ export function buildClusterSummaries(
         id: n.id,
         title: n.title,
         priority: normalizeClaimPriority(n.priority),
-        status: n.status,
+        status: effectiveStatusOf(n),
+        softStale: isSoftStale(n),
         coreOrder: coreOrderById?.get(n.id) ?? null,
       }));
 
@@ -1610,9 +1618,9 @@ function estimateOverviewCardHeight(
   let activePills = 0;
   if (activeClaimIds && summary.nodeIds.some((nid) => activeClaimIds.has(nid))) activePills++;
   if (summary.priorityCounts.core > 0) activePills++;
-  if (summary.counts.verified > 0) activePills++;
+  if (summary.counts.accepted > 0) activePills++;
   if (summary.counts.stale > 0) activePills++;
-  if (summary.counts.proposed > 0) activePills++;
+  if (summary.counts.working > 0) activePills++;
   if (summary.counts.refuted > 0) activePills++;
   if (summary.counts.superseded > 0) activePills++;
   const pillRows = activePills >= 3 ? 2 : 1;

@@ -20,7 +20,7 @@ from lemmata_core import (
     load_workspace_receipts,
 )
 from lemmata_kg import KnowledgeGraphEngine, audit_graph_compact
-from lemmata_kg.activity import _DEFAULT_RUNNING_TTL_S, run_progress_is_stale
+from lemmata_kg.activity import _DEFAULT_RUNNING_TTL_S, run_progress_timed_out
 from lemmata_verify.gate import PhysicsVerificationGate, verify_receipt_integrity
 
 
@@ -207,5 +207,5 @@ def test_figure_captions_persist_via_log_study_run_and_fall_back_to_claim_labels
 def test_run_heartbeat_ttl_reconciles_quickly_without_shrinking_session_ttl() -> None:
     now = datetime.now(UTC)
     assert _DEFAULT_RUNNING_TTL_S == 1800.0
-    assert run_progress_is_stale(26, (now - timedelta(seconds=60)).isoformat(), now=now) is False
-    assert run_progress_is_stale(26, (now - timedelta(seconds=150)).isoformat(), now=now) is True
+    assert run_progress_timed_out(26, (now - timedelta(seconds=60)).isoformat(), now=now) is False
+    assert run_progress_timed_out(26, (now - timedelta(seconds=150)).isoformat(), now=now) is True

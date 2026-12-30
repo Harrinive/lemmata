@@ -29,11 +29,11 @@ from lemmata_core.config import (
 )
 from lemmata_core.conventions import load_conventions
 from lemmata_core.models import (
-    ANALYTICAL_GROUNDED_VERIFIED_KINDS,
     ArtifactRef,
     ClaimKind,
     ClaimNode,
     ClaimPriority,
+    DriftCause,
     EdgeKind,
     EpistemicStatus,
     KnowledgeEdge,
@@ -41,6 +41,7 @@ from lemmata_core.models import (
     is_receipt_artifact_path,
     load_workspace_receipts,
     parse_claim_priority,
+    parse_claim_status,
     promote_receipt_to_tracked,
     select_claim_receipt,
     select_verification_receipt,
@@ -51,6 +52,8 @@ from pydantic import BaseModel, Field, PrivateAttr, ValidationError, field_valid
 
 from lemmata_kg.engine import KnowledgeGraphEngine, is_claim_protected, is_claim_staleness_eligible
 from lemmata_kg.markdown_store import _atomic_write_text, render_claim_markdown, validate_claim_id
+from lemmata_kg.observation import load_state as load_observation_state
+from lemmata_kg.observation import record_own_drift
 
 AcpiraGenerateFn = Callable[[str, str, str | None], str]
 CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
@@ -113,10 +116,8 @@ Rules:
    `assumption` (premises, definitions, operational scope, parameter regimes), `analytic`
    (mathematical derivations, theorems, lemmas, analytical no-gos), `numeric` (simulations,
    sweeps, numerical audits, empirical checks), or `question` (open research questions).
-   Keep `numeric` claims `proposed` after checks and attach their selected evidence.
-   Automatic numeric `verified` status requires independent review of the exact statement,
-   observable, regime, and current evidence. `assumption` and `analytic` may use `verified` when grounded in
-   existing workspace files; `question` can never be `verified`. Record falsified claims with
+   Keep all newly curated claims `working` (the researcher accepts claims after reviewing
+   evidence and cross-checks; `question` can never be accepted). Record falsified claims with
    `status="refuted"`.
 3. Summary & non-duplication: Write a concise `summary` (1-2 short complete sentences stating
    the actual claim or result, target <= 180 chars, never setup/motivation). Check
@@ -182,7 +183,7 @@ class ClaimProposalDelta(BaseModel):
     summary: str = ""
     statement: str = ""
     append_statement: str = ""
-    status: EpistemicStatus = EpistemicStatus.PROPOSED
+    status: EpistemicStatus = EpistemicStatus.WORKING
     priority: ClaimPriority = ClaimPriority.SUPPORTING
     priority_rationale: str = ""
     spine_order: int | None = None
@@ -192,6 +193,11 @@ class ClaimProposalDelta(BaseModel):
     cluster: str | None = None
     receipt_id: str | None = None
     rationale: str = ""
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def _normalize_status(cls, value: Any) -> EpistemicStatus:
+        return parse_claim_status(value)
 
     @field_validator("priority", mode="before")
     @classmethod
@@ -556,6 +562,24 @@ def run_stage_a(
         state, warnings = load_curator_state(resolved_state_path)
         stale_flagged: list[str] = list(observation["stale_claim_ids"])
 
+        def _has_own_drift(
+            obs: dict[str, Any] | None,
+            cid: str,
+            kind: str,
+            detail: str | None = None,
+        ) -> bool:
+            if not isinstance(obs, dict):
+                return False
+            entries = obs.get("own_drifts", {}).get(cid, [])
+            if not isinstance(entries, list):
+                return False
+            for item in entries:
+                if not isinstance(item, dict) or item.get("kind") != kind:
+                    continue
+                if detail is None or item.get("detail") == detail:
+                    return True
+            return False
+
         # 1. Conventions staleness sweep
         current_conv_sha: str | None = None
         if conv_file.is_file():
@@ -566,25 +590,41 @@ def run_stage_a(
 
         existing_nodes = kg.list_nodes()
         if current_conv_sha is not None:
-            has_drifted_non_stale = any(
+            conv_detail = f"conventions_sha256_changed:{current_conv_sha[:12]}"
+            obs_state = load_observation_state(root)
+            has_drifted_unflagged = any(
                 n.conventions_sha256
+                and not any(a.role == "verification_receipt" and a.file for a in n.artifacts)
                 and n.conventions_sha256 != current_conv_sha
-                and n.status != EpistemicStatus.STALE
+                and not _has_own_drift(obs_state, n.id, "conventions_drift", conv_detail)
                 for n in existing_nodes
             )
             conv_hash_changed = (
                 state.last_conventions_sha256 is not None
                 and state.last_conventions_sha256 != current_conv_sha
             )
-            if has_drifted_non_stale or (conv_hash_changed and existing_nodes):
+            if has_drifted_unflagged or (conv_hash_changed and existing_nodes):
+                before_direct = {
+                    cid for cid, st in kg.get_staleness_map().items() if st.level == "direct"
+                }
                 conv_reports = kg.flag_conventions_change(current_conv_sha, actor="curator")
+                after_direct = {
+                    cid for cid, st in kg.get_staleness_map().items() if st.level == "direct"
+                }
+                newly_direct = after_direct - before_direct
                 for rep in conv_reports:
-                    stale_flagged.append(rep.trigger_id)
-                    stale_flagged.extend(rep.transitively_affected)
+                    if rep.trigger_id in newly_direct:
+                        stale_flagged.append(rep.trigger_id)
+                    for cid in rep.directly_affected:
+                        if cid in newly_direct:
+                            stale_flagged.append(cid)
                 existing_nodes = kg.list_nodes()
 
+        obs_state = load_observation_state(root)
         for node in existing_nodes:
-            if node.status != EpistemicStatus.VERIFIED:
+            if node.status != EpistemicStatus.ACCEPTED:
+                continue
+            if _has_own_drift(obs_state, node.id, "receipt_drift"):
                 continue
             receipt_files = [
                 a.file
@@ -593,11 +633,34 @@ def run_stage_a(
             ]
             if receipt_files and any(select_verification_receipt(root, receipt_id=Path(receipt_file).stem,
                                 run_ids={b.run_id for b in node.artifacts if b.run_id}) is None for receipt_file in receipt_files):
+                before_direct = {
+                    cid for cid, st in kg.get_staleness_map().items() if st.level == "direct"
+                }
                 if is_claim_staleness_eligible(node):
                     kg.upsert_node(node.model_copy(update={"status": EpistemicStatus.STALE}), actor="curator", auto_propagate=False)
+                record_own_drift(
+                    kg,
+                    node.id,
+                    DriftCause(
+                        kind="receipt_drift",
+                        severity="hard",
+                        source_id=node.id,
+                        detail="verification_receipt_changed",
+                    ),
+                )
+                report = kg.propagate_staleness(
+                    node.id, reason="verification_receipt_changed", actor="curator", severity="hard"
+                )
+                after_direct = {
+                    cid for cid, st in kg.get_staleness_map().items() if st.level == "direct"
+                }
+                newly_direct = after_direct - before_direct
+                if node.id in newly_direct:
                     stale_flagged.append(node.id)
-                report = kg.propagate_staleness(node.id, reason="verification_receipt_changed", actor="curator")
-                stale_flagged.extend(report.transitively_affected)
+                for cid in report.directly_affected:
+                    if cid in newly_direct:
+                        stale_flagged.append(cid)
+                obs_state = load_observation_state(root)
 
         # 2. Discover runs, receipts, and figures
         all_runs = _discover_workspace_runs(root)
@@ -619,6 +682,7 @@ def run_stage_a(
         # 3. Solver `logic_hash` staleness sweep (disk AST drift + RunCard logic_hash drift)
         observed_logic_hashes: dict[str, str] = dict(state.last_logic_hashes)
         flagged_logic_pairs: set[tuple[str, str]] = set()
+        obs_state = load_observation_state(root)
 
         # 3a. Compare claim-referenced `.py` artifacts against live AST logic_hash on disk
         for node in existing_nodes:
@@ -648,14 +712,30 @@ def run_stage_a(
                     and art.logic_hash == prev_tracked
                 )
 
-                if drifted and (art.logic_hash, live_hash) not in flagged_logic_pairs:
+                logic_detail = f"logic_hash_changed:{art.logic_hash[:12]}->{live_hash[:12]}"
+                if (
+                    drifted
+                    and (art.logic_hash, live_hash) not in flagged_logic_pairs
+                    and not _has_own_drift(obs_state, node.id, "logic_hash_drift", logic_detail)
+                ):
                     flagged_logic_pairs.add((art.logic_hash, live_hash))
+                    before_direct = {
+                        cid for cid, st in kg.get_staleness_map().items() if st.level == "direct"
+                    }
                     logic_reports = kg.flag_logic_hash_change(
                         art.logic_hash, live_hash, actor="curator"
                     )
+                    after_direct = {
+                        cid for cid, st in kg.get_staleness_map().items() if st.level == "direct"
+                    }
+                    newly_direct = after_direct - before_direct
                     for rep in logic_reports:
-                        stale_flagged.append(rep.trigger_id)
-                        stale_flagged.extend(rep.transitively_affected)
+                        if rep.trigger_id in newly_direct:
+                            stale_flagged.append(rep.trigger_id)
+                        for cid in rep.directly_affected:
+                            if cid in newly_direct:
+                                stale_flagged.append(cid)
+                    obs_state = load_observation_state(root)
 
         # 3b. Compare newly logged RunCards' `(source_files, logic_hash)` against existing claims
         run_file_to_hash: dict[str, str] = {}
@@ -668,6 +748,7 @@ def run_stage_a(
 
         if run_file_to_hash:
             existing_nodes = kg.list_nodes()
+            obs_state = load_observation_state(root)
             for node in existing_nodes:
                 if node.status == EpistemicStatus.STALE:
                     continue
@@ -676,18 +757,35 @@ def run_stage_a(
                         continue
                     norm_art = art.file.replace("\\", "/").lstrip("./")
                     new_lh = run_file_to_hash.get(norm_art)
+                    logic_detail = (
+                        f"logic_hash_changed:{art.logic_hash[:12]}->{new_lh[:12]}"
+                        if new_lh
+                        else ""
+                    )
                     if (
                         new_lh
                         and art.logic_hash != new_lh
                         and (art.logic_hash, new_lh) not in flagged_logic_pairs
+                        and not _has_own_drift(obs_state, node.id, "logic_hash_drift", logic_detail)
                     ):
                         flagged_logic_pairs.add((art.logic_hash, new_lh))
+                        before_direct = {
+                            cid for cid, st in kg.get_staleness_map().items() if st.level == "direct"
+                        }
                         logic_reports = kg.flag_logic_hash_change(
                             art.logic_hash, new_lh, actor="curator"
                         )
+                        after_direct = {
+                            cid for cid, st in kg.get_staleness_map().items() if st.level == "direct"
+                        }
+                        newly_direct = after_direct - before_direct
                         for rep in logic_reports:
-                            stale_flagged.append(rep.trigger_id)
-                            stale_flagged.extend(rep.transitively_affected)
+                            if rep.trigger_id in newly_direct:
+                                stale_flagged.append(rep.trigger_id)
+                            for cid in rep.directly_affected:
+                                if cid in newly_direct:
+                                    stale_flagged.append(cid)
+                        obs_state = load_observation_state(root)
 
         if stale_flagged:
             stale_flagged = _dedupe_ordered(stale_flagged)
@@ -1278,7 +1376,7 @@ def _proposal_has_new_evidence(
     existing_art_keys = {_artifact_key(a) for a in existing.artifacts}
     if any(_artifact_key(a) not in existing_art_keys for a in validated_artifacts):
         return True
-    if effective_status == EpistemicStatus.VERIFIED and existing.status != EpistemicStatus.VERIFIED:
+    if effective_status == EpistemicStatus.ACCEPTED and existing.status != EpistemicStatus.ACCEPTED:
         return True
     if "priority" in proposal.model_fields_set and proposal.priority != existing.priority:
         return True
@@ -1324,12 +1422,12 @@ def _apply_update_to_existing(
     edges_by_source: dict[str, list[KnowledgeEdge]],
 ) -> None:
     """Safely update an existing claim in-place OR emit a Knowledge PR if protected."""
-    # Never accidentally downgrade an already VERIFIED claim back to PROPOSED
+    # Never accidentally downgrade an already ACCEPTED claim back to WORKING
     if (
-        existing.status == EpistemicStatus.VERIFIED
-        and effective_status == EpistemicStatus.PROPOSED
+        existing.status == EpistemicStatus.ACCEPTED
+        and effective_status == EpistemicStatus.WORKING
     ):
-        effective_status = EpistemicStatus.VERIFIED
+        effective_status = EpistemicStatus.ACCEPTED
 
     merged_title = proposal.title.strip() or existing.title
     merged_summary = proposal.summary.strip() or existing.summary
@@ -1591,26 +1689,15 @@ def apply_curation_delta(
                 )
 
             effective_status = proposal.status
-            if effective_status == EpistemicStatus.VERIFIED:
+            if effective_status == EpistemicStatus.ACCEPTED:
+                effective_status = EpistemicStatus.WORKING
                 if proposal.kind == ClaimKind.QUESTION:
-                    effective_status = EpistemicStatus.PROPOSED
                     report.warnings.append(
-                        f"Downgraded question '{safe_id}' from verified to proposed: questions cannot be verified"
+                        f"Downgraded question '{safe_id}' from accepted to working: questions cannot be accepted"
                     )
-                elif proposal.kind in ANALYTICAL_GROUNDED_VERIFIED_KINDS:
-                    if not any(a.file and a.role != "verification_receipt" for a in validated_arts):
-                        effective_status = EpistemicStatus.PROPOSED
-                        report.warnings.append(
-                            f"Downgraded claim '{safe_id}' from verified to proposed: no grounded artifact"
-                        )
-                elif not _has_passing_receipt_grounding(
-                    proposal,
-                    validated_arts,
-                    root=root,
-                ):
-                    effective_status = EpistemicStatus.PROPOSED
+                else:
                     report.warnings.append(
-                        f"Downgraded claim '{safe_id}' from verified to proposed: no passing VerificationReceipt"
+                        f"Downgraded claim '{safe_id}' from accepted to working: only the researcher accepts claims"
                     )
 
             # If ID already exists in graph, route strictly through the protected-update path!
@@ -1637,21 +1724,7 @@ def apply_curation_delta(
             if dup is not None:
                 remapped_ids[proposal.id] = dup.id
                 remapped_ids[safe_id] = dup.id
-                # Re-check receipt grounding against `dup`'s existing artifacts if proposal requested verified
                 dup_effective_status = effective_status
-                if (
-                    proposal.kind == ClaimKind.NUMERIC
-                    and dup.kind == ClaimKind.NUMERIC
-                    and proposal.status == EpistemicStatus.VERIFIED
-                    and dup_effective_status != EpistemicStatus.VERIFIED
-                    and _has_passing_receipt_grounding(
-                        proposal,
-                        validated_arts,
-                        root=root,
-                        existing_artifacts=dup.artifacts,
-                    )
-                ):
-                    dup_effective_status = EpistemicStatus.VERIFIED
 
                 if _proposal_has_new_evidence(dup, proposal, validated_arts, dup_effective_status):
                     _apply_update_to_existing(
@@ -1746,30 +1819,15 @@ def apply_curation_delta(
                 )
 
             effective_status = proposal.status
-            if effective_status == EpistemicStatus.VERIFIED:
+            if effective_status == EpistemicStatus.ACCEPTED:
+                effective_status = EpistemicStatus.WORKING
                 if proposal.kind == ClaimKind.QUESTION:
-                    effective_status = EpistemicStatus.PROPOSED
                     report.warnings.append(
-                        f"Downgraded update to question '{existing.id}' from verified to proposed: questions cannot be verified"
+                        f"Downgraded update to question '{existing.id}' from accepted to working: questions cannot be accepted"
                     )
-                elif proposal.kind in ANALYTICAL_GROUNDED_VERIFIED_KINDS:
-                    if (
-                        not any(a.file and a.role != "verification_receipt"
-                                for a in [*validated_arts, *existing.artifacts])
-                    ):
-                        effective_status = EpistemicStatus.PROPOSED
-                        report.warnings.append(
-                            f"Downgraded update to claim '{existing.id}' from verified to proposed: no grounded artifact"
-                        )
-                elif not _has_passing_receipt_grounding(
-                    proposal,
-                    validated_arts,
-                    root=root,
-                    existing_artifacts=existing.artifacts,
-                ):
-                    effective_status = EpistemicStatus.PROPOSED
+                else:
                     report.warnings.append(
-                        f"Downgraded update to claim '{existing.id}' from verified to proposed: no passing VerificationReceipt"
+                        f"Downgraded update to claim '{existing.id}' from accepted to working: only the researcher accepts claims"
                     )
 
             _apply_update_to_existing(

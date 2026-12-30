@@ -23,7 +23,7 @@ from .markdown_store import _atomic_write_text, parse_claim_markdown, render_cla
 if TYPE_CHECKING:
     from .engine import KnowledgeGraphEngine
 
-SIDECARS = ('kg_curator_state.json', 'review_cycle.json', 'claim_observations.json')
+SIDECARS = ('kg_curator_state.json', 'review_cycle.json', 'claim_observations.json', 'crosschecks.json')
 
 
 def read(path: Path) -> str | None:
@@ -49,7 +49,7 @@ def json_delta(before: dict, after: dict, keys: tuple = ()) -> list[dict]:
         if isinstance(old, dict) and isinstance(new, dict):
             changes += json_delta(old, new, (*keys, key))
         elif old != new or (key in before) != (key in after):
-            if isinstance(new, dict) and key not in before:
+            if isinstance(new, dict) and new and key not in before:
                 changes += json_delta({}, new, (*keys, key))
             else:
                 changes.append({'keys': [*keys, key], 'before': old, 'after': new,
@@ -186,7 +186,13 @@ def validate(engine: KnowledgeGraphEngine, plan: dict) -> None:
             merge_delta(current, effect['changes'])
 
 
-def apply(engine: KnowledgeGraphEngine, effect: dict, *, review_locked: bool = False) -> None:
+def apply(
+    engine: KnowledgeGraphEngine,
+    effect: dict,
+    *,
+    review_locked: bool = False,
+    skip_observation_record: bool = False,
+) -> None:
     kind = effect['kind']
     if kind in ('claim', 'file'):
         path = engine.project_root / effect['path']
@@ -197,11 +203,17 @@ def apply(engine: KnowledgeGraphEngine, effect: dict, *, review_locked: bool = F
             return
         if kind == 'claim':
             if effect['after'] is None:
-                engine._delete_claim(path.stem)
+                if skip_observation_record:
+                    engine.store.delete_claim(path.stem)
+                else:
+                    engine._delete_claim(path.stem)
             else:
                 node, edges = parse_claim_markdown(effect['after'], default_id=path.stem)
                 if render_claim_markdown(node, edges) == effect['after']:
-                    engine._write_claim(node, edges)
+                    if skip_observation_record:
+                        engine.store.write_claim(node, edges)
+                    else:
+                        engine._write_claim(node, edges)
                 else:
                     _atomic_write_text(path, effect['after'])
         elif effect['after'] is None:
@@ -235,7 +247,11 @@ def apply(engine: KnowledgeGraphEngine, effect: dict, *, review_locked: bool = F
                 raise ValueError('Interrupted batch conflict: review cycle changed')
             merged = merge_delta(current, effect['changes'])
             if merged != current:
-                _atomic_write_text(path, json.dumps(merged, indent=2) + '\n')
+                if path.name == 'claim_observations.json':
+                    from . import observation
+                    observation._atomic_write_text(path, json.dumps(merged, indent=2) + '\n')
+                else:
+                    _atomic_write_text(path, json.dumps(merged, indent=2) + '\n')
     else:
         raise ValueError(f'Unknown prepared batch effect: {kind}')
 
@@ -243,8 +259,12 @@ def apply(engine: KnowledgeGraphEngine, effect: dict, *, review_locked: bool = F
 def _recover_locked(engine: KnowledgeGraphEngine, plan: dict[str, Any]) -> dict[str, Any]:
     """Execute validated batch recovery while caller holds `mutation_lock` and `review_cycle` lock."""
     validate(engine, plan)
+    has_obs_json = any(
+        e.get('kind') == 'json' and str(e.get('path', '')).endswith('claim_observations.json')
+        for e in plan['effects']
+    )
     for effect in plan['effects']:
-        apply(engine, effect, review_locked=True)
+        apply(engine, effect, review_locked=True, skip_observation_record=has_obs_json)
         if effect['id'] not in plan['completed']:
             plan['completed'].append(effect['id'])
             _atomic_write_text(engine._pending_batch_path, json.dumps(plan, indent=2) + '\n')
@@ -354,7 +374,12 @@ def status(engine: KnowledgeGraphEngine) -> dict:
                 'completed': completed, 'remaining': remaining, 'conflicts': conflicts}
 
 
-def reverse_effects(engine: KnowledgeGraphEngine, effects: list[dict]) -> list[dict]:
+def reverse_effects(
+    engine: KnowledgeGraphEngine,
+    effects: list[dict],
+    *,
+    force: bool = False,
+) -> list[dict]:
     """Prepare side-effect undo with the same conflict rules as batch recovery."""
     reversed_effects = copy.deepcopy(effects)
     kept = []
@@ -368,6 +393,11 @@ def reverse_effects(engine: KnowledgeGraphEngine, effects: list[dict]) -> list[d
             for change in effect['changes']:
                 change['before'], change['after'] = change['after'], change['before']
                 change['had_before'], change['has_after'] = change['has_after'], change['had_before']
+            if force and str(effect.get('path', '')).endswith('claim_observations.json'):
+                try:
+                    validate(engine, {'effects': [effect]})
+                except ValueError:
+                    continue
         kept.append(effect)
     validate(engine, {'effects': kept})
     return kept

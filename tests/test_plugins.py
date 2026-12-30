@@ -127,6 +127,10 @@ def test_unified_workbench_conforms_to_acpira_v222_schema_and_zero_symlinks() ->
     assert slots.count("message.actions") == 0
     assert "kg.check_provenance" not in runtime["methods"]
     assert "kg.accept_claim" in runtime["methods"]
+    assert "kg.accept_claims" in runtime["methods"]
+    assert "kg.record_crosscheck" in runtime["methods"]
+    assert "acpira.crosscheck" in runtime["methods"]
+    assert "acpira.verify" in runtime["methods"]
 
     statusbar_entries = {u["id"]: u for u in ui_entries if u["slot"] == "statusbar"}
     assert set(statusbar_entries) == {
@@ -262,7 +266,7 @@ def test_kg_parser_handles_column0_pyyaml_lists_and_edges(tmp_path: Path) -> Non
             id="C-BASE",
             title="Harmonic cutoff N_cut = 60 converges f01",
             statement="Truncation error stays below 5 kHz at half-flux.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             cluster="Convergence",
             tags=["fluxonium", "convergence"],
             artifacts=[ArtifactRef(file="runs/conv.png"), ArtifactRef(arxiv_id="1906.04029")],
@@ -274,7 +278,7 @@ def test_kg_parser_handles_column0_pyyaml_lists_and_edges(tmp_path: Path) -> Non
             id="C-DERIVED",
             title="Sweet-spot f01 = 0.418 GHz",
             statement="Verified across 36 sweep points.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             cluster="Spectrum",
             tags=["spectrum"],
         ),
@@ -452,7 +456,7 @@ def test_bidirectional_session_get_and_install_prune(tmp_path: Path) -> None:
     proj.mkdir()
     eng = KnowledgeGraphEngine(proj)
     eng.upsert_node(
-        ClaimNode(id="C-LIVE", title="Live Bidirectional Claim", status=EpistemicStatus.VERIFIED),
+        ClaimNode(id="C-LIVE", title="Live Bidirectional Claim", status=EpistemicStatus.ACCEPTED),
         actor="test",
     )
 
@@ -668,7 +672,7 @@ def test_audit_regressions_guard_proposals_breaker_distill_and_cleanup(tmp_path:
 
     # 4. Knowledge PR proposal disappears immediately after apply_proposal()
     eng = KnowledgeGraphEngine(tmp_path)
-    eng.upsert_node(ClaimNode(id="C1", title="Original", status=EpistemicStatus.PROPOSED), actor="t")
+    eng.upsert_node(ClaimNode(id="C1", title="Original", status=EpistemicStatus.WORKING), actor="t")
     pr = eng.propose_refactor(
         title="Recluster C1",
         rationale="Group under spectrum",
@@ -948,7 +952,7 @@ def test_workbench_mcp_round1_regressions(tmp_path: Path) -> None:
         ],
         workspace=str(isolated_ws),
     )
-    assert iso_eng.get_node("C-DEF").status == EpistemicStatus.PROPOSED
+    assert iso_eng.get_node("C-DEF").status == EpistemicStatus.WORKING
     assert set(c_default["stripped_artifacts"]) == {"runs/missing.png", "../../etc/passwd"}
 
     # Vacuous verify_physics() receipt does NOT unlock verified status
@@ -965,7 +969,7 @@ def test_workbench_mcp_round1_regressions(tmp_path: Path) -> None:
         ],
         workspace=str(isolated_ws),
     )
-    assert iso_eng.get_node("C-UNVER").status == EpistemicStatus.PROPOSED
+    assert iso_eng.get_node("C-UNVER").status == EpistemicStatus.WORKING
     assert any("downgraded" in w for w in c_downgraded["warnings"])
 
     real_ver = tools["verify_physics"].fn(
@@ -990,7 +994,7 @@ def test_workbench_mcp_round1_regressions(tmp_path: Path) -> None:
         workspace=str(isolated_ws),
     )
     assert c_verified["created"] == ["C-VER-01"]
-    assert iso_eng.get_node("C-VER-01").status == EpistemicStatus.PROPOSED
+    assert iso_eng.get_node("C-VER-01").status == EpistemicStatus.WORKING
     from lemmata_core import AgentInvocationResult, LoopConfig
     from lemmata_kg import run_single_cycle
     review = run_single_cycle(isolated_ws, LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, target_id="C-VER-01"),
@@ -999,7 +1003,7 @@ def test_workbench_mcp_round1_regressions(tmp_path: Path) -> None:
             verdict="verified", rationale="Reviewed converged frequency in the stated regime",
             missing_checks=[])), "", 0), system_context="")
     assert review.verifier_verdict == "verified"
-    assert KnowledgeGraphEngine(isolated_ws).get_node("C-VER-01").status.value == "verified"
+    assert KnowledgeGraphEngine(isolated_ws).get_node("C-VER-01").status.value == "accepted"
 
     # Direct human edit + subsequent record_claims on existing ID routes to Knowledge PR (NEVER overwrites!)
     md_path = isolated_ws / "lemmata" / "claims" / "C-VER-01.md"

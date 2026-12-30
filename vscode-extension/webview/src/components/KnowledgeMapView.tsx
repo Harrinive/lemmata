@@ -40,6 +40,9 @@ import {
 } from '../hooks/usePresenceTransition';
 import {
   basenameOf,
+  canAcceptClaim,
+  canCrosscheckClaim,
+  effectiveStatusOf,
   formatClaimCount,
   formatClaimKindLabel,
   formatClaimPriorityLabel,
@@ -50,15 +53,20 @@ import {
   formatInlineEdgeQuote,
   formatInlineSectionQuote,
   formatLinkCount,
+  formatNodeStatusLabel,
   formatSourceLocation,
   formatSourcePathLine,
   formatSourceRoleLabel,
-  formatStatusLabel,
+  formatWaitingOnSummary,
+  isDirectStale,
+  isIndirectWaiting,
   isSoftReferenceEdgeKind,
+  isSoftStale,
   normalizeClaimKind,
   normalizeClaimPriority,
   openSourceArtifact,
   resolveArtifactOpenTarget,
+  resolveClaimCrosscheck,
   selectPrimarySourceArtifact,
   selectSourceArtifacts,
 } from '../physicsFormat';
@@ -86,6 +94,7 @@ import {
 } from './cardTemplates';
 import {
   ClaimInspector,
+  CrosscheckStrip,
   parseStatementBlocks,
   renderStatementList,
 } from './ClaimInspector';
@@ -373,9 +382,9 @@ interface LightboxFigure {
 
 type FilterHighlightKind =
   | 'active'
-  | 'verified'
+  | 'accepted'
+  | 'working'
   | 'stale'
-  | 'proposed'
   | 'refuted'
   | 'superseded';
 
@@ -938,10 +947,10 @@ const TopicStatusPills = memo(function TopicStatusPills({
           {summary.priorityCounts.core} core
         </span>
       )}
-      {summary.counts.verified > 0 && (
-        <span className="wb-ep-pill wb-ep-verified wb-num">
-          <span className="wb-dot wb-dot-verified" aria-hidden="true" />
-          {summary.counts.verified} accepted
+      {summary.counts.accepted > 0 && (
+        <span className="wb-ep-pill wb-ep-accepted wb-num">
+          <span className="wb-dot wb-dot-accepted" aria-hidden="true" />
+          {summary.counts.accepted} accepted
         </span>
       )}
       {summary.counts.stale > 0 && (
@@ -950,10 +959,10 @@ const TopicStatusPills = memo(function TopicStatusPills({
           {summary.counts.stale} stale
         </span>
       )}
-      {summary.counts.proposed > 0 && (
-        <span className="wb-ep-pill wb-ep-proposed wb-num">
-          <span className="wb-dot wb-dot-proposed" aria-hidden="true" />
-          {summary.counts.proposed} working
+      {summary.counts.working > 0 && (
+        <span className="wb-ep-pill wb-ep-working wb-num">
+          <span className="wb-dot wb-dot-working" aria-hidden="true" />
+          {summary.counts.working} working
         </span>
       )}
       {summary.counts.refuted > 0 && (
@@ -1065,7 +1074,10 @@ const OverviewCardNode = memo(function OverviewCardNode({
         <ul className="wb-overview-highlights" aria-label="Key findings">
           {summary.highlights.map((h) => (
             <li key={h.id} className="wb-overview-highlight">
-              <span className={`wb-dot wb-dot-${h.status}`} aria-hidden="true" />
+              <span
+                className={`wb-dot wb-dot-${h.status}${h.softStale ? ' wb-dot-stale-soft' : ''}`}
+                aria-hidden="true"
+              />
               <span className="wb-overview-highlight-text">
                 {h.priority === 'core' && h.coreOrder !== null && (
                   <span className="wb-overview-spine wb-num">#{h.coreOrder} </span>
@@ -1262,7 +1274,63 @@ const ClaimCardNode = memo(function ClaimCardNode({
   const priorityLabel = formatClaimPriorityLabel(priority, coreOrder);
   const claimKind = normalizeClaimKind(claim.kind);
   const kindLabel = formatClaimKindLabel(claimKind);
-  const statusText = formatStatusLabel(claim.status);
+  const effStatus = effectiveStatusOf(claim);
+  const directStale = isDirectStale(claim);
+  const softStale = isSoftStale(claim);
+  const indirectWaiting = isIndirectWaiting(claim);
+  const stalenessLevel = claim.staleness?.level ?? (directStale ? 'direct' : 'fresh');
+  const stalenessSeverity = claim.staleness?.severity ?? (directStale ? 'hard' : 'none');
+  const statusText = formatNodeStatusLabel(claim);
+  const waitingLabel = indirectWaiting
+    ? formatWaitingOnSummary(claim.staleness?.waiting_on)
+    : '';
+  const waitingTitle = indirectWaiting
+    ? `Waiting on ${((claim.staleness?.waiting_on ?? []).join(', '))}`
+    : '';
+  const showCrosscheck = canCrosscheckClaim(claim);
+  const hasActiveCrosscheck =
+    showCrosscheck &&
+    Boolean(claimActiveWork?.some((w) => w.kind === 'agent' && w.role === 'verify'));
+  const claimCrosscheck = showCrosscheck ? resolveClaimCrosscheck(claim) : null;
+  const crosscheckCornerIcon = hasActiveCrosscheck ? (
+    <span
+      className="wb-card-cc-icon is-running"
+      data-testid="card-crosscheck-icon"
+      data-crosscheck="running"
+      title="Cross-checking in Acpira…"
+      aria-label="Cross-checking in Acpira"
+    >
+      ◌
+    </span>
+  ) : claimCrosscheck?.outcome === 'clean' ? (
+    <span
+      className="wb-card-cc-icon is-clean"
+      data-testid="card-crosscheck-icon"
+      data-crosscheck="clean"
+      title={
+        claimCrosscheck.note
+          ? `Cross-check clean · ${stripLatexToAccessibleText(claimCrosscheck.note)}`
+          : 'Cross-check clean'
+      }
+      aria-label="Cross-check clean"
+    >
+      ✓
+    </span>
+  ) : claimCrosscheck?.outcome === 'discrepancy' ? (
+    <span
+      className="wb-card-cc-icon is-discrepancy"
+      data-testid="card-crosscheck-icon"
+      data-crosscheck="discrepancy"
+      title={
+        claimCrosscheck.note
+          ? `Cross-check discrepancy · ${stripLatexToAccessibleText(claimCrosscheck.note)}`
+          : 'Cross-check discrepancy'
+      }
+      aria-label="Cross-check discrepancy"
+    >
+      △
+    </span>
+  ) : null;
 
   const cardTitle = claim.title.trim();
   const slideSpec = useMemo(
@@ -1294,7 +1362,11 @@ const ClaimCardNode = memo(function ClaimCardNode({
       )}
     </span>
   ) : (
-    <span className={`wb-dot wb-dot-${claim.status}`} title={statusText} aria-hidden="true" />
+    <span
+      className={`wb-dot wb-dot-${effStatus}${softStale ? ' wb-dot-stale-soft' : ''}`}
+      title={statusText}
+      aria-hidden="true"
+    />
   );
 
   const liveProgressStrip =
@@ -1357,11 +1429,26 @@ const ClaimCardNode = memo(function ClaimCardNode({
             <span className="wb-meta-sep" aria-hidden="true">·</span>
             <span className={`wb-claim-meta-kind wb-kind-text-${claimKind}`}>{kindLabel}</span>
           </span>
-          {compactRightBadge && <span className="wb-claim-meta-right">{compactRightBadge}</span>}
+          {(compactRightBadge || crosscheckCornerIcon) && (
+            <span className="wb-claim-meta-right">
+              {compactRightBadge}
+              {crosscheckCornerIcon}
+            </span>
+          )}
         </div>
         <div className="wb-claim-title">
           <MathText text={cardTitle} inlineOnly htmlOnly />
         </div>
+        {waitingLabel && (
+          <div
+            className="wb-waiting-meta wb-num"
+            title={waitingTitle}
+            data-testid="waiting-on-pill"
+          >
+            <span className="wb-waiting-dot" aria-hidden="true" />
+            <span className="wb-truncate">{waitingLabel}</span>
+          </div>
+        )}
         {liveProgressStrip}
       </div>
     );
@@ -1404,11 +1491,24 @@ const ClaimCardNode = memo(function ClaimCardNode({
                 <span className="wb-meta-sep" aria-hidden="true">·</span>
               </>
             )}
-            <span className={`wb-micro-status-ep wb-status-text-${claim.status}`}>
+            <span
+              className={`wb-micro-status-ep wb-status-text-${effStatus}${softStale ? ' wb-status-text-stale-soft' : ''}`}
+            >
               {statusText}
             </span>
+            {crosscheckCornerIcon}
           </span>
         </div>
+        {waitingLabel && (
+          <div
+            className="wb-waiting-meta wb-num"
+            title={waitingTitle}
+            data-testid="waiting-on-pill"
+          >
+            <span className="wb-waiting-dot" aria-hidden="true" />
+            <span className="wb-truncate">{waitingLabel}</span>
+          </div>
+        )}
         {liveProgressStrip}
         <div className="wb-micro-title">
           <MathText text={cardTitle} inlineOnly htmlOnly />
@@ -1522,7 +1622,9 @@ const ClaimCardNode = memo(function ClaimCardNode({
       data-claim-id={claim.id}
       data-card-mode={mode}
       data-slide-kind={mode === 'micro' ? (slideSpec?.kind ?? 'statement') : undefined}
-      data-status={claim.status}
+      data-status={effStatus}
+      data-staleness-level={stalenessLevel}
+      data-staleness-severity={stalenessSeverity}
       data-priority={priority}
       data-kind={claimKind}
       data-focus-active={focusActive ? 'true' : undefined}
@@ -2154,6 +2256,7 @@ function KnowledgeMapInner({
   );
   const effectiveZoomCoeffs = showZoomTuner ? zoomCoeffs : DEFAULT_ZOOM_TRANSITION_COEFFICIENTS;
   const [acceptingClaimId, setAcceptingClaimId] = useState<string | null>(null);
+  const [acceptingCleanBatch, setAcceptingCleanBatch] = useState(false);
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
@@ -2173,6 +2276,7 @@ function KnowledgeMapInner({
   const [activePopover, setActivePopover] = useState<HeaderPopover>('none');
   const [changesPreview, setChangesPreview] = useState<ChangesPreviewTarget>(null);
   const [applyingPrId, setApplyingPrId] = useState<string | null>(null);
+  const [applyingPrMode, setApplyingPrMode] = useState<'normal' | 'editorial' | null>(null);
   const [dismissingPrId, setDismissingPrId] = useState<string | null>(null);
   const [refreshingPrId, setRefreshingPrId] = useState<string | null>(null);
   const [prRefreshNotices, setPrRefreshNotices] = useState<Record<string, ProposalRefreshNotice>>({});
@@ -2581,14 +2685,14 @@ function KnowledgeMapInner({
     const map = new Map<string, WorkActivityItem[]>();
     const nodeStatusById = new Map<string, string>();
     for (const n of graph?.nodes ?? []) {
-      nodeStatusById.set(n.id, (n.status ?? '').toLowerCase());
+      nodeStatusById.set(n.id, effectiveStatusOf(n).toLowerCase());
     }
     for (const item of graph?.active_work ?? []) {
       if (!isActiveWorkItem(item)) continue;
       for (const cid of item.claim_ids ?? []) {
         const nodeStatus = nodeStatusById.get(cid);
         if (
-          nodeStatus === 'verified' &&
+          nodeStatus === 'accepted' &&
           item.role !== 'verify' &&
           (item.state === 'running' || item.state === 'queued')
         ) {
@@ -2772,13 +2876,26 @@ function KnowledgeMapInner({
   const statusCounts = useMemo(
     () => ({
       active: activeClaimCount,
-      verified: priorityScopedNodes.filter((n) => n.status === 'verified').length,
-      stale: priorityScopedNodes.filter((n) => n.status === 'stale').length,
-      proposed: priorityScopedNodes.filter((n) => n.status === 'proposed').length,
-      refuted: priorityScopedNodes.filter((n) => n.status === 'refuted').length,
-      superseded: priorityScopedNodes.filter((n) => n.status === 'superseded').length,
+      accepted: priorityScopedNodes.filter((n) => effectiveStatusOf(n) === 'accepted').length,
+      working: priorityScopedNodes.filter((n) => effectiveStatusOf(n) === 'working').length,
+      stale: priorityScopedNodes.filter((n) => effectiveStatusOf(n) === 'stale').length,
+      refuted: priorityScopedNodes.filter((n) => effectiveStatusOf(n) === 'refuted').length,
+      superseded: priorityScopedNodes.filter((n) => effectiveStatusOf(n) === 'superseded').length,
     }),
     [priorityScopedNodes, activeClaimCount],
+  );
+
+  const cleanWorkingIds = useMemo(
+    () =>
+      priorityScopedNodes
+        .filter(
+          (n) =>
+            normalizeClaimKind(n.kind) !== 'question' &&
+            effectiveStatusOf(n) === 'working' &&
+            resolveClaimCrosscheck(n)?.outcome === 'clean',
+        )
+        .map((n) => n.id),
+    [priorityScopedNodes],
   );
 
   const effectiveStatusFilter =
@@ -2788,7 +2905,7 @@ function KnowledgeMapInner({
         ? activeClaimCount > 0
           ? 'active'
           : 'all'
-        : priorityScopedNodes.some((n) => n.status === statusFilter)
+        : priorityScopedNodes.some((n) => effectiveStatusOf(n) === statusFilter)
           ? statusFilter
           : 'all';
 
@@ -2810,7 +2927,7 @@ function KnowledgeMapInner({
         effectiveStatusFilter !== 'all' &&
         (effectiveStatusFilter === 'active'
           ? !activeWorkByClaim.has(target.id)
-          : target.status !== effectiveStatusFilter)
+          : effectiveStatusOf(target) !== effectiveStatusFilter)
       ) {
         setStatusFilter('all');
       }
@@ -2849,7 +2966,7 @@ function KnowledgeMapInner({
     if (effectiveStatusFilter === 'active') {
       return priorityScopedNodes.filter((n) => activeWorkByClaim.has(n.id));
     }
-    return priorityScopedNodes.filter((n) => n.status === effectiveStatusFilter);
+    return priorityScopedNodes.filter((n) => effectiveStatusOf(n) === effectiveStatusFilter);
   }, [priorityScopedNodes, effectiveStatusFilter, activeWorkByClaim]);
 
   useEffect(() => {
@@ -3626,7 +3743,7 @@ function KnowledgeMapInner({
 
   const deliverToAcpiraOrCopy = useCallback(
     async (
-      method: 'acpira.quote' | 'acpira.verify',
+      method: 'acpira.quote' | 'acpira.crosscheck',
       params: Record<string, unknown>,
       fallbackText: string,
       messages: { delivered: string; copied: string; failed: string },
@@ -3721,11 +3838,11 @@ function KnowledgeMapInner({
     [transport, onRefreshGraph, showToast],
   );
 
-  const handleVerifyClaim = useCallback(
+  const handleCrosscheckClaim = useCallback(
     async (claim: GraphNode) => {
       const lines = [
-        `Verify claim [${claim.id}]: ${claim.title}`,
-        `Kind: ${formatClaimKindLabel(claim.kind)} | Status: ${formatStatusLabel(claim.status)} | Section: ${getNodeClusterLabel(claim)}`,
+        `Cross-check claim [${claim.id}]: ${claim.title}`,
+        `Kind: ${formatClaimKindLabel(claim.kind)} | Status: ${formatNodeStatusLabel(claim)} | Section: ${getNodeClusterLabel(claim)}`,
       ];
       const summary = selectCardTakeawayText(claim);
       if (summary) {
@@ -3749,18 +3866,18 @@ function KnowledgeMapInner({
         }
       }
       lines.push(
-        'Check the underlying derivation, code, or data against the claim statement and parameter regime, then update the claim status and evidence if verified or report any discrepancy.',
+        `Independently cross-check the underlying derivation, code, or data against the claim statement and parameter regime. Record the result with record_claims(claims=[{"id": "${claim.id}", "crosscheck": {"outcome": "clean"|"discrepancy", "note": "..."}}]). Cross-checking does not auto-accept the claim; if wording or data needs fixing, also record or propose the correction.`,
       );
       const prompt = lines.join('\n');
 
       await deliverToAcpiraOrCopy(
-        'acpira.verify',
+        'acpira.crosscheck',
         { prompt, claim_id: claim.id },
         prompt,
         {
-          delivered: `Opened verification chat for ${claim.id} in Acpira`,
-          copied: 'Acpira offline · copied verification prompt',
-          failed: 'Acpira offline · unable to copy verification prompt',
+          delivered: `Opened cross-check chat for ${claim.id} in Acpira`,
+          copied: 'Acpira offline · copied cross-check prompt',
+          failed: 'Acpira offline · unable to copy cross-check prompt',
         },
       );
     },
@@ -3770,15 +3887,28 @@ function KnowledgeMapInner({
   const handleAcceptClaim = useCallback(
     async (claim: GraphNode) => {
       if (acceptingClaimId !== null) return;
-      if (normalizeClaimKind(claim.kind) === 'question') return;
+      if (!canAcceptClaim(claim)) return;
       setAcceptingClaimId(claim.id);
       try {
-        await transport.call<{ claim_id: string; status: string; change_id?: string }>(
-          'kg.accept_claim',
-          { claim_id: claim.id },
-        );
+        const res = await transport.call<{
+          claim_id: string;
+          status: string;
+          change_id?: string;
+          confirmed_staleness?: boolean;
+          cleared_indirect?: string[];
+        }>('kg.accept_claim', { claim_id: claim.id });
         await onRefreshGraph();
-        showToast(`Accepted ${claim.id}`, 'ok');
+        if (res?.confirmed_staleness) {
+          const cleared = Array.isArray(res.cleared_indirect) ? res.cleared_indirect : [];
+          showToast(
+            cleared.length > 0
+              ? `Accepted ${claim.id} (${cleared.length} downstream ${cleared.length === 1 ? 'claim' : 'claims'} kept accepted)`
+              : `Accepted ${claim.id}`,
+            'ok',
+          );
+        } else {
+          showToast(`Accepted ${claim.id}`, 'ok');
+        }
       } catch (err) {
         showToast(err instanceof Error ? err.message : `Unable to accept ${claim.id}`, 'warn');
       } finally {
@@ -3793,20 +3923,40 @@ function KnowledgeMapInner({
       try {
         const report = await transport.call<{
           directly_affected?: string[];
+          indirectly_affected?: string[];
           transitively_affected?: string[];
         }>('kg.mark_claim_stale', { claim_id: claim.id });
         await onRefreshGraph();
-        const downstream = new Set<string>([
-          ...(report?.directly_affected ?? []),
-          ...(report?.transitively_affected ?? []),
-        ]);
-        downstream.delete(claim.id);
-        showToast(
-          downstream.size > 0
-            ? `Marked ${claim.id} stale (${downstream.size} downstream flagged)`
-            : `Marked ${claim.id} stale`,
-          'warn',
-        );
+        const directSet = new Set<string>(report?.directly_affected ?? []);
+        directSet.delete(claim.id);
+        if (Array.isArray(report?.indirectly_affected)) {
+          const indirectSet = new Set<string>(report.indirectly_affected);
+          indirectSet.delete(claim.id);
+          for (const id of directSet) indirectSet.delete(id);
+          const directCount = directSet.size;
+          const indirectCount = indirectSet.size;
+          let msg = `Marked ${claim.id} stale`;
+          if (directCount > 0 && indirectCount > 0) {
+            msg = `Marked ${claim.id} stale (${directCount} direct, ${indirectCount} waiting downstream)`;
+          } else if (directCount > 0) {
+            msg = `Marked ${claim.id} stale (${directCount} direct downstream)`;
+          } else if (indirectCount > 0) {
+            msg = `Marked ${claim.id} stale (${indirectCount} waiting downstream)`;
+          }
+          showToast(msg, 'warn');
+        } else {
+          const downstream = new Set<string>([
+            ...directSet,
+            ...(report?.transitively_affected ?? []),
+          ]);
+          downstream.delete(claim.id);
+          showToast(
+            downstream.size > 0
+              ? `Marked ${claim.id} stale (${downstream.size} downstream flagged)`
+              : `Marked ${claim.id} stale`,
+            'warn',
+          );
+        }
       } catch (err) {
         showToast(err instanceof Error ? err.message : `Unable to mark ${claim.id} stale`, 'warn');
       }
@@ -4121,7 +4271,8 @@ function KnowledgeMapInner({
   const contextMenuActions = useMemo<ContextMenuActions>(
     () => ({
       onQuoteClaim: handleQuoteClaim,
-      onVerifyClaim: (claim) => void handleVerifyClaim(claim),
+      onAcceptClaim: (claim) => void handleAcceptClaim(claim),
+      onCrosscheckClaim: (claim) => void handleCrosscheckClaim(claim),
       onFocusAcpiraSession: (sessionId) => void handleFocusAcpiraSession(sessionId),
       onOpenComputeView: handleOpenComputeJob,
       onMarkClaimStale: (claim) => void handleMarkClaimStale(claim),
@@ -4141,7 +4292,8 @@ function KnowledgeMapInner({
     }),
     [
       handleQuoteClaim,
-      handleVerifyClaim,
+      handleAcceptClaim,
+      handleCrosscheckClaim,
       handleFocusAcpiraSession,
       handleOpenComputeJob,
       handleMarkClaimStale,
@@ -4420,6 +4572,48 @@ function KnowledgeMapInner({
     [handleRevertChangeById],
   );
 
+  const handleAcceptCleanClaims = useCallback(async () => {
+    if (acceptingCleanBatch || acceptingClaimId !== null || cleanWorkingIds.length === 0) return;
+    setAcceptingCleanBatch(true);
+    try {
+      const res = await transport.call<{
+        accepted_ids?: string[];
+        change_id?: string | null;
+      }>('kg.accept_claims', { claim_ids: cleanWorkingIds });
+      await onRefreshGraph();
+      const acceptedCount = Array.isArray(res?.accepted_ids)
+        ? res.accepted_ids.length
+        : cleanWorkingIds.length;
+      const changeId = res?.change_id;
+      showToast(
+        `Accepted ${acceptedCount} clean ${acceptedCount === 1 ? 'claim' : 'claims'}`,
+        'ok',
+        changeId
+          ? {
+              label: 'Undo',
+              onClick: () =>
+                void handleRevertChangeById(
+                  changeId,
+                  `Reverted batch accept (${acceptedCount} ${acceptedCount === 1 ? 'claim' : 'claims'})`,
+                ),
+            }
+          : undefined,
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to accept clean claims', 'warn');
+    } finally {
+      setAcceptingCleanBatch(false);
+    }
+  }, [
+    acceptingCleanBatch,
+    acceptingClaimId,
+    cleanWorkingIds,
+    transport,
+    onRefreshGraph,
+    showToast,
+    handleRevertChangeById,
+  ]);
+
   const handleRefreshProposal = useCallback(
     async (pr: ProposalItem) => {
       if (refreshingPrId !== null || applyingPrId !== null || dismissingPrId !== null) return;
@@ -4461,6 +4655,59 @@ function KnowledgeMapInner({
     [refreshingPrId, applyingPrId, dismissingPrId, transport, onRefreshGraph, showToast],
   );
 
+  const handleApplyProposal = useCallback(
+    async (pr: ProposalItem, opts?: { propagateStaleness?: boolean }) => {
+      if (refreshingPrId !== null || applyingPrId !== null || dismissingPrId !== null) return;
+      const editorial = opts?.propagateStaleness === false;
+      setApplyingPrId(pr.proposal_id);
+      setApplyingPrMode(editorial ? 'editorial' : 'normal');
+      setPrError(null);
+      try {
+        const params: Record<string, unknown> = { proposal_id: pr.proposal_id };
+        if (editorial) {
+          params.propagate_staleness = false;
+        }
+        const res = await transport.call<{
+          applied_ids?: string[];
+          proposal_id?: string;
+          change_id?: string | null;
+        }>('kg.apply_proposal', params);
+        setPrRefreshNotices((prev) => {
+          if (!(pr.proposal_id in prev)) return prev;
+          const next = { ...prev };
+          delete next[pr.proposal_id];
+          return next;
+        });
+        await onRefreshGraph();
+        const changeId = res?.change_id;
+        showToast(
+          editorial ? `Approved "${pr.title}" (editorial)` : `Approved "${pr.title}"`,
+          'ok',
+          changeId
+            ? {
+                label: 'Undo',
+                onClick: () => void handleRevertChangeById(changeId, `Reverted "${pr.title}"`),
+              }
+            : undefined,
+        );
+      } catch (err) {
+        setPrError(err instanceof Error ? err.message : 'Unable to approve proposal');
+      } finally {
+        setApplyingPrId(null);
+        setApplyingPrMode(null);
+      }
+    },
+    [
+      refreshingPrId,
+      applyingPrId,
+      dismissingPrId,
+      transport,
+      onRefreshGraph,
+      showToast,
+      handleRevertChangeById,
+    ],
+  );
+
   const toggleChangesPopover = useCallback(() => {
     if (activePopover === 'changes') {
       closePopover();
@@ -4492,7 +4739,7 @@ function KnowledgeMapInner({
           effectiveStatusFilter !== 'all' &&
           (effectiveStatusFilter === 'active'
             ? !activeWorkByClaim.has(targetNode.id)
-            : targetNode.status !== effectiveStatusFilter)
+            : effectiveStatusOf(targetNode) !== effectiveStatusFilter)
         ) {
           needsRecompute = true;
         }
@@ -4637,7 +4884,7 @@ function KnowledgeMapInner({
     for (const n of filteredNodes) {
       if (hoveredFilter === 'active') {
         if (activeWorkByClaim.has(n.id)) nodeIds.add(n.id);
-      } else if (n.status === hoveredFilter) {
+      } else if (effectiveStatusOf(n) === hoveredFilter) {
         nodeIds.add(n.id);
       }
     }
@@ -5273,9 +5520,10 @@ function KnowledgeMapInner({
       if (n.type === 'topicContainer') {
         return theme === 'light' ? 'rgba(71, 85, 105, 0.22)' : 'rgba(148, 163, 184, 0.24)';
       }
-      const status = (n.data as ClaimCardData | undefined)?.claim?.status ?? 'proposed';
-      if (status === 'verified') return '#3ec280';
-      if (status === 'stale') return '#e3a73b';
+      const claim = (n.data as ClaimCardData | undefined)?.claim;
+      const status = claim ? effectiveStatusOf(claim) : 'working';
+      if (status === 'accepted') return '#3ec280';
+      if (status === 'stale') return claim && isSoftStale(claim) ? '#d6ad58' : '#e3a73b';
       if (status === 'refuted') return '#de6262';
       if (status === 'superseded') return '#6c7382';
       return '#8e99ad';
@@ -5295,9 +5543,9 @@ function KnowledgeMapInner({
   const activeStatusPills = (
     [
       ['active', 'Active', statusCounts.active],
-      ['verified', 'Accepted', statusCounts.verified],
+      ['accepted', 'Accepted', statusCounts.accepted],
+      ['working', 'Working', statusCounts.working],
       ['stale', 'Stale', statusCounts.stale],
-      ['proposed', 'Working', statusCounts.proposed],
       ['refuted', 'Refuted', statusCounts.refuted],
       ['superseded', 'Superseded', statusCounts.superseded],
     ] as const
@@ -5405,6 +5653,22 @@ function KnowledgeMapInner({
     </button>
   );
 
+  const acceptCleanTriggerButton =
+    cleanWorkingIds.length >= 2 ? (
+      <button
+        type="button"
+        className="wb-btn wb-btn-compact wb-btn-ghost wb-accept-clean-btn"
+        data-testid="accept-clean-btn"
+        disabled={acceptingCleanBatch || acceptingClaimId !== null}
+        title={`Accept all ${cleanWorkingIds.length} working claims with a clean cross-check (reversible in Changes)`}
+        onClick={() => void handleAcceptCleanClaims()}
+      >
+        <span>
+          {acceptingCleanBatch ? 'Accepting…' : `Accept clean (${cleanWorkingIds.length})`}
+        </span>
+      </button>
+    ) : null;
+
   const changesTriggerButton = hasAnyChanges ? (
     <button
       ref={changesBtnRef}
@@ -5452,6 +5716,7 @@ function KnowledgeMapInner({
   const headerActionsPortal = headerActionSlot
     ? createPortal(
         <>
+          {acceptCleanTriggerButton}
           {changesTriggerButton}
           {searchTriggerButton}
         </>,
@@ -5468,6 +5733,7 @@ function KnowledgeMapInner({
           <div className="wb-subbar">
             <div className="wb-subbar-left">{filterControlsContent}</div>
             <div className="wb-subbar-right">
+              {!headerActionSlot && acceptCleanTriggerButton}
               {!headerActionSlot && changesTriggerButton}
               {!headerActionSlot && searchTriggerButton}
             </div>
@@ -5799,7 +6065,12 @@ function KnowledgeMapInner({
                           dismissingPrId !== null ||
                           refreshingPrId !== null;
                         const refreshNotice = prRefreshNotices[pr.proposal_id];
-                        const isStaleDraft = Boolean(pr.concurrency_conflict);
+                        const isOutdatedDraft = Boolean(pr.outdated ?? pr.concurrency_conflict);
+                        const canEditorialApprove =
+                          Array.isArray(pr.operations) &&
+                          pr.operations.some(
+                            (op) => (op?.op ?? '').trim().toLowerCase() === 'update_node',
+                          );
                         return (
                           <article
                             key={pr.proposal_id}
@@ -5826,8 +6097,8 @@ function KnowledgeMapInner({
                                       : 'Cannot apply'}
                                   </span>
                                 ) : (
-                                  isStaleDraft && (
-                                    <span className="wb-conflict-pill">Modified since draft</span>
+                                  isOutdatedDraft && (
+                                    <span className="wb-conflict-pill">Outdated</span>
                                   )
                                 )}
                                 {affectedCount > 0 && (
@@ -5843,10 +6114,10 @@ function KnowledgeMapInner({
                                 {refreshNotice.reason}
                               </div>
                             ) : (
-                              isStaleDraft && (
+                              isOutdatedDraft && (
                                 <div role="status" className="wb-change-notice">
                                   {pr.stale_reason ||
-                                    'Modified since draft. Refresh preview before approving.'}
+                                    'Outdated draft: target claims changed since draft. Refresh preview before approving.'}
                                 </div>
                               )
                             )}
@@ -5945,7 +6216,7 @@ function KnowledgeMapInner({
                                 {dismissingPrId === pr.proposal_id ? 'Dismissing…' : 'Dismiss'}
                               </button>
                               {!refreshNotice &&
-                                (isStaleDraft ? (
+                                (isOutdatedDraft ? (
                                   <button
                                     type="button"
                                     className="wb-btn wb-btn-accent wb-btn-compact"
@@ -5960,57 +6231,42 @@ function KnowledgeMapInner({
                                       : 'Refresh preview'}
                                   </button>
                                 ) : (
-                                  <button
-                                    type="button"
-                                    className="wb-btn wb-btn-accent wb-btn-compact"
-                                    disabled={busy}
-                                    onClick={async (e) => {
-                                      e.stopPropagation();
-                                      setApplyingPrId(pr.proposal_id);
-                                      setPrError(null);
-                                      try {
-                                        const res = await transport.call<{
-                                          applied_ids?: string[];
-                                          proposal_id?: string;
-                                          change_id?: string | null;
-                                        }>('kg.apply_proposal', {
-                                          proposal_id: pr.proposal_id,
-                                        });
-                                        setPrRefreshNotices((prev) => {
-                                          if (!(pr.proposal_id in prev)) return prev;
-                                          const next = { ...prev };
-                                          delete next[pr.proposal_id];
-                                          return next;
-                                        });
-                                        await onRefreshGraph();
-                                        const changeId = res?.change_id;
-                                        showToast(
-                                          `Approved "${pr.title}"`,
-                                          'ok',
-                                          changeId
-                                            ? {
-                                                label: 'Undo',
-                                                onClick: () =>
-                                                  void handleRevertChangeById(
-                                                    changeId,
-                                                    `Reverted "${pr.title}"`,
-                                                  ),
-                                              }
-                                            : undefined,
-                                        );
-                                      } catch (err) {
-                                        setPrError(
-                                          err instanceof Error
-                                            ? err.message
-                                            : 'Unable to approve proposal',
-                                        );
-                                      } finally {
-                                        setApplyingPrId(null);
-                                      }
-                                    }}
-                                  >
-                                    {applyingPrId === pr.proposal_id ? 'Approving…' : 'Approve'}
-                                  </button>
+                                  <>
+                                    {canEditorialApprove && (
+                                      <button
+                                        type="button"
+                                        className="wb-btn wb-btn-subtle wb-btn-compact"
+                                        data-testid="approve-editorial-btn"
+                                        title="Apply wording or clarification edits without marking downstream claims stale"
+                                        disabled={busy}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          void handleApplyProposal(pr, {
+                                            propagateStaleness: false,
+                                          });
+                                        }}
+                                      >
+                                        {applyingPrId === pr.proposal_id &&
+                                        applyingPrMode === 'editorial'
+                                          ? 'Approving…'
+                                          : 'Approve (editorial)'}
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      className="wb-btn wb-btn-accent wb-btn-compact"
+                                      disabled={busy}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleApplyProposal(pr);
+                                      }}
+                                    >
+                                      {applyingPrId === pr.proposal_id &&
+                                      applyingPrMode !== 'editorial'
+                                        ? 'Approving…'
+                                        : 'Approve'}
+                                    </button>
+                                  </>
                                 ))}
                             </div>
                           </article>
@@ -6184,18 +6440,39 @@ function KnowledgeMapInner({
                   )}
                 </span>
                 <span className="wb-map-legend-sep" aria-hidden="true" />
-                <span className="wb-map-legend-group">
+                <span className="wb-map-legend-group" aria-label="Status">
+                  <span className="wb-map-legend-heading">Status</span>
                   <span className="wb-map-legend-item">
-                    <span className="wb-dot wb-dot-proposed" aria-hidden="true" />
+                    <span className="wb-dot wb-dot-working" aria-hidden="true" />
                     Working
                   </span>
                   <span className="wb-map-legend-item">
-                    <span className="wb-dot wb-dot-verified" aria-hidden="true" />
+                    <span className="wb-dot wb-dot-accepted" aria-hidden="true" />
                     Accepted
                   </span>
                   <span className="wb-map-legend-item">
                     <span className="wb-dot wb-dot-stale" aria-hidden="true" />
                     Stale
+                  </span>
+                  <span className="wb-map-legend-item">
+                    <span className="wb-dot wb-dot-refuted" aria-hidden="true" />
+                    Refuted
+                  </span>
+                  <span className="wb-map-legend-item">
+                    <span className="wb-dot wb-dot-superseded" aria-hidden="true" />
+                    Superseded
+                  </span>
+                </span>
+                <span className="wb-map-legend-sep" aria-hidden="true" />
+                <span className="wb-map-legend-group" aria-label="Cross-check">
+                  <span className="wb-map-legend-heading">Cross-check</span>
+                  <span className="wb-map-legend-item">
+                    <span className="wb-card-cc-icon is-clean" aria-hidden="true">✓</span>
+                    Clean
+                  </span>
+                  <span className="wb-map-legend-item">
+                    <span className="wb-card-cc-icon is-discrepancy" aria-hidden="true">△</span>
+                    Discrepancy
                   </span>
                 </span>
                 <span className="wb-map-legend-sep" aria-hidden="true" />
@@ -6783,7 +7060,10 @@ function KnowledgeMapInner({
                           onMouseEnter={() => setSearchActiveIdx(idx)}
                           onClick={() => handleJumpSearchResult(item.id)}
                         >
-                          <span className={`wb-dot wb-dot-${item.status}`} aria-hidden="true" />
+                          <span
+                            className={`wb-dot wb-dot-${effectiveStatusOf(item)}${isSoftStale(item) ? ' wb-dot-stale-soft' : ''}`}
+                            aria-hidden="true"
+                          />
                           <span className="wb-search-row-body">
                             <span className="wb-search-row-title">
                               <MathText text={item.title} inlineOnly htmlOnly />
@@ -6845,7 +7125,7 @@ function KnowledgeMapInner({
               onQuoteClaim={handleQuoteClaim}
               onAcceptClaim={(claim) => void handleAcceptClaim(claim)}
               acceptingClaim={acceptingClaimId === selectedNode.id}
-              onVerifyClaim={(claim) => void handleVerifyClaim(claim)}
+              onCrosscheckClaim={(claim) => void handleCrosscheckClaim(claim)}
               onFocusAcpiraSession={(sessionId) => void handleFocusAcpiraSession(sessionId)}
               onOpenComputeView={handleOpenComputeJob}
               onUnlinkActivity={(activityId, claimId) =>
@@ -6864,13 +7144,16 @@ function KnowledgeMapInner({
             const liveSlideNode = slideNode
               ? (graph?.nodes.find((n) => n.id === slideNode.id) ?? slideNode)
               : undefined;
-            const slideKind = liveSlideNode ? normalizeClaimKind(liveSlideNode.kind) : null;
-            const canAcceptSlide = Boolean(
-              liveSlideNode && liveSlideNode.status !== 'verified' && slideKind !== 'question',
-            );
-            const canVerifySlide = Boolean(
-              liveSlideNode && (liveSlideNode.status === 'proposed' || liveSlideNode.status === 'stale'),
-            );
+            const slideEffStatus = liveSlideNode ? effectiveStatusOf(liveSlideNode) : 'working';
+            const slideDirectStale = liveSlideNode ? isDirectStale(liveSlideNode) : false;
+            const slideSoftStale = liveSlideNode ? isSoftStale(liveSlideNode) : false;
+            const canAcceptSlide = Boolean(liveSlideNode && canAcceptClaim(liveSlideNode));
+            const canCrosscheckSlide = Boolean(liveSlideNode && canCrosscheckClaim(liveSlideNode));
+            const slideActiveCrosscheck = liveSlideNode
+              ? ((activeWorkByClaim.get(liveSlideNode.id) ?? []).find(
+                  (w) => w.kind === 'agent' && w.role === 'verify',
+                ) ?? null)
+              : null;
             const slidePunchline = liveSlideNode ? selectCardTakeawayText(liveSlideNode) : '';
             const deduplicatedNotesStmt = liveSlideNode?.statement
               ? deduplicateStatementForNotes(liveSlideNode.statement, slidePunchline)
@@ -6898,14 +7181,19 @@ function KnowledgeMapInner({
                 badges={
                   liveSlideNode ? (
                     <div className="wb-inspector-meta-line wb-num">
-                      <span className={`wb-dot wb-dot-${liveSlideNode.status}`} aria-hidden="true" />
+                      <span
+                        className={`wb-dot wb-dot-${slideEffStatus}${slideSoftStale ? ' wb-dot-stale-soft' : ''}`}
+                        aria-hidden="true"
+                      />
                       <span className="wb-inspector-meta-main">
                         <span className="wb-inspector-id" title={liveSlideNode.id}>
                           {liveSlideNode.id}
                         </span>
                         <span className="wb-meta-sep" aria-hidden="true">·</span>
-                        <span className={`wb-inspector-status wb-status-text-${liveSlideNode.status}`}>
-                          {formatStatusLabel(liveSlideNode.status)}
+                        <span
+                          className={`wb-inspector-status wb-status-text-${slideEffStatus}${slideSoftStale ? ' wb-status-text-stale-soft' : ''}`}
+                        >
+                          {formatNodeStatusLabel(liveSlideNode)}
                         </span>
                         <span className="wb-meta-sep" aria-hidden="true">·</span>
                         <span className="wb-inspector-kind">
@@ -6913,6 +7201,17 @@ function KnowledgeMapInner({
                         </span>
                       </span>
                     </div>
+                  ) : undefined
+                }
+                crosscheckBar={
+                  liveSlideNode && canCrosscheckSlide ? (
+                    <CrosscheckStrip
+                      node={liveSlideNode}
+                      activeCrosscheckWork={slideActiveCrosscheck}
+                      onCrosscheckClaim={(claim) => void handleCrosscheckClaim(claim)}
+                      onFocusAcpiraSession={(sessionId) => void handleFocusAcpiraSession(sessionId)}
+                      testId="expanded-slide-crosscheck"
+                    />
                   ) : undefined
                 }
                 punchline={slidePunchline || undefined}
@@ -6935,6 +7234,22 @@ function KnowledgeMapInner({
                 actions={
                   liveSlideNode ? (
                     <>
+                      {canAcceptSlide && (
+                        <button
+                          type="button"
+                          className="wb-btn wb-btn-accept wb-btn-compact"
+                          data-testid="expanded-slide-accept-btn"
+                          title={
+                            slideDirectStale
+                              ? 'Accept this claim without editing — clears staleness and stops downstream cascade'
+                              : 'Accept this claim as reviewed'
+                          }
+                          disabled={acceptingClaimId === liveSlideNode.id}
+                          onClick={() => void handleAcceptClaim(liveSlideNode)}
+                        >
+                          {acceptingClaimId === liveSlideNode.id ? 'Accepting…' : 'Accept'}
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="wb-btn wb-btn-subtle wb-btn-compact"
@@ -6942,25 +7257,6 @@ function KnowledgeMapInner({
                       >
                         Quote
                       </button>
-                      {canAcceptSlide && (
-                        <button
-                          type="button"
-                          className="wb-btn wb-btn-accept wb-btn-compact"
-                          disabled={acceptingClaimId === liveSlideNode.id}
-                          onClick={() => void handleAcceptClaim(liveSlideNode)}
-                        >
-                          {acceptingClaimId === liveSlideNode.id ? 'Accepting…' : 'Accept'}
-                        </button>
-                      )}
-                      {canVerifySlide && (
-                        <button
-                          type="button"
-                          className="wb-btn wb-btn-subtle wb-btn-compact"
-                          onClick={() => void handleVerifyClaim(liveSlideNode)}
-                        >
-                          Verify in Acpira
-                        </button>
-                      )}
                       {slideFilePath && (
                         <button
                           type="button"

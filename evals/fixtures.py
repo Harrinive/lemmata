@@ -769,7 +769,7 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
                 "$$H = 4 E_C \\hat{n}^2 + \\frac{1}{2} E_L \\hat{\\varphi}^2 - E_J \\cos(\\hat{\\varphi} - \\varphi_{\\text{ext}})$$\n\n"
                 "where $\\varphi_{\\text{ext}} = 2\\pi \\Phi_{\\text{ext}} / \\Phi_0$ and $(E_C, E_J, E_L) = (1.0, 4.0, 0.5)\\,\\text{GHz}$."
             ),
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             regime={"$E_C$ (GHz)": 1.0, "$E_J$ (GHz)": 4.0, "$E_L$ (GHz)": 0.5},
             artifacts=[ArtifactRef(file="solvers/fluxonium_sweep.py", line_start=11, line_end=22)],
             tags=["hamiltonian", "conventions"],
@@ -789,7 +789,7 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
                 "Diagonalizing the quadratic part $4 E_C \\hat{n}^2 + \\frac{1}{2} E_L \\hat{\\varphi}^2$ defines "
                 "oscillator length $\\ell_{\\text{osc}} = (8 E_C / E_L)^{1/4} \\approx 2.00$ and bare spacing $\\omega_{\\text{osc}} = \\sqrt{8 E_C E_L} = 2.00\\,\\text{GHz}$."
             ),
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             regime={"$\\omega_{\\text{osc}}$ (GHz)": 2.0},
             artifacts=[ArtifactRef(file="solvers/fluxonium_sweep.py", line_start=13)],
             tags=["basis", "conventions"],
@@ -808,7 +808,7 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
                 "At $\\Phi_{\\text{ext}} = 0.5\\,\\Phi_0$, the Hamiltonian commutes with phase parity $\\hat{\\Pi}: \\hat{\\varphi} \\mapsto -\\hat{\\varphi}$, "
                 "forcing odd-parity operators $\\hat{n}$ and $\\hat{\\varphi}$ to vanish between same-parity eigenstates ($|\\langle 0|\\hat{n}|2\\rangle| = 0$)."
             ),
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             regime={"$\\Phi_{\\text{ext}} / \\Phi_0$": 0.5},
             artifacts=[ArtifactRef(hdf5_path="outputs/fluxonium.h5#n_matrix")],
             tags=["symmetry", "selection-rules"],
@@ -866,7 +866,7 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
                 "At the half-flux sweet spot $\\Phi_{\\text{ext}} = 0.5\\,\\Phi_0$, the lowest transition frequency reaches its minimum "
                 "$f_{01} = 0.4873\\,\\text{GHz}$ with anharmonicity $f_{12} - f_{01} = 2.84\\,\\text{GHz}$, ensuring large separation from plasmon modes."
             ),
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             regime={"$\\Phi_{\\text{ext}} / \\Phi_0$": 0.5, "$N_{\\text{cut}}$": 80},
             artifacts=[
                 ArtifactRef(file="figs/fluxonium_spectrum.png"),
@@ -890,7 +890,7 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
                 "Sweeping the harmonic-basis dimension across $N_{\\text{cut}} \\in \\{20, 35, 50, 70, 90\\}$ shows exponential convergence "
                 "$|\\Delta f_{01}| < 10^{-4}\\,\\text{GHz}$ for $N_{\\text{cut}} \\ge 50$ and $12.4\\,\\text{Hz}$ residual error at $N_{\\text{cut}} = 80$."
             ),
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             regime={"$N_{\\text{cut}}$": [50, 90]},
             artifacts=[
                 ArtifactRef(file="figs/fluxonium_cutoff_convergence.png"),
@@ -912,7 +912,7 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
                 "Tunneling suppression across the Josephson barrier reduces $|\\langle 0|\\hat{n}|1\\rangle| = 0.0412$ at $\\Phi_{\\text{ext}} = 0.5\\,\\Phi_0$, "
                 "protecting the computational subspace from dielectric loss while keeping plasmon transitions strongly coupled."
             ),
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             regime={"$\\Phi_{\\text{ext}} / \\Phi_0$": 0.5},
             artifacts=[ArtifactRef(hdf5_path="outputs/fluxonium.h5#n_matrix")],
             tags=["coherence", "matrix-elements"],
@@ -931,7 +931,7 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
             statement=(
                 "Full 50-point fluxonium transition map displaying $f_{01}$, $f_{02}$, and $f_{12}$ branches over the full half-flux period."
             ),
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             regime={"$\\Phi_{\\text{ext}} / \\Phi_0$": [0.0, 0.5]},
             artifacts=[ArtifactRef(file="figs/fluxonium_spectrum.png")],
             tags=["figure", "spectrum"],
@@ -970,7 +970,7 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
                 "Virtual hybridization of $|1\\rangle \\leftrightarrow |2\\rangle$ and $|0\\rangle \\leftrightarrow |3\\rangle$ with a $7.1\\,\\text{GHz}$ "
                 "readout resonator yields $\\chi_{01}/2\\pi = -2.20\\,\\text{MHz}$ even though $f_{01} \\ll f_r$."
             ),
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             regime={"$f_r$ (GHz)": 7.1, "$\\Phi_{\\text{ext}} / \\Phi_0$": 0.5},
             artifacts=[ArtifactRef(file="figs/fluxonium_dispersive_shift.png")],
             tags=["dispersive-readout", "chi"],
@@ -1010,7 +1010,7 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
                 "Large detuning between the computational qubit transition $f_{01}$ and readout resonator $f_r = 7.1\\,\\text{GHz}$ "
                 "supports high-power dispersive readout without inducing early $|1\\rangle \\to |4\\rangle$ resonances."
             ),
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             regime={"$n_{\\text{phot}}$": [5, 40]},
             artifacts=[ArtifactRef(hdf5_path="outputs/fluxonium.h5#states")],
             tags=["readout", "mist"],
@@ -1048,7 +1048,7 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
                 "Quantify whether capacitive coupling $g/2\\pi = 80\\,\\text{MHz}$ requires a dedicated bandpass Purcell filter "
                 "to sustain $T_1 > 1\\,\\text{ms}$ at $\\Phi_{\\text{ext}} = 0.5\\,\\Phi_0$."
             ),
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             regime={"$f_r$ (GHz)": 7.1},
             artifacts=[],
             tags=["question", "purcell"],
@@ -1095,7 +1095,7 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
                 "op": "update_node",
                 "node_id": "C-HAM-04",
                 "fields": {
-                    "status": EpistemicStatus.VERIFIED.value,
+                    "status": EpistemicStatus.ACCEPTED.value,
                     "conventions_sha256": conv_sha,
                 },
             }
@@ -1423,7 +1423,7 @@ def purcell_t1_us(delta_ghz: float, g_mhz: float, kappa_r_mhz: float = 12.0, kap
                 "$$H_{\\text{JC}} = \\omega_r a^\\dagger a + \\sum_j E_j |j\\rangle\\langle j| + g_{\\text{qr}}(a^\\dagger + a)\\hat{n}$$\n\n"
                 "with anharmonicity $\\alpha/2\\pi = -240\\,\\text{MHz}$ and qubit frequency $f_{01} = 5.14\\,\\text{GHz}$."
             ),
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             regime={"$\\alpha/2\\pi$ (MHz)": -240.0, "$f_{01}$ (GHz)": 5.14},
             artifacts=[ArtifactRef(file="solvers/transmon_purcell.py")],
             tags=["hamiltonian", "transmon"],
@@ -1443,7 +1443,7 @@ def purcell_t1_us(delta_ghz: float, g_mhz: float, kappa_r_mhz: float = 12.0, kap
                 "At nominal coupling $g_{\\text{qr}}/2\\pi = 85\\,\\text{MHz}$ and detuning $\\Delta_{qr} = 1.5\\,\\text{GHz}$, "
                 "the dispersive shift reaches $\\chi_{01}/2\\pi = -0.92\\,\\text{MHz}$, matching $|2\\chi_{01}| \\approx \\kappa_r / 6$."
             ),
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             regime={"$\\Delta_{qr}$ (GHz)": 1.5, "$g_{\\text{qr}}/2\\pi$ (MHz)": 85.0},
             artifacts=[
                 ArtifactRef(file="figs/transmon_dispersive_chi.png"),
@@ -1466,7 +1466,7 @@ def purcell_t1_us(delta_ghz: float, g_mhz: float, kappa_r_mhz: float = 12.0, kap
                 "Full 24-run sweep maps $|\\chi_{01}/2\\pi|$ from $0.16\\,\\text{MHz}$ up to $7.36\\,\\text{MHz}$ across "
                 "$\\Delta_{qr} \\in [0.9, 2.4]\\,\\text{GHz}$ and $g_{\\text{qr}}/2\\pi \\in [60, 135]\\,\\text{MHz}$."
             ),
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             regime={"$\\Delta_{qr}$ (GHz)": [0.9, 2.4]},
             artifacts=[ArtifactRef(file="figs/transmon_dispersive_chi.png")],
             tags=["sweep", "snr"],
@@ -1504,7 +1504,7 @@ def purcell_t1_us(delta_ghz: float, g_mhz: float, kappa_r_mhz: float = 12.0, kap
                 "Keeping $\\Delta_{qr} \\ge 1.2\\,\\text{GHz}$ maintains $n_{\\text{crit}} = \\Delta_{qr}^2 / (4 g_{\\text{qr}}^2) > 45$ "
                 "for $g_{\\text{qr}}/2\\pi \\le 90\\,\\text{MHz}$."
             ),
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             regime={"$\\Delta_{qr}$ (GHz)": [1.2, 2.4]},
             artifacts=[ArtifactRef(hdf5_path="outputs/transmon_readout.h5#resonator_s21")],
             tags=["readout", "ncrit"],
@@ -1525,7 +1525,7 @@ def purcell_t1_us(delta_ghz: float, g_mhz: float, kappa_r_mhz: float = 12.0, kap
                 "$$T_1^{\\text{Purcell}} = \\frac{\\Delta_{qr}^2}{g_{\\text{qr}}^2 \\kappa_r} \\left(1 + \\frac{4\\Delta_{qr}^2}{\\kappa_f^2}\\right)$$\n\n"
                 "lifting $T_1^{\\text{Purcell}}$ above $1\\,\\text{ms}$ without sacrificing $\\kappa_r/2\\pi = 12\\,\\text{MHz}$ readout speed."
             ),
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             regime={"$\\kappa_r/2\\pi$ (MHz)": 12.0, "$\\kappa_f/2\\pi$ (MHz)": 180.0},
             artifacts=[ArtifactRef(file="solvers/transmon_purcell.py")],
             tags=["purcell", "t1"],
@@ -1545,7 +1545,7 @@ def purcell_t1_us(delta_ghz: float, g_mhz: float, kappa_r_mhz: float = 12.0, kap
                 "Numerical evaluation over the 24-point grid confirms $T_1^{\\text{Purcell}} > 400\\,\\mu\\text{s}$ "
                 "throughout $\\Delta_{qr} \\ge 1.2\\,\\text{GHz}$ at $g_{\\text{qr}}/2\\pi \\le 110\\,\\text{MHz}$."
             ),
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             regime={"$T_1^{\\text{Purcell}}$ ($\\mu$s)": [400.0, 1500.0]},
             artifacts=[
                 ArtifactRef(file="figs/transmon_purcell_t1.png"),
@@ -1585,7 +1585,7 @@ def purcell_t1_us(delta_ghz: float, g_mhz: float, kappa_r_mhz: float = 12.0, kap
             statement=(
                 "Balances $99.5\\%$ single-shot readout assignment fidelity in $220\\,\\text{ns}$ against $T_1^{\\text{Purcell}} > 1\\,\\text{ms}$."
             ),
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             regime={"$\\Delta_{qr}$ (GHz)": 1.5, "$g_{\\text{qr}}/2\\pi$ (MHz)": 85.0},
             artifacts=[ArtifactRef(run_id=single_run_id)],
             tags=["regime", "multiplexed"],
@@ -1604,7 +1604,7 @@ def purcell_t1_us(delta_ghz: float, g_mhz: float, kappa_r_mhz: float = 12.0, kap
                 "Check sensitivity of $T_1^{\\text{Purcell}}$ and resonator linewidth $\\kappa_r$ to $\\pm 30\\,\\text{MHz}$ "
                 "fabrication scatter in the bandpass Purcell filter pole."
             ),
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             regime={"$\\delta f_f$ (MHz)": [-30.0, 30.0]},
             artifacts=[],
             tags=["fabrication", "question"],
@@ -1640,7 +1640,7 @@ def purcell_t1_us(delta_ghz: float, g_mhz: float, kappa_r_mhz: float = 12.0, kap
             {
                 "op": "update_node",
                 "node_id": "T-PURC-03",
-                "fields": {"status": EpistemicStatus.VERIFIED.value},
+                "fields": {"status": EpistemicStatus.ACCEPTED.value},
             }
         ],
     )

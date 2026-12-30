@@ -21,11 +21,16 @@ from collections import OrderedDict
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
-from lemmata_core import EdgeKind, load_lemmata_config, parse_claim_priority
+from lemmata_core import CrosscheckOutcome, EdgeKind, load_lemmata_config, parse_claim_priority
 from lemmata_hpc import AuthCircuitBreaker
-from lemmata_kg import KnowledgeGraphEngine, list_active_work, unlink_activity_claim
+from lemmata_kg import (
+    KnowledgeGraphEngine,
+    list_active_work,
+    record_crosscheck,
+    unlink_activity_claim,
+)
 from lemmata_kg.activity import serialize_activity_with_progress
 
 from lemmata_cli.acpira_bridge import (
@@ -34,7 +39,7 @@ from lemmata_cli.acpira_bridge import (
     focus_session_in_acpira,
     is_loopback_host_header,
     send_quote_to_acpira,
-    start_verify_in_acpira,
+    start_crosscheck_in_acpira,
 )
 from lemmata_cli.service_formatting import RASTER_PREVIEW_EXTENSIONS
 from lemmata_cli.workbench_service import WorkbenchService
@@ -354,8 +359,12 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
         pid = str(params.get("proposal_id") or "").strip()
         if not pid:
             raise ValueError("Missing proposal_id")
+        raw_prop = params.get("propagate_staleness")
+        propagate_staleness = True if raw_prop is None else bool(raw_prop)
         eng = KnowledgeGraphEngine(workspace)
-        applied = eng.apply_proposal(pid, actor="researcher")
+        applied = eng.apply_proposal(
+            pid, actor="researcher", propagate_staleness=propagate_staleness
+        )
         return {"applied_ids": applied, "proposal_id": pid, "change_id": eng.last_change_id}
     if method == "kg.dismiss_proposal":
         pid = str(params.get("proposal_id") or "").strip()
@@ -372,6 +381,7 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
         if isinstance(res.get("proposal"), dict):
             prop_data = _svc().enrich_proposal(res["proposal"])
             if res.get("status") == "refreshed":
+                prop_data["outdated"] = False
                 prop_data["stale_claims"] = []
                 prop_data["stale_reason"] = ""
             res["proposal"] = prop_data
@@ -418,6 +428,34 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
         if not cid:
             raise ValueError("Missing claim_id")
         return KnowledgeGraphEngine(workspace).accept_claim(cid, actor="researcher")
+    if method == "kg.accept_claims":
+        raw_ids = params.get("claim_ids")
+        if not isinstance(raw_ids, list):
+            raise ValueError("Missing claim_ids list")
+        claim_ids = [str(c).strip() for c in raw_ids if isinstance(c, str) and c.strip()]
+        return KnowledgeGraphEngine(workspace).accept_claims(claim_ids, actor="researcher")
+    if method == "kg.record_crosscheck":
+        cid = str(params.get("claim_id") or "").strip()
+        if not cid:
+            raise ValueError("Missing claim_id")
+        outcome = str(params.get("outcome") or "").strip().lower()
+        if outcome not in {"clean", "discrepancy"}:
+            raise ValueError(
+                f"Invalid crosscheck outcome {outcome!r}; expected 'clean' or 'discrepancy'"
+            )
+        note = str(params.get("note") or "")
+        actor = str(params.get("actor") or "acpira").strip() or "acpira"
+        raw_sid = params.get("session_id")
+        session_id = str(raw_sid).strip() if isinstance(raw_sid, str) and raw_sid.strip() else None
+        cc = record_crosscheck(
+            workspace,
+            cid,
+            outcome=cast(CrosscheckOutcome, outcome),
+            note=note,
+            actor=actor,
+            session_id=session_id,
+        )
+        return {"claim_id": cid, "crosscheck": cc.model_dump(mode="json")}
     if method == "kg.delete_claim":
         cid = str(params.get("claim_id") or "").strip()
         if not cid:
@@ -487,7 +525,7 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
         if not text.strip():
             raise ValueError("Missing text")
         raw_cids = params.get("claim_ids")
-        claim_ids = (
+        quote_claim_ids = (
             [str(c).strip() for c in raw_cids if isinstance(c, str) and c.strip()]
             if isinstance(raw_cids, list)
             else None
@@ -495,17 +533,17 @@ def dispatch_canvas_rpc(workspace: Path, method: str, params: dict[str, Any]) ->
         raw_quote = params.get("quote")
         quote_meta = raw_quote if isinstance(raw_quote, dict) else None
         return send_quote_to_acpira(
-            text, cwd=workspace, claim_ids=claim_ids, quote=quote_meta
+            text, cwd=workspace, claim_ids=quote_claim_ids, quote=quote_meta
         )
-    if method == "acpira.verify":
+    if method in {"acpira.crosscheck", "acpira.verify"}:
         prompt = str(params.get("prompt") or "")
         if not prompt.strip():
             raise ValueError("Missing prompt")
         raw_cid = params.get("claim_id")
-        verify_claim_id: str | None = (
+        crosscheck_claim_id: str | None = (
             str(raw_cid).strip() if isinstance(raw_cid, str) and raw_cid.strip() else None
         )
-        return start_verify_in_acpira(prompt, cwd=workspace, claim_id=verify_claim_id)
+        return start_crosscheck_in_acpira(prompt, cwd=workspace, claim_id=crosscheck_claim_id)
     if method == "acpira.focus":
         sid = str(params.get("session_id") or "").strip()
         if not sid:

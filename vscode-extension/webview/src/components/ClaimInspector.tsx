@@ -2,19 +2,28 @@ import { useMemo, type CSSProperties } from 'react';
 
 import {
   basenameOf,
+  canAcceptClaim,
+  canCrosscheckClaim,
+  effectiveStatusOf,
   formatClaimKindLabel,
   formatClaimPriorityLabel,
+  formatDriftCause,
+  formatDriftCausePredicate,
   formatEdgeKind,
+  formatNodeStatusLabel,
   formatNumber,
   formatSourcePathLine,
   formatSourceRoleLabel,
   formatSourceTooltip,
-  formatStatusLabel,
   humanizePhysicsKey,
+  isDirectStale,
+  isIndirectWaiting,
   isSoftReferenceEdgeKind,
+  isSoftStale,
   normalizeClaimKind,
   normalizeClaimPriority,
   openSourceArtifact,
+  resolveClaimCrosscheck,
   sanitizeDisplayText,
   selectPrimarySourceArtifact,
   selectSourceArtifacts,
@@ -46,7 +55,7 @@ interface ClaimInspectorProps {
   onQuoteClaim: (node: GraphNode) => void;
   onAcceptClaim?: (node: GraphNode) => void;
   acceptingClaim?: boolean;
-  onVerifyClaim: (node: GraphNode) => void;
+  onCrosscheckClaim: (node: GraphNode) => void;
   onFocusAcpiraSession?: (sessionId: string) => void;
   onOpenComputeView?: (studyId?: string | null) => void;
   onUnlinkActivity?: (activityId: string, claimId: string) => void;
@@ -269,6 +278,168 @@ export function renderStatementList(
   );
 }
 
+export interface CrosscheckStripProps {
+  node: GraphNode;
+  activeCrosscheckWork?: WorkActivityItem | null;
+  onCrosscheckClaim: (node: GraphNode) => void;
+  onFocusAcpiraSession?: (sessionId: string) => void;
+  onUnlinkActivity?: (activityId: string, claimId: string) => void;
+  testId?: string;
+}
+
+export function CrosscheckStrip({
+  node,
+  activeCrosscheckWork = null,
+  onCrosscheckClaim,
+  onFocusAcpiraSession,
+  onUnlinkActivity,
+  testId = 'inspector-crosscheck',
+}: CrosscheckStripProps) {
+  if (!canCrosscheckClaim(node)) return null;
+
+  const directStale = isDirectStale(node);
+  const crosscheck = resolveClaimCrosscheck(node);
+
+  if (activeCrosscheckWork) {
+    return (
+      <section
+        className="wb-crosscheck-strip is-running"
+        aria-label="Cross-check"
+        data-testid={testId}
+        data-crosscheck-state="running"
+      >
+        <div className="wb-crosscheck-row">
+          <span className="wb-crosscheck-lead">
+            <span className="wb-crosscheck-glyph is-running" aria-hidden="true">
+              ◌
+            </span>
+            <span className="wb-crosscheck-label">Cross-checking in Acpira…</span>
+          </span>
+          <span className="wb-crosscheck-actions">
+            {activeCrosscheckWork.session_id && onFocusAcpiraSession && (
+              <button
+                type="button"
+                className="wb-btn wb-btn-subtle wb-btn-compact wb-crosscheck-btn"
+                onClick={() => onFocusAcpiraSession(activeCrosscheckWork.session_id!)}
+              >
+                Open chat
+              </button>
+            )}
+            {onUnlinkActivity && (
+              <button
+                type="button"
+                className="wb-icon-btn wb-live-work-unlink"
+                aria-label="Unlink from claim"
+                title="Unlink from claim"
+                onClick={() => onUnlinkActivity(activeCrosscheckWork.id, node.id)}
+              >
+                ×
+              </button>
+            )}
+          </span>
+        </div>
+      </section>
+    );
+  }
+
+  if (crosscheck?.outcome === 'clean') {
+    return (
+      <section
+        className="wb-crosscheck-strip is-clean"
+        aria-label="Cross-check"
+        data-testid={testId}
+        data-crosscheck-state="clean"
+      >
+        <div className="wb-crosscheck-row">
+          <span className="wb-crosscheck-lead">
+            <span className="wb-crosscheck-glyph is-clean" aria-hidden="true">
+              ✓
+            </span>
+            <span className="wb-crosscheck-label">Cross-check</span>
+            <span className="wb-meta-sep" aria-hidden="true">·</span>
+            <span className="wb-crosscheck-outcome is-clean">clean</span>
+          </span>
+          <button
+            type="button"
+            className="wb-btn wb-btn-subtle wb-btn-compact wb-crosscheck-btn"
+            onClick={() => onCrosscheckClaim(node)}
+          >
+            Cross-check again
+          </button>
+        </div>
+        {crosscheck.note && (
+          <p
+            className="wb-crosscheck-note is-one-line wb-truncate"
+            title={stripLatexToAccessibleText(crosscheck.note)}
+          >
+            <MathText text={crosscheck.note} inlineOnly />
+          </p>
+        )}
+      </section>
+    );
+  }
+
+  if (crosscheck?.outcome === 'discrepancy') {
+    return (
+      <section
+        className="wb-crosscheck-strip is-discrepancy"
+        aria-label="Cross-check"
+        data-testid={testId}
+        data-crosscheck-state="discrepancy"
+      >
+        <div className="wb-crosscheck-row">
+          <span className="wb-crosscheck-lead">
+            <span className="wb-crosscheck-glyph is-discrepancy" aria-hidden="true">
+              △
+            </span>
+            <span className="wb-crosscheck-label">Cross-check</span>
+            <span className="wb-meta-sep" aria-hidden="true">·</span>
+            <span className="wb-crosscheck-outcome is-discrepancy">discrepancy</span>
+          </span>
+          <button
+            type="button"
+            className="wb-btn wb-btn-subtle wb-btn-compact wb-crosscheck-btn"
+            onClick={() => onCrosscheckClaim(node)}
+          >
+            Cross-check again
+          </button>
+        </div>
+        {crosscheck.note && (
+          <div className="wb-crosscheck-note is-prose">
+            <MathText text={crosscheck.note} />
+          </div>
+        )}
+      </section>
+    );
+  }
+
+  return (
+    <section
+      className="wb-crosscheck-strip is-not-run"
+      aria-label="Cross-check"
+      data-testid={testId}
+      data-crosscheck-state="not-run"
+    >
+      <div className="wb-crosscheck-row">
+        <span className="wb-crosscheck-lead">
+          <span className="wb-crosscheck-label">Cross-check</span>
+          <span className="wb-meta-sep" aria-hidden="true">·</span>
+          <span className="wb-crosscheck-outcome is-not-run">
+            {directStale ? 'not run since change' : 'not run'}
+          </span>
+        </span>
+        <button
+          type="button"
+          className="wb-btn wb-btn-subtle wb-btn-compact wb-crosscheck-btn"
+          onClick={() => onCrosscheckClaim(node)}
+        >
+          Cross-check in Acpira
+        </button>
+      </div>
+    </section>
+  );
+}
+
 export function ClaimInspector({
   node,
   coreOrder = null,
@@ -285,7 +456,7 @@ export function ClaimInspector({
   onQuoteClaim,
   onAcceptClaim,
   acceptingClaim = false,
-  onVerifyClaim,
+  onCrosscheckClaim,
   onFocusAcpiraSession,
   onOpenComputeView,
   onUnlinkActivity,
@@ -399,14 +570,26 @@ export function ClaimInspector({
   const archiveReason = priority === 'archived' ? (node.priority_rationale ?? '').trim() : '';
   const claimKind = normalizeClaimKind(node.kind);
   const kindLabel = formatClaimKindLabel(claimKind);
-  const canVerify = node.status === 'proposed' || node.status === 'stale';
-  const canAccept = Boolean(onAcceptClaim) && node.status !== 'verified' && claimKind !== 'question';
-  const activeVerifySession = useMemo(
+  const effStatus = effectiveStatusOf(node);
+  const directStale = isDirectStale(node);
+  const softStale = isSoftStale(node);
+  const indirectWaiting = isIndirectWaiting(node);
+  const statusLabel = formatNodeStatusLabel(node);
+  const driftCauses = node.staleness?.causes ?? [];
+  const waitingOn = node.staleness?.waiting_on ?? [];
+  const canCrosscheck = canCrosscheckClaim(node);
+  const canAccept = Boolean(onAcceptClaim) && canAcceptClaim(node);
+  const activeCrosscheckWork = useMemo(
     () =>
-      activeWork.find(
-        (w) => w.kind === 'agent' && w.role === 'verify' && Boolean(w.session_id),
-      ) ?? null,
+      activeWork.find((w) => w.kind === 'agent' && w.role === 'verify') ?? null,
     [activeWork],
+  );
+  const otherActiveWork = useMemo(
+    () =>
+      canCrosscheck && activeCrosscheckWork
+        ? activeWork.filter((w) => w !== activeCrosscheckWork)
+        : activeWork,
+    [activeWork, canCrosscheck, activeCrosscheckWork],
   );
 
   const openSource = (art: ArtifactChip) => {
@@ -436,14 +619,19 @@ export function ClaimInspector({
     >
       <div className="wb-inspector-head">
         <div className="wb-inspector-meta-line wb-num">
-          <span className={`wb-dot wb-dot-${node.status}`} aria-hidden="true" />
+          <span
+            className={`wb-dot wb-dot-${effStatus}${softStale ? ' wb-dot-stale-soft' : ''}`}
+            aria-hidden="true"
+          />
           <span className="wb-inspector-meta-main">
             <span className="wb-inspector-id" title={node.id}>
               {node.id}
             </span>
             <span className="wb-meta-sep" aria-hidden="true">·</span>
-            <span className={`wb-inspector-status wb-status-text-${node.status}`}>
-              {formatStatusLabel(node.status)}
+            <span
+              className={`wb-inspector-status wb-status-text-${effStatus}${softStale ? ' wb-status-text-stale-soft' : ''}`}
+            >
+              {statusLabel}
             </span>
             <span className="wb-meta-sep" aria-hidden="true">·</span>
             <span className="wb-inspector-kind">{kindLabel}</span>
@@ -488,18 +676,111 @@ export function ClaimInspector({
           </h2>
         </div>
 
-        {node.review_finding && (
-          <section className="wb-section" aria-label="Independent review">
-            <span className="wb-badge-warn">
-              {node.review_finding.outcome === 'error' ? 'Review found a contradiction' : 'Review unresolved'}
-            </span>
-            <p className="wb-statement">{node.review_finding.evidence}</p>
-          </section>
+        {archiveReason && (
+          <p className="wb-archive-note">
+            <span className="wb-archive-note-label">Archived:</span>{' '}
+            <MathText text={archiveReason} inlineOnly />
+          </p>
         )}
 
-        {activeWork.length > 0 && (
+        {directStale && (
+          <div
+            className={`wb-drift-notice is-direct ${softStale ? 'is-soft' : 'is-hard'}`}
+            role="status"
+            data-testid="inspector-drift-notice"
+            data-staleness-level="direct"
+            data-staleness-severity={softStale ? 'soft' : 'hard'}
+          >
+            <div className="wb-drift-notice-head">
+              {softStale ? 'Upstream changed' : 'Invalidated'}
+            </div>
+            {driftCauses.length > 0 && (
+              <ul className="wb-drift-causes">
+                {driftCauses.map((cause, idx) => {
+                  const srcId = (cause.source_id ?? '').trim();
+                  const predicate = formatDriftCausePredicate(cause);
+                  const srcNode = srcId ? nodeById.get(srcId) : undefined;
+                  return (
+                    <li
+                      key={`${cause.kind}-${srcId}-${idx}`}
+                      title={cause.detail || undefined}
+                    >
+                      {srcId && predicate ? (
+                        <>
+                          {srcNode ? (
+                            <button
+                              type="button"
+                              className="wb-drift-chip wb-num"
+                              title={stripLatexToAccessibleText(srcNode.title)}
+                              onClick={() => onSelectNode(srcId)}
+                            >
+                              {srcId}
+                            </button>
+                          ) : (
+                            <span className="wb-drift-chip is-static wb-num">{srcId}</span>
+                          )}{' '}
+                          {predicate}
+                        </>
+                      ) : (
+                        formatDriftCause(cause)
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {!directStale && indirectWaiting && (
+          <div
+            className="wb-drift-notice is-indirect"
+            role="status"
+            data-testid="inspector-drift-notice"
+            data-staleness-level="indirect"
+          >
+            <p className="wb-drift-indirect-text">
+              Waiting on{' '}
+              {waitingOn.map((wid, idx) => {
+                const target = nodeById.get(wid);
+                return (
+                  <span key={wid}>
+                    {idx > 0 && ', '}
+                    {target ? (
+                      <button
+                        type="button"
+                        className="wb-drift-chip wb-num"
+                        title={stripLatexToAccessibleText(target.title)}
+                        onClick={() => onSelectNode(wid)}
+                      >
+                        {wid}
+                      </button>
+                    ) : (
+                      <span className="wb-drift-chip is-static wb-num">{wid}</span>
+                    )}
+                  </span>
+                );
+              })}{' '}
+              (accepting {waitingOn.length === 1 ? waitingOn[0] : 'them'} unchanged keeps this
+              claim accepted)
+            </p>
+          </div>
+        )}
+
+        {canCrosscheck && (
+          <CrosscheckStrip
+            node={node}
+            activeCrosscheckWork={activeCrosscheckWork}
+            onCrosscheckClaim={onCrosscheckClaim}
+            onFocusAcpiraSession={onFocusAcpiraSession}
+            onUnlinkActivity={onUnlinkActivity}
+            testId="inspector-crosscheck"
+          />
+        )}
+
+        {otherActiveWork.length > 0 && (
           <div className="wb-live-work-strip" role="region" aria-label="Active work on this claim">
-            {activeWork.map((item) => {
+            {otherActiveWork.map((item) => {
               const isWaiting = item.state === 'waiting_input';
               const stateLabel = isWaiting
                 ? 'Waiting on you'
@@ -532,7 +813,7 @@ export function ClaimInspector({
                     className="wb-link-btn wb-live-work-cta"
                     onClick={() => onOpenComputeView(item.study_id)}
                   >
-                    View in Compute Matrix
+                    View in Compute &amp; Data
                   </button>
                 ) : null;
               const unlinkButton =
@@ -680,71 +961,58 @@ export function ClaimInspector({
           </div>
         )}
 
-        {archiveReason && (
-          <p className="wb-archive-note">
-            <span className="wb-archive-note-label">Archived:</span>{' '}
-            <MathText text={archiveReason} inlineOnly />
-          </p>
-        )}
-
         <div className="wb-inspector-actions">
-          {primarySource && (
+          {(canAccept || matchingProposals.length > 0) && (
+            <div className="wb-inspector-actions-primary">
+              {canAccept && (
+                <button
+                  type="button"
+                  className="wb-btn wb-btn-accept"
+                  data-testid="inspector-accept-btn"
+                  disabled={acceptingClaim}
+                  title={
+                    directStale
+                      ? 'Accept this claim without editing — clears staleness and stops downstream cascade'
+                      : 'Accept this claim as reviewed'
+                  }
+                  onClick={() => onAcceptClaim?.(node)}
+                >
+                  {acceptingClaim ? 'Accepting…' : 'Accept'}
+                </button>
+              )}
+              {matchingProposals.length > 0 && (
+                <button
+                  type="button"
+                  className="wb-btn wb-btn-accent"
+                  onClick={() => onOpenProposals(matchingProposals[0]?.proposal_id)}
+                >
+                  Changes ({matchingProposals.length})
+                </button>
+              )}
+            </div>
+          )}
+          <div className="wb-inspector-actions-utils">
+            {primarySource && (
+              <>
+                <button
+                  type="button"
+                  className="wb-link-btn wb-inspector-util-btn"
+                  title={formatSourceTooltip(primarySource)}
+                  onClick={() => openSource(primarySource)}
+                >
+                  {primaryActionLabel}
+                </button>
+                <span className="wb-meta-sep" aria-hidden="true">·</span>
+              </>
+            )}
             <button
               type="button"
-              className="wb-btn wb-btn-subtle"
-              title={formatSourceTooltip(primarySource)}
-              onClick={() => openSource(primarySource)}
+              className="wb-link-btn wb-inspector-util-btn"
+              onClick={() => onQuoteClaim(node)}
             >
-              {primaryActionLabel}
+              Quote in Acpira
             </button>
-          )}
-          <button
-            type="button"
-            className="wb-btn wb-btn-subtle"
-            onClick={() => onQuoteClaim(node)}
-          >
-            Quote in Acpira
-          </button>
-          {canAccept && (
-            <button
-              type="button"
-              className="wb-btn wb-btn-accept"
-              data-testid="inspector-accept-btn"
-              disabled={acceptingClaim}
-              title="Accept this claim as reviewed"
-              onClick={() => onAcceptClaim?.(node)}
-            >
-              {acceptingClaim ? 'Accepting…' : 'Accept'}
-            </button>
-          )}
-          {activeVerifySession?.session_id && onFocusAcpiraSession ? (
-            <button
-              type="button"
-              className="wb-btn wb-btn-accent"
-              onClick={() => onFocusAcpiraSession(activeVerifySession.session_id!)}
-            >
-              Open active verification
-            </button>
-          ) : (
-            canVerify && (
-              <button
-                type="button"
-                className="wb-btn wb-btn-subtle"
-                onClick={() => onVerifyClaim(node)}
-              >
-                Verify in Acpira
-              </button>
-            )
-          )}
-          {matchingProposals.length > 0 && (
-            <button
-              type="button"
-              className="wb-btn wb-btn-accent"
-              onClick={() => onOpenProposals(matchingProposals[0]?.proposal_id)}
-            >
-              Review changes ({matchingProposals.length})
-            </button>
-          )}
+          </div>
         </div>
 
         {node.statement && (
@@ -966,7 +1234,7 @@ export function ClaimInspector({
                             onClick={() => onSelectNode(neighbor.id)}
                           >
                             <span
-                              className={`wb-dot wb-dot-${neighbor.status}`}
+                              className={`wb-dot wb-dot-${effectiveStatusOf(neighbor)}${isSoftStale(neighbor) ? ' wb-dot-stale-soft' : ''}`}
                               aria-hidden="true"
                             />
                             <span className="wb-neighbor-body">

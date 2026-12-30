@@ -72,7 +72,7 @@ _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 class VerifierResult(BaseModel):
     """Structured decision returned by the stripped-context independent verifier."""
 
-    verdict: Literal["verified", "proposed", "refuted", "needs_revision"] = "needs_revision"
+    verdict: Literal["verified", "accepted", "proposed", "working", "refuted", "needs_revision"] = "needs_revision"
     rationale: str = ""
     missing_checks: list[str] = Field(default_factory=list)
 
@@ -230,7 +230,7 @@ def _parse_verifier_result(raw_text: str) -> VerifierResult:
         if isinstance(data, dict) and "verdict" in data:
             try:
                 result = VerifierResult.model_validate(data)
-                if result.verdict == "verified" and (not result.rationale.strip() or result.missing_checks or "missing_checks" not in data):
+                if result.verdict in ("verified", "accepted") and (not result.rationale.strip() or result.missing_checks or "missing_checks" not in data):
                     continue
                 return result
             except ValidationError:
@@ -680,7 +680,7 @@ def run_single_cycle(
         elif post_node is not None and (post_sha != pre_sha or post_node.status != pre_status):
             commit_action = "direct"
 
-        verdict: Literal["verified", "proposed", "refuted", "needs_revision", "brief_only"] = "brief_only"
+        verdict: Literal["verified", "accepted", "proposed", "working", "refuted", "needs_revision", "brief_only"] = "brief_only"
         missing_checks: list[str] = []
 
         pending = eng.pending_review_claims(review_cycle_id)
@@ -714,9 +714,9 @@ def run_single_cycle(
                 v_res = VerifierResult(rationale="Review publication deadline exhausted.",
                                        missing_checks=["Repeat the review within the selected task budget."])
                 verdict = "needs_revision"
-            status = (EpistemicStatus.VERIFIED if v_res.verdict == "verified"
+            status = (EpistemicStatus.ACCEPTED if v_res.verdict in ("verified", "accepted")
                       else EpistemicStatus.REFUTED if v_res.verdict == "refuted"
-                      else EpistemicStatus.PROPOSED)
+                      else EpistemicStatus.WORKING)
             if eng.publish_reviewed_claim(claim_id, expected_hash, review_cycle_id,
                                           rationale=v_res.rationale, status=status, evidence=evidence,
                                           expected_markdown_sha256=raw_preimage):
@@ -725,7 +725,7 @@ def run_single_cycle(
                 verdict = "needs_revision"
                 missing_checks.append(f"Claim {claim_id} or its evidence changed during independent review.")
         if not pending and post_node is not None and queue != "explore":
-            verdict = "refuted" if post_node.status == EpistemicStatus.REFUTED else "proposed"
+            verdict = "refuted" if post_node.status == EpistemicStatus.REFUTED else "working"
 
         brief_path_str: str | None = None
         if queue == "explore" or config.intent == "explore_question":

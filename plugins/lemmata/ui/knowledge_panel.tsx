@@ -35,12 +35,65 @@ import {
   statusTextStyle,
 } from './shared/panel_style';
 
+type ClaimStatus =
+  | 'working'
+  | 'accepted'
+  | 'stale'
+  | 'refuted'
+  | 'superseded'
+  | 'quarantined';
+type CrosscheckOutcome = 'clean' | 'discrepancy';
+
+interface ClaimCrosscheck {
+  outcome: CrosscheckOutcome;
+  note: string;
+  revision: string;
+  actor?: string;
+  session_id?: string | null;
+  updated_at?: string;
+}
+
+type StalenessLevel = 'fresh' | 'direct' | 'indirect';
+type StalenessSeverity = 'none' | 'soft' | 'hard';
+
+type DriftCauseKind =
+  | 'explicit_stale'
+  | 'conventions_drift'
+  | 'logic_hash_drift'
+  | 'receipt_drift'
+  | 'upstream_edited'
+  | 'upstream_refuted'
+  | 'upstream_superseded'
+  | 'upstream_quarantined'
+  | 'upstream_stale'
+  | 'upstream_deleted'
+  | 'causal_edge_changed';
+
+interface DriftCause {
+  kind: DriftCauseKind;
+  severity: 'soft' | 'hard';
+  source_id?: string | null;
+  detail: string;
+}
+
+interface ClaimStaleness {
+  claim_id: string;
+  level: StalenessLevel;
+  severity: StalenessSeverity;
+  causes: DriftCause[];
+  waiting_on: string[];
+  direct_root_ids: string[];
+}
+
 interface ClaimItem {
+  crosscheck?: ClaimCrosscheck | null;
   review_finding?: { outcome: 'error' | 'unresolved'; evidence: string };
   id: string;
   title: string;
   kind?: string;
   status: string;
+  effective_status?: string;
+  staleness?: ClaimStaleness;
   priority?: string | null;
   is_stale: boolean;
   is_refuted: boolean;
@@ -59,11 +112,18 @@ interface FeedResponse {
   items?: ClaimItem[];
   counts: {
     total: number;
-    verified: number;
+    accepted?: number;
+    working?: number;
+    clean_working?: number;
+    verified?: number;
     stale: number;
-    proposed: number;
+    stale_hard?: number;
+    stale_soft?: number;
+    stale_indirect?: number;
+    proposed?: number;
     refuted: number;
     superseded?: number;
+    quarantined?: number;
     edges: number;
     pending_proposals: number;
   };
@@ -86,6 +146,8 @@ interface ProposalItem {
   affected_titles?: string[];
   affected_count?: number;
   change_summaries?: ProposalChangeRow[];
+  operations?: Array<{ op?: string }>;
+  outdated?: boolean;
   concurrency_conflict?: boolean;
   stale_reason?: string;
 }
@@ -106,25 +168,162 @@ const PRIORITY_RANK: Record<ClaimPriority, number> = {
   archived: 2,
 };
 
+function normalizeClaimStatus(status?: string | null): ClaimStatus {
+  const clean = (status ?? '').trim().toLowerCase();
+  if (!clean || clean === 'working' || clean === 'proposed') return 'working';
+  if (clean === 'accepted' || clean === 'verified') return 'accepted';
+  if (clean === 'stale') return 'stale';
+  if (clean === 'refuted') return 'refuted';
+  if (clean === 'superseded') return 'superseded';
+  if (clean === 'quarantined') return 'quarantined';
+  return 'working';
+}
+
+function effectiveStatusOf(item: ClaimItem): ClaimStatus {
+  if (item.effective_status && item.effective_status.trim()) {
+    return normalizeClaimStatus(item.effective_status);
+  }
+  if (item.staleness?.level === 'direct' || item.is_stale) return 'stale';
+  return normalizeClaimStatus(item.status);
+}
+
+function isDirectStaleItem(item: ClaimItem): boolean {
+  return (
+    item.staleness?.level === 'direct' ||
+    item.is_stale ||
+    normalizeClaimStatus(item.status) === 'stale'
+  );
+}
+
+function isSoftStaleItem(item: ClaimItem): boolean {
+  return isDirectStaleItem(item) && item.staleness?.severity === 'soft';
+}
+
+function isIndirectWaitingItem(item: ClaimItem): boolean {
+  return item.staleness?.level === 'indirect' && (item.staleness.waiting_on?.length ?? 0) > 0;
+}
+
+function isActiveClaimItem(item: ClaimItem): boolean {
+  if ((item.kind ?? '').trim().toLowerCase() === 'question') return false;
+  const raw = normalizeClaimStatus(item.status);
+  const eff = effectiveStatusOf(item);
+  return (
+    raw !== 'refuted' &&
+    raw !== 'superseded' &&
+    raw !== 'quarantined' &&
+    eff !== 'refuted' &&
+    eff !== 'superseded' &&
+    eff !== 'quarantined'
+  );
+}
+
+function canAcceptClaimItem(item: ClaimItem): boolean {
+  if (!isActiveClaimItem(item)) return false;
+  const eff = effectiveStatusOf(item);
+  return eff === 'working' || isDirectStaleItem(item);
+}
+
+function resolveItemCrosscheck(
+  item: ClaimItem,
+): { outcome: CrosscheckOutcome; note: string } | null {
+  if (!isActiveClaimItem(item)) return null;
+  if (
+    item.crosscheck &&
+    (item.crosscheck.outcome === 'clean' || item.crosscheck.outcome === 'discrepancy')
+  ) {
+    return {
+      outcome: item.crosscheck.outcome,
+      note: (item.crosscheck.note ?? '').trim(),
+    };
+  }
+  if (item.review_finding) {
+    const note =
+      (item.review_finding.evidence ?? '').trim() ||
+      (item.review_finding.outcome === 'error'
+        ? 'Review found a contradiction'
+        : 'Review unresolved');
+    return { outcome: 'discrepancy', note };
+  }
+  return null;
+}
+
+function isProposalOutdated(p: ProposalItem): boolean {
+  return Boolean(p.outdated ?? p.concurrency_conflict);
+}
+
+function formatWaitingOnSummary(waitingOn?: readonly string[] | null): string {
+  if (!waitingOn || waitingOn.length === 0) return '';
+  if (waitingOn.length === 1) return `Waiting on ${waitingOn[0]}`;
+  return `Waiting on ${waitingOn[0]} +${waitingOn.length - 1}`;
+}
+
+function formatCompactCause(cause: DriftCause): string {
+  const src = (cause.source_id ?? '').trim();
+  switch (cause.kind) {
+    case 'upstream_edited':
+      return src ? `${src} edited` : 'Upstream edited';
+    case 'upstream_refuted':
+      return src ? `${src} refuted` : 'Upstream refuted';
+    case 'upstream_superseded':
+      return src ? `${src} superseded` : 'Upstream superseded';
+    case 'upstream_quarantined':
+      return src ? `${src} quarantined` : 'Upstream quarantined';
+    case 'upstream_stale':
+      return src ? `${src} stale` : 'Upstream stale';
+    case 'upstream_deleted':
+      return src ? `${src} removed` : 'Upstream removed';
+    case 'logic_hash_drift':
+      return 'Solver code changed';
+    case 'conventions_drift':
+      return 'Conventions changed';
+    case 'receipt_drift':
+      return 'Linked run changed';
+    case 'causal_edge_changed':
+      return 'Dependencies changed';
+    case 'explicit_stale':
+      return 'Marked stale';
+    default:
+      return cause.detail?.trim() || 'Upstream changed';
+  }
+}
+
+function summarizeDriftCauses(staleness?: ClaimStaleness): string {
+  const causes = staleness?.causes ?? [];
+  if (causes.length === 0) return '';
+  const first = formatCompactCause(causes[0]);
+  return causes.length > 1 ? `${first} +${causes.length - 1}` : first;
+}
+
+function proposalHasUpdateNode(p: ProposalItem): boolean {
+  return (
+    Array.isArray(p.operations) &&
+    p.operations.some((op) => (op?.op ?? '').trim().toLowerCase() === 'update_node')
+  );
+}
+
 function statusTone(status: string): 'ok' | 'warn' | 'danger' | undefined {
-  if (status === 'verified') return 'ok';
-  if (status === 'stale') return 'warn';
-  if (status === 'refuted') return 'danger';
+  const norm = normalizeClaimStatus(status);
+  if (norm === 'accepted') return 'ok';
+  if (norm === 'stale') return 'warn';
+  if (norm === 'refuted') return 'danger';
   return undefined;
 }
 
 function claimSemanticTone(item: ClaimItem): SemanticTone {
-  if (item.is_refuted || item.status === 'refuted') return 'danger';
-  if (item.is_stale || item.status === 'stale') return 'warn';
-  if (item.status === 'verified') return 'ok';
+  const eff = effectiveStatusOf(item);
+  if (item.is_refuted || eff === 'refuted') return 'danger';
+  if (isDirectStaleItem(item)) return 'warn';
+  if (eff === 'accepted') return 'ok';
   return 'neutral';
 }
 
 export function formatStatusLabel(status?: string | null): string {
-  const clean = (status ?? 'proposed').trim().toLowerCase();
-  if (!clean || clean === 'proposed') return 'Working';
-  if (clean === 'verified') return 'Accepted';
-  return clean.charAt(0).toUpperCase() + clean.slice(1);
+  const norm = normalizeClaimStatus(status);
+  return norm.charAt(0).toUpperCase() + norm.slice(1);
+}
+
+function formatItemStatusLabel(item: ClaimItem): string {
+  return formatStatusLabel(effectiveStatusOf(item));
 }
 
 function sortClaimsForRail(items: ClaimItem[]): ClaimItem[] {
@@ -230,6 +429,8 @@ export default function KnowledgePanel() {
   const [showRefutedList, setShowRefutedList] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
   const [applyingId, setApplyingId] = useState<string | null>(null);
+  const [applyingMode, setApplyingMode] = useState<'normal' | 'editorial' | null>(null);
+  const [acceptingId, setAcceptingId] = useState<string | null>(null);
   const [dismissingId, setDismissingId] = useState<string | null>(null);
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const [revertingRuling, setRevertingRuling] = useState(false);
@@ -276,13 +477,22 @@ export default function KnowledgePanel() {
     void loadFeed();
   }, [loadFeed, lastMsg]);
 
-  const handleApproveProposal = async (proposalId: string) => {
+  const handleApproveProposal = async (
+    proposalId: string,
+    opts?: { propagateStaleness?: boolean },
+  ) => {
+    const editorial = opts?.propagateStaleness === false;
     setApplyingId(proposalId);
+    setApplyingMode(editorial ? 'editorial' : 'normal');
     setError(null);
     try {
+      const payload: Record<string, unknown> = { session: sessionId, proposal_id: proposalId };
+      if (editorial) {
+        payload.propagate_staleness = false;
+      }
       const res = await call<{ applied_ids?: string[]; change_id?: string | null }>(
         'kg.apply_proposal',
-        { session: sessionId, proposal_id: proposalId },
+        payload,
       );
       setRefreshNotices((prev) => {
         if (!(proposalId in prev)) return prev;
@@ -291,13 +501,35 @@ export default function KnowledgePanel() {
         return next;
       });
       if (res?.change_id) {
-        setLastRuling({ change_id: res.change_id, label: 'Approved proposal' });
+        setLastRuling({
+          change_id: res.change_id,
+          label: editorial ? 'Approved proposal (editorial)' : 'Approved proposal',
+        });
       }
       await loadFeed();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not approve proposal');
     } finally {
       setApplyingId(null);
+      setApplyingMode(null);
+    }
+  };
+
+  const handleAcceptClaim = async (claimId: string) => {
+    if (acceptingId !== null) return;
+    setAcceptingId(claimId);
+    setError(null);
+    try {
+      await call<{
+        claim_id?: string;
+        confirmed_staleness?: boolean;
+        cleared_indirect?: string[];
+      }>('kg.accept_claim', { session: sessionId, claim_id: claimId });
+      await loadFeed();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Could not accept ${claimId}`);
+    } finally {
+      setAcceptingId(null);
     }
   };
 
@@ -400,11 +632,11 @@ export default function KnowledgePanel() {
   }, [feed]);
 
   const staleClaims = useMemo(
-    () => allItems.filter((it) => it.is_stale || it.status === 'stale'),
+    () => allItems.filter((it) => isDirectStaleItem(it)),
     [allItems],
   );
   const refutedClaims = useMemo(
-    () => allItems.filter((it) => it.is_refuted || it.status === 'refuted'),
+    () => allItems.filter((it) => it.is_refuted || effectiveStatusOf(it) === 'refuted'),
     [allItems],
   );
 
@@ -442,8 +674,19 @@ export default function KnowledgePanel() {
     const isCore = priority === 'core';
     const isArchived = priority === 'archived';
     const accessibleTitle = stripLatexToAccessibleText(item.title);
-    const statusLabel = formatStatusLabel(item.status);
+    const effStatus = effectiveStatusOf(item);
+    const directStale = isDirectStaleItem(item);
+    const softStale = isSoftStaleItem(item);
+    const indirectWaiting = isIndirectWaitingItem(item);
+    const statusLabel = formatItemStatusLabel(item);
     const tone = claimSemanticTone(item);
+    const waitingLabel = indirectWaiting ? formatWaitingOnSummary(item.staleness?.waiting_on) : '';
+    const crosscheck = resolveItemCrosscheck(item);
+    const crosscheckTooltip = crosscheck
+      ? crosscheck.note
+        ? `Cross-check ${crosscheck.outcome}: ${crosscheck.note}`
+        : `Cross-check ${crosscheck.outcome}`
+      : '';
 
     return (
       <article
@@ -451,7 +694,9 @@ export default function KnowledgePanel() {
         className="lemmata-list-item"
         data-claim-card={item.id}
         data-priority={priority}
-        data-status={item.status}
+        data-status={effStatus}
+        data-staleness-level={item.staleness?.level ?? (directStale ? 'direct' : 'fresh')}
+        data-staleness-severity={item.staleness?.severity ?? (directStale ? 'hard' : 'none')}
         style={{ '--item-idx': itemIndex } as CSSProperties}
       >
         <button
@@ -485,7 +730,7 @@ export default function KnowledgePanel() {
                 aria-hidden="true"
                 style={{ display: 'inline-flex', alignItems: 'center', flex: 'none' }}
               >
-                <Dot tone={statusTone(item.status)} size={6} />
+                <Dot tone={statusTone(effStatus)} size={6} />
               </span>
               <span
                 style={{
@@ -548,7 +793,43 @@ export default function KnowledgePanel() {
                 </>
               )}
             </div>
-            <span style={statusTextStyle(tone)}>{statusLabel}</span>
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                flex: 'none',
+              }}
+            >
+              <span
+                style={statusTextStyle(
+                  tone,
+                  softStale ? { opacity: 0.85, fontWeight: 500 } : undefined,
+                )}
+              >
+                {statusLabel}
+              </span>
+              {crosscheck && (
+                <span
+                  data-crosscheck={crosscheck.outcome}
+                  title={crosscheckTooltip}
+                  aria-label={crosscheckTooltip}
+                  style={{
+                    fontFamily: MONO_FONT_FAMILY,
+                    fontSize: 10.5,
+                    fontWeight: 600,
+                    lineHeight: 1,
+                    color:
+                      crosscheck.outcome === 'discrepancy'
+                        ? 'color-mix(in srgb, var(--danger) 42%, var(--warn))'
+                        : 'var(--fg-2)',
+                    flex: 'none',
+                  }}
+                >
+                  {crosscheck.outcome === 'clean' ? '✓' : '△'}
+                </span>
+              )}
+            </span>
           </div>
 
           <div
@@ -566,25 +847,17 @@ export default function KnowledgePanel() {
             <MathText text={item.title} />
           </div>
 
-          {item.review_finding && (
+          {waitingLabel && (
             <div
               style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5,
-                fontSize: 10.5,
-                fontWeight: 500,
+                fontFamily: MONO_FONT_FAMILY,
+                fontSize: 10,
                 lineHeight: 1.3,
-                color: statusTextColor('warn'),
+                color: 'var(--fg-2)',
+                opacity: 0.82,
               }}
-              title={item.review_finding.evidence}
             >
-              <Dot tone="warn" size={5} />
-              <span>
-                {item.review_finding.outcome === 'error'
-                  ? 'Review found a contradiction'
-                  : 'Review unresolved'}
-              </span>
+              {waitingLabel}
             </div>
           )}
         </button>
@@ -768,7 +1041,7 @@ export default function KnowledgePanel() {
                         paddingLeft: 12,
                       }}
                     >
-                      {proposals[0].concurrency_conflict ? (
+                      {isProposalOutdated(proposals[0]) ? (
                         <Button
                           variant="primary"
                           className="lemmata-action-btn"
@@ -823,7 +1096,7 @@ export default function KnowledgePanel() {
                           : (p.affected_nodes?.length ?? changeRows.length);
                       const displayRationale = p.clean_rationale || p.rationale;
                       const notice = refreshNotices[p.proposal_id];
-                      const isStale = Boolean(p.concurrency_conflict);
+                      const isOutdated = isProposalOutdated(p);
                       const busy =
                         applyingId === p.proposal_id ||
                         dismissingId === p.proposal_id ||
@@ -842,14 +1115,45 @@ export default function KnowledgePanel() {
                         >
                           <div
                             style={{
-                              fontWeight: 600,
-                              fontSize: 12,
-                              color: 'var(--fg-1)',
-                              overflowWrap: 'break-word',
-                              lineHeight: 1.35,
+                              display: 'flex',
+                              alignItems: 'baseline',
+                              justifyContent: 'space-between',
+                              gap: 6,
+                              minWidth: 0,
                             }}
                           >
-                            <MathText text={p.title} />
+                            <div
+                              style={{
+                                fontWeight: 600,
+                                fontSize: 12,
+                                color: 'var(--fg-1)',
+                                overflowWrap: 'break-word',
+                                lineHeight: 1.35,
+                                minWidth: 0,
+                              }}
+                            >
+                              <MathText text={p.title} />
+                            </div>
+                            {!notice && isOutdated && (
+                              <span
+                                style={{
+                                  fontFamily: MONO_FONT_FAMILY,
+                                  fontSize: 9.5,
+                                  fontWeight: 600,
+                                  lineHeight: 1.25,
+                                  padding: '1px 5px',
+                                  borderRadius: 4,
+                                  border:
+                                    '1px solid color-mix(in srgb, var(--warn) 40%, var(--line))',
+                                  background: 'color-mix(in srgb, var(--warn) 10%, var(--bg-1))',
+                                  color: statusTextColor('warn'),
+                                  flex: 'none',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                Outdated
+                              </span>
+                            )}
                           </div>
                           {notice ? (
                             <div
@@ -867,7 +1171,7 @@ export default function KnowledgePanel() {
                               {notice.reason}
                             </div>
                           ) : (
-                            isStale && (
+                            isOutdated && (
                               <div
                                 role="status"
                                 style={{
@@ -882,7 +1186,7 @@ export default function KnowledgePanel() {
                                 }}
                               >
                                 {p.stale_reason ||
-                                  'Modified since draft. Refresh preview before approving.'}
+                                  'Outdated draft: modified since draft. Refresh preview before approving.'}
                               </div>
                             )
                           )}
@@ -983,7 +1287,16 @@ export default function KnowledgePanel() {
                             ) : (
                               <span />
                             )}
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 5, flex: 'none' }}>
+                            <div
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'flex-end',
+                                flexWrap: 'wrap',
+                                gap: 5,
+                                flex: 'none',
+                              }}
+                            >
                               <Button
                                 variant={notice ? 'primary' : undefined}
                                 className="lemmata-action-btn"
@@ -994,7 +1307,7 @@ export default function KnowledgePanel() {
                                 {dismissingId === p.proposal_id ? 'Dismissing…' : 'Dismiss'}
                               </Button>
                               {!notice &&
-                                (isStale ? (
+                                (isOutdated ? (
                                   <Button
                                     variant="primary"
                                     className="lemmata-action-btn"
@@ -1005,15 +1318,37 @@ export default function KnowledgePanel() {
                                     {refreshingId === p.proposal_id ? 'Refreshing…' : 'Refresh'}
                                   </Button>
                                 ) : (
-                                  <Button
-                                    variant="primary"
-                                    className="lemmata-action-btn"
-                                    disabled={busy}
-                                    style={{ height: 24, padding: '0 9px', fontSize: 11 }}
-                                    onClick={() => void handleApproveProposal(p.proposal_id)}
-                                  >
-                                    {applyingId === p.proposal_id ? 'Approving…' : 'Approve'}
-                                  </Button>
+                                  <>
+                                    {proposalHasUpdateNode(p) && (
+                                      <Button
+                                        className="lemmata-action-btn"
+                                        title="Apply wording or clarification edits without marking downstream claims stale"
+                                        disabled={busy}
+                                        style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                                        onClick={() =>
+                                          void handleApproveProposal(p.proposal_id, {
+                                            propagateStaleness: false,
+                                          })
+                                        }
+                                      >
+                                        {applyingId === p.proposal_id &&
+                                        applyingMode === 'editorial'
+                                          ? 'Approving…'
+                                          : 'Approve (editorial)'}
+                                      </Button>
+                                    )}
+                                    <Button
+                                      variant="primary"
+                                      className="lemmata-action-btn"
+                                      disabled={busy}
+                                      style={{ height: 24, padding: '0 9px', fontSize: 11 }}
+                                      onClick={() => void handleApproveProposal(p.proposal_id)}
+                                    >
+                                      {applyingId === p.proposal_id && applyingMode !== 'editorial'
+                                        ? 'Approving…'
+                                        : 'Approve'}
+                                    </Button>
+                                  </>
                                 ))}
                             </div>
                           </div>
@@ -1041,7 +1376,7 @@ export default function KnowledgePanel() {
                   type="button"
                   className="lemmata-disclosure-btn"
                   aria-expanded={showStaleList}
-                  aria-label={`${pluralize(staleClaims.length, 'stale claim')} to re-verify`}
+                  aria-label={pluralize(staleClaims.length, 'stale claim')}
                   onClick={() => setShowStaleList((v) => !v)}
                   style={{
                     display: 'flex',
@@ -1069,48 +1404,144 @@ export default function KnowledgePanel() {
                       <Dot tone="warn" size={6} />
                     </span>
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {pluralize(staleClaims.length, 'stale claim')} to re-verify
+                      {pluralize(staleClaims.length, 'stale claim')}
                     </span>
                   </span>
                   <ChevronIcon open={showStaleList} />
                 </button>
+                {typeof counts?.stale_indirect === 'number' && counts.stale_indirect > 0 && (
+                  <div
+                    style={{
+                      paddingLeft: 15,
+                      fontSize: 10.5,
+                      color: 'var(--fg-2)',
+                      lineHeight: 1.3,
+                      ...TABULAR_NUMS,
+                    }}
+                  >
+                    {counts.stale_indirect} waiting downstream
+                  </div>
+                )}
                 {showStaleList && (
                   <div
                     className="lemmata-disclosure-body"
                     style={{ display: 'flex', flexDirection: 'column', gap: 2 }}
                   >
-                    {staleClaims.map((sc) => (
-                      <button
-                        key={sc.id}
-                        type="button"
-                        className="lemmata-sub-row"
-                        aria-label={`${sc.id}: ${stripLatexToAccessibleText(sc.title)} — Open in Knowledge Map`}
-                        onClick={() => void handleOpenKnowledgeMap()}
-                        style={{
-                          border: 0,
-                          borderTop: '1px solid var(--line)',
-                          background: 'transparent',
-                          padding: '5px 4px',
-                          textAlign: 'left',
-                          cursor: 'pointer',
-                          font: 'inherit',
-                          fontSize: 11.5,
-                          color: 'var(--fg-1)',
-                          lineHeight: 1.35,
-                          overflowWrap: 'break-word',
-                        }}
-                      >
-                        <span
+                    {staleClaims.map((sc) => {
+                      const soft = isSoftStaleItem(sc);
+                      const causeSummary = summarizeDriftCauses(sc.staleness);
+                      const canAccept = canAcceptClaimItem(sc);
+                      return (
+                        <div
+                          key={sc.id}
                           style={{
-                            ...MONO_META_STYLE,
-                            marginRight: 5,
+                            borderTop: '1px solid var(--line)',
+                            padding: '5px 4px',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 4,
                           }}
                         >
-                          {sc.id}
-                        </span>
-                        <MathText text={sc.title} />
-                      </button>
-                    ))}
+                          <button
+                            type="button"
+                            className="lemmata-sub-row"
+                            aria-label={`${sc.id}: ${stripLatexToAccessibleText(sc.title)} — Open in Knowledge Map`}
+                            onClick={() => void handleOpenKnowledgeMap()}
+                            style={{
+                              border: 0,
+                              background: 'transparent',
+                              padding: 0,
+                              textAlign: 'left',
+                              cursor: 'pointer',
+                              font: 'inherit',
+                              fontSize: 11.5,
+                              color: 'var(--fg-1)',
+                              lineHeight: 1.35,
+                              overflowWrap: 'break-word',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 3,
+                            }}
+                          >
+                            <div
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 6,
+                                minWidth: 0,
+                              }}
+                            >
+                              <span style={MONO_META_STYLE}>{sc.id}</span>
+                              <span
+                                style={{
+                                  fontSize: 9.5,
+                                  fontWeight: 600,
+                                  lineHeight: 1.25,
+                                  padding: '1px 5px',
+                                  borderRadius: 4,
+                                  border: soft
+                                    ? '1px dashed color-mix(in srgb, var(--warn) 38%, var(--line))'
+                                    : '1px solid color-mix(in srgb, var(--warn) 44%, var(--line))',
+                                  background: soft
+                                    ? 'color-mix(in srgb, var(--warn) 7%, var(--bg-1))'
+                                    : 'color-mix(in srgb, var(--warn) 14%, var(--bg-1))',
+                                  color: statusTextColor('warn'),
+                                  flex: 'none',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                Stale
+                              </span>
+                            </div>
+                            <div>
+                              <MathText text={sc.title} />
+                            </div>
+                          </button>
+                          {(causeSummary || canAccept) && (
+                            <div
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 6,
+                                minWidth: 0,
+                              }}
+                            >
+                              <span
+                                style={{
+                                  fontSize: 10.5,
+                                  color: 'var(--fg-2)',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                  minWidth: 0,
+                                }}
+                                title={sc.staleness?.causes?.map((c) => c.detail).filter(Boolean).join('; ') || causeSummary}
+                              >
+                                {causeSummary}
+                              </span>
+                              {canAccept && (
+                                <Button
+                                  className="lemmata-action-btn"
+                                  disabled={acceptingId !== null}
+                                  title="Accept this claim without editing — clears staleness and stops downstream cascade"
+                                  style={{
+                                    height: 20,
+                                    padding: '0 7px',
+                                    fontSize: 10,
+                                    flex: 'none',
+                                  }}
+                                  onClick={() => void handleAcceptClaim(sc.id)}
+                                >
+                                  {acceptingId === sc.id ? 'Accepting…' : 'Accept'}
+                                </Button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </Card>

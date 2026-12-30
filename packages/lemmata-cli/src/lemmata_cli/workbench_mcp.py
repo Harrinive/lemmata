@@ -19,6 +19,7 @@ from lemmata_cli.mcp_schemas import (
     ClaimInput,
     ClaimKindLiteral,
     ClaimPriorityLiteral,
+    CrosscheckInput,
     EdgeInput,
     EdgeKindLiteral,
     EpistemicStatusLiteral,
@@ -227,9 +228,9 @@ def build_workbench_mcp_server(
     mcp = create_mcp_server(
         "lemmata",
         instructions=(
-            "Physics workbench. Run tools silently; reply in physics prose, equations, and figures. "
-            "Statuses: proposed|verified|stale|refuted|superseded|quarantined (numeric stays proposed until review); "
-            "priority: core|supporting(default)|archived; edges: new --supersedes--> old."
+            "Physics workbench. Run tools silently; reply in physics prose, equations, figures. "
+            "Statuses: working|accepted|stale|refuted|superseded|quarantined (agents crosscheck; human accepts); "
+            "priority: core|supporting|archived; new --supersedes--> old."
         ),
     )
 
@@ -253,6 +254,7 @@ __all__ = [
     "ClaimInput",
     "ClaimKindLiteral",
     "ClaimPriorityLiteral",
+    "CrosscheckInput",
     "EdgeInput",
     "EdgeKindLiteral",
     "EpistemicStatusLiteral",

@@ -449,7 +449,7 @@ def test_studies_list_detail_and_kg_graph_eliminate_duplicate_base64(tmp_path: P
         ClaimNode(
             id="C-FIG",
             title="Claim with two figures",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             artifacts=[
                 ArtifactRef(file="figs/plot1.png", role="figure"),
                 ArtifactRef(file="figs/plot2.png", role="figure"),
@@ -667,7 +667,7 @@ def test_kg_audit_detects_mixed_causal_cycles_and_allows_aligned_antiparallel(tm
                 id=cid,
                 kind=kind,
                 title=f"Node {cid}",
-                status=EpistemicStatus.VERIFIED,
+                status=EpistemicStatus.ACCEPTED,
                 priority=ClaimPriority.CORE if cid != "Q1" else ClaimPriority.SUPPORTING,
                 priority_rationale="Core test node" if cid != "Q1" else "",
                 cluster="Cluster A" if cid != "C1" else "Cluster B",
@@ -710,7 +710,7 @@ def test_kg_audit_auto_derives_topological_core_order(tmp_path: Path) -> None:
             ClaimNode(
                 id=cid,
                 title=f"Core {cid}",
-                status=EpistemicStatus.VERIFIED,
+                status=EpistemicStatus.ACCEPTED,
                 priority=ClaimPriority.CORE,
                 cluster=cluster,
                 artifacts=[ArtifactRef(file="note.md")],
@@ -742,7 +742,7 @@ def test_kg_audit_detects_monolithic_single_cluster_collapse(tmp_path: Path) -> 
             ClaimNode(
                 id=f"N-{i}",
                 title=f"Claim {i}",
-                status=EpistemicStatus.VERIFIED,
+                status=EpistemicStatus.ACCEPTED,
                 priority=ClaimPriority.CORE if i == 1 else ClaimPriority.SUPPORTING,
                 priority_rationale="Root" if i == 1 else "",
                 cluster="Monolith",
@@ -759,7 +759,7 @@ def test_kg_audit_detects_monolithic_single_cluster_collapse(tmp_path: Path) -> 
         ClaimNode(
             id="N-6",
             title="Claim 6",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             priority=ClaimPriority.SUPPORTING,
             cluster="Monolith",
             artifacts=[ArtifactRef(file="note.md")],

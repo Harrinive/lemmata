@@ -326,7 +326,7 @@ class ReachabilityCollector:
             if not isinstance(meta, dict):
                 continue
 
-            status = str(meta.get("status", "proposed")).strip().lower()
+            status = str(meta.get("status", "working")).strip().lower()
             if status in _INACTIVE_CLAIM_STATUSES:
                 continue
 

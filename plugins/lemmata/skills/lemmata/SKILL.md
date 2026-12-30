@@ -14,8 +14,8 @@ Use query_knowledge for context packets, cones, refutations, drift or proposed_p
 - Plot 1 focused panel/claim (no mosaics/shared PNGs) in parent --study (--plot-only, no "Make Figures" study).
 
 ## Claims
-- record_claims stage-by-stage; check evidence, warnings, related claims. Put `edges=[{"kind":"supersedes","target":"OLD"}]` on new corrections; recheck advice/figures. Protected claims use propose_knowledge_refactor.
-- Sentence-case statements (Subject+verb, <= 68 chars) stating result or logical role — no "Prove/Show/Define..." verbs, Title-Case noun stacks, or "and" bundles; proof details go in statement. Edge notes: blank if obvious; else <= 10 plain words on what crosses the arrow, never summarizing an endpoint.
+- record_claims stage-by-stage; check evidence, warnings, related claims. Put `edges=[{"kind":"supersedes","target":"OLD"}]` on new corrections; recheck advice/figures. Use `editorial=True` for wording edits; protected claims use propose_knowledge_refactor.
+- Sentence-case statements (Subject+verb, <= 68 chars) stating result/role — no Prove/Show/Define verbs, Title-Case stacks, or "and" bundles; proofs go in statement. Edge notes: blank if obvious; else <= 10 words on what crosses the arrow, never endpoint summaries.
 - Standard physics terms; define symbols. Summary states the takeaway. Omit plot filenames; don't recite plotted numbers. Explain mechanism in statement; keep grids/tolerances in receipts.
-- Reuse ground_citation on headline/core claims. See corpus.md for curation/structural_warnings. Use expected_event_seq on concurrent edits, safe_cleanup for binaries, cluster_jobs for Slurm.
+- Reuse ground_citation on headline/core claims. Attach .png/.svg or standalone TikZ .tex figures. See corpus.md for curation/structural_warnings; use expected_event_seq, safe_cleanup, cluster_jobs.
 - Name model, explain switches, define diagnostics, justify cutoffs, cite highlights, show changes via labels/schematics. Group by model; define shorthand; separate published criteria from proxies; ensure figures show mechanism.

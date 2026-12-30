@@ -161,6 +161,7 @@ export interface ExpandedSlideViewProps {
   eyebrow?: string;
   title: string;
   badges?: ReactNode;
+  crosscheckBar?: ReactNode;
   punchline?: string;
   notesHeading?: string;
   notesContent?: ReactNode;
@@ -187,6 +188,7 @@ export function ExpandedSlideView({
   eyebrow,
   title,
   badges,
+  crosscheckBar,
   punchline,
   notesHeading = 'Notes',
   notesContent,
@@ -409,6 +411,8 @@ export function ExpandedSlideView({
             <h2 className="wb-expanded-slide-title">
               <MathText text={title} />
             </h2>
+
+            {crosscheckBar}
 
             {punchline && (
               <div className="wb-expanded-slide-punchline">

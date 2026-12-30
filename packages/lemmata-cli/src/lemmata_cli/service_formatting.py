@@ -255,6 +255,8 @@ _PRIORITY_SORT_ORDER: dict[str, int] = {
 }
 _STATUS_SORT_ORDER: dict[str, int] = {
     "stale": 0,
+    "accepted": 1,
+    "working": 2,
     "verified": 1,
     "proposed": 2,
     "refuted": 3,
@@ -1249,8 +1251,17 @@ def _humanize_proposal_value(raw_val: Any, conv_labels: dict[str, str] | None = 
     text = str(raw_val).strip().strip('"').strip("'")
     if not text:
         return "—"
-    if text.lower() in {"verified", "stale", "proposed", "refuted", "superseded", "quarantined"}:
-        return text.capitalize()
+    if text.lower() in {
+        "accepted",
+        "working",
+        "verified",
+        "stale",
+        "proposed",
+        "refuted",
+        "superseded",
+        "quarantined",
+    }:
+        return {"verified": "Accepted", "proposed": "Working"}.get(text.lower(), text.capitalize())
     return format_regime_value(text)
 
 

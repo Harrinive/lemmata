@@ -159,7 +159,7 @@ def test_mcp_agent_owned_draft_allows_direct_updates_until_human_disk_edit(tmp_p
     )
     assert r1["routed_to_proposals"] == []
     assert r1["created"] == ["C-DRAFT"]
-    assert eng.get_node("C-DRAFT").status == EpistemicStatus.PROPOSED
+    assert eng.get_node("C-DRAFT").status == EpistemicStatus.WORKING
 
     tools["record_claims"].fn(
         claims=[
@@ -248,7 +248,7 @@ def test_curator_stage_c_new_edges_routes_protected_sources_to_proposals(tmp_pat
             id="C-VER",
             title="Verified result",
             statement="Verified frequency.",
-            status=EpistemicStatus.VERIFIED,
+            status=EpistemicStatus.ACCEPTED,
             curated_by="curator",
         ),
         actor="human",
@@ -258,7 +258,7 @@ def test_curator_stage_c_new_edges_routes_protected_sources_to_proposals(tmp_pat
             id="C-LOCK",
             title="Locked draft",
             statement="Locked note.",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             curated_by="curator",
             user_locked=True,
         )
@@ -268,7 +268,7 @@ def test_curator_stage_c_new_edges_routes_protected_sources_to_proposals(tmp_pat
             id="C-HEDIT",
             title="Curator draft edited by human",
             statement="Original curator prose.",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             curated_by="curator",
         )
     )
@@ -277,7 +277,7 @@ def test_curator_stage_c_new_edges_routes_protected_sources_to_proposals(tmp_pat
             id="C-AGENT",
             title="Unprotected agent draft",
             statement="Agent draft prose.",
-            status=EpistemicStatus.PROPOSED,
+            status=EpistemicStatus.WORKING,
             curated_by="agent",
         )
     )
@@ -487,18 +487,18 @@ def test_check_claim_concurrency_catches_revert_delete_neighbors_and_noop_stalen
     eng = KnowledgeGraphEngine(tmp_path)
     eng.upsert_node(
         ClaimNode(
-            id="C-A", kind=ClaimKind.ASSUMPTION, title="Root A", status=EpistemicStatus.VERIFIED
+            id="C-A", kind=ClaimKind.ASSUMPTION, title="Root A", status=EpistemicStatus.ACCEPTED
         )
     )
     eng.upsert_node(
         ClaimNode(
-            id="C-B", kind=ClaimKind.NUMERIC, title="Child B", status=EpistemicStatus.VERIFIED
+            id="C-B", kind=ClaimKind.NUMERIC, title="Child B", status=EpistemicStatus.ACCEPTED
         ),
         actor="human",
     )
     eng.upsert_node(
         ClaimNode(
-            id="C-ISO", kind=ClaimKind.NUMERIC, title="Isolated", status=EpistemicStatus.VERIFIED
+            id="C-ISO", kind=ClaimKind.NUMERIC, title="Isolated", status=EpistemicStatus.ACCEPTED
         ),
         actor="human",
     )
