@@ -245,15 +245,21 @@ export class AcpiraRelayController {
     if (claimIds) {
       recordParams.claim_ids = claimIds;
     }
-    const title = firstNonEmptyString(
+    const claimTitle = firstNonEmptyString(
       prepared.claim_title,
       response.claim_title,
-      prepared.title,
       params.claim_title,
+    );
+    if (claimTitle) {
+      recordParams.claim_title = claimTitle;
+    }
+    const explicitTitle = firstNonEmptyString(
+      response.title,
+      prepared.title,
       params.title,
     );
-    if (title) {
-      recordParams.title = title;
+    if (explicitTitle) {
+      recordParams.title = explicitTitle;
     }
     try {
       await bridge.call('acpira.record_remote_crosscheck', recordParams);

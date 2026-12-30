@@ -1,6 +1,8 @@
 node_modules/**
+bridge/**
 src/**
 webview/**
 tsconfig*.json
 *.map
+**/*.vsix
 .gitignore

@@ -104,7 +104,7 @@ describe('AcpiraRelayController — local mode', () => {
     const res = await controller.handle(
       'acpira.quote',
       { text: '(Parity [C-01])', claim_ids: ['C-01'], quote: { kind: 'claim', id: 'C-01' } },
-      '/Users/harry/project',
+      '/work/local-project',
       bridge,
     );
 
@@ -133,16 +133,16 @@ describe('AcpiraRelayController — local mode', () => {
     await controller.handle(
       'acpira.crosscheck',
       { prompt: 'Check C-01', claim_id: 'C-01' },
-      '/Users/harry/project',
+      '/work/local-project',
       bridge,
     );
     await controller.handle(
       'acpira.verify',
       { prompt: 'Verify C-02', claim_id: 'C-02' },
-      '/Users/harry/project',
+      '/work/local-project',
       bridge,
     );
-    await controller.handle('acpira.focus', { session_id: 'sess-7' }, '/Users/harry/project', bridge);
+    await controller.handle('acpira.focus', { session_id: 'sess-7' }, '/work/local-project', bridge);
 
     assert.equal(bridgeRequests.length, 0);
     assert.deepEqual(pythonCalls, [
@@ -182,7 +182,7 @@ describe('AcpiraRelayController — remote mode', () => {
     const res = await controller.handle(
       'acpira.quote',
       { text: '(Half-flux parity [C-01])', claim_ids: ['C-01'], quote: { kind: 'claim', id: 'C-01' } },
-      '/home/danyang/Projects/Fluxonium-Tree',
+      '/srv/projects/fluxonium-tree',
       bridge,
     );
 
@@ -200,12 +200,12 @@ describe('AcpiraRelayController — remote mode', () => {
     ]);
     assert.deepEqual(bridgeRequests, [
       {
-        workspacePath: '/home/danyang/Projects/Fluxonium-Tree',
+        workspacePath: '/srv/projects/fluxonium-tree',
         req: {
           protocolVersion: ACPIRA_BRIDGE_PROTOCOL_VERSION,
           endpoint: '/quote',
           remoteName: 'ssh-remote',
-          workspacePath: '/home/danyang/Projects/Fluxonium-Tree',
+          workspacePath: '/srv/projects/fluxonium-tree',
           payload: {
             text: '(Half-flux parity [C-01])',
             claim_ids: ['C-01'],
@@ -234,7 +234,7 @@ describe('AcpiraRelayController — remote mode', () => {
     const res = await controller.handle(
       'acpira.quote',
       { text: 'Study "Flux sweep"', quote: { kind: 'study', study_id: 's1', title: 'Flux sweep' } },
-      '/home/user/repo',
+      '/srv/projects/repo',
       bridge,
     );
 
@@ -278,7 +278,7 @@ describe('AcpiraRelayController — remote mode', () => {
     const res = await controller.handle(
       'acpira.crosscheck',
       { prompt: 'Cross-check claim [C-01]', claim_id: 'C-01' },
-      '/home/user/repo',
+      '/srv/projects/repo',
       bridge,
     );
 
@@ -288,7 +288,7 @@ describe('AcpiraRelayController — remote mode', () => {
       protocolVersion: ACPIRA_BRIDGE_PROTOCOL_VERSION,
       endpoint: '/crosscheck',
       remoteName: 'ssh-remote',
-      workspacePath: '/home/user/repo',
+      workspacePath: '/srv/projects/repo',
       payload: {
         prompt: 'Cross-check claim [C-01]',
         claim_id: 'C-01',
@@ -308,10 +308,100 @@ describe('AcpiraRelayController — remote mode', () => {
           session_id: 'sess-cc-9',
           claim_id: 'C-01',
           claim_ids: ['C-01'],
-          title: 'Half-flux parity splitting vanishes',
+          claim_title: 'Half-flux parity splitting vanishes',
         },
       },
     ]);
+  });
+
+  it('forwards claim_ids and claim_title without overriding title on multi-claim cross-checks', async () => {
+    const { controller, bridge, pythonCalls } = createHarness({
+      remoteName: 'ssh-remote',
+      onPythonCall: (method) => {
+        if (method === 'acpira.prepare_crosscheck') {
+          return {
+            prompt: 'Cross-check 2 claims',
+            claim_id: 'C-01',
+            claim_ids: ['C-01', 'C-02'],
+            claim_title: 'Half-flux parity splitting vanishes',
+          };
+        }
+        if (method === 'acpira.record_remote_crosscheck') {
+          return { recorded: true, session_id: 'sess-cc-multi' };
+        }
+        throw new Error(`unexpected method: ${method}`);
+      },
+      onBridgeRequest: () => ({
+        delivered: true,
+        via: 'acpira',
+        session: 'sess-cc-multi',
+        claim_id: 'C-01',
+        claim_ids: ['C-01', 'C-02'],
+        opened: true,
+      }),
+    });
+
+    const res = await controller.handle(
+      'acpira.crosscheck',
+      { prompt: 'Cross-check 2 claims', claim_id: 'C-01', claim_ids: ['C-01', 'C-02'] },
+      '/srv/projects/repo',
+      bridge,
+    );
+
+    assert.equal((res as { delivered?: boolean }).delivered, true);
+    assert.deepEqual(pythonCalls[1], {
+      method: 'acpira.record_remote_crosscheck',
+      params: {
+        session_id: 'sess-cc-multi',
+        claim_id: 'C-01',
+        claim_ids: ['C-01', 'C-02'],
+        claim_title: 'Half-flux parity splitting vanishes',
+      },
+    });
+    assert.equal('title' in pythonCalls[1].params, false);
+  });
+
+  it('forwards explicit title override alongside claim_title when provided', async () => {
+    const { controller, bridge, pythonCalls } = createHarness({
+      remoteName: 'ssh-remote',
+      onPythonCall: (method) => {
+        if (method === 'acpira.prepare_crosscheck') {
+          return {
+            prompt: 'Revise claim [C-01]',
+            claim_id: 'C-01',
+            claim_ids: ['C-01'],
+            claim_title: 'Half-flux parity splitting vanishes',
+          };
+        }
+        if (method === 'acpira.record_remote_crosscheck') {
+          return { recorded: true, session_id: 'sess-cc-override' };
+        }
+        throw new Error(`unexpected method: ${method}`);
+      },
+      onBridgeRequest: () => ({
+        delivered: true,
+        via: 'acpira',
+        session: 'sess-cc-override',
+      }),
+    });
+
+    await controller.handle(
+      'acpira.crosscheck',
+      { prompt: 'Revise claim [C-01]', claim_id: 'C-01', title: 'Revise: Half-flux parity' },
+      '/srv/projects/repo',
+      bridge,
+    );
+
+    assert.deepEqual(pythonCalls[1], {
+      method: 'acpira.record_remote_crosscheck',
+      params: {
+        session_id: 'sess-cc-override',
+        claim_id: 'C-01',
+        claim_ids: ['C-01'],
+        claim_title: 'Half-flux parity splitting vanishes',
+        title: 'Revise: Half-flux parity',
+      },
+    });
   });
 
   it('routes acpira.verify through /crosscheck and swallows older-CLI errors on prepare/record', async () => {
@@ -336,7 +426,7 @@ describe('AcpiraRelayController — remote mode', () => {
     const res = await controller.handle(
       'acpira.verify',
       { prompt: 'Verify C-03', claim_id: 'C-03', claim_ids: ['C-03'] },
-      '/home/user/repo',
+      '/srv/projects/repo',
       bridge,
     );
 
@@ -368,7 +458,7 @@ describe('AcpiraRelayController — remote mode', () => {
     const res = await controller.handle(
       'acpira.crosscheck',
       { prompt: 'Cross-check', claim_id: 'C-01' },
-      '/home/user/repo',
+      '/srv/projects/repo',
       bridge,
     );
 
@@ -392,7 +482,7 @@ describe('AcpiraRelayController — remote mode', () => {
     const res = await controller.handle(
       'acpira.focus',
       { session_id: ' sess-42 ' },
-      '/home/user/repo',
+      '/srv/projects/repo',
       bridge,
     );
 
@@ -400,12 +490,12 @@ describe('AcpiraRelayController — remote mode', () => {
     assert.equal(pythonCalls.length, 0);
     assert.deepEqual(bridgeRequests, [
       {
-        workspacePath: '/home/user/repo',
+        workspacePath: '/srv/projects/repo',
         req: {
           protocolVersion: ACPIRA_BRIDGE_PROTOCOL_VERSION,
           endpoint: '/focus',
           remoteName: 'ssh-remote',
-          workspacePath: '/home/user/repo',
+          workspacePath: '/srv/projects/repo',
           payload: { session_id: 'sess-42' },
           timeoutMs: FOCUS_TIMEOUT_MS,
         },
@@ -433,7 +523,7 @@ describe('AcpiraRelayController — remote mode', () => {
     const res = await controller.handle(
       'acpira.quote',
       { text: 'Quote' },
-      '/home/user/repo',
+      '/srv/projects/repo',
       bridge,
     );
 
@@ -463,13 +553,13 @@ describe('AcpiraRelayController — remote mode', () => {
     const first = await controller.handle(
       'acpira.quote',
       { text: 'Quote 1' },
-      '/home/user/repo',
+      '/srv/projects/repo',
       bridge,
     );
     const second = await controller.handle(
       'acpira.focus',
       { session_id: 'sess-9' },
-      '/home/user/repo',
+      '/srv/projects/repo',
       bridge,
     );
 
@@ -505,7 +595,7 @@ describe('AcpiraRelayController — remote mode', () => {
     const res = await controller.handle(
       'acpira.quote',
       { text: 'Quote' },
-      '/home/user/repo',
+      '/srv/projects/repo',
       bridge,
     );
 
@@ -541,7 +631,7 @@ describe('AcpiraRelayController — remote mode', () => {
     const res = await controller.handle(
       'acpira.crosscheck',
       { prompt: 'Check C-01', claim_id: 'C-01' },
-      '/home/user/repo',
+      '/srv/projects/repo',
       bridge,
     );
 
