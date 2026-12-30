@@ -40,6 +40,7 @@ CommandRunner = Callable[[list[str], Path | None], subprocess.CompletedProcess[s
 SetupProfile = Literal["core", "vscode", "acpira", "full"]
 LEMMATA_GITHUB_REPO = "Harrinive/lemmata"
 LEMMATA_VSCODE_EXTENSION_ID = "lemmata.lemmata"
+LEMMATA_VSCODE_BRIDGE_EXTENSION_ID = "lemmata.lemmata-bridge"
 
 
 class ShellSpec(BaseModel):
@@ -151,6 +152,9 @@ class VsixInstallResult(BaseModel):
     target: str = ""
     detail: str = ""
     code_cli: str = ""
+    bridge_installed: bool = False
+    bridge_target: str = ""
+    bridge_detail: str = ""
 
 
 def load_stack_manifest(path: Path | None = None) -> StackManifest:
@@ -301,6 +305,45 @@ def _prepare_vscode_python(
     return python
 
 
+def _is_remote_ui_extension_skip(proc: subprocess.CompletedProcess[str]) -> bool:
+    """Return True when VS Code skipped installing a `ui`-only VSIX inside a Remote-SSH terminal."""
+    combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).lower()
+    markers = (
+        "not run in this setup",
+        "cannot be installed in remote",
+        "can only be installed locally",
+        "only runs locally",
+        "extensionkind",
+        "ui extension",
+        "skipping extension",
+    )
+    if any(marker in combined for marker in markers):
+        return True
+    in_remote_ssh = bool(
+        os.environ.get("SSH_CONNECTION")
+        and (os.environ.get("VSCODE_IPC_HOOK_CLI") or os.environ.get("REMOTE_CONTAINERS"))
+    )
+    return in_remote_ssh and "cannot install" in combined
+
+
+def _find_sibling_bridge_vsix(main_vsix: Path, target_version: str) -> Path | None:
+    """Locate a companion `lemmata-bridge-*.vsix` adjacent to a main `lemmata-*.vsix`."""
+    if main_vsix.name.startswith("lemmata-bridge"):
+        return None
+    names: list[str] = [f"lemmata-bridge-{target_version}.vsix"]
+    if main_vsix.name.startswith("lemmata-") and main_vsix.name.endswith(".vsix"):
+        inferred_ver = main_vsix.name.removeprefix("lemmata-").removesuffix(".vsix")
+        inferred_name = f"lemmata-bridge-{inferred_ver}.vsix"
+        if inferred_ver and inferred_name not in names:
+            names.append(inferred_name)
+    for directory in (main_vsix.parent, main_vsix.parent / "bridge"):
+        for name in names:
+            candidate = directory / name
+            if candidate.is_file() and candidate.resolve() != main_vsix.resolve():
+                return candidate
+    return None
+
+
 def install_lemmata_vscode_extension(
     *,
     version: str | None = None,
@@ -314,12 +357,13 @@ def install_lemmata_vscode_extension(
     http_client: httpx.Client | None = None,
     release_repo: str = LEMMATA_GITHUB_REPO,
 ) -> VsixInstallResult:
-    """Install the Lemmata VS Code extension from a local `.vsix`, GitHub Release, or Marketplace.
+    """Install the Lemmata VS Code extension (and local UI Acpira bridge companion when present).
 
     Resolution order:
-    1. Explicit `vsix_path`
-    2. Local repo build `<lemmata_root>/vscode-extension/lemmata-<version>.vsix`
-    3. Prebuilt GitHub Release asset `lemmata-<version>.vsix` (verified against `SHA256SUMS` when present)
+    1. Explicit `vsix_path` (plus sibling `lemmata-bridge-<ver>.vsix` if present)
+    2. Local repo build `<lemmata_root>/vscode-extension/lemmata-<version>.vsix` (and bridge VSIX)
+    3. Prebuilt GitHub Release assets `lemmata-bridge-<version>.vsix` + `lemmata-<version>.vsix`
+       (verified against `SHA256SUMS` when present)
     4. Local `npm` build when running inside a source checkout with `npm` on PATH
     Missing pinned assets return an error; no unversioned Marketplace fallback.
     """
@@ -327,6 +371,7 @@ def install_lemmata_vscode_extension(
     manifest = load_stack_manifest(root / "stack.yaml")
     target_version = (version or manifest.lemmata_version).lstrip("v")
     vsix_filename = f"lemmata-{target_version}.vsix"
+    bridge_vsix_filename = f"lemmata-bridge-{target_version}.vsix"
 
     code_cli = _detect_vscode_cli(which_fn, os_name=os_name)
     if not code_cli:
@@ -338,7 +383,13 @@ def install_lemmata_vscode_extension(
 
     exec_cmd = runner or _default_runner
 
-    def _run_code_install(target: str, source_label: str) -> VsixInstallResult:
+    def _run_code_install(
+        target: str,
+        source_label: str,
+        *,
+        bridge_target: str | None = None,
+        bridge_note: str = "",
+    ) -> VsixInstallResult:
         home = (home_dir or Path.home()).expanduser().absolute()
         try:
             python = _prepare_vscode_python(root, home, which_fn("uv"), exec_cmd)
@@ -348,8 +399,60 @@ def install_lemmata_vscode_extension(
                 source=source_label,
                 target=target,
                 code_cli=code_cli,
+                bridge_target=bridge_target or "",
                 detail=f"Failed to prepare shared Lemmata Python: {exc}",
             )
+
+        bridge_installed = False
+        bridge_detail = bridge_note
+        if bridge_target:
+            bridge_cmd = [code_cli, "--install-extension", bridge_target]
+            if force:
+                bridge_cmd.append("--force")
+            try:
+                bridge_proc = exec_cmd(bridge_cmd, None)
+            except (OSError, subprocess.SubprocessError) as exc:
+                return VsixInstallResult(
+                    ok=False,
+                    source=source_label,
+                    target=target,
+                    code_cli=code_cli,
+                    bridge_installed=False,
+                    bridge_target=bridge_target,
+                    bridge_detail=str(exc),
+                    detail=f"Failed to install bridge companion extension: {exc}",
+                )
+            if bridge_proc.returncode == 0:
+                if _is_remote_ui_extension_skip(bridge_proc):
+                    bridge_installed = False
+                    bridge_detail = (
+                        "Skipped UI-only bridge companion in Remote-SSH host "
+                        "(install locally on your laptop for Remote-SSH Acpira relay)"
+                    )
+                else:
+                    bridge_installed = True
+                    bridge_detail = f"Installed {LEMMATA_VSCODE_BRIDGE_EXTENSION_ID}"
+            elif _is_remote_ui_extension_skip(bridge_proc):
+                bridge_installed = False
+                bridge_detail = (
+                    "Skipped UI-only bridge companion in Remote-SSH host "
+                    "(install locally on your laptop for Remote-SSH Acpira relay)"
+                )
+            else:
+                bridge_err = (
+                    bridge_proc.stderr or bridge_proc.stdout or "Bridge extension installation failed"
+                ).strip()[:280]
+                return VsixInstallResult(
+                    ok=False,
+                    source=source_label,
+                    target=target,
+                    code_cli=code_cli,
+                    bridge_installed=False,
+                    bridge_target=bridge_target,
+                    bridge_detail=bridge_err,
+                    detail=f"Failed to install bridge companion extension: {bridge_err}",
+                )
+
         cmd = [code_cli, "--install-extension", target]
         if force:
             cmd.append("--force")
@@ -363,10 +466,17 @@ def install_lemmata_vscode_extension(
                 source=source_label,
                 target=target,
                 code_cli=code_cli,
+                bridge_installed=bridge_installed,
+                bridge_target=bridge_target or "",
+                bridge_detail=bridge_detail,
                 detail=str(exc),
             )
         if proc.returncode == 0:
             detail = f"Installed from {source_label}. Shared Lemmata Python: {python}"
+            if bridge_installed:
+                detail += f". Bridge companion: {LEMMATA_VSCODE_BRIDGE_EXTENSION_ID}"
+            elif bridge_detail:
+                detail += f". {bridge_detail}"
         else:
             detail = (proc.stderr or proc.stdout or "VS Code installation failed").strip()[:280]
         return VsixInstallResult(
@@ -375,6 +485,9 @@ def install_lemmata_vscode_extension(
             target=target,
             code_cli=code_cli,
             detail=detail,
+            bridge_installed=bridge_installed,
+            bridge_target=bridge_target or "",
+            bridge_detail=bridge_detail,
         )
 
     # 1. Explicit local .vsix
@@ -388,16 +501,34 @@ def install_lemmata_vscode_extension(
                 code_cli=code_cli,
                 detail=f"VSIX file not found: {resolved_vsix}",
             )
-        return _run_code_install(str(resolved_vsix), "explicit-vsix")
+        sibling_bridge = _find_sibling_bridge_vsix(resolved_vsix, target_version)
+        return _run_code_install(
+            str(resolved_vsix),
+            "explicit-vsix",
+            bridge_target=str(sibling_bridge) if sibling_bridge is not None else None,
+        )
 
     # 2. Local prebuilt .vsix inside repo checkout
     local_vsix = root / "vscode-extension" / vsix_filename
     if local_vsix.is_file():
-        return _run_code_install(str(local_vsix), "local-vsix")
+        local_bridge: Path | None = None
+        for cand in (
+            root / "vscode-extension" / "bridge" / bridge_vsix_filename,
+            root / "vscode-extension" / bridge_vsix_filename,
+        ):
+            if cand.is_file():
+                local_bridge = cand
+                break
+        return _run_code_install(
+            str(local_vsix),
+            "local-vsix",
+            bridge_target=str(local_bridge) if local_bridge is not None else None,
+        )
 
     # 3. GitHub Release prebuilt .vsix (with optional SHA256SUMS verification)
     release_base = f"https://github.com/{release_repo}/releases/download/v{target_version}"
     vsix_url = f"{release_base}/{vsix_filename}"
+    bridge_vsix_url = f"{release_base}/{bridge_vsix_filename}"
     sums_url = f"{release_base}/SHA256SUMS"
     release_error = ""
 
@@ -406,14 +537,17 @@ def install_lemmata_vscode_extension(
     try:
         resp = client.get(vsix_url)
         if resp.status_code == 200 and resp.content:
-            expected_sha: str | None = None
+            sums_text: str | None = None
             try:
                 sums_resp = client.get(sums_url)
                 if sums_resp.status_code == 200:
-                    expected_sha = _parse_sha256sums_for_file(sums_resp.text, vsix_filename)
+                    sums_text = sums_resp.text
             except httpx.HTTPError:
-                expected_sha = None
+                sums_text = None
 
+            expected_sha = (
+                _parse_sha256sums_for_file(sums_text, vsix_filename) if sums_text else None
+            )
             actual_sha = hashlib.sha256(resp.content).hexdigest()
             if expected_sha is not None and actual_sha != expected_sha:
                 return VsixInstallResult(
@@ -427,10 +561,53 @@ def install_lemmata_vscode_extension(
                     ),
                 )
 
+            bridge_bytes: bytes | None = None
+            bridge_note = ""
+            try:
+                bridge_resp = client.get(bridge_vsix_url)
+                if bridge_resp.status_code == 200 and bridge_resp.content:
+                    expected_bridge_sha = (
+                        _parse_sha256sums_for_file(sums_text, bridge_vsix_filename)
+                        if sums_text
+                        else None
+                    )
+                    actual_bridge_sha = hashlib.sha256(bridge_resp.content).hexdigest()
+                    if expected_bridge_sha is not None and actual_bridge_sha != expected_bridge_sha:
+                        return VsixInstallResult(
+                            ok=False,
+                            source="github-release",
+                            target=bridge_vsix_url,
+                            code_cli=code_cli,
+                            bridge_target=bridge_vsix_url,
+                            detail=(
+                                f"SHA256 mismatch for {bridge_vsix_filename}: "
+                                f"expected {expected_bridge_sha[:12]}..., got {actual_bridge_sha[:12]}..."
+                            ),
+                        )
+                    bridge_bytes = bridge_resp.content
+                else:
+                    bridge_note = (
+                        f"Bridge companion {bridge_vsix_filename} not found in release "
+                        f"(HTTP {bridge_resp.status_code})"
+                    )
+            except httpx.HTTPError as exc:
+                bridge_note = f"Bridge companion download skipped: {exc}"
+
             with tempfile.TemporaryDirectory(prefix="lemmata_vsix_") as tmp_dir:
-                tmp_vsix = Path(tmp_dir) / vsix_filename
+                tmp_path = Path(tmp_dir)
+                tmp_vsix = tmp_path / vsix_filename
                 tmp_vsix.write_bytes(resp.content)
-                return _run_code_install(str(tmp_vsix), "github-release")
+                tmp_bridge_str: str | None = None
+                if bridge_bytes is not None:
+                    tmp_bridge = tmp_path / bridge_vsix_filename
+                    tmp_bridge.write_bytes(bridge_bytes)
+                    tmp_bridge_str = str(tmp_bridge)
+                return _run_code_install(
+                    str(tmp_vsix),
+                    "github-release",
+                    bridge_target=tmp_bridge_str,
+                    bridge_note=bridge_note,
+                )
         release_error = f"HTTP {resp.status_code} at {vsix_url}"
     except httpx.HTTPError as exc:
         release_error = str(exc)
@@ -440,6 +617,7 @@ def install_lemmata_vscode_extension(
 
     # 4. Local repo checkout npm build fallback
     ext_dir = root / "vscode-extension"
+    bridge_dir = ext_dir / "bridge"
     if (ext_dir / "package.json").is_file() and which_fn("npm"):
         build_cmds = (
             ["npm", "ci"],
@@ -455,7 +633,28 @@ def install_lemmata_vscode_extension(
                 build_err = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()[:240]
                 break
         if built_ok and local_vsix.is_file():
-            return _run_code_install(str(local_vsix), "local-build")
+            local_bridge_built: Path | None = None
+            bridge_build_note = ""
+            if (bridge_dir / "package.json").is_file():
+                bridge_built_ok = True
+                for bcmd in (["npm", "run", "build"], ["npm", "run", "package"]):
+                    bproc = exec_cmd(bcmd, bridge_dir)
+                    if bproc.returncode != 0:
+                        bridge_built_ok = False
+                        bridge_build_note = (
+                            "Bridge companion build failed: "
+                            + ((bproc.stdout or "") + "\n" + (bproc.stderr or "")).strip()[:160]
+                        )
+                        break
+                candidate_bridge = bridge_dir / bridge_vsix_filename
+                if bridge_built_ok and candidate_bridge.is_file():
+                    local_bridge_built = candidate_bridge
+            return _run_code_install(
+                str(local_vsix),
+                "local-build",
+                bridge_target=str(local_bridge_built) if local_bridge_built is not None else None,
+                bridge_note=bridge_build_note,
+            )
         if build_err:
             release_error = f"{release_error}; local build failed: {build_err}"
 
@@ -836,7 +1035,7 @@ def run_lifecycle(
                 step=f"Install Lemmata VS Code extension (v{manifest.lemmata_version}) and shared Python",
                 category="vscode",
                 command=vsix_cmd,
-                detail="Knowledge Map and Compute Matrix workbench inside VS Code",
+                detail="Knowledge Map, Compute Matrix, and local Acpira Remote-SSH bridge inside VS Code",
             )
         )
         for ext in manifest.vscode_extensions:

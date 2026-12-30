@@ -70,6 +70,13 @@ jobs:
           npm run typecheck
           npm run build
 
+      - name: Typecheck, build, and test VS Code Acpira Bridge companion
+        working-directory: vscode-extension/bridge
+        run: |
+          npm run typecheck
+          npm run build
+          npm test
+
       - name: Verify tracked bundles are up to date
         run: git diff --exit-code vscode-extension/media packages/lemmata-cli/src/lemmata_cli/assets
 
@@ -79,12 +86,13 @@ jobs:
       - name: Build unified Python wheel and sdist
         run: uv build --out-dir dist/python
 
-      - name: Package VS Code VSIX from verified bundles
-        working-directory: vscode-extension
+      - name: Package VS Code VSIXs from verified bundles
         run: |
-          npm run package
-          mkdir -p ../dist/vscode
-          cp "lemmata-${{ steps.meta.outputs.version }}.vsix" ../dist/vscode/
+          mkdir -p dist/vscode
+          (cd vscode-extension/bridge && npm run package)
+          cp "vscode-extension/bridge/lemmata-bridge-${{ steps.meta.outputs.version }}.vsix" dist/vscode/
+          (cd vscode-extension && npm run package)
+          cp "vscode-extension/lemmata-${{ steps.meta.outputs.version }}.vsix" dist/vscode/
 
       - name: Assemble release assets and SHA256SUMS
         run: |
@@ -179,6 +187,7 @@ jobs:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
         run: |
           if [ -n "${VSCE_PAT:-}" ]; then
+            npx --yes @vscode/vsce publish --packagePath "dist/vscode/lemmata-bridge-${{ needs.build-and-verify.outputs.version }}.vsix"
             npx --yes @vscode/vsce publish --packagePath "dist/vscode/lemmata-${{ needs.build-and-verify.outputs.version }}.vsix"
           else
             echo "VSCE_PAT secret not configured; skipping VS Code Marketplace publish."
@@ -189,6 +198,7 @@ jobs:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
         run: |
           if [ -n "${OVSX_PAT:-}" ]; then
+            npx --yes ovsx publish "dist/vscode/lemmata-bridge-${{ needs.build-and-verify.outputs.version }}.vsix"
             npx --yes ovsx publish "dist/vscode/lemmata-${{ needs.build-and-verify.outputs.version }}.vsix"
           else
             echo "OVSX_PAT secret not configured; skipping Open VSX publish."

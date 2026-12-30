@@ -31,6 +31,8 @@ EXPECTED_VSCODE_EXTENSIONS = (
     "james-yu.latex-workshop",
     "mblode.zotero",
 )
+LEMMATA_VSCODE_EXTENSION_ID = "lemmata.lemmata"
+LEMMATA_VSCODE_BRIDGE_EXTENSION_ID = "lemmata.lemmata-bridge"
 
 
 class DoctorCheck(BaseModel):
@@ -192,6 +194,46 @@ def _check_vscode_extensions(extensions_dir: Path) -> DoctorCheck:
     )
 
 
+def _check_lemmata_vscode_bridge(extensions_dir: Path) -> DoctorCheck | None:
+    """Warn if `lemmata.lemmata` is installed locally without `lemmata.lemmata-bridge`."""
+    resolved = extensions_dir.expanduser()
+    if not resolved.is_dir():
+        return None
+    installed_names = {p.name.lower() for p in resolved.iterdir() if p.is_dir()}
+    bridge_id = LEMMATA_VSCODE_BRIDGE_EXTENSION_ID.lower()
+    main_id = LEMMATA_VSCODE_EXTENSION_ID.lower()
+    has_bridge = any(
+        name == bridge_id or name.startswith(f"{bridge_id}-") for name in installed_names
+    )
+    has_main = any(
+        name == main_id
+        or (name.startswith(f"{main_id}-") and not name.startswith(bridge_id))
+        for name in installed_names
+    )
+    if has_main and not has_bridge:
+        return DoctorCheck(
+            category="agents",
+            name="VS Code Acpira bridge",
+            status="warn",
+            detail=(
+                f"{LEMMATA_VSCODE_EXTENSION_ID} is installed without "
+                f"{LEMMATA_VSCODE_BRIDGE_EXTENSION_ID}; run `lemmata install-vscode-extension` "
+                "to enable Remote-SSH quoting into Acpira Desktop"
+            ),
+        )
+    if has_bridge:
+        return DoctorCheck(
+            category="agents",
+            name="VS Code Acpira bridge",
+            status="ok",
+            detail=(
+                f"{LEMMATA_VSCODE_BRIDGE_EXTENSION_ID} installed "
+                "(Remote-SSH quoting into Acpira Desktop ready)"
+            ),
+        )
+    return None
+
+
 def _validate_installed_workspace_bin(pdir: Path) -> str | None:
     """Validate installed `workspace_bin.json` so `runtime.py` boots reliably under system Python."""
     ws_bin_path = pdir / "workspace_bin.json"
@@ -297,11 +339,11 @@ def run_doctor(
                 optional=True,
             )
         )
-        checks.append(
-            _check_vscode_extensions(
-                vscode_extensions_dir or (Path.home() / ".vscode" / "extensions")
-            )
-        )
+        ext_dir = vscode_extensions_dir or (Path.home() / ".vscode" / "extensions")
+        checks.append(_check_vscode_extensions(ext_dir))
+        bridge_check = _check_lemmata_vscode_bridge(ext_dir)
+        if bridge_check is not None:
+            checks.append(bridge_check)
     for cli_name in ("claude", "codex", "opencode"):
         checks.append(
             _check_cli_or_module(

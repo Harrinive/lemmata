@@ -1,0 +1,48 @@
+{
+  "name": "lemmata-bridge",
+  "displayName": "Lemmata Acpira Bridge",
+  "description": "Local UI companion relaying Lemmata Workbench Remote-SSH actions to local Acpira Desktop.",
+  "version": "0.6.1",
+  "publisher": "lemmata",
+  "license": "MIT",
+  "homepage": "https://github.com/Harrinive/lemmata",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Harrinive/lemmata.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Harrinive/lemmata/issues"
+  },
+  "extensionKind": [
+    "ui"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Relays Lemmata workbench actions from trusted workspaces to the local Acpira Desktop bridge."
+    }
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onCommand:_lemmata.acpiraBridge.request",
+    "onCommand:_lemmata.acpiraBridge.ping"
+  ],
+  "main": "./dist/extension.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test test/remoteUri.test.js test/bridgeClient.test.js test/extension.test.js",
+    "vscode:prepublish": "npm run build",
+    "package": "npx --yes @vscode/vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.8.2"
+  }
+}

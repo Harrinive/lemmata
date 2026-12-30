@@ -42,6 +42,8 @@ USER_FACING_JARGON_EXACT: frozenset[str] = frozenset(
         "demos-and-benchmarks/transmon-readout/demo/README.md",
         "vscode-extension/README.md",
         "vscode-extension/package.json",
+        "vscode-extension/bridge/README.md",
+        "vscode-extension/bridge/package.json",
         "evals/README.md",
     }
 )
@@ -49,6 +51,7 @@ USER_FACING_JARGON_EXACT: frozenset[str] = frozenset(
 USER_FACING_JARGON_PREFIXES: tuple[str, ...] = (
     "templates/",
     "vscode-extension/src/",
+    "vscode-extension/bridge/src/",
     "vscode-extension/webview/src/",
     "plugins/lemmata/ui/",
 )
@@ -100,9 +103,15 @@ def _tracked_files() -> list[Path]:
 
 def check_licensing() -> list[str]:
     errors: list[str] = []
-    for req in ("LICENSE", "THIRD_PARTY_LICENSES.md", "SECURITY.md", "CONTRIBUTING.md"):
+    for req in (
+        "LICENSE",
+        "THIRD_PARTY_LICENSES.md",
+        "SECURITY.md",
+        "CONTRIBUTING.md",
+        "vscode-extension/bridge/LICENSE",
+    ):
         if not (REPO_ROOT / req).is_file():
-            errors.append(f"Missing required root file: {req}")
+            errors.append(f"Missing required file: {req}")
 
     legal_files = (
         "vscode-extension/media/workbench.js.LEGAL.txt",
@@ -157,6 +166,24 @@ def check_versions_and_pyproject() -> list[str]:
         errors.append(
             f"vscode-extension/package.json: version={vs_pkg.get('version')!r}, expected {expected!r}"
         )
+
+    bridge_pkg_path = REPO_ROOT / "vscode-extension/bridge/package.json"
+    if not bridge_pkg_path.is_file():
+        errors.append("Missing vscode-extension/bridge/package.json")
+    else:
+        bridge_pkg = json.loads(bridge_pkg_path.read_text(encoding="utf-8"))
+        if bridge_pkg.get("version") != expected:
+            errors.append(
+                f"vscode-extension/bridge/package.json: version={bridge_pkg.get('version')!r}, expected {expected!r}"
+            )
+        if bridge_pkg.get("license") != "MIT":
+            errors.append(
+                f"vscode-extension/bridge/package.json: license={bridge_pkg.get('license')!r}, expected 'MIT'"
+            )
+        if bridge_pkg.get("extensionKind") != ["ui"]:
+            errors.append(
+                f"vscode-extension/bridge/package.json: extensionKind={bridge_pkg.get('extensionKind')!r}, expected ['ui']"
+            )
 
     from lemmata_cli.lifecycle import StackManifest
 

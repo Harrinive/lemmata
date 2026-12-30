@@ -167,6 +167,12 @@ jobs:
       - name: Build bundles
         working-directory: vscode-extension
         run: npm run build
+      - name: Typecheck, build & test VS Code Acpira Bridge companion
+        working-directory: vscode-extension/bridge
+        run: |
+          npm run typecheck
+          npm run build
+          npm test
       - name: Verify tracked bundles are up to date
         run: git diff --exit-code vscode-extension/media packages/lemmata-cli/src/lemmata_cli/assets
       - name: Data browser regressions
