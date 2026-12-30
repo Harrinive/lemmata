@@ -98,6 +98,12 @@ export function ComparisonPane({
   const [compareResult, setCompareResult] = useState<StudyComparisonResult | null>(null);
   const [compareLoading, setCompareLoading] = useState(false);
   const [compareError, setCompareError] = useState<string | null>(null);
+  const compareSeqRef = useRef(0);
+  const runDiffSeqRef = useRef(0);
+  const prevStudyIdRef = useRef(studyDetail.study_id);
+  const consumedCompareSeqRef = useRef<number | null>(null);
+  const onConsumeCompareStudyBRef = useRef(onConsumeCompareStudyB);
+  onConsumeCompareStudyBRef.current = onConsumeCompareStudyB;
 
   const paramLabels = studyDetail.parameter_labels;
   const obsLabels = studyDetail.observable_labels;
@@ -106,26 +112,24 @@ export function ComparisonPane({
   const showTableFilters = studyDetail.runs.length > 5;
 
   useEffect(() => {
+    if (prevStudyIdRef.current === studyDetail.study_id) return;
+    prevStudyIdRef.current = studyDetail.study_id;
+    compareSeqRef.current += 1;
+    runDiffSeqRef.current += 1;
     const firstAx = axes[0] ?? null;
     setSliceAxisKey(firstAx?.key ?? '');
-    if (initialCompareStudyB && otherStudies.some((s) => s.study_id === initialCompareStudyB.studyId)) {
-      setIntersectionKind('studies');
-      setStudyBId(initialCompareStudyB.studyId);
-      setMode('compare');
-      onConsumeCompareStudyB?.();
-    } else if (firstAx && firstAx.values.length >= 2) {
+    if (firstAx && firstAx.values.length >= 2) {
       setIntersectionKind('slice');
       setSliceValA(axisValueKey(firstAx.values[0]));
       setSliceValB(axisValueKey(firstAx.values[firstAx.values.length - 1]));
-      setStudyBId(otherStudies[0]?.study_id ?? '');
     } else {
       setSliceValA('');
       setSliceValB('');
       if (otherStudies.length > 0) {
         setIntersectionKind('studies');
       }
-      setStudyBId(otherStudies[0]?.study_id ?? '');
     }
+    setStudyBId(otherStudies[0]?.study_id ?? '');
     setShowFailedAttempts(false);
     setSearchQuery('');
     setHealthFilter('all');
@@ -138,7 +142,37 @@ export function ComparisonPane({
     if (!initialCompareStudyB && studyDetail.runs.length < 2 && otherStudies.length === 0) {
       setMode('table');
     }
-  }, [studyDetail.study_id, studyDetail.runs.length, axes, otherStudies, initialCompareStudyB, onConsumeCompareStudyB]);
+  }, [studyDetail.study_id, studyDetail.runs.length, axes, otherStudies, initialCompareStudyB]);
+
+  useEffect(() => {
+    if (!initialCompareStudyB) return;
+    if (consumedCompareSeqRef.current === initialCompareStudyB.seq) return;
+    if (!otherStudies.some((s) => s.study_id === initialCompareStudyB.studyId)) return;
+    consumedCompareSeqRef.current = initialCompareStudyB.seq;
+    compareSeqRef.current += 1;
+    setCompareResult(null);
+    setCompareError(null);
+    setIntersectionKind('studies');
+    setStudyBId(initialCompareStudyB.studyId);
+    setMode('compare');
+    onConsumeCompareStudyBRef.current?.();
+  }, [initialCompareStudyB, otherStudies]);
+
+  useEffect(() => {
+    if (otherStudies.length === 0) {
+      if (studyBId !== '') setStudyBId('');
+      if (intersectionKind === 'studies' && axes.length > 0) {
+        setIntersectionKind('slice');
+      }
+      return;
+    }
+    if (!studyBId || !otherStudies.some((s) => s.study_id === studyBId)) {
+      setStudyBId(otherStudies[0].study_id);
+    }
+    if (axes.length === 0 && intersectionKind === 'slice') {
+      setIntersectionKind('studies');
+    }
+  }, [otherStudies, studyBId, axes.length, intersectionKind]);
 
   const activeSliceAxis = axes.find((a) => a.key === sliceAxisKey) ?? axes[0] ?? null;
 
@@ -154,18 +188,24 @@ export function ComparisonPane({
   }, [activeSliceAxis, sliceValA, sliceValB]);
 
   const runCompare = useCallback(async () => {
+    const seq = ++compareSeqRef.current;
     setCompareLoading(true);
     setCompareError(null);
+    setCompareResult(null);
     try {
       if (intersectionKind === 'slice') {
         if (!activeSliceAxis) {
-          setCompareError('Select a varying axis to compare two slices.');
+          if (seq === compareSeqRef.current) {
+            setCompareError('Select a varying axis to compare two slices.');
+          }
           return;
         }
         const valA = activeSliceAxis.values.find((v) => axisValueKey(v) === sliceValA);
         const valB = activeSliceAxis.values.find((v) => axisValueKey(v) === sliceValB);
         if (valA === undefined || valB === undefined) {
-          setCompareError('Pick two distinct values on the selected axis.');
+          if (seq === compareSeqRef.current) {
+            setCompareError('Pick two distinct values on the selected axis.');
+          }
           return;
         }
         const res = await transport.call<StudyComparisonResult>('studies.compare', {
@@ -175,10 +215,13 @@ export function ComparisonPane({
           value_a: valA,
           value_b: valB,
         });
+        if (seq !== compareSeqRef.current) return;
         setCompareResult(res);
       } else {
         if (!studyBId) {
-          setCompareError('Select another study to compare against.');
+          if (seq === compareSeqRef.current) {
+            setCompareError('Select another study to compare against.');
+          }
           return;
         }
         const res = await transport.call<StudyComparisonResult>('studies.compare', {
@@ -186,15 +229,19 @@ export function ComparisonPane({
           study_a_id: studyDetail.study_id,
           study_b_id: studyBId,
         });
+        if (seq !== compareSeqRef.current) return;
         setCompareResult(res);
       }
     } catch (err) {
+      if (seq !== compareSeqRef.current) return;
       setCompareError(
         sanitizeDisplayText(err instanceof Error ? err.message : 'Comparison failed'),
       );
       setCompareResult(null);
     } finally {
-      setCompareLoading(false);
+      if (seq === compareSeqRef.current) {
+        setCompareLoading(false);
+      }
     }
   }, [intersectionKind, activeSliceAxis, sliceValA, sliceValB, studyBId, studyDetail.study_id, transport]);
 
@@ -205,6 +252,9 @@ export function ComparisonPane({
     } else if (intersectionKind === 'studies' && studyBId) {
       void runCompare();
     }
+    return () => {
+      compareSeqRef.current += 1;
+    };
   }, [mode, intersectionKind, sliceAxisKey, sliceValA, sliceValB, studyBId, activeSliceAxis, runCompare]);
 
   const rankedObsColumns = useMemo(() => {
@@ -466,20 +516,26 @@ export function ComparisonPane({
 
   const handleCompareSelectedRuns = useCallback(async () => {
     if (selectedRunEntries.length < 2) return;
+    const seq = ++runDiffSeqRef.current;
     setRunDiffOpen(true);
     setRunDiffLoading(true);
     setRunDiffError(null);
+    setRunDiffData(null);
     try {
       const res = await transport.call<RunDiffResult>('runs.diff', {
         study_id: studyDetail.study_id,
         run_ids: selectedRunEntries.map((e) => e.row.run_id),
       });
+      if (seq !== runDiffSeqRef.current) return;
       setRunDiffData(res);
     } catch (err) {
+      if (seq !== runDiffSeqRef.current) return;
       setRunDiffError(sanitizeDisplayText(err instanceof Error ? err.message : 'Unable to diff runs'));
       setRunDiffData(null);
     } finally {
-      setRunDiffLoading(false);
+      if (seq === runDiffSeqRef.current) {
+        setRunDiffLoading(false);
+      }
     }
   }, [selectedRunEntries, studyDetail.study_id, transport]);
 
@@ -1070,7 +1126,14 @@ export function ComparisonPane({
                   type="button"
                   className={`wb-pill ${intersectionKind === 'slice' ? 'is-active' : ''}`}
                   aria-pressed={intersectionKind === 'slice'}
-                  onClick={() => setIntersectionKind('slice')}
+                  onClick={() => {
+                    if (intersectionKind !== 'slice') {
+                      compareSeqRef.current += 1;
+                      setCompareResult(null);
+                      setCompareError(null);
+                      setIntersectionKind('slice');
+                    }
+                  }}
                 >
                   Slice vs. Slice
                 </button>
@@ -1080,7 +1143,14 @@ export function ComparisonPane({
                 className={`wb-pill ${intersectionKind === 'studies' ? 'is-active' : ''}`}
                 aria-pressed={intersectionKind === 'studies'}
                 disabled={otherStudies.length === 0}
-                onClick={() => setIntersectionKind('studies')}
+                onClick={() => {
+                  if (intersectionKind !== 'studies') {
+                    compareSeqRef.current += 1;
+                    setCompareResult(null);
+                    setCompareError(null);
+                    setIntersectionKind('studies');
+                  }
+                }}
               >
                 Study vs. Study
               </button>
@@ -1157,7 +1227,15 @@ export function ComparisonPane({
                   className="wb-select"
                   aria-label="Study to compare against"
                   value={studyBId}
-                  onChange={(e) => setStudyBId(e.target.value)}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    if (nextId !== studyBId) {
+                      compareSeqRef.current += 1;
+                      setCompareResult(null);
+                      setCompareError(null);
+                      setStudyBId(nextId);
+                    }
+                  }}
                 >
                   {otherStudies.map((st) => (
                     <option key={st.study_id} value={st.study_id}>

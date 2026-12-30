@@ -854,6 +854,10 @@ export function ComputeMatrixView({
     }
   }, [selectedStudies, mutatingStudy, transport, onRefreshAll, showToast]);
 
+  const handleConsumeCompareStudyB = useCallback(() => {
+    setCompareStudyRequest(null);
+  }, []);
+
   const handleCompareTwoSelectedStudies = useCallback(() => {
     if (selectedStudies.length !== 2) return;
     const [studyA, studyB] = selectedStudies;
@@ -1996,6 +2000,7 @@ export function ComputeMatrixView({
                         className={`wb-study-card ${isSelected ? 'is-selected' : ''} ${
                           isMultiChecked ? 'is-multi-checked' : ''
                         } ${isRunning ? 'is-running' : isPlannedOnly ? 'is-planned' : ''}`}
+                        data-study-card="true"
                         data-study-id={s.study_id}
                         data-multi-checked={isMultiChecked ? 'true' : undefined}
                         aria-pressed={isSelected}
@@ -2817,7 +2822,7 @@ export function ComputeMatrixView({
                       transport={transport}
                       onSelectRunId={handleInspectRun}
                       initialCompareStudyB={compareStudyRequest}
-                      onConsumeCompareStudyB={() => setCompareStudyRequest(null)}
+                      onConsumeCompareStudyB={handleConsumeCompareStudyB}
                       onRefreshStudy={onRefreshAll}
                       onDeliverQuote={(text, label, meta) => void deliverQuote(text, label, meta)}
                       onShowToast={(msg, tone) => showToast(msg, tone)}

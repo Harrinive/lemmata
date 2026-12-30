@@ -2056,10 +2056,16 @@ def run_ui_hillclimb(
                         picked_sweep = _click_first_matching(
                             page,
                             [
+                                "[data-testid='studies-sidebar'] [data-study-card]:has-text('50 runs')",
+                                "[data-testid='studies-sidebar'] [data-study-card]:has-text('24 runs')",
+                                "[data-testid='studies-sidebar'] [data-study-id]:has-text('50 runs')",
+                                "[data-testid='studies-sidebar'] [data-study-id]:has-text('24 runs')",
                                 "[data-testid='studies-sidebar'] button:has-text('50 runs')",
                                 "[data-testid='studies-sidebar'] button:has-text('24 runs')",
                                 "[data-study-card]:has-text('50 runs')",
                                 "[data-study-card]:has-text('24 runs')",
+                                "[data-testid='studies-sidebar'] [data-study-card]:has-text('2D Sweep')",
+                                "[data-testid='studies-sidebar'] [data-study-card]:has-text('Readout Sweep')",
                                 "[data-testid='studies-sidebar'] button:has-text('2D Sweep')",
                                 "[data-testid='studies-sidebar'] button:has-text('Readout Sweep')",
                                 "button:has-text('50 runs')",

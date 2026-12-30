@@ -19,6 +19,7 @@ import importlib
 import importlib.util
 import inspect
 import json
+import re
 import threading
 import time
 import urllib.error
@@ -99,8 +100,6 @@ def _make_high_dpi_png(path: Path) -> Path:
 
 def _extract_bracketed_token(remote_cmd: str) -> tuple[str, str]:
     """Extract UUID-bracketed BEGIN/END markers if present in a remote SSH command."""
-    import re
-
     m_b = re.search(r"(__LEMMATA_SBATCH_BEGIN_[0-9a-f]+__)", remote_cmd)
     m_e = re.search(r"(__LEMMATA_SBATCH_END_[0-9a-f]+__)", remote_cmd)
     if m_b and m_e:
@@ -753,7 +752,6 @@ def test_h5_closed_loop_prompts_stay_within_budget_and_preserve_zero_plumbing() 
         "query_knowledge",
         "Turn-1 context",
         "context packets",
-        "skip `archive/`, `obsolete/`",
         "expected_event_seq",
         "BACKTRACKS.md",
         "record_claims",
@@ -763,5 +761,8 @@ def test_h5_closed_loop_prompts_stay_within_budget_and_preserve_zero_plumbing() 
         "Physics prose, equations, units, tolerances, figures only",
     ):
         assert required_phrase in combined, f"Missing required prompt guidance: {required_phrase!r}"
+    assert re.search(r"skip\b[^\n]*`?archive/`?,\s*`?obsolete/`?", combined), (
+        "Missing required prompt guidance to skip archive/ and obsolete/"
+    )
     for corpus_phrase in ("`core`", "`supporting`", "`archived`"):
         assert corpus_phrase in corpus_text, f"Missing required corpus guidance: {corpus_phrase!r}"

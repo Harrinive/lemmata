@@ -185,8 +185,8 @@ with TemporaryDirectory(prefix="lemmata-data-ui-") as tmp:
             page.get_by_role("button", name="Compare", exact=True).click()
             page.get_by_role("button", name="Study vs. Study").click()
             page.get_by_label("Study to compare against").select_option(label="Solver B")
-            page.wait_for_timeout(200)
             ambiguous = page.get_by_role("status").filter(has_text="Ambiguous coordinate")
+            ambiguous.first.wait_for(timeout=5000)
             text = ambiguous.all_inner_texts()
             check(
                 "ambiguous comparison visible",
