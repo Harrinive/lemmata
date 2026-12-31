@@ -5,6 +5,14 @@ See [ROADMAP.md](ROADMAP.md) for validation scope, maturity gates, and planned m
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-31
+
+### Changed
+- **Slide-per-step claim granularity, multi-claim question resolution, and single-quantity y-axis plotting (`plugins/lemmata`, `lemmata-cli`, `lemmata-kg`, `docs`).**
+  - Replaced `1 focused panel/claim` across `physics_context.md`, `SKILL.md`, `corpus.md`, and `log_study_run` with dedicated figure(s) per claim enforcing one quantity and unit per y-axis (using stacked coupled subplots instead of mixed-unit or twin y-axes while preserving the ban on multi-claim mosaics and shared PNGs).
+  - Updated `physics_context.md`, `SKILL.md`, `corpus.md`, `record_claims`, the background Knowledge Curator, and `docs/verification-review.md` to treat each claim as one atomic slide (sharing `run_id` and `receipt_id` when a sweep yields multiple steps) and define three `question` resolution modes: promote single-step findings in place, decompose multi-step or parallel answers into linked claims that close the `question` as a promoted capstone (`depends_on`) or via `supersedes`, and keep still-unresolved umbrella questions open and linked.
+  - Added behavioral unit tests in `tests/test_mcp_prompt_lean.py` verifying multi-step capstone promotion, parallel `supersedes` retirement, and open umbrella preservation with shared receipts inside all prompt and MCP byte budgets.
+
 ## [0.7.1] - 2026-12-31
 
 ### Added

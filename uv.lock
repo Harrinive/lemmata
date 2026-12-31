@@ -706,7 +706,7 @@ wheels = [
 
 [[package]]
 name = "lemmata"
-version = "0.7.1"
+version = "0.8.0"
 source = { editable = "." }
 dependencies = [
     { name = "h5py" },
@@ -763,7 +763,7 @@ dev = [
 
 [[package]]
 name = "lemmata-cli"
-version = "0.7.1"
+version = "0.8.0"
 source = { editable = "packages/lemmata-cli" }
 dependencies = [
     { name = "lemmata-core" },
@@ -802,7 +802,7 @@ requires-dist = [
 
 [[package]]
 name = "lemmata-core"
-version = "0.7.1"
+version = "0.8.0"
 source = { editable = "packages/lemmata-core" }
 dependencies = [
     { name = "mcp" },
@@ -819,7 +819,7 @@ requires-dist = [
 
 [[package]]
 name = "lemmata-gc"
-version = "0.7.1"
+version = "0.8.0"
 source = { editable = "packages/lemmata-gc" }
 dependencies = [
     { name = "lemmata-core" },
@@ -840,7 +840,7 @@ requires-dist = [
 
 [[package]]
 name = "lemmata-hpc"
-version = "0.7.1"
+version = "0.8.0"
 source = { editable = "packages/lemmata-hpc" }
 dependencies = [
     { name = "lemmata-core" },
@@ -857,7 +857,7 @@ requires-dist = [
 
 [[package]]
 name = "lemmata-kg"
-version = "0.7.1"
+version = "0.8.0"
 source = { editable = "packages/lemmata-kg" }
 dependencies = [
     { name = "lemmata-core" },
@@ -874,7 +874,7 @@ requires-dist = [
 
 [[package]]
 name = "lemmata-runs"
-version = "0.7.1"
+version = "0.8.0"
 source = { editable = "packages/lemmata-runs" }
 dependencies = [
     { name = "h5py" },
@@ -896,7 +896,7 @@ requires-dist = [
 
 [[package]]
 name = "lemmata-upstream"
-version = "0.7.1"
+version = "0.8.0"
 source = { editable = "packages/lemmata-upstream" }
 dependencies = [
     { name = "lemmata-core" },
@@ -917,7 +917,7 @@ requires-dist = [
 
 [[package]]
 name = "lemmata-verify"
-version = "0.7.1"
+version = "0.8.0"
 source = { editable = "packages/lemmata-verify" }
 dependencies = [
     { name = "httpx" },

@@ -2,7 +2,7 @@
 
 > Workbench for autonomous research and human learning, with an interactive Knowledge Map, verification guardrails, and live compute monitoring.
 
-Lemmata (`lemmata` 0.7.1, Python 3.11+, MIT) installs via `uv tool install lemmata` and exposes the `lemmata` CLI plus the `lemmata-mcp` stdio server (9 local tools and conditional `cluster_jobs`).
+Lemmata (`lemmata` 0.8.0, Python 3.11+, MIT) installs via `uv tool install lemmata` and exposes the `lemmata` CLI plus the `lemmata-mcp` stdio server (9 local tools and conditional `cluster_jobs`).
 It integrates with Antigravity, Claude Code, Codex, Cursor, OpenCode, Acpira, VS Code, and the standalone browser viewer (`lemmata view`).
 Canonical project state lives in plain text under `lemmata/` (claims with `draft` and `accepted` statuses, conventions, backtracks, run cards, promoted receipts, and pinned views), while disposable caches and revision-pinned `ClaimCrosscheck` records stay in gitignored `.lemmata/`.
 Core workflows cover semantic-zoom Knowledge Map reading and multi-select triage, derived 1-hop staleness, standalone TikZ `.tex` and `.pdf` figure previews, live local and Slurm compute monitoring with HDF5/NPZ `complex128` array slicing, tamper-evident verification receipts, and bounded autonomous frontier loops.

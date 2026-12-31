@@ -326,7 +326,7 @@ class _MentionsSurface:
 class Plugin:
     """Acpira v2.2.4 resident plugin runtime speaking bidirectional ndjson JSON-RPC 2.0."""
 
-    def __init__(self, name: str, version: str = "0.7.1") -> None:
+    def __init__(self, name: str, version: str = "0.8.0") -> None:
         self.name = name
         self.version = version
         self.info: dict[str, Any] = {}

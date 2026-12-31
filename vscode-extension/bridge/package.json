@@ -2,7 +2,7 @@
   "name": "lemmata-bridge",
   "displayName": "Lemmata Acpira Bridge",
   "description": "Local UI companion relaying Lemmata Workbench Remote-SSH actions to local Acpira Desktop.",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "publisher": "lemmata",
   "license": "MIT",
   "homepage": "https://github.com/Harrinive/lemmata",

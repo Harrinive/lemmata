@@ -2,7 +2,7 @@
   "name": "lemmata",
   "displayName": "Lemmata Workbench",
   "description": "Full-width Knowledge Map and Compute & Data workbench for physics research workspaces.",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "publisher": "lemmata",
   "license": "MIT",
   "extensionKind": [
