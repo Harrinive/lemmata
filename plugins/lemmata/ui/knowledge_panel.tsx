@@ -36,7 +36,7 @@ import {
 } from './shared/panel_style';
 
 type ClaimStatus =
-  | 'working'
+  | 'draft'
   | 'accepted'
   | 'stale'
   | 'refuted'
@@ -113,6 +113,8 @@ interface FeedResponse {
   counts: {
     total: number;
     accepted?: number;
+    draft?: number;
+    clean_draft?: number;
     working?: number;
     clean_working?: number;
     verified?: number;
@@ -170,13 +172,13 @@ const PRIORITY_RANK: Record<ClaimPriority, number> = {
 
 function normalizeClaimStatus(status?: string | null): ClaimStatus {
   const clean = (status ?? '').trim().toLowerCase();
-  if (!clean || clean === 'working' || clean === 'proposed') return 'working';
+  if (!clean || clean === 'draft' || clean === 'working' || clean === 'proposed') return 'draft';
   if (clean === 'accepted' || clean === 'verified') return 'accepted';
   if (clean === 'stale') return 'stale';
   if (clean === 'refuted') return 'refuted';
   if (clean === 'superseded') return 'superseded';
   if (clean === 'quarantined') return 'quarantined';
-  return 'working';
+  return 'draft';
 }
 
 function effectiveStatusOf(item: ClaimItem): ClaimStatus {
@@ -203,6 +205,14 @@ function isIndirectWaitingItem(item: ClaimItem): boolean {
   return item.staleness?.level === 'indirect' && (item.staleness.waiting_on?.length ?? 0) > 0;
 }
 
+function isOpenQuestionItem(item: ClaimItem): boolean {
+  return (
+    (item.kind ?? '').trim().toLowerCase() === 'question' &&
+    effectiveStatusOf(item) === 'draft' &&
+    normalizePriority(item.priority) !== 'archived'
+  );
+}
+
 function isActiveClaimItem(item: ClaimItem): boolean {
   if ((item.kind ?? '').trim().toLowerCase() === 'question') return false;
   const raw = normalizeClaimStatus(item.status);
@@ -220,7 +230,7 @@ function isActiveClaimItem(item: ClaimItem): boolean {
 function canAcceptClaimItem(item: ClaimItem): boolean {
   if (!isActiveClaimItem(item)) return false;
   const eff = effectiveStatusOf(item);
-  return eff === 'working' || isDirectStaleItem(item);
+  return eff === 'draft' || isDirectStaleItem(item);
 }
 
 function resolveItemCrosscheck(
@@ -323,6 +333,7 @@ export function formatStatusLabel(status?: string | null): string {
 }
 
 function formatItemStatusLabel(item: ClaimItem): string {
+  if (isOpenQuestionItem(item)) return 'Open';
   return formatStatusLabel(effectiveStatusOf(item));
 }
 

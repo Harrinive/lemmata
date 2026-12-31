@@ -32,10 +32,10 @@ from playwright.sync_api import Page, expect, sync_playwright
 def make_workspace(ws: Path) -> None:
     eng = KnowledgeGraphEngine(ws)
     for cid, title, status, cluster, prio in (
-        ("C-01", "Bare qubit frequency sets baseline", EpistemicStatus.WORKING, "Model", ClaimPriority.CORE),
-        ("C-02", "Dispersive shift scales with detuning", EpistemicStatus.WORKING, "Model", ClaimPriority.SUPPORTING),
+        ("C-01", "Bare qubit frequency sets baseline", EpistemicStatus.DRAFT, "Model", ClaimPriority.CORE),
+        ("C-02", "Dispersive shift scales with detuning", EpistemicStatus.DRAFT, "Model", ClaimPriority.SUPPORTING),
         ("C-03", "Readout SNR peaks near optimal drive", EpistemicStatus.ACCEPTED, "Readout", ClaimPriority.CORE),
-        ("C-04", "Purcell decay bounds integration time", EpistemicStatus.WORKING, "Readout", ClaimPriority.SUPPORTING),
+        ("C-04", "Purcell decay bounds integration time", EpistemicStatus.DRAFT, "Readout", ClaimPriority.SUPPORTING),
     ):
         eng.upsert_node(
             ClaimNode(

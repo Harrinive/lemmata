@@ -405,7 +405,7 @@ def test_malformed_claim_files_are_skipped_without_breaking_valid_claims(
     assert hits[0]["id"] == "valid-claim"
     assert hits[0]["title"] == "Valid Claim Using Filename Stem"
     assert hits[0]["priority"] == "supporting"
-    assert hits[0]["status"] == "working"
+    assert hits[0]["status"] == "draft"
 
 
 def test_missing_knowledge_directory_returns_empty_index(

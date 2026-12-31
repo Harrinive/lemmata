@@ -1040,7 +1040,7 @@ export async function openSourceArtifact(
 }
 
 const CLAIM_STATUS_LABELS: Record<ClaimStatus, string> = {
-  working: 'Working',
+  draft: 'Draft',
   accepted: 'Accepted',
   stale: 'Stale',
   refuted: 'Refuted',
@@ -1050,13 +1050,13 @@ const CLAIM_STATUS_LABELS: Record<ClaimStatus, string> = {
 
 export function normalizeClaimStatus(status?: string | null): ClaimStatus {
   const clean = (status ?? '').trim().toLowerCase();
-  if (!clean || clean === 'working' || clean === 'proposed') return 'working';
+  if (!clean || clean === 'draft' || clean === 'working' || clean === 'proposed') return 'draft';
   if (clean === 'accepted' || clean === 'verified') return 'accepted';
   if (clean === 'stale') return 'stale';
   if (clean === 'refuted') return 'refuted';
   if (clean === 'superseded') return 'superseded';
   if (clean === 'quarantined') return 'quarantined';
-  return 'working';
+  return 'draft';
 }
 
 export const normalizeStatusKey = normalizeClaimStatus;
@@ -1065,7 +1065,10 @@ export function formatStatusLabel(status?: string | null): string {
   return CLAIM_STATUS_LABELS[normalizeClaimStatus(status)];
 }
 
-export type StatusBearingNode = Pick<GraphNode, 'status' | 'effective_status' | 'staleness'>;
+export type StatusBearingNode = Pick<GraphNode, 'status' | 'effective_status' | 'staleness'> & {
+  kind?: string | null;
+  priority?: string | null;
+};
 export type EligibilityBearingNode = Pick<
   GraphNode,
   'kind' | 'status' | 'effective_status' | 'staleness' | 'priority'
@@ -1091,7 +1094,16 @@ export function isIndirectWaiting(node: StatusBearingNode): boolean {
   return node.staleness?.level === 'indirect' && (node.staleness.waiting_on?.length ?? 0) > 0;
 }
 
+export function isOpenQuestion(node: StatusBearingNode): boolean {
+  return (
+    normalizeClaimKind(node.kind) === 'question' &&
+    effectiveStatusOf(node) === 'draft' &&
+    normalizeClaimPriority(node.priority) !== 'archived'
+  );
+}
+
 export function formatNodeStatusLabel(node: StatusBearingNode): string {
+  if (isOpenQuestion(node)) return 'Open';
   return formatStatusLabel(effectiveStatusOf(node));
 }
 
@@ -1116,7 +1128,7 @@ export function canAcceptClaim(
 ): boolean {
   if (!isActiveClaim(node)) return false;
   const eff = effectiveStatusOf(node);
-  return eff === 'working' || isDirectStale(node);
+  return eff === 'draft' || isDirectStale(node);
 }
 
 export function canCrosscheckClaim(

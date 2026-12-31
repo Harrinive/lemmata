@@ -153,7 +153,7 @@ function formatPriorityBadge(claim: ClaimRef): string {
 
 function formatStatusBadge(status: string): string {
   const clean = status.trim().toLowerCase();
-  if (!clean || clean === 'working' || clean === 'proposed') return 'Working';
+  if (!clean || clean === 'draft' || clean === 'working' || clean === 'proposed') return 'Draft';
   if (clean === 'accepted' || clean === 'verified') return 'Accepted';
   return clean.charAt(0).toUpperCase() + clean.slice(1);
 }

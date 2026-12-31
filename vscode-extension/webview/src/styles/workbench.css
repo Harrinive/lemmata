@@ -999,6 +999,7 @@ body,
 .wb-dot-health-fail {
   background: var(--ep-refuted);
 }
+.wb-dot-draft,
 .wb-dot-working,
 .wb-dot-proposed,
 .wb-dot-health-unverified {
@@ -1041,6 +1042,7 @@ body,
   border-color: var(--ep-refuted-border);
   color: var(--ep-refuted-fg);
 }
+.wb-status-draft,
 .wb-status-working,
 .wb-status-proposed,
 .wb-status-superseded,
@@ -1508,6 +1510,8 @@ body,
   box-shadow: 0 0 0 1px var(--ep-refuted);
 }
 
+.wb-topic-container.wb-topic-compact[data-filter-highlight="draft"],
+.wb-overview-card[data-filter-highlight="draft"],
 .wb-topic-container.wb-topic-compact[data-filter-highlight="working"],
 .wb-overview-card[data-filter-highlight="working"],
 .wb-topic-container.wb-topic-compact[data-filter-highlight="proposed"],
@@ -1777,6 +1781,7 @@ body,
   background: var(--ep-stale-bg);
   color: var(--ep-stale-fg);
 }
+.wb-ep-draft,
 .wb-ep-working,
 .wb-ep-proposed {
   background: var(--ep-proposed-bg);
@@ -1828,6 +1833,7 @@ body,
   border-left-color: var(--ep-verified);
 }
 
+.wb-claim-card[data-status="draft"],
 .wb-claim-card[data-status="working"],
 .wb-claim-card[data-status="proposed"] {
   border-left-color: var(--ep-proposed);
@@ -1850,6 +1856,7 @@ body,
   border-left-color: var(--ep-verified);
 }
 
+.wb-claim-card[data-priority="core"][data-status="draft"],
 .wb-claim-card[data-priority="core"][data-status="working"],
 .wb-claim-card[data-priority="core"][data-status="proposed"] {
   border-left-color: var(--ep-proposed);
@@ -1968,6 +1975,7 @@ body,
   box-shadow: 0 0 0 1px var(--ep-refuted);
 }
 
+.wb-claim-card[data-filter-highlight="draft"],
 .wb-claim-card[data-filter-highlight="working"],
 .wb-claim-card[data-filter-highlight="proposed"] {
   border-color: var(--ep-proposed);
@@ -2186,6 +2194,7 @@ body,
 .wb-status-text-refuted {
   color: var(--ep-refuted-fg);
 }
+.wb-status-text-draft,
 .wb-status-text-working,
 .wb-status-text-proposed {
   color: var(--ep-proposed-fg);

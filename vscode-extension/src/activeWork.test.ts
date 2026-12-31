@@ -50,17 +50,17 @@ describe('groupActiveWorkByClaim', () => {
     );
   });
 
-  it('keeps non-verify agent chats hidden on accepted claims while keeping verify sessions visible', () => {
+  it('keeps non-verify agent chats hidden on accepted claims while keeping verify sessions visible and draft claims active', () => {
     const statusById = new Map<string, string>([
       ['A-01', 'accepted'],
-      ['W-01', 'working'],
+      ['D-01', 'draft'],
     ]);
     const discussChat = makeWork({
       id: 'sess-discuss',
       kind: 'agent',
       role: 'discuss',
       state: 'running',
-      claim_ids: ['A-01', 'W-01'],
+      claim_ids: ['A-01', 'D-01'],
       source: 'acpira',
     });
     const verifyChat = makeWork({
@@ -78,15 +78,56 @@ describe('groupActiveWorkByClaim', () => {
       ['sess-verify'],
     );
     assert.deepEqual(
-      grouped.get('W-01')?.map((w) => w.id),
+      grouped.get('D-01')?.map((w) => w.id),
       ['sess-discuss'],
     );
   });
 
+  it('attaches running and queued compute sweeps cleanly to open question cards (status draft)', () => {
+    const statusById = new Map<string, string>([
+      ['Q-01', 'draft'],
+      ['Q-02', 'draft'],
+    ]);
+    const runningSweep = makeWork({
+      id: 'run:q-sweep',
+      kind: 'compute',
+      role: 'sweep',
+      state: 'running',
+      claim_ids: ['Q-01'],
+      source: 'local_run',
+    });
+    const queuedSlurm = makeWork({
+      id: 'slurm:q-job',
+      kind: 'compute',
+      role: 'sweep',
+      state: 'queued',
+      claim_ids: ['Q-01', 'Q-02'],
+      source: 'slurm',
+    });
+    const exploreChat = makeWork({
+      id: 'sess-explore',
+      kind: 'agent',
+      role: 'explore',
+      state: 'running',
+      claim_ids: ['Q-02'],
+      source: 'acpira',
+    });
+
+    const grouped = groupActiveWorkByClaim([runningSweep, queuedSlurm, exploreChat], statusById);
+    assert.deepEqual(
+      grouped.get('Q-01')?.map((w) => w.id),
+      ['run:q-sweep', 'slurm:q-job'],
+    );
+    assert.deepEqual(
+      grouped.get('Q-02')?.map((w) => w.id),
+      ['slurm:q-job', 'sess-explore'],
+    );
+  });
+
   it('omits done and failed items regardless of claim status', () => {
-    const statusById = new Map<string, string>([['W-01', 'working']]);
-    const doneRun = makeWork({ id: 'run:done', state: 'done', claim_ids: ['W-01'] });
-    const failedRun = makeWork({ id: 'run:fail', state: 'failed', claim_ids: ['W-01'] });
+    const statusById = new Map<string, string>([['D-01', 'draft']]);
+    const doneRun = makeWork({ id: 'run:done', state: 'done', claim_ids: ['D-01'] });
+    const failedRun = makeWork({ id: 'run:fail', state: 'failed', claim_ids: ['D-01'] });
 
     const grouped = groupActiveWorkByClaim([doneRun, failedRun], statusById);
     assert.equal(grouped.size, 0);

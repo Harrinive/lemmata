@@ -65,6 +65,7 @@ import {
   formatWaitingOnSummary,
   isDirectStale,
   isIndirectWaiting,
+  isOpenQuestion,
   isSoftReferenceEdgeKind,
   isSoftStale,
   normalizeClaimKind,
@@ -465,7 +466,7 @@ interface LightboxFigure {
 type FilterHighlightKind =
   | 'active'
   | 'accepted'
-  | 'working'
+  | 'draft'
   | 'stale'
   | 'refuted'
   | 'superseded';
@@ -1251,10 +1252,10 @@ const TopicStatusPills = memo(function TopicStatusPills({
           {summary.counts.stale} stale
         </span>
       )}
-      {summary.counts.working > 0 && (
-        <span className="wb-ep-pill wb-ep-working wb-num">
-          <span className="wb-dot wb-dot-working" aria-hidden="true" />
-          {summary.counts.working} working
+      {summary.counts.draft > 0 && (
+        <span className="wb-ep-pill wb-ep-draft wb-num">
+          <span className="wb-dot wb-dot-draft" aria-hidden="true" />
+          {summary.counts.draft} draft
         </span>
       )}
       {summary.counts.refuted > 0 && (
@@ -1595,6 +1596,7 @@ const ClaimCardFace = memo(function ClaimCardFace({
   const effStatus = effectiveStatusOf(claim);
   const softStale = isSoftStale(claim);
   const indirectWaiting = isIndirectWaiting(claim);
+  const openQuestion = isOpenQuestion(claim);
   const statusText = formatNodeStatusLabel(claim);
   const waitingLabel = indirectWaiting
     ? formatWaitingOnSummary(claim.staleness?.waiting_on)
@@ -1723,7 +1725,7 @@ const ClaimCardFace = memo(function ClaimCardFace({
         </span>
       ) : priority === 'archived' ? (
         <span className="wb-claim-meta-archived">Archived</span>
-      ) : claimKind === 'question' ? (
+      ) : openQuestion ? (
         <span className="wb-claim-meta-open">○ Open</span>
       ) : null;
 
@@ -1793,17 +1795,15 @@ const ClaimCardFace = memo(function ClaimCardFace({
               <span className="wb-meta-sep" aria-hidden="true">·</span>
             </>
           )}
-          {priority !== 'core' && priority !== 'archived' && claimKind === 'question' && (
-            <>
-              <span className="wb-claim-meta-open">○ Open</span>
-              <span className="wb-meta-sep" aria-hidden="true">·</span>
-            </>
+          {openQuestion ? (
+            <span className="wb-claim-meta-open">○ Open</span>
+          ) : (
+            <span
+              className={`wb-micro-status-ep wb-status-text-${effStatus}${softStale ? ' wb-status-text-stale-soft' : ''}`}
+            >
+              {statusText}
+            </span>
           )}
-          <span
-            className={`wb-micro-status-ep wb-status-text-${effStatus}${softStale ? ' wb-status-text-stale-soft' : ''}`}
-          >
-            {statusText}
-          </span>
           {crosscheckCornerIcon}
         </span>
       </div>
@@ -3469,7 +3469,7 @@ function KnowledgeMapInner({
     () => ({
       active: activeClaimCount,
       accepted: priorityScopedNodes.filter((n) => effectiveStatusOf(n) === 'accepted').length,
-      working: priorityScopedNodes.filter((n) => effectiveStatusOf(n) === 'working').length,
+      draft: priorityScopedNodes.filter((n) => effectiveStatusOf(n) === 'draft').length,
       stale: priorityScopedNodes.filter((n) => effectiveStatusOf(n) === 'stale').length,
       refuted: priorityScopedNodes.filter((n) => effectiveStatusOf(n) === 'refuted').length,
       superseded: priorityScopedNodes.filter((n) => effectiveStatusOf(n) === 'superseded').length,
@@ -3477,13 +3477,13 @@ function KnowledgeMapInner({
     [priorityScopedNodes, activeClaimCount],
   );
 
-  const cleanWorkingIds = useMemo(
+  const cleanDraftIds = useMemo(
     () =>
       priorityScopedNodes
         .filter(
           (n) =>
             normalizeClaimKind(n.kind) !== 'question' &&
-            effectiveStatusOf(n) === 'working' &&
+            effectiveStatusOf(n) === 'draft' &&
             resolveClaimCrosscheck(n)?.outcome === 'clean',
         )
         .map((n) => n.id),
@@ -6454,15 +6454,15 @@ function KnowledgeMapInner({
   );
 
   const handleAcceptCleanClaims = useCallback(async () => {
-    if (acceptingCleanBatch || acceptingClaimId !== null || cleanWorkingIds.length === 0) return;
+    if (acceptingCleanBatch || acceptingClaimId !== null || cleanDraftIds.length === 0) return;
     setAcceptingCleanBatch(true);
     try {
       const res = await transport.call<{
         accepted_ids?: string[];
         cleared_indirect?: string[];
         change_id?: string | null;
-      }>('kg.accept_claims', { claim_ids: cleanWorkingIds });
-      const acceptedIds = Array.isArray(res?.accepted_ids) ? res.accepted_ids : cleanWorkingIds;
+      }>('kg.accept_claims', { claim_ids: cleanDraftIds });
+      const acceptedIds = Array.isArray(res?.accepted_ids) ? res.accepted_ids : cleanDraftIds;
       const clearedIndirect = Array.isArray(res?.cleared_indirect) ? res.cleared_indirect : [];
       onPatchAcceptedClaims?.(acceptedIds, clearedIndirect);
       const acceptedCount = acceptedIds.length;
@@ -6490,7 +6490,7 @@ function KnowledgeMapInner({
   }, [
     acceptingCleanBatch,
     acceptingClaimId,
-    cleanWorkingIds,
+    cleanDraftIds,
     transport,
     onPatchAcceptedClaims,
     onRefreshGraph,
@@ -7683,7 +7683,7 @@ function KnowledgeMapInner({
         return theme === 'light' ? 'rgba(71, 85, 105, 0.22)' : 'rgba(148, 163, 184, 0.24)';
       }
       const claim = (n.data as ClaimCardData | undefined)?.claim;
-      const status = claim ? effectiveStatusOf(claim) : 'working';
+      const status = claim ? effectiveStatusOf(claim) : 'draft';
       if (status === 'accepted') return '#3ec280';
       if (status === 'stale') return claim && isSoftStale(claim) ? '#d6ad58' : '#e3a73b';
       if (status === 'refuted') return '#de6262';
@@ -7706,7 +7706,7 @@ function KnowledgeMapInner({
     [
       ['active', 'Active', statusCounts.active],
       ['accepted', 'Accepted', statusCounts.accepted],
-      ['working', 'Working', statusCounts.working],
+      ['draft', 'Draft', statusCounts.draft],
       ['stale', 'Stale', statusCounts.stale],
       ['refuted', 'Refuted', statusCounts.refuted],
       ['superseded', 'Superseded', statusCounts.superseded],
@@ -7816,17 +7816,17 @@ function KnowledgeMapInner({
   );
 
   const acceptCleanTriggerButton =
-    cleanWorkingIds.length >= 2 ? (
+    cleanDraftIds.length >= 2 ? (
       <button
         type="button"
         className="wb-btn wb-btn-compact wb-btn-ghost wb-accept-clean-btn"
         data-testid="accept-clean-btn"
         disabled={acceptingCleanBatch || acceptingClaimId !== null}
-        title={`Accept all ${cleanWorkingIds.length} working claims with a clean cross-check (reversible in Changes)`}
+        title={`Accept all ${cleanDraftIds.length} draft claims with a clean cross-check (reversible in Changes)`}
         onClick={() => void handleAcceptCleanClaims()}
       >
         <span>
-          {acceptingCleanBatch ? 'Accepting…' : `Accept clean (${cleanWorkingIds.length})`}
+          {acceptingCleanBatch ? 'Accepting…' : `Accept clean (${cleanDraftIds.length})`}
         </span>
       </button>
     ) : null;
@@ -9357,7 +9357,7 @@ function KnowledgeMapInner({
             const liveSlideNode = slideNode
               ? (graph?.nodes.find((n) => n.id === slideNode.id) ?? slideNode)
               : undefined;
-            const slideEffStatus = liveSlideNode ? effectiveStatusOf(liveSlideNode) : 'working';
+            const slideEffStatus = liveSlideNode ? effectiveStatusOf(liveSlideNode) : 'draft';
             const slideDirectStale = liveSlideNode ? isDirectStale(liveSlideNode) : false;
             const slideSoftStale = liveSlideNode ? isSoftStale(liveSlideNode) : false;
             const canAcceptSlide = Boolean(liveSlideNode && canAcceptClaim(liveSlideNode));

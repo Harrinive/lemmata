@@ -22,7 +22,7 @@ Coding agents can run parameter sweeps and draft derivations overnight, yet raw 
 Autonomous runs break silently when agents drift across unit conventions, revisit ruled-out regimes, or lose numerical provenance. Even when a calculation succeeds, long chat logs bury the physical argument so humans lose the thread. Lemmata anchors agent-assisted physics on four principles.
 
 - **Human learning stays central.** Every claim, equation, figure, and assumption lives on an editorial Knowledge Map built for reading and sign-off rather than chat scrollback.
-- **Agents draft, humans accept.** Coding agents author `working` claims and run revision-pinned cross-checks, while `accepted` status requires explicit human approval or an isolated read-only verifier.
+- **Agents draft, humans accept.** Coding agents open `question` cards for planned sweeps, author `draft` claims once measured, and run revision-pinned cross-checks, while `accepted` status requires explicit human approval or an isolated read-only verifier.
 - **Plain text in Git, binaries shielded.** Tracked claims, conventions, run cards, and passing verification receipts live under `lemmata/`, while disposable caches stay in `.lemmata/` and `.h5` and `.npz` data remain guarded against accidental deletion.
 - **Zero IDE lock-in.** Runs inside your existing VS Code workspace, any stdio MCP coding agent, or the browser viewer (`lemmata view`), with typed Python `Protocol` interfaces for subfield customization.
 
@@ -37,7 +37,7 @@ Autonomous runs break silently when agents drift across unit conventions, revisi
 *Knowledge Map for a 1D quartic anharmonic oscillator (H = a†a + 1/2 + λx⁴), moving across Macro, Meso, and Micro zoom, inspecting `C-04`, and launching a live cross-check in Acpira.*
 
 - **Editorial reading and semantic zoom.** Move across `Auto`, `Macro`, `Meso`, and `Micro` zoom with offline KaTeX math, rendered standalone TikZ `.tex` and `.pdf` figures, focused slide layouts, and causal-cone illumination.
-- **Unified status, cross-checks, and derived staleness.** Distinguish `Working` (`working`) drafts from `Accepted` (`accepted`) findings, trigger live agent cross-checks (`clean` or `discrepancy`) directly from any claim, and compute 1-hop `waiting on` staleness without rewriting untouched Markdown files.
+- **Unified status, cross-checks, and derived staleness.** Distinguish `Draft` (`draft`) claims and `Open` questions from `Accepted` (`accepted`) findings, trigger live agent cross-checks (`clean` or `discrepancy`) directly from any claim, and compute 1-hop `waiting on` staleness without rewriting untouched Markdown files.
 - **Multi-select triage and safe edits.** Switch between Select (`V`) and Hand (`H` or `Space`) modes, marquee-select claims for batch accept, move, cross-check, or manual linking, inspect directional connections and provenance, and revert any batch with one-click undo.
 
 ## Compute & Data

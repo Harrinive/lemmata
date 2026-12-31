@@ -279,7 +279,7 @@ export interface ClusterSummary {
     accepted: number;
     stale: number;
     refuted: number;
-    working: number;
+    draft: number;
     superseded: number;
     other: number;
   };
@@ -373,7 +373,7 @@ const PRIORITY_SORT_ORDER: Record<ClaimPriority, number> = {
 const STATUS_SORT_ORDER: Record<ClaimStatus, number> = {
   accepted: 0,
   stale: 1,
-  working: 2,
+  draft: 2,
   refuted: 3,
   superseded: 4,
   quarantined: 5,
@@ -593,7 +593,7 @@ export function buildClusterSummaries(
 
   const summaries: ClusterSummary[] = Array.from(byCluster.entries())
     .map(([id, bucket]) => {
-      const counts = { accepted: 0, stale: 0, refuted: 0, working: 0, superseded: 0, other: 0 };
+      const counts = { accepted: 0, stale: 0, refuted: 0, draft: 0, superseded: 0, other: 0 };
       const priorityCounts = { core: 0, supporting: 0, archived: 0 };
       let minCoreOrder: number | null = null;
       for (const n of bucket.nodes) {
@@ -601,7 +601,7 @@ export function buildClusterSummaries(
         if (effStatus === 'accepted') counts.accepted++;
         else if (effStatus === 'stale') counts.stale++;
         else if (effStatus === 'refuted') counts.refuted++;
-        else if (effStatus === 'working') counts.working++;
+        else if (effStatus === 'draft') counts.draft++;
         else if (effStatus === 'superseded') counts.superseded++;
         else counts.other++;
 
@@ -1611,7 +1611,7 @@ function estimateOverviewCardHeight(
   if (summary.priorityCounts.core > 0) activePills++;
   if (summary.counts.accepted > 0) activePills++;
   if (summary.counts.stale > 0) activePills++;
-  if (summary.counts.working > 0) activePills++;
+  if (summary.counts.draft > 0) activePills++;
   if (summary.counts.refuted > 0) activePills++;
   if (summary.counts.superseded > 0) activePills++;
   const pillRows = activePills >= 3 ? 2 : 1;
@@ -1780,7 +1780,7 @@ function clusterSummariesEqual(a: ClusterSummary, b: ClusterSummary): boolean {
     a.counts.accepted !== b.counts.accepted ||
     a.counts.stale !== b.counts.stale ||
     a.counts.refuted !== b.counts.refuted ||
-    a.counts.working !== b.counts.working ||
+    a.counts.draft !== b.counts.draft ||
     a.counts.superseded !== b.counts.superseded ||
     a.counts.other !== b.counts.other ||
     a.priorityCounts.core !== b.priorityCounts.core ||

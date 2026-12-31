@@ -90,8 +90,8 @@ function patchGraphForAcceptedClaims(
   if (!changed) return null;
 
   let accepted = 0;
-  let working = 0;
-  let cleanWorking = 0;
+  let draft = 0;
+  let cleanDraft = 0;
   let stale = 0;
   let staleHard = 0;
   let staleSoft = 0;
@@ -100,13 +100,13 @@ function patchGraphForAcceptedClaims(
     const eff = effectiveStatusOf(n);
     if (eff === 'accepted') {
       accepted += 1;
-    } else if (eff === 'working') {
-      working += 1;
+    } else if (eff === 'draft') {
+      draft += 1;
       if (
         normalizeClaimKind(n.kind) !== 'question' &&
         resolveClaimCrosscheck(n)?.outcome === 'clean'
       ) {
-        cleanWorking += 1;
+        cleanDraft += 1;
       }
     }
     if (n.staleness) {
@@ -122,24 +122,27 @@ function patchGraphForAcceptedClaims(
     }
   }
 
+  let nextCounts: GraphData['counts'];
+  if (prev.counts) {
+    const { working: _legacyWorking, clean_working: _legacyCleanWorking, ...restCounts } =
+      prev.counts;
+    nextCounts = {
+      ...restCounts,
+      accepted,
+      draft,
+      clean_draft: cleanDraft,
+      stale,
+      stale_hard: staleHard,
+      stale_soft: staleSoft,
+      stale_indirect: staleIndirect,
+    };
+  }
+
   return {
     graph: {
       ...prev,
       nodes: nextNodes,
-      ...(prev.counts
-        ? {
-            counts: {
-              ...prev.counts,
-              accepted,
-              working,
-              clean_working: cleanWorking,
-              stale,
-              stale_hard: staleHard,
-              stale_soft: staleSoft,
-              stale_indirect: staleIndirect,
-            },
-          }
-        : {}),
+      ...(nextCounts ? { counts: nextCounts } : {}),
     },
     staleCount: stale,
   };

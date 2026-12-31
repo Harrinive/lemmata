@@ -8,7 +8,7 @@ export type SlideKind = 'figure' | 'equation' | 'metric' | 'statement';
 export type ClaimKind = 'assumption' | 'analytic' | 'numeric' | 'question';
 export type ClaimPriority = 'core' | 'supporting' | 'archived';
 export type ClaimStatus =
-  | 'working'
+  | 'draft'
   | 'accepted'
   | 'stale'
   | 'refuted'
@@ -67,6 +67,8 @@ export interface PriorityCounts {
 export interface GraphCounts {
   total?: number;
   accepted?: number;
+  draft?: number;
+  clean_draft?: number;
   working?: number;
   clean_working?: number;
   verified?: number;

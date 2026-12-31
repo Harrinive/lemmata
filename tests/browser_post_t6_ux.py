@@ -346,15 +346,14 @@ def run() -> int:
                 page.locator('[data-claim-id="C-01"]').wait_for(timeout=15000)
                 page.wait_for_timeout(500)
 
-                # 1a. Toolbar filters: NO "Core only", YES "Show archived (1)", YES "Working" & "Accepted"
                 subbar_text = page.locator(".wb-subbar").inner_text()
                 has_core_only = page.get_by_role("button", name="Core only", exact=False).count() > 0
                 has_show_archived = page.get_by_role("button", name="Show archived (1)").is_visible()
                 check(
-                    "toolbar omits Core only and displays Show archived (1) + Working/Accepted labels",
+                    "toolbar omits Core only and displays Show archived (1) + Draft/Accepted labels",
                     (not has_core_only)
                     and has_show_archived
-                    and "Working" in subbar_text
+                    and "Draft" in subbar_text
                     and "Accepted" in subbar_text
                     and "Proposed" not in subbar_text
                     and "Verified" not in subbar_text,
@@ -540,14 +539,14 @@ def run() -> int:
                     c02_accept_btn.click()
                     page.wait_for_timeout(350)
                 check(
-                    "Side Panel is floating elevated, shows Notes, hides Accept on question, and invokes kg.accept_claim on Working claim",
+                    "Side Panel is floating elevated, shows Notes, hides Accept on question, and invokes kg.accept_claim on Draft claim",
                     (not q01_has_accept)
                     and c02_has_accept
                     and inspector_geom["radius"] >= 10
                     and inspector_geom["shadow"] != "none"
                     and inspector_geom["state"] == "open"
                     and inspector_shows_notes
-                    and "Working" in inspector_text
+                    and "Draft" in inspector_text
                     and any(c.get("claim_id") == "C-02" for c in accept_calls),
                     {
                         "inspector_geom": inspector_geom,
