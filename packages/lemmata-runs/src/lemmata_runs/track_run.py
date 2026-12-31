@@ -44,6 +44,8 @@ from pathlib import Path
 from typing import Any
 
 _CONVENTIONS_REL = "lemmata/conventions.yaml"
+_CLAIMS_DIR_REL = "lemmata/claims"
+_SETTLED_CLAIM_STATUSES = frozenset({"accepted", "verified", "refuted", "superseded"})
 _RUNS_JSONL_REL = "lemmata/runs.jsonl"
 _RUNS_DB_REL = ".lemmata/runs.sqlite"
 _PROGRESS_DIR_REL = ".lemmata/progress"
@@ -616,6 +618,57 @@ def _merge_unique(existing: Any, additions: list[str]) -> list[str]:
     return out
 
 
+def _read_claim_status(claim_path: Path) -> str:
+    try:
+        lines = claim_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return ""
+    if not lines or lines[0].strip() != "---":
+        return ""
+    for line in lines[1:]:
+        stripped = line.strip()
+        if stripped == "---":
+            break
+        if stripped.lower().startswith("status:"):
+            return stripped.partition(":")[2].strip().strip("'\"").lower()
+    return ""
+
+
+def _claim_link_warnings(ws: Path, claim_ids: list[str]) -> list[str]:
+    if not claim_ids:
+        return []
+    claims_dir = (ws / _CLAIMS_DIR_REL).resolve()
+    if not claims_dir.is_dir():
+        return []
+    settled: list[str] = []
+    missing: list[str] = []
+    has_open = False
+    for cid in claim_ids:
+        candidate = (claims_dir / f"{cid}.md").resolve()
+        if not candidate.is_relative_to(claims_dir) or not candidate.is_file():
+            missing.append(cid)
+            continue
+        if _read_claim_status(candidate) in _SETTLED_CLAIM_STATUSES:
+            settled.append(cid)
+        else:
+            has_open = True
+    warnings: list[str] = []
+    if settled and not has_open:
+        noun = "claim" if len(settled) == 1 else "claims"
+        verb = "is" if len(settled) == 1 else "are"
+        warnings.append(
+            f"Lemmata: linked {noun} {', '.join(settled)} {verb} already settled; "
+            "create or link a working claim for new findings."
+        )
+    if missing:
+        noun = "claim" if len(missing) == 1 else "claims"
+        verb = "does" if len(missing) == 1 else "do"
+        warnings.append(
+            f"Lemmata: linked {noun} {', '.join(missing)} {verb} not exist under {_CLAIMS_DIR_REL}/ yet."
+        )
+    return warnings
+
+
 def _derive_run_name(
     explicit_name: str | None,
     study: str | None,
@@ -1016,6 +1069,8 @@ def run_tracked(
             _persist_runcard(ws, initial_card)
             if should_register:
                 print(f"LEMMATA_RUN_ID={safe_id}", flush=True)
+                for warning in _claim_link_warnings(ws, list(claim_ids or [])):
+                    print(warning, file=sys.stderr, flush=True)
 
         track_artifacts = should_register or existing_legacy_card is not None
         before_artifacts = _snapshot_artifact_mtimes(ws) if track_artifacts else {}

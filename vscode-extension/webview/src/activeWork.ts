@@ -15,6 +15,7 @@ export function groupActiveWorkByClaim(
       const nodeStatus = nodeStatusById.get(cid);
       if (
         nodeStatus === 'accepted' &&
+        item.kind !== 'compute' &&
         item.role !== 'verify' &&
         (item.state === 'running' || item.state === 'queued')
       ) {
