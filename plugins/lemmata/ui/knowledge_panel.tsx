@@ -425,6 +425,27 @@ function ChevronIcon({ open }: { open: boolean }) {
   );
 }
 
+function ArchiveBoxIcon() {
+  return (
+    <svg
+      width="9"
+      height="9"
+      viewBox="0 0 12 12"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      style={{ display: 'block', flexShrink: 0 }}
+    >
+      <rect x="1.2" y="1.8" width="9.6" height="2.4" rx="0.7" />
+      <path d="M2.2 4.2v5.3c0 .4.3.7.7.7h6.2c.4 0 .7-.3.7-.7V4.2" />
+      <path d="M4.7 6.8h2.6" />
+    </svg>
+  );
+}
+
 export default function KnowledgePanel() {
   const session = useSession();
   const lastMsg = useMessage<{ kind?: string }>();
@@ -873,7 +894,11 @@ export default function KnowledgePanel() {
                 aria-hidden="true"
                 style={{ display: 'inline-flex', alignItems: 'center', flex: 'none' }}
               >
-                <Dot tone={statusTone(effStatus)} size={6} />
+                {isArchived ? (
+                  <span aria-hidden="true" className="lemmata-archived-dot" />
+                ) : (
+                  <Dot tone={statusTone(effStatus)} size={6} />
+                )}
               </span>
               <span
                 style={{
@@ -911,29 +936,10 @@ export default function KnowledgePanel() {
                 </>
               )}
               {isArchived && (
-                <>
-                  <span
-                    aria-hidden="true"
-                    style={{
-                      fontSize: 10.5,
-                      color: 'var(--fg-3, var(--fg-2))',
-                      flex: 'none',
-                    }}
-                  >
-                    ·
-                  </span>
-                  <span
-                    style={{
-                      fontSize: 10.5,
-                      fontWeight: 500,
-                      lineHeight: 1.25,
-                      color: 'var(--fg-2)',
-                      flex: 'none',
-                    }}
-                  >
-                    Archived
-                  </span>
-                </>
+                <span className="lemmata-archived-pill">
+                  <ArchiveBoxIcon />
+                  <span>Archived</span>
+                </span>
               )}
             </div>
             <span
@@ -945,6 +951,7 @@ export default function KnowledgePanel() {
               }}
             >
               <span
+                className={isArchived ? 'lemmata-archived-status' : undefined}
                 style={statusTextStyle(
                   tone,
                   softStale ? { opacity: 0.85, fontWeight: 500 } : undefined,
@@ -976,15 +983,18 @@ export default function KnowledgePanel() {
           </div>
 
           <div
+            className={isArchived ? 'lemmata-archived-title' : undefined}
             style={{
               fontFamily: 'var(--font, inherit)',
               fontSize: 12,
-              fontWeight: isCore ? 600 : isArchived ? 400 : 500,
               lineHeight: 1.38,
-              color: isArchived ? 'var(--fg-2)' : 'var(--fg-1)',
-              textDecoration: isArchived ? 'line-through' : 'none',
-              textDecorationColor: 'color-mix(in srgb, var(--fg-2) 60%, transparent)',
               overflowWrap: 'break-word',
+              ...(isArchived
+                ? {}
+                : {
+                    fontWeight: isCore ? 600 : 500,
+                    color: 'var(--fg-1)',
+                  }),
             }}
           >
             <MathText text={item.title} />
@@ -1939,7 +1949,7 @@ export default function KnowledgePanel() {
               </button>
               {showArchived && (
                 <div
-                  className="lemmata-disclosure-body lemmata-list-group"
+                  className="lemmata-disclosure-body lemmata-list-group lemmata-archived-group"
                   style={GROUP_LIST_CONTAINER_STYLE}
                 >
                   {archivedItems.map((item, aIdx) => renderClaimRow(item, aIdx))}

@@ -69,6 +69,27 @@ interface RegimeEntry {
   value: string;
 }
 
+export function ArchiveBoxIcon() {
+  return (
+    <svg
+      className="wb-archive-icon"
+      width="10"
+      height="10"
+      viewBox="0 0 12 12"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="1.2" y="1.8" width="9.6" height="2.4" rx="0.7" />
+      <path d="M2.2 4.2v5.3c0 .4.3.7.7.7h6.2c.4 0 .7-.3.7-.7V4.2" />
+      <path d="M4.7 6.8h2.6" />
+    </svg>
+  );
+}
+
 function buildRegimeEntries(node: GraphNode): RegimeEntry[] {
   const entries: RegimeEntry[] = [];
   if (node.regime && Object.keys(node.regime).length > 0) {
@@ -871,7 +892,8 @@ export const ClaimInspector = memo(function ClaimInspector({
           )}
           {priority === 'archived' && (
             <span className="wb-inspector-prio wb-inspector-prio-archived" title={priorityLabel}>
-              Archived
+              <ArchiveBoxIcon />
+              <span>Archived</span>
             </span>
           )}
         </div>

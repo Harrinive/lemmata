@@ -360,7 +360,8 @@ export const SHARED_PANEL_CSS = `
   position: relative;
   transition:
     background-color 140ms ease,
-    color 140ms ease;
+    color 140ms ease,
+    opacity 140ms ease;
 }
 
 .lemmata-claim-row:hover,
@@ -390,6 +391,79 @@ export const SHARED_PANEL_CSS = `
   border-radius: 2px;
   background: var(--brand);
   pointer-events: none;
+}
+
+.lemmata-archived-group {
+  background: transparent !important;
+  border: 1px dashed color-mix(in srgb, var(--fg-2) 38%, transparent) !important;
+}
+
+.lemmata-archived-group > .lemmata-list-item + .lemmata-list-item {
+  border-top: 1px dashed color-mix(in srgb, var(--fg-2) 30%, transparent);
+}
+
+[data-priority="archived"] .lemmata-claim-row {
+  opacity: 0.78;
+}
+
+[data-priority="archived"] .lemmata-claim-row:hover,
+[data-priority="archived"] .lemmata-claim-row:focus-visible,
+[data-priority="archived"][data-selected="true"] .lemmata-claim-row {
+  opacity: 1;
+}
+
+.lemmata-archived-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: transparent;
+  border: 1.5px solid color-mix(in srgb, var(--fg-2) 65%, transparent);
+  box-sizing: border-box;
+}
+
+[data-status="refuted"] .lemmata-archived-dot {
+  border-color: color-mix(in srgb, var(--danger) 58%, var(--fg-2));
+}
+
+.lemmata-archived-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0.5px 4.5px;
+  border-radius: 3px;
+  border: 1px dashed color-mix(in srgb, var(--fg-2) 45%, transparent);
+  color: var(--fg-2);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.045em;
+  text-transform: uppercase;
+  line-height: 1.3;
+  white-space: nowrap;
+  flex: none;
+}
+
+.lemmata-archived-title {
+  font-style: italic;
+  font-weight: 400;
+  color: var(--fg-2);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--fg-2) 55%, transparent);
+  text-decoration-thickness: 1px;
+  transition: color 140ms ease;
+}
+
+[data-priority="archived"] .lemmata-claim-row:hover .lemmata-archived-title,
+[data-priority="archived"] .lemmata-claim-row:focus-visible .lemmata-archived-title,
+[data-priority="archived"][data-selected="true"] .lemmata-archived-title {
+  font-style: normal;
+  color: var(--fg-1);
+  text-decoration: none;
+}
+
+[data-priority="archived"] .lemmata-archived-status {
+  color: var(--fg-2) !important;
+  opacity: 0.82;
 }
 
 .lemmata-open-wb-btn {
@@ -596,6 +670,7 @@ export const SHARED_PANEL_CSS = `
   }
   .lemmata-claim-row,
   .lemmata-study-row,
+  .lemmata-archived-title,
   .lemmata-open-wb-btn,
   .lemmata-open-wb-arrow,
   .lemmata-action-btn,

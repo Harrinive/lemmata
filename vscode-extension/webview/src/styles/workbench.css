@@ -74,21 +74,17 @@
   --prio-core-badge-bg: #60a5fa;
   --prio-core-badge-fg: #0a1526;
 
-  --prio-archived-surface: color-mix(in srgb, var(--bg-1) 80%, transparent);
+  --prio-archived-surface: transparent;
   --prio-archived-surface-hover: var(--surface-card);
-  --prio-archived-hatch: repeating-linear-gradient(
-    -45deg,
-    transparent 0 6px,
-    rgba(255, 255, 255, 0.03) 6px 7.5px
-  );
-  --prio-archived-bg: color-mix(in srgb, var(--fg-3) 10%, transparent);
-  --prio-archived-border: var(--line);
-  --prio-archived-fg: #9c9c9c;
-  --prio-archived-title: #9a9a9a;
-  --prio-archived-strike: rgba(154, 154, 154, 0.52);
-  --prio-archived-kind-bg: color-mix(in srgb, var(--fg-3) 10%, transparent);
-  --prio-archived-kind-border: var(--line);
-  --prio-archived-kind-fg: #9c9c9c;
+  --prio-archived-bg: transparent;
+  --prio-archived-border: rgba(156, 163, 175, 0.36);
+  --prio-archived-border-hover: rgba(156, 163, 175, 0.62);
+  --prio-archived-badge-border: rgba(156, 163, 175, 0.40);
+  --prio-archived-fg: #9aa2b0;
+  --prio-archived-id: #88909e;
+  --prio-archived-title: #8b929e;
+  --prio-archived-strike: rgba(139, 146, 158, 0.55);
+  --prio-archived-box-border: rgba(156, 163, 175, 0.28);
 
   --kind-assumption-bg: rgba(164, 174, 192, 0.14);
   --kind-assumption-fg: #cdd5e3;
@@ -231,21 +227,17 @@
   --prio-core-badge-bg: #0f5cc0;
   --prio-core-badge-fg: #ffffff;
 
-  --prio-archived-surface: color-mix(in srgb, var(--bg-1) 88%, var(--line) 12%);
-  --prio-archived-surface-hover: var(--hover);
-  --prio-archived-hatch: repeating-linear-gradient(
-    -45deg,
-    transparent 0 6px,
-    rgba(0, 0, 0, 0.032) 6px 7.5px
-  );
-  --prio-archived-bg: color-mix(in srgb, var(--fg-3) 8%, transparent);
-  --prio-archived-border: var(--line);
-  --prio-archived-fg: #595959;
-  --prio-archived-title: #595959;
-  --prio-archived-strike: rgba(89, 89, 89, 0.48);
-  --prio-archived-kind-bg: color-mix(in srgb, var(--fg-3) 8%, transparent);
-  --prio-archived-kind-border: var(--line);
-  --prio-archived-kind-fg: #595959;
+  --prio-archived-surface: transparent;
+  --prio-archived-surface-hover: var(--surface-card);
+  --prio-archived-bg: transparent;
+  --prio-archived-border: rgba(100, 110, 126, 0.44);
+  --prio-archived-border-hover: rgba(75, 85, 100, 0.72);
+  --prio-archived-badge-border: rgba(100, 110, 126, 0.48);
+  --prio-archived-fg: #5f6775;
+  --prio-archived-id: #6d7482;
+  --prio-archived-title: #6b7280;
+  --prio-archived-strike: rgba(107, 114, 128, 0.52);
+  --prio-archived-box-border: rgba(100, 110, 126, 0.32);
 
   --kind-assumption-bg: rgba(74, 85, 104, 0.09);
   --kind-assumption-fg: #3b4454;
@@ -1889,11 +1881,26 @@ body,
 }
 
 .wb-claim-card[data-priority="archived"] {
-  border-color: var(--prio-archived-border);
-  border-left: 2.5px solid var(--ep-muted);
-  background-color: var(--prio-archived-surface);
-  background-image: var(--prio-archived-hatch);
+  background: var(--prio-archived-surface);
+  border: 1px dashed var(--prio-archived-border);
   box-shadow: none;
+  opacity: 0.76;
+}
+
+.wb-claim-card[data-priority="archived"] .wb-dot {
+  background: transparent;
+  border: 1.5px solid var(--ep-muted);
+}
+
+.wb-claim-card[data-priority="archived"][data-status="refuted"] .wb-dot {
+  border-color: color-mix(in srgb, var(--ep-refuted) 58%, var(--ep-muted));
+}
+
+.wb-claim-card[data-priority="archived"] .wb-claim-meta-id,
+.wb-claim-card[data-priority="archived"] .wb-claim-meta-kind,
+.wb-claim-card[data-priority="archived"] .wb-micro-status,
+.wb-claim-card[data-priority="archived"] .wb-micro-status-ep {
+  color: var(--prio-archived-id);
 }
 
 .wb-claim-card:hover {
@@ -1914,16 +1921,14 @@ body,
   border-bottom-color: var(--prio-core-accent);
 }
 
-.wb-claim-card[data-priority="archived"]:hover {
-  background-color: var(--prio-archived-surface-hover);
+.wb-claim-card[data-priority="archived"]:hover:not([data-focus-dimmed="true"]):not([data-section-dimmed="true"]):not([data-filter-dimmed="true"]):not([data-preview-dimmed="true"]),
+.wb-claim-card[data-priority="archived"].is-selected:not([data-focus-dimmed="true"]):not([data-section-dimmed="true"]):not([data-filter-dimmed="true"]):not([data-preview-dimmed="true"]) {
+  opacity: 1;
+  background: var(--prio-archived-surface-hover);
 }
-.wb-claim-card[data-priority="archived"].is-selected {
-  background-color: var(--prio-archived-surface-hover);
-}
-.wb-claim-card[data-priority="archived"]:hover:not(.is-selected):not([data-preview-action]) {
-  border-top-color: var(--line-strong);
-  border-right-color: var(--line-strong);
-  border-bottom-color: var(--line-strong);
+.wb-claim-card[data-priority="archived"]:hover:not(.is-selected):not([data-preview-action]):not([data-focus-dimmed="true"]):not([data-section-dimmed="true"]):not([data-filter-dimmed="true"]):not([data-preview-dimmed="true"]) {
+  border-style: solid;
+  border-color: var(--prio-archived-border-hover);
 }
 
 .wb-claim-card.is-selected {
@@ -2159,9 +2164,26 @@ body,
 }
 
 .wb-claim-meta-archived {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  border: 1px dashed var(--prio-archived-badge-border);
   color: var(--prio-archived-fg);
-  font-weight: 500;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  line-height: 1.25;
   white-space: nowrap;
+}
+
+.wb-archive-icon {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  display: inline-block;
 }
 
 .wb-status-text-accepted,
@@ -2467,9 +2489,8 @@ body,
   font-weight: 500;
 }
 .wb-prio-archived {
-  background-color: var(--prio-archived-bg);
-  background-image: var(--prio-archived-hatch);
-  border: 1px solid var(--prio-archived-border);
+  background: var(--prio-archived-bg);
+  border: 1px dashed var(--prio-archived-badge-border);
   color: var(--prio-archived-fg);
   font-weight: 500;
 }
@@ -2490,16 +2511,11 @@ body,
 .wb-claim-card[data-priority="archived"] .wb-claim-title,
 .wb-claim-card[data-priority="archived"] .wb-micro-title {
   color: var(--prio-archived-title);
+  font-style: italic;
   font-weight: 400;
   text-decoration: line-through;
   text-decoration-color: var(--prio-archived-strike);
   text-decoration-thickness: 1px;
-}
-
-.wb-claim-card[data-priority="archived"] .wb-kind-pill {
-  background: var(--prio-archived-kind-bg);
-  border-color: var(--prio-archived-kind-border);
-  color: var(--prio-archived-kind-fg);
 }
 
 .wb-claim-card[data-priority="archived"]:hover .wb-claim-title,
@@ -2507,6 +2523,7 @@ body,
 .wb-claim-card[data-priority="archived"].is-selected .wb-claim-title,
 .wb-claim-card[data-priority="archived"].is-selected .wb-micro-title {
   color: var(--fg-strong);
+  font-style: normal;
   text-decoration: none;
 }
 
@@ -2754,6 +2771,35 @@ body,
   color: var(--fg-1);
 }
 
+.wb-claim-card[data-priority="archived"] .wb-claim-micro-text {
+  color: var(--prio-archived-id);
+}
+
+.wb-claim-card[data-priority="archived"] .wb-slide-equation-box,
+.wb-claim-card[data-priority="archived"] .wb-slide-metric-strip,
+.wb-claim-card[data-priority="archived"] .wb-slide-focal-box {
+  background: transparent;
+  border: 1px dashed var(--prio-archived-box-border);
+  color: var(--prio-archived-title);
+}
+
+.wb-claim-card[data-priority="archived"] .wb-slide-metric-val {
+  color: var(--prio-archived-title);
+}
+
+.wb-claim-card[data-priority="archived"] .wb-micro-fig-mat {
+  border: 1px dashed var(--prio-archived-box-border);
+  opacity: 0.48;
+  filter: grayscale(1);
+  transition: opacity var(--dur-fast) ease, filter var(--dur-fast) ease;
+}
+
+.wb-claim-card[data-priority="archived"]:hover .wb-micro-fig-mat,
+.wb-claim-card[data-priority="archived"].is-selected .wb-micro-fig-mat {
+  opacity: 0.96;
+  filter: grayscale(0.1);
+}
+
 .wb-micro-artifacts {
   display: flex;
   flex-direction: row;
@@ -2838,6 +2884,11 @@ body,
 }
 .wb-map-canvas .wb-edge-path.wb-edge-intra-claim.wb-edge-cat-supports {
   opacity: 0.42;
+  stroke-width: 1.25px;
+}
+.wb-map-canvas .wb-edge-path.wb-edge-intra-claim.is-archived-edge:not(.is-focus-active):not(.is-edge-hovered):not(.is-edge-selected):not(.is-preview-add):not(.is-preview-remove):not(.is-focus-dimmed):not(.is-section-dimmed):not(.is-filter-dimmed):not(.is-preview-dimmed),
+.wb-map-canvas .wb-edge-path.wb-edge-cross-claim.is-archived-edge:not(.is-focus-active):not(.is-edge-hovered):not(.is-edge-selected):not(.is-preview-add):not(.is-preview-remove):not(.is-focus-dimmed):not(.is-section-dimmed):not(.is-filter-dimmed):not(.is-preview-dimmed) {
+  opacity: 0.28;
   stroke-width: 1.25px;
 }
 .wb-map-canvas .wb-edge-path.wb-edge-intra-claim.is-section-dimmed,
@@ -3373,9 +3424,8 @@ body,
   border: 1px solid var(--line-strong);
 }
 .wb-map-legend-swatch-archived {
-  border: 1px solid var(--prio-archived-border);
-  background-color: var(--prio-archived-surface);
-  background-image: var(--prio-archived-hatch);
+  background: var(--prio-archived-surface);
+  border: 1px dashed var(--prio-archived-border-hover);
 }
 
 .wb-zoom-dock {
@@ -4348,7 +4398,19 @@ body,
 }
 
 .wb-inspector-prio-archived {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--prio-archived-bg);
+  border: 1px dashed var(--prio-archived-badge-border);
   color: var(--prio-archived-fg);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  line-height: 1.25;
 }
 
 .wb-inspector-close-btn {

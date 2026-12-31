@@ -99,6 +99,7 @@ import {
   selectUniqueFigureSlideNodeIds,
 } from './cardTemplates';
 import {
+  ArchiveBoxIcon,
   ClaimInspector,
   CrosscheckStrip,
   parseStatementBlocks,
@@ -791,6 +792,7 @@ interface CausalEdgeData extends Record<string, unknown> {
   bundleCount?: number;
   bundlePairs?: ReadonlyArray<ClusterEdgePair>;
   isPreviewRemove?: boolean;
+  touchesArchived?: boolean;
   role: EdgeRole;
   clusterId?: string | null;
   sourceClusterId?: string | null;
@@ -1724,7 +1726,10 @@ const ClaimCardFace = memo(function ClaimCardFace({
           <span>{coreOrder !== null ? `#${coreOrder}` : 'Core'}</span>
         </span>
       ) : priority === 'archived' ? (
-        <span className="wb-claim-meta-archived">Archived</span>
+        <span className="wb-claim-meta-archived">
+          <ArchiveBoxIcon />
+          <span>Archived</span>
+        </span>
       ) : openQuestion ? (
         <span className="wb-claim-meta-open">○ Open</span>
       ) : null;
@@ -1791,7 +1796,10 @@ const ClaimCardFace = memo(function ClaimCardFace({
           )}
           {priority === 'archived' && (
             <>
-              <span className="wb-claim-meta-archived">Archived</span>
+              <span className="wb-claim-meta-archived">
+                <ArchiveBoxIcon />
+                <span>Archived</span>
+              </span>
               <span className="wb-meta-sep" aria-hidden="true">·</span>
             </>
           )}
@@ -2120,6 +2128,7 @@ const CausalEdge = memo(function CausalEdge({
   const role: EdgeRole = data?.role ?? 'intra-claim';
   const isMesoBundle = role === 'meso-bundle';
   const isPreviewAdd = role === 'preview-add';
+  const isArchivedEdge = Boolean(data?.touchesArchived);
   const rawEdgeId = data?.rawEdgeId ?? id;
 
   const focusFlags = useFocusSelector((focus) => {
@@ -2283,7 +2292,9 @@ const CausalEdge = memo(function CausalEdge({
       ? '6 4'
       : isMesoBundle
         ? undefined
-        : edgeStrokeDasharray(kind);
+        : isArchivedEdge && !isEdgeSelected && !focusActive && !isClaimEdgeHovered
+          ? '2.5 3.5'
+          : edgeStrokeDasharray(kind);
   const strokeLinecap =
     !isMesoBundle && !isPreviewAdd && !isPreviewRemove && semanticCategory === 'supports'
       ? ('round' as const)
@@ -2329,6 +2340,7 @@ const CausalEdge = memo(function CausalEdge({
     'wb-edge-path',
     `wb-edge-${role}`,
     !isMesoBundle && !isPreviewAdd ? `wb-edge-cat-${semanticCategory}` : '',
+    isArchivedEdge ? 'is-archived-edge' : '',
     isPreviewAdd ? 'is-preview-add' : '',
     isPreviewRemove ? 'is-preview-remove' : '',
     previewDimmed ? 'is-preview-dimmed' : '',
@@ -7336,6 +7348,9 @@ function KnowledgeMapInner({
           Boolean(tc && collapsedInLayout.has(tc)));
       const role: EdgeRole = isCrossCluster ? 'cross-claim' : 'intra-claim';
       const isPreviewRemove = Boolean(activeProposalPreview?.removedEdgeIds.has(e.id));
+      const touchesArchived =
+        normalizeClaimPriority(nodeById.get(e.source)?.priority) === 'archived' ||
+        normalizeClaimPriority(nodeById.get(e.target)?.priority) === 'archived';
 
       items.push({
         id: e.id,
@@ -7360,6 +7375,7 @@ function KnowledgeMapInner({
           labelText: formatFlowEdgeKind(e.kind, reversed),
           sentenceVerb: formatEdgeSentenceVerb(e.kind, reversed),
           isPreviewRemove,
+          touchesArchived,
           role,
           clusterId: isCrossCluster ? null : (sc ?? null),
           sourceClusterId: sc ?? null,
