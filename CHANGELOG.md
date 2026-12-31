@@ -5,6 +5,23 @@ See [ROADMAP.md](ROADMAP.md) for validation scope, maturity gates, and planned m
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-30
+
+### Added
+- **Model, initial-condition, and premise-revision handling (`lemmata-kg`, `lemmata-cli`, `plugins/lemmata`).**
+  - Added baseline-tracked 1-hop `direct`/`hard` staleness visibility (`working_premise_baselines`) for active non-question `working` claims whose immediate hard dependency (`depends_on`, `assumes`, `derived_from`, `valid_in`, `visualizes`) transitions to a terminal invalidated status (`superseded`, `refuted`, `quarantined`), surfacing newly invalidated drafts in `record_claims` `claim_effects` while keeping soft upstream edits, `stale` flags, solver/conventions edits, and deeper `working` claims strictly cascade-free.
+  - Extended `GraphStructureAudit` archive-lineage checks so archived claims tracing along hard prerequisites through retired nodes to a `supersedes`/`refutes`-lined root inherit valid archive lineage.
+  - Added `remove: true` edge-removal support on `record_claims` edges (routing protected-claim removals safely to Knowledge PR proposals) and aligned agent prompts, skills, and background curator guidance for model/premise revisions.
+- **Local UI VS Code Acpira Bridge companion & Remote-SSH relay (`vscode-extension`, `lemmata-cli`, `plugins/lemmata`).**
+  - Added the `lemmata-bridge` UI-side companion extension, Remote-SSH Acpira quoting, cross-check, and focus relay with fallback toasts, and unified packaging/installer checks.
+- **Live compute visibility on Knowledge Map claims and Markdown subheadings in claim Notes (`vscode-extension`, `lemmata-cli`, `lemmata-runs`, `plugins/lemmata`).**
+  - Surfaced live local run progress on linked claims in the Knowledge Map, added settled-claim warnings on `lemmata track --claim`, and rendered Markdown subheadings cleanly inside claim Notes while skipping them in slide takeaways.
+
+### Fixed
+- **Knowledge Map keyboard selection & Compute Matrix Studies sidebar (`vscode-extension`, `lemmata-cli`).**
+  - Prevented `Cmd/Ctrl+A` from selecting raw page text on the Knowledge Map canvas.
+  - Kept the Compute & Data Studies sidebar pinned open across study selection and comparison actions so toggling the Studies rail controls its visibility explicitly.
+
 ## [0.6.1] - 2026-12-30
 
 ### Changed

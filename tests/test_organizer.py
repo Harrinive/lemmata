@@ -1759,6 +1759,156 @@ def test_audit_exempts_receipt_backed_proposed_numeric_claims_from_epistemic_ten
 
 
 @pytest.mark.unit
+def test_archived_lineage_inherits_through_superseded_or_refuted_premises_only(
+    tmp_path: Path,
+) -> None:
+    """Archived claims depending on a superseded/refuted premise inherit lineage; cycles/cites/active targets still fail."""
+    (tmp_path / "notes.tex").write_text("Model premise revision.\n", encoding="utf-8")
+    eng = KnowledgeGraphEngine(tmp_path)
+    nodes = [
+        ClaimNode(
+            id="A_NEW",
+            kind=ClaimKind.ASSUMPTION,
+            title="Smooth pulse envelope replaces square step",
+            statement="Active pulse shape assumption.",
+            status=EpistemicStatus.ACCEPTED,
+            priority=ClaimPriority.CORE,
+            cluster="Active Model",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+        ClaimNode(
+            id="A_OLD",
+            kind=ClaimKind.ASSUMPTION,
+            title="Square step pulse envelope",
+            statement="Legacy pulse assumption.",
+            status=EpistemicStatus.SUPERSEDED,
+            priority=ClaimPriority.ARCHIVED,
+            priority_rationale="Superseded by A_NEW.",
+            cluster="Retired",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+        ClaimNode(
+            id="D_1",
+            kind=ClaimKind.NUMERIC,
+            title="Legacy leakage threshold under square pulse",
+            statement="Assumed A_OLD.",
+            status=EpistemicStatus.SUPERSEDED,
+            priority=ClaimPriority.ARCHIVED,
+            priority_rationale="Retired when A_OLD was superseded.",
+            cluster="Retired",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+        ClaimNode(
+            id="D_2",
+            kind=ClaimKind.NUMERIC,
+            title="Legacy readout fidelity bound from D_1",
+            statement="Depended on D_1.",
+            status=EpistemicStatus.SUPERSEDED,
+            priority=ClaimPriority.ARCHIVED,
+            priority_rationale="Retired transitively under A_OLD.",
+            cluster="Retired",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+        ClaimNode(
+            id="R_EVID",
+            kind=ClaimKind.ANALYTIC,
+            title="Counterexample refutes linear ansatz",
+            statement="Disproves R_OLD.",
+            status=EpistemicStatus.ACCEPTED,
+            priority=ClaimPriority.SUPPORTING,
+            cluster="Active Model",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+        ClaimNode(
+            id="R_OLD",
+            kind=ClaimKind.ASSUMPTION,
+            title="Linear ansatz across full drive range",
+            statement="Falsified premise.",
+            status=EpistemicStatus.REFUTED,
+            priority=ClaimPriority.ARCHIVED,
+            priority_rationale="Refuted by R_EVID.",
+            cluster="Retired",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+        ClaimNode(
+            id="D_R",
+            kind=ClaimKind.ANALYTIC,
+            title="Corollary derived from falsified linear ansatz",
+            statement="Derived from R_OLD.",
+            status=EpistemicStatus.SUPERSEDED,
+            priority=ClaimPriority.ARCHIVED,
+            priority_rationale="Retired when R_OLD was refuted.",
+            cluster="Retired",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+        # Negative cases: MUST still be flagged in archived_without_lineage_ids
+        ClaimNode(
+            id="C_CYC1",
+            kind=ClaimKind.NUMERIC,
+            title="Unlined archived cycle node 1",
+            statement="Points only to C_CYC2.",
+            status=EpistemicStatus.SUPERSEDED,
+            priority=ClaimPriority.ARCHIVED,
+            cluster="Retired",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+        ClaimNode(
+            id="C_CYC2",
+            kind=ClaimKind.NUMERIC,
+            title="Unlined archived cycle node 2",
+            statement="Points only to C_CYC1.",
+            status=EpistemicStatus.SUPERSEDED,
+            priority=ClaimPriority.ARCHIVED,
+            cluster="Retired",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+        ClaimNode(
+            id="C_CITES_OLD",
+            kind=ClaimKind.NUMERIC,
+            title="Archived note citing A_OLD only",
+            statement="Soft cites link is not hard premise lineage.",
+            status=EpistemicStatus.SUPERSEDED,
+            priority=ClaimPriority.ARCHIVED,
+            cluster="Retired",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+        ClaimNode(
+            id="C_DEP_ACTIVE",
+            kind=ClaimKind.NUMERIC,
+            title="Archived note assuming active A_NEW",
+            statement="Active premise does not justify archiving.",
+            status=EpistemicStatus.SUPERSEDED,
+            priority=ClaimPriority.ARCHIVED,
+            cluster="Retired",
+            artifacts=[ArtifactRef(file="notes.tex")],
+        ),
+    ]
+    for node in nodes:
+        eng.upsert_node(node)
+
+    for edge in (
+        KnowledgeEdge(source="A_NEW", target="A_OLD", kind=EdgeKind.SUPERSEDES),
+        KnowledgeEdge(source="D_1", target="A_OLD", kind=EdgeKind.ASSUMES),
+        KnowledgeEdge(source="D_2", target="D_1", kind=EdgeKind.DEPENDS_ON),
+        KnowledgeEdge(source="R_EVID", target="R_OLD", kind=EdgeKind.REFUTES),
+        KnowledgeEdge(source="D_R", target="R_OLD", kind=EdgeKind.DERIVED_FROM),
+        KnowledgeEdge(source="C_CYC1", target="C_CYC2", kind=EdgeKind.DEPENDS_ON),
+        KnowledgeEdge(source="C_CYC2", target="C_CYC1", kind=EdgeKind.DEPENDS_ON),
+        KnowledgeEdge(source="C_CITES_OLD", target="A_OLD", kind=EdgeKind.CITES),
+        KnowledgeEdge(source="C_DEP_ACTIVE", target="A_NEW", kind=EdgeKind.ASSUMES),
+    ):
+        eng.add_edge(edge)
+
+    audit = analyze_knowledge_graph(tmp_path, include_corpus_coverage=False)
+    assert audit.archived_without_lineage_ids == [
+        "C_CITES_OLD",
+        "C_CYC1",
+        "C_CYC2",
+        "C_DEP_ACTIVE",
+    ]
+
+
+@pytest.mark.unit
 def test_audit_excludes_boilerplate_scaffold_families_from_uncovered(tmp_path: Path) -> None:
     """Scaffold boilerplate (`AGENTS.md`, `README.md`, `hooks/`, starter `notebooks/inspect_sweep.py`) is exempt."""
     (tmp_path / "AGENTS.md").write_text("# Workspace instructions\n", encoding="utf-8")

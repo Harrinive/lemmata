@@ -42,14 +42,21 @@ class PropagationPair(NamedTuple):
     upstream: str
     downstream: str
 
-INVALIDATING_STATUSES: frozenset[EpistemicStatus] = frozenset(
+TERMINAL_INVALIDATING_STATUSES: frozenset[EpistemicStatus] = frozenset(
     {
         EpistemicStatus.REFUTED,
-        EpistemicStatus.STALE,
         EpistemicStatus.SUPERSEDED,
         EpistemicStatus.QUARANTINED,
     }
 )
+
+TERMINAL_INVALIDATING_STATUS_VALUES: frozenset[str] = frozenset(
+    s.value for s in TERMINAL_INVALIDATING_STATUSES
+)
+
+INVALIDATING_STATUSES: frozenset[EpistemicStatus] = TERMINAL_INVALIDATING_STATUSES | {
+    EpistemicStatus.STALE,
+}
 
 INVALIDATING_STATUS_VALUES: frozenset[str] = frozenset(s.value for s in INVALIDATING_STATUSES)
 
@@ -113,6 +120,15 @@ def is_claim_staleness_eligible(node: ClaimNode) -> bool:
 
 def is_active_verified(node: ClaimNode) -> bool:
     return node.status == EpistemicStatus.ACCEPTED and is_claim_staleness_eligible(node)
+
+
+def is_active_working(node: ClaimNode) -> bool:
+    """Return True if a claim is an active non-question WORKING draft."""
+    return (
+        node.status == EpistemicStatus.WORKING
+        and node.priority != ClaimPriority.ARCHIVED
+        and node.kind != ClaimKind.QUESTION
+    )
 
 
 def _normalize_status_str(raw: Any) -> str:
@@ -307,6 +323,51 @@ def _dedupe_causes(causes: Sequence[DriftCause]) -> list[DriftCause]:
     return out
 
 
+def _direct_terminal_upstream_causes(
+    cid: str,
+    node: ClaimNode,
+    edges_by_source: Mapping[str, Sequence[KnowledgeEdge]],
+    nodes: Mapping[str, ClaimNode],
+    working_baseline: Mapping[str, Any] | None,
+) -> list[DriftCause]:
+    """Return 1-hop hard causes for an active non-question WORKING claim whose premise died.
+
+    Fires ONLY when an immediate hard dependency (`depends_on`, `assumes`, `derived_from`,
+    `valid_in`, `visualizes`) recorded in `working_premise_baselines` later transitioned to a
+    terminally invalidated status (`superseded`, `refuted`, `quarantined`). Soft edits, `stale`
+    flags, and solver/convention edits keep `working` drafts fresh, and these causes never
+    cascade to deeper claims.
+    """
+    if not is_active_working(node) or not isinstance(working_baseline, Mapping):
+        return []
+    direct_upstreams: set[str] = set()
+    for edge in edges_by_source.get(cid, ()):
+        pair = propagation_edge_pair(edge, include_supports=False)
+        if pair is None or pair.downstream != cid or pair.upstream == cid:
+            continue
+        direct_upstreams.add(pair.upstream)
+    causes: list[DriftCause] = []
+    for uid in sorted(direct_upstreams):
+        if uid not in working_baseline:
+            continue
+        u_node = nodes.get(uid)
+        if u_node is None:
+            continue
+        exp_status = _normalize_status_str(working_baseline.get(uid, ""))
+        cur_status = u_node.status.value
+        if cur_status != exp_status and cur_status in TERMINAL_INVALIDATING_STATUS_VALUES:
+            kind_str, verb = _STATUS_TO_UPSTREAM_CAUSE[cur_status]
+            causes.append(
+                DriftCause(
+                    kind=kind_str,
+                    severity="hard",
+                    source_id=uid,
+                    detail=f"Upstream claim '{uid}' {verb}",
+                )
+            )
+    return _dedupe_causes(causes)
+
+
 def evaluate_graph_staleness(
     nodes: Mapping[str, ClaimNode],
     all_edges: Sequence[KnowledgeEdge],
@@ -318,6 +379,10 @@ def evaluate_graph_staleness(
     claims_rec: Mapping[str, Any] = raw_claims if isinstance(raw_claims, Mapping) else {}
     raw_baselines = state.get("verified_baselines")
     baselines: Mapping[str, Any] = raw_baselines if isinstance(raw_baselines, Mapping) else {}
+    raw_working_baselines = state.get("working_premise_baselines")
+    working_baselines: Mapping[str, Any] = (
+        raw_working_baselines if isinstance(raw_working_baselines, Mapping) else {}
+    )
     raw_own_drifts = state.get("own_drifts")
     own_drifts_raw: Mapping[str, Any] = (
         raw_own_drifts if isinstance(raw_own_drifts, Mapping) else {}
@@ -378,7 +443,21 @@ def evaluate_graph_staleness(
             continue
 
         if not is_claim_staleness_eligible(node):
-            result[cid] = ClaimStaleness(claim_id=cid, level="fresh", severity="none")
+            working_causes = _direct_terminal_upstream_causes(
+                cid, node, edges_by_source, nodes, working_baselines.get(cid)
+            )
+            if working_causes:
+                direct_roots = sorted({c.source_id or cid for c in working_causes})
+                result[cid] = ClaimStaleness(
+                    claim_id=cid,
+                    level="direct",
+                    severity="hard",
+                    causes=working_causes,
+                    waiting_on=[],
+                    direct_root_ids=direct_roots,
+                )
+            else:
+                result[cid] = ClaimStaleness(claim_id=cid, level="fresh", severity="none")
             continue
 
         causes: list[DriftCause] = list(own_drifts_by_id.get(cid, []))
@@ -484,12 +563,16 @@ def evaluate_graph_staleness(
         else:
             result[cid] = ClaimStaleness(claim_id=cid, level="fresh", severity="none")
 
-    direct_ids = {cid for cid, st in result.items() if st.level == "direct"}
-    if not direct_ids:
+    propagating_direct_ids = {
+        cid
+        for cid, st in result.items()
+        if st.level == "direct" and is_claim_staleness_eligible(nodes[cid])
+    }
+    if not propagating_direct_ids:
         return result
 
     intrinsic_direct_ids: set[str] = set()
-    for cid in direct_ids:
+    for cid in propagating_direct_ids:
         if nodes[cid].status == EpistemicStatus.STALE:
             intrinsic_direct_ids.add(cid)
         elif own_drift_sig_by_id.get(cid):
@@ -524,14 +607,14 @@ def evaluate_graph_staleness(
         )
 
     waiting_on_by_id: dict[str, set[str]] = {}
-    for direct_id in sorted(direct_ids):
+    for direct_id in sorted(propagating_direct_ids):
         is_intrinsic = direct_id in intrinsic_direct_ids
         visited: set[str] = {direct_id}
         queue: deque[str] = deque([direct_id])
         while queue:
             curr = queue.popleft()
             for nxt in sorted(downstream_adj.get(curr, ())):
-                if nxt in visited or nxt in direct_ids:
+                if nxt in visited or nxt in propagating_direct_ids:
                     continue
                 visited.add(nxt)
                 if is_intrinsic and _baseline_acknowledges(nxt, direct_id):

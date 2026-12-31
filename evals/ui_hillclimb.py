@@ -2053,7 +2053,7 @@ def run_ui_hillclimb(
                         if page.locator('[data-testid="toggle-studies-sidebar-btn"]').count() > 0:
                             page.locator('[data-testid="toggle-studies-sidebar-btn"]').first.click()
                             page.wait_for_timeout(220)
-                        picked_sweep = _click_first_matching(
+                        _click_first_matching(
                             page,
                             [
                                 "[data-testid='studies-sidebar'] [data-study-card]:has-text('50 runs')",
@@ -2075,8 +2075,9 @@ def run_ui_hillclimb(
                             ],
                             timeout_ms=1800,
                         )
-                        if not picked_sweep and page.locator('[data-testid="studies-sidebar"]').count() > 0:
-                            page.keyboard.press("Escape")
+                        if page.locator('[data-testid="studies-sidebar"]').count() > 0:
+                            page.locator('[data-testid="toggle-studies-sidebar-btn"]').first.click()
+                            page.wait_for_timeout(180)
                         page.wait_for_timeout(700)
 
                         # Audit Overview tab on dark theme (curated figures + zero dropped plots + simplified chrome)

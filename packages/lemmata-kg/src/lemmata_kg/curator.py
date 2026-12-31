@@ -118,7 +118,10 @@ Rules:
    sweeps, numerical audits, empirical checks), or `question` (open research questions).
    Keep all newly curated claims `working` (the researcher accepts claims after reviewing
    evidence and cross-checks; `question` can never be accepted). Record falsified claims with
-   `status="refuted"`.
+   `status="refuted"`. On model, initial-condition, or premise changes, supersede the old
+   `assumption` rather than marking true diagnostics of the old setup `refuted` (tag their
+   old `regime`, move them out of active sections supporting the new assumption, or archive
+   them under the superseded premise).
 3. Summary & non-duplication: Write a concise `summary` (1-2 short complete sentences stating
    the actual claim or result, target <= 180 chars, never setup/motivation). Check
    existing_claims_digest before proposing new_claims. Do not re-create existing claims; emit

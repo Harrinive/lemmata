@@ -412,6 +412,7 @@ def verify_compute_data(page: Page, base: str) -> None:
     # Select "Dispersive Sweep" study explicitly (has 3 figures, 2 runs, and HDF5 data)
     page.get_by_test_id("toggle-studies-sidebar-btn").click()
     page.locator(".wb-study-card", has_text="Dispersive Sweep").click()
+    expect(page.get_by_test_id("studies-sidebar")).to_be_visible()
 
     # 1. Overview gallery multi-select (select 3 figures, compare 3-up)
     fig_cards = page.locator(".wb-gallery-card")
@@ -450,7 +451,7 @@ def verify_compute_data(page: Page, base: str) -> None:
     expect(page.locator(".wb-data-overlay-chips")).to_contain_text("chi_b", timeout=10000)
 
     # 4. Studies sidebar multi-select -> Compare 2 studies jumps straight to Study vs. Study
-    page.get_by_test_id("toggle-studies-sidebar-btn").click()
+    expect(page.get_by_test_id("studies-sidebar")).to_be_visible()
     study_cards = page.locator(".wb-study-card")
     expect(study_cards).to_have_count(2, timeout=10000)
     study_cards.nth(0).locator("input[type='checkbox']").check(force=True)
@@ -459,6 +460,9 @@ def verify_compute_data(page: Page, base: str) -> None:
     expect(page.get_by_test_id("studies-sel-compare-btn")).to_be_visible()
     page.get_by_test_id("studies-sel-compare-btn").click()
     expect(page.locator(".wb-compare-table")).to_be_visible(timeout=10000)
+    expect(page.get_by_test_id("studies-sidebar")).to_be_visible()
+    page.get_by_test_id("toggle-studies-sidebar-btn").click()
+    expect(page.get_by_test_id("studies-sidebar")).to_have_count(0)
     emit("compute_data_multiselect", status="ok")
 
 

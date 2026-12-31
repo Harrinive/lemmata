@@ -27,14 +27,17 @@ from lemmata_core.models import (
 from .markdown_store import _atomic_write_text, parse_claim_file
 from .staleness import (
     INVALIDATING_STATUS_VALUES,
+    TERMINAL_INVALIDATING_STATUS_VALUES,
     claim_causal_pairs,
     claim_content_sha256,
     compute_effective_upstream_boundary,
     compute_propagation_buckets,
     evaluate_graph_staleness,
     is_active_verified,
+    is_active_working,
     is_claim_staleness_eligible,
     own_drift_signature,
+    propagation_edge_pair,
     resolve_effective_rev,
 )
 
@@ -57,8 +60,41 @@ def _empty_state() -> dict[str, Any]:
         "version": OBSERVATION_VERSION,
         "claims": {},
         "verified_baselines": {},
+        "working_premise_baselines": {},
         "own_drifts": {},
     }
+
+
+def _synthesize_working_premise_baselines(
+    claims: Mapping[str, Any],
+    *,
+    nodes: Mapping[str, ClaimNode] | None = None,
+) -> dict[str, dict[str, str]]:
+    """Build 1-hop working-claim premise status snapshots from stored claim records."""
+    baselines: dict[str, dict[str, str]] = {}
+    for cid, rec in claims.items():
+        if not isinstance(rec, Mapping):
+            continue
+        if _normalize_status_str(rec.get("status")) != EpistemicStatus.WORKING.value:
+            continue
+        if nodes is not None and cid in nodes and not is_active_working(nodes[cid]):
+            continue
+        raw_causal = rec.get("causal", [])
+        up_map: dict[str, str] = {}
+        if isinstance(raw_causal, Sequence) and not isinstance(raw_causal, (str, bytes)):
+            for pair in raw_causal:
+                if (
+                    isinstance(pair, Sequence)
+                    and not isinstance(pair, (str, bytes))
+                    and len(pair) == 2
+                ):
+                    u, d = str(pair[0]), str(pair[1])
+                    if d == cid and u != cid:
+                        u_rec = claims.get(u)
+                        if isinstance(u_rec, Mapping):
+                            up_map[u] = _normalize_status_str(u_rec.get("status"), default="")
+        baselines[cid] = up_map
+    return baselines
 
 
 def _normalize_status_str(raw: Any, *, default: str = EpistemicStatus.WORKING.value) -> str:
@@ -70,7 +106,11 @@ def _normalize_status_str(raw: Any, *, default: str = EpistemicStatus.WORKING.va
         return str(raw).strip().lower()
 
 
-def _normalize_v2_state(raw: Mapping[str, Any]) -> dict[str, Any]:
+def _normalize_v2_state(
+    raw: Mapping[str, Any],
+    *,
+    nodes: Mapping[str, ClaimNode] | None = None,
+) -> dict[str, Any]:
     raw_claims = raw.get("claims")
     claims = copy.deepcopy(dict(raw_claims)) if isinstance(raw_claims, Mapping) else {}
     for rec in claims.values():
@@ -87,11 +127,26 @@ def _normalize_v2_state(raw: Mapping[str, Any]) -> dict[str, Any]:
                 if isinstance(snap, dict) and "status" in snap:
                     snap["status"] = _normalize_status_str(snap.get("status"), default="")
 
+    if "working_premise_baselines" in raw and isinstance(
+        raw.get("working_premise_baselines"), Mapping
+    ):
+        working_baselines: dict[str, dict[str, str]] = {}
+        for cid, up_map in raw["working_premise_baselines"].items():
+            if not isinstance(up_map, Mapping):
+                continue
+            working_baselines[str(cid)] = {
+                str(uid): _normalize_status_str(st, default="")
+                for uid, st in up_map.items()
+            }
+    else:
+        working_baselines = _synthesize_working_premise_baselines(claims, nodes=nodes)
+
     own_drifts = raw.get("own_drifts")
     return {
         "version": OBSERVATION_VERSION,
         "claims": claims,
         "verified_baselines": baselines,
+        "working_premise_baselines": working_baselines,
         "own_drifts": (
             copy.deepcopy(dict(own_drifts)) if isinstance(own_drifts, Mapping) else {}
         ),
@@ -196,6 +251,9 @@ def _migrate_v1_state(
         "version": OBSERVATION_VERSION,
         "claims": v2_claims,
         "verified_baselines": verified_baselines,
+        "working_premise_baselines": _synthesize_working_premise_baselines(
+            v2_claims, nodes=nodes
+        ),
         "own_drifts": {},
     }
 
@@ -212,7 +270,7 @@ def _read_state_file(
         raise ValueError("Unsupported claim observation format")
     version = raw.get("version")
     if version == OBSERVATION_VERSION:
-        return _normalize_v2_state(raw), False
+        return _normalize_v2_state(raw, nodes=nodes), False
     if version == 1:
         return _migrate_v1_state(raw, nodes=nodes), True
     raise ValueError("Unsupported claim observation version")
@@ -360,6 +418,21 @@ def _build_verified_baseline(
     }
 
 
+def _build_working_premise_baseline(
+    claim_id: str,
+    nodes: Mapping[str, ClaimNode],
+    all_edges: Sequence[KnowledgeEdge],
+) -> dict[str, str]:
+    direct_upstreams: set[str] = set()
+    for edge in all_edges:
+        pair = propagation_edge_pair(edge, include_supports=False)
+        if pair is None or pair.downstream != claim_id or pair.upstream == claim_id:
+            continue
+        if pair.upstream in nodes:
+            direct_upstreams.add(pair.upstream)
+    return {uid: nodes[uid].status.value for uid in sorted(direct_upstreams)}
+
+
 def _init_state_from_graph(
     nodes: Mapping[str, ClaimNode],
     edges_by_id: Mapping[str, Sequence[KnowledgeEdge]],
@@ -373,19 +446,30 @@ def _init_state_from_graph(
             state["verified_baselines"][cid] = _build_verified_baseline(
                 cid, nodes, all_edges, state
             )
+        elif is_active_working(node):
+            state["working_premise_baselines"][cid] = _build_working_premise_baseline(
+                cid, nodes, all_edges
+            )
     return state
 
 
-def _direct_and_indirect_from_previous(previous: Mapping[str, Any]) -> tuple[set[str], set[str]]:
+def _direct_and_indirect_from_previous(
+    previous: Mapping[str, Any],
+    *,
+    nodes: Mapping[str, ClaimNode] | None = None,
+) -> tuple[set[str], set[str]]:
     prev_claims = previous.get("claims", {})
     prev_baselines = previous.get("verified_baselines", {})
+    prev_working_baselines = previous.get("working_premise_baselines", {})
     prev_own_drifts = previous.get("own_drifts", {})
-    direct: set[str] = set()
+    propagating_direct: set[str] = set()
+    working_direct: set[str] = set()
     downstream_adj: dict[str, set[str]] = {}
     for cid, rec in prev_claims.items():
         if not isinstance(rec, Mapping):
             continue
         raw_causal = rec.get("causal", [])
+        direct_upstreams: set[str] = set()
         if isinstance(raw_causal, Sequence) and not isinstance(raw_causal, (str, bytes)):
             for pair in raw_causal:
                 if (
@@ -396,19 +480,46 @@ def _direct_and_indirect_from_previous(previous: Mapping[str, Any]) -> tuple[set
                     u, d = str(pair[0]), str(pair[1])
                     if u != d:
                         downstream_adj.setdefault(u, set()).add(d)
+                        if d == cid:
+                            direct_upstreams.add(u)
         if rec.get("status") == EpistemicStatus.STALE.value:
-            direct.add(cid)
+            propagating_direct.add(cid)
+            continue
+        if rec.get("status") == EpistemicStatus.WORKING.value:
+            node_meta = nodes.get(cid) if nodes is not None else None
+            w_bl = (
+                prev_working_baselines.get(cid)
+                if isinstance(prev_working_baselines, Mapping)
+                else None
+            )
+            if isinstance(w_bl, Mapping) and (
+                node_meta is None or is_active_working(node_meta)
+            ):
+                for uid in direct_upstreams:
+                    if uid not in w_bl:
+                        continue
+                    u_rec = prev_claims.get(uid)
+                    if not isinstance(u_rec, Mapping):
+                        continue
+                    cur_status = str(u_rec.get("status", ""))
+                    exp_status = str(w_bl.get(uid, ""))
+                    if (
+                        cur_status != exp_status
+                        and cur_status in TERMINAL_INVALIDATING_STATUS_VALUES
+                    ):
+                        working_direct.add(cid)
+                        break
             continue
         if cid not in prev_baselines:
             continue
         if prev_own_drifts.get(cid):
-            direct.add(cid)
+            propagating_direct.add(cid)
             continue
         bl = prev_baselines[cid]
         if not isinstance(bl, Mapping):
             continue
         if bl.get("causal", []) != rec.get("causal", []):
-            direct.add(cid)
+            propagating_direct.add(cid)
             continue
         up_revs = bl.get("upstream_revs", {})
         if isinstance(up_revs, Mapping):
@@ -417,36 +528,36 @@ def _direct_and_indirect_from_previous(previous: Mapping[str, Any]) -> tuple[set
                     continue
                 u_rec = prev_claims.get(uid)
                 if not isinstance(u_rec, Mapping):
-                    direct.add(cid)
+                    propagating_direct.add(cid)
                     break
                 cur_rev = str(u_rec.get("substantive_rev", u_rec.get("content", "")))
                 cur_status = str(u_rec.get("status", ""))
                 cur_sig = own_drift_signature(prev_own_drifts.get(uid, []))
                 exp_status = str(exp.get("status", ""))
                 if cur_rev != str(exp.get("substantive_rev", "")):
-                    direct.add(cid)
+                    propagating_direct.add(cid)
                     break
                 if cur_status != exp_status and cur_status in INVALIDATING_STATUS_VALUES:
-                    direct.add(cid)
+                    propagating_direct.add(cid)
                     break
                 if cur_sig != str(exp.get("own_drift_sig", "")) and cur_sig:
-                    direct.add(cid)
+                    propagating_direct.add(cid)
                     break
 
     indirect: set[str] = set()
-    if direct:
-        visited: set[str] = set(direct)
-        queue: deque[str] = deque(sorted(direct))
+    if propagating_direct:
+        visited: set[str] = set(propagating_direct)
+        queue: deque[str] = deque(sorted(propagating_direct))
         while queue:
             curr = queue.popleft()
             for nxt in sorted(downstream_adj.get(curr, ())):
                 if nxt in visited:
                     continue
                 visited.add(nxt)
-                if nxt in prev_baselines and nxt not in direct:
+                if nxt in prev_baselines and nxt not in propagating_direct:
                     indirect.add(nxt)
                 queue.append(nxt)
-    return direct, indirect
+    return propagating_direct | working_direct, indirect
 
 
 def record_intended(
@@ -469,6 +580,7 @@ def record_intended(
     if node is None:
         state["claims"].pop(claim_id, None)
         state["verified_baselines"].pop(claim_id, None)
+        state["working_premise_baselines"].pop(claim_id, None)
         state["own_drifts"].pop(claim_id, None)
         _save(engine, state)
         return
@@ -489,22 +601,39 @@ def record_intended(
         change_reason=change_reason,
         clear_alias=clear_alias,
     )
+    eff_graph: tuple[dict[str, ClaimNode], list[KnowledgeEdge]] | None = None
+
+    def _get_eff_graph() -> tuple[dict[str, ClaimNode], list[KnowledgeEdge]]:
+        nonlocal eff_graph
+        if eff_graph is None:
+            if nodes is not None and all_edges is not None:
+                eff_n = dict(nodes)
+                eff_n[claim_id] = node
+                eff_e = list(all_edges)
+            else:
+                eff_n, _, eff_e = _read_disk_graph(
+                    engine,
+                    override_id=claim_id,
+                    override_node=node,
+                    override_edges=node_edges,
+                )
+            eff_graph = (eff_n, eff_e)
+        return eff_graph
+
     if not is_active_verified(node):
         state["verified_baselines"].pop(claim_id, None)
     elif refresh_baseline or claim_id not in state["verified_baselines"]:
-        if nodes is not None and all_edges is not None:
-            eff_nodes = dict(nodes)
-            eff_nodes[claim_id] = node
-            eff_edges = list(all_edges)
-        else:
-            eff_nodes, _, eff_edges = _read_disk_graph(
-                engine,
-                override_id=claim_id,
-                override_node=node,
-                override_edges=node_edges,
-            )
+        eff_nodes, eff_edges = _get_eff_graph()
         state["verified_baselines"][claim_id] = _build_verified_baseline(
             claim_id, eff_nodes, eff_edges, state
+        )
+
+    if not is_active_working(node):
+        state["working_premise_baselines"].pop(claim_id, None)
+    elif refresh_baseline or claim_id not in state["working_premise_baselines"]:
+        eff_nodes, eff_edges = _get_eff_graph()
+        state["working_premise_baselines"][claim_id] = _build_working_premise_baseline(
+            claim_id, eff_nodes, eff_edges
         )
     _save(engine, state)
 
@@ -567,6 +696,15 @@ def record_edge_addition(
     )
 
     _extend_verified_baseline(claim_id, nodes, all_edges, state, update_causal=True)
+    if is_active_working(node):
+        fresh_wbl = _build_working_premise_baseline(claim_id, nodes, all_edges)
+        existing_wbl = state["working_premise_baselines"].get(claim_id)
+        if not isinstance(existing_wbl, dict):
+            state["working_premise_baselines"][claim_id] = fresh_wbl
+        else:
+            for uid, status_val in fresh_wbl.items():
+                if uid not in existing_wbl:
+                    existing_wbl[uid] = status_val
     if not is_claim_staleness_eligible(node):
         _extend_downstream_checkpoint_baselines_through_bridge(claim_id, nodes, all_edges, state)
 
@@ -604,6 +742,51 @@ def record_edge_removal(
                 for uid in list(up_revs.keys()):
                     if uid not in upstream_ids:
                         up_revs.pop(uid, None)
+    elif is_active_working(node):
+        existing_wbl = state["working_premise_baselines"].get(claim_id)
+        if isinstance(existing_wbl, dict):
+            remaining_upstreams = {
+                pair.upstream
+                for edge in node_edges
+                if (pair := propagation_edge_pair(edge, include_supports=False)) is not None
+                and pair.downstream == claim_id
+                and pair.upstream != claim_id
+            }
+            for uid in list(existing_wbl.keys()):
+                if uid not in remaining_upstreams:
+                    existing_wbl.pop(uid, None)
+    _save(engine, state)
+
+
+def refresh_working_premise_baseline(
+    engine: KnowledgeGraphEngine,
+    claim_id: str,
+    nodes: Mapping[str, ClaimNode] | None = None,
+    all_edges: Sequence[KnowledgeEdge] | None = None,
+) -> None:
+    if nodes is None or all_edges is None:
+        disk_nodes, disk_edges_by_id, disk_edges = _read_disk_graph(engine)
+    else:
+        disk_nodes = dict(nodes)
+        disk_edges = list(all_edges)
+        disk_edges_by_id = {cid: [] for cid in disk_nodes}
+        for edge in disk_edges:
+            if edge.source in disk_edges_by_id:
+                disk_edges_by_id[edge.source].append(edge)
+
+    state, _ = _read_state_file(_path(engine), nodes=disk_nodes)
+    if state is None:
+        state = _init_state_from_graph(disk_nodes, disk_edges_by_id, disk_edges)
+
+    node = disk_nodes.get(claim_id)
+    if node is None or not is_active_working(node):
+        state["working_premise_baselines"].pop(claim_id, None)
+    else:
+        if claim_id not in state["claims"]:
+            state["claims"][claim_id] = _revision(node, disk_edges_by_id.get(claim_id, ()))
+        state["working_premise_baselines"][claim_id] = _build_working_premise_baseline(
+            claim_id, disk_nodes, disk_edges
+        )
     _save(engine, state)
 
 
@@ -707,7 +890,7 @@ def reconcile(engine: KnowledgeGraphEngine) -> dict[str, Any]:
         _save(engine, initial)
         return result
 
-    before_direct, before_indirect = _direct_and_indirect_from_previous(previous)
+    before_direct, before_indirect = _direct_and_indirect_from_previous(previous, nodes=nodes)
     prev_claims = previous["claims"]
     next_state = copy.deepcopy(previous)
 
@@ -715,6 +898,7 @@ def reconcile(engine: KnowledgeGraphEngine) -> dict[str, Any]:
     content_edited_ids: set[str] = set()
     causal_edited_ids: set[str] = set()
     newly_verified_ids: set[str] = set()
+    newly_working_ids: set[str] = set()
     any_record_change = migrated_v1
 
     deleted_ids = {cid for cid in prev_claims if cid not in nodes}
@@ -723,6 +907,7 @@ def reconcile(engine: KnowledgeGraphEngine) -> dict[str, Any]:
         any_record_change = True
         next_state["claims"].pop(cid, None)
         next_state["verified_baselines"].pop(cid, None)
+        next_state["working_premise_baselines"].pop(cid, None)
         next_state["own_drifts"].pop(cid, None)
 
     for cid, node in sorted(nodes.items()):
@@ -736,6 +921,8 @@ def reconcile(engine: KnowledgeGraphEngine) -> dict[str, Any]:
             next_state["claims"][cid] = _revision(node, edges_by_id[cid])
             if is_active_verified(node):
                 newly_verified_ids.add(cid)
+            elif is_active_working(node):
+                newly_working_ids.add(cid)
             continue
 
         old_content = str(old_rec.get("content", ""))
@@ -791,7 +978,19 @@ def reconcile(engine: KnowledgeGraphEngine) -> dict[str, Any]:
                 next_state["own_drifts"].pop(cid, None)
                 any_record_change = True
 
+        if not is_active_working(node):
+            if cid in next_state["working_premise_baselines"]:
+                next_state["working_premise_baselines"].pop(cid, None)
+                any_record_change = True
+        else:
+            if cid not in next_state["working_premise_baselines"] or (
+                status_changed and old_status != EpistemicStatus.WORKING.value
+            ):
+                newly_working_ids.add(cid)
+                any_record_change = True
+
     prev_baselines = previous.get("verified_baselines", {})
+    prev_working_baselines = previous.get("working_premise_baselines", {})
     for cid in sorted(newly_verified_ids | content_edited_ids):
         target_node = nodes.get(cid)
         if target_node is None or not is_active_verified(target_node):
@@ -808,6 +1007,23 @@ def reconcile(engine: KnowledgeGraphEngine) -> dict[str, Any]:
                 live_nodes=nodes,
             )
         next_state["verified_baselines"][cid] = fresh_bl
+
+    for cid in sorted(newly_working_ids | content_edited_ids | causal_edited_ids):
+        target_node = nodes.get(cid)
+        if target_node is None or not is_active_working(target_node):
+            continue
+        fresh_wbl = _build_working_premise_baseline(cid, nodes, all_edges)
+        if cid not in newly_working_ids:
+            old_wbl = (
+                prev_working_baselines.get(cid)
+                if isinstance(prev_working_baselines, Mapping)
+                else None
+            )
+            if isinstance(old_wbl, Mapping):
+                for uid, old_st in old_wbl.items():
+                    if uid in fresh_wbl and (uid in changed or cid not in content_edited_ids):
+                        fresh_wbl[uid] = str(old_st)
+        next_state["working_premise_baselines"][cid] = fresh_wbl
 
     if not any_record_change:
         return result

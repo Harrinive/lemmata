@@ -1127,7 +1127,7 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
         selection: str = ":",
         complex_mode: Literal["magnitude", "phase", "real", "imag", "both"] = "magnitude",
     ) -> dict[str, Any]:
-        """List grouped Studies, inspect one Study (runs and sweep axes), or inspect/slice scientific data files."""
+        """List Studies, inspect runs/axes, or slice scientific data files."""
         try:
             root = _resolve_workspace(workspace, default_root)
             svc = WorkbenchService(root)

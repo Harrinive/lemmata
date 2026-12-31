@@ -459,7 +459,7 @@ with TemporaryDirectory(prefix="lemmata-trial4-ui-") as tmp:
 
             # Click 2D Operating Window study
             win_card.click()
-            page.locator('[data-testid="studies-sidebar"]').wait_for(state="detached", timeout=4000)
+            page.locator(f'[data-study-id="{win_sid}"][aria-pressed="true"]').wait_for(timeout=4000)
             page.wait_for_selector(".wb-subtabs")
 
             # Fix #5c: .wb-subtabs stays on a single row & exposes strictly Overview / Data / Runs (<3 runs -> no Sweep)

@@ -610,12 +610,13 @@ def _parse_claim_enums(
     return parsed_kind, parsed_status, parsed_priority
 
 
-def _parse_edge_specs(
+def _parse_edge_directives(
     source_id: str,
     raw_edges: Sequence[InlineEdgeInput | EdgeInput | dict[str, Any]] | None,
-) -> list[KnowledgeEdge]:
-    """Validate edge dicts or typed edge models into `KnowledgeEdge` instances (without `valence`)."""
-    parsed: list[KnowledgeEdge] = []
+) -> tuple[list[KnowledgeEdge], list[KnowledgeEdge]]:
+    """Split validated edge directives into `(edges_to_add, edges_to_remove)`."""
+    to_add: list[KnowledgeEdge] = []
+    to_remove: list[KnowledgeEdge] = []
     for raw_edge in raw_edges or []:
         if isinstance(raw_edge, BaseModel):
             edge_map: Mapping[str, Any] = raw_edge.model_dump(mode="python", exclude_none=True)
@@ -635,15 +636,26 @@ def _parse_edge_specs(
         except ValueError as exc:
             valid = ", ".join(e.value for e in EdgeKind)
             raise ValueError(f"Invalid edge kind {ekind_str!r}; expected one of: {valid}") from exc
-        parsed.append(
-            KnowledgeEdge(
-                source=src,
-                target=tgt,
-                kind=ekind,
-                note=normalize_prose_escapes(str(edge_map.get("note", "")), single_line=True),
-            )
+        edge = KnowledgeEdge(
+            source=src,
+            target=tgt,
+            kind=ekind,
+            note=normalize_prose_escapes(str(edge_map.get("note", "")), single_line=True),
         )
-    return parsed
+        if bool(edge_map.get("remove", False)):
+            to_remove.append(edge)
+        else:
+            to_add.append(edge)
+    return to_add, to_remove
+
+
+def _parse_edge_specs(
+    source_id: str,
+    raw_edges: Sequence[InlineEdgeInput | EdgeInput | dict[str, Any]] | None,
+) -> list[KnowledgeEdge]:
+    """Validate edge dicts or typed edge models into `KnowledgeEdge` instances (without `valence`)."""
+    to_add, to_remove = _parse_edge_directives(source_id, raw_edges)
+    return [*to_add, *to_remove]
 
 
 def _archive_fields(edge: KnowledgeEdge) -> dict[str, str]:
@@ -803,7 +815,7 @@ def _record_or_propose_claim(
     parsed_kind, parsed_status, parsed_priority = _parse_claim_enums(kind, status, priority)
     if summary is not None:
         summary = normalize_prose_escapes(summary, single_line=True)
-    parsed_edges = _parse_edge_specs(cid, edges)
+    parsed_edges, parsed_remove_edges = _parse_edge_directives(cid, edges)
 
     validated_arts, stripped_artifacts = _validate_claim_artifacts(root, artifacts)
     stripped_details = _diagnose_stripped_artifacts(
@@ -976,6 +988,18 @@ def _record_or_propose_claim(
                     upd_op["editorial"] = True
                 ops.append(upd_op)
             existing_edge_keys = {(e.source, e.target, e.kind.value) for e in existing_edges}
+            for edge in parsed_remove_edges:
+                ekey = (cid, edge.target, edge.kind.value)
+                if edge.target and ekey in existing_edge_keys:
+                    ops.append(
+                        {
+                            "op": "remove_edge",
+                            "source": cid,
+                            "target": edge.target,
+                            "kind": edge.kind.value,
+                        }
+                    )
+                    existing_edge_keys.discard(ekey)
             for edge in parsed_edges:
                 if edge.target and (cid, edge.target, edge.kind.value) not in existing_edge_keys:
                     ops.extend(_edge_operations(edge))
@@ -1089,6 +1113,12 @@ def _record_or_propose_claim(
         curator_state.curator_last_semantic_sha256[cid] = saved_upd.semantic_sha256()
         created_edges_out: list[dict[str, Any]] = []
         if write_inline_edges:
+            existing_edge_keys = {(e.source, e.target, e.kind.value) for e in existing_edges}
+            for edge in parsed_remove_edges:
+                ekey = (cid, edge.target, edge.kind.value)
+                if ekey in existing_edge_keys:
+                    eng.remove_edge(cid, edge.target, edge.kind, actor="lemmata")
+                    existing_edge_keys.discard(ekey)
             for edge in parsed_edges:
                 eng.add_edge(edge, actor="lemmata")
                 created_edges_out.append(edge.model_dump(mode="json"))
@@ -1359,6 +1389,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                     receipt_drift_warnings: list[str] = []
                     warnings: list[str] = []
                     pending_edges: list[KnowledgeEdge] = []
+                    pending_remove_edges: list[KnowledgeEdge] = []
 
                     # Attach top-level edges whose source is an existing protected claim inside this batch
                     # so each protected claim emits a single consolidated Knowledge PR.
@@ -1385,7 +1416,9 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                         remaining_top_edges.append(edge_dict)
 
                     edges_added = 0
+                    edges_removed = 0
                     added_edges: list[KnowledgeEdge] = []
+                    removed_edges: list[KnowledgeEdge] = []
                     replacements: list[KnowledgeEdge] = []
                     protected_edge_ops: dict[str, list[dict[str, Any]]] = {}
                     nodes_by_id: dict[str, ClaimNode] = {}
@@ -1520,13 +1553,19 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
 
                             if action == "created":
                                 created.append(eff_id)
-                                pending_edges.extend(_parse_edge_specs(eff_id, inline_raw_edges))
+                                add_e, rem_e = _parse_edge_directives(eff_id, inline_raw_edges)
+                                pending_edges.extend(add_e)
+                                pending_remove_edges.extend(rem_e)
                             elif action == "updated":
                                 updated.append(eff_id)
-                                pending_edges.extend(_parse_edge_specs(eff_id, inline_raw_edges))
+                                add_e, rem_e = _parse_edge_directives(eff_id, inline_raw_edges)
+                                pending_edges.extend(add_e)
+                                pending_remove_edges.extend(rem_e)
                             elif action == "unchanged":
                                 unchanged.append(eff_id)
-                                pending_edges.extend(_parse_edge_specs(eff_id, inline_raw_edges))
+                                add_e, rem_e = _parse_edge_directives(eff_id, inline_raw_edges)
+                                pending_edges.extend(add_e)
+                                pending_remove_edges.extend(rem_e)
                             elif action in {"routed_to_proposal", "conflict_deferred"}:
                                 prop = res.get("proposal")
                                 routed_to_proposals.append(
@@ -1537,12 +1576,44 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                                     }
                                 )
 
-                        pending_edges.extend(_parse_edge_specs("", remaining_top_edges))
+                        add_top, rem_top = _parse_edge_directives("", remaining_top_edges)
+                        pending_edges.extend(add_top)
+                        pending_remove_edges.extend(rem_top)
 
                         nodes_by_id = {n.id: n for n in eng.list_nodes()}
                         existing_edge_keys = {(e.source, e.target, e.kind.value) for e in eng.list_edges()}
                         created_set = set(created)
                         updated_set = set(updated)
+
+                        for edge in pending_remove_edges:
+                            if edge.source not in nodes_by_id:
+                                warnings.append(
+                                    f"Skipped edge removal {edge.source} -[{edge.kind.value}]-> {edge.target}: missing source."
+                                )
+                                continue
+                            ekey = (edge.source, edge.target, edge.kind.value)
+                            if ekey not in existing_edge_keys:
+                                continue
+                            src_node = nodes_by_id[edge.source]
+                            if edge.source not in created_set and edge.source not in updated_set:
+                                is_prot, _ = is_claim_protected(
+                                    src_node, curator_state.curator_last_semantic_sha256
+                                )
+                                if is_prot:
+                                    protected_edge_ops.setdefault(edge.source, []).append(
+                                        {
+                                            "op": "remove_edge",
+                                            "source": edge.source,
+                                            "target": edge.target,
+                                            "kind": edge.kind.value,
+                                        }
+                                    )
+                                    existing_edge_keys.discard(ekey)
+                                    continue
+                            eng.remove_edge(edge.source, edge.target, edge.kind, actor="lemmata")
+                            existing_edge_keys.discard(ekey)
+                            removed_edges.append(edge)
+                            edges_removed += 1
 
                         deferred = {p["claim_id"] for p in routed_to_proposals}
                         for edge in pending_edges:
@@ -1603,6 +1674,10 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                         if edges_added:
                             summary_parts.append(
                                 f"linked {edges_added} edge{'s' if edges_added != 1 else ''}"
+                            )
+                        if edges_removed:
+                            summary_parts.append(
+                                f"removed {edges_removed} edge{'s' if edges_removed != 1 else ''}"
                             )
                         batch["summary"] = (
                             f"Batch record: {', '.join(summary_parts)}"
@@ -1707,6 +1782,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                     }
                     affected = set(created + updated + unchanged + crosschecked)
                     affected.update(e.source for e in added_edges)
+                    affected.update(e.source for e in removed_edges)
                     for edge in replacements:
                         affected.update((edge.source, edge.target))
                     affected.update(newly_stale)
@@ -1725,6 +1801,8 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                         "stripped_artifacts": stripped_artifacts,
                         "warnings": warnings,
                     }
+                    if edges_removed:
+                        batch_payload["edges_removed"] = edges_removed
                     if crosschecked:
                         batch_payload["crosschecked"] = crosschecked
                     if withdrawn:

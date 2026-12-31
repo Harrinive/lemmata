@@ -89,6 +89,7 @@ from lemmata_kg.staleness import (
     compute_propagation_buckets,
     evaluate_graph_staleness,
     is_active_verified,
+    is_active_working,
     is_claim_staleness_eligible,
     propagation_edge_pair,
 )
@@ -742,13 +743,22 @@ class KnowledgeGraphEngine:
                     pending_triggers = []
                     written_in_batch = set()
             if succeeded and written_in_batch:
-                from .observation import refresh_verified_baseline
+                from .observation import (
+                    refresh_verified_baseline,
+                    refresh_working_premise_baseline,
+                )
 
                 nodes_now, _, edges_now = self._load_graph_snapshot_unlocked()
                 for cid in sorted(written_in_batch):
                     node_now = nodes_now.get(cid)
-                    if node_now is not None and is_active_verified(node_now):
+                    if node_now is None:
+                        continue
+                    if is_active_verified(node_now):
                         refresh_verified_baseline(self, cid, nodes=nodes_now, all_edges=edges_now)
+                    elif is_active_working(node_now):
+                        refresh_working_premise_baseline(
+                            self, cid, nodes=nodes_now, all_edges=edges_now
+                        )
             if succeeded and pending_triggers:
                 dedup: dict[str, tuple[str, str, StalenessSeverity]] = {}
                 for trig_id, trig_reason, trig_actor, trig_sev in pending_triggers:
@@ -1554,9 +1564,15 @@ class KnowledgeGraphEngine:
                     saved_node.status == EpistemicStatus.ACCEPTED
                     and old_node.status != EpistemicStatus.ACCEPTED
                 )
-                refresh_own_baseline = is_active_verified(saved_node) and (
-                    became_verified or (content_changed and not effective_editorial)
+                refresh_working_baseline = (
+                    is_active_working(saved_node)
+                    and content_changed
+                    and not effective_editorial
                 )
+                refresh_own_baseline = (
+                    is_active_verified(saved_node)
+                    and (became_verified or (content_changed and not effective_editorial))
+                ) or refresh_working_baseline
 
                 self._check_claim_preimage(node.id, expected_markdown_sha256)
                 if became_verified or (content_changed and not effective_editorial and is_active_verified(saved_node)):
@@ -1642,7 +1658,7 @@ class KnowledgeGraphEngine:
                 if is_outer and before_files:
                     obs_effects = (
                         self._build_obs_batch_effect(before_obs)
-                        if effective_editorial or became_verified
+                        if effective_editorial or became_verified or refresh_working_baseline
                         else []
                     )
                     affected = [saved_node.id] + [
@@ -1674,7 +1690,7 @@ class KnowledgeGraphEngine:
             self._write_claim(
                 saved_node,
                 final_edges,
-                refresh_baseline=is_active_verified(saved_node),
+                refresh_baseline=is_active_verified(saved_node) or is_active_working(saved_node),
             )
             if self._defer_staleness_depth > 0:
                 self._batch_written_ids.add(saved_node.id)
@@ -3211,12 +3227,16 @@ class KnowledgeGraphEngine:
         nodes_by_id: Mapping[str, ClaimNode],
         all_edges: Sequence[KnowledgeEdge],
     ) -> None:
-        from .observation import refresh_verified_baseline
+        from .observation import refresh_verified_baseline, refresh_working_premise_baseline
 
         for cid in sorted(peer_ids):
             peer_node = nodes_by_id.get(cid)
-            if peer_node is not None and is_active_verified(peer_node):
+            if peer_node is None:
+                continue
+            if is_active_verified(peer_node):
                 refresh_verified_baseline(self, cid, nodes=nodes_by_id, all_edges=all_edges)
+            elif is_active_working(peer_node):
+                refresh_working_premise_baseline(self, cid, nodes=nodes_by_id, all_edges=all_edges)
 
     def _record_explicit_upstream_drift(
         self,
@@ -4539,7 +4559,11 @@ class KnowledgeGraphEngine:
 
                 self.rebuild_index()
 
-                from .observation import clear_own_drift, refresh_verified_baseline
+                from .observation import (
+                    clear_own_drift,
+                    refresh_verified_baseline,
+                    refresh_working_premise_baseline,
+                )
 
                 nodes_after, _, edges_after = self._load_graph_snapshot_unlocked()
                 for cid in sorted(touched):
@@ -4549,6 +4573,10 @@ class KnowledgeGraphEngine:
                     if is_active_verified(node_after):
                         clear_own_drift(self, cid)
                         refresh_verified_baseline(
+                            self, cid, nodes=nodes_after, all_edges=edges_after
+                        )
+                    elif is_active_working(node_after):
+                        refresh_working_premise_baseline(
                             self, cid, nodes=nodes_after, all_edges=edges_after
                         )
 

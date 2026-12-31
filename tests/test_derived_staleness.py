@@ -1023,3 +1023,432 @@ def test_hooks_mentions_and_preflight_backtracks_surface_derived_staleness(
         )
     assert rc_c == 0
     assert buf_c.getvalue().strip() == ""
+
+
+@pytest.mark.unit
+def test_working_claim_dead_premise_is_direct_without_cascading(tmp_path: Path) -> None:
+    """Active non-question WORKING claims flag 1-hop superseded/refuted premises without cascading."""
+    from lemmata_cli.workbench_mcp import build_workbench_mcp_server
+    from lemmata_kg.staleness import is_claim_staleness_eligible
+
+    (tmp_path / "sim.py").write_text("init_scale = 1.0\n", encoding="utf-8")
+    srv = build_workbench_mcp_server(tmp_path, include_cluster_tool=False)
+    tools = srv._tool_manager._tools
+
+    # Build a working-claim exploration graph plus accepted downstream checkpoints
+    seed = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "A-01",
+                "kind": "assumption",
+                "title": "Founders start with extreme random memories",
+                "statement": "Legacy round-0 initialization draws extreme random values.",
+                "cluster": "Current World Rules",
+                "artifacts": [{"file": "sim.py"}],
+            },
+            {
+                "id": "F-01",
+                "kind": "numeric",
+                "title": "Early social signal stays saturated before turnover",
+                "statement": "Direct dependent of legacy IC A-01.",
+                "cluster": "Current World Rules",
+                "artifacts": [{"file": "sim.py"}],
+                "edges": [{"target": "A-01", "kind": "assumes"}],
+            },
+            {
+                "id": "F-03",
+                "kind": "numeric",
+                "title": "Long-run survival plateaus after turnover",
+                "statement": "Two-hop working dependent behind F-01.",
+                "cluster": "Current World Rules",
+                "artifacts": [{"file": "sim.py"}],
+                "edges": [{"target": "F-01", "kind": "depends_on"}],
+            },
+            {
+                "id": "Q-01",
+                "kind": "question",
+                "title": "How fast does memory decay under legacy IC?",
+                "statement": "Open question linked to A-01.",
+                "cluster": "Current World Rules",
+                "artifacts": [{"file": "sim.py"}],
+                "edges": [{"target": "A-01", "kind": "depends_on"}],
+            },
+            {
+                "id": "F-SUP",
+                "kind": "numeric",
+                "title": "Corroborated summary on soft supports edge",
+                "statement": "Linked via soft supports only.",
+                "cluster": "Current World Rules",
+                "artifacts": [{"file": "sim.py"}],
+            },
+        ],
+        edges=[{"source": "A-01", "target": "F-SUP", "kind": "supports"}],
+        workspace=str(tmp_path),
+    )
+    assert "error" not in seed
+
+    kg = KnowledgeGraphEngine(tmp_path)
+    kg.upsert_node(
+        ClaimNode(
+            id="F-ARCH",
+            kind=ClaimKind.NUMERIC,
+            title="Already archived check",
+            statement="Retired earlier.",
+            status=EpistemicStatus.SUPERSEDED,
+            priority=ClaimPriority.ARCHIVED,
+            artifacts=[ArtifactRef(file="sim.py")],
+        ),
+        actor="human",
+        edges=[KnowledgeEdge(source="F-ARCH", target="A-01", kind=EdgeKind.ASSUMES)],
+    )
+    kg.upsert_node(
+        ClaimNode(
+            id="C-ACC",
+            kind=ClaimKind.ANALYTIC,
+            title="Accepted theorem behind working bridge",
+            statement="Accepted checkpoint.",
+            status=EpistemicStatus.ACCEPTED,
+            artifacts=[ArtifactRef(file="sim.py")],
+        ),
+        actor="human",
+        edges=[KnowledgeEdge(source="C-ACC", target="F-01", kind=EdgeKind.DEPENDS_ON)],
+    )
+    kg.upsert_node(
+        ClaimNode(
+            id="D-ACC",
+            kind=ClaimKind.ANALYTIC,
+            title="Accepted corollary behind C-ACC",
+            statement="Accepted descendant.",
+            status=EpistemicStatus.ACCEPTED,
+            artifacts=[ArtifactRef(file="sim.py")],
+        ),
+        actor="human",
+        edges=[KnowledgeEdge(source="D-ACC", target="C-ACC", kind=EdgeKind.DEPENDS_ON)],
+    )
+    assert is_claim_staleness_eligible(_require_node(kg, "F-01")) is False
+
+    # 1. Soft upstream edit on A-01 MUST NOT stale WORKING drafts (preserves anti-cascade ruling).
+    soft_upd = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "A-01",
+                "kind": "assumption",
+                "title": "Founders start with extreme random memories",
+                "statement": "Clarified legacy IC detail.",
+                "cluster": "Current World Rules",
+                "artifacts": [{"file": "sim.py"}],
+            }
+        ],
+        workspace=str(tmp_path),
+    )
+    assert "error" not in soft_upd
+    smap_soft = kg.get_staleness_map()
+    for cid in ("F-01", "F-03", "Q-01", "F-SUP", "F-ARCH"):
+        assert smap_soft[cid].level == "fresh"
+    assert smap_soft["C-ACC"].level == "direct"
+    assert smap_soft["C-ACC"].severity == "soft"
+    assert smap_soft["D-ACC"].level == "indirect"
+    assert smap_soft["D-ACC"].waiting_on == ["C-ACC"]
+
+    # Accept C-ACC to reset to clean baseline.
+    kg.accept_claim("C-ACC", actor="researcher")
+    assert kg.get_claim_staleness("C-ACC").level == "fresh"
+    assert kg.get_claim_staleness("D-ACC").level == "fresh"
+
+    # 2. Marking A-01 STALE (non-terminal) MUST NOT stale WORKING drafts either.
+    kg.mark_claim_stale("A-01", reason="Check init scale", actor="researcher")
+    assert kg.get_claim_staleness("F-01").level == "fresh"
+    assert kg.get_claim_staleness("F-03").level == "fresh"
+
+    # Restore A-01 to working via record_claims and confirm C-ACC.
+    restored = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "A-01",
+                "kind": "assumption",
+                "title": "Founders start with extreme random memories",
+                "statement": "Clarified legacy IC detail.",
+                "status": "working",
+                "cluster": "Current World Rules",
+                "artifacts": [{"file": "sim.py"}],
+            }
+        ],
+        workspace=str(tmp_path),
+    )
+    assert "error" not in restored
+    kg.accept_claim("C-ACC", actor="researcher")
+
+    # 3. Superseding A-01 via record_claims surfaces 1-hop WORKING F-01 as direct/hard
+    #    without rewriting F-01.md or cascading to 2-hop WORKING F-03.
+    f1_before = kg.store.claim_path("F-01").read_bytes()
+    sup = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "A-02",
+                "kind": "assumption",
+                "title": "Founders start with blank social memories",
+                "statement": "New round-0 initialization sets founder memories to zero.",
+                "cluster": "Current World Rules",
+                "artifacts": [{"file": "sim.py"}],
+                "edges": [{"target": "A-01", "kind": "supersedes", "note": "removes synthetic cliff"}],
+            }
+        ],
+        workspace=str(tmp_path),
+    )
+    assert "error" not in sup
+    assert kg.store.claim_path("F-01").read_bytes() == f1_before
+    assert _require_node(kg, "F-01").status == EpistemicStatus.WORKING
+
+    # record_claims claim_effects surfaces F-01 immediately.
+    assert "F-01" in sup["claim_effects"]
+    assert sup["claim_effects"]["F-01"]["status"] == "stale"
+    assert sup["claim_effects"]["F-01"]["stored_status"] == "working"
+    assert sup["claim_effects"]["F-01"]["staleness_level"] == "direct"
+    assert sup["claim_effects"]["F-01"]["staleness_severity"] == "hard"
+    assert any(
+        c["kind"] == "upstream_superseded" and c["source_id"] == "A-01"
+        for c in sup["claim_effects"]["F-01"]["drift_causes"]
+    )
+    assert "F-03" not in sup["claim_effects"]
+
+    smap_sup = kg.get_staleness_map()
+    assert smap_sup["F-01"].level == "direct"
+    assert smap_sup["F-01"].severity == "hard"
+    assert smap_sup["F-03"].level == "fresh"
+    assert smap_sup["Q-01"].level == "fresh"
+    assert smap_sup["F-SUP"].level == "fresh"
+    assert smap_sup["F-ARCH"].level == "fresh"
+    assert smap_sup["C-ACC"].level == "direct"
+    assert smap_sup["C-ACC"].severity == "hard"
+    assert smap_sup["D-ACC"].level == "indirect"
+    assert smap_sup["D-ACC"].waiting_on == ["C-ACC"]
+
+    # Accepting C-ACC clears C-ACC and D-ACC even while working F-01 stays direct stale.
+    acc_res = kg.accept_claim("C-ACC", actor="researcher")
+    assert acc_res["confirmed_staleness"] is True
+    assert acc_res["cleared_indirect"] == ["D-ACC"]
+    assert kg.get_claim_staleness("C-ACC").level == "fresh"
+    assert kg.get_claim_staleness("D-ACC").level == "fresh"
+    assert kg.get_claim_staleness("F-01").level == "direct"
+
+    # 4. Pre-upgrade v2 claim_observations.json (no working_premise_baselines) migrates seamlessly.
+    obs_path = tmp_path / ".lemmata" / "claim_observations.json"
+    raw_obs = json.loads(obs_path.read_text(encoding="utf-8"))
+    raw_obs.pop("working_premise_baselines", None)
+    raw_obs["claims"]["A-01"]["status"] = "working"
+    obs_path.write_text(json.dumps(raw_obs, sort_keys=True) + "\n", encoding="utf-8")
+    assert kg.get_claim_staleness("F-01").level == "direct"
+    assert kg.get_claim_staleness("F-03").level == "fresh"
+
+    # 5. Refuting a working premise also flags 1-hop WORKING dependent without cascading.
+    kg.upsert_node(
+        ClaimNode(
+            id="P-BASE",
+            kind=ClaimKind.ASSUMPTION,
+            title="Trial ansatz premise",
+            statement="Initial ansatz.",
+            status=EpistemicStatus.WORKING,
+            artifacts=[ArtifactRef(file="sim.py")],
+        ),
+        actor="agent",
+    )
+    kg.upsert_node(
+        ClaimNode(
+            id="P-HOP1",
+            kind=ClaimKind.NUMERIC,
+            title="Direct ansatz check",
+            statement="Depends on P-BASE.",
+            status=EpistemicStatus.WORKING,
+            artifacts=[ArtifactRef(file="sim.py")],
+        ),
+        actor="agent",
+        edges=[KnowledgeEdge(source="P-HOP1", target="P-BASE", kind=EdgeKind.ASSUMES)],
+    )
+    kg.upsert_node(
+        ClaimNode(
+            id="P-HOP2",
+            kind=ClaimKind.NUMERIC,
+            title="Secondary follow-up",
+            statement="Depends on P-HOP1.",
+            status=EpistemicStatus.WORKING,
+            artifacts=[ArtifactRef(file="sim.py")],
+        ),
+        actor="agent",
+        edges=[KnowledgeEdge(source="P-HOP2", target="P-HOP1", kind=EdgeKind.DEPENDS_ON)],
+    )
+    kg.refute_claim("P-BASE", "Counterexample falsified P-BASE", actor="agent")
+    assert kg.get_claim_staleness("P-HOP1").level == "direct"
+    assert kg.get_claim_staleness("P-HOP1").severity == "hard"
+    assert any(c.kind == "upstream_refuted" for c in kg.get_claim_staleness("P-HOP1").causes)
+    assert kg.get_claim_staleness("P-HOP2").level == "fresh"
+
+
+@pytest.mark.unit
+def test_record_claims_edge_removal_and_model_ic_pivot_workflows(tmp_path: Path) -> None:
+    """End-to-end IC/model pivot: edge removal, re-scoping diagnostics, inherited archive lineage, and PR protection."""
+    from lemmata_cli.workbench_mcp import build_workbench_mcp_server
+
+    (tmp_path / "island.py").write_text("founder_init = 'zero'\n", encoding="utf-8")
+    srv = build_workbench_mcp_server(tmp_path, include_cluster_tool=False)
+    tools = srv._tool_manager._tools
+
+    # Path A: IC pivot keeping a true old-regime diagnostic (F-02) unrefuted as motivation
+    tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "A-01",
+                "kind": "assumption",
+                "title": "Founders start with synthetic random social memories",
+                "statement": "Legacy round-0 initialization.",
+                "cluster": "Current World Rules",
+                "artifacts": [{"file": "island.py"}],
+            },
+            {
+                "id": "F-01",
+                "kind": "numeric",
+                "title": "Early signals stay elevated before founder turnover",
+                "statement": "Measured under synthetic founder init.",
+                "cluster": "Current World Rules",
+                "artifacts": [{"file": "island.py"}],
+                "edges": [{"target": "A-01", "kind": "assumes"}],
+            },
+            {
+                "id": "F-02",
+                "kind": "numeric",
+                "title": "Synthetic founder memories create a sharp early-run cliff",
+                "statement": "Social memory drops 35-fold once founders die off.",
+                "cluster": "Current World Rules",
+                "artifacts": [{"file": "island.py"}],
+                "edges": [{"target": "A-01", "kind": "assumes"}],
+            },
+            {
+                "id": "F-03",
+                "kind": "numeric",
+                "title": "Long-run dynamics stabilize after round 100",
+                "statement": "Downstream consequence of F-01.",
+                "cluster": "Current World Rules",
+                "artifacts": [{"file": "island.py"}],
+                "edges": [{"target": "F-01", "kind": "depends_on"}],
+            },
+        ],
+        workspace=str(tmp_path),
+    )
+
+    # Supersede A-01 -> F-01 and F-02 surface as direct/hard stale; F-03 does not cascade.
+    piv = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "A-02",
+                "kind": "assumption",
+                "title": "Founders start with blank social memories",
+                "statement": "Round-0 founders initialize with zero memory like newborns.",
+                "cluster": "Current World Rules",
+                "priority": "core",
+                "regime": {"founder_init": "zero"},
+                "artifacts": [{"file": "island.py"}],
+                "edges": [{"target": "A-01", "kind": "supersedes", "note": "replaces synthetic IC"}],
+            },
+            {
+                "id": "F-02b",
+                "kind": "numeric",
+                "title": "Blank-slate founders eliminate the early-run memory cliff",
+                "statement": "Memory magnitude evolves smoothly across founder turnover.",
+                "cluster": "Current World Rules",
+                "priority": "core",
+                "regime": {"founder_init": "zero"},
+                "artifacts": [{"file": "island.py"}],
+                "edges": [{"target": "A-02", "kind": "assumes"}],
+            },
+            {
+                "id": "F-02",
+                "kind": "numeric",
+                "title": "Synthetic founder memories create a sharp early-run cliff",
+                "statement": "Social memory drops 35-fold once founders die off under legacy IC.",
+                "cluster": "Model Diagnostics",
+                "priority": "supporting",
+                "regime": {"founder_init": "synthetic_legacy"},
+                "artifacts": [{"file": "island.py"}],
+                "edges": [
+                    {"target": "A-01", "kind": "assumes", "remove": True},
+                    {"target": "A-02", "kind": "supports", "note": "motivates milder IC"},
+                    {"target": "A-01", "kind": "cites"},
+                ],
+            },
+        ],
+        workspace=str(tmp_path),
+    )
+    assert "error" not in piv
+    assert piv["edges_removed"] == 1
+    assert piv["claim_effects"]["F-01"]["status"] == "stale"
+    assert piv["claim_effects"]["F-01"]["staleness_level"] == "direct"
+    assert piv["claim_effects"]["F-02"]["status"] == "working"
+    assert piv["claim_effects"]["F-02"]["staleness_level"] == "fresh"
+    assert "F-03" not in piv["claim_effects"]
+
+    kg = KnowledgeGraphEngine(tmp_path)
+    f2_node, f2_edges = _require_claim(kg, "F-02")
+    assert f2_node.status == EpistemicStatus.WORKING
+    assert f2_node.cluster == "Model Diagnostics"
+    assert f2_node.regime["founder_init"] == "synthetic_legacy"
+    assert {(e.target, e.kind) for e in f2_edges} == {
+        ("A-02", EdgeKind.SUPPORTS),
+        ("A-01", EdgeKind.CITES),
+    }
+
+    # Path B: Retiring un-rerun old-IC claims (F-01, F-03) under superseded A-01 passes archive lineage
+    ret = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "F-01",
+                "title": "Early signals stay elevated before founder turnover",
+                "statement": "Measured under synthetic founder init.",
+                "status": "superseded",
+                "priority": "archived",
+                "archive_reason": "Assumed legacy IC A-01 superseded by A-02.",
+                "artifacts": [{"file": "island.py"}],
+            },
+            {
+                "id": "F-03",
+                "title": "Long-run dynamics stabilize after round 100",
+                "statement": "Downstream consequence of F-01.",
+                "status": "superseded",
+                "priority": "archived",
+                "archive_reason": "Depended on legacy IC branch F-01/A-01.",
+                "artifacts": [{"file": "island.py"}],
+            },
+        ],
+        workspace=str(tmp_path),
+    )
+    assert "error" not in ret
+    audit = analyze_knowledge_graph(tmp_path, include_corpus_coverage=False)
+    assert audit.archived_without_lineage_ids == []
+    assert audit.archived_stale_ids == []
+    assert audit.priority_inversion_edges == []
+    assert audit.reversed_supersedes_edges == []
+
+    # Path C: Edge removal on a PROTECTED (accepted) claim routes safely to a Knowledge PR
+    kg.accept_claim("F-02b", actor="researcher")
+    prot_res = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "F-02b",
+                "title": "Blank-slate founders eliminate the early-run memory cliff",
+                "statement": "Memory magnitude evolves smoothly across founder turnover.",
+                "artifacts": [{"file": "island.py"}],
+                "edges": [{"target": "A-02", "kind": "assumes", "remove": True}],
+            }
+        ],
+        workspace=str(tmp_path),
+    )
+    assert "error" not in prot_res
+    assert len(prot_res["routed_to_proposals"]) == 1
+    pid = prot_res["routed_to_proposals"][0]["proposal_id"]
+    # Edge still intact until human approves PR
+    _, f2b_edges_before = _require_claim(kg, "F-02b")
+    assert any(e.target == "A-02" and e.kind == EdgeKind.ASSUMES for e in f2b_edges_before)
+    pr_obj = kg.load_proposal(pid)
+    assert pr_obj is not None
+    assert any(op.get("op") == "remove_edge" and op.get("target") == "A-02" for op in pr_obj.operations)
+    kg.apply_proposal(pid, actor="researcher")
+    _, f2b_edges_after = _require_claim(kg, "F-02b")
+    assert not any(e.target == "A-02" and e.kind == EdgeKind.ASSUMES for e in f2b_edges_after)

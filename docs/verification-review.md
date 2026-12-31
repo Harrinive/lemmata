@@ -25,6 +25,7 @@ Staleness is derived in memory from verified upstream baselines (`staleness.py`)
 - **`direct` staleness** flags a claim whose own conventions, logic hash, receipt, or immediate 1-hop upstream dependency drifted or became invalid.
 - **`indirect` staleness** marks downstream claims behind a directly stale upstream node and populates `waiting_on` with the blocking roots so re-checking stops at the first unchanged boundary (early cutoff).
 - **Editorial edits.** Passing `editorial=True` on wording or layout refinements updates prose without triggering cascading staleness across downstream claims.
+- **`Working` drafts stay cascade-free.** Soft upstream edits, `stale` flags, and solver or convention edits do not mark `working` drafts stale (`is_claim_staleness_eligible` remains false so normal exploration stays quiet). Active non-question `working` claims surface 1-hop `direct`/`hard` staleness only when an immediate hard dependency (`depends_on`, `assumes`, `derived_from`, `valid_in`, `visualizes`) points to a terminally invalidated (`superseded`, `refuted`, `quarantined`) upstream claim, and that signal never cascades to deeper `working` claims.
 - **Terminal statuses preserved.** Staleness evaluation leaves `archived`, `refuted`, `superseded`, and `quarantined` claims in their recorded states while still propagating drift signals from invalidating upstream nodes to active descendants.
 
 ## Interrupted batch recovery

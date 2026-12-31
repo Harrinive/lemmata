@@ -62,7 +62,28 @@ with TemporaryDirectory(prefix="lemmata-data-ui-") as tmp:
                 page.locator(".wb-rail-filters").count(),
             )
             page.locator(f'[data-study-id="{sid}"]').click()
+            page.locator(f'[data-study-id="{sid}"][aria-pressed="true"]').wait_for(timeout=4000)
+            page.wait_for_timeout(180)
+            check(
+                "studies panel stays open after selecting a study",
+                page.locator('[data-testid="studies-sidebar"]').is_visible()
+                and page.locator('[data-testid="studies-sidebar"] .wb-sidebar-close-btn').count() == 0,
+                page.locator('[data-testid="studies-sidebar"]').count(),
+            )
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(180)
+            check(
+                "Escape does not close studies panel",
+                page.locator('[data-testid="studies-sidebar"]').is_visible(),
+                page.locator('[data-testid="studies-sidebar"]').count(),
+            )
+            page.locator('[data-testid="toggle-studies-sidebar-btn"]').click()
             page.locator('[data-testid="studies-sidebar"]').wait_for(state="detached", timeout=4000)
+            check(
+                "clicking Studies button closes studies panel",
+                page.locator('[data-testid="studies-sidebar"]').count() == 0,
+                page.locator('[data-testid="studies-sidebar"]').count(),
+            )
             page.wait_for_selector(".wb-subtabs")
             subtab_labels = [
                 " ".join(t.split()).split()[0]
@@ -146,8 +167,15 @@ with TemporaryDirectory(prefix="lemmata-data-ui-") as tmp:
             open_studies_flyout(page)
             unchecked_card_text = page.locator(f'[data-study-id="{unchecked_id}"]').inner_text()
             page.locator(f'[data-study-id="{unchecked_id}"]').click()
-            page.locator('[data-testid="studies-sidebar"]').wait_for(state="detached", timeout=4000)
+            page.locator(f'[data-study-id="{unchecked_id}"][aria-pressed="true"]').wait_for(
+                timeout=4000
+            )
             page.wait_for_timeout(120)
+            check(
+                "studies panel stays open when switching to another study",
+                page.locator('[data-testid="studies-sidebar"]').is_visible(),
+                page.locator('[data-testid="studies-sidebar"]').count(),
+            )
             unchecked_status = page.locator(
                 '.wb-cm-topbar-actions [data-testid="single-run-provenance-btn"]'
             )

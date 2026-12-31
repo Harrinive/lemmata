@@ -30,7 +30,7 @@ def _make_fake_repo_root(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
     root.mkdir()
     shutil.copy2(REPO_ROOT / "stack.yaml", root / "stack.yaml")
-    (root / "pyproject.toml").write_text('[project]\nname = "lemmata"\nversion = "0.6.1"\n', encoding="utf-8")
+    (root / "pyproject.toml").write_text('[project]\nname = "lemmata"\nversion = "0.7.0"\n', encoding="utf-8")
     (root / ".venv").mkdir()
     return root
 
@@ -90,13 +90,13 @@ def test_install_vscode_extension_installs_bridge_first_from_local_and_explicit_
     # 1. Explicit --vsix with sibling lemmata-bridge-<ver>.vsix installs bridge first, then main.
     drop_dir = tmp_path / "drop"
     drop_dir.mkdir()
-    main_vsix = drop_dir / "lemmata-0.6.1.vsix"
-    bridge_vsix = drop_dir / "lemmata-bridge-0.6.1.vsix"
+    main_vsix = drop_dir / "lemmata-0.7.0.vsix"
+    bridge_vsix = drop_dir / "lemmata-bridge-0.7.0.vsix"
     main_vsix.write_bytes(b"PK\x03\x04main")
     bridge_vsix.write_bytes(b"PK\x03\x04bridge")
 
     res = install_lemmata_vscode_extension(
-        version="0.6.1",
+        version="0.7.0",
         vsix_path=main_vsix,
         home_dir=home,
         force=True,
@@ -122,13 +122,13 @@ def test_install_vscode_extension_installs_bridge_first_from_local_and_explicit_
     ext_dir = wheel_root / "vscode-extension"
     bridge_dir = ext_dir / "bridge"
     bridge_dir.mkdir(parents=True)
-    local_main = ext_dir / "lemmata-0.6.1.vsix"
-    local_bridge = bridge_dir / "lemmata-bridge-0.6.1.vsix"
+    local_main = ext_dir / "lemmata-0.7.0.vsix"
+    local_bridge = bridge_dir / "lemmata-bridge-0.7.0.vsix"
     local_main.write_bytes(b"PK\x03\x04local-main")
     local_bridge.write_bytes(b"PK\x03\x04local-bridge")
 
     res_local = install_lemmata_vscode_extension(
-        version="0.6.1",
+        version="0.7.0",
         home_dir=home,
         lemmata_root=wheel_root,
         os_name="linux",
@@ -163,20 +163,20 @@ def test_install_vscode_extension_github_release_verifies_both_sha256_and_orders
         return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
 
     def _handler(req: httpx.Request) -> httpx.Response:
-        if req.url.path.endswith("lemmata-0.6.1.vsix"):
+        if req.url.path.endswith("lemmata-0.7.0.vsix"):
             return httpx.Response(200, content=main_bytes)
-        if req.url.path.endswith("lemmata-bridge-0.6.1.vsix"):
+        if req.url.path.endswith("lemmata-bridge-0.7.0.vsix"):
             return httpx.Response(200, content=bridge_bytes)
         if req.url.path.endswith("SHA256SUMS"):
             return httpx.Response(
                 200,
-                text=f"{main_sha}  lemmata-0.6.1.vsix\n{bridge_sha}  lemmata-bridge-0.6.1.vsix\n",
+                text=f"{main_sha}  lemmata-0.7.0.vsix\n{bridge_sha}  lemmata-bridge-0.7.0.vsix\n",
             )
         return httpx.Response(404)
 
     with httpx.Client(transport=httpx.MockTransport(_handler)) as client:
         res = install_lemmata_vscode_extension(
-            version="0.6.1",
+            version="0.7.0",
             home_dir=home,
             lemmata_root=wheel_root,
             os_name="linux",
@@ -190,27 +190,27 @@ def test_install_vscode_extension_github_release_verifies_both_sha256_and_orders
     assert res.bridge_installed is True
     install_calls = [c for c in calls if "--install-extension" in c]
     assert len(install_calls) == 2
-    assert install_calls[0][2].endswith("lemmata-bridge-0.6.1.vsix")
-    assert install_calls[1][2].endswith("lemmata-0.6.1.vsix")
+    assert install_calls[0][2].endswith("lemmata-bridge-0.7.0.vsix")
+    assert install_calls[1][2].endswith("lemmata-0.7.0.vsix")
 
     # Tampered bridge SHA256 must fail closed before running any `code --install-extension`.
     calls.clear()
 
     def _tampered_bridge_handler(req: httpx.Request) -> httpx.Response:
-        if req.url.path.endswith("lemmata-0.6.1.vsix"):
+        if req.url.path.endswith("lemmata-0.7.0.vsix"):
             return httpx.Response(200, content=main_bytes)
-        if req.url.path.endswith("lemmata-bridge-0.6.1.vsix"):
+        if req.url.path.endswith("lemmata-bridge-0.7.0.vsix"):
             return httpx.Response(200, content=bridge_bytes)
         if req.url.path.endswith("SHA256SUMS"):
             return httpx.Response(
                 200,
-                text=f"{main_sha}  lemmata-0.6.1.vsix\n{'f' * 64}  lemmata-bridge-0.6.1.vsix\n",
+                text=f"{main_sha}  lemmata-0.7.0.vsix\n{'f' * 64}  lemmata-bridge-0.7.0.vsix\n",
             )
         return httpx.Response(404)
 
     with httpx.Client(transport=httpx.MockTransport(_tampered_bridge_handler)) as client:
         bad = install_lemmata_vscode_extension(
-            version="0.6.1",
+            version="0.7.0",
             home_dir=home,
             lemmata_root=wheel_root,
             os_name="linux",
@@ -221,7 +221,7 @@ def test_install_vscode_extension_github_release_verifies_both_sha256_and_orders
 
     assert bad.ok is False
     assert "sha256 mismatch" in bad.detail.lower()
-    assert "lemmata-bridge-0.6.1.vsix" in bad.detail
+    assert "lemmata-bridge-0.7.0.vsix" in bad.detail
     assert not calls
 
 
@@ -235,8 +235,8 @@ def test_install_vscode_extension_tolerates_remote_ssh_ui_skip(
     wheel_root = _make_fake_wheel_root(tmp_path)
     drop = tmp_path / "drop"
     drop.mkdir()
-    main_vsix = drop / "lemmata-0.6.1.vsix"
-    bridge_vsix = drop / "lemmata-bridge-0.6.1.vsix"
+    main_vsix = drop / "lemmata-0.7.0.vsix"
+    bridge_vsix = drop / "lemmata-bridge-0.7.0.vsix"
     main_vsix.write_bytes(b"PK\x03\x04main")
     bridge_vsix.write_bytes(b"PK\x03\x04bridge")
 
@@ -257,7 +257,7 @@ def test_install_vscode_extension_tolerates_remote_ssh_ui_skip(
         return subprocess.CompletedProcess(cmd, 0, stdout="Installed lemmata.lemmata", stderr="")
 
     res = install_lemmata_vscode_extension(
-        version="0.6.1",
+        version="0.7.0",
         vsix_path=main_vsix,
         home_dir=home,
         lemmata_root=wheel_root,
@@ -280,9 +280,9 @@ def test_install_vscode_extension_local_build_packages_both_extensions(tmp_path:
     ext_dir = repo_root / "vscode-extension"
     bridge_dir = ext_dir / "bridge"
     bridge_dir.mkdir(parents=True)
-    (ext_dir / "package.json").write_text('{"name":"lemmata","version":"0.6.1"}\n', encoding="utf-8")
+    (ext_dir / "package.json").write_text('{"name":"lemmata","version":"0.7.0"}\n', encoding="utf-8")
     (bridge_dir / "package.json").write_text(
-        '{"name":"lemmata-bridge","version":"0.6.1"}\n', encoding="utf-8"
+        '{"name":"lemmata-bridge","version":"0.7.0"}\n', encoding="utf-8"
     )
 
     seen_cmds: list[tuple[list[str], Path | None]] = []
@@ -290,9 +290,9 @@ def test_install_vscode_extension_local_build_packages_both_extensions(tmp_path:
     def _build_runner(cmd: list[str], cwd: Path | None) -> subprocess.CompletedProcess[str]:
         seen_cmds.append((cmd, cwd))
         if cmd == ["npm", "run", "package"] and cwd == ext_dir:
-            (ext_dir / "lemmata-0.6.1.vsix").write_bytes(b"PK\x03\x04built-main")
+            (ext_dir / "lemmata-0.7.0.vsix").write_bytes(b"PK\x03\x04built-main")
         elif cmd == ["npm", "run", "package"] and cwd == bridge_dir:
-            (bridge_dir / "lemmata-bridge-0.6.1.vsix").write_bytes(b"PK\x03\x04built-bridge")
+            (bridge_dir / "lemmata-bridge-0.7.0.vsix").write_bytes(b"PK\x03\x04built-bridge")
         elif cmd[:2] == ["/usr/bin/uv", "venv"]:
             venv_bin = Path(cmd[-1]) / "bin"
             venv_bin.mkdir(parents=True, exist_ok=True)
@@ -301,7 +301,7 @@ def test_install_vscode_extension_local_build_packages_both_extensions(tmp_path:
 
     with httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404, request=r))) as client:
         res = install_lemmata_vscode_extension(
-            version="0.6.1",
+            version="0.7.0",
             home_dir=home,
             lemmata_root=repo_root,
             os_name="linux",
@@ -316,8 +316,8 @@ def test_install_vscode_extension_local_build_packages_both_extensions(tmp_path:
     assert (["npm", "run", "build"], bridge_dir) in seen_cmds
     assert (["npm", "run", "package"], bridge_dir) in seen_cmds
     install_calls = [cmd for cmd, _ in seen_cmds if "--install-extension" in cmd]
-    assert install_calls[0][2].endswith("lemmata-bridge-0.6.1.vsix")
-    assert install_calls[1][2].endswith("lemmata-0.6.1.vsix")
+    assert install_calls[0][2].endswith("lemmata-bridge-0.7.0.vsix")
+    assert install_calls[1][2].endswith("lemmata-0.7.0.vsix")
 
 
 @pytest.mark.unit
@@ -339,7 +339,7 @@ def test_doctor_checks_lemmata_vscode_bridge_companion(tmp_path: Path) -> None:
         return {c.name: c for c in checks}
 
     # 1. Main installed locally without bridge -> warn with actionable install hint.
-    missing_bridge = _run_with_ext_dirs(("lemmata.lemmata-0.6.1",))
+    missing_bridge = _run_with_ext_dirs(("lemmata.lemmata-0.7.0",))
     chk = missing_bridge["VS Code Acpira bridge"]
     assert chk.status == "warn"  # type: ignore[attr-defined]
     assert "lemmata.lemmata-bridge" in chk.detail  # type: ignore[attr-defined]
@@ -347,11 +347,11 @@ def test_doctor_checks_lemmata_vscode_bridge_companion(tmp_path: Path) -> None:
     assert "Remote-SSH" in chk.detail  # type: ignore[attr-defined]
 
     # 2. Both main and bridge installed -> ok.
-    both = _run_with_ext_dirs(("lemmata.lemmata-0.6.1", "lemmata.lemmata-bridge-0.6.1"))
+    both = _run_with_ext_dirs(("lemmata.lemmata-0.7.0", "lemmata.lemmata-bridge-0.7.0"))
     assert both["VS Code Acpira bridge"].status == "ok"  # type: ignore[attr-defined]
 
     # 3. Only bridge installed (no prefix confusion with `lemmata.lemmata-`!) -> ok.
-    bridge_only = _run_with_ext_dirs(("lemmata.lemmata-bridge-0.6.1",))
+    bridge_only = _run_with_ext_dirs(("lemmata.lemmata-bridge-0.7.0",))
     assert bridge_only["VS Code Acpira bridge"].status == "ok"  # type: ignore[attr-defined]
 
     # 4. Neither Lemmata extension installed -> check omitted.
@@ -359,7 +359,7 @@ def test_doctor_checks_lemmata_vscode_bridge_companion(tmp_path: Path) -> None:
     assert "VS Code Acpira bridge" not in neither
 
     # 5. Server role -> check omitted.
-    server = _run_with_ext_dirs(("lemmata.lemmata-0.6.1",), role="server")
+    server = _run_with_ext_dirs(("lemmata.lemmata-0.7.0",), role="server")
     assert "VS Code Acpira bridge" not in server
 
 

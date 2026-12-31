@@ -202,8 +202,9 @@ class InlineEdgeInput(BaseModel):
     kind: EdgeKindLiteral = Field("depends_on", validation_alias=AliasChoices("kind", "edge_kind"))
     note: str = Field(
         "",
-        description="<=10 words if non-obvious.",
+        description="<=10 words if needed.",
     )
+    remove: bool = False
 
 
 class EdgeInput(InlineEdgeInput):
@@ -243,7 +244,7 @@ class ClaimInput(BaseModel):
     kind: ClaimKindLiteral = "numeric"
     title: str | None = Field(
         None,
-        description="Sentence-case result/role (<=68 chars); omit only if crosscheck-only.",
+        description="Sentence-case result/role (<=68 chars); omit if crosscheck-only.",
     )
     statement: str | None = None
     summary: str = ""
@@ -282,7 +283,7 @@ class ClaimInput(BaseModel):
     run_id: _LinkId | None = None
     crosscheck: CrosscheckInput | None = Field(
         None,
-        description="Independent check on existing claim (ignored on creation).",
+        description="Independent check on existing claim.",
     )
     editorial: bool = Field(
         False,

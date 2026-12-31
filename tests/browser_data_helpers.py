@@ -33,7 +33,7 @@ def open_studies_flyout(page, timeout: int = 10000) -> None:
 def close_studies_flyout(page, timeout: int = 4000) -> None:
     panel = page.locator('[data-testid="studies-sidebar"]')
     if panel.count() > 0:
-        page.keyboard.press("Escape")
+        page.locator('[data-testid="toggle-studies-sidebar-btn"]').click()
         panel.wait_for(state="detached", timeout=timeout)
 
 
@@ -42,7 +42,8 @@ def select_study(page, study_id: str, timeout: int = 10000) -> None:
     card = page.locator(f'[data-study-id="{study_id}"]')
     card.wait_for(timeout=timeout)
     card.click()
-    page.locator('[data-testid="studies-sidebar"]').wait_for(state="detached", timeout=4000)
+    page.locator(f'[data-study-id="{study_id}"][aria-pressed="true"]').wait_for(timeout=timeout)
+    assert page.locator('[data-testid="studies-sidebar"]').count() == 1
 
 
 def open_datasets_flyout(page, timeout: int = 10000) -> None:

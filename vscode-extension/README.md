@@ -55,7 +55,7 @@ The installer verifies bridge imports in isolated mode (`-I`) and writes the int
 If you already downloaded the extension, use the same installer with `--vsix` to register the shared Python interpreter.
 
 ```bash
-lemmata install-vscode-extension --vsix lemmata-0.6.1.vsix
+lemmata install-vscode-extension --vsix lemmata-0.7.0.vsix
 ```
 
 ## Build from source
@@ -68,7 +68,7 @@ npm run typecheck
 npm run build
 npm run package
 cd ..
-uv run lemmata install-vscode-extension --vsix vscode-extension/lemmata-0.6.1.vsix --force
+uv run lemmata install-vscode-extension --vsix vscode-extension/lemmata-0.7.0.vsix --force
 ```
 
 Running `npm run build` compiles `dist/extension.js`, `media/workbench.js`, `media/workbench.css`, `media/workbench.js.LEGAL.txt`, and offline KaTeX fonts into `media/fonts/`.

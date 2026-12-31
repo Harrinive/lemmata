@@ -475,18 +475,6 @@ export function ComputeMatrixView({
   );
 
   useEffect(() => {
-    if (!studiesOpen || lightboxFig) return;
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        ev.preventDefault();
-        setStudiesOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [studiesOpen, lightboxFig]);
-
-  useEffect(() => {
     return () => {
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
@@ -896,7 +884,6 @@ export function ComputeMatrixView({
     onSelectStudy(studyA.study_id);
     setSubTab('runs');
     setSelectedStudyIds([]);
-    setStudiesOpen(false);
   }, [selectedStudies, onSelectStudy]);
 
   const handleQuoteFiguresBatch = useCallback(() => {
@@ -1866,7 +1853,6 @@ export function ComputeMatrixView({
                 className="wb-sidebar-scrim wb-cm-scrim"
                 data-state={studiesPresence.dataState}
                 aria-hidden="true"
-                onClick={() => setStudiesOpen(false)}
               />
             )}
             <aside
@@ -1890,15 +1876,6 @@ export function ComputeMatrixView({
                     <span className="wb-cm-rail-count wb-num">{studies.length}</span>
                   )}
                 </span>
-                <button
-                  type="button"
-                  className="wb-icon-btn wb-sidebar-close-btn wb-cm-close-btn"
-                  aria-label="Close studies panel"
-                  title="Close Studies"
-                  onClick={() => setStudiesOpen(false)}
-                >
-                  ✕
-                </button>
               </div>
               {showRailFilters && (
                 <div className="wb-rail-filters" role="group" aria-label="Filter studies">
@@ -2055,7 +2032,6 @@ export function ComputeMatrixView({
                           lastStudyAnchorRef.current = s.study_id;
                           setSelectedStudyIds([]);
                           onSelectStudy(s.study_id);
-                          setStudiesOpen(false);
                         }}
                         onKeyDown={(ev) => {
                           if (ev.key === 'Enter' || ev.key === ' ') {
@@ -2063,7 +2039,6 @@ export function ComputeMatrixView({
                             lastStudyAnchorRef.current = s.study_id;
                             setSelectedStudyIds([]);
                             onSelectStudy(s.study_id);
-                            setStudiesOpen(false);
                           }
                         }}
                       >

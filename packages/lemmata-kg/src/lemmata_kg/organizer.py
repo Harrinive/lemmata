@@ -2620,6 +2620,26 @@ def analyze_knowledge_graph(
         and edge.target in nodes_by_id
         and edge.source != edge.target
     }
+    hard_prereq_kinds = _DEPENDENCY_CYCLE_EDGE_KINDS | {EdgeKind.VALID_IN, EdgeKind.VISUALIZES}
+    retired_dependents_of: dict[str, set[str]] = defaultdict(set)
+    for edge in edges:
+        if (
+            edge.kind in hard_prereq_kinds
+            and edge.source in nodes_by_id
+            and edge.target in nodes_by_id
+            and edge.source != edge.target
+            and _is_retired_node(nodes_by_id[edge.source])
+        ):
+            retired_dependents_of[edge.target].add(edge.source)
+    lineage_queue = deque(
+        cid for cid in archived_with_lineage if _is_retired_node(nodes_by_id[cid])
+    )
+    while lineage_queue:
+        curr = lineage_queue.popleft()
+        for dep in retired_dependents_of.get(curr, ()):
+            if dep not in archived_with_lineage:
+                archived_with_lineage.add(dep)
+                lineage_queue.append(dep)
     archived_without_lineage_ids = sorted(
         n.id
         for n in nodes
@@ -2842,8 +2862,8 @@ def analyze_knowledge_graph(
     if archived_without_lineage_ids:
         issues.append(
             f"Archived claims lacking incoming supersedes/refutes lineage ({len(archived_without_lineage_ids)}): "
-            f"{', '.join(archived_without_lineage_ids)}. Link each archived node via newer --supersedes--> archived "
-            "or falsifying evidence --refutes--> archived."
+            f"{', '.join(archived_without_lineage_ids)}. Link each archived node via newer --supersedes--> archived, "
+            "falsifying evidence --refutes--> archived, or a hard dependency (assumes/depends_on) on a superseded/refuted premise."
         )
     if ungrounded_claim_ids:
         issues.append(

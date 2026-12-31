@@ -381,3 +381,24 @@ def test_prompts_require_working_claim_link_and_progress_lines_for_sweeps() -> N
         assert "spawn fresh subagents" in lowered
 
 
+@pytest.mark.unit
+def test_prompts_cover_model_ic_premise_revision_and_edge_removal() -> None:
+    ctx = (REPO_ROOT / "plugins" / "lemmata" / "prompts" / "physics_context.md").read_text(
+        encoding="utf-8"
+    )
+    skill = (REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    corpus = (REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "corpus.md").read_text(
+        encoding="utf-8"
+    )
+    for text in (ctx, skill):
+        lowered = text.lower()
+        assert "model/ic/premise change" in lowered
+        assert "true old-regime diagnostics" in lowered
+        assert "remove:true" in lowered
+        assert "backtracks.md" in lowered
+    assert "superseded/refuted premise" in corpus.lower()
+    assert "remove:true" in corpus.lower()
+
+

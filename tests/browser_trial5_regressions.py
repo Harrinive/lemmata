@@ -575,7 +575,7 @@ with TemporaryDirectory(prefix="lemmata-trial5-ui-") as tmp:
             sup_card_text = sup_card.inner_text()
             sup_card_pbar = sup_card.locator('[role="progressbar"]').count()
             sup_card.click()
-            page.locator('[data-testid="studies-sidebar"]').wait_for(state="detached", timeout=4000)
+            page.locator(f'[data-study-id="{sup_sid}"][aria-pressed="true"]').wait_for(timeout=4000)
             page.wait_for_selector(".wb-study-header-badges")
             sup_header_text = page.locator(".wb-study-header-badges").inner_text()
             sup_pill_pass = page.locator(".wb-study-header-badges .wb-health-pass").count()
@@ -606,7 +606,7 @@ with TemporaryDirectory(prefix="lemmata-trial5-ui-") as tmp:
 
             # Switch back to Degenerate Grid Study
             page.locator(f'[data-study-id="{deg_sid}"]').click()
-            page.locator('[data-testid="studies-sidebar"]').wait_for(state="detached", timeout=4000)
+            page.locator(f'[data-study-id="{deg_sid}"][aria-pressed="true"]').wait_for(timeout=4000)
             page.wait_for_selector(".wb-gallery-grid")
 
             # Fix 6a: SI unit capitalization (`f_q_ghz` -> GHz in FIXED bar, `disp_ek_mhz` -> MHz in Runs table)
@@ -853,8 +853,11 @@ if _trial5_check.returncode == 0:
             )
 
             # Select a 1-run study and verify FIXED bar (<=5 physical chips + +N numerical -> opens floating popover, NOT RunInspectorDrawer)
-            page.locator(".wb-study-card", has_text="Bare Spectrum").click()
-            page.locator('[data-testid="studies-sidebar"]').wait_for(state="detached", timeout=4000)
+            bare_card = page.locator(".wb-study-card", has_text="Bare Spectrum")
+            bare_card.click()
+            page.locator('.wb-study-card[aria-pressed="true"]', has_text="Bare Spectrum").wait_for(
+                timeout=4000
+            )
             page.wait_for_selector(".wb-const-bar")
             phys_chips = page.locator(".wb-const-bar .wb-const-chip:not(.wb-const-more-btn)").count()
             num_btn = page.locator(".wb-const-bar button", has_text="numerical")
