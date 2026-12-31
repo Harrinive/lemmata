@@ -2454,6 +2454,104 @@ def test_audit_flags_figure_sources_without_rendered_images_and_unillustrated_wo
     assert audit4.unillustrated_workspace_figures is False
 
 
+@pytest.mark.unit
+def test_audit_flags_active_claims_with_uncaptioned_figures_and_clears_with_label_or_registry(
+    tmp_path: Path,
+) -> None:
+    from lemmata_kg.organizer import compact_structure_warnings
+
+    fig_a = tmp_path / "runs" / "fig_a.png"
+    fig_b = tmp_path / "runs" / "fig_b.png"
+    fig_c = tmp_path / "runs" / "fig_c.png"
+    fig_a.parent.mkdir(parents=True, exist_ok=True)
+    for fp in (fig_a, fig_b, fig_c):
+        fp.write_bytes(b"\x89PNG\r\n\x1a\nfig")
+
+    eng = KnowledgeGraphEngine(tmp_path)
+    eng.upsert_node(
+        ClaimNode(
+            id="C-01",
+            kind=ClaimKind.NUMERIC,
+            title="Active claim attaches figure without caption",
+            statement="Takeaway sentence.",
+            status=EpistemicStatus.DRAFT,
+            priority=ClaimPriority.CORE,
+            cluster="Results",
+            artifacts=[ArtifactRef(file="runs/fig_a.png", role="figure")],
+        ),
+        actor="agent",
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="C-02",
+            kind=ClaimKind.NUMERIC,
+            title="Active claim echoes filename as figure label",
+            statement="Takeaway sentence.",
+            status=EpistemicStatus.DRAFT,
+            priority=ClaimPriority.SUPPORTING,
+            cluster="Results",
+            artifacts=[
+                ArtifactRef(file="runs/fig_b.png", role="figure", label="fig_b.png")
+            ],
+        ),
+        actor="agent",
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="C-OLD",
+            kind=ClaimKind.NUMERIC,
+            title="Archived claim keeps legacy uncaptioned figure",
+            statement="Archived takeaway.",
+            status=EpistemicStatus.SUPERSEDED,
+            priority=ClaimPriority.ARCHIVED,
+            cluster="Archive",
+            artifacts=[ArtifactRef(file="runs/fig_c.png", role="figure")],
+        ),
+        actor="agent",
+    )
+
+    audit1 = analyze_knowledge_graph(tmp_path, include_corpus_coverage=False)
+    assert audit1.uncaptioned_figure_claim_ids == ["C-01", "C-02"]
+    warnings1 = compact_structure_warnings(audit1, max_warnings=12)
+    assert any("uncaptioned" in w.lower() and "C-01" in w and "C-02" in w for w in warnings1)
+
+    eng.upsert_node(
+        ClaimNode(
+            id="C-01",
+            kind=ClaimKind.NUMERIC,
+            title="Active claim attaches figure without caption",
+            statement="Takeaway sentence.",
+            status=EpistemicStatus.DRAFT,
+            priority=ClaimPriority.CORE,
+            cluster="Results",
+            artifacts=[
+                ArtifactRef(
+                    file="runs/fig_a.png",
+                    role="figure",
+                    label="X-axis: grid size L; Y-axis: runtime (ms) across 8 seeds.",
+                )
+            ],
+        ),
+        actor="agent",
+    )
+    fig_log = tmp_path / "lemmata" / "figures.jsonl"
+    fig_log.parent.mkdir(parents=True, exist_ok=True)
+    fig_log.write_text(
+        json.dumps(
+            {
+                "fig_path": "runs/fig_b.png",
+                "caption": "Survival share (% of 12 runs) across ablation controls on a 24x24 grid.",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    audit2 = analyze_knowledge_graph(tmp_path, include_corpus_coverage=False)
+    assert audit2.uncaptioned_figure_claim_ids == []
+    assert not any("uncaptioned" in w.lower() for w in compact_structure_warnings(audit2, max_warnings=12))
+
+
 
 
 
