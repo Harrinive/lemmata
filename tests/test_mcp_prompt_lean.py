@@ -364,3 +364,18 @@ def test_prompts_and_mcp_enforce_slide_prose_canon_and_parent_study_plotting(
     for bad_path in ("/Users/", "/home/"):
         assert bad_path not in all_surface
 
+
+@pytest.mark.unit
+def test_prompts_require_working_claim_link_and_progress_lines_for_sweeps() -> None:
+    ctx = (REPO_ROOT / "plugins" / "lemmata" / "prompts" / "physics_context.md").read_text(
+        encoding="utf-8"
+    )
+    skill = (REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    for text in (ctx, skill):
+        assert "--claim" in text
+        assert "[i/N]" in text
+        assert "working" in text.lower()
+
+

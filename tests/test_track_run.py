@@ -320,3 +320,51 @@ def test_track_run_monotonic_multiphase_progress_and_word_boundary_truncation() 
     assert stage.endswith("…")
     assert not stage.endswith(" f…")
     assert "Running" not in stage or stage.endswith("Running…") or "Running fine" in stage
+
+
+@pytest.mark.unit
+def test_track_run_warns_on_settled_or_missing_linked_claims(tmp_path: Path) -> None:
+    claims_dir = tmp_path / "lemmata" / "claims"
+    claims_dir.mkdir(parents=True, exist_ok=True)
+    (claims_dir / "A-01.md").write_text(
+        "---\nid: A-01\nkind: assumption\nstatus: accepted\ntitle: Baseline model\n---\n\nBody.\n",
+        encoding="utf-8",
+    )
+    (claims_dir / "W-01.md").write_text(
+        "---\nid: W-01\nkind: numeric\nstatus: working\ntitle: Sweep candidate\n---\n\nBody.\n",
+        encoding="utf-8",
+    )
+    script = tmp_path / "scripts" / "sweep.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("print('[1/1] done', flush=True)\n", encoding="utf-8")
+
+    settled_only = _run_track_cli(
+        ["--study", "Settled Only", "--claim", "A-01", "--", "scripts/sweep.py"],
+        cwd=tmp_path,
+    )
+    assert settled_only.returncode == 0
+    assert "LEMMATA_RUN_ID=" in settled_only.stdout
+    assert "A-01" in settled_only.stderr
+    assert "working" in settled_only.stderr.lower()
+
+    missing_only = _run_track_cli(
+        ["--study", "Missing Claim", "--claim", "X-99", "--", "scripts/sweep.py"],
+        cwd=tmp_path,
+    )
+    assert missing_only.returncode == 0
+    assert "X-99" in missing_only.stderr
+
+    mixed = _run_track_cli(
+        ["--study", "Mixed Claims", "--claim", "A-01", "--claim", "W-01", "--", "scripts/sweep.py"],
+        cwd=tmp_path,
+    )
+    assert mixed.returncode == 0
+    assert "A-01" not in mixed.stderr
+
+    working_only = _run_track_cli(
+        ["--study", "Working Only", "--claim", "W-01", "--", "scripts/sweep.py"],
+        cwd=tmp_path,
+    )
+    assert working_only.returncode == 0
+    assert working_only.stderr.strip() == ""
+
