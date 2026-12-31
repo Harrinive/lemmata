@@ -462,7 +462,6 @@ with TemporaryDirectory(prefix="lemmata-trial4-ui-") as tmp:
             page.locator(f'[data-study-id="{win_sid}"][aria-pressed="true"]').wait_for(timeout=4000)
             page.wait_for_selector(".wb-subtabs")
 
-            # Fix #5c: .wb-subtabs stays on a single row & exposes strictly Overview / Data / Runs (<3 runs -> no Sweep)
             subtabs_box = page.locator(".wb-subtabs").bounding_box()
             win_tabs = [
                 " ".join(t.split()).split()[0]
@@ -472,21 +471,20 @@ with TemporaryDirectory(prefix="lemmata-trial4-ui-") as tmp:
                 "compute subtabs single row with simplified 3-tab contract",
                 subtabs_box is not None
                 and subtabs_box["height"] <= 42
-                and win_tabs == ["Overview", "Data", "Runs"]
+                and win_tabs == ["Plots", "Runs", "Raw"]
                 and page.locator(".wb-overview-hdf5-hint").count() == 0,
                 {"box": subtabs_box, "tabs": win_tabs},
             )
 
-            # Item 1.2: Overview stacks Figures first, then Pinned Views below (no nested switcher, no Custom Views tab)
             gallery_box = page.locator(".wb-gallery-grid").bounding_box()
             views_box = page.locator(".wb-overview-views").bounding_box()
             check(
-                "overview stacks curated Figures above Pinned Views without nested switcher",
+                "plots tab stacks Interactive Views above Summary Figures without nested switcher",
                 page.get_by_role("group", name="Overview display").count() == 0
                 and page.get_by_role("tab", name="Custom Views").count() == 0
                 and gallery_box is not None
                 and views_box is not None
-                and gallery_box["y"] < views_box["y"],
+                and views_box["y"] < gallery_box["y"],
                 {"gallery": gallery_box, "views": views_box},
             )
 

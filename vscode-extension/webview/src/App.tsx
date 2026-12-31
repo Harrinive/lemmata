@@ -16,6 +16,7 @@ import {
 } from './physicsFormat';
 import type {
   ClusterStatusData,
+  ComputeSubTab,
   FocusRequest,
   GraphData,
   OverviewData,
@@ -734,6 +735,10 @@ export function WorkbenchApp({
         focusSeqRef.current += 1;
         setFocusRequest({ id: nextFocusId, seq: focusSeqRef.current });
       }
+      if (ev.subTab) {
+        computeSubTabSeqRef.current += 1;
+        setComputeSubTabRequest({ subTab: ev.subTab, seq: computeSubTabSeqRef.current });
+      }
       if (ev.refresh) void refreshAll();
     });
     return () => {
@@ -791,15 +796,44 @@ export function WorkbenchApp({
     setStudyFilter(nextFilter);
   }, []);
 
-  const handleOpenComputeView = useCallback(
-    (studyId?: string | null) => {
+  const [computeSubTabRequest, setComputeSubTabRequest] = useState<{
+    subTab: ComputeSubTab;
+    seq: number;
+  } | null>(null);
+  const computeSubTabSeqRef = useRef(0);
+
+  const handleOpenClaimFromCompute = useCallback(
+    (claimId: string) => {
+      if (!claimId) return;
       if (transport.openView) {
-        void transport.openView('compute', { studyId: studyId ?? undefined });
+        void transport.openView('knowledge', { focusId: claimId });
+        return;
+      }
+      focusSeqRef.current += 1;
+      setFocusRequest({ id: claimId, seq: focusSeqRef.current });
+      setTab('knowledge');
+    },
+    [transport],
+  );
+
+  const handleOpenComputeView = useCallback(
+    (studyId?: string | null, subTab?: ComputeSubTab) => {
+      if (transport.openView) {
+        void transport.openView('compute', { studyId: studyId ?? undefined, subTab });
         return;
       }
       if (studyId) {
         pinnedStudyIdRef.current = studyId;
+        if (selectedStudyIdRef.current !== studyId) {
+          setStudyDetail((cur) => (cur?.study_id === studyId ? cur : null));
+          setStudyDetailLoading(true);
+        }
+        selectedStudyIdRef.current = studyId;
         setSelectedStudyId(studyId);
+      }
+      if (subTab) {
+        computeSubTabSeqRef.current += 1;
+        setComputeSubTabRequest({ subTab, seq: computeSubTabSeqRef.current });
       }
       setTab('compute');
     },
@@ -982,6 +1016,8 @@ export function WorkbenchApp({
               onChangeFilter={handleChangeStudyFilter}
               selectedStudyId={selectedStudyId}
               onSelectStudy={handleSelectStudy}
+              requestedSubTab={computeSubTabRequest}
+              onOpenClaim={handleOpenClaimFromCompute}
               studyDetail={studyDetail}
               studyDetailLoading={studyDetailLoading}
               clusterStatus={clusterStatus}

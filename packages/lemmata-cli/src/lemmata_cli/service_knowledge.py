@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 import uuid
 from collections import defaultdict, deque
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 from lemmata_core import (
@@ -22,6 +23,7 @@ from lemmata_core import (
     EpistemicStatus,
     KnowledgeEdge,
     RunCard,
+    StudyViewSpec,
     clean_figure_caption,
     normalize_prose_escapes,
     normalize_regime_values,
@@ -263,6 +265,30 @@ def _is_regime_band(value: Any) -> bool:
 
 
 class _KnowledgeMixin(_ServiceBase):
+    if TYPE_CHECKING:
+        def _load_study_runs(self) -> list[RunCard]: ...
+
+        def _group_runs_by_study(
+            self, runs: list[RunCard]
+        ) -> dict[str, tuple[str, list[RunCard]]]: ...
+
+        def _load_workspace_view_specs(
+            self,
+        ) -> tuple[list[tuple[Path, StudyViewSpec]], list[dict[str, str]]]: ...
+
+        def _discover_custom_views(
+            self,
+            study_id: str,
+            study_title: str,
+            study_tags: list[str],
+            run_view_paths: list[str],
+            *,
+            preloaded_workspace_views: tuple[
+                list[tuple[Path, StudyViewSpec]], list[dict[str, str]]
+            ]
+            | None = None,
+        ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]: ...
+
     def _load_kg_nodes_and_edges(self) -> tuple[list[ClaimNode], list[KnowledgeEdge]]:
         nodes, edges, _ = self._load_kg_with_errors()
         return nodes, edges
@@ -961,6 +987,50 @@ class _KnowledgeMixin(_ServiceBase):
             ),
         )
         figure_captions = self._load_figure_captions_map()
+
+        run_to_study: dict[str, tuple[str, str]] = {}
+        claim_to_studies: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        view_count_by_study: dict[str, int] = {}
+        if hasattr(self, "_load_study_runs") and hasattr(self, "_group_runs_by_study"):
+            try:
+                all_study_runs = self._load_study_runs()
+                grouped_studies = self._group_runs_by_study(all_study_runs)
+                preloaded_workspace_views = (
+                    self._load_workspace_view_specs()
+                    if hasattr(self, "_load_workspace_view_specs")
+                    else None
+                )
+                for sid, (stitle, grp_runs) in grouped_studies.items():
+                    study_tags: list[str] = []
+                    run_view_paths: list[str] = []
+                    for r in grp_runs:
+                        run_to_study[r.run_id] = (sid, stitle)
+                        for cid in r.claim_ids:
+                            entry = (sid, stitle)
+                            if entry not in claim_to_studies[cid]:
+                                claim_to_studies[cid].append(entry)
+                        for t in r.tags:
+                            if t not in study_tags:
+                                study_tags.append(t)
+                        for vp in r.custom_views:
+                            if vp not in run_view_paths:
+                                run_view_paths.append(vp)
+                    if hasattr(self, "_discover_custom_views"):
+                        discovered_views, _ = self._discover_custom_views(
+                            sid,
+                            stitle,
+                            study_tags,
+                            run_view_paths,
+                            preloaded_workspace_views=preloaded_workspace_views,
+                        )
+                        view_count_by_study[sid] = sum(
+                            1 for v in discovered_views if v.get("id")
+                        )
+            except (OSError, ValueError, yaml.YAMLError) as exc:
+                logging.getLogger(__name__).debug(
+                    "Unable to resolve claim-linked study views: %s", exc
+                )
+
         graph_nodes: list[dict[str, Any]] = []
         for n in filtered_nodes:
             figure_previews = self._build_figure_previews(
@@ -983,6 +1053,24 @@ class _KnowledgeMixin(_ServiceBase):
             derived_order = core_order_map.get(n.id)
             st = staleness_by_id.get(n.id, ClaimStaleness(claim_id=n.id))
             eff_status = effective_claim_status(n, st)
+            candidate_studies: list[tuple[str, str]] = []
+            for art in n.artifacts:
+                if art.run_id and art.run_id in run_to_study:
+                    cand = run_to_study[art.run_id]
+                    if cand not in candidate_studies:
+                        candidate_studies.append(cand)
+            for cand in claim_to_studies.get(n.id, ()):
+                if cand not in candidate_studies:
+                    candidate_studies.append(cand)
+            linked_study = next(
+                (cand for cand in candidate_studies if view_count_by_study.get(cand[0], 0) > 0),
+                candidate_studies[0] if candidate_studies else None,
+            )
+            linked_study_id = linked_study[0] if linked_study else None
+            linked_study_title = linked_study[1] if linked_study else None
+            linked_view_count = (
+                view_count_by_study.get(linked_study_id, 0) if linked_study_id else 0
+            )
             graph_nodes.append(
                 {
                     "id": n.id,
@@ -1019,6 +1107,9 @@ class _KnowledgeMixin(_ServiceBase):
                     "artifacts": chips,
                     "figure_previews": figure_previews,
                     "plot_thumbnail": plot_thumb,
+                    "linked_study_id": linked_study_id,
+                    "linked_study_title": linked_study_title,
+                    "linked_view_count": linked_view_count,
                     "updated_at": n.updated_at,
                 }
             )

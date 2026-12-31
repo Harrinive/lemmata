@@ -90,8 +90,8 @@ with TemporaryDirectory(prefix="lemmata-data-ui-") as tmp:
                 for t in page.locator(".wb-subtabs [role='tab']").all_inner_texts()
             ]
             check(
-                "multi-run sweep study shows Overview, Data, Runs, Sweep only",
-                subtab_labels == ["Overview", "Data", "Runs", "Sweep"]
+                "multi-run sweep study without data files shows Plots, Runs, Sweep only",
+                subtab_labels == ["Plots", "Runs", "Sweep"]
                 and page.get_by_role("tab", name="Custom Views").count() == 0,
                 subtab_labels,
             )
@@ -139,7 +139,7 @@ with TemporaryDirectory(prefix="lemmata-data-ui-") as tmp:
             )
 
             # Pinned lemmata/views/*.yaml renders in Overview (with Unpin, no Custom Views tab)
-            page.get_by_role("tab", name="Overview").click()
+            page.get_by_role("tab", name="Plots").click()
             saved = page.locator(".wb-overview-views .wb-custom-views-list [data-heatmap-cell]")
             page.wait_for_timeout(100)
             check(

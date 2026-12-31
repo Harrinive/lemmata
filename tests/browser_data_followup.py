@@ -90,8 +90,8 @@ with TemporaryDirectory(prefix="lemmata-followup-") as tmp:
                     check(
                         "empty runs hides Sweep tab gracefully",
                         page.get_by_role("tab", name="Sweep").count() == 0
-                        and page.get_by_role("tab", name="Overview").is_visible()
-                        and page.locator('[role="tab"][data-subview="data"]').is_visible(),
+                        and page.get_by_role("tab", name="Plots").is_visible()
+                        and page.locator('[role="tab"][data-subview="data"]').count() == 0,
                         page.locator(".wb-subtabs [role='tab']").all_inner_texts(),
                     )
                     page.close()
@@ -160,7 +160,7 @@ with TemporaryDirectory(prefix="lemmata-followup-") as tmp:
                         text,
                     )
                 if mode == "selected":
-                    page.get_by_role("tab", name="Overview").click()
+                    page.get_by_role("tab", name="Plots").click()
                     cell = page.locator(".wb-overview-views .wb-custom-views-list [data-heatmap-cell]").first
                     text = cell.get_attribute("title") or ""
                     check(

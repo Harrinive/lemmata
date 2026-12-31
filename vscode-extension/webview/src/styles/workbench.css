@@ -2838,6 +2838,17 @@ body,
   color: var(--fg-strong);
 }
 
+.wb-micro-views-btn {
+  border-color: var(--brand-border);
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-weight: 600;
+}
+
+.wb-micro-views-btn:hover {
+  color: var(--fg-strong);
+}
+
 .wb-map-canvas .wb-edge-path.wb-edge-meso-bundle {
   opacity: 0.36;
   stroke-width: 1.4px;

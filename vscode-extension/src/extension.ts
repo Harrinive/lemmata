@@ -559,11 +559,21 @@ function hydrateRpcPayloadUris(
   return payload;
 }
 
+type ComputeSubTab = 'overview' | 'data' | 'runs' | 'sweep';
+
+function normalizeComputeSubTab(raw: unknown): ComputeSubTab | undefined {
+  if (raw === 'overview' || raw === 'data' || raw === 'runs' || raw === 'sweep') {
+    return raw;
+  }
+  return undefined;
+}
+
 interface OpenPanelOptions {
   view: WorkbenchView;
   workspace?: string;
   focusId?: string;
   studyId?: string;
+  subTab?: ComputeSubTab;
   fromUri?: boolean;
   window?: WindowPlacement;
 }
@@ -572,6 +582,7 @@ interface PendingNavigatePayload {
   view: WorkbenchView;
   focusId: string | null;
   studyId: string | null;
+  subTab: ComputeSubTab | null;
   refresh: boolean;
 }
 
@@ -705,6 +716,7 @@ class WorkbenchPanelManager implements vscode.Disposable {
       workspaceChanged ||
       Boolean(options.focusId?.trim()) ||
       Boolean(options.studyId?.trim()) ||
+      Boolean(options.subTab) ||
       Boolean(managed.pendingNavigate);
     if (!shouldNavigate) return;
     const preservePending = !workspaceChanged;
@@ -718,6 +730,9 @@ class WorkbenchPanelManager implements vscode.Disposable {
         options.studyId?.trim() ||
         (preservePending ? managed.pendingNavigate?.studyId : null) ||
         null,
+      subTab:
+        options.subTab ??
+        (preservePending ? managed.pendingNavigate?.subTab ?? null : null),
       refresh: workspaceChanged || Boolean(managed.pendingNavigate?.refresh),
     };
     if (managed.webviewReady) {
@@ -805,6 +820,7 @@ class WorkbenchPanelManager implements vscode.Disposable {
         view: sibling.view,
         focusId: null,
         studyId: null,
+        subTab: null,
         refresh: true,
       };
       if (sibling.webviewReady) {
@@ -1070,8 +1086,9 @@ class WorkbenchPanelManager implements vscode.Disposable {
             typeof msg.params?.focusId === 'string' ? msg.params.focusId : undefined;
           const studyId =
             typeof msg.params?.studyId === 'string' ? msg.params.studyId : undefined;
+          const subTab = normalizeComputeSubTab(msg.params?.subTab);
           const windowPlacement = parseWindowPlacement(msg.params?.window);
-          await this.open({ view, workspace: ws, focusId, studyId, window: windowPlacement });
+          await this.open({ view, workspace: ws, focusId, studyId, subTab, window: windowPlacement });
           void webview.postMessage({
             type: 'rpc:result',
             id: msg.id,

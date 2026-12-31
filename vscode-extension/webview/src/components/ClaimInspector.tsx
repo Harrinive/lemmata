@@ -31,6 +31,7 @@ import {
 } from '../physicsFormat';
 import type {
   ArtifactChip,
+  ComputeSubTab,
   DriftCause,
   GraphEdge,
   GraphNode,
@@ -60,7 +61,7 @@ interface ClaimInspectorProps {
   onCrosscheckClaim: (node: GraphNode) => void;
   onReviseClaim?: (node: GraphNode) => void;
   onFocusAcpiraSession?: (sessionId: string) => void;
-  onOpenComputeView?: (studyId?: string | null) => void;
+  onOpenComputeView?: (studyId?: string | null, subTab?: ComputeSubTab) => void;
   onUnlinkActivity?: (activityId: string, claimId: string) => void;
   onZoomFigure?: (fig: {
     title: string;
@@ -1238,6 +1239,30 @@ export const ClaimInspector = memo(function ClaimInspector({
             </div>
           )}
           <div className="wb-inspector-actions-utils">
+            {onOpenComputeView && node.linked_study_id && (
+              <>
+                <button
+                  type="button"
+                  className="wb-link-btn wb-inspector-util-btn wb-inspector-views-btn"
+                  data-testid="inspector-compute-link"
+                  title={
+                    node.linked_study_title
+                      ? `Open ${node.linked_study_title} in Compute & Data`
+                      : 'Open linked study in Compute & Data'
+                  }
+                  onClick={() =>
+                    onOpenComputeView(node.linked_study_id, 'overview')
+                  }
+                >
+                  {(node.linked_view_count ?? 0) > 0
+                    ? node.linked_view_count === 1
+                      ? 'Interactive Plot (1)'
+                      : `Interactive Plots (${node.linked_view_count})`
+                    : 'Compute & Data'}
+                </button>
+                <span className="wb-meta-sep" aria-hidden="true">·</span>
+              </>
+            )}
             {primarySource && (
               <>
                 <button
@@ -1354,7 +1379,13 @@ export const ClaimInspector = memo(function ClaimInspector({
                 const isHdf5 = art.kind === 'hdf5';
                 const isFile = art.kind === 'file';
                 const isPaper = art.kind === 'paper';
-                const roleLabel = formatSourceRoleLabel(art.role, art.kind);
+                const isPinnedViewFile =
+                  isFile &&
+                  typeof art.path === 'string' &&
+                  /(?:^|\/)(?:lemmata|studies)\/views\/[^/]+\.(?:ya?ml|json)$/i.test(art.path);
+                const roleLabel = isPinnedViewFile
+                  ? 'View'
+                  : formatSourceRoleLabel(art.role, art.kind);
                 const humanLabel = (art.human_label ?? '').trim()
                   ? sanitizeDisplayText(art.human_label ?? '')
                   : '';
@@ -1391,6 +1422,21 @@ export const ClaimInspector = memo(function ClaimInspector({
                       <span className="wb-source-role">{roleLabel}</span>
                       {bodyEl}
                     </a>
+                  );
+                }
+
+                if (isPinnedViewFile && onOpenComputeView && node.linked_study_id) {
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      className="wb-source-row"
+                      title="Open interactive plot in Compute & Data"
+                      onClick={() => onOpenComputeView(node.linked_study_id, 'overview')}
+                    >
+                      <span className="wb-source-role">{roleLabel}</span>
+                      {bodyEl}
+                    </button>
                   );
                 }
 

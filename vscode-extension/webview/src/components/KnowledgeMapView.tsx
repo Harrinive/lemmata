@@ -79,6 +79,7 @@ import {
 } from '../physicsFormat';
 import type {
   ArtifactChip,
+  ComputeSubTab,
   ChangeHistoryEntry,
   ClaimPriority,
   DetailMode,
@@ -187,7 +188,7 @@ interface KnowledgeMapViewProps {
   onConsumeFocusRequest?: (seq: number) => void;
   onPatchAcceptedClaims?: (acceptedIds: string[], clearedIndirect?: string[]) => void;
   onRefreshGraph: () => Promise<void>;
-  onOpenComputeView?: (studyId?: string | null) => void;
+  onOpenComputeView?: (studyId?: string | null, subTab?: ComputeSubTab) => void;
 }
 
 type CanvasDragMode = 'select' | 'pan';
@@ -275,6 +276,8 @@ function claimRenderSignature(claim: GraphNode): string {
     rf ? [rf.outcome, rf.evidence] : null,
     claim.artifacts,
     claim.figure_previews ?? null,
+    claim.linked_study_id ?? '',
+    claim.linked_view_count ?? 0,
   ]);
   CLAIM_RENDER_SIG_CACHE.set(claim, sig);
   return sig;
@@ -765,6 +768,7 @@ interface ClaimCardData extends Record<string, unknown> {
   onOpenPrimarySource: (claim: GraphNode) => void;
   onOpenSource: (art: ArtifactChip) => void;
   onOpenLightbox: (fig: LightboxFigure) => void;
+  onOpenComputeView?: (studyId?: string | null, subTab?: ComputeSubTab) => void;
   onContextMenuClaim: (ev: ReactMouseEvent, claim: GraphNode) => void;
 }
 
@@ -1576,6 +1580,7 @@ interface ClaimCardFaceProps {
   hasActiveCrosscheck: boolean;
   onOpenSource: (art: ArtifactChip) => void;
   onOpenLightbox: (fig: LightboxFigure) => void;
+  onOpenComputeView?: (studyId?: string | null, subTab?: ComputeSubTab) => void;
 }
 
 const ClaimCardFace = memo(function ClaimCardFace({
@@ -1595,6 +1600,7 @@ const ClaimCardFace = memo(function ClaimCardFace({
   hasActiveCrosscheck,
   onOpenSource,
   onOpenLightbox,
+  onOpenComputeView,
 }: ClaimCardFaceProps) {
   const priority = normalizeClaimPriority(claim.priority);
   const priorityLabel = formatClaimPriorityLabel(priority, coreOrder);
@@ -1895,13 +1901,47 @@ const ClaimCardFace = memo(function ClaimCardFace({
         </div>
       )}
 
-      {detailedSourceChips.length > 0 && (
+      {(detailedSourceChips.length > 0 || ((claim.linked_view_count ?? 0) > 0 && claim.linked_study_id && onOpenComputeView)) && (
         <div className="wb-micro-artifacts">
+          {(claim.linked_view_count ?? 0) > 0 && claim.linked_study_id && onOpenComputeView && (() => {
+            const viewCount = claim.linked_view_count ?? 0;
+            const plotLabel =
+              viewCount === 1
+                ? 'Interactive Plot (1) →'
+                : `Interactive Plots (${viewCount}) →`;
+            const plotTitle =
+              viewCount === 1
+                ? 'Open 1 interactive plot in Compute & Data'
+                : `Open ${viewCount} interactive plots in Compute & Data`;
+            return (
+              <button
+                type="button"
+                className="wb-micro-artifact-btn wb-micro-views-btn nodrag"
+                data-testid="card-interactive-plots-btn"
+                title={plotTitle}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenComputeView(claim.linked_study_id, 'overview');
+                }}
+              >
+                <span className="wb-truncate">{plotLabel}</span>
+              </button>
+            );
+          })()}
           {detailedSourceChips.map((art, idx) => {
             const chipText = formatSourceLocation(art);
-            const roleLabel = formatSourceRoleLabel(art.role, art.kind);
+            const isPinnedViewFile =
+              art.kind === 'file' &&
+              typeof art.path === 'string' &&
+              /(?:^|\/)(?:lemmata|studies)\/views\/[^/]+\.(?:ya?ml|json)$/i.test(art.path);
+            const roleLabel = isPinnedViewFile
+              ? 'View'
+              : formatSourceRoleLabel(art.role, art.kind);
             const locHint = formatSourcePathLine(art);
-            const tooltip = `${roleLabel} · ${locHint}`;
+            const tooltip =
+              isPinnedViewFile && claim.linked_study_id && onOpenComputeView
+                ? 'Open interactive plot in Compute & Data'
+                : `${roleLabel} · ${locHint}`;
             if (art.kind === 'paper' && art.target.startsWith('http')) {
               return (
                 <a
@@ -1925,6 +1965,10 @@ const ClaimCardFace = memo(function ClaimCardFace({
                 title={tooltip}
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (isPinnedViewFile && claim.linked_study_id && onOpenComputeView) {
+                    onOpenComputeView(claim.linked_study_id, 'overview');
+                    return;
+                  }
                   onOpenSource(art);
                 }}
               >
@@ -1958,6 +2002,7 @@ const ClaimCardNode = memo(function ClaimCardNode({
     onOpenPrimarySource,
     onOpenSource,
     onOpenLightbox,
+    onOpenComputeView,
     onContextMenuClaim,
   } = data;
 
@@ -2117,6 +2162,7 @@ const ClaimCardNode = memo(function ClaimCardNode({
         hasActiveCrosscheck={hasActiveCrosscheck}
         onOpenSource={onOpenSource}
         onOpenLightbox={onOpenLightbox}
+        onOpenComputeView={onOpenComputeView}
       />
     </div>
   );
@@ -4623,13 +4669,13 @@ function KnowledgeMapInner({
   );
 
   const handleOpenComputeJob = useCallback(
-    (studyId?: string | null) => {
+    (studyId?: string | null, subTab?: ComputeSubTab) => {
       if (onOpenComputeView) {
-        onOpenComputeView(studyId);
+        onOpenComputeView(studyId, subTab);
         return;
       }
       if (transport.openView) {
-        void transport.openView('compute', { studyId: studyId ?? undefined });
+        void transport.openView('compute', { studyId: studyId ?? undefined, subTab });
       }
     },
     [onOpenComputeView, transport],
@@ -7175,6 +7221,7 @@ function KnowledgeMapInner({
         prevData.onOpenPrimarySource === handleOpenPrimarySource &&
         prevData.onOpenSource === handleOpenSource &&
         prevData.onOpenLightbox === handleOpenLightbox &&
+        prevData.onOpenComputeView === handleOpenComputeJob &&
         prevData.onContextMenuClaim === handleContextMenuClaim &&
         (prevData.claim === claim ||
           claimRenderSignature(prevData.claim) === claimRenderSignature(claim))
@@ -7213,6 +7260,7 @@ function KnowledgeMapInner({
           onOpenPrimarySource: handleOpenPrimarySource,
           onOpenSource: handleOpenSource,
           onOpenLightbox: handleOpenLightbox,
+          onOpenComputeView: handleOpenComputeJob,
           onContextMenuClaim: handleContextMenuClaim,
         } satisfies ClaimCardData,
       };
@@ -7236,6 +7284,7 @@ function KnowledgeMapInner({
     handleOpenPrimarySource,
     handleOpenSource,
     handleOpenLightbox,
+    handleOpenComputeJob,
     handleContextMenuClaim,
     handleContextMenuSection,
     handleContextMenuSectionHeader,

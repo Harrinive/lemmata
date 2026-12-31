@@ -1,4 +1,5 @@
 export type WorkbenchTab = 'knowledge' | 'compute';
+export type ComputeSubTab = 'overview' | 'data' | 'runs' | 'sweep';
 export type RefreshScope = 'full' | 'progress';
 export type ThemeMode = 'dark' | 'light';
 export type ZoomTier = 'macro' | 'meso' | 'micro';
@@ -148,6 +149,9 @@ export interface GraphNode {
   artifacts: ArtifactChip[];
   figure_previews?: FigurePreviewItem[];
   plot_thumbnail?: string | null;
+  linked_study_id?: string | null;
+  linked_study_title?: string | null;
+  linked_view_count?: number;
   tags?: string[];
   x?: number;
   y?: number;
@@ -733,6 +737,7 @@ export interface HostNavigateEvent {
   view: WorkbenchTab;
   focusId?: string | null;
   studyId?: string | null;
+  subTab?: ComputeSubTab | null;
   refresh?: boolean;
 }
 
@@ -750,7 +755,10 @@ export interface WorkbenchTransport {
   readonly kind: 'vscode' | 'http';
   call<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
   openFile(relPath: string, line?: number, opts?: OpenFileOptions): Promise<void>;
-  openView?(view: WorkbenchTab, opts?: { focusId?: string; studyId?: string }): Promise<void>;
+  openView?(
+    view: WorkbenchTab,
+    opts?: { focusId?: string; studyId?: string; subTab?: ComputeSubTab },
+  ): Promise<void>;
   copyText(text: string): Promise<boolean>;
   resolveImageUrl(relPath?: string | null, preferredUrl?: string | null, dataUri?: string | null): string | null;
   resolveCardPreviewUrl(
