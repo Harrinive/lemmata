@@ -520,14 +520,65 @@ class _InspectorsMixin(_ServiceBase):
 
         return dict(spec.model_dump(mode="json"))
 
-    def _discover_custom_views(
+    def _parse_view_file(
+        self, file_path: Path, rel_path: str
+    ) -> tuple[list[StudyViewSpec], list[dict[str, str]]]:
+        warnings: list[dict[str, str]] = []
+        try:
+            text = file_path.read_text(encoding="utf-8")
+            if file_path.suffix.lower() == ".json":
+                parsed = json.loads(text)
+            else:
+                parsed = yaml.safe_load(text)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, yaml.YAMLError) as exc:
+            warnings.append({"path": rel_path, "error": str(exc)})
+            return [], warnings
+
+        if parsed is None:
+            warnings.append({"path": rel_path, "error": "Empty view file"})
+            return [], warnings
+
+        raw_items: list[Any]
+        if isinstance(parsed, dict) and isinstance(parsed.get("views"), list):
+            raw_items = list(parsed["views"])
+        elif isinstance(parsed, dict):
+            raw_items = [parsed]
+        elif isinstance(parsed, list):
+            raw_items = list(parsed)
+        else:
+            warnings.append(
+                {
+                    "path": rel_path,
+                    "error": f"Expected view mapping or list under 'views', got {type(parsed).__name__}",
+                }
+            )
+            return [], warnings
+
+        specs: list[StudyViewSpec] = []
+        for idx, raw_item in enumerate(raw_items):
+            if not isinstance(raw_item, dict):
+                warnings.append(
+                    {
+                        "path": rel_path,
+                        "error": f"View entry #{idx + 1} must be a mapping, got {type(raw_item).__name__}",
+                    }
+                )
+                continue
+            item_data = dict(raw_item)
+            if not str(item_data.get("id") or "").strip():
+                stem = file_path.stem
+                item_data["id"] = stem if len(raw_items) == 1 else f"{stem}-{idx + 1}"
+            item_data["source_path"] = rel_path
+            try:
+                specs.append(self._confine_view_sources(StudyViewSpec.model_validate(item_data)))
+            except (ValidationError, ValueError, TypeError) as exc:
+                warnings.append({"path": rel_path, "error": str(exc)})
+        return specs, warnings
+
+    def _load_workspace_view_specs(
         self,
-        study_id: str,
-        study_title: str,
-        study_tags: list[str],
-        run_view_paths: list[str],
-    ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
-        candidates: list[tuple[Path, str, bool]] = []
+    ) -> tuple[list[tuple[Path, StudyViewSpec]], list[dict[str, str]]]:
+        loaded: list[tuple[Path, StudyViewSpec]] = []
         seen_paths: set[Path] = set()
         warnings: list[dict[str, str]] = []
 
@@ -543,11 +594,35 @@ class _InspectorsMixin(_ServiceBase):
                 except ValueError as exc:
                     warnings.append({"path": str(item.name), "error": str(exc)})
                     continue
-                if resolved not in seen_paths:
-                    seen_paths.add(resolved)
-                    candidates.append((resolved, rel_posix, False))
+                if resolved in seen_paths:
+                    continue
+                seen_paths.add(resolved)
+                specs, file_warnings = self._parse_view_file(resolved, rel_posix)
+                warnings.extend(file_warnings)
+                for spec in specs:
+                    loaded.append((resolved, spec))
+        return loaded, warnings
 
+    def _discover_custom_views(
+        self,
+        study_id: str,
+        study_title: str,
+        study_tags: list[str],
+        run_view_paths: list[str],
+        *,
+        preloaded_workspace_views: tuple[list[tuple[Path, StudyViewSpec]], list[dict[str, str]]]
+        | None = None,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+        if preloaded_workspace_views is not None:
+            workspace_specs, base_warnings = preloaded_workspace_views
+            warnings = list(base_warnings)
+        else:
+            workspace_specs, warnings = self._load_workspace_view_specs()
+
+        seen_paths: set[Path] = {path for path, _ in workspace_specs}
         explicit_resolved: set[Path] = set()
+        extra_specs: list[tuple[Path, StudyViewSpec]] = []
+
         for raw_p in run_view_paths:
             if not raw_p or not str(raw_p).strip():
                 continue
@@ -562,75 +637,28 @@ class _InspectorsMixin(_ServiceBase):
             explicit_resolved.add(resolved)
             if resolved not in seen_paths:
                 seen_paths.add(resolved)
-                candidates.append((resolved, rel_posix, True))
+                specs, file_warnings = self._parse_view_file(resolved, rel_posix)
+                warnings.extend(file_warnings)
+                for spec in specs:
+                    extra_specs.append((resolved, spec))
 
         views: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
 
-        for file_path, rel_path, explicit_flag in candidates:
-            is_explicit = explicit_flag or (file_path in explicit_resolved)
-            try:
-                text = file_path.read_text(encoding="utf-8")
-                if file_path.suffix.lower() == ".json":
-                    parsed = json.loads(text)
-                else:
-                    parsed = yaml.safe_load(text)
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError, yaml.YAMLError) as exc:
-                warnings.append({"path": rel_path, "error": str(exc)})
+        for file_path, spec in (*workspace_specs, *extra_specs):
+            is_explicit = file_path in explicit_resolved
+            if not _matches_study(
+                spec.study_match,
+                study_id,
+                study_title,
+                study_tags,
+                explicit_run_ref=is_explicit,
+            ):
                 continue
-
-            if parsed is None:
-                warnings.append({"path": rel_path, "error": "Empty view file"})
+            if spec.id in seen_ids:
                 continue
-
-            raw_items: list[Any]
-            if isinstance(parsed, dict) and isinstance(parsed.get("views"), list):
-                raw_items = list(parsed["views"])
-            elif isinstance(parsed, dict):
-                raw_items = [parsed]
-            elif isinstance(parsed, list):
-                raw_items = list(parsed)
-            else:
-                warnings.append(
-                    {
-                        "path": rel_path,
-                        "error": f"Expected view mapping or list under 'views', got {type(parsed).__name__}",
-                    }
-                )
-                continue
-
-            for idx, raw_item in enumerate(raw_items):
-                if not isinstance(raw_item, dict):
-                    warnings.append(
-                        {
-                            "path": rel_path,
-                            "error": f"View entry #{idx + 1} must be a mapping, got {type(raw_item).__name__}",
-                        }
-                    )
-                    continue
-                item_data = dict(raw_item)
-                if not str(item_data.get("id") or "").strip():
-                    stem = file_path.stem
-                    item_data["id"] = stem if len(raw_items) == 1 else f"{stem}-{idx + 1}"
-                item_data["source_path"] = rel_path
-                try:
-                    spec = self._confine_view_sources(StudyViewSpec.model_validate(item_data))
-                except (ValidationError, ValueError, TypeError) as exc:
-                    warnings.append({"path": rel_path, "error": str(exc)})
-                    continue
-
-                if not _matches_study(
-                    spec.study_match,
-                    study_id,
-                    study_title,
-                    study_tags,
-                    explicit_run_ref=is_explicit,
-                ):
-                    continue
-                if spec.id in seen_ids:
-                    continue
-                seen_ids.add(spec.id)
-                views.append(dict(spec.model_dump(mode="json")))
+            seen_ids.add(spec.id)
+            views.append(dict(spec.model_dump(mode="json")))
 
         return views, warnings
 

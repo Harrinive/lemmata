@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from collections import defaultdict
 from collections.abc import Sequence
@@ -17,6 +18,7 @@ from lemmata_core import (
     RunProgress,
     RunStatus,
     StudyGroup,
+    StudyViewSpec,
     ToleranceCheck,
     VerificationReceipt,
     load_workspace_receipts,
@@ -424,6 +426,11 @@ class _StudiesMixin(_ServiceBase):
             study_title: str,
             study_tags: list[str],
             run_view_paths: list[str],
+            *,
+            preloaded_workspace_views: tuple[
+                list[tuple[Path, StudyViewSpec]], list[dict[str, str]]
+            ]
+            | None = None,
         ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]: ...
 
         def _discover_inspectors(
@@ -782,6 +789,38 @@ class _StudiesMixin(_ServiceBase):
                 s_set.update(script_paths)
         return prov, captions
 
+    @staticmethod
+    def _parse_run_interval(
+        started_at: str | None, runtime_seconds: float | None
+    ) -> tuple[float, float] | None:
+        raw = (started_at or "").strip()
+        if not raw:
+            return None
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        start_s = dt.timestamp()
+        duration = (
+            max(0.0, float(runtime_seconds))
+            if isinstance(runtime_seconds, (int, float)) and math.isfinite(runtime_seconds)
+            else 0.0
+        )
+        return start_s, start_s + duration
+
+    @staticmethod
+    def _partition_owned_data_files(
+        owned_by_study: dict[str, set[str]], study_id: str
+    ) -> tuple[set[str], set[str]]:
+        own_dfs = owned_by_study.get(study_id, set())
+        foreign_dfs: set[str] = set()
+        for other_sid, other_dfs in owned_by_study.items():
+            if other_sid != study_id:
+                foreign_dfs.update(other_dfs)
+        return own_dfs, foreign_dfs
+
     def _compute_study_figure_provenance(
         self,
         grouped: dict[str, tuple[str, list[RunCard]]],
@@ -796,13 +835,14 @@ class _StudiesMixin(_ServiceBase):
         run_to_study: dict[str, str] = {}
         study_data_files: dict[str, set[str]] = {}
         study_own_figures: dict[str, list[str]] = {}
-        data_file_refs: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        data_file_refs: dict[
+            str, list[tuple[str, tuple[float, float] | None, int, str]]
+        ] = defaultdict(list)
         primary_script_studies: dict[str, set[str]] = defaultdict(set)
 
         for sid, (_, grp_runs) in grouped.items():
             s_data: set[str] = set()
             s_figs: list[str] = []
-            earliest_by_file: dict[str, str] = {}
             for r in sorted(grp_runs, key=lambda run: (run.started_at or "", run.run_id)):
                 run_to_study[r.run_id] = sid
                 prim = self._primary_script_for_run(r)
@@ -813,27 +853,45 @@ class _StudiesMixin(_ServiceBase):
                     if rel_fig and rel_fig not in s_figs:
                         s_figs.append(rel_fig)
                 ts = r.started_at or "9999"
+                interval = self._parse_run_interval(r.started_at, r.runtime_seconds)
+                run_file_set: set[str] = set()
                 for raw_ref in (*r.data_files, *r.hdf5_datasets):
                     fpart = raw_ref.partition("#")[0].strip()
                     if not fpart:
                         continue
                     norm_df = self._normalize_rel_path(fpart) or fpart
                     if norm_df:
-                        s_data.add(norm_df)
-                        prev_ts = earliest_by_file.get(norm_df)
-                        if prev_ts is None or ts < prev_ts:
-                            earliest_by_file[norm_df] = ts
+                        run_file_set.add(norm_df)
+                run_file_cnt = max(1, len(run_file_set))
+                for norm_df in run_file_set:
+                    s_data.add(norm_df)
+                    data_file_refs[norm_df].append((ts, interval, run_file_cnt, sid))
             study_data_files[sid] = s_data
             study_own_figures[sid] = s_figs
-            for dp, earliest_ts in earliest_by_file.items():
-                data_file_refs[dp].append((earliest_ts, sid))
 
-        # Assign each data/HDF5 file to its producer study (earliest run referencing it,
-        # breaking ties by fewest total data files so producer studies beat multi-file plotters).
         data_file_owner: dict[str, str] = {}
         for dp, refs in data_file_refs.items():
-            refs.sort(key=lambda pair: (pair[0], len(study_data_files.get(pair[1], ())), pair[1]))
-            data_file_owner[dp] = refs[0][1]
+            earliest_ref = min(refs, key=lambda item: (item[0], item[3]))
+            earliest_ts, earliest_iv = earliest_ref[0], earliest_ref[1]
+            concurrent_cluster = [
+                item
+                for item in refs
+                if item[0] == earliest_ts
+                or (
+                    earliest_iv is not None
+                    and item[1] is not None
+                    and item[1][0] <= earliest_iv[1]
+                )
+            ]
+            concurrent_cluster.sort(
+                key=lambda item: (
+                    item[2],
+                    item[0],
+                    len(study_data_files.get(item[3], ())),
+                    item[3],
+                )
+            )
+            data_file_owner[dp] = concurrent_cluster[0][3]
 
         owned_data_files_by_study: dict[str, set[str]] = {
             sid: {dp for dp in s_data if data_file_owner.get(dp) == sid}
@@ -997,6 +1055,8 @@ class _StudiesMixin(_ServiceBase):
         claim_ids_by_run: dict[str, list[str]] | None = None,
         cross_linked_figures: list[dict[str, Any]] | None = None,
         figure_registry: dict[str, dict[str, Any]] | None = None,
+        owned_data_files: set[str] | None = None,
+        foreign_owned_data_files: set[str] | None = None,
     ) -> dict[str, Any]:
         runs_sorted = sorted(runs, key=lambda r: (r.started_at or "", r.run_id))
         run_count = len(runs_sorted)
@@ -1373,6 +1433,15 @@ class _StudiesMixin(_ServiceBase):
                 if dset_clean and dset_clean not in entry["datasets"]:
                     entry["datasets"].append(dset_clean)
         data_files: list[dict[str, Any]] = list(data_by_file.values())
+        if owned_data_files and foreign_owned_data_files:
+            filtered_dfs = [
+                df for df in data_files if df["path"] not in foreign_owned_data_files
+            ]
+            if filtered_dfs:
+                data_files = filtered_dfs
+                kept_paths = {df["path"] for df in data_files}
+                hdf5_files = [h5 for h5 in hdf5_files if h5["path"] in kept_paths]
+                h5_by_file = {k: v for k, v in h5_by_file.items() if k in kept_paths}
         for df_entry in data_files:
             if df_entry.get("format") == "hdf5" and df_entry["path"] not in h5_by_file:
                 h5_by_file[df_entry["path"]] = list(df_entry["datasets"])
@@ -1796,6 +1865,9 @@ class _StudiesMixin(_ServiceBase):
         studies: list[dict[str, Any]] = []
         suppressed_ids: set[str] = set()
         for sid, (title, group_runs) in grouped.items():
+            own_dfs, foreign_dfs = self._partition_owned_data_files(
+                owned_data_files_by_study, sid
+            )
             rec = self._build_study_record(
                 sid,
                 title,
@@ -1807,6 +1879,8 @@ class _StudiesMixin(_ServiceBase):
                 claim_ids_by_run=claim_ids_by_run,
                 cross_linked_figures=cross_linked_by_study.get(sid),
                 figure_registry=figure_registry,
+                owned_data_files=own_dfs,
+                foreign_owned_data_files=foreign_dfs,
             )
             own_figs = study_own_figures.get(sid, [])
             is_suppressed_plotting = (
@@ -1875,8 +1949,11 @@ class _StudiesMixin(_ServiceBase):
         grouped = self._group_runs_by_study(runs)
         if study_id not in grouped:
             return None
-        figure_registry, cross_linked_by_study, _, _, _ = (
+        figure_registry, cross_linked_by_study, owned_data_files_by_study, _, _ = (
             self._compute_study_figure_provenance(grouped)
+        )
+        own_dfs, foreign_dfs = self._partition_owned_data_files(
+            owned_data_files_by_study, study_id
         )
         title, group_runs = grouped[study_id]
         return self._build_study_record(
@@ -1890,6 +1967,8 @@ class _StudiesMixin(_ServiceBase):
             claim_ids_by_run=self._load_claim_ids_by_run(),
             cross_linked_figures=cross_linked_by_study.get(study_id),
             figure_registry=figure_registry,
+            owned_data_files=own_dfs,
+            foreign_owned_data_files=foreign_dfs,
         )
 
     def toggle_study_pin(self, study_id: str) -> dict[str, Any]:

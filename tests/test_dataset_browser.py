@@ -695,3 +695,131 @@ def test_scatter3d_view_and_inspector_card_roundtrip(tmp_path: Path) -> None:
     assert loaded[0]["series"][0]["z"] == [0.61, 0.55]
     assert loaded[0]["series"][0]["color"] == "#ef4444"
 
+
+@pytest.mark.unit
+def test_claim_linked_views_and_foreign_data_file_filtering(tmp_path: Path) -> None:
+    from lemmata_cli.workbench_service import WorkbenchService
+    from lemmata_core import ArtifactRef, ClaimKind, ClaimNode, EpistemicStatus, RunCard, RunStatus
+    from lemmata_kg.engine import KnowledgeGraphEngine
+    from lemmata_runs.store import LemmataRunStore
+
+    for fname, vals in (
+        ("study_a.h5", [1.0, 2.0]),
+        ("study_b.h5", [3.0, 4.0]),
+        ("part1.h5", [5.0, 6.0]),
+        ("part2.h5", [7.0, 8.0]),
+    ):
+        h5_path = tmp_path / "runs" / fname
+        h5_path.parent.mkdir(parents=True, exist_ok=True)
+        with h5py.File(h5_path, "w") as fh:
+            fh.create_dataset("val", data=np.array(vals))
+
+    store = LemmataRunStore(tmp_path)
+    store.log_run(
+        RunCard(
+            run_id="run-b1",
+            name="sweep_b",
+            status=RunStatus.SUCCESS,
+            started_at="2026-01-01T00:00:00Z",
+            runtime_seconds=120.0,
+            tags=["study:Study B"],
+            claim_ids=["C-01"],
+            data_files=["runs/study_a.h5", "runs/study_b.h5"],
+            hdf5_datasets=["runs/study_a.h5#val", "runs/study_b.h5#val"],
+        )
+    )
+    store.log_run(
+        RunCard(
+            run_id="run-a1",
+            name="sweep_a",
+            status=RunStatus.SUCCESS,
+            started_at="2026-01-01T00:00:30Z",
+            runtime_seconds=20.0,
+            tags=["study:Study A"],
+            claim_ids=["C-01"],
+            data_files=["runs/study_a.h5"],
+            hdf5_datasets=["runs/study_a.h5#val"],
+        )
+    )
+    store.log_run(
+        RunCard(
+            run_id="run-prod",
+            name="sweep_prod",
+            status=RunStatus.SUCCESS,
+            started_at="2026-01-02T00:00:00Z",
+            runtime_seconds=60.0,
+            tags=["study:Producer Multi"],
+            data_files=["runs/part1.h5", "runs/part2.h5"],
+            hdf5_datasets=["runs/part1.h5#val", "runs/part2.h5#val"],
+        )
+    )
+    store.log_run(
+        RunCard(
+            run_id="run-cons",
+            name="analyze_cons",
+            status=RunStatus.SUCCESS,
+            started_at="2026-01-02T01:00:00Z",
+            runtime_seconds=10.0,
+            tags=["study:Consumer Late"],
+            data_files=["runs/part1.h5"],
+            hdf5_datasets=["runs/part1.h5#val"],
+        )
+    )
+
+    kg = KnowledgeGraphEngine(tmp_path)
+    kg.upsert_node(
+        ClaimNode(
+            id="C-01",
+            title="Study B claim",
+            kind=ClaimKind.NUMERIC,
+            status=EpistemicStatus.DRAFT,
+            statement="Verified from Study B.",
+            artifacts=[
+                ArtifactRef(run_id="run-a1", role="run", label="Study A run"),
+                ArtifactRef(run_id="run-b1", role="run", label="Study B run"),
+            ],
+        )
+    )
+
+    svc = WorkbenchService(tmp_path)
+    svc.save_custom_view(
+        {
+            "id": "b-scatter-3d",
+            "title": "Study B 3D View",
+            "study_match": "Study B*",
+            "kind": "scatter3d",
+            "series": [{"label": "Cluster", "x": [0.1], "y": [0.2], "z": [0.3]}],
+        }
+    )
+
+    graph = svc.get_knowledge_graph()
+    c01 = next(n for n in graph["nodes"] if n["id"] == "C-01")
+    assert c01["linked_study_id"] is not None
+    assert c01["linked_study_title"] == "Study B"
+    assert c01["linked_view_count"] == 1
+    assert "linked_view_ids" not in c01
+
+    studies_by_title = {
+        s["title"]: s for s in svc.list_studies(filter_mode="all")["studies"]
+    }
+    study_b_list_paths = [df["path"] for df in studies_by_title["Study B"]["data_files"]]
+    assert "runs/study_b.h5" in study_b_list_paths
+    assert "runs/study_a.h5" not in study_b_list_paths
+
+    detail_b = svc.get_study_detail(c01["linked_study_id"])
+    assert detail_b is not None
+    assert [df["path"] for df in detail_b["data_files"]] == ["runs/study_b.h5"]
+    assert [h5["path"] for h5 in detail_b["hdf5_files"]] == ["runs/study_b.h5"]
+
+    prod_id = studies_by_title["Producer Multi"]["study_id"]
+    detail_prod = svc.get_study_detail(prod_id)
+    assert detail_prod is not None
+    assert sorted(df["path"] for df in detail_prod["data_files"]) == [
+        "runs/part1.h5",
+        "runs/part2.h5",
+    ]
+    assert sorted(h5["path"] for h5 in detail_prod["hdf5_files"]) == [
+        "runs/part1.h5",
+        "runs/part2.h5",
+    ]
+

@@ -1,4 +1,5 @@
 import type {
+  ComputeSubTab,
   HostNavigateEvent,
   OpenFileOptions,
   RefreshScope,
@@ -104,6 +105,13 @@ function normalizeTab(raw?: string | null): WorkbenchTab {
   return v === 'compute' || v === 'studies' || v === 'matrix' ? 'compute' : 'knowledge';
 }
 
+function normalizeComputeSubTab(raw: unknown): ComputeSubTab | null {
+  if (raw === 'overview' || raw === 'data' || raw === 'runs' || raw === 'sweep') {
+    return raw;
+  }
+  return null;
+}
+
 export function createVscodeTransport(): WorkbenchTransport {
   const api = window.acquireVsCodeApi?.();
   if (!api) {
@@ -154,6 +162,7 @@ export function createVscodeTransport(): WorkbenchTransport {
         view: normalizeTab(typeof msg.view === 'string' ? msg.view : undefined),
         focusId: typeof msg.focusId === 'string' ? msg.focusId : null,
         studyId: typeof msg.studyId === 'string' ? msg.studyId : null,
+        subTab: normalizeComputeSubTab(msg.subTab),
         refresh: Boolean(msg.refresh),
       };
       for (const cb of navigateListeners) cb(ev);
@@ -205,12 +214,13 @@ export function createVscodeTransport(): WorkbenchTransport {
     },
     async openView(
       view: WorkbenchTab,
-      opts?: { focusId?: string; studyId?: string },
+      opts?: { focusId?: string; studyId?: string; subTab?: ComputeSubTab },
     ): Promise<void> {
       await call('host.openView', {
         view,
         focusId: opts?.focusId,
         studyId: opts?.studyId,
+        subTab: opts?.subTab,
       });
     },
     async copyText(text: string): Promise<boolean> {

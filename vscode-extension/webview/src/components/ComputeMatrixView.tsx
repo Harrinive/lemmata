@@ -31,6 +31,7 @@ import {
 import type {
   AxisScale,
   ClusterStatusData,
+  ComputeSubTab,
   DataFileRef,
   RunProgress,
   StudyDetail,
@@ -276,6 +277,8 @@ interface ComputeMatrixViewProps {
   onChangeFilter: (filter: 'active' | 'pinned' | 'archived') => void;
   selectedStudyId: string | null;
   onSelectStudy: (studyId: string) => void;
+  requestedSubTab?: { subTab: ComputeSubTab; seq: number } | null;
+  onOpenClaim?: (claimId: string) => void;
   studyDetail: StudyDetail | null;
   studyDetailLoading?: boolean;
   clusterStatus: ClusterStatusData | null;
@@ -289,7 +292,6 @@ interface ComputeMatrixViewProps {
   onToggleArchive: (studyId: string) => Promise<void>;
 }
 
-type StudySubTab = 'overview' | 'data' | 'runs' | 'sweep';
 type SweepMode = 'curve' | 'heatmap';
 type SweepLiveReadout = HeatmapReadout | ChartHoverReadout;
 
@@ -312,6 +314,8 @@ export function ComputeMatrixView({
   onChangeFilter,
   selectedStudyId,
   onSelectStudy,
+  requestedSubTab = null,
+  onOpenClaim,
   studyDetail,
   studyDetailLoading = false,
   clusterStatus,
@@ -340,7 +344,7 @@ export function ComputeMatrixView({
   );
   const [resizingPane, setResizingPane] = useState<'studies' | 'inspector' | null>(null);
 
-  const [subTab, setSubTab] = useState<StudySubTab>('overview');
+  const [subTab, setSubTab] = useState<ComputeSubTab>('overview');
   const lastDefaultedStudyIdRef = useRef<string | null>(null);
   const [sweepMode, setSweepMode] = useState<SweepMode>('curve');
   const [sweepReadout, setSweepReadout] = useState<SweepLiveReadout | null>(null);
@@ -1189,21 +1193,40 @@ export function ComputeMatrixView({
   const canSweepHeatmap = studyAxes.length >= 2;
   const effectiveSweepMode: SweepMode = canSweepHeatmap ? sweepMode : 'curve';
 
+  const linkedStudyClaims = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const r of studyDetail?.runs ?? []) {
+      for (const cid of r.claim_ids ?? []) {
+        const clean = String(cid || '').trim();
+        if (clean && !seen.has(clean)) {
+          seen.add(clean);
+          out.push(clean);
+        }
+      }
+    }
+    return out;
+  }, [studyDetail?.runs]);
+
   const visibleSubTabs = useMemo(() => {
-    const tabs: Array<{ key: StudySubTab; label: string; count: number }> = [
-      { key: 'overview', label: 'Overview', count: galleryItems.length + customViews.length },
-      { key: 'data', label: 'Data', count: allDataFiles.length },
+    const curatedCount = customViews.length + inspectors.length + galleryItems.length;
+    const tabs: Array<{ key: ComputeSubTab; label: string; count: number; secondary?: boolean }> = [
+      { key: 'overview', label: 'Plots', count: curatedCount },
     ];
     if (!isHealthySingleRun || compareStudyRequest !== null) {
-      tabs.push({ key: 'runs', label: 'Runs', count: studyDetail?.runs.length ?? 0 });
+      tabs.push({ key: 'runs', label: 'Runs', count: studyDetail?.runs.length ?? 0, secondary: true });
+    }
+    if (allDataFiles.length > 0) {
+      tabs.push({ key: 'data', label: 'Raw Data', count: allDataFiles.length, secondary: true });
     }
     if (isMultiRunSweep) {
-      tabs.push({ key: 'sweep', label: 'Sweep', count: studyAxes.length });
+      tabs.push({ key: 'sweep', label: 'Sweep', count: studyAxes.length, secondary: true });
     }
     return tabs;
   }, [
     galleryItems.length,
     customViews.length,
+    inspectors.length,
     allDataFiles.length,
     isHealthySingleRun,
     compareStudyRequest,
@@ -1227,6 +1250,18 @@ export function ComputeMatrixView({
       ? studies[activeStudyIndex + 1]
       : null;
 
+  const lastRequestedSubTabSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!requestedSubTab || requestedSubTab.seq === lastRequestedSubTabSeqRef.current) return;
+    if (!studyDetail || (selectedStudyId && studyDetail.study_id !== selectedStudyId)) return;
+    const resolvedTab = requestedSubTab.subTab;
+    if (visibleSubTabs.some((t) => t.key === resolvedTab)) {
+      lastRequestedSubTabSeqRef.current = requestedSubTab.seq;
+      setSubTab(resolvedTab);
+    }
+  }, [requestedSubTab, studyDetail, selectedStudyId, visibleSubTabs]);
+
   useEffect(() => {
     if (!studyDetail) {
       if (!selectedStudyId) {
@@ -1234,8 +1269,17 @@ export function ComputeMatrixView({
       }
       return;
     }
+    if (selectedStudyId && studyDetail.study_id !== selectedStudyId) return;
     if (lastDefaultedStudyIdRef.current === studyDetail.study_id) return;
     lastDefaultedStudyIdRef.current = studyDetail.study_id;
+    if (requestedSubTab && requestedSubTab.seq !== lastRequestedSubTabSeqRef.current) {
+      const resolvedTab = requestedSubTab.subTab;
+      if (visibleSubTabs.some((t) => t.key === resolvedTab)) {
+        lastRequestedSubTabSeqRef.current = requestedSubTab.seq;
+        setSubTab(resolvedTab);
+        return;
+      }
+    }
     if (compareStudyRequest !== null) {
       setSubTab('runs');
       return;
@@ -1249,6 +1293,8 @@ export function ComputeMatrixView({
   }, [
     studyDetail,
     selectedStudyId,
+    requestedSubTab,
+    visibleSubTabs,
     compareStudyRequest,
     galleryItems.length,
     customViews.length,
@@ -1434,19 +1480,23 @@ export function ComputeMatrixView({
         <>
           <span className="wb-cm-topbar-sep" aria-hidden="true" />
           <div className="wb-subtabs wb-cm-underline-tabs" role="tablist" aria-label="Study views">
-            {visibleSubTabs.map(({ key, label, count }) => (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                data-subview={key}
-                aria-selected={subTab === key}
-                className={`wb-subtab wb-cm-subtab ${subTab === key ? 'is-active' : ''}`}
-                onClick={() => setSubTab(key)}
-              >
-                <span>{label}</span>
-                {count > 0 && <span className="wb-subtab-count wb-cm-subtab-count wb-num">{count}</span>}
-              </button>
+            {visibleSubTabs.map(({ key, label, count, secondary }, idx) => (
+              <span key={key} className="wb-cm-subtab-wrap">
+                {secondary && idx > 0 && !visibleSubTabs[idx - 1]?.secondary && (
+                  <span className="wb-cm-subtab-divider" aria-hidden="true" />
+                )}
+                <button
+                  type="button"
+                  role="tab"
+                  data-subview={key}
+                  aria-selected={subTab === key}
+                  className={`wb-subtab wb-cm-subtab ${subTab === key ? 'is-active' : ''} ${secondary ? 'is-secondary' : ''}`}
+                  onClick={() => setSubTab(key)}
+                >
+                  <span>{label}</span>
+                  {count > 0 && <span className="wb-subtab-count wb-cm-subtab-count wb-num">{count}</span>}
+                </button>
+              </span>
             ))}
           </div>
         </>
@@ -2208,6 +2258,24 @@ export function ComputeMatrixView({
                         <MathText text={studyDetail.scientific_intent} />
                       </p>
                     )}
+                  {linkedStudyClaims.length > 0 && onOpenClaim && (
+                    <div className="wb-study-claims-row" aria-label="Linked claims in Knowledge Map">
+                      <span className="wb-const-label">Claims</span>
+                      <div className="wb-study-claim-pills">
+                        {linkedStudyClaims.map((cid) => (
+                          <button
+                            key={cid}
+                            type="button"
+                            className="wb-study-claim-pill wb-num"
+                            title={`Jump to ${cid} in Knowledge Map`}
+                            onClick={() => onOpenClaim(cid)}
+                          >
+                            {cid} ↗
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {(studyDetail.running_count ?? 0) > 0 && (() => {
@@ -2487,6 +2555,45 @@ export function ComputeMatrixView({
                 <div className="wb-subview-content">
                   {subTab === 'overview' && (
                     <div key={`${studyDetail.study_id}:overview`} className="wb-overview-pane">
+                      {viewWarnings.length > 0 && (
+                        <div className="wb-overlap-warning" role="status">
+                          <strong>Interactive plot warnings:</strong>{' '}
+                          {viewWarnings
+                            .map((w) => `${basenameOf(w.path)}: ${sanitizeDisplayText(w.error)}`)
+                            .join(' · ')}
+                        </div>
+                      )}
+
+                      {customViews.length > 0 && (
+                        <section
+                          className="wb-overview-views wb-overview-views-primary"
+                          aria-label="Interactive views"
+                        >
+                          <div className="wb-overview-section-head">
+                            <h3 className="wb-section-heading">Interactive Views</h3>
+                          </div>
+                          <div className="wb-custom-views-list">
+                            {customViews.map((view) => (
+                              <StudyViewCard
+                                key={view.id}
+                                view={view}
+                                studyDetail={studyDetail}
+                                transport={transport}
+                                onSelectRunId={handleInspectRun}
+                                onDelete={(id) => void handleUnpinOverviewView(id)}
+                              />
+                            ))}
+                          </div>
+                        </section>
+                      )}
+
+                      {inspectors.length > 0 && (
+                        <StudyInspectorsSection
+                          studyDetail={studyDetail}
+                          transport={transport}
+                        />
+                      )}
+
                       {varyingEntries.length > 0 && (
                         <div className="wb-sweep-axes">
                           {varyingEntries.map(([k, vals]) => {
@@ -2671,13 +2778,30 @@ export function ComputeMatrixView({
                             <>
                               <p className="wb-empty-title">No plots attached to this study yet</p>
                               <p className="wb-empty-sub">
-                                Switch to Data, Runs{isMultiRunSweep ? ', or Sweep' : ''} to inspect datasets and observables.
+                                {(() => {
+                                  const secondaryLabels = visibleSubTabs
+                                    .filter((t) => t.secondary)
+                                    .map((t) => t.label);
+                                  if (secondaryLabels.length === 0) {
+                                    return 'Run or attach a plot to populate this study.';
+                                  }
+                                  const joined =
+                                    secondaryLabels.length === 1
+                                      ? secondaryLabels[0]
+                                      : `${secondaryLabels.slice(0, -1).join(', ')} or ${secondaryLabels[secondaryLabels.length - 1]}`;
+                                  return `Switch to ${joined} to inspect datasets and observables.`;
+                                })()}
                               </p>
                             </>
                           )}
                         </div>
                       ) : (
                         <>
+                          {galleryItems.length > 0 && (customViews.length > 0 || inspectors.length > 0) && (
+                            <div className="wb-overview-section-head wb-overview-figures-head">
+                              <h3 className="wb-section-heading">Summary Figures</h3>
+                            </div>
+                          )}
                           {galleryItems.length > 0 && (
                             <div
                               className={`wb-gallery-grid ${galleryItems.length === 1 ? 'is-single' : ''} ${
@@ -2807,44 +2931,6 @@ export function ComputeMatrixView({
                             </div>
                           )}
 
-                          {viewWarnings.length > 0 && (
-                            <div className="wb-overlap-warning" role="status">
-                              <strong>Pinned view warnings:</strong>{' '}
-                              {viewWarnings
-                                .map((w) => `${basenameOf(w.path)}: ${sanitizeDisplayText(w.error)}`)
-                                .join(' · ')}
-                            </div>
-                          )}
-
-                          {customViews.length > 0 && (
-                            <section
-                              className="wb-overview-views"
-                              aria-label="Pinned interactive views"
-                            >
-                              <div className="wb-overview-section-head">
-                                <h3 className="wb-section-heading">Pinned Views</h3>
-                              </div>
-                              <div className="wb-custom-views-list">
-                                {customViews.map((view) => (
-                                  <StudyViewCard
-                                    key={view.id}
-                                    view={view}
-                                    studyDetail={studyDetail}
-                                    transport={transport}
-                                    onSelectRunId={handleInspectRun}
-                                    onDelete={(id) => void handleUnpinOverviewView(id)}
-                                  />
-                                ))}
-                              </div>
-                            </section>
-                          )}
-
-                          {inspectors.length > 0 && (
-                            <StudyInspectorsSection
-                              studyDetail={studyDetail}
-                              transport={transport}
-                            />
-                          )}
                         </>
                       )}
                     </div>
