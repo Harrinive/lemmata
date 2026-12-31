@@ -204,6 +204,198 @@ def test_figure_captions_persist_via_log_study_run_and_fall_back_to_claim_labels
 
 
 @pytest.mark.unit
+def test_knowledge_graph_figure_previews_surface_claim_labels_and_registry_captions(
+    tmp_path: Path,
+) -> None:
+    _write_conventions(tmp_path / "lemmata" / "conventions.yaml")
+    fig1 = tmp_path / "runs" / "fig1_registry_only.png"
+    fig2 = tmp_path / "runs" / "fig2_claim_label.png"
+    fig3 = tmp_path / "runs" / "fig3_label_override.png"
+    fig4 = tmp_path / "runs" / "fig4_filename_echo.png"
+    for fp in (fig1, fig2, fig3, fig4):
+        _write_tiny_png(fp)
+
+    mcp = build_workbench_mcp_server(tmp_path, include_cluster_tool=False)
+    tools: dict[str, Any] = mcp._tool_manager._tools
+
+    logged = tools["log_study_run"].fn(
+        name="caption_propagation",
+        study="Caption Propagation Check",
+        figures=[
+            "runs/fig1_registry_only.png",
+            "runs/fig3_label_override.png",
+        ],
+        figure_captions={
+            "runs/fig1_registry_only.png": "Survival share (% of 12 runs) across rule ablations on a 24x24 flat grid.",
+            "runs/fig3_label_override.png": "Registry fallback caption.",
+        },
+        workspace=str(tmp_path),
+    )
+    assert "error" not in logged
+
+    rec = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "C-01",
+                "kind": "numeric",
+                "title": "Knowledge Map surfaces figure captions from claims and runs",
+                "statement": "Attached figures carry reading keys for axes, controls, and setup.",
+                "artifacts": [
+                    {"file": "runs/fig1_registry_only.png", "role": "figure"},
+                    {
+                        "file": "runs/fig2_claim_label.png",
+                        "role": "figure",
+                        "label": "Mean pairwise memory magnitude $|\\tanh(0.01 r)|$ over 150 rounds.",
+                    },
+                    {
+                        "file": "runs/fig3_label_override.png",
+                        "role": "figure",
+                        "label": "Claim-specific axis key overriding registry caption.",
+                    },
+                    {
+                        "file": "runs/fig4_filename_echo.png",
+                        "role": "figure",
+                        "label": "fig4_filename_echo.png",
+                    },
+                ],
+            }
+        ],
+        workspace=str(tmp_path),
+    )
+    assert "error" not in rec
+
+    graph = WorkbenchService(tmp_path).get_knowledge_graph()
+    c01 = next(n for n in graph["nodes"] if n["id"] == "C-01")
+    by_path = {fp["path"]: fp for fp in c01["figure_previews"]}
+
+    assert (
+        by_path["runs/fig1_registry_only.png"].get("caption")
+        == "Survival share (% of 12 runs) across rule ablations on a 24x24 flat grid."
+    )
+    assert (
+        by_path["runs/fig2_claim_label.png"].get("caption")
+        == "Mean pairwise memory magnitude $|\\tanh(0.01 r)|$ over 150 rounds."
+    )
+    assert (
+        by_path["runs/fig3_label_override.png"].get("caption")
+        == "Claim-specific axis key overriding registry caption."
+    )
+    assert not by_path["runs/fig4_filename_echo.png"].get("caption")
+
+
+@pytest.mark.unit
+def test_log_study_run_warns_when_figures_lack_captions_and_clears_when_captioned(
+    tmp_path: Path,
+) -> None:
+    _write_conventions(tmp_path / "lemmata" / "conventions.yaml")
+    fig = tmp_path / "runs" / "fig_uncaptioned.png"
+    _write_tiny_png(fig)
+
+    mcp = build_workbench_mcp_server(tmp_path, include_cluster_tool=False)
+    tools: dict[str, Any] = mcp._tool_manager._tools
+
+    uncaptioned = tools["log_study_run"].fn(
+        name="uncaptioned_sweep",
+        study="Uncaptioned Sweep",
+        figures=["runs/fig_uncaptioned.png"],
+        workspace=str(tmp_path),
+    )
+    assert "error" not in uncaptioned
+    assert "figure_caption_warning" in uncaptioned
+    assert "runs/fig_uncaptioned.png" in uncaptioned["figure_caption_warning"]
+    assert "figure_captions" in uncaptioned["figure_caption_warning"]
+
+    placeholder = tools["log_study_run"].fn(
+        name="placeholder_sweep",
+        study="Uncaptioned Sweep",
+        figures=["runs/fig_uncaptioned.png"],
+        figure_captions={"runs/fig_uncaptioned.png": "fig_uncaptioned.png"},
+        workspace=str(tmp_path),
+    )
+    assert "error" not in placeholder
+    assert "figure_caption_warning" in placeholder
+
+    generic = tools["log_study_run"].fn(
+        name="generic_sweep",
+        study="Uncaptioned Sweep",
+        figures=["runs/fig_uncaptioned.png"],
+        figure_captions={"runs/fig_uncaptioned.png": "Figure"},
+        workspace=str(tmp_path),
+    )
+    assert "error" not in generic
+    assert "figure_caption_warning" in generic
+
+    captioned = tools["log_study_run"].fn(
+        name="captioned_sweep",
+        study="Uncaptioned Sweep",
+        figures=["runs/fig_uncaptioned.png"],
+        figure_captions={
+            "runs/fig_uncaptioned.png": "X-axis: drive power; Y-axis: readout error (%) over 20 seeds."
+        },
+        workspace=str(tmp_path),
+    )
+    assert "error" not in captioned
+    assert "figure_caption_warning" not in captioned
+
+
+@pytest.mark.unit
+def test_figure_captions_do_not_bleed_across_same_basename_directories(
+    tmp_path: Path,
+) -> None:
+    _write_conventions(tmp_path / "lemmata" / "conventions.yaml")
+    fig_a = tmp_path / "runs" / "a" / "summary.png"
+    fig_b = tmp_path / "runs" / "b" / "summary.png"
+    _write_tiny_png(fig_a)
+    _write_tiny_png(fig_b)
+
+    mcp = build_workbench_mcp_server(tmp_path, include_cluster_tool=False)
+    tools: dict[str, Any] = mcp._tool_manager._tools
+
+    logged = tools["log_study_run"].fn(
+        name="same_basename_check",
+        study="Same Basename Check",
+        figures=["runs/a/summary.png", "runs/b/summary.png"],
+        figure_captions={
+            "runs/a/summary.png": "Study A: anharmonicity vs external flux across 10 seeds."
+        },
+        workspace=str(tmp_path),
+    )
+    assert "error" not in logged
+    assert "figure_caption_warning" in logged
+    assert "runs/b/summary.png" in logged["figure_caption_warning"]
+    assert "runs/a/summary.png" not in logged["figure_caption_warning"]
+
+    rec = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "C-A",
+                "kind": "numeric",
+                "title": "Study A summary carries its own caption",
+                "statement": "Study A takeaway.",
+                "artifacts": [{"file": "runs/a/summary.png", "role": "figure"}],
+            },
+            {
+                "id": "C-B",
+                "kind": "numeric",
+                "title": "Study B summary stays uncaptioned",
+                "statement": "Study B takeaway.",
+                "artifacts": [{"file": "runs/b/summary.png", "role": "figure"}],
+            },
+        ],
+        workspace=str(tmp_path),
+    )
+    assert "error" not in rec
+
+    graph = WorkbenchService(tmp_path).get_knowledge_graph()
+    nodes = {n["id"]: n for n in graph["nodes"]}
+    assert (
+        nodes["C-A"]["figure_previews"][0].get("caption")
+        == "Study A: anharmonicity vs external flux across 10 seeds."
+    )
+    assert not nodes["C-B"]["figure_previews"][0].get("caption")
+
+
+@pytest.mark.unit
 def test_run_heartbeat_ttl_reconciles_quickly_without_shrinking_session_ttl() -> None:
     now = datetime.now(UTC)
     assert _DEFAULT_RUNNING_TTL_S == 1800.0

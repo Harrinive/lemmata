@@ -412,3 +412,53 @@ def test_prompts_cover_model_ic_premise_revision_and_edge_removal() -> None:
     assert "remove:true" in corpus.lower()
 
 
+@pytest.mark.unit
+def test_prompts_and_mcp_enforce_self_contained_figures_captions_and_plain_definitions(
+    tmp_path: Path,
+) -> None:
+    from lemmata_kg.curator import _CURATOR_SYSTEM_PROMPT
+    from lemmata_kg.organizer import CorpusInventory, GraphStructureAudit
+    from lemmata_kg.synthesizer import (
+        _build_cold_referee_prompt,
+        _build_stage3_editor_prompt,
+        _build_stage4_pruner_prompt,
+    )
+
+    ctx = (REPO_ROOT / "plugins" / "lemmata" / "prompts" / "physics_context.md").read_text(
+        encoding="utf-8"
+    )
+    skill = (REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    corpus = (REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "corpus.md").read_text(
+        encoding="utf-8"
+    )
+
+    for text in (ctx, skill):
+        lowered = text.lower()
+        assert "figure_captions" in lowered
+        assert "axes" in lowered
+        assert "controls" in lowered or "denominators" in lowered
+        assert "jargon" in lowered or "shorthand" in lowered
+        assert "raw code" in lowered or "code keys" in lowered or "code ids" in lowered
+
+    corpus_lower = corpus.lower()
+    assert "label" in corpus_lower and "axes" in corpus_lower
+    assert "jargon" in corpus_lower or "shorthand" in corpus_lower
+
+    srv_local = build_workbench_mcp_server(tmp_path, include_cluster_tool=False)
+    tools_by_name = {t.name: t.description or "" for t in asyncio.run(srv_local.list_tools())}
+    assert "figure_captions" in tools_by_name["log_study_run"].lower()
+    assert "caption" in tools_by_name["record_claims"].lower() or "label" in tools_by_name["record_claims"].lower()
+
+    curator_lower = _CURATOR_SYSTEM_PROMPT.lower()
+    assert "axes" in curator_lower and "caption" in curator_lower
+
+    stage3 = _build_stage3_editor_prompt(CorpusInventory(workspace_root="/tmp", families=[]), []).lower()
+    referee = _build_cold_referee_prompt([], GraphStructureAudit(workspace_root="/tmp"), [], []).lower()
+    pruner = _build_stage4_pruner_prompt([], GraphStructureAudit(workspace_root="/tmp"), []).lower()
+    assert "axes" in stage3 and "jargon" in stage3
+    assert "uncaptioned_figure_claim_ids" in referee
+    assert "uncaptioned_figure_claim_ids" in pruner
+
+

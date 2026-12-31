@@ -36,6 +36,7 @@ import {
 
 import { createPortal } from 'react-dom';
 import { groupActiveWorkByClaim } from '../activeWork';
+import { resolveClaimFigureCaption } from '../figureCaption';
 import {
   usePresenceTransition,
   useRetainedPresence,
@@ -461,6 +462,7 @@ interface LightboxFigure {
   title: string;
   name: string;
   path: string;
+  caption?: string;
   node?: GraphNode;
 }
 
@@ -757,6 +759,7 @@ interface ClaimCardData extends Record<string, unknown> {
   fullSrc: string | null;
   figureName: string;
   figurePath: string;
+  figureCaption?: string;
   onSelectClaim: (claimId: string, ev?: ReactMouseEvent) => void;
   onHoverClaim: (claimId: string | null) => void;
   onOpenPrimarySource: (claim: GraphNode) => void;
@@ -1566,6 +1569,7 @@ interface ClaimCardFaceProps {
   fullSrc: string | null;
   figureName: string;
   figurePath: string;
+  figureCaption?: string;
   liveState: LiveWorkState | null;
   liveProgress: ClaimLiveProgressInfo | null;
   liveTooltip: string;
@@ -1584,6 +1588,7 @@ const ClaimCardFace = memo(function ClaimCardFace({
   fullSrc,
   figureName,
   figurePath,
+  figureCaption,
   liveState,
   liveProgress,
   liveTooltip,
@@ -1844,6 +1849,7 @@ const ClaimCardFace = memo(function ClaimCardFace({
               title: claim.title,
               name: figureName,
               path: figurePath,
+              caption: figureCaption,
               node: claim,
             });
           }}
@@ -1946,6 +1952,7 @@ const ClaimCardNode = memo(function ClaimCardNode({
     fullSrc,
     figureName,
     figurePath,
+    figureCaption,
     onSelectClaim,
     onHoverClaim,
     onOpenPrimarySource,
@@ -2103,6 +2110,7 @@ const ClaimCardNode = memo(function ClaimCardNode({
         fullSrc={fullSrc}
         figureName={figureName}
         figurePath={figurePath}
+        figureCaption={figureCaption}
         liveState={liveState}
         liveProgress={liveProgress}
         liveTooltip={liveTooltip}
@@ -4684,7 +4692,7 @@ function KnowledgeMapInner({
       lines.push(
         isRevise
           ? `Investigate the cross-check discrepancy above and improve or correct claim [${claim.id}] (and its underlying derivation, code, or data if needed). Update the claim via record_claims(...) — or propose_knowledge_refactor if it is accepted/protected — and record the updated crosscheck outcome once resolved.`
-          : `Independently cross-check the underlying derivation, code, or data against the claim statement, units/conventions, and parameter regime (re-derive, test a limiting case, or spot-check numerically rather than trusting prose). Record the result with record_claims(claims=[{"id": "${claim.id}", "crosscheck": {"outcome": "clean"|"discrepancy", "note": "..."}}]). Cross-checking does not auto-accept the claim; if wording or data needs fixing, also record or propose the correction.`,
+          : `Independently cross-check the underlying derivation, code, or data against the claim statement, units/conventions, parameter regime, and attached figure labels/captions (re-derive, test a limiting case, or spot-check numerically rather than trusting prose; flag undefined jargon/abbreviations, raw code identifiers, or uncaptioned/ambiguous axes and controls). Record the result with record_claims(claims=[{"id": "${claim.id}", "crosscheck": {"outcome": "clean"|"discrepancy", "note": "..."}}]). Cross-checking does not auto-accept the claim; if wording, figure captions, or data need fixing, also record or propose the correction.`,
       );
       const prompt = lines.join('\n');
 
@@ -5271,8 +5279,8 @@ function KnowledgeMapInner({
         isRevise
           ? `Investigate the cross-check discrepancies above and improve or correct each claim (and its underlying derivation, code, or data if needed). Where your environment supports subagents, consider spawning parallel subagents (for example, one per independent claim or closely related group) to divide the work efficiently, though you may handle tightly coupled or quick claims sequentially. Update each claim via record_claims(...) — or propose_knowledge_refactor for accepted/protected claims — and record the updated crosscheck outcome once resolved.`
           : options?.foundationFirst
-            ? `Independently cross-check each claim above in foundation-to-downstream order against its underlying derivation, code, or data, verifying the exact statement, units/conventions, and parameter regime (re-derive, test a limiting case, or spot-check numerically rather than trusting prose). Where your environment supports subagents, consider spawning parallel subagents for independent claims at the same layer while checking prerequisites before claims that rely on them. Record each result individually with record_claims(claims=[{"id": "<claim_id>", "crosscheck": {"outcome": "clean"|"discrepancy", "note": "..."}}]). Cross-checking does not auto-accept claims; if wording or data needs fixing, also record or propose the correction.`
-            : `Independently cross-check each claim above against its underlying derivation, code, or data, verifying the exact statement, units/conventions, and parameter regime (re-derive, test a limiting case, or spot-check numerically rather than trusting prose). Where your environment supports subagents, consider spawning parallel subagents (for example, one per claim or closely related group) to divide the verification work efficiently, though you may verify tightly coupled or quick claims sequentially. Record each result individually with record_claims(claims=[{"id": "<claim_id>", "crosscheck": {"outcome": "clean"|"discrepancy", "note": "..."}}]). Cross-checking does not auto-accept claims; if wording or data needs fixing, also record or propose the correction.`,
+            ? `Independently cross-check each claim above in foundation-to-downstream order against its underlying derivation, code, or data, verifying the exact statement, units/conventions, parameter regime, and attached figure labels/captions (re-derive, test a limiting case, or spot-check numerically rather than trusting prose; flag undefined jargon/abbreviations, raw code identifiers, or uncaptioned/ambiguous axes and controls). Where your environment supports subagents, consider spawning parallel subagents for independent claims at the same layer while checking prerequisites before claims that rely on them. Record each result individually with record_claims(claims=[{"id": "<claim_id>", "crosscheck": {"outcome": "clean"|"discrepancy", "note": "..."}}]). Cross-checking does not auto-accept claims; if wording, figure captions, or data need fixing, also record or propose the correction.`
+            : `Independently cross-check each claim above against its underlying derivation, code, or data, verifying the exact statement, units/conventions, parameter regime, and attached figure labels/captions (re-derive, test a limiting case, or spot-check numerically rather than trusting prose; flag undefined jargon/abbreviations, raw code identifiers, or uncaptioned/ambiguous axes and controls). Where your environment supports subagents, consider spawning parallel subagents (for example, one per claim or closely related group) to divide the verification work efficiently, though you may verify tightly coupled or quick claims sequentially. Record each result individually with record_claims(claims=[{"id": "<claim_id>", "crosscheck": {"outcome": "clean"|"discrepancy", "note": "..."}}]). Cross-checking does not auto-accept claims; if wording, figure captions, or data need fixing, also record or propose the correction.`,
       );
       const prompt = lines.join('\n');
       const ids = claims.map((c) => c.id);
@@ -7105,6 +7113,7 @@ function KnowledgeMapInner({
       let fullSrc: string | null = null;
       let figureName = '';
       let figurePath = '';
+      let figureCaption: string | undefined;
 
       if (isDetailed && hasPlot) {
         const preview = claim.figure_previews?.find(
@@ -7127,6 +7136,12 @@ function KnowledgeMapInner({
         );
         figurePath = relPath ?? '';
         figureName = preview?.name || (relPath ? basenameOf(relPath) : 'Claim figure');
+        figureCaption = resolveClaimFigureCaption(
+          figurePath,
+          figureName,
+          preview ? [preview] : undefined,
+          claim.artifacts,
+        );
       }
 
       const nextParentId = pos.parentId ?? undefined;
@@ -7154,6 +7169,7 @@ function KnowledgeMapInner({
         prevData.fullSrc === fullSrc &&
         prevData.figureName === figureName &&
         prevData.figurePath === figurePath &&
+        prevData.figureCaption === figureCaption &&
         prevData.onSelectClaim === handleClickClaimCard &&
         prevData.onHoverClaim === handleHoverClaim &&
         prevData.onOpenPrimarySource === handleOpenPrimarySource &&
@@ -7191,6 +7207,7 @@ function KnowledgeMapInner({
           fullSrc,
           figureName,
           figurePath,
+          figureCaption,
           onSelectClaim: handleClickClaimCard,
           onHoverClaim: handleHoverClaim,
           onOpenPrimarySource: handleOpenPrimarySource,
@@ -9394,6 +9411,16 @@ function KnowledgeMapInner({
               ? (liveSlideNode.file ?? '').trim() || `lemmata/claims/${liveSlideNode.id}.md`
               : '';
 
+            const slideFigureCaption = liveSlideNode
+              ? resolveClaimFigureCaption(
+                  activeLightbox.path,
+                  activeLightbox.name,
+                  liveSlideNode.figure_previews,
+                  liveSlideNode.artifacts,
+                  activeLightbox.caption,
+                )
+              : activeLightbox.caption;
+
             return (
               <ExpandedSlideView
                 open={Boolean(lightboxFigure)}
@@ -9401,6 +9428,7 @@ function KnowledgeMapInner({
                 alt={stripLatexToAccessibleText(activeLightbox.name || activeLightbox.title)}
                 figurePath={activeLightbox.path}
                 figureFilename={activeLightbox.name}
+                figureCaption={slideFigureCaption}
                 eyebrow={
                   liveSlideNode
                     ? `${liveSlideNode.cluster || liveSlideNode.topic || 'General'} · ${liveSlideNode.id}`

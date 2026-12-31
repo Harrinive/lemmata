@@ -43,6 +43,7 @@ from lemmata_core.models import (
     select_claim_receipt,
 )
 from lemmata_core.paths import is_standalone_tex_figure, resolve_workspace_file
+from lemmata_core.text_sanitize import clean_figure_caption
 from pydantic import BaseModel, Field
 
 from lemmata_kg.engine import KnowledgeGraphEngine
@@ -542,6 +543,7 @@ class GraphStructureAudit(BaseModel):
     verbose_edge_notes: list[str] = Field(default_factory=list)
     figure_source_without_image_ids: list[str] = Field(default_factory=list)
     figure_source_suggestions: dict[str, str] = Field(default_factory=dict)
+    uncaptioned_figure_claim_ids: list[str] = Field(default_factory=list)
     attached_figure_claim_count: int = 0
     unillustrated_workspace_figures: bool = False
     epistemic_tension_ids: list[str] = Field(default_factory=list)
@@ -2224,6 +2226,62 @@ def _is_verbose_edge_note(note: str) -> bool:
     return bool(_MULTI_SENTENCE_SPLIT_RE.search(plain))
 
 
+def _load_registry_figure_captions(root: Path) -> dict[str, str]:
+    fig_log = root / LEMMATA_DIR / "figures.jsonl"
+    if not fig_log.is_file():
+        return {}
+    captions: dict[str, str] = {}
+    try:
+        lines = fig_log.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {}
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, Mapping):
+            continue
+        raw_path = str(row.get("fig_path") or row.get("path") or "").strip().replace("\\", "/")
+        if not raw_path:
+            continue
+        norm_path = resolve_workspace_file(root, raw_path) or raw_path
+        cleaned_cap = clean_figure_caption(row.get("caption"), norm_path, raw_path)
+        if not cleaned_cap:
+            continue
+        captions[norm_path] = cleaned_cap
+    return captions
+
+
+def _claim_has_uncaptioned_figure(
+    root: Path,
+    node: ClaimNode,
+    registry_captions: Mapping[str, str],
+) -> bool:
+    for art in node.artifacts:
+        if not art.file:
+            continue
+        checked = resolve_workspace_file(root, art.file)
+        if checked is None:
+            continue
+        target = root / checked
+        ext = target.suffix.lower()
+        is_renderable = ext in _RENDERABLE_IMAGE_SUFFIXES or (
+            ext == ".tex" and is_standalone_tex_figure(target)
+        )
+        if not is_renderable:
+            continue
+        if clean_figure_caption(art.label, checked):
+            continue
+        reg_cap = registry_captions.get(checked)
+        if clean_figure_caption(reg_cap, checked):
+            continue
+        return True
+    return False
+
+
 def _has_renderable_image_artifact(root: Path, node: ClaimNode) -> bool:
     """Return True iff the claim attaches a valid on-disk figure image or standalone TeX/TikZ figure."""
     for art in node.artifacts:
@@ -2575,9 +2633,13 @@ def analyze_knowledge_graph(
     )
     attached_figure_claim_count = 0
     figure_source_suggestions: dict[str, str] = {}
+    registry_figure_captions = _load_registry_figure_captions(root)
+    uncaptioned_figure_claim_ids: list[str] = []
     for node in active_nodes:
         if _has_renderable_image_artifact(root, node):
             attached_figure_claim_count += 1
+            if _claim_has_uncaptioned_figure(root, node, registry_figure_captions):
+                uncaptioned_figure_claim_ids.append(node.id)
             continue
         for art in node.artifacts:
             if not art.file:
@@ -2587,6 +2649,7 @@ def analyze_knowledge_graph(
                 figure_source_suggestions[node.id] = suggested
                 break
     figure_source_without_image_ids = sorted(figure_source_suggestions)
+    uncaptioned_figure_claim_ids.sort()
 
     # Epistemic tension: stale/refuted/quarantined nodes or proposed claim-like nodes inside core cones
     core_cone_ids: set[str] = set()
@@ -2845,6 +2908,18 @@ def analyze_knowledge_graph(
             "Zero claims attach renderable figures (.png/.svg or standalone TikZ .tex) even though figures exist "
             "in the workspace. Attach key plots/schematics directly to the claims they illustrate."
         )
+    if uncaptioned_figure_claim_ids:
+        preview = ", ".join(uncaptioned_figure_claim_ids[:6])
+        extra = (
+            f" (+{len(uncaptioned_figure_claim_ids) - 6} more)"
+            if len(uncaptioned_figure_claim_ids) > 6
+            else ""
+        )
+        issues.append(
+            f"Active claims with uncaptioned figures ({len(uncaptioned_figure_claim_ids)}): "
+            f"{preview}{extra}. Add a figure artifact label or log_study_run figure_captions explaining "
+            "axes (units/denominators), plotted series/controls, and fixed setup."
+        )
     if epistemic_tension_ids:
         issues.append(
             f"Epistemic tension in core support cone ({len(epistemic_tension_ids)} unresolved/flagged claims): "
@@ -2912,6 +2987,7 @@ def analyze_knowledge_graph(
         verbose_edge_notes=verbose_edge_notes,
         figure_source_without_image_ids=figure_source_without_image_ids,
         figure_source_suggestions=figure_source_suggestions,
+        uncaptioned_figure_claim_ids=uncaptioned_figure_claim_ids,
         attached_figure_claim_count=attached_figure_claim_count,
         unillustrated_workspace_figures=unillustrated_workspace_figures,
         epistemic_tension_ids=epistemic_tension_ids,
@@ -3069,6 +3145,17 @@ def compact_structure_warnings(
             "No claims attach renderable figures (.png/.svg or standalone .tex) despite figures on disk; "
             "attach key plots/schematics from figure_files directly to the claims they illustrate."
         )
+    if audit.uncaptioned_figure_claim_ids:
+        preview = ", ".join(audit.uncaptioned_figure_claim_ids[:6])
+        extra = (
+            f" (+{len(audit.uncaptioned_figure_claim_ids) - 6} more)"
+            if len(audit.uncaptioned_figure_claim_ids) > 6
+            else ""
+        )
+        warnings.append(
+            f"Uncaptioned figures on active claims (add figure artifact label or log_study_run figure_captions "
+            f"for axes, units/denominators, controls, and setup): {preview}{extra}."
+        )
     if audit.orphan_claim_ids:
         warnings.append(f"Orphan claims with zero edges: {', '.join(audit.orphan_claim_ids)}.")
     if audit.missing_core_spine and audit.total_claims >= 3:
@@ -3109,6 +3196,7 @@ def audit_graph_compact(
         "meta_verb_title_ids": list(audit.meta_verb_title_ids),
         "verbose_edge_notes": list(audit.verbose_edge_notes),
         "figure_source_without_image_ids": list(audit.figure_source_without_image_ids),
+        "uncaptioned_figure_claim_ids": list(audit.uncaptioned_figure_claim_ids),
         "attached_figure_claim_count": audit.attached_figure_claim_count,
         "unillustrated_workspace_figures": audit.unillustrated_workspace_figures,
         "has_cycles": audit.has_dependency_cycle,

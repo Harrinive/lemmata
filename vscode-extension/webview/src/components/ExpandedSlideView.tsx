@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
+import { resolveFigureCaption } from '../figureCaption';
 import { usePresenceTransition } from '../hooks/usePresenceTransition';
 import { openFigureFile } from '../transport';
 import type { WorkbenchTransport } from '../types';
@@ -229,6 +230,7 @@ export interface ExpandedSlideViewProps {
   alt?: string;
   figurePath?: string;
   figureFilename?: string;
+  figureCaption?: string;
   eyebrow?: string;
   title: string;
   badges?: ReactNode;
@@ -256,6 +258,7 @@ export function ExpandedSlideView({
   alt,
   figurePath,
   figureFilename,
+  figureCaption,
   eyebrow,
   title,
   badges,
@@ -338,6 +341,11 @@ export function ExpandedSlideView({
     }
     return accessibleTitle;
   }, [figureFilename, accessibleTitle]);
+
+  const resolvedFigureCaption = useMemo(
+    () => resolveFigureCaption(figureCaption, figureFilename, figurePath),
+    [figureCaption, figureFilename, figurePath],
+  );
 
   const effectiveNotesContent =
     typeof notesContent === 'string'
@@ -453,6 +461,14 @@ export function ExpandedSlideView({
               />
             </div>
           </div>
+          {resolvedFigureCaption && (
+            <div
+              className="wb-expanded-slide-figure-caption"
+              data-testid="expanded-slide-figure-caption"
+            >
+              <MathText text={resolvedFigureCaption} inlineOnly />
+            </div>
+          )}
         </div>
 
         <aside className="wb-expanded-slide-notes-pane" aria-label={notesHeading}>

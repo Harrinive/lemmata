@@ -130,7 +130,7 @@
   "scripts": {
     "build": "node ../scripts/build_canvas_bundle.mjs",
     "package": "npx --yes @vscode/vsce package --no-dependencies",
-    "test": "node -e \"const cp=require('node:child_process'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lemmata-ext-test-'));const entries=['src/acpiraRelay.test.ts','src/activeWork.test.ts'];try{const outs=entries.map((entry)=>{const out=path.join(dir,path.basename(entry,'.ts')+'.cjs');cp.execFileSync(path.join('node_modules','.bin',process.platform==='win32'?'esbuild.cmd':'esbuild'),[entry,'--bundle','--platform=node','--format=cjs','--target=node18','--outfile='+out],{stdio:'inherit'});return out;});cp.execFileSync(process.execPath,['--test',...outs],{stdio:'inherit'});}finally{fs.rmSync(dir,{recursive:true,force:true});}\"",
+    "test": "node -e \"const cp=require('node:child_process'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lemmata-ext-test-'));const entries=['src/acpiraRelay.test.ts','src/activeWork.test.ts','src/figureCaption.test.ts'];try{const outs=entries.map((entry)=>{const out=path.join(dir,path.basename(entry,'.ts')+'.cjs');cp.execFileSync(path.join('node_modules','.bin',process.platform==='win32'?'esbuild.cmd':'esbuild'),[entry,'--bundle','--platform=node','--format=cjs','--target=node18','--outfile='+out],{stdio:'inherit'});return out;});cp.execFileSync(process.execPath,['--test',...outs],{stdio:'inherit'});}finally{fs.rmSync(dir,{recursive:true,force:true});}\"",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.webview.json --noEmit"
   },
   "dependencies": {

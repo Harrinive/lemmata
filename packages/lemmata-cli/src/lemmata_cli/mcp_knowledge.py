@@ -1338,7 +1338,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
         edges: list[EdgeInput] | None = None,
         workspace: str | None = None,
     ) -> dict[str, Any]:
-        """Record stage-by-stage (or crosscheck existing id). Link new --supersedes--> old. Slide summary or para 1 states takeaway. Omit plot filenames; don't recite plotted numbers."""
+        """Record stage-by-stage (or crosscheck id). Link new --supersedes--> old. Slide summary/para 1 states takeaway; add figure label captions. Omit plot filenames; don't recite plotted numbers."""
         try:
             if not isinstance(claims, list) or not claims:
                 raise ValueError("claims must be a non-empty list of claim dicts.")

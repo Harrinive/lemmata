@@ -10,6 +10,7 @@ spans and prose spans so only genuine prose escapes are normalized.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any
 
 # Protected spans: fenced code, inline code, display math, inline math.
@@ -86,4 +87,34 @@ def normalize_regime_values(regime: dict[str, Any] | None) -> dict[str, Any]:
     return out
 
 
-__all__ = ["normalize_prose_escapes", "normalize_regime_values"]
+GENERIC_FIGURE_LABELS = frozenset(
+    {"figure", "plot", "chart", "image", "attached plot", "claim figure"}
+)
+
+
+def clean_figure_caption(raw: str | None, *paths: str | None) -> str:
+    """Return a single-line figure caption, or '' for empty, generic, or filename-only labels."""
+    text = re.sub(r"\s+", " ", normalize_prose_escapes(str(raw or ""), single_line=True)).strip()
+    if not text:
+        return ""
+    low = text.lower()
+    if low in GENERIC_FIGURE_LABELS:
+        return ""
+    for candidate in paths:
+        if not candidate:
+            continue
+        norm = str(candidate).strip().replace("\\", "/")
+        if not norm:
+            continue
+        cp = Path(norm)
+        if low in {norm.lower(), cp.name.lower(), cp.stem.lower()}:
+            return ""
+    return text
+
+
+__all__ = [
+    "GENERIC_FIGURE_LABELS",
+    "clean_figure_caption",
+    "normalize_prose_escapes",
+    "normalize_regime_values",
+]

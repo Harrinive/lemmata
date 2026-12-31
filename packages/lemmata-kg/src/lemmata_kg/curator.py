@@ -111,7 +111,9 @@ CurationDelta schema.
 Rules:
 1. Grounding: ONLY cite file paths, figure paths, run_ids, and receipt_ids that appear
    verbatim in the EvidenceBundle. NEVER invent file paths, run_ids, or citations.
-   Populate ArtifactRef with exact file, line_start, line_end, role, and optional label/anchor.
+   Populate ArtifactRef with exact file, line_start, line_end, role, and optional label/anchor;
+   for figure artifacts, set `label` to a concise reading-key caption stating what axes
+   (units/scale/denominator), plotted series/controls, and fixed setup show.
 2. Node kinds & epistemic honesty: Choose `kind` strictly from the 4 orthogonal values:
    `assumption` (premises, definitions, operational scope, parameter regimes), `analytic`
    (mathematical derivations, theorems, lemmas, analytical no-gos), `numeric` (simulations,
@@ -133,7 +135,9 @@ Rules:
    answering the central question), `"supporting"` for lemmas, methods, side branches,
    and audits, and `"archived"` for dropped, obsolete, or superseded ideas (with optional
    `priority_rationale` as archive reason).
-5. Physics clarity: Prioritize plain language over complicated jargon. Write concise,
+5. Physics clarity: Prioritize plain language over complicated jargon; define domain jargon,
+   coined shorthand, and non-obvious abbreviations or metrics on first use, avoid raw code
+   identifiers in prose/titles/regime, and explain counterintuitive plotted trends. Write concise,
    plain sentence-case statements (`Subject + verb`, <= 68 chars) for `title`s so each
    claim's result or logical role is immediately clear — avoid imperative meta-verbs
    ("Prove/Show/Define..."), Title-Case noun stacks, and "method and result" bundles

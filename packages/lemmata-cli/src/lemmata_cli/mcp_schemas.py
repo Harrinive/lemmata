@@ -181,7 +181,7 @@ _LinkId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 class ArtifactInput(BaseModel):
-    """Pointer (anchor over lines; .png/.svg/standalone .tex figs; role/label auto)."""
+    """Pointer (anchor over lines; .png/.svg/standalone .tex figs with caption label; role auto)."""
 
     model_config = ConfigDict(extra="forbid")
 
