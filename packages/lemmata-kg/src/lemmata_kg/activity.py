@@ -572,7 +572,10 @@ def update_activity_state(
     replace_claims: bool = False,
 ) -> WorkActivity | None:
     """Update the state (and optional summary or claim links) of a tracked `WorkActivity`."""
-    with file_lock(_activity_path(workspace)):
+    path = _activity_path(workspace)
+    if not path.is_file():
+        return None
+    with file_lock(path):
         raw_items = _load_ledger_items(workspace)
         if not raw_items:
             return None
@@ -605,7 +608,10 @@ def update_activity_state(
 
 def remove_activity(workspace: Path | str, activity_id: str) -> bool:
     """Remove an activity entry by `id` from `.lemmata/activity.json`."""
-    with file_lock(_activity_path(workspace)):
+    path = _activity_path(workspace)
+    if not path.is_file():
+        return False
+    with file_lock(path):
         raw_items = _load_ledger_items(workspace)
         if not raw_items:
             return False
@@ -626,6 +632,8 @@ def _unlink_slurm_job_claim(workspace: Path | str, activity_id: str, claim_id: s
     cluster_key = parts[1].strip().lower()
     job_id = parts[2].strip()
     jobs_path = Path(workspace).expanduser().resolve() / LOCAL_STATE_DIR / "cluster_jobs.json"
+    if not jobs_path.is_file():
+        return False
     with file_lock(jobs_path):
         if not jobs_path.is_file():
             return False
@@ -684,30 +692,32 @@ def unlink_activity_claim(workspace: Path | str, activity_id: str, claim_id: str
         return False
 
     ledger_changed = False
-    with file_lock(_activity_path(workspace)):
-        raw_items = _load_ledger_items(workspace)
-        items, pruned_changed = _prune_ledger_items(raw_items)
-        next_items: list[WorkActivity] = []
-        for item in items:
-            if item.id != activity_id:
-                next_items.append(item)
-                continue
-            if not any(c.strip() == cid for c in item.claim_ids):
-                next_items.append(item)
-                continue
-            ledger_changed = True
-            remaining_claims = [
-                c.strip() for c in item.claim_ids if c.strip() and c.strip() != cid
-            ]
-            if remaining_claims:
-                next_items.append(
-                    item.model_copy(
-                        update={"claim_ids": remaining_claims, "updated_at": _utc_now_iso()}
+    path = _activity_path(workspace)
+    if path.is_file():
+        with file_lock(path):
+            raw_items = _load_ledger_items(workspace)
+            items, pruned_changed = _prune_ledger_items(raw_items)
+            next_items: list[WorkActivity] = []
+            for item in items:
+                if item.id != activity_id:
+                    next_items.append(item)
+                    continue
+                if not any(c.strip() == cid for c in item.claim_ids):
+                    next_items.append(item)
+                    continue
+                ledger_changed = True
+                remaining_claims = [
+                    c.strip() for c in item.claim_ids if c.strip() and c.strip() != cid
+                ]
+                if remaining_claims:
+                    next_items.append(
+                        item.model_copy(
+                            update={"claim_ids": remaining_claims, "updated_at": _utc_now_iso()}
+                        )
                     )
-                )
 
-        if ledger_changed or pruned_changed:
-            _save_ledger_items(workspace, next_items)
+            if ledger_changed or pruned_changed:
+                _save_ledger_items(workspace, next_items)
 
     if ledger_changed:
         _record_active_session_unlink(workspace, activity_id, cid)
@@ -1095,7 +1105,10 @@ def reconcile_archived_acpira_activities(
     now: datetime | None = None,
 ) -> list[str]:
     """Reconcile active Acpira chat activities against archived/trashed session status."""
-    with file_lock(_activity_path(workspace)):
+    path = _activity_path(workspace)
+    if not path.is_file():
+        return []
+    with file_lock(path):
         items = _load_ledger_items(workspace)
         target_ids: set[str] = set()
         for item in items:

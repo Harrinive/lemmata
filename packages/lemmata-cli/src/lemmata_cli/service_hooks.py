@@ -18,6 +18,7 @@ from lemmata_core import (
     KnowledgeEdge,
     evaluate_write_request,
     file_lock,
+    is_initialized_workspace,
     load_backtracks,
     load_conventions,
 )
@@ -152,6 +153,8 @@ class _HooksMixin(_ServiceBase):
         return None
 
     def _consume_researcher_delta_context(self, session_id: str) -> str | None:
+        if not is_initialized_workspace(self.workspace):
+            return None
         wm_path = self.workspace / ".lemmata" / "session_watermarks.json"
         history_path = self.workspace / ".lemmata" / "change_history.json"
         now_iso = datetime.now(UTC).isoformat(timespec="seconds")

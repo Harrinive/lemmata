@@ -2374,9 +2374,16 @@ def test_runtime_verify_ui_open_failure_strict_mentions_quote_cap_and_hooks_wate
         assert "sess-cap-69" in rt._pending_quoted_claims
         rt._pending_quoted_claims.clear()
 
-    # service_hooks: watermark recorded even before change_history.json exists, and >5 edits show overflow.
+    # Uninitialized non-Lemmata folders must not get `.lemmata/session_watermarks.json` created.
+    plain_ws = tmp_path / "plain-non-lemmata"
+    plain_ws.mkdir()
+    assert WorkbenchService(plain_ws).check_prompt_hooks(prompt_text="Initial turn", session_id="sess-plain") is None
+    assert not (plain_ws / ".lemmata").exists()
+
+    # Initialized workspace: watermark recorded even before change_history.json exists, and >5 edits show overflow.
     fresh_ws = tmp_path / "hooks-long-lived"
-    fresh_ws.mkdir()
+    (fresh_ws / "lemmata").mkdir(parents=True)
+    (fresh_ws / "lemmata" / "config.yaml").write_text("schema_version: 2\n", encoding="utf-8")
     svc = WorkbenchService(fresh_ws)
     assert svc.check_prompt_hooks(prompt_text="Initial turn", session_id="sess-long") is None
     wm_file = fresh_ws / ".lemmata" / "session_watermarks.json"

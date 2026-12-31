@@ -113,7 +113,12 @@ from lemmata_cli.vscode_workspace import (  # noqa: E402
     parse_remote_ssh_workspace,
 )
 from lemmata_cli.workbench_service import WorkbenchService  # noqa: E402
-from lemmata_core import WorkActivity  # noqa: E402
+from lemmata_core import (  # noqa: E402
+    RUNS_DB_REL,
+    RUNS_JSONL_REL,
+    WorkActivity,
+    is_initialized_workspace,
+)
 from lemmata_kg import (  # noqa: E402
     ACTIVE_STATES,
     AcpiraSessionStatus,
@@ -185,7 +190,7 @@ def _remember_activity_workspace(workspace: Path | str) -> Path | None:
         resolved = Path(workspace).expanduser().resolve()
     except OSError:
         return None
-    if not resolved.is_dir():
+    if not is_initialized_workspace(resolved):
         return None
     with _tracked_workspaces_lock:
         if resolved not in _tracked_activity_workspaces:
@@ -1489,16 +1494,20 @@ def on_prompt(params: dict[str, Any]) -> dict[str, Any] | None:
     is_first = bool(params.get("first", False))
 
     matched_ids: list[str] = []
+    initialized = is_initialized_workspace(svc.workspace)
     if svc.workspace.is_dir():
         quoted_ids: list[str] = []
         if session_id:
-            _remember_activity_workspace(svc.workspace)
+            if initialized:
+                _remember_activity_workspace(svc.workspace)
             plugin.set_cached_session_cwd(session_id, str(svc.workspace))
             plugin.note_active_session(session_id, str(svc.workspace))
             with _pending_quotes_lock:
                 _prune_pending_quotes_locked(time.monotonic())
                 popped = _pending_quoted_claims.pop(session_id, None)
                 quoted_ids = popped[1] if popped is not None else []
+        if not initialized:
+            return None
         with contextlib.suppress(Exception):
             valid_existing = _existing_claim_stems(svc.workspace)
             mentioned_ids = _extract_existing_claim_ids(
@@ -1580,6 +1589,8 @@ def _auto_mark_planned_run_running(workspace: Path, raw_input: dict[str, Any]) -
     matches = [m.group(1).lstrip("./") for m in _SCRIPT_PATH_RE.finditer(cmd_text)]
     if not matches:
         return
+    if not (workspace / RUNS_DB_REL).is_file() and not (workspace / RUNS_JSONL_REL).is_file():
+        return
     from datetime import UTC, datetime
 
     from lemmata_core import RunStatus
@@ -1629,7 +1640,7 @@ def _auto_mark_planned_run_running(workspace: Path, raw_input: dict[str, Any]) -
 def _touch_active_session_for_tool(workspace: Path, session_id: str) -> None:
     """Keep or revive a live session as `running` while its tools execute."""
     sid = session_id.strip()
-    if not sid or not workspace.is_dir():
+    if not sid or not is_initialized_workspace(workspace):
         return
     if _session_status(sid, allow_engine_lookup=False) in {"archived", "trashed"}:
         return
@@ -1778,7 +1789,7 @@ def on_turn_ended(event: dict[str, Any]) -> None:
             or ""
         )
     ws = _local_dir_if_exists(cwd_raw)
-    if ws is not None:
+    if ws is not None and is_initialized_workspace(ws):
         from lemmata_core.config import load_lemmata_config
 
         _remember_activity_workspace(ws)

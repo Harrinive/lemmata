@@ -35,6 +35,24 @@ def workspace_config_path(root: Path | str) -> Path:
     return Path(root) / CONFIG_REL
 
 
+def is_initialized_workspace(root: Path | str) -> bool:
+    """Return True iff `root` has tracked Lemmata project markers or local Lemmata state."""
+    ws = Path(root)
+    if not ws.is_dir():
+        return False
+    return (
+        (ws / CONFIG_REL).is_file()
+        or (ws / CONVENTIONS_REL).is_file()
+        or (ws / CLAIMS_REL).is_dir()
+        or (ws / BACKTRACKS_REL).is_file()
+        or (ws / RUNS_JSONL_REL).is_file()
+        or (ws / FIGURES_JSONL_REL).is_file()
+        or (ws / RUNS_DB_REL).is_file()
+        or (ws / LOCAL_STATE_DIR / "change_history.json").is_file()
+        or (ws / LOCAL_STATE_DIR / "activity.json").is_file()
+    )
+
+
 class HostProfile(BaseModel):
     """Connection metadata referencing an alias in `~/.ssh/config` (never stores secrets)."""
 

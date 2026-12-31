@@ -2082,3 +2082,78 @@ def test_acpira_statusbar_launchers_collapse_to_icon_only_when_header_narrow(
         if "Executable doesn't exist" in str(exc):
             pytest.skip(f"playwright chromium binary not installed: {exc}")
         raise
+
+
+@pytest.mark.unit
+def test_acpira_runtime_hooks_leave_uninitialized_workspace_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Uninitialized non-Lemmata repos must never get `.lemmata/` created by Acpira lifecycle hooks."""
+    import importlib.util
+
+    from lemmata_cli.workbench_service import WorkbenchService
+    from lemmata_kg import (
+        reconcile_archived_acpira_activities,
+        remove_activity,
+        update_activity_state,
+    )
+
+    spec = importlib.util.spec_from_file_location(
+        "_test_rt_uninitialized_ws", WORKBENCH_DIR / "runtime.py"
+    )
+    assert spec is not None and spec.loader is not None
+    rt = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rt)
+    monkeypatch.setattr(rt.plugin, "engine_connected", False)
+    monkeypatch.setattr(rt.plugin, "ui_post", lambda *args, **kwargs: None)
+    monkeypatch.setattr(rt.curator_scheduler, "schedule", lambda *args, **kwargs: None)
+    monkeypatch.setenv("LEMMATA_ACPIRA_SESSIONS_DB", "none")
+
+    plain_ws = tmp_path / "ordinary-code-repo"
+    plain_ws.mkdir()
+    (plain_ws / "app.py").write_text("print('hi')\n", encoding="utf-8")
+
+    rt.on_session_event({"type": "session.opened", "data": {"session": "sess-plain", "cwd": str(plain_ws)}})
+    assert (
+        rt.on_prompt(
+            {
+                "cwd": str(plain_ws),
+                "session": "sess-plain",
+                "text": "Review app.py and run pytest",
+                "first": True,
+            }
+        )
+        is None
+    )
+    assert (
+        rt.on_permission(
+            {
+                "cwd": str(plain_ws),
+                "session": "sess-plain",
+                "toolCall": {
+                    "name": "bash",
+                    "kind": "execute",
+                    "rawInput": {"command": "python app.py"},
+                },
+            }
+        )
+        is None
+    )
+    rt.on_turn_ended({"type": "turn.ended", "data": {"session": "sess-plain", "cwd": str(plain_ws)}})
+    rt.on_session_event({"type": "session.deleted", "data": {"session": "sess-plain", "cwd": str(plain_ws)}})
+    assert WorkbenchService(plain_ws).check_prompt_hooks(
+        prompt_text="Follow-up", session_id="sess-plain", is_first_turn=True
+    ) is None
+    assert reconcile_archived_acpira_activities(plain_ws) == []
+    assert update_activity_state(plain_ws, "sess-plain", "done") is None
+    assert remove_activity(plain_ws, "sess-plain") is False
+
+    assert not (plain_ws / ".lemmata").exists()
+    assert not (plain_ws / "lemmata").exists()
+
+    # Once initialized with `lemmata/config.yaml`, prompt tracking works normally.
+    (plain_ws / "lemmata").mkdir()
+    (plain_ws / "lemmata" / "config.yaml").write_text("schema_version: 2\n", encoding="utf-8")
+    rt.on_prompt({"cwd": str(plain_ws), "session": "sess-init", "text": "Start study", "first": True})
+    assert (plain_ws / ".lemmata" / "active_sessions.json").is_file()
+    assert (plain_ws / ".lemmata" / "session_watermarks.json").is_file()
