@@ -3,6 +3,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatNumber } from '../../physicsFormat';
 import type { InlineSeriesSpec } from '../../types';
 import { MathText, stripLatexToAccessibleText } from '../MathText';
+import {
+  type ProjectionPreset,
+  canvasPointFromClient,
+  computeAxisRange,
+  normToCube,
+  normalizePointRadii,
+  parseFiniteCoord,
+  presetAngles,
+  projectPoint3D,
+} from './scatter3dMath';
 
 export interface Scatter3DSeries extends InlineSeriesSpec {
   runIds?: Array<string | null>;
@@ -18,8 +28,6 @@ export interface InteractiveScatter3DProps {
   onSelectRunId?: (runId: string) => void;
   ariaLabel?: string;
 }
-
-type ProjectionPreset = '3d' | 'xy' | 'xz' | 'yz';
 
 const SCIENTIFIC_PALETTE = [
   '#4e8ff7',
@@ -56,29 +64,6 @@ interface ProjectedPoint {
   r: number;
 }
 
-function axisBounds(vals: number[]): [number, number] {
-  if (vals.length === 0) return [0, 1];
-  let lo = Infinity;
-  let hi = -Infinity;
-  for (const v of vals) {
-    if (v < lo) lo = v;
-    if (v > hi) hi = v;
-  }
-  if (!Number.isFinite(lo) || !Number.isFinite(hi)) return [0, 1];
-  if (Math.abs(hi - lo) < 1e-12) {
-    const pad = Math.abs(lo) > 1e-6 ? Math.abs(lo) * 0.1 : 1.0;
-    return [lo - pad, hi + pad];
-  }
-  const pad = (hi - lo) * 0.04;
-  return [lo - pad, hi + pad];
-}
-
-function normToCube(val: number, lo: number, hi: number, halfSpan: number): number {
-  const span = hi - lo;
-  if (span <= 1e-15) return 0;
-  return ((val - lo) / span * 2 - 1) * halfSpan;
-}
-
 export function InteractiveScatter3D({
   series,
   xLabel = 'X',
@@ -106,13 +91,15 @@ export function InteractiveScatter3D({
   const [hovered, setHovered] = useState<Point3D | null>(null);
   const [pinned, setPinned] = useState<Point3D | null>(null);
   const [canvasWidth, setCanvasWidth] = useState(640);
+  const [themeTick, setThemeTick] = useState(0);
 
   const halfSpan = 0.68;
 
-  const { points, xBounds, yBounds, zBounds, seriesMeta } = useMemo(() => {
+  const { points, xRange, yRange, zRange, seriesMeta } = useMemo(() => {
     const xs: number[] = [];
     const ys: number[] = [];
     const zs: number[] = [];
+    const rawSizes: Array<number | null> = [];
     const rawPts: Array<{
       seriesIdx: number;
       pointIdx: number;
@@ -122,7 +109,6 @@ export function InteractiveScatter3D({
       rawX: number;
       rawY: number;
       rawZ: number;
-      size: number | null;
       runId: string | null;
     }> = [];
 
@@ -138,24 +124,16 @@ export function InteractiveScatter3D({
       const zArr = s.z ?? [];
       const n = Math.min(s.x.length, s.y.length, zArr.length);
       for (let i = 0; i < n; i++) {
-        const vx = typeof s.x[i] === 'number' ? Number(s.x[i]) : Number(s.x[i]);
-        const vy = s.y[i];
-        const vz = zArr[i];
-        if (
-          typeof vx !== 'number' ||
-          typeof vy !== 'number' ||
-          typeof vz !== 'number' ||
-          !Number.isFinite(vx) ||
-          !Number.isFinite(vy) ||
-          !Number.isFinite(vz)
-        ) {
-          continue;
-        }
+        const vx = parseFiniteCoord(s.x[i]);
+        const vy = parseFiniteCoord(s.y[i]);
+        const vz = parseFiniteCoord(zArr[i]);
+        if (vx === null || vy === null || vz === null) continue;
         xs.push(vx);
         ys.push(vy);
         zs.push(vz);
         meta[si].count += 1;
         const sz = s.sizes && i < s.sizes.length ? s.sizes[i] : null;
+        rawSizes.push(typeof sz === 'number' && Number.isFinite(sz) ? sz : null);
         rawPts.push({
           seriesIdx: si,
           pointIdx: i,
@@ -165,53 +143,91 @@ export function InteractiveScatter3D({
           rawX: vx,
           rawY: vy,
           rawZ: vz,
-          size: typeof sz === 'number' && Number.isFinite(sz) ? sz : null,
           runId: s.runIds && i < s.runIds.length ? s.runIds[i] : null,
         });
       }
     });
 
-    const xb = axisBounds(xs);
-    const yb = axisBounds(ys);
-    const zb = axisBounds(zs);
+    const xr = computeAxisRange(xs);
+    const yr = computeAxisRange(ys);
+    const zr = computeAxisRange(zs);
+    const radii = normalizePointRadii(rawSizes);
 
-    const normalized: Point3D[] = rawPts.map((p) => {
-      const radius =
-        p.size !== null ? Math.max(2.6, Math.min(8.5, p.size)) : 3.8;
-      return {
-        seriesIdx: p.seriesIdx,
-        pointIdx: p.pointIdx,
-        seriesLabel: p.seriesLabel,
-        pointLabel: p.pointLabel,
-        color: p.color,
-        rawX: p.rawX,
-        rawY: p.rawY,
-        rawZ: p.rawZ,
-        nx: normToCube(p.rawX, xb[0], xb[1], halfSpan),
-        ny: normToCube(p.rawY, yb[0], yb[1], halfSpan),
-        nz: normToCube(p.rawZ, zb[0], zb[1], halfSpan),
-        radius,
-        runId: p.runId,
-      };
-    });
+    const normalized: Point3D[] = rawPts.map((p, idx) => ({
+      seriesIdx: p.seriesIdx,
+      pointIdx: p.pointIdx,
+      seriesLabel: p.seriesLabel,
+      pointLabel: p.pointLabel,
+      color: p.color,
+      rawX: p.rawX,
+      rawY: p.rawY,
+      rawZ: p.rawZ,
+      nx: normToCube(p.rawX, xr, halfSpan),
+      ny: normToCube(p.rawY, yr, halfSpan),
+      nz: normToCube(p.rawZ, zr, halfSpan),
+      radius: radii[idx],
+      runId: p.runId,
+    }));
 
     return {
       points: normalized,
-      xBounds: xb,
-      yBounds: yb,
-      zBounds: zb,
+      xRange: xr,
+      yRange: yr,
+      zRange: zr,
       seriesMeta: meta,
     };
   }, [series]);
 
+  const hasPoints = points.length > 0;
+
   useEffect(() => {
+    setHiddenSeries({});
+    setPinned(null);
+    setHovered(null);
+  }, [series]);
+
+  useEffect(() => {
+    if (!hasPoints) return;
     const canvas = canvasRef.current;
-    if (!canvas || typeof ResizeObserver === 'undefined') return;
+    if (!canvas) return;
+    const initialW = canvas.getBoundingClientRect().width;
+    if (initialW > 120) setCanvasWidth(Math.floor(initialW));
+    if (typeof ResizeObserver === 'undefined') return;
     const obs = new ResizeObserver((entries) => {
       const w = entries[0]?.contentRect.width;
       if (w && w > 120) setCanvasWidth(Math.floor(w));
     });
     obs.observe(canvas);
+    return () => obs.disconnect();
+  }, [hasPoints]);
+
+  useEffect(() => {
+    if (!hasPoints) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onWheel = (ev: WheelEvent) => {
+      ev.preventDefault();
+      const factor = ev.deltaY < 0 ? 1.08 : 0.92;
+      setZoom((prev) => Math.max(0.55, Math.min(2.4, prev * factor)));
+    };
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    return () => canvas.removeEventListener('wheel', onWheel);
+  }, [hasPoints]);
+
+  useEffect(() => {
+    if (typeof MutationObserver === 'undefined') return;
+    const bump = () => setThemeTick((t) => t + 1);
+    const obs = new MutationObserver(bump);
+    obs.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['class', 'data-theme', 'style'],
+    });
+    if (document.body) {
+      obs.observe(document.body, {
+        attributes: true,
+        attributeFilter: ['class', 'data-theme', 'style'],
+      });
+    }
     return () => obs.disconnect();
   }, []);
 
@@ -229,31 +245,28 @@ export function InteractiveScatter3D({
   const applyPreset = useCallback((next: ProjectionPreset) => {
     setPreset(next);
     if (next !== '3d') setSpinning(false);
+    const angles = presetAngles(next);
+    setYaw(angles.yaw);
+    setPitch(angles.pitch);
     if (next === '3d') {
-      setYaw(-0.68);
-      setPitch(0.42);
       setZoom(1.0);
-    } else if (next === 'xy') {
-      setYaw(0);
-      setPitch(0);
-    } else if (next === 'xz') {
-      setYaw(0);
-      setPitch(Math.PI / 2);
-    } else if (next === 'yz') {
-      setYaw(-Math.PI / 2);
-      setPitch(0);
     }
   }, []);
 
-  const toggleSeries = useCallback((si: number) => {
-    setHiddenSeries((prev) => {
-      const next = { ...prev, [si]: !prev[si] };
-      const anyVisible = seriesMeta.some((m) => !next[m.index]);
-      return anyVisible ? next : {};
-    });
-  }, [seriesMeta]);
+  const toggleSeries = useCallback(
+    (si: number) => {
+      setHiddenSeries((prev) => {
+        const next = { ...prev, [si]: !prev[si] };
+        const anyVisible = seriesMeta.some((m) => !next[m.index]);
+        return anyVisible ? next : {};
+      });
+    },
+    [seriesMeta],
+  );
 
-  const activePoint = hovered ?? pinned;
+  const visiblePinned = pinned && !hiddenSeries[pinned.seriesIdx] ? pinned : null;
+  const visibleHovered = hovered && !hiddenSeries[hovered.seriesIdx] ? hovered : null;
+  const activePoint = visibleHovered ?? visiblePinned;
 
   const draw = useCallback(() => {
     const canvas = canvasRef.current;
@@ -275,87 +288,103 @@ export function InteractiveScatter3D({
     const cs = getComputedStyle(canvas);
     const fgStrong = cs.getPropertyValue('--fg-strong').trim() || '#e5e7eb';
     const fgMuted = cs.getPropertyValue('--fg-2').trim() || '#9ca3af';
+    const bgHalo = cs.getPropertyValue('--bg-0').trim() || 'rgba(0,0,0,0.45)';
     const lineColor = cs.getPropertyValue('--line').trim() || 'rgba(148,163,184,0.28)';
     const lineStrong = cs.getPropertyValue('--line-strong').trim() || 'rgba(148,163,184,0.48)';
     const monoFont = cs.getPropertyValue('--cm-font-mono').trim() || 'ui-monospace, Menlo, monospace';
 
-    const cy = Math.cos(yaw);
-    const sy = Math.sin(yaw);
-    const cp = Math.cos(pitch);
-    const sp = Math.sin(pitch);
-
-    const proj = (x: number, y: number, z: number) => {
-      const x1 = x * cy - z * sy;
-      const z1 = x * sy + z * cy;
-      const y2 = y * cp - z1 * sp;
-      const z2 = y * sp + z1 * cp;
-      const fov = Math.min(W, H) * 0.92 * zoom;
-      if (preset !== '3d') {
-        const s = fov * 0.36;
-        return { sx: W * 0.5 + x1 * s, sy: H * 0.52 - y2 * s, depth: z2 };
-      }
-      const dist = 3.25;
-      const s = fov / (dist - z2);
-      return { sx: W * 0.5 + x1 * s, sy: H * 0.52 - y2 * s, depth: z2 };
-    };
+    const projOpts = { preset, yaw, pitch, zoom, width: W, height: H };
+    const proj = (x: number, y: number, z: number) => projectPoint3D(x, y, z, projOpts);
 
     const S = halfSpan;
-    const corners = [
-      [-S, -S, -S],
-      [S, -S, -S],
-      [S, S, -S],
-      [-S, S, -S],
-      [-S, -S, S],
-      [S, -S, S],
-      [S, S, S],
-      [-S, S, S],
-    ].map(([x, y, z]) => proj(x, y, z));
-
-    const cubeEdges: Array<[number, number]> = [
-      [0, 1], [1, 2], [2, 3], [3, 0],
-      [4, 5], [5, 6], [6, 7], [7, 4],
-      [0, 4], [1, 5], [2, 6], [3, 7],
-    ];
-    ctx.strokeStyle = lineColor;
-    ctx.lineWidth = 1;
-    for (const [a, b] of cubeEdges) {
-      ctx.beginPath();
-      ctx.moveTo(corners[a].sx, corners[a].sy);
-      ctx.lineTo(corners[b].sx, corners[b].sy);
-      ctx.stroke();
-    }
-
-    // Highlight primary coordinate triad from (-S, -S, -S)
-    ctx.strokeStyle = lineStrong;
-    ctx.lineWidth = 1.4;
-    for (const endIdx of [1, 3, 4]) {
-      ctx.beginPath();
-      ctx.moveTo(corners[0].sx, corners[0].sy);
-      ctx.lineTo(corners[endIdx].sx, corners[endIdx].sy);
-      ctx.stroke();
-    }
-
-    // Axis endpoint labels + numeric min/max hints
     const xTitle = stripLatexToAccessibleText(xLabel) || 'X';
     const yTitle = stripLatexToAccessibleText(yLabel) || 'Y';
     const zTitle = stripLatexToAccessibleText(zLabel) || 'Z';
+    const xText = `${xTitle} [${formatNumber(xRange.dataMin)}, ${formatNumber(xRange.dataMax)}]`;
+    const yText = `${yTitle} [${formatNumber(yRange.dataMin)}, ${formatNumber(yRange.dataMax)}]`;
+    const zText = `${zTitle} [${formatNumber(zRange.dataMin)}, ${formatNumber(zRange.dataMax)}]`;
 
     ctx.font = `11px ${monoFont}`;
-    ctx.fillStyle = fgMuted;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    const labelDefs = [
-      { pos: [0, -S - 0.16, -S - 0.08] as const, text: `${xTitle} [${formatNumber(xBounds[0])}, ${formatNumber(xBounds[1])}]` },
-      { pos: [-S - 0.18, 0, -S - 0.08] as const, text: `${yTitle} [${formatNumber(yBounds[0])}, ${formatNumber(yBounds[1])}]` },
-      { pos: [-S - 0.12, -S - 0.14, 0.12] as const, text: `${zTitle} [${formatNumber(zBounds[0])}, ${formatNumber(zBounds[1])}]` },
-    ];
-    for (const ld of labelDefs) {
-      const p = proj(ld.pos[0], ld.pos[1], ld.pos[2]);
-      ctx.fillText(ld.text, p.sx, p.sy);
+    if (preset === '3d') {
+      const corners = [
+        [-S, -S, -S],
+        [S, -S, -S],
+        [S, S, -S],
+        [-S, S, -S],
+        [-S, -S, S],
+        [S, -S, S],
+        [S, S, S],
+        [-S, S, S],
+      ].map(([x, y, z]) => proj(x, y, z));
+
+      const cubeEdges: Array<[number, number]> = [
+        [0, 1], [1, 2], [2, 3], [3, 0],
+        [4, 5], [5, 6], [6, 7], [7, 4],
+        [0, 4], [1, 5], [2, 6], [3, 7],
+      ];
+      ctx.strokeStyle = lineColor;
+      ctx.lineWidth = 1;
+      for (const [a, b] of cubeEdges) {
+        ctx.beginPath();
+        ctx.moveTo(corners[a].sx, corners[a].sy);
+        ctx.lineTo(corners[b].sx, corners[b].sy);
+        ctx.stroke();
+      }
+
+      ctx.strokeStyle = lineStrong;
+      ctx.lineWidth = 1.4;
+      for (const endIdx of [1, 3, 4]) {
+        ctx.beginPath();
+        ctx.moveTo(corners[0].sx, corners[0].sy);
+        ctx.lineTo(corners[endIdx].sx, corners[endIdx].sy);
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = fgMuted;
+      const labelDefs = [
+        { pos: [0, -S - 0.16, -S - 0.08] as const, text: xText },
+        { pos: [-S - 0.18, 0, -S - 0.08] as const, text: yText },
+        { pos: [-S - 0.12, -S - 0.14, 0.12] as const, text: zText },
+      ];
+      for (const ld of labelDefs) {
+        const p = proj(ld.pos[0], ld.pos[1], ld.pos[2]);
+        ctx.fillText(ld.text, p.sx, p.sy);
+      }
+    } else {
+      const bl = proj(-S, -S, -S);
+      const tr = proj(S, S, S);
+      const left = Math.min(bl.sx, tr.sx);
+      const right = Math.max(bl.sx, tr.sx);
+      const top = Math.min(bl.sy, tr.sy);
+      const bottom = Math.max(bl.sy, tr.sy);
+
+      ctx.strokeStyle = lineColor;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(left, top, right - left, bottom - top);
+
+      ctx.strokeStyle = lineStrong;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(left, top);
+      ctx.lineTo(left, bottom);
+      ctx.lineTo(right, bottom);
+      ctx.stroke();
+
+      const hLabel = preset === 'yz' ? yText : xText;
+      const vLabel = preset === 'xy' ? yText : zText;
+      ctx.fillStyle = fgMuted;
+      ctx.fillText(hLabel, (left + right) * 0.5, bottom + 18);
+
+      ctx.save();
+      ctx.translate(left - 18, (top + bottom) * 0.5);
+      ctx.rotate(-Math.PI / 2);
+      ctx.fillText(vLabel, 0, 0);
+      ctx.restore();
     }
 
-    // Project and depth-sort visible points
     const projected: ProjectedPoint[] = [];
     for (const pt of points) {
       if (hiddenSeries[pt.seriesIdx]) continue;
@@ -384,8 +413,8 @@ export function InteractiveScatter3D({
       ctx.globalAlpha = isSelected ? 1.0 : 0.84;
       ctx.fill();
       ctx.globalAlpha = 1.0;
-      ctx.lineWidth = isSelected ? 2.2 : 0.75;
-      ctx.strokeStyle = isSelected ? fgStrong : 'rgba(0,0,0,0.45)';
+      ctx.lineWidth = isSelected ? 2.2 : 0.85;
+      ctx.strokeStyle = isSelected ? fgStrong : bgHalo;
       ctx.stroke();
     }
   }, [
@@ -396,13 +425,14 @@ export function InteractiveScatter3D({
     pitch,
     points,
     preset,
-    xBounds,
+    themeTick,
     xLabel,
-    yBounds,
+    xRange,
     yLabel,
+    yRange,
     yaw,
-    zBounds,
     zLabel,
+    zRange,
     zoom,
   ]);
 
@@ -410,26 +440,35 @@ export function InteractiveScatter3D({
     draw();
   }, [draw]);
 
-  const hitTest = useCallback((clientX: number, clientY: number): Point3D | null => {
-    const canvas = canvasRef.current;
-    if (!canvas) return null;
-    const rect = canvas.getBoundingClientRect();
-    const cx = clientX - rect.left;
-    const cy = clientY - rect.top;
-    const pts = projectedRef.current;
-    let best: Point3D | null = null;
-    let bestDist = 14;
-    for (let i = pts.length - 1; i >= 0; i--) {
-      const d = Math.hypot(pts[i].sx - cx, pts[i].sy - cy);
-      if (d < bestDist) {
-        bestDist = d;
-        best = pts[i].point;
+  const hitTest = useCallback(
+    (clientX: number, clientY: number): Point3D | null => {
+      const canvas = canvasRef.current;
+      if (!canvas) return null;
+      const logicalW = Math.max(260, canvasWidth);
+      const coords = canvasPointFromClient(
+        clientX,
+        clientY,
+        canvas.getBoundingClientRect(),
+        logicalW,
+        height,
+      );
+      if (!coords) return null;
+      const pts = projectedRef.current;
+      let best: Point3D | null = null;
+      let bestDist = 14;
+      for (let i = pts.length - 1; i >= 0; i--) {
+        const d = Math.hypot(pts[i].sx - coords.cx, pts[i].sy - coords.cy);
+        if (d < bestDist) {
+          bestDist = d;
+          best = pts[i].point;
+        }
       }
-    }
-    return best;
-  }, []);
+      return best;
+    },
+    [canvasWidth, height],
+  );
 
-  if (points.length === 0) {
+  if (!hasPoints) {
     return (
       <div className="wb-empty wb-empty-compact">
         <p className="wb-muted">No finite 3D coordinates available for this view.</p>
@@ -511,7 +550,8 @@ export function InteractiveScatter3D({
             </>
           ) : (
             <span className="wb-chart-readout-hint">
-              Drag to orbit · Scroll to zoom · Hover or click points ({points.length} pts)
+              Drag to orbit · Scroll to zoom · Hover or click points ({points.length}{' '}
+              {points.length === 1 ? 'pt' : 'pts'})
             </span>
           )}
         </div>
@@ -592,14 +632,12 @@ export function InteractiveScatter3D({
               }
             }
           }}
+          onPointerCancel={() => {
+            dragRef.current.active = false;
+          }}
           onPointerLeave={() => {
             dragRef.current.active = false;
             setHovered(null);
-          }}
-          onWheel={(ev) => {
-            ev.preventDefault();
-            const factor = ev.deltaY < 0 ? 1.08 : 0.92;
-            setZoom((prev) => Math.max(0.55, Math.min(2.4, prev * factor)));
           }}
         />
       </div>

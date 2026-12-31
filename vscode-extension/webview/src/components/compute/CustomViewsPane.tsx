@@ -218,9 +218,9 @@ function buildViewScatter3D(
 
   return {
     series,
-    xLabel: view.x_label || humanizePhysicsKey(xKey, { ...paramLabels, ...obsLabels }),
-    yLabel: view.y_label || humanizePhysicsKey(yKey, { ...paramLabels, ...obsLabels }),
-    zLabel: view.z_label || humanizePhysicsKey(zKey, { ...paramLabels, ...obsLabels }),
+    xLabel: view.x_label || (xKey ? humanizePhysicsKey(xKey, { ...paramLabels, ...obsLabels }) : 'X') || 'X',
+    yLabel: view.y_label || (yKey ? humanizePhysicsKey(yKey, { ...paramLabels, ...obsLabels }) : 'Y') || 'Y',
+    zLabel: view.z_label || (zKey ? humanizePhysicsKey(zKey, { ...paramLabels, ...obsLabels }) : 'Z') || 'Z',
   };
 }
 

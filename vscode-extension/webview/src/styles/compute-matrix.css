@@ -1790,8 +1790,6 @@
   pointer-events: none;
 }
 
-/* ── Interactive 3D Scatter (Tier 2 Pinned Views & Tier 3 Inspectors) ─────── */
-
 .wb-compute-shell .wb-scatter3d-shell {
   display: flex;
   flex-direction: column;

@@ -298,7 +298,7 @@ Hdf5DataSource = Hdf5SeriesSource
 
 
 class InlineSeriesSpec(BaseModel):
-    """Inline 1D series payload for declarative study views and custom inspector cards."""
+    """Inline series payload for declarative study views and custom inspector cards."""
 
     label: str
     x: list[float | str]
