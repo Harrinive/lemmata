@@ -7,7 +7,7 @@ import { MathText, stripLatexToAccessibleText } from '../MathText';
 export interface ChartSeries extends InlineSeriesSpec {
   runIds?: Array<string | null>;
   healths?: Array<string | null>;
-  color?: string;
+  color?: string | null;
 }
 
 export interface ChartHoverReadout {

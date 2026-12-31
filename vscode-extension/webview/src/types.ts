@@ -550,7 +550,11 @@ export interface InlineSeriesSpec {
   label: string;
   x: Array<number | string>;
   y: Array<number | null>;
+  z?: Array<number | null> | null;
   y_err?: Array<number | null> | null;
+  sizes?: Array<number | null> | null;
+  labels?: string[] | null;
+  color?: string | null;
   mode?: 'line' | 'scatter' | 'both';
 }
 
@@ -559,7 +563,7 @@ export interface StudyViewSpec {
   title: string;
   description?: string;
   study_match?: string | null;
-  kind: 'curve' | 'scatter' | 'heatmap' | 'table' | 'comparison' | 'series_data';
+  kind: 'curve' | 'scatter' | 'scatter3d' | 'heatmap' | 'table' | 'comparison' | 'series_data';
   data_source?: Hdf5SeriesSource | null;
   series_sources?: Hdf5SeriesSource[];
   x?: string | null;
@@ -604,7 +608,7 @@ export interface StudyInspectorSpec {
 }
 
 export interface InspectorCard {
-  kind: 'markdown' | 'metrics' | 'table' | 'curve' | 'heatmap' | 'figure';
+  kind: 'markdown' | 'metrics' | 'table' | 'curve' | 'scatter3d' | 'heatmap' | 'figure';
   title?: string;
   markdown?: string;
   metrics?: Record<string, unknown>;
