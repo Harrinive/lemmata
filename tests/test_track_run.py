@@ -320,3 +320,138 @@ def test_track_run_monotonic_multiphase_progress_and_word_boundary_truncation() 
     assert stage.endswith("…")
     assert not stage.endswith(" f…")
     assert "Running" not in stage or stage.endswith("Running…") or "Running fine" in stage
+
+
+@pytest.mark.unit
+def test_track_run_warns_on_settled_or_missing_linked_claims(tmp_path: Path) -> None:
+    claims_dir = tmp_path / "lemmata" / "claims"
+    claims_dir.mkdir(parents=True, exist_ok=True)
+    (claims_dir / "A-01.md").write_text(
+        "---\nid: A-01\nkind: assumption\nstatus: accepted\ntitle: Baseline model\n---\n\nBody.\n",
+        encoding="utf-8",
+    )
+    (claims_dir / "W-01.md").write_text(
+        "---\nid: W-01\nkind: numeric\nstatus: working\ntitle: Sweep candidate\n---\n\nBody.\n",
+        encoding="utf-8",
+    )
+    script = tmp_path / "scripts" / "sweep.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("print('[1/1] done', flush=True)\n", encoding="utf-8")
+
+    settled_only = _run_track_cli(
+        ["--study", "Settled Only", "--claim", "A-01", "--", "scripts/sweep.py"],
+        cwd=tmp_path,
+    )
+    assert settled_only.returncode == 0
+    assert "LEMMATA_RUN_ID=" in settled_only.stdout
+    assert "A-01" in settled_only.stderr
+    assert "working" in settled_only.stderr.lower()
+
+    missing_only = _run_track_cli(
+        ["--study", "Missing Claim", "--claim", "X-99", "--", "scripts/sweep.py"],
+        cwd=tmp_path,
+    )
+    assert missing_only.returncode == 0
+    assert "X-99" in missing_only.stderr
+
+    mixed = _run_track_cli(
+        ["--study", "Mixed Claims", "--claim", "A-01", "--claim", "W-01", "--", "scripts/sweep.py"],
+        cwd=tmp_path,
+    )
+    assert mixed.returncode == 0
+    assert "A-01" not in mixed.stderr
+
+    working_only = _run_track_cli(
+        ["--study", "Working Only", "--claim", "W-01", "--", "scripts/sweep.py"],
+        cwd=tmp_path,
+    )
+    assert working_only.returncode == 0
+    assert working_only.stderr.strip() == ""
+
+
+@pytest.mark.unit
+def test_claim_link_warnings_handles_yaml_comments_nested_keys_and_path_boundaries(
+    tmp_path: Path,
+) -> None:
+    claims_dir = tmp_path / "lemmata" / "claims"
+    claims_dir.mkdir(parents=True, exist_ok=True)
+    # Inline YAML comment on settled status + UTF-8 BOM
+    (claims_dir / "A-COMMENT.md").write_text(
+        "\ufeff---\nid: A-COMMENT\nstatus: accepted # human verified\ntitle: Settled\n---\n",
+        encoding="utf-8",
+    )
+    # Nested indented `status: accepted` inside regime before top-level `status: working`
+    (claims_dir / "W-NESTED.md").write_text(
+        "---\nid: W-NESTED\nregime:\n  status: accepted\nstatus: working\ntitle: Working\n---\n",
+        encoding="utf-8",
+    )
+    # File in nested subdirectory inside claims/ must not match flat claim lookup
+    sub_dir = claims_dir / "sub"
+    sub_dir.mkdir()
+    (sub_dir / "A-SUB.md").write_text("---\nid: A-SUB\nstatus: accepted\n---\n", encoding="utf-8")
+
+    # Deduplicates repeated claim IDs and parses inline-comment settled status
+    dup_warnings = track_run_mod._claim_link_warnings(tmp_path, ["A-COMMENT", " A-COMMENT "])
+    assert len(dup_warnings) == 1
+    assert "linked claim A-COMMENT is already settled" in dup_warnings[0]
+
+    # Indented nested `status: accepted` does not shadow top-level `status: working`
+    assert track_run_mod._claim_link_warnings(tmp_path, ["W-NESTED"]) == []
+
+    # Traversal and subdirectory claim IDs are treated as missing
+    traversal_warnings = track_run_mod._claim_link_warnings(tmp_path, ["../A-COMMENT", "sub/A-SUB"])
+    assert len(traversal_warnings) == 1
+    assert "../A-COMMENT" in traversal_warnings[0]
+    assert "sub/A-SUB" in traversal_warnings[0]
+
+
+@pytest.mark.unit
+def test_knowledge_graph_hydrates_live_progress_for_running_compute_on_accepted_claim(
+    tmp_path: Path,
+) -> None:
+    claims_dir = tmp_path / "lemmata" / "claims"
+    claims_dir.mkdir(parents=True, exist_ok=True)
+    (claims_dir / "A-01.md").write_text(
+        "---\nid: A-01\nkind: assumption\nstatus: accepted\ntitle: Baseline model\n---\n\nBody.\n",
+        encoding="utf-8",
+    )
+    store = LemmataRunStore(tmp_path)
+    store.log_run(
+        RunCard(
+            run_id="run-live-1",
+            name="accepted_sweep",
+            status=RunStatus.RUNNING,
+            claim_ids=["A-01"],
+            tags=["study:Baseline Sweep", "track_run_wrapper"],
+        )
+    )
+    prog_dir = tmp_path / ".lemmata" / "progress"
+    prog_dir.mkdir(parents=True, exist_ok=True)
+    (prog_dir / "run-live-1.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "run_id": "run-live-1",
+                "state": "running",
+                "completed": 3,
+                "total": 10,
+                "pct": 30.0,
+                "stage": "Sweeping n_g",
+                "elapsed_seconds": 4.2,
+                "updated_at": "2099-01-01T00:00:00+00:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    graph = WorkbenchService(tmp_path).get_knowledge_graph()
+    work = [w for w in graph["active_work"] if w["id"] == "run:run-live-1"]
+    assert len(work) == 1
+    assert work[0]["kind"] == "compute"
+    assert work[0]["claim_ids"] == ["A-01"]
+    assert work[0]["progress"]["pct"] == 30.0
+    assert work[0]["progress"]["current"] == 3
+    assert work[0]["progress"]["total"] == 10
+    assert work[0]["progress"]["stage"] == "Sweeping n_g"
+
+

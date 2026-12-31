@@ -35,6 +35,7 @@ import {
 } from 'react';
 
 import { createPortal } from 'react-dom';
+import { groupActiveWorkByClaim } from '../activeWork';
 import {
   usePresenceTransition,
   useRetainedPresence,
@@ -284,10 +285,6 @@ function clusterSummarySignature(summary: ClusterSummary): string {
   const sig = JSON.stringify(summary);
   CLUSTER_SUMMARY_SIG_CACHE.set(summary, sig);
   return sig;
-}
-
-function isActiveWorkItem(item: WorkActivityItem): boolean {
-  return item.state === 'running' || item.state === 'queued' || item.state === 'waiting_input';
 }
 
 function resolveClaimLiveState(items: readonly WorkActivityItem[] | undefined): LiveWorkState | null {
@@ -3283,31 +3280,11 @@ function KnowledgeMapInner({
   }, [focusRequest, onConsumeFocusRequest]);
 
   const activeWorkByClaim = useMemo(() => {
-    const map = new Map<string, WorkActivityItem[]>();
     const nodeStatusById = new Map<string, string>();
     for (const n of graph?.nodes ?? []) {
       nodeStatusById.set(n.id, effectiveStatusOf(n).toLowerCase());
     }
-    for (const item of graph?.active_work ?? []) {
-      if (!isActiveWorkItem(item)) continue;
-      for (const cid of item.claim_ids ?? []) {
-        const nodeStatus = nodeStatusById.get(cid);
-        if (
-          nodeStatus === 'accepted' &&
-          item.role !== 'verify' &&
-          (item.state === 'running' || item.state === 'queued')
-        ) {
-          continue;
-        }
-        let bucket = map.get(cid);
-        if (!bucket) {
-          bucket = [];
-          map.set(cid, bucket);
-        }
-        bucket.push(item);
-      }
-    }
-    return map;
+    return groupActiveWorkByClaim(graph?.active_work, nodeStatusById);
   }, [graph?.active_work, graph?.nodes]);
 
   const activeClaimIdsKey = useMemo(

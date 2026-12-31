@@ -37,6 +37,7 @@ from lemmata_kg import (
     load_crosschecks,
     parse_claim_file,
 )
+from lemmata_kg.activity import serialize_activity_with_progress
 from lemmata_kg.observation import load_state
 from lemmata_kg.review_findings import review_findings
 
@@ -996,7 +997,10 @@ class _KnowledgeMixin(_ServiceBase):
         counts = self._knowledge_counts(
             nodes, edges, len(proposals), staleness_by_id, crosschecks_by_id
         )
-        active_work = [item.model_dump(mode="json") for item in list_active_work(self.workspace)]
+        active_work = [
+            serialize_activity_with_progress(self.workspace, item)
+            for item in list_active_work(self.workspace)
+        ]
         history_path = self.workspace / ".lemmata" / "change_history.json"
         if history_path.is_file():
             hist = KnowledgeGraphEngine(self.workspace).list_change_history(limit=40)
