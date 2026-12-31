@@ -46,6 +46,11 @@ from typing import Any
 _CONVENTIONS_REL = "lemmata/conventions.yaml"
 _CLAIMS_DIR_REL = "lemmata/claims"
 _SETTLED_CLAIM_STATUSES = frozenset({"accepted", "verified", "refuted", "superseded"})
+_FRONTMATTER_STATUS_KEY_RE = re.compile(r"^status\s*:", re.IGNORECASE)
+_FRONTMATTER_STATUS_RE = re.compile(
+    r"^status\s*:\s*(?:'([^']*)'|\"([^\"]*)\"|([^\s#]+))",
+    re.IGNORECASE,
+)
 _RUNS_JSONL_REL = "lemmata/runs.jsonl"
 _RUNS_DB_REL = ".lemmata/runs.sqlite"
 _PROGRESS_DIR_REL = ".lemmata/progress"
@@ -623,19 +628,24 @@ def _read_claim_status(claim_path: Path) -> str:
         lines = claim_path.read_text(encoding="utf-8", errors="ignore").splitlines()
     except OSError:
         return ""
-    if not lines or lines[0].strip() != "---":
+    if not lines or lines[0].lstrip("\ufeff").strip() != "---":
         return ""
     for line in lines[1:]:
         stripped = line.strip()
-        if stripped == "---":
+        if stripped in {"---", "..."}:
             break
-        if stripped.lower().startswith("status:"):
-            return stripped.partition(":")[2].strip().strip("'\"").lower()
+        if _FRONTMATTER_STATUS_KEY_RE.match(line):
+            match = _FRONTMATTER_STATUS_RE.match(line)
+            if not match:
+                return ""
+            val = match.group(1) or match.group(2) or match.group(3) or ""
+            return val.strip().lower()
     return ""
 
 
 def _claim_link_warnings(ws: Path, claim_ids: list[str]) -> list[str]:
-    if not claim_ids:
+    cleaned_ids = list(dict.fromkeys(cid.strip() for cid in claim_ids if cid and cid.strip()))
+    if not cleaned_ids:
         return []
     claims_dir = (ws / _CLAIMS_DIR_REL).resolve()
     if not claims_dir.is_dir():
@@ -643,9 +653,16 @@ def _claim_link_warnings(ws: Path, claim_ids: list[str]) -> list[str]:
     settled: list[str] = []
     missing: list[str] = []
     has_open = False
-    for cid in claim_ids:
+    for cid in cleaned_ids:
+        if "/" in cid or "\\" in cid:
+            missing.append(cid)
+            continue
         candidate = (claims_dir / f"{cid}.md").resolve()
-        if not candidate.is_relative_to(claims_dir) or not candidate.is_file():
+        if (
+            not candidate.is_relative_to(claims_dir)
+            or candidate.parent != claims_dir
+            or not candidate.is_file()
+        ):
             missing.append(cid)
             continue
         if _read_claim_status(candidate) in _SETTLED_CLAIM_STATUSES:

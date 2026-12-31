@@ -7,6 +7,7 @@ import {
   type ComponentType,
 } from 'react';
 
+import { isActiveWorkItem } from './activeWork';
 import {
   effectiveStatusOf,
   formatClaimCount,
@@ -677,9 +678,7 @@ export function WorkbenchApp({
     return () => window.clearInterval(timer);
   }, [tab, hasRunningStudy, isPageVisible, refreshStudyProgress]);
 
-  const hasActiveKnowledgeWork = (graph?.active_work ?? []).some(
-    (w) => w.state === 'running' || w.state === 'queued' || w.state === 'waiting_input',
-  );
+  const hasActiveKnowledgeWork = (graph?.active_work ?? []).some(isActiveWorkItem);
   useEffect(() => {
     if (tab !== 'knowledge' || !hasActiveKnowledgeWork || !isPageVisible) return;
     const timer = window.setInterval(() => {

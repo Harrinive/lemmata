@@ -91,4 +91,38 @@ describe('groupActiveWorkByClaim', () => {
     const grouped = groupActiveWorkByClaim([doneRun, failedRun], statusById);
     assert.equal(grouped.size, 0);
   });
+
+  it('normalizes status case, deduplicates claim IDs, and keeps waiting_input visible on accepted claims', () => {
+    const statusById = new Map<string, string>([['A-01', 'Accepted']]);
+    const runningChat = makeWork({
+      id: 'sess-chat',
+      kind: 'agent',
+      role: 'discuss',
+      state: 'running',
+      claim_ids: ['A-01'],
+      source: 'acpira',
+    });
+    const waitingChat = makeWork({
+      id: 'sess-wait',
+      kind: 'agent',
+      role: 'discuss',
+      state: 'waiting_input',
+      claim_ids: ['A-01', ' A-01 ', ''],
+      source: 'acpira',
+    });
+    const dupSweep = makeWork({
+      id: 'run:dup',
+      kind: 'compute',
+      role: 'sweep',
+      state: 'running',
+      claim_ids: ['A-01', 'A-01'],
+    });
+
+    const grouped = groupActiveWorkByClaim([runningChat, waitingChat, dupSweep], statusById);
+    assert.deepEqual(
+      grouped.get('A-01')?.map((w) => w.id),
+      ['sess-wait', 'run:dup'],
+    );
+    assert.equal(grouped.size, 1);
+  });
 });

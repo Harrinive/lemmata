@@ -11,8 +11,12 @@ export function groupActiveWorkByClaim(
   const map = new Map<string, WorkActivityItem[]>();
   for (const item of activeWork ?? []) {
     if (!isActiveWorkItem(item)) continue;
-    for (const cid of item.claim_ids ?? []) {
-      const nodeStatus = nodeStatusById.get(cid);
+    const seenClaims = new Set<string>();
+    for (const rawCid of item.claim_ids ?? []) {
+      const cid = rawCid.trim();
+      if (!cid || seenClaims.has(cid)) continue;
+      seenClaims.add(cid);
+      const nodeStatus = nodeStatusById.get(cid)?.trim().toLowerCase();
       if (
         nodeStatus === 'accepted' &&
         item.kind !== 'compute' &&

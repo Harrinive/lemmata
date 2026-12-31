@@ -374,8 +374,10 @@ def test_prompts_require_working_claim_link_and_progress_lines_for_sweeps() -> N
         encoding="utf-8"
     )
     for text in (ctx, skill):
+        lowered = text.lower()
+        assert "draft working claims" in lowered
         assert "--claim" in text
-        assert "[i/N]" in text
-        assert "working" in text.lower()
+        assert "print `[i/N] <stage>`" in text
+        assert "spawn fresh subagents" in lowered
 
 
