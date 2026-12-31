@@ -114,6 +114,7 @@ export interface ArtifactChip {
 export interface FigurePreviewItem {
   path: string;
   name?: string;
+  caption?: string;
   data_uri?: string | null;
   preview_url?: string | null;
   full_url?: string | null;
@@ -364,6 +365,7 @@ export interface StudySummary {
 export interface GalleryItem {
   path: string;
   name: string;
+  caption?: string;
   run_count: number;
   data_uri: string | null;
   full_url?: string | null;

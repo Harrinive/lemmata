@@ -11,6 +11,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 
+import { resolveFigureCaption } from '../figureCaption';
 import {
   basenameOf,
   cleanStudyTitle,
@@ -358,6 +359,7 @@ export function ComputeMatrixView({
     path: string;
     name: string;
     displayTitle: string;
+    caption?: string;
     src: string;
   } | null>(null);
 
@@ -692,6 +694,7 @@ export function ComputeMatrixView({
       path: string;
       name: string;
       displayTitle: string;
+      caption?: string;
       runCount: number;
       src: string;
     }> = [];
@@ -707,6 +710,7 @@ export function ComputeMatrixView({
         path: g.path,
         name: rawName,
         displayTitle: humanizeFigureTitle(rawName || g.path),
+        caption: resolveFigureCaption(g.caption, rawName, g.path),
         runCount:
           'run_count' in g && typeof g.run_count === 'number'
             ? g.run_count
@@ -739,8 +743,16 @@ export function ComputeMatrixView({
         .slice(0, 4)
         .map((p) => galleryItems.find((g) => g.path === p))
         .filter(
-          (g): g is { path: string; name: string; displayTitle: string; runCount: number; src: string } =>
-            Boolean(g),
+          (
+            g,
+          ): g is {
+            path: string;
+            name: string;
+            displayTitle: string;
+            caption?: string;
+            runCount: number;
+            src: string;
+          } => Boolean(g),
         ),
     [compareFigPaths, galleryItems],
   );
@@ -750,8 +762,16 @@ export function ComputeMatrixView({
       compareFigPaths
         .map((p) => galleryItems.find((g) => g.path === p))
         .filter(
-          (g): g is { path: string; name: string; displayTitle: string; runCount: number; src: string } =>
-            Boolean(g),
+          (
+            g,
+          ): g is {
+            path: string;
+            name: string;
+            displayTitle: string;
+            caption?: string;
+            runCount: number;
+            src: string;
+          } => Boolean(g),
         ),
     [compareFigPaths, galleryItems],
   );
@@ -2586,6 +2606,11 @@ export function ComputeMatrixView({
                                       <MathText text={fig.displayTitle} inlineOnly />
                                     </span>
                                   </div>
+                                  {fig.caption && (
+                                    <p className="wb-gallery-cap-desc">
+                                      <MathText text={fig.caption} inlineOnly />
+                                    </p>
+                                  )}
                                   <div className="wb-gallery-cap-actions">
                                     <button
                                       type="button"
@@ -2729,6 +2754,11 @@ export function ComputeMatrixView({
                                           <MathText text={fig.displayTitle} inlineOnly />
                                         </span>
                                       </div>
+                                      {fig.caption && (
+                                        <p className="wb-gallery-cap-desc">
+                                          <MathText text={fig.caption} inlineOnly />
+                                        </p>
+                                      )}
                                       <div className="wb-gallery-cap-actions">
                                         <button
                                           type="button"
@@ -3091,6 +3121,7 @@ export function ComputeMatrixView({
           alt={lightboxFig.displayTitle}
           figurePath={lightboxFig.path}
           figureFilename={lightboxFig.name}
+          figureCaption={lightboxFig.caption}
           eyebrow={studyDetail ? stripLatexToAccessibleText(cleanStudyTitle(studyDetail)) : undefined}
           title={lightboxFig.displayTitle}
           badges={

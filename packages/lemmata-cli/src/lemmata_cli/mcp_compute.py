@@ -679,7 +679,7 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
         run_id: str | None = None,
         workspace: str | None = None,
     ) -> dict[str, Any]:
-        """Log a run. verify={} checks one tracked METRICS_JSON: {...} line. Specify run_id on retries. Plot 1 focused panel per claim in the parent study (--plot-only, no mosaics/shared PNGs)."""
+        """Log a run. verify={} checks 1 tracked METRICS_JSON line. Pass run_id on retries. Plot 1 focused panel per claim in parent study (--plot-only, no mosaics/shared PNGs) with figure_captions."""
         try:
             root = _resolve_workspace(workspace, default_root)
             store = LemmataRunStore(root)
@@ -1043,6 +1043,7 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 norm_captions[rel_key] = cap_clean
                 norm_captions.setdefault(kp.name, cap_clean)
 
+            uncaptioned_figures: list[str] = []
             for fig in resolved_figures:
                 fpath = Path(fig)
                 abs_fig = fpath if fpath.is_absolute() else root / fpath
@@ -1054,12 +1055,19 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                         or norm_captions.get(abs_fig.name)
                         or ""
                     )
+                    existing_traces = store.trace_figure(abs_fig)
+                    has_persisted_caption = any(
+                        previous.fig_path == rel_fig and bool(previous.caption.strip())
+                        for previous in existing_traces
+                    )
+                    if not cap and not has_persisted_caption and rel_fig not in uncaptioned_figures:
+                        uncaptioned_figures.append(rel_fig)
                     if not any(
                         previous.fig_path == rel_fig
                         and saved.run_id in previous.run_ids
                         and previous.used_datasets == scoped_fig_datasets
                         and (not cap or previous.caption == cap)
-                        for previous in store.trace_figure(abs_fig)
+                        for previous in existing_traces
                     ):
                         store.register_figure(
                             abs_fig,
@@ -1067,6 +1075,20 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                             used_datasets=scoped_fig_datasets,
                             caption=cap,
                         )
+
+            figure_caption_warning: str | None = None
+            if uncaptioned_figures:
+                preview = ", ".join(uncaptioned_figures[:5])
+                extra = (
+                    f" (+{len(uncaptioned_figures) - 5} more)"
+                    if len(uncaptioned_figures) > 5
+                    else ""
+                )
+                figure_caption_warning = (
+                    f"Figure(s) logged without captions: {preview}{extra}. "
+                    "Pass figure_captions={path: '...'} explaining axes (units/scale/denominator), "
+                    "plotted series/controls, and fixed setup."
+                )
 
             total_h5 = len(saved.hdf5_datasets)
             sample_h5 = saved.hdf5_datasets[:_MAX_RETURNED_HDF5_DATASETS]
@@ -1102,6 +1124,8 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 out["zero_delta_warning"] = zero_delta_warning
             if receipt_drift_warning:
                 out["receipt_drift_warning"] = receipt_drift_warning
+            if figure_caption_warning:
+                out["figure_caption_warning"] = figure_caption_warning
             add_evidence_context(out, root, saved=saved, store=store)
             return out
         except _BOUNDARY_ERRORS as exc:

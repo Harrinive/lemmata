@@ -1,5 +1,6 @@
 import { memo, useMemo, type CSSProperties } from 'react';
 
+import { resolveFigureCaption } from '../figureCaption';
 import {
   basenameOf,
   canAcceptClaim,
@@ -61,7 +62,14 @@ interface ClaimInspectorProps {
   onFocusAcpiraSession?: (sessionId: string) => void;
   onOpenComputeView?: (studyId?: string | null) => void;
   onUnlinkActivity?: (activityId: string, claimId: string) => void;
-  onZoomFigure?: (fig: { title: string; name: string; path: string; src: string; node?: GraphNode }) => void;
+  onZoomFigure?: (fig: {
+    title: string;
+    name: string;
+    path: string;
+    src: string;
+    caption?: string;
+    node?: GraphNode;
+  }) => void;
 }
 
 interface RegimeEntry {
@@ -753,6 +761,7 @@ export const ClaimInspector = memo(function ClaimInspector({
     const items: Array<{
       path: string;
       name: string;
+      caption?: string;
       src: string;
       width?: number | null;
       height?: number | null;
@@ -768,9 +777,11 @@ export const ClaimInspector = memo(function ClaimInspector({
       );
       if (!src) continue;
       seen.add(key);
+      const name = fp.name || (fp.path ? basenameOf(fp.path) : 'Attached plot');
       items.push({
         path: fp.path || '',
-        name: fp.name || (fp.path ? basenameOf(fp.path) : 'Attached plot'),
+        name,
+        caption: resolveFigureCaption(fp.caption, name, fp.path),
         src,
         width: fp.width,
         height: fp.height,
@@ -782,7 +793,13 @@ export const ClaimInspector = memo(function ClaimInspector({
       const src = transport.resolveImageUrl(art.target, art.full_url, art.thumbnail_data_uri);
       if (!src) continue;
       seen.add(art.target);
-      items.push({ path: art.target, name: basenameOf(art.target), src });
+      const name = basenameOf(art.target);
+      items.push({
+        path: art.target,
+        name,
+        caption: resolveFigureCaption(art.human_label, name, art.target),
+        src,
+      });
     }
 
     if (items.length === 0 && node.plot_thumbnail) {
@@ -1282,6 +1299,7 @@ export const ClaimInspector = memo(function ClaimInspector({
                             name: fig.name,
                             path: fig.path,
                             src: fig.src,
+                            caption: fig.caption,
                             node,
                           })
                         }
@@ -1306,10 +1324,21 @@ export const ClaimInspector = memo(function ClaimInspector({
                       </div>
                     )}
                   </div>
-                  <figcaption className="wb-figure-cap">
-                    <span className="wb-truncate" title={fig.name}>
-                      {fig.name}
-                    </span>
+                  <figcaption className={`wb-figure-cap${fig.caption ? ' has-caption' : ''}`}>
+                    {fig.caption ? (
+                      <>
+                        <span className="wb-figure-cap-text">
+                          <MathText text={fig.caption} inlineOnly />
+                        </span>
+                        <span className="wb-figure-cap-file wb-truncate" title={fig.name}>
+                          {fig.name}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="wb-truncate" title={fig.name}>
+                        {fig.name}
+                      </span>
+                    )}
                   </figcaption>
                 </figure>
               ))}

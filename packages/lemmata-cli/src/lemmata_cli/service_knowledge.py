@@ -6,6 +6,7 @@ import math
 import re
 import uuid
 from collections import defaultdict, deque
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -414,10 +415,55 @@ class _KnowledgeMixin(_ServiceBase):
         ]
         return ("/".join(parent_parts), p.stem.lower())
 
-    def _build_figure_previews(self, artifacts: list[ArtifactRef]) -> list[dict[str, Any]]:
+    @staticmethod
+    def _clean_figure_caption(
+        raw: str | None,
+        *,
+        rel_path: str | None = None,
+        source_path: str | None = None,
+    ) -> str:
+        text = normalize_prose_escapes(str(raw or ""), single_line=True).strip()
+        if not text:
+            return ""
+        low = text.lower()
+        if low in {"figure", "plot", "chart", "image", "attached plot", "claim figure"}:
+            return ""
+        for candidate in (source_path, rel_path):
+            if not candidate:
+                continue
+            cp = Path(candidate)
+            if low in {candidate.lower(), cp.name.lower(), cp.stem.lower()}:
+                return ""
+        return text
+
+    def _load_figure_captions_map(self) -> dict[str, str]:
+        loader = getattr(self, "_load_figure_registry", None)
+        if not callable(loader):
+            return {}
+        registry = loader()
+        if not isinstance(registry, Mapping):
+            return {}
+        captions: dict[str, str] = {}
+        for rel_fig, meta in registry.items():
+            if not isinstance(rel_fig, str) or not isinstance(meta, Mapping):
+                continue
+            cap = self._clean_figure_caption(meta.get("caption"), rel_path=rel_fig)
+            if not cap:
+                continue
+            captions[rel_fig] = cap
+            captions.setdefault(Path(rel_fig).name, cap)
+        return captions
+
+    def _build_figure_previews(
+        self,
+        artifacts: list[ArtifactRef],
+        *,
+        figure_captions: Mapping[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
         previews: list[dict[str, Any]] = []
         seen_paths: set[str] = set()
         seen_logical: dict[tuple[str, str], int] = {}
+        reg_captions = figure_captions or {}
         for art in artifacts:
             if not art.file:
                 continue
@@ -460,15 +506,31 @@ class _KnowledgeMixin(_ServiceBase):
                 if render_suffix in RASTER_PREVIEW_EXTENSIONS
                 else full_url
             )
+            primary_path = source_path or render_rel
+            caption = self._clean_figure_caption(
+                art.label, rel_path=render_rel, source_path=source_path
+            )
+            if not caption:
+                caption = self._clean_figure_caption(
+                    reg_captions.get(primary_path)
+                    or reg_captions.get(render_rel)
+                    or reg_captions.get(Path(primary_path).name),
+                    rel_path=render_rel,
+                    source_path=source_path,
+                )
+            if not caption and replace_idx is not None:
+                caption = str(previews[replace_idx].get("caption") or "")
             entry: dict[str, Any] = {
                 "path": render_rel,
-                "name": Path(source_path or render_rel).name,
+                "name": Path(primary_path).name,
                 "data_uri": self._cached_thumbnail_data_uri(render_rel),
                 "preview_url": preview_url,
                 "full_url": full_url,
                 "width": width,
                 "height": height,
             }
+            if caption:
+                entry["caption"] = caption
             if source_path is not None:
                 entry["source_path"] = source_path
             if replace_idx is not None:
@@ -923,9 +985,12 @@ class _KnowledgeMixin(_ServiceBase):
                 and (rel := self._normalize_rel_path(a.file)) is not None
             ),
         )
+        figure_captions = self._load_figure_captions_map()
         graph_nodes: list[dict[str, Any]] = []
         for n in filtered_nodes:
-            figure_previews = self._build_figure_previews(n.artifacts)
+            figure_previews = self._build_figure_previews(
+                n.artifacts, figure_captions=figure_captions
+            )
             preview_paths = {fp["path"] for fp in figure_previews if fp.get("path")}
             chips = [
                 self._format_artifact_chip(a, skip_thumbnail_paths=preview_paths)
