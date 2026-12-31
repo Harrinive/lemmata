@@ -2073,7 +2073,7 @@ export function formatFlowEdgeKind(kind: string, reversed: boolean): string {
 
 /**
  * Format a plain-English verb phrase so `flowSource <verb> flowTarget` reads
- * naturally left-to-right (e.g. `L-02 yields L-03`, `L-01 is required by L-02`).
+ * naturally left-to-right (e.g. `MODEL-01 yields SPEC-02`, `MODEL-01 is required by SPEC-02`).
  */
 export function formatEdgeSentenceVerb(kind: string, reversed: boolean): string {
   if (isSoftReferenceEdgeKind(kind)) return 'references';

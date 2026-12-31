@@ -16,7 +16,7 @@ so any follow-up `log_study_run` updates the same run in place.
 Print one `METRICS_JSON: {"gap":1.23}` line for a subsequent `verify={}` call.
 The wrapper saves only the numeric report, never a receipt. Raw logs remain opt-in.
 
-    lemmata track --study "Bare Spectrum" --claim C-01 -- scripts/sweep.py
+    lemmata track --study "Bare Spectrum" --claim SPEC-01 -- scripts/sweep.py
     lemmata track auto --study "Bare Spectrum" -- scripts/sweep.py
     lemmata track <run_id> -- scripts/sweep.py [args...]
 """

@@ -249,7 +249,7 @@ class ClaimInput(BaseModel):
     id: _LinkId | None = Field(
         None,
         validation_alias=AliasChoices("id", "claim_id"),
-        description="ID (<=16 chars, e.g. C-01); omit to auto-gen.",
+        description="<=16 chars (MODEL-01, SPEC-02); omit: auto-gen.",
     )
     kind: ClaimKindLiteral = "numeric"
     title: str | None = Field(

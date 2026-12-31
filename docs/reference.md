@@ -151,7 +151,7 @@ fourier_sign: "exp(-i*omega*t)"
 
 ```markdown
 ---
-id: C-04
+id: SPEC-04
 title: Spectrum bends sublinearly above $\lambda = 0.2$
 kind: numeric
 status: accepted

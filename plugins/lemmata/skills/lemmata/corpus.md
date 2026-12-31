@@ -8,7 +8,7 @@ For multi-file curation (`survey_research_corpus` -> `record_claims`) & graph ru
    - `core`: 3–7 pillars (`<=35%`), linked core-to-core (auto-ordered).
    - `supporting` (default): lemmas, defs, checks, questions, audits.
    - `archived`: `superseded`/`refuted` (not `stale`), optional `archive_reason`, incoming `supersedes`/`refutes` or hard edge to superseded/refuted premise.
-3. Titles (`<=68`, cap `74`): sentence-case `Subject+verb` (no `Prove/Show/Define`, Title-Case/`"and"` bundles; proofs in `statement`). Short IDs (`C-01`).
+3. Titles (`<=68`, cap `74`): sentence-case `Subject+verb` (no `Prove/Show/Define`, Title-Case/`"and"` bundles; proofs in `statement`). Short IDs (`MODEL-01`, `SPEC-02`).
 4. 3–7 Title-Case `cluster`s (`>=2` at `>=6` claims; no singletons/kebab-case; foundations first). Fold stubs; fix `structural_warnings`.
 
 ## Kinds, Statements & Artifacts

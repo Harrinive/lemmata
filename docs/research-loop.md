@@ -7,7 +7,7 @@ The wall budget belongs to the local supervisor. Each cycle uses the earlier of 
 For example, after estimating a local probe at about ten seconds, an agent might select a twenty-second cycle and thirty-second supervisor budget:
 
 ```sh
-lemmata step --target Q-01 --cycle-timeout-seconds 20 --max-wall-seconds 30 --max-cluster-jobs 0 --json
+lemmata step --target SPEC-01 --cycle-timeout-seconds 20 --max-wall-seconds 30 --max-cluster-jobs 0 --json
 ```
 
 These numbers are an example estimate, not a recommended default. Local-only work does not require a cluster budget. Managed cluster submissions require an explicit `--max-cluster-jobs` estimate: zero admits none, and a missing estimate blocks submission. The supervisor passes a persisted admission scope to workers and their MCP servers. Reservation counts active and uncertain submission intents together with tracked jobs, deduplicated by cluster and job ID. Admission is atomic for cooperating adapters in the same workspace. Direct scheduler access is not controlled by terminal prompts. Supervisor expiry does not cancel independently submitted calculations.

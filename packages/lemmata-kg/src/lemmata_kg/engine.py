@@ -3966,7 +3966,7 @@ class KnowledgeGraphEngine:
                 if not raw_nid:
                     raise ValueError(
                         "update_node requires 'node_id' (e.g. "
-                        "{'op': 'update_node', 'node_id': 'C-01', 'fields': {'append_statement': '...'}})."
+                        "{'op': 'update_node', 'node_id': 'SPEC-01', 'fields': {'append_statement': '...'}})."
                     )
                 nid = str(raw_nid)
                 if nid not in sim_nodes:
@@ -4068,7 +4068,7 @@ class KnowledgeGraphEngine:
                 raw_nid = op_spec.get("node_id") or op_spec.get("claim_id") or op_spec.get("id")
                 if not raw_nid:
                     raise ValueError(
-                        "delete_node requires 'node_id' (e.g. {'op': 'delete_node', 'node_id': 'C-01'})."
+                        "delete_node requires 'node_id' (e.g. {'op': 'delete_node', 'node_id': 'SPEC-01'})."
                     )
                 nid = str(raw_nid)
                 if nid not in sim_nodes:
@@ -4092,7 +4092,7 @@ class KnowledgeGraphEngine:
                 if not raw_src or not raw_tgt or not raw_kind:
                     raise ValueError(
                         "add_edge requires 'source', 'target', and 'kind' "
-                        "(e.g. {'op': 'add_edge', 'source': 'C-01', 'target': 'A-01', 'kind': 'depends_on'})."
+                        "(e.g. {'op': 'add_edge', 'source': 'SPEC-01', 'target': 'MODEL-01', 'kind': 'depends_on'})."
                     )
                 edge = KnowledgeEdge(
                     source=str(raw_src),

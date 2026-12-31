@@ -145,7 +145,7 @@ Rules:
    otherwise write <= 10 plain words stating what passes across the arrow (or why it
    refutes/replaces), never summarizing an endpoint. Use clean LaTeX ($...$) for physical
    symbols, units, and equations. Keep claim IDs short and filename-safe
-   ([A-Za-z0-9][A-Za-z0-9._-]*).
+   ([A-Za-z0-9][A-Za-z0-9._-]*, e.g. MODEL-01, SPEC-02).
 6. Output ONLY valid JSON conforming to the CurationDelta schema (no surrounding prose).
 """
 
