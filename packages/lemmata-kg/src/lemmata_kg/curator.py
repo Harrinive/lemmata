@@ -124,12 +124,18 @@ Rules:
    `assumption` rather than marking true diagnostics of the old setup `refuted` (tag their
    old `regime`, move them out of active sections supporting the new assumption, or archive
    them under the superseded premise).
-3. Summary & non-duplication: Write a concise `summary` (1-2 short complete sentences stating
-   the actual claim or result, target <= 180 chars, never setup/motivation). Check
-   existing_claims_digest before proposing new_claims. Do not re-create existing claims; emit
-   update_claims referencing the existing id or new_edges. For protected claims
-   (`protected: true`), prefer `append_statement` to add new findings without dropping
-   existing human researcher notes.
+3. Granularity, summary & non-duplication: Keep each claim atomic at 1 slide/step per claim
+   (multiple claims may share a `run_id` and `receipt_id`). Write a concise `summary` (1-2
+   short complete sentences stating the actual claim or result, target <= 180 chars, never
+   setup/motivation). Check existing_claims_digest before proposing new_claims. Do not
+   re-create existing claims; emit update_claims referencing the existing id or new_edges.
+   When answering an existing `question`: promote it in place (`numeric`/`analytic`) only
+   for a single-step finding; for a multi-step chain or parallel mechanisms, split into
+   linked atomic claims instead of bundling into one promoted node, and close the `question`
+   either by promoting it as the capstone/synthesis claim (`depends_on` them) or superseding
+   it (`--supersedes-->` `question`); keep still-unresolved umbrella `question` nodes open
+   and linked. For protected claims (`protected: true`), prefer `append_statement` to add
+   new findings without dropping existing human researcher notes.
 4. Narrative priority (orthogonal to epistemic status): Assign `priority` from the big
    picture (default `"supporting"`): use `"core"` sparingly (only 3-7 headline claims
    answering the central question), `"supporting"` for lemmas, methods, side branches,

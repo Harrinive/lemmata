@@ -1338,7 +1338,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
         edges: list[EdgeInput] | None = None,
         workspace: str | None = None,
     ) -> dict[str, Any]:
-        """Record stage-by-stage (or crosscheck id). Link new --supersedes--> old. Slide summary/para 1 states takeaway; add figure label captions. Omit plot filenames; don't recite plotted numbers."""
+        """Record stage-by-stage (1 slide/claim; share run_id/receipt; split multi-step/parallel question: capstone/supersedes) or crosscheck. new --supersedes--> old; slide summary=takeaway, caption labels; omit plot filenames, don't recite plotted numbers."""
         try:
             if not isinstance(claims, list) or not claims:
                 raise ValueError("claims must be a non-empty list of claim dicts.")
@@ -1859,7 +1859,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
         workspace: str | None = None,
         max_families: int = 40,
     ) -> dict[str, Any]:
-        """Survey repo into workstream families with structural centrality."""
+        """Survey repo into workstream families & centrality."""
         try:
             root = _resolve_workspace(workspace, default_root)
             inventory = scan_research_corpus(root, max_families=max_families)
@@ -1916,7 +1916,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
         check_files: list[str] | None = None,
         proposed_params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Search claims, focus cone/context packet, frontier, refute, or conventions/drift/BACKTRACKS."""
+        """Search claims, cone/context packet, frontier, refute, or conventions/drift/BACKTRACKS."""
         try:
             root = _resolve_workspace(workspace, default_root)
             want_conv = bool(include_conventions or check_files or proposed_params)
@@ -2035,7 +2035,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
         expected_semantic_sha256: dict[str, str] | None = None,
         workspace: str | None = None,
     ) -> dict[str, Any]:
-        """Propose a Knowledge PR diff without mutating canonical claims; editorial skips staleness."""
+        """Propose Knowledge PR diff (no canonical writes; editorial skips staleness)."""
         try:
             root = _resolve_workspace(workspace, default_root)
             if not isinstance(title, str) or not title.strip():

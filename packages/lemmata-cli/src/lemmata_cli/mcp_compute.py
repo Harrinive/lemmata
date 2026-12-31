@@ -199,7 +199,7 @@ def _compute_elapsed_seconds(started_at: str | None) -> float | None:
 
 
 class VerifyPhysicsInput(BaseModel):
-    """Inline physics verification."""
+    """Inline verification."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -680,7 +680,7 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
         run_id: str | None = None,
         workspace: str | None = None,
     ) -> dict[str, Any]:
-        """Log a run. verify={} checks 1 tracked METRICS_JSON line. Pass run_id on retries. Plot 1 focused panel per claim in parent study (--plot-only, no mosaics/shared PNGs) with figure_captions."""
+        """Log run; verify={} checks METRICS_JSON; run_id on retries. Dedicated figure(s)/claim in parent study (--plot-only, no mosaics/shared PNGs): 1 quantity/y-axis (stack coupled subplots; no mixed/twin axes) + figure_captions."""
         try:
             root = _resolve_workspace(workspace, default_root)
             store = LemmataRunStore(root)
@@ -1156,7 +1156,7 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
         selection: str = ":",
         complex_mode: Literal["magnitude", "phase", "real", "imag", "both"] = "magnitude",
     ) -> dict[str, Any]:
-        """List Studies, inspect runs/axes, or slice scientific data files."""
+        """List studies, inspect runs/axes, or slice data files."""
         try:
             root = _resolve_workspace(workspace, default_root)
             svc = WorkbenchService(root)

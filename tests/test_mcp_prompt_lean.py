@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import json
+import struct
+import zlib
 from pathlib import Path
 from typing import Any
 
 import pytest
 from lemmata_cli.workbench_mcp import build_workbench_mcp_server
-from lemmata_core import ClaimKind, ClaimNode, EpistemicStatus
-from lemmata_kg import KnowledgeGraphEngine
+from lemmata_core import ClaimKind, ClaimNode, ConventionLock, EpistemicStatus, save_conventions
+from lemmata_kg import (
+    KnowledgeGraphEngine,
+    analyze_knowledge_graph,
+    compute_research_frontier,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -337,7 +343,11 @@ def test_prompts_and_mcp_enforce_slide_prose_canon_and_parent_study_plotting(
         assert "summary" in lowered
         assert "statement" in lowered
         assert "standard physics" in lowered
-        assert "1 focused panel/claim" in lowered
+        assert "1 focused panel" not in lowered
+        assert "dedicated figure(s)/claim" in lowered
+        assert "1 quantity/unit per y-axis" in lowered
+        assert "stack coupled subplots" in lowered
+        assert "no mixed/twin axes" in lowered
         assert "shared png" in lowered
         assert "--plot-only" in lowered
         assert "make figures" in lowered
@@ -353,11 +363,17 @@ def test_prompts_and_mcp_enforce_slide_prose_canon_and_parent_study_plotting(
     srv_local = build_workbench_mcp_server(tmp_path, include_cluster_tool=False)
     tools_by_name = {t.name: t.description or "" for t in asyncio.run(srv_local.list_tools())}
     assert "stage-by-stage" in tools_by_name["record_claims"].lower()
+    assert "1 slide/claim" in tools_by_name["record_claims"].lower()
+    assert "run_id/receipt" in tools_by_name["record_claims"].lower()
+    assert "capstone" in tools_by_name["record_claims"].lower()
     assert "slide summary" in tools_by_name["record_claims"].lower()
     assert "takeaway" in tools_by_name["record_claims"].lower()
     assert "omit plot filenames" in tools_by_name["record_claims"].lower()
     assert "don't recite plotted numbers" in tools_by_name["record_claims"].lower()
-    assert "1 focused panel per claim" in tools_by_name["log_study_run"].lower()
+    assert "1 focused panel" not in tools_by_name["log_study_run"].lower()
+    assert "dedicated figure(s)/claim" in tools_by_name["log_study_run"].lower()
+    assert "1 quantity/y-axis" in tools_by_name["log_study_run"].lower()
+    assert "no mixed/twin axes" in tools_by_name["log_study_run"].lower()
     assert "--plot-only" in tools_by_name["log_study_run"].lower()
 
     all_surface = "\n".join([ctx, skill, *tools_by_name.values()])
@@ -380,8 +396,12 @@ def test_prompts_require_question_first_sweeps_and_progress_lines() -> None:
         lowered = text.lower()
         assert "draft working claims" not in lowered
         assert "open `question` cards for planned sweeps" in lowered
-        assert "promote 1-to-1 `question` in place" in lowered
-        assert "umbrella questions" in lowered
+        assert "1 slide/step" in lowered
+        assert "run_id/receipt" in lowered
+        assert "promote in place" in lowered
+        assert "split linked claims" in lowered
+        assert "capstone" in lowered
+        assert "umbrella" in lowered
         assert "claims stay draft" in lowered
         assert "--claim" in text
         assert "print `[i/N] <stage>`" in text
@@ -389,6 +409,11 @@ def test_prompts_require_question_first_sweeps_and_progress_lines() -> None:
     corpus_lower = corpus.lower()
     assert "claims stay `draft`" in corpus_lower
     assert "planned sweeps start as `question`" in corpus_lower
+    assert "1 slide/step per claim" in corpus_lower
+    assert "1 quantity/y-axis" in corpus_lower
+    assert "no mixed/twin axes" in corpus_lower
+    assert "capstone" in corpus_lower
+    assert "umbrella" in corpus_lower
 
 
 @pytest.mark.unit
@@ -453,6 +478,8 @@ def test_prompts_and_mcp_enforce_self_contained_figures_captions_and_plain_defin
 
     curator_lower = _CURATOR_SYSTEM_PROMPT.lower()
     assert "axes" in curator_lower and "caption" in curator_lower
+    assert "1 slide/step per claim" in curator_lower
+    assert "capstone" in curator_lower and "umbrella" in curator_lower
 
     stage3 = _build_stage3_editor_prompt(CorpusInventory(workspace_root="/tmp", families=[]), []).lower()
     referee = _build_cold_referee_prompt([], GraphStructureAudit(workspace_root="/tmp"), [], []).lower()
@@ -460,5 +487,340 @@ def test_prompts_and_mcp_enforce_self_contained_figures_captions_and_plain_defin
     assert "axes" in stage3 and "jargon" in stage3
     assert "uncaptioned_figure_claim_ids" in referee
     assert "uncaptioned_figure_claim_ids" in pruner
+
+
+def _write_minimal_png(path: Path, width: int = 16, height: int = 12) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    def _chunk(chunk_type: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(chunk_type + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    raw_scanlines = b"".join(b"\x00" + b"\x18\x48\x88" * width for _ in range(height))
+    path.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", ihdr)
+        + _chunk(b"IDAT", zlib.compress(raw_scanlines))
+        + _chunk(b"IEND", b"")
+    )
+    return path
+
+
+def _setup_verified_sweep_workspace(
+    tmp_path: Path,
+    *,
+    run_id: str,
+    figure_captions: dict[str, str],
+) -> tuple[dict[str, Any], str]:
+    save_conventions(ConventionLock(), tmp_path / "lemmata" / "conventions.yaml")
+    script = tmp_path / "scripts" / "sweep.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text(
+        '"""Drive sweep driver measuring spectral gap onset and scaling exponents."""\n\n'
+        "def compute_observables(drive: float, cutoff: int) -> dict[str, float]:\n"
+        "    gap = max(0.0, 1.0 - 0.88 * drive) + 1.0 / (cutoff * cutoff)\n"
+        "    slope = -0.5 + 0.05 / cutoff\n"
+        "    return {'gap_min': gap, 'slope': slope, 'drive_crit': 1.0 / 0.88}\n",
+        encoding="utf-8",
+    )
+    assert script.stat().st_size >= 200
+    for rel in figure_captions:
+        _write_minimal_png(tmp_path / rel)
+
+    mcp_srv = build_workbench_mcp_server(tmp_path, include_cluster_tool=False)
+    tools: dict[str, Any] = {name: t.fn for name, t in mcp_srv._tool_manager._tools.items()}
+
+    run_res = tools["log_study_run"](
+        run_id=run_id,
+        name="drive_sweep",
+        study="Drive Sweep",
+        scientific_intent="Measure spectral gap closing and scaling across drive amplitude.",
+        physical_params={"drive_max": 1.5},
+        numerical_params={"cutoff": 60},
+        observables={"gap_min": 0.12, "slope": -0.499},
+        figures=list(figure_captions.keys()),
+        figure_captions=figure_captions,
+        source_files=["scripts/sweep.py"],
+        workspace=str(tmp_path),
+    )
+    assert "error" not in run_res
+
+    verify_res = tools["verify_physics"](
+        workspace=str(tmp_path),
+        contract_id=f"verify-{run_id}",
+        metrics={"gap_min": 0.12, "slope": -0.499},
+        convergence_values=[0.1225, 0.1206, 0.1202],
+        convergence_cutoffs=[20, 40, 60],
+        convergence_tol=1e-2,
+        source_files=["scripts/sweep.py"],
+        run_id=run_id,
+    )
+    assert verify_res["receipt"]["passed"] is True
+    return tools, str(verify_res["receipt"]["receipt_id"])
+
+
+@pytest.mark.unit
+def test_multistep_question_decomposition_promotes_capstone_sharing_receipt(
+    tmp_path: Path,
+) -> None:
+    run_id = "run-chain-01"
+    captions = {
+        "figs/threshold.png": "Spectral gap (dimensionless) vs drive amplitude showing critical onset; cutoff 60.",
+        "figs/slope.png": "Log-log decay rate vs excess drive showing inverse square-root slope; cutoff 60.",
+        "figs/capstone.png": "Combined phase boundary and scaling regime vs drive amplitude; cutoff 60.",
+    }
+    tools, receipt_id = _setup_verified_sweep_workspace(
+        tmp_path, run_id=run_id, figure_captions=captions
+    )
+
+    open_q = tools["record_claims"](
+        claims=[
+            {
+                "id": "Q-01",
+                "kind": "question",
+                "title": "Does the spectral gap close across the drive sweep?",
+                "summary": "Open sweep testing threshold onset and post-threshold scaling.",
+                "statement": "Planned sweep testing whether the spectral gap closes and how its post-threshold scaling behaves.",
+                "priority": "supporting",
+                "cluster": "Gap Scaling",
+                "artifacts": [{"file": "scripts/sweep.py", "role": "script"}],
+            }
+        ],
+        workspace=str(tmp_path),
+    )
+    assert open_q["warnings"] == []
+
+    resolved = tools["record_claims"](
+        claims=[
+            {
+                "id": "C-STEP1",
+                "kind": "numeric",
+                "title": "Spectral gap closes above critical drive",
+                "summary": "The spectral gap vanishes at the critical drive amplitude.",
+                "statement": "Across the converged sweep, the spectral gap decreases monotonically and vanishes at the critical drive threshold.",
+                "priority": "supporting",
+                "cluster": "Gap Scaling",
+                "run_id": run_id,
+                "receipt_id": receipt_id,
+                "artifacts": [
+                    {"file": "scripts/sweep.py", "role": "script"},
+                    {"file": "figs/threshold.png", "label": captions["figs/threshold.png"]},
+                ],
+            },
+            {
+                "id": "C-STEP2",
+                "kind": "numeric",
+                "title": "Post-threshold decay follows square-root scaling",
+                "summary": "Above threshold the gap closure obeys inverse square-root scaling.",
+                "statement": "Beyond the onset threshold, the converged sweep matches an inverse square-root scaling exponent without drift across cutoffs.",
+                "priority": "supporting",
+                "cluster": "Gap Scaling",
+                "run_id": run_id,
+                "receipt_id": receipt_id,
+                "artifacts": [
+                    {"file": "scripts/sweep.py", "role": "script"},
+                    {"file": "figs/slope.png", "label": captions["figs/slope.png"]},
+                ],
+                "edges": [{"target": "C-STEP1", "kind": "depends_on"}],
+            },
+            {
+                "id": "Q-01",
+                "kind": "numeric",
+                "title": "Drive sweep closes the gap with square-root scaling",
+                "summary": "The drive sweep closes the gap at threshold with square-root scaling.",
+                "statement": "Combining the threshold onset and post-threshold exponent establishes continuous gap closure across the drive sweep.",
+                "priority": "core",
+                "cluster": "Gap Scaling",
+                "run_id": run_id,
+                "receipt_id": receipt_id,
+                "artifacts": [
+                    {"file": "scripts/sweep.py", "role": "script"},
+                    {"file": "figs/capstone.png", "label": captions["figs/capstone.png"]},
+                ],
+                "edges": [
+                    {"target": "C-STEP1", "kind": "depends_on"},
+                    {"target": "C-STEP2", "kind": "depends_on"},
+                ],
+            },
+        ],
+        workspace=str(tmp_path),
+    )
+
+    assert resolved["warnings"] == []
+    assert resolved["claim_effects"]["C-STEP1"]["receipt_id"] == receipt_id
+    assert resolved["claim_effects"]["C-STEP2"]["receipt_id"] == receipt_id
+    assert resolved["claim_effects"]["Q-01"]["receipt_id"] == receipt_id
+
+    eng = KnowledgeGraphEngine(tmp_path)
+    promoted = eng.get_node("Q-01")
+    assert promoted is not None and promoted.kind == ClaimKind.NUMERIC
+    for cid in ("C-STEP1", "C-STEP2", "Q-01"):
+        node = eng.get_node(cid)
+        assert node is not None
+        assert any(
+            a.role == "verification_receipt" and receipt_id in (a.file or "")
+            for a in node.artifacts
+        )
+
+    audit = analyze_knowledge_graph(tmp_path, include_corpus_coverage=False)
+    assert audit.issues == []
+
+    frontier = compute_research_frontier(tmp_path)
+    assert "Q-01" not in {item.claim_id for item in frontier.explore_queue}
+
+
+@pytest.mark.unit
+def test_parallel_split_claims_supersede_question_and_share_receipt(
+    tmp_path: Path,
+) -> None:
+    run_id = "run-par-01"
+    captions = {
+        "figs/thermal.png": "Thermal relaxation rate (Hz) vs temperature showing Bose activation; cutoff 60.",
+        "figs/quasiparticle.png": "Tunneling loss rate (Hz) vs temperature showing low-T floor; cutoff 60.",
+    }
+    tools, receipt_id = _setup_verified_sweep_workspace(
+        tmp_path, run_id=run_id, figure_captions=captions
+    )
+
+    open_q = tools["record_claims"](
+        claims=[
+            {
+                "id": "Q-01",
+                "kind": "question",
+                "title": "Which mechanism limits relaxation across temperature?",
+                "summary": "Open parallel audit of thermal and tunneling loss channels.",
+                "statement": "Planned sweep comparing thermal activation against tunneling loss across the temperature range.",
+                "priority": "supporting",
+                "cluster": "Loss Channels",
+                "artifacts": [{"file": "scripts/sweep.py", "role": "script"}],
+            }
+        ],
+        workspace=str(tmp_path),
+    )
+    assert open_q["warnings"] == []
+
+    resolved = tools["record_claims"](
+        claims=[
+            {
+                "id": "C-MECH1",
+                "kind": "numeric",
+                "title": "Thermal activation limits high-temperature relaxation",
+                "summary": "Thermal population dominates relaxation above the crossover temperature.",
+                "statement": "At elevated temperature, the converged sweep tracks exponential thermal activation as the dominant loss channel.",
+                "priority": "core",
+                "cluster": "Loss Channels",
+                "run_id": run_id,
+                "receipt_id": receipt_id,
+                "artifacts": [
+                    {"file": "scripts/sweep.py", "role": "script"},
+                    {"file": "figs/thermal.png", "label": captions["figs/thermal.png"]},
+                ],
+                "edges": [{"target": "Q-01", "kind": "supersedes"}],
+            },
+            {
+                "id": "C-MECH2",
+                "kind": "numeric",
+                "title": "Tunneling floor limits low-temperature relaxation",
+                "summary": "A temperature-independent tunneling floor sets low-temperature loss.",
+                "statement": "Below the crossover temperature, relaxation saturates at a finite tunneling floor independent of thermal population.",
+                "priority": "supporting",
+                "cluster": "Loss Channels",
+                "run_id": run_id,
+                "receipt_id": receipt_id,
+                "artifacts": [
+                    {"file": "scripts/sweep.py", "role": "script"},
+                    {"file": "figs/quasiparticle.png", "label": captions["figs/quasiparticle.png"]},
+                ],
+                "edges": [{"target": "Q-01", "kind": "supersedes"}],
+            },
+        ],
+        workspace=str(tmp_path),
+    )
+
+    assert resolved["warnings"] == []
+    assert resolved["claim_effects"]["C-MECH1"]["receipt_id"] == receipt_id
+    assert resolved["claim_effects"]["C-MECH2"]["receipt_id"] == receipt_id
+    assert resolved["claim_effects"]["Q-01"]["status"] == "superseded"
+    assert resolved["claim_effects"]["Q-01"]["priority"] == "archived"
+
+    eng = KnowledgeGraphEngine(tmp_path)
+    retired_q = eng.get_node("Q-01")
+    assert retired_q is not None
+    assert retired_q.status == EpistemicStatus.SUPERSEDED
+    assert retired_q.priority.value == "archived"
+
+    audit = analyze_knowledge_graph(tmp_path, include_corpus_coverage=False)
+    assert audit.issues == []
+
+    frontier = compute_research_frontier(tmp_path)
+    assert "Q-01" not in {item.claim_id for item in frontier.explore_queue}
+
+
+@pytest.mark.unit
+def test_unresolved_umbrella_question_stays_open_in_explore_queue(
+    tmp_path: Path,
+) -> None:
+    run_id = "run-umb-01"
+    captions = {
+        "figs/weak_drive.png": "Response amplitude (dimensionless) vs drive in the weak-drive regime; cutoff 60.",
+    }
+    tools, receipt_id = _setup_verified_sweep_workspace(
+        tmp_path, run_id=run_id, figure_captions=captions
+    )
+
+    recorded = tools["record_claims"](
+        claims=[
+            {
+                "id": "Q-UMB",
+                "kind": "question",
+                "title": "How does response scale across weak and strong drives?",
+                "summary": "Umbrella question covering both weak-drive and strong-drive scaling.",
+                "statement": "Open umbrella question spanning linear weak-drive response and nonlinear strong-drive breakdown.",
+                "priority": "supporting",
+                "cluster": "Drive Regimes",
+                "artifacts": [{"file": "scripts/sweep.py", "role": "script"}],
+            },
+            {
+                "id": "C-WEAK",
+                "kind": "numeric",
+                "title": "Weak-drive response remains linear below threshold",
+                "summary": "In the weak-drive regime, response grows linearly with drive amplitude.",
+                "statement": "The converged weak-drive sweep confirms linear scaling below threshold, addressing the weak-drive half of the umbrella question.",
+                "priority": "core",
+                "cluster": "Drive Regimes",
+                "run_id": run_id,
+                "receipt_id": receipt_id,
+                "artifacts": [
+                    {"file": "scripts/sweep.py", "role": "script"},
+                    {"file": "figs/weak_drive.png", "label": captions["figs/weak_drive.png"]},
+                ],
+                "edges": [{"target": "Q-UMB", "kind": "supports"}],
+            },
+            {
+                "id": "Q-STRONG",
+                "kind": "question",
+                "title": "Where does strong-drive nonlinear breakdown begin?",
+                "summary": "Open sub-question targeting the unmeasured strong-drive regime.",
+                "statement": "Follow-up sweep needed to locate the onset of strong-drive nonlinear breakdown.",
+                "priority": "supporting",
+                "cluster": "Drive Regimes",
+                "artifacts": [{"file": "scripts/sweep.py", "role": "script"}],
+                "edges": [{"target": "Q-UMB", "kind": "depends_on"}],
+            },
+        ],
+        workspace=str(tmp_path),
+    )
+
+    assert recorded["warnings"] == []
+    assert recorded["claim_effects"]["C-WEAK"]["receipt_id"] == receipt_id
+
+    audit = analyze_knowledge_graph(tmp_path, include_corpus_coverage=False)
+    assert audit.issues == []
+
+    frontier = compute_research_frontier(tmp_path)
+    explore_by_id = {item.claim_id: item for item in frontier.explore_queue}
+    assert "Q-UMB" in explore_by_id
+    assert explore_by_id["Q-UMB"].reason == "open_question"
 
 

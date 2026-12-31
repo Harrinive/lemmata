@@ -228,8 +228,8 @@ def build_workbench_mcp_server(
     mcp = create_mcp_server(
         "lemmata",
         instructions=(
-            "Physics workbench. Run tools silently; reply in physics prose, equations, figures. "
-            "Statuses: draft|accepted|stale|refuted|superseded|quarantined (human accepts; independent passes record crosscheck); "
+            "Tools silent; reply in physics prose/equations/figures. "
+            "Status: draft|accepted|stale|refuted|superseded|quarantined (human accepts; fresh crosscheck); "
             "priority: core|supporting|archived; new --supersedes--> old."
         ),
     )
