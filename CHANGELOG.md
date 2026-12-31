@@ -5,6 +5,23 @@ See [ROADMAP.md](ROADMAP.md) for validation scope, maturity gates, and planned m
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-31
+
+### Added
+- **Canonical `draft` status, question-first sweeps, and Ghost Blueprint archived styling (`lemmata-kg`, `lemmata-cli`, `lemmata-runs`, `vscode-extension`, `plugins/lemmata`).**
+  - Canonicalized `draft` claim status (preserving `working`/`proposed` compatibility aliases) and updated prompts, MCP schemas, and Knowledge Map / Acpira views to present `Draft` claims and `Open` questions cleanly while opening `question` cards before planned sweeps.
+  - Styled archived claims in the Knowledge Map with Ghost Blueprint surfaces and dimmed incident archived edges.
+- **Figure captions and self-contained readability guidance (`vscode-extension`, `lemmata-kg`, `lemmata-cli`, `plugins/lemmata`).**
+  - Surfaced figure captions across Knowledge Map views, tightened self-contained readability checks (`uncaptioned_figure_claim_ids`), and aligned prompts, curator, and synthesizer guidance on defining shorthand and avoiding raw code identifiers in prose.
+
+### Changed
+- **Claim ID examples (`lemmata-cli`, `lemmata-kg`, `lemmata-runs`, `plugins/lemmata`, `docs`).**
+  - Standardized claim ID examples across MCP schemas, skill references, validation hints, and documentation to the topic-tag + number form (`MODEL-01`, `SPEC-02`, `CONV-01`).
+
+### Fixed
+- **Uninitialized workspace guard (`plugins/lemmata`, `lemmata-kg`, `lemmata-cli`).**
+  - Prevented plugin activity tracking and CLI helpers from creating `.lemmata/` directories inside uninitialized workspaces.
+
 ## [0.7.0] - 2026-12-30
 
 ### Added

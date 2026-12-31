@@ -97,7 +97,7 @@ def test_lemmata_status_combines_local_health_upstream_alerts_and_tracked_issues
         vscode_extensions_dir=tmp_path / "vscode_ext",
         upstream_status_path=fake_status,
     )
-    assert report.lemmata_version == "0.7.0"
+    assert report.lemmata_version == "0.7.1"
     assert len(report.upstream_alerts) == 1
     assert report.upstream_alerts[0].repo == "hotic/acpira"
     assert report.upstream_alerts[0].swap_playbook == "upstream/swap-playbooks/shell-acpira-to-deepseek-harness.md"
@@ -107,7 +107,7 @@ def test_lemmata_status_combines_local_health_upstream_alerts_and_tracked_issues
     cli_res = RUNNER.invoke(app, ["status", "--json"])
     assert cli_res.exit_code == 0, cli_res.output
     parsed = json.loads(cli_res.output)
-    assert parsed["lemmata_version"] == "0.7.0"
+    assert parsed["lemmata_version"] == "0.7.1"
 
 
 def _make_isolated_lemmata_root(tmp_path: Path) -> Path:

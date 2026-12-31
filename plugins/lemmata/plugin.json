@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "lemmata",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "name": "Lemmata Workbench",
   "description": "Autonomous research & learning",
   "requires": ["python3"],
