@@ -8314,8 +8314,7 @@ button.wb-source-row:hover {
   overflow: auto;
   padding: 20px 22px;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  container-type: size;
   background: var(--bg-0);
 }
 
@@ -8328,6 +8327,7 @@ button.wb-source-row:hover {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  margin: auto;
   padding: 10px;
   border-radius: var(--radius-sm);
   background: #ffffff;
@@ -8335,9 +8335,11 @@ button.wb-source-row:hover {
   box-shadow: none;
   max-width: 100%;
   max-height: 100%;
+  box-sizing: border-box;
 }
 
 .wb-expanded-slide-stage.is-actual-size .wb-expanded-slide-mat {
+  margin: 0;
   max-width: none;
   max-height: none;
 }
@@ -8345,7 +8347,9 @@ button.wb-source-row:hover {
 .wb-expanded-slide-img {
   display: block;
   max-width: 100%;
+  max-width: max(0px, calc(100cqw - 22px));
   max-height: min(620px, calc(100vh - 230px));
+  max-height: min(620px, max(0px, calc(100cqh - 22px)));
   width: auto;
   height: auto;
   object-fit: contain;

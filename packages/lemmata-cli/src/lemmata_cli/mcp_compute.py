@@ -28,6 +28,7 @@ from lemmata_core import (
     ToleranceCheck,
     VerificationContract,
     VerificationReceipt,
+    clean_figure_caption,
     load_workspace_receipts,
     normalize_prose_escapes,
     resolve_workspace_file,
@@ -1028,20 +1029,22 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 saved.hdf5_datasets,
             )
             norm_captions: dict[str, str] = {}
+            bare_captions: dict[str, str] = {}
             for raw_fig_key, raw_cap in (figure_captions or {}).items():
                 if not isinstance(raw_fig_key, str) or not isinstance(raw_cap, str):
-                    continue
-                cap_clean = normalize_prose_escapes(raw_cap).strip()
-                if not cap_clean:
                     continue
                 key_clean = raw_fig_key.strip()
                 if not key_clean:
                     continue
-                norm_captions[key_clean] = cap_clean
                 kp = Path(key_clean)
                 rel_key = _rel_workspace_path(kp if kp.is_absolute() else root / kp, root)
+                cap_clean = clean_figure_caption(raw_cap, rel_key, key_clean)
+                if not cap_clean:
+                    continue
+                norm_captions[key_clean] = cap_clean
                 norm_captions[rel_key] = cap_clean
-                norm_captions.setdefault(kp.name, cap_clean)
+                if "/" not in key_clean and "\\" not in key_clean:
+                    bare_captions[kp.name] = cap_clean
 
             uncaptioned_figures: list[str] = []
             for fig in resolved_figures:
@@ -1049,15 +1052,17 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 abs_fig = fpath if fpath.is_absolute() else root / fpath
                 if abs_fig.is_file() and abs_fig.resolve().is_relative_to(root.resolve()):
                     rel_fig = _rel_workspace_path(abs_fig, root)
-                    cap = (
+                    cap = clean_figure_caption(
                         norm_captions.get(rel_fig)
                         or norm_captions.get(fig)
-                        or norm_captions.get(abs_fig.name)
-                        or ""
+                        or bare_captions.get(abs_fig.name),
+                        rel_fig,
+                        fig,
                     )
                     existing_traces = store.trace_figure(abs_fig)
                     has_persisted_caption = any(
-                        previous.fig_path == rel_fig and bool(previous.caption.strip())
+                        previous.fig_path == rel_fig
+                        and bool(clean_figure_caption(previous.caption, rel_fig))
                         for previous in existing_traces
                     )
                     if not cap and not has_persisted_caption and rel_fig not in uncaptioned_figures:

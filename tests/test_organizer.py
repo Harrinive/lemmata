@@ -2552,6 +2552,61 @@ def test_audit_flags_active_claims_with_uncaptioned_figures_and_clears_with_labe
     assert not any("uncaptioned" in w.lower() for w in compact_structure_warnings(audit2, max_warnings=12))
 
 
+@pytest.mark.unit
+def test_audit_does_not_inherit_registry_caption_across_directories_with_same_filename(
+    tmp_path: Path,
+) -> None:
+    fig_a = tmp_path / "runs" / "a" / "summary.png"
+    fig_b = tmp_path / "runs" / "b" / "summary.png"
+    for fp in (fig_a, fig_b):
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        fp.write_bytes(b"\x89PNG\r\n\x1a\nfig")
+
+    fig_log = tmp_path / "lemmata" / "figures.jsonl"
+    fig_log.parent.mkdir(parents=True, exist_ok=True)
+    fig_log.write_text(
+        json.dumps(
+            {
+                "fig_path": "runs/a/summary.png",
+                "caption": "Study A: survival share (% of 12 runs) on a 24x24 grid.",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    eng = KnowledgeGraphEngine(tmp_path)
+    eng.upsert_node(
+        ClaimNode(
+            id="C-A",
+            kind=ClaimKind.NUMERIC,
+            title="Study A figure has a registry caption",
+            statement="Study A takeaway.",
+            status=EpistemicStatus.DRAFT,
+            priority=ClaimPriority.CORE,
+            cluster="Results",
+            artifacts=[ArtifactRef(file="runs/a/summary.png", role="figure")],
+        ),
+        actor="agent",
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="C-B",
+            kind=ClaimKind.NUMERIC,
+            title="Study B figure shares only its filename",
+            statement="Study B takeaway.",
+            status=EpistemicStatus.DRAFT,
+            priority=ClaimPriority.SUPPORTING,
+            cluster="Results",
+            artifacts=[ArtifactRef(file="runs/b/summary.png", role="figure")],
+        ),
+        actor="agent",
+    )
+
+    audit = analyze_knowledge_graph(tmp_path, include_corpus_coverage=False)
+    assert audit.uncaptioned_figure_claim_ids == ["C-B"]
+
+
 
 
 

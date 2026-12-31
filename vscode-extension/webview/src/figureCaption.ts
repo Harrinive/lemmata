@@ -1,3 +1,5 @@
+import { normalizeProseEscapes } from './proseEscapes';
+
 const GENERIC_FIGURE_LABELS = new Set([
   'figure',
   'plot',
@@ -6,8 +8,6 @@ const GENERIC_FIGURE_LABELS = new Set([
   'attached plot',
   'claim figure',
 ]);
-
-const MATH_OR_CODE_SPAN_RE = /(\$\$[\s\S]*?\$\$|\$(?:\\.|[^$\\])+\$|`[^`\n]+`)/g;
 
 function stripExtension(name: string): string {
   const dot = name.lastIndexOf('.');
@@ -19,47 +19,13 @@ function baseName(raw: string): string {
   return parts[parts.length - 1] ?? raw;
 }
 
-const LITERAL_CRLF_RE = /(?<!\\)\\r\\n/g;
-const LITERAL_LF_RE =
-  /(?<!\\)\\n(?!(?:u|abla|eq|e|eg|ot|ewline|less|gtr|mid|parallel|ormalsize|oindent|atural|subset|supset|subseteq|supseteq|sim|cong|approx|vdash|models|i|otag|umber|onumber|orm|ewcommand|ewenvironment|ewtheorem|ode)\b)/g;
-const LITERAL_TAB_RE = /(?<!\\)\\t(?![A-Za-z])/g;
-
-function unescapeProsePiece(piece: string): string {
-  if (!piece.includes('\\')) return piece;
-  return piece
-    .replace(LITERAL_CRLF_RE, ' ')
-    .replace(LITERAL_LF_RE, ' ')
-    .replace(LITERAL_TAB_RE, ' ');
-}
-
-function normalizeCaptionText(raw: string): string {
-  let out = '';
-  let last = 0;
-  MATH_OR_CODE_SPAN_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = MATH_OR_CODE_SPAN_RE.exec(raw)) !== null) {
-    if (match.index > last) {
-      out += unescapeProsePiece(raw.slice(last, match.index));
-    }
-    out += match[0];
-    last = match.index + match[0].length;
-  }
-  if (last < raw.length) {
-    out += unescapeProsePiece(raw.slice(last));
-  }
-  return out
-    .replace(/[\r\n\t]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
 export function resolveFigureCaption(
   caption?: string | null,
   filename?: string | null,
   path?: string | null,
 ): string | undefined {
   if (!caption) return undefined;
-  const cleaned = normalizeCaptionText(caption);
+  const cleaned = normalizeProseEscapes(caption, true).replace(/\s+/g, ' ').trim();
   if (!cleaned) return undefined;
   const low = cleaned.toLowerCase();
   if (GENERIC_FIGURE_LABELS.has(low)) return undefined;
@@ -75,4 +41,51 @@ export function resolveFigureCaption(
     }
   }
   return cleaned;
+}
+
+export interface CaptionPreviewRef {
+  path?: string;
+  source_path?: string;
+  name?: string;
+  caption?: string;
+}
+
+export interface CaptionArtifactRef {
+  target?: string;
+  human_label?: string | null;
+}
+
+export function resolveClaimFigureCaption(
+  figurePath: string | null | undefined,
+  figureName: string | null | undefined,
+  previews?: readonly CaptionPreviewRef[] | null,
+  artifacts?: readonly CaptionArtifactRef[] | null,
+  fallbackCaption?: string | null,
+): string | undefined {
+  const targetPath = (figurePath ?? '').trim();
+  const matchedPreview = previews?.find(
+    (fp) =>
+      (targetPath && (fp.path === targetPath || fp.source_path === targetPath)) ||
+      (!targetPath && Boolean(figureName) && fp.name === figureName),
+  );
+  if (matchedPreview) {
+    const resolvedName = matchedPreview.name || figureName;
+    const resolvedPath = matchedPreview.path || targetPath;
+    const fromPreview = resolveFigureCaption(matchedPreview.caption, resolvedName, resolvedPath);
+    if (fromPreview) return fromPreview;
+    const matchedArt = artifacts?.find(
+      (art) =>
+        Boolean(art.target) &&
+        (art.target === matchedPreview.path ||
+          (matchedPreview.source_path ? art.target === matchedPreview.source_path : false)),
+    );
+    return resolveFigureCaption(matchedArt?.human_label, resolvedName, resolvedPath);
+  }
+  if (targetPath) {
+    const matchedArt = artifacts?.find((art) => art.target === targetPath);
+    if (matchedArt) {
+      return resolveFigureCaption(matchedArt.human_label, figureName, targetPath);
+    }
+  }
+  return resolveFigureCaption(fallbackCaption, figureName, targetPath);
 }

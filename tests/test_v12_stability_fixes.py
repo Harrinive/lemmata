@@ -305,6 +305,26 @@ def test_log_study_run_warns_when_figures_lack_captions_and_clears_when_captione
     assert "runs/fig_uncaptioned.png" in uncaptioned["figure_caption_warning"]
     assert "figure_captions" in uncaptioned["figure_caption_warning"]
 
+    placeholder = tools["log_study_run"].fn(
+        name="placeholder_sweep",
+        study="Uncaptioned Sweep",
+        figures=["runs/fig_uncaptioned.png"],
+        figure_captions={"runs/fig_uncaptioned.png": "fig_uncaptioned.png"},
+        workspace=str(tmp_path),
+    )
+    assert "error" not in placeholder
+    assert "figure_caption_warning" in placeholder
+
+    generic = tools["log_study_run"].fn(
+        name="generic_sweep",
+        study="Uncaptioned Sweep",
+        figures=["runs/fig_uncaptioned.png"],
+        figure_captions={"runs/fig_uncaptioned.png": "Figure"},
+        workspace=str(tmp_path),
+    )
+    assert "error" not in generic
+    assert "figure_caption_warning" in generic
+
     captioned = tools["log_study_run"].fn(
         name="captioned_sweep",
         study="Uncaptioned Sweep",
@@ -316,6 +336,63 @@ def test_log_study_run_warns_when_figures_lack_captions_and_clears_when_captione
     )
     assert "error" not in captioned
     assert "figure_caption_warning" not in captioned
+
+
+@pytest.mark.unit
+def test_figure_captions_do_not_bleed_across_same_basename_directories(
+    tmp_path: Path,
+) -> None:
+    _write_conventions(tmp_path / "lemmata" / "conventions.yaml")
+    fig_a = tmp_path / "runs" / "a" / "summary.png"
+    fig_b = tmp_path / "runs" / "b" / "summary.png"
+    _write_tiny_png(fig_a)
+    _write_tiny_png(fig_b)
+
+    mcp = build_workbench_mcp_server(tmp_path, include_cluster_tool=False)
+    tools: dict[str, Any] = mcp._tool_manager._tools
+
+    logged = tools["log_study_run"].fn(
+        name="same_basename_check",
+        study="Same Basename Check",
+        figures=["runs/a/summary.png", "runs/b/summary.png"],
+        figure_captions={
+            "runs/a/summary.png": "Study A: anharmonicity vs external flux across 10 seeds."
+        },
+        workspace=str(tmp_path),
+    )
+    assert "error" not in logged
+    assert "figure_caption_warning" in logged
+    assert "runs/b/summary.png" in logged["figure_caption_warning"]
+    assert "runs/a/summary.png" not in logged["figure_caption_warning"]
+
+    rec = tools["record_claims"].fn(
+        claims=[
+            {
+                "id": "C-A",
+                "kind": "numeric",
+                "title": "Study A summary carries its own caption",
+                "statement": "Study A takeaway.",
+                "artifacts": [{"file": "runs/a/summary.png", "role": "figure"}],
+            },
+            {
+                "id": "C-B",
+                "kind": "numeric",
+                "title": "Study B summary stays uncaptioned",
+                "statement": "Study B takeaway.",
+                "artifacts": [{"file": "runs/b/summary.png", "role": "figure"}],
+            },
+        ],
+        workspace=str(tmp_path),
+    )
+    assert "error" not in rec
+
+    graph = WorkbenchService(tmp_path).get_knowledge_graph()
+    nodes = {n["id"]: n for n in graph["nodes"]}
+    assert (
+        nodes["C-A"]["figure_previews"][0].get("caption")
+        == "Study A: anharmonicity vs external flux across 10 seeds."
+    )
+    assert not nodes["C-B"]["figure_previews"][0].get("caption")
 
 
 @pytest.mark.unit

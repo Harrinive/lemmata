@@ -36,7 +36,7 @@ import {
 
 import { createPortal } from 'react-dom';
 import { groupActiveWorkByClaim } from '../activeWork';
-import { resolveFigureCaption } from '../figureCaption';
+import { resolveClaimFigureCaption } from '../figureCaption';
 import {
   usePresenceTransition,
   useRetainedPresence,
@@ -7136,10 +7136,11 @@ function KnowledgeMapInner({
         );
         figurePath = relPath ?? '';
         figureName = preview?.name || (relPath ? basenameOf(relPath) : 'Claim figure');
-        figureCaption = resolveFigureCaption(
-          preview?.caption ?? plotArt?.human_label,
-          figureName,
+        figureCaption = resolveClaimFigureCaption(
           figurePath,
+          figureName,
+          preview ? [preview] : undefined,
+          claim.artifacts,
         );
       }
 
@@ -9410,6 +9411,16 @@ function KnowledgeMapInner({
               ? (liveSlideNode.file ?? '').trim() || `lemmata/claims/${liveSlideNode.id}.md`
               : '';
 
+            const slideFigureCaption = liveSlideNode
+              ? resolveClaimFigureCaption(
+                  activeLightbox.path,
+                  activeLightbox.name,
+                  liveSlideNode.figure_previews,
+                  liveSlideNode.artifacts,
+                  activeLightbox.caption,
+                )
+              : activeLightbox.caption;
+
             return (
               <ExpandedSlideView
                 open={Boolean(lightboxFigure)}
@@ -9417,7 +9428,7 @@ function KnowledgeMapInner({
                 alt={stripLatexToAccessibleText(activeLightbox.name || activeLightbox.title)}
                 figurePath={activeLightbox.path}
                 figureFilename={activeLightbox.name}
-                figureCaption={activeLightbox.caption}
+                figureCaption={slideFigureCaption}
                 eyebrow={
                   liveSlideNode
                     ? `${liveSlideNode.cluster || liveSlideNode.topic || 'General'} · ${liveSlideNode.id}`

@@ -113,6 +113,7 @@ export interface ArtifactChip {
 
 export interface FigurePreviewItem {
   path: string;
+  source_path?: string;
   name?: string;
   caption?: string;
   data_uri?: string | null;

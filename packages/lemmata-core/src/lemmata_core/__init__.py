@@ -170,7 +170,12 @@ from lemmata_core.telemetry import (
     utc_now_iso,
     workspace_matches,
 )
-from lemmata_core.text_sanitize import normalize_prose_escapes, normalize_regime_values
+from lemmata_core.text_sanitize import (
+    GENERIC_FIGURE_LABELS,
+    clean_figure_caption,
+    normalize_prose_escapes,
+    normalize_regime_values,
+)
 from lemmata_core.write_guard import (
     WriteGuardDecision,
     evaluate_write_request,
@@ -227,6 +232,7 @@ __all__ = [
     "EdgeKind",
     "EpistemicStatus",
     "FIGURES_JSONL_REL",
+    "GENERIC_FIGURE_LABELS",
     "FrontierItem",
     "GraphChangeEntry",
     "Hdf5DatasetInfo",
@@ -301,6 +307,7 @@ __all__ = [
     "build_structured_json_command",
     "check_convention_drift",
     "classify_code_change",
+    "clean_figure_caption",
     "compute_python_logic_hash",
     "create_mcp_server",
     "emit_trace",

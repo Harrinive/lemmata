@@ -43,6 +43,7 @@ from lemmata_core.models import (
     select_claim_receipt,
 )
 from lemmata_core.paths import is_standalone_tex_figure, resolve_workspace_file
+from lemmata_core.text_sanitize import clean_figure_caption
 from pydantic import BaseModel, Field
 
 from lemmata_kg.engine import KnowledgeGraphEngine
@@ -2225,26 +2226,6 @@ def _is_verbose_edge_note(note: str) -> bool:
     return bool(_MULTI_SENTENCE_SPLIT_RE.search(plain))
 
 
-_GENERIC_FIGURE_LABELS = frozenset(
-    {"figure", "plot", "chart", "image", "attached plot", "claim figure"}
-)
-
-
-def _is_substantive_figure_caption(text: str | None, file_path: str | None = None) -> bool:
-    cleaned = re.sub(r"\s+", " ", str(text or "")).strip()
-    if not cleaned:
-        return False
-    low = cleaned.lower()
-    if low in _GENERIC_FIGURE_LABELS:
-        return False
-    if file_path:
-        norm = file_path.strip().replace("\\", "/")
-        fp = Path(norm)
-        if low in {norm.lower(), fp.name.lower(), fp.stem.lower()}:
-            return False
-    return True
-
-
 def _load_registry_figure_captions(root: Path) -> dict[str, str]:
     fig_log = root / LEMMATA_DIR / "figures.jsonl"
     if not fig_log.is_file():
@@ -2264,11 +2245,13 @@ def _load_registry_figure_captions(root: Path) -> dict[str, str]:
         if not isinstance(row, Mapping):
             continue
         raw_path = str(row.get("fig_path") or row.get("path") or "").strip().replace("\\", "/")
-        raw_cap = str(row.get("caption") or "").strip()
-        if not raw_path or not _is_substantive_figure_caption(raw_cap, raw_path):
+        if not raw_path:
             continue
-        captions[raw_path] = raw_cap
-        captions.setdefault(Path(raw_path).name, raw_cap)
+        norm_path = resolve_workspace_file(root, raw_path) or raw_path
+        cleaned_cap = clean_figure_caption(row.get("caption"), norm_path, raw_path)
+        if not cleaned_cap:
+            continue
+        captions[norm_path] = cleaned_cap
     return captions
 
 
@@ -2290,10 +2273,10 @@ def _claim_has_uncaptioned_figure(
         )
         if not is_renderable:
             continue
-        if _is_substantive_figure_caption(art.label, checked):
+        if clean_figure_caption(art.label, checked):
             continue
-        reg_cap = registry_captions.get(checked) or registry_captions.get(Path(checked).name)
-        if _is_substantive_figure_caption(reg_cap, checked):
+        reg_cap = registry_captions.get(checked)
+        if clean_figure_caption(reg_cap, checked):
             continue
         return True
     return False

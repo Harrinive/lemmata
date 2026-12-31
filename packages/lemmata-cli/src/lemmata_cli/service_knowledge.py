@@ -22,6 +22,7 @@ from lemmata_core import (
     EpistemicStatus,
     KnowledgeEdge,
     RunCard,
+    clean_figure_caption,
     normalize_prose_escapes,
     normalize_regime_values,
     parse_card_template,
@@ -415,27 +416,6 @@ class _KnowledgeMixin(_ServiceBase):
         ]
         return ("/".join(parent_parts), p.stem.lower())
 
-    @staticmethod
-    def _clean_figure_caption(
-        raw: str | None,
-        *,
-        rel_path: str | None = None,
-        source_path: str | None = None,
-    ) -> str:
-        text = normalize_prose_escapes(str(raw or ""), single_line=True).strip()
-        if not text:
-            return ""
-        low = text.lower()
-        if low in {"figure", "plot", "chart", "image", "attached plot", "claim figure"}:
-            return ""
-        for candidate in (source_path, rel_path):
-            if not candidate:
-                continue
-            cp = Path(candidate)
-            if low in {candidate.lower(), cp.name.lower(), cp.stem.lower()}:
-                return ""
-        return text
-
     def _load_figure_captions_map(self) -> dict[str, str]:
         loader = getattr(self, "_load_figure_registry", None)
         if not callable(loader):
@@ -447,11 +427,10 @@ class _KnowledgeMixin(_ServiceBase):
         for rel_fig, meta in registry.items():
             if not isinstance(rel_fig, str) or not isinstance(meta, Mapping):
                 continue
-            cap = self._clean_figure_caption(meta.get("caption"), rel_path=rel_fig)
+            cap = clean_figure_caption(meta.get("caption"), rel_fig)
             if not cap:
                 continue
             captions[rel_fig] = cap
-            captions.setdefault(Path(rel_fig).name, cap)
         return captions
 
     def _build_figure_previews(
@@ -507,16 +486,12 @@ class _KnowledgeMixin(_ServiceBase):
                 else full_url
             )
             primary_path = source_path or render_rel
-            caption = self._clean_figure_caption(
-                art.label, rel_path=render_rel, source_path=source_path
-            )
+            caption = clean_figure_caption(art.label, source_path, render_rel)
             if not caption:
-                caption = self._clean_figure_caption(
-                    reg_captions.get(primary_path)
-                    or reg_captions.get(render_rel)
-                    or reg_captions.get(Path(primary_path).name),
-                    rel_path=render_rel,
-                    source_path=source_path,
+                caption = clean_figure_caption(
+                    reg_captions.get(primary_path) or reg_captions.get(render_rel),
+                    source_path,
+                    render_rel,
                 )
             if not caption and replace_idx is not None:
                 caption = str(previews[replace_idx].get("caption") or "")
