@@ -310,8 +310,8 @@ def test_receipt_source_sha256_drift_warnings_on_verify_and_claim_recording(tmp_
         ],
         workspace=str(tmp_path),
     )
-    assert KnowledgeGraphEngine(tmp_path).get_node("C-01").status == EpistemicStatus.WORKING
-    assert any("downgraded accepted -> working" in w for w in c1_drifted["warnings"])
+    assert KnowledgeGraphEngine(tmp_path).get_node("C-01").status == EpistemicStatus.DRAFT
+    assert any("downgraded accepted -> draft" in w for w in c1_drifted["warnings"])
     assert "receipt_drift_warning" in c1_drifted
     assert "scripts/shared_models.py" in c1_drifted["receipt_drift_warning"]
     assert rcpt1_id in c1_drifted["receipt_drift_warning"]

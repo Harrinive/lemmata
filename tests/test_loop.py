@@ -73,7 +73,7 @@ def _seed_loop_workspace(root: Path) -> KnowledgeGraphEngine:
             kind=ClaimKind.NUMERIC,
             title="Core sweet-spot frequency",
             statement="Numerical gap $f_{01} = 0.487$ GHz.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.CORE,
             priority_rationale="Headline result.",
             spine_order=1,
@@ -88,7 +88,7 @@ def _seed_loop_workspace(root: Path) -> KnowledgeGraphEngine:
             kind=ClaimKind.QUESTION,
             title="Source of strong-drive shift",
             statement="Bloch-Siegert vs array mode hybridization?",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.SUPPORTING,
         ),
         auto_propagate=False,
@@ -208,7 +208,7 @@ def test_stripped_context_verifier_blocks_unauthorized_verified_promotion(tmp_pa
     assert outcome.verifier_verdict == "needs_revision"
     reloaded = eng.get_node("C-01")
     assert reloaded is not None
-    assert reloaded.status == EpistemicStatus.WORKING
+    assert reloaded.status == EpistemicStatus.DRAFT
     assert "SECRET_WORKER_HISTORY" not in reloaded.statement
 
 

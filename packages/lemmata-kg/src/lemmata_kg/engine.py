@@ -88,8 +88,8 @@ from lemmata_kg.staleness import (
     claim_content_sha256,
     compute_propagation_buckets,
     evaluate_graph_staleness,
+    is_active_draft,
     is_active_verified,
-    is_active_working,
     is_claim_staleness_eligible,
     propagation_edge_pair,
 )
@@ -441,6 +441,19 @@ def _semantic_sha256_with_status_literal(node: ClaimNode, raw_status: str) -> st
     return hashlib.sha256(payload).hexdigest()
 
 
+_WATERMARK_STATUS_ALIASES: dict[EpistemicStatus, tuple[str, ...]] = {
+    EpistemicStatus.DRAFT: ("working", "proposed"),
+    EpistemicStatus.STALE: ("draft", "working", "accepted", "proposed", "verified"),
+}
+
+
+def _matches_watermark_with_status_aliases(existing: ClaimNode, recorded_sha: str) -> bool:
+    return any(
+        _semantic_sha256_with_status_literal(existing, status_literal) == recorded_sha
+        for status_literal in _WATERMARK_STATUS_ALIASES.get(existing.status, ())
+    )
+
+
 def is_claim_protected(
     existing: ClaimNode,
     curator_watermarks: Mapping[str, str] | None = None,
@@ -458,21 +471,10 @@ def is_claim_protected(
     recorded_sha = (curator_watermarks or {}).get(existing.id)
     if recorded_sha is None:
         return True, "human edit detected (semantic_sha256 drifted from curator watermark)"
-    if existing.semantic_sha256() == recorded_sha:
-        return False, ""
-    if (
-        existing.status == EpistemicStatus.WORKING
-        and _semantic_sha256_with_status_literal(existing, "proposed") == recorded_sha
+    if existing.semantic_sha256() == recorded_sha or _matches_watermark_with_status_aliases(
+        existing, recorded_sha
     ):
         return False, ""
-    if existing.status == EpistemicStatus.STALE:
-        # Automated staleness transitions (or a researcher marking a claim stale for
-        # re-verification) mutate only `status` while leaving all scientific content and
-        # metadata intact. Recognize a pre-flip watermark (canonical or legacy literal)
-        # so a stale snapshot never fabricates a false-positive human-edit Knowledge PR.
-        for prior_status in ("working", "accepted", "proposed", "verified"):
-            if _semantic_sha256_with_status_literal(existing, prior_status) == recorded_sha:
-                return False, ""
     return True, "human edit detected (semantic_sha256 drifted from curator watermark)"
 
 
@@ -755,7 +757,7 @@ class KnowledgeGraphEngine:
                         continue
                     if is_active_verified(node_now):
                         refresh_verified_baseline(self, cid, nodes=nodes_now, all_edges=edges_now)
-                    elif is_active_working(node_now):
+                    elif is_active_draft(node_now):
                         refresh_working_premise_baseline(
                             self, cid, nodes=nodes_now, all_edges=edges_now
                         )
@@ -1398,7 +1400,7 @@ class KnowledgeGraphEngine:
 
                 clear_own_drift(self, claim_id)
                 refresh_verified_baseline(self, claim_id)
-            if status in {EpistemicStatus.ACCEPTED, EpistemicStatus.WORKING, EpistemicStatus.REFUTED}:
+            if status in {EpistemicStatus.ACCEPTED, EpistemicStatus.DRAFT, EpistemicStatus.REFUTED}:
                 from .crosscheck import record_crosscheck
 
                 cc_outcome: Literal["clean", "discrepancy"] = (
@@ -1427,7 +1429,7 @@ class KnowledgeGraphEngine:
                     preserve_visual_layout: bool = True, clear_card_template: bool = False,
                     expected_markdown_sha256: str | None = None,
                     editorial: bool = False) -> ClaimNode:
-        """Keep interactive non-researcher writes `working` across all claim kinds.
+        """Keep interactive non-researcher writes `draft` across all claim kinds.
 
         The lock coordinates engine writers, including subprocess MCP servers. Raw Markdown
         edits remain human-owned input, not a sandboxed write interface.
@@ -1437,7 +1439,7 @@ class KnowledgeGraphEngine:
             pending = (path.exists() and node.status == EpistemicStatus.ACCEPTED
                        and actor not in _RESEARCHER_ACTORS)
             if node.kind == ClaimKind.QUESTION and node.status == EpistemicStatus.ACCEPTED:
-                node = node.model_copy(update={"status": EpistemicStatus.WORKING})
+                node = node.model_copy(update={"status": EpistemicStatus.DRAFT})
             if node.kind == ClaimKind.NUMERIC:
                 receipt = select_claim_receipt(self.evidence_root, node.artifacts)
                 if receipt is not None and (
@@ -1475,7 +1477,7 @@ class KnowledgeGraphEngine:
             if node.status == EpistemicStatus.ACCEPTED and actor not in _RESEARCHER_ACTORS:
                 current = self.get_node(node.id)
                 if pending or current is None or current.semantic_sha256() != node.semantic_sha256():
-                    node = node.model_copy(update={"status": EpistemicStatus.WORKING})
+                    node = node.model_copy(update={"status": EpistemicStatus.DRAFT})
             saved = self._upsert_node(node, actor=actor, edges=edges, auto_propagate=auto_propagate,
                                       preserve_visual_layout=preserve_visual_layout,
                                       clear_card_template=clear_card_template,
@@ -1565,7 +1567,7 @@ class KnowledgeGraphEngine:
                     and old_node.status != EpistemicStatus.ACCEPTED
                 )
                 refresh_working_baseline = (
-                    is_active_working(saved_node)
+                    is_active_draft(saved_node)
                     and content_changed
                     and not effective_editorial
                 )
@@ -1690,7 +1692,7 @@ class KnowledgeGraphEngine:
             self._write_claim(
                 saved_node,
                 final_edges,
-                refresh_baseline=is_active_verified(saved_node) or is_active_working(saved_node),
+                refresh_baseline=is_active_verified(saved_node) or is_active_draft(saved_node),
             )
             if self._defer_staleness_depth > 0:
                 self._batch_written_ids.add(saved_node.id)
@@ -3235,7 +3237,7 @@ class KnowledgeGraphEngine:
                 continue
             if is_active_verified(peer_node):
                 refresh_verified_baseline(self, cid, nodes=nodes_by_id, all_edges=all_edges)
-            elif is_active_working(peer_node):
+            elif is_active_draft(peer_node):
                 refresh_working_premise_baseline(self, cid, nodes=nodes_by_id, all_edges=all_edges)
 
     def _record_explicit_upstream_drift(
@@ -3744,7 +3746,7 @@ class KnowledgeGraphEngine:
                         str(op_spec.get("statement", "\n\n".join(statements)))
                     ),
                     status=parse_claim_status(
-                        op_spec.get("status", EpistemicStatus.WORKING.value)
+                        op_spec.get("status", EpistemicStatus.DRAFT.value)
                     ),
                     priority=parse_claim_priority(
                         op_spec.get("priority", first.priority.value)
@@ -3847,7 +3849,7 @@ class KnowledgeGraphEngine:
                         summary=normalize_prose_escapes(str(spec.get("summary", "")), single_line=True),
                         statement=normalize_prose_escapes(str(spec.get("statement", ""))),
                         status=parse_claim_status(
-                            spec.get("status", EpistemicStatus.WORKING.value)
+                            spec.get("status", EpistemicStatus.DRAFT.value)
                         ),
                         priority=parse_claim_priority(
                             spec.get("priority", src_node.priority.value)
@@ -4575,7 +4577,7 @@ class KnowledgeGraphEngine:
                         refresh_verified_baseline(
                             self, cid, nodes=nodes_after, all_edges=edges_after
                         )
-                    elif is_active_working(node_after):
+                    elif is_active_draft(node_after):
                         refresh_working_premise_baseline(
                             self, cid, nodes=nodes_after, all_edges=edges_after
                         )

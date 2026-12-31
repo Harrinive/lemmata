@@ -440,7 +440,7 @@ def _seed_s5(ws: Path, _cluster_mode: str) -> dict[str, Any]:
         kind=ClaimKind.NUMERIC,
         title=r"Fluxonium sweet-spot frequency $f_{01} \approx 0.49\,\text{GHz}$",
         statement="Initial estimate places $f_{01} \\approx 0.49\\,\\text{GHz}$ at $\\Phi_{\\text{ext}} = 0.5\\,\\Phi_0$.",
-        status=EpistemicStatus.WORKING,
+        status=EpistemicStatus.DRAFT,
         conventions_sha256=conv.canonical_sha256(),
         curated_by="curator",
         cluster="Spectrum",

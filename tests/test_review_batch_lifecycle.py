@@ -52,10 +52,9 @@ def test_worker_batch_remains_recoverable_after_cycle_finalizer(tmp_path,monkeyp
     outcome=run_single_cycle(root,LoopConfig(max_wall_seconds=30,cycle_timeout_seconds=15,max_cluster_jobs=0,target_id='A'),runner=worker,system_context='')
     assert outcome.failure_reason=='worker_failed'
     fresh=KnowledgeGraphEngine(root)
-    # The worker's ordinary failure/finalizer must not make prepared recovery impossible.
     recovered=fresh.recover_pending_batch()
     assert recovered.get('created')==['N'] if interrupted else recovered['status']=='no_pending_batch'
-    assert fresh.get_node('N').status.value=='working'
+    assert fresh.get_node('N').status.value=='draft'
     assert not fresh._pending_batch_path.exists()
     assert fresh.recover_pending_batch()=={'status':'no_pending_batch'}
 
@@ -108,7 +107,7 @@ def test_closing_owner_blocks_new_cycle_and_recovery_is_repeatable(tmp_path, mon
     assert fresh.recover_pending_batch()['created'] == ['N', 'M']
     assert not marker.exists()
     assert fresh.recover_pending_batch() == {'status': 'no_pending_batch'}
-    assert all(fresh.get_node(cid).status.value == 'working' for cid in ('N', 'M'))
+    assert all(fresh.get_node(cid).status.value == 'draft' for cid in ('N', 'M'))
     assert not any(e.action.startswith('independent_review') for e in fresh.store.read_events())
     assert len([e for e in fresh.list_change_history()['changes'] if e['action'] == 'batch_record']) == 1
     new = fresh.begin_review_cycle()
@@ -184,7 +183,7 @@ run_single_cycle(root, LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15,
         fresh.begin_review_cycle()
     assert fresh.recover_pending_batch()['created'] == ['N', 'M']
     assert fresh.recover_pending_batch() == {'status': 'no_pending_batch'}
-    assert all(fresh.get_node(cid).status.value == 'working' for cid in ('N', 'M'))
+    assert all(fresh.get_node(cid).status.value == 'draft' for cid in ('N', 'M'))
     assert not any(e.action.startswith('independent_review') for e in fresh.store.read_events())
     new = fresh.begin_review_cycle()
     assert new != old['cycle_id']

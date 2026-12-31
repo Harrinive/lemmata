@@ -366,19 +366,29 @@ def test_prompts_and_mcp_enforce_slide_prose_canon_and_parent_study_plotting(
 
 
 @pytest.mark.unit
-def test_prompts_require_working_claim_link_and_progress_lines_for_sweeps() -> None:
+def test_prompts_require_question_first_sweeps_and_progress_lines() -> None:
     ctx = (REPO_ROOT / "plugins" / "lemmata" / "prompts" / "physics_context.md").read_text(
         encoding="utf-8"
     )
     skill = (REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "SKILL.md").read_text(
         encoding="utf-8"
     )
+    corpus = (REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "corpus.md").read_text(
+        encoding="utf-8"
+    )
     for text in (ctx, skill):
         lowered = text.lower()
-        assert "draft working claims" in lowered
+        assert "draft working claims" not in lowered
+        assert "open `question` cards for planned sweeps" in lowered
+        assert "promote 1-to-1 `question` in place" in lowered
+        assert "umbrella questions" in lowered
+        assert "claims stay draft" in lowered
         assert "--claim" in text
         assert "print `[i/N] <stage>`" in text
         assert "spawn fresh subagents" in lowered
+    corpus_lower = corpus.lower()
+    assert "claims stay `draft`" in corpus_lower
+    assert "planned sweeps start as `question`" in corpus_lower
 
 
 @pytest.mark.unit

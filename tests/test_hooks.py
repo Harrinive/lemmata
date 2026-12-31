@@ -413,7 +413,7 @@ def test_service_prompt_hooks_inject_compact_first_turn_header_and_omit_turn_two
         ClaimNode(
             id="Q-01",
             kind=ClaimKind.QUESTION,
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             title="Readout ionization window",
         ),
         actor="agent",
@@ -422,7 +422,7 @@ def test_service_prompt_hooks_inject_compact_first_turn_header_and_omit_turn_two
         ClaimNode(
             id="C-01",
             kind=ClaimKind.NUMERIC,
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             title="Bare transmon spectrum",
         ),
         actor="agent",
@@ -466,7 +466,7 @@ def test_service_prompt_hooks_inject_compact_first_turn_header_and_omit_turn_two
             ClaimNode(
                 id=f"C-{idx:02d}",
                 kind=ClaimKind.NUMERIC,
-                status=EpistemicStatus.WORKING,
+                status=EpistemicStatus.DRAFT,
                 title=f"Sweep claim {idx}",
                 statement=f"Detailed numerical sweep result for point {idx} across the parameter grid.",
             ),

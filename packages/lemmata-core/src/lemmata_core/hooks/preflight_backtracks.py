@@ -18,7 +18,7 @@ DEFAULT_CLAIMS_REL = "lemmata/claims"
 DEFAULT_OBSERVATIONS_REL = ".lemmata/claim_observations.json"
 
 _INVALIDATING_STATUSES = frozenset({"refuted", "stale", "superseded", "quarantined"})
-_LEGACY_STATUS_NORMALIZATION = {"proposed": "working", "verified": "accepted"}
+_LEGACY_STATUS_NORMALIZATION = {"working": "draft", "proposed": "draft", "verified": "accepted"}
 _PROPAGATED_OWN_DRIFT_KINDS = frozenset(
     {"conventions_drift", "logic_hash_drift", "receipt_drift"}
 )

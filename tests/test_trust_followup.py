@@ -67,7 +67,7 @@ def answer(verdict="verified"):
     )
 
 
-def node(cid="A", status=S.WORKING):
+def node(cid="A", status=S.DRAFT):
     return ClaimNode(
         id=cid,
         title=cid,
@@ -86,7 +86,7 @@ def test_custom_contract_conventions_survive_stage_a(ws):
     )
     rec = record(ws, run_id="r", receipt_id=r.receipt_id)
     assert rec["created"] == ["N"]
-    assert KnowledgeGraphEngine(ws).get_node("N").status == S.WORKING
+    assert KnowledgeGraphEngine(ws).get_node("N").status == S.DRAFT
     run_single_cycle(
         ws,
         LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, target_id="N"),
@@ -190,7 +190,7 @@ def test_checks_remain_proposed_until_attributable_review(ws):
     assert result["created"] == ["N"]
     eng = KnowledgeGraphEngine(ws)
     saved = eng.get_node("N")
-    assert saved.status == S.WORKING
+    assert saved.status == S.DRAFT
     assert any(a.role == "verification_receipt" for a in saved.artifacts)
     outcome = run_single_cycle(
         ws,
@@ -222,7 +222,7 @@ def test_bare_citation_does_not_automatically_verify(ws):
         )
     )
     assert result["created"] == ["C"]
-    assert KnowledgeGraphEngine(ws).get_node("C").status == S.WORKING
+    assert KnowledgeGraphEngine(ws).get_node("C").status == S.DRAFT
 
 
 @pytest.mark.parametrize("bounds", [(0, 1), (1, 90), (2, 1)])
@@ -245,7 +245,7 @@ def test_analytic_locator_bounds_reject(ws, bounds):
         )
     )
     assert result["created"] == ["L"]
-    assert KnowledgeGraphEngine(ws).get_node("L").status == S.WORKING
+    assert KnowledgeGraphEngine(ws).get_node("L").status == S.DRAFT
 
 
 @pytest.mark.parametrize(
@@ -346,7 +346,7 @@ def test_receipt_only_selection_reaches_review(ws, route):
             )
         )
     saved = eng.get_node("N")
-    assert saved.status == S.WORKING
+    assert saved.status == S.DRAFT
     assert any(a.role == "verification_receipt" and r.receipt_id in a.file for a in saved.artifacts)
     outcome = run_single_cycle(
         ws,
@@ -379,7 +379,7 @@ def test_curator_bare_citation_stays_proposed(ws):
         ),
         engine=eng,
     )
-    assert eng.get_node("C").status == S.WORKING
+    assert eng.get_node("C").status == S.DRAFT
 
 
 def test_branch_overlap_records_observed_states():

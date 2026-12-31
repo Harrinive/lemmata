@@ -257,7 +257,7 @@ def test_verified_claim_does_not_stay_running_under_discuss_session(
         ClaimNode(
             id="Q-01",
             kind=ClaimKind.QUESTION,
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             title="Open question",
         ),
         actor="agent",
@@ -283,7 +283,7 @@ def test_verified_claim_does_not_stay_running_under_discuss_session(
         ClaimNode(
             id="A-02",
             kind=ClaimKind.ASSUMPTION,
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             title="Draft assumption",
         ),
         actor="agent",

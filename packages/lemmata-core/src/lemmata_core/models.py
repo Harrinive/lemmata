@@ -335,7 +335,7 @@ class EdgeKind(StrEnum):
 
 
 class EpistemicStatus(StrEnum):
-    WORKING = "working"
+    DRAFT = "draft"
     ACCEPTED = "accepted"
     STALE = "stale"
     REFUTED = "refuted"
@@ -344,15 +344,16 @@ class EpistemicStatus(StrEnum):
 
 
 _LEGACY_STATUS_MAP: dict[str, EpistemicStatus] = {
-    "proposed": EpistemicStatus.WORKING,
+    "working": EpistemicStatus.DRAFT,
+    "proposed": EpistemicStatus.DRAFT,
     "verified": EpistemicStatus.ACCEPTED,
 }
 
 
 def parse_claim_status(value: Any, *, field_name: str = "status") -> EpistemicStatus:
-    """Parse an `EpistemicStatus`, silently mapping legacy `'proposed'`/`'verified'`."""
+    """Parse an `EpistemicStatus`, silently mapping legacy `'working'`/`'proposed'`/`'verified'`."""
     if value is None:
-        return EpistemicStatus.WORKING
+        return EpistemicStatus.DRAFT
     if isinstance(value, EpistemicStatus):
         return value
     if not isinstance(value, str):
@@ -360,7 +361,7 @@ def parse_claim_status(value: Any, *, field_name: str = "status") -> EpistemicSt
         raise ValueError(f"Invalid {field_name}={value!r}. Valid options: {valid}")
     cleaned = value.strip().lower()
     if not cleaned:
-        return EpistemicStatus.WORKING
+        return EpistemicStatus.DRAFT
     if cleaned in _LEGACY_STATUS_MAP:
         return _LEGACY_STATUS_MAP[cleaned]
     try:
@@ -557,7 +558,7 @@ class ClaimNode(BaseModel):
     title: str
     summary: str = ""
     statement: str = ""
-    status: EpistemicStatus = EpistemicStatus.WORKING
+    status: EpistemicStatus = EpistemicStatus.DRAFT
     priority: ClaimPriority = ClaimPriority.SUPPORTING
     priority_rationale: str = ""
     spine_order: int | None = None
@@ -801,7 +802,7 @@ class CycleOutcome(BaseModel):
     read_event_seq: int
     worker_summary: str
     verifier_verdict: Literal[
-        "verified", "accepted", "proposed", "working", "refuted", "needs_revision", "brief_only"
+        "verified", "accepted", "proposed", "working", "draft", "refuted", "needs_revision", "brief_only"
     ]
     commit_action: Literal["direct", "knowledge_pr", "conflict_deferred", "no_op"]
     brief_path: str | None = None

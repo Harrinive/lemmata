@@ -138,11 +138,11 @@ def _compact_label(raw: str, max_chars: int = 36) -> str:
 
 
 def _format_claim_status(status: str) -> str:
-    clean = (status or "working").strip().lower()
+    clean = (status or "draft").strip().lower()
     if clean == "verified":
         return "accepted"
-    if clean == "proposed":
-        return "working"
+    if clean in {"working", "proposed"}:
+        return "draft"
     return clean
 
 

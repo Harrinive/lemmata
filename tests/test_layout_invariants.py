@@ -123,7 +123,7 @@ def test_receipt_promotion_clone_portability_and_local_failure_override(tmp_path
             kind=ClaimKind.NUMERIC,
             title="Gap is finite",
             statement="Numerical gap check passes.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             artifacts=[ArtifactRef(run_id="run-001")],
         ),
         actor="agent",

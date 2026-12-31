@@ -69,20 +69,20 @@ def _legacy_semantic_sha256(node: ClaimNode, raw_status: str) -> str:
 
 @pytest.mark.unit
 def test_canonical_status_serialization_and_legacy_read_compatibility(tmp_path: Path) -> None:
-    # 1. Canonical defaults and parsing
-    assert parse_claim_status(None) is EpistemicStatus.WORKING
-    assert parse_claim_status("") is EpistemicStatus.WORKING
-    assert parse_claim_status("proposed") is EpistemicStatus.WORKING
+    assert parse_claim_status(None) is EpistemicStatus.DRAFT
+    assert parse_claim_status("") is EpistemicStatus.DRAFT
+    assert parse_claim_status("draft") is EpistemicStatus.DRAFT
+    assert parse_claim_status("working") is EpistemicStatus.DRAFT
+    assert parse_claim_status("proposed") is EpistemicStatus.DRAFT
     assert parse_claim_status("verified") is EpistemicStatus.ACCEPTED
-    assert parse_claim_status("working") is EpistemicStatus.WORKING
     assert parse_claim_status("accepted") is EpistemicStatus.ACCEPTED
     with pytest.raises(ValueError, match="Invalid status"):
         parse_claim_status("bogus_status")
 
-    default_node = ClaimNode(id="C-DEF", title="Default working", statement="Initial working result.")
-    assert default_node.status is EpistemicStatus.WORKING
+    default_node = ClaimNode(id="C-DEF", title="Default draft", statement="Initial draft result.")
+    assert default_node.status is EpistemicStatus.DRAFT
     rendered = render_claim_markdown(default_node)
-    assert "status: working" in rendered
+    assert "status: draft" in rendered
 
     accepted_node = ClaimNode(
         id="C-ACC",
@@ -93,9 +93,12 @@ def test_canonical_status_serialization_and_legacy_read_compatibility(tmp_path: 
     )
     assert "status: accepted" in render_claim_markdown(accepted_node)
 
-    # 2. Legacy Markdown frontmatter (`proposed` / `verified`) parses cleanly into canonical enums
     eng = KnowledgeGraphEngine(tmp_path)
     eng.store.claims_dir.mkdir(parents=True, exist_ok=True)
+    eng.store.claim_path("C-LEG-WORK").write_text(
+        "---\nid: C-LEG-WORK\nkind: numeric\ntitle: Legacy working\nstatus: working\ncurated_by: agent\n---\n\nWorking body.\n",
+        encoding="utf-8",
+    )
     eng.store.claim_path("C-LEG-PROP").write_text(
         "---\nid: C-LEG-PROP\nkind: numeric\ntitle: Legacy proposed\nstatus: proposed\ncurated_by: agent\n---\n\nBody.\n",
         encoding="utf-8",
@@ -105,17 +108,24 @@ def test_canonical_status_serialization_and_legacy_read_compatibility(tmp_path: 
         encoding="utf-8",
     )
     eng.rebuild_index()
+    leg_work = eng.get_node("C-LEG-WORK")
     leg_prop = eng.get_node("C-LEG-PROP")
     leg_ver = eng.get_node("C-LEG-VER")
-    assert leg_prop is not None and leg_prop.status is EpistemicStatus.WORKING
+    assert leg_work is not None and leg_work.status is EpistemicStatus.DRAFT
+    assert leg_prop is not None and leg_prop.status is EpistemicStatus.DRAFT
     assert leg_ver is not None and leg_ver.status is EpistemicStatus.ACCEPTED
 
+    parsed_work, _ = parse_claim_markdown(eng.store.claim_path("C-LEG-WORK").read_text(encoding="utf-8"))
     parsed_prop, _ = parse_claim_markdown(eng.store.claim_path("C-LEG-PROP").read_text(encoding="utf-8"))
-    assert parsed_prop.status is EpistemicStatus.WORKING
+    assert parsed_work.status is EpistemicStatus.DRAFT
+    assert parsed_prop.status is EpistemicStatus.DRAFT
 
-    # 3. Legacy watermark computed under `"proposed"` does NOT trigger false human-edit protection
+    legacy_work_mark = _legacy_semantic_sha256(leg_work, "working")
     legacy_prop_mark = _legacy_semantic_sha256(leg_prop, "proposed")
+    assert is_claim_protected(leg_work, {"C-LEG-WORK": legacy_work_mark}) == (False, "")
+    assert is_claim_protected(leg_work, {"C-LEG-WORK": _legacy_semantic_sha256(leg_work, "proposed")}) == (False, "")
     assert is_claim_protected(leg_prop, {"C-LEG-PROP": legacy_prop_mark}) == (False, "")
+    assert is_claim_protected(leg_prop, {"C-LEG-PROP": _legacy_semantic_sha256(leg_prop, "working")}) == (False, "")
     assert is_claim_protected(leg_prop, {"C-LEG-PROP": "unrelated-older-hash"}) == (
         True,
         "human edit detected (semantic_sha256 drifted from curator watermark)",
@@ -125,30 +135,69 @@ def test_canonical_status_serialization_and_legacy_read_compatibility(tmp_path: 
         "claim is accepted",
     )
 
-    # 4. Legacy status strings accepted by MCP record_claims and WorkbenchService filters
+    eng.store.append_event(
+        "independent_review",
+        "lemmata-verifier",
+        {
+            "claim_id": "C-LEG-WORK",
+            "published_sha256": legacy_work_mark,
+            "verdict": "working",
+            "rationale": "Needs finer grid.",
+        },
+    )
+    eng.store.append_event(
+        "independent_review",
+        "lemmata-verifier",
+        {
+            "claim_id": "C-LEG-PROP",
+            "published_sha256": legacy_prop_mark,
+            "verdict": "proposed",
+            "rationale": "Check boundary term.",
+        },
+    )
+    nodes_by_id = {n.id: n for n in eng.list_nodes()}
+    cc_legacy = load_crosschecks(tmp_path, nodes_by_id, eng.list_edges(), load_obs_state(tmp_path))
+    assert cc_legacy["C-LEG-WORK"].outcome == "discrepancy"
+    assert "finer grid" in cc_legacy["C-LEG-WORK"].note
+    assert cc_legacy["C-LEG-PROP"].outcome == "discrepancy"
+    assert "boundary term" in cc_legacy["C-LEG-PROP"].note
+
     tools = _mcp_tools(tmp_path)
     res = tools["record_claims"](
         claims=[
             {
-                "id": "C-MCP-LEG",
+                "id": "C-MCP-LEG-PROP",
                 "kind": "analytic",
-                "title": "Legacy status input",
+                "title": "Legacy proposed status input",
                 "statement": "Recorded using legacy proposed label.",
                 "status": "proposed",
-            }
+            },
+            {
+                "id": "C-MCP-LEG-WORK",
+                "kind": "analytic",
+                "title": "Legacy working status input",
+                "statement": "Recorded using legacy working label.",
+                "status": "working",
+            },
         ],
         workspace=str(tmp_path),
     )
-    assert res["created"] == ["C-MCP-LEG"]
-    assert eng.get_node("C-MCP-LEG").status is EpistemicStatus.WORKING  # type: ignore[union-attr]
+    assert set(res["created"]) == {"C-MCP-LEG-PROP", "C-MCP-LEG-WORK"}
+    mcp_leg_prop = eng.get_node("C-MCP-LEG-PROP")
+    mcp_leg_work = eng.get_node("C-MCP-LEG-WORK")
+    assert mcp_leg_prop is not None and mcp_leg_prop.status is EpistemicStatus.DRAFT
+    assert mcp_leg_work is not None and mcp_leg_work.status is EpistemicStatus.DRAFT
 
     svc = WorkbenchService(tmp_path)
     feed_ver = svc.get_knowledge_feed(status_filter="verified")
     ver_ids = [it["id"] for grp in feed_ver["groups"] for it in grp["items"]]
     assert ver_ids == ["C-LEG-VER"]
-    feed_prop = svc.get_knowledge_feed(status_filter="proposed")
-    prop_ids = {it["id"] for grp in feed_prop["groups"] for it in grp["items"]}
-    assert {"C-LEG-PROP", "C-MCP-LEG"}.issubset(prop_ids)
+    expected_draft_ids = {"C-LEG-WORK", "C-LEG-PROP", "C-MCP-LEG-PROP", "C-MCP-LEG-WORK"}
+    for legacy_filter in ("draft", "working", "proposed"):
+        feed_filtered = svc.get_knowledge_feed(status_filter=legacy_filter)
+        filtered_ids = {it["id"] for grp in feed_filtered["groups"] for it in grp["items"]}
+        assert expected_draft_ids.issubset(filtered_ids)
+        assert "C-LEG-VER" not in filtered_ids
 
 
 @pytest.mark.unit
@@ -194,10 +243,9 @@ def test_unified_no_auto_accept_across_all_claim_kinds_and_verifier_crosscheck(
         )
         assert res["created"] == [cid]
         node = eng.get_node(cid)
-        assert node is not None and node.status is EpistemicStatus.WORKING
+        assert node is not None and node.status is EpistemicStatus.DRAFT
         assert any("downgraded" in w for w in res["warnings"])
 
-    # Direct engine.upsert_node from non-researcher actor also caps ACCEPTED -> WORKING for all kinds
     for kind in (ClaimKind.ANALYTIC, ClaimKind.ASSUMPTION, ClaimKind.NUMERIC, ClaimKind.QUESTION):
         cid = f"ENG-{kind.value.upper()}"
         saved = eng.upsert_node(
@@ -211,7 +259,7 @@ def test_unified_no_auto_accept_across_all_claim_kinds_and_verifier_crosscheck(
             ),
             actor="agent",
         )
-        assert saved.status is EpistemicStatus.WORKING
+        assert saved.status is EpistemicStatus.DRAFT
 
     # Researcher actor CAN accept non-question claims directly
     human_saved = eng.upsert_node(
@@ -264,13 +312,15 @@ def test_unified_no_auto_accept_across_all_claim_kinds_and_verifier_crosscheck(
         "V-DISC",
         pending["V-DISC"],
         cycle,
-        status=EpistemicStatus.WORKING,
+        status=EpistemicStatus.DRAFT,
         rationale="Sign mismatch in off-diagonal coupling.",
     )
     eng.finish_review_cycle(cycle)
 
-    assert eng.get_node("V-CLEAN").status is EpistemicStatus.ACCEPTED  # type: ignore[union-attr]
-    assert eng.get_node("V-DISC").status is EpistemicStatus.WORKING  # type: ignore[union-attr]
+    v_clean = eng.get_node("V-CLEAN")
+    v_disc = eng.get_node("V-DISC")
+    assert v_clean is not None and v_clean.status is EpistemicStatus.ACCEPTED
+    assert v_disc is not None and v_disc.status is EpistemicStatus.DRAFT
 
     nodes_map = {n.id: n for n in eng.list_nodes()}
     cc_map = load_crosschecks(tmp_path, nodes_map, eng.list_edges(), load_obs_state(tmp_path))
@@ -290,7 +340,7 @@ def test_crosscheck_orthogonal_lifecycle_isolation_and_protected_claims(tmp_path
             kind=ClaimKind.ANALYTIC,
             title="Working lemma",
             statement="Shift scales as $g^2 / \\Delta$.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
         ),
         actor="agent",
     )
@@ -491,7 +541,7 @@ def test_crosscheck_revision_pinning_accept_preservation_and_legacy_fallback(tmp
             kind=ClaimKind.NUMERIC,
             title="Downstream frequency",
             statement="Bare gap is $0.487$ GHz.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             conventions_sha256="conv-v1",
             artifacts=[ArtifactRef(file="solver.py", logic_hash="logic-v1")],
         ),
@@ -583,17 +633,16 @@ def test_crosscheck_revision_pinning_accept_preservation_and_legacy_fallback(tmp
     obs_now = load_obs_state(tmp_path)
     sha_acc = crosscheck_context_sha256("B-MID", nodes_now, edges_now, obs_now)
     nodes_alt = dict(nodes_now)
-    nodes_alt["B-MID"] = nodes_now["B-MID"].model_copy(update={"status": EpistemicStatus.WORKING})
+    nodes_alt["B-MID"] = nodes_now["B-MID"].model_copy(update={"status": EpistemicStatus.DRAFT})
     assert crosscheck_context_sha256("B-MID", nodes_alt, edges_now, obs_now) == sha_acc
 
-    # 8. Legacy review_findings discrepancy folds into load_crosschecks when .lemmata/crosschecks.json has no entry
     eng.upsert_node(
         ClaimNode(
             id="C-LEGACY-REV",
             kind=ClaimKind.NUMERIC,
             title="Legacy finding claim",
             statement="Peak is 9.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
         ),
         actor="agent",
     )
@@ -619,7 +668,7 @@ def test_batch_accept_claims_rpc_undo_counts_and_outdated_proposals(tmp_path: Pa
                 kind=ClaimKind.ANALYTIC,
                 title=title,
                 statement=f"Statement for {cid}.",
-                status=EpistemicStatus.WORKING,
+                status=EpistemicStatus.DRAFT,
             ),
             actor="agent",
         )
@@ -663,23 +712,25 @@ def test_batch_accept_claims_rpc_undo_counts_and_outdated_proposals(tmp_path: Pa
 
     svc = WorkbenchService(tmp_path)
     graph_before = svc.get_knowledge_graph()
-    assert graph_before["counts"]["working"] == 4  # C-1, C-2, C-3, Q-1
-    assert graph_before["counts"]["accepted"] == 1  # C-ALREADY
-    assert graph_before["counts"]["clean_working"] == 2  # C-1, C-2
+    assert graph_before["counts"]["draft"] == 4
+    assert graph_before["counts"]["accepted"] == 1
+    assert graph_before["counts"]["clean_draft"] == 2
+    assert "working" not in graph_before["counts"]
+    assert "clean_working" not in graph_before["counts"]
     nodes_before = {n["id"]: n for n in graph_before["nodes"]}
     assert nodes_before["C-1"]["crosscheck"]["outcome"] == "clean"
     assert nodes_before["C-3"]["crosscheck"]["outcome"] == "discrepancy"
     assert "crosscheck" not in nodes_before["Q-1"]
 
     feed_before = svc.get_knowledge_feed()
-    assert feed_before["counts"]["clean_working"] == 2
+    assert feed_before["counts"]["clean_draft"] == 2
     feed_items = {it["id"]: it for grp in feed_before["groups"] for it in grp["items"]}
     assert feed_items["C-1"]["crosscheck"]["outcome"] == "clean"
 
-    # Batch accept rejects a batch containing a question atomically (no partial mutation)
     with pytest.raises(ValueError, match="Question claim 'Q-1' cannot be accepted"):
         dispatch_canvas_rpc(tmp_path, "kg.accept_claims", {"claim_ids": ["C-1", "Q-1"]})
-    assert eng.get_node("C-1").status is EpistemicStatus.WORKING  # type: ignore[union-attr]
+    c1_pre = eng.get_node("C-1")
+    assert c1_pre is not None and c1_pre.status is EpistemicStatus.DRAFT
 
     # Batch accept via view_server RPC accepts C-1 and C-2, skips C-ALREADY, in one reversible change
     batch_res = dispatch_canvas_rpc(
@@ -695,16 +746,17 @@ def test_batch_accept_claims_rpc_undo_counts_and_outdated_proposals(tmp_path: Pa
 
     graph_mid = svc.get_knowledge_graph()
     assert graph_mid["counts"]["accepted"] == 3
-    assert graph_mid["counts"]["clean_working"] == 0
+    assert graph_mid["counts"]["clean_draft"] == 0
     nodes_mid = {n["id"]: n for n in graph_mid["nodes"]}
     assert nodes_mid["C-1"]["crosscheck"]["outcome"] == "clean"
     assert nodes_mid["C-2"]["crosscheck"]["outcome"] == "clean"
 
-    # Single revert_change restores both C-1 and C-2 to WORKING!
     rev = eng.revert_change(batch_res["change_id"], actor="researcher")
     assert set(rev["restored_nodes"]) == {"C-1", "C-2"}
-    assert eng.get_node("C-1").status is EpistemicStatus.WORKING  # type: ignore[union-attr]
-    assert eng.get_node("C-2").status is EpistemicStatus.WORKING  # type: ignore[union-attr]
+    c1_reverted = eng.get_node("C-1")
+    c2_reverted = eng.get_node("C-2")
+    assert c1_reverted is not None and c1_reverted.status is EpistemicStatus.DRAFT
+    assert c2_reverted is not None and c2_reverted.status is EpistemicStatus.DRAFT
 
     # Proposal `outdated` flag emitted alongside `concurrency_conflict`
     pr = eng.propose_refactor(
@@ -777,3 +829,146 @@ def test_batch_accept_claims_rpc_undo_counts_and_outdated_proposals(tmp_path: Pa
     assert by_id[2]["claim_id"] == "C-1"
     assert by_id[2]["crosscheck"]["outcome"] == "clean"
     assert by_id[3]["accepted_ids"] == ["C-1", "C-2"]
+
+
+@pytest.mark.unit
+def test_promote_open_question_in_place_to_numeric_retains_receipt_and_premise_tracking(
+    tmp_path: Path,
+) -> None:
+    save_conventions(
+        ConventionLock(hbar="1", frequency_unit="GHz"),
+        tmp_path / "lemmata/conventions.yaml",
+    )
+    (tmp_path / "scripts").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "scripts" / "sweep.py").write_text("print('ok')\n", encoding="utf-8")
+
+    tools = _mcp_tools(tmp_path)
+    eng = KnowledgeGraphEngine(tmp_path)
+
+    setup = tools["record_claims"](
+        claims=[
+            {
+                "id": "A-BASE",
+                "kind": "assumption",
+                "title": "Bare resonator coupling sets dispersive regime",
+                "statement": "Baseline coupling g = 100 MHz with cutoff N = 60.",
+                "cluster": "Readout",
+                "artifacts": [{"file": "scripts/sweep.py"}],
+            },
+            {
+                "id": "Q-SWEEP",
+                "kind": "question",
+                "title": "Where does readout ionization onset occur?",
+                "statement": "Planned Floquet photon-number sweep for onset threshold.",
+                "cluster": "Readout",
+                "edges": [{"target": "A-BASE", "kind": "assumes"}],
+            },
+            {
+                "id": "Q-UMBRELLA",
+                "kind": "question",
+                "title": "How does gate charge shift high-power dynamics?",
+                "statement": "Umbrella question spanning multiple charge-dispersion checks.",
+                "cluster": "Readout",
+                "edges": [{"target": "A-BASE", "kind": "assumes"}],
+            },
+        ],
+        workspace=str(tmp_path),
+    )
+    assert set(setup["created"]) == {"A-BASE", "Q-SWEEP", "Q-UMBRELLA"}
+    q_before = eng.get_node("Q-SWEEP")
+    assert q_before is not None and q_before.kind is ClaimKind.QUESTION
+    assert q_before.status is EpistemicStatus.DRAFT
+
+    receipt = PhysicsVerificationGate(tmp_path).verify_contract(
+        VerificationContract(contract_id="c-ion", title="Ionization sweep check"),
+        metrics={"n_crit": 42.5},
+        run_id="run-q-sweep-1",
+    )
+    assert receipt.has_non_vacuous_pass()
+
+    promoted = tools["record_claims"](
+        claims=[
+            {
+                "id": "Q-SWEEP",
+                "kind": "numeric",
+                "title": "Readout ionization occurs at n_crit = 42.5 photons",
+                "summary": "Floquet sweep locates onset at 42.5 photons.",
+                "statement": "Branch tracking shows ionization crossing at $n_{\\mathrm{crit}} = 42.5$.",
+                "run_id": "run-q-sweep-1",
+                "receipt_id": receipt.receipt_id,
+                "artifacts": [{"file": "scripts/sweep.py"}],
+            }
+        ],
+        workspace=str(tmp_path),
+    )
+    assert "error" not in promoted
+    assert promoted["updated"] == ["Q-SWEEP"]
+    assert promoted["created"] == []
+    assert promoted["routed_to_proposals"] == []
+    assert {n.id for n in eng.list_nodes()} == {"A-BASE", "Q-SWEEP", "Q-UMBRELLA"}
+    assert not any(n.priority.value == "archived" for n in eng.list_nodes())
+
+    node_after = eng.get_node("Q-SWEEP")
+    assert node_after is not None
+    assert node_after.kind is ClaimKind.NUMERIC
+    assert node_after.status is EpistemicStatus.DRAFT
+    assert node_after.title == "Readout ionization occurs at n_crit = 42.5 photons"
+    assert node_after.summary == "Floquet sweep locates onset at 42.5 photons."
+    assert "42.5" in node_after.statement
+    assert node_after.cluster == "Readout"
+    assert any(
+        a.role == "verification_receipt"
+        and a.run_id == "run-q-sweep-1"
+        and a.file == f"lemmata/receipts/{receipt.receipt_id}.json"
+        for a in node_after.artifacts
+    )
+    assert promoted["claim_effects"]["Q-SWEEP"]["status"] == "draft"
+    assert promoted["claim_effects"]["Q-SWEEP"]["receipt_id"] == receipt.receipt_id
+
+    followup = tools["record_claims"](
+        claims=[
+            {
+                "id": "Q-SWEEP",
+                "title": "Readout ionization occurs at n_crit = 42.5 photons",
+                "statement": "Branch tracking confirms onset at $n_{\\mathrm{crit}} = 42.5$ across $N=60,80$.",
+                "run_id": "run-q-sweep-1",
+                "receipt_id": receipt.receipt_id,
+            },
+            {
+                "id": "Q-UMBRELLA",
+                "title": "How does gate charge shift high-power dynamics?",
+                "statement": "Umbrella question refined to cover 21 n_g points.",
+            },
+        ],
+        workspace=str(tmp_path),
+    )
+    assert "error" not in followup
+    q_sweep_after = eng.get_node("Q-SWEEP")
+    q_umbrella_after = eng.get_node("Q-UMBRELLA")
+    assert q_sweep_after is not None and q_sweep_after.kind is ClaimKind.NUMERIC
+    assert q_umbrella_after is not None and q_umbrella_after.kind is ClaimKind.QUESTION
+
+    sup = tools["record_claims"](
+        claims=[
+            {
+                "id": "A-BASE-V2",
+                "kind": "assumption",
+                "title": "Updated coupling increases dispersive shift",
+                "statement": "Revised coupling g = 140 MHz with cutoff N = 80.",
+                "cluster": "Readout",
+                "artifacts": [{"file": "scripts/sweep.py"}],
+                "edges": [{"target": "A-BASE", "kind": "supersedes", "note": "updated hardware params"}],
+            }
+        ],
+        workspace=str(tmp_path),
+    )
+    assert "error" not in sup
+    assert sup["claim_effects"]["Q-SWEEP"]["status"] == "stale"
+    assert sup["claim_effects"]["Q-SWEEP"]["staleness_level"] == "direct"
+    assert sup["claim_effects"]["Q-SWEEP"]["staleness_severity"] == "hard"
+    assert any(
+        c["kind"] == "upstream_superseded" and c["source_id"] == "A-BASE"
+        for c in sup["claim_effects"]["Q-SWEEP"]["drift_causes"]
+    )
+    assert eng.get_claim_staleness("Q-SWEEP").level == "direct"
+    assert eng.get_claim_staleness("Q-UMBRELLA").level == "fresh"

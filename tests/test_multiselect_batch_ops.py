@@ -35,7 +35,7 @@ def _seed_claims(workspace: Path) -> KnowledgeGraphEngine:
             id="C-01",
             title="Bare qubit frequency sets dispersive baseline",
             kind=ClaimKind.ANALYTIC,
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.CORE,
             cluster="Model",
         ),
@@ -68,7 +68,7 @@ def _seed_claims(workspace: Path) -> KnowledgeGraphEngine:
             id="C-04",
             title="Archived exploratory branch",
             kind=ClaimKind.NUMERIC,
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.ARCHIVED,
             cluster="Scratch",
         ),
@@ -146,10 +146,12 @@ def test_kg_batch_mark_stale_delete_and_edges_with_undo(tmp_path: Path) -> None:
     assert res_stale["marked_ids"] == ["C-01"]
     assert res_stale["skipped_ids"] == ["C-04"]
     assert res_stale["change_id"]
-    assert eng.get_node("C-01").status == EpistemicStatus.STALE  # type: ignore[union-attr]
+    c1_stale = eng.get_node("C-01")
+    assert c1_stale is not None and c1_stale.status == EpistemicStatus.STALE
 
     dispatch_canvas_rpc(tmp_path, "kg.revert_change", {"change_id": res_stale["change_id"]})
-    assert eng.get_node("C-01").status == EpistemicStatus.WORKING  # type: ignore[union-attr]
+    c1_restored = eng.get_node("C-01")
+    assert c1_restored is not None and c1_restored.status == EpistemicStatus.DRAFT
 
     # Add edge (2-claim manual linking) + batch remove edges + atomic undo
     res_add = dispatch_canvas_rpc(

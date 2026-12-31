@@ -159,7 +159,7 @@ def test_mcp_agent_owned_draft_allows_direct_updates_until_human_disk_edit(tmp_p
     )
     assert r1["routed_to_proposals"] == []
     assert r1["created"] == ["C-DRAFT"]
-    assert eng.get_node("C-DRAFT").status == EpistemicStatus.WORKING
+    assert eng.get_node("C-DRAFT").status == EpistemicStatus.DRAFT
 
     tools["record_claims"].fn(
         claims=[
@@ -258,7 +258,7 @@ def test_curator_stage_c_new_edges_routes_protected_sources_to_proposals(tmp_pat
             id="C-LOCK",
             title="Locked draft",
             statement="Locked note.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             curated_by="curator",
             user_locked=True,
         )
@@ -268,7 +268,7 @@ def test_curator_stage_c_new_edges_routes_protected_sources_to_proposals(tmp_pat
             id="C-HEDIT",
             title="Curator draft edited by human",
             statement="Original curator prose.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             curated_by="curator",
         )
     )
@@ -277,7 +277,7 @@ def test_curator_stage_c_new_edges_routes_protected_sources_to_proposals(tmp_pat
             id="C-AGENT",
             title="Unprotected agent draft",
             statement="Agent draft prose.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             curated_by="agent",
         )
     )

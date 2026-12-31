@@ -72,7 +72,7 @@ _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 class VerifierResult(BaseModel):
     """Structured decision returned by the stripped-context independent verifier."""
 
-    verdict: Literal["verified", "accepted", "proposed", "working", "refuted", "needs_revision"] = "needs_revision"
+    verdict: Literal["verified", "accepted", "proposed", "working", "draft", "refuted", "needs_revision"] = "needs_revision"
     rationale: str = ""
     missing_checks: list[str] = Field(default_factory=list)
 
@@ -680,7 +680,7 @@ def run_single_cycle(
         elif post_node is not None and (post_sha != pre_sha or post_node.status != pre_status):
             commit_action = "direct"
 
-        verdict: Literal["verified", "accepted", "proposed", "working", "refuted", "needs_revision", "brief_only"] = "brief_only"
+        verdict: Literal["verified", "accepted", "proposed", "working", "draft", "refuted", "needs_revision", "brief_only"] = "brief_only"
         missing_checks: list[str] = []
 
         pending = eng.pending_review_claims(review_cycle_id)
@@ -716,7 +716,7 @@ def run_single_cycle(
                 verdict = "needs_revision"
             status = (EpistemicStatus.ACCEPTED if v_res.verdict in ("verified", "accepted")
                       else EpistemicStatus.REFUTED if v_res.verdict == "refuted"
-                      else EpistemicStatus.WORKING)
+                      else EpistemicStatus.DRAFT)
             if eng.publish_reviewed_claim(claim_id, expected_hash, review_cycle_id,
                                           rationale=v_res.rationale, status=status, evidence=evidence,
                                           expected_markdown_sha256=raw_preimage):
@@ -725,7 +725,7 @@ def run_single_cycle(
                 verdict = "needs_revision"
                 missing_checks.append(f"Claim {claim_id} or its evidence changed during independent review.")
         if not pending and post_node is not None and queue != "explore":
-            verdict = "refuted" if post_node.status == EpistemicStatus.REFUTED else "working"
+            verdict = "refuted" if post_node.status == EpistemicStatus.REFUTED else "draft"
 
         brief_path_str: str | None = None
         if queue == "explore" or config.intent == "explore_question":

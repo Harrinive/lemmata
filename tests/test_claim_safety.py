@@ -114,7 +114,7 @@ def test_correction_is_one_reversible_batch(tmp_path, record, inline):
     assert record(**request)["edges_added"] == 0
     graph.revert_change(change["change_id"])
     assert graph.get_node("NEW") is None
-    assert graph.get_node("OLD").status == EpistemicStatus.WORKING
+    assert graph.get_node("OLD").status == EpistemicStatus.DRAFT
     assert graph.get_node("D").status == EpistemicStatus.ACCEPTED
     assert graph.get_claim_staleness("D").level == "fresh"
     assert graph.get_node("OLD").priority == ClaimPriority.CORE
@@ -172,7 +172,7 @@ def test_draft_binds_current_evidence(tmp_path, record, receipt, link):
     }
     result = record(claims=[dict(NEW, **evidence[link])])
     saved = KnowledgeGraphEngine(tmp_path).get_node("NEW")
-    assert saved.status == EpistemicStatus.WORKING
+    assert saved.status == EpistemicStatus.DRAFT
     assert [a.file for a in saved.artifacts if a.role == "verification_receipt"] == [
         f"lemmata/receipts/{receipt.receipt_id}.json"
     ]
@@ -203,7 +203,7 @@ def test_correction_cannot_reactivate_by_omission_or_form_a_cycle(tmp_path, reco
     cycle = record(claims=[dict(OLD, status="proposed", edges=[dict(LINK, target="NEW")])])
     assert "cycle" in cycle["error"]
     graph = KnowledgeGraphEngine(tmp_path)
-    assert graph.get_node("NEW").status == EpistemicStatus.WORKING
+    assert graph.get_node("NEW").status == EpistemicStatus.DRAFT
     assert graph.get_node("OLD").status == EpistemicStatus.SUPERSEDED
 
 
@@ -213,7 +213,7 @@ def test_protected_source_proposal_retires_target_only_after_approval(tmp_path, 
     graph.upsert_node(ClaimNode(**NEW), actor="human")
     result = record(claims=[dict(NEW, edges=[LINK])])
     assert result["edges_added"] == 0
-    assert graph.get_node("OLD").status == EpistemicStatus.WORKING
+    assert graph.get_node("OLD").status == EpistemicStatus.DRAFT
     graph.apply_proposal(result["routed_to_proposals"][0]["proposal_id"])
     assert graph.get_node("OLD").status == EpistemicStatus.SUPERSEDED
     assert graph.get_claim("NEW")[1][0].target == "OLD"

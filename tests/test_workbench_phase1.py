@@ -155,7 +155,7 @@ def test_four_value_claim_kind_validation_and_fail_closed_verified_gate(tmp_path
             workspace=str(tmp_path),
         )
         assert res_ok["created"] == [cid_ok]
-        assert eng_gate.get_node(cid_ok).status == EpistemicStatus.WORKING
+        assert eng_gate.get_node(cid_ok).status == EpistemicStatus.DRAFT
         assert any("downgraded" in w for w in res_ok["warnings"])
 
         cid_noart = f"NOART-{ok_kind.upper()}"
@@ -173,7 +173,7 @@ def test_four_value_claim_kind_validation_and_fail_closed_verified_gate(tmp_path
             workspace=str(tmp_path),
         )
         assert res_ungrounded["created"] == [cid_noart]
-        assert eng_gate.get_node(cid_noart).status == EpistemicStatus.WORKING
+        assert eng_gate.get_node(cid_noart).status == EpistemicStatus.DRAFT
         assert any("downgraded" in w for w in res_ungrounded["warnings"])
 
     num_no_rcpt = tools["record_claims"].fn(
@@ -191,7 +191,7 @@ def test_four_value_claim_kind_validation_and_fail_closed_verified_gate(tmp_path
     n_norcpt = eng_gate.get_node("NUM-NORCPT")
     assert n_norcpt is not None
     assert n_norcpt.kind == ClaimKind.NUMERIC
-    assert n_norcpt.status == EpistemicStatus.WORKING
+    assert n_norcpt.status == EpistemicStatus.DRAFT
     assert any("downgraded" in w for w in num_no_rcpt["warnings"])
 
     _write_passing_receipt(tmp_path, run_id="run-pass-1")
@@ -209,7 +209,7 @@ def test_four_value_claim_kind_validation_and_fail_closed_verified_gate(tmp_path
         ],
         workspace=str(tmp_path),
     )
-    assert eng_gate.get_node("NUM-RCPT").status == EpistemicStatus.WORKING
+    assert eng_gate.get_node("NUM-RCPT").status == EpistemicStatus.DRAFT
     assert any("downgraded" in w for w in num_with_rcpt["warnings"])
 
     q_even_with_rcpt = tools["record_claims"].fn(
@@ -225,7 +225,7 @@ def test_four_value_claim_kind_validation_and_fail_closed_verified_gate(tmp_path
         ],
         workspace=str(tmp_path),
     )
-    assert eng_gate.get_node("Q-NEVER-VER").status == EpistemicStatus.WORKING
+    assert eng_gate.get_node("Q-NEVER-VER").status == EpistemicStatus.DRAFT
     assert any("downgraded" in w for w in q_even_with_rcpt["warnings"])
 
 
@@ -1869,7 +1869,7 @@ def test_loop_single_cycle_tracks_live_activity_and_cluster_mcp_forwards_claim_i
             kind=ClaimKind.ANALYTIC,
             title="Loop verification target",
             summary="Pending analytic check.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.CORE,
             artifacts=[ArtifactRef(file="notes.md")],
         ),
@@ -2801,7 +2801,7 @@ def test_mention_sources_search_resolve_and_structured_quotes(
         ClaimNode(
             id="C-02",
             kind=ClaimKind.NUMERIC,
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             cluster="Dispersive Readout",
             title="Purcell decay ceiling",
             summary="Numerical upper bound across cavity detuning.",

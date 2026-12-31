@@ -648,11 +648,12 @@ class _KnowledgeMixin(_ServiceBase):
         return {
             "total": len(nodes),
             "accepted": sum(1 for _, _, eff in rows if eff == EpistemicStatus.ACCEPTED),
-            "working": sum(1 for _, _, eff in rows if eff == EpistemicStatus.WORKING),
-            "clean_working": sum(
+            "draft": sum(1 for _, _, eff in rows if eff == EpistemicStatus.DRAFT),
+            "clean_draft": sum(
                 1
                 for n, _, eff in rows
-                if eff == EpistemicStatus.WORKING
+                if eff == EpistemicStatus.DRAFT
+                and n.kind != ClaimKind.QUESTION
                 and (cc := cc_map.get(n.id)) is not None
                 and cc.outcome == "clean"
             ),
@@ -800,7 +801,7 @@ class _KnowledgeMixin(_ServiceBase):
 
         def _item_sort_key(item: dict[str, Any]) -> tuple[int, int, int, int, str, str]:
             spine = item.get("core_order")
-            eff_st = str(item.get("effective_status") or item.get("status") or "working")
+            eff_st = str(item.get("effective_status") or item.get("status") or "draft")
             st_raw = item.get("staleness")
             if eff_st == "stale":
                 sev = st_raw.get("severity") if isinstance(st_raw, dict) else "hard"
@@ -819,7 +820,7 @@ class _KnowledgeMixin(_ServiceBase):
         items.sort(key=_item_sort_key)
         groups_dict: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for item in items:
-            eff_st = str(item.get("effective_status") or item.get("status") or "working")
+            eff_st = str(item.get("effective_status") or item.get("status") or "draft")
             gkey = eff_st.capitalize() if group_by == "status" else str(item["topic"])
             groups_dict[gkey].append(item)
 
@@ -1082,7 +1083,7 @@ class _KnowledgeMixin(_ServiceBase):
         statement: str,
         summary: str = "",
         kind: str = "numeric",
-        status: str = "working",
+        status: str = "draft",
         priority: str = "supporting",
         priority_rationale: str = "",
         spine_order: int | None = None,

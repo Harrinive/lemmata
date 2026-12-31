@@ -445,7 +445,7 @@ def test_audit_epistemic_tension_and_corpus_family_coverage(tmp_path: Path) -> N
         ClaimNode(
             id="E_PROP",
             title="Pending finite-size check",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.SUPPORTING,
             artifacts=[ArtifactRef(file="alpha.tex")],
         )
@@ -454,7 +454,7 @@ def test_audit_epistemic_tension_and_corpus_family_coverage(tmp_path: Path) -> N
         ClaimNode(
             id="X_PROP",
             title="Exploratory beta extension",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.SUPPORTING,
             artifacts=[ArtifactRef(file="Exploration/Beta/beta.md")],
         )
@@ -510,7 +510,7 @@ def test_narrative_lenses_load_save_and_non_mutating_projection(tmp_path: Path) 
         ClaimNode(
             id="C2",
             title="Main pillar 2",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.CORE,
             priority_rationale="Spine 2",
             spine_order=2,
@@ -533,7 +533,7 @@ def test_narrative_lenses_load_save_and_non_mutating_projection(tmp_path: Path) 
         ClaimNode(
             id="E1",
             title="Open application",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.SUPPORTING,
             cluster="applications",
         ),
@@ -643,7 +643,7 @@ def test_mcp_record_claims_batch_grounding_protection_and_organizer_tools(tmp_pa
             id="C_CUR",
             title="Curator draft",
             statement="Initial curator summary.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.SUPPORTING,
             curated_by="curator",
             user_locked=False,
@@ -661,7 +661,7 @@ def test_mcp_record_claims_batch_grounding_protection_and_organizer_tools(tmp_pa
             id="C_HUMAN",
             title="Human annotated theorem",
             statement="Original human statement.\n\nKeep my derivation caveat verbatim.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.CORE,
             priority_rationale="Human-selected core pillar",
             spine_order=1,
@@ -735,7 +735,7 @@ def test_mcp_record_claims_batch_grounding_protection_and_organizer_tools(tmp_pa
     eng.rebuild_index()
     c_new = eng.get_node("C_NEW_CORE")
     assert c_new is not None
-    assert c_new.status == EpistemicStatus.WORKING
+    assert c_new.status == EpistemicStatus.DRAFT
     assert c_new.priority == ClaimPriority.CORE
     assert [a.file for a in c_new.artifacts] == ["notes/main_v2.tex"]
     assert c_new.artifacts[0].role == "canonical"
@@ -890,7 +890,7 @@ def test_workbench_mcp_advertises_self_contained_typed_schemas(tmp_path: Path) -
         ClaimNode(
             id="C_CLR",
             title="Ordered core claim",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.CORE,
         )
     )
@@ -1015,7 +1015,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
             id="S_BRIDGE",
             kind=ClaimKind.ANALYTIC,
             title="Supporting bridge derivation",
-            status=EpistemicStatus.WORKING,  # PROPOSED derivation -> SHOULD trigger epistemic tension
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.SUPPORTING,
             cluster="Foundations",
             artifacts=[ArtifactRef(file="main_theory.tex")],
@@ -1025,7 +1025,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
             id="A_PROP",
             kind=ClaimKind.ASSUMPTION,
             title="Proposed physical assumption",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.SUPPORTING,
             cluster="Foundations",
             artifacts=[ArtifactRef(file="main_theory.tex")],
@@ -1045,9 +1045,9 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
             id="Q_OPEN",
             kind=ClaimKind.QUESTION,
             title="Open scaling question",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.SUPPORTING,
-            cluster="raw-folder-slug",  # raw kebab-case + singleton!
+            cluster="raw-folder-slug",
             artifacts=[ArtifactRef(file="main_theory.tex")],
         ),
         ClaimNode(
@@ -1064,7 +1064,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
             id="OLD_UNMARKED_REF",
             kind=ClaimKind.NUMERIC,
             title="Falsified naive ansatz",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.ARCHIVED,
             priority_rationale="Refuted by counterexample.",
             cluster="Counterexamples",
@@ -1097,7 +1097,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
             id="S_INV",
             kind=ClaimKind.ANALYTIC,
             title="Helper lemma only for archived draft",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.SUPPORTING,
             cluster="Extensions",
             artifacts=[ArtifactRef(file="main_theory.tex")],
@@ -1106,7 +1106,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
             id="E_INV",
             kind=ClaimKind.NUMERIC,
             title="Supporting claim depending on question",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.SUPPORTING,
             cluster="Extensions",
             artifacts=[ArtifactRef(file="main_theory.tex")],
@@ -1126,7 +1126,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
             id="STUB_STYLE",
             kind=ClaimKind.ASSUMPTION,
             title="Matplotlib style config",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.SUPPORTING,
             cluster="Extensions",
             artifacts=[
@@ -1139,7 +1139,7 @@ def test_audit_eight_structural_semantic_checks_and_sharper_epistemic_tension(
             id="MIXED_OK",
             kind=ClaimKind.NUMERIC,
             title="Substantive note plus stub",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.SUPPORTING,
             cluster="Extensions",
             artifacts=[
@@ -1271,10 +1271,9 @@ def test_mcp_calibrated_verified_gate_and_batch_edge_warnings(tmp_path: Path) ->
             ],
             workspace=str(tmp_path),
         )
-        assert eng_gate.get_node(cid).status == EpistemicStatus.WORKING
+        assert eng_gate.get_node(cid).status == EpistemicStatus.DRAFT
         assert any("downgraded" in w for w in res["warnings"])
 
-    # 2. Under unified no-auto-accept, even grounded analytical/definitional kinds are downgraded to working
     for analytical_kind in ("assumption", "analytic"):
         cid = f"ANA-{analytical_kind.upper()}"
         res = tools["record_claims"].fn(
@@ -1290,10 +1289,9 @@ def test_mcp_calibrated_verified_gate_and_batch_edge_warnings(tmp_path: Path) ->
             ],
             workspace=str(tmp_path),
         )
-        assert eng_gate.get_node(cid).status == EpistemicStatus.WORKING
+        assert eng_gate.get_node(cid).status == EpistemicStatus.DRAFT
         assert any("downgraded" in w for w in res["warnings"])
 
-    # 3. Ungrounded analytical kind (hallucinated file stripped -> 0 artifacts) is still downgraded
     ungrounded_ana = tools["record_claims"].fn(
         claims=[
             {
@@ -1307,7 +1305,7 @@ def test_mcp_calibrated_verified_gate_and_batch_edge_warnings(tmp_path: Path) ->
         ],
         workspace=str(tmp_path),
     )
-    assert eng_gate.get_node("ANA-UNGROUNDED").status == EpistemicStatus.WORKING
+    assert eng_gate.get_node("ANA-UNGROUNDED").status == EpistemicStatus.DRAFT
     assert any("downgraded" in w for w in ungrounded_ana["warnings"])
 
     # 4. record_claims returns immediate warnings + inline structural_warnings for bad edge semantics
@@ -1362,6 +1360,114 @@ def test_mcp_calibrated_verified_gate_and_batch_edge_warnings(tmp_path: Path) ->
     assert "question_as_prerequisite" in joined_warnings
     assert "caveat_as_supports" in joined_warnings
     assert batch_res.get("structural_warnings")
+
+
+@pytest.mark.unit
+def test_question_to_question_dependencies_allowed_while_non_question_to_question_warns(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+    import json
+    from typing import Any
+
+    from lemmata_cli.workbench_mcp import build_workbench_mcp_server
+
+    save_conventions(ConventionLock(), tmp_path / "lemmata/conventions.yaml")
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "plan.tex").write_text(
+        "\\section{Plan}\nDecomposed sweep questions.\n" * 4,
+        encoding="utf-8",
+    )
+
+    mcp_srv = build_workbench_mcp_server(tmp_path)
+
+    def _call_record_claims(claims: list[dict[str, object]]) -> dict[str, Any]:
+        result = asyncio.run(
+            mcp_srv.call_tool("record_claims", {"claims": claims, "workspace": str(tmp_path)})
+        )
+        return json.loads(result.content[0].text)
+
+    q_only = _call_record_claims(
+        [
+            {
+                "id": "Q-PARENT",
+                "kind": "question",
+                "title": "What governs high-power readout breakdown?",
+                "statement": "Umbrella question for readout breakdown.",
+                "cluster": "Readout",
+            },
+            {
+                "id": "Q-SUB-1",
+                "kind": "question",
+                "title": "Where does bare branch crossing begin?",
+                "statement": "Sub-question depending on umbrella question.",
+                "cluster": "Readout",
+                "edges": [{"target": "Q-PARENT", "kind": "depends_on"}],
+            },
+            {
+                "id": "Q-SUB-2",
+                "kind": "question",
+                "title": "How does gate charge modulate the crossing?",
+                "statement": "Follow-up sub-question derived from Q-SUB-1.",
+                "cluster": "Readout",
+                "edges": [
+                    {"target": "Q-SUB-1", "kind": "derived_from"},
+                    {"target": "Q-PARENT", "kind": "assumes"},
+                ],
+            },
+        ],
+    )
+    assert "error" not in q_only
+    assert not any("question_as_prerequisite" in w for w in q_only.get("warnings", []))
+
+    audit_q_only = analyze_knowledge_graph(tmp_path, include_corpus_coverage=False)
+    assert audit_q_only.question_as_prerequisite_edges == []
+
+    bad_deps = _call_record_claims(
+        [
+            {
+                "id": "N-DEP",
+                "kind": "numeric",
+                "title": "Numeric claim wrongly depending on open question",
+                "statement": "Measured sweep output.",
+                "cluster": "Readout",
+                "artifacts": [{"file": "notes/plan.tex"}],
+                "edges": [{"target": "Q-PARENT", "kind": "depends_on"}],
+            },
+            {
+                "id": "L-DEP",
+                "kind": "analytic",
+                "title": "Analytic lemma wrongly derived from open question",
+                "statement": "Perturbative estimate.",
+                "cluster": "Readout",
+                "artifacts": [{"file": "notes/plan.tex"}],
+                "edges": [{"target": "Q-SUB-1", "kind": "derived_from"}],
+            },
+            {
+                "id": "A-DEP",
+                "kind": "assumption",
+                "title": "Assumption wrongly assuming open question",
+                "statement": "Model regime premise.",
+                "cluster": "Readout",
+                "artifacts": [{"file": "notes/plan.tex"}],
+                "edges": [{"target": "Q-SUB-2", "kind": "assumes"}],
+            },
+        ],
+    )
+    assert "error" not in bad_deps
+    joined_bad = "\n".join(bad_deps.get("warnings", []))
+    assert "question_as_prerequisite" in joined_bad
+    assert "N-DEP --depends_on--> Q-PARENT" in joined_bad
+    assert "L-DEP --derived_from--> Q-SUB-1" in joined_bad
+    assert "A-DEP --assumes--> Q-SUB-2" in joined_bad
+    assert "Q-SUB-1 --depends_on--> Q-PARENT" not in joined_bad
+
+    audit_mixed = analyze_knowledge_graph(tmp_path, include_corpus_coverage=False)
+    assert set(audit_mixed.question_as_prerequisite_edges) == {
+        "N-DEP --depends_on--> Q-PARENT",
+        "L-DEP --derived_from--> Q-SUB-1",
+        "A-DEP --assumes--> Q-SUB-2",
+    }
 
 
 @pytest.mark.unit
@@ -1524,7 +1630,7 @@ def test_audit_r2_checks_archived_stale_lineage_antiparallel_and_core_title_leng
             kind=ClaimKind.NUMERIC,
             title="B" * 75,
             statement="Asymptotic gap converges across boundary conditions.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.CORE,
             priority_rationale="Third core pillar.",
             spine_order=3,
@@ -1696,7 +1802,7 @@ def test_audit_exempts_receipt_backed_proposed_numeric_claims_from_epistemic_ten
             kind=ClaimKind.NUMERIC,
             title="Receipt-backed core numeric result",
             statement="Bare spectrum converged to 3e-13 GHz.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.CORE,
             priority_rationale="Primary numerical finding.",
             spine_order=1,
@@ -1710,7 +1816,7 @@ def test_audit_exempts_receipt_backed_proposed_numeric_claims_from_epistemic_ten
             kind=ClaimKind.NUMERIC,
             title="Unverified numeric claim",
             statement="Unchecked numerical estimate.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.SUPPORTING,
             artifacts=[ArtifactRef(file="solver.py")],
         ),
@@ -1960,7 +2066,7 @@ def test_frontier_competing_pictures_ignores_dependent_chain(tmp_path: Path) -> 
             kind=ClaimKind.QUESTION,
             title="Readout stability limit",
             statement="Where does dispersive readout break down?",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.SUPPORTING,
         ),
         actor="agent",
@@ -1983,7 +2089,7 @@ def test_frontier_competing_pictures_ignores_dependent_chain(tmp_path: Path) -> 
                 kind=ClaimKind.NUMERIC,
                 title=f"Sequential stage {cid}",
                 statement=f"Result {cid}.",
-                status=EpistemicStatus.WORKING,
+                status=EpistemicStatus.DRAFT,
                 priority=ClaimPriority.CORE,
             ),
             actor="agent",
@@ -2005,7 +2111,7 @@ def test_frontier_competing_pictures_ignores_dependent_chain(tmp_path: Path) -> 
             kind=ClaimKind.NUMERIC,
             title="Alternative parasitic-mode picture",
             statement="Independent explanation.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.SUPPORTING,
         ),
         edges=[KnowledgeEdge(source="P-ALT", target="Q-01", kind=EdgeKind.SUPPORTS)],

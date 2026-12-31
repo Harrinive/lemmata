@@ -33,8 +33,8 @@ from .staleness import (
     compute_effective_upstream_boundary,
     compute_propagation_buckets,
     evaluate_graph_staleness,
+    is_active_draft,
     is_active_verified,
-    is_active_working,
     is_claim_staleness_eligible,
     own_drift_signature,
     propagation_edge_pair,
@@ -70,14 +70,13 @@ def _synthesize_working_premise_baselines(
     *,
     nodes: Mapping[str, ClaimNode] | None = None,
 ) -> dict[str, dict[str, str]]:
-    """Build 1-hop working-claim premise status snapshots from stored claim records."""
     baselines: dict[str, dict[str, str]] = {}
     for cid, rec in claims.items():
         if not isinstance(rec, Mapping):
             continue
-        if _normalize_status_str(rec.get("status")) != EpistemicStatus.WORKING.value:
+        if _normalize_status_str(rec.get("status")) != EpistemicStatus.DRAFT.value:
             continue
-        if nodes is not None and cid in nodes and not is_active_working(nodes[cid]):
+        if nodes is not None and cid in nodes and not is_active_draft(nodes[cid]):
             continue
         raw_causal = rec.get("causal", [])
         up_map: dict[str, str] = {}
@@ -97,7 +96,7 @@ def _synthesize_working_premise_baselines(
     return baselines
 
 
-def _normalize_status_str(raw: Any, *, default: str = EpistemicStatus.WORKING.value) -> str:
+def _normalize_status_str(raw: Any, *, default: str = EpistemicStatus.DRAFT.value) -> str:
     if raw is None or (isinstance(raw, str) and not raw.strip()):
         return default
     try:
@@ -173,7 +172,7 @@ def _migrate_v1_state(
         if not isinstance(entry, Mapping):
             continue
         content = str(entry.get("content", ""))
-        status = _normalize_status_str(entry.get("status", EpistemicStatus.WORKING.value))
+        status = _normalize_status_str(entry.get("status", EpistemicStatus.DRAFT.value))
         raw_causal = entry.get("causal", [])
         hard_pairs: list[list[str]] = []
         if isinstance(raw_causal, Sequence) and not isinstance(raw_causal, (str, bytes)):
@@ -446,7 +445,7 @@ def _init_state_from_graph(
             state["verified_baselines"][cid] = _build_verified_baseline(
                 cid, nodes, all_edges, state
             )
-        elif is_active_working(node):
+        elif is_active_draft(node):
             state["working_premise_baselines"][cid] = _build_working_premise_baseline(
                 cid, nodes, all_edges
             )
@@ -485,7 +484,7 @@ def _direct_and_indirect_from_previous(
         if rec.get("status") == EpistemicStatus.STALE.value:
             propagating_direct.add(cid)
             continue
-        if rec.get("status") == EpistemicStatus.WORKING.value:
+        if rec.get("status") == EpistemicStatus.DRAFT.value:
             node_meta = nodes.get(cid) if nodes is not None else None
             w_bl = (
                 prev_working_baselines.get(cid)
@@ -493,7 +492,7 @@ def _direct_and_indirect_from_previous(
                 else None
             )
             if isinstance(w_bl, Mapping) and (
-                node_meta is None or is_active_working(node_meta)
+                node_meta is None or is_active_draft(node_meta)
             ):
                 for uid in direct_upstreams:
                     if uid not in w_bl:
@@ -628,7 +627,7 @@ def record_intended(
             claim_id, eff_nodes, eff_edges, state
         )
 
-    if not is_active_working(node):
+    if not is_active_draft(node):
         state["working_premise_baselines"].pop(claim_id, None)
     elif refresh_baseline or claim_id not in state["working_premise_baselines"]:
         eff_nodes, eff_edges = _get_eff_graph()
@@ -696,7 +695,7 @@ def record_edge_addition(
     )
 
     _extend_verified_baseline(claim_id, nodes, all_edges, state, update_causal=True)
-    if is_active_working(node):
+    if is_active_draft(node):
         fresh_wbl = _build_working_premise_baseline(claim_id, nodes, all_edges)
         existing_wbl = state["working_premise_baselines"].get(claim_id)
         if not isinstance(existing_wbl, dict):
@@ -742,7 +741,7 @@ def record_edge_removal(
                 for uid in list(up_revs.keys()):
                     if uid not in upstream_ids:
                         up_revs.pop(uid, None)
-    elif is_active_working(node):
+    elif is_active_draft(node):
         existing_wbl = state["working_premise_baselines"].get(claim_id)
         if isinstance(existing_wbl, dict):
             remaining_upstreams = {
@@ -779,7 +778,7 @@ def refresh_working_premise_baseline(
         state = _init_state_from_graph(disk_nodes, disk_edges_by_id, disk_edges)
 
     node = disk_nodes.get(claim_id)
-    if node is None or not is_active_working(node):
+    if node is None or not is_active_draft(node):
         state["working_premise_baselines"].pop(claim_id, None)
     else:
         if claim_id not in state["claims"]:
@@ -921,7 +920,7 @@ def reconcile(engine: KnowledgeGraphEngine) -> dict[str, Any]:
             next_state["claims"][cid] = _revision(node, edges_by_id[cid])
             if is_active_verified(node):
                 newly_verified_ids.add(cid)
-            elif is_active_working(node):
+            elif is_active_draft(node):
                 newly_working_ids.add(cid)
             continue
 
@@ -978,13 +977,13 @@ def reconcile(engine: KnowledgeGraphEngine) -> dict[str, Any]:
                 next_state["own_drifts"].pop(cid, None)
                 any_record_change = True
 
-        if not is_active_working(node):
+        if not is_active_draft(node):
             if cid in next_state["working_premise_baselines"]:
                 next_state["working_premise_baselines"].pop(cid, None)
                 any_record_change = True
         else:
             if cid not in next_state["working_premise_baselines"] or (
-                status_changed and old_status != EpistemicStatus.WORKING.value
+                status_changed and old_status != EpistemicStatus.DRAFT.value
             ):
                 newly_working_ids.add(cid)
                 any_record_change = True
@@ -1010,7 +1009,7 @@ def reconcile(engine: KnowledgeGraphEngine) -> dict[str, Any]:
 
     for cid in sorted(newly_working_ids | content_edited_ids | causal_edited_ids):
         target_node = nodes.get(cid)
-        if target_node is None or not is_active_working(target_node):
+        if target_node is None or not is_active_draft(target_node):
             continue
         fresh_wbl = _build_working_premise_baseline(cid, nodes, all_edges)
         if cid not in newly_working_ids:

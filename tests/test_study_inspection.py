@@ -1117,7 +1117,7 @@ def test_inline_health_checks_and_linked_run_regime_inheritance(tmp_path: Path) 
             kind=ClaimKind.NUMERIC,
             title="Inherited physical bounds",
             statement="Spectrum checked over charge dispersion.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             regime={"custom_note": "explicit"},
             artifacts=[
                 ArtifactRef(run_id="run-inline-1"),

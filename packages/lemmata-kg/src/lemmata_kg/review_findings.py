@@ -16,11 +16,11 @@ def _matches_published_sha(node: ClaimNode, published_sha: object) -> bool:
         return False
     if published_sha == node.semantic_sha256():
         return True
-    legacy = {
-        EpistemicStatus.WORKING: "proposed",
-        EpistemicStatus.ACCEPTED: "verified",
-    }.get(node.status)
-    if legacy is None:
+    legacy_statuses = {
+        EpistemicStatus.DRAFT: ("working", "proposed"),
+        EpistemicStatus.ACCEPTED: ("verified",),
+    }.get(node.status, ())
+    if not legacy_statuses:
         return False
     semantic = node.model_dump(
         mode="json",
@@ -35,9 +35,12 @@ def _matches_published_sha(node: ClaimNode, published_sha: object) -> bool:
             "updated_at",
         },
     )
-    semantic["status"] = legacy
-    payload = json.dumps(semantic, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return published_sha == hashlib.sha256(payload).hexdigest()
+    for legacy in legacy_statuses:
+        semantic["status"] = legacy
+        payload = json.dumps(semantic, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        if published_sha == hashlib.sha256(payload).hexdigest():
+            return True
+    return False
 
 
 def save_review_findings(
@@ -87,7 +90,7 @@ def review_findings(root: Path, nodes: Iterable[ClaimNode]) -> dict[str, dict[st
                     if not node or not _matches_published_sha(node, data.get("published_sha256")):
                         continue
                     verdict = data.get("verdict")
-                    if verdict in ("working", "proposed", "refuted"):
+                    if verdict in ("draft", "working", "proposed", "refuted"):
                         result[node.id] = {
                             "outcome": "error" if verdict == "refuted" else "unresolved",
                             "evidence": str(data.get("rationale") or "Recheck the evidence.")[:1200],

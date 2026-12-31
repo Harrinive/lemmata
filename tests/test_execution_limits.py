@@ -128,6 +128,6 @@ def test_worker_and_verifier_share_cycle_deadline(workspace):
     assert timeouts == [10, 3]
     assert results[-1].stop_reason == 'cycle_timeout'
     assert results[-1].verifier_verdict != 'verified'
-    assert KnowledgeGraphEngine(workspace).get_node('A').status.value == 'working'
+    assert KnowledgeGraphEngine(workspace).get_node('A').status.value == 'draft'
 
 

@@ -146,13 +146,14 @@ def _matches_node_semantic_hash(node: ClaimNode, recorded_sha: Any) -> bool:
         return False
     if recorded_sha == node.semantic_sha256():
         return True
-    legacy = {
-        EpistemicStatus.WORKING: "proposed",
-        EpistemicStatus.ACCEPTED: "verified",
-    }.get(node.status)
-    if legacy is not None:
-        return recorded_sha == _semantic_sha256_for_status_literal(node, legacy)
-    return False
+    legacy_statuses = {
+        EpistemicStatus.DRAFT: ("working", "proposed"),
+        EpistemicStatus.ACCEPTED: ("verified",),
+    }.get(node.status, ())
+    return any(
+        recorded_sha == _semantic_sha256_for_status_literal(node, legacy)
+        for legacy in legacy_statuses
+    )
 
 
 def _save_crosscheck_entry(
@@ -338,7 +339,7 @@ def _merge_legacy_independent_reviews(
                         str(payload.get("rationale") or ""),
                         str(event.get("timestamp") or datetime.now(UTC).isoformat(timespec="seconds")),
                     )
-                elif verdict in ("working", "proposed", "refuted"):
+                elif verdict in ("draft", "working", "proposed", "refuted"):
                     latest_passing.pop(cid, None)
     except (OSError, ValueError, RecursionError):
         return

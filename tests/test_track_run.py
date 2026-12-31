@@ -330,8 +330,16 @@ def test_track_run_warns_on_settled_or_missing_linked_claims(tmp_path: Path) -> 
         "---\nid: A-01\nkind: assumption\nstatus: accepted\ntitle: Baseline model\n---\n\nBody.\n",
         encoding="utf-8",
     )
+    (claims_dir / "Q-01.md").write_text(
+        "---\nid: Q-01\nkind: question\nstatus: draft\ntitle: Where does onset happen?\n---\n\nOpen question.\n",
+        encoding="utf-8",
+    )
+    (claims_dir / "D-01.md").write_text(
+        "---\nid: D-01\nkind: numeric\nstatus: draft\ntitle: Sweep draft\n---\n\nBody.\n",
+        encoding="utf-8",
+    )
     (claims_dir / "W-01.md").write_text(
-        "---\nid: W-01\nkind: numeric\nstatus: working\ntitle: Sweep candidate\n---\n\nBody.\n",
+        "---\nid: W-01\nkind: numeric\nstatus: working\ntitle: Legacy working sweep\n---\n\nBody.\n",
         encoding="utf-8",
     )
     script = tmp_path / "scripts" / "sweep.py"
@@ -345,7 +353,8 @@ def test_track_run_warns_on_settled_or_missing_linked_claims(tmp_path: Path) -> 
     assert settled_only.returncode == 0
     assert "LEMMATA_RUN_ID=" in settled_only.stdout
     assert "A-01" in settled_only.stderr
-    assert "working" in settled_only.stderr.lower()
+    assert "open question" in settled_only.stderr.lower()
+    assert "draft" in settled_only.stderr.lower()
 
     missing_only = _run_track_cli(
         ["--study", "Missing Claim", "--claim", "X-99", "--", "scripts/sweep.py"],
@@ -354,19 +363,40 @@ def test_track_run_warns_on_settled_or_missing_linked_claims(tmp_path: Path) -> 
     assert missing_only.returncode == 0
     assert "X-99" in missing_only.stderr
 
-    mixed = _run_track_cli(
-        ["--study", "Mixed Claims", "--claim", "A-01", "--claim", "W-01", "--", "scripts/sweep.py"],
+    question_only = _run_track_cli(
+        ["--study", "Question Sweep", "--claim", "Q-01", "--", "scripts/sweep.py"],
         cwd=tmp_path,
     )
-    assert mixed.returncode == 0
-    assert "A-01" not in mixed.stderr
+    assert question_only.returncode == 0
+    assert question_only.stderr.strip() == ""
+    q_run_id = next(
+        line.split("=", 1)[1].strip()
+        for line in question_only.stdout.splitlines()
+        if line.startswith("LEMMATA_RUN_ID=")
+    )
+    q_card = LemmataRunStore(tmp_path).get_run(q_run_id)
+    assert q_card is not None and q_card.claim_ids == ["Q-01"]
 
-    working_only = _run_track_cli(
-        ["--study", "Working Only", "--claim", "W-01", "--", "scripts/sweep.py"],
+    mixed_question = _run_track_cli(
+        ["--study", "Mixed Question", "--claim", "A-01", "--claim", "Q-01", "--", "scripts/sweep.py"],
         cwd=tmp_path,
     )
-    assert working_only.returncode == 0
-    assert working_only.stderr.strip() == ""
+    assert mixed_question.returncode == 0
+    assert "A-01" not in mixed_question.stderr
+
+    draft_only = _run_track_cli(
+        ["--study", "Draft Only", "--claim", "D-01", "--", "scripts/sweep.py"],
+        cwd=tmp_path,
+    )
+    assert draft_only.returncode == 0
+    assert draft_only.stderr.strip() == ""
+
+    legacy_working_only = _run_track_cli(
+        ["--study", "Legacy Working Only", "--claim", "W-01", "--", "scripts/sweep.py"],
+        cwd=tmp_path,
+    )
+    assert legacy_working_only.returncode == 0
+    assert legacy_working_only.stderr.strip() == ""
 
 
 @pytest.mark.unit
@@ -380,9 +410,12 @@ def test_claim_link_warnings_handles_yaml_comments_nested_keys_and_path_boundari
         "\ufeff---\nid: A-COMMENT\nstatus: accepted # human verified\ntitle: Settled\n---\n",
         encoding="utf-8",
     )
-    # Nested indented `status: accepted` inside regime before top-level `status: working`
+    (claims_dir / "D-NESTED.md").write_text(
+        "---\nid: D-NESTED\nregime:\n  status: accepted\nstatus: draft\ntitle: Draft\n---\n",
+        encoding="utf-8",
+    )
     (claims_dir / "W-NESTED.md").write_text(
-        "---\nid: W-NESTED\nregime:\n  status: accepted\nstatus: working\ntitle: Working\n---\n",
+        "---\nid: W-NESTED\nregime:\n  status: accepted\nstatus: working\ntitle: Legacy Working\n---\n",
         encoding="utf-8",
     )
     # File in nested subdirectory inside claims/ must not match flat claim lookup
@@ -395,7 +428,7 @@ def test_claim_link_warnings_handles_yaml_comments_nested_keys_and_path_boundari
     assert len(dup_warnings) == 1
     assert "linked claim A-COMMENT is already settled" in dup_warnings[0]
 
-    # Indented nested `status: accepted` does not shadow top-level `status: working`
+    assert track_run_mod._claim_link_warnings(tmp_path, ["D-NESTED"]) == []
     assert track_run_mod._claim_link_warnings(tmp_path, ["W-NESTED"]) == []
 
     # Traversal and subdirectory claim IDs are treated as missing

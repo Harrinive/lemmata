@@ -294,7 +294,7 @@ def _build_verify_queue(
         if cid in seen_verify:
             continue
         node = nodes_by_id[cid]
-        if node.status != EpistemicStatus.WORKING:
+        if node.status != EpistemicStatus.DRAFT:
             continue
         if node.kind == ClaimKind.QUESTION:
             continue
@@ -340,7 +340,7 @@ def _question_hypotheses(
                    and edge.kind in {EdgeKind.SUPPORTS, EdgeKind.REFUTES}
                    and edge.source in nodes
                    and nodes[edge.source].kind != ClaimKind.QUESTION
-                   and nodes[edge.source].status == EpistemicStatus.WORKING
+                   and nodes[edge.source].status == EpistemicStatus.DRAFT
                    and nodes[edge.source].priority != ClaimPriority.ARCHIVED),
                   key=lambda edge: (edge.source, edge.kind.value))
 
@@ -455,7 +455,7 @@ def _build_explore_queue(
             for cid, node in nodes_by_id.items()
             if node.kind == ClaimKind.ASSUMPTION
             and node.priority != ClaimPriority.ARCHIVED
-            and node.status == EpistemicStatus.WORKING
+            and node.status == EpistemicStatus.DRAFT
             and blast_by_id[cid] > 0
         ),
         key=lambda t: (-t[0], t[1]),
@@ -520,15 +520,15 @@ def _evaluate_lens_readiness(
             f"Refuted or quarantined claims in lens cone: {', '.join(broken_in_lens[:5])}."
         )
 
-    working_in_lens = sorted(
+    draft_in_lens = sorted(
         cid
         for cid in lens_cone_ids
-        if nodes_by_id[cid].status == EpistemicStatus.WORKING
+        if nodes_by_id[cid].status == EpistemicStatus.DRAFT
         and nodes_by_id[cid].kind != ClaimKind.QUESTION
     )
-    if working_in_lens:
+    if draft_in_lens:
         blocking_reasons.append(
-            f"Unaccepted working claims in lens cone ({len(working_in_lens)}): {', '.join(working_in_lens[:5])}."
+            f"Unaccepted draft claims in lens cone ({len(draft_in_lens)}): {', '.join(draft_in_lens[:5])}."
         )
 
     return bool(spine_ids) and not blocking_reasons, blocking_reasons
@@ -619,7 +619,7 @@ def match_relevant_claims(
         EpistemicStatus.REFUTED: 3,
         EpistemicStatus.STALE: 2,
         EpistemicStatus.ACCEPTED: 1,
-        EpistemicStatus.WORKING: 0,
+        EpistemicStatus.DRAFT: 0,
     }
 
     for node in nodes:

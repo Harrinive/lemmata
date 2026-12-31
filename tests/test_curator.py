@@ -116,7 +116,7 @@ def test_stage_a_zero_token_chitchat_skip_and_watermark(tmp_path: Path) -> None:
                     id="C_FREQ",
                     title="Fluxonium half-flux transition frequency",
                     statement="At half-flux, $f_{01} = 0.42$ GHz.",
-                    status=EpistemicStatus.WORKING,
+                    status=EpistemicStatus.DRAFT,
                 )
             ]
         ).model_dump_json()
@@ -546,7 +546,7 @@ def test_stage_c_hallucinated_artifact_stripping_and_receipt_gated_verified(tmp_
 
     ok_node = curator.engine.get_node("C_VERIFIED_OK")
     assert ok_node is not None
-    assert ok_node.status == EpistemicStatus.WORKING
+    assert ok_node.status == EpistemicStatus.DRAFT
     assert ok_node.curated_by == "curator"
     assert len(ok_node.artifacts) == 2
     assert ok_node.artifacts[1].role == "verification_receipt"
@@ -556,7 +556,7 @@ def test_stage_c_hallucinated_artifact_stripping_and_receipt_gated_verified(tmp_
     for downgraded_id in ("C_UNVERIFIED_DOWNGRADE", "C_FAILED_RECEIPT", "C_TAMPERED_RECEIPT"):
         node = curator.engine.get_node(downgraded_id)
         assert node is not None
-        assert node.status == EpistemicStatus.WORKING
+        assert node.status == EpistemicStatus.DRAFT
 
 
 @pytest.mark.unit
@@ -567,7 +567,7 @@ def test_stage_c_jaccard_dedup_prevents_duplicate_spam_and_remaps_edges(tmp_path
             id="C_EXISTING",
             title="Fluxonium sweet spot first order flux noise vanishes",
             statement="At half-flux $\\Phi_{\\mathrm{ext}} = 0.5 \\Phi_0$, first-order flux noise vanishes.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             curated_by="curator",
         )
     )
@@ -711,7 +711,7 @@ def test_human_edit_semantic_drift_and_protected_claims_emit_knowledge_pr(tmp_pa
             id="C_LOCKED",
             title="Locked theoretical assumption",
             statement="Assumes $T < 15$ mK.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             curated_by="curator",
             user_locked=True,
         )
@@ -722,7 +722,7 @@ def test_human_edit_semantic_drift_and_protected_claims_emit_knowledge_pr(tmp_pa
             id="C_HUMAN",
             title="Researcher note on flux bias",
             statement="Hand-written physics note.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             curated_by=None,
         )
     )
@@ -748,7 +748,7 @@ def test_human_edit_semantic_drift_and_protected_claims_emit_knowledge_pr(tmp_pa
                 id="C_VERIFIED",
                 title="Verified sweet-spot frequency",
                 statement="Curator wants to change verified claim to 0.430 GHz.",
-                status=EpistemicStatus.WORKING,
+                status=EpistemicStatus.DRAFT,
             ),
             ClaimProposalDelta(
                 id="C_LOCKED",
@@ -922,7 +922,7 @@ def test_stage_a_collects_runs_receipts_figures_backtracks_and_acpira_blocks(
     assert rep.created_claims == ["C_VIA_RECEIPT_ID"]
     created = engine.get_node("C_VIA_RECEIPT_ID")
     assert created is not None
-    assert created.status == EpistemicStatus.WORKING
+    assert created.status == EpistemicStatus.DRAFT
     assert any(a.role == "verification_receipt" for a in created.artifacts)
 
     # Second Stage A with no new changes skips; touching figure mtime triggers again
@@ -950,7 +950,7 @@ def test_stage_b_claude_error_envelope_triggers_codex_fallback_and_new_claim_id_
             id="C_PROTECTED",
             title="Human protected claim",
             statement="Do not overwrite even if proposed in new_claims.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             curated_by="human",
         )
     )
@@ -1106,7 +1106,7 @@ def test_curator_jaccard_dedup_routes_new_evidence_to_existing_claim(tmp_path: P
                     id="C_CUR_DUP",
                     title="Purcell decay rate scales inversely with resonator detuning",
                     statement="Readout Purcell decay scales as $(g/\\Delta)^2 \\kappa$.",
-                    status=EpistemicStatus.WORKING,
+                    status=EpistemicStatus.DRAFT,
                 )
             ]
         ).model_dump_json(),

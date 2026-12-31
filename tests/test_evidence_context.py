@@ -47,7 +47,7 @@ def test_sampled_results_keep_run_model_and_limits_separate(tmp_path: Path) -> N
     assert saved["related_runs"][0]["run_id"] == "quantum"
     assert saved["related_runs"][0]["observables"]["limit"] == {"min": 4, "max": 5}
     assert saved["related_claims"][0]["id"] == "C-01"
-    assert saved["related_claims"][0]["status"] == "working"
+    assert saved["related_claims"][0]["status"] == "draft"
 
 
 def test_interval_includes_endpoints_and_skips_incomplete_data(tmp_path: Path) -> None:
@@ -138,7 +138,7 @@ def test_claim_reports_its_linked_run_and_uncertain_range(tmp_path: Path) -> Non
     (linked,) = result["linked_runs"]
     assert linked["run_id"] == "driven" and linked["claim_ids"] == ["C-01"]
     assert linked["range_warnings"] == saved["range_warnings"]
-    assert result["claim_effects"]["C-01"]["status"] == "working"
+    assert result["claim_effects"]["C-01"]["status"] == "draft"
 
 
 def test_advisory_lookup_failure_does_not_undo_or_repeat_a_save(

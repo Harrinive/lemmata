@@ -102,7 +102,7 @@ def claim_content_sha256(node: ClaimNode) -> str:
 def is_claim_staleness_eligible(node: ClaimNode) -> bool:
     """Return True if a claim is an active accepted/stale checkpoint eligible for staleness.
 
-    Excludes archived/retired claims, unaccepted `WORKING` drafts, and `QUESTION` nodes;
+    Excludes archived/retired claims, unaccepted `DRAFT` claims, and `QUESTION` nodes;
     causal traversal still walks through ineligible bridges.
     """
     return (
@@ -110,7 +110,7 @@ def is_claim_staleness_eligible(node: ClaimNode) -> bool:
         and node.kind != ClaimKind.QUESTION
         and node.status
         not in {
-            EpistemicStatus.WORKING,
+            EpistemicStatus.DRAFT,
             EpistemicStatus.REFUTED,
             EpistemicStatus.SUPERSEDED,
             EpistemicStatus.QUARANTINED,
@@ -122,10 +122,9 @@ def is_active_verified(node: ClaimNode) -> bool:
     return node.status == EpistemicStatus.ACCEPTED and is_claim_staleness_eligible(node)
 
 
-def is_active_working(node: ClaimNode) -> bool:
-    """Return True if a claim is an active non-question WORKING draft."""
+def is_active_draft(node: ClaimNode) -> bool:
     return (
-        node.status == EpistemicStatus.WORKING
+        node.status == EpistemicStatus.DRAFT
         and node.priority != ClaimPriority.ARCHIVED
         and node.kind != ClaimKind.QUESTION
     )
@@ -338,7 +337,7 @@ def _direct_terminal_upstream_causes(
     flags, and solver/convention edits keep `working` drafts fresh, and these causes never
     cascade to deeper claims.
     """
-    if not is_active_working(node) or not isinstance(working_baseline, Mapping):
+    if not is_active_draft(node) or not isinstance(working_baseline, Mapping):
         return []
     direct_upstreams: set[str] = set()
     for edge in edges_by_source.get(cid, ()):

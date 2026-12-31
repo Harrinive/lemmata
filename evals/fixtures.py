@@ -912,7 +912,7 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
                 "Tunneling suppression across the Josephson barrier reduces $|\\langle 0|\\hat{n}|1\\rangle| = 0.0412$ at $\\Phi_{\\text{ext}} = 0.5\\,\\Phi_0$, "
                 "protecting the computational subspace from dielectric loss while keeping plasmon transitions strongly coupled."
             ),
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             regime={"$\\Phi_{\\text{ext}} / \\Phi_0$": 0.5},
             artifacts=[ArtifactRef(hdf5_path="outputs/fluxonium.h5#n_matrix")],
             tags=["coherence", "matrix-elements"],
@@ -970,7 +970,7 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
                 "Virtual hybridization of $|1\\rangle \\leftrightarrow |2\\rangle$ and $|0\\rangle \\leftrightarrow |3\\rangle$ with a $7.1\\,\\text{GHz}$ "
                 "readout resonator yields $\\chi_{01}/2\\pi = -2.20\\,\\text{MHz}$ even though $f_{01} \\ll f_r$."
             ),
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             regime={"$f_r$ (GHz)": 7.1, "$\\Phi_{\\text{ext}} / \\Phi_0$": 0.5},
             artifacts=[ArtifactRef(file="figs/fluxonium_dispersive_shift.png")],
             tags=["dispersive-readout", "chi"],
@@ -1010,7 +1010,7 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
                 "Large detuning between the computational qubit transition $f_{01}$ and readout resonator $f_r = 7.1\\,\\text{GHz}$ "
                 "supports high-power dispersive readout without inducing early $|1\\rangle \\to |4\\rangle$ resonances."
             ),
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             regime={"$n_{\\text{phot}}$": [5, 40]},
             artifacts=[ArtifactRef(hdf5_path="outputs/fluxonium.h5#states")],
             tags=["readout", "mist"],
@@ -1048,7 +1048,7 @@ def fluxonium_hamiltonian(e_c: float, e_j: float, e_l: float, phi_ext: float, n_
                 "Quantify whether capacitive coupling $g/2\\pi = 80\\,\\text{MHz}$ requires a dedicated bandpass Purcell filter "
                 "to sustain $T_1 > 1\\,\\text{ms}$ at $\\Phi_{\\text{ext}} = 0.5\\,\\Phi_0$."
             ),
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             regime={"$f_r$ (GHz)": 7.1},
             artifacts=[],
             tags=["question", "purcell"],
@@ -1504,7 +1504,7 @@ def purcell_t1_us(delta_ghz: float, g_mhz: float, kappa_r_mhz: float = 12.0, kap
                 "Keeping $\\Delta_{qr} \\ge 1.2\\,\\text{GHz}$ maintains $n_{\\text{crit}} = \\Delta_{qr}^2 / (4 g_{\\text{qr}}^2) > 45$ "
                 "for $g_{\\text{qr}}/2\\pi \\le 90\\,\\text{MHz}$."
             ),
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             regime={"$\\Delta_{qr}$ (GHz)": [1.2, 2.4]},
             artifacts=[ArtifactRef(hdf5_path="outputs/transmon_readout.h5#resonator_s21")],
             tags=["readout", "ncrit"],
@@ -1585,7 +1585,7 @@ def purcell_t1_us(delta_ghz: float, g_mhz: float, kappa_r_mhz: float = 12.0, kap
             statement=(
                 "Balances $99.5\\%$ single-shot readout assignment fidelity in $220\\,\\text{ns}$ against $T_1^{\\text{Purcell}} > 1\\,\\text{ms}$."
             ),
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             regime={"$\\Delta_{qr}$ (GHz)": 1.5, "$g_{\\text{qr}}/2\\pi$ (MHz)": 85.0},
             artifacts=[ArtifactRef(run_id=single_run_id)],
             tags=["regime", "multiplexed"],
@@ -1604,7 +1604,7 @@ def purcell_t1_us(delta_ghz: float, g_mhz: float, kappa_r_mhz: float = 12.0, kap
                 "Check sensitivity of $T_1^{\\text{Purcell}}$ and resonator linewidth $\\kappa_r$ to $\\pm 30\\,\\text{MHz}$ "
                 "fabrication scatter in the bandpass Purcell filter pole."
             ),
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             regime={"$\\delta f_f$ (MHz)": [-30.0, 30.0]},
             artifacts=[],
             tags=["fabrication", "question"],

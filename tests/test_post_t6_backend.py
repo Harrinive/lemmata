@@ -79,7 +79,7 @@ def test_accept_claim_engine_rpc_preserves_fields_reverts_and_rejects_questions(
             kind=ClaimKind.ASSUMPTION,
             title="Closed-system Hamiltonian assumption",
             statement="Neglects external bath dissipation during drive pulse.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             user_locked=True,
         ),
         actor="agent",
@@ -91,7 +91,7 @@ def test_accept_claim_engine_rpc_preserves_fields_reverts_and_rejects_questions(
             title="Dispersive breakdown threshold",
             summary="Ionization begins near 18 photons.",
             statement="Floquet diagonalization locates the onset at n_bar = 18.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.CORE,
             regime={"coupling_ghz": 0.1},
             artifacts=[ArtifactRef(file="runs/sweep.h5", role="data")],
@@ -116,7 +116,7 @@ def test_accept_claim_engine_rpc_preserves_fields_reverts_and_rejects_questions(
             kind=ClaimKind.QUESTION,
             title="Open research question",
             statement="What sets the upper operating ceiling?",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
         ),
         actor="agent",
     )
@@ -151,7 +151,7 @@ def test_accept_claim_engine_rpc_preserves_fields_reverts_and_rejects_questions(
     eng.revert_change(res_num["change_id"], actor="researcher")
     reverted_num = eng.get_node("C-NUM")
     assert reverted_num is not None
-    assert reverted_num.status == EpistemicStatus.WORKING
+    assert reverted_num.status == EpistemicStatus.DRAFT
 
     # Accept analytic and assumption (preserving user_locked=True)
     res_ana = eng.accept_claim("C-ANA", actor="researcher")

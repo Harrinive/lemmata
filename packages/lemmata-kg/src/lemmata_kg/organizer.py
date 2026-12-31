@@ -2096,6 +2096,7 @@ def check_edge_semantics(
         if (
             edge.kind in _DEPENDENCY_CYCLE_EDGE_KINDS
             and dst.kind == ClaimKind.QUESTION
+            and src.kind != ClaimKind.QUESTION
         ):
             question_prereqs.add(
                 f"{edge.source} --{edge.kind.value}--> {edge.target}"
@@ -2419,7 +2420,7 @@ def _has_epistemic_tension(
         return True
     if staleness is not None and staleness.level == "direct":
         return True
-    if node.status != EpistemicStatus.WORKING or node.kind not in _PROPOSED_TENSION_KINDS:
+    if node.status != EpistemicStatus.DRAFT or node.kind not in _PROPOSED_TENSION_KINDS:
         return False
     return not (
         node.kind == ClaimKind.NUMERIC

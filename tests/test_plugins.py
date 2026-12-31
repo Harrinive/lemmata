@@ -670,9 +670,8 @@ def test_audit_regressions_guard_proposals_breaker_distill_and_cleanup(tmp_path:
     st2 = svc.get_cluster_status()
     assert next(c for c in st2["clusters"] if c["name"] == "quest")["auth_tripped"] is False
 
-    # 4. Knowledge PR proposal disappears immediately after apply_proposal()
     eng = KnowledgeGraphEngine(tmp_path)
-    eng.upsert_node(ClaimNode(id="C1", title="Original", status=EpistemicStatus.WORKING), actor="t")
+    eng.upsert_node(ClaimNode(id="C1", title="Original", status=EpistemicStatus.DRAFT), actor="t")
     pr = eng.propose_refactor(
         title="Recluster C1",
         rationale="Group under spectrum",
@@ -952,7 +951,7 @@ def test_workbench_mcp_round1_regressions(tmp_path: Path) -> None:
         ],
         workspace=str(isolated_ws),
     )
-    assert iso_eng.get_node("C-DEF").status == EpistemicStatus.WORKING
+    assert iso_eng.get_node("C-DEF").status == EpistemicStatus.DRAFT
     assert set(c_default["stripped_artifacts"]) == {"runs/missing.png", "../../etc/passwd"}
 
     # Vacuous verify_physics() receipt does NOT unlock verified status
@@ -969,7 +968,7 @@ def test_workbench_mcp_round1_regressions(tmp_path: Path) -> None:
         ],
         workspace=str(isolated_ws),
     )
-    assert iso_eng.get_node("C-UNVER").status == EpistemicStatus.WORKING
+    assert iso_eng.get_node("C-UNVER").status == EpistemicStatus.DRAFT
     assert any("downgraded" in w for w in c_downgraded["warnings"])
 
     real_ver = tools["verify_physics"].fn(
@@ -994,7 +993,7 @@ def test_workbench_mcp_round1_regressions(tmp_path: Path) -> None:
         workspace=str(isolated_ws),
     )
     assert c_verified["created"] == ["C-VER-01"]
-    assert iso_eng.get_node("C-VER-01").status == EpistemicStatus.WORKING
+    assert iso_eng.get_node("C-VER-01").status == EpistemicStatus.DRAFT
     from lemmata_core import AgentInvocationResult, LoopConfig
     from lemmata_kg import run_single_cycle
     review = run_single_cycle(isolated_ws, LoopConfig(max_wall_seconds=30, cycle_timeout_seconds=15, max_cluster_jobs=0, target_id="C-VER-01"),

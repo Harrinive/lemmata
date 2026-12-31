@@ -134,7 +134,7 @@ for cid in ('A','B'):
 
     def reviewer(*args):
         seen.append(True)
-        assert all(eng.get_node(cid).status == EpistemicStatus.WORKING for cid in ("A", "B"))
+        assert all(eng.get_node(cid).status == EpistemicStatus.DRAFT for cid in ("A", "B"))
         return AgentInvocationResult(
             0,
             json.dumps(
@@ -158,7 +158,7 @@ for cid in ('A','B'):
     assert len(seen) == 2
     assert all(
         eng.get_node(cid).status
-        == (EpistemicStatus.ACCEPTED if review_ok else EpistemicStatus.WORKING)
+        == (EpistemicStatus.ACCEPTED if review_ok else EpistemicStatus.DRAFT)
         for cid in ("A", "B")
     )
 
@@ -179,7 +179,7 @@ def test_review_rejects_intervening_edit_and_cycle_replacement(workspace):
     eng.finish_review_cycle("unrelated")
     assert "A" in eng.pending_review_claims(cycle)
     eng.finish_review_cycle(cycle)
-    assert eng.get_node("A").status == EpistemicStatus.WORKING
+    assert eng.get_node("A").status == EpistemicStatus.DRAFT
 
 
 def test_interrupted_cycle_recovers_without_old_verdict(workspace):
@@ -222,7 +222,7 @@ def test_persisted_numeric_evidence_becomes_stale(workspace, drift):
             artifacts=[ArtifactRef(run_id="osc")],
         )
     )
-    assert saved.status == EpistemicStatus.WORKING
+    assert saved.status == EpistemicStatus.DRAFT
     import json
 
     from lemmata_kg import run_single_cycle

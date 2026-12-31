@@ -642,7 +642,7 @@ def test_turn1_hook_injects_full_conventions_seed_question_backtracks_and_tracke
         ClaimNode(
             id="Q-01",
             kind=ClaimKind.QUESTION,
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             title="High-Power Dispersive Limit",
             statement=seed_body,
             regime={"Coupling": "g/2pi = 0.10 GHz", "Ratio": "R = 50"},

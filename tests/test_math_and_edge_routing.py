@@ -423,7 +423,7 @@ def test_webview_statement_headings_rendering_takeaway_and_dedupe(tmp_path: Path
             "  React.createElement('div', null, renderStatementBlocks(parseStatementBlocks(s), { htmlOnly: true }))",
             ");",
             "const makeNode = (statement: string, summary = '') => ({",
-            "  id: 'C-1', kind: 'question', title: 'Test', status: 'working',",
+            "  id: 'C-1', kind: 'question', title: 'Test', status: 'draft',",
             "  summary, statement, regime: {}, artifacts: [],",
             "}) as any;",
             "const leadingHeadingStmt = '### Intuition\\n\\nReward learning speeds reciprocity.\\n\\n### Technical details\\n\\nFormal bound.';",

@@ -45,7 +45,7 @@ ClaimKindLiteral = Literal[
     "question",
 ]
 EpistemicStatusLiteral = Literal[
-    "working",
+    "draft",
     "accepted",
     "stale",
     "refuted",
@@ -59,7 +59,17 @@ def _normalize_status_literal(value: Any, *, allow_none: bool = False) -> Any:
         return None
     if isinstance(value, str):
         cleaned = value.strip().lower()
-        if cleaned in {"proposed", "verified", "working", "accepted", "stale", "refuted", "superseded", "quarantined"}:
+        if cleaned in {
+            "draft",
+            "working",
+            "proposed",
+            "verified",
+            "accepted",
+            "stale",
+            "refuted",
+            "superseded",
+            "quarantined",
+        }:
             return parse_claim_status(cleaned).value
     return value
 ClaimPriorityLiteral = Literal["core", "supporting", "archived"]
@@ -219,7 +229,7 @@ class CrosscheckInput(BaseModel):
 
 
 class ClaimInput(BaseModel):
-    """Omit kind on updates."""
+    """Omit kind on updates unless promoting a question."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -270,7 +280,7 @@ class ClaimInput(BaseModel):
             )
         return self
 
-    status: EpistemicStatusLiteral = "working"
+    status: EpistemicStatusLiteral = "draft"
     priority: ClaimPriorityLiteral = "supporting"
     archive_reason: str = Field(
         "", validation_alias=AliasChoices("archive_reason", "priority_rationale")

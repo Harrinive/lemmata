@@ -711,7 +711,7 @@ def test_knowledge_pr_update_node_coerces_json_artifacts_and_status(tmp_path: Pa
             id="C_PR",
             title="Original claim",
             statement="Initial statement.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             layout_x=100.0,
             layout_y=200.0,
             pinned_layout=True,
@@ -1043,7 +1043,7 @@ def test_automated_staleness_preserves_curator_watermarks_without_unprotecting_h
             kind=ClaimKind.NUMERIC,
             title="Upstream claim",
             statement="Initial upstream value.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             conventions_sha256="conv-v1",
             artifacts=[ArtifactRef(file="solver.py", logic_hash="logic-v1")],
             curated_by="agent",
@@ -1501,11 +1501,11 @@ def test_proposed_drafts_and_question_nodes_exempt_from_staleness_propagation(
         actor="human",
     )
     c_draft = engine.upsert_node(
-        ClaimNode(id="C-DRAFT", kind=ClaimKind.NUMERIC, title="Uncomputed draft", statement="Planned", status=EpistemicStatus.WORKING),
+        ClaimNode(id="C-DRAFT", kind=ClaimKind.NUMERIC, title="Uncomputed draft", statement="Planned", status=EpistemicStatus.DRAFT),
         actor="agent",
     )
     q_open = engine.upsert_node(
-        ClaimNode(id="Q-01", kind=ClaimKind.QUESTION, title="Open follow-up", statement="How does kappa act?", status=EpistemicStatus.WORKING),
+        ClaimNode(id="Q-01", kind=ClaimKind.QUESTION, title="Open follow-up", statement="How does kappa act?", status=EpistemicStatus.DRAFT),
         actor="agent",
     )
     c_ver = engine.upsert_node(
@@ -1521,12 +1521,16 @@ def test_proposed_drafts_and_question_nodes_exempt_from_staleness_propagation(
     engine.add_edge(KnowledgeEdge(source="C-VER", target="C-DRAFT", kind=EdgeKind.DEPENDS_ON))
 
     c_ver_before = engine.store.claim_path("C-VER").read_bytes()
+    c01_node = engine.get_node("C-01")
+    assert c01_node is not None
     engine.upsert_node(
-        engine.get_node("C-01").model_copy(update={"statement": "v2"}),  # type: ignore[union-attr]
+        c01_node.model_copy(update={"statement": "v2"}),
         actor="human",
     )
-    assert engine.get_node("C-DRAFT").status == EpistemicStatus.WORKING  # type: ignore[union-attr]
-    assert engine.get_node("Q-01").status == EpistemicStatus.WORKING  # type: ignore[union-attr]
+    c_draft_after = engine.get_node("C-DRAFT")
+    q01_after = engine.get_node("Q-01")
+    assert c_draft_after is not None and c_draft_after.status == EpistemicStatus.DRAFT
+    assert q01_after is not None and q01_after.status == EpistemicStatus.DRAFT
     assert engine.get_claim_staleness("C-DRAFT").level == "fresh"
     assert engine.get_claim_staleness("Q-01").level == "fresh"
     # Causal traversal passed through C-DRAFT to derive direct staleness on C-VER without rewriting C-VER.md.
@@ -1588,7 +1592,7 @@ def test_change_batch_defers_staleness_excludes_peers_and_avoids_false_human_edi
         ("C-03", EpistemicStatus.ACCEPTED, "human"),
         ("C-04", EpistemicStatus.ACCEPTED, "human"),
         ("C-OUTSIDE", EpistemicStatus.ACCEPTED, "human"),
-        ("C-05", EpistemicStatus.WORKING, "agent"),
+        ("C-05", EpistemicStatus.DRAFT, "agent"),
     ):
         engine.upsert_node(
             ClaimNode(
@@ -1618,9 +1622,11 @@ def test_change_batch_defers_staleness_excludes_peers_and_avoids_false_human_edi
     assert engine.get_claim_staleness("C-02").level == "fresh"
     assert engine.get_claim_staleness("C-03").level == "fresh"
     assert engine.get_claim_staleness("C-04").level == "fresh"
-    assert engine.get_node("C-OUTSIDE").status == EpistemicStatus.ACCEPTED  # type: ignore[union-attr]
+    c_outside = engine.get_node("C-OUTSIDE")
+    assert c_outside is not None and c_outside.status == EpistemicStatus.ACCEPTED
     assert engine.get_claim_staleness("C-OUTSIDE").level == "direct"
-    assert engine.get_node("C-05").status == EpistemicStatus.WORKING  # type: ignore[union-attr]
+    c5_after = engine.get_node("C-05")
+    assert c5_after is not None and c5_after.status == EpistemicStatus.DRAFT
     assert engine.get_claim_staleness("C-05").level == "fresh"
 
     # 2. Stale in-memory watermark loaded before a status-only STALE flip must NOT trigger human-edit PR,

@@ -116,7 +116,7 @@ Rules:
    `assumption` (premises, definitions, operational scope, parameter regimes), `analytic`
    (mathematical derivations, theorems, lemmas, analytical no-gos), `numeric` (simulations,
    sweeps, numerical audits, empirical checks), or `question` (open research questions).
-   Keep all newly curated claims `working` (the researcher accepts claims after reviewing
+   Keep all newly curated claims `draft` (the researcher accepts claims after reviewing
    evidence and cross-checks; `question` can never be accepted). Record falsified claims with
    `status="refuted"`. On model, initial-condition, or premise changes, supersede the old
    `assumption` rather than marking true diagnostics of the old setup `refuted` (tag their
@@ -186,7 +186,7 @@ class ClaimProposalDelta(BaseModel):
     summary: str = ""
     statement: str = ""
     append_statement: str = ""
-    status: EpistemicStatus = EpistemicStatus.WORKING
+    status: EpistemicStatus = EpistemicStatus.DRAFT
     priority: ClaimPriority = ClaimPriority.SUPPORTING
     priority_rationale: str = ""
     spine_order: int | None = None
@@ -1424,11 +1424,9 @@ def _apply_update_to_existing(
     expected_hashes: dict[str, str | None],
     edges_by_source: dict[str, list[KnowledgeEdge]],
 ) -> None:
-    """Safely update an existing claim in-place OR emit a Knowledge PR if protected."""
-    # Never accidentally downgrade an already ACCEPTED claim back to WORKING
     if (
         existing.status == EpistemicStatus.ACCEPTED
-        and effective_status == EpistemicStatus.WORKING
+        and effective_status == EpistemicStatus.DRAFT
     ):
         effective_status = EpistemicStatus.ACCEPTED
 
@@ -1693,17 +1691,16 @@ def apply_curation_delta(
 
             effective_status = proposal.status
             if effective_status == EpistemicStatus.ACCEPTED:
-                effective_status = EpistemicStatus.WORKING
+                effective_status = EpistemicStatus.DRAFT
                 if proposal.kind == ClaimKind.QUESTION:
                     report.warnings.append(
-                        f"Downgraded question '{safe_id}' from accepted to working: questions cannot be accepted"
+                        f"Downgraded question '{safe_id}' from accepted to draft: questions cannot be accepted"
                     )
                 else:
                     report.warnings.append(
-                        f"Downgraded claim '{safe_id}' from accepted to working: only the researcher accepts claims"
+                        f"Downgraded claim '{safe_id}' from accepted to draft: only the researcher accepts claims"
                     )
 
-            # If ID already exists in graph, route strictly through the protected-update path!
             if safe_id in nodes_by_id:
                 _apply_update_to_existing(
                     kg,
@@ -1823,14 +1820,14 @@ def apply_curation_delta(
 
             effective_status = proposal.status
             if effective_status == EpistemicStatus.ACCEPTED:
-                effective_status = EpistemicStatus.WORKING
+                effective_status = EpistemicStatus.DRAFT
                 if proposal.kind == ClaimKind.QUESTION:
                     report.warnings.append(
-                        f"Downgraded update to question '{existing.id}' from accepted to working: questions cannot be accepted"
+                        f"Downgraded update to question '{existing.id}' from accepted to draft: questions cannot be accepted"
                     )
                 else:
                     report.warnings.append(
-                        f"Downgraded update to claim '{existing.id}' from accepted to working: only the researcher accepts claims"
+                        f"Downgraded update to claim '{existing.id}' from accepted to draft: only the researcher accepts claims"
                     )
 
             _apply_update_to_existing(

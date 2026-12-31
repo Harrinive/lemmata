@@ -170,12 +170,12 @@ def test_one_hop_early_cutoff_confirm_clears_indirect_undo_restores_and_edit_adv
 @pytest.mark.parametrize(
     "bridge_kind,bridge_priority,bridge_status",
     [
-        (ClaimKind.ANALYTIC, ClaimPriority.SUPPORTING, EpistemicStatus.WORKING),
+        (ClaimKind.ANALYTIC, ClaimPriority.SUPPORTING, EpistemicStatus.DRAFT),
         (ClaimKind.ANALYTIC, ClaimPriority.ARCHIVED, EpistemicStatus.ACCEPTED),
         (ClaimKind.ANALYTIC, ClaimPriority.SUPPORTING, EpistemicStatus.REFUTED),
         (ClaimKind.ANALYTIC, ClaimPriority.SUPPORTING, EpistemicStatus.SUPERSEDED),
         (ClaimKind.ANALYTIC, ClaimPriority.SUPPORTING, EpistemicStatus.QUARANTINED),
-        (ClaimKind.QUESTION, ClaimPriority.SUPPORTING, EpistemicStatus.WORKING),
+        (ClaimKind.QUESTION, ClaimPriority.SUPPORTING, EpistemicStatus.DRAFT),
     ],
 )
 def test_ineligible_bridge_traversal_reaches_first_verified_checkpoint(
@@ -536,7 +536,7 @@ def test_confirming_child_while_parent_stays_explicit_stale_keeps_subtree_fresh_
 ) -> None:
     kg = _seed_chain(tmp_path, ("A", "B", "C"))
     kg.upsert_node(
-        ClaimNode(id="P", kind=ClaimKind.ANALYTIC, title="Bridge", statement="Draft.", status=EpistemicStatus.WORKING),
+        ClaimNode(id="P", kind=ClaimKind.ANALYTIC, title="Bridge", statement="Draft.", status=EpistemicStatus.DRAFT),
         actor="human",
     )
     kg.upsert_node(
@@ -1168,7 +1168,7 @@ def test_working_claim_dead_premise_is_direct_without_cascading(tmp_path: Path) 
                 "kind": "assumption",
                 "title": "Founders start with extreme random memories",
                 "statement": "Clarified legacy IC detail.",
-                "status": "working",
+                "status": "draft",
                 "cluster": "Current World Rules",
                 "artifacts": [{"file": "sim.py"}],
             }
@@ -1197,12 +1197,11 @@ def test_working_claim_dead_premise_is_direct_without_cascading(tmp_path: Path) 
     )
     assert "error" not in sup
     assert kg.store.claim_path("F-01").read_bytes() == f1_before
-    assert _require_node(kg, "F-01").status == EpistemicStatus.WORKING
+    assert _require_node(kg, "F-01").status == EpistemicStatus.DRAFT
 
-    # record_claims claim_effects surfaces F-01 immediately.
     assert "F-01" in sup["claim_effects"]
     assert sup["claim_effects"]["F-01"]["status"] == "stale"
-    assert sup["claim_effects"]["F-01"]["stored_status"] == "working"
+    assert sup["claim_effects"]["F-01"]["stored_status"] == "draft"
     assert sup["claim_effects"]["F-01"]["staleness_level"] == "direct"
     assert sup["claim_effects"]["F-01"]["staleness_severity"] == "hard"
     assert any(
@@ -1247,7 +1246,7 @@ def test_working_claim_dead_premise_is_direct_without_cascading(tmp_path: Path) 
             kind=ClaimKind.ASSUMPTION,
             title="Trial ansatz premise",
             statement="Initial ansatz.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             artifacts=[ArtifactRef(file="sim.py")],
         ),
         actor="agent",
@@ -1258,7 +1257,7 @@ def test_working_claim_dead_premise_is_direct_without_cascading(tmp_path: Path) 
             kind=ClaimKind.NUMERIC,
             title="Direct ansatz check",
             statement="Depends on P-BASE.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             artifacts=[ArtifactRef(file="sim.py")],
         ),
         actor="agent",
@@ -1270,7 +1269,7 @@ def test_working_claim_dead_premise_is_direct_without_cascading(tmp_path: Path) 
             kind=ClaimKind.NUMERIC,
             title="Secondary follow-up",
             statement="Depends on P-HOP1.",
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             artifacts=[ArtifactRef(file="sim.py")],
         ),
         actor="agent",
@@ -1381,13 +1380,13 @@ def test_record_claims_edge_removal_and_model_ic_pivot_workflows(tmp_path: Path)
     assert piv["edges_removed"] == 1
     assert piv["claim_effects"]["F-01"]["status"] == "stale"
     assert piv["claim_effects"]["F-01"]["staleness_level"] == "direct"
-    assert piv["claim_effects"]["F-02"]["status"] == "working"
+    assert piv["claim_effects"]["F-02"]["status"] == "draft"
     assert piv["claim_effects"]["F-02"]["staleness_level"] == "fresh"
     assert "F-03" not in piv["claim_effects"]
 
     kg = KnowledgeGraphEngine(tmp_path)
     f2_node, f2_edges = _require_claim(kg, "F-02")
-    assert f2_node.status == EpistemicStatus.WORKING
+    assert f2_node.status == EpistemicStatus.DRAFT
     assert f2_node.cluster == "Model Diagnostics"
     assert f2_node.regime["founder_init"] == "synthetic_legacy"
     assert {(e.target, e.kind) for e in f2_edges} == {

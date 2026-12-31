@@ -585,7 +585,7 @@ def test_h3_curator_stage_a_skip_grounding_receipt_gate_layout_and_human_edit_pr
     loaded = kg.store.read_claim("C-CUR-01")
     assert loaded is not None
     node1, _ = loaded
-    assert node1.status == EpistemicStatus.WORKING, (
+    assert node1.status == EpistemicStatus.DRAFT, (
         "Claim marked 'verified' without passing VerificationReceipt must be downgraded to PROPOSED"
     )
     art_files = [a.file for a in node1.artifacts if a.file]

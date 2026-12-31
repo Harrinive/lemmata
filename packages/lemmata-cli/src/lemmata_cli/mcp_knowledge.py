@@ -744,7 +744,7 @@ def _claim_effects(
             ):
                 raise ValueError(f"Claim '{cid}' did not retain receipt_id '{receipt.receipt_id}'.")
             effect["receipt_id"] = receipt.receipt_id if receipt else None
-            if not receipt and node.status == EpistemicStatus.WORKING:
+            if not receipt and node.status == EpistemicStatus.DRAFT:
                 warnings.append(
                     f"Claim '{cid}' has no current receipt. Supply receipt_id or a single run_id."
                 )
@@ -810,7 +810,7 @@ def _record_or_propose_claim(
         status = (
             existing_pair[0].status.value
             if existing_pair and _is_retired_node(existing_pair[0])
-            else EpistemicStatus.WORKING.value
+            else EpistemicStatus.DRAFT.value
         )
     parsed_kind, parsed_status, parsed_priority = _parse_claim_enums(kind, status, priority)
     if summary is not None:
@@ -894,10 +894,10 @@ def _record_or_propose_claim(
     effective_status = parsed_status
     downgrade_reason: str | None = None
     if effective_status == EpistemicStatus.ACCEPTED and parsed_kind == ClaimKind.QUESTION:
-        effective_status = EpistemicStatus.WORKING
+        effective_status = EpistemicStatus.DRAFT
         downgrade_reason = (
             "Open questions (kind='question') cannot be accepted; "
-            "record the answer as a linked analytic or numeric claim."
+            "promote the question in place or record the answer as a linked analytic or numeric claim."
         )
 
     clean_stmt = normalize_prose_escapes(statement)
@@ -937,15 +937,15 @@ def _record_or_propose_claim(
             route_reason = conflict_reason if has_conflict else protect_reason
             if existing_node.status == EpistemicStatus.ACCEPTED and target_status in {
                 EpistemicStatus.ACCEPTED,
-                EpistemicStatus.WORKING,
+                EpistemicStatus.DRAFT,
             }:
                 target_status = EpistemicStatus.ACCEPTED
             elif existing_node.status != EpistemicStatus.ACCEPTED and target_status == EpistemicStatus.ACCEPTED:
-                target_status = EpistemicStatus.WORKING
+                target_status = EpistemicStatus.DRAFT
                 if not downgrade_reason:
                     downgrade_reason = (
                         "Agents record cross-checks (crosscheck={outcome, note}) while the researcher "
-                        "accepts claims; saved as 'working'."
+                        "accepts claims; saved as 'draft'."
                     )
             fields: dict[str, Any] = {}
             if clean_title and clean_title != existing_node.title:
@@ -1108,7 +1108,7 @@ def _record_or_propose_claim(
         ):
             downgrade_reason = (
                 "Agents record cross-checks (crosscheck={outcome, note}) while the researcher "
-                "accepts claims; saved as 'working'."
+                "accepts claims; saved as 'draft'."
             )
         curator_state.curator_last_semantic_sha256[cid] = saved_upd.semantic_sha256()
         created_edges_out: list[dict[str, Any]] = []
@@ -1185,7 +1185,7 @@ def _record_or_propose_claim(
     ):
         downgrade_reason = (
             "Agents record cross-checks (crosscheck={outcome, note}) while the researcher "
-            "accepts claims; saved as 'working'."
+            "accepts claims; saved as 'draft'."
         )
     curator_state.curator_last_semantic_sha256[cid] = saved_new.semantic_sha256()
     created_edges_new: list[dict[str, Any]] = []
@@ -1544,7 +1544,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                                     )
                             if res.get("status_downgraded"):
                                 warnings.append(
-                                    f"Claim '{eff_id}': downgraded accepted -> working ({res.get('downgrade_reason', '')})."
+                                    f"Claim '{eff_id}': downgraded accepted -> draft ({res.get('downgrade_reason', '')})."
                                 )
                             if res.get("receipt_drift_warning"):
                                 dw = f"Claim '{eff_id}': {res['receipt_drift_warning']}"
@@ -1716,8 +1716,8 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                             )
                         for diag in q_prereq:
                             warnings.append(
-                                f"question_as_prerequisite ({diag}): depends_on/derived_from/assumes targets "
-                                "must not be question nodes."
+                                f"question_as_prerequisite ({diag}): non-question claims must not "
+                                "target question nodes with depends_on/derived_from/assumes."
                             )
                         for diag in cav_supp:
                             warnings.append(
@@ -1847,7 +1847,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
                 hint=(
                     "Pass claims (non-empty list of dicts with title, statement, optional id, "
                     "kind in {assumption|analytic|numeric|question}, status in "
-                    "{working|accepted|stale|refuted|superseded|quarantined}, priority in "
+                    "{draft|accepted|stale|refuted|superseded|quarantined}, priority in "
                     "{core|supporting|archived}, archive_reason, cluster, regime, artifacts, edges, "
                     "receipt_id, run_id, crosscheck={outcome: clean|discrepancy, note?}) and optional "
                     "top-level edges ([{'source': 'C1', 'target': 'C2', 'kind': 'depends_on'}])."

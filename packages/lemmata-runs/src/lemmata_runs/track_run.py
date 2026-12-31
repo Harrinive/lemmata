@@ -675,7 +675,7 @@ def _claim_link_warnings(ws: Path, claim_ids: list[str]) -> list[str]:
         verb = "is" if len(settled) == 1 else "are"
         warnings.append(
             f"Lemmata: linked {noun} {', '.join(settled)} {verb} already settled; "
-            "create or link a working claim for new findings."
+            "create or link an open question or draft claim for new findings."
         )
     if missing:
         noun = "claim" if len(missing) == 1 else "claims"
