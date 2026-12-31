@@ -626,3 +626,72 @@ def test_hdf5_cross_group_grids_inference_and_semantic_disambiguation(tmp_path: 
     sl_dn = slice_data_file(h5_path, "/convergence/n_ion_0_vs_dn")
     assert sl_dn.coords_1d == pytest.approx([1.0, 0.5, 0.25])
     assert sl_dn.axis_labels == ["dn_ladder"]
+
+
+@pytest.mark.unit
+def test_scatter3d_view_and_inspector_card_roundtrip(tmp_path: Path) -> None:
+    from lemmata_cli.workbench_service import WorkbenchService
+
+    view = StudyViewSpec(
+        id="role-cube-3d",
+        title="Behavior Profile 3D Cube",
+        description="Interactive 3D scatter of behavioral role clusters",
+        study_match="Q-03*",
+        kind="scatter3d",
+        x_label="Aggression",
+        y_label="Generosity",
+        z_label="Open Borders",
+        series=[
+            InlineSeriesSpec(
+                label="Raider",
+                x=[0.78, 0.85],
+                y=[0.12, 0.20],
+                z=[0.61, 0.55],
+                sizes=[4.5, 5.2],
+                labels=["#12", "#44"],
+                color="#ef4444",
+                mode="scatter",
+            ),
+            InlineSeriesSpec(
+                label="Trader",
+                x=[0.18, 0.22],
+                y=[0.81, 0.76],
+                z=[0.84, 0.90],
+                color="#14b8a6",
+                mode="scatter",
+            ),
+        ],
+    )
+    assert view.kind == "scatter3d"
+    assert view.series[0].z == [0.61, 0.55]
+    assert view.series[0].color == "#ef4444"
+    assert view.series[0].labels == ["#12", "#44"]
+
+    card = InspectorCard(
+        kind="scatter3d",
+        title="3D Gene PCA",
+        x_label="PC1",
+        y_label="PC2",
+        z_label="PC3",
+        series=view.series,
+    )
+    assert card.kind == "scatter3d"
+    assert len(card.series) == 2
+
+    svc = WorkbenchService(tmp_path)
+    saved = svc.save_custom_view(view.model_dump(mode="json", exclude_none=True))
+    assert saved["saved"] is True
+    assert saved["path"] == "lemmata/views/role-cube-3d.yaml"
+
+    loaded, warnings = svc._discover_custom_views(
+        study_id="q-03-study",
+        study_title="Q-03 Personality Branching",
+        study_tags=[],
+        run_view_paths=[],
+    )
+    assert warnings == []
+    assert len(loaded) == 1
+    assert loaded[0]["kind"] == "scatter3d"
+    assert loaded[0]["series"][0]["z"] == [0.61, 0.55]
+    assert loaded[0]["series"][0]["color"] == "#ef4444"
+

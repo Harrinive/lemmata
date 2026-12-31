@@ -35,6 +35,7 @@ import {
   summarizeHeatmapCell,
 } from './HeatmapExplorer';
 import { type ChartSeries, InteractiveChart } from './InteractiveChart';
+import { InteractiveScatter3D, type Scatter3DSeries } from './InteractiveScatter3D';
 import { cleanRunDisplayName, healthLabel } from './RunInspectorDrawer';
 
 export interface StudyInspectorsSectionProps {
@@ -142,6 +143,84 @@ function buildViewSeries(
     yLabel:
       view.y_label ||
       (yKeys.length === 1 ? humanizePhysicsKey(yKeys[0], obsLabels) : 'Observables'),
+  };
+}
+
+function buildViewScatter3D(
+  view: StudyViewSpec,
+  studyDetail: StudyDetail,
+): { series: Scatter3DSeries[]; xLabel: string; yLabel: string; zLabel: string } {
+  const paramLabels = studyDetail.parameter_labels;
+  const obsLabels = studyDetail.observable_labels;
+
+  if (view.series && view.series.length > 0) {
+    return {
+      series: view.series.map((s) => ({ ...s })),
+      xLabel: view.x_label || (view.x ? humanizePhysicsKey(view.x, paramLabels) : 'X'),
+      yLabel:
+        view.y_label ||
+        (view.y && view.y.length >= 1 ? humanizePhysicsKey(view.y[0], obsLabels) : 'Y'),
+      zLabel: view.z_label || (view.z ? humanizePhysicsKey(view.z, obsLabels) : 'Z'),
+    };
+  }
+
+  const xKey = view.x || '';
+  const yKey = view.y?.[0] || '';
+  const zKey = view.z || '';
+  const filteredRuns = filterRunsByFixed(studyDetail.runs, view.slice_fixed);
+
+  const readVal = (r: StudyRunRow, k: string): number | null => {
+    const raw = getRunObservableValue(r, k) ?? getRunAxisValue(r, k);
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+  };
+
+  const groups = new Map<string, { display: string; runs: StudyRunRow[] }>();
+  if (view.color_by) {
+    for (const r of filteredRuns) {
+      const gv = getRunAxisValue(r, view.color_by);
+      const gk = axisValueKey(gv);
+      const existing = groups.get(gk);
+      if (existing) {
+        existing.runs.push(r);
+      } else {
+        groups.set(gk, {
+          display: `${humanizePhysicsKey(view.color_by, paramLabels)} = ${humanizeRegimeValue(gv)}`,
+          runs: [r],
+        });
+      }
+    }
+  } else {
+    groups.set('__all__', { display: view.title || 'Runs', runs: filteredRuns });
+  }
+
+  const series: Scatter3DSeries[] = [];
+  for (const grp of groups.values()) {
+    const xs: number[] = [];
+    const ys: Array<number | null> = [];
+    const zs: Array<number | null> = [];
+    const runIds: Array<string | null> = [];
+    const healths: Array<string | null> = [];
+    for (const r of grp.runs) {
+      const xv = readVal(r, xKey);
+      const yv = readVal(r, yKey);
+      const zv = readVal(r, zKey);
+      if (xv === null || yv === null || zv === null) continue;
+      xs.push(xv);
+      ys.push(yv);
+      zs.push(zv);
+      runIds.push(r.run_id);
+      healths.push(r.health);
+    }
+    if (xs.length > 0) {
+      series.push({ label: grp.display, x: xs, y: ys, z: zs, mode: 'scatter', runIds, healths });
+    }
+  }
+
+  return {
+    series,
+    xLabel: view.x_label || humanizePhysicsKey(xKey, { ...paramLabels, ...obsLabels }),
+    yLabel: view.y_label || humanizePhysicsKey(yKey, { ...paramLabels, ...obsLabels }),
+    zLabel: view.z_label || humanizePhysicsKey(zKey, { ...paramLabels, ...obsLabels }),
   };
 }
 
@@ -316,6 +395,16 @@ function renderInspectorCard(
           xScale={card.x_scale ?? 'linear'}
           yScale={card.y_scale ?? 'linear'}
           referenceLines={card.reference_lines}
+        />
+      )}
+
+      {card.kind === 'scatter3d' && card.series && (
+        <InteractiveScatter3D
+          series={card.series}
+          xLabel={card.x_label}
+          yLabel={card.y_label}
+          zLabel={card.z_label}
+          ariaLabel={stripLatexToAccessibleText(card.title) || 'Inspector 3D scatter'}
         />
       )}
 
@@ -1213,6 +1302,8 @@ export function StudyViewCard({
     !hdf5Backed && (view.kind === 'curve' || view.kind === 'scatter' || view.kind === 'series_data')
       ? buildViewSeries(view, studyDetail)
       : null;
+  const scatter3dBuilt =
+    !hdf5Backed && view.kind === 'scatter3d' ? buildViewScatter3D(view, studyDetail) : null;
   const hmBuilt = !hdf5Backed && view.kind === 'heatmap' ? buildViewHeatmap(view, studyDetail) : null;
   const tableRuns =
     !hdf5Backed && (view.kind === 'table' || view.kind === 'comparison')
@@ -1277,6 +1368,17 @@ export function StudyViewCard({
           yScale={view.y_scale ?? 'linear'}
           referenceLines={view.reference_lines}
           onSelectRunId={onSelectRunId}
+        />
+      )}
+
+      {scatter3dBuilt && (
+        <InteractiveScatter3D
+          series={scatter3dBuilt.series}
+          xLabel={scatter3dBuilt.xLabel}
+          yLabel={scatter3dBuilt.yLabel}
+          zLabel={scatter3dBuilt.zLabel}
+          onSelectRunId={onSelectRunId}
+          ariaLabel={stripLatexToAccessibleText(view.title) || 'Interactive 3D scatter view'}
         />
       )}
 

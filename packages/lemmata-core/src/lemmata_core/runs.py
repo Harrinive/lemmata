@@ -303,7 +303,11 @@ class InlineSeriesSpec(BaseModel):
     label: str
     x: list[float | str]
     y: list[float | None]
+    z: list[float | None] | None = None
     y_err: list[float | None] | None = None
+    sizes: list[float | None] | None = None
+    labels: list[str] | None = None
+    color: str | None = None
     mode: Literal["line", "scatter", "both"] = "both"
 
 
@@ -314,7 +318,7 @@ class StudyViewSpec(BaseModel):
     title: str
     description: str = ""
     study_match: str | None = None
-    kind: Literal["curve", "scatter", "heatmap", "table", "comparison", "series_data"]
+    kind: Literal["curve", "scatter", "scatter3d", "heatmap", "table", "comparison", "series_data"]
     data_source: Hdf5SeriesSource | None = None
     series_sources: list[Hdf5SeriesSource] = Field(default_factory=list)
     x: str | None = None
@@ -365,7 +369,7 @@ class StudyInspectorSpec(BaseModel):
 class InspectorCard(BaseModel):
     """One rendered output card emitted by a Tier 3 custom inspector."""
 
-    kind: Literal["markdown", "metrics", "table", "curve", "heatmap", "figure"]
+    kind: Literal["markdown", "metrics", "table", "curve", "scatter3d", "heatmap", "figure"]
     title: str = ""
     markdown: str = ""
     metrics: dict[str, Any] = Field(default_factory=dict)

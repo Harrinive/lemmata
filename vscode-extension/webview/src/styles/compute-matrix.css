@@ -1790,6 +1790,63 @@
   pointer-events: none;
 }
 
+/* ── Interactive 3D Scatter (Tier 2 Pinned Views & Tier 3 Inspectors) ─────── */
+
+.wb-compute-shell .wb-scatter3d-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wb-compute-shell .wb-scatter3d-toolbar {
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.wb-compute-shell .wb-scatter3d-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wb-compute-shell .wb-scatter3d-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  transition: opacity 0.14s ease;
+}
+
+.wb-compute-shell .wb-scatter3d-pill.is-muted {
+  opacity: 0.42;
+  text-decoration: line-through;
+}
+
+.wb-compute-shell .wb-scatter3d-swatch {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.wb-compute-shell .wb-scatter3d-stage {
+  position: relative;
+  width: 100%;
+  border-radius: var(--cm-radius-sm);
+  overflow: hidden;
+}
+
+.wb-compute-shell .wb-scatter3d-canvas {
+  display: block;
+  touch-action: none;
+  cursor: grab;
+}
+
+.wb-compute-shell .wb-scatter3d-canvas:active {
+  cursor: grabbing;
+}
+
 /* ── Scientific 2D Heatmap (Flush 1px Grout + Diagonal Hatch + Corner Dog-Ear) ─ */
 
 .wb-compute-shell .wb-hm-colorbar-row {
