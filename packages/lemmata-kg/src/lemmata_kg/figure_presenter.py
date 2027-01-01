@@ -14,7 +14,9 @@ from lemmata_core import (
     AgentBackend,
     AgentRunner,
     build_agent_command,
+    default_agy_model,
     load_lemmata_config,
+    parse_agent_stream_json,
     resolve_workspace_file,
     run_agent_subprocess,
     workspace_config_path,
@@ -360,7 +362,17 @@ def run_figure_presenter(
         claim_id=claim_id,
     )
     cfg = load_lemmata_config(workspace_config_path(root)).curator
-    eff_model = model or cfg.model or ("sonnet" if backend == "claude" else "")
+    backend_matches_cfg = cfg.backend in {"auto", f"{backend}_cli"}
+    inherited_model = cfg.model if backend_matches_cfg else None
+    eff_model = (
+        model
+        or inherited_model
+        or (
+            "sonnet"
+            if backend == "claude"
+            else (default_agy_model() if backend == "agy" else "")
+        )
+    )
     argv = build_agent_command(
         backend,
         prompt,
@@ -370,9 +382,11 @@ def run_figure_presenter(
         with_mcp=False,
         reasoning_effort=cfg.reasoning_effort,
         sandbox="workspace-write",
+        allow_unsafe_bypass=False,
     )
     env = dict(os.environ)
     env["LEMMATA_PROJECT_ROOT"] = str(root)
+    env["LEMMATA_PRESENTER_ACTIVE"] = "1"
     mpl_dir = root / ".lemmata" / "mplconfig"
     cache_dir = root / ".lemmata" / "cache"
     mpl_dir.mkdir(parents=True, exist_ok=True)
@@ -388,6 +402,8 @@ def run_figure_presenter(
     _, _, findings_after, figures_after, scripts_after = evaluate_figure_polish_need(
         root, mode="always", study_id=study_id, claim_id=claim_id
     )
+    parsed_text, _ = parse_agent_stream_json(res.stdout or "")
+    raw_summary = parsed_text or (res.stdout or res.stderr or "").strip()
     return FigurePolishResult(
         ran=True,
         mode=eff_mode,
@@ -398,5 +414,5 @@ def run_figure_presenter(
         immutability_ok=len(violations) == 0,
         violations=violations,
         exit_code=res.exit_code,
-        summary=(res.stdout or res.stderr or "").strip()[:1000],
+        summary=raw_summary[:1000],
     )

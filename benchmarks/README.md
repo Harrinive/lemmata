@@ -18,15 +18,28 @@ This repository is public and MIT-licensed. External benchmark datasets, sealed 
   - `sandboxes/` — Ephemeral per-task working directories (`<run_id>/<task_id>/{baseline,lemmata}/`) with standalone `.git` roots so Antigravity customization discovery stays confined to the task folder.
   - `runs/` — Full raw transcripts (`stdout.jsonl`), stderr logs, and per-run summaries.
 
-## Target suites and access tiers
+## Mandatory license and anti-contamination obligations
 
-| Suite | Access tier | Primary evaluation focus |
-|---|---|---|
-| **SciCode** (physics subset) | Open (GitHub) | Multi-step computational physics coding with local pytest verification |
-| **ReplicationBench** | Open (GitHub + HF, Docker/Inspect AI) | End-to-end astrophysics paper replication and methodological faithfulness |
-| **OpenPhysics-Bench** | Auto-approved HF gate (`OpenPhysics-Bench/openphysics-bench`) | Long-horizon open and reproduction physics tasks with programmatic checkers |
-| **AI4Sci-Bench** (physics slice) | Manual HF gate (`ScaleAI/AI4SCI-bench`, institutional email) | Sandboxed data/simulation workflows with sealed local Harbor verifiers |
-| **CritPt** | Public prompts + API grading server | Research-level modular physics checkpoints (comparable to `physics-intern`) |
+Any local downloads under `$LEMMATA_BENCHMARKS_DIR/datasets/` are governed by their upstream terms:
+
+- **OpenPhysics-Bench (`OpenPhysics-Bench/openphysics-bench`):**
+  1. Do **not** use tasks, checkers, solutions, or trajectories for training AI models.
+  2. Do **not** redistribute the dataset or any of its parts (keep strictly outside Git and public sharing).
+  3. **Cite OpenPhysics-Bench** (`arXiv:2612.18501`) in any publication or public report that uses it.
+  4. Retain upstream canary strings intact in local copies.
+- **AI4Sci-Bench (`ScaleAI/AI4SCI-bench`):**
+  1. Do **not** use these files for training and do **not** redistribute them (CC BY-NC-ND 4.0, non-commercial).
+  2. Keep sealed verifiers and reference files completely unreachable from evaluated agent sandboxes.
+
+## Target suites, publication status, and web/literature policy
+
+| Suite | Access tier | Published vs. unpublished | Literature / web policy for realistic A/B |
+|---|---|---|---|
+| **OpenPhysics-Bench (41 open problems)** *(selected primary pilot)* | Auto-approved HF gate (`OpenPhysics-Bench/openphysics-bench`) | **Unpublished** (goal is beating best known literature bounds or proving new results) | **Literature/web allowed & realistic** (matching upstream harness), while blocking lookups of `openphysics-bench` / `arXiv:2612.18501` and **excluding** the 9 published reproduction tasks. |
+| **AI4Sci-Bench** (physics slice) | Manual HF gate (`ScaleAI/AI4SCI-bench`, institutional email) | Newly constructed expert analysis tasks over raw data/simulators | Allowlisted package & literature hosts only (per Harbor spec); verifier runs offline. |
+| **CritPt** | Public prompts + API grading server | **Unpublished** (authors' own unpublished work) | Code/symbolic execution focus; avoid benchmark-name lookups. |
+| **SciCode** (physics subset) | Open (GitHub) | **Published** studies + public GitHub repo | **Closed-book / no web search** (only suitable for fast offline coding sanity checks). |
+| **ReplicationBench** | Open (GitHub + HF, Docker/Inspect AI) | **Published** astrophysics papers (masked manuscripts) | **Closed-book / no web or Zotero lookups** (web search leaks the unmasked arXiv paper). |
 
 ## Smoke test (no external datasets required)
 

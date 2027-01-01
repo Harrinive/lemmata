@@ -6,6 +6,8 @@ from lemmata_core.agent_runner import (
     AgentRunner,
     build_agent_command,
     build_structured_json_command,
+    default_agy_model,
+    extract_agy_stream_tool_call,
     parse_agent_stream_json,
     run_agent_subprocess,
 )
@@ -308,6 +310,8 @@ __all__ = [
     "append_backtrack",
     "build_agent_command",
     "build_structured_json_command",
+    "default_agy_model",
+    "extract_agy_stream_tool_call",
     "check_convention_drift",
     "classify_code_change",
     "clean_figure_caption",

@@ -23,6 +23,7 @@ from lemmata_cli.plugins_installer import (
     InstalledPluginRecord,
     find_symlinks,
     install_acpira_plugins,
+    install_antigravity_plugin,
     validate_plugin_manifest,
 )
 from lemmata_cli.scaffolder import ScaffoldResult, init_physics_project, init_publish_layer
@@ -44,6 +45,7 @@ __all__ = [
     "init_physics_project",
     "init_publish_layer",
     "install_acpira_plugins",
+    "install_antigravity_plugin",
     "install_lemmata_vscode_extension",
     "is_bundled_wheel_install",
     "load_stack_manifest",

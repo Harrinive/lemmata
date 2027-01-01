@@ -1,0 +1,34 @@
+suite: openphysics
+wave: 1
+description: Six unpublished OpenPhysics-Bench Lite non-Lean tasks across five physics domains
+model: gemini-4-neon-high
+timeout_s: 2700
+cpu_threads: 8
+arms:
+  - baseline
+  - lemmata
+tasks:
+  - id: bb84-capacity-threshold
+    field: quantum-info
+    difficulty: easy
+    host: host-a
+  - id: stellarator-coil-reconstruction
+    field: plasmas
+    difficulty: easy
+    host: host-a
+  - id: maxwell-equilibria
+    field: classical-electrostatics
+    difficulty: medium
+    host: host-a
+  - id: lj-morse-clusters
+    field: atomic-clusters
+    difficulty: medium
+    host: host-a
+  - id: fermion-encoding-lattice-v2
+    field: quantum-info-condensed-matter
+    difficulty: easy
+    host: host-b
+  - id: site-percolation-square
+    field: statistical-mechanics
+    difficulty: easy
+    host: host-b

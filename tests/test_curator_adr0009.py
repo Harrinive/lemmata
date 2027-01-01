@@ -243,3 +243,289 @@ def test_openai_strict_schema_and_curator_topology_guidance() -> None:
     assert "never left as orphans" in _CURATOR_SYSTEM_PROMPT
     assert "core-only subgraph forms a single connected spine" in _CURATOR_SYSTEM_PROMPT
     assert "cluster-to-cluster causal edges acyclic" in _CURATOR_SYSTEM_PROMPT
+
+
+@pytest.mark.unit
+def test_curator_agy_cli_backend_isolation_parsing_and_presenter(tmp_path: Path) -> None:
+    from lemmata_cli.main import app as cli_app
+    from lemmata_core import (
+        AgentInvocationResult,
+        ArtifactRef,
+        ClaimKind,
+        ClaimNode,
+        LemmataConfig,
+        save_lemmata_config,
+    )
+    from lemmata_core.agent_runner import build_agent_command, parse_agent_stream_json
+    from lemmata_kg import KnowledgeGraphEngine
+    from lemmata_kg.curator import EvidenceBundle, extract_curation_delta, parse_curation_delta
+    from lemmata_kg.figure_presenter import run_figure_presenter
+    from typer.testing import CliRunner
+
+    captured: list[tuple[list[str], str | None, Path | None, bool]] = []
+
+    def fake_runner(
+        cmd: list[str],
+        *,
+        input: str | None = None,
+        cwd: Path | None = None,
+        timeout: float = 45.0,
+    ) -> subprocess.CompletedProcess[str]:
+        hooks_ok = False
+        if cwd is not None and (cwd / ".agents" / "hooks.json").is_file():
+            hooks_cfg = json.loads((cwd / ".agents" / "hooks.json").read_text(encoding="utf-8"))
+            pre_rules = hooks_cfg.get("lemmata-curator-readonly", {}).get("PreToolUse", [])
+            hooks_ok = bool(pre_rules) and (cwd / ".git").is_dir()
+        captured.append((list(cmd), input, cwd, hooks_ok))
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            stdout=json.dumps(
+                {
+                    "conversation_id": "conv-1",
+                    "status": "SUCCESS",
+                    "response": json.dumps({"skip_reason": "agy_response_ok"}),
+                    "structured_output": {"skip_reason": "agy_structured_ok"},
+                }
+            ),
+            stderr="",
+        )
+
+    write_lab_note(tmp_path, slug="agy-check", title="Agy Check", body="Measured $\\omega = 5.1$ GHz.")
+    curator = BackgroundKnowledgeCurator(
+        tmp_path,
+        config=CuratorConfig(backend="agy_cli", model="gemini-4-neon-high"),
+        command_runner=fake_runner,
+        timeout_seconds=15.0,
+    )
+    report = curator.curate()
+    assert report.backend_used == "agy_cli"
+    assert report.skip_reason == "agy_structured_ok"
+    assert len(captured) == 1
+    cmd, stdin_payload, isolated_cwd, hooks_ok = captured[0]
+    assert cmd[0] == "agy"
+    assert cmd[1].startswith("-p=")
+    assert stdin_payload is None
+    assert isolated_cwd is not None and isolated_cwd != tmp_path
+    assert hooks_ok is True
+    assert not isolated_cwd.exists()
+    assert cmd[cmd.index("--model") + 1] == "gemini-4-neon-high"
+    assert "--sandbox" in cmd
+    assert "--dangerously-skip-permissions" not in cmd
+    assert "--json-schema" in cmd
+    assert "--output-format" in cmd and "json" in cmd
+    assert "--no-server" in cmd
+    print_timeout_str = cmd[cmd.index("--print-timeout") + 1]
+    assert print_timeout_str.endswith("s")
+    assert 5 <= int(print_timeout_str[:-1]) < 15
+
+    parsed = parse_curation_delta(
+        json.dumps({"status": "SUCCESS", "response": '{"skip_reason": "from_response"}'})
+    )
+    assert parsed.skip_reason == "from_response"
+
+    with pytest.raises(ValueError, match="error envelope"):
+        parse_curation_delta(json.dumps({"status": "ERROR", "error": "quota exceeded", "response": ""}))
+
+    delta, used, _ = extract_curation_delta(
+        EvidenceBundle(lab_notes=[]),
+        config=CuratorConfig(backend="auto"),
+        command_runner=lambda c, **kw: subprocess.CompletedProcess(
+            c,
+            1 if c[0] in ("claude", "codex") else 0,
+            stdout=json.dumps({"structured_output": {"skip_reason": "auto_agy"}})
+            if c[0] == "agy"
+            else "",
+            stderr="missing",
+        ),
+    )
+    assert used == "agy_cli"
+    assert delta.skip_reason == "auto_agy"
+
+    agy_argv = build_agent_command(
+        "agy",
+        "Polish figures",
+        workspace_root=tmp_path,
+        model="gemini-4-neon-high",
+        allow_unsafe_bypass=False,
+    )
+    assert agy_argv[0] == "agy" and agy_argv[1].startswith("-p=")
+    assert "--mode" in agy_argv and "auto" in agy_argv
+    assert "--sandbox" in agy_argv
+    assert "--dangerously-skip-permissions" not in agy_argv
+    assert "--effort" not in agy_argv
+
+    stream = "\n".join(
+        [
+            json.dumps(
+                {
+                    "event": "step_update",
+                    "step_update": {"step_index": 1, "step_type": "planner_response", "state": "DONE"},
+                }
+            ),
+            json.dumps(
+                {
+                    "event": "step_update",
+                    "step_update": {"step_index": 2, "step_type": "system_message", "state": "DONE"},
+                }
+            ),
+            json.dumps(
+                {
+                    "event": "step_update",
+                    "step_update": {
+                        "step_index": 3,
+                        "step_type": "tool",
+                        "tool_name": "run_command",
+                        "state": "DONE",
+                        "duration_seconds": 0.4,
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "event": "step_update",
+                    "step_update": {
+                        "step_index": 3,
+                        "step_type": "tool",
+                        "tool_name": "run_command",
+                        "state": "DONE",
+                        "duration_seconds": 0.4,
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "event": "step_update",
+                    "step_update": {
+                        "step_index": 4,
+                        "step_type": "mcp_tool",
+                        "server_name": "lemmata",
+                        "mcp_tool_name": "query_knowledge",
+                        "state": "DONE",
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "event": "result",
+                    "result": {"status": "SUCCESS", "response": "Polished 2 figures."},
+                }
+            ),
+        ]
+    )
+    text, tcs = parse_agent_stream_json(stream)
+    assert text == "Polished 2 figures."
+    assert [t["name"] for t in tcs] == ["run_command", "lemmata:query_knowledge"]
+
+    partial_stream = json.dumps(
+        {
+            "event": "step_update",
+            "step_update": {"step_index": 1, "step_type": "agent_response", "text_delta": "Partial output."},
+        }
+    )
+    partial_text, partial_tcs = parse_agent_stream_json(partial_stream)
+    assert partial_text == "Partial output."
+    assert partial_tcs == []
+
+    save_lemmata_config(
+        LemmataConfig(
+            curator=CuratorConfig(
+                backend="agy_cli",
+                model="gemini-4-neon-medium",
+                figure_polish_mode="always",
+            )
+        ),
+        tmp_path / "lemmata" / "config.yaml",
+    )
+    fig = tmp_path / "figs" / "gap.png"
+    fig.parent.mkdir(parents=True, exist_ok=True)
+    fig.write_bytes(b"\x89PNG\r\n\x1a\n")
+    eng = KnowledgeGraphEngine(tmp_path)
+    eng.upsert_node(
+        ClaimNode(
+            id="C-FIG",
+            kind=ClaimKind.NUMERIC,
+            title="Gap closes cleanly",
+            statement="Verified gap behavior.",
+            artifacts=[ArtifactRef(file="figs/gap.png", role="figure", label="Gap vs drive.")],
+        ),
+        actor="curator",
+    )
+    presenter_calls: list[tuple[list[str], dict[str, str]]] = []
+
+    def fake_presenter_runner(
+        argv: list[str], cwd: Path, env: dict[str, str], timeout_s: float
+    ) -> AgentInvocationResult:
+        presenter_calls.append((list(argv), dict(env)))
+        return AgentInvocationResult(0, stream, "", 0.2)
+
+    agy_pres = run_figure_presenter(tmp_path, backend="agy", runner=fake_presenter_runner)
+    assert agy_pres.ran is True
+    assert agy_pres.summary == "Polished 2 figures."
+    agy_pres_argv, agy_pres_env = presenter_calls[0]
+    assert agy_pres_argv[agy_pres_argv.index("--model") + 1] == "gemini-4-neon-medium"
+    assert "--dangerously-skip-permissions" not in agy_pres_argv
+    assert "--sandbox" in agy_pres_argv
+    assert agy_pres_env.get("LEMMATA_PRESENTER_ACTIVE") == "1"
+
+    claude_pres = run_figure_presenter(tmp_path, backend="claude", runner=fake_presenter_runner)
+    assert claude_pres.ran is True
+    claude_pres_argv, _ = presenter_calls[1]
+    assert claude_pres_argv[claude_pres_argv.index("--model") + 1] == "sonnet"
+
+    cli_runner = CliRunner()
+    bad_backend = cli_runner.invoke(cli_app, ["polish-figures", "-w", str(tmp_path), "--backend", "foo"])
+    assert bad_backend.exit_code == 2
+    bad_timeout = cli_runner.invoke(cli_app, ["curate", "-w", str(tmp_path), "--timeout", "0"])
+    assert bad_timeout.exit_code == 2
+
+
+@pytest.mark.unit
+def test_curator_sole_lab_note_fallback_applies_only_when_artifacts_empty(tmp_path: Path) -> None:
+    from lemmata_kg import KnowledgeGraphEngine
+
+    script = tmp_path / "scripts" / "calc.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("x = 1\n", encoding="utf-8")
+    write_lab_note(tmp_path, slug="sole-note", title="Sole Note", body="Derived $E_0 = 0.5$.")
+
+    delta_payload = {
+        "new_claims": [
+            {
+                "id": "C-EMPTY",
+                "kind": "analytic",
+                "title": "Claim omitting artifacts gets sole note",
+                "summary": "Grounds to the single changed Lab Note.",
+                "statement": "Derived $E_0 = 0.5$ analytically.",
+                "artifacts": [],
+            },
+            {
+                "id": "C-SCRIPT",
+                "kind": "numeric",
+                "title": "Claim citing script keeps only script",
+                "summary": "Does not receive unrelated sole Lab Note.",
+                "statement": "Computed x = 1 in scripts/calc.py.",
+                "artifacts": [{"file": "scripts/calc.py", "role": "script"}],
+            },
+        ]
+    }
+
+    curator = BackgroundKnowledgeCurator(
+        tmp_path,
+        config=CuratorConfig(backend="agy_cli"),
+        command_runner=lambda cmd, **kw: subprocess.CompletedProcess(
+            cmd,
+            0,
+            stdout=json.dumps({"status": "SUCCESS", "structured_output": delta_payload}),
+            stderr="",
+        ),
+    )
+    report = curator.curate()
+    assert set(report.created_claims) == {"C-EMPTY", "C-SCRIPT"}
+
+    eng = KnowledgeGraphEngine(tmp_path)
+    empty_claim = eng.get_node("C-EMPTY")
+    script_claim = eng.get_node("C-SCRIPT")
+    assert empty_claim is not None and script_claim is not None
+    assert [a.file for a in empty_claim.artifacts] == ["lemmata/notes/sole-note.md"]
+    assert [a.file for a in script_claim.artifacts] == ["scripts/calc.py"]

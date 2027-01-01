@@ -1264,6 +1264,17 @@ def _parse_agent_backend(raw: str) -> Literal["claude", "codex"]:
     raise ValueError(f"Invalid backend {raw!r}; expected one of: claude, codex")
 
 
+def _parse_presenter_backend(raw: str) -> Literal["claude", "codex", "agy"]:
+    cleaned = raw.strip().lower()
+    if cleaned == "claude":
+        return "claude"
+    if cleaned == "codex":
+        return "codex"
+    if cleaned in {"agy", "antigravity"}:
+        return "agy"
+    raise ValueError(f"Invalid backend {raw!r}; expected one of: claude, codex, agy")
+
+
 @app.command()
 def step(
     workspace: Annotated[
@@ -1500,12 +1511,16 @@ def curate_cmd(
         str | None,
         typer.Option(
             "--backend",
-            help="Override curator backend (auto|acpira|claude_cli|codex_cli|off).",
+            help="Override curator backend (auto|acpira|agy_cli|claude_cli|codex_cli|off).",
         ),
     ] = None,
     model: Annotated[
         str | None,
         typer.Option("--model", help="Override curator Stage-B model."),
+    ] = None,
+    timeout: Annotated[
+        float | None,
+        typer.Option("--timeout", help="Override curator Stage-B timeout in seconds."),
     ] = None,
     json_out: Annotated[
         bool,
@@ -1516,7 +1531,18 @@ def curate_cmd(
     from lemmata_kg import run_debounced_curation_worker, trigger_async_curation
 
     ws = workspace.expanduser().resolve()
+    if timeout is not None and timeout <= 0:
+        raise typer.BadParameter("Expected --timeout to be a positive number of seconds.")
+    if backend is not None and backend not in {"auto", "acpira", "agy_cli", "claude_cli", "codex_cli", "off"}:
+        raise typer.BadParameter(
+            "Expected --backend in {auto, acpira, agy_cli, claude_cli, codex_cli, off}."
+        )
     if detach:
+        if any(opt is not None for opt in (backend, model, timeout)) or force:
+            typer.echo(
+                "Warning: --backend, --model, --timeout, and --force are ignored with --async/--detach.",
+                err=True,
+            )
         scheduled = trigger_async_curation(ws, reason="cli", allow_in_tests=True)
         payload = {"workspace": str(ws), "scheduled": scheduled}
         if json_out:
@@ -1535,6 +1561,7 @@ def curate_cmd(
         wait_debounce=wait_debounce,
         backend=backend,
         model=model,
+        timeout_seconds=timeout,
     )
     if report is None:
         payload = {"workspace": str(ws), "skipped": True, "skip_reason": "locked_or_uninitialized"}
@@ -1581,7 +1608,7 @@ def polish_figures_cmd(
     ] = None,
     backend: Annotated[
         str,
-        typer.Option("--backend", help="Agent backend for Visual-Polish Mode (claude|codex)."),
+        typer.Option("--backend", help="Agent backend for Visual-Polish Mode (claude|codex|agy)."),
     ] = "claude",
     model: Annotated[
         str | None,
@@ -1605,7 +1632,10 @@ def polish_figures_cmd(
         if cleaned_mode not in {"off", "on_lint", "always"}:
             raise typer.BadParameter("Expected --mode in {off, on_lint, always}.")
         eff_mode = cleaned_mode
-    eff_backend = _parse_agent_backend(backend)
+    try:
+        eff_backend = _parse_presenter_backend(backend)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
     ws = workspace.expanduser().resolve()
     result = run_figure_presenter(
         ws,

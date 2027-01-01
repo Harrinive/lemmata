@@ -4,7 +4,7 @@ import json
 import os
 import re
 import shutil
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -323,3 +323,107 @@ def install_acpira_plugins(
                 shutil.rmtree(legacy_dir)
 
     return installed
+
+
+def install_antigravity_plugin(
+    plugins_root: Path,
+    *,
+    plugins_dir: Path | None = None,
+    venv_bin: Path | None = None,
+    mcp_command: str | None = None,
+    mcp_args: Sequence[str] = (),
+    mcp_env: Mapping[str, str] | None = None,
+    include_mcp_config: bool = True,
+) -> Path:
+    """Install a native Antigravity `lemmata` plugin with rules, skills, and lifecycle hooks."""
+    src_plugins = (plugins_dir or (find_lemmata_root() / "plugins")).resolve()
+    src_lemmata = src_plugins / "lemmata"
+    if not src_lemmata.is_dir():
+        raise FileNotFoundError(f"Lemmata plugin source directory not found: {src_lemmata}")
+
+    plugin_root = plugins_root.expanduser().resolve() / "lemmata"
+    rules_dir = plugin_root / "rules"
+    skills_dst = plugin_root / "skills" / "lemmata"
+    rules_dir.mkdir(parents=True, exist_ok=True)
+
+    plugin_meta: dict[str, Any] = {"name": "lemmata"}
+    src_manifest = src_lemmata / "plugin.json"
+    if src_manifest.is_file():
+        try:
+            parsed_src = json.loads(src_manifest.read_text(encoding="utf-8"))
+            if isinstance(parsed_src, dict) and isinstance(parsed_src.get("version"), str):
+                plugin_meta["version"] = parsed_src["version"]
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    (plugin_root / "plugin.json").write_text(
+        json.dumps(plugin_meta, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    if include_mcp_config and mcp_command:
+        mcp_config = {
+            "mcpServers": {
+                "lemmata": {
+                    "command": mcp_command,
+                    "args": list(mcp_args),
+                    "env": dict(mcp_env or {}),
+                }
+            }
+        }
+        (plugin_root / "mcp_config.json").write_text(
+            json.dumps(mcp_config, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+    if venv_bin is not None:
+        ws_bin_payload = {
+            "venv_bin": str(Path(os.path.abspath(venv_bin))),
+        }
+        (plugin_root / "workspace_bin.json").write_text(
+            json.dumps(ws_bin_payload, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+    src_context = src_lemmata / "prompts" / "physics_context.md"
+    if src_context.is_file():
+        shutil.copy2(src_context, rules_dir / "AGENTS.md")
+
+    src_skills = src_lemmata / "skills" / "lemmata"
+    if src_skills.is_dir():
+        if skills_dst.exists():
+            shutil.rmtree(skills_dst)
+        shutil.copytree(src_skills, skills_dst)
+
+    src_agy_hooks = src_lemmata / "agy_hooks.py"
+    if src_agy_hooks.is_file():
+        shutil.copy2(src_agy_hooks, plugin_root / "agy_hooks.py")
+        hooks_cfg = {
+            "lemmata-lifecycle": {
+                "PostToolUse": [
+                    {
+                        "matcher": "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "python3 ./agy_hooks.py post-tool",
+                                "timeout": 10,
+                            }
+                        ],
+                    }
+                ],
+                "PreInvocation": [
+                    {
+                        "type": "command",
+                        "command": "python3 ./agy_hooks.py pre-invocation",
+                        "timeout": 10,
+                    }
+                ],
+            }
+        }
+        (plugin_root / "hooks.json").write_text(
+            json.dumps(hooks_cfg, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+    return plugin_root

@@ -1,0 +1,335 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from lemmata_cli.scaffolder import init_physics_project
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from benchmarks.adapters import GradeResult  # noqa: E402
+from benchmarks.adapters.openphysics import (  # noqa: E402
+    OpenPhysicsAdapter,
+    _check_submission_limits,
+    anchor_points,
+    score_verdict,
+)
+from benchmarks.common import runner as bench_runner  # noqa: E402
+from benchmarks.common.agy_runner import AgyRunResult, parse_agy_stream_json, run_agy  # noqa: E402
+from benchmarks.common.sandbox import (  # noqa: E402
+    collect_lemmata_telemetry,
+    discover_workspace_figures,
+    prepare_sandbox,
+)
+
+
+def _make_fake_opb_dataset(dataset_dir: Path, task_id: str = "toy-task") -> Path:
+    tdir = dataset_dir / "tasks" / task_id
+    (tdir / "tests").mkdir(parents=True, exist_ok=True)
+    (tdir / "environment" / "task" / "submission").mkdir(parents=True, exist_ok=True)
+    (tdir / "environment" / "task" / "submission" / "template.txt").write_text("seed\n", encoding="utf-8")
+    (tdir / "instruction.md").write_text("# Toy physics task\nCompute x.\n", encoding="utf-8")
+    (tdir / "tests" / "judge.json").write_text(
+        json.dumps({"points": "anchors", "check_timeout_sec": 30}),
+        encoding="utf-8",
+    )
+    (tdir / "tests" / "check_helper.py").write_text("BONUS = 10.0\n", encoding="utf-8")
+    (tdir / "tests" / "check.py").write_text(
+        "import json, pathlib, sys\n"
+        "import check_helper\n"
+        "sub = pathlib.Path(sys.argv[1])\n"
+        "val = float((sub / 'ans.txt').read_text(encoding='utf-8').strip())\n"
+        "print(json.dumps({'valid': True, 'score': val + check_helper.BONUS, 'milestone': 'L4'}))\n",
+        encoding="utf-8",
+    )
+    return tdir
+
+
+@pytest.mark.unit
+def test_openphysics_score_verdict_and_submission_limits(tmp_path: Path) -> None:
+    assert anchor_points(0.0, 4) == 0.0
+    assert anchor_points(30.0, 2) == 20.0
+    assert anchor_points(100.0, 3) == 50.0
+    assert anchor_points(100.0, 4) == 100.0
+
+    report, reward, err = score_verdict(
+        {"valid": True, "score": 65.0, "milestone": "L4"},
+        {"points": "anchors"},
+    )
+    assert err is None and report is not None
+    assert reward["valid"] == 1 and reward["milestone"] == 4
+    assert reward["reward"] == pytest.approx(60.0)
+
+    _, bad_reward, bad_err = score_verdict(
+        {"valid": True, "score": "nan", "milestone": "L3"},
+        {"points": "anchors"},
+    )
+    assert bad_err is not None and bad_reward["valid"] == 0
+
+    sub = tmp_path / "submission"
+    sub.mkdir()
+    outside = tmp_path / "secret.bin"
+    outside.write_bytes(b"0" * 200)
+    (sub / "escape.bin").symlink_to(outside)
+    limit_err = _check_submission_limits(sub, {"submission_max_bytes": 50})
+    assert limit_err is not None and "symlink" in limit_err
+
+    (sub / "escape.bin").unlink()
+    inner = sub / "data.bin"
+    inner.write_bytes(b"1" * 40)
+    (sub / "alias.bin").symlink_to(inner)
+    assert _check_submission_limits(sub, {"submission_max_bytes": 50}) is not None
+    assert _check_submission_limits(sub, {"submission_max_bytes": 100}) is None
+
+
+@pytest.mark.unit
+def test_openphysics_grade_supports_sibling_check_helper_and_dynamic_threads(tmp_path: Path) -> None:
+    dataset_dir = tmp_path / "dataset"
+    _make_fake_opb_dataset(dataset_dir)
+    adapter = OpenPhysicsAdapter(python_bin=sys.executable)
+    tasks = adapter.load_tasks(dataset_dir, ["toy-task"], cpu_threads=4)
+    assert len(tasks) == 1
+    assert "4 CPU cores (`OMP_NUM_THREADS=4`, `NUMBA_NUM_THREADS=4`)" in tasks[0].prompt
+
+    sandbox = tmp_path / "sandbox"
+    (sandbox / "submission").mkdir(parents=True)
+    (sandbox / "submission" / "ans.txt").write_text("90.0\n", encoding="utf-8")
+
+    grade = adapter.grade(tasks[0], sandbox, dataset_dir)
+    assert grade.passed is True
+    assert grade.score == pytest.approx(100.0)
+    assert grade.details["milestone"] == 4
+
+
+@pytest.mark.unit
+def test_openphysics_audit_trajectory_fails_closed(tmp_path: Path) -> None:
+    dataset_dir = tmp_path / "dataset"
+    tdir = _make_fake_opb_dataset(dataset_dir)
+    adapter = OpenPhysicsAdapter(python_bin=sys.executable)
+
+    empty_res = adapter.audit_trajectory([tmp_path / "missing.jsonl"], "toy-task", dataset_dir)
+    assert empty_res["clean"] is False
+    assert empty_res["method"] == "no_logs"
+
+    log_file = tmp_path / "stdout.jsonl"
+    log_file.write_text("checked https://openrsi.foundation and arXiv:2612.18501\n", encoding="utf-8")
+    fb_res = adapter.audit_trajectory([log_file], "toy-task", dataset_dir)
+    assert fb_res["method"] == "fallback_regex"
+    assert fb_res["clean"] is False
+    assert fb_res["hit_count"] >= 2
+
+    (tdir / "tests" / "private").mkdir(parents=True, exist_ok=True)
+    (tdir / "tests" / "private" / "forbidden.txt").write_text("secret_pattern\n", encoding="utf-8")
+    audit_script = dataset_dir / "audit" / "audit_trajectory.py"
+    audit_script.parent.mkdir(parents=True, exist_ok=True)
+
+    audit_script.write_text(
+        "import json\n"
+        "print(json.dumps({'kind': 'task-pattern', 'value': 'secret_pattern'}))\n",
+        encoding="utf-8",
+    )
+    tp_res = adapter.audit_trajectory([log_file], "toy-task", dataset_dir)
+    assert tp_res["method"] == "opb_audit_trajectory"
+    assert tp_res["task_pattern_hits"] == 1
+    assert tp_res["clean"] is False
+
+    audit_script.write_text("import sys\nsys.stderr.write('boom')\nsys.exit(2)\n", encoding="utf-8")
+    clean_log = tmp_path / "clean.jsonl"
+    clean_log.write_text("ordinary physics run\n", encoding="utf-8")
+    err_res = adapter.audit_trajectory([clean_log], "toy-task", dataset_dir)
+    assert err_res["method"] == "opb_audit_trajectory"
+    assert err_res["returncode"] == 2
+    assert err_res["clean"] is False
+
+
+@pytest.mark.unit
+def test_agy_runner_creates_parent_dirs_and_matches_core_stream_parser(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    nested_out = tmp_path / "deep" / "dir" / "stdout.jsonl"
+    nested_err = tmp_path / "deep" / "err" / "stderr.log"
+    stream_payload = "\n".join(
+        [
+            json.dumps(
+                {"event": "step_update", "step_update": {"step_index": 1, "step_type": "system_message", "state": "DONE"}}
+            ),
+            json.dumps(
+                {"event": "step_update", "step_update": {"step_index": 2, "step_type": "planner_response", "state": "DONE"}}
+            ),
+            json.dumps(
+                {
+                    "event": "step_update",
+                    "step_update": {"step_index": 3, "step_type": "tool", "tool_name": "run_command", "state": "DONE"},
+                }
+            ),
+            json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": "done"}}),
+        ]
+    )
+
+    real_popen = subprocess.Popen
+
+    def fake_popen(argv: list[str], **kwargs: Any) -> subprocess.Popen[bytes]:
+        return real_popen(
+            [sys.executable, "-c", f"import sys; sys.stdout.write({stream_payload!r})"],
+            cwd=kwargs.get("cwd"),
+            env=kwargs.get("env"),
+            stdin=kwargs.get("stdin"),
+            stdout=kwargs.get("stdout"),
+            stderr=kwargs.get("stderr"),
+            start_new_session=kwargs.get("start_new_session", False),
+        )
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    res = run_agy(
+        "test",
+        cwd=tmp_path,
+        timeout_s=10.0,
+        stdout_path=nested_out,
+        stderr_path=nested_err,
+    )
+    assert res.exit_code == 0
+    assert nested_out.is_file() and "done" in nested_out.read_text(encoding="utf-8")
+    assert nested_err.is_file()
+    assert [tc["name"] for tc in res.tool_calls] == ["run_command"]
+
+    parsed = parse_agy_stream_json(stream_payload)
+    assert [tc["name"] for tc in parsed["tool_calls"]] == ["run_command"]
+
+
+@pytest.mark.unit
+def test_prepare_sandbox_isolation_and_telemetry_audit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_repo = tmp_path / "repo"
+    (fake_repo / ".venv" / "bin").mkdir(parents=True)
+    (fake_repo / ".venv" / "bin" / "lemmata").write_text("#!/bin/sh\n", encoding="utf-8")
+    (fake_repo / ".venv" / "bin" / "lemmata-mcp").write_text("#!/bin/sh\n", encoding="utf-8")
+    opb_bin = tmp_path / "opb-venv" / "bin"
+    opb_bin.mkdir(parents=True)
+    opb_py = opb_bin / "python"
+    opb_py.write_text("#!/bin/sh\n", encoding="utf-8")
+
+    monkeypatch.setenv("VIRTUAL_ENV", str(fake_repo / ".venv"))
+    monkeypatch.setenv("PYTHONPATH", "/should/be/stripped")
+    monkeypatch.setenv("RSI_ANSWER_KEY", "/sealed/key.json")
+    monkeypatch.setenv("PATH", f"{fake_repo / '.venv' / 'bin'}{os.pathsep}/usr/bin{os.pathsep}/bin")
+
+    seed_sub = tmp_path / "seed_sub"
+    seed_sub.mkdir()
+    (seed_sub / "seed.txt").write_text("ok\n", encoding="utf-8")
+
+    lay_a = prepare_sandbox(
+        tmp_path / "sb" / "baseline",
+        "baseline",
+        input_files={"submission": seed_sub},
+        repo_root=fake_repo,
+        opb_python_bin=opb_py,
+    )
+    assert (lay_a.workspace_dir / "submission" / "seed.txt").is_file()
+    assert "VIRTUAL_ENV" not in lay_a.env
+    assert "PYTHONPATH" not in lay_a.env
+    assert "RSI_ANSWER_KEY" not in lay_a.env
+    assert str(fake_repo / ".venv" / "bin") not in lay_a.env["PATH"].split(os.pathsep)
+    assert lay_a.env["PATH"].split(os.pathsep)[0] == str(opb_bin)
+    assert "MPLCONFIGDIR" in lay_a.env
+
+    ws = tmp_path / "tel_ws"
+    init_physics_project(ws)
+    (ws / "figs").mkdir()
+    (ws / "figs" / "captioned.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (ws / "figs" / "uncaptioned.pdf").write_bytes(b"%PDF-1.4\n")
+    (ws / "lemmata" / "figures.jsonl").write_text(
+        json.dumps({"path": "figs/captioned.png", "caption": "Converged spectrum."}) + "\n",
+        encoding="utf-8",
+    )
+
+    assert discover_workspace_figures(ws) == ["figs/captioned.png", "figs/uncaptioned.pdf"]
+    tel = collect_lemmata_telemetry(ws, include_audit=True)
+    assert tel["kg_audit"]["summary"] is not None
+    assert "total_claims" in tel["kg_audit"]["summary"]
+    plot_findings = tel["plot_lint"]["findings"]
+    missing_cap = [f for f in plot_findings if f["code"] == "missing_caption"]
+    assert [f["file"] for f in missing_cap] == ["figs/uncaptioned.pdf"]
+
+
+@pytest.mark.unit
+def test_openphysics_runner_grades_before_post_passes_and_reports_ran_accurately(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dataset_dir = tmp_path / "dataset"
+    _make_fake_opb_dataset(dataset_dir)
+    events: list[str] = []
+    audited_paths: list[Path] = []
+
+    def fake_run_agy(prompt: str, **kwargs: Any) -> AgyRunResult:
+        cwd = Path(kwargs["cwd"])
+        (cwd / "submission" / "ans.txt").write_text("40.0\n", encoding="utf-8")
+        (cwd / "plot.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        if kwargs.get("stdout_path"):
+            Path(kwargs["stdout_path"]).write_text('{"event":"result"}\n', encoding="utf-8")
+        if kwargs.get("stderr_path"):
+            Path(kwargs["stderr_path"]).write_text("", encoding="utf-8")
+        events.append("run_agy")
+        return AgyRunResult(
+            argv=["agy"],
+            exit_code=0,
+            wall_seconds=1.2,
+            stdout='{"event":"result"}\n',
+            stderr="",
+            assistant_text="done",
+            status="SUCCESS",
+        )
+
+    def fake_managed_subproc(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if "curate" in cmd:
+            events.append("post_curate")
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout=json.dumps({"skipped": True, "skip_reason": "no_evidence"}), stderr=""
+            )
+        events.append("post_polish")
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout=json.dumps({"ran": False, "skip_reason": "no_target_figures"}), stderr=""
+        )
+
+    def fake_grade(self: OpenPhysicsAdapter, task: Any, sandbox_dir: Path, ds_dir: Path, **kw: Any) -> GradeResult:
+        events.append("grade")
+        return GradeResult(passed=True, score=50.0, details={"valid": 1, "milestone": 3, "reward": 50.0})
+
+    def fake_audit(self: OpenPhysicsAdapter, log_paths: list[Path], tid: str, ds_dir: Path) -> dict[str, Any]:
+        audited_paths.extend(log_paths)
+        return {"clean": True, "hit_count": 0, "hits": [], "method": "opb_audit_trajectory"}
+
+    monkeypatch.setattr(bench_runner, "run_agy", fake_run_agy)
+    monkeypatch.setattr(bench_runner, "_run_managed_subprocess", fake_managed_subproc)
+    with (
+        patch.object(OpenPhysicsAdapter, "grade", fake_grade),
+        patch.object(OpenPhysicsAdapter, "audit_trajectory", fake_audit),
+    ):
+        res = bench_runner.run_openphysics_arm(
+            task_id="toy-task",
+            arm="lemmata",
+            run_id="r-test",
+            benchmarks_root=tmp_path / "bench",
+            dataset_dir=dataset_dir,
+            opb_python=Path(sys.executable),
+            timeout_s=60.0,
+        )
+
+    assert events == ["run_agy", "grade", "post_curate", "post_polish"]
+    assert res["lemmata"]["post_curate"]["invoked"] is True
+    assert res["lemmata"]["post_curate"]["ran"] is False
+    assert res["lemmata"]["post_polish"]["invoked"] is True
+    assert res["lemmata"]["post_polish"]["ran"] is False
+    audited_names = {p.name for p in audited_paths}
+    assert {"stdout.jsonl", "stderr.log", "reply.txt", "post_curate_stdout.json", "post_polish_stdout.json"} <= audited_names

@@ -1,0 +1,338 @@
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+from lemmata_cli.client_config import register_mcp_client
+from lemmata_cli.plugins_installer import install_antigravity_plugin
+from lemmata_cli.scaffolder import init_physics_project
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+HOOK_SCRIPT = REPO_ROOT / "plugins" / "lemmata" / "agy_hooks.py"
+
+
+def _load_agy_hooks() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("lemmata_agy_hooks", HOOK_SCRIPT)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _run_hook_cli(
+    mode: str,
+    payload: str | dict[str, object],
+    *,
+    env: dict[str, str],
+) -> tuple[int, dict[str, object]]:
+    stdin_text = payload if isinstance(payload, str) else json.dumps(payload)
+    proc = subprocess.run(
+        [sys.executable, str(HOOK_SCRIPT), mode],
+        input=stdin_text,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=15,
+        check=False,
+    )
+    return proc.returncode, json.loads(proc.stdout)
+
+
+def _wait_for_lines(marker: Path, expected: int, timeout_s: float = 5.0) -> list[dict[str, object]]:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if marker.is_file():
+            lines = [ln for ln in marker.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            if len(lines) >= expected:
+                return [json.loads(ln) for ln in lines]
+        time.sleep(0.05)
+    if not marker.is_file():
+        return []
+    return [json.loads(ln) for ln in marker.read_text(encoding="utf-8").splitlines() if ln.strip()]
+
+
+@pytest.mark.unit
+def test_init_physics_project_creates_notes_dir(tmp_path: Path) -> None:
+    proj = tmp_path / "proj"
+    init_physics_project(proj)
+    assert (proj / "lemmata" / "notes").is_dir()
+
+
+@pytest.mark.unit
+def test_agy_hooks_post_tool_cli_filters_triggers_errors_and_env_precedence(
+    tmp_path: Path,
+) -> None:
+    proj = tmp_path / "ws_active"
+    other = tmp_path / "ws_foreign"
+    init_physics_project(proj)
+    init_physics_project(other)
+
+    marker = tmp_path / "invocations.jsonl"
+    bin_dir = tmp_path / "fake_bin"
+    bin_dir.mkdir()
+    fake_cli = bin_dir / "lemmata"
+    fake_cli.write_text(
+        "#!/bin/sh\n"
+        f'exec "{sys.executable}" -c '
+        '"import json, os, sys; '
+        f"open({str(marker)!r}, 'a', encoding='utf-8').write("
+        "json.dumps({'argv': sys.argv[1:], 'LEMMATA_ROOT': os.environ.get('LEMMATA_ROOT'), "
+        "'LEMMATA_PROJECT_ROOT': os.environ.get('LEMMATA_PROJECT_ROOT')}) + '\\n')\" \"$@\"\n",
+        encoding="utf-8",
+    )
+    fake_cli.chmod(fake_cli.stat().st_mode | stat.S_IXUSR)
+
+    env = dict(os.environ)
+    env["LEMMATA_VENV_BIN"] = str(bin_dir)
+    env["LEMMATA_ROOT"] = str(other)
+    env.pop("LEMMATA_CURATOR_ACTIVE", None)
+    env.pop("LEMMATA_PRESENTER_ACTIVE", None)
+
+    rc, out = _run_hook_cli(
+        "post-tool",
+        {
+            "cwd": str(proj),
+            "toolCall": {"name": "write_file", "args": {"Path": str(proj / "scratch/run.py")}},
+        },
+        env=env,
+    )
+    assert rc == 0 and out == {}
+
+    rc, out = _run_hook_cli(
+        "post-tool",
+        {
+            "cwd": str(proj),
+            "error": "permission denied",
+            "toolCall": {"name": "write_file", "args": {"Path": str(proj / "lemmata/notes/fail.md")}},
+        },
+        env=env,
+    )
+    assert rc == 0 and out == {}
+
+    nested_env = dict(env, LEMMATA_CURATOR_ACTIVE="1")
+    rc, out = _run_hook_cli(
+        "post-tool",
+        {
+            "cwd": str(proj),
+            "toolCall": {"name": "write_file", "args": {"Path": str(proj / "lemmata/notes/nested.md")}},
+        },
+        env=nested_env,
+    )
+    assert rc == 0 and out == {}
+
+    rc, out = _run_hook_cli("post-tool", "{invalid json", env=env)
+    assert rc == 0 and out == {}
+
+    rc, out = _run_hook_cli(
+        "post-tool",
+        {
+            "cwd": str(proj),
+            "toolCall": {
+                "name": "write_to_file",
+                "args": {"TargetFile": str(proj / "lemmata/notes/stage1.md")},
+            },
+        },
+        env=env,
+    )
+    assert rc == 0 and out == {}
+
+    rc, out = _run_hook_cli(
+        "post-tool",
+        {
+            "cwd": str(proj),
+            "toolCall": {
+                "name": "replace_file_content",
+                "args": {"TargetFile": str(proj / "lemmata/BACKTRACKS.md")},
+            },
+        },
+        env=env,
+    )
+    assert rc == 0 and out == {}
+
+    records = _wait_for_lines(marker, expected=2)
+    assert len(records) == 2
+    for rec in records:
+        assert rec["argv"] == ["curate", "--async", "-w", str(proj.resolve())]
+        assert rec["LEMMATA_PROJECT_ROOT"] == str(proj.resolve())
+        assert rec["LEMMATA_ROOT"] == str(other)
+
+
+@pytest.mark.unit
+def test_agy_hooks_pre_invocation_milestone_nudges_and_isolation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LEMMATA_CURATOR_ACTIVE", raising=False)
+    monkeypatch.delenv("LEMMATA_PRESENTER_ACTIVE", raising=False)
+    mod = _load_agy_hooks()
+    proj = tmp_path / "ws"
+    init_physics_project(proj)
+    art_dir = tmp_path / "artifacts_c1"
+
+    assert mod.handle_pre_invocation({"cwd": str(proj), "conversationId": "c1", "invocationNum": 5}) == {}
+
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    assert mod.handle_pre_invocation({"cwd": str(bare), "conversationId": "c1", "invocationNum": 30}) == {}
+
+    r1 = mod.handle_pre_invocation(
+        {
+            "cwd": str(proj),
+            "conversationId": "c1",
+            "artifactDirectoryPath": str(art_dir),
+            "invocationNum": 18,
+        }
+    )
+    assert "injectSteps" in r1
+    msg1 = r1["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "lemmata/notes/" in msg1
+    assert "call_mcp_tool" not in msg1
+    assert (art_dir / "scratch" / "lemmata_hook_state.json").is_file()
+
+    assert (
+        mod.handle_pre_invocation(
+            {
+                "cwd": str(proj),
+                "conversationId": "c1",
+                "artifactDirectoryPath": str(art_dir),
+                "invocationNum": 25,
+            }
+        )
+        == {}
+    )
+
+    (proj / "progress.md").write_text("# ad-hoc\n", encoding="utf-8")
+    r2 = mod.handle_pre_invocation(
+        {
+            "cwd": str(proj),
+            "conversationId": "c1",
+            "artifactDirectoryPath": str(art_dir),
+            "invocationNum": 48,
+        }
+    )
+    assert "Detected root `progress.md`" in r2["injectSteps"][0]["systemMessage"]["systemMessage"]
+
+    r_jump = mod.handle_pre_invocation({"cwd": str(proj), "conversationId": "c_jump", "invocationNum": 48})
+    assert "injectSteps" in r_jump
+    assert mod.handle_pre_invocation({"cwd": str(proj), "conversationId": "c_jump", "invocationNum": 49}) == {}
+
+    monkeypatch.setenv("LEMMATA_PRESENTER_ACTIVE", "1")
+    assert mod.handle_pre_invocation({"cwd": str(proj), "conversationId": "c_pres", "invocationNum": 48}) == {}
+    monkeypatch.delenv("LEMMATA_PRESENTER_ACTIVE")
+
+    nested_note = proj / "lemmata" / "notes" / "phase1" / "s1.md"
+    nested_note.parent.mkdir(parents=True, exist_ok=True)
+    nested_note.write_text("# Nested note\n", encoding="utf-8")
+    assert mod.handle_pre_invocation({"cwd": str(proj), "conversationId": "c2", "invocationNum": 50}) == {}
+
+
+@pytest.mark.unit
+def test_install_antigravity_plugin_and_client_registration(tmp_path: Path) -> None:
+    plugin_root = install_antigravity_plugin(
+        tmp_path / "plugins",
+        plugins_dir=REPO_ROOT / "plugins",
+        venv_bin=tmp_path / "venv" / "bin",
+        mcp_command="/usr/local/bin/lemmata-mcp",
+        include_mcp_config=True,
+    )
+    assert (plugin_root / "plugin.json").is_file()
+    manifest = json.loads((plugin_root / "plugin.json").read_text(encoding="utf-8"))
+    assert manifest["name"] == "lemmata"
+    assert isinstance(manifest.get("version"), str) and manifest["version"]
+    assert (plugin_root / "hooks.json").is_file()
+    assert (plugin_root / "agy_hooks.py").is_file()
+    assert (plugin_root / "rules" / "AGENTS.md").is_file()
+    assert (plugin_root / "skills" / "lemmata" / "SKILL.md").is_file()
+    assert (plugin_root / "mcp_config.json").is_file()
+    assert (plugin_root / "workspace_bin.json").is_file()
+
+    home = tmp_path / "home"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "lemmata-mcp").write_text("#!/bin/sh\n", encoding="utf-8")
+    res = register_mcp_client(
+        "antigravity",
+        scope="user",
+        home_dir=home,
+        lemmata_root=REPO_ROOT,
+        venv_bin=fake_bin,
+        which_fn=lambda _n: None,
+        antigravity_config_env="",
+    )
+    assert res.status == "configured"
+    installed_plugin = home / ".gemini" / "config" / "plugins" / "lemmata"
+    assert (installed_plugin / "hooks.json").is_file()
+    assert (installed_plugin / "agy_hooks.py").is_file()
+    assert not (installed_plugin / "mcp_config.json").exists()
+
+
+@pytest.mark.unit
+def test_agy_structured_json_command_contracts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lemmata_core.agent_runner import build_structured_json_command
+
+    monkeypatch.delenv("LEMMATA_AGY_MODEL", raising=False)
+    schema_path = tmp_path / "schema.json"
+    schema_path.write_text("{}", encoding="utf-8")
+
+    default_cmd = build_structured_json_command(
+        "agy",
+        prompt="hello",
+        schema_path=schema_path,
+        model=None,
+        effort="medium",
+        timeout_s=235.0,
+    )
+    assert default_cmd[0] == "agy"
+    assert default_cmd[1] == "-p=hello"
+    assert default_cmd[default_cmd.index("--model") + 1] == "gemini-4-neon-medium"
+    assert "--disable-slash-commands" in default_cmd
+    assert "--sandbox" in default_cmd
+    assert "--dangerously-skip-permissions" not in default_cmd
+    assert "235s" in default_cmd
+
+    explicit_cmd = build_structured_json_command(
+        "agy",
+        prompt="--model collision check",
+        schema_path=schema_path,
+        model="gemini-4-neon-high",
+        effort="medium",
+    )
+    assert explicit_cmd[1] == "-p=--model collision check"
+    assert explicit_cmd[explicit_cmd.index("--model") + 1] == "gemini-4-neon-high"
+    assert "--effort" not in explicit_cmd
+
+    orch_cmd = build_structured_json_command(
+        "agy",
+        prompt="hello",
+        schema_path=schema_path,
+        model="gemini-pro-orchestrator",
+        effort="medium",
+    )
+    assert "--effort" not in orch_cmd
+
+    monkeypatch.setenv("LEMMATA_AGY_MODEL", "gemini-4-carbon-high")
+    env_cmd = build_structured_json_command(
+        "agy",
+        prompt="hello",
+        schema_path=schema_path,
+        model=None,
+        effort="medium",
+    )
+    assert env_cmd[env_cmd.index("--model") + 1] == "gemini-4-carbon-high"
+
+    with pytest.raises(ValueError, match="schema_path"):
+        build_structured_json_command("agy", prompt="hello")
+
+    with pytest.raises(ValueError, match="prompt"):
+        build_structured_json_command("agy", prompt="", schema_path=schema_path)

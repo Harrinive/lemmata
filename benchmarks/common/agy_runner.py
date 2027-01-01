@@ -12,9 +12,11 @@ from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
-DEFAULT_AGY_MODEL = "gemini-4-neon-high"
+from lemmata_core.agent_runner import default_agy_model, extract_agy_stream_tool_call
+
+DEFAULT_AGY_MODEL = default_agy_model()
 
 
 @dataclass(frozen=True)
@@ -50,8 +52,7 @@ def build_agy_command(
     """Construct a reproducible non-interactive `agy -p` argv list."""
     argv = [
         "agy",
-        "-p",
-        prompt,
+        f"-p={prompt}",
         "--model",
         model,
         "--output-format",
@@ -67,33 +68,7 @@ def build_agy_command(
 
 
 def _extract_step_tool_call(step_update: dict[str, Any]) -> dict[str, Any] | None:
-    """Extract a normalized tool-call record from a completed `agy` `step_update` event."""
-    step_type = str(step_update.get("step_type") or "")
-    if step_type in ("", "user_input", "agent_response", "planner_response", "thinking"):
-        return None
-    if step_update.get("state") not in ("DONE", "ERROR", "FAILED"):
-        return None
-
-    tool_name = str(
-        step_update.get("tool_name")
-        or step_update.get("mcp_tool_name")
-        or step_update.get("name")
-        or step_type
-    )
-    server_name = step_update.get("server_name") or step_update.get("mcp_server")
-    if isinstance(server_name, str) and server_name and server_name not in tool_name:
-        full_name = f"{server_name}:{tool_name}"
-    else:
-        full_name = tool_name
-
-    return {
-        "step_index": step_update.get("step_index"),
-        "step_type": step_type,
-        "name": full_name,
-        "state": step_update.get("state"),
-        "duration_seconds": step_update.get("duration_seconds"),
-        "error": step_update.get("error"),
-    }
+    return cast(dict[str, Any] | None, extract_agy_stream_tool_call(step_update))
 
 
 def parse_agy_stream_json(raw_stdout: str) -> dict[str, Any]:
@@ -205,6 +180,8 @@ def run_agy(
     timeout_s: float = 300.0,
     no_server: bool = True,
     extra_args: Sequence[str] = (),
+    stdout_path: Path | None = None,
+    stderr_path: Path | None = None,
 ) -> AgyRunResult:
     """Execute `agy -p` inside `cwd` with bounded process-group supervision."""
     argv = build_agy_command(
@@ -216,21 +193,31 @@ def run_agy(
     )
     t0 = time.monotonic()
     outer_timeout = timeout_s + 20.0 if timeout_s > 0 else 600.0
-
-    proc = subprocess.Popen(
-        argv,
-        cwd=cwd,
-        env=dict(env) if env is not None else None,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        start_new_session=True,
-    )
     stdout_buf = bytearray()
     stderr_buf = bytearray()
     timed_out = False
+    stdout_fh = None
+    stderr_fh = None
+    proc: subprocess.Popen[bytes] | None = None
 
     try:
+        if stdout_path is not None:
+            stdout_path.parent.mkdir(parents=True, exist_ok=True)
+            stdout_fh = stdout_path.open("wb")
+        if stderr_path is not None:
+            stderr_path.parent.mkdir(parents=True, exist_ok=True)
+            stderr_fh = stderr_path.open("wb")
+
+        proc = subprocess.Popen(
+            argv,
+            cwd=cwd,
+            env=dict(env) if env is not None else None,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+
         with selectors.DefaultSelector() as selector:
             assert proc.stdout is not None and proc.stderr is not None
             os.set_blocking(proc.stdout.fileno(), False)
@@ -250,16 +237,27 @@ def run_agy(
                         continue
                     if key.data == "stdout":
                         stdout_buf.extend(chunk)
+                        if stdout_fh is not None:
+                            stdout_fh.write(chunk)
+                            stdout_fh.flush()
                     else:
                         stderr_buf.extend(chunk)
+                        if stderr_fh is not None:
+                            stderr_fh.write(chunk)
+                            stderr_fh.flush()
     finally:
-        with suppress(ProcessLookupError, PermissionError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        with suppress(subprocess.TimeoutExpired):
-            proc.wait(timeout=2.0)
-        for stream in (proc.stdout, proc.stderr):
-            if stream is not None:
-                stream.close()
+        for fh in (stdout_fh, stderr_fh):
+            if fh is not None:
+                with suppress(OSError):
+                    fh.close()
+        if proc is not None:
+            with suppress(ProcessLookupError, PermissionError, OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            with suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=2.0)
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    stream.close()
 
     wall_s = round(time.monotonic() - t0, 3)
     stdout_text = stdout_buf.decode("utf-8", errors="ignore")
@@ -274,7 +272,10 @@ def run_agy(
             and ("mcp" in tc["name"].lower() or "lemmata" in tc["name"].lower())
         }
     )
-    exit_code = 124 if timed_out else (proc.returncode if proc.returncode is not None else 1)
+    rc = proc.returncode if proc is not None else None
+    if not timed_out and rc == 3 and "DEADLINE_EXCEEDED" in stderr_text:
+        timed_out = True
+    exit_code = 124 if (timed_out and rc != 3) else (rc if rc is not None else 1)
     return AgyRunResult(
         argv=argv,
         exit_code=exit_code,
