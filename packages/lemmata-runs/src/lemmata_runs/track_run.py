@@ -31,7 +31,9 @@ import json
 import math
 import os
 import re
+import shlex
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -39,9 +41,16 @@ import tempfile
 import threading
 import time
 import uuid
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+_fcntl: Any
+try:
+    import fcntl as _fcntl
+except ImportError:
+    _fcntl = None
 
 _CONVENTIONS_REL = "lemmata/conventions.yaml"
 _CLAIMS_DIR_REL = "lemmata/claims"
@@ -140,7 +149,9 @@ def _utc_now_iso() -> str:
 def _clean_stage(raw: str | None, max_chars: int = 80) -> str:
     if not raw:
         return ""
-    cleaned = re.sub(r"\s+", " ", raw).strip(" \t\r\n:|-–—")
+    cleaned = re.sub(r"\s+", " ", raw).strip(" \t\r\n:|-–—=*")
+    if sum(1 for ch in cleaned if ch.isalnum()) < 2:
+        return ""
     if len(cleaned) <= max_chars:
         return cleaned
     if max_chars <= 3:
@@ -485,7 +496,20 @@ def _parse_scalar(raw: str) -> Any:
         return text
 
 
-def _parse_params_args(raw_params: list[str] | None) -> dict[str, Any]:
+def _validate_finite_json(value: Any, flag_name: str) -> None:
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(f"Non-finite float {value!r} is not allowed in {flag_name}.")
+    if isinstance(value, dict):
+        for v in value.values():
+            _validate_finite_json(v, flag_name)
+    elif isinstance(value, list):
+        for v in value:
+            _validate_finite_json(v, flag_name)
+
+
+def _parse_params_args(
+    raw_params: list[str] | None, *, flag_name: str = "--params"
+) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for entry in raw_params or []:
         text = entry.strip()
@@ -495,9 +519,10 @@ def _parse_params_args(raw_params: list[str] | None) -> dict[str, Any]:
             try:
                 parsed = json.loads(text)
             except ValueError as exc:
-                raise ValueError(f"Invalid JSON for --params: {exc}") from exc
+                raise ValueError(f"Invalid JSON for {flag_name}: {exc}") from exc
             if not isinstance(parsed, dict):
-                raise ValueError("--params JSON value must be an object/dict.")
+                raise ValueError(f"{flag_name} JSON value must be an object/dict.")
+            _validate_finite_json(parsed, flag_name)
             for k, v in parsed.items():
                 out[str(k)] = v
             continue
@@ -506,33 +531,161 @@ def _parse_params_args(raw_params: list[str] | None) -> dict[str, Any]:
             if not chunk:
                 continue
             if "=" not in chunk:
-                raise ValueError(f"Invalid --params item {chunk!r}; expected JSON object or key=value.")
+                raise ValueError(
+                    f"Invalid {flag_name} item {chunk!r}; expected JSON object or key=value."
+                )
             k, v = chunk.split("=", 1)
             key = k.strip()
             if not key:
-                raise ValueError(f"Empty key in --params item {chunk!r}.")
-            out[key] = _parse_scalar(v)
+                raise ValueError(f"Empty key in {flag_name} item {chunk!r}.")
+            scalar = _parse_scalar(v)
+            _validate_finite_json(scalar, flag_name)
+            out[key] = scalar
     return out
+
+
+def _extract_stdout_observables(stdout: bytes) -> dict[str, Any]:
+    """Extract and merge lightweight scalar observables from stdout JSON marker lines."""
+    prefixes = (b"METRICS_JSON:", b"JSON_VERIFY:", b"LEMMATA_OBS:")
+    extracted: dict[str, Any] = {}
+    for raw_line in stdout.splitlines():
+        stripped = raw_line.strip()
+        matched_prefix = next((p for p in prefixes if stripped.startswith(p)), None)
+        if matched_prefix is None:
+            continue
+        payload_bytes = stripped[len(matched_prefix) :].strip()
+        if not payload_bytes:
+            continue
+        try:
+            parsed = json.loads(payload_bytes.decode("utf-8", errors="ignore"))
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(parsed, dict):
+            continue
+        for k, v in parsed.items():
+            key = str(k).strip()
+            if not key:
+                continue
+            if (
+                isinstance(v, (bool, int))
+                or (isinstance(v, float) and math.isfinite(v))
+                or (isinstance(v, str) and len(v) <= 120)
+            ):
+                extracted[key] = v
+    return extracted
+
+
+def _compute_code_and_convention_hashes(
+    ws: Path, source_files: list[str]
+) -> tuple[str | None, str | None, str | None, str | None]:
+    """Best-effort computation of `(logic_hash, ast_hash, source_hash, conventions_sha256)`."""
+    logic_hash: str | None = None
+    ast_hash: str | None = None
+    source_hash: str | None = None
+    conventions_sha256: str | None = None
+
+    ws_res = ws.resolve()
+    local_py_paths: list[Path] = []
+    for src in source_files:
+        if not src or not src.endswith(".py"):
+            continue
+        p = Path(src)
+        try:
+            resolved = p.expanduser().resolve() if p.is_absolute() else (ws_res / p).resolve()
+        except OSError:
+            continue
+        if resolved.is_relative_to(ws_res) and resolved.is_file():
+            local_py_paths.append(resolved)
+
+    if local_py_paths:
+        try:
+            from lemmata_core.codehash import hash_python_files
+
+            cv = hash_python_files(local_py_paths, root=ws_res)
+            logic_hash = cv.logic_hash
+            ast_hash = cv.ast_hash
+            source_hash = cv.source_hash
+        except Exception:
+            pass
+
+    conv_path = ws_res / _CONVENTIONS_REL
+    if conv_path.is_file():
+        try:
+            from lemmata_core.conventions import load_conventions
+
+            conventions_sha256 = load_conventions(conv_path).canonical_sha256()
+        except Exception:
+            pass
+
+    return logic_hash, ast_hash, source_hash, conventions_sha256
 
 
 def _extract_source_files(cmd: list[str], ws: Path) -> list[str]:
     found: list[str] = []
     seen: set[str] = set()
     ws_res = ws.resolve()
-    for tok in cmd:
-        if not tok or tok.startswith("-"):
-            continue
-        if not tok.endswith(".py"):
-            continue
-        p = Path(tok)
-        full = p.expanduser().resolve() if p.is_absolute() else (ws_res / p).resolve()
+    _shell_names = {"bash", "sh", "zsh"}
+
+    def _add_py_token(tok: str, *, require_existing_for_shell: bool = False) -> None:
+        cleaned = tok.strip().strip("'\"")
+        if not cleaned or cleaned.startswith("-") or not cleaned.endswith(".py"):
+            return
+        p = Path(cleaned)
+        try:
+            full = p.expanduser().resolve() if p.is_absolute() else (ws_res / p).resolve()
+        except OSError:
+            return
+        if require_existing_for_shell and (not full.is_relative_to(ws_res) or not full.is_file()):
+            return
         try:
             rel = full.relative_to(ws_res).as_posix()
         except ValueError:
-            rel = tok
+            rel = cleaned
         if rel not in seen:
             seen.add(rel)
             found.append(rel)
+
+    _shell_long_arg_opts = {"--rcfile", "--init-file"}
+    i = 0
+    while i < len(cmd):
+        tok = cmd[i]
+        if tok and Path(tok).name in _shell_names:
+            j = i + 1
+            saw_c = False
+            while j < len(cmd):
+                opt = cmd[j]
+                if opt == "--":
+                    j += 1
+                    break
+                if opt.startswith("--"):
+                    if opt in _shell_long_arg_opts and j + 1 < len(cmd):
+                        j += 2
+                    else:
+                        j += 1
+                    continue
+                if opt.startswith(("+", "-")) and len(opt) > 1:
+                    flags = opt[1:]
+                    if opt.startswith("-") and "c" in flags:
+                        saw_c = True
+                    j += 2 if "o" in flags else 1
+                    continue
+                break
+            if saw_c and j < len(cmd):
+                script_str = cmd[j]
+                try:
+                    lexer = shlex.shlex(script_str, posix=True, punctuation_chars=True)
+                    lexer.whitespace_split = True
+                    inner_tokens = list(lexer)
+                except ValueError:
+                    inner_tokens = re.findall(r"[\w./-]+\.py\b", script_str)
+                for inner in inner_tokens:
+                    _add_py_token(inner, require_existing_for_shell=True)
+                i = j + 1
+                continue
+            i = max(i + 1, j)
+            continue
+        _add_py_token(tok)
+        i += 1
     return found
 
 
@@ -719,6 +872,11 @@ def _build_runcard_dict(
     progress: dict[str, Any] | None,
     figures: list[str] | None = None,
     data_files: list[str] | None = None,
+    observables: dict[str, Any] | None = None,
+    logic_hash: str | None = None,
+    ast_hash: str | None = None,
+    source_hash: str | None = None,
+    conventions_sha256: str | None = None,
     overall_health: str = "unverified",
     runtime_seconds: float | None = None,
 ) -> dict[str, Any]:
@@ -732,12 +890,12 @@ def _build_runcard_dict(
         "status": status,
         "scientific_intent": scientific_intent.strip(),
         "claim_ids": list(claim_ids),
-        "logic_hash": None,
-        "ast_hash": None,
-        "source_hash": None,
-        "conventions_sha256": None,
+        "logic_hash": logic_hash,
+        "ast_hash": ast_hash,
+        "source_hash": source_hash,
+        "conventions_sha256": conventions_sha256,
         "parameters": {"physical": dict(physical_params), "numerical": {}},
-        "observables": {},
+        "observables": dict(observables or {}),
         "source_files": list(source_files),
         "health_checks": [],
         "overall_health": overall_health,
@@ -748,7 +906,7 @@ def _build_runcard_dict(
         "data_files": list(data_files or []),
         "pinned": False,
         "tags": tags,
-        "host": None,
+        "host": socket.gethostname(),
         "started_at": started_at,
         "runtime_seconds": runtime_seconds,
     }
@@ -889,9 +1047,182 @@ def _read_existing_runcard(ws: Path, run_id: str) -> dict[str, Any] | None:
     return None
 
 
-def _persist_runcard(ws: Path, card: dict[str, Any]) -> None:
+@contextlib.contextmanager
+def _runs_lock(ws: Path) -> Iterator[None]:
+    lock_path = (ws.expanduser().resolve() / _RUNS_DB_REL).parent / ".runs.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+", encoding="utf-8") as fh:
+        if _fcntl is not None:
+            _fcntl.flock(fh.fileno(), _fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if _fcntl is not None:
+                _fcntl.flock(fh.fileno(), _fcntl.LOCK_UN)
+
+
+def _persist_runcard_unlocked(ws: Path, card: dict[str, Any]) -> None:
     _upsert_runs_jsonl(ws / _RUNS_JSONL_REL, card)
     _upsert_runs_sqlite(ws / _RUNS_DB_REL, card)
+
+
+def _persist_runcard(ws: Path, card: dict[str, Any]) -> None:
+    with _runs_lock(ws):
+        _persist_runcard_unlocked(ws, card)
+
+
+def _is_pid_definitely_dead(pid: int) -> bool:
+    if pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    return False
+
+
+def _elapsed_from_iso(started_at: Any, updated_at: Any) -> float | None:
+    if not isinstance(started_at, str) or not isinstance(updated_at, str):
+        return None
+    try:
+        t0 = datetime.fromisoformat(started_at.replace("Z", "+00:00"))
+        t1 = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
+        return round(max(0.0, (t1 - t0).total_seconds()), 2)
+    except ValueError:
+        return None
+
+
+def _read_progress_sidecar(root: Path, run_id: str) -> tuple[Path | None, dict[str, Any] | None]:
+    try:
+        safe_id = _sanitize_run_id(run_id)
+    except ValueError:
+        return None, None
+    sidecar_path = root / _PROGRESS_DIR_REL / f"{safe_id}.json"
+    if not sidecar_path.is_file():
+        return sidecar_path, None
+    try:
+        parsed = json.loads(sidecar_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return sidecar_path, None
+    return sidecar_path, (parsed if isinstance(parsed, dict) else None)
+
+
+def reconcile_stale_running_runs(ws: Path) -> list[str]:
+    """Mark dead-PID `track_run_wrapper` RunCards stuck in `running` as `cancelled`."""
+    root = Path(ws).expanduser().resolve()
+    jsonl_path = root / _RUNS_JSONL_REL
+    db_path = root / _RUNS_DB_REL
+    if not jsonl_path.is_file() and not db_path.is_file():
+        return []
+    if jsonl_path.exists() and not os.access(jsonl_path, os.W_OK):
+        return []
+
+    local_host = socket.gethostname()
+    my_pid = os.getpid()
+    reconciled: list[str] = []
+
+    with _runs_lock(root):
+        cards_by_id: dict[str, dict[str, Any]] = {}
+        non_running_ids: set[str] = set()
+
+        if db_path.is_file():
+            with contextlib.suppress(sqlite3.Error, OSError):
+                conn = sqlite3.connect(str(db_path), timeout=5.0)
+                try:
+                    rows = conn.execute("SELECT card_json FROM runs").fetchall()
+                    for row in rows:
+                        with contextlib.suppress(ValueError):
+                            parsed = json.loads(str(row[0]))
+                            if isinstance(parsed, dict) and parsed.get("run_id"):
+                                rid = str(parsed["run_id"])
+                                cards_by_id[rid] = parsed
+                                if parsed.get("status") != "running":
+                                    non_running_ids.add(rid)
+                finally:
+                    conn.close()
+
+        if jsonl_path.is_file():
+            with contextlib.suppress(OSError):
+                for raw_line in jsonl_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    stripped = raw_line.strip()
+                    if not stripped:
+                        continue
+                    with contextlib.suppress(ValueError):
+                        parsed = json.loads(stripped)
+                        if isinstance(parsed, dict) and parsed.get("run_id"):
+                            rid = str(parsed["run_id"])
+                            if parsed.get("status") != "running":
+                                non_running_ids.add(rid)
+                            cards_by_id[rid] = parsed
+
+        for run_id, card in cards_by_id.items():
+            if run_id in non_running_ids or card.get("status") != "running":
+                continue
+            tags = card.get("tags") or []
+            if not isinstance(tags, list) or "track_run_wrapper" not in tags:
+                continue
+            host = card.get("host")
+            if host not in (None, "", local_host):
+                continue
+            prog = card.get("progress")
+            if not isinstance(prog, dict):
+                continue
+            pid = prog.get("pid")
+            if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1 or pid == my_pid:
+                continue
+            if not _is_pid_definitely_dead(pid):
+                continue
+
+            sidecar_path, sidecar = _read_progress_sidecar(root, run_id)
+            if isinstance(sidecar, dict) and sidecar.get("state") not in (None, "running"):
+                continue
+
+            now_iso = _utc_now_iso()
+            updated_prog = dict(prog)
+            if isinstance(sidecar, dict):
+                for key in ("completed", "total", "pct", "stage", "elapsed_seconds", "updated_at"):
+                    if sidecar.get(key) is not None:
+                        updated_prog[key] = sidecar[key]
+            freshest_updated = updated_prog.get("updated_at")
+            updated_prog["state"] = "cancelled"
+            updated_prog["pid"] = None
+            updated_prog["updated_at"] = now_iso
+
+            updated_card = dict(card)
+            updated_card["status"] = "cancelled"
+            updated_card["progress"] = updated_prog
+            if updated_card.get("runtime_seconds") is None:
+                elapsed = updated_prog.get("elapsed_seconds")
+                if (
+                    isinstance(elapsed, (int, float))
+                    and not isinstance(elapsed, bool)
+                    and math.isfinite(float(elapsed))
+                    and float(elapsed) > 0.0
+                ):
+                    updated_card["runtime_seconds"] = round(float(elapsed), 2)
+                else:
+                    iso_elapsed = _elapsed_from_iso(updated_card.get("started_at"), freshest_updated)
+                    if iso_elapsed is not None:
+                        updated_card["runtime_seconds"] = iso_elapsed
+                    elif (
+                        isinstance(elapsed, (int, float))
+                        and not isinstance(elapsed, bool)
+                        and math.isfinite(float(elapsed))
+                    ):
+                        updated_card["runtime_seconds"] = round(max(0.0, float(elapsed)), 2)
+
+            _persist_runcard_unlocked(root, updated_card)
+            if sidecar_path is not None and isinstance(sidecar, dict):
+                updated_sidecar = dict(sidecar)
+                updated_sidecar["state"] = "cancelled"
+                updated_sidecar["pid"] = None
+                updated_sidecar["updated_at"] = now_iso
+                with contextlib.suppress(OSError):
+                    _atomic_write_json(sidecar_path, updated_sidecar)
+            reconciled.append(run_id)
+    return reconciled
 
 
 def _progress_snapshot(state: dict[str, Any]) -> dict[str, Any]:
@@ -934,6 +1265,7 @@ def run_tracked(
     claim_ids: list[str] | None = None,
     name: str | None = None,
     params: dict[str, Any] | None = None,
+    observables: dict[str, Any] | None = None,
     scientific_intent: str = "",
     auto_register: bool | None = None,
     trigger_curate: bool = True,
@@ -946,7 +1278,7 @@ def run_tracked(
     exports `LEMMATA_TRACKED_RUN_ID`, and auto-discovers new/updated figures & data files on exit.
     """
     is_auto_id = run_id is None or not run_id.strip() or run_id.strip().lower() == "auto"
-    has_meta = bool(study or claim_ids or name or params or scientific_intent.strip())
+    has_meta = bool(study or claim_ids or name or params or observables or scientific_intent.strip())
     should_register = auto_register if auto_register is not None else (is_auto_id or has_meta)
 
     safe_id = f"run-{uuid.uuid4().hex[:8]}" if is_auto_id else _sanitize_run_id(run_id or "")
@@ -959,6 +1291,9 @@ def run_tracked(
     )
     source_files = _extract_source_files(cmd, ws)
     eff_intent = scientific_intent.strip() or _extract_script_docstring(ws, source_files)
+    logic_hash, ast_hash, source_hash, conventions_sha256 = _compute_code_and_convention_hashes(
+        ws, source_files
+    )
 
     started_mono = time.monotonic()
     started_iso = datetime.now(UTC).isoformat(timespec="microseconds")
@@ -993,6 +1328,7 @@ def run_tracked(
     tracker = _ProgressTracker()
     capture_dir = ws / _RUN_STDOUT_DIR_REL
     capture = capture_dir.is_dir() and capture_dir.resolve() == capture_dir
+    tail_lock = threading.Lock()
     tail = bytearray()
     tail_limit = 256 * 1024
     stdout_bytes = 0
@@ -1006,10 +1342,11 @@ def run_tracked(
             if not chunk:
                 break
             if target is sys.stdout:
-                stdout_bytes += len(chunk)
-                tail.extend(chunk)
-                if len(tail) > 2 * tail_limit:
-                    del tail[:-tail_limit]
+                with tail_lock:
+                    stdout_bytes += len(chunk)
+                    tail.extend(chunk)
+                    if len(tail) > 2 * tail_limit:
+                        del tail[:-tail_limit]
             try:
                 target.buffer.write(chunk)
                 target.buffer.flush()
@@ -1060,6 +1397,10 @@ def run_tracked(
         nonlocal interrupted
         interrupted = signum
         if proc is not None:
+            if os.name == "posix":
+                with contextlib.suppress(OSError):
+                    os.killpg(proc.pid, signum)
+                    return
             with contextlib.suppress(OSError):
                 proc.send_signal(signum)
 
@@ -1075,6 +1416,9 @@ def run_tracked(
         initial_card: dict[str, Any] | None = None
         existing_legacy_card = None if should_register else _read_existing_runcard(ws, safe_id)
         retry = existing_legacy_card is not None and "track_run_wrapper" in existing_legacy_card.get("tags", [])
+        if should_register or existing_legacy_card is not None:
+            with contextlib.suppress(Exception):
+                reconcile_stale_running_runs(ws)
         if should_register or retry:
             state["pid"] = os.getpid()
             _flush(force=True)
@@ -1090,6 +1434,11 @@ def run_tracked(
                 source_files=source_files,
                 scientific_intent=eff_intent,
                 progress=_progress_snapshot(state),
+                observables=dict(observables or {}),
+                logic_hash=logic_hash,
+                ast_hash=ast_hash,
+                source_hash=source_hash,
+                conventions_sha256=conventions_sha256,
             )
             if existing_legacy_card is not None:
                 for field in ("name", "claim_ids", "parameters", "pinned", "scientific_intent"):
@@ -1134,6 +1483,7 @@ def run_tracked(
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     bufsize=0,
+                    start_new_session=(os.name == "posix"),
                 )
                 if interrupted is not None:
                     _forward_signal(interrupted, None)
@@ -1156,6 +1506,8 @@ def run_tracked(
                 t_hb.join(timeout=1.0)
         finally:
             stop_heartbeat.set()
+            cancel_sigs = {signal.SIGINT, signal.SIGTERM}
+            was_cancelled = (interrupted in cancel_sigs) or (rc in (-signal.SIGINT, -signal.SIGTERM))
             with state_lock:
                 state["exit_code"] = rc
                 state["pid"] = None
@@ -1164,11 +1516,18 @@ def run_tracked(
                     if state["total"] is not None:
                         state["completed"] = state["total"]
                     state["pct"] = 100.0
+                elif was_cancelled:
+                    state["state"] = "cancelled"
                 else:
                     state["state"] = "failed"
                 _flush(force=True)
                 final_progress = _progress_snapshot(state)
                 elapsed_s = float(state["elapsed_seconds"])
+
+            with tail_lock:
+                tail_snapshot = bytes(tail)
+                stdout_bytes_snap = stdout_bytes
+                stdout_complete_snap = stdout_complete
 
             if capture:
                 try:
@@ -1176,8 +1535,8 @@ def run_tracked(
                         "run_id": safe_id,
                         "started_at": started_iso,
                         "exit_code": rc,
-                        "truncated": not stdout_complete or stdout_bytes > tail_limit,
-                        "stdout": tail[-tail_limit:].decode("utf-8", errors="replace"),
+                        "truncated": not stdout_complete_snap or stdout_bytes_snap > tail_limit,
+                        "stdout": tail_snapshot[-tail_limit:].decode("utf-8", errors="replace"),
                     })
                 except OSError as exc:
                     print(f"Could not save run output: {exc}", file=sys.stderr)
@@ -1188,12 +1547,26 @@ def run_tracked(
                 if current is not None and (not initial_card or current.get("started_at") == started_iso):
                     new_figures, new_data = _discover_new_artifacts(ws, before_artifacts)
                     current["source_files"] = _merge_unique(current.get("source_files"), source_files)
+                    if not current.get("logic_hash") and logic_hash:
+                        current["logic_hash"] = logic_hash
+                    if not current.get("ast_hash") and ast_hash:
+                        current["ast_hash"] = ast_hash
+                    if not current.get("source_hash") and source_hash:
+                        current["source_hash"] = source_hash
+                    if not current.get("conventions_sha256") and conventions_sha256:
+                        current["conventions_sha256"] = conventions_sha256
                     if rc == 0:
                         current["figures"] = _merge_unique(current.get("figures"), new_figures)
-                        if hashes and stdout_complete and stdout_bytes <= tail_limit:
-                            tag = _save_metrics(ws, safe_id, started_iso, hashes, bytes(tail))
+                        if hashes and stdout_complete_snap and stdout_bytes_snap <= tail_limit:
+                            tag = _save_metrics(ws, safe_id, started_iso, hashes, tail_snapshot)
                             if tag:
                                 current["tags"] = _merge_unique(current.get("tags"), [tag])
+                        merged_obs = dict(current.get("observables") or {})
+                        for k, v in _extract_stdout_observables(tail_snapshot).items():
+                            merged_obs.setdefault(k, v)
+                        for k, v in (observables or {}).items():
+                            merged_obs.setdefault(k, v)
+                        current["observables"] = merged_obs
                     current["data_files"] = _merge_unique(current.get("data_files"), new_data)
                     if not str(current.get("scientific_intent") or "").strip() and eff_intent:
                         current["scientific_intent"] = eff_intent
@@ -1203,6 +1576,8 @@ def run_tracked(
                     if rc == 0:
                         if current.get("status") in {"planned", "running", None}:
                             current["status"] = "success"
+                    elif was_cancelled:
+                        current["status"] = "cancelled"
                     else:
                         current["status"] = "failed"
                         current["overall_health"] = "fail"
@@ -1257,6 +1632,14 @@ def _build_arg_parser(*, include_command: bool) -> argparse.ArgumentParser:
         help="Physical params as JSON object or comma-separated key=value pairs",
     )
     parser.add_argument(
+        "--obs",
+        "--observables",
+        dest="observables",
+        action="append",
+        default=None,
+        help="Scalar observables as JSON object or comma-separated key=value pairs",
+    )
+    parser.add_argument(
         "--intent",
         "--scientific-intent",
         dest="scientific_intent",
@@ -1293,7 +1676,8 @@ def main(argv: list[str] | None = None) -> int:
     ws = Path(args.workspace) if args.workspace else None
     try:
         claim_ids = _parse_claim_args(args.claims)
-        params = _parse_params_args(args.params)
+        params = _parse_params_args(args.params, flag_name="--params")
+        obs = _parse_params_args(args.observables, flag_name="--obs")
         rc = run_tracked(
             args.run_id,
             command,
@@ -1302,6 +1686,7 @@ def main(argv: list[str] | None = None) -> int:
             claim_ids=claim_ids or None,
             name=args.name,
             params=params or None,
+            observables=obs or None,
             scientific_intent=args.scientific_intent or "",
             trigger_curate=not bool(args.no_curate),
         )

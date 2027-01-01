@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
@@ -148,6 +149,65 @@ def detect_changed_lab_notes(
     return changed, observed
 
 
+_SPLIT_BRAIN_SKIP_DIRS = frozenset(
+    {".git", ".obsidian", ".venv", "node_modules", "__pycache__", ".lemmata"}
+)
+
+
+def _is_nonblank_file(path: Path) -> bool:
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size == 0:
+            return False
+        return bool(path.read_text(encoding="utf-8", errors="ignore").strip())
+    except OSError:
+        return False
+
+
+def detect_split_brain_notes(project_root: Path | str, *, max_hits: int = 50) -> list[str]:
+    """Detect ad-hoc note or backtrack files written at workspace root outside `lemmata/`."""
+    root = Path(project_root).expanduser().resolve()
+    lemmata_dir = (root / "lemmata").resolve()
+    hits: list[str] = []
+    for name in ("progress.md", "notes.md", "BACKTRACKS.md"):
+        cand = root / name
+        if not _is_nonblank_file(cand):
+            continue
+        try:
+            resolved = cand.resolve()
+            if not resolved.is_relative_to(root) or resolved.is_relative_to(lemmata_dir):
+                continue
+            hits.append(resolved.relative_to(root).as_posix())
+        except OSError:
+            continue
+    root_notes = root / "notes"
+    if root_notes.is_dir() and not root_notes.is_symlink():
+        for dirpath, dirnames, filenames in os.walk(root_notes, followlinks=False):
+            dirnames[:] = sorted(
+                d for d in dirnames if d not in _SPLIT_BRAIN_SKIP_DIRS and not d.startswith(".")
+            )
+            for fname in sorted(filenames):
+                if len(hits) >= max_hits:
+                    break
+                if (
+                    not fname.lower().endswith(".md")
+                    or fname.startswith(".")
+                    or fname.lower() == "readme.md"
+                ):
+                    continue
+                path = Path(dirpath) / fname
+                if not _is_nonblank_file(path):
+                    continue
+                try:
+                    resolved = path.resolve()
+                    if resolved.is_relative_to(root) and not resolved.is_relative_to(lemmata_dir):
+                        hits.append(resolved.relative_to(root).as_posix())
+                except OSError:
+                    continue
+            if len(hits) >= max_hits:
+                break
+    return sorted(dict.fromkeys(hits))
+
+
 def write_lab_note(
     project_root: Path | str,
     *,
@@ -159,19 +219,27 @@ def write_lab_note(
     """Atomically write a Markdown Lab Note under `lemmata/notes/<slug>.md`."""
     root = Path(project_root).expanduser().resolve()
     raw_slug = slug.strip()
+    if not raw_slug:
+        raise ValueError("Lab note slug must contain at least one alphanumeric character.")
+    if ".." in raw_slug or "/" in raw_slug or "\\" in raw_slug:
+        raise ValueError(
+            f"Lab note slug must be a flat filename without path separators or '..': {slug!r}"
+        )
     if raw_slug.lower().endswith(".md"):
         raw_slug = raw_slug[:-3]
     safe_slug = _SLUG_SAFE_RE.sub("-", raw_slug).strip("._-")
     if not safe_slug:
         raise ValueError("Lab note slug must contain at least one alphanumeric character.")
     notes_root: Path = (root / NOTES_REL).resolve()
+    if not notes_root.is_relative_to(root):
+        raise ValueError(f"Lab note directory escapes workspace root: {NOTES_REL}/")
     target: Path = (notes_root / f"{safe_slug}.md").resolve()
     if not target.is_relative_to(notes_root):
         raise ValueError(f"Lab note path escapes {NOTES_REL}/: {slug!r}")
     if target.exists() and not overwrite:
         raise FileExistsError(f"Lab note already exists: {target.relative_to(root).as_posix()}")
 
-    clean_title = title.strip()
+    clean_title = re.sub(r"\s+", " ", title).strip()
     clean_body = body.strip()
     if clean_title and not clean_body.startswith("# "):
         content = f"# {clean_title}\n\n{clean_body}\n" if clean_body else f"# {clean_title}\n"

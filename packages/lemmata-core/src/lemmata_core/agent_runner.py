@@ -441,6 +441,8 @@ def _looks_like_mcp_error_payload(tool_name: str, result_text: str) -> bool:
 def parse_agent_stream_json(raw_jsonl: str) -> tuple[str, list[dict[str, Any]]]:
     """Parse headless `claude`, `codex`, or `agy` stream-JSON JSONL output."""
     assistant_chunks: list[str] = []
+    agy_result_response: str | None = None
+    agy_step_texts: dict[int | str, str] = {}
     agy_text_deltas: list[str] = []
     tool_calls: list[dict[str, Any]] = []
     tool_by_id: dict[str, dict[str, Any]] = {}
@@ -502,15 +504,28 @@ def parse_agent_stream_json(raw_jsonl: str) -> tuple[str, list[dict[str, Any]]]:
                 tc_ref["is_error"] = is_err
         elif ev_type == "result" and ev.get("result") and not assistant_chunks:
             assistant_chunks.append(str(ev["result"]))
-        elif str(ev.get("event") or "") == "result" and isinstance(ev.get("result"), dict):
-            resp = ev["result"].get("response")
-            if isinstance(resp, str) and resp.strip() and not assistant_chunks:
-                assistant_chunks.append(resp)
+        elif str(ev.get("event") or "") == "result":
+            res_obj = ev.get("result")
+            resp: Any = (
+                res_obj.get("response")
+                if isinstance(res_obj, dict)
+                else (res_obj if isinstance(res_obj, str) else None)
+            )
+            if not (isinstance(resp, str) and resp.strip()):
+                resp = ev.get("response")
+            if isinstance(resp, str) and resp.strip():
+                agy_result_response = resp
         elif str(ev.get("event") or "") == "step_update" and isinstance(ev.get("step_update"), dict):
             su = ev["step_update"]
             delta = su.get("text_delta")
             if isinstance(delta, str) and delta:
                 agy_text_deltas.append(delta)
+            elif str(su.get("step_type") or "") in ("agent_response", "planner_response"):
+                full_txt = su.get("text") or su.get("markdown")
+                if isinstance(full_txt, str) and full_txt.strip():
+                    sidx_raw = su.get("step_index")
+                    step_key: int | str = sidx_raw if isinstance(sidx_raw, int) else f"idx-{idx}"
+                    agy_step_texts[step_key] = full_txt
             extracted = extract_agy_stream_tool_call(su)
             if extracted is not None:
                 sidx = extracted.get("step_index")
@@ -566,9 +581,14 @@ def parse_agent_stream_json(raw_jsonl: str) -> tuple[str, list[dict[str, Any]]]:
                     }
                 )
 
-    if not assistant_chunks and agy_text_deltas:
-        joined = "".join(agy_text_deltas).strip()
-        if joined:
-            assistant_chunks.append(joined)
+    if not assistant_chunks:
+        if agy_result_response:
+            assistant_chunks.append(agy_result_response)
+        elif agy_step_texts:
+            assistant_chunks.extend(agy_step_texts.values())
+        elif agy_text_deltas:
+            joined = "".join(agy_text_deltas).strip()
+            if joined:
+                assistant_chunks.append(joined)
 
     return "\n\n".join(c.strip() for c in assistant_chunks if c.strip()), tool_calls

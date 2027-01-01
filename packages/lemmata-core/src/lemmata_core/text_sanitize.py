@@ -112,9 +112,66 @@ def clean_figure_caption(raw: str | None, *paths: str | None) -> str:
     return text
 
 
+_CODE_OR_WINPATH_SPAN_RE = re.compile(
+    r"```[\s\S]*?```"
+    r"|~~~[\s\S]*?~~~"
+    r"|``(?:[^`\n]|`(?!`))+``"
+    r"|`[^`\n]+`"
+    r"|\b[A-Za-z]:\\{1,2}[^\s\"'`${}|\\]+\\{1,2}[^\s\"'`${}|]+"
+)
+_MATH_SPAN_RE = re.compile(
+    r"\$\$[\s\S]*?\$\$"
+    r"|\\\[[\s\S]*?\\\]"
+    r"|\\\([\s\S]*?\\\)"
+    r"|(?<!\\)\$(?!\$)(?:\\.|[^$\\\n])+(?<!\\)\$"
+)
+_DOUBLE_ESCAPED_LATEX_CMD_RE = re.compile(r"(\\+)(?=[A-Za-z]{2,})")
+_DOUBLE_ESCAPED_MATH_DELIM_RE = re.compile(r"(\\+)(?=[{}|])")
+
+
+def _collapse_even_backslashes(match: re.Match[str]) -> str:
+    slashes = match.group(1)
+    if len(slashes) >= 2 and len(slashes) % 2 == 0:
+        return "\\"
+    return slashes
+
+
+def normalize_double_escaped_latex(text: str) -> str:
+    """Collapse even-count double-escaped LaTeX macros (e.g. ``\\\\frac`` -> ``\\frac``) outside code spans.
+
+    Preserves odd backslash counts (``\\frac``, ``\\\\\\frac``), line-break ``\\\\`` followed by
+    whitespace, newlines, or brackets (e.g. ``a \\\\ b``, ``a \\\\[2pt]``), code spans (including
+    tilde fences), and Windows drive paths. Also normalizes ``\\\\{``, ``\\\\}``, and ``\\\\|``
+    inside math spans.
+    """
+    if not text or "\\\\" not in text:
+        return text
+
+    def _fix_chunk(chunk: str) -> str:
+        if "\\\\" not in chunk:
+            return chunk
+        fixed = _MATH_SPAN_RE.sub(
+            lambda m: _DOUBLE_ESCAPED_MATH_DELIM_RE.sub(_collapse_even_backslashes, m.group(0)),
+            chunk,
+        )
+        return _DOUBLE_ESCAPED_LATEX_CMD_RE.sub(_collapse_even_backslashes, fixed)
+
+    parts: list[str] = []
+    last = 0
+    for match in _CODE_OR_WINPATH_SPAN_RE.finditer(text):
+        if match.start() > last:
+            parts.append(_fix_chunk(text[last : match.start()]))
+        parts.append(match.group(0))
+        last = match.end()
+    if last < len(text):
+        parts.append(_fix_chunk(text[last:]))
+    return "".join(parts)
+
+
 __all__ = [
     "GENERIC_FIGURE_LABELS",
     "clean_figure_caption",
+    "normalize_double_escaped_latex",
     "normalize_prose_escapes",
     "normalize_regime_values",
 ]

@@ -83,6 +83,7 @@ from lemmata_kg.markdown_store import (
 from lemmata_kg.notes import (
     LabNoteSummary,
     detect_changed_lab_notes,
+    detect_split_brain_notes,
     discover_lab_notes,
     is_lab_note_path,
     write_lab_note,
@@ -198,6 +199,7 @@ __all__ = [
     "derive_core_order",
     "derive_core_order_map",
     "detect_changed_lab_notes",
+    "detect_split_brain_notes",
     "discover_lab_notes",
     "effective_claim_status",
     "ensure_main_paper_lens",

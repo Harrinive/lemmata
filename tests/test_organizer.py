@@ -2607,6 +2607,76 @@ def test_audit_does_not_inherit_registry_caption_across_directories_with_same_fi
     assert audit.uncaptioned_figure_claim_ids == ["C-B"]
 
 
+@pytest.mark.unit
+def test_audit_iteration3_calibration_question_cycles_small_core_task_md_and_draft_wording(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "task.md").write_text("# Problem statement\n", encoding="utf-8")
+    (tmp_path / "instruction.md").write_text("# Instructions\n", encoding="utf-8")
+    (tmp_path / "prompt.md").write_text("# Prompt\n", encoding="utf-8")
+    note = tmp_path / "lemmata" / "notes" / "stage1.md"
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text("# Stage 1\n", encoding="utf-8")
+
+    eng = KnowledgeGraphEngine(tmp_path)
+    # 8 claims, 3 core (37.5%) -> must NOT trigger priority_inflation now (core_count <= 3)
+    specs = [
+        ("M-01", ClaimKind.ASSUMPTION, ClaimPriority.SUPPORTING, "Model", EpistemicStatus.DRAFT),
+        ("C-01", ClaimKind.ANALYTIC, ClaimPriority.CORE, "Results", EpistemicStatus.DRAFT),
+        ("C-02", ClaimKind.NUMERIC, ClaimPriority.CORE, "Results", EpistemicStatus.DRAFT),
+        ("C-03", ClaimKind.NUMERIC, ClaimPriority.CORE, "Results", EpistemicStatus.DRAFT),
+        ("L-01", ClaimKind.ANALYTIC, ClaimPriority.SUPPORTING, "Model", EpistemicStatus.DRAFT),
+        ("L-02", ClaimKind.NUMERIC, ClaimPriority.SUPPORTING, "Model", EpistemicStatus.DRAFT),
+        ("L-03", ClaimKind.NUMERIC, ClaimPriority.SUPPORTING, "Results", EpistemicStatus.DRAFT),
+        ("Q-01", ClaimKind.QUESTION, ClaimPriority.SUPPORTING, "Model", EpistemicStatus.DRAFT),
+    ]
+    for cid, kind, prio, cluster, status in specs:
+        eng.upsert_node(
+            ClaimNode(
+                id=cid,
+                kind=kind,
+                title=f"Declarative result statement for {cid}",
+                statement="Grounded draft finding.",
+                status=status,
+                priority=prio,
+                cluster=cluster,
+                artifacts=[ArtifactRef(file="lemmata/notes/stage1.md", role="lab_note")],
+            ),
+            actor="curator",
+        )
+    # L-01 (Model) --supports--> C-01 (Results), while Q-01 (Model) --depends_on--> C-01 (Results).
+    # Excluding QUESTION from section-cycle analysis avoids a spurious Model <-> Results cycle.
+    eng.add_edge(KnowledgeEdge(source="L-01", target="C-01", kind=EdgeKind.SUPPORTS))
+    eng.add_edge(KnowledgeEdge(source="Q-01", target="C-01", kind=EdgeKind.DEPENDS_ON))
+    eng.add_edge(KnowledgeEdge(source="C-01", target="M-01", kind=EdgeKind.ASSUMES))
+    eng.add_edge(KnowledgeEdge(source="C-02", target="C-01", kind=EdgeKind.DEPENDS_ON))
+    eng.add_edge(KnowledgeEdge(source="C-03", target="C-02", kind=EdgeKind.DEPENDS_ON))
+    eng.add_edge(KnowledgeEdge(source="L-02", target="M-01", kind=EdgeKind.DEPENDS_ON))
+    eng.add_edge(KnowledgeEdge(source="L-03", target="C-02", kind=EdgeKind.DEPENDS_ON))
+
+    audit = analyze_knowledge_graph(tmp_path, include_corpus_coverage=True)
+    assert audit.priority_inflation is False
+    assert audit.section_cycle_labels == []
+    assert not any(f in audit.uncovered_families for f in ("task", "instruction", "prompt"))
+    assert "C-01" in audit.epistemic_tension_ids
+    assert any("Unverified draft claims in core support cone" in i for i in audit.issues)
+    assert not any(i.startswith("Epistemic tension in core support cone") for i in audit.issues)
+
+    # Boundary check: 4/8 core (50% with core_count > 3) DOES trigger priority_inflation,
+    # and mixed severe + draft epistemic tension distinguishes severe vs draft IDs
+    (tmp_path / "docs").mkdir(exist_ok=True)
+    (tmp_path / "docs" / "task.md").write_text("# Subdir task notes\n", encoding="utf-8")
+    l03 = eng.get_node("L-03")
+    c02 = eng.get_node("C-02")
+    assert l03 is not None and c02 is not None
+    eng.upsert_node(l03.model_copy(update={"priority": ClaimPriority.CORE}), actor="user")
+    eng.upsert_node(c02.model_copy(update={"status": EpistemicStatus.STALE}), actor="user")
+    audit2 = analyze_knowledge_graph(tmp_path, include_corpus_coverage=True)
+    assert audit2.priority_inflation is True
+    assert any("stale/refuted/quarantined=C-02" in i and "unverified draft=" in i for i in audit2.issues)
+    assert any("docs/task" in f or f == "task" for f in audit2.uncovered_families)
+
+
 
 
 

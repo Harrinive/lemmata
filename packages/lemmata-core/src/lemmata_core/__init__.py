@@ -177,6 +177,7 @@ from lemmata_core.telemetry import (
 from lemmata_core.text_sanitize import (
     GENERIC_FIGURE_LABELS,
     clean_figure_caption,
+    normalize_double_escaped_latex,
     normalize_prose_escapes,
     normalize_regime_values,
 )
@@ -335,6 +336,7 @@ __all__ = [
     "load_conventions",
     "load_lemmata_config",
     "load_workspace_receipts",
+    "normalize_double_escaped_latex",
     "normalize_prose_escapes",
     "normalize_regime_values",
     "parse_agent_stream_json",

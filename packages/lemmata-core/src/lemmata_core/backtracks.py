@@ -10,7 +10,10 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, Field
 
-_ENTRY_BLOCK_RE = re.compile(r"```yaml\s+backtrack\n(.*?)```", re.DOTALL)
+_ENTRY_BLOCK_RE = re.compile(
+    r"^(`{3,})yaml\s+backtrack[ \t]*\r?\n(.*?)^\1[ \t]*(?:\r?\n|$)",
+    re.DOTALL | re.MULTILINE,
+)
 
 
 class BacktrackEntry(BaseModel):
@@ -35,28 +38,40 @@ def load_backtracks(path: Path) -> list[BacktrackEntry]:
     text = path.read_text(encoding="utf-8")
     entries: list[BacktrackEntry] = []
     for match in _ENTRY_BLOCK_RE.finditer(text):
-        raw = yaml.safe_load(match.group(1))
+        raw = yaml.safe_load(match.group(2))
         if isinstance(raw, dict):
             entries.append(BacktrackEntry.model_validate(raw))
     return entries
 
 
+def _backtrack_fence(payload: str) -> str:
+    longest = max((len(m.group(0)) for m in re.finditer(r"`+", payload)), default=0)
+    return "`" * max(3, longest + 1)
+
+
 def append_backtrack(path: Path, entry: BacktrackEntry) -> None:
     """Append a human-readable Markdown section plus structured YAML block to `BACKTRACKS.md`."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    prefix = ""
     if not path.exists():
         path.write_text(
             "# Negative Results & Ruled-Out Regimes (`BACKTRACKS.md`)\n\n"
             "Surfaced automatically before new parameter sweeps so agents do not repeat dead ends.\n\n",
             encoding="utf-8",
         )
+    else:
+        existing_tail = path.read_text(encoding="utf-8", errors="ignore")
+        if existing_tail and not existing_tail.endswith("\n\n"):
+            prefix = "\n" if existing_tail.endswith("\n") else "\n\n"
+    yaml_payload = yaml.safe_dump(entry.model_dump(mode="json"), sort_keys=False).strip()
+    fence = _backtrack_fence(yaml_payload)
     block = (
-        f"## [{entry.id}] {entry.title}\n\n"
+        f"{prefix}## [{entry.id}] {entry.title}\n\n"
         f"- **Ruled out:** {entry.reason_ruled_out}\n"
         + (f"- **Reconsider when:** {entry.reconsider_when}\n" if entry.reconsider_when else "")
-        + "\n```yaml backtrack\n"
-        + yaml.safe_dump(entry.model_dump(mode="json"), sort_keys=False).strip()
-        + "\n```\n\n"
+        + f"\n{fence}yaml backtrack\n"
+        + yaml_payload
+        + f"\n{fence}\n\n"
     )
     with path.open("a", encoding="utf-8") as fh:
         fh.write(block)

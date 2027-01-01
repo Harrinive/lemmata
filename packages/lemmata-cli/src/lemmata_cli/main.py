@@ -77,6 +77,41 @@ app.add_typer(
 console = Console()
 
 
+def _resolve_cli_version() -> str:
+    import importlib.metadata
+
+    with contextlib.suppress(importlib.metadata.PackageNotFoundError):
+        return importlib.metadata.version("lemmata-cli")
+    with contextlib.suppress(Exception):
+        from lemmata_cli.lifecycle import load_stack_manifest
+
+        return load_stack_manifest(find_lemmata_root() / "stack.yaml").lemmata_version
+    return "0.9.0"
+
+
+def _version_callback(value: bool) -> None:
+    if value:
+        typer.echo(f"lemmata {_resolve_cli_version()}")
+        raise typer.Exit(code=0)
+
+
+@app.callback()
+def _root_callback(
+    version: Annotated[
+        bool,
+        typer.Option(
+            "--version",
+            "-V",
+            callback=_version_callback,
+            is_eager=True,
+            help="Show Lemmata CLI version and exit.",
+        ),
+    ] = False,
+) -> None:
+    """Top-level callback supporting `--version` / `-V`."""
+    _ = version
+
+
 _DOCTOR_ROLES: dict[str, Literal["auto", "laptop", "server"]] = {
     "auto": "auto",
     "laptop": "laptop",
@@ -1575,6 +1610,8 @@ def curate_cmd(
         typer.echo(json.dumps(report.model_dump(mode="json"), indent=2))
     elif report.skipped:
         typer.echo(f"Curation skipped ({report.skip_reason or 'no_substantive_evidence'}).")
+        for warn in report.warnings:
+            typer.echo(f"Warning: {warn}", err=True)
     else:
         typer.echo(
             f"Curated ({report.backend_used}): "
@@ -1583,6 +1620,8 @@ def curate_cmd(
             f"+{report.created_edges}/-{report.removed_edges} edges, "
             f"{len(report.proposals_created)} proposals."
         )
+        for warn in report.warnings:
+            typer.echo(f"Warning: {warn}", err=True)
 
 
 @app.command("polish-figures")
@@ -1660,6 +1699,218 @@ def polish_figures_cmd(
         typer.echo(
             f"Polished {len(result.target_figures)} figure(s) "
             f"(lint findings: {len(result.findings_before)} -> {len(result.findings_after)})."
+        )
+
+
+@app.command("note")
+def note_cmd(
+    slug: Annotated[str, typer.Argument(help="Lab Note filename slug under lemmata/notes/<slug>.md.")],
+    title: Annotated[str, typer.Option("--title", help="Lab Note title.")],
+    body: Annotated[
+        str | None,
+        typer.Option("--body", help="Markdown body text (use '-' to read from stdin)."),
+    ] = None,
+    body_file: Annotated[
+        Path | None,
+        typer.Option("--body-file", help="Path to a Markdown file supplying the Lab Note body."),
+    ] = None,
+    overwrite: Annotated[
+        bool,
+        typer.Option("--overwrite", help="Overwrite an existing Lab Note with the same slug."),
+    ] = False,
+    workspace: Annotated[
+        Path,
+        typer.Option("--workspace", "-w", help="Workspace root directory."),
+    ] = Path("."),
+    no_curate: Annotated[
+        bool,
+        typer.Option("--no-curate", help="Skip triggering background milestone curation."),
+    ] = False,
+    json_out: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Write a tracked Lab Note under `lemmata/notes/<slug>.md` and trigger async curation."""
+    from lemmata_kg import trigger_async_curation, write_lab_note
+
+    if body is not None and body_file is not None:
+        raise typer.BadParameter("Specify either --body or --body-file, not both.")
+    if body_file is not None:
+        resolved_body_file = body_file.expanduser()
+        if not resolved_body_file.is_file():
+            typer.echo(f"Error: --body-file does not exist or is not a file: {body_file}", err=True)
+            raise typer.Exit(code=1)
+        try:
+            note_body = resolved_body_file.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            typer.echo(f"Error: failed to read --body-file {body_file}: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+    elif body == "-":
+        note_body = sys.stdin.read()
+    elif body is not None:
+        note_body = body
+    else:
+        raise typer.BadParameter("Provide --body (use '-' for stdin) or --body-file.")
+
+    ws = workspace.expanduser().resolve()
+    if not ws.is_dir():
+        typer.echo(f"Error: workspace directory does not exist: {ws}", err=True)
+        raise typer.Exit(code=1)
+    try:
+        written = write_lab_note(ws, slug=slug, title=title, body=note_body, overwrite=overwrite)
+    except (ValueError, FileExistsError, OSError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    scheduled = False if no_curate else trigger_async_curation(ws, reason="lab_note")
+    rel = written.relative_to(ws).as_posix()
+    if json_out:
+        typer.echo(json.dumps({"path": rel, "scheduled_curation": scheduled}, indent=2))
+    else:
+        typer.echo(f"Wrote Lab Note: {rel}" + (" (curation scheduled)" if scheduled else ""))
+
+
+@app.command("backtrack")
+def backtrack_cmd(
+    title: Annotated[str, typer.Option("--title", help="Short summary of the ruled-out approach.")],
+    reason: Annotated[
+        str,
+        typer.Option("--reason", help="Why this model, regime, or approximation was ruled out."),
+    ],
+    entry_id: Annotated[
+        str | None,
+        typer.Option("--id", help="Optional entry ID (auto-assigned BT-NNN if omitted)."),
+    ] = None,
+    regime: Annotated[
+        str | None,
+        typer.Option("--regime", help="Optional JSON object describing the ruled-out parameter regime."),
+    ] = None,
+    hypothesis: Annotated[
+        str,
+        typer.Option("--hypothesis", help="Optional original hypothesis tested."),
+    ] = "",
+    evidence: Annotated[
+        list[str] | None,
+        typer.Option("--evidence", help="Evidence reference(s) such as run IDs or file paths (repeatable)."),
+    ] = None,
+    reconsider: Annotated[
+        str,
+        typer.Option("--reconsider", help="Optional condition for reconsidering this approach."),
+    ] = "",
+    workspace: Annotated[
+        Path,
+        typer.Option("--workspace", "-w", help="Workspace root directory."),
+    ] = Path("."),
+    no_curate: Annotated[
+        bool,
+        typer.Option("--no-curate", help="Skip triggering background milestone curation."),
+    ] = False,
+    json_out: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Append a structured negative result entry to `lemmata/BACKTRACKS.md`."""
+    import re
+
+    from lemmata_core import (
+        BACKTRACKS_REL,
+        LOCAL_STATE_DIR,
+        BacktrackEntry,
+        append_backtrack,
+        file_lock,
+        load_backtracks,
+    )
+    from lemmata_kg import trigger_async_curation
+
+    clean_title = re.sub(r"\s+", " ", title).strip()
+    clean_reason = reason.strip()
+    if not clean_title:
+        raise typer.BadParameter("--title must not be empty.", param_hint="--title")
+    if not clean_reason:
+        raise typer.BadParameter("--reason must not be empty.", param_hint="--reason")
+
+    parsed_regime: dict[str, Any] = {}
+    if regime is not None and regime.strip():
+        try:
+            raw_regime = json.loads(regime)
+        except json.JSONDecodeError as exc:
+            raise typer.BadParameter(f"Invalid JSON for --regime: {exc}", param_hint="--regime") from exc
+        if not isinstance(raw_regime, dict):
+            raise typer.BadParameter("--regime must be a JSON object.", param_hint="--regime")
+        parsed_regime = raw_regime
+
+    ws = workspace.expanduser().resolve()
+    if not ws.is_dir():
+        typer.echo(f"Error: workspace directory does not exist: {ws}", err=True)
+        raise typer.Exit(code=1)
+    bt_path = ws / BACKTRACKS_REL
+
+    with file_lock(ws / LOCAL_STATE_DIR / "backtracks"):
+        existing_ids: set[str] = set()
+        max_num = 0
+        try:
+            for existing in load_backtracks(bt_path):
+                existing_ids.add(existing.id.strip().lower())
+                m = re.match(r"^BT-(\d+)$", existing.id.strip(), re.IGNORECASE)
+                if m:
+                    max_num = max(max_num, int(m.group(1)))
+        except Exception:
+            if bt_path.is_file():
+                raw_bt = bt_path.read_text(encoding="utf-8", errors="ignore")
+                for m_head in re.finditer(r"^##\s+\[([^\]]+)\]", raw_bt, re.MULTILINE):
+                    eid = m_head.group(1).strip()
+                    existing_ids.add(eid.lower())
+                    m_num = re.match(r"^BT-(\d+)$", eid, re.IGNORECASE)
+                    if m_num:
+                        max_num = max(max_num, int(m_num.group(1)))
+                for m_id in re.finditer(r"^\s*id:\s*['\"]?([^'\"\r\n]+)['\"]?\s*$", raw_bt, re.MULTILINE):
+                    eid = m_id.group(1).strip()
+                    existing_ids.add(eid.lower())
+                    m_num = re.match(r"^BT-(\d+)$", eid, re.IGNORECASE)
+                    if m_num:
+                        max_num = max(max_num, int(m_num.group(1)))
+
+        if entry_id is not None and entry_id.strip():
+            safe_entry_id = entry_id.strip()
+            if any(ch in safe_entry_id for ch in ("\n", "\r", "[", "]")) or re.search(r"\s", safe_entry_id):
+                raise typer.BadParameter(
+                    "--id must not contain whitespace, newlines, or brackets.",
+                    param_hint="--id",
+                )
+            if safe_entry_id.lower() in existing_ids:
+                typer.echo(f"Error: backtrack entry '{safe_entry_id}' already exists.", err=True)
+                raise typer.Exit(code=1)
+        else:
+            safe_entry_id = f"BT-{max_num + 1:03d}"
+
+        entry = BacktrackEntry(
+            id=safe_entry_id,
+            title=clean_title,
+            regime=parsed_regime,
+            hypothesis=hypothesis.strip(),
+            reason_ruled_out=clean_reason,
+            evidence_refs=[e.strip() for e in (evidence or []) if e.strip()],
+            reconsider_when=reconsider.strip(),
+        )
+        append_backtrack(bt_path, entry)
+    scheduled = False if no_curate else trigger_async_curation(ws, reason="backtrack")
+    if json_out:
+        typer.echo(
+            json.dumps(
+                {
+                    "id": entry.id,
+                    "path": BACKTRACKS_REL,
+                    "scheduled_curation": scheduled,
+                },
+                indent=2,
+            )
+        )
+    else:
+        typer.echo(
+            f"Appended backtrack [{entry.id}] to {BACKTRACKS_REL}"
+            + (" (curation scheduled)" if scheduled else "")
         )
 
 
