@@ -1168,15 +1168,18 @@ def test_iteration5_curator_resilience_taxonomy_fallback_cycle_and_cli_entry(
     )
     from pydantic import ValidationError
 
-    # 1. EdgeProposalDelta aliases (`src`/`dst`, `contradicts` -> `refutes`) + per-item salvage
     raw_delta = {
         "new_claims": [
             {"id": "A-01", "kind": "assumption", "title": "Model setup", "statement": "Base model."},
         ],
         "new_edges": [
-            {"src": "A-01", "dst": "B-01", "kind": "contradicts", "note": "Rules out B"},
+            {"src": " A-01 ", "dst": " B-01 ", "kind": "contradicts", "note": "Rules out B"},
             {"source": "A-01", "target": "C-01", "kind": "totally_invalid_edge_kind"},
             {"from": "A-01", "to": "D-01", "kind": "backs"},
+            {"from": "OLD-01", "to": "NEW-01", "kind": "refuted_by"},
+            {"source": "OLD-02", "target": "NEW-02", "kind": "contradicted-by"},
+            {"source": "A-01", "target": "B-01", "kind": "updates"},
+            {"source": "   ", "target": "B-01", "kind": "supports"},
         ],
     }
     salvaged, salvage_warns = parse_curation_delta_with_warnings(raw_delta)
@@ -1184,17 +1187,26 @@ def test_iteration5_curator_resilience_taxonomy_fallback_cycle_and_cli_entry(
     assert [(e.source, e.target, e.kind) for e in salvaged.new_edges] == [
         ("A-01", "B-01", EdgeKind.REFUTES),
         ("A-01", "D-01", EdgeKind.SUPPORTS),
+        ("NEW-01", "OLD-01", EdgeKind.REFUTES),
+        ("NEW-02", "OLD-02", EdgeKind.REFUTES),
     ]
-    assert len(salvage_warns) == 1
-    assert "new_edges[1]" in salvage_warns[0]
+    assert len(salvage_warns) == 3
+    assert any("new_edges[1]" in w for w in salvage_warns)
 
-    # All-invalid payload still raises ValidationError
     with pytest.raises(ValidationError):
         parse_curation_delta_with_warnings(
             {"new_edges": [{"source": "A", "target": "B", "kind": "nonsense"}]}
         )
+    with pytest.raises(ValidationError):
+        parse_curation_delta_with_warnings(
+            {
+                "new_edges": [{"source": "A", "target": "B", "kind": "nonsense"}],
+                "skip_reason": "partial",
+            }
+        )
+    with pytest.raises(ValidationError):
+        parse_curation_delta_with_warnings({"new_edges": "not-a-list", "skip_reason": "partial"})
 
-    # 2. Truthful Stage-B failure taxonomy
     _, b_missing, _ = extract_curation_delta(
         EvidenceBundle(),
         config=CuratorConfig(backend="acpira"),
@@ -1215,6 +1227,20 @@ def test_iteration5_curator_resilience_taxonomy_fallback_cycle_and_cli_entry(
     )
     assert b_to is None and d_to.skip_reason == "backend_timeout"
 
+    d_flag, b_flag, _ = extract_curation_delta(
+        EvidenceBundle(),
+        config=CuratorConfig(backend="acpira"),
+        acpira_generate=lambda *_: (_ for _ in ()).throw(RuntimeError("unknown flag --print-timeout")),
+    )
+    assert b_flag is None and d_flag.skip_reason == "backend_error"
+
+    d_fnf, b_fnf, _ = extract_curation_delta(
+        EvidenceBundle(),
+        config=CuratorConfig(backend="acpira"),
+        acpira_generate=lambda *_: (_ for _ in ()).throw(FileNotFoundError("missing temp file")),
+    )
+    assert b_fnf is None and d_fnf.skip_reason == "backend_error"
+
     d_val, b_val, _ = extract_curation_delta(
         EvidenceBundle(),
         config=CuratorConfig(backend="acpira"),
@@ -1229,7 +1255,6 @@ def test_iteration5_curator_resilience_taxonomy_fallback_cycle_and_cli_entry(
     )
     assert b_err is None and d_err.skip_reason == "backend_error"
 
-    # 3. Worker history & last_non_skipped_* preserved across later no-op skips; validation error -> "error"
     ws = tmp_path / "ws_worker"
     init_physics_project(ws)
     (ws / "lemmata" / "config.yaml").write_text(
@@ -1286,7 +1311,51 @@ def test_iteration5_curator_resilience_taxonomy_fallback_cycle_and_cli_entry(
     assert deb_val_err["last_non_skipped_status"] == "error"
     assert deb_val_err["worker_history"][-1]["status"] == "error"
 
-    # 4. Read-only fallback ingestion of root notes when lemmata/notes/ is empty
+    ws_trail = tmp_path / "ws_trail"
+    init_physics_project(ws_trail)
+    (ws_trail / "lemmata" / "config.yaml").write_text(
+        "curator:\n  backend: acpira\n  trigger_on_milestones: true\n", encoding="utf-8"
+    )
+    write_lab_note(ws_trail, slug="t1", title="T1", body="Trailing pass test delta = 1.0.")
+    pass_count = 0
+
+    def _trailing_gen(*_: Any) -> str:
+        nonlocal pass_count
+        pass_count += 1
+        if pass_count == 1:
+            from lemmata_kg.curate_trigger import _write_debounce_deadline
+
+            _write_debounce_deadline(ws_trail, due_epoch=time.time() + 0.05, reason="mid_pass")
+            return json.dumps(
+                {
+                    "new_claims": [
+                        {
+                            "id": "T-01",
+                            "kind": "numeric",
+                            "title": "Trailing pass claim",
+                            "statement": "Delta = 1.0.",
+                            "artifacts": [{"file": "lemmata/notes/t1.md", "role": "lab_note"}],
+                        }
+                    ]
+                }
+            )
+        return json.dumps({"skip_reason": "noop"})
+
+    import time
+
+    run_debounced_curation_worker(
+        ws_trail,
+        wait_debounce=True,
+        curator_factory=lambda r: BackgroundKnowledgeCurator(
+            r, config=CuratorConfig(backend="acpira"), acpira_generate=_trailing_gen
+        ),
+    )
+    deb_trail = json.loads((ws_trail / ".lemmata" / "curator_debounce.json").read_text(encoding="utf-8"))
+    assert deb_trail["last_worker_status"] == "skipped"
+    assert deb_trail["last_non_skipped_status"] == "ok"
+    assert deb_trail["last_non_skipped_created_claims"] == 1
+    assert [h["status"] for h in deb_trail["worker_history"]] == ["ok", "skipped"]
+
     ws_root = tmp_path / "ws_root_notes"
     init_physics_project(ws_root)
     (ws_root / "notes").mkdir()
@@ -1297,12 +1366,10 @@ def test_iteration5_curator_resilience_taxonomy_fallback_cycle_and_cli_entry(
     assert {n.path for n in st_root.evidence.lab_notes} == {"notes/stage1.md", "progress.md"}
     assert any("read-only fallback" in w for w in st_root.warnings)
 
-    # Once lemmata/notes/ has a tracked note, root fallback does not duplicate it
     write_lab_note(ws_root, slug="tracked", title="Tracked", body="Tracked content.")
     st_tracked = BackgroundKnowledgeCurator(ws_root).run_stage_a()
     assert [n.path for n in st_tracked.evidence.lab_notes] == ["lemmata/notes/tracked.md"]
 
-    # 5. Inter-section cluster cycle guard skips cycle-forming edges
     ws_cyc = tmp_path / "ws_cycle"
     init_physics_project(ws_cyc)
     eng_cyc = KnowledgeGraphEngine(ws_cyc)
@@ -1312,18 +1379,33 @@ def test_iteration5_curator_resilience_taxonomy_fallback_cycle_and_cli_entry(
             new_claims=[
                 {"id": "C-A", "kind": "assumption", "title": "A", "statement": "A", "cluster": "Theory"},
                 {"id": "C-B", "kind": "numeric", "title": "B", "statement": "B", "cluster": "Numerics"},
+                {"id": "C-B2", "kind": "numeric", "title": "B2", "statement": "B2", "cluster": "numerics"},
+                {"id": "Q-1", "kind": "question", "title": "Open Q", "statement": "Q?", "cluster": "Numerics"},
             ],
             new_edges=[
                 {"source": "C-A", "target": "C-B", "kind": "supports"},
-                {"source": "C-B", "target": "C-A", "kind": "supports"},
+                {"source": "C-B2", "target": "C-A", "kind": "supports"},
+                {"source": "Q-1", "target": "C-A", "kind": "supports"},
             ],
         ),
         engine=eng_cyc,
     )
-    assert rep_cyc.created_edges == 1
+    assert rep_cyc.created_edges == 2
     assert any("inter-section cycle" in w for w in rep_cyc.warnings)
 
-    # 6. `python -m lemmata_cli --help` exits 0 without runpy RuntimeWarning
+    rep_flip = apply_curation_delta(
+        ws_cyc,
+        CurationDelta(
+            new_edges=[
+                {"source": "C-B", "target": "C-A", "kind": "supports"},
+                {"source": "C-A", "target": "C-B", "kind": "supports", "remove": True},
+            ]
+        ),
+        engine=eng_cyc,
+    )
+    assert rep_flip.removed_edges == 1
+    assert rep_flip.created_edges == 1
+
     proc = subprocess.run(
         [sys.executable, "-m", "lemmata_cli", "--help"],
         capture_output=True,

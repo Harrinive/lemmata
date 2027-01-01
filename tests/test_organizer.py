@@ -2748,3 +2748,27 @@ def test_corpus_family_coverage_does_not_leak_across_sibling_script_families(tmp
     audit_outputs = analyze_knowledge_graph(tmp_path, include_corpus_coverage=True)
     assert "analysis" in audit_outputs.covered_families
 
+
+@pytest.mark.unit
+def test_corpus_files_dir_excludes_only_readonly_txt_pdf_inputs(tmp_path: Path) -> None:
+    ws_txt = tmp_path / "ws_txt"
+    (ws_txt / "files" / "sub").mkdir(parents=True)
+    (ws_txt / "files" / "sub" / "known.txt").write_text("1 2 3\n", encoding="utf-8")
+    (ws_txt / "files" / "spec.pdf").write_bytes(b"%PDF-1.4\n")
+    KnowledgeGraphEngine(ws_txt)
+    audit_txt = analyze_knowledge_graph(ws_txt, include_corpus_coverage=True)
+    assert "files" not in audit_txt.uncovered_families
+
+    for name, fname, body in (
+        ("ipynb", "analysis.ipynb", '{"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}'),
+        ("md", "derivation.md", "# Derivation\n\nDetails.\n"),
+        ("py", "solver.py", "def run(): return 1\n"),
+        ("tex", "paper.tex", "\\section{Model}\n"),
+    ):
+        ws_case = tmp_path / f"ws_{name}"
+        (ws_case / "files").mkdir(parents=True)
+        (ws_case / "files" / fname).write_text(body, encoding="utf-8")
+        KnowledgeGraphEngine(ws_case)
+        audit_case = analyze_knowledge_graph(ws_case, include_corpus_coverage=True)
+        assert any(f == "files" or f.startswith("files/") for f in audit_case.uncovered_families), name
+

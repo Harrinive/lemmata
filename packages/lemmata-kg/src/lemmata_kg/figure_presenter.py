@@ -472,7 +472,7 @@ def run_figure_presenter(
     _, _, findings_after, figures_after, scripts_after = evaluate_figure_polish_need(
         root, mode="always", study_id=study_id, claim_id=claim_id
     )
-    parsed_text, _ = parse_agent_stream_json(res.stdout or "")
+    parsed_text, tool_calls = parse_agent_stream_json(res.stdout or "")
     stdout_str = (res.stdout or "").strip()
     stderr_str = (res.stderr or "").strip()
     if parsed_text:
@@ -483,10 +483,32 @@ def run_figure_presenter(
         )
     else:
         raw_summary = stdout_str or stderr_str
-    summary_low = raw_summary.lower()
-    if ("auto-denied" in summary_low and "permission" in summary_low) or (
-        "a tool required the" in summary_low
-    ):
+
+    diag_parts: list[str] = []
+    if stderr_str:
+        diag_parts.append(stderr_str)
+    if not parsed_text and stdout_str and not _looks_like_agent_jsonl(stdout_str):
+        diag_parts.append(stdout_str)
+    if not parsed_text and tool_calls:
+        for tc in tool_calls:
+            if tc.get("is_error") or str(tc.get("status") or "").lower() in {
+                "error",
+                "failed",
+                "denied",
+            }:
+                for key in ("error", "output", "result"):
+                    val = tc.get(key)
+                    if isinstance(val, str) and val.strip():
+                        diag_parts.append(val)
+    diag_low = "\n".join(diag_parts).lower()
+    is_perm_denied = (
+        ("auto-denied" in diag_low and "permission" in diag_low)
+        or ("a tool required the" in diag_low and "permission" in diag_low)
+        or ("no output produced" in diag_low and "permission" in diag_low)
+        or ("headless mode cannot prompt" in diag_low)
+    )
+    if is_perm_denied:
+        denial_summary = stderr_str or ("\n".join(diag_parts).strip()) or raw_summary
         return FigurePolishResult(
             ran=False,
             mode=eff_mode,
@@ -498,7 +520,7 @@ def run_figure_presenter(
             immutability_ok=len(violations) == 0,
             violations=violations,
             exit_code=res.exit_code or 1,
-            summary=raw_summary[:1000],
+            summary=denial_summary[:1000],
         )
     return FigurePolishResult(
         ran=True,

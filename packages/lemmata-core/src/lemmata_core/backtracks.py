@@ -14,10 +14,12 @@ _ENTRY_BLOCK_RE = re.compile(
     r"^(`{3,})yaml\s+backtrack[ \t]*\r?\n(.*?)^\1[ \t]*(?:\r?\n|$)",
     re.DOTALL | re.MULTILINE,
 )
-_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_OPEN_FENCE_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})([^\r\n]*)$")
+_YAML_BACKTRACK_INFO_RE = re.compile(r"^\s*yaml\s+backtrack\s*$")
+_SECTION_HEADING_RE = re.compile(r"^#{1,2}\s+")
 _PROSE_HEADING_RE = re.compile(
-    r"^##\s+(?:\[)?(BT-[A-Za-z0-9._-]+)(?:\])?(?:\s*[:\-–—]?\s*(.+?))?\s*$",
-    re.MULTILINE,
+    r"^##\s+(?:\[)?(BT-[A-Za-z0-9._-]+)(?:\])?(?:\s*[:\-–—]\s*(.*?)|\s+(.+?))?\s*$",
+    re.IGNORECASE,
 )
 _RULED_OUT_RE = re.compile(
     r"^-\s*\*\*Ruled out:\*\*\s*(.+)$|^Ruled out:\s*(.+)$",
@@ -27,6 +29,97 @@ _RECONSIDER_RE = re.compile(
     r"^-\s*\*\*Reconsider when:\*\*\s*(.+)$|^Reconsider when:\s*(.+)$",
     re.IGNORECASE | re.MULTILINE,
 )
+
+
+def _strip_html_comments_line(line: str, in_comment: bool) -> tuple[str, bool]:
+    out: list[str] = []
+    pos = 0
+    while pos < len(line):
+        if in_comment:
+            end_idx = line.find("-->", pos)
+            if end_idx == -1:
+                return "".join(out), True
+            pos = end_idx + 3
+            in_comment = False
+        else:
+            start_idx = line.find("<!--", pos)
+            if start_idx == -1:
+                out.append(line[pos:])
+                break
+            out.append(line[pos:start_idx])
+            pos = start_idx + 4
+            in_comment = True
+    return "".join(out), in_comment
+
+
+def _scan_backtracks_markdown(
+    raw_text: str,
+) -> tuple[list[str], list[tuple[str, str, list[str], bool]]]:
+    yaml_blocks: list[str] = []
+    prose_sections: list[tuple[str, str, list[str], bool]] = []
+    current_prose: list[Any] | None = None
+    in_fence: tuple[str, int, bool] | None = None
+    yaml_buf: list[str] = []
+    in_comment = False
+
+    for raw_line in raw_text.splitlines():
+        if in_fence is not None:
+            fchar, flen, is_bt_yaml = in_fence
+            stripped_close = raw_line.strip()
+            if (
+                len(raw_line) - len(raw_line.lstrip(" ")) <= 3
+                and stripped_close
+                and set(stripped_close) == {fchar}
+                and len(stripped_close) >= flen
+            ):
+                if is_bt_yaml:
+                    yaml_blocks.append("\n".join(yaml_buf))
+                    if current_prose is not None:
+                        current_prose[3] = True
+                yaml_buf = []
+                in_fence = None
+            elif is_bt_yaml:
+                yaml_buf.append(raw_line)
+            continue
+
+        visible, in_comment = _strip_html_comments_line(raw_line, in_comment)
+        if not visible.strip():
+            if current_prose is not None:
+                current_prose[2].append("")
+            continue
+
+        fm = _OPEN_FENCE_RE.match(visible)
+        if fm:
+            fence_seq, info = fm.group(1), fm.group(2)
+            if fence_seq[0] == "`" and "`" in info:
+                pass
+            else:
+                is_bt = fence_seq[0] == "`" and bool(_YAML_BACKTRACK_INFO_RE.match(info))
+                in_fence = (fence_seq[0], len(fence_seq), is_bt)
+                yaml_buf = []
+                continue
+
+        if _SECTION_HEADING_RE.match(visible):
+            if current_prose is not None:
+                prose_sections.append(
+                    (current_prose[0], current_prose[1], current_prose[2], current_prose[3])
+                )
+                current_prose = None
+            hm = _PROSE_HEADING_RE.match(visible)
+            if hm:
+                bt_id = hm.group(1).strip()
+                title = (hm.group(2) or hm.group(3) or "").strip() or bt_id
+                current_prose = [bt_id, title, [], False]
+            continue
+
+        if current_prose is not None:
+            current_prose[2].append(visible)
+
+    if current_prose is not None:
+        prose_sections.append(
+            (current_prose[0], current_prose[1], current_prose[2], current_prose[3])
+        )
+    return yaml_blocks, prose_sections
 
 
 class BacktrackEntry(BaseModel):
@@ -49,36 +142,27 @@ def load_backtracks(path: Path) -> list[BacktrackEntry]:
     if not path.exists():
         return []
     raw_text = path.read_text(encoding="utf-8")
-    text = _HTML_COMMENT_RE.sub("", raw_text)
+    yaml_blocks, prose_sections = _scan_backtracks_markdown(raw_text)
     entries: list[BacktrackEntry] = []
-    seen_ids: set[str] = set()
-    for match in _ENTRY_BLOCK_RE.finditer(text):
-        raw = yaml.safe_load(match.group(2))
+    seen_ids_lower: set[str] = set()
+    for block in yaml_blocks:
+        raw = yaml.safe_load(block)
         if isinstance(raw, dict):
             entry = BacktrackEntry.model_validate(raw)
             entries.append(entry)
-            seen_ids.add(entry.id)
+            seen_ids_lower.add(entry.id.strip().lower())
 
-    headings = list(_PROSE_HEADING_RE.finditer(text))
-    for idx, hmatch in enumerate(headings):
-        bt_id = hmatch.group(1).strip()
-        if bt_id in seen_ids:
+    for bt_id, title, body_lines, has_yaml_block in prose_sections:
+        if has_yaml_block or bt_id.lower() in seen_ids_lower:
             continue
-        title = (hmatch.group(2) or "").strip() or bt_id
-        sec_start = hmatch.end()
-        sec_end = headings[idx + 1].start() if idx + 1 < len(headings) else len(text)
-        body = text[sec_start:sec_end].strip()
-        if _ENTRY_BLOCK_RE.search(body):
+        body = "\n".join(body_lines).strip()
+        if not body:
             continue
         m_ro = _RULED_OUT_RE.search(body)
         if m_ro:
             reason = (m_ro.group(1) or m_ro.group(2) or "").strip()
         else:
-            first_lines = [
-                ln.strip()
-                for ln in body.splitlines()
-                if ln.strip() and not ln.strip().startswith(("```", "~~~"))
-            ]
+            first_lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
             reason = " ".join(first_lines[:3]).strip()[:400]
         if not reason:
             continue
@@ -92,7 +176,7 @@ def load_backtracks(path: Path) -> list[BacktrackEntry]:
                 reconsider_when=reconsider,
             )
         )
-        seen_ids.add(bt_id)
+        seen_ids_lower.add(bt_id.lower())
     return entries
 
 

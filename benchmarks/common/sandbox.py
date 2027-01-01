@@ -17,6 +17,7 @@ from lemmata_cli.plugins_installer import install_antigravity_plugin
 from lemmata_cli.scaffolder import init_physics_project
 from lemmata_core import (
     CuratorConfig,
+    EpistemicStatus,
     HostProfile,
     load_backtracks,
     load_lemmata_config,
@@ -365,19 +366,37 @@ def collect_lemmata_telemetry(workspace_dir: Path, *, include_audit: bool = Fals
 
     watermark_sync_ok = True
     if claims:
-        curator_state_path = workspace_dir / ".lemmata" / "kg_curator_state.json"
-        if not curator_state_path.is_file():
+        try:
+            from lemmata_kg import KnowledgeGraphEngine
+            from lemmata_kg.engine import AUTOMATED_CURATORS, is_claim_protected
+
+            eng_wm = KnowledgeGraphEngine(workspace_dir)
+            auto_mutable_nodes = [
+                n
+                for n in eng_wm.list_nodes()
+                if n.curated_by in AUTOMATED_CURATORS
+                and not n.user_locked
+                and n.status != EpistemicStatus.ACCEPTED
+            ]
+        except Exception:
+            auto_mutable_nodes = None
+
+        if auto_mutable_nodes is None:
             watermark_sync_ok = False
-        else:
-            try:
-                st_raw = json.loads(curator_state_path.read_text(encoding="utf-8"))
-                wm_map = st_raw.get("curator_last_semantic_sha256") or {}
-                watermark_sync_ok = isinstance(wm_map, dict) and all(
-                    isinstance(wm_map.get(cid), str) and bool(wm_map[cid].strip())
-                    for cid in claims
-                )
-            except (OSError, json.JSONDecodeError, TypeError):
+        elif auto_mutable_nodes:
+            curator_state_path = workspace_dir / ".lemmata" / "kg_curator_state.json"
+            if not curator_state_path.is_file():
                 watermark_sync_ok = False
+            else:
+                try:
+                    st_raw = json.loads(curator_state_path.read_text(encoding="utf-8"))
+                    wm_map = st_raw.get("curator_last_semantic_sha256") if isinstance(st_raw, dict) else None
+                    watermark_sync_ok = isinstance(wm_map, dict) and all(
+                        not is_claim_protected(node, wm_map)[0]
+                        for node in auto_mutable_nodes
+                    )
+                except (OSError, json.JSONDecodeError, TypeError):
+                    watermark_sync_ok = False
 
     out: dict[str, Any] = {
         "lemmata_initialized": True,

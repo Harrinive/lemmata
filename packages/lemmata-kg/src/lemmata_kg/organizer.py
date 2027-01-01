@@ -457,9 +457,11 @@ def _is_scaffold_boilerplate_family(fam: CorpusFamily) -> bool:
     all_files = (*fam.canonical_files, *fam.supporting_files, *fam.superseded_files)
     if not all_files:
         return False
-    if all(
-        f.replace("\\", "/").lstrip("./").split("/")[0].lower() == "files"
-        and Path(f).suffix.lower() not in {".py", ".tex"}
+    if fam.script_count == 0 and all(
+        (parts := [p for p in re.sub(r"^(?:\./)+", "", f.replace("\\", "/")).split("/") if p])
+        and len(parts) >= 2
+        and parts[0].lower() == "files"
+        and Path(f).suffix.lower() in {".txt", ".pdf"}
         for f in all_files
     ):
         return True
@@ -1783,6 +1785,16 @@ def _find_causal_cycle_nodes(
     return _tarjan_cycle_nodes(node_ids, adj, self_loops)
 
 
+def section_slug_for_node(node: ClaimNode) -> tuple[str, str] | None:
+    """Return `(section_slug, display_label)` for an active non-question claim, else `None`."""
+    if node.priority == ClaimPriority.ARCHIVED or node.kind == ClaimKind.QUESTION:
+        return None
+    topic = node.cluster or (node.tags[0] if node.tags else "")
+    label = topic.strip() or "General"
+    section = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-") or "general"
+    return section, label
+
+
 def _find_section_cycle_labels(
     nodes: list[ClaimNode],
     edges: list[KnowledgeEdge],
@@ -1791,11 +1803,10 @@ def _find_section_cycle_labels(
     sections_by_claim: dict[str, str] = {}
     labels_by_section: dict[str, str] = {}
     for node in nodes:
-        if node.priority == ClaimPriority.ARCHIVED or node.kind == ClaimKind.QUESTION:
+        sec_info = section_slug_for_node(node)
+        if sec_info is None:
             continue
-        topic = node.cluster or (node.tags[0] if node.tags else "")
-        label = topic.strip() or "General"
-        section = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-") or "general"
+        section, label = sec_info
         sections_by_claim[node.id] = section
         labels_by_section.setdefault(section, label)
 

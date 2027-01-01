@@ -256,10 +256,42 @@ def test_prepare_sandbox_isolation_and_telemetry_audit(
     assert discover_workspace_figures(ws) == ["figs/captioned.png", "figs/uncaptioned.pdf"]
     tel = collect_lemmata_telemetry(ws, include_audit=True)
     assert tel["watermark_sync_ok"] is True
-    (ws / "lemmata" / "claims" / "C-1.md").write_text("---\nid: C-1\ntitle: T\n---\nBody\n", encoding="utf-8")
+
+    from lemmata_core import ClaimNode, EpistemicStatus
+    from lemmata_kg import KnowledgeGraphEngine
+
+    eng_wm = KnowledgeGraphEngine(ws)
+    eng_wm.upsert_node(
+        ClaimNode(id="H-1", title="Human claim", statement="Manual.", curated_by="researcher"),
+        actor="researcher",
+    )
+    eng_wm.upsert_node(
+        ClaimNode(
+            id="ACC-1",
+            title="Accepted claim",
+            statement="Verified.",
+            curated_by="curator",
+            status=EpistemicStatus.ACCEPTED,
+        ),
+        actor="researcher",
+    )
+    assert collect_lemmata_telemetry(ws)["watermark_sync_ok"] is True
+
+    saved_c1 = eng_wm.upsert_node(
+        ClaimNode(id="C-1", title="T", statement="Body", curated_by="curator"),
+        actor="curator",
+    )
     assert collect_lemmata_telemetry(ws)["watermark_sync_ok"] is False
-    (ws / ".lemmata" / "kg_curator_state.json").write_text(
-        json.dumps({"curator_last_semantic_sha256": {"C-1": "abc123"}}), encoding="utf-8"
+    state_file = ws / ".lemmata" / "kg_curator_state.json"
+    state_file.write_text("[]", encoding="utf-8")
+    assert collect_lemmata_telemetry(ws)["watermark_sync_ok"] is False
+    state_file.write_text(
+        json.dumps({"curator_last_semantic_sha256": {"C-1": "stale-hash"}}), encoding="utf-8"
+    )
+    assert collect_lemmata_telemetry(ws)["watermark_sync_ok"] is False
+    state_file.write_text(
+        json.dumps({"curator_last_semantic_sha256": {"C-1": saved_c1.semantic_sha256()}}),
+        encoding="utf-8",
     )
     assert collect_lemmata_telemetry(ws)["watermark_sync_ok"] is True
     assert tel["kg_audit"]["summary"] is not None
