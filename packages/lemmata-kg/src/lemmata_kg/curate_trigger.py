@@ -15,6 +15,7 @@ from typing import Any
 
 from lemmata_core.config import (
     LOCAL_STATE_DIR,
+    CuratorConfig,
     is_initialized_workspace,
     load_lemmata_config,
     workspace_config_path,
@@ -205,8 +206,12 @@ def run_debounced_curation_worker(
                 updates["backend"] = backend
             if model:
                 updates["model"] = model
-            eff_cfg = cfg.model_copy(update=updates) if updates else cfg
-            if timeout_seconds is not None and timeout_seconds > 0:
+            eff_cfg = (
+                CuratorConfig.model_validate({**cfg.model_dump(), **updates}) if updates else cfg
+            )
+            if timeout_seconds is not None:
+                if timeout_seconds <= 0:
+                    raise ValueError(f"timeout_seconds must be positive, got {timeout_seconds!r}")
                 curator = BackgroundKnowledgeCurator(
                     root, config=eff_cfg, timeout_seconds=timeout_seconds
                 )

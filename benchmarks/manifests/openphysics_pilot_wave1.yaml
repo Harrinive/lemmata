@@ -11,24 +11,24 @@ tasks:
   - id: bb84-capacity-threshold
     field: quantum-info
     difficulty: easy
-    host: Mononoke
+    host: host-a
   - id: stellarator-coil-reconstruction
     field: plasmas
     difficulty: easy
-    host: Mononoke
+    host: host-a
   - id: maxwell-equilibria
     field: classical-electrostatics
     difficulty: medium
-    host: Mononoke
+    host: host-a
   - id: lj-morse-clusters
     field: atomic-clusters
     difficulty: medium
-    host: Mononoke
+    host: host-a
   - id: fermion-encoding-lattice-v2
     field: quantum-info-condensed-matter
     difficulty: easy
-    host: Haku
+    host: host-b
   - id: site-percolation-square
     field: statistical-mechanics
     difficulty: easy
-    host: Haku
+    host: host-b

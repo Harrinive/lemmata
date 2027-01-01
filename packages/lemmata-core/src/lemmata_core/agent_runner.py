@@ -18,7 +18,56 @@ from typing import Any, Literal, Protocol
 
 AgentBackend = Literal["claude", "codex", "agy"]
 _DEFAULT_CODEX_MODEL = os.environ.get("LEMMATA_CODEX_MODEL", "").strip()
-_DEFAULT_AGY_MODEL = os.environ.get("LEMMATA_AGY_MODEL", "gemini-4-neon-high").strip()
+_AGY_EFFORT_SUFFIXES = ("-none", "-low", "-medium", "-high", "-xhigh", "-max")
+_AGY_NON_TOOL_STEP_TYPES = frozenset(
+    {"", "user_input", "agent_response", "planner_response", "thinking", "system_message"}
+)
+
+
+def default_agy_model() -> str:
+    """Return the configured default Antigravity CLI model slug."""
+    return os.environ.get("LEMMATA_AGY_MODEL", "").strip() or "gemini-4-neon-high"
+
+
+def _agy_model_accepts_effort(model: str) -> bool:
+    cleaned = model.strip()
+    if not cleaned or " " in cleaned or "(" in cleaned:
+        return False
+    lower = cleaned.lower()
+    if "orchestrator" in lower:
+        return False
+    return not lower.endswith(_AGY_EFFORT_SUFFIXES)
+
+
+def extract_agy_stream_tool_call(step_update: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Extract a normalized tool-call record from a completed `agy` `step_update` event."""
+    step_type = str(step_update.get("step_type") or "")
+    if step_type in _AGY_NON_TOOL_STEP_TYPES:
+        return None
+    state = step_update.get("state")
+    if state not in ("DONE", "ERROR", "FAILED"):
+        return None
+
+    tool_name = str(
+        step_update.get("tool_name")
+        or step_update.get("mcp_tool_name")
+        or step_update.get("name")
+        or step_type
+    )
+    server_name = step_update.get("server_name") or step_update.get("mcp_server")
+    if isinstance(server_name, str) and server_name and server_name not in tool_name:
+        full_name = f"{server_name}:{tool_name}"
+    else:
+        full_name = tool_name
+
+    return {
+        "step_index": step_update.get("step_index"),
+        "step_type": step_type,
+        "name": full_name,
+        "state": state,
+        "duration_seconds": step_update.get("duration_seconds"),
+        "error": step_update.get("error"),
+    }
 
 
 @dataclass(frozen=True)
@@ -65,7 +114,7 @@ def build_agent_command(
     sandbox: Literal["read-only", "workspace-write"] = "workspace-write",
     allow_unsafe_bypass: bool = False,
 ) -> list[str]:
-    """Build headless CLI argv for `claude` or `codex` with uniform MCP and tool wiring."""
+    """Build headless CLI argv for `claude`, `codex`, or `agy` with uniform MCP and tool wiring."""
     root = workspace_root.expanduser().resolve()
     if backend == "claude":
         argv = [
@@ -132,13 +181,14 @@ def build_agent_command(
 
     if backend == "agy":
         effective_model = (
-            _DEFAULT_AGY_MODEL if model in ("sonnet", "haiku", "opus", "") else model
+            default_agy_model()
+            if model in ("sonnet", "haiku", "opus", "")
+            else (model.strip() or default_agy_model())
         )
         full_prompt = f"{system_context}\n\n---\n\n{prompt}" if system_context else prompt
         argv = [
             "agy",
-            "-p",
-            full_prompt,
+            f"-p={full_prompt}",
             "--model",
             effective_model,
             "--output-format",
@@ -148,10 +198,10 @@ def build_agent_command(
         if allow_unsafe_bypass:
             argv.append("--dangerously-skip-permissions")
         elif sandbox == "read-only":
-            argv.extend(["--mode", "plan"])
+            argv.extend(["--mode", "plan", "--sandbox"])
         else:
-            argv.extend(["--mode", "auto"])
-        if reasoning_effort and not effective_model.endswith(("-low", "-medium", "-high", "-xhigh")):
+            argv.extend(["--mode", "auto", "--sandbox"])
+        if reasoning_effort and _agy_model_accepts_effort(effective_model):
             argv.extend(["--effort", reasoning_effort])
         return argv
 
@@ -210,27 +260,38 @@ def build_structured_json_command(
         argv.append("-")
         return argv
     if backend == "agy":
-        effective_model = model or _DEFAULT_AGY_MODEL
-        if effort in ("low", "medium") and effective_model == "gemini-4-neon-high":
-            effective_model = f"gemini-4-neon-{effort}"
+        if not prompt or not prompt.strip():
+            raise ValueError("agy structured JSON command requires a non-empty prompt")
+        schema_arg = str(schema_path) if schema_path is not None else schema_json
+        if not schema_arg:
+            raise ValueError("agy structured JSON command requires schema_path or schema_json")
+        if model and model.strip():
+            effective_model = model.strip()
+        else:
+            env_model = os.environ.get("LEMMATA_AGY_MODEL", "").strip()
+            if env_model:
+                effective_model = env_model
+            elif effort in ("low", "medium", "high"):
+                effective_model = f"gemini-4-neon-{effort}"
+            else:
+                effective_model = "gemini-4-neon-high"
         argv = [
             "agy",
-            "-p",
-            prompt or "",
+            f"-p={prompt}",
             "--model",
             effective_model,
             "--output-format",
             "json",
             "--json-schema",
-            str(schema_path),
+            schema_arg,
             "--disable-slash-commands",
-            "--dangerously-skip-permissions",
+            "--sandbox",
             "--no-server",
         ]
-        if effort and not effective_model.endswith(("-low", "-medium", "-high", "-xhigh")):
+        if effort and _agy_model_accepts_effort(effective_model):
             argv.extend(["--effort", effort])
         if timeout_s is not None and timeout_s > 0:
-            argv.extend(["--print-timeout", f"{max(10, int(timeout_s))}s"])
+            argv.extend(["--print-timeout", f"{max(5, int(timeout_s))}s"])
         return argv
     raise ValueError(f"Unsupported backend: {backend!r}")
 
@@ -378,11 +439,13 @@ def _looks_like_mcp_error_payload(tool_name: str, result_text: str) -> bool:
 
 
 def parse_agent_stream_json(raw_jsonl: str) -> tuple[str, list[dict[str, Any]]]:
-    """Parse headless `claude -p --output-format stream-json` or `codex exec --json` JSONL output."""
+    """Parse headless `claude`, `codex`, or `agy` stream-JSON JSONL output."""
     assistant_chunks: list[str] = []
+    agy_text_deltas: list[str] = []
     tool_calls: list[dict[str, Any]] = []
     tool_by_id: dict[str, dict[str, Any]] = {}
     tool_starts: dict[str, float] = {}
+    seen_agy_steps: set[int] = set()
 
     for idx, line in enumerate(raw_jsonl.splitlines()):
         stripped = line.strip()
@@ -445,21 +508,24 @@ def parse_agent_stream_json(raw_jsonl: str) -> tuple[str, list[dict[str, Any]]]:
                 assistant_chunks.append(resp)
         elif str(ev.get("event") or "") == "step_update" and isinstance(ev.get("step_update"), dict):
             su = ev["step_update"]
-            if str(su.get("step_type") or "") == "agent_response" and su.get("text_delta"):
-                pass  # Final complete text is emitted in the `result` event.
-            elif (
-                str(su.get("step_type") or "") not in ("", "user_input", "agent_response", "thinking")
-                and su.get("state") in ("DONE", "ERROR", "FAILED")
-            ):
-                tool_calls.append(
-                    {
-                        "id": f"agy-step-{su.get('step_index', idx)}",
-                        "name": str(su.get("tool_name") or su.get("name") or su.get("step_type") or "tool"),
-                        "input": None,
-                        "duration_s": su.get("duration_seconds"),
-                        "is_error": su.get("state") in ("ERROR", "FAILED"),
-                    }
-                )
+            delta = su.get("text_delta")
+            if isinstance(delta, str) and delta:
+                agy_text_deltas.append(delta)
+            extracted = extract_agy_stream_tool_call(su)
+            if extracted is not None:
+                sidx = extracted.get("step_index")
+                if not isinstance(sidx, int) or sidx not in seen_agy_steps:
+                    if isinstance(sidx, int):
+                        seen_agy_steps.add(sidx)
+                    tool_calls.append(
+                        {
+                            "id": f"agy-step-{sidx if sidx is not None else idx}",
+                            "name": extracted["name"],
+                            "input": None,
+                            "duration_s": extracted.get("duration_seconds"),
+                            "is_error": extracted.get("state") in ("ERROR", "FAILED"),
+                        }
+                    )
         elif ev_type == "item.completed":
             item = ev.get("item")
             if not isinstance(item, dict):
@@ -499,5 +565,10 @@ def parse_agent_stream_json(raw_jsonl: str) -> tuple[str, list[dict[str, Any]]]:
                         "is_error": str(item.get("status") or "") == "failed",
                     }
                 )
+
+    if not assistant_chunks and agy_text_deltas:
+        joined = "".join(agy_text_deltas).strip()
+        if joined:
+            assistant_chunks.append(joined)
 
     return "\n\n".join(c.strip() for c in assistant_chunks if c.strip()), tool_calls

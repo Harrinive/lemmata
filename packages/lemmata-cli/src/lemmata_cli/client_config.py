@@ -19,7 +19,7 @@ import tomlkit
 from pydantic import BaseModel
 
 from lemmata_cli.paths import find_lemmata_root, find_venv_bin
-from lemmata_cli.plugins_installer import install_acpira_plugins
+from lemmata_cli.plugins_installer import install_acpira_plugins, install_antigravity_plugin
 
 ClientName = Literal["claude", "cursor", "antigravity", "codex", "opencode", "acpira"]
 ClientSelector = Literal["auto", "claude", "cursor", "antigravity", "codex", "opencode", "acpira"]
@@ -375,12 +375,27 @@ def register_mcp_client(
                 server_entry=entry,
                 dry_run=dry_run,
             )
+            plugin_note = ""
+            if not dry_run and (root / "plugins" / "lemmata").is_dir():
+                install_antigravity_plugin(
+                    home / ".gemini" / "config" / "plugins",
+                    plugins_dir=root / "plugins",
+                    venv_bin=resolved_venv_bin,
+                    include_mcp_config=False,
+                )
+                plugin_note = "; installed Antigravity plugin (rules, skills, lifecycle hooks)"
             return ClientRegistrationResult(
                 client="antigravity",
                 status="planned" if dry_run else "configured",
                 config_path=str(cfg_path),
-                detail=detail + (f"; global workspace binding: {resolved_project}" if scope == "user" and resolved_project is not None else ""),
-                human_next_step="Start a new Antigravity session so the lemmata MCP server loads.",
+                detail=detail
+                + plugin_note
+                + (
+                    f"; global workspace binding: {resolved_project}"
+                    if scope == "user" and resolved_project is not None
+                    else ""
+                ),
+                human_next_step="Start a new Antigravity session so the lemmata MCP server and plugin load.",
             )
 
         if client == "codex":

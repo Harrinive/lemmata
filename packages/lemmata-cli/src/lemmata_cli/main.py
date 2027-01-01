@@ -1265,11 +1265,12 @@ def _parse_agent_backend(raw: str) -> Literal["claude", "codex"]:
 
 
 def _parse_presenter_backend(raw: str) -> Literal["claude", "codex", "agy"]:
-    if raw == "claude":
+    cleaned = raw.strip().lower()
+    if cleaned == "claude":
         return "claude"
-    if raw == "codex":
+    if cleaned == "codex":
         return "codex"
-    if raw in {"agy", "antigravity"}:
+    if cleaned in {"agy", "antigravity"}:
         return "agy"
     raise ValueError(f"Invalid backend {raw!r}; expected one of: claude, codex, agy")
 
@@ -1530,7 +1531,18 @@ def curate_cmd(
     from lemmata_kg import run_debounced_curation_worker, trigger_async_curation
 
     ws = workspace.expanduser().resolve()
+    if timeout is not None and timeout <= 0:
+        raise typer.BadParameter("Expected --timeout to be a positive number of seconds.")
+    if backend is not None and backend not in {"auto", "acpira", "agy_cli", "claude_cli", "codex_cli", "off"}:
+        raise typer.BadParameter(
+            "Expected --backend in {auto, acpira, agy_cli, claude_cli, codex_cli, off}."
+        )
     if detach:
+        if any(opt is not None for opt in (backend, model, timeout)) or force:
+            typer.echo(
+                "Warning: --backend, --model, --timeout, and --force are ignored with --async/--detach.",
+                err=True,
+            )
         scheduled = trigger_async_curation(ws, reason="cli", allow_in_tests=True)
         payload = {"workspace": str(ws), "scheduled": scheduled}
         if json_out:
@@ -1620,7 +1632,10 @@ def polish_figures_cmd(
         if cleaned_mode not in {"off", "on_lint", "always"}:
             raise typer.BadParameter("Expected --mode in {off, on_lint, always}.")
         eff_mode = cleaned_mode
-    eff_backend = _parse_presenter_backend(backend)
+    try:
+        eff_backend = _parse_presenter_backend(backend)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
     ws = workspace.expanduser().resolve()
     result = run_figure_presenter(
         ws,

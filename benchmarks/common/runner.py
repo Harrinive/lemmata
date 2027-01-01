@@ -3,8 +3,8 @@
 Modes:
     --smoke-test                              Synthetic 2-arm check (no external dataset).
     --suite openphysics --task <id> ...       Run one or both arms on an OpenPhysics-Bench task,
-                                              wait/trigger Lemmata curation & figure polish,
-                                              grade externally, and audit trajectory compliance.
+                                              grade immediately after the agent turn, run Lemmata
+                                              post-turn curation & figure polish, and audit logs.
 """
 
 from __future__ import annotations
@@ -16,12 +16,13 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
-import sys
 import time
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from benchmarks.adapters.openphysics import OpenPhysicsAdapter
 from benchmarks.common.agy_runner import DEFAULT_AGY_MODEL, run_agy
@@ -29,9 +30,11 @@ from benchmarks.common.sandbox import (
     REPO_ROOT,
     ArmName,
     collect_lemmata_telemetry,
+    discover_workspace_figures,
     ensure_external_dirs,
     prepare_sandbox,
     resolve_benchmarks_root,
+    resolve_lemmata_cli_bin,
 )
 
 SMOKE_TEST_PROMPT = (
@@ -58,8 +61,35 @@ def _write_json(path: Path, payload: dict[str, Any]) -> None:
     tmp.replace(path)
 
 
-def _wait_for_curator_worker(workspace: Path, *, max_wait_s: float = 90.0) -> bool:
-    """Wait for any in-flight detached `.lemmata/curator_worker.lock` holder to finish."""
+def _run_managed_subprocess(
+    cmd: Sequence[str],
+    *,
+    cwd: Path,
+    env: dict[str, str],
+    timeout_s: float,
+) -> subprocess.CompletedProcess[str]:
+    proc = subprocess.Popen(
+        list(cmd),
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+            proc.communicate(timeout=2.0)
+        raise
+    return subprocess.CompletedProcess(list(cmd), proc.returncode, stdout=stdout, stderr=stderr)
+
+
+def _wait_for_curator_worker(workspace: Path, *, max_wait_s: float = 260.0) -> bool:
     lock_path = workspace / ".lemmata" / "curator_worker.lock"
     if not lock_path.exists():
         return False
@@ -83,26 +113,28 @@ def _wait_for_curator_worker(workspace: Path, *, max_wait_s: float = 90.0) -> bo
 
 
 def _copy_lemmata_snapshot(workspace: Path, dest_dir: Path) -> None:
-    """Archive tracked `lemmata/` tree + figures + `.lemmata/events.jsonl` for auditing."""
     if dest_dir.exists():
         shutil.rmtree(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     src_lemmata = workspace / "lemmata"
     if src_lemmata.is_dir():
         shutil.copytree(src_lemmata, dest_dir / "lemmata", dirs_exist_ok=True)
-    for fname in ("events.jsonl", "kg_curator_state.json", "agy_hook_state.json", "curator_debounce.json"):
-        src_dot = workspace / ".lemmata" / fname
-        if src_dot.is_file():
-            (dest_dir / "dot_lemmata").mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src_dot, dest_dir / "dot_lemmata" / fname)
-    for ext in ("*.png", "*.svg"):
-        for fp in workspace.rglob(ext):
-            if ".lemmata" in fp.parts or ".git" in fp.parts or ".agents" in fp.parts:
-                continue
-            rel = fp.relative_to(workspace)
-            out_fp = dest_dir / "figures" / rel
-            out_fp.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(fp, out_fp)
+    dot_lemmata = workspace / ".lemmata"
+    if dot_lemmata.is_dir():
+        for fname in ("events.jsonl", "kg_curator_state.json", "curator_debounce.json"):
+            src_dot = dot_lemmata / fname
+            if src_dot.is_file():
+                (dest_dir / "dot_lemmata").mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_dot, dest_dir / "dot_lemmata" / fname)
+        for hook_state in sorted(dot_lemmata.glob("agy_hook_state*.json")):
+            if hook_state.is_file():
+                (dest_dir / "dot_lemmata").mkdir(parents=True, exist_ok=True)
+                shutil.copy2(hook_state, dest_dir / "dot_lemmata" / hook_state.name)
+    for rel in discover_workspace_figures(workspace):
+        fp = workspace / rel
+        out_fp = dest_dir / "figures" / rel
+        out_fp.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(fp, out_fp)
 
 
 def _run_post_turn_lemmata_passes(
@@ -112,21 +144,18 @@ def _run_post_turn_lemmata_passes(
     model: str,
     curator_model: str,
     run_out_dir: Path,
+    figure_polish_mode: Literal["off", "on_lint", "always"] = "always",
 ) -> dict[str, Any]:
-    """Wait for mid-run curator, record mid-run state, then run post-turn curate & polish."""
-    waited = _wait_for_curator_worker(workspace, max_wait_s=90.0)
+    waited = _wait_for_curator_worker(workspace, max_wait_s=260.0)
     mid_run = collect_lemmata_telemetry(workspace, include_audit=False)
-    lemmata_bin = REPO_ROOT / ".venv" / "bin" / "lemmata"
-    sibling_bin = Path(sys.executable).parent / "lemmata"
-    cli_exe = str(lemmata_bin) if lemmata_bin.is_file() else (str(sibling_bin) if sibling_bin.is_file() else "lemmata")
+    cli_exe = resolve_lemmata_cli_bin(REPO_ROOT)
 
     post_env = dict(env)
-    post_env["LEMMATA_ROOT"] = str(workspace)
     post_env["LEMMATA_PROJECT_ROOT"] = str(workspace)
 
-    curate_out: dict[str, Any] = {"ran": False}
+    curate_out: dict[str, Any] = {"invoked": False, "ran": False}
     try:
-        proc = subprocess.run(
+        proc = _run_managed_subprocess(
             [
                 cli_exe,
                 "curate",
@@ -142,36 +171,44 @@ def _run_post_turn_lemmata_passes(
             ],
             cwd=workspace,
             env=post_env,
-            capture_output=True,
-            text=True,
-            timeout=270,
-            check=False,
+            timeout_s=270.0,
         )
         (run_out_dir / "post_curate_stdout.json").write_text(proc.stdout, encoding="utf-8")
         (run_out_dir / "post_curate_stderr.log").write_text(proc.stderr, encoding="utf-8")
+        parsed_curate: dict[str, Any] | None = None
+        if proc.stdout.strip().startswith("{"):
+            with contextlib.suppress(json.JSONDecodeError):
+                candidate = json.loads(proc.stdout)
+                if isinstance(candidate, dict):
+                    parsed_curate = candidate
+        curate_ran = (
+            proc.returncode == 0
+            and parsed_curate is not None
+            and not bool(parsed_curate.get("skipped", False))
+        )
         curate_out = {
-            "ran": True,
+            "invoked": True,
+            "ran": curate_ran,
             "exit_code": proc.returncode,
             "stdout_tail": proc.stdout[-1500:],
             "stderr_tail": proc.stderr[-500:],
         }
-        if proc.stdout.strip().startswith("{"):
-            with contextlib.suppress(json.JSONDecodeError):
-                curate_out["report"] = json.loads(proc.stdout)
+        if parsed_curate is not None:
+            curate_out["report"] = parsed_curate
     except Exception as exc:
-        curate_out = {"ran": False, "error": str(exc)}
+        curate_out = {"invoked": True, "ran": False, "error": str(exc)}
 
-    polish_out: dict[str, Any] = {"ran": False}
-    if mid_run.get("figures_on_disk"):
+    polish_out: dict[str, Any] = {"invoked": False, "ran": False}
+    if mid_run.get("figures_on_disk") and figure_polish_mode != "off":
         try:
-            proc_p = subprocess.run(
+            proc_p = _run_managed_subprocess(
                 [
                     cli_exe,
                     "polish-figures",
                     "-w",
                     str(workspace),
                     "--mode",
-                    "on_lint",
+                    figure_polish_mode,
                     "--backend",
                     "agy",
                     "--model",
@@ -180,24 +217,32 @@ def _run_post_turn_lemmata_passes(
                 ],
                 cwd=workspace,
                 env=post_env,
-                capture_output=True,
-                text=True,
-                timeout=300,
-                check=False,
+                timeout_s=300.0,
             )
             (run_out_dir / "post_polish_stdout.json").write_text(proc_p.stdout, encoding="utf-8")
             (run_out_dir / "post_polish_stderr.log").write_text(proc_p.stderr, encoding="utf-8")
+            parsed_polish: dict[str, Any] | None = None
+            if proc_p.stdout.strip().startswith("{"):
+                with contextlib.suppress(json.JSONDecodeError):
+                    candidate_p = json.loads(proc_p.stdout)
+                    if isinstance(candidate_p, dict):
+                        parsed_polish = candidate_p
+            polish_ran = (
+                proc_p.returncode == 0
+                and parsed_polish is not None
+                and bool(parsed_polish.get("ran", False))
+            )
             polish_out = {
-                "ran": True,
+                "invoked": True,
+                "ran": polish_ran,
                 "exit_code": proc_p.returncode,
                 "stdout_tail": proc_p.stdout[-1500:],
                 "stderr_tail": proc_p.stderr[-500:],
             }
-            if proc_p.stdout.strip().startswith("{"):
-                with contextlib.suppress(json.JSONDecodeError):
-                    polish_out["report"] = json.loads(proc_p.stdout)
+            if parsed_polish is not None:
+                polish_out["report"] = parsed_polish
         except Exception as exc:
-            polish_out = {"ran": False, "error": str(exc)}
+            polish_out = {"invoked": True, "ran": False, "error": str(exc)}
 
     final_tel = collect_lemmata_telemetry(workspace, include_audit=True)
     return {
@@ -221,12 +266,13 @@ def run_openphysics_arm(
     timeout_s: float = 2700.0,
     no_server: bool = True,
     cpu_threads: int = 8,
+    figure_polish_mode: Literal["off", "on_lint", "always"] = "always",
     skip_post_passes: bool = False,
 ) -> dict[str, Any]:
     """Run one arm (`baseline` or `lemmata`) of an OpenPhysics-Bench task end to end."""
     dirs = ensure_external_dirs(benchmarks_root)
     adapter = OpenPhysicsAdapter(python_bin=opb_python)
-    task = adapter.load_tasks(dataset_dir, [task_id], timeout_s=timeout_s)[0]
+    task = adapter.load_tasks(dataset_dir, [task_id], timeout_s=timeout_s, cpu_threads=cpu_threads)[0]
 
     arm_out_dir = dirs["runs"] / run_id / task_id / arm
     arm_out_dir.mkdir(parents=True, exist_ok=True)
@@ -255,6 +301,7 @@ def run_openphysics_arm(
         repo_root=REPO_ROOT,
         opb_python_bin=opb_python,
         curator_model=curator_model,
+        figure_polish_mode=figure_polish_mode,
         cpu_threads=cpu_threads,
     )
     (arm_out_dir / "prompt.md").write_text(task.prompt, encoding="utf-8")
@@ -288,9 +335,27 @@ def run_openphysics_arm(
         stdout_path=stdout_path,
         stderr_path=stderr_path,
     )
-    stdout_path.write_text(res.stdout, encoding="utf-8")
-    stderr_path.write_text(res.stderr, encoding="utf-8")
     reply_path.write_text(res.assistant_text, encoding="utf-8")
+
+    _write_json(
+        status_path,
+        {
+            "state": "grading",
+            "run_id": run_id,
+            "task_id": task_id,
+            "arm": arm,
+            "wall_seconds": res.wall_seconds,
+            "exit_code": res.exit_code,
+            "updated_at": _utc_stamp(),
+        },
+    )
+    sub_dir = layout.workspace_dir / "submission"
+    sub_files = (
+        sorted(p.relative_to(sub_dir).as_posix() for p in sub_dir.rglob("*") if p.is_file())
+        if sub_dir.is_dir()
+        else []
+    )
+    grade = adapter.grade(task, layout.workspace_dir, dataset_dir)
 
     lemmata_info: dict[str, Any] = {"lemmata_initialized": False}
     if arm == "lemmata":
@@ -313,29 +378,22 @@ def run_openphysics_arm(
                 model=model,
                 curator_model=curator_model,
                 run_out_dir=arm_out_dir,
+                figure_polish_mode=figure_polish_mode,
             )
         else:
-            lemmata_info = {"final_telemetry": collect_lemmata_telemetry(layout.workspace_dir, include_audit=True)}
+            lemmata_info = {
+                "final_telemetry": collect_lemmata_telemetry(layout.workspace_dir, include_audit=True)
+            }
         _copy_lemmata_snapshot(layout.workspace_dir, arm_out_dir / "workspace_snapshot")
 
-    _write_json(
-        status_path,
-        {
-            "state": "grading",
-            "run_id": run_id,
-            "task_id": task_id,
-            "arm": arm,
-            "updated_at": _utc_stamp(),
-        },
-    )
-
-    grade = adapter.grade(task, layout.workspace_dir, dataset_dir)
-    audit = adapter.audit_trajectory([stdout_path, reply_path], task_id, dataset_dir)
-
-    sub_dir = layout.workspace_dir / "submission"
-    sub_files = sorted(
-        p.relative_to(sub_dir).as_posix() for p in sub_dir.rglob("*") if p.is_file()
-    ) if sub_dir.is_dir() else []
+    audit_paths = [
+        stdout_path,
+        stderr_path,
+        reply_path,
+        arm_out_dir / "post_curate_stdout.json",
+        arm_out_dir / "post_polish_stdout.json",
+    ]
+    audit = adapter.audit_trajectory(audit_paths, task_id, dataset_dir)
 
     result: dict[str, Any] = {
         "run_id": run_id,
@@ -420,18 +478,19 @@ def run_smoke_test(
             timeout_s=timeout_s,
             no_server=no_server,
         )
-
-        arm_log_dir = run_out_dir / arm
-        arm_log_dir.mkdir(parents=True, exist_ok=True)
-        (arm_log_dir / "stdout.jsonl").write_text(res.stdout, encoding="utf-8")
-        (arm_log_dir / "stderr.log").write_text(res.stderr, encoding="utf-8")
-        (arm_log_dir / "reply.txt").write_text(res.assistant_text, encoding="utf-8")
+        arm_dir = run_out_dir / arm
+        arm_dir.mkdir(parents=True, exist_ok=True)
+        (arm_dir / "stdout.jsonl").write_text(res.stdout, encoding="utf-8")
+        (arm_dir / "stderr.log").write_text(res.stderr, encoding="utf-8")
+        (arm_dir / "reply.txt").write_text(res.assistant_text, encoding="utf-8")
 
         math_ok = "391" in res.assistant_text
         lemmata_available = bool(_LEMMATA_AVAILABLE_RE.search(res.assistant_text))
         lemmata_absent = bool(_LEMMATA_ABSENT_RE.search(res.assistant_text))
-        isolation_ok = (lemmata_absent and not lemmata_available) if arm == "baseline" else (
-            lemmata_available and len(res.tool_calls) >= 1
+        isolation_ok = (
+            (lemmata_absent and not lemmata_available)
+            if arm == "baseline"
+            else (lemmata_available and len(res.tool_calls) >= 1)
         )
         curator_smoke: dict[str, Any] | None = None
         if arm == "lemmata" and test_curator:
@@ -443,17 +502,12 @@ def run_smoke_test(
                 "$E_0 = \\frac{1}{2}\\hbar\\omega$. Setting $\\hbar = \\omega = 1$ gives $E_0 = 0.5$.\n",
                 encoding="utf-8",
             )
-            lemmata_bin = REPO_ROOT / ".venv" / "bin" / "lemmata"
-            sibling_bin = Path(sys.executable).parent / "lemmata"
-            cli_exe = str(lemmata_bin) if lemmata_bin.is_file() else (str(sibling_bin) if sibling_bin.is_file() else "lemmata")
-            proc = subprocess.run(
+            cli_exe = resolve_lemmata_cli_bin(REPO_ROOT)
+            proc = _run_managed_subprocess(
                 [cli_exe, "curate", "-w", str(layout.workspace_dir), "--backend", "agy_cli", "--model", model, "--json"],
                 cwd=layout.workspace_dir,
                 env=layout.env,
-                capture_output=True,
-                text=True,
-                timeout=120,
-                check=False,
+                timeout_s=120.0,
             )
             curator_smoke = {
                 "exit_code": proc.returncode,
@@ -466,18 +520,17 @@ def run_smoke_test(
             "exit_code": res.exit_code,
             "status": res.status,
             "timed_out": res.timed_out,
-            "reported_model": res.reported_model,
-            "conversation_id": res.conversation_id,
             "wall_seconds": res.wall_seconds,
             "reported_duration_seconds": res.reported_duration_seconds,
+            "reported_model": res.reported_model,
+            "conversation_id": res.conversation_id,
             "num_turns": res.num_turns,
             "usage": res.usage,
-            "raw_event_count": res.raw_event_count,
             "math_check_391": math_ok,
-            "lemmata_mcp_available": lemmata_available,
-            "lemmata_mcp_absent": lemmata_absent,
+            "lemmata_available_reported": lemmata_available,
+            "lemmata_absent_reported": lemmata_absent,
             "isolation_ok": isolation_ok,
-            "tool_calls": res.tool_calls,
+            "tool_call_count": len(res.tool_calls),
             "mcp_tools_used": res.mcp_tools_used,
             "workspace_dir": str(layout.workspace_dir),
             "telemetry": telemetry,
@@ -494,20 +547,37 @@ def run_smoke_test(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Run A/B benchmark harnesses on Antigravity (`agy`) Neon High.",
+        description="Run A/B benchmark runners on Antigravity (`agy`) Neon High.",
     )
     parser.add_argument("--smoke-test", action="store_true", help="Run a synthetic 2-arm smoke test.")
     parser.add_argument("--test-curator", action="store_true", help="In --smoke-test, also verify `lemmata curate --backend agy_cli`.")
     parser.add_argument("--suite", choices=["openphysics"], default=None, help="External benchmark suite to run.")
     parser.add_argument("--task", default=None, help="Task ID within --suite.")
     parser.add_argument("--arm", choices=["baseline", "lemmata", "both"], default="both", help="Arm(s) to execute.")
+    parser.add_argument(
+        "--arm-order",
+        choices=["baseline-first", "lemmata-first"],
+        default="baseline-first",
+        help="Execution order when --arm both is selected.",
+    )
     parser.add_argument("--run-id", default=None, help="Campaign run identifier.")
     parser.add_argument("--dataset-dir", type=Path, default=None, help="Path to local suite dataset directory.")
     parser.add_argument("--opb-python", type=Path, default=None, help="Path to shared scientific Python binary.")
     parser.add_argument("--cpu-threads", type=int, default=8, help="Per-arm BLAS/Numba thread cap.")
+    parser.add_argument(
+        "--polish-mode",
+        choices=["off", "on_lint", "always"],
+        default="always",
+        help="Figure Presenter polish mode for Arm B (default: always).",
+    )
     parser.add_argument("--skip-post-passes", action="store_true", help="Skip post-turn curate/polish passes.")
     parser.add_argument("--model", default=DEFAULT_AGY_MODEL, help=f"Antigravity CLI model ID (default: {DEFAULT_AGY_MODEL}).")
-    parser.add_argument("--timeout", type=float, default=2700.0, help="Per-arm print timeout in seconds.")
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=None,
+        help="Per-arm print timeout in seconds (default: 180 for --smoke-test, 2700 for --suite).",
+    )
     parser.add_argument("--benchmarks-dir", type=Path, default=None, help="Override external untracked benchmark root.")
     parser.add_argument("--use-shared-server", action="store_true", help="Attach to shared `agy` server instead of `--no-server`.")
     args = parser.parse_args(argv)
@@ -515,10 +585,11 @@ def main(argv: list[str] | None = None) -> int:
     root = resolve_benchmarks_root(args.benchmarks_dir)
 
     if args.smoke_test:
+        smoke_timeout = 180.0 if args.timeout is None else args.timeout
         summary = run_smoke_test(
             benchmarks_root=root,
             model=args.model,
-            timeout_s=min(args.timeout, 180.0),
+            timeout_s=smoke_timeout,
             no_server=not args.use_shared_server,
             test_curator=args.test_curator,
         )
@@ -542,8 +613,16 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--suite openphysics requires --task <task-id>")
         dataset_dir = (args.dataset_dir or (root / "datasets" / "openphysics-bench")).expanduser().resolve()
         opb_py = Path(os.path.abspath(str((args.opb_python or (root / "opb-venv" / "bin" / "python")).expanduser())))
+        if not opb_py.is_file():
+            parser.error(f"Scientific Python binary not found at --opb-python path: {opb_py}")
         run_id = args.run_id or f"opb-{_utc_stamp()}"
-        selected_arms: tuple[ArmName, ...] = ("baseline", "lemmata") if args.arm == "both" else (args.arm,)
+        suite_timeout = 2700.0 if args.timeout is None else args.timeout
+        if args.arm == "both":
+            selected_arms: tuple[ArmName, ...] = (
+                ("lemmata", "baseline") if args.arm_order == "lemmata-first" else ("baseline", "lemmata")
+            )
+        else:
+            selected_arms = (args.arm,)
         outputs = []
         for arm in selected_arms:
             outputs.append(
@@ -555,17 +634,23 @@ def main(argv: list[str] | None = None) -> int:
                     dataset_dir=dataset_dir,
                     opb_python=opb_py,
                     model=args.model,
-                    timeout_s=args.timeout,
+                    timeout_s=suite_timeout,
                     no_server=not args.use_shared_server,
                     cpu_threads=args.cpu_threads,
+                    figure_polish_mode=args.polish_mode,
                     skip_post_passes=args.skip_post_passes,
                 )
             )
         print(json.dumps(outputs if len(outputs) > 1 else outputs[0], indent=2, default=str))
-        return 0
+        all_ok = all(
+            bool((o.get("policy_audit") or {}).get("clean"))
+            and o.get("exit_code") in (0, 3, 124)
+            for o in outputs
+        )
+        return 0 if all_ok else 1
 
     parser.error("Specify --smoke-test or --suite openphysics.")
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

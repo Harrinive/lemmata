@@ -11,24 +11,24 @@ tasks:
   - id: lieb-permanental-dominance
     field: condensed-matter
     difficulty: easy
-    host: Haku
+    host: host-b
   - id: couette-global-stability
     field: fluids
     difficulty: easy
-    host: Haku
+    host: host-b
   - id: thomson-large-n
     field: spherical-electrostatics
     difficulty: medium
-    host: Mononoke
+    host: host-a
   - id: ame-states
     field: quantum-info
     difficulty: medium
-    host: Mononoke
+    host: host-a
   - id: henon-heiles-chaos
     field: classical-dynamics
     difficulty: medium
-    host: Mononoke
+    host: host-a
   - id: be-triplet-polarizability
     field: atomic-physics
     difficulty: medium
-    host: Mononoke
+    host: host-a

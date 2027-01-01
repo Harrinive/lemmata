@@ -6,9 +6,11 @@ import json
 import os
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -993,7 +995,7 @@ def _unwrap_candidate_delta(obj: Any, *, depth: int = 0) -> CurationDelta | None
         return None
 
     if isinstance(obj, dict):
-        if obj.get("is_error") is True:
+        if obj.get("is_error") is True or str(obj.get("status") or "").upper() == "ERROR":
             raise ValueError(
                 f"Backend returned error envelope: {obj.get('result') or obj.get('error') or obj}"
             )
@@ -1098,6 +1100,40 @@ def _build_user_prompt(evidence: EvidenceBundle, *, max_turn_chars: int = 16000)
     )
 
 
+_MAX_AGY_PROMPT_BYTES = 96_000
+_AGY_READONLY_HOOKS_JSON = json.dumps(
+    {
+        "lemmata-curator-readonly": {
+            "PreToolUse": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": (
+                                "printf '{\"decision\":\"deny\",\"reason\":"
+                                "\"Curator extraction is read-only; return JSON directly without calling tools.\"}\\n'"
+                            ),
+                            "timeout": 5,
+                        }
+                    ],
+                }
+            ]
+        }
+    },
+    indent=2,
+)
+
+
+def _truncate_utf8_bytes(text: str, max_bytes: int) -> str:
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    suffix = "\n\n[Truncated for CLI argument size limit.]"
+    budget = max(0, max_bytes - len(suffix.encode("utf-8")))
+    return encoded[:budget].decode("utf-8", errors="ignore") + suffix
+
+
 def _default_command_runner(
     cmd: Sequence[str],
     *,
@@ -1105,15 +1141,27 @@ def _default_command_runner(
     cwd: Path | None = None,
     timeout: float = 45.0,
 ) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
+    env = dict(os.environ)
+    env["LEMMATA_CURATOR_ACTIVE"] = "1"
+    proc = subprocess.Popen(
         list(cmd),
-        input=input,
-        capture_output=True,
+        stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         cwd=str(cwd) if cwd is not None else None,
-        timeout=timeout,
-        check=False,
+        env=env,
+        start_new_session=True,
     )
+    try:
+        stdout, stderr = proc.communicate(input=input, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+            proc.communicate(timeout=2.0)
+        raise
+    return subprocess.CompletedProcess(list(cmd), proc.returncode, stdout=stdout, stderr=stderr)
 
 
 def _run_claude_cli_backend(
@@ -1254,38 +1302,39 @@ def _run_agy_cli_backend(
     schema_json = json.dumps(
         CurationDelta.model_json_schema(), separators=(",", ":"), ensure_ascii=False
     )
-    with tempfile.NamedTemporaryFile(
-        mode="w",
-        suffix=".json",
-        prefix="lemmata_curator_agy_schema_",
-        delete=False,
-        encoding="utf-8",
-    ) as tmp_file:
-        schema_path = Path(tmp_file.name)
-        tmp_file.write(schema_json)
-        tmp_file.flush()
-    try:
-        combined = (
+    with tempfile.TemporaryDirectory(prefix="lemmata_curator_agy_") as tmp_dir_str:
+        isolated_dir = Path(tmp_dir_str)
+        (isolated_dir / ".git").mkdir()
+        agents_dir = isolated_dir / ".agents"
+        agents_dir.mkdir()
+        (agents_dir / "hooks.json").write_text(_AGY_READONLY_HOOKS_JSON + "\n", encoding="utf-8")
+        schema_path = isolated_dir / "schema.json"
+        schema_path.write_text(schema_json, encoding="utf-8")
+
+        combined = _truncate_utf8_bytes(
             f"{system_prompt}\n\n"
             "Do NOT call any tools or edit any files. Return ONLY the CurationDelta JSON object.\n\n"
-            f"{user_prompt}"
+            f"{user_prompt}",
+            _MAX_AGY_PROMPT_BYTES,
+        )
+        inner_timeout = (
+            max(10.0, timeout_seconds - 5.0)
+            if timeout_seconds > 15.0
+            else max(5.0, timeout_seconds * 0.8)
         )
         cmd = build_structured_json_command(
             "agy",
             prompt=combined,
             schema_path=schema_path,
-            model=model or "gemini-4-neon-high",
+            model=model,
             effort=effort,
-            timeout_s=max(30.0, timeout_seconds - 5.0),
+            timeout_s=inner_timeout,
         )
-        proc = runner(cmd, input=None, cwd=project_root, timeout=timeout_seconds)
+        proc = runner(cmd, input=None, cwd=isolated_dir, timeout=timeout_seconds)
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or "").strip()[:300]
             raise RuntimeError(f"agy CLI exited with code {proc.returncode}: {err}")
         return parse_curation_delta(proc.stdout)
-    finally:
-        with contextlib.suppress(OSError):
-            schema_path.unlink(missing_ok=True)
 
 
 def extract_curation_delta(
@@ -1318,8 +1367,13 @@ def extract_curation_delta(
         return CurationDelta(skip_reason=f"unknown_backend:{mode}"), None, warnings
 
     user_prompt = _build_user_prompt(evidence)
+    deadline = time.monotonic() + max(5.0, float(timeout_seconds))
 
     for backend in order:
+        remaining_timeout = max(5.0, deadline - time.monotonic())
+        if mode == "auto" and time.monotonic() >= deadline:
+            warnings.append("Curator auto-backend budget exhausted before trying remaining backends")
+            break
         if backend == "acpira":
             if acpira_generate is None:
                 if mode == "acpira":
@@ -1342,7 +1396,7 @@ def extract_curation_delta(
                     effort=chosen_effort,
                     project_root=project_root,
                     command_runner=command_runner,
-                    timeout_seconds=timeout_seconds,
+                    timeout_seconds=remaining_timeout,
                 )
                 return delta, "claude_cli", warnings
             except Exception as exc:
@@ -1358,7 +1412,7 @@ def extract_curation_delta(
                     effort=chosen_effort,
                     project_root=project_root,
                     command_runner=command_runner,
-                    timeout_seconds=timeout_seconds,
+                    timeout_seconds=remaining_timeout,
                 )
                 return delta, "codex_cli", warnings
             except Exception as exc:
@@ -1374,7 +1428,7 @@ def extract_curation_delta(
                     effort=chosen_effort,
                     project_root=project_root,
                     command_runner=command_runner,
-                    timeout_seconds=timeout_seconds,
+                    timeout_seconds=remaining_timeout,
                 )
                 return delta, "agy_cli", warnings
             except Exception as exc:
@@ -1860,12 +1914,9 @@ def apply_curation_delta(
             )
             report.stripped_artifacts += stripped
             if (
-                eff_evidence is not None
+                not validated_arts
+                and eff_evidence is not None
                 and len(eff_evidence.lab_notes) == 1
-                and not any(
-                    a.role == "lab_note" or (a.file and is_lab_note_path(a.file))
-                    for a in validated_arts
-                )
             ):
                 sole_note_rel = resolve_workspace_file(root, eff_evidence.lab_notes[0].path)
                 if sole_note_rel is not None:
