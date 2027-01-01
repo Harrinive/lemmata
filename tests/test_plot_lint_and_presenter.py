@@ -226,3 +226,56 @@ def test_figure_presenter_modes_and_mechanical_data_immutability_guard(tmp_path:
     payload = json.loads(cli_res.output)
     assert payload["skip_reason"] == "dry_run"
     assert payload["target_figures"] == ["figs/gap.png"]
+
+
+@pytest.mark.unit
+def test_figure_presenter_discovers_unattached_disk_figures_and_clean_agy_summary(
+    tmp_path: Path,
+) -> None:
+    from lemmata_kg.figure_presenter import collect_figure_polish_targets
+
+    scratch_fig = tmp_path / "scratch" / "unattached.png"
+    _write_png(scratch_fig)
+    (tmp_path / "lemmata" / "claims").mkdir(parents=True, exist_ok=True)
+
+    figs, _scripts, _cmap, uncap = collect_figure_polish_targets(tmp_path)
+    assert "scratch/unattached.png" in figs
+    assert "scratch/unattached.png" in uncap
+
+    should_run, mode, findings, target_figs, _ = evaluate_figure_polish_need(
+        tmp_path, mode="on_lint"
+    )
+    assert should_run is True and mode == "on_lint"
+    assert "scratch/unattached.png" in target_figs
+    assert any(f.code == "missing_caption" and f.file == "scratch/unattached.png" for f in findings)
+
+    # Scoped call does NOT pull in unrelated unattached disk figures
+    scoped_figs, _, _, _ = collect_figure_polish_targets(tmp_path, claim_id="NONEXISTENT")
+    assert scoped_figs == []
+
+    # Raw agy JSONL stream with only init event does not pollute summary with init tool list
+    init_only_jsonl = json.dumps({"event": "init", "init": {"tools": ["a", "b", "c"]}}) + "\n"
+    res_init_only = run_figure_presenter(
+        tmp_path,
+        mode="on_lint",
+        backend="agy",
+        runner=lambda argv, cwd, env, timeout_s: AgentInvocationResult(0, init_only_jsonl, "", 0.1),
+    )
+    assert res_init_only.ran is True
+    assert '"event":"init"' not in res_init_only.summary
+    assert "no text summary emitted" in res_init_only.summary
+
+    # agy JSONL stream with top-level result.response extracts clean summary text
+    rich_jsonl = (
+        json.dumps({"event": "init", "init": {"tools": ["a"]}})
+        + "\n"
+        + json.dumps({"event": "result", "response": "Added reading-key caption."})
+        + "\n"
+    )
+    res_rich = run_figure_presenter(
+        tmp_path,
+        mode="on_lint",
+        backend="agy",
+        runner=lambda argv, cwd, env, timeout_s: AgentInvocationResult(0, rich_jsonl, "", 0.1),
+    )
+    assert res_rich.summary == "Added reading-key caption."

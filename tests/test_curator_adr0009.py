@@ -529,3 +529,130 @@ def test_curator_sole_lab_note_fallback_applies_only_when_artifacts_empty(tmp_pa
     assert empty_claim is not None and script_claim is not None
     assert [a.file for a in empty_claim.artifacts] == ["lemmata/notes/sole-note.md"]
     assert [a.file for a in script_claim.artifacts] == ["scripts/calc.py"]
+
+
+@pytest.mark.unit
+def test_iteration3_latex_sanitize_collision_guard_watermark_backtracks_and_split_brain(
+    tmp_path: Path,
+) -> None:
+    from lemmata_core import (
+        BacktrackEntry,
+        RunCard,
+        RunStatus,
+        append_backtrack,
+        normalize_double_escaped_latex,
+    )
+    from lemmata_runs import LemmataRunStore
+
+    # 1. Double-escaped LaTeX normalization preserves odd backslashes, linebreaks, and code spans
+    raw = (
+        r"Compute $\\frac{1}{2} \\cos(\\theta)$ and $\\\\ge 0$, "
+        r"keep \\\frac{a}{b} and $a \\ b$ and `\\frac{raw}{code}`."
+    )
+    fixed = normalize_double_escaped_latex(raw)
+    assert r"$\frac{1}{2} \cos(\theta)$" in fixed
+    assert r"$\ge 0$" in fixed
+    assert r"\\\frac{a}{b}" in fixed
+    assert r"$a \\ b$" in fixed
+    assert r"`\\frac{raw}{code}`" in fixed
+
+    # 2. In-flight RUNNING run is NOT watermarked into last_run_ids
+    store = LemmataRunStore(tmp_path)
+    store.log_run(RunCard(run_id="run-inflight", name="inflight", status=RunStatus.RUNNING))
+    curator = BackgroundKnowledgeCurator(
+        tmp_path,
+        config=CuratorConfig(backend="acpira"),
+        acpira_generate=lambda *_: json.dumps({"skip_reason": "noop"}),
+    )
+    r_skip = curator.curate()
+    assert r_skip.skipped is True
+    assert "run-inflight" not in curator.load_state().last_run_ids
+
+    # Once it completes, Stage A detects it as new
+    store.log_run(RunCard(run_id="run-inflight", name="inflight", status=RunStatus.SUCCESS))
+    st_after = curator.run_stage_a()
+    assert [r.run_id for r in st_after.evidence.new_runs] == ["run-inflight"]
+
+    # 3. Same-pass colliding new_claims IDs with distinct findings are reassigned instead of overwriting
+    write_lab_note(
+        tmp_path,
+        slug="stage1",
+        title="Stage 1",
+        body="Two distinct UNSAT proofs plus $\\\\frac{3}{4}$ bound.",
+    )
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "stray.md").write_text("# Stray note\n", encoding="utf-8")
+
+    delta = {
+        "new_claims": [
+            {
+                "id": "NOGO-03",
+                "kind": "numeric",
+                "title": "Exhaustive search rules out Q=3 W=4 pairs",
+                "summary": "All 6,918 index-2 pairs fail at $Q=3, W=4$.",
+                "statement": "Exhaustive check finds zero valid encodings at $\\\\frac{3}{2}$ ratio.",
+                "artifacts": [],
+            },
+            {
+                "id": "NOGO-03",
+                "kind": "numeric",
+                "title": "BCC lattice eliminates five-qubit weight-three ansatz",
+                "summary": "All 686 BCC candidates fail at $Q=5, W=3$.",
+                "statement": "No valid stabilizer layout exists with weight three on BCC.",
+                "artifacts": [],
+            },
+        ]
+    }
+    curator2 = BackgroundKnowledgeCurator(
+        tmp_path,
+        config=CuratorConfig(backend="acpira"),
+        acpira_generate=lambda *_: json.dumps(delta),
+    )
+    rep = curator2.curate()
+    assert rep.created_claims == ["NOGO-03", "NOGO-04"]
+    assert any("Reassigned colliding in-pass claim ID 'NOGO-03' -> 'NOGO-04'" in w for w in rep.warnings)
+    assert any("Detected root note/backtrack files outside lemmata/" in w for w in rep.warnings)
+
+    eng = KnowledgeGraphEngine(tmp_path)
+    n3 = eng.get_node("NOGO-03")
+    n4 = eng.get_node("NOGO-04")
+    assert n3 is not None and n4 is not None
+    assert r"\frac{3}{2}" in n3.statement and r"\\frac" not in n3.statement
+
+    # 4. Updating existing claim when a single new Lab Note changed attaches that new Lab Note
+    write_lab_note(tmp_path, slug="stage2", title="Stage 2", body="Updated result with new evidence.")
+    update_delta = {
+        "update_claims": [
+            {
+                "id": "NOGO-03",
+                "title": "Exhaustive search rules out Q=3 W=4 pairs",
+                "statement": "Confirmed zero encodings with \\\\ge 1 check.",
+                "artifacts": [],
+            }
+        ]
+    }
+    curator3 = BackgroundKnowledgeCurator(
+        tmp_path,
+        config=CuratorConfig(backend="acpira"),
+        acpira_generate=lambda *_: json.dumps(update_delta),
+    )
+    rep_upd = curator3.curate()
+    assert "NOGO-03" in rep_upd.updated_claims
+    n3_upd = eng.get_node("NOGO-03")
+    assert n3_upd is not None
+    assert r"\ge 1" in n3_upd.statement and r"\\ge" not in n3_upd.statement
+    assert "lemmata/notes/stage2.md" in {a.file for a in n3_upd.artifacts}
+
+    # 5. Structured BACKTRACKS.md change triggers Stage A curation even without a new Lab Note
+    append_backtrack(
+        tmp_path / "lemmata" / "BACKTRACKS.md",
+        BacktrackEntry(
+            id="BT-001",
+            title="Naive grid stalls at high density",
+            regime={"density": 0.9},
+            reason_ruled_out="Diverges numerically.",
+        ),
+    )
+    st_bt = curator3.run_stage_a()
+    assert st_bt.should_run_stage_b is True
+    assert len(st_bt.evidence.backtracks_digest) == 1

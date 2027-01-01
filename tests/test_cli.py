@@ -517,3 +517,81 @@ def test_h5grove_cors_regex_and_lemmata_init_sync_failure(
     assert "uv run marimo edit notebooks/inspect_sweep.py" in nb_src
     assert "*.hdf5" in nb_src
     assert 'dtype_kind in "biufc"' in nb_src
+
+
+@pytest.mark.unit
+def test_cli_version_note_and_backtrack_commands(tmp_path: Path) -> None:
+    from lemmata_cli.scaffolder import init_physics_project
+    from lemmata_core import load_backtracks
+
+    runner = CliRunner()
+    v_long = runner.invoke(app, ["--version"])
+    v_short = runner.invoke(app, ["-V"])
+    assert v_long.exit_code == 0 and v_long.stdout.strip().startswith("lemmata ")
+    assert v_short.exit_code == 0 and v_short.stdout.strip() == v_long.stdout.strip()
+
+    ws = tmp_path / "ws"
+    init_physics_project(ws)
+
+    note_res = runner.invoke(
+        app,
+        [
+            "note",
+            "stage1-check",
+            "--title",
+            "Stage 1 Check",
+            "--body",
+            "Verified baseline energy convergence.",
+            "--workspace",
+            str(ws),
+            "--no-curate",
+            "--json",
+        ],
+    )
+    assert note_res.exit_code == 0, note_res.output
+    note_payload = json.loads(note_res.stdout)
+    assert note_payload["path"] == "lemmata/notes/stage1-check.md"
+    assert (ws / "lemmata" / "notes" / "stage1-check.md").is_file()
+
+    bt1 = runner.invoke(
+        app,
+        [
+            "backtrack",
+            "--title",
+            "Unrelaxed cap ranking fails",
+            "--reason",
+            "Strips hcp caps before relaxation.",
+            "--regime",
+            '{"k": 2}',
+            "--evidence",
+            "run-001",
+            "--workspace",
+            str(ws),
+            "--no-curate",
+            "--json",
+        ],
+    )
+    assert bt1.exit_code == 0, bt1.output
+    bt1_payload = json.loads(bt1.stdout)
+    assert bt1_payload["id"] == "BT-001"
+
+    bt2 = runner.invoke(
+        app,
+        [
+            "backtrack",
+            "--title",
+            "Second dead end",
+            "--reason",
+            "Diverges at coarse cutoff.",
+            "--workspace",
+            str(ws),
+            "--no-curate",
+        ],
+    )
+    assert bt2.exit_code == 0, bt2.output
+    assert "BT-002" in bt2.stdout
+
+    entries = load_backtracks(ws / "lemmata" / "BACKTRACKS.md")
+    assert [e.id for e in entries] == ["BT-001", "BT-002"]
+    assert entries[0].regime == {"k": 2}
+    assert entries[0].evidence_refs == ["run-001"]

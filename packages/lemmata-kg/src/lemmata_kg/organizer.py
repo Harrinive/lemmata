@@ -426,6 +426,9 @@ _SCAFFOLD_ROOT_FILES = frozenset(
         "license.md",
         "license.txt",
         "changelog.md",
+        "task.md",
+        "instruction.md",
+        "prompt.md",
     }
 )
 _SCAFFOLD_STARTER_FILES = frozenset({"notebooks/inspect_sweep.py"})
@@ -1775,7 +1778,7 @@ def _find_section_cycle_labels(
     sections_by_claim: dict[str, str] = {}
     labels_by_section: dict[str, str] = {}
     for node in nodes:
-        if node.priority == ClaimPriority.ARCHIVED:
+        if node.priority == ClaimPriority.ARCHIVED or node.kind == ClaimKind.QUESTION:
             continue
         topic = node.cluster or (node.tags[0] if node.tags else "")
         label = topic.strip() or "General"
@@ -2522,7 +2525,9 @@ def analyze_knowledge_graph(
     core_nodes = [nodes_by_id[cid] for cid in core_spine_ids]
     core_count = len(core_spine_ids)
     core_share = round(core_count / total_claims, 4) if total_claims > 0 else 0.0
-    priority_inflation = total_claims >= 6 and (core_count > 8 or core_share > 0.35)
+    priority_inflation = total_claims >= 6 and (
+        core_count > 8 or (core_count > 3 and core_share > 0.35)
+    )
     missing_core_spine = core_count == 0
 
     core_spine_connected, disconnected_core_ids = _check_core_spine_connectivity(
@@ -2957,10 +2962,34 @@ def analyze_knowledge_graph(
             "axes (units/denominators), plotted series/controls, and fixed setup."
         )
     if epistemic_tension_ids:
-        issues.append(
-            f"Epistemic tension in core support cone ({len(epistemic_tension_ids)} unresolved/flagged claims): "
-            f"{', '.join(epistemic_tension_ids)}."
-        )
+        severe_tension_ids = [
+            cid
+            for cid in epistemic_tension_ids
+            if nodes_by_id[cid].status in _SEVERE_TENSION_STATUSES
+            or (
+                staleness_map.get(cid) is not None
+                and staleness_map[cid].level == "direct"
+            )
+        ]
+        if severe_tension_ids:
+            pending_draft_ids = [
+                cid for cid in epistemic_tension_ids if cid not in severe_tension_ids
+            ]
+            suffix = (
+                f" ({len(severe_tension_ids)} stale/refuted/quarantined, "
+                f"{len(pending_draft_ids)} unverified draft)"
+                if pending_draft_ids
+                else ""
+            )
+            issues.append(
+                f"Epistemic tension in core support cone ({len(epistemic_tension_ids)} unresolved/flagged claims){suffix}: "
+                f"{', '.join(epistemic_tension_ids)}."
+            )
+        else:
+            issues.append(
+                f"Unverified draft claims in core support cone ({len(epistemic_tension_ids)} awaiting verification or review): "
+                f"{', '.join(epistemic_tension_ids)}."
+            )
     if misprioritized_archived_ids:
         issues.append(
             f"Superseded/refuted/quarantined claims left at 'core' priority: {', '.join(misprioritized_archived_ids)}."

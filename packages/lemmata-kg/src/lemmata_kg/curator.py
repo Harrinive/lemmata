@@ -49,7 +49,12 @@ from lemmata_core.models import (
     select_verification_receipt,
 )
 from lemmata_core.paths import file_lock, resolve_workspace_file
-from lemmata_core.runs import RunCard
+from lemmata_core.runs import RunCard, RunStatus
+from lemmata_core.text_sanitize import (
+    normalize_double_escaped_latex,
+    normalize_prose_escapes,
+    normalize_regime_values,
+)
 from pydantic import AliasChoices, BaseModel, Field, PrivateAttr, ValidationError, field_validator
 
 from lemmata_kg.engine import KnowledgeGraphEngine, is_claim_protected, is_claim_staleness_eligible
@@ -57,6 +62,7 @@ from lemmata_kg.markdown_store import _atomic_write_text, render_claim_markdown,
 from lemmata_kg.notes import (
     LabNoteSummary,
     detect_changed_lab_notes,
+    detect_split_brain_notes,
     discover_lab_notes,
     is_lab_note_path,
 )
@@ -109,7 +115,7 @@ _FILE_REF_RE = re.compile(
 )
 _CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\n(.*?)\n\s*```\s*$", re.DOTALL)
 
-_CURATOR_SYSTEM_PROMPT = """\
+_CURATOR_SYSTEM_PROMPT = r"""\
 You are Lemmata's Knowledge Map Curator (Graph & Prose Mode) for computational and
 theoretical physics. Given an incremental EvidenceBundle (tracked Lab Notes under
 `lemmata/notes/`, recent turns, newly logged simulation RunCards, passing
@@ -123,8 +129,10 @@ Rules:
      verbatim in the EvidenceBundle. NEVER invent paths, numbers, equations, or mechanisms
      absent from the researcher's evidence.
    - Link curated claims back to their backing `lemmata/notes/*.md` Lab Note(s) (with
-     `role="lab_note"` and section `anchor` when clear), scripts, HDF5 datasets, runs, and
-     receipts. One Lab Note often maps to multiple atomic claims (many-to-many).
+     `role="lab_note"` and section `anchor` when clear), AND ground numeric/analytic claims
+     with matching `run_id`, `source_files`, and `data_files` from `new_runs` alongside
+     receipts (never Lab Note alone when run provenance exists). One Lab Note often maps to
+     multiple atomic claims (many-to-many).
    - For figure artifacts, set `label` to a concise reading-key caption stating what axes
      (units/scale/denominator), plotted series/controls, and fixed setup show.
 
@@ -137,14 +145,19 @@ Rules:
      with `status="refuted"`.
    - On model, initial-condition, or premise changes: supersede the old `assumption` with
      `new --supersedes--> old`; do NOT mark true diagnostics of the old setup `refuted`.
+     Emit explicit `EdgeProposalDelta(kind="supersedes")` whenever a newer result supersedes
+     an earlier checkpoint claim (never prose-only supersession in `priority_rationale`).
      Instead tag their old `regime`, drop stale `--supports-->` or `--assumes-->` links to
      the new premise using `EdgeProposalDelta(remove=True)`, or archive them under the
      superseded premise.
 
 3. Granularity, slide prose & question lifecycle:
-   - Keep each claim atomic at 1 slide/step per claim (multiple claims may share a `run_id`
-     and `receipt_id`). Check `existing_claims_digest` before emitting `new_claims` to avoid
-     duplicates; emit `update_claims` or `new_edges` instead.
+   - Keep each claim atomic at 1 slide/step per claim (one primary optimum or regime per
+     numeric claim; verify simple stated identities such as $\sqrt{J}$ vs $J$; multiple
+     claims may share a `run_id` and `receipt_id`). Populate concise `regime` key-value
+     metadata consistently across every curation pass (including later passes). Check
+     `existing_claims_digest` before emitting `new_claims` to avoid duplicates; emit
+     `update_claims` or `new_edges` instead.
    - Write `summary` as a crisp 1-2 sentence physical takeaway (target <= 180 chars; never
      setup/motivation, never plot filenames, never reciting numbers already visible on plots).
    - Write `statement` to explain the physical mechanism, scope, and counterintuitive trends
@@ -167,12 +180,15 @@ Rules:
      rather than relying solely on indirect supporting bridges; use `"supporting"` for
      lemmas, derivations, checks, and open questions; use `"archived"` for dropped, obsolete,
      or superseded claims with an explicit `archive_reason`.
-   - Organize claims into 3-7 clean Title-Case clusters (avoid singletons or kebab-case) and
-     keep cluster-to-cluster causal edges acyclic (never create an inter-section cycle where
-     Cluster A depends on Cluster B while Cluster B also depends on Cluster A).
+   - Organize claims into 3-7 clean Title-Case clusters (avoid singletons or kebab-case),
+     keep upstream verification/audit claims in a foundational or verification cluster
+     separate from downstream findings, and keep cluster-to-cluster causal edges acyclic
+     (never create an inter-section cycle where Cluster A depends on Cluster B while
+     Cluster B also depends on Cluster A).
 
 5. Readability & physics voice:
-   - Write in plain standard physics prose with clean LaTeX (`$...$`, `$$...$$`); define
+   - Write in plain standard physics prose with clean single-backslash LaTeX (`$...$`,
+     `$$...$$`, `\frac`, `\cos`, `\ge` — never double-escaped `\\frac`); define
      domain jargon, coined shorthand, and non-obvious metrics on first use; never leak raw
      code identifiers, tool names, `.lemmata/` paths, or UUIDs into titles, prose, or regime.
    - Write concise sentence-case `Subject + verb` titles (<= 68 chars) that state the result
@@ -204,6 +220,7 @@ class CuratorState(BaseModel):
     last_figure_mtimes: dict[str, float] = Field(default_factory=dict)
     last_logic_hashes: dict[str, str] = Field(default_factory=dict)
     last_note_sha256: dict[str, str] = Field(default_factory=dict)
+    last_backtracks_sha256: str | None = None
 
 
 class EvidenceBundle(BaseModel):
@@ -317,6 +334,7 @@ class StageAResult(BaseModel):
     observed_figure_mtimes: dict[str, float] = Field(default_factory=dict)
     observed_logic_hashes: dict[str, str] = Field(default_factory=dict)
     observed_note_sha256: dict[str, str] = Field(default_factory=dict)
+    observed_backtracks_sha256: str | None = None
     observed_run_ids: list[str] = Field(default_factory=list)
     observed_receipt_ids: list[str] = Field(default_factory=list)
     session_turn_counts: dict[str, int] = Field(default_factory=dict)
@@ -623,6 +641,10 @@ def run_stage_a(
         bt_file = root / (backtracks_rel or harness_cfg.paths.backtracks_file)
 
         # Always refresh SQLite cache from canonical Markdown so direct VS Code edits are visible.
+        with contextlib.suppress(Exception):
+            from lemmata_runs.track_run import reconcile_stale_running_runs
+
+            reconcile_stale_running_runs(root)
         observation = kg.reconcile_claims()
         kg.rebuild_index()
 
@@ -731,8 +753,11 @@ def run_stage_a(
 
         # 2. Discover runs, receipts, figures, and tracked Lab Notes
         all_runs = _discover_workspace_runs(root)
+        curatable_runs = [
+            r for r in all_runs if r.status not in {RunStatus.PLANNED, RunStatus.RUNNING}
+        ]
         seen_run_ids = set(state.last_run_ids)
-        new_runs = [r for r in all_runs if r.run_id not in seen_run_ids]
+        new_runs = [r for r in curatable_runs if r.run_id not in seen_run_ids]
 
         passing_receipts = _discover_passing_receipts(root)
         seen_receipt_ids = set(state.last_receipt_ids)
@@ -884,6 +909,7 @@ def run_stage_a(
 
         # 5. Collect digests for Stage B
         backtracks_digest: list[dict[str, Any]] = []
+        observed_backtracks_sha256: str | None = state.last_backtracks_sha256
         if bt_file.is_file():
             try:
                 for entry in load_backtracks(bt_file):
@@ -895,8 +921,22 @@ def run_stage_a(
                             "reason_ruled_out": entry.reason_ruled_out,
                         }
                     )
+                if backtracks_digest:
+                    observed_backtracks_sha256 = hashlib.sha256(bt_file.read_bytes()).hexdigest()
             except Exception as exc:
                 warnings.append(f"Failed to parse backtracks file {bt_file.name}: {exc}")
+
+        backtracks_changed = bool(
+            backtracks_digest
+            and observed_backtracks_sha256 is not None
+            and observed_backtracks_sha256 != state.last_backtracks_sha256
+        )
+        split_brain_notes = detect_split_brain_notes(root)
+        if split_brain_notes:
+            warnings.append(
+                f"Detected root note/backtrack files outside lemmata/: {', '.join(split_brain_notes)}; "
+                "move into lemmata/notes/ or lemmata/BACKTRACKS.md for automatic curation."
+            )
 
         evidence = EvidenceBundle(
             lab_notes=changed_notes,
@@ -910,7 +950,12 @@ def run_stage_a(
         )
 
         has_substantive_evidence = bool(
-            changed_notes or substantive_turns or new_runs or new_receipts or modified_figures
+            changed_notes
+            or backtracks_changed
+            or substantive_turns
+            or new_runs
+            or new_receipts
+            or modified_figures
         )
         skip_reason = "" if has_substantive_evidence else "no_substantive_evidence"
 
@@ -923,7 +968,8 @@ def run_stage_a(
             observed_figure_mtimes=observed_figures,
             observed_logic_hashes=observed_logic_hashes,
             observed_note_sha256=observed_note_sha256,
-            observed_run_ids=[r.run_id for r in all_runs],
+            observed_backtracks_sha256=observed_backtracks_sha256,
+            observed_run_ids=[r.run_id for r in curatable_runs],
             observed_receipt_ids=[r.receipt_id for r in passing_receipts],
             session_turn_counts=session_turn_counts,
             warnings=warnings,
@@ -1804,6 +1850,55 @@ def _apply_update_to_existing(
     report.updated_claims.append(saved.id)
 
 
+def _sanitize_proposal_latex(proposal: ClaimProposalDelta) -> ClaimProposalDelta:
+    """Normalize double-escaped LaTeX and stray prose escapes on a proposed claim delta."""
+    return proposal.model_copy(
+        update={
+            "title": normalize_double_escaped_latex(
+                normalize_prose_escapes(proposal.title, single_line=True)
+            ),
+            "summary": normalize_double_escaped_latex(
+                normalize_prose_escapes(proposal.summary, single_line=True)
+            ),
+            "statement": normalize_double_escaped_latex(
+                normalize_prose_escapes(proposal.statement)
+            ),
+            "append_statement": normalize_double_escaped_latex(
+                normalize_prose_escapes(proposal.append_statement)
+            ),
+            "priority_rationale": normalize_double_escaped_latex(
+                normalize_prose_escapes(proposal.priority_rationale, single_line=True)
+            ),
+            "regime": {
+                k: normalize_double_escaped_latex(v) if isinstance(v, str) else v
+                for k, v in normalize_regime_values(proposal.regime).items()
+            },
+        }
+    )
+
+
+def _next_sibling_claim_id(base_id: str, taken_ids: set[str]) -> str:
+    """Allocate a collision-free filename-safe sibling claim ID (<= 16 chars)."""
+    m = re.match(r"^(.*?)(\d+)$", base_id)
+    if m:
+        prefix, digits = m.group(1), m.group(2)
+        num = int(digits) + 1
+        width = len(digits)
+        while True:
+            cand = f"{prefix}{num:0{width}d}"
+            if len(cand) > 16:
+                prefix = prefix[: max(1, 16 - len(f"{num:0{width}d}"))]
+                cand = f"{prefix}{num:0{width}d}"
+            if cand not in taken_ids:
+                return cand
+            num += 1
+    for suffix in "bcdefghijklmnopqrstuvwxyz":
+        cand = f"{base_id[:15]}{suffix}"
+        if cand not in taken_ids:
+            return cand
+    return _sanitize_claim_id(f"{base_id}_alt", str(len(taken_ids)))
+
+
 def apply_curation_delta(
     project_root: Path | str,
     delta: CurationDelta,
@@ -1902,11 +1997,24 @@ def apply_curation_delta(
         expected_hashes = kg._current_disk_hashes(path.stem for path in kg.store.claims_dir.glob("*.md"))
         nodes_by_id, edges_by_source, _ = kg._load_graph_snapshot()
         remapped_ids: dict[str, str] = {}
+        created_in_this_pass: set[str] = set()
         conv_sha = eff_evidence.conventions_sha256 if eff_evidence is not None else None
 
         # 1. Process new_claims
-        for proposal in delta.new_claims:
+        for raw_proposal in delta.new_claims:
+            proposal = _sanitize_proposal_latex(raw_proposal)
             safe_id = _sanitize_claim_id(proposal.id, proposal.title or proposal.statement)
+            if safe_id in created_in_this_pass and safe_id in nodes_by_id:
+                existing_same = nodes_by_id[safe_id]
+                prop_text = f"{proposal.title} {proposal.statement}".strip()
+                exist_text = f"{existing_same.title} {existing_same.statement}".strip()
+                if jaccard_similarity(prop_text, exist_text) < JACCARD_DEDUP_THRESHOLD:
+                    new_id = _next_sibling_claim_id(safe_id, set(nodes_by_id.keys()))
+                    report.warnings.append(
+                        f"Reassigned colliding in-pass claim ID '{safe_id}' -> '{new_id}' "
+                        "to preserve distinct finding"
+                    )
+                    safe_id = new_id
             remapped_ids[proposal.id] = safe_id
 
             validated_arts, stripped = _validate_artifacts_for_claim(
@@ -2036,10 +2144,12 @@ def apply_curation_delta(
             expected_hashes[saved.id] = hashlib.sha256(render_claim_markdown(saved, []).encode()).hexdigest()
             cur_state.curator_last_semantic_sha256[saved.id] = saved.semantic_sha256()
             nodes_by_id[saved.id] = saved
+            created_in_this_pass.add(saved.id)
             report.created_claims.append(saved.id)
 
         # 2. Process update_claims (enforcing Sacred Human-Edit & Trust Boundary!)
-        for proposal in delta.update_claims:
+        for raw_proposal in delta.update_claims:
+            proposal = _sanitize_proposal_latex(raw_proposal)
             target_id = remapped_ids.get(proposal.id, proposal.id)
             existing = nodes_by_id.get(target_id)
             if existing is None:
@@ -2052,6 +2162,16 @@ def apply_curation_delta(
                 root, existing.id, proposal.artifacts, known_run_ids, report.warnings
             )
             report.stripped_artifacts += stripped
+            if eff_evidence is not None and len(eff_evidence.lab_notes) == 1:
+                sole_note_rel = resolve_workspace_file(root, eff_evidence.lab_notes[0].path)
+                if sole_note_rel is not None:
+                    already_linked = any(
+                        a.file == sole_note_rel for a in (*validated_arts, *existing.artifacts)
+                    )
+                    if not already_linked:
+                        validated_arts = _merge_artifacts(
+                            validated_arts, [ArtifactRef(file=sole_note_rel, role="lab_note")]
+                        )
             selected = select_claim_receipt(root, validated_arts, receipt_id=proposal.receipt_id)
             if selected is not None:
                 promoted_rel = promote_receipt_to_tracked(root, selected)
@@ -2176,7 +2296,9 @@ def apply_curation_delta(
                     target=tgt,
                     kind=edge_prop.kind,
                     valence=float(edge_prop.valence),
-                    note=edge_prop.note,
+                    note=normalize_double_escaped_latex(
+                        normalize_prose_escapes(edge_prop.note, single_line=True)
+                    ),
                 )
             kg.add_edge(edge, actor="curator", expected_markdown_sha256=expected_hashes.get(src) or "absent")
             source_edges = [e for e in edges_by_source.get(src, []) if (e.source, e.target, e.kind) != edge_key]
@@ -2268,13 +2390,18 @@ def _update_and_save_state(
         state.last_figure_mtimes.update(stage_a.observed_figure_mtimes)
         state.last_logic_hashes.update(stage_a.observed_logic_hashes)
         state.last_note_sha256 = dict(stage_a.observed_note_sha256)
+        if stage_a.observed_backtracks_sha256 is not None:
+            state.last_backtracks_sha256 = stage_a.observed_backtracks_sha256
         state.last_run_ids = _dedupe_ordered([*state.last_run_ids, *stage_a.observed_run_ids])
         state.last_receipt_ids = _dedupe_ordered(
             [*state.last_receipt_ids, *stage_a.observed_receipt_ids]
         )
     else:
+        curatable_runs = [
+            r for r in workspace_runs if r.status not in {RunStatus.PLANNED, RunStatus.RUNNING}
+        ]
         state.last_run_ids = _dedupe_ordered(
-            [*state.last_run_ids, *(r.run_id for r in workspace_runs)]
+            [*state.last_run_ids, *(r.run_id for r in curatable_runs)]
         )
         state.last_receipt_ids = _dedupe_ordered(
             [*state.last_receipt_ids, *(r.receipt_id for r in passing_receipts)]
@@ -2399,6 +2526,8 @@ class BackgroundKnowledgeCurator:
             next_state.last_figure_mtimes.update(stage_a.observed_figure_mtimes)
             next_state.last_logic_hashes.update(stage_a.observed_logic_hashes)
             next_state.last_note_sha256 = dict(stage_a.observed_note_sha256)
+            if stage_a.observed_backtracks_sha256 is not None:
+                next_state.last_backtracks_sha256 = stage_a.observed_backtracks_sha256
             if stage_a.evidence.conventions_sha256 is not None:
                 next_state.last_conventions_sha256 = stage_a.evidence.conventions_sha256
             save_curator_state(next_state, self.state_path)

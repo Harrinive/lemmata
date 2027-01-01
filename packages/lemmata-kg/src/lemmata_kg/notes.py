@@ -148,6 +148,29 @@ def detect_changed_lab_notes(
     return changed, observed
 
 
+def detect_split_brain_notes(project_root: Path | str) -> list[str]:
+    """Detect ad-hoc note or backtrack files written at workspace root outside `lemmata/`."""
+    root = Path(project_root).expanduser().resolve()
+    hits: list[str] = []
+    for name in ("progress.md", "notes.md", "BACKTRACKS.md"):
+        cand = root / name
+        try:
+            if cand.is_file() and cand.stat().st_size > 0:
+                hits.append(name)
+        except OSError:
+            continue
+    root_notes = root / "notes"
+    if root_notes.is_dir():
+        for path in sorted(root_notes.rglob("*.md")):
+            try:
+                resolved = path.resolve()
+                if resolved.is_file() and resolved.is_relative_to(root) and resolved.stat().st_size > 0:
+                    hits.append(resolved.relative_to(root).as_posix())
+            except OSError:
+                continue
+    return sorted(dict.fromkeys(hits))
+
+
 def write_lab_note(
     project_root: Path | str,
     *,

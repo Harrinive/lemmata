@@ -217,6 +217,35 @@ def collect_figure_polish_targets(
     except Exception:
         pass
 
+    # When unscoped, also discover unattached workspace figures on disk so `post_polish`
+    # aligns with workspace-wide `plot_lint` findings (e.g., figures saved under `scratch/`).
+    if study_id is None and claim_id is None:
+        skip_dirs = _IGNORED_DIRS | {".agents", "lemmata"}
+        active_captioned_figs: set[str] = set()
+        for node in nodes:
+            for art in node.artifacts:
+                if art.file and (art.label or "").strip():
+                    rel_art = resolve_workspace_file(root, art.file)
+                    if rel_art is not None:
+                        active_captioned_figs.add(rel_art)
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(
+                d for d in dirnames if d not in skip_dirs and not d.startswith(".")
+            )
+            for fname in sorted(filenames):
+                if Path(fname).suffix.lower() not in _FIGURE_SUFFIXES:
+                    continue
+                fpath = Path(dirpath) / fname
+                if fpath.is_symlink() or not fpath.is_file():
+                    continue
+                try:
+                    rel = fpath.relative_to(root).as_posix()
+                except (OSError, ValueError):
+                    continue
+                _add_unique(figures, rel)
+                if not registry_captions.get(rel) and rel not in active_captioned_figs:
+                    _add_unique(uncaptioned, rel)
+
     # Also include workspace plotting scripts that explicitly reference any target figure
     # (or `plot*.py` scripts using matplotlib `savefig`) so standalone plotting modules
     # aren't misclassified as immutable solver files.
@@ -403,7 +432,11 @@ def run_figure_presenter(
         root, mode="always", study_id=study_id, claim_id=claim_id
     )
     parsed_text, _ = parse_agent_stream_json(res.stdout or "")
-    raw_summary = parsed_text or (res.stdout or res.stderr or "").strip()
+    raw_fallback = (res.stdout or res.stderr or "").strip()
+    if not parsed_text and raw_fallback.lstrip().startswith('{"event":'):
+        raw_summary = f"Figure presenter exited with code {res.exit_code} (no text summary emitted)."
+    else:
+        raw_summary = parsed_text or raw_fallback
     return FigurePolishResult(
         ran=True,
         mode=eff_mode,
