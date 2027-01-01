@@ -1687,9 +1687,19 @@ def polish_figures_cmd(
     )
     if json_out:
         typer.echo(json.dumps(result.model_dump(mode="json"), indent=2))
+        if not result.immutability_ok:
+            raise typer.Exit(code=2)
+        if result.skip_reason == "permission_denied":
+            raise typer.Exit(code=result.exit_code or 1)
     elif not result.immutability_ok:
         typer.echo(f"Data-immutability violation: {'; '.join(result.violations)}", err=True)
         raise typer.Exit(code=2)
+    elif result.skip_reason == "permission_denied":
+        typer.echo(
+            f"Figure polish blocked (permission_denied): {result.summary}",
+            err=True,
+        )
+        raise typer.Exit(code=result.exit_code or 1)
     elif not result.ran:
         typer.echo(
             f"Figure polish skipped ({result.skip_reason}; mode={result.mode}, "

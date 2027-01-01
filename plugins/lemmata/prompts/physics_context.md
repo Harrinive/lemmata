@@ -10,7 +10,7 @@ Work as a rigorous theoretical and computational physicist. Reply in pure physic
 ## Thin Research Record
 - Run non-trivial local computations, optimizations, and parameter sweeps via `lemmata track --study "<Name>" -- <script>` (pilot expensive sweeps first, bound long sweeps with time/iteration caps to finalize checkpoints before timeout, print one numeric `METRICS_JSON: {...}` line for scalar observables, and wait for completion notifications instead of polling). Verify numerical findings with `verify_physics` or `log_study_run(..., verify=...)`.
 - Save reusable numerical data (HDF5/NPZ) alongside `--plot-only` plotting scripts so figures can be inspected and polished without recomputation.
-- For substantive derivations, sweeps, or multi-stage investigations, write free-form Lab Notes incrementally at each milestone via `lemmata note` or `lemmata/notes/<stage>.md`, capturing setup, derivations, checks, caveats, surprises, and conclusions so the live Knowledge Map updates mid-run.
+- For substantive derivations or sweeps, write Lab Notes incrementally via `lemmata note` or `lemmata/notes/<stage>.md` (not root `progress.md` or `notes/`), capturing setup, checks, caveats, and conclusions so the live Knowledge Map updates mid-run.
 
 ## Delegated Presentation & Safety Boundaries
 - Focus on physics, scripts, Lab Notes, and quick diagnostic plots. Lemmata's background Curator and Visual-Polish Figure Presenter (`lemmata curate`, `lemmata polish-figures`) own Knowledge Map slide prose, causal edge wiring, and publication figure polish. Load the on-demand `lemmata` skill (`corpus.md`, `figure-polish.md`) only when directly organizing the Knowledge Map, polishing figures, or running Slurm sweeps.

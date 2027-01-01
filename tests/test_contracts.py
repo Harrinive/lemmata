@@ -218,3 +218,56 @@ def test_write_guard_blocks_contracts_and_scientific_binaries(tmp_path: Path) ->
         workspace_root=tmp_path,
     )
     assert normal_edit.allowed is True
+
+
+@pytest.mark.unit
+def test_load_backtracks_prose_fallback_and_ignores_comments(tmp_path: Path) -> None:
+    bt_path = tmp_path / "lemmata" / "BACKTRACKS.md"
+    bt_path.parent.mkdir(parents=True, exist_ok=True)
+    bt_path.write_text(
+        "# Backtracks\n\n"
+        "<!--\n"
+        "## [BT-000] Commented template example\n"
+        "- **Ruled out:** Should be ignored.\n"
+        "```yaml backtrack\n"
+        "id: BT-000\n"
+        "title: Ignored\n"
+        "reason_ruled_out: Ignored\n"
+        "```\n"
+        "-->\n\n"
+        "## [BT-001] Dense Lanczos diverged\n\n"
+        "- **Ruled out:** Memory blew up past 64 GB at N=24.\n"
+        "```markdown\n"
+        "## [BT-999] Fenced code example must be ignored\n"
+        "- **Ruled out:** Not a real backtrack.\n"
+        "```\n"
+        "- **Reconsider when:** Using distributed matrix-free matvec.\n\n"
+        "## [EXP-01] Non-BT structured section\n\n"
+        "```yaml backtrack\n"
+        "id: EXP-01\n"
+        "title: Non-BT entry\n"
+        "reason_ruled_out: Unstable <!-- keep literal comment --> inline.\n"
+        "```\n\n"
+        "## [BT-002] Structured YAML entry\n\n"
+        "- **Ruled out:** Wrong symmetry sector.\n\n"
+        "```yaml backtrack\n"
+        "id: bt-002\n"
+        "title: Structured YAML entry\n"
+        "regime:\n"
+        "  sector: odd\n"
+        "reason_ruled_out: Wrong symmetry sector.\n"
+        "```\n\n"
+        "## BT-003:\n"
+        "- **Ruled out:** Bare colon heading falls back to ID title.\n",
+        encoding="utf-8",
+    )
+    entries = load_backtracks(bt_path)
+    assert [e.id for e in entries] == ["EXP-01", "bt-002", "BT-001", "BT-003"]
+    exp = next(e for e in entries if e.id == "EXP-01")
+    assert "<!-- keep literal comment -->" in exp.reason_ruled_out
+    prose = next(e for e in entries if e.id == "BT-001")
+    assert prose.title == "Dense Lanczos diverged"
+    assert "Memory blew up" in prose.reason_ruled_out
+    assert "matrix-free" in prose.reconsider_when
+    bt3 = next(e for e in entries if e.id == "BT-003")
+    assert bt3.title == "BT-003"

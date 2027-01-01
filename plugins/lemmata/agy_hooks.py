@@ -15,6 +15,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -182,12 +183,14 @@ def _state_file_path(ws: Path, payload: dict[str, Any], conv_id: str) -> Path:
 
 def _parse_conv_state(entry: Any, *, now: float) -> dict[str, Any]:
     if isinstance(entry, list):
+        fired = sorted({int(x) for x in entry if isinstance(x, int) and not isinstance(x, bool)})
         return {
-            "fired": sorted({int(x) for x in entry if isinstance(x, int) and not isinstance(x, bool)}),
+            "fired": fired,
             "count": 0,
             "last_invocation_num": 0,
             "first_seen_epoch": now,
             "late_checkpoint_fired": False,
+            "session_briefing_fired": bool(fired),
         }
     if isinstance(entry, dict):
         raw_fired = entry.get("fired")
@@ -219,6 +222,7 @@ def _parse_conv_state(entry: Any, *, now: float) -> dict[str, Any]:
             "last_invocation_num": last_inv,
             "first_seen_epoch": first_seen,
             "late_checkpoint_fired": bool(entry.get("late_checkpoint_fired", False)),
+            "session_briefing_fired": bool(entry.get("session_briefing_fired", False)),
         }
     return {
         "fired": [],
@@ -226,6 +230,7 @@ def _parse_conv_state(entry: Any, *, now: float) -> dict[str, Any]:
         "last_invocation_num": 0,
         "first_seen_epoch": now,
         "late_checkpoint_fired": False,
+        "session_briefing_fired": False,
     }
 
 
@@ -258,6 +263,7 @@ def _save_conv_state(path: Path, conv_id: str, state: dict[str, Any]) -> None:
             "last_invocation_num": int(state.get("last_invocation_num", 0)),
             "first_seen_epoch": float(state.get("first_seen_epoch", time.time())),
             "late_checkpoint_fired": bool(state.get("late_checkpoint_fired", False)),
+            "session_briefing_fired": bool(state.get("session_briefing_fired", False)),
         }
         fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=".agy_hook_", suffix=".tmp")
         try:
@@ -354,6 +360,214 @@ def _has_nonempty_markdown_under(directory: Path, ws: Path, *, ignore_readme: bo
     return False
 
 
+def _parse_claim_frontmatter(path: Path) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    pending_block_key: str | None = None
+    try:
+        with path.open("r", encoding="utf-8", errors="ignore") as fh:
+            first = fh.readline()
+            if not first or first.lstrip("\ufeff").strip() != "---":
+                return fields
+            for raw_line in fh:
+                line = raw_line.rstrip("\r\n")
+                stripped = line.strip()
+                if stripped in {"---", "..."} and not line[:1].isspace():
+                    break
+                if line[:1].isspace():
+                    if pending_block_key is not None and stripped:
+                        fields[pending_block_key] = stripped
+                        pending_block_key = None
+                    continue
+                pending_block_key = None
+                if ":" not in line:
+                    continue
+                k, v = line.split(":", 1)
+                key = k.strip().lower()
+                if key in {"title", "priority", "status"}:
+                    val = v.strip().strip("'\"")
+                    if val in {">", ">-", ">+", "|", "|-", "|+"}:
+                        pending_block_key = key
+                    else:
+                        fields[key] = val
+    except OSError:
+        return fields
+    return fields
+
+
+def _strip_html_comments_line(line: str, in_comment: bool) -> tuple[str, bool]:
+    out: list[str] = []
+    pos = 0
+    while pos < len(line):
+        if in_comment:
+            end_idx = line.find("-->", pos)
+            if end_idx == -1:
+                return "".join(out), True
+            pos = end_idx + 3
+            in_comment = False
+        else:
+            start_idx = line.find("<!--", pos)
+            if start_idx == -1:
+                out.append(line[pos:])
+                break
+            out.append(line[pos:start_idx])
+            pos = start_idx + 4
+            in_comment = True
+    return "".join(out), in_comment
+
+
+def _count_backtracks_entries(bt_path: Path, ws: Path) -> int:
+    if not bt_path.is_file() or bt_path.is_symlink():
+        return 0
+    try:
+        resolved = bt_path.resolve()
+        if not resolved.is_relative_to(ws):
+            return 0
+        raw = resolved.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return 0
+
+    yaml_ids: set[str] = set()
+    prose_sections: list[tuple[str, bool, bool]] = []
+    cur_prose_id: str | None = None
+    cur_prose_has_body = False
+    cur_prose_has_yaml = False
+    in_fence: tuple[str, int, bool] | None = None
+    in_comment = False
+
+    def _flush_prose() -> None:
+        nonlocal cur_prose_id, cur_prose_has_body, cur_prose_has_yaml
+        if cur_prose_id is not None:
+            prose_sections.append((cur_prose_id, cur_prose_has_body, cur_prose_has_yaml))
+        cur_prose_id = None
+        cur_prose_has_body = False
+        cur_prose_has_yaml = False
+
+    for raw_line in raw.splitlines():
+        if in_fence is not None:
+            fchar, flen, is_bt_yaml = in_fence
+            stripped_close = raw_line.strip()
+            if (
+                len(raw_line) - len(raw_line.lstrip(" ")) <= 3
+                and stripped_close
+                and set(stripped_close) == {fchar}
+                and len(stripped_close) >= flen
+            ):
+                if is_bt_yaml and cur_prose_id is not None:
+                    cur_prose_has_yaml = True
+                in_fence = None
+            elif is_bt_yaml:
+                m_id = re.match(r"^\s*id:\s*['\"]?([A-Za-z0-9._-]+)['\"]?\s*$", raw_line)
+                if m_id:
+                    yaml_ids.add(m_id.group(1).strip().lower())
+            continue
+
+        visible, in_comment = _strip_html_comments_line(raw_line, in_comment)
+        if not visible.strip():
+            continue
+
+        fm = re.match(r"^[ ]{0,3}(`{3,}|~{3,})([^\r\n]*)$", visible)
+        if fm and not (fm.group(1)[0] == "`" and "`" in fm.group(2)):
+            fence_seq, info = fm.group(1), fm.group(2)
+            is_bt = fence_seq[0] == "`" and bool(re.match(r"^\s*yaml\s+backtrack\s*$", info))
+            in_fence = (fence_seq[0], len(fence_seq), is_bt)
+            continue
+
+        if re.match(r"^#{1,2}\s+", visible):
+            _flush_prose()
+            hm = re.match(r"^##\s+(?:\[)?(BT-[A-Za-z0-9._-]+)(?:\])?", visible, flags=re.IGNORECASE)
+            if hm:
+                cur_prose_id = hm.group(1).strip().lower()
+            continue
+
+        if cur_prose_id is not None:
+            cur_prose_has_body = True
+
+    _flush_prose()
+    seen_ids = set(yaml_ids)
+    for bt_id, has_body, has_yaml in prose_sections:
+        if has_body and not has_yaml:
+            seen_ids.add(bt_id)
+    return len(seen_ids)
+
+
+def _list_workspace_notes(notes_dir: Path, ws: Path) -> list[str]:
+    if not notes_dir.is_dir() or notes_dir.is_symlink():
+        return []
+    found: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(notes_dir, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and d != "node_modules")
+        for fname in sorted(filenames):
+            if not fname.lower().endswith(".md") or fname.startswith("."):
+                continue
+            fpath = Path(dirpath) / fname
+            if not _has_nonempty_regular_file(fpath):
+                continue
+            try:
+                if fpath.resolve().is_relative_to(ws):
+                    found.append(fpath.relative_to(notes_dir).as_posix())
+            except OSError:
+                continue
+    return found
+
+
+def _build_cold_start_briefing(ws: Path) -> str | None:
+    claims_dir = ws / "lemmata" / "claims"
+    claim_paths: list[Path] = []
+    if claims_dir.is_dir() and not claims_dir.is_symlink():
+        for p in sorted(claims_dir.glob("*.md")):
+            if p.name.startswith(".") or not _has_nonempty_regular_file(p):
+                continue
+            try:
+                if p.resolve().is_relative_to(ws):
+                    claim_paths.append(p)
+            except OSError:
+                continue
+    note_names = _list_workspace_notes(ws / "lemmata" / "notes", ws)
+    bt_count = _count_backtracks_entries(ws / "lemmata" / "BACKTRACKS.md", ws)
+    if not claim_paths and bt_count == 0:
+        return None
+
+    retired_statuses = frozenset({"superseded", "refuted", "quarantined"})
+    core_items: list[str] = []
+    active_items: list[str] = []
+    retired_items: list[str] = []
+    stale_ids: list[str] = []
+    for p in claim_paths:
+        fm = _parse_claim_frontmatter(p)
+        cid = p.stem
+        title = fm.get("title", "")
+        status = fm.get("status", "").lower()
+        priority = fm.get("priority", "").lower()
+        label = f"{cid}: {title[:64]}" if title else cid
+        if status == "stale":
+            stale_ids.append(cid)
+        if priority == "archived" or status in retired_statuses:
+            tag = status or priority
+            retired_items.append(f"{label} [{tag}]")
+        elif priority == "core":
+            core_items.append(label)
+        else:
+            active_items.append(label)
+    highlights = (core_items + active_items)[:5] or retired_items[:5]
+
+    lines = ["Session briefing (existing workspace state):"]
+    if claim_paths:
+        stale_note = f" (stale: {', '.join(stale_ids[:4])})" if stale_ids else ""
+        lines.append(
+            f"- Claims ({len(claim_paths)}){stale_note}: " + "; ".join(highlights)
+        )
+    if note_names:
+        preview = ", ".join(note_names[:6])
+        more = f" (+{len(note_names) - 6} more)" if len(note_names) > 6 else ""
+        lines.append(f"- Lab Notes ({len(note_names)}): {preview}{more}")
+    if bt_count:
+        lines.append(f"- Backtracks ({bt_count}): see `lemmata/BACKTRACKS.md`")
+    lines.append(
+        "Existing workspace knowledge detected. Inspect these files before repeating completed work or ruled-out approaches."
+    )
+    return "\n".join(lines)
+
+
 def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
     if _is_nested_lemmata_role():
         return {}
@@ -377,6 +591,7 @@ def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
 
     bucket: int | None = None
     emit_late_checkpoint = False
+    cold_start_briefing: str | None = None
     with _state_lock(state_path) as lock_acquired:
         if not lock_acquired:
             return {}
@@ -393,41 +608,51 @@ def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
         elapsed = max(0.0, now - first_seen)
         fired = set(conv_state["fired"])
 
-        wall_eligible = eff_count >= 2
-        hit_high = eff_count >= MILESTONE_BUCKETS[1] or (
-            wall_eligible
-            and elapsed >= MILESTONE_WALL_SECONDS[MILESTONE_BUCKETS[1]]
-            and MILESTONE_BUCKETS[0] in fired
-        )
-        hit_low = eff_count >= MILESTONE_BUCKETS[0] or (
-            wall_eligible and elapsed >= MILESTONE_WALL_SECONDS[MILESTONE_BUCKETS[0]]
-        )
+        if eff_count == 1 and not bool(conv_state.get("session_briefing_fired", False)):
+            cold_start_briefing = _build_cold_start_briefing(ws)
+            if cold_start_briefing is not None:
+                conv_state["session_briefing_fired"] = True
+                _save_conv_state(state_path, conv_id, conv_state)
 
-        if hit_high and MILESTONE_BUCKETS[1] not in fired and not has_notes:
-            bucket = MILESTONE_BUCKETS[1]
-        elif hit_low and MILESTONE_BUCKETS[0] not in fired and not has_notes:
-            bucket = MILESTONE_BUCKETS[0]
-        elif (
-            wall_eligible
-            and (has_notes or MILESTONE_BUCKETS[1] in fired)
-            and elapsed >= MILESTONE_WALL_SECONDS[MILESTONE_BUCKETS[1]]
-            and not bool(conv_state.get("late_checkpoint_fired", False))
-        ):
-            emit_late_checkpoint = True
-            conv_state["late_checkpoint_fired"] = True
+        if cold_start_briefing is None:
+            wall_eligible = eff_count >= 2
+            hit_high = eff_count >= MILESTONE_BUCKETS[1] or (
+                wall_eligible
+                and elapsed >= MILESTONE_WALL_SECONDS[MILESTONE_BUCKETS[1]]
+                and MILESTONE_BUCKETS[0] in fired
+            )
+            hit_low = eff_count >= MILESTONE_BUCKETS[0] or (
+                wall_eligible and elapsed >= MILESTONE_WALL_SECONDS[MILESTONE_BUCKETS[0]]
+            )
 
-        if bucket is None and not emit_late_checkpoint:
-            _save_conv_state(state_path, conv_id, conv_state)
-            return {}
-
-        if bucket is not None:
-            for b in MILESTONE_BUCKETS:
-                if b <= bucket:
-                    fired.add(b)
-            conv_state["fired"] = sorted(fired)
-            if elapsed >= MILESTONE_WALL_SECONDS[MILESTONE_BUCKETS[1]]:
+            if hit_high and MILESTONE_BUCKETS[1] not in fired and not has_notes:
+                bucket = MILESTONE_BUCKETS[1]
+            elif hit_low and MILESTONE_BUCKETS[0] not in fired and not has_notes:
+                bucket = MILESTONE_BUCKETS[0]
+            elif (
+                wall_eligible
+                and (has_notes or MILESTONE_BUCKETS[1] in fired)
+                and elapsed >= MILESTONE_WALL_SECONDS[MILESTONE_BUCKETS[1]]
+                and not bool(conv_state.get("late_checkpoint_fired", False))
+            ):
+                emit_late_checkpoint = True
                 conv_state["late_checkpoint_fired"] = True
-        _save_conv_state(state_path, conv_id, conv_state)
+
+            if bucket is None and not emit_late_checkpoint:
+                _save_conv_state(state_path, conv_id, conv_state)
+                return {}
+
+            if bucket is not None:
+                for b in MILESTONE_BUCKETS:
+                    if b <= bucket:
+                        fired.add(b)
+                conv_state["fired"] = sorted(fired)
+                if elapsed >= MILESTONE_WALL_SECONDS[MILESTONE_BUCKETS[1]]:
+                    conv_state["late_checkpoint_fired"] = True
+            _save_conv_state(state_path, conv_id, conv_state)
+
+    if cold_start_briefing is not None:
+        return {"injectSteps": [{"systemMessage": {"systemMessage": cold_start_briefing}}]}
 
     extras: list[str] = []
     if has_root_progress:

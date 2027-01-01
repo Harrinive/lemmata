@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from lemmata_core.agent_runner import build_structured_json_command
 from lemmata_core.backtracks import load_backtracks
@@ -55,7 +55,15 @@ from lemmata_core.text_sanitize import (
     normalize_prose_escapes,
     normalize_regime_values,
 )
-from pydantic import AliasChoices, BaseModel, Field, PrivateAttr, ValidationError, field_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    Field,
+    PrivateAttr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from lemmata_kg.engine import (
     KnowledgeGraphEngine,
@@ -69,10 +77,12 @@ from lemmata_kg.notes import (
     detect_changed_lab_notes,
     detect_split_brain_notes,
     discover_lab_notes,
+    discover_split_brain_note_summaries,
     is_lab_note_path,
 )
 from lemmata_kg.observation import load_state as load_observation_state
 from lemmata_kg.observation import record_own_drift
+from lemmata_kg.organizer import section_slug_for_node
 
 AcpiraGenerateFn = Callable[[str, str, str | None], str]
 CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
@@ -174,7 +184,7 @@ Rules:
      bundling into one node, and close the `question` either by promoting it as the capstone
      claim (`depends_on` them) or superseding it (`new --supersedes--> question`); keep
      still-unresolved umbrella `question` nodes open and explicitly linked (`supports`,
-     `contradicts`, or `depends_on`) so existing questions are never left as orphans.
+     `refutes`, or `depends_on`) so existing questions are never left as orphans.
    - For protected claims (`protected: true`), prefer `append_statement` to add new evidence
      without dropping human-authored notes.
 
@@ -294,15 +304,78 @@ class ClaimProposalDelta(BaseModel):
         return {}
 
 
+_EDGE_KIND_SYNONYMS: dict[str, str] = {
+    "contradicts": "refutes",
+    "disproves": "refutes",
+    "falsifies": "refutes",
+    "replaces": "supersedes",
+    "obsoletes": "supersedes",
+    "requires": "depends_on",
+    "uses": "depends_on",
+    "needs": "depends_on",
+    "relies_on": "depends_on",
+    "derives_from": "derived_from",
+    "follows_from": "derived_from",
+    "backs": "supports",
+    "confirms": "supports",
+    "validates": "supports",
+    "corroborates": "supports",
+    "visualizes_claim": "visualizes",
+    "illustrates": "visualizes",
+}
+_PASSIVE_REFUTES_SYNONYMS: frozenset[str] = frozenset({"contradicted_by", "refuted_by"})
+_EDGE_SOURCE_KEYS: tuple[str, ...] = ("source", "src", "from", "from_id")
+_EDGE_TARGET_KEYS: tuple[str, ...] = ("target", "dst", "to", "to_id")
+
+
 class EdgeProposalDelta(BaseModel):
     """One proposed directed typed edge mutation (add or remove) between two claims."""
 
-    source: str
-    target: str
+    source: str = Field(validation_alias=AliasChoices("source", "src", "from", "from_id"))
+    target: str = Field(validation_alias=AliasChoices("target", "dst", "to", "to_id"))
     kind: EdgeKind
     valence: float = 1.0
     note: str = ""
     remove: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_passive_edge_direction(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        raw_kind = data.get("kind")
+        if not isinstance(raw_kind, str):
+            return data
+        norm_kind = re.sub(r"[\s-]+", "_", raw_kind.strip().lower())
+        if norm_kind not in _PASSIVE_REFUTES_SYNONYMS:
+            return data
+        src_val = next((data[k] for k in _EDGE_SOURCE_KEYS if k in data), None)
+        tgt_val = next((data[k] for k in _EDGE_TARGET_KEYS if k in data), None)
+        if src_val is None or tgt_val is None:
+            return data
+        normalized = {
+            k: v for k, v in data.items() if k not in (*_EDGE_SOURCE_KEYS, *_EDGE_TARGET_KEYS)
+        }
+        normalized["source"] = tgt_val
+        normalized["target"] = src_val
+        normalized["kind"] = "refutes"
+        return normalized
+
+    @field_validator("source", "target")
+    @classmethod
+    def _validate_nonempty_endpoint(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Edge endpoint ID must be non-empty")
+        return cleaned
+
+    @field_validator("kind", mode="before")
+    @classmethod
+    def _normalize_edge_kind(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            norm = re.sub(r"[\s-]+", "_", value.strip().lower())
+            return _EDGE_KIND_SYNONYMS.get(norm, norm)
+        return value
 
 
 class CurationDelta(BaseModel):
@@ -955,6 +1028,21 @@ def run_stage_a(
                 f"Detected root note/backtrack files outside lemmata/: {', '.join(split_brain_notes)}; "
                 "move into lemmata/notes/ or lemmata/BACKTRACKS.md for automatic curation."
             )
+            root_note_candidates = [
+                rel for rel in split_brain_notes if Path(rel).name.lower() != "backtracks.md"
+            ]
+            if not observed_note_sha256 and root_note_candidates:
+                root_summaries = discover_split_brain_note_summaries(root)
+                if root_summaries:
+                    observed_note_sha256 = {s.path: s.sha256 for s in root_summaries}
+                    changed_notes = [
+                        s for s in root_summaries if state.last_note_sha256.get(s.path) != s.sha256
+                    ]
+                    if changed_notes:
+                        warnings.append(
+                            "Ingested root note(s) outside lemmata/notes/ as read-only fallback; "
+                            "move them into lemmata/notes/."
+                        )
 
         evidence = EvidenceBundle(
             lab_notes=changed_notes,
@@ -1028,13 +1116,96 @@ def _extract_balanced_json_object(text: str) -> str | None:
     return None
 
 
-def _unwrap_candidate_delta(obj: Any, *, depth: int = 0) -> CurationDelta | None:
+_ModelT = TypeVar("_ModelT", bound=BaseModel)
+
+
+def _salvage_delta_items(
+    raw_list: Any,
+    field_name: str,
+    model_cls: type[_ModelT],
+    warnings: list[str],
+) -> tuple[list[_ModelT], int, int]:
+    if raw_list is None:
+        return [], 0, 0
+    if not isinstance(raw_list, list):
+        warnings.append(
+            f"Dropped malformed {field_name} during CurationDelta salvage: expected list, got {type(raw_list).__name__}"
+        )
+        return [], 1, 1
+    valid: list[_ModelT] = []
+    attempted = 0
+    dropped = 0
+    for idx, item in enumerate(raw_list):
+        attempted += 1
+        try:
+            valid.append(model_cls.model_validate(item))
+        except ValidationError as item_exc:
+            dropped += 1
+            first_err = item_exc.errors()[0]["msg"] if item_exc.errors() else str(item_exc)
+            warnings.append(
+                f"Dropped malformed {field_name}[{idx}] during CurationDelta salvage: {first_err}"
+            )
+    return valid, attempted, dropped
+
+
+def _validate_curation_delta_salvaging(obj: dict[str, Any]) -> tuple[CurationDelta, list[str]]:
+    try:
+        return CurationDelta.model_validate(obj), []
+    except ValidationError as orig_exc:
+        salvage_warnings: list[str] = []
+        valid_new_claims, att_new, drop_new = _salvage_delta_items(
+            obj.get("new_claims"), "new_claims", ClaimProposalDelta, salvage_warnings
+        )
+        valid_update_claims, att_upd, drop_upd = _salvage_delta_items(
+            obj.get("update_claims"), "update_claims", ClaimProposalDelta, salvage_warnings
+        )
+        valid_new_edges, att_edge, drop_edge = _salvage_delta_items(
+            obj.get("new_edges"), "new_edges", EdgeProposalDelta, salvage_warnings
+        )
+        attempted = att_new + att_upd + att_edge
+        dropped = drop_new + drop_upd + drop_edge
+
+        valid_staleness: list[str] = []
+        raw_stale = obj.get("staleness_notes")
+        if isinstance(raw_stale, list):
+            for item in raw_stale:
+                if isinstance(item, str) and item.strip():
+                    valid_staleness.append(item)
+
+        raw_skip = obj.get("skip_reason")
+        skip_reason = raw_skip if isinstance(raw_skip, str) else ""
+
+        has_salvaged = bool(
+            valid_new_claims
+            or valid_update_claims
+            or valid_new_edges
+            or valid_staleness
+            or skip_reason.strip()
+        )
+        if not has_salvaged or (attempted > 0 and dropped == attempted):
+            raise orig_exc
+
+        return (
+            CurationDelta(
+                new_claims=valid_new_claims,
+                update_claims=valid_update_claims,
+                new_edges=valid_new_edges,
+                staleness_notes=valid_staleness,
+                skip_reason=skip_reason,
+            ),
+            salvage_warnings,
+        )
+
+
+def _unwrap_candidate_delta(
+    obj: Any, *, depth: int = 0
+) -> tuple[CurationDelta, list[str]] | None:
     """Recursively unwrap direct JSON, Claude envelopes, or Codex JSONL events into `CurationDelta`."""
     if depth > 6:
         return None
 
     if isinstance(obj, CurationDelta):
-        return obj
+        return obj, []
 
     if isinstance(obj, str):
         stripped = obj.strip()
@@ -1066,7 +1237,7 @@ def _unwrap_candidate_delta(obj: Any, *, depth: int = 0) -> CurationDelta | None
 
         # Direct CurationDelta payload (require at least one recognized CurationDelta key)
         if _DELTA_KEYS.intersection(obj.keys()):
-            return CurationDelta.model_validate(obj)
+            return _validate_curation_delta_salvaging(obj)
 
         # Claude / Antigravity CLI `--output-format json --json-schema` envelopes (`structured_output` first!)
         for key in ("structured_output", "result", "response", "delta", "output", "output_text"):
@@ -1107,12 +1278,14 @@ def _unwrap_candidate_delta(obj: Any, *, depth: int = 0) -> CurationDelta | None
     return None
 
 
-def parse_curation_delta(raw_output: str | dict[str, Any]) -> CurationDelta:
-    """Strictly parse and validate Stage-B backend output into a `CurationDelta`."""
+def parse_curation_delta_with_warnings(
+    raw_output: str | dict[str, Any],
+) -> tuple[CurationDelta, list[str]]:
+    """Parse Stage-B backend output into `(CurationDelta, salvage_warnings)`."""
     if isinstance(raw_output, dict):
-        delta = _unwrap_candidate_delta(raw_output)
-        if delta is not None:
-            return delta
+        unwrapped = _unwrap_candidate_delta(raw_output)
+        if unwrapped is not None:
+            return unwrapped
         raise ValueError("JSON object did not contain a valid CurationDelta payload")
 
     text = str(raw_output or "").strip()
@@ -1120,9 +1293,9 @@ def parse_curation_delta(raw_output: str | dict[str, Any]) -> CurationDelta:
         raise ValueError("Empty Stage-B output")
 
     # 1. Try parsing whole text (direct JSON, fenced JSON, or Claude JSON envelope)
-    delta = _unwrap_candidate_delta(text)
-    if delta is not None:
-        return delta
+    unwrapped = _unwrap_candidate_delta(text)
+    if unwrapped is not None:
+        return unwrapped
 
     # 2. Try newline-delimited JSONL stream (e.g., `codex exec --json`), scanning newest-first
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
@@ -1134,11 +1307,17 @@ def parse_curation_delta(raw_output: str | dict[str, Any]) -> CurationDelta:
                 parsed_line = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            delta = _unwrap_candidate_delta(parsed_line)
-            if delta is not None:
-                return delta
+            unwrapped = _unwrap_candidate_delta(parsed_line)
+            if unwrapped is not None:
+                return unwrapped
 
     raise ValueError(f"Could not parse a valid CurationDelta from backend output: {text[:200]!r}")
+
+
+def parse_curation_delta(raw_output: str | dict[str, Any]) -> CurationDelta:
+    """Strictly parse and validate Stage-B backend output into a `CurationDelta`."""
+    delta, _ = parse_curation_delta_with_warnings(raw_output)
+    return delta
 
 
 def _build_user_prompt(evidence: EvidenceBundle, *, max_turn_chars: int = 16000) -> str:
@@ -1228,6 +1407,10 @@ def _default_command_runner(
     return subprocess.CompletedProcess(list(cmd), proc.returncode, stdout=stdout, stderr=stderr)
 
 
+class _BackendUnavailableError(FileNotFoundError):
+    pass
+
+
 def _run_claude_cli_backend(
     system_prompt: str,
     user_prompt: str,
@@ -1237,9 +1420,9 @@ def _run_claude_cli_backend(
     project_root: Path | None,
     command_runner: CommandRunner | None,
     timeout_seconds: float,
-) -> CurationDelta:
+) -> tuple[CurationDelta, list[str]]:
     if command_runner is None and shutil.which("claude") is None:
-        raise FileNotFoundError("claude CLI not found on PATH")
+        raise _BackendUnavailableError("claude CLI not found on PATH")
     runner = command_runner or _default_command_runner
     schema_json = json.dumps(
         CurationDelta.model_json_schema(), separators=(",", ":"), ensure_ascii=False
@@ -1255,7 +1438,7 @@ def _run_claude_cli_backend(
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "").strip()[:300]
         raise RuntimeError(f"claude CLI exited with code {proc.returncode}: {err}")
-    return parse_curation_delta(proc.stdout)
+    return parse_curation_delta_with_warnings(proc.stdout)
 
 
 def _to_openai_strict_schema(node: Any) -> Any:
@@ -1316,9 +1499,9 @@ def _run_codex_cli_backend(
     project_root: Path | None,
     command_runner: CommandRunner | None,
     timeout_seconds: float,
-) -> CurationDelta:
+) -> tuple[CurationDelta, list[str]]:
     if command_runner is None and shutil.which("codex") is None:
-        raise FileNotFoundError("codex CLI not found on PATH")
+        raise _BackendUnavailableError("codex CLI not found on PATH")
     runner = command_runner or _default_command_runner
     strict_schema = _to_openai_strict_schema(CurationDelta.model_json_schema())
     schema_json = json.dumps(strict_schema, indent=2, ensure_ascii=False)
@@ -1344,7 +1527,7 @@ def _run_codex_cli_backend(
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or "").strip()[:300]
             raise RuntimeError(f"codex CLI exited with code {proc.returncode}: {err}")
-        return parse_curation_delta(proc.stdout)
+        return parse_curation_delta_with_warnings(proc.stdout)
     finally:
         with contextlib.suppress(OSError):
             schema_path.unlink(missing_ok=True)
@@ -1359,9 +1542,9 @@ def _run_agy_cli_backend(
     project_root: Path | None,
     command_runner: CommandRunner | None,
     timeout_seconds: float,
-) -> CurationDelta:
+) -> tuple[CurationDelta, list[str]]:
     if command_runner is None and shutil.which("agy") is None:
-        raise FileNotFoundError("agy CLI not found on PATH")
+        raise _BackendUnavailableError("agy CLI not found on PATH")
     runner = command_runner or _default_command_runner
     schema_json = json.dumps(
         CurationDelta.model_json_schema(), separators=(",", ":"), ensure_ascii=False
@@ -1398,7 +1581,31 @@ def _run_agy_cli_backend(
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or "").strip()[:300]
             raise RuntimeError(f"agy CLI exited with code {proc.returncode}: {err}")
-        return parse_curation_delta(proc.stdout)
+        return parse_curation_delta_with_warnings(proc.stdout)
+
+
+def _classify_backend_failure(exc: Exception) -> str | None:
+    if isinstance(exc, _BackendUnavailableError):
+        return None
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return "backend_timeout"
+    msg = str(exc).lower()
+    if any(
+        tok in msg
+        for tok in (
+            "deadline_exceeded",
+            "timed out",
+            "timeout expired",
+            "request timeout",
+            "read timeout",
+        )
+    ):
+        return "backend_timeout"
+    if isinstance(exc, ValidationError) or any(
+        tok in msg for tok in ("could not parse", "validation error", "did not contain a valid curationdelta")
+    ):
+        return "backend_validation_error"
+    return "backend_error"
 
 
 def extract_curation_delta(
@@ -1432,6 +1639,7 @@ def extract_curation_delta(
 
     user_prompt = _build_user_prompt(evidence)
     deadline = time.monotonic() + max(5.0, float(timeout_seconds))
+    attempted_failure_reason: str | None = None
 
     for backend in order:
         remaining_timeout = max(5.0, deadline - time.monotonic())
@@ -1445,15 +1653,19 @@ def extract_curation_delta(
                 continue
             try:
                 raw = acpira_generate(_CURATOR_SYSTEM_PROMPT, user_prompt, chosen_model)
-                delta = parse_curation_delta(raw)
+                delta, salvage_warns = parse_curation_delta_with_warnings(raw)
+                warnings.extend(salvage_warns)
                 return delta, "acpira", warnings
             except Exception as exc:
                 warnings.append(f"acpira backend failed: {exc}")
+                classified = _classify_backend_failure(exc)
+                if classified is not None:
+                    attempted_failure_reason = classified
                 continue
 
         if backend == "claude_cli":
             try:
-                delta = _run_claude_cli_backend(
+                delta, salvage_warns = _run_claude_cli_backend(
                     _CURATOR_SYSTEM_PROMPT,
                     user_prompt,
                     model=chosen_model,
@@ -1462,14 +1674,18 @@ def extract_curation_delta(
                     command_runner=command_runner,
                     timeout_seconds=remaining_timeout,
                 )
+                warnings.extend(salvage_warns)
                 return delta, "claude_cli", warnings
             except Exception as exc:
                 warnings.append(f"claude_cli backend failed: {exc}")
+                classified = _classify_backend_failure(exc)
+                if classified is not None:
+                    attempted_failure_reason = classified
                 continue
 
         if backend == "codex_cli":
             try:
-                delta = _run_codex_cli_backend(
+                delta, salvage_warns = _run_codex_cli_backend(
                     _CURATOR_SYSTEM_PROMPT,
                     user_prompt,
                     model=chosen_model,
@@ -1478,14 +1694,18 @@ def extract_curation_delta(
                     command_runner=command_runner,
                     timeout_seconds=remaining_timeout,
                 )
+                warnings.extend(salvage_warns)
                 return delta, "codex_cli", warnings
             except Exception as exc:
                 warnings.append(f"codex_cli backend failed: {exc}")
+                classified = _classify_backend_failure(exc)
+                if classified is not None:
+                    attempted_failure_reason = classified
                 continue
 
         if backend == "agy_cli":
             try:
-                delta = _run_agy_cli_backend(
+                delta, salvage_warns = _run_agy_cli_backend(
                     _CURATOR_SYSTEM_PROMPT,
                     user_prompt,
                     model=chosen_model,
@@ -1494,12 +1714,20 @@ def extract_curation_delta(
                     command_runner=command_runner,
                     timeout_seconds=remaining_timeout,
                 )
+                warnings.extend(salvage_warns)
                 return delta, "agy_cli", warnings
             except Exception as exc:
                 warnings.append(f"agy_cli backend failed: {exc}")
+                classified = _classify_backend_failure(exc)
+                if classified is not None:
+                    attempted_failure_reason = classified
                 continue
 
-    return CurationDelta(skip_reason="no_available_backend"), None, warnings
+    return (
+        CurationDelta(skip_reason=attempted_failure_reason or "no_available_backend"),
+        None,
+        warnings,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2398,14 +2626,65 @@ def apply_curation_delta(
                 if refreshed is not None:
                     nodes_by_id[existing.id] = refreshed
 
-            # 3. Process validated edges (add or remove; protect human-edited sources via Knowledge PRs)
+            _backward_cluster_kinds = frozenset(
+                {
+                    EdgeKind.DEPENDS_ON,
+                    EdgeKind.DERIVED_FROM,
+                    EdgeKind.ASSUMES,
+                    EdgeKind.VALID_IN,
+                    EdgeKind.SUPERSEDES,
+                }
+            )
+            _forward_cluster_kinds = frozenset({EdgeKind.SUPPORTS, EdgeKind.REFUTES})
+
+            def _cluster_edge_endpoints(src_id: str, tgt_id: str, kind: EdgeKind) -> tuple[str, str] | None:
+                n_src = nodes_by_id.get(src_id)
+                n_tgt = nodes_by_id.get(tgt_id)
+                sec_src = section_slug_for_node(n_src) if n_src is not None else None
+                sec_tgt = section_slug_for_node(n_tgt) if n_tgt is not None else None
+                if sec_src is None or sec_tgt is None or sec_src[0] == sec_tgt[0]:
+                    return None
+                if kind in _backward_cluster_kinds:
+                    return (sec_tgt[0], sec_src[0])
+                if kind in _forward_cluster_kinds:
+                    return (sec_src[0], sec_tgt[0])
+                return None
+
+            def _cluster_reachable(start: str, goal: str, adj: Mapping[str, set[str]]) -> bool:
+                stack = [start]
+                visited: set[str] = set()
+                while stack:
+                    cur = stack.pop()
+                    if cur == goal:
+                        return True
+                    if cur in visited:
+                        continue
+                    visited.add(cur)
+                    stack.extend(adj.get(cur, ()))
+                return False
+
+            def _rebuild_cluster_adj(keys: set[tuple[str, str, EdgeKind]]) -> dict[str, set[str]]:
+                adj: dict[str, set[str]] = {}
+                for esrc, etgt, ekind in keys:
+                    pair = _cluster_edge_endpoints(esrc, etgt, ekind)
+                    if pair is not None:
+                        adj.setdefault(pair[0], set()).add(pair[1])
+                return adj
+
             existing_edge_keys: set[tuple[str, str, EdgeKind]] = {
                 (e.source, e.target, e.kind) for e in kg.list_edges()
             }
+            live_edge_keys: set[tuple[str, str, EdgeKind]] = set(existing_edge_keys)
+            pending_protected_removals: set[tuple[str, str, EdgeKind]] = set()
+            cluster_adj = _rebuild_cluster_adj(live_edge_keys)
             created_or_updated = set(report.created_claims) | set(report.updated_claims)
             protected_edge_ops: dict[str, list[dict[str, Any]]] = {}
             superseded_targets: set[str] = set()
-            for edge_prop in delta.new_edges:
+            ordered_edges = [
+                *(ep for ep in delta.new_edges if ep.remove),
+                *(ep for ep in delta.new_edges if not ep.remove),
+            ]
+            for edge_prop in ordered_edges:
                 if edge_prop.source in colliding_raw_ids or edge_prop.target in colliding_raw_ids:
                     report.warnings.append(
                         f"Ambiguous edge reference involving colliding in-pass ID "
@@ -2425,7 +2704,7 @@ def apply_curation_delta(
                     continue
                 edge_key = (src, tgt, edge_prop.kind)
                 if edge_prop.remove:
-                    if edge_key not in existing_edge_keys:
+                    if edge_key not in existing_edge_keys or edge_key in pending_protected_removals:
                         continue
                     if src not in created_or_updated:
                         is_prot, _ = is_claim_protected(
@@ -2440,7 +2719,7 @@ def apply_curation_delta(
                                     "kind": edge_prop.kind.value,
                                 }
                             )
-                            existing_edge_keys.discard(edge_key)
+                            pending_protected_removals.add(edge_key)
                             continue
                     try:
                         kg.remove_edge(
@@ -2457,10 +2736,19 @@ def apply_curation_delta(
                         continue
                     expected_hashes.update(kg._current_disk_hashes([src]))
                     existing_edge_keys.discard(edge_key)
+                    live_edge_keys.discard(edge_key)
+                    cluster_adj = _rebuild_cluster_adj(live_edge_keys)
                     report.removed_edges += 1
                     continue
 
-                if edge_key in existing_edge_keys:
+                if edge_key in existing_edge_keys and edge_key not in pending_protected_removals:
+                    continue
+                c_pair = _cluster_edge_endpoints(src, tgt, edge_prop.kind)
+                if c_pair is not None and _cluster_reachable(c_pair[1], c_pair[0], cluster_adj):
+                    report.warnings.append(
+                        f"Skipped edge {src} -[{edge_prop.kind.value}]-> {tgt}: "
+                        f"would create inter-section cycle between clusters '{c_pair[0]}' and '{c_pair[1]}'"
+                    )
                     continue
                 clean_edge_note = normalize_double_escaped_latex(
                     normalize_prose_escapes(edge_prop.note, single_line=True)
@@ -2481,6 +2769,9 @@ def apply_curation_delta(
                             }
                         )
                         existing_edge_keys.add(edge_key)
+                        live_edge_keys.add(edge_key)
+                        if c_pair is not None:
+                            cluster_adj.setdefault(c_pair[0], set()).add(c_pair[1])
                         continue
                 edge = KnowledgeEdge(
                     source=src,
@@ -2502,6 +2793,9 @@ def apply_curation_delta(
                     continue
                 expected_hashes.update(kg._current_disk_hashes([src]))
                 existing_edge_keys.add(edge_key)
+                live_edge_keys.add(edge_key)
+                if c_pair is not None:
+                    cluster_adj.setdefault(c_pair[0], set()).add(c_pair[1])
                 report.created_edges += 1
                 if edge_prop.kind == EdgeKind.SUPERSEDES:
                     superseded_targets.add(tgt)

@@ -617,3 +617,86 @@ def test_agy_hooks_late_checkpoint_nonblocking_lock_and_worker_log(
     assert (proj / ".lemmata" / "curator_worker.log").exists()
     assert seen_streams["stdout"] is not mod.subprocess.DEVNULL
     assert seen_streams["stderr"] is seen_streams["stdout"]
+
+
+@pytest.mark.unit
+def test_agy_hooks_cold_start_briefing_once_only_when_state_exists(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LEMMATA_CURATOR_ACTIVE", raising=False)
+    monkeypatch.delenv("LEMMATA_PRESENTER_ACTIVE", raising=False)
+    mod = _load_agy_hooks()
+
+    empty_ws = tmp_path / "empty_ws"
+    init_physics_project(empty_ws)
+    (empty_ws / "lemmata" / "claims" / ".draft.md").write_text("---\nid: .draft\ntitle: Hidden\n---\n", encoding="utf-8")
+    (empty_ws / "lemmata" / "claims" / "EMPTY.md").write_text("", encoding="utf-8")
+    art_empty = tmp_path / "art_empty"
+    assert (
+        mod.handle_pre_invocation(
+            {"cwd": str(empty_ws), "conversationId": "c1", "artifactDirectoryPath": str(art_empty), "invocationNum": 1}
+        )
+        == {}
+    )
+
+    warm_ws = tmp_path / "warm_ws"
+    init_physics_project(warm_ws)
+    (warm_ws / "lemmata" / "claims" / "MODEL-01.md").write_text(
+        "---\n"
+        "id: MODEL-01\n"
+        "title: >-\n"
+        "  Exact symmetry reduction\n"
+        "priority: core\n"
+        "status: stale\n"
+        "regime:\n"
+        "  status: converged\n"
+        "  priority: low\n"
+        "---\nBody.\n",
+        encoding="utf-8",
+    )
+    (warm_ws / "lemmata" / "claims" / "OLD-01.md").write_text(
+        "---\nid: OLD-01\ntitle: Retired ansatz\npriority: core\nstatus: superseded\n---\nBody.\n",
+        encoding="utf-8",
+    )
+    nested_note = warm_ws / "lemmata" / "notes" / "phase1" / "01_setup.md"
+    nested_note.parent.mkdir(parents=True, exist_ok=True)
+    nested_note.write_text("# Setup\n\nChecked.\n", encoding="utf-8")
+    (warm_ws / "lemmata" / "BACKTRACKS.md").write_text(
+        "# Backtracks\n\n"
+        "## [BT-001] Bad ansatz\n\n"
+        "- **Ruled out:** Fails normalization.\n\n"
+        "```yaml\n"
+        "id: not-a-backtrack\n"
+        "```\n",
+        encoding="utf-8",
+    )
+    art_warm = tmp_path / "art_warm"
+    out1 = mod.handle_pre_invocation(
+        {"cwd": str(warm_ws), "conversationId": "c2", "artifactDirectoryPath": str(art_warm), "invocationNum": 1}
+    )
+    msg1 = out1["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "MODEL-01: Exact symmetry reduction" in msg1
+    assert "(stale: MODEL-01)" in msg1
+    assert "OLD-01" not in msg1
+    assert "phase1/01_setup.md" in msg1
+    assert "Backtracks (1)" in msg1
+    assert (
+        mod.handle_pre_invocation(
+            {"cwd": str(warm_ws), "conversationId": "c2", "artifactDirectoryPath": str(art_warm), "invocationNum": 2}
+        )
+        == {}
+    )
+    assert (
+        mod.handle_pre_invocation(
+            {"cwd": str(warm_ws), "conversationId": "c2", "artifactDirectoryPath": str(art_warm), "invocationNum": 1}
+        )
+        == {}
+    )
+    monkeypatch.setenv("LEMMATA_CURATOR_ACTIVE", "1")
+    assert (
+        mod.handle_pre_invocation(
+            {"cwd": str(warm_ws), "conversationId": "c3", "artifactDirectoryPath": str(art_warm), "invocationNum": 1}
+        )
+        == {}
+    )

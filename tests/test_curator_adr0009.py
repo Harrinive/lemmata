@@ -1144,3 +1144,274 @@ def test_iteration4_watermarks_worker_log_regime_merge_and_run_backfill(
         curate_trigger._default_spawn_detached(["nonexistent"], ws)
     assert popen_calls == 1
     assert (ws / ".lemmata" / "curator_worker.log").is_file()
+
+
+@pytest.mark.unit
+def test_iteration5_curator_resilience_taxonomy_fallback_cycle_and_cli_entry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+    import sys
+
+    from lemmata_cli.scaffolder import init_physics_project
+    from lemmata_core import CuratorConfig, EdgeKind
+    from lemmata_kg import KnowledgeGraphEngine
+    from lemmata_kg.curate_trigger import run_debounced_curation_worker
+    from lemmata_kg.curator import (
+        BackgroundKnowledgeCurator,
+        CurationDelta,
+        EvidenceBundle,
+        apply_curation_delta,
+        extract_curation_delta,
+        parse_curation_delta_with_warnings,
+    )
+    from pydantic import ValidationError
+
+    raw_delta = {
+        "new_claims": [
+            {"id": "A-01", "kind": "assumption", "title": "Model setup", "statement": "Base model."},
+        ],
+        "new_edges": [
+            {"src": " A-01 ", "dst": " B-01 ", "kind": "contradicts", "note": "Rules out B"},
+            {"source": "A-01", "target": "C-01", "kind": "totally_invalid_edge_kind"},
+            {"from": "A-01", "to": "D-01", "kind": "backs"},
+            {"from": "OLD-01", "to": "NEW-01", "kind": "refuted_by"},
+            {"source": "OLD-02", "target": "NEW-02", "kind": "contradicted-by"},
+            {"source": "A-01", "target": "B-01", "kind": "updates"},
+            {"source": "   ", "target": "B-01", "kind": "supports"},
+        ],
+    }
+    salvaged, salvage_warns = parse_curation_delta_with_warnings(raw_delta)
+    assert len(salvaged.new_claims) == 1
+    assert [(e.source, e.target, e.kind) for e in salvaged.new_edges] == [
+        ("A-01", "B-01", EdgeKind.REFUTES),
+        ("A-01", "D-01", EdgeKind.SUPPORTS),
+        ("NEW-01", "OLD-01", EdgeKind.REFUTES),
+        ("NEW-02", "OLD-02", EdgeKind.REFUTES),
+    ]
+    assert len(salvage_warns) == 3
+    assert any("new_edges[1]" in w for w in salvage_warns)
+
+    with pytest.raises(ValidationError):
+        parse_curation_delta_with_warnings(
+            {"new_edges": [{"source": "A", "target": "B", "kind": "nonsense"}]}
+        )
+    with pytest.raises(ValidationError):
+        parse_curation_delta_with_warnings(
+            {
+                "new_edges": [{"source": "A", "target": "B", "kind": "nonsense"}],
+                "skip_reason": "partial",
+            }
+        )
+    with pytest.raises(ValidationError):
+        parse_curation_delta_with_warnings({"new_edges": "not-a-list", "skip_reason": "partial"})
+
+    _, b_missing, _ = extract_curation_delta(
+        EvidenceBundle(),
+        config=CuratorConfig(backend="acpira"),
+        acpira_generate=None,
+    )
+    assert b_missing is None
+    d_miss, _, _ = extract_curation_delta(
+        EvidenceBundle(),
+        config=CuratorConfig(backend="acpira"),
+        acpira_generate=None,
+    )
+    assert d_miss.skip_reason == "no_available_backend"
+
+    d_to, b_to, _ = extract_curation_delta(
+        EvidenceBundle(),
+        config=CuratorConfig(backend="acpira"),
+        acpira_generate=lambda *_: (_ for _ in ()).throw(RuntimeError("DEADLINE_EXCEEDED after 3m")),
+    )
+    assert b_to is None and d_to.skip_reason == "backend_timeout"
+
+    d_flag, b_flag, _ = extract_curation_delta(
+        EvidenceBundle(),
+        config=CuratorConfig(backend="acpira"),
+        acpira_generate=lambda *_: (_ for _ in ()).throw(RuntimeError("unknown flag --print-timeout")),
+    )
+    assert b_flag is None and d_flag.skip_reason == "backend_error"
+
+    d_fnf, b_fnf, _ = extract_curation_delta(
+        EvidenceBundle(),
+        config=CuratorConfig(backend="acpira"),
+        acpira_generate=lambda *_: (_ for _ in ()).throw(FileNotFoundError("missing temp file")),
+    )
+    assert b_fnf is None and d_fnf.skip_reason == "backend_error"
+
+    d_val, b_val, _ = extract_curation_delta(
+        EvidenceBundle(),
+        config=CuratorConfig(backend="acpira"),
+        acpira_generate=lambda *_: "not json at all",
+    )
+    assert b_val is None and d_val.skip_reason == "backend_validation_error"
+
+    d_err, b_err, _ = extract_curation_delta(
+        EvidenceBundle(),
+        config=CuratorConfig(backend="acpira"),
+        acpira_generate=lambda *_: (_ for _ in ()).throw(RuntimeError("unexpected crash")),
+    )
+    assert b_err is None and d_err.skip_reason == "backend_error"
+
+    ws = tmp_path / "ws_worker"
+    init_physics_project(ws)
+    (ws / "lemmata" / "config.yaml").write_text(
+        "curator:\n  backend: acpira\n  trigger_on_milestones: true\n", encoding="utf-8"
+    )
+    write_lab_note(ws, slug="s1", title="S1", body="Measured omega_0 = 5.1 GHz.")
+    run_debounced_curation_worker(
+        ws,
+        curator_factory=lambda r: BackgroundKnowledgeCurator(
+            r,
+            config=CuratorConfig(backend="acpira"),
+            acpira_generate=lambda *_: json.dumps(
+                {
+                    "new_claims": [
+                        {
+                            "id": "M-01",
+                            "kind": "numeric",
+                            "title": "Frequency equals 5.1 GHz",
+                            "statement": "Measured omega_0 = 5.1 GHz.",
+                            "artifacts": [{"file": "lemmata/notes/s1.md", "role": "lab_note"}],
+                        }
+                    ]
+                }
+            ),
+        ),
+    )
+    run_debounced_curation_worker(
+        ws,
+        curator_factory=lambda r: BackgroundKnowledgeCurator(
+            r,
+            config=CuratorConfig(backend="acpira"),
+            acpira_generate=lambda *_: json.dumps({"skip_reason": "noop"}),
+        ),
+    )
+    deb_after_skip = json.loads((ws / ".lemmata" / "curator_debounce.json").read_text(encoding="utf-8"))
+    assert deb_after_skip["last_worker_status"] == "skipped"
+    assert deb_after_skip["last_non_skipped_status"] == "ok"
+    assert deb_after_skip["last_non_skipped_created_claims"] == 1
+    assert len(deb_after_skip["worker_history"]) == 2
+    assert [h["status"] for h in deb_after_skip["worker_history"]] == ["ok", "skipped"]
+
+    write_lab_note(ws, slug="s2", title="S2", body="Second note omega_1 = 6.2 GHz.")
+    run_debounced_curation_worker(
+        ws,
+        curator_factory=lambda r: BackgroundKnowledgeCurator(
+            r,
+            config=CuratorConfig(backend="acpira"),
+            acpira_generate=lambda *_: "not valid json",
+        ),
+    )
+    deb_val_err = json.loads((ws / ".lemmata" / "curator_debounce.json").read_text(encoding="utf-8"))
+    assert deb_val_err["last_worker_status"] == "error"
+    assert deb_val_err["last_worker_skip_reason"] == "backend_validation_error"
+    assert deb_val_err["last_non_skipped_status"] == "error"
+    assert deb_val_err["worker_history"][-1]["status"] == "error"
+
+    ws_trail = tmp_path / "ws_trail"
+    init_physics_project(ws_trail)
+    (ws_trail / "lemmata" / "config.yaml").write_text(
+        "curator:\n  backend: acpira\n  trigger_on_milestones: true\n", encoding="utf-8"
+    )
+    write_lab_note(ws_trail, slug="t1", title="T1", body="Trailing pass test delta = 1.0.")
+    pass_count = 0
+
+    def _trailing_gen(*_: Any) -> str:
+        nonlocal pass_count
+        pass_count += 1
+        if pass_count == 1:
+            from lemmata_kg.curate_trigger import _write_debounce_deadline
+
+            _write_debounce_deadline(ws_trail, due_epoch=time.time() + 0.05, reason="mid_pass")
+            return json.dumps(
+                {
+                    "new_claims": [
+                        {
+                            "id": "T-01",
+                            "kind": "numeric",
+                            "title": "Trailing pass claim",
+                            "statement": "Delta = 1.0.",
+                            "artifacts": [{"file": "lemmata/notes/t1.md", "role": "lab_note"}],
+                        }
+                    ]
+                }
+            )
+        return json.dumps({"skip_reason": "noop"})
+
+    import time
+
+    run_debounced_curation_worker(
+        ws_trail,
+        wait_debounce=True,
+        curator_factory=lambda r: BackgroundKnowledgeCurator(
+            r, config=CuratorConfig(backend="acpira"), acpira_generate=_trailing_gen
+        ),
+    )
+    deb_trail = json.loads((ws_trail / ".lemmata" / "curator_debounce.json").read_text(encoding="utf-8"))
+    assert deb_trail["last_worker_status"] == "skipped"
+    assert deb_trail["last_non_skipped_status"] == "ok"
+    assert deb_trail["last_non_skipped_created_claims"] == 1
+    assert [h["status"] for h in deb_trail["worker_history"]] == ["ok", "skipped"]
+
+    ws_root = tmp_path / "ws_root_notes"
+    init_physics_project(ws_root)
+    (ws_root / "notes").mkdir()
+    (ws_root / "notes" / "stage1.md").write_text("# Stage 1\n\nEnergy E0 = 1.25 eV.\n", encoding="utf-8")
+    (ws_root / "progress.md").write_text("# Progress\n\nCompleted stage 1.\n", encoding="utf-8")
+    st_root = BackgroundKnowledgeCurator(ws_root).run_stage_a()
+    assert st_root.should_run_stage_b is True
+    assert {n.path for n in st_root.evidence.lab_notes} == {"notes/stage1.md", "progress.md"}
+    assert any("read-only fallback" in w for w in st_root.warnings)
+
+    write_lab_note(ws_root, slug="tracked", title="Tracked", body="Tracked content.")
+    st_tracked = BackgroundKnowledgeCurator(ws_root).run_stage_a()
+    assert [n.path for n in st_tracked.evidence.lab_notes] == ["lemmata/notes/tracked.md"]
+
+    ws_cyc = tmp_path / "ws_cycle"
+    init_physics_project(ws_cyc)
+    eng_cyc = KnowledgeGraphEngine(ws_cyc)
+    rep_cyc = apply_curation_delta(
+        ws_cyc,
+        CurationDelta(
+            new_claims=[
+                {"id": "C-A", "kind": "assumption", "title": "A", "statement": "A", "cluster": "Theory"},
+                {"id": "C-B", "kind": "numeric", "title": "B", "statement": "B", "cluster": "Numerics"},
+                {"id": "C-B2", "kind": "numeric", "title": "B2", "statement": "B2", "cluster": "numerics"},
+                {"id": "Q-1", "kind": "question", "title": "Open Q", "statement": "Q?", "cluster": "Numerics"},
+            ],
+            new_edges=[
+                {"source": "C-A", "target": "C-B", "kind": "supports"},
+                {"source": "C-B2", "target": "C-A", "kind": "supports"},
+                {"source": "Q-1", "target": "C-A", "kind": "supports"},
+            ],
+        ),
+        engine=eng_cyc,
+    )
+    assert rep_cyc.created_edges == 2
+    assert any("inter-section cycle" in w for w in rep_cyc.warnings)
+
+    rep_flip = apply_curation_delta(
+        ws_cyc,
+        CurationDelta(
+            new_edges=[
+                {"source": "C-B", "target": "C-A", "kind": "supports"},
+                {"source": "C-A", "target": "C-B", "kind": "supports", "remove": True},
+            ]
+        ),
+        engine=eng_cyc,
+    )
+    assert rep_flip.removed_edges == 1
+    assert rep_flip.created_edges == 1
+
+    proc = subprocess.run(
+        [sys.executable, "-m", "lemmata_cli", "--help"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert proc.returncode == 0
+    assert "RuntimeWarning" not in proc.stderr

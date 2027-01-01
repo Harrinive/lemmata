@@ -361,3 +361,80 @@ def test_plot_lint_ignores_non_plotting_scripts(tmp_path: Path) -> None:
     helper_hits = lint_plotting_script(helper, workspace_root=tmp_path)
     assert any(h.code == "raw_code_label" and h.symbol == "chi_raw" for h in helper_hits)
     assert any(h.code == "raw_code_label" and h.symbol == "g_eff" for h in helper_hits)
+
+
+@pytest.mark.unit
+def test_figure_presenter_flags_headless_permission_denial(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fig = tmp_path / "figs" / "demo.png"
+    _write_png(fig)
+    captured_prompts: list[str] = []
+
+    partial_jsonl = (
+        json.dumps({"event": "step_update", "step_index": 0, "step": {"planner_response": {"response": "Inspecting..."}}})
+        + "\n"
+    )
+
+    def denied_runner(
+        argv: list[str], cwd: Path, env: dict[str, str], timeout_s: float
+    ) -> AgentInvocationResult:
+        captured_prompts.append(" ".join(argv))
+        return AgentInvocationResult(
+            0,
+            partial_jsonl,
+            'agy: no output produced — a tool required the "mcp" permission that headless mode '
+            "cannot prompt for, so it was auto-denied.",
+            0.1,
+        )
+
+    res = run_figure_presenter(tmp_path, mode="always", backend="agy", runner=denied_runner)
+    assert res.ran is False
+    assert res.skip_reason == "permission_denied"
+    assert res.exit_code == 1
+    assert "auto-denied" in res.summary
+    assert "Do NOT call any MCP tools" in captured_prompts[0]
+
+    ok_jsonl = (
+        json.dumps(
+            {
+                "event": "result",
+                "result": {
+                    "response": (
+                        "An MCP call was auto-denied by permission policy, and a tool required the "
+                        "cache dir, so I used direct file tools and polished figs/demo.png."
+                    )
+                },
+            }
+        )
+        + "\n"
+    )
+    res_ok = run_figure_presenter(
+        tmp_path,
+        mode="always",
+        backend="agy",
+        runner=lambda argv, cwd, env, timeout_s: AgentInvocationResult(0, ok_jsonl, "", 0.1),
+    )
+    assert res_ok.ran is True
+    assert res_ok.skip_reason == ""
+    assert res_ok.exit_code == 0
+
+    import lemmata_kg
+
+    monkeypatch.setattr(lemmata_kg, "run_figure_presenter", lambda *args, **kwargs: res)
+    cli_res = CliRunner().invoke(
+        cli_app,
+        ["polish-figures", "--workspace", str(tmp_path), "--mode", "always", "--json"],
+    )
+    assert cli_res.exit_code == 1
+    assert json.loads(cli_res.output)["skip_reason"] == "permission_denied"
+
+    bad_immut = res_ok.model_copy(update={"immutability_ok": False, "violations": ["data.npz modified"]})
+    monkeypatch.setattr(lemmata_kg, "run_figure_presenter", lambda *args, **kwargs: bad_immut)
+    cli_immut = CliRunner().invoke(
+        cli_app,
+        ["polish-figures", "--workspace", str(tmp_path), "--mode", "always", "--json"],
+    )
+    assert cli_immut.exit_code == 2
+    assert json.loads(cli_immut.output)["immutability_ok"] is False

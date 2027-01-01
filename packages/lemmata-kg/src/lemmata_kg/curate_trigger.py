@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from lemmata_core.config import (
     LOCAL_STATE_DIR,
@@ -36,6 +36,9 @@ _WORKER_LOG_REL = f"{LOCAL_STATE_DIR}/curator_worker.log"
 _WORKER_LOG_MAX_BYTES = 2 * 1024 * 1024
 _DEBOUNCE_REL = f"{LOCAL_STATE_DIR}/curator_debounce.json"
 _DISABLE_ENV = "LEMMATA_DISABLE_AUTO_CURATE"
+_BACKEND_ERROR_SKIP_REASONS = frozenset(
+    {"backend_timeout", "backend_validation_error", "backend_error"}
+)
 
 
 def _utc_now_iso() -> str:
@@ -89,7 +92,78 @@ def _write_debounce_deadline(root: Path, *, due_epoch: float, reason: str) -> No
         _atomic_write_text(path, json.dumps(existing, indent=2) + "\n")
 
 
-def _update_debounce_status(root: Path, **fields: Any) -> None:
+def _record_worker_pass(
+    root: Path,
+    *,
+    duration_ms: float,
+    report: CurationReport | None = None,
+    exc: Exception | None = None,
+) -> None:
+    finished_at = _utc_now_iso()
+    worker_status: Literal["ok", "error", "skipped"]
+    if exc is not None:
+        worker_status = "error"
+        skip_reason = ""
+        created_claims = 0
+        updated_claims = 0
+        created_edges = 0
+        worker_error = f"{type(exc).__name__}: {str(exc)[:400]}"
+        trace_detail: dict[str, Any] = {"error": f"{type(exc).__name__}: {str(exc)[:300]}"}
+    else:
+        assert report is not None
+        if (
+            report.skipped
+            and report.backend_used is None
+            and report.skip_reason in _BACKEND_ERROR_SKIP_REASONS
+        ):
+            worker_status = "error"
+            worker_error = "; ".join(report.warnings[-2:])[:400] or report.skip_reason
+        else:
+            worker_status = "skipped" if report.skipped else "ok"
+            worker_error = ""
+        skip_reason = report.skip_reason
+        created_claims = len(report.created_claims)
+        updated_claims = len(report.updated_claims)
+        created_edges = report.created_edges
+        trace_detail = {
+            "created_claims": created_claims,
+            "updated_claims": updated_claims,
+            "created_edges": created_edges,
+            "removed_edges": report.removed_edges,
+            "proposals_created": len(report.proposals_created),
+            "skip_reason": skip_reason,
+            "backend": report.backend_used,
+        }
+
+    history_entry = {
+        "finished_at": finished_at,
+        "status": worker_status,
+        "skip_reason": skip_reason,
+        "created_claims": created_claims,
+        "updated_claims": updated_claims,
+        "created_edges": created_edges,
+        "error": worker_error,
+    }
+    status_fields: dict[str, Any] = {
+        "last_worker_status": worker_status,
+        "last_worker_finished_at": finished_at,
+        "last_worker_created_claims": created_claims,
+        "last_worker_updated_claims": updated_claims,
+        "last_worker_skip_reason": skip_reason,
+        "last_worker_error": worker_error,
+    }
+    if worker_status != "skipped":
+        status_fields.update(
+            {
+                "last_non_skipped_status": worker_status,
+                "last_non_skipped_finished_at": finished_at,
+                "last_non_skipped_created_claims": created_claims,
+                "last_non_skipped_updated_claims": updated_claims,
+                "last_non_skipped_skip_reason": skip_reason,
+                "last_non_skipped_error": worker_error,
+            }
+        )
+
     path = _debounce_path(root)
     with contextlib.suppress(OSError), file_lock(path):
         existing: dict[str, Any] = {"schema_version": 1}
@@ -98,8 +172,21 @@ def _update_debounce_status(root: Path, **fields: Any) -> None:
                 raw = json.loads(path.read_text(encoding="utf-8"))
                 if isinstance(raw, dict):
                     existing = dict(raw)
-        existing.update(fields)
+        raw_hist = existing.get("worker_history")
+        history = list(raw_hist) if isinstance(raw_hist, list) else []
+        history.append(history_entry)
+        existing.update(status_fields)
+        existing["worker_history"] = history[-10:]
         _atomic_write_text(path, json.dumps(existing, indent=2) + "\n")
+
+    emit_trace(
+        "curator",
+        "curator.cli_pass",
+        worker_status,
+        duration_ms=duration_ms,
+        workspace=str(root),
+        detail=trace_detail,
+    )
 
 
 def _read_debounce_due_epoch(root: Path) -> float | None:
@@ -181,15 +268,19 @@ def trigger_async_curation(
     if _is_worker_lock_held(root):
         return True
 
-    cmd = [
-        sys.executable,
-        "-m",
-        "lemmata_cli.main",
-        "curate",
-        "--workspace",
-        str(root),
-        "--wait-debounce",
-    ]
+    sibling_exe = Path(sys.executable).parent / "lemmata"
+    if sibling_exe.is_file() and os.access(sibling_exe, os.X_OK):
+        cmd = [str(sibling_exe), "curate", "--workspace", str(root), "--wait-debounce"]
+    else:
+        cmd = [
+            sys.executable,
+            "-m",
+            "lemmata_cli",
+            "curate",
+            "--workspace",
+            str(root),
+            "--wait-debounce",
+        ]
     spawn_fn = spawner or _default_spawn_detached
     try:
         spawn_fn(cmd, root)
@@ -267,56 +358,26 @@ def run_debounced_curation_worker(
 
             pass_started_epoch = time.time()
             report = curator.curate(force=force)
-            # Run at most one bounded trailing pass when a new milestone arrived mid-curation.
-            if wait_debounce:
-                trailing_due = _read_debounce_due_epoch(root)
-                if trailing_due is not None and trailing_due > pass_started_epoch:
-                    _wait_until_due()
-                    report = curator.curate(force=force)
         except Exception as exc:
-            _update_debounce_status(
-                root,
-                last_worker_status="error",
-                last_worker_finished_at=_utc_now_iso(),
-                last_worker_created_claims=0,
-                last_worker_updated_claims=0,
-                last_worker_skip_reason="",
-                last_worker_error=f"{type(exc).__name__}: {str(exc)[:400]}",
-            )
-            emit_trace(
-                "curator",
-                "curator.cli_pass",
-                "error",
-                duration_ms=(time.perf_counter() - t0) * 1000.0,
-                workspace=str(root),
-                detail={"error": f"{type(exc).__name__}: {str(exc)[:300]}"},
-            )
+            _record_worker_pass(root, duration_ms=(time.perf_counter() - t0) * 1000.0, exc=exc)
             raise
-        _update_debounce_status(
-            root,
-            last_worker_status="skipped" if report.skipped else "ok",
-            last_worker_finished_at=_utc_now_iso(),
-            last_worker_created_claims=len(report.created_claims),
-            last_worker_updated_claims=len(report.updated_claims),
-            last_worker_skip_reason=report.skip_reason,
-            last_worker_error="",
-        )
-        emit_trace(
-            "curator",
-            "curator.cli_pass",
-            "skipped" if report.skipped else "ok",
-            duration_ms=(time.perf_counter() - t0) * 1000.0,
-            workspace=str(root),
-            detail={
-                "created_claims": len(report.created_claims),
-                "updated_claims": len(report.updated_claims),
-                "created_edges": report.created_edges,
-                "removed_edges": report.removed_edges,
-                "proposals_created": len(report.proposals_created),
-                "skip_reason": report.skip_reason,
-                "backend": report.backend_used,
-            },
-        )
+        _record_worker_pass(root, duration_ms=(time.perf_counter() - t0) * 1000.0, report=report)
+
+        if wait_debounce:
+            trailing_due = _read_debounce_due_epoch(root)
+            if trailing_due is not None and trailing_due > pass_started_epoch:
+                _wait_until_due()
+                t1 = time.perf_counter()
+                try:
+                    report = curator.curate(force=force)
+                except Exception as exc:
+                    _record_worker_pass(
+                        root, duration_ms=(time.perf_counter() - t1) * 1000.0, exc=exc
+                    )
+                    raise
+                _record_worker_pass(
+                    root, duration_ms=(time.perf_counter() - t1) * 1000.0, report=report
+                )
         return report
     finally:
         if locked and fcntl is not None:
