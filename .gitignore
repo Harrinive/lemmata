@@ -23,7 +23,7 @@ node_modules/
 .pnpm-store/
 
 # Lemmata local state, caches, and soft trash (rebuildable or machine-local).
-# Published snapshot binaries under demos-and-benchmarks/transmon-readout/ are
+# Published snapshot binaries under demos/transmon-readout/ are
 # already tracked in Git; runtime .lemmata/ and .sqlite/.lock files stay ignored.
 .lemmata/
 .sillon/
@@ -48,3 +48,6 @@ node_modules/
 *.vsix
 evals/runs/
 evals/transmon-readout-run/
+benchmarks/.local/
+benchmarks/datasets/
+benchmarks/runs/

@@ -1,0 +1,9 @@
+suite: smoke_test
+description: Synthetic 2-arm harness check (no external benchmark tasks)
+model: gemini-4-neon-high
+timeout_s: 120
+arms:
+  - baseline
+  - lemmata
+tasks:
+  - smoke-01

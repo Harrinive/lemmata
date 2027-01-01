@@ -93,13 +93,13 @@ Launch the browser workbench anytime with `lemmata view .`, or see [docs/referen
 
 ### Explore the transmon readout demo
 
-Inspect the bundled superconducting-transmon investigation (19 claims, 4 studies, and 7 figures starting from `Q-01`) in [demos-and-benchmarks/transmon-readout/](demos-and-benchmarks/transmon-readout/README.md).
+Inspect the bundled superconducting-transmon investigation (19 claims, 4 studies, and 7 figures starting from `Q-01`) in [demos/transmon-readout/](demos/transmon-readout/README.md).
 
 ```bash
-uv run lemmata view demos-and-benchmarks/transmon-readout/demo
+uv run lemmata view demos/transmon-readout/demo
 ```
 
-You can also open `demos-and-benchmarks/transmon-readout/demo` directly in VS Code with no per-project `.venv`.
+You can also open `demos/transmon-readout/demo` directly in VS Code with no per-project `.venv`.
 
 ## Documentation and reference
 
@@ -113,5 +113,5 @@ You can also open `demos-and-benchmarks/transmon-readout/demo` directly in VS Co
 | [docs/research-loop.md](docs/research-loop.md) | Bounded terminal loops, wall-clock and cycle budgets, and Slurm admission rules |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | System layers, storage contracts, verification flow, security controls, and [ADRs](docs/decisions/README.md) |
 | [ROADMAP.md](ROADMAP.md) & [CHANGELOG.md](CHANGELOG.md) | Maturity gates, completed releases, and planned milestones |
-| [demos-and-benchmarks/transmon-readout/README.md](demos-and-benchmarks/transmon-readout/README.md) | Completed superconducting-transmon readout demo workspace and fresh-run guide |
+| [demos/transmon-readout/README.md](demos/transmon-readout/README.md) | Completed superconducting-transmon readout demo workspace and fresh-run guide |
 | [CONTRIBUTING.md](CONTRIBUTING.md) & [SECURITY.md](SECURITY.md) | Offline tests, CI checks, security boundaries, and [MIT license](LICENSE) |

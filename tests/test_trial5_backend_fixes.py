@@ -41,7 +41,7 @@ from lemmata_runs import LemmataRunStore, inspect_data_file, slice_data_file
 from PIL import Image
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEMO_DIR = REPO_ROOT / "demos-and-benchmarks/transmon-readout/demo"
+DEMO_DIR = REPO_ROOT / "demos/transmon-readout/demo"
 
 
 def _resolve_lemmata_cli() -> str:

@@ -6,7 +6,7 @@ Automated offline and live evaluation suite for [Lemmata](../README.md) (see [AR
 - Backend agent-workflow canon: [docs/canons/HARNESS_CANON.md](../docs/canons/HARNESS_CANON.md)
 - Knowledge graph organization canon: [docs/canons/KG_ORG_CANON.md](../docs/canons/KG_ORG_CANON.md)
 
-For the transmon readout exercise, see the [demo guide](../demos-and-benchmarks/transmon-readout/README.md).
+For the transmon readout exercise, see the [demo guide](../demos/transmon-readout/README.md).
 
 ## Prerequisites
 

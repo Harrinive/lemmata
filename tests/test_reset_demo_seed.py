@@ -148,7 +148,7 @@ def test_reset_preserves_completed_research(
 ) -> None:
     mod = _load_reset_module()
     repo, demo = _make_fake_demo(tmp_path)
-    topic = repo / "demos-and-benchmarks/transmon-readout"
+    topic = repo / "demos/transmon-readout"
     monkeypatch.setattr(mod, "TRANSMON_DIR", topic)
     target = topic / folder
     target.parent.mkdir(parents=True)

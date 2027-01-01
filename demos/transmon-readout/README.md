@@ -7,7 +7,7 @@ How hard can a fixed-frequency transmon be driven before dispersive readout beco
 Open [`demo/`](demo/) as a project in Acpira or VS Code with Lemmata. To open the browser workbench instead, run this command from the repository root.
 
 ```sh
-uv run lemmata view demos-and-benchmarks/transmon-readout/demo
+uv run lemmata view demos/transmon-readout/demo
 ```
 
 Start at **Q-01** in the Knowledge Map. Follow the links from the bare spectrum to the driven resonances, then inspect the operating map and the quantized calculation in **Compute & Data**. Each study links to the scripts, figures, and saved arrays.

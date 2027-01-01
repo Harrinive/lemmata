@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-TRANSMON_DIR = REPO_ROOT / "demos-and-benchmarks/transmon-readout"
+TRANSMON_DIR = REPO_ROOT / "demos/transmon-readout"
 DEFAULT_RUN = REPO_ROOT / "evals/transmon-readout-run"
 
 # Copy only seed inputs. A demo left open for inspection may contain a completed trial.
@@ -115,7 +115,7 @@ def reset_demo_workspace(
     demo_dir = demo_dir.resolve()
     repo_root = repo_root.resolve()
     if not dry_run and demo_dir.is_relative_to(TRANSMON_DIR.resolve()):
-        raise ValueError("Reset a working copy outside the completed demo and benchmark.")
+        raise ValueError("Reset a working copy outside the completed demo.")
     keep_claims = seed_claims or ["Q-01"]
     keep_filenames = {f"{cid}.md" for cid in keep_claims}
 
@@ -130,7 +130,7 @@ def reset_demo_workspace(
     removed_files: list[str] = []
     removed_claims: list[str] = []
 
-    for rel in ("scripts", "runs", "figs", ".lemmata", "lemmata/views", "lemmata/receipts", "lemmata/lenses"):
+    for rel in ("scripts", "runs", "figs", ".lemmata", "lemmata/notes", "lemmata/views", "lemmata/receipts", "lemmata/lenses"):
         target = demo_dir / rel
         if target.exists():
             removed_dirs.append(rel)
