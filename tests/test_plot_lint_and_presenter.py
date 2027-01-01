@@ -361,3 +361,28 @@ def test_plot_lint_ignores_non_plotting_scripts(tmp_path: Path) -> None:
     helper_hits = lint_plotting_script(helper, workspace_root=tmp_path)
     assert any(h.code == "raw_code_label" and h.symbol == "chi_raw" for h in helper_hits)
     assert any(h.code == "raw_code_label" and h.symbol == "g_eff" for h in helper_hits)
+
+
+@pytest.mark.unit
+def test_figure_presenter_flags_headless_permission_denial(tmp_path: Path) -> None:
+    fig = tmp_path / "figs" / "demo.png"
+    _write_png(fig)
+    captured_prompts: list[str] = []
+
+    def denied_runner(
+        argv: list[str], cwd: Path, env: dict[str, str], timeout_s: float
+    ) -> AgentInvocationResult:
+        captured_prompts.append(" ".join(argv))
+        return AgentInvocationResult(
+            0,
+            "",
+            'agy: no output produced — a tool required the "mcp" permission that headless mode '
+            "cannot prompt for, so it was auto-denied.",
+            0.1,
+        )
+
+    res = run_figure_presenter(tmp_path, mode="always", backend="agy", runner=denied_runner)
+    assert res.ran is False
+    assert res.skip_reason == "permission_denied"
+    assert res.exit_code == 1
+    assert "Do NOT call any MCP tools" in captured_prompts[0]

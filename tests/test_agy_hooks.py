@@ -617,3 +617,46 @@ def test_agy_hooks_late_checkpoint_nonblocking_lock_and_worker_log(
     assert (proj / ".lemmata" / "curator_worker.log").exists()
     assert seen_streams["stdout"] is not mod.subprocess.DEVNULL
     assert seen_streams["stderr"] is seen_streams["stdout"]
+
+
+@pytest.mark.unit
+def test_agy_hooks_cold_start_briefing_once_only_when_state_exists(tmp_path: Path) -> None:
+    mod = _load_agy_hooks()
+
+    # Empty fresh workspace -> silent `{}` on invocation 1
+    empty_ws = tmp_path / "empty_ws"
+    init_physics_project(empty_ws)
+    art_empty = tmp_path / "art_empty"
+    assert (
+        mod.handle_pre_invocation(
+            {"cwd": str(empty_ws), "conversationId": "c1", "artifactDirectoryPath": str(art_empty), "invocationNum": 1}
+        )
+        == {}
+    )
+
+    # Populated continuation workspace -> fires once on invocation 1, silent on invocation 2
+    warm_ws = tmp_path / "warm_ws"
+    init_physics_project(warm_ws)
+    (warm_ws / "lemmata" / "claims" / "MODEL-01.md").write_text(
+        "---\nid: MODEL-01\ntitle: Exact symmetry reduction\npriority: core\nstatus: draft\n---\nBody.\n",
+        encoding="utf-8",
+    )
+    (warm_ws / "lemmata" / "notes" / "01_setup.md").write_text("# Setup\n\nChecked.\n", encoding="utf-8")
+    (warm_ws / "lemmata" / "BACKTRACKS.md").write_text(
+        "# Backtracks\n\n## [BT-001] Bad ansatz\n\n- **Ruled out:** Fails normalization.\n",
+        encoding="utf-8",
+    )
+    art_warm = tmp_path / "art_warm"
+    out1 = mod.handle_pre_invocation(
+        {"cwd": str(warm_ws), "conversationId": "c2", "artifactDirectoryPath": str(art_warm), "invocationNum": 1}
+    )
+    msg1 = out1["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "MODEL-01: Exact symmetry reduction" in msg1
+    assert "01_setup.md" in msg1
+    assert "Backtracks (1)" in msg1
+    assert (
+        mod.handle_pre_invocation(
+            {"cwd": str(warm_ws), "conversationId": "c2", "artifactDirectoryPath": str(art_warm), "invocationNum": 2}
+        )
+        == {}
+    )

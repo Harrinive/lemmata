@@ -255,6 +255,13 @@ def test_prepare_sandbox_isolation_and_telemetry_audit(
 
     assert discover_workspace_figures(ws) == ["figs/captioned.png", "figs/uncaptioned.pdf"]
     tel = collect_lemmata_telemetry(ws, include_audit=True)
+    assert tel["watermark_sync_ok"] is True
+    (ws / "lemmata" / "claims" / "C-1.md").write_text("---\nid: C-1\ntitle: T\n---\nBody\n", encoding="utf-8")
+    assert collect_lemmata_telemetry(ws)["watermark_sync_ok"] is False
+    (ws / ".lemmata" / "kg_curator_state.json").write_text(
+        json.dumps({"curator_last_semantic_sha256": {"C-1": "abc123"}}), encoding="utf-8"
+    )
+    assert collect_lemmata_telemetry(ws)["watermark_sync_ok"] is True
     assert tel["kg_audit"]["summary"] is not None
     assert "total_claims" in tel["kg_audit"]["summary"]
     plot_findings = tel["plot_lint"]["findings"]

@@ -208,6 +208,47 @@ def detect_split_brain_notes(project_root: Path | str, *, max_hits: int = 50) ->
     return sorted(dict.fromkeys(hits))
 
 
+def discover_split_brain_note_summaries(
+    project_root: Path | str,
+    *,
+    max_excerpt_chars: int = 4000,
+    max_notes: int = 12,
+) -> list[LabNoteSummary]:
+    """Read root-level split-brain notes (`progress.md`, `notes.md`, `notes/*.md`) as fallback summaries."""
+    root = Path(project_root).expanduser().resolve()
+    candidates = detect_split_brain_notes(root, max_hits=max(max_notes * 2, 20))
+    found: list[LabNoteSummary] = []
+    for rel in candidates:
+        if Path(rel).name.lower() == "backtracks.md":
+            continue
+        try:
+            resolved = (root / rel).resolve()
+            if not resolved.is_file() or not resolved.is_relative_to(root):
+                continue
+            raw_bytes = resolved.read_bytes()
+            stat = resolved.stat()
+            text = raw_bytes.decode("utf-8", errors="replace")
+        except OSError:
+            continue
+        if not text.strip():
+            continue
+        digest = hashlib.sha256(raw_bytes).hexdigest()
+        title, headings = _parse_note_headings(text)
+        found.append(
+            LabNoteSummary(
+                path=rel,
+                sha256=digest,
+                title=title or resolved.stem.replace("-", " ").replace("_", " ").strip(),
+                headings=headings,
+                excerpt=_bound_excerpt(text, max_excerpt_chars),
+                mtime=stat.st_mtime,
+                byte_size=len(raw_bytes),
+            )
+        )
+    found.sort(key=lambda item: (-item.mtime, item.path))
+    return found[:max_notes] if max_notes > 0 else found
+
+
 def write_lab_note(
     project_root: Path | str,
     *,

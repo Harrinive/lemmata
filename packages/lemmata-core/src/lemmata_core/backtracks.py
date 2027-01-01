@@ -14,6 +14,19 @@ _ENTRY_BLOCK_RE = re.compile(
     r"^(`{3,})yaml\s+backtrack[ \t]*\r?\n(.*?)^\1[ \t]*(?:\r?\n|$)",
     re.DOTALL | re.MULTILINE,
 )
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_PROSE_HEADING_RE = re.compile(
+    r"^##\s+(?:\[)?(BT-[A-Za-z0-9._-]+)(?:\])?(?:\s*[:\-–—]?\s*(.+?))?\s*$",
+    re.MULTILINE,
+)
+_RULED_OUT_RE = re.compile(
+    r"^-\s*\*\*Ruled out:\*\*\s*(.+)$|^Ruled out:\s*(.+)$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_RECONSIDER_RE = re.compile(
+    r"^-\s*\*\*Reconsider when:\*\*\s*(.+)$|^Reconsider when:\s*(.+)$",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 
 class BacktrackEntry(BaseModel):
@@ -32,15 +45,54 @@ class BacktrackEntry(BaseModel):
 
 
 def load_backtracks(path: Path) -> list[BacktrackEntry]:
-    """Parse structured `yaml backtrack` blocks from `BACKTRACKS.md`."""
+    """Parse structured `yaml backtrack` blocks (plus prose `## [BT-...]` fallback) from `BACKTRACKS.md`."""
     if not path.exists():
         return []
-    text = path.read_text(encoding="utf-8")
+    raw_text = path.read_text(encoding="utf-8")
+    text = _HTML_COMMENT_RE.sub("", raw_text)
     entries: list[BacktrackEntry] = []
+    seen_ids: set[str] = set()
     for match in _ENTRY_BLOCK_RE.finditer(text):
         raw = yaml.safe_load(match.group(2))
         if isinstance(raw, dict):
-            entries.append(BacktrackEntry.model_validate(raw))
+            entry = BacktrackEntry.model_validate(raw)
+            entries.append(entry)
+            seen_ids.add(entry.id)
+
+    headings = list(_PROSE_HEADING_RE.finditer(text))
+    for idx, hmatch in enumerate(headings):
+        bt_id = hmatch.group(1).strip()
+        if bt_id in seen_ids:
+            continue
+        title = (hmatch.group(2) or "").strip() or bt_id
+        sec_start = hmatch.end()
+        sec_end = headings[idx + 1].start() if idx + 1 < len(headings) else len(text)
+        body = text[sec_start:sec_end].strip()
+        if _ENTRY_BLOCK_RE.search(body):
+            continue
+        m_ro = _RULED_OUT_RE.search(body)
+        if m_ro:
+            reason = (m_ro.group(1) or m_ro.group(2) or "").strip()
+        else:
+            first_lines = [
+                ln.strip()
+                for ln in body.splitlines()
+                if ln.strip() and not ln.strip().startswith(("```", "~~~"))
+            ]
+            reason = " ".join(first_lines[:3]).strip()[:400]
+        if not reason:
+            continue
+        m_rec = _RECONSIDER_RE.search(body)
+        reconsider = (m_rec.group(1) or m_rec.group(2) or "").strip() if m_rec else ""
+        entries.append(
+            BacktrackEntry(
+                id=bt_id,
+                title=title,
+                reason_ruled_out=reason,
+                reconsider_when=reconsider,
+            )
+        )
+        seen_ids.add(bt_id)
     return entries
 
 

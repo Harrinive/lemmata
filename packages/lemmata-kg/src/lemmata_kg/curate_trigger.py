@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from lemmata_core.config import (
     LOCAL_STATE_DIR,
@@ -181,15 +181,19 @@ def trigger_async_curation(
     if _is_worker_lock_held(root):
         return True
 
-    cmd = [
-        sys.executable,
-        "-m",
-        "lemmata_cli.main",
-        "curate",
-        "--workspace",
-        str(root),
-        "--wait-debounce",
-    ]
+    sibling_exe = Path(sys.executable).parent / "lemmata"
+    if sibling_exe.is_file() and os.access(sibling_exe, os.X_OK):
+        cmd = [str(sibling_exe), "curate", "--workspace", str(root), "--wait-debounce"]
+    else:
+        cmd = [
+            sys.executable,
+            "-m",
+            "lemmata_cli",
+            "curate",
+            "--workspace",
+            str(root),
+            "--wait-debounce",
+        ]
     spawn_fn = spawner or _default_spawn_detached
     try:
         spawn_fn(cmd, root)
@@ -274,15 +278,45 @@ def run_debounced_curation_worker(
                     _wait_until_due()
                     report = curator.curate(force=force)
         except Exception as exc:
-            _update_debounce_status(
-                root,
-                last_worker_status="error",
-                last_worker_finished_at=_utc_now_iso(),
-                last_worker_created_claims=0,
-                last_worker_updated_claims=0,
-                last_worker_skip_reason="",
-                last_worker_error=f"{type(exc).__name__}: {str(exc)[:400]}",
-            )
+            finished_at = _utc_now_iso()
+            err_msg = f"{type(exc).__name__}: {str(exc)[:400]}"
+            path = _debounce_path(root)
+            history_entry = {
+                "finished_at": finished_at,
+                "status": "error",
+                "skip_reason": "",
+                "created_claims": 0,
+                "updated_claims": 0,
+                "created_edges": 0,
+                "error": err_msg,
+            }
+            with contextlib.suppress(OSError), file_lock(path):
+                existing: dict[str, Any] = {"schema_version": 1}
+                if path.is_file():
+                    with contextlib.suppress(OSError, json.JSONDecodeError):
+                        raw = json.loads(path.read_text(encoding="utf-8"))
+                        if isinstance(raw, dict):
+                            existing = dict(raw)
+                history = list(existing.get("worker_history") or [])
+                history.append(history_entry)
+                existing.update(
+                    {
+                        "last_worker_status": "error",
+                        "last_worker_finished_at": finished_at,
+                        "last_worker_created_claims": 0,
+                        "last_worker_updated_claims": 0,
+                        "last_worker_skip_reason": "",
+                        "last_worker_error": err_msg,
+                        "last_non_skipped_status": "error",
+                        "last_non_skipped_finished_at": finished_at,
+                        "last_non_skipped_created_claims": 0,
+                        "last_non_skipped_updated_claims": 0,
+                        "last_non_skipped_skip_reason": "",
+                        "last_non_skipped_error": err_msg,
+                        "worker_history": history[-10:],
+                    }
+                )
+                _atomic_write_text(path, json.dumps(existing, indent=2) + "\n")
             emit_trace(
                 "curator",
                 "curator.cli_pass",
@@ -292,19 +326,62 @@ def run_debounced_curation_worker(
                 detail={"error": f"{type(exc).__name__}: {str(exc)[:300]}"},
             )
             raise
-        _update_debounce_status(
-            root,
-            last_worker_status="skipped" if report.skipped else "ok",
-            last_worker_finished_at=_utc_now_iso(),
-            last_worker_created_claims=len(report.created_claims),
-            last_worker_updated_claims=len(report.updated_claims),
-            last_worker_skip_reason=report.skip_reason,
-            last_worker_error="",
+        _BACKEND_ERROR_SKIP_REASONS = frozenset(
+            {"backend_timeout", "backend_validation_error", "backend_error"}
         )
+        finished_at = _utc_now_iso()
+        worker_status: Literal["ok", "error", "skipped"]
+        if report.skipped and report.skip_reason in _BACKEND_ERROR_SKIP_REASONS:
+            worker_status = "error"
+            worker_error = "; ".join(report.warnings[-2:])[:400] or report.skip_reason
+        else:
+            worker_status = "skipped" if report.skipped else "ok"
+            worker_error = ""
+        history_entry = {
+            "finished_at": finished_at,
+            "status": worker_status,
+            "skip_reason": report.skip_reason,
+            "created_claims": len(report.created_claims),
+            "updated_claims": len(report.updated_claims),
+            "created_edges": report.created_edges,
+            "error": worker_error,
+        }
+        status_fields: dict[str, Any] = {
+            "last_worker_status": worker_status,
+            "last_worker_finished_at": finished_at,
+            "last_worker_created_claims": len(report.created_claims),
+            "last_worker_updated_claims": len(report.updated_claims),
+            "last_worker_skip_reason": report.skip_reason,
+            "last_worker_error": worker_error,
+        }
+        if worker_status != "skipped":
+            status_fields.update(
+                {
+                    "last_non_skipped_status": worker_status,
+                    "last_non_skipped_finished_at": finished_at,
+                    "last_non_skipped_created_claims": len(report.created_claims),
+                    "last_non_skipped_updated_claims": len(report.updated_claims),
+                    "last_non_skipped_skip_reason": report.skip_reason,
+                    "last_non_skipped_error": worker_error,
+                }
+            )
+        path = _debounce_path(root)
+        with contextlib.suppress(OSError), file_lock(path):
+            existing = {"schema_version": 1}
+            if path.is_file():
+                with contextlib.suppress(OSError, json.JSONDecodeError):
+                    raw = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        existing = dict(raw)
+            history = list(existing.get("worker_history") or [])
+            history.append(history_entry)
+            existing.update(status_fields)
+            existing["worker_history"] = history[-10:]
+            _atomic_write_text(path, json.dumps(existing, indent=2) + "\n")
         emit_trace(
             "curator",
             "curator.cli_pass",
-            "skipped" if report.skipped else "ok",
+            worker_status,
             duration_ms=(time.perf_counter() - t0) * 1000.0,
             workspace=str(root),
             detail={

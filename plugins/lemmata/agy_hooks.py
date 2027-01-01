@@ -15,6 +15,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -188,6 +189,7 @@ def _parse_conv_state(entry: Any, *, now: float) -> dict[str, Any]:
             "last_invocation_num": 0,
             "first_seen_epoch": now,
             "late_checkpoint_fired": False,
+            "session_briefing_fired": False,
         }
     if isinstance(entry, dict):
         raw_fired = entry.get("fired")
@@ -219,6 +221,7 @@ def _parse_conv_state(entry: Any, *, now: float) -> dict[str, Any]:
             "last_invocation_num": last_inv,
             "first_seen_epoch": first_seen,
             "late_checkpoint_fired": bool(entry.get("late_checkpoint_fired", False)),
+            "session_briefing_fired": bool(entry.get("session_briefing_fired", False)),
         }
     return {
         "fired": [],
@@ -226,6 +229,7 @@ def _parse_conv_state(entry: Any, *, now: float) -> dict[str, Any]:
         "last_invocation_num": 0,
         "first_seen_epoch": now,
         "late_checkpoint_fired": False,
+        "session_briefing_fired": False,
     }
 
 
@@ -258,6 +262,7 @@ def _save_conv_state(path: Path, conv_id: str, state: dict[str, Any]) -> None:
             "last_invocation_num": int(state.get("last_invocation_num", 0)),
             "first_seen_epoch": float(state.get("first_seen_epoch", time.time())),
             "late_checkpoint_fired": bool(state.get("late_checkpoint_fired", False)),
+            "session_briefing_fired": bool(state.get("session_briefing_fired", False)),
         }
         fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=".agy_hook_", suffix=".tmp")
         try:
@@ -354,6 +359,101 @@ def _has_nonempty_markdown_under(directory: Path, ws: Path, *, ignore_readme: bo
     return False
 
 
+def _parse_claim_frontmatter(path: Path) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    try:
+        lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return fields
+    if not lines or lines[0].lstrip("\ufeff").strip() != "---":
+        return fields
+    for line in lines[1:]:
+        stripped = line.strip()
+        if stripped in {"---", "..."}:
+            break
+        if ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        key = k.strip().lower()
+        if key in {"title", "priority", "status"}:
+            fields[key] = v.strip().strip("'\"")
+    return fields
+
+
+def _count_backtracks_entries(bt_path: Path) -> int:
+    if not bt_path.is_file() or bt_path.is_symlink():
+        return 0
+    try:
+        raw = bt_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return 0
+    cleaned = re.sub(r"<!--.*?-->", "", raw, flags=re.DOTALL)
+    yaml_ids = {
+        m.group(1).strip()
+        for m in re.finditer(r"^\s*id:\s*['\"]?([A-Za-z0-9._-]+)['\"]?\s*$", cleaned, flags=re.MULTILINE)
+        if m.group(1).strip()
+    }
+    heading_ids = {
+        m.group(1).strip()
+        for m in re.finditer(r"^##\s+(?:\[)?(BT-[A-Za-z0-9._-]+)(?:\])?", cleaned, flags=re.MULTILINE)
+        if m.group(1).strip()
+    }
+    return len(yaml_ids | heading_ids)
+
+
+def _build_cold_start_briefing(ws: Path) -> str | None:
+    claims_dir = ws / "lemmata" / "claims"
+    claim_paths = (
+        sorted(p for p in claims_dir.glob("*.md") if p.is_file() and not p.is_symlink())
+        if claims_dir.is_dir() and not claims_dir.is_symlink()
+        else []
+    )
+    notes_dir = ws / "lemmata" / "notes"
+    note_names: list[str] = []
+    if notes_dir.is_dir() and not notes_dir.is_symlink():
+        for p in sorted(notes_dir.rglob("*.md")):
+            if any(part.startswith(".") for part in p.relative_to(notes_dir).parts):
+                continue
+            if _has_nonempty_regular_file(p):
+                note_names.append(p.name)
+    bt_count = _count_backtracks_entries(ws / "lemmata" / "BACKTRACKS.md")
+    if not claim_paths and bt_count == 0:
+        return None
+
+    core_items: list[str] = []
+    recent_items: list[str] = []
+    stale_ids: list[str] = []
+    for p in claim_paths:
+        fm = _parse_claim_frontmatter(p)
+        cid = p.stem
+        title = fm.get("title", "")
+        label = f"{cid}: {title[:64]}" if title else cid
+        if fm.get("status", "").lower() == "stale":
+            stale_ids.append(cid)
+        if fm.get("priority", "").lower() == "core":
+            core_items.append(label)
+        else:
+            recent_items.append(label)
+    highlights = (core_items + recent_items)[:5]
+
+    lines = ["Session briefing (existing workspace state):"]
+    if claim_paths:
+        stale_note = f" (stale: {', '.join(stale_ids[:4])})" if stale_ids else ""
+        lines.append(
+            f"- Claims ({len(claim_paths)}){stale_note}: " + "; ".join(highlights)
+        )
+    if note_names:
+        preview = ", ".join(note_names[:6])
+        more = f" (+{len(note_names) - 6} more)" if len(note_names) > 6 else ""
+        lines.append(f"- Lab Notes ({len(note_names)}): {preview}{more}")
+    if bt_count:
+        lines.append(f"- Backtracks ({bt_count}): see `lemmata/BACKTRACKS.md`")
+    lines.append(
+        "Existing workspace knowledge detected — inspect these files before repeating completed work or ruled-out approaches."
+    )
+    return "\n".join(lines)
+
+
 def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
     if _is_nested_lemmata_role():
         return {}
@@ -377,6 +477,7 @@ def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
 
     bucket: int | None = None
     emit_late_checkpoint = False
+    cold_start_briefing: str | None = None
     with _state_lock(state_path) as lock_acquired:
         if not lock_acquired:
             return {}
@@ -393,41 +494,51 @@ def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
         elapsed = max(0.0, now - first_seen)
         fired = set(conv_state["fired"])
 
-        wall_eligible = eff_count >= 2
-        hit_high = eff_count >= MILESTONE_BUCKETS[1] or (
-            wall_eligible
-            and elapsed >= MILESTONE_WALL_SECONDS[MILESTONE_BUCKETS[1]]
-            and MILESTONE_BUCKETS[0] in fired
-        )
-        hit_low = eff_count >= MILESTONE_BUCKETS[0] or (
-            wall_eligible and elapsed >= MILESTONE_WALL_SECONDS[MILESTONE_BUCKETS[0]]
-        )
+        if eff_count == 1 and not bool(conv_state.get("session_briefing_fired", False)):
+            cold_start_briefing = _build_cold_start_briefing(ws)
+            if cold_start_briefing is not None:
+                conv_state["session_briefing_fired"] = True
+                _save_conv_state(state_path, conv_id, conv_state)
 
-        if hit_high and MILESTONE_BUCKETS[1] not in fired and not has_notes:
-            bucket = MILESTONE_BUCKETS[1]
-        elif hit_low and MILESTONE_BUCKETS[0] not in fired and not has_notes:
-            bucket = MILESTONE_BUCKETS[0]
-        elif (
-            wall_eligible
-            and (has_notes or MILESTONE_BUCKETS[1] in fired)
-            and elapsed >= MILESTONE_WALL_SECONDS[MILESTONE_BUCKETS[1]]
-            and not bool(conv_state.get("late_checkpoint_fired", False))
-        ):
-            emit_late_checkpoint = True
-            conv_state["late_checkpoint_fired"] = True
+        if cold_start_briefing is None:
+            wall_eligible = eff_count >= 2
+            hit_high = eff_count >= MILESTONE_BUCKETS[1] or (
+                wall_eligible
+                and elapsed >= MILESTONE_WALL_SECONDS[MILESTONE_BUCKETS[1]]
+                and MILESTONE_BUCKETS[0] in fired
+            )
+            hit_low = eff_count >= MILESTONE_BUCKETS[0] or (
+                wall_eligible and elapsed >= MILESTONE_WALL_SECONDS[MILESTONE_BUCKETS[0]]
+            )
 
-        if bucket is None and not emit_late_checkpoint:
-            _save_conv_state(state_path, conv_id, conv_state)
-            return {}
-
-        if bucket is not None:
-            for b in MILESTONE_BUCKETS:
-                if b <= bucket:
-                    fired.add(b)
-            conv_state["fired"] = sorted(fired)
-            if elapsed >= MILESTONE_WALL_SECONDS[MILESTONE_BUCKETS[1]]:
+            if hit_high and MILESTONE_BUCKETS[1] not in fired and not has_notes:
+                bucket = MILESTONE_BUCKETS[1]
+            elif hit_low and MILESTONE_BUCKETS[0] not in fired and not has_notes:
+                bucket = MILESTONE_BUCKETS[0]
+            elif (
+                wall_eligible
+                and (has_notes or MILESTONE_BUCKETS[1] in fired)
+                and elapsed >= MILESTONE_WALL_SECONDS[MILESTONE_BUCKETS[1]]
+                and not bool(conv_state.get("late_checkpoint_fired", False))
+            ):
+                emit_late_checkpoint = True
                 conv_state["late_checkpoint_fired"] = True
-        _save_conv_state(state_path, conv_id, conv_state)
+
+            if bucket is None and not emit_late_checkpoint:
+                _save_conv_state(state_path, conv_id, conv_state)
+                return {}
+
+            if bucket is not None:
+                for b in MILESTONE_BUCKETS:
+                    if b <= bucket:
+                        fired.add(b)
+                conv_state["fired"] = sorted(fired)
+                if elapsed >= MILESTONE_WALL_SECONDS[MILESTONE_BUCKETS[1]]:
+                    conv_state["late_checkpoint_fired"] = True
+            _save_conv_state(state_path, conv_id, conv_state)
+
+    if cold_start_briefing is not None:
+        return {"injectSteps": [{"systemMessage": {"systemMessage": cold_start_briefing}}]}
 
     extras: list[str] = []
     if has_root_progress:

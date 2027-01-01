@@ -354,7 +354,9 @@ def _build_presenter_prompt(
         "strictly by editing plotting code in `allowed_plotting_scripts` and running `--plot-only` "
         "(using `.venv/bin/python` if present in the workspace, else `python3`) against existing saved datasets, "
         "and update figure captions in `lemmata/figures.jsonl` and matching figure artifact `label`s in `lemmata/claims/*.md` cleanly.\n"
-        "NEVER modify solver physics modules, `lemmata/contracts/`, or saved `.h5`/`.npz`/`.npy`/`.csv` files.\n\n"
+        "NEVER modify solver physics modules, `lemmata/contracts/`, or saved `.h5`/`.npz`/`.npy`/`.csv` files.\n"
+        "Do NOT call any MCP tools; inspect figures, edit plotting scripts in `allowed_plotting_scripts`, "
+        "run `--plot-only`, and update `lemmata/figures.jsonl` or `lemmata/claims/*.md` using standard file and terminal tools only.\n\n"
         + json.dumps(payload, indent=2, ensure_ascii=False)
     )
 
@@ -481,6 +483,23 @@ def run_figure_presenter(
         )
     else:
         raw_summary = stdout_str or stderr_str
+    summary_low = raw_summary.lower()
+    if ("auto-denied" in summary_low and "permission" in summary_low) or (
+        "a tool required the" in summary_low
+    ):
+        return FigurePolishResult(
+            ran=False,
+            mode=eff_mode,
+            skip_reason="permission_denied",
+            target_figures=figures_after,
+            target_scripts=scripts_after,
+            findings_before=findings_before,
+            findings_after=findings_after,
+            immutability_ok=len(violations) == 0,
+            violations=violations,
+            exit_code=res.exit_code or 1,
+            summary=raw_summary[:1000],
+        )
     return FigurePolishResult(
         ran=True,
         mode=eff_mode,

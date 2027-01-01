@@ -455,7 +455,15 @@ def _is_scaffold_boilerplate_file(rel_posix: str) -> bool:
 def _is_scaffold_boilerplate_family(fam: CorpusFamily) -> bool:
     """Return True when every file in `fam` is workspace scaffold/harness boilerplate."""
     all_files = (*fam.canonical_files, *fam.supporting_files, *fam.superseded_files)
-    return bool(all_files) and all(_is_scaffold_boilerplate_file(f) for f in all_files)
+    if not all_files:
+        return False
+    if all(
+        f.replace("\\", "/").lstrip("./").split("/")[0].lower() == "files"
+        and Path(f).suffix.lower() not in {".py", ".tex"}
+        for f in all_files
+    ):
+        return True
+    return all(_is_scaffold_boilerplate_file(f) for f in all_files)
 
 
 def _canonical_file_cap(lineage_hint: LineageHint) -> int:

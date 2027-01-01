@@ -363,6 +363,22 @@ def collect_lemmata_telemetry(workspace_dir: Path, *, include_audit: bool = Fals
     local_receipts_dir = workspace_dir / ".lemmata" / "receipts"
     local_receipts = sorted(p.name for p in local_receipts_dir.glob("*.json")) if local_receipts_dir.is_dir() else []
 
+    watermark_sync_ok = True
+    if claims:
+        curator_state_path = workspace_dir / ".lemmata" / "kg_curator_state.json"
+        if not curator_state_path.is_file():
+            watermark_sync_ok = False
+        else:
+            try:
+                st_raw = json.loads(curator_state_path.read_text(encoding="utf-8"))
+                wm_map = st_raw.get("curator_last_semantic_sha256") or {}
+                watermark_sync_ok = isinstance(wm_map, dict) and all(
+                    isinstance(wm_map.get(cid), str) and bool(wm_map[cid].strip())
+                    for cid in claims
+                )
+            except (OSError, json.JSONDecodeError, TypeError):
+                watermark_sync_ok = False
+
     out: dict[str, Any] = {
         "lemmata_initialized": True,
         "claim_count": len(claims),
@@ -376,6 +392,7 @@ def collect_lemmata_telemetry(workspace_dir: Path, *, include_audit: bool = Fals
         "figures_on_disk": figures_on_disk,
         "backtracks_bytes": bt_bytes,
         "backtrack_entry_count": bt_entries,
+        "watermark_sync_ok": watermark_sync_ok,
     }
 
     if include_audit:
