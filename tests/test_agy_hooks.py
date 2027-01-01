@@ -336,3 +336,89 @@ def test_agy_structured_json_command_contracts(
 
     with pytest.raises(ValueError, match="prompt"):
         build_structured_json_command("agy", prompt="", schema_path=schema_path)
+
+
+@pytest.mark.unit
+def test_agy_hooks_segment_reset_wall_clock_has_runs_and_split_brain(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LEMMATA_CURATOR_ACTIVE", raising=False)
+    monkeypatch.delenv("LEMMATA_PRESENTER_ACTIVE", raising=False)
+    mod = _load_agy_hooks()
+
+    proj = tmp_path / "ws_seg"
+    init_physics_project(proj)
+    art_dir = tmp_path / "art_seg"
+    (proj / "lemmata" / "runs.jsonl").write_text('{"run_id":"r1"}\n', encoding="utf-8")
+
+    # Simulate segment resets after system_message wakeups: 1..9, 1..6, 1..3 => total 18
+    fired_msg = ""
+    for seg in (range(1, 10), range(1, 7), range(1, 4)):
+        for inv in seg:
+            res = mod.handle_pre_invocation(
+                {
+                    "cwd": str(proj),
+                    "conversationId": "c_seg",
+                    "artifactDirectoryPath": str(art_dir),
+                    "invocationNum": inv,
+                }
+            )
+            if res:
+                fired_msg = res["injectSteps"][0]["systemMessage"]["systemMessage"]
+    # has_runs=True must NOT suppress bucket 18 Lab Note nudging
+    assert "lemmata/notes/" in fired_msg
+
+    # Split-brain root notes/ and BACKTRACKS.md are surfaced in the milestone nudge
+    proj2 = tmp_path / "ws_split"
+    init_physics_project(proj2)
+    (proj2 / "notes").mkdir()
+    (proj2 / "notes" / "stage2.md").write_text("# Stage 2\n", encoding="utf-8")
+    (proj2 / "BACKTRACKS.md").write_text("# Root backtracks\n", encoding="utf-8")
+    res_split = mod.handle_pre_invocation(
+        {
+            "cwd": str(proj2),
+            "conversationId": "c_split",
+            "invocationNum": 18,
+        }
+    )
+    msg_split = res_split["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "root notes outside `lemmata/notes/`" in msg_split
+    assert "root `BACKTRACKS.md`" in msg_split
+
+    # Wall-clock fallback triggers bucket 18 at >= 900s and bucket 48 at >= 1800s
+    proj3 = tmp_path / "ws_clock"
+    init_physics_project(proj3)
+    art3 = tmp_path / "art_clock"
+    monkeypatch.setattr(mod.time, "time", lambda: 1000.0)
+    assert (
+        mod.handle_pre_invocation(
+            {
+                "cwd": str(proj3),
+                "conversationId": "c_clk",
+                "artifactDirectoryPath": str(art3),
+                "invocationNum": 1,
+            }
+        )
+        == {}
+    )
+    monkeypatch.setattr(mod.time, "time", lambda: 1905.0)
+    clk18 = mod.handle_pre_invocation(
+        {
+            "cwd": str(proj3),
+            "conversationId": "c_clk",
+            "artifactDirectoryPath": str(art3),
+            "invocationNum": 1,
+        }
+    )
+    assert "injectSteps" in clk18
+    monkeypatch.setattr(mod.time, "time", lambda: 2805.0)
+    clk48 = mod.handle_pre_invocation(
+        {
+            "cwd": str(proj3),
+            "conversationId": "c_clk",
+            "artifactDirectoryPath": str(art3),
+            "invocationNum": 1,
+        }
+    )
+    assert "injectSteps" in clk48

@@ -43,6 +43,7 @@ from lemmata_runs.store import (
     SweepIntersectionComparison,
     compare_runcards_intersection,
 )
+from lemmata_runs.track_run import reconcile_stale_running_runs
 
 __version__ = "0.9.0"
 
@@ -72,6 +73,7 @@ __all__ = [
     "hash_python_source",
     "inspect_data_file",
     "parse_hdf5_selection",
+    "reconcile_stale_running_runs",
     "safe_excepthook_scope",
     "safe_extract_bundle_zip",
     "safe_json_extract_path",
