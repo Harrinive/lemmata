@@ -25,8 +25,8 @@ import pytest
 
 pytestmark = pytest.mark.integration
 
-INIT_TIMEOUT_SECONDS = 10.0
-EOF_TIMEOUT_SECONDS = 10.0
+INIT_TIMEOUT_SECONDS = 25.0 if os.environ.get("PYTEST_XDIST_WORKER") else 10.0
+EOF_TIMEOUT_SECONDS = 20.0 if os.environ.get("PYTEST_XDIST_WORKER") else 10.0
 PROTOCOL_VERSION = "2024-11-05"
 
 

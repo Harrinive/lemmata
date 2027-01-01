@@ -676,7 +676,7 @@ def test_track_run_heartbeat_and_running_pct_cap(tmp_path: Path) -> None:
     script.write_text(
         "import time\n"
         "print('[2/2] Running final silent compute step', flush=True)\n"
-        "time.sleep(0.55)\n",
+        "time.sleep(0.95)\n",
         encoding="utf-8",
     )
 
@@ -685,7 +685,7 @@ def test_track_run_heartbeat_and_running_pct_cap(tmp_path: Path) -> None:
     prog_file = tmp_path / ".lemmata" / "progress" / f"{run_id}.json"
 
     def _observer() -> None:
-        deadline = time.monotonic() + 3.0
+        deadline = time.monotonic() + 8.0
         while time.monotonic() < deadline:
             if prog_file.is_file():
                 try:
@@ -708,7 +708,7 @@ def test_track_run_heartbeat_and_running_pct_cap(tmp_path: Path) -> None:
         auto_register=True,
         study="Heartbeat Test",
     )
-    obs_thread.join(timeout=3.0)
+    obs_thread.join(timeout=8.0)
     assert rc == 0
 
     running_snaps = [s for s in snapshots if s.get("state") == "running" and s.get("pct") is not None]

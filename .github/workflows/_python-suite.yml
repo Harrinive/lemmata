@@ -33,7 +33,7 @@ jobs:
       - name: Typecheck (mypy)
         run: uv run mypy packages
       - name: Unit and integration tests
-        run: uv run pytest
+        run: uv run pytest -n auto --dist worksteal
       - name: Offline harness evaluations
         run: uv run pytest evals/test_offline_harness.py
       - name: Release readiness and wheel install verification

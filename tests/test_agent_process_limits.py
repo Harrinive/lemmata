@@ -21,12 +21,12 @@ def workspace(tmp_path):
 
 @pytest.mark.skipif(os.name != 'posix', reason='POSIX process-group ownership')
 def test_timeout_kills_ordinary_descendant(workspace):
-    child = "import time,pathlib; time.sleep(.6); pathlib.Path('orphan').write_text('alive')"
-    script = f"import subprocess,sys,time; subprocess.Popen([sys.executable,'-c',{child!r}], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); print('started',flush=True); time.sleep(3)"
-    result = run_agent_subprocess([sys.executable, '-c', script], workspace, timeout_s=.15)
+    child = "import time,pathlib; time.sleep(1.2); pathlib.Path('orphan').write_text('alive')"
+    script = f"import subprocess,sys,time; subprocess.Popen([sys.executable,'-c',{child!r}], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); print('started',flush=True); time.sleep(5)"
+    result = run_agent_subprocess([sys.executable, '-c', script], workspace, timeout_s=0.6)
     assert result.exit_code == 124
     assert 'started' in result.stdout
-    time.sleep(.7)
+    time.sleep(0.9)
     assert not (workspace / 'orphan').exists()
 
 
@@ -58,7 +58,7 @@ def test_supervisor_signal_reaps_owned_descendants(workspace, interrupt):
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     group = None
     try:
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 10
         while not (workspace/'group.json').exists() and time.monotonic() < deadline:
             time.sleep(.01)
         group = json.loads((workspace/'group.json').read_text())
@@ -96,15 +96,17 @@ def test_supervisor_restores_existing_sigterm_handler(workspace, timeout):
 
 
 def test_timeout_leaves_independent_session_alive(workspace):
-    child = "import time,pathlib; time.sleep(.3); pathlib.Path('independent').write_text('done'); time.sleep(10)"
+    child = "import time,pathlib; time.sleep(0.9); pathlib.Path('independent').write_text('done'); time.sleep(10)"
     script = f"import subprocess,sys,pathlib,time; p=subprocess.Popen([sys.executable,'-c',{child!r}], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); pathlib.Path('independent.pid').write_text(str(p.pid)); time.sleep(10)"
     independent = None
     try:
-        result = run_agent_subprocess([sys.executable, '-c', script], workspace, timeout_s=.15)
+        result = run_agent_subprocess([sys.executable, '-c', script], workspace, timeout_s=0.6)
         independent = int((workspace / 'independent.pid').read_text())
         assert independent == os.getpgid(independent) != os.getpgrp()
         assert result.exit_code == 124
-        time.sleep(.4)
+        deadline = time.monotonic() + 3.0
+        while not (workspace / 'independent').exists() and time.monotonic() < deadline:
+            time.sleep(.05)
         assert (workspace / 'independent').read_text() == 'done'
     finally:
         if independent is not None:
@@ -143,7 +145,7 @@ def test_raising_sigterm_handler_propagates_after_reaping_group(workspace):
     )
     group = None
     try:
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 10
         while not (workspace / 'group.json').exists() and time.monotonic() < deadline:
             time.sleep(.01)
         group = json.loads((workspace / 'group.json').read_text())

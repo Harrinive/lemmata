@@ -520,12 +520,12 @@ def test_bidirectional_session_get_and_install_prune(tmp_path: Path) -> None:
         + "\n"
     )
     proc.stdin.flush()
-    assert got_reply_2.wait(timeout=8), "Timed out waiting for bidirectional rpc/kg.feed reply"
+    assert got_reply_2.wait(timeout=20), "Timed out waiting for bidirectional rpc/kg.feed reply"
     proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": {}}) + "\n")
     proc.stdin.flush()
     proc.stdin.close()
-    t.join(timeout=8)
-    proc.wait(timeout=8)
+    t.join(timeout=20)
+    proc.wait(timeout=20)
 
     by_id = {r["id"]: r["result"] for r in replies if "id" in r}
     assert by_id[2]["counts"]["total"] == 1

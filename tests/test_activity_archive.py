@@ -656,7 +656,7 @@ def test_background_watcher_reconciles_sessions_db_updates_without_events(
         # Background sidebar archive updates sessions.db / -wal with NO Acpira event firing
         _upsert_session_row(db_path, "sess-bg", archived=True, cwd=str(ws))
 
-        deadline = time.monotonic() + 2.0
+        deadline = time.monotonic() + 6.0
         while time.monotonic() < deadline:
             if _read_ledger_dict(ws)["sess-bg"]["state"] == "done":
                 break
