@@ -69,7 +69,7 @@ def build_agy_command(
 def _extract_step_tool_call(step_update: dict[str, Any]) -> dict[str, Any] | None:
     """Extract a normalized tool-call record from a completed `agy` `step_update` event."""
     step_type = str(step_update.get("step_type") or "")
-    if step_type in ("", "user_input", "agent_response", "planner_response", "thinking"):
+    if step_type in ("", "user_input", "agent_response", "planner_response", "thinking", "system_message"):
         return None
     if step_update.get("state") not in ("DONE", "ERROR", "FAILED"):
         return None
@@ -205,6 +205,8 @@ def run_agy(
     timeout_s: float = 300.0,
     no_server: bool = True,
     extra_args: Sequence[str] = (),
+    stdout_path: Path | None = None,
+    stderr_path: Path | None = None,
 ) -> AgyRunResult:
     """Execute `agy -p` inside `cwd` with bounded process-group supervision."""
     argv = build_agy_command(
@@ -229,6 +231,12 @@ def run_agy(
     stdout_buf = bytearray()
     stderr_buf = bytearray()
     timed_out = False
+    stdout_fh = stdout_path.open("wb") if stdout_path is not None else None
+    stderr_fh = stderr_path.open("wb") if stderr_path is not None else None
+    if stdout_path is not None:
+        stdout_path.parent.mkdir(parents=True, exist_ok=True)
+    if stderr_path is not None:
+        stderr_path.parent.mkdir(parents=True, exist_ok=True)
 
     try:
         with selectors.DefaultSelector() as selector:
@@ -250,9 +258,19 @@ def run_agy(
                         continue
                     if key.data == "stdout":
                         stdout_buf.extend(chunk)
+                        if stdout_fh is not None:
+                            stdout_fh.write(chunk)
+                            stdout_fh.flush()
                     else:
                         stderr_buf.extend(chunk)
+                        if stderr_fh is not None:
+                            stderr_fh.write(chunk)
+                            stderr_fh.flush()
     finally:
+        for fh in (stdout_fh, stderr_fh):
+            if fh is not None:
+                with suppress(OSError):
+                    fh.close()
         with suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
         with suppress(subprocess.TimeoutExpired):
@@ -274,7 +292,9 @@ def run_agy(
             and ("mcp" in tc["name"].lower() or "lemmata" in tc["name"].lower())
         }
     )
-    exit_code = 124 if timed_out else (proc.returncode if proc.returncode is not None else 1)
+    if not timed_out and proc.returncode == 3 and "DEADLINE_EXCEEDED" in stderr_text:
+        timed_out = True
+    exit_code = 124 if (timed_out and proc.returncode != 3) else (proc.returncode if proc.returncode is not None else 1)
     return AgyRunResult(
         argv=argv,
         exit_code=exit_code,

@@ -1,0 +1,34 @@
+suite: openphysics
+wave: 2
+description: Six backup and expansion OpenPhysics-Bench Lite non-Lean tasks
+model: gemini-4-neon-high
+timeout_s: 2700
+cpu_threads: 8
+arms:
+  - baseline
+  - lemmata
+tasks:
+  - id: lieb-permanental-dominance
+    field: condensed-matter
+    difficulty: easy
+    host: Haku
+  - id: couette-global-stability
+    field: fluids
+    difficulty: easy
+    host: Haku
+  - id: thomson-large-n
+    field: spherical-electrostatics
+    difficulty: medium
+    host: Mononoke
+  - id: ame-states
+    field: quantum-info
+    difficulty: medium
+    host: Mononoke
+  - id: henon-heiles-chaos
+    field: classical-dynamics
+    difficulty: medium
+    host: Mononoke
+  - id: be-triplet-polarizability
+    field: atomic-physics
+    difficulty: medium
+    host: Mononoke
