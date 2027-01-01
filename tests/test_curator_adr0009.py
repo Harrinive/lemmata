@@ -685,7 +685,7 @@ def test_iteration3_review_hardening_regressions(tmp_path: Path) -> None:
     # 1. Subscripted macros, math braces/norms, tilde fences, and Windows paths
     raw_tex = (
         r"Flux $\\Phi_{\\mathrm{ext}} / \\Phi_0 = 0.5$, $\\omega_{01}$, $\\cos2\\theta$, "
-        r"$\\{0, 1\\}$, $\\|\\psi\\|$, path C:\\Users\\alice\\notes.md, "
+        r"$\\{0, 1\\}$, $\\|\\psi\\|$, $f:\\mathbb{R}$, path C:\\Users\\alice\\notes.md, "
         "~~~latex\n\\\\frac{1}{2}\n~~~ and ``a ` \\\\frac{1}{2}``."
     )
     fixed_tex = normalize_double_escaped_latex(raw_tex)
@@ -694,6 +694,7 @@ def test_iteration3_review_hardening_regressions(tmp_path: Path) -> None:
     assert r"$\cos2\theta$" in fixed_tex
     assert r"$\{0, 1\}$" in fixed_tex
     assert r"$\|\psi\|$" in fixed_tex
+    assert r"$f:\mathbb{R}$" in fixed_tex
     assert r"C:\\Users\\alice\\notes.md" in fixed_tex
     assert "~~~latex\n\\\\frac{1}{2}\n~~~" in fixed_tex
     assert "``a ` \\\\frac{1}{2}``" in fixed_tex
@@ -750,11 +751,14 @@ def test_iteration3_review_hardening_regressions(tmp_path: Path) -> None:
     a01 = eng.get_node("A-01")
     assert a01 is not None and a01.artifacts[0].label == r"Gap $\omega_0$ vs flux $\Phi_0$"
 
-    # 3. _next_sibling_claim_id is case-insensitive and never returns an already-taken ID
+    # 3. _next_sibling_claim_id is case-insensitive, terminates on >=17-digit IDs, and never collides
     taken = {"nogo-04", "FOO", *(f"FOO{c}" for c in "bcdefghijklmnopqrstuvwxyz"), "FOO_2"}
     assert _next_sibling_claim_id("NOGO-03", taken) == "NOGO-05"
     sib = _next_sibling_claim_id("FOO", taken)
     assert sib.lower() not in {t.lower() for t in taken} and len(sib) <= 16
+    long_num_id = "RUN_17123456789012345"
+    sib_long = _next_sibling_claim_id(long_num_id, {long_num_id})
+    assert sib_long.lower() != long_num_id.lower() and len(sib_long) <= 16
 
     # 4. update_claims sole-note fallback does NOT pollute explicit-artifact, archival, or untouched protected claims
     eng.upsert_node(

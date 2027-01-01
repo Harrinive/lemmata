@@ -664,6 +664,12 @@ def test_track_run_shell_parsing_big_int_sidecar_reconcile_and_process_group(
     assert track_run_mod._extract_source_files(
         ["bash", "--norc", "-euo", "pipefail", "-c", "python scripts/a.py"], tmp_path
     ) == ["scripts/a.py"]
+    assert track_run_mod._extract_source_files(
+        ["bash", "-c", "--", "python scripts/a.py"], tmp_path
+    ) == ["scripts/a.py"]
+    assert track_run_mod._extract_source_files(
+        ["bash", "-c", "-e", "python scripts/a.py"], tmp_path
+    ) == ["scripts/a.py"]
 
     # 2. Large 400-digit ints in METRICS_JSON do not crash run_tracked with OverflowError
     big_script = scripts / "big.py"

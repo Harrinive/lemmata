@@ -161,6 +161,7 @@ def collect_figure_polish_targets(
         n
         for n in all_nodes
         if n.status.value not in {"superseded", "refuted", "quarantined"}
+        and n.priority.value != "archived"
     ]
     retired_figs: set[str] = set()
     for n in all_nodes:
@@ -206,6 +207,7 @@ def collect_figure_polish_targets(
         if node_figs:
             claim_figure_map[node.id] = node_figs
 
+    active_claim_figs = set(figures)
     # Also include scripts/figures from runs matching optional `study_id`
     try:
         from lemmata_runs import LemmataRunStore
@@ -221,13 +223,18 @@ def collect_figure_polish_targets(
                 ]
                 if want not in run_studies and run.run_id.lower() != want and run.name.lower() != want:
                     continue
+            added_run_fig = False
             for fig in run.figures:
                 rel = resolve_workspace_file(root, fig)
-                if rel is not None and Path(rel).suffix.lower() in _FIGURE_SUFFIXES:
-                    _add_unique(figures, rel)
-                    if not registry_captions.get(rel) and rel not in active_captioned_figs:
-                        _add_unique(uncaptioned, rel)
-            if run.figures:
+                if rel is None or Path(rel).suffix.lower() not in _FIGURE_SUFFIXES:
+                    continue
+                if study_id is None and rel in retired_figs and rel not in active_claim_figs:
+                    continue
+                _add_unique(figures, rel)
+                added_run_fig = True
+                if not registry_captions.get(rel) and rel not in active_captioned_figs:
+                    _add_unique(uncaptioned, rel)
+            if added_run_fig:
                 for src in run.source_files:
                     rel = resolve_workspace_file(root, src)
                     if rel is not None and Path(rel).suffix.lower() == ".py":

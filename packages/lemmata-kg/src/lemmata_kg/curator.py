@@ -1916,9 +1916,11 @@ def _next_sibling_claim_id(base_id: str, taken_ids: set[str]) -> str:
         width = len(digits)
         while True:
             num_str = f"{num:0{width}d}"
+            if len(num_str) > 16:
+                break
             trimmed_prefix = prefix[: max(0, 16 - len(num_str))]
             cand = f"{trimmed_prefix}{num_str}"
-            if len(cand) <= 16 and cand.lower() not in taken_lower:
+            if cand.lower() not in taken_lower:
                 return cand
             num += 1
     for suffix in "bcdefghijklmnopqrstuvwxyz":

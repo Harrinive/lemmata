@@ -651,7 +651,7 @@ def _extract_source_files(cmd: list[str], ws: Path) -> list[str]:
         tok = cmd[i]
         if tok and Path(tok).name in _shell_names:
             j = i + 1
-            consumed_c = False
+            saw_c = False
             while j < len(cmd):
                 opt = cmd[j]
                 if opt == "--":
@@ -665,30 +665,24 @@ def _extract_source_files(cmd: list[str], ws: Path) -> list[str]:
                     continue
                 if opt.startswith(("+", "-")) and len(opt) > 1:
                     flags = opt[1:]
-                    has_o = "o" in flags
-                    has_c = opt.startswith("-") and "c" in flags
-                    arg_idx = j + 1
-                    if has_o:
-                        arg_idx += 1
-                    if has_c and arg_idx < len(cmd):
-                        script_str = cmd[arg_idx]
-                        try:
-                            lexer = shlex.shlex(script_str, posix=True, punctuation_chars=True)
-                            lexer.whitespace_split = True
-                            inner_tokens = list(lexer)
-                        except ValueError:
-                            inner_tokens = re.findall(r"[\w./-]+\.py\b", script_str)
-                        for inner in inner_tokens:
-                            _add_py_token(inner, require_existing_for_shell=True)
-                        i = arg_idx
-                        consumed_c = True
-                        break
-                    j = arg_idx
+                    if opt.startswith("-") and "c" in flags:
+                        saw_c = True
+                    j += 2 if "o" in flags else 1
                     continue
                 break
-            if not consumed_c:
-                i = j - 1
-            i += 1
+            if saw_c and j < len(cmd):
+                script_str = cmd[j]
+                try:
+                    lexer = shlex.shlex(script_str, posix=True, punctuation_chars=True)
+                    lexer.whitespace_split = True
+                    inner_tokens = list(lexer)
+                except ValueError:
+                    inner_tokens = re.findall(r"[\w./-]+\.py\b", script_str)
+                for inner in inner_tokens:
+                    _add_py_token(inner, require_existing_for_shell=True)
+                i = j + 1
+                continue
+            i = max(i + 1, j)
             continue
         _add_py_token(tok)
         i += 1
@@ -1212,7 +1206,11 @@ def reconcile_stale_running_runs(ws: Path) -> list[str]:
                     iso_elapsed = _elapsed_from_iso(updated_card.get("started_at"), freshest_updated)
                     if iso_elapsed is not None:
                         updated_card["runtime_seconds"] = iso_elapsed
-                    elif isinstance(elapsed, (int, float)) and not isinstance(elapsed, bool):
+                    elif (
+                        isinstance(elapsed, (int, float))
+                        and not isinstance(elapsed, bool)
+                        and math.isfinite(float(elapsed))
+                    ):
                         updated_card["runtime_seconds"] = round(max(0.0, float(elapsed)), 2)
 
             _persist_runcard_unlocked(root, updated_card)
