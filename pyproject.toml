@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "lemmata"
-version = "0.8.0"
+version = "0.8.1"
 description = "Workbench for autonomous research and human learning, with an interactive Knowledge Map, verification guardrails, and live compute monitoring."
 readme = "README.md"
 requires-python = ">=3.11"

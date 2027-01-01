@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "lemmata-kg"
-version = "0.8.0"
+version = "0.8.1"
 description = "Plain-text logical knowledge graph with hash-chained logs, SQLite index, staleness tracking, and Knowledge PRs"
 requires-python = ">=3.11"
 license = "MIT"
@@ -21,7 +21,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Physics",
 ]
 dependencies = [
-    "lemmata-core>=0.8.0",
+    "lemmata-core>=0.8.1",
     "pydantic>=2.9.0",
     "pyyaml>=6.0.2",
 ]

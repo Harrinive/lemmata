@@ -565,7 +565,7 @@ class ZoteroArxivAdapter:
         min_arxiv_interval: float = 3.0,
         time_fn: Callable[[], float] | None = None,
         sleep_fn: Callable[[float], None] | None = None,
-        user_agent: str = "lemmata/0.8.0 (+https://github.com/Harrinive/lemmata)",
+        user_agent: str = "lemmata/0.8.1 (+https://github.com/Harrinive/lemmata)",
         timeout: float = 15.0,
     ) -> None:
         env_zot = os.environ.get("LEMMATA_ZOTERO_DB")

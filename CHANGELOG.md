@@ -5,6 +5,19 @@ See [ROADMAP.md](ROADMAP.md) for validation scope, maturity gates, and planned m
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-31
+
+### Added
+- **Interactive 3D scatter views (`scatter3d`), Plots-first Compute & Data, and claim deep links (`vscode-extension`, `lemmata-cli`, `lemmata-core`).**
+  - Added interactive 3D scatter views (`scatter3d`) with hardened wheel zoom, parsing, and projections in Compute & Data (`#4`).
+  - Shipped Plots-first Compute & Data layout, claim deep links between Knowledge Map and Compute & Data, and concurrent HDF5 ownership tracking (`#5`).
+- **Agent Workflow & Prompt Design Canon and ADR 0009 (`docs`).**
+  - Added immutable [docs/canons/AGENT_WORKFLOW_CANON.md](docs/canons/AGENT_WORKFLOW_CANON.md) and [docs/decisions/0009-agent-workflow-role-separation-and-prompt-design.md](docs/decisions/0009-agent-workflow-role-separation-and-prompt-design.md) locking three-role scientific separation (`Researcher`, `Verifier`, two-mode `Curator / Presenter`), Git-tracked `lemmata/notes/` Lab Notes vs. `lemmata/claims/` slides, two-speed live human monitoring, and performance-first role-scoped prompt design.
+
+### Fixed
+- **Ambient convention-drift hooks on uninitialized workspaces (`lemmata-core`).**
+  - Gated implicit `after-turn` and `before-edit` checks in `lemmata_core.hooks.check_conventions` on tracked `lemmata/` workspace markers (`is_lemmata_research_workspace`) so non-research repositories no longer emit false-positive convention drift warnings while preserving binary-deletion guards, fail-closed payload checks, and explicit CLI invocations.
+
 ## [0.8.0] - 2026-12-31
 
 ### Changed

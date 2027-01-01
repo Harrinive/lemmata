@@ -1,4 +1,4 @@
-"""Unified Acpira v2.2.4 resident runtime for `lemmata` (v0.8.0).
+"""Unified Acpira v2.2.4 resident runtime for `lemmata` (v0.8.1).
 
 Re-execs into the workspace `.venv/bin/python` via `workspace_bin.json` WITHOUT
 dereferencing the interpreter symlink so `.venv/pyvenv.cfg` and `.venv` site-packages
@@ -133,7 +133,7 @@ from lemmata_kg import (  # noqa: E402
 )
 from lemmata_kg.activity import default_acpira_sessions_db_path, has_active_local_runs  # noqa: E402
 
-plugin = Plugin("lemmata", version="0.8.0")
+plugin = Plugin("lemmata", version="0.8.1")
 _bridge_lock = threading.Lock()
 _acpira_bridge: AcpiraLocalBridge | None = None
 _tracked_workspaces_lock = threading.Lock()
